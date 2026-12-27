@@ -3,12 +3,13 @@
 //! Clear Override and Redefine, then Style Options, Duplicate, New and Delete. The styles, their attributes and the
 //! commands are the app's; the panel reports what the user asked for.
 
-use craft_behavior::{EditEvent, IconId, Mixed, PointerButton, Selection, SelectionChange, keyed};
+use craft_behavior::{Buttons, EditEvent, IconId, Mixed, PointerButton, PressStart, Selection, SelectionChange, keyed};
+use craft_keymap::Mods;
 use craft_theme::variant::Tone;
 use craft_ui::bars::StatusMessage;
 use craft_ui::contract::{
     ActivateOn, Bind, BindMut, BodyCx, CollectionEvent, CommandSet, Commands as _, LeadSource, ListDrag, NoValue, Outcome, Pad, Props as _,
-    Remember as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Validity, cancel_rename, commit_rename, rename_pending,
+    Remember as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, ShownRow, Validity, cancel_rename, commit_rename, rename_pending,
     request_rename,
 };
 use craft_ui::display::Divider;
@@ -150,7 +151,7 @@ pub enum TextStyleAction {
     Apply {
         /// The id of the style to apply.
         id: u64,
-        /// Whether to clear the local overrides (Alt held).
+        /// Whether to clear the local overrides (Alt held, where [`TextStylesPanel::layer_clicks`] gives Alt no other meaning).
         clear_overrides: bool,
     },
     /// Clear Override, with a target whose style is overridden.
@@ -457,6 +458,34 @@ struct RowMenu(Option<u64>);
 #[derive(Clone, Debug, Default)]
 struct TogglePress(bool);
 
+/// Whether the primary press in progress, or the one this pass ends, went down on one of the list's rows: a click that ends
+/// in a release activates that row, where AccessKit's click comes with no press of its own. A press of another button,
+/// made while the primary one is held, leaves it alone.
+#[derive(Clone, Debug, Default)]
+struct PressedRow(bool);
+
+impl PressedRow {
+    /// Takes the press of the pass when it is the primary one: whether it went down on one of the `shown` rows. Returns
+    /// whether the primary press that this pass holds or ends went down on a row. A pass with a release that leaves the
+    /// primary button up ends that press: a later pass starts from none.
+    fn note<K>(&mut self, press: Option<PressStart>, (released, held): (bool, Buttons), shown: &[ShownRow<K>]) -> bool {
+        if let Some(start) = press.filter(|start| start.button == PointerButton::Primary) {
+            self.0 = shown.iter().any(|row| row.visible_rect.contains(start.origin));
+        }
+        let on_row = self.0;
+        if released && !held.contains(Buttons::PRIMARY) {
+            self.0 = false;
+        }
+        on_row
+    }
+}
+
+/// The modifiers an activation acts by: `mods`, those of the pass's release, for a pointer click; the ones held when
+/// `held` (AccessKit's click or a key, which a release elsewhere in its pass does not speak for).
+fn acting_mods(ctx: &egui::Context, held: bool, mods: Mods) -> Mods {
+    if held { craft_ui::runtime::pointer::mods(ctx) } else { mods }
+}
+
 /// The footer's buttons: the start group from the start edge, the rest from the end edge.
 const FOOTER: [TextStyleCommand; 6] = [
     TextStyleCommand::ClearOverride,
@@ -506,7 +535,8 @@ const START_ACTIONS: usize = 2;
 ///   opens a field over the row's name: Enter or a click elsewhere reports [`TextStylesPanelOutput::renamed`], Escape
 ///   leaves the name. A double click still opens the options.
 /// - With [`layer_clicks`](Self::layer_clicks), Shift-click applies the style and keeps the overrides, as a click
-///   does (with [`highlighting`](Self::highlighting) it still selects a range), and Alt-click does nothing.
+///   does (with [`highlighting`](Self::highlighting) it still selects a range), and Alt-click does nothing. With
+///   [`alt_click_keeps`](Self::alt_click_keeps) as well, Alt-click also acts as a click.
 /// - Footer: Clear Override and Redefine at the start edge; Style Options, Duplicate, New and Delete at the end edge,
 ///   each disabled while its condition doesn't hold. The panel menu ([`TextStylesPanel::panel_rows`]) has the same
 ///   commands under the same conditions, except where [`redefine_unchanged`](Self::redefine_unchanged) tells them apart.
@@ -562,10 +592,14 @@ pub struct TextStylesPanel<'a> {
     no_document: bool,
     /// The clicks for a type target that is a whole layer: Shift-click applies the style and keeps the overrides, as a
     /// click does (with [`highlighting`](Self::highlighting) it still selects a range), and Alt-click neither applies the
-    /// style nor selects the row. Keys, AccessKit's click, double clicks and several modifiers held together act as
+    /// style nor selects the row, unless [`alt_click_keeps`](Self::alt_click_keeps) is on too. Keys, AccessKit's click, double clicks and several modifiers held together act as
     /// without it.
     #[prop]
     layer_clicks: bool,
+    /// With [`layer_clicks`](Self::layer_clicks), Alt-click applies the style and keeps the overrides, as a click does,
+    /// instead of doing nothing. Does nothing without `layer_clicks`.
+    #[prop]
+    alt_click_keeps: bool,
     /// The rows describe Alt-click as clearing the overrides, as it does without [`layer_clicks`](Self::layer_clicks). An
     /// app that turns `layer_clicks` on for some targets turns this off for all of them. On by default.
     #[prop]
@@ -631,6 +665,7 @@ impl<'a> TextStylesPanel<'a> {
             four_button_footer: false,
             no_document: false,
             layer_clicks: false,
+            alt_click_keeps: false,
             alt_click_tip: true,
             redefine_unchanged: RedefineUnchanged::default(),
             empty: None,
@@ -664,6 +699,7 @@ impl<'a> TextStylesPanel<'a> {
             four_button_footer,
             no_document,
             layer_clicks,
+            alt_click_keeps,
             alt_click_tip,
             redefine_unchanged,
             empty,
@@ -819,8 +855,9 @@ impl<'a> TextStylesPanel<'a> {
                 };
                 // The modifiers of the click this pass ends, as the list reads them. A plain or Alt-click picks its row on
                 // release, so a list that selects nothing in that pass leaves the selection as it is. Reading the pointer
-                // frame makes a memoized view around the panel run on every pointer move, so only `layer_clicks` reads it.
-                let clicked = layer_clicks.then(|| craft_ui::runtime::pointer::frame(ui.ctx()));
+                // frame makes a memoized view around the panel run on every pointer move, so it is read only for `layer_clicks`, and
+                // only in a pass with a release.
+                let clicked = (layer_clicks && pointer.release.is_some()).then(|| craft_ui::runtime::pointer::frame(ui.ctx()));
                 // The first click into a window without focus can come before that window learns which keys are held: a click
                 // that names no modifier takes the held ones.
                 let by = clicked
@@ -830,6 +867,9 @@ impl<'a> TextStylesPanel<'a> {
                 let released = clicked.is_some_and(|clicked| clicked.release.is_some());
                 let only_alt = layer_clicks && by.alt && !by.shift && !by.cmd && !by.ctrl;
                 let only_shift = layer_clicks && by.shift && !by.alt && !by.cmd && !by.ctrl;
+                // The one modifier with which a click acts as a plain one, and the Alt that makes it do nothing.
+                let as_plain = only_shift || (only_alt && alt_click_keeps);
+                let only_alt = only_alt && !alt_click_keeps;
                 let list = if only_alt && released { list.select(SelectMode::None) } else { list };
                 let shown_rows = list.show_items(ui, &source, &mut |id, _| {
                     let Some(row) = rows.iter().find(|row| row.id == *id) else { return ListRow::new(Label::Empty) };
@@ -884,21 +924,29 @@ impl<'a> TextStylesPanel<'a> {
                 let sole = now.items.first().copied().filter(|_| keys_act && by_key && now.items.len() == 1);
 
                 let toggling = pick_several && (mods.cmd || cx.memory::<TogglePress>().0);
-                let alt = mods.alt;
                 // A key that goes down after a release which named modifiers does not change the click; a release that names
                 // none takes the keys held at the end of the pass (`by`). AccessKit's click activates with no release, so it
-                // is no pointer click.
-                let by_pointer = released && shown_rows.activation_clicks > 0;
-                let shift_click = only_shift && by_pointer;
-                let plain = shift_click || (!mods.shift && !mods.cmd);
-                let alt = alt && !shift_click;
-                // Whether the click applies its row: an Alt-click of the pointer applies nothing here.
+                // is no pointer click, also when a release elsewhere shares its pass: the click is a pointer click only when
+                // the primary press that ends in this release went down on a row. The list activates the row that was pressed,
+                // wherever the click ends within its slop, so the release's own place and button do not tell.
+                let pressed_row = cx.memory::<PressedRow>().note(pointer.press, (pointer.release.is_some(), pointer.buttons), &shown_rows.shown);
+                let by_pointer = released && shown_rows.activation_clicks > 0 && pressed_row;
+                // The modifiers the activation acts by: those of the release for a pointer click, the ones held for AccessKit's
+                // click, which a release elsewhere in its pass does not speak for.
+                let acting = acting_mods(ui.ctx(), layer_clicks && released && !by_pointer, mods);
+                let plain_click = as_plain && by_pointer;
+                let plain = plain_click || (!acting.shift && !acting.cmd);
+                let alt = acting.alt && !plain_click;
+                // Whether the click applies its row: an Alt-click of the pointer applies nothing here, unless it is a plain one.
                 let applies = plain && !(only_alt && by_pointer);
-                // The list selected nothing for an Alt-click, but a double click selects the row whose options it opens.
+                // The list selected nothing for an Alt-click, but a double click selects the row whose options it opens. It
+                // selected nothing for AccessKit's click either, which the release of an Alt-click elsewhere in its pass does
+                // not speak for: that click picks its row as it does without the release.
+                let by_access = !by_pointer && !by_key;
                 if only_alt
-                    && second
+                    && (second || by_access)
                     && let Some(id) = events.iter().find_map(|event| match event {
-                        CollectionEvent::Activate(id) if *id != 0 || base => Some(*id),
+                        CollectionEvent::Activate(id) if by_access || *id != 0 || base => Some(*id),
                         _ => None,
                     })
                 {

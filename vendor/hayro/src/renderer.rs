@@ -11,7 +11,7 @@ use kurbo::{Affine, BezPath, Point, Rect, Shape, Vec2};
 use pic_scale::{
     ImageSize, ImageStore, ImageStoreMut, PicScaleError, Resampling, ResamplingFunction, Scaler,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -315,6 +315,10 @@ fn is_flat(transform: &Affine) -> bool {
     let (ad, bc) = (a * d, b * c);
     (ad - bc).abs() <= 16.0 * f64::EPSILON * (ad.abs() + bc.abs())
 }
+
+/// Craft patch (skipped images): vello_cpu's aliasing threshold for an image and for the clear
+/// under it in a knockout group: every pixel its rectangle touches is painted whole.
+const IMAGE_ALIASING_THRESHOLD: Option<u8> = Some(1);
 
 #[cfg(test)]
 thread_local! {
@@ -997,6 +1001,20 @@ pub(crate) struct Renderer {
     /// PdfCraft patch (26): the knockout groups drawn in blend-mode passes
     /// (`Device::begin_knockout_pass`), innermost last.
     knockout_passes: Vec<KnockoutPass>,
+    /// Craft patch (skipped images): what `Device::knockout_image` prepared for the `draw_image`
+    /// call that follows it, `Some(None)` for an image that is left out. The draw takes it, so the
+    /// clear and the draw agree on whether the image could be prepared.
+    prepared_image: Option<Option<PreparedImage>>,
+    /// Craft patch (skipped images): one entry per group that is an element of a knockout group,
+    /// from its erase pass until it is drawn, innermost last.
+    erased_images: Vec<ErasedImages>,
+    /// Craft patch (skipped images): the images of the knockout group that is drawn in blend-mode
+    /// passes, when no group around it had an erase pass.
+    pass_images: Option<PassImages>,
+    /// Craft patch (skipped images): the raster images whose kept resolution was logged. The passes
+    /// of a knockout group draw an image several times, and it is logged once. A stencil is logged
+    /// each time it is drawn.
+    logged_kept_images: HashSet<ImagePlacement>,
     pub(crate) inside_pattern: bool,
     /// Soft masks drawn during this render. PdfCraft note: it belongs to one `Renderer` (one
     /// render, every nested renderer starting empty) and so to one `preview` setting: a mask
@@ -1161,6 +1179,163 @@ impl InkState {
     }
 }
 
+/// Craft patch (skipped images): an image within the renderer's limits, with every buffer it needs
+/// allocated, ready to be drawn (see [`Renderer::prepare_image`]). A copy shares the pixels.
+#[derive(Clone)]
+struct PreparedImage {
+    pixels: Arc<Pixmap>,
+    quality: ImageQuality,
+    /// From the pixels to the device.
+    transform: Affine,
+    /// The image's alpha when it is drawn as a layer over the image, not in its pixels.
+    mask: Option<Mask>,
+    /// Whether the image or its mask keeps its resolution because it could not be resampled within
+    /// the limits. The draw logs it.
+    kept: bool,
+}
+
+/// Craft patch (skipped images): an image and the bits of its transform's coefficients.
+type ImagePlacement = (u128, [u64; 6]);
+
+fn image_placement(image: &hayro_interpret::RasterImage<'_>, transform: Affine) -> ImagePlacement {
+    (image.cache_key(), transform.as_coeffs().map(f64::to_bits))
+}
+
+/// Craft patch (skipped images): what an erase pass did for one drawing of an unmasked image.
+#[derive(Clone)]
+enum ErasedImage {
+    /// The image could not be prepared, so nothing was cleared for it.
+    LeftOut,
+    /// What is under the image was cleared. The pixels are kept for the draw while
+    /// [`MAX_KEPT_IMAGE_BYTES`] allows it; without them the draw prepares the image again.
+    Cleared(Option<PreparedImage>),
+}
+
+/// Craft patch (skipped images): the most memory that the pixels and alpha masks kept from erase
+/// passes and from the first blend-mode pass take.
+const MAX_KEPT_IMAGE_BYTES: usize = 64 << 20;
+
+#[cfg(test)]
+thread_local! {
+    /// Replaces `MAX_KEPT_IMAGE_BYTES` on this thread.
+    pub(crate) static KEPT_IMAGE_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(MAX_KEPT_IMAGE_BYTES) };
+}
+
+#[cfg(test)]
+fn max_kept_image_bytes() -> usize {
+    KEPT_IMAGE_BYTES.get()
+}
+
+#[cfg(not(test))]
+fn max_kept_image_bytes() -> usize {
+    MAX_KEPT_IMAGE_BYTES
+}
+
+/// Craft patch (skipped images): the unmasked images the erase pass of a group met. The group is
+/// drawn after its erase pass and meets the same images in the same order. Each is drawn only if
+/// the pass cleared what is under it, or it would be drawn over the artwork it should have
+/// replaced. One image can be drawn several times in one place, under different clips.
+struct ErasedImages {
+    /// The length of `Renderer::knockout` while the group is drawn.
+    depth: usize,
+    /// The drawings of each image in one place, with their numbers in the pass, in order.
+    drawings: HashMap<ImagePlacement, Vec<(usize, ErasedImage)>>,
+    /// How many drawings the pass met.
+    count: usize,
+    /// The number of the first drawing that the draw has not come to.
+    next: usize,
+    /// `count` and `nested_count` at the end of each form and Type 3 glyph in which the pass met an
+    /// image, form or Type 3 glyph, by its number in the pass. The others are not kept: content can
+    /// name any number of forms that the page's budget refuses.
+    nested_ends: HashMap<usize, (usize, usize)>,
+    /// How many forms and Type 3 glyphs the pass came to.
+    nested_count: usize,
+    /// The number of the first form or Type 3 glyph that the draw has not come to.
+    next_nested: usize,
+    /// The numbers of the forms and Type 3 glyphs that are being drawn, innermost last, and `count`
+    /// at their start.
+    open_nested: Vec<(usize, usize)>,
+    /// `next` and `next_nested` at the start of a nested knockout group drawn in blend-mode passes,
+    /// by the length of `Renderer::knockout` in it. Every pass meets the images of the group again.
+    pass_starts: HashMap<usize, (usize, usize)>,
+    /// The size of the pixels kept for this group.
+    kept_bytes: usize,
+}
+
+impl ErasedImages {
+    fn new(depth: usize) -> Self {
+        Self {
+            depth,
+            drawings: HashMap::new(),
+            count: 0,
+            next: 0,
+            nested_ends: HashMap::new(),
+            nested_count: 0,
+            next_nested: 0,
+            open_nested: Vec::new(),
+            pass_starts: HashMap::new(),
+            kept_bytes: 0,
+        }
+    }
+
+    /// A form or a Type 3 glyph begins, in the pass (`recording`) or in the draw.
+    fn begin_nested(&mut self, recording: bool) {
+        let next = if recording { &mut self.nested_count } else { &mut self.next_nested };
+        self.open_nested.push((*next, self.count));
+        *next += 1;
+    }
+
+    /// The innermost form or Type 3 glyph ended. The draw goes on behind the images the pass met in
+    /// it: the page's budget for nested content can run out between the two, and the draw then
+    /// doesn't come to them.
+    fn end_nested(&mut self, recording: bool) {
+        let Some((number, count)) = self.open_nested.pop() else {
+            return;
+        };
+        if recording {
+            if (count, number + 1) != (self.count, self.nested_count) {
+                self.nested_ends.insert(number, (self.count, self.nested_count));
+            }
+        } else if let Some(end) = self.nested_ends.get(&number) {
+            (self.next, self.next_nested) = *end;
+        }
+    }
+
+    fn record(&mut self, placement: ImagePlacement, image: ErasedImage) {
+        self.drawings.entry(placement).or_default().push((self.count, image));
+        self.count += 1;
+    }
+
+    /// What the pass did for the drawing of `placement` that the draw comes to now; `None` when the
+    /// pass did not meet it.
+    fn come_to(&mut self, placement: &ImagePlacement) -> Option<ErasedImage> {
+        let drawings = self.drawings.get(placement)?;
+        let (number, image) = drawings.get(drawings.partition_point(|(number, _)| *number < self.next))?;
+        self.next = number + 1;
+        Some(image.clone())
+    }
+
+    /// The pass of blend mode `mode` over a nested knockout group starts. The Normal pass is the
+    /// first one.
+    fn start_pass(&mut self, depth: usize, mode: BlendMode) {
+        if mode == BlendMode::Normal {
+            self.pass_starts.insert(depth, (self.next, self.next_nested));
+        } else if let Some(start) = self.pass_starts.get(&depth) {
+            (self.next, self.next_nested) = *start;
+        }
+    }
+}
+
+/// Craft patch (skipped images): the images that the Normal pass over a knockout group met. Each
+/// later pass meets the same images in the same order and uses the same outcomes, so an image is
+/// cleared for and drawn in every pass or in none.
+struct PassImages {
+    /// `depth` is the length of `Renderer::knockout` in the group.
+    images: ErasedImages,
+    /// How many passes have not ended; `None` during the Normal pass, which finds the others.
+    left: Option<usize>,
+}
+
 #[derive(Clone, Copy)]
 enum ImagePixelFormat {
     Luma,
@@ -1220,6 +1395,10 @@ impl Renderer {
             erasing: false,
             knockout_passes: Vec::new(),
             erase_groups: 0,
+            prepared_image: None,
+            erased_images: Vec::new(),
+            pass_images: None,
+            logged_kept_images: HashSet::new(),
             inside_pattern: false,
             soft_mask_cache: HashMap::default(),
             tiling_cells: TilingCells::default(),
@@ -1321,15 +1500,23 @@ impl Renderer {
         Some(ink)
     }
 
-    fn draw_image_with_alpha_mask(&mut self, image_data: ImageData, mut alpha_data: LumaData) {
+    /// `image_data` drawn with `image_transform` under a mask layer made from `alpha_data`, or
+    /// `None` with a warning if either exceeds a renderer limit or if a sample buffer for
+    /// either can't be allocated.
+    fn prepare_image_with_alpha_mask(
+        &self,
+        image_data: ImageData,
+        mut alpha_data: LumaData,
+        image_transform: Affine,
+    ) -> Option<PreparedImage> {
         // PdfCraft patch: mismatched masks need a dummy RGB staging image. Validate and
         // reserve it before creating/pushing any mask, so failure skips the whole image.
         let Some(len) = source_byte_len(alpha_data.width, alpha_data.height, 3, MAX_IMAGE_PIXELS)
         else {
             self.skip_image("Image alpha-mask staging dimensions exceeded the buffer limit");
-            return;
+            return None;
         };
-        let transform = *self.ctx.transform()
+        let transform = image_transform
             * Affine::scale_non_uniform(
                 image_data.width() as f64 / alpha_data.width as f64,
                 image_data.height() as f64 / alpha_data.height as f64,
@@ -1345,19 +1532,17 @@ impl Renderer {
         }
         // Craft patch (skipped images): a mask the renderer below would skip hides the whole image,
         // so its staging image isn't allocated.
-        let Some(scales) = image_scales(&transform) else {
-            return;
-        };
+        let scales = image_scales(&transform)?;
         if raster_plan(&RasterSource::rgb_under(&alpha_data, false), &transform, scales).is_none() {
             self.skip_image("Image alpha mask does not fit the backend at the size it is drawn");
-            return;
+            return None;
         }
         let Some(mut dummy_rgb) = image_buffer(len) else {
             self.skip_image("Image alpha-mask staging buffer could not be allocated");
-            return;
+            return None;
         };
         dummy_rgb.resize(len, 0);
-        let mask = {
+        let (mask, mask_kept) = {
             let mut renderer = Self {
                 ctx: RenderContext::new_with(
                     self.ctx.width(),
@@ -1372,6 +1557,10 @@ impl Renderer {
                 erasing: false,
                 knockout_passes: Vec::new(),
                 erase_groups: 0,
+                prepared_image: None,
+                erased_images: Vec::new(),
+                pass_images: None,
+                logged_kept_images: HashSet::new(),
                 inside_pattern: false,
                 soft_mask_cache: HashMap::default(),
                 tiling_cells: TilingCells::default(),
@@ -1397,22 +1586,21 @@ impl Renderer {
                 one_bit: alpha_data.one_bit,
                 scale_factors: alpha_data.scale_factors,
             });
-            renderer.ctx.set_transform(transform);
-            // Note that there is a circle between `draw_image` and `draw_image_with_alpha_mask`,
-            // but `draw_image_with_alpha_mask` is only called if the dimensions or interpolate
-            // values between alpha_data and rgb_data don't match, which they do here.
-            renderer.draw_image(rgb_data, Some(alpha_data));
+            // Note that there is a circle between `prepare_image` and
+            // `prepare_image_with_alpha_mask`, but the latter is only called if the dimensions or
+            // interpolate values between alpha_data and rgb_data don't match, which they do here.
+            let mut staged = renderer.prepare_image(rgb_data, Some(alpha_data), transform)?;
+            // Logged when the image is drawn under its mask.
+            let kept = std::mem::take(&mut staged.kept);
+            renderer.draw_prepared_image(staged);
             renderer.ctx.flush();
             let mut resources = vello_cpu::Resources::default();
             renderer.ctx.render_to_pixmap(&mut resources, &mut mask_pix);
-            Mask::new_alpha(&mask_pix)
+            (Mask::new_alpha(&mask_pix), kept)
         };
 
-        self.ctx.push_mask_layer(mask);
-        self.image_transparency_stack.push(true);
-        self.draw_image(image_data, None);
-        self.image_transparency_stack.pop();
-        self.ctx.pop_layer();
+        let image = self.prepare_image(image_data, None, image_transform)?;
+        Some(PreparedImage { mask: Some(mask), kept: image.kept || mask_kept, ..image })
     }
 
     fn resize_image_data(
@@ -1577,10 +1765,184 @@ impl Renderer {
     }
 
     fn draw_image(&mut self, image_data: ImageData, alpha_data: Option<LumaData>) {
-        let cur_transform = *self.ctx.transform();
-        let Some((x_scale, y_scale)) = image_scales(&cur_transform) else {
-            return;
+        if let Some(image) = self.prepare_image(image_data, alpha_data, *self.ctx.transform()) {
+            self.draw_prepared_image(image);
+        }
+    }
+
+    /// Craft patch (skipped images): the pixels `image` is drawn with, decoded at `size` and placed
+    /// by `transform`, or `None` when it doesn't decode or is left out (see `prepare_image`).
+    fn prepare_raster(
+        &self,
+        image: &hayro_interpret::RasterImage<'_>,
+        transform: Affine,
+        size: (u32, u32),
+    ) -> Option<PreparedImage> {
+        let mut prepared = None;
+        image.with_rgba(
+            |image, alpha| {
+                let (sx, sy) = image.scale_factors();
+                let transform = transform * Affine::scale_non_uniform(sx as f64, sy as f64);
+                prepared = self.prepare_image(image, alpha, transform);
+            },
+            Some(size),
+        );
+        prepared
+    }
+
+    /// Craft patch (skipped images): `prepare_raster` for an image that is drawn now, or `None` when
+    /// the erase pass of the group around it (see [`ErasedImages`]) or an earlier blend-mode pass
+    /// (see [`PassImages`]) left it out. Pixels kept from that pass are used again.
+    fn prepare_drawn_raster(
+        &mut self,
+        image: &hayro_interpret::RasterImage<'_>,
+        transform: Affine,
+        size: (u32, u32),
+    ) -> Option<PreparedImage> {
+        // The last entry is the pass that is running. The one before it, of the innermost group
+        // being drawn, already follows the groups around that group.
+        let finished = self.erased_images.len().saturating_sub(usize::from(self.erasing));
+        let erased = self.erased_images[..finished].last_mut().filter(|erased| erased.count > 0);
+        if erased.is_none() && self.pass_images.is_none() {
+            // The placement of an inline image hashes all of its data.
+            return self.prepare_raster(image, transform, size);
+        }
+        let placement = image_placement(image, transform);
+        let earlier = erased
+            .and_then(|erased| erased.come_to(&placement))
+            .or_else(|| {
+                let passes = self.pass_images.as_mut().filter(|passes| passes.left.is_some())?;
+                passes.images.come_to(&placement)
+            });
+        match earlier {
+            Some(ErasedImage::LeftOut) => None,
+            Some(ErasedImage::Cleared(Some(kept))) => Some(kept),
+            Some(ErasedImage::Cleared(None)) => self.prepare_raster(image, transform, size),
+            None => {
+                let mut prepared = self.prepare_raster(image, transform, size);
+                if self.pass_images.as_ref().is_some_and(|passes| passes.left.is_none()) {
+                    let (outcome, bytes) = self.image_outcome(prepared.as_mut());
+                    if let Some(passes) = &mut self.pass_images {
+                        passes.images.kept_bytes += bytes;
+                        passes.images.record(placement, outcome);
+                    }
+                }
+                prepared
+            }
+        }
+    }
+
+    /// Craft patch (skipped images): notes for the draw what the running erase pass did for an
+    /// image: `prepared`, or nothing when it was left out.
+    fn record_erased_image(&mut self, placement: ImagePlacement, prepared: Option<&mut PreparedImage>) {
+        let (outcome, bytes) = self.image_outcome(prepared);
+        if let Some(erased) = self.erased_images.last_mut() {
+            erased.kept_bytes += bytes;
+            erased.record(placement, outcome);
+        }
+    }
+
+    /// Craft patch (skipped images): the outcome to note for an image that was `prepared`, or left
+    /// out, and the bytes of the pixels and the alpha mask it keeps.
+    fn image_outcome(&self, prepared: Option<&mut PreparedImage>) -> (ErasedImage, usize) {
+        let Some(prepared) = prepared else {
+            return (ErasedImage::LeftOut, 0);
         };
+        // One byte for each pixel of the canvas.
+        let mask = prepared.mask.as_ref().map_or(0, |mask| usize::from(mask.width()) * usize::from(mask.height()));
+        // Pixels that a group further out keeps are shared, and counted there with their mask.
+        let bytes = match Arc::get_mut(&mut prepared.pixels) {
+            Some(pixels) => {
+                // The draw may need this mark, and could not set it on shared pixels.
+                pixels.set_may_have_transparency(true);
+                size_of_val(pixels.data()).saturating_add(mask)
+            }
+            None => 0,
+        };
+        let passes = self.pass_images.iter().map(|passes| &passes.images);
+        let kept_bytes: usize = self.erased_images.iter().chain(passes).map(|images| images.kept_bytes).sum();
+        if bytes <= max_kept_image_bytes().saturating_sub(kept_bytes) {
+            (ErasedImage::Cleared(Some(prepared.clone())), bytes)
+        } else {
+            (ErasedImage::Cleared(None), 0)
+        }
+    }
+
+    /// Craft patch (skipped images): calls `f` for the images of each group that a form or a Type 3
+    /// glyph drawn now belongs to, and whether they are being recorded. These are the entries that
+    /// `prepare_drawn_raster` and `record_erased_image` use.
+    fn for_nested_images(&mut self, f: impl Fn(&mut ErasedImages, bool)) {
+        let finished = self.erased_images.len().saturating_sub(usize::from(self.erasing));
+        let (drawn, running) = self.erased_images.split_at_mut(finished);
+        if let Some(erased) = drawn.last_mut() {
+            f(erased, false);
+        }
+        if let Some(erased) = running.last_mut() {
+            f(erased, true);
+        }
+        if let Some(passes) = &mut self.pass_images {
+            f(&mut passes.images, passes.left.is_none());
+        }
+    }
+
+    /// Craft patch (skipped images): the pass of blend mode `mode` over the innermost group starts.
+    fn start_image_pass(&mut self, mode: BlendMode) {
+        let depth = self.knockout.len();
+        if let Some(erased) = self.erased_images.last_mut() {
+            erased.start_pass(depth, mode);
+        } else if let Some(passes) = &mut self.pass_images {
+            if passes.images.depth == depth {
+                passes.images.next = 0;
+                passes.images.next_nested = 0;
+            }
+        } else if mode == BlendMode::Normal {
+            self.pass_images = Some(PassImages { images: ErasedImages::new(depth), left: None });
+        }
+    }
+
+    /// Craft patch (skipped images): a pass over the group at `depth` ended, in which elements had
+    /// `other_modes` other blend modes. The Normal pass meets every mode, and each has one pass.
+    fn end_image_pass(&mut self, depth: usize, other_modes: usize) {
+        if let Some(passes) = self.pass_images.as_mut().filter(|passes| passes.images.depth == depth) {
+            let left = passes.left.map_or(other_modes, |left| left.saturating_sub(1));
+            passes.left = Some(left);
+            if left == 0 {
+                self.pass_images = None;
+            }
+        }
+    }
+
+    /// Craft patch (skipped images): draws what `prepare_image` made. The limits and buffers are
+    /// checked there; only the canvas's `max_coverage` can still leave the image out.
+    fn draw_prepared_image(&mut self, mut image: PreparedImage) {
+        let masked = image.mask.is_some();
+        if (masked || self.force_images_may_have_transparency()) && !image.pixels.may_have_transparency() {
+            // Doesn't copy the pixels: shared ones have the mark (`record_erased_image`).
+            Arc::make_mut(&mut image.pixels).set_may_have_transparency(true);
+        }
+        if image.kept {
+            log::warn!("Image resampling exceeded its buffer limit; retaining the original resolution");
+        }
+        if let Some(mask) = image.mask {
+            self.ctx.push_mask_layer(mask);
+        }
+        self.draw_pixmap(image.pixels, image.quality, image.transform);
+        if masked {
+            self.ctx.pop_layer();
+        }
+    }
+
+    /// Craft patch (skipped images): the pixels an image is drawn with, for `cur_transform`, or
+    /// `None` when the image is left out. The limits are checked and the image's sample buffers
+    /// are allocated here, before anything is drawn or cleared. An image past a limit, or whose
+    /// sample buffers can't be allocated, is reported.
+    fn prepare_image(
+        &self,
+        image_data: ImageData,
+        alpha_data: Option<LumaData>,
+        cur_transform: Affine,
+    ) -> Option<PreparedImage> {
+        let (x_scale, y_scale) = image_scales(&cur_transform)?;
         let (source_width, source_height) = (image_data.width(), image_data.height());
         let channels = match &image_data {
             ImageData::Luma(_) => 1,
@@ -1594,7 +1956,7 @@ impl Renderer {
             != Some(data_len)
         {
             self.skip_image("Image has invalid or over-limit source dimensions/data");
-            return;
+            return None;
         }
         let interpolate = image_data.interpolate();
         let requested_resize = x_scale < 1.0 || y_scale < 1.0;
@@ -1611,7 +1973,7 @@ impl Renderer {
         if let Some(a) = alpha_data.take() {
             if source_byte_len(a.width, a.height, 1, MAX_IMAGE_PIXELS) != Some(a.data.len()) {
                 self.skip_image("Image has invalid or over-limit alpha dimensions/data");
-                return;
+                return None;
             }
             if a.width != source_width || a.height != source_height || a.interpolate != interpolate
             {
@@ -1635,8 +1997,7 @@ impl Renderer {
                         });
                     }
                     None => {
-                        self.draw_image_with_alpha_mask(image_data, a);
-                        return;
+                        return self.prepare_image_with_alpha_mask(image_data, a, cur_transform);
                     }
                 }
             } else {
@@ -1649,12 +2010,12 @@ impl Renderer {
             ImageQuality::Low
         };
         let has_alpha = alpha_data.is_some();
-        let mut may_have_transparency = has_alpha || self.force_images_may_have_transparency();
+        let mut may_have_transparency = has_alpha;
         let Some(((new_width, new_height), snapped, kept)) =
             raster_plan(&raster_source, &cur_transform, (x_scale, y_scale))
         else {
             self.skip_image("Image does not fit the backend at the size it is drawn");
-            return;
+            return None;
         };
         // PdfCraft patch (#624): High is bicubic and would blend the nearest pre-resize of an image
         // that did not request interpolation, so only interpolated glyph images are promoted.
@@ -1718,11 +2079,11 @@ impl Renderer {
                 let Some(len) = source_byte_len(source_width, source_height, 4, MAX_IMAGE_PIXELS)
                 else {
                     self.skip_image("Image RGBA dimensions exceeded the buffer limit");
-                    return;
+                    return None;
                 };
                 let Some(mut rgba) = image_buffer(len) else {
                     self.skip_image("Image RGBA buffer could not be allocated");
-                    return;
+                    return None;
                 };
                 match image {
                     ImageData::Luma(luma) => {
@@ -1775,7 +2136,7 @@ impl Renderer {
             self.skip_image(
                 "Image resampling failed and the original resolution cannot fit the backend",
             );
-            return;
+            return None;
         }
         let mut additional_transform = Affine::scale_non_uniform(
             source_width as f64 / img_width as f64,
@@ -1786,11 +2147,11 @@ impl Renderer {
         } else {
             let Some(len) = image_byte_len(img_width, img_height, 4, MAX_IMAGE_PIXELS) else {
                 self.skip_image("Image RGBA dimensions exceeded the buffer limit");
-                return;
+                return None;
             };
             let Some(mut rgba) = image_buffer(len) else {
                 self.skip_image("Image RGBA buffer could not be allocated");
-                return;
+                return None;
             };
             match format {
                 ImagePixelFormat::Luma => rgba.extend(data.iter().flat_map(|g| [*g, *g, *g, 255])),
@@ -1814,15 +2175,15 @@ impl Renderer {
             let (Some(width), Some(height)) = (img_width.checked_add(frame), img_height.checked_add(frame))
             else {
                 self.skip_image("Image glyph padding overflowed its dimensions");
-                return;
+                return None;
             };
             let Some(len) = image_byte_len(width, height, 4, MAX_IMAGE_PIXELS) else {
                 self.skip_image("Image glyph padding exceeded its buffer limit");
-                return;
+                return None;
             };
             let Some(mut padded) = image_buffer(len) else {
                 self.skip_image("Image glyph padding could not be allocated");
-                return;
+                return None;
             };
             let row_len = width as usize * 4; // Checked RGBA length above bounds every row.
             padded.resize(row_len * 2, 0);
@@ -1837,12 +2198,6 @@ impl Renderer {
             may_have_transparency = true;
             rgba_data = padded;
         }
-        let pixmap = Pixmap::from_parts_with_opacity(
-            bytemuck::cast_vec(rgba_data),
-            img_width as u16,
-            img_height as u16,
-            may_have_transparency,
-        );
         // The snapped transform draws the raster 1:1, so it holds only if the shrink produced the
         // snapped size. A failed resize hands back the source raster: drawn 1:1 it would come out
         // at its source size, so it keeps the full transform instead.
@@ -1850,10 +2205,18 @@ impl Renderer {
             Some((w, h, draw)) if (img_width, img_height) == (w, h) => draw,
             _ => cur_transform * additional_transform,
         };
-        if kept {
-            log::warn!("Image resampling exceeded its buffer limit; retaining the original resolution");
-        }
-        self.draw_pixmap(Arc::new(pixmap), quality, draw_transform);
+        Some(PreparedImage {
+            pixels: Arc::new(Pixmap::from_parts_with_opacity(
+                bytemuck::cast_vec(rgba_data),
+                img_width as u16,
+                img_height as u16,
+                may_have_transparency,
+            )),
+            quality,
+            transform: draw_transform,
+            mask: None,
+            kept,
+        })
     }
 
     /// PdfCraft patch (30): the cell pixmap of tiling pattern `t`, `size` pixels drawn at
@@ -1879,6 +2242,10 @@ impl Renderer {
             erasing: false,
             knockout_passes: Vec::new(),
             erase_groups: 0,
+            prepared_image: None,
+            erased_images: Vec::new(),
+            pass_images: None,
+            logged_kept_images: HashSet::new(),
             cur_mask: None,
             inside_pattern: true,
             soft_mask_cache: HashMap::default(),
@@ -1972,6 +2339,10 @@ impl Renderer {
             erasing: false,
             erase_groups: 0,
             knockout_passes: Vec::new(),
+            prepared_image: None,
+            erased_images: Vec::new(),
+            pass_images: None,
+            logged_kept_images: HashSet::new(),
         };
         renderer.ctx.set_aliasing_threshold(self.edges.threshold);
         // The pass draws inside a layer of its own. On the bare canvas, vello_cpu fills a tile
@@ -2514,6 +2885,8 @@ impl<'a> Device<'a> for Renderer {
     }
 
     fn draw_image(&mut self, image: hayro_interpret::Image<'a, '_>, mut transform: Affine) {
+        // Taken before anything returns, so no later image is drawn with it.
+        let knockout_prepared = self.prepared_image.take();
         // PdfCraft patch (27): an image's pixels are converted to RGB before they reach the
         // device, so an ink pass has no tints for them; the group is drawn as before.
         if self.ink.pass.is_some() {
@@ -2531,7 +2904,7 @@ impl<'a> Device<'a> for Renderer {
             return;
         };
         self.ctx.set_paint_transform(Affine::IDENTITY);
-        self.ctx.set_aliasing_threshold(Some(1));
+        self.ctx.set_aliasing_threshold(IMAGE_ALIASING_THRESHOLD);
 
         match image {
             hayro_interpret::Image::Stencil(s) => {
@@ -2682,15 +3055,14 @@ impl<'a> Device<'a> for Renderer {
                 );
             }
             hayro_interpret::Image::Raster(r) => {
-                r.with_rgba(
-                    |image, alpha| {
-                        let (sx, sy) = image.scale_factors();
-                        transform *= Affine::scale_non_uniform(sx as f64, sy as f64);
-                        self.ctx.set_transform(transform);
-                        self.draw_image(image, alpha);
-                    },
-                    Some((target_width, target_height)),
-                );
+                let prepared = match knockout_prepared {
+                    Some(prepared) => prepared,
+                    None => self.prepare_drawn_raster(&r, transform, (target_width, target_height)),
+                };
+                if let Some(mut prepared) = prepared {
+                    prepared.kept = prepared.kept && self.logged_kept_images.insert(image_placement(&r, transform));
+                    self.draw_prepared_image(prepared);
+                }
             }
         }
 
@@ -2828,6 +3200,9 @@ impl<'a> Device<'a> for Renderer {
         }
         self.image_transparency_stack.pop();
         self.knockout.pop();
+        if self.erased_images.last().is_some_and(|erased| erased.depth > self.knockout.len()) {
+            self.erased_images.pop();
+        }
         self.ctx.pop_layer();
     }
 
@@ -2858,6 +3233,8 @@ impl<'a> Device<'a> for Renderer {
     fn begin_knockout_erase(&mut self) {
         self.erasing = true;
         self.erase_groups = 0;
+        // The interpreter pushes the group's layer right after the erase pass.
+        self.erased_images.push(ErasedImages::new(self.knockout.len() + 1));
     }
 
     fn end_knockout_erase(&mut self) {
@@ -2866,8 +3243,17 @@ impl<'a> Device<'a> for Renderer {
         self.ctx.set_blend_mode(knockout_blend_mode());
     }
 
+    fn begin_nested_content(&mut self) {
+        self.for_nested_images(ErasedImages::begin_nested);
+    }
+
+    fn end_nested_content(&mut self) {
+        self.for_nested_images(ErasedImages::end_nested);
+    }
+
     fn begin_knockout_pass(&mut self, mode: BlendMode) {
         if self.in_knockout() && !self.erasing {
+            self.start_image_pass(mode);
             self.knockout_passes.push(KnockoutPass {
                 depth: self.knockout.len(),
                 mode,
@@ -2886,7 +3272,9 @@ impl<'a> Device<'a> for Renderer {
         let depth = self.knockout.len();
         match self.knockout_passes.last() {
             Some(pass) if pass.depth == depth => {
-                self.knockout_passes.pop().map(|pass| pass.other_modes).unwrap_or_default()
+                let other_modes = self.knockout_passes.pop().map(|pass| pass.other_modes).unwrap_or_default();
+                self.end_image_pass(depth, other_modes.len());
+                other_modes
             }
             _ => Vec::new(),
         }
@@ -2897,20 +3285,37 @@ impl<'a> Device<'a> for Renderer {
     }
 
     fn knockout_image(&mut self, image: &hayro_interpret::RasterImage<'_>, transform: Affine) {
-        if !self.in_knockout() {
+        // An ink pass draws no image: `draw_image` ends it, and its group is drawn without passes.
+        if !self.in_knockout() || self.ink.pass.is_some() {
             return;
         }
-        // Only an image `draw_image` will draw, decoded at the size it draws it (the same
-        // decode, so a cached decode serves both).
+        // Only an image `draw_image` will draw. Craft patch (skipped images): it is prepared here
+        // and `draw_image` draws what was prepared, so an image past the renderer's limits, or
+        // whose buffers can't be allocated, clears nothing.
         let Some(size) = self.image_draw_size(image.width(), image.height(), transform) else {
             return;
         };
-        let mut decodes = false;
-        image.with_rgba(|_, _| decodes = true, Some(size));
-        if decodes {
-            let rect = Rect::new(0.0, 0.0, f64::from(image.width()), f64::from(image.height()));
-            self.knockout_shape(&(transform * rect.to_path(0.1)));
+        let mut prepared = self.prepare_drawn_raster(image, transform, size);
+        if let Some(prepared) = &prepared {
+            // The rectangle and edges the image is drawn with, so a pixel it doesn't paint, such as
+            // one it was snapped away from, isn't cleared. A glyph's image fades into a transparent
+            // frame instead: its frame isn't cleared, and its edges are cleared as a path's are.
+            let (frame, threshold) = if self.in_type3_glyph {
+                (f64::from(GLYPH_IMAGE_FRAME), self.edges.threshold)
+            } else {
+                (0.0, IMAGE_ALIASING_THRESHOLD)
+            };
+            let (width, height) = (prepared.pixels.width(), prepared.pixels.height());
+            let pixels = Rect::new(0.0, 0.0, f64::from(width), f64::from(height)).inflate(-frame, -frame);
+            let shape = prepared.transform * pixels.to_path(0.1);
+            self.ctx.set_aliasing_threshold(threshold);
+            self.knockout_shape(&shape);
+            self.ctx.set_aliasing_threshold(self.edges.threshold);
         }
+        if self.erasing {
+            self.record_erased_image(image_placement(image, transform), prepared.as_mut());
+        }
+        self.prepared_image = Some(prepared);
     }
 
     fn knockout_shape(&mut self, shape: &BezPath) {
@@ -3018,6 +3423,11 @@ impl<'a> Device<'a> for Renderer {
         paint: &Paint<'a>,
         draw_mode: &GlyphDrawMode,
     ) {
+        // Craft patch (skipped images): the page's budget can refuse a Type 3 glyph, as it can a form.
+        let nested = matches!(glyph, Glyph::Type3(_));
+        if nested {
+            self.begin_nested_content();
+        }
         match draw_mode {
             GlyphDrawMode::Fill => {
                 Self::fill_glyph(self, glyph, transform, glyph_transform, paint);
@@ -3028,6 +3438,9 @@ impl<'a> Device<'a> for Renderer {
             GlyphDrawMode::Invisible | GlyphDrawMode::Clip => {
                 // PdfCraft patch: neither mode paints; clipping was installed by the interpreter.
             }
+        }
+        if nested {
+            self.end_nested_content();
         }
     }
 
@@ -3140,6 +3553,10 @@ fn soft_mask_renderer(
         erasing: false,
         knockout_passes: Vec::new(),
         erase_groups: 0,
+        prepared_image: None,
+        erased_images: Vec::new(),
+        pass_images: None,
+        logged_kept_images: HashSet::new(),
         inside_pattern: false,
         cur_mask: None,
         soft_mask_cache: HashMap::default(),
@@ -3699,7 +4116,7 @@ mod area_shrink_tests {
 
 /// Craft patch (skipped images): an image past `MAX_IMAGE_PIXELS` is left out and reported.
 #[cfg(test)]
-mod skipped_image_tests {
+pub(crate) mod skipped_image_tests {
     use super::{
         Affine, Edges, ImageData, InterpreterWarning, LumaData, MAX_IMAGE_PIXELS, REFUSED_IMAGE_BUFFER, RasterSource,
         Renderer, image_scales, is_flat, raster_plan,
@@ -3771,17 +4188,22 @@ mod skipped_image_tests {
         fn flush(&self) {}
     }
 
-    /// The image warnings of `draw`, and how many times it logged that an image keeps its
-    /// resolution.
-    fn warnings_and_kept_logs(draw: impl FnOnce(&mut Renderer)) -> (usize, usize) {
+    /// What `run` gives, and how many times it logged that an image keeps its resolution.
+    pub(crate) fn with_kept_logs<T>(run: impl FnOnce() -> T) -> (T, usize) {
         static LOGGER: Once = Once::new();
         LOGGER.call_once(|| {
             log::set_logger(&CountKeptLogs).unwrap();
             log::set_max_level(log::LevelFilter::Warn);
         });
         KEPT_LOGS.set(0);
-        let warnings = image_warnings(draw);
-        (warnings, KEPT_LOGS.get())
+        let result = run();
+        (result, KEPT_LOGS.get())
+    }
+
+    /// The image warnings of `draw`, and how many times it logged that an image keeps its
+    /// resolution.
+    fn warnings_and_kept_logs(draw: impl FnOnce(&mut Renderer)) -> (usize, usize) {
+        with_kept_logs(|| image_warnings(draw))
     }
 
     /// Where [`tall`] is stretched across so far that its resampled size is past the pixel limit.
@@ -3790,6 +4212,28 @@ mod skipped_image_tests {
     /// A one-column image that is drawn at its own size when it is placed by [`STRETCHED`].
     fn tall() -> ImageData {
         ImageData::Luma(luma(vec![0; 16_400], 1, 16_400))
+    }
+
+    /// One pixel of four bytes and a mask of eight, with room for both and for one byte less.
+    #[test]
+    fn the_alpha_mask_of_a_kept_image_counts_toward_the_limit() {
+        use super::{ErasedImage, ImageQuality, KEPT_IMAGE_BYTES, Mask, Pixmap, PreparedImage};
+
+        for (most, expected) in [(12, (true, 12)), (11, (false, 0))] {
+            let mut prepared = PreparedImage {
+                pixels: Arc::new(Pixmap::new(1, 1)),
+                quality: ImageQuality::Low,
+                transform: Affine::IDENTITY,
+                mask: Some(Mask::from_parts(vec![255; 8], 4, 2)),
+                kept: false,
+            };
+            let before = KEPT_IMAGE_BYTES.replace(most);
+            warnings_and_kept_logs(|r| {
+                let (outcome, bytes) = r.image_outcome(Some(&mut prepared));
+                assert_eq!((matches!(outcome, ErasedImage::Cleared(Some(_))), bytes), expected, "{most} bytes");
+            });
+            KEPT_IMAGE_BYTES.set(before);
+        }
     }
 
     #[test]
@@ -3809,6 +4253,35 @@ mod skipped_image_tests {
             r.draw_image(tall(), None);
         });
         assert_eq!(shrunk, (0, 0));
+
+        // An erase pass prepares an image too, and the draw prepares it again if its pixels were
+        // not kept.
+        let prepared_twice = warnings_and_kept_logs(|r| {
+            assert!(r.prepare_image(tall(), None, STRETCHED).is_some());
+            let image = r.prepare_image(tall(), None, STRETCHED).unwrap();
+            r.draw_prepared_image(image);
+        });
+        assert_eq!(prepared_twice, (0, 1));
+    }
+
+    /// The mask is drawn when the image is prepared, and logged when the image is drawn.
+    #[test]
+    fn a_kept_resolution_of_an_alpha_mask_is_logged_when_its_image_is_drawn() {
+        let masked = |refused| {
+            REFUSED_IMAGE_BUFFER.set(refused);
+            warnings_and_kept_logs(|r| {
+                let mask = luma(vec![255; 16_400], 1, 16_400);
+                let transform = Affine::scale_non_uniform(40_000.0, 8_200.0);
+                let image = r.prepare_image_with_alpha_mask(ImageData::Luma(luma(vec![0], 1, 1)), mask, transform);
+                assert_eq!(KEPT_LOGS.get(), 0, "not drawn yet");
+                if let Some(image) = image {
+                    r.draw_prepared_image(image);
+                }
+            })
+        };
+        assert_eq!(masked(None), (0, 1));
+        assert_eq!(masked(Some(2)), (1, 0), "the buffer of the image, after two for its mask");
+        assert_eq!(REFUSED_IMAGE_BUFFER.replace(None), None);
     }
 
     #[test]
@@ -3819,8 +4292,18 @@ mod skipped_image_tests {
         let small = || ImageData::Luma(luma(vec![0], 1, 1));
         let alpha = image_warnings(|r| r.draw_image(small(), Some(over_the_limit())));
         assert_eq!(alpha, 1, "its alpha");
-        let staging = image_warnings(|r| r.draw_image_with_alpha_mask(small(), over_the_limit()));
+        let staging = image_warnings(|r| {
+            assert!(r.prepare_image_with_alpha_mask(small(), over_the_limit(), Affine::IDENTITY).is_none());
+        });
         assert_eq!(staging, 1, "the staging image of its alpha mask");
+        // Within the pixel limit, but wider than a pixmap when it is drawn above its resolution.
+        let wide = u32::from(u16::MAX) + 1;
+        let enlarged = Affine::scale_non_uniform(f64::from(wide) * 1.5, 1.0);
+        let staging = image_warnings(|r| {
+            let alpha = luma(vec![255; wide as usize], wide, 1);
+            assert!(r.prepare_image_with_alpha_mask(small(), alpha, enlarged).is_none());
+        });
+        assert_eq!(staging, 1, "an alpha mask that does not fit a pixmap");
 
         let stencil =
             image_warnings(|r| assert_eq!(r.stencil_ink(&over_the_limit(), [1, 2, 3], &Affine::IDENTITY, false), None));
@@ -3891,7 +4374,10 @@ mod skipped_image_tests {
     /// The image is too wide as well, but is not looked at once its mask is refused.
     #[test]
     fn an_image_whose_alpha_mask_will_be_skipped_is_skipped_with_it() {
-        let warnings = image_warnings(|r| r.draw_image_with_alpha_mask(ImageData::Luma(too_wide()), too_wide()));
+        let warnings = image_warnings(|r| {
+            let image = ImageData::Luma(too_wide());
+            assert!(r.prepare_image_with_alpha_mask(image, too_wide(), Affine::IDENTITY).is_none());
+        });
         assert_eq!(warnings, 1);
     }
 
