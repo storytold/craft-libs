@@ -1052,6 +1052,9 @@ fn the_font_list_shows_and_says_each_familys_type() {
         shapes.iter().any(|shape| matches!(shape, Shape::Mesh(_)) && row.contains_rect(shape.visual_bounding_rect()))
     };
     assert_eq!(["Still", "Unknown", "Sliding", "Served"].map(icon), [true, false, true, true], "only a family with a type shows an icon");
+    let untyped = fx.by_label("Unknown").expect("the row");
+    fx.click(&untyped).settle();
+    assert_eq!(says(&fx, "Font"), "Set font family", "a family without a type leaves the closed list its description");
 }
 
 /// Offers its categories in groups, one of them empty, in place of the shared list.

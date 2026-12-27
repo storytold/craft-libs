@@ -1085,10 +1085,12 @@ impl<'a> GlyphsPanel<'a> {
                             }
                         })
                         .collect();
-                    // The closed list shows the family's icon too, so it says the type as its row does.
+                    // The closed list shows the family's icon too, so it says the type as its row does. A family
+                    // without a type keeps the tooltip as its description.
                     let type_name = |family: &String| {
-                        let at = families.iter().position(|name| name == family)?;
-                        family_types.get(at).copied().flatten().map(|font_type| font_type.name(&words).clone())
+                        let at = families.iter().position(|name| name == family);
+                        let font_type = at.and_then(|at| family_types.get(at).copied().flatten());
+                        Some(font_type.map_or(&words.set_font, |font_type| font_type.name(&words)).clone())
                     };
                     let picker = Select::new(words.font.clone(), Bind::bound(&mut face_family), &entries)
                         .id(picker_ids.with("font"))
