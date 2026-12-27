@@ -8,10 +8,50 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - A focused window shown inside a deferred window's pass is listed in front of a window raised over it as soon as the
   user moves or resizes it. A move right after the raise left it listed behind.
-- A size or corner that the app sent a window still counts as the app's when it arrives up to half a second after the
-  user began to drag or resize the window. A window raised in between stays in front.
+- A size that the app sent a window still counts as the app's when it arrives up to half a second after the user began to
+  move the window without resizing it. So does a corner after the user began to resize the window from an edge that
+  leaves its corner in place. A window raised in between stays in front.
+- A size limit sent while an earlier size is on its way also counts as the app's when it resizes the window from the size
+  it has.
 - An app that sends a window the same place in every frame no longer keeps a size it sent before on its way, so a
   resize by the user to that size puts the window in front. Apps change nothing.
+
+### craft-metafile: CGM text is drawn for orientation vectors of any length in any extent
+
+- `parse_cgm` draws text whose CHARACTER ORIENTATION vectors have a length in points that is too large or too small for
+  a number. The text was dropped and counted as damaged, though its width was in range.
+- Text whose characters have a width that rounds to 0 is dropped and counted in `damaged_elements`, as text wider than
+  the largest number is. It was kept with a transform that drew nothing.
+
+### craft-material-nodes: function graphs of procedural materials
+
+- New crate that compiles and evaluates the function graphs of a `craft-material-document` material on the CPU, and
+  samples and resizes the images they read. Moved from MaterialCraft with its tests.
+
+### craft-pathops: filled areas past the edge limit are given up sooner
+
+- Shape Builder and Divide check the edge limit of the filled areas right after the sweep. They gathered the points of
+  all the pieces first, only to drop them. Results are the same.
+
+### craft-cdr: a warning for columns in text of version 16 and later
+
+- Paragraph text of version 16 and later whose frame has several columns or a vertical alignment gives
+  `Warning::UnsupportedObjects`. It opened as one column from the top without a warning, and still opens that way.
+- New `synth::txsm16_framed` writes a test drawing's text with the members of the frame's own style.
+
+### craft-material-document: a shared model for procedural materials
+
+- New crate with the packages, graphs, nodes, connections, exposed inputs and typed parameters of a procedural material,
+  moved from MaterialCraft with its tests. It reads no files and evaluates no graphs.
+
+### craft-sbs: read compiled packages
+
+- `sbsar::Package::read` opens a compiled SBS package (`.sbsar`) and gives its graphs with their labels, categories,
+  keywords, icons, inputs, outputs and presets. It also gives the bytes of every file in the archive, the compiled graphs
+  included. It does not evaluate them.
+- `sbsar::Limits` bounds the file size, the number of files, the unpacked size, the expansion and the size of the XML
+  description. An encrypted or oversized archive gives an error, and so does damage that breaks a checksum or the
+  structure of the archive. Changed bytes in a stored block without a checksum are not detected.
 
 ### craft-cdr: fonts by script in text of versions 7 to 15
 
@@ -20,6 +60,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Latin ones, without a warning. What is set on the characters themselves applies as before. A letter stored as one byte
   keeps the Latin font when the other font is of another character set.
 - New `synth::stlt_scripts` writes a test drawing's style table with a font for each script.
+
+### craft-ui-contract: Tab still enters a text-field flyout after a press that moved no focus
+
+- When a press and a request to focus the flyout's icon come in the same pass, the focus stays on the icon, and the next
+  Tab goes into the flyout. It went to the next panel's icon.
+
+### craft-cdr: text in several columns of versions 7 to 15
+
+- Paragraph text of versions 7 to 15 in several columns opens as one column from the top of its frame, with
+  `Warning::UnsupportedObjects`. It was left out with `Warning::Damaged`.
+- New `synth::txsm_columns` writes a test drawing's text with the columns of its frame.
 
 ### craft-image-codecs: a PNG is written when no worker thread can start
 
