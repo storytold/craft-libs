@@ -176,6 +176,8 @@ struct BlendRead {
     numbers: HashMap<*const Chunk, Option<u32>>,
     /// The decoded settings, by linked group.
     settings: HashMap<*const Chunk, Option<LinkedSettings>>,
+    /// The matrices of shadow casters, by object chunk.
+    caster_matrices: HashMap<*const Chunk, Option<Matrix>>,
     /// Path points and blend metadata lookups in clips, counted apart from the drawing.
     path_budget: Budget,
     /// Shadow lookups in clips after reading the settings.
@@ -196,6 +198,7 @@ impl BlendRead {
             paths: HashMap::new(),
             numbers: HashMap::new(),
             settings: HashMap::new(),
+            caster_matrices: HashMap::new(),
             path_budget: Budget::new(limits),
             shadow_budget: Budget::new(limits),
         }
@@ -1037,7 +1040,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let mut opened = false;
         if let Some(linked) = &done.linked {
             if done.objects.is_empty() && self.dropped == linked.dropped && guides.len() == done.guides_from {
-                opened = self.blends.effects && self.shadow(parent, done.flags).is_some();
+                opened = self.blends.effects && self.shadow(parent, done.flags, linked.matrix).is_some();
                 opened = opened || self.blends.enabled && self.open_blend(parent, done.flags).is_some();
                 if !opened {
                     self.leave_out_linked();
@@ -1099,7 +1102,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// Adds the drop shadow that the linked group just read describes to the last object in `frame`
     /// (R116). `None` for another group, for a shadow whose settings are not read, and for one of an
     /// object that is not the last one or that linked groups with a matrix place.
-    fn shadow(&mut self, frame: &mut Frame<'b>, flags: Flags) -> Option<()> {
+    fn shadow(&mut self, frame: &mut Frame<'b>, flags: Flags, group_matrix: Matrix) -> Option<()> {
         let list = frame.chunks.get(frame.next.checked_sub(1)?)?;
         let caster = frame.last?;
         let object = frame.objects.len().checked_sub(1)?;
@@ -1120,8 +1123,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
         if !(offset.x.is_finite() && offset.y.is_finite()) {
             return None;
         }
-        // How a shadow fades as it falls away is not read.
-        if s.perspective.is_some() {
+        let [a, b, c, d, _, _] = group_matrix.0;
+        // The reader leaves out the perspective fade and changes to a flat shadow's shape.
+        if s.perspective.is_some() || [a, b, c, d] != [1.0, 0.0, 0.0, 1.0] {
             push(self.warn, Warning::UnsupportedObjects);
         }
         let shadow = DropShadow {
@@ -1155,10 +1159,16 @@ impl<'a, 'b> Ctx<'a, 'b> {
             None if !whole => push(self.warn, Warning::UnsupportedObjects),
             None => {}
         }
-        match self.blend_chunk(caster, Own::Trfd.ids(), true)? {
-            Some(c) => records::trfd(self.ix.data(c), &self.p),
-            None => Some(Matrix::IDENTITY),
+        let key = std::ptr::from_ref(caster);
+        if let Some(&matrix) = self.blends.caster_matrices.get(&key) {
+            return matrix;
         }
+        let matrix = self.blend_chunk(caster, Own::Trfd.ids(), true).and_then(|c| match c {
+            Some(c) => self.trfd(c),
+            None => Some(Matrix::IDENTITY),
+        });
+        self.blends.caster_matrices.insert(key, matrix);
+        matrix
     }
 
     fn shadow_settings(&mut self, list: &'b Chunk) -> Option<shadows::Settings> {
@@ -1171,10 +1181,10 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// Starts a blend at the last object in `frame` if the linked group just read describes one
     /// (R113). The blend waits for its second object.
     fn open_blend(&mut self, frame: &mut Frame<'b>, flags: Flags) -> Option<()> {
-        self.drop_blend(frame);
         let list = frame.chunks.get(frame.next.checked_sub(1)?)?;
         let first = frame.last?;
         let (mut steps, whole) = self.blend_settings(list)?;
+        self.drop_blend(frame);
         steps.flags = flags;
         // Without an entry in the link table, its objects are the ones just before and after it.
         let links = self.links()?;

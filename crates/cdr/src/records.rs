@@ -427,9 +427,9 @@ fn pattern(r: &mut Rd, p: &Profile, warn: &mut Vec<Warning>) -> Option<TileFill>
 /// one with the tile, 17 bytes and the id, or in some files holds these itself.
 fn image_tiles(r: &mut Rd, p: &Profile, warn: &mut Vec<Warning>) -> Option<TileFill> {
     let (mut r, after) = if p.tagged {
-        let outer = tagged_body(r)?.0;
-        // Too short to hold a record with a tile.
-        let held = if outer.len() == BITMAP_LEN { outer } else { tagged_body(&mut Rd::new(outer))?.0 };
+        let (outer, complete) = tagged_body(r)?;
+        // A complete 36-byte body holds the tile directly.
+        let held = if complete && outer.len() == BITMAP_LEN { outer } else { tagged_body(&mut Rd::new(outer))?.0 };
         (Rd::new(held), 17)
     } else {
         r.skip(2 + 4)?;

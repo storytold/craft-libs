@@ -109,12 +109,13 @@ a blend inside a linked group also gives this warning. A blend whose steps are r
 from the linked group count. Both writers take the drawing and write its objects.
 
 `read_with_effects` gives what `read_with_blends` does, the live drop shadows, and the pictures that
-grade the transparency of shapes. The other two functions count each shadow in
-`left_out.linked_groups` with the unsupported-objects warning, and return a shape whose transparency a
-picture grades opaque with the lenses warning. Use `DropShadow::caster` to find the object of a shadow
-in the drawing. A shadow is still left out, counted and with the warning when its kind, layout or
-opacity is not one the reader knows, when its object was left out, when the link table names another
-object than the one before it, and in a linked group with a matrix. How a shadow that falls away
+grade the transparency of shapes. These pictures count toward `Limits::tile_bytes`, as fills do.
+The other two functions count each shadow in `left_out.linked_groups` with the unsupported-objects
+warning, and return a shape whose transparency a picture grades opaque with the lenses warning.
+Use `DropShadow::caster` to find the object of a shadow in the drawing. A shadow is still left out,
+counted and with the warning when its kind, layout or opacity is not one the reader knows, when its
+object was left out, when the link table names another object than the one before it, and in a
+linked group with a matrix. How a shadow that falls away
 fades, and a merge mode without a blend mode, give the same warning. The feather is the number the file
 stores, whose unit the file does not name.
 

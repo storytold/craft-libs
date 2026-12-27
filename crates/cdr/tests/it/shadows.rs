@@ -8,7 +8,7 @@ use craft_cdr::{Limits, Warning, WriteError, read, read_with_blends, read_with_e
 
 /// A file with the fills `fills`, the bitmaps `pictures`, the link table `links` and `objects` on
 /// its page.
-fn file(version: u16, fills: Vec<Vec<u8>>, pictures: Vec<Node>, links: &[[u32; 3]], objects: Vec<Node>) -> Vec<u8> {
+fn file<const N: usize>(version: u16, fills: Vec<Vec<u8>>, pictures: Vec<Node>, links: &[[u32; N]], objects: Vec<Node>) -> Vec<u8> {
     let v = V(version);
     let fills = std::iter::once(v.fill(1, &synth::color(5, [0, 0, 255, 0]))).chain(fills).map(|f| chunk(b"fild", f)).collect();
     let mut doc = vec![synth::mcfg(v, 612.0, 792.0), list(b"filt", fills), list(b"bmpt", pictures)];
@@ -161,6 +161,22 @@ fn a_shadow_that_a_linked_groups_matrix_moves_is_left_out() {
     assert_eq!((d.shadows.len(), d.drawing.left_out.linked_groups), (0, 1));
 }
 
+#[test]
+fn a_flat_shadow_warns_when_its_group_scales_it() {
+    let v = V(1500);
+    let settings = ShadowSettings::flat(1300, [6.0, 3.0]);
+    for (scale, warnings) in [(0.5, vec![Warning::UnsupportedObjects]), (1.0, vec![])] {
+        let own = vec![
+            chunk(b"loda", v.loda(23, &[(3000, settings.record())])),
+            list(b"trfl", vec![chunk(b"trfd", v.trfd(&[[scale, 0.0, 0.0, scale, 9.0, 4.0]]))]),
+        ];
+        let shadow = list(b"lnkg", vec![list(b"lgob", own)]);
+        let d = with_effects(1500, &[], vec![square(v, 1, 10.0, PLAIN), shadow]);
+        near(only(&d).offset, [6.0, 3.0]);
+        assert_eq!((d.drawing.warnings, d.drawing.left_out), (warnings, LeftOut::default()));
+    }
+}
+
 /// A shadow in a group is found through it, and a shadow between the objects of a blend leaves the
 /// blend whole.
 #[test]
@@ -183,6 +199,24 @@ fn shadows_are_found_in_groups_and_beside_blends() {
     let [chain] = d.blends.as_slice() else { panic!("{:?}", d.blends) };
     assert_eq!(chain.objects(&d.drawing).unwrap().iter().map(width).collect::<Vec<_>>(), [30, 40]);
     assert_eq!(d.drawing.left_out, LeftOut::default());
+}
+
+#[test]
+fn a_linked_blend_reads_across_a_shadow_left_out() {
+    let v = V(1500);
+    let settings = ShadowSettings { kind: 5, ..ShadowSettings::flat(1300, [6.0, 3.0]) };
+    let blend = synth::blend(v, 9, &[(3000, BlendSettings::even(4).record())]);
+    let objects = vec![square(v, 1, 10.0, PLAIN), blend, synth::drop_shadow(v, 7, settings.record()), square(v, 2, 20.0, PLAIN)];
+    let linked = file(1500, vec![], vec![], &[[0x10, 9, 1, 2]], objects.clone());
+    let d = read_with_effects(&linked, Limits::default()).unwrap();
+    assert!(d.shadows.is_empty());
+    let [chain] = d.blends.as_slice() else { panic!("{:?}", d.blends) };
+    assert_eq!(chain.objects(&d.drawing).unwrap().iter().map(width).collect::<Vec<_>>(), [10, 20]);
+    assert_eq!(d.drawing.left_out.linked_groups, 1);
+
+    let d = with_effects(1500, &[], objects);
+    assert!(d.blends.is_empty());
+    assert_eq!(d.drawing.left_out.linked_groups, 2);
 }
 
 #[test]
@@ -228,7 +262,7 @@ fn shaded(version: u16, pictures: Vec<Node>, transparency: (u32, Vec<u8>)) -> Ve
     let v = V(version);
     let args = [(20, 1u32.to_le_bytes().to_vec()), (30, v.rect(20.0, 10.0, 0.0)), transparency];
     let rect = synth::object(v, 1, &args, Some([0.5, 0.0, 0.0, 0.5, 100.0, 50.0]));
-    file(version, vec![v.bitmap_fill(2, TILE), v.tiles(3, TILE, None)], pictures, &[], vec![rect])
+    file::<3>(version, vec![v.bitmap_fill(2, TILE), v.tiles(3, TILE, None)], pictures, &[], vec![rect])
 }
 
 fn only_shape(d: &craft_cdr::Drawing) -> &Shape {
@@ -250,11 +284,15 @@ fn a_picture_grades_the_transparency_of_a_shape() {
         assert_eq!((raster.width, raster.height, &raster.pixels), (2, 1, &Pixels::Gray(vec![0, 255])), "{version}");
         assert_eq!((*black, *white, s.opacity, s.blend), (0.0, 0.5, 1.0, Blend::Multiply), "{version}");
         let Geometry::Rect { w, h, .. } = s.geometry else { panic!("{s:?}") };
-        let corner = matrix.apply(Pt { x: 2.0, y: 0.0 });
-        assert!(
-            (corner.x - matrix.apply(Pt { x: 0.0, y: 0.0 }).x - w).abs() < 0.01 && (matrix.0[3].abs() - h.abs()).abs() < 0.01,
-            "{version}: {matrix:?}"
-        );
+        let near = |p: Pt, x: f64, y: f64| {
+            assert!((p.x - x).abs() < 0.01 && (p.y - y).abs() < 0.01, "{version}: {p:?} is not ({x}, {y})");
+        };
+        let top_left = matrix.apply(Pt { x: 0.0, y: 0.0 });
+        let bottom_right = matrix.apply(Pt { x: f64::from(raster.width), y: f64::from(raster.height) });
+        near(top_left, 0.0, h);
+        near(bottom_right, w, 0.0);
+        near(s.matrix.apply(top_left), 100.0, 55.0);
+        near(s.matrix.apply(bottom_right), 110.0, 50.0);
         for d in [read(&bytes, Limits::default()).unwrap(), read_with_blends(&bytes, Limits::default()).unwrap().drawing] {
             let s = only_shape(&d);
             assert_eq!(
@@ -295,7 +333,7 @@ fn a_transparency_whose_picture_is_not_read_is_named() {
 /// The writers name the picture as something they do not write.
 #[test]
 fn the_writers_do_not_drop_a_picture_transparency_in_silence() {
-    let bytes = shaded(1600, vec![gray(V(1600))], synth::picture_transparency(50.0, 100.0, 9, 2));
+    let bytes = shaded(1600, vec![gray(V(1600))], synth::picture_transparency(50.0, 100.0, 0, 2));
     let d = read_with_effects(&bytes, Limits::default()).unwrap().drawing;
     assert_eq!(write(&d, Limits::default()), Err(WriteError::Unwritable("graded transparency")));
     assert!(write_cmx(&d, Limits::default()).unwrap().left_out);
@@ -306,12 +344,27 @@ fn the_writers_do_not_drop_a_picture_transparency_in_silence() {
 fn a_color_bitmap_fill_whose_record_holds_the_tile_reads_as_tiles() {
     let v = V(1600);
     let rect = synth::object(v, 1, &[(20, 2u32.to_le_bytes().to_vec()), (30, v.rect(20.0, 10.0, 0.0))], None);
-    let d = read(&file(1600, vec![v.bitmap_fill(2, TILE)], vec![gray(v)], &[], vec![rect]), Limits::default()).unwrap();
+    let d = read(&file::<3>(1600, vec![v.bitmap_fill(2, TILE)], vec![gray(v)], &[], vec![rect]), Limits::default()).unwrap();
     assert!(d.warnings.is_empty(), "{:?}", d.warnings);
     assert_eq!(only_shape(&d).tiles.as_ref().unwrap().raster.pixels, Pixels::Gray(vec![0, 255]));
-    // A tile whose width is the tag of a record is no record.
-    let narrow = Tile { size: [1300, 1300], ..TILE };
+    // The tile's width and height also look like the header of a complete record.
+    let narrow = Tile { size: [1300, 20], ..TILE };
     let rect = synth::object(v, 1, &[(20, 2u32.to_le_bytes().to_vec()), (30, v.rect(20.0, 10.0, 0.0))], None);
-    let d = read(&file(1600, vec![v.bitmap_fill(2, narrow)], vec![gray(v)], &[], vec![rect]), Limits::default()).unwrap();
+    let d = read(&file::<3>(1600, vec![v.bitmap_fill(2, narrow)], vec![gray(v)], &[], vec![rect]), Limits::default()).unwrap();
     assert!(only_shape(&d).tiles.is_some());
+}
+
+#[test]
+fn a_direct_bitmap_record_with_an_overlong_length_is_damaged() {
+    let v = V(1600);
+    let mut fill = v.bitmap_fill(2, TILE);
+    let tile_length_at = 4 + 8 + 2 + 8 + 16 + 4;
+    fill.truncate(tile_length_at + 4 + 36);
+    let outer_length = (fill.len() - 12) as u32;
+    fill[8..12].copy_from_slice(&outer_length.to_le_bytes());
+    fill[tile_length_at..tile_length_at + 4].copy_from_slice(&37u32.to_le_bytes());
+    let rect = synth::object(v, 1, &[(20, 2u32.to_le_bytes().to_vec()), (30, v.rect(20.0, 10.0, 0.0))], None);
+    let d = read(&file::<3>(1600, vec![fill], vec![gray(v)], &[], vec![rect]), Limits::default()).unwrap();
+    assert_eq!(d.warnings, [Warning::Damaged]);
+    assert!(only_shape(&d).tiles.is_none());
 }

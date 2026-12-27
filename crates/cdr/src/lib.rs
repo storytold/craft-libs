@@ -120,9 +120,9 @@ pub fn read_with_blends(bytes: &[u8], limits: Limits) -> Result<Blended, Error> 
     read_drawing(bytes, limits, Extent::Blends)
 }
 
-/// Read a drawing, its blend chains and its live drop shadows within `limits`. A shape whose
-/// transparency a picture grades, as the picture of a drop shadow has, gives it as
-/// [`model::Shape::opacity_picture`]. [`read`] and [`read_with_blends`] count the shadows in
+/// Read a drawing, its blend chains and its live drop shadows within `limits`. A shape can have
+/// transparency that a picture grades, as a drop shadow turned into art has. The reader gives the
+/// picture as [`model::Shape::opacity_picture`]. [`read`] and [`read_with_blends`] count the shadows in
 /// [`model::LeftOut::linked_groups`] and return such a shape opaque, both with a warning. An app that
 /// calls this function shows the shadows and the pictures itself, or reports them. Versions 1 and 2
 /// return no blends and no shadows.

@@ -595,7 +595,8 @@ impl DropShadow {
     }
 }
 
-/// How a shadow falls away from its object. How it fades on the way is not read.
+/// How a shadow falls away from its object, in the object's own space before its matrix.
+/// [`DropShadow::offset`] is in the drawing's space. The reader leaves out the fade.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShadowPerspective {
     /// The edge of the object that the shadow starts from.
