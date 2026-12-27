@@ -1,5 +1,6 @@
 //! `thread/spawn`: threads whose start panics when the system has none to give.
 
+mod macros;
 mod names;
 
 use std::rc::Rc;
@@ -10,7 +11,8 @@ use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 use syn::{Attribute, Block, Expr, ExprCall, ExprClosure, ExprMethodCall, Item, Macro, Pat, Signature, Stmt, Token, Type};
 
-use self::names::{Frame, Space, has_cfg, is_thread_item, segments};
+use self::macros::Redefined;
+use self::names::{Frame, Space, has_cfg, hides_local, is_thread_item, plain, segments};
 use super::{THREAD_SPAWN, finding, is_test_fn, peel};
 use crate::report::Finding;
 use crate::rules::is_test_support_attr;
@@ -22,7 +24,7 @@ pub(super) fn check(tree: &syn::File, crate_root: bool) -> Vec<Finding> {
         return Vec::new();
     }
     let file = Rc::new(Frame::of_file(tree));
-    let mut calls = Calls { frames: vec![file], crate_root, locals: Vec::new(), findings: Vec::new() };
+    let mut calls = Calls { frames: vec![file], crate_root, redefined: Redefined::of_file(tree), locals: Vec::new(), findings: Vec::new() };
     calls.visit_file(tree);
     calls.findings
 }
@@ -37,6 +39,7 @@ struct Calls {
     frames: Vec<Rc<Frame>>,
     /// Whether `crate::` names the items of this file.
     crate_root: bool,
+    redefined: Redefined,
     /// The locals in reach, the innermost last.
     locals: Vec<Local>,
     findings: Vec<Finding>,
@@ -44,6 +47,8 @@ struct Calls {
 
 struct Local {
     name: String,
+    /// How many frames were around the walk when it was bound. It hides their names, and a frame opened later can hide it.
+    frames: usize,
     /// Whether it is a scope of `std::thread::scope`.
     scope: bool,
     /// Whether a `cfg` decides if it is there. Without it the name can stand for one from further out.
@@ -53,6 +58,8 @@ struct Local {
 /// The locals that a pattern binds.
 struct Bound {
     locals: Vec<Local>,
+    /// How many frames are around the pattern.
+    frames: usize,
     /// Whether a `cfg` decides if the part of the pattern being read is there.
     conditional: bool,
 }
@@ -68,7 +75,7 @@ impl<'ast> Visit<'ast> for Bound {
     }
 
     fn visit_pat_ident(&mut self, p: &'ast syn::PatIdent) {
-        self.locals.push(Local { name: p.ident.to_string(), scope: false, conditional: self.conditional });
+        self.locals.push(Local { name: plain(&p.ident), frames: self.frames, scope: false, conditional: self.conditional });
         visit::visit_pat_ident(self, p);
     }
 }
@@ -76,8 +83,11 @@ impl<'ast> Visit<'ast> for Bound {
 impl Calls {
     /// Whether a path names the item `name` of `std::thread`.
     fn is(&self, path: &[String], space: Space, name: &str) -> bool {
-        let local = space == Space::Values && matches!(path, [only] if self.locals_named(only).any(|local| !local.conditional));
-        !local && is_thread_item(&self.frames, self.crate_root, path, space, name)
+        let hidden = match path {
+            [only] if space == Space::Values => self.locals_named(only).find(|local| !local.conditional).map_or(0, |local| local.frames),
+            _ => 0,
+        };
+        is_thread_item(&self.frames, hidden, self.crate_root, path, space, name)
     }
 
     /// Runs a walk inside a module, a block or a list of type parameters.
@@ -111,12 +121,13 @@ impl Calls {
             return;
         }
         let conditional = has_cfg(attrs);
+        let frames = self.frames.len();
         let scope = scope || matches!(pat, Pat::Type(typed) if self.is_scope_type(&typed.ty));
         if let Some(name) = bound_name(pat) {
-            self.locals.push(Local { name, scope, conditional });
+            self.locals.push(Local { name: plain(&name), frames, scope, conditional });
             return;
         }
-        let mut bound = Bound { locals: Vec::new(), conditional };
+        let mut bound = Bound { locals: Vec::new(), frames, conditional };
         bound.visit_pat(pat);
         self.locals.append(&mut bound.locals);
     }
@@ -130,22 +141,23 @@ impl Calls {
     }
 
     fn is_scope(&self, e: &Expr) -> bool {
-        matches!(peel(e), Expr::Path(p) if p.path.get_ident().is_some_and(|name| self.locals_named(&name.to_string()).any(|local| local.scope)))
+        let Expr::Path(path) = peel(e) else { return false };
+        let Some(name) = path.path.get_ident().map(plain) else { return false };
+        self.locals_named(&name).any(|local| local.scope && !hides_local(&self.frames, local.frames, self.crate_root, &name))
     }
 
     fn function(&mut self, sig: &Signature, block: &Block) {
-        // A function does not see the locals of the one around it.
-        let outer = std::mem::take(&mut self.locals);
-        self.within(Frame::of_generics(&sig.generics), |calls| {
-            for input in &sig.inputs {
-                if let syn::FnArg::Typed(input) = input {
-                    let scope = calls.is_scope_type(&input.ty);
-                    calls.bind(&input.pat, &input.attrs, scope);
+        self.nested(|calls| {
+            calls.within(Frame::of_generics(&sig.generics), |calls| {
+                for input in &sig.inputs {
+                    if let syn::FnArg::Typed(input) = input {
+                        let scope = calls.is_scope_type(&input.ty);
+                        calls.bind(&input.pat, &input.attrs, scope);
+                    }
                 }
-            }
-            calls.visit_block(block);
+                calls.visit_block(block);
+            });
         });
-        self.locals = outer;
     }
 
     /// Reads a closure whose parameter is a scope when `scope` or its type says so.
@@ -171,7 +183,10 @@ impl Calls {
 impl<'ast> Visit<'ast> for Calls {
     fn visit_item(&mut self, item: &'ast Item) {
         if !for_tests(item_attrs(item)) {
+            // An item does not see the locals of the function around it.
+            let outer = std::mem::take(&mut self.locals);
             visit::visit_item(self, item);
+            self.locals = outer;
         }
     }
 
@@ -288,7 +303,7 @@ impl<'ast> Visit<'ast> for Calls {
     }
 
     fn visit_expr_method_call(&mut self, e: &'ast ExprMethodCall) {
-        if e.method == "spawn" && self.is_scope(&e.receiver) {
+        if plain(&e.method) == "spawn" && self.is_scope(&e.receiver) {
             self.found("Scope::spawn", "spawn_scoped(scope, ..)", e.span());
         }
         visit::visit_expr_method_call(self, e);
@@ -301,8 +316,8 @@ impl<'ast> Visit<'ast> for Calls {
             self.found("std::thread::spawn", "spawn(..)", e.span());
         }
         let of_scope = match (&e.qself, path.as_slice()) {
-            // `<Scope<'_, '_>>::spawn`
-            (Some(owner), [name]) => name == "spawn" && self.is_scope_type(&owner.ty),
+            // `<Scope<'_, '_>>::spawn`. The path after the type starts with `::`.
+            (Some(owner), [root, name]) => root.is_empty() && name == "spawn" && self.is_scope_type(&owner.ty),
             (None, [owner @ .., name]) => name == "spawn" && self.is(owner, Space::Types, "Scope"),
             _ => false,
         };
@@ -313,12 +328,11 @@ impl<'ast> Visit<'ast> for Calls {
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {
-        let named = |names: &[&str]| mac.path.segments.last().is_some_and(|segment| names.iter().any(|name| segment.ident == name));
-        // These give their arguments as text or tokens and run nothing.
-        if named(&["stringify", "quote", "quote_spanned"]) {
+        if self.redefined.quotes(&self.frames, self.crate_root, &mac.path) {
             return;
         }
-        if named(&["matches", "assert_matches", "debug_assert_matches"])
+        let name = mac.path.segments.last().map(|segment| plain(&segment.ident)).unwrap_or_default();
+        if matches!(name.as_str(), "matches" | "assert_matches" | "debug_assert_matches")
             && let Ok((value, pattern, guard, message)) = mac.parse_body_with(matching)
         {
             Calls::visit_expr(self, &value);

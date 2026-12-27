@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::slice::from_ref;
 
 use proc_macro2::LineColumn;
-use syn::{Attribute, Fields, ForeignItem, GenericParam, Generics, Ident, Item, ItemStruct, Visibility};
+use syn::{Attribute, Fields, ForeignItem, GenericParam, Generics, Ident, Item, ItemStruct, ItemUse, Visibility};
 
 use super::for_tests;
 use crate::rules::flatten_use;
@@ -65,10 +65,24 @@ pub(super) struct Frame {
     module: Option<LineColumn>,
 }
 
+/// A name without the `r#` of a raw identifier: `r#spawn` and `spawn` are the same name.
+pub(super) fn plain(name: &impl ToString) -> String {
+    let name = name.to_string();
+    name.strip_prefix("r#").map(str::to_owned).unwrap_or(name)
+}
+
 /// The segments of a path. The first one is empty when the path starts with `::`.
 pub(super) fn segments(path: &syn::Path) -> Vec<String> {
     let root = path.leading_colon.map(|_| String::new());
-    root.into_iter().chain(path.segments.iter().map(|segment| segment.ident.to_string())).collect()
+    root.into_iter().chain(path.segments.iter().map(|segment| plain(&segment.ident))).collect()
+}
+
+/// What a `use` item imports: each name with its path as written, or `None` and the path of a glob import.
+pub(super) fn imports(item: &ItemUse) -> Vec<(Option<String>, Vec<String>)> {
+    let mut found = Vec::new();
+    let mut root: Vec<String> = item.leading_colon.iter().map(|_| String::new()).collect();
+    flatten_use(&mut root, &item.tree, &mut found);
+    found.into_iter().map(|(name, path)| (name.as_ref().map(plain), path.iter().map(plain).collect())).collect()
 }
 
 pub(super) fn has_cfg(attrs: &[Attribute]) -> bool {
@@ -141,12 +155,12 @@ impl Frame {
         match item {
             Item::Mod(i) => {
                 let meaning = if i.content.is_some() { Meaning::Module(Rc::new(Self::of_module(i))) } else { Meaning::Own };
-                self.insert(Space::Types, i.ident.to_string(), Named { meaning, conditional, vis: vec![i.vis.clone()] });
+                self.insert(Space::Types, plain(&i.ident), Named { meaning, conditional, vis: vec![i.vis.clone()] });
             }
             Item::ExternCrate(i) => {
                 let name = i.rename.as_ref().map_or(&i.ident, |(_, name)| name);
-                let path = if i.ident == "self" { vec!["crate".to_owned()] } else { vec![String::new(), i.ident.to_string()] };
-                self.import(&name.to_string(), &path, conditional, &i.vis);
+                let path = if i.ident == "self" { vec!["crate".to_owned()] } else { vec![String::new(), plain(&i.ident)] };
+                self.import(&plain(name), &path, conditional, &i.vis);
             }
             Item::ForeignMod(i) => {
                 for item in &i.items {
@@ -162,10 +176,7 @@ impl Frame {
                 }
             }
             Item::Use(i) => {
-                let mut found = Vec::new();
-                let mut root: Vec<String> = i.leading_colon.iter().map(|_| String::new()).collect();
-                flatten_use(&mut root, &i.tree, &mut found);
-                for (local, path) in found {
+                for (local, path) in imports(i) {
                     match local {
                         Some(local) => self.import(&local, &path, conditional, &i.vis),
                         None => self.globs.push(Glob { path, conditional, vis: i.vis.clone() }),
@@ -177,7 +188,7 @@ impl Frame {
     }
 
     fn declare(&mut self, name: &Ident, space: Space, conditional: bool, vis: &[Visibility]) {
-        self.insert(space, name.to_string(), Named { meaning: Meaning::Own, conditional, vis: vis.to_vec() });
+        self.insert(space, plain(name), Named { meaning: Meaning::Own, conditional, vis: vis.to_vec() });
     }
 
     /// Adds an import to both spaces. [`Search::occupies`] tells later which of them it declares the name in.
@@ -199,11 +210,25 @@ impl Frame {
 
 /// Whether `path`, written where the innermost of `frames` stands, can name the item `name` of `std::thread`. The first
 /// frame is the file. `crate_root` tells whether `crate::` names the items of that file. A path of more than [`MAX_STEPS`]
-/// imports counts as naming it.
-pub(super) fn is_thread_item(frames: &[Rc<Frame>], crate_root: bool, path: &[String], space: Space, name: &str) -> bool {
-    let mut search = Search { crate_root, open: Vec::new(), known: HashMap::new(), too_deep: false };
-    let places = search.resolve(frames, path, space).places;
+/// imports counts as naming it. A local of that name hides the first `hidden` frames and everything outside the file; 0
+/// means that there is none.
+pub(super) fn is_thread_item(frames: &[Rc<Frame>], hidden: usize, crate_root: bool, path: &[String], space: Space, name: &str) -> bool {
+    let mut search = Search::new(crate_root);
+    let places = if hidden == 0 { search.resolve(frames, path, space) } else { search.lexical(frames, hidden, path, space) }.places;
     search.too_deep || places.iter().any(|place| matches!(place, Place::Outside(path) if *path == ["std", "thread", name]))
+}
+
+/// Whether each module that `path` can name, written where the innermost of `frames` stands, is outside the file at a path
+/// that `matches`.
+pub(super) fn leads_outside(frames: &[Rc<Frame>], crate_root: bool, path: &[String], matches: impl Fn(&[String]) -> bool) -> bool {
+    let mut search = Search::new(crate_root);
+    let places = search.resolve(frames, path, Space::Types).places;
+    !search.too_deep && !places.is_empty() && places.iter().all(|place| matches!(place, Place::Outside(path) if matches(path)))
+}
+
+/// Whether an item or an import hides a local called `name` that was bound inside the first `outer` of `frames`.
+pub(super) fn hides_local(frames: &[Rc<Frame>], outer: usize, crate_root: bool, name: &str) -> bool {
+    Search::new(crate_root).lexical(frames, outer, &[name.to_owned()], Space::Values).settled
 }
 
 /// Where a path leads.
@@ -278,6 +303,10 @@ struct Search {
 type Followed = (*const Frame, Space, Vec<String>, Option<LineColumn>);
 
 impl Search {
+    fn new(crate_root: bool) -> Self {
+        Self { crate_root, open: Vec::new(), too_deep: false, known: HashMap::new() }
+    }
+
     /// Where a path leads that is written in the last of `frames`. What it settles is left out.
     fn resolve(&mut self, frames: &[Rc<Frame>], path: &[String], space: Space) -> Found {
         match path.first().map(String::as_str) {
@@ -288,18 +317,38 @@ impl Search {
             }
             Some(_) => {}
         }
-        let module = innermost_module(frames).unwrap_or(0);
+        let mut found = self.lexical(frames, 0, path, space);
+        if !std::mem::take(&mut found.settled) {
+            let mut outside = Found::outside(path.to_vec(), space);
+            outside.declared &= found.declared || path.len() > 1 || !self.is_only_in(frames, path, space.other());
+            found.add(outside);
+        }
+        found
+    }
+
+    /// Where the frames around the last of `frames` lead a path, up to the innermost module or to one that settles its first
+    /// name. The first `hidden` frames are left out.
+    fn lexical(&mut self, frames: &[Rc<Frame>], hidden: usize, path: &[String], space: Space) -> Found {
+        let first = innermost_module(frames).unwrap_or(0).max(hidden);
         let mut found = Found::default();
-        for end in (module + 1..=frames.len()).rev() {
+        for end in (first + 1..=frames.len()).rev() {
             let inner = self.name(&frames[..end], path, space, None);
-            let settled = inner.settled;
+            found.settled = inner.settled;
             found.add(inner);
-            if settled {
-                return found;
+            if found.settled {
+                break;
             }
         }
-        found.add(Found::outside(path.to_vec(), space));
         found
+    }
+
+    /// Whether the file shows that a name it does not declare in the other space stands for something in `space`: a module
+    /// is no value.
+    fn is_only_in(&mut self, frames: &[Rc<Frame>], name: &[String], space: Space) -> bool {
+        self.lexical(frames, 0, name, space).places.iter().any(|place| match place {
+            Place::Outside(path) => !outside_declares(path, space.other()),
+            Place::Module(_) | Place::Unseen => true,
+        })
     }
 
     /// The module that the `self`, `super` and `crate` at the start of a path name, and the rest of the path. `None` when

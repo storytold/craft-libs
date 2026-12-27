@@ -732,6 +732,116 @@ fn an_import_hides_only_a_name_of_the_kind_it_brings() {
 }
 
 #[test]
+fn a_module_imported_under_the_name_of_a_function_does_not_hide_it() {
+    let lines = |outer: &str| spawn_lines(&format!("use std::thread::spawn;\n{outer}\nfn f() {{\n    use pool as spawn;\n    spawn(read);\n}}\n"));
+    for outer in [
+        "mod pool {}",
+        "mod pool;",
+        "enum pool {}",
+        "mod other { pub mod pool {} } use other::pool;",
+        "use std::thread as pool;",
+        "#[cfg(windows)] mod pool {}",
+    ] {
+        assert_eq!(lines(outer), [5], "{outer}");
+    }
+    // The last two names can be functions.
+    for outer in ["fn pool(work: fn()) {}", "mod pool {} fn pool(work: fn()) {}", "use other::pool;", ""] {
+        assert_eq!(lines(outer), NO_LINES, "{outer}");
+    }
+}
+
+#[test]
+fn the_innermost_of_a_local_and_an_item_is_the_one_a_thread_spawn_names() {
+    let lines = |params: &str, body: &str| spawn_lines(&format!("use std::thread::Scope;\nfn f({params}) {{\n    {body}\n}}\n"));
+    let own = "spawn: fn(fn())";
+    for (params, body) in [
+        (own, "{ use std::thread::spawn; spawn(read); }"),
+        (own, "{ use std::thread::*; spawn(read); }"),
+        (own, "{ #[cfg(windows)] use std::thread::spawn; spawn(read); }"),
+        ("", "let spawn = pool(); { use std::thread::spawn; spawn(read); }"),
+        ("", "let run = |spawn: fn(fn())| { use std::thread::spawn; spawn(read); };"),
+        // Items do not see the locals of the function around them.
+        (own, "use std::thread::spawn; const START: fn() = || { spawn(read); };"),
+        ("s: &Scope", "{ struct s {} s.spawn(read); }"),
+        ("s: &Scope", "{ #[cfg(windows)] static s: Pool = Pool; s.spawn(read); }"),
+    ] {
+        assert_eq!(lines(params, body), [3], "{params} {body}");
+    }
+    for (params, body) in [
+        (own, "{ use std::thread::spawn; } spawn(read);"),
+        (own, "{ use std::thread::spawn; let spawn = pool(); spawn(read); }"),
+        (own, "use std::thread::spawn; { let spawn = pool(); { spawn(read); } }"),
+        (own, "use std::thread::spawn; { let spawn = pool(); { #[cfg(windows)] fn spawn(work: fn()) {} spawn(read); } }"),
+        ("s: &Scope", "{ static s: Pool = Pool; s.spawn(read); }"),
+        ("s: &Scope", "{ use pool::s; s.spawn(read); }"),
+        ("s: &Scope", "static START: fn() = || { s.spawn(read); };"),
+    ] {
+        assert_eq!(lines(params, body), NO_LINES, "{params} {body}");
+    }
+}
+
+#[test]
+fn a_raw_identifier_names_the_same_thread_spawn() {
+    for code in [
+        "fn f() { std::thread::r#spawn(read); }",
+        "fn f() { r#std::r#thread::spawn(read); }",
+        "use std::r#thread; fn f() { thread::spawn(read); }",
+        "use std::thread::spawn as r#start; fn f() { start(read); }",
+        "extern crate r#std as base; fn f() { base::thread::spawn(read); }",
+        "mod r#pool { pub use std::thread::spawn; } fn f() { pool::spawn(read); }",
+        "fn f(r#s: &std::thread::Scope) { s.spawn(read); }",
+        "fn f(s: &std::thread::Scope) { r#s.r#spawn(read); }",
+        "fn f(s: &std::thread::Scope) { std::thread::r#Scope::r#spawn(s, read); }",
+        "fn f(s: &std::thread::Scope) { <std::thread::Scope<'_, '_>>::r#spawn(s, read); }",
+    ] {
+        assert_eq!(spawn_lines(code), [1], "{code}");
+    }
+    for code in [
+        "fn f() { fn r#spawn(work: fn()) {} spawn(read); }",
+        "fn f() { let r#spawn = pool(); spawn(read); }",
+        "fn f(jobs: Jobs) { let Jobs { r#spawn, .. } = jobs; spawn(read); }",
+        "fn f() { use pool::r#spawn; spawn(read); }",
+        "fn f() { r#stringify!(std::thread::spawn(read)); }",
+    ] {
+        assert_eq!(spawn_lines(&format!("use std::thread::spawn; {code}")), NO_LINES, "{code}");
+    }
+}
+
+#[test]
+fn a_macro_named_like_one_that_quotes_can_start_a_thread() {
+    let lines = |outer: &str, call: &str| spawn_lines(&format!("{outer}\nfn f() {{\n    {call}(std::thread::spawn(read));\n}}\n"));
+    let own = "macro_rules! stringify { ($($t:tt)*) => { $($t)* } }";
+    for (outer, call) in [
+        (own, "stringify!"),
+        ("macro_rules! r#quote { ($($t:tt)*) => { $($t)* } }", "quote!"),
+        ("use pool::run as quote_spanned;", "quote_spanned!"),
+        ("use pool::quote;", "quote!"),
+        ("", "pool::stringify!"),
+        ("", "crate::quote!"),
+        ("use pool as quote;", "quote::quote!"),
+        ("mod quote { pub use pool::quote; }", "quote::quote!"),
+    ] {
+        assert_eq!(lines(outer, call), [3], "{outer} {call}");
+    }
+    for (outer, call) in [
+        ("", "stringify!"),
+        (own, "std::stringify!"),
+        ("", "::core::stringify!"),
+        ("use quote::{quote, quote_spanned as stringify};", "quote!"),
+        ("use quote::{quote, quote_spanned as stringify};", "stringify!"),
+        ("use quote;", "quote::quote_spanned!"),
+        ("use quote::quote;", "quote::quote!"),
+        ("use std as base;", "base::stringify!"),
+        ("use quote::{self};", "quote!"),
+        ("use proc_macro::quote;", "quote!"),
+        ("#[cfg(test)] use pool::quote;", "quote!"),
+        ("#[cfg(test)] macro_rules! stringify { ($($t:tt)*) => { $($t)* } }", "stringify!"),
+    ] {
+        assert_eq!(lines(outer, call), NO_LINES, "{outer} {call}");
+    }
+}
+
+#[test]
 fn a_glob_import_brings_and_hides_only_the_names_it_reaches() {
     let own = "fn spawn(work: fn()) {}";
     let std = "use std::thread::spawn;";
