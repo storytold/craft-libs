@@ -2080,15 +2080,18 @@ fn a_line_drag_cancels_when_the_box_turns_read_only() {
     frame(&mut h, vec![pointer::moved(start + (end - start) * 0.5)]);
     frame(&mut h, vec![pointer::moved(end)]);
     h.config.borrow_mut().read_only = true;
+    frame(&mut h, Vec::new());
+    let phases: Vec<GesturePhase> = h.host.borrow().line_sides.iter().map(|drag| drag.phase).collect();
+    assert_eq!(phases.last(), Some(&GesturePhase::Cancel), "a read-only box cancels the drag at once: {phases:?}");
     frame(&mut h, vec![pointer::release(end)]);
     frame(&mut h, Vec::new());
     let phases: Vec<GesturePhase> = h.host.borrow().line_sides.iter().map(|drag| drag.phase).collect();
     assert_eq!(phases.first(), Some(&GesturePhase::Begin), "{phases:?}");
-    assert_eq!(phases.last(), Some(&GesturePhase::Cancel), "a read-only box cancels the drag: {phases:?}");
+    assert_eq!(phases.last(), Some(&GesturePhase::Cancel), "{phases:?}");
     assert!(!phases.contains(&GesturePhase::Commit), "nothing is committed: {phases:?}");
 }
 
-/// A side drag that began still reports its release when the host takes the side handles away mid-drag.
+/// A line-grip drag that began ends with a cancel, never a commit, when the host takes its control away.
 #[trial]
 fn a_side_drag_ends_when_the_host_removes_the_side_handles() {
     let (from, to) = (Point::new(RECT.x0, RECT.y1), Point::new(RECT.x1, RECT.y0));
@@ -2107,11 +2110,50 @@ fn a_side_drag_ends_when_the_host_removes_the_side_handles() {
     frame(&mut h, vec![pointer::moved(start + (end - start) * 0.5)]);
     frame(&mut h, vec![pointer::moved(end)]);
     h.config.borrow_mut().line = Some(look);
+    frame(&mut h, Vec::new());
+    let phases: Vec<GesturePhase> = h.host.borrow().line_sides.iter().map(|drag| drag.phase).collect();
+    assert_eq!(phases.last(), Some(&GesturePhase::Cancel), "the drag ends at once: {phases:?}");
     frame(&mut h, vec![pointer::release(end)]);
     frame(&mut h, Vec::new());
     let phases: Vec<GesturePhase> = h.host.borrow().line_sides.iter().map(|drag| drag.phase).collect();
     assert_eq!(phases.first(), Some(&GesturePhase::Begin), "{phases:?}");
-    assert_eq!(phases.last(), Some(&GesturePhase::Commit), "the release still reports: {phases:?}");
+    assert_eq!(phases.last(), Some(&GesturePhase::Cancel), "{phases:?}");
+    assert!(!phases.contains(&GesturePhase::Commit), "nothing is committed: {phases:?}");
+}
+
+/// The host's value and the box at the press come back on every pass of a line-grip drag, the release included, though
+/// the host gives another value meanwhile; after the release nothing is reported.
+#[trial]
+fn a_line_grip_drag_hands_back_the_hosts_value_and_the_box_from_its_press() {
+    let (from, to) = (Point::new(RECT.x0, RECT.y1), Point::new(RECT.x1, RECT.y0));
+    let middle = from.midpoint(to);
+    let across = kurbo_vec(12.0, 18.0);
+    let sides = [middle - across, middle + across];
+    let start = BoxState::from_rect(RECT);
+    for handle in sides {
+        let mut h = harness(start, |config| {
+            config.reference_point = false;
+            config.zone = RotateZone::Band;
+            config.line = Some(LineLook::new(from, to).ends(LineEnds::Free).with_sides(Some(sides)));
+        });
+        let (press, end) = (h.screen(handle), h.screen(handle + kurbo_vec(5.0, 9.0)));
+        frame(&mut h, vec![pointer::moved(press)]);
+        frame(&mut h, vec![pointer::press(press)]);
+        h.config.borrow_mut().snapshot = 2;
+        frame(&mut h, vec![pointer::moved(press + (end - press) * 0.5)]);
+        frame(&mut h, vec![pointer::moved(end)]);
+        frame(&mut h, vec![pointer::release(end)]);
+        let during = h.host.borrow().snapshots.len();
+        frame(&mut h, Vec::new());
+        let host = h.host.borrow();
+        assert_eq!(host.snapshots.len(), during, "nothing is reported once the press has ended");
+        assert!(host.snapshots.len() >= 4, "the press, both moves and the release report it: {:?}", host.snapshots);
+        assert!(
+            host.snapshots.iter().all(|(value, state)| *value == 1 && *state == Some(start)),
+            "the press's own value and box: {:?}",
+            host.snapshots
+        );
+    }
 }
 
 /// The reference point snaps to the turned box's nine points and to nothing else, with the canvas's snapping on or
