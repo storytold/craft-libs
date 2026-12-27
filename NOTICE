@@ -615,6 +615,13 @@ the copy of it in crates/raster3d/tests/it/reference/ are moved from:
   https://github.com/storytold/effectcraft
   Copyright (c) 2026 ArtCraft Team and the EffectCraft contributors.
 
+The ray tracer in crates/raster3d/src/ray.rs is adapted from:
+- MaterialCraft, crates/render/src/preview.rs, revision
+  90845e4bcf67697fbc64daf4b9dc8d2371373ee8, licensed under the MIT License or the Apache License,
+  Version 2.0, at your option.
+  https://github.com/storytold/materialcraft
+  Copyright (c) 2026 ArtCraft Team and the MaterialCraft contributors.
+
 Media catalog SQLite dependencies
 
 The bundled SQLite 3.54.1 database engine is in the public domain.
