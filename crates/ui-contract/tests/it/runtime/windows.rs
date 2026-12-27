@@ -9680,25 +9680,157 @@ fn a_size_refused_before_a_limit_is_forgotten_after_the_limit_resized_the_window
     }
 }
 
-/// A limit can resize a focused window by less than counts as a resize. The size sent before the limit, which the window
-/// refused, still has only half a second to come. The limit's small step does not add to a later one by the user.
+/// A limit can resize a focused window by little, or by less than counts as a resize. The size sent before the limit, which
+/// the window refused, still has only half a second to come, from when the limit resized the window and not from an earlier
+/// report of the size it had. The limit's small step does not add to a later one by the user. Where the window system rounds
+/// the limit to the size the window has, the time counts from the first report, and a limit that comes later than that is
+/// still the app's.
 #[trial]
 fn a_size_refused_before_a_limit_is_forgotten_after_a_limit_that_hardly_resizes_the_window() {
-    // The size the window reports last, and when.
-    for (size, time, stays) in [(200.0, 1.7, true), (200.0, 1.9, false), (299.6, 1.9, true)] {
+    // The limit, the size the window reports at 1.3 seconds, then the size it reports last, and when.
+    for (limit, got, size, time, stays) in [
+        (299.8, 299.8, 200.0, 1.75, true),
+        (299.8, 299.8, 200.0, 1.9, false),
+        (299.8, 299.8, 299.6, 1.9, true),
+        (298.6, 298.6, 200.0, 1.75, true),
+        (298.6, 298.6, 200.0, 1.9, false),
+        (299.8, 300.0, 200.0, 1.65, true),
+        (299.8, 300.0, 200.0, 1.75, false),
+        (298.6, 300.0, 298.6, 1.8, true),
+    ] {
         let over = RaisedOver::new(ViewportBuilder::default());
         over.main_pass(None);
         over.own_pass(1.0, 0.0, 300.0);
         over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(200.0))));
         over.own_pass(1.1, 0.0, 300.0);
         over.raise();
-        over.main_pass(Some(ViewportCommand::MaxInnerSize(Vec2::splat(299.8))));
-        over.own_pass(1.3, 0.0, 299.8);
-        assert_eq!(over.front(), Some(over.raised), "resized by the limit");
+        over.main_pass(Some(ViewportCommand::MaxInnerSize(Vec2::splat(limit))));
+        over.own_pass(1.2, 0.0, 300.0);
+        over.own_pass(1.3, 0.0, got);
+        assert_eq!(over.front(), Some(over.raised), "at {got} after the limit of {limit}");
         over.own_pass(time, 0.0, size);
         let expected = if stays { over.raised } else { over.focused };
-        assert_eq!(over.front(), Some(expected), "at {size} at {time} seconds");
+        assert_eq!(over.front(), Some(expected), "at {size} at {time} seconds, at {got} before, after the limit of {limit}");
     }
+}
+
+/// A size the window refused has half a second to come from a move by the user, also when the window lay near a limit
+/// before the move and the limit resizes it after the move.
+#[trial]
+fn a_limit_that_comes_after_a_user_move_gives_a_refused_size_no_more_time() {
+    for (time, stays) in [(1.75, true), (1.9, false)] {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(200.0))));
+        over.own_pass(1.1, 0.0, 300.0);
+        over.main_pass(Some(ViewportCommand::MaxInnerSize(Vec2::splat(298.6))));
+        over.own_pass(1.2, 0.0, 300.0);
+        over.own_pass(1.3, 10.0, 300.0);
+        assert_eq!(over.front(), Some(over.focused), "moved by the user");
+        over.raise();
+        over.own_pass(1.6, 10.0, 298.6);
+        assert_eq!(over.front(), Some(over.raised), "resized by the limit");
+        over.own_pass(time, 10.0, 200.0);
+        let expected = if stays { over.raised } else { over.focused };
+        assert_eq!(over.front(), Some(expected), "at the refused size at {time} seconds");
+    }
+}
+
+/// A focused window that the app moves to a display of another scale stays behind a window raised over it, also where the
+/// lower title bar there leaves its content where it was on the desktop.
+#[trial]
+fn a_window_sent_to_a_display_of_another_scale_stays_behind_where_only_its_frame_moves() {
+    let over = RaisedOver::new(ViewportBuilder::default());
+    let found = |time: f64, scale: f32, frame: f32, content: f32| {
+        let rect = |top: f32| Some(Rect::from_min_max(Pos2::new(0.0, top), Pos2::new(300.0, content + 300.0)));
+        let info = ViewportInfo { native_pixels_per_point: Some(scale), inner_rect: rect(content), outer_rect: rect(frame), ..square(0.0, 300.0) };
+        over.own_pass_of(time, info);
+    };
+    over.main_pass(None);
+    found(1.0, 2.0, 0.0, 30.0);
+    over.raise();
+    // In points of the first display: 30 desktop units.
+    over.main_pass(Some(ViewportCommand::OuterPosition(Pos2::new(0.0, 15.0))));
+    found(1.1, 1.0, 30.0, 60.0);
+    assert_eq!(over.front(), Some(over.raised), "moved by the app");
+    found(1.2, 1.0, 50.0, 80.0);
+    assert_eq!(over.front(), Some(over.focused), "then moved by the user");
+}
+
+/// A corner and a size sent together can arrive one after the other. The one that has not come yet is still on its way,
+/// also when it is only a unit from where the window lies: a window raised over the focused one stays in front.
+#[trial]
+fn a_nearby_sent_place_is_not_taken_for_reached_when_another_arrives() {
+    let corner = |at: f32| ViewportCommand::OuterPosition(Pos2::new(at, at));
+    let inner = |size: f32| ViewportCommand::InnerSize(Vec2::splat(size));
+    let corner_first = ([corner(40.0), inner(301.0)], [(40.0, 300.0), (40.0, 301.0)]);
+    let size_first = ([inner(200.0), corner(1.0)], [(0.0, 200.0), (1.0, 200.0)]);
+    for (commands, places) in [corner_first, size_first] {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.raise();
+        for command in &commands {
+            over.main_pass(Some(command.clone()));
+        }
+        for ((time, step), (at, size)) in [(1.1, "first"), (1.2, "second")].into_iter().zip(places) {
+            over.own_pass(time, at, size);
+            assert_eq!(over.front(), Some(over.raised), "after the {step} arrival of {commands:?}");
+        }
+    }
+}
+
+/// Steps by which the user moves a focused window, each too small to count, add up while a size the app sent arrives, is
+/// given up, comes to rest or is sent again: the window comes in front of one raised over it.
+#[trial]
+fn small_user_moves_add_up_across_the_end_of_a_sent_size() {
+    let inner = |size: f32| ViewportCommand::InnerSize(Vec2::splat(size));
+    let limited = [Some(inner(200.0)), Some(ViewportCommand::MaxInnerSize(Vec2::splat(299.8)))];
+    let sized = [Some(inner(299.8)), None];
+    // The commands, whether the size is sent again between the steps, and when the second step comes.
+    for (commands, again, time) in [(&limited, false, 1.9), (&limited, false, 1.4), (&sized, false, 1.9), (&sized, true, 1.4)] {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.raise();
+        for command in commands {
+            over.main_pass(command.clone());
+        }
+        over.own_pass(1.1, 0.0, 299.8);
+        over.own_pass(1.2, 0.3, 299.8);
+        if again {
+            over.main_pass(Some(inner(299.8)));
+        }
+        if time > 1.8 {
+            // This pass finds the size given up or at rest.
+            over.own_pass(1.8, 0.3, 299.8);
+        }
+        assert_eq!(over.front(), Some(over.raised), "after the first step, with {commands:?}");
+        over.own_pass(time, 0.6, 299.8);
+        assert_eq!(over.front(), Some(over.focused), "after the second step at {time} seconds, with {commands:?}, sent again: {again}");
+    }
+}
+
+/// AppKit keeps the bottom-left corner of a window that gets a size. The small step of its top edge is the app's then, and
+/// does not add to a later one by the user.
+#[trial]
+fn a_small_sent_size_that_moves_the_top_edge_does_not_add_to_a_later_user_move() {
+    let over = RaisedOver::new(ViewportBuilder::default());
+    let found = |time: f64, top: f32| {
+        let rect = Some(Rect::from_min_size(Pos2::new(0.0, top), Vec2::splat(299.8)));
+        over.own_pass_of(time, ViewportInfo { inner_rect: rect, outer_rect: rect, ..square(0.0, 299.8) });
+    };
+    over.main_pass(None);
+    over.own_pass(1.0, 0.0, 300.0);
+    over.raise();
+    over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(299.8))));
+    found(1.1, 0.2);
+    found(1.8, 0.2);
+    found(1.9, 0.55);
+    assert_eq!(over.front(), Some(over.raised), "after a small user move");
+    found(2.0, 0.8);
+    assert_eq!(over.front(), Some(over.focused), "once the user's steps add up");
 }
 
 /// A focused window shown inside a deferred window's pass comes in front of a window raised before that pass when the user
