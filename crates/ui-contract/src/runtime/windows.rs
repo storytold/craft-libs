@@ -147,6 +147,8 @@ pub(crate) struct Shared {
     source_pointer: Option<host::DesktopPoint>,
     /// Containers whose viewport the OS asked to close in this root frame.
     close_requests: Vec<Id>,
+    /// Preferred windows that failed to open, with the root frame their fallback was last shown in.
+    failed_windows: Vec<(Id, u64)>,
     /// Where a root close that found a text field in focus stands.
     close_commit: CloseCommit,
     /// When the placement store was last written ([`flush_store`]).
@@ -1643,6 +1645,29 @@ pub(crate) fn blocking_modal(ctx: &Context) -> Option<ViewportId> {
     overlay::modal_viewport(ctx, pass::current_viewport(ctx))
 }
 
+/// A preferred window could not be attached. Run the next pass on its layer, including measurement.
+/// A windowless root has no visible layer to offer.
+pub(crate) fn fall_back_to_layer(ctx: &Context, id: Id) -> bool {
+    if pass::current_viewport(ctx) == ViewportId::ROOT && windowless_root(ctx) {
+        return false;
+    }
+    let frame = pass::root_frame_nr(ctx);
+    shared(ctx, |shared| shared.failed_windows.push((id, frame)));
+    crate::runtime::egui::sizing::request_discard(ctx, crate::runtime::egui::sizing::Rerun::Layout);
+    ctx.request_repaint();
+    true
+}
+
+/// Keep a refused dialog on its layer for this opening only.
+pub(crate) fn keep_fallback(ctx: &Context, id: Id) {
+    let frame = pass::root_frame_nr(ctx);
+    shared(ctx, |shared| {
+        if let Some((_, shown)) = shared.failed_windows.iter_mut().find(|(window, _)| *window == id) {
+            *shown = frame;
+        }
+    });
+}
+
 /// Whether container `id`'s viewport mount, opening as `spec` says, shows in an OS window of its own this pass: OS
 /// viewports are available, and the window it opens from is neither full screen nor, on Wayland, maximized. A window
 /// opened over such a window covers it; the compositor then sends the covered window no frames, and the immediate
@@ -1653,6 +1678,9 @@ pub(crate) fn blocking_modal(ctx: &Context) -> Option<ViewportId> {
 /// It reads only this pass's facts, so the mount, the body (which runs inside the child's pass) and the window steps
 /// agree within a pass.
 pub(crate) fn mount_window(ctx: &Context, id: Id, spec: Option<&WindowSpec>) -> bool {
+    if spec.is_none() && shared(ctx, |shared| shared.failed_windows.iter().any(|(window, _)| *window == id)) {
+        return false;
+    }
     if spec.is_some_and(|spec| spec.over_full_screen) {
         return WindowHost::of(ctx).viewports_available();
     }
@@ -2045,7 +2073,11 @@ pub(crate) fn end(ctx: &Context) {
         }
         return;
     }
-    shared(ctx, |shared| shared.close_requests.clear());
+    let frame = pass::root_frame_nr(ctx);
+    shared(ctx, |shared| {
+        shared.close_requests.clear();
+        shared.failed_windows.retain(|(_, shown)| *shown == frame);
+    });
     lift::drop_closed_owners(ctx);
     keep_left_out(ctx);
     follow_documents(ctx);

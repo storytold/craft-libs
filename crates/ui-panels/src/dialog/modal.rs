@@ -221,6 +221,7 @@ impl<'a> Dialog<'a> {
     }
 
     fn map_overlay(mut self, change: impl FnOnce(Overlay) -> Overlay) -> Self {
+        self.props.restore_layer();
         self.props = match std::mem::take(&mut self.props.mount) {
             Mount::Layer(overlay) => self.props.mount(Mount::Layer(change(overlay))),
             Mount::Viewport { fallback, spec } => self.props.mount(Mount::Viewport { fallback: change(fallback), spec }),
@@ -232,24 +233,26 @@ impl<'a> Dialog<'a> {
     /// Shows the dialog in its own OS window, with the layer it has so far as the fallback where windows are
     /// unavailable. Call it after the settings that shape that layer, or before: later settings shape the fallback.
     #[must_use]
-    pub fn viewport(mut self) -> Self {
-        self.prefer_viewport();
-        self
-    }
-
-    fn prefer_viewport(&mut self) {
-        self.props.mount = match std::mem::take(&mut self.props.mount) {
-            Mount::Layer(overlay) => Mount::viewport(overlay.window_from_content()),
-            explicit => explicit,
-        };
+    pub fn viewport(self) -> Self {
+        self.request_viewport(None)
     }
 
     /// [`viewport`](Self::viewport), with the OS window opening as `spec` says.
     #[must_use]
     pub fn viewport_with(self, spec: windows::WindowSpec) -> Self {
-        let Mount::Layer(overlay) = self.props.mount.clone() else { return self };
-        let mount = Mount::viewport_with(overlay, spec);
-        Dialog { props: self.props.mount(mount), ..self }
+        self.request_viewport(Some(spec))
+    }
+
+    fn request_viewport(mut self, spec: Option<windows::WindowSpec>) -> Self {
+        self.props.restore_layer();
+        self.props.mount = match std::mem::take(&mut self.props.mount) {
+            Mount::Layer(layer) => match spec {
+                Some(spec) => Mount::viewport_with(layer, spec),
+                None => Mount::viewport(layer.window_from_content()),
+            },
+            explicit => explicit,
+        };
+        self
     }
 
     /// A window of the app rather than a dialog: the body fills the window edge to edge, unpadded, and where the dialog
@@ -737,8 +740,9 @@ impl Container for Dialog<'_> {
     }
 
     fn adapt(&mut self, env: &Env) {
-        if env.get::<DialogPlacement>() == DialogPlacement::Viewport {
-            self.prefer_viewport();
+        match env.get::<DialogPlacement>() {
+            DialogPlacement::Layer => self.props.restore_layer(),
+            DialogPlacement::Viewport => self.props.prefer_viewport(),
         }
         frame::adapt_header(&mut self.props, env);
     }

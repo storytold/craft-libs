@@ -62,7 +62,9 @@ Dialogs normally open on a layer inside the app. To let users move them outside 
 root.values.set(craft_ui::dialog::DialogPlacement::Viewport);
 ```
 
-Where a separate window is unavailable, the dialog keeps its original layer. Set `DialogPlacement::Layer` in a narrower scope to use the default there. Explicit `viewport()` and `viewport_with(...)` requests take precedence.
+Set `DialogPlacement::Layer` in a narrower scope to use the default there. The scope showing the dialog decides, even if a different scope measured it first. Explicit `viewport()` and `viewport_with(...)` requests take precedence.
+
+Where a separate window is unavailable, the dialog keeps its original layer. If a preferred window fails to open, the dialog stays on its opener’s layer until answered and tries a separate window again next time. A windowless root has no visible layer for this recovery.
 
 ## DialogHost
 

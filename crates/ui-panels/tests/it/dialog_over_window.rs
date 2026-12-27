@@ -271,3 +271,46 @@ fn a_dialog_that_finishes_drops_what_the_dialogs_over_it_ask_for() {
     assert!(!scene.host.is_open::<Settings>() && !scene.host.is_open::<Inner>());
     assert_eq!(scene.host.open_serial(below), opening, "the question it asked for replaced nothing");
 }
+
+/// A failed window is not the user's acknowledgement. The alert stays on its opener until answered.
+#[trial]
+fn a_refused_alert_waits_for_the_user_on_its_layer_and_retries_when_reopened() {
+    use craft_ui::contract::Role;
+    use craft_ui::dialog::{Alert, DialogPlacement, HostedAlert};
+    use craft_ui::runtime::env::RootEnv;
+
+    let alert = || HostedAlert::new(Alert::new("Could not save", "Choose a different path.").ok_label("Dismiss"));
+    let setup = || {
+        let windows = Windows::new();
+        let mut root = RootEnv::default();
+        root.values.set(DialogPlacement::Viewport);
+        windows.root_env(root);
+        let mut host = DialogHost::new();
+        host.open(alert());
+        (windows, host)
+    };
+    let (windows, mut host) = setup();
+    let first = windows.frame(vec![], vec![], |ui| host.run(ui));
+    let child = first.builders.iter().find(|(_, spec)| spec.title.as_deref() == Some("Could not save")).expect("the window opens").0;
+    let (windows, mut host) = setup();
+    windows.refuse(child);
+    windows.focus(ViewportId::ROOT);
+    for opening in 1..=2 {
+        let mut out = windows.frame(vec![], vec![], |ui| host.run(ui));
+        for _ in 0..4 {
+            assert!(host.is_open::<HostedAlert>(), "a refused window did not answer the alert");
+            out = windows.frame(vec![], vec![], |ui| host.run(ui));
+        }
+        let (_, tree) = out.trees.iter().find(|(id, _)| *id == ViewportId::ROOT).expect("the opener has a tree");
+        assert!(tree.with_role(Role::BUTTON).iter().any(|button| tree.name_of(*button) == Some("Dismiss")));
+        assert_eq!(windows.refused_attempts(child), opening, "the window is tried once per opening");
+        for pressed in [true, false] {
+            let key = Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+            windows.frame(vec![key], vec![], |ui| host.run(ui));
+        }
+        assert_eq!(host.take::<HostedAlert>(), Some(DialogResult::Ok(())), "Escape answers opening {opening}");
+        if opening == 1 {
+            host.open(alert());
+        }
+    }
+}

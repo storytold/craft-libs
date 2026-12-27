@@ -3925,6 +3925,62 @@ fn dialog_placement_keeps_the_alert_and_its_keys_in_the_same_window() {
     }
 }
 
+/// The scope that shows a dialog decides its placement, even when another scope measured it first.
+#[trial]
+fn measuring_a_dialog_does_not_choose_its_window() {
+    use craft_ui::runtime::env::{RootEnv, with_env};
+    use craft_ui::runtime::windows::WindowSpec;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Request {
+        Inherit,
+        Window,
+        Tool,
+    }
+    for (request, before) in
+        [(Request::Inherit, false), (Request::Window, true), (Request::Window, false), (Request::Tool, true), (Request::Tool, false)]
+    {
+        let windows = craft_ui_test_kit::windows::Windows::new();
+        let mut root = RootEnv::default();
+        root.values.set(DialogPlacement::Viewport);
+        windows.root_env(root);
+        let mut owner = None;
+        let out = windows.frame(vec![], vec![], |ui| {
+            let choose = |dialog: Dialog<'static>| match request {
+                Request::Inherit => dialog,
+                Request::Window => dialog.viewport(),
+                Request::Tool => dialog.viewport_with(WindowSpec::tool().takes_focus(false)),
+            };
+            let mut dialog = Dialog::new("Inspector").modeless();
+            if before {
+                dialog = choose(dialog);
+            }
+            dialog.measure_in(ui, craft_behavior::Proposal::Ideal, |ui, _| Text::new("Details").show(ui));
+            if !before {
+                dialog = choose(dialog);
+            }
+            with_env(
+                ui,
+                |scope| {
+                    scope.values.set(DialogPlacement::Layer);
+                },
+                |ui| {
+                    dialog.show(ui, |ui, _| {
+                        Text::new("Details").show(ui);
+                        owner = Some(WindowHost::of(ui.ctx()).current());
+                    });
+                },
+            );
+        });
+        let owner = owner.expect("the dialog showed its contents");
+        assert_eq!(owner == ViewportId::ROOT, matches!(request, Request::Inherit), "{request:?}, requested before measure: {before}");
+        if matches!(request, Request::Tool) {
+            let (_, builder) = out.builders.iter().find(|(id, _)| *id == owner).expect("the tool opened");
+            assert_eq!(builder.active, Some(false), "the tool retained its focus policy, requested before measure: {before}");
+        }
+    }
+}
+
 /// A tool explicitly opened without focus should not take focus under the app's window preference.
 #[trial]
 fn dialog_placement_preserves_an_explicit_window_spec() {
