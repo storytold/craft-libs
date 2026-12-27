@@ -9,6 +9,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `source_timed::read` leaves out polyphonic aftertouch and says how many messages in a warning, as `read_legacy` does.
   Each message came in as a Bank Select to bank 0 on the first channel at tick 0, which `write` then put in the file.
 
+### craft-design-lint: `test/wheel-focus` knows which fixture a test reads, and `test/system-unwrap` is new
+
+- `test/wheel-focus` no longer takes a read of another fixture for a check of the wheel when the read goes through a local
+  for a control, when a function takes both fixtures, or when the test or the function builds the other fixture and only
+  reads it.
+- `test-lint` reports an `unwrap`, `expect` or `panic!` under a `cfg` such as `#[cfg(all(test, unix))]`, which clippy
+  refuses on that system alone. Write `#[cfg(test)]` and `#[cfg(unix)]` as two attributes.
+
+### craft-control: an app's CLI starts the closed app from inside a Flatpak
+
+- `agents::launcher` starts the app through `flatpak-spawn --host flatpak run` when the app file is beside the CLI in a
+  Flatpak's `/app`, using the CLI's architecture and branch. It names the user's or the system's installation when the
+  CLI runs from its usual folder. For another installation, Flatpak looks for the app. If it finds a different copy
+  than the CLI's in any of these cases, the call returns an error asking the caller to open the app by hand. An agent's
+  call used to fail with "this install can't start it from here".
+- The package needs `--talk-name=org.freedesktop.Flatpak`, which the shared updater needs too. Without it, without
+  `flatpak-spawn`, or when the host doesn't have the app, the call's error gives the reason.
+  The CLI and app run in separate sandboxes, so the package also needs `--share=network` for the CLI to reach the app's
+  loopback port.
+- A CLI on the host that inherited `FLATPAK_ID` from the program that started it now starts the app beside it.
+  It used to start nothing.
+
 ### craft-ui-panels: dialog buttons keep their size when the footer shows a message
 
 - The buttons of a dialog keep their size when a message appears in the footer. After a refused Apply in the
@@ -3888,6 +3910,21 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   straight edges. 3:2, 4:3 and square sources get `base_detail_radius` unchanged. It is opt-in: `plane_sigmas` and
   `tone_base_detail` are unchanged, so existing edits render as before until a consumer takes it under a new rendering
   process.
+
+### craft-behavior, craft-ui-patterns, craft-ui-contract: characters a workspace name cannot have
+
+- `WorkspaceSet::check_name` refuses a name with `&`, `/`, `:` or `\` (`WorkspaceError::SpecialCharacters`) or a period
+  (`WorkspaceError::Period`), so `save` and `rename` do too. New Workspace says why under the name.
+- A name keeps the spaces around it. A name of only spaces is still refused.
+- `WorkspaceSet::save_stored` saves a workspace from old settings under a name `check_name` would refuse today.
+- `ListManager::exact_names` and `HostedListManager::exact_names` tell names apart that differ by more than case, such
+  as in accents or the spaces around them, and keep those spaces in a rename. Edit Workspaces uses it.
+- The `name` field of the hosted Delete Workspace and Edit Workspaces takes the workspace with exactly that name before
+  one with that id (Edit Workspaces: then a title, then an id), since a name with spaces around it can hold another's id.
+- New `craft_ui::runtime::ime::is_composing(ctx)` says whether the editor that owns the input method in the viewport is
+  composing. A text field drops a select-all asked for during a composition.
+- New Workspace, when the app judges the name, waits for a composition in the name field to end before it selects a
+  refused name, so typing replaces the name.
 
 ### craft-ui-shell: a docked options bar's grip stands on the controls' line
 
