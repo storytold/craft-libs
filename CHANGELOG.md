@@ -4,12 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-timeline: a clip too short on screen for edge handles can be picked up and moved
-
-- `Timeline::move_short_clips` and `ClipLane::move_short_clips` (off by default): with the Selection tool, a clip
-  narrower than four edge zones has no edge handles, so a press anywhere on it picks it up, and a longer neighbour's
-  edge does not reach into it. The trim tools still reach its edges, and a clip of one frame keeps its handles.
-
 ### craft-suite-account, craft-atomic: a lock file is not opened through a link
 
 - A symbolic link in place of a lock file is refused, so the file it names is neither opened nor created. The account
@@ -939,6 +933,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 - `guard::entities_expand_past` and `guard::entity_holds_markup` end an entity's name where XML readers end it, so an
   entity counts under the name that the file's references use. There is no API change.
+
+### craft-timeline: a clip too short on screen for edge handles can be picked up and moved
+
+- `Timeline::move_short_clips` and `ClipLane::move_short_clips` (off by default): with the Selection tool, a clip
+  narrower than four edge zones has no edge handles, so a press anywhere on it picks it up, and a longer neighbour's
+  edge does not reach into it. The trim tools still reach its edges, and a clip of one frame keeps its handles.
 
 ### craft-pathops: an inset with Bevel joins keeps the shape
 
