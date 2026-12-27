@@ -36,6 +36,7 @@ use craft_ui::style::{ComponentStyle, Corners, RuleKind, StyleColor, StyleCx, Su
 use craft_ui::text::TextField;
 use egui::load::SizedTexture;
 use egui::{Color32, Mesh, Pos2, Rect, Response, Shape, TextureId, Ui, Vec2, pos2, vec2};
+use std::cell::RefCell;
 
 use super::panel::{Destinations, DriverControls, MOST_COPIES, PrintPanel, PrintPanelLayout, PrintWords};
 use super::{Destination, Duplex, Printer, Settings, State};
@@ -49,6 +50,7 @@ craft_ui::words! {
         done: "printDialog.done" = "Done";
         preview: "printDialog.preview" = "Print preview image";
         printer_setup: "printDialog.printerSetup" = "Printer Setup";
+        description: "printDialog.description" = "Description";
         image_box: "printDialog.imageBox" = "Image box";
         sections: "printDialog.sections" = "Sections";
         preset: "printDialog.preset" = "Print Preset";
@@ -337,12 +339,38 @@ pub struct PrintSection {
     untitled: bool,
     /// The rows stand in Printer Setup (`PrintLayout::Panes`).
     in_setup: bool,
+    description: bool,
+    button_help: Vec<(String, Label)>,
 }
 
 impl PrintSection {
     /// The section titled `title` with its `params` rows.
     pub fn new(title: impl Into<Label>, params: Vec<Param>) -> Self {
-        Self { title: title.into(), params, folded: None, buttons: Vec::new(), untitled: false, in_setup: false }
+        Self {
+            title: title.into(),
+            params,
+            folded: None,
+            buttons: Vec::new(),
+            untitled: false,
+            in_setup: false,
+            description: false,
+            button_help: Vec::new(),
+        }
+    }
+
+    /// Adds an initially expanded Description subsection after these rows. The dialog then
+    /// reports current hover help from its printer controls and existing parameter tooltips.
+    #[must_use]
+    pub fn description(mut self) -> Self {
+        self.description = true;
+        self
+    }
+
+    /// Describes a title-row button, using the same text for its accessible tooltip.
+    #[must_use]
+    pub fn button_help(mut self, id: impl Into<String>, text: impl Into<Label>) -> Self {
+        self.button_help.push((id.into(), text.into()));
+        self
     }
 
     /// Collapses the section when `open` is false, through `Section::initially_open`.
@@ -375,15 +403,48 @@ impl PrintSection {
         self
     }
 
+    fn show_description(&self, ui: &mut Ui, shown_help: Option<&Label>, controls_width: f32) {
+        if self.description {
+            let words = Env::of(ui).words::<PrintDialogWords>();
+            Section::new(words.description.clone()).initially_open(true).id_salt("description").show(ui, |ui, _| {
+                let height = Env::of(ui).tokens.size.control.sm * 6.0;
+                let body = |ui: &mut Ui| {
+                    Row::new().fill_width().least_height(craft_ui::contract::LeastHeight::Points(height)).show(ui, |ui, body| {
+                        // The area has a fixed layout even when empty. A sentence found after sizing must
+                        // use that area, rather than the empty Text allocation of the measuring run.
+                        Text::new(shown_help.cloned().unwrap_or(Label::Empty)).show_at(ui, body.rect);
+                    });
+                };
+                if controls_width.is_finite() && controls_width > 0.0 {
+                    // Horizontal scrolling offers no intrinsic width to empty help. Reuse the section controls'
+                    // measured column, bounded by the layout width API, without changing the scroll policy.
+                    let width = controls_width.ceil().min(f32::from(u16::MAX)) as u16;
+                    Stack::new()
+                        .sizing(craft_ui::contract::Sizing::RoleWidth(craft_ui::contract::LeastWidth::Points(width)))
+                        .room_height(height)
+                        .show(ui, |ui, _| body(ui));
+                } else {
+                    body(ui);
+                }
+            });
+        }
+    }
+
     /// Shows the section with its rows over `values`. Its rows' requests and a title button's press go into `requests`.
-    fn show(&self, ui: &mut Ui, at: usize, inline: bool, values: &mut DialogFields, requests: &mut HostRequests) {
+    fn show(&self, ui: &mut Ui, at: usize, inline: bool, values: &mut DialogFields, requests: &mut HostRequests, description: DescriptionPass<'_>) {
+        let DescriptionPass { help, shown: shown_help } = description;
         // Declared before `section`, whose controls closure borrows it.
         let mut pressed = None;
         // A document dialog's rows: the captions at the row start, the heading a small caption over them.
         let rows = |ui: &mut Ui, values: &mut DialogFields, requests: &mut HostRequests| {
             let rows = ParamRows::new(self.title.clone(), &self.params, Bind::bound(&mut *values)).heading(self.title.clone());
-            let mut rows = if inline { rows.labels(LabelScheme::Inline) } else { rows }.show(ui);
+            let rows = if inline { rows.labels(LabelScheme::Inline) } else { rows };
+            let mut rows = if help.is_some() { rows.report_hover_help() } else { rows }.show(ui);
+            if let (Some(help), Some(current)) = (help, rows.hovered_help.take()) {
+                *help.borrow_mut() = Some(current);
+            }
             requests.absorb(&mut rows);
+            self.show_description(ui, shown_help, rows.response.rect.width());
         };
         if inline && self.untitled && self.buttons.is_empty() {
             rows(ui, values, requests);
@@ -398,7 +459,14 @@ impl PrintSection {
             let pressed = &mut pressed;
             section = section.controls(move |ui, _| {
                 for (id, label, enabled) in buttons {
-                    let button = Button::new(label.clone()).enabled(*enabled).id_salt(id.as_str()).show(ui);
+                    let text = self.button_help.iter().find(|(key, _)| key == id).map(|(_, text)| text);
+                    let button = Button::new(label.clone()).enabled(*enabled).id_salt(id.as_str());
+                    let button = if let Some(text) = text { button.tooltip(text.clone()) } else { button }.show(ui);
+                    if let (Some(help), Some(text)) = (help, text)
+                        && button.response.contains_pointer()
+                    {
+                        *help.borrow_mut() = Some((String::new(), button.response.id, text.clone()));
+                    }
                     if clicked(&button) {
                         *pressed = Some(id.clone());
                     }
@@ -796,12 +864,30 @@ impl Outcome for PrintPreviewOutput {
 }
 
 /// What the dialog keeps between passes for the values the host does not bind.
+type HoverHelp = (String, egui::Id, Label);
+
+fn report_printer_help(collector: Option<&RefCell<Option<HoverHelp>>>, hovered: Option<(egui::Id, Label)>, focused: Option<(egui::Id, Label)>) {
+    if let Some(collector) = collector {
+        let mut current = collector.borrow_mut();
+        if hovered.is_some() || current.is_none() {
+            *current = hovered.or(focused).map(|(target, text)| (String::new(), target, text));
+        }
+    }
+}
+
+/// The current pass's help collector and the sentence allocated for its Description area.
+struct DescriptionPass<'a> {
+    help: Option<&'a RefCell<Option<HoverHelp>>>,
+    shown: Option<&'a Label>,
+}
+
 #[derive(Clone, Debug, Default)]
 struct Own {
     section: String,
     sheet: usize,
     name: String,
     picker: PresetState<String>,
+    help: Option<HoverHelp>,
 }
 
 /// The value `bind` holds this pass; `None` while it holds none (a kept or mixed binding).
@@ -936,9 +1022,21 @@ fn row_of_setting<'p>(layout: PrintLayout, sections: &'p [PrintSection], header:
 }
 
 /// `params` as rows over `values`; the colour, path and eyedropper requests they file go to `requests`.
-fn param_rows(ui: &mut Ui, requests: &mut HostRequests, title: &Label, params: &[Param], values: &mut DialogFields) {
-    let mut rows = ParamRows::new(title.clone(), params, Bind::bound(values)).show(ui);
+fn param_rows(
+    ui: &mut Ui,
+    requests: &mut HostRequests,
+    title: &Label,
+    params: &[Param],
+    values: &mut DialogFields,
+    help: Option<&RefCell<Option<HoverHelp>>>,
+) -> f32 {
+    let rows = ParamRows::new(title.clone(), params, Bind::bound(values));
+    let mut rows = if help.is_some() { rows.report_hover_help() } else { rows }.show(ui);
+    if let (Some(help), Some(current)) = (help, rows.hovered_help.take()) {
+        *help.borrow_mut() = Some(current);
+    }
     requests.absorb(&mut rows);
+    rows.response.rect.width()
 }
 
 /// Photoshop's Print Settings: the preview at the start edge (paper, printable area, image box,
@@ -1158,6 +1256,9 @@ impl<'a> PrintDialog<'a> {
         } = self;
         let env = Env::of(ui);
         let words = env.words::<PrintDialogWords>();
+        let descriptions = sections.iter().any(|section| section.description);
+        let reported_help = RefCell::new(None);
+        let help = descriptions.then_some(&reported_help);
         let editor = mode == PrintMode::PresetEditor;
         let document = layout == PrintLayout::Document;
         let grayscale = matches!(settings.reborrow().get(), Some(Mixed::Same(Settings { grayscale: true, .. })));
@@ -1216,8 +1317,25 @@ impl<'a> PrintDialog<'a> {
                 }
             }
             let mut own = form.memory::<Own>().clone();
+            // A previous source is useful only while it is hovered or focused and its row
+            // is visible today; leaving the controls clears immediately without another pass.
+            let shown_help = own
+                .help
+                .as_ref()
+                .filter(|(key, target, _)| {
+                    descriptions
+                        && (craft_ui::runtime::pointer::hovers(ui.ctx(), *target)
+                            || (key.is_empty() && craft_ui::runtime::focus::is_focused(ui.ctx(), *target)))
+                        && (key.is_empty()
+                            || sections
+                                .iter()
+                                .flat_map(|section| &section.params)
+                                .chain(header)
+                                .any(|param| param.key == *key && param.visible(values)))
+                })
+                .map(|(_, _, text)| text.clone());
             let accepted = {
-                let Own { section: own_section, sheet: own_sheet, name: own_name, picker } = &mut own;
+                let Own { section: own_section, sheet: own_sheet, name: own_name, picker, .. } = &mut own;
                 let mut section_bind = bound_or(&mut section, own_section);
                 let mut index_bind = bound_or(&mut sheet_index, own_sheet);
                 let mut name_bind = bound_or(&mut preset_name, own_name);
@@ -1234,12 +1352,14 @@ impl<'a> PrintDialog<'a> {
                                 .destinations(destinations)
                                 .duplex_by_layout(duplex_by_layout)
                                 .inline(document)
-                                .printer_search(printer_search);
+                                .printer_search(printer_search)
+                                .descriptions(descriptions);
                             let panel = match page {
                                 Some(page) => panel.page(page),
                                 None => panel,
                             }
                             .show(ui);
+                            report_printer_help(help, panel.hovered_help, panel.focused_help);
                             refresh |= panel.refresh;
                             settings_clicked |= panel.settings_clicked;
                             turned = panel.turned.or(turned);
@@ -1254,7 +1374,7 @@ impl<'a> PrintDialog<'a> {
                             Section::fixed(words.printer_setup.clone()).id_salt("printer").show(ui, |ui, _| printer(ui));
                         }
                         for (at, section) in sections.iter().enumerate() {
-                            section.show(ui, at, document, values, requests);
+                            section.show(ui, at, document, values, requests, DescriptionPass { help, shown: shown_help.as_ref() });
                         }
                     };
                     // The sheet preview, the pager under it in the `Document` layout, the readout and the notes.
@@ -1322,8 +1442,11 @@ impl<'a> PrintDialog<'a> {
                                         let above = Stack::new().show(ui, |ui, _| {
                                             Section::fixed(words.printer_setup.clone()).id_salt("printer").show(ui, |ui, _| {
                                                 let mut host_rows = |ui: &mut Ui| {
-                                                    for section in sections.iter().filter(|section| section.in_setup) {
-                                                        param_rows(ui, requests, &section.title, &section.params, values);
+                                                    for (at, section) in sections.iter().enumerate().filter(|(_, section)| section.in_setup) {
+                                                        let width = param_rows(ui, requests, &section.title, &section.params, values, help);
+                                                        Stack::new().id_salt(("setup description", at)).show(ui, |ui, _| {
+                                                            section.show_description(ui, shown_help.as_ref(), width);
+                                                        });
                                                     }
                                                 };
                                                 let panel = PrintPanel::new(settings.reborrowed(), printers)
@@ -1334,12 +1457,14 @@ impl<'a> PrintDialog<'a> {
                                                     .driver(driver)
                                                     .destinations(destinations)
                                                     .duplex_by_layout(duplex_by_layout)
-                                                    .printer_search(printer_search);
+                                                    .printer_search(printer_search)
+                                                    .descriptions(descriptions);
                                                 let panel = match page {
                                                     Some(page) => panel.page(page),
                                                     None => panel,
                                                 }
                                                 .show(ui);
+                                                report_printer_help(help, panel.hovered_help, panel.focused_help);
                                                 refresh |= panel.refresh;
                                                 settings_clicked |= panel.settings_clicked;
                                                 turned = panel.turned.or(turned);
@@ -1348,7 +1473,7 @@ impl<'a> PrintDialog<'a> {
                                                 }
                                             });
                                             for &(at, section) in &fixed {
-                                                section.show(ui, at, false, values, requests);
+                                                section.show(ui, at, false, values, requests, DescriptionPass { help, shown: shown_help.as_ref() });
                                             }
                                         });
                                         SectionGroup::report_shown(ui, "above", &above.output);
@@ -1364,7 +1489,14 @@ impl<'a> PrintDialog<'a> {
                                         region.show(ui, |ui, _| {
                                             Stack::new().fill_width().scroll(Scroll::vertical()).show(ui, |ui, _| {
                                                 for &(at, section) in &folding {
-                                                    section.show(ui, at, false, values, requests);
+                                                    section.show(
+                                                        ui,
+                                                        at,
+                                                        false,
+                                                        values,
+                                                        requests,
+                                                        DescriptionPass { help, shown: shown_help.as_ref() },
+                                                    );
                                                 }
                                             });
                                         });
@@ -1389,16 +1521,22 @@ impl<'a> PrintDialog<'a> {
                                     }
                                     let panel = PrintPanel::new(settings.reborrowed(), printers)
                                         .layout(PrintPanelLayout::PrinterOnly)
+                                        .descriptions(descriptions)
                                         .driver(driver)
                                         .discovering(discovering)
                                         .busy(busy)
                                         .joined(true)
                                         .show(ui);
+                                    report_printer_help(help, panel.hovered_help, panel.focused_help);
                                     refresh |= panel.refresh;
                                     setup |= panel.settings_clicked;
                                     if !header.is_empty() {
                                         let rows = ParamRows::new(words.title.clone(), header, Bind::bound(&mut *values)).joined(true);
-                                        form.requests().absorb(&mut rows.show(ui));
+                                        let mut rows = if help.is_some() { rows.report_hover_help() } else { rows }.show(ui);
+                                        if let (Some(help), Some(current)) = (help, rows.hovered_help.take()) {
+                                            *help.borrow_mut() = Some(current);
+                                        }
+                                        form.requests().absorb(&mut rows);
                                     }
                                 });
                                 let current = read(&mut section_bind).filter(|title| titles.contains(title)).or_else(|| titles.first().cloned());
@@ -1413,7 +1551,8 @@ impl<'a> PrintDialog<'a> {
                                     |title| ListRow::new(Label::from(title.clone())),
                                     |ui| {
                                         if let Some(section) = sections.iter().find(|section| section.title.as_str() == current) {
-                                            param_rows(ui, form.requests(), &section.title, &section.params, values);
+                                            let width = param_rows(ui, form.requests(), &section.title, &section.params, values, help);
+                                            section.show_description(ui, shown_help.as_ref(), width);
                                         }
                                     },
                                 );
@@ -1437,6 +1576,19 @@ impl<'a> PrintDialog<'a> {
                     ready && !busy
                 }
             };
+            if descriptions {
+                let current = reported_help.borrow_mut().take();
+                // Controls below Description are resolved later in layout. Correct that one pass,
+                // at most once this frame, only when a current source actually supplies new help.
+                if current.as_ref().map(|(_, _, text)| text) != shown_help.as_ref()
+                    && current.is_some()
+                    && ui.ctx().current_pass_index() == 0
+                    && !craft_ui::runtime::measure::active(ui.ctx())
+                {
+                    ui.ctx().request_discard("current Print control description");
+                }
+                own.help = current;
+            }
             *form.memory::<Own>() = own;
             accepted
         });
