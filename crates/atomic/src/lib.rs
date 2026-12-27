@@ -291,7 +291,8 @@ pub struct WriteOptions {
     pub new_file_permissions: NewFilePermissions,
     /// Where the destination's folder refuses the staging file or the rename, copy the content
     /// into the destination itself instead of failing (see the crate docs). Off by default:
-    /// that copy is not atomic. Applies to the `atomic_write*` methods only.
+    /// that copy is not atomic. Applies to the `atomic_write*` methods only, except
+    /// [`WriteOptions::atomic_write_checked`].
     pub copy_when_refused: bool,
 }
 
@@ -339,6 +340,40 @@ impl WriteOptions {
         write_fn: impl FnOnce(&mut File) -> io::Result<()>,
     ) -> io::Result<()> {
         replace_with_options(fs, retry, path, self, write_fn, None)
+    }
+
+    /// [`atomic_write_checked`] with this new-file permission policy. A refused staging file or
+    /// rename is an error: `copy_when_refused` does not apply.
+    ///
+    /// ```
+    /// use craft_atomic::{NewFilePermissions, WriteOptions};
+    /// use std::io::Write;
+    /// # let dir = std::env::temp_dir().join(format!("craft-atomic-doc-checked-{}", std::process::id()));
+    /// # std::fs::create_dir_all(&dir)?;
+    /// # let dir = std::fs::canonicalize(&dir)?;
+    /// // Writes `cache.bin` in `dir`, and nothing when a link there leads to another file.
+    /// let cache = dir.join("cache.bin");
+    /// let private = WriteOptions::default().with_new_file_permissions(NewFilePermissions::Private);
+    /// private.atomic_write_checked(&cache, |file| file.write_all(b"names"), |target| {
+    ///     if target == cache { Ok(()) } else { Err(std::io::Error::other("a link is in the way")) }
+    /// })?;
+    /// # std::fs::remove_dir_all(&dir)?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn atomic_write_checked(
+        self,
+        path: &Path,
+        write_fn: impl FnOnce(&mut File) -> io::Result<()>,
+        check: impl Fn(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+        {
+            anchored::replace_checked(path, self.new_file_permissions, write_fn, &check)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple")))]
+        {
+            replace_with_options(&RealFs, RenameRetry::platform(), path, self.with_copy_when_refused(false), write_fn, Some(&check))
+        }
     }
 
     /// [`write_new`] with this new-file permission policy; never replaces an existing file.
@@ -414,19 +449,15 @@ pub fn atomic_write_custom(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, b
 /// the save fails with an error saying the folder moved, in place of the check's error. A move
 /// between that last check and the rename is not caught. A path written as a folder (`name/`,
 /// `name/.`), or a link that leads to one, is refused with [`io::ErrorKind::InvalidInput`].
+///
+/// New files use normal OS creation permissions. Use [`WriteOptions::atomic_write_checked`] for
+/// private data.
 pub fn atomic_write_checked(
     path: &Path,
     write_fn: impl FnOnce(&mut File) -> io::Result<()>,
     check: impl Fn(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
-    {
-        anchored::replace_checked(path, write_fn, &check)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple")))]
-    {
-        replace_with_options(&RealFs, RenameRetry::platform(), path, WriteOptions::default(), write_fn, Some(&check))
-    }
+    WriteOptions::default().atomic_write_checked(path, write_fn, check)
 }
 
 /// [`atomic_write_checked`] while holding the [`WriteLock`] on `path`, from before the first
@@ -939,9 +970,10 @@ fn stage_elsewhere(fs: &dyn AtomicFs, elsewhere: bool, refused: &io::Error, name
 /// recovery files stay. A failed copy into a created `target` is removed only while it is still
 /// the file at that name.
 ///
-/// A missing `target` is created as [`write_new`] creates a file where hard links fail, never
-/// replacing a file that appeared in the meantime, and locked like an existing one before the copy. It takes the stage's mode where that differs,
-/// so a file staged in the system's folder starts owner-only. When a file appeared in the meantime,
+/// A missing `target` is created as [`write_new`] creates a file where hard links and renames fail,
+/// never replacing a file that appeared in the meantime, and locked like an existing one before the
+/// copy. It takes the stage's mode where that differs, so a file staged in the system's folder
+/// starts owner-only. When a file appeared in the meantime,
 /// or another writer wrote into the created file first, the new content stays and the error names
 /// it; it also stays until the folder holding `target` is flushed. When the created file cannot be
 /// locked (a volume without file locks), it stays at the name, empty or as another writer left it.
@@ -1579,6 +1611,10 @@ fn read_xattr_value(
 
 /// Exclusively creates and writes `path` with normal OS permissions, without replacing existing files.
 /// Use [`WriteOptions`] for private data.
+///
+/// The finished file appears at `path` at once. On a volume without hard links, an empty file is at
+/// `path` just before that. A partial file can be seen there only where the volume also refuses to
+/// rename the finished one over the empty one, so its content is copied.
 pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_new_with(path, |f| write_bytes(f, bytes))
 }
@@ -1600,8 +1636,8 @@ pub fn write_new_custom(fs: &dyn AtomicFs, path: &Path, bytes: &[u8]) -> io::Res
 
 /// [`write_new_with`] with `check`, called before creating the temporary file and, after filling
 /// and flushing it, right before creating the hard link. On volumes without hard links, `check`
-/// is called again right before creating the destination for the copy. Once the copy starts,
-/// `check` does not stop it. A check error removes any temporary file, leaves the destination
+/// is called again right before creating the destination, and `check` does not stop the rename or
+/// the copy that follows. A check error removes any temporary file, leaves the destination
 /// unchanged, and is returned unchanged. As in [`atomic_write_checked`], `check` gets the target
 /// with its folder's links resolved, and removing the temporary file is best effort.
 pub fn write_new_checked(path: &Path, write_fn: impl FnOnce(&mut File) -> io::Result<()>, check: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
@@ -1610,7 +1646,7 @@ pub fn write_new_checked(path: &Path, write_fn: impl FnOnce(&mut File) -> io::Re
 
 /// The create path behind every `write_new*` function: stage the content beside the target,
 /// then give it the target's name with a hard link, which fails rather than replace a file that
-/// appeared in the meantime. Volumes without hard links get a copy into a newly created file.
+/// appeared in the meantime. Volumes without hard links go through [`place_new`].
 fn create(fs: &dyn AtomicFs, path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     create_with_options(fs, path, NewFilePermissions::default(), fill, None)
 }
@@ -1639,11 +1675,11 @@ fn create_with_options(
         return Err(e);
     }
 
-    // Where hard links fail, the copy creates the file: checked again right before it.
+    // Where hard links fail, `place_new` creates the file: checked again right before it.
     let mut refused = None;
     let placed = match fs.hard_link(&tmp.path, &target) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => match run_check(check, &dir, &target, identity) {
-            Ok(()) => copy_new(fs, &tmp.path, &dir, &target, new_permissions, identity),
+            Ok(()) => place_new(fs, &tmp.path, &dir, &target, new_permissions, identity),
             Err(e) => {
                 refused = Some(e);
                 Ok(())
@@ -1667,10 +1703,17 @@ fn create_with_options(
     sync_written_dir(fs, &dir, written_path, pin.as_ref().map(|p| (p, identity)), publication)
 }
 
-/// Copy `tmp` into `target`, which must not exist yet, and flush it. A partly written `target` is
-/// removed as [`remove_stage`] removes a stage, so a file at `target` in a replacement of `dir`
-/// stays.
-fn copy_new(
+/// Give the flushed `tmp` the name `target`, which must not exist yet, where hard links fail. An
+/// empty file created at `target` holds the name, then `tmp` is renamed over it. A reader sees that
+/// empty file or the whole content. A file another writer gives the name first, or bytes it has put
+/// in the empty file by the last check before the rename, are left alone with `AlreadyExists`. The
+/// check and the rename are two steps: exFAT and FAT volumes on macOS refuse a rename that replaces
+/// nothing, as they refuse hard links.
+///
+/// Where the rename is refused too, `tmp` is copied into the empty file and flushed. A partly
+/// written `target` is removed as [`remove_stage`] removes a stage, so a file at `target` in a
+/// replacement of `dir` stays.
+fn place_new(
     fs: &dyn AtomicFs,
     tmp: &Path,
     dir: &Path,
@@ -1679,16 +1722,64 @@ fn copy_new(
     folder: Option<FolderIdentity>,
 ) -> io::Result<()> {
     let to = fs.create_new(target, permissions)?;
+    #[cfg(windows)]
+    let empty = to.metadata();
+    // Windows can refuse to rename over an open file.
+    #[cfg(windows)]
+    drop(to);
+    let mut taken = false;
+    let renamed = retry_rename(RenameRetry::platform(), || {
+        taken = std::fs::symlink_metadata(target).is_ok_and(|held| !held.is_file() || held.len() > 0);
+        if taken { Err(io::Error::from(io::ErrorKind::AlreadyExists)) } else { fs.rename(tmp, target) }
+    });
+    if taken || renamed.is_ok() {
+        // The staging file's name can have marked it hidden.
+        #[cfg(windows)]
+        if renamed.is_ok()
+            && let Ok(empty) = &empty
+        {
+            restore_kept_attributes(target, empty);
+        }
+        return renamed;
+    }
+    #[cfg(windows)]
+    let to = reopen_empty(target);
+    // Another program can fill or replace the empty file.
+    #[cfg(not(windows))]
+    let to = still_empty(target, &to).map(|()| to);
+    let to = match to {
+        // A refused rename can remove the empty file. Both files are gone when the folder moved: the
+        // file is not created in a replacement of it.
+        Err(e) if e.kind() == io::ErrorKind::NotFound && tmp.exists() && folder_still_here(dir, folder) => fs.create_new(target, permissions)?,
+        to => to?,
+    };
     fill_new(fs, tmp, to, target, permissions, false, Some((dir, folder)))
 }
 
-/// The rest of [`copy_new`]: copy `tmp` into `to`, the file just created at `target`, and flush
-/// it. A partly written `target` is removed; with `guard` (the folder holding `target` and its
-/// identity from [`checked_target`]) only as [`remove_stage`] removes a stage.
+/// The empty file [`place_new`] created at `target`, opened again to copy into it, with the retries
+/// of a rename. As in [`write_over`], it stays when it cannot be opened: another program can have it
+/// open to fill it.
+#[cfg(windows)]
+fn reopen_empty(target: &Path) -> io::Result<File> {
+    let mut to = None;
+    retry_rename(RenameRetry::platform(), || {
+        to = Some(OpenOptions::new().read(true).write(true).open(target)?);
+        Ok(())
+    })
+    .map_err(|e| io::Error::new(e.kind(), format!("{e} (the file created at {} stays as it is)", target.display())))?;
+    let to = to.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+    still_empty(target, &to)?;
+    Ok(to)
+}
+
+/// The copy of [`place_new`], and of [`write_over`] for a missing destination: copy `tmp` into
+/// `to`, the empty file at `target`, and flush it. A partly written `target` is removed; with
+/// `guard` (the folder holding `target` and its identity from [`checked_target`]) only as
+/// [`remove_stage`] removes a stage.
 ///
-/// With `shared`, other programs may give `target`'s name to another file meanwhile: after the
-/// flush `to` must still be the file at that name, and a failed `target` is removed only while it
-/// still is. Another file at the name is left as it is.
+/// With `shared` or `guard`, other programs may give `target`'s name to another file meanwhile:
+/// after the flush `to` must still be the file at that name, and a failed `target` is removed only
+/// while it still is. Another file at the name is left as it is.
 fn fill_new(
     fs: &dyn AtomicFs,
     tmp: &Path,
@@ -1729,9 +1820,10 @@ fn fill_new(
         }
         fs.sync(&to)
     });
-    let copied = copied.and_then(|()| if shared { still_at_name(target, &to) } else { Ok(()) });
+    let named = shared || guard.is_some();
+    let copied = copied.and_then(|()| if named { still_at_name(target, &to) } else { Ok(()) });
     // A failed copy is checked again just before it is removed; a successful one is not.
-    let ours = copied.is_ok() || !shared || still_at_name(target, &to).is_ok();
+    let ours = copied.is_ok() || !named || still_at_name(target, &to).is_ok();
     // With `shared`, a failed `target` is removed while `to` is still open: `to` holds the lock
     // other writers take before they copy, so none of them can fill the file before it is removed.
     // Without it there is no lock, and `to` is closed first.
@@ -1999,7 +2091,7 @@ mod anchored;
 mod lock;
 mod portal;
 
-pub use lock::WriteLock;
+pub use lock::{WriteLock, is_only_name, open_lock_file, open_lock_file_with};
 
 #[cfg(test)]
 mod tests;

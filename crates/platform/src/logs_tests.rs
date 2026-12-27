@@ -504,6 +504,36 @@ fn pruning_keeps_another_instance_log_that_is_restarting() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// An instance can hold a lock file that can be written but not read, and its log stays.
+#[cfg(unix)]
+#[test]
+fn pruning_keeps_the_log_of_an_instance_whose_lock_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("prune-write-only-lock");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let pid = u32::MAX - 100;
+    let (running, lock_path) = (dir.join(format!("photocraft-{pid}.log")), dir.join(format!("photocraft-{pid}.lock")));
+    std::fs::write(&running, "running").expect("write");
+    let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    File::options().write(true).open(&running).expect("open").set_modified(old).expect("age");
+    std::fs::write(&lock_path, "").expect("lock file");
+    std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o222)).expect("mode");
+    if File::open(&lock_path).is_ok() {
+        // This process bypasses file modes (root), so the unreadable lock cannot be made here.
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    let lock = craft_atomic::open_lock_file(&lock_path).expect("open lock");
+    assert!(try_hold(&lock).expect("lock"));
+    for n in 1..=KEEP + 1 {
+        std::fs::write(dir.join(format!("photocraft-{}.log", u32::MAX - u32::try_from(n).expect("n"))), "done").expect("write");
+    }
+    prune_instance_logs(&dir, NAMES, None);
+    assert!(running.exists(), "the log of a running instance is not pruned");
+    drop(lock);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // A fresh start whose pid matches a finished instance's log (the operating system reused the pid)
 // starts that log over instead of appending to an unrelated run; so does a start after a
 // hand-over that was taken back.

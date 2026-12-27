@@ -263,6 +263,8 @@ pub(crate) struct ToolRequests {
     pub(crate) rotation: Option<f64>,
     /// A valid discrete Zoom click, including a source view that is already at its limit.
     pub(crate) zoom_step: Option<super::ViewZoomStep>,
+    /// What a Zoom tool press did to the view, from [`ToolContext::zoomed`].
+    pub(crate) zoom: Option<super::ViewZoom>,
     /// Rows the Show Transformation Values gate never silences, from [`ToolContext::hud`] or [`ToolContext::hud_at`].
     pub(crate) hud: Option<HudRequest>,
     /// The content a tool handed to a drag session, from [`ToolContext::start_drag`].
@@ -584,6 +586,11 @@ impl<'a> ToolContext<'a> {
     /// Records a valid discrete click of the built-in Zoom tool, including an unchanged bounded view.
     pub(crate) fn zoom_step(&mut self, out: bool) {
         self.requests.zoom_step = Some(super::ViewZoomStep { out });
+    }
+
+    /// Records what a press of the built-in Zoom tool did to the view.
+    pub(crate) fn zoomed(&mut self, zoom: super::ViewZoom) {
+        self.requests.zoom = Some(zoom);
     }
 
     /// Paints marching ants along `points` (closed when `closed`) in a paint call; it paints nothing in any other.

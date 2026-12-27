@@ -527,7 +527,7 @@ pub struct ListRow<'a> {
     #[prop]
     pub(super) highlight: bool,
     /// The row is clipped to the layer below: it is indented one step and shows the clipping mark before its icon
-    /// or thumbnail.
+    /// or thumbnail, or after it with `leading_first`, the mark's arm toward it either way.
     #[prop]
     pub(super) clipped: bool,
     /// The rename editor replaces the label; `state` sets it from the collection's row state.
@@ -608,6 +608,12 @@ pub struct ListRow<'a> {
     pub(super) statuses: Vec<StatusCell>,
     /// The tooltips over text cells (`cell_tip`), one per column.
     pub(super) tips: Vec<(ColumnKey, Label)>,
+    /// A tooltip over the empty room between the end of the label and the trailing items, shown below the row. The
+    /// room starts past the label, a detail beside or under it and the lines below; on a heading it ends before the
+    /// detail. The label keeps its own, its whole text while it is cut; a row whose text leaves no room, and a row
+    /// with a progress line, shows no tooltip here.
+    #[prop(into)]
+    pub(super) room_tip: Option<Label>,
     /// An icon before the label. A thumbnail takes its place.
     #[prop]
     pub(super) icon: Option<IconSpec<'a>>,
@@ -679,6 +685,8 @@ pub struct ListRow<'a> {
     pub(super) thumb_outlines: Vec<(ThumbTarget, Tone)>,
     /// The names, each a pattern with `{row}`, and descriptions of thumbnails (`thumb_name`), each once.
     pub(super) thumb_names: Vec<(ThumbTarget, Label, Option<Label>)>,
+    /// The tooltips over thumbnails (`thumb_tip`), each once.
+    pub(super) thumb_tips: Vec<(ThumbTarget, Label)>,
     /// The thumbnails that act as buttons (`thumb_button`), each once, with the expanded state of what they open.
     pub(super) thumb_buttons: Vec<(ThumbTarget, Option<bool>)>,
     /// A tone badge at the first thumbnail's end-bottom corner with the tip `status.tip`; it does not change the row's
@@ -847,6 +855,7 @@ impl<'a> ListRow<'a> {
             texts: Vec::new(),
             statuses: Vec::new(),
             tips: Vec::new(),
+            room_tip: None,
             icon: None,
             lead_paint: None,
             lead: None,
@@ -871,6 +880,7 @@ impl<'a> ListRow<'a> {
             targets: ThumbTargets::default(),
             thumb_outlines: Vec::new(),
             thumb_names: Vec::new(),
+            thumb_tips: Vec::new(),
             thumb_buttons: Vec::new(),
             thumb_status: None,
             target_look: ThumbTargetLook::Brackets,
@@ -945,9 +955,11 @@ impl<'a> ListRow<'a> {
         self
     }
 
-    /// The sub-row form and the divider under the row, from the collection's row state.
+    /// The sub-row form, the rename editor in the label's place and the divider under the row, from the collection's row
+    /// state.
     #[must_use]
     pub(crate) fn sub_row(mut self, row: &RowState) -> Self {
+        self.renaming |= row.renaming;
         self.sub_row = row.sub_row.is_some();
         self.sub_steps = row.sub_row.unwrap_or(0);
         self.divider_below = !row.continued && !row.last;
@@ -1181,6 +1193,15 @@ impl<'a> ListRow<'a> {
     pub fn thumb_name(mut self, target: ThumbTarget, name: impl Into<Label>, description: Option<Label>) -> Self {
         self.thumb_names.retain(|(held, ..)| *held != target);
         self.thumb_names.push((target, name.into(), description));
+        self
+    }
+
+    /// A tooltip over the thumbnail `target`, which also describes the thumbnail to a screen reader when
+    /// [`thumb_name`](Self::thumb_name) gives it no description. Its clicks and drags stay as they are.
+    #[must_use]
+    pub fn thumb_tip(mut self, target: ThumbTarget, tip: impl Into<Label>) -> Self {
+        self.thumb_tips.retain(|(held, _)| *held != target);
+        self.thumb_tips.push((target, tip.into()));
         self
     }
 

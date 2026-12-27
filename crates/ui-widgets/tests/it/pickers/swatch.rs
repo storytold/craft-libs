@@ -7,13 +7,13 @@ use std::rc::Rc;
 
 use craft_behavior::Mixed;
 use craft_theme::{Contrast, ControlSize, Mode, Srgba};
-use craft_ui::choice::{CellMarks, RadioGroup, RingWell, Swatch, SwatchShape, paint_ring, paint_ring_edges};
+use craft_ui::choice::{CellMarks, RadioGroup, RingWell, Swatch, SwatchShape, paint_mixed_ring_in, paint_ring, paint_ring_edges};
 use craft_ui::contract::{Bind, Component as _, Meta as _, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::primitives::{MixedMark, StrokeWidth};
+use craft_ui::primitives::{MixedMark, StrokeWidth, TextRun};
 use craft_ui::runtime::drag;
 use craft_ui::runtime::env::Direction;
-use craft_ui::style::{DataChannel, Flags, Ink, State, StateMix, StateSet, SurfaceKind, UiTokens, Variant};
+use craft_ui::style::{DataChannel, Flags, Ink, State, StateMix, StateSet, SurfaceKind, UiTokens, Variant, rgba_color};
 use craft_ui::testing::style::{paint_frame, tokens, with_cx};
 use craft_ui::testing::{Fixture, Frames, pointer, trial};
 use egui::emath::GuiRounding as _;
@@ -713,6 +713,85 @@ fn a_question_on_white_is_a_black_mark_on_a_white_well_in_every_theme() {
     }
 }
 
+/// The dashes of mixed wells the frame draws with their centers inside `well`.
+fn dashes(shapes: &[Shape], well: Rect) -> usize {
+    shapes
+        .iter()
+        .filter(|shape| {
+            matches!(shape, Shape::Path(path) if path.points.len() == 2 && path.points[0].y == path.points[1].y
+                && well.contains(Rect::from_points(&path.points).center()))
+        })
+        .count()
+}
+
+/// A mixed swatch of any shape shows its caption in place of its mark, which would be drawn over the same spot, in an ink
+/// that reads on its well: the white one of `QuestionOnWhite`, also in the dark theme, or the sunken one. Without a
+/// caption, or with a blank one, it keeps its mark.
+#[trial]
+fn a_mixed_swatchs_caption_takes_the_place_of_its_mark_and_reads_on_its_well() {
+    // A hexagon with `stroke()` is filled too.
+    let filled = [(SwatchShape::Square, false), (SwatchShape::Round, false), (SwatchShape::Hexagon, false), (SwatchShape::Hexagon, true)];
+    for mode in [Mode::Light, Mode::Dark] {
+        for mark in [MixedMark::Dash, MixedMark::Question, MixedMark::QuestionOnWhite] {
+            for (shape, stroke) in filled {
+                let mut fixture = Fixture::new(move |ui| {
+                    Row::new().show(ui, |ui, _| {
+                        for (name, caption) in [("Captioned", Some("R")), ("Empty", Some("")), ("Blank", Some(" ")), ("Plain", None)] {
+                            let swatch = Swatch::new(name, Mixed::<Srgba>::Mixed).shape(shape).mixed_mark(mark);
+                            let swatch = if stroke { swatch.stroke() } else { swatch };
+                            if let Some(caption) = caption { swatch.caption(caption) } else { swatch }.show(ui);
+                        }
+                    });
+                });
+                fixture.theme(mode, Contrast::Standard).room(vec2(300.0, 100.0)).settle();
+                let name = format!("{mode:?}, {mark:?}, {shape:?}, stroke {stroke}");
+                let shapes = flat(fixture.frame_shapes());
+                let wells = fixture.by_role(Role::COLOR_WELL);
+                assert_eq!(wells.len(), 4, "{name}: four swatches");
+                let marks = |well: Rect| question_marks(&shapes, well) + dashes(&shapes, well);
+                assert_eq!(wells.iter().map(|well| marks(well.rect)).collect::<Vec<_>>(), [0, 1, 1, 1], "{name}: only a caption replaces the mark");
+
+                let well = wells[0].rect;
+                let white = mark == MixedMark::QuestionOnWhite;
+                let behind = if white { Srgba::WHITE.to_rgba() } else { tokens(mode, Contrast::Standard).color.surface.sunken };
+                if shape != SwatchShape::Hexagon {
+                    // The sunken surface of a light theme can be white as well, so the fill is compared with the marked well's.
+                    let fills = well_fills(&shapes, well);
+                    assert!(fills.contains(&rgba_color(behind)), "{name}: the captioned well has the fill of its mark, {behind:?}: {fills:?}");
+                    assert_eq!(fills, well_fills(&shapes, wells[3].rect), "{name}: the captioned well is painted as the marked one");
+                }
+                let inks: Vec<_> = shapes
+                    .iter()
+                    .filter_map(|shape| match shape {
+                        Shape::Text(text) if text.galley.text().eq_ignore_ascii_case("r") => text.galley.job.sections.first(),
+                        _ => None,
+                    })
+                    .map(|section| craft_theme::Rgba::from(section.format.color))
+                    .collect();
+                assert_eq!(inks.len(), 1, "{name}: the caption is drawn once");
+                let ratio = craft_theme::contrast_ratio(inks[0], behind);
+                assert!(ratio >= 4.5, "{name}: the caption reads on its well: {ratio}");
+            }
+        }
+    }
+}
+
+/// A bar well is too narrow for its caption, so a mixed one keeps its mark and draws no ellipsis over it.
+#[trial]
+fn a_captioned_mixed_bar_well_keeps_its_mark() {
+    for mark in [MixedMark::Dash, MixedMark::Question, MixedMark::QuestionOnWhite] {
+        let mut fixture = Fixture::new(move |ui| {
+            Swatch::new("Bar", Mixed::<Srgba>::Mixed).shape(SwatchShape::Bar).mixed_mark(mark).caption("R").show(ui);
+        });
+        fixture.room(vec2(300.0, 100.0)).settle();
+        let well = fixture.by_role(Role::COLOR_WELL).first().expect("the swatch").rect;
+        let shapes = flat(fixture.frame_shapes());
+        assert_eq!(question_marks(&shapes, well) + dashes(&shapes, well), 1, "{mark:?}: the mark stays");
+        let texts = shapes.iter().filter(|shape| matches!(shape, Shape::Text(text) if text.galley.text() != "?")).count();
+        assert_eq!(texts, 0, "{mark:?}: no caption is drawn over the mark");
+    }
+}
+
 /// A focused round member swatch draws its ring as a circle round its well, a square one round its rect: the component's
 /// declared focus shape (`Cx::focus_shape`) reaches the ring.
 #[trial]
@@ -1048,6 +1127,74 @@ fn a_ring_well_of_two_pixels_has_no_open_middle() {
             "{ring:?}: the band color is painted"
         );
     }
+}
+
+/// A mixed well and a mixed ring given a part of themselves for the mark keep it inside that part, and a ring inside its
+/// open middle too. The very small ring has no open middle and shows the mark as a filled well does. A part with no area
+/// shows no mark.
+#[trial]
+fn a_mixed_wells_mark_stays_in_the_room_it_is_given() {
+    let tokens = tokens(Mode::Dark, Contrast::Standard);
+    let mut frames = Frames::new();
+    let style =
+        with_cx(&frames.ctx, &tokens, Variant::SECONDARY, ControlSize::Sm, |cx| Swatch::<()>::style(cx, Swatch::new("", Srgba::BLACK).style_key()));
+    let state = StateSet::new(State::Rest, Flags::empty(), StateMix::new(0.0, 0.0, 0.0));
+    let square = egui::CornerRadius::ZERO;
+    for mark in [MixedMark::Dash, MixedMark::Question, MixedMark::QuestionOnWhite] {
+        for (side, ring) in [(20.0, false), (20.0, true), (2.0, true)] {
+            let well = Rect::from_min_size(egui::pos2(4.0, 4.0), vec2(side, side));
+            let strip = Rect::from_min_max(egui::pos2(well.center().x, well.top()), well.max);
+            for room in [strip, Rect::from_min_max(well.max, well.max)] {
+                let mut inside = room;
+                let (shapes, _) = paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+                    if ring {
+                        inside = RingWell::new(draw, well).hole.map_or(room, |hole| hole.intersect(room));
+                        paint_mixed_ring_in(draw, well, mark, room, &style, &state, square);
+                    } else {
+                        draw.mixed_well_in(well, square, mark, room);
+                    }
+                });
+                let marks: Vec<Rect> = flat(shapes)
+                    .iter()
+                    .filter_map(|shape| match shape {
+                        Shape::Text(text) => Some(text.galley.mesh_bounds.translate(text.pos.to_vec2())),
+                        Shape::Path(path) => Some(Rect::from_points(&path.points).expand2(vec2(0.0, path.stroke.width / 2.0))),
+                        _ => None,
+                    })
+                    .collect();
+                let case = format!("{mark:?}, {side} points, ring {ring}, in {inside:?}");
+                if room == strip {
+                    assert_eq!(marks.len(), 1, "{case}: one mark: {marks:?}");
+                    // A glyph takes a pixel at least. In the very small ring `Draw::mark_within` cuts the question mark to
+                    // the pixels of the room with a clip rect, which these shapes do not carry.
+                    let whole = side > 2.0 || mark == MixedMark::Dash;
+                    assert!(!whole || inside.expand(0.01).contains_rect(marks[0]), "{case}: the mark {:?} is inside", marks[0]);
+                } else {
+                    assert!(marks.is_empty(), "{case}: no mark: {marks:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A mark painted in a rect with room to spare keeps the size its run asks for, in the middle of the rect.
+#[trial]
+fn a_mark_with_room_to_spare_keeps_the_size_of_its_run() {
+    let tokens = tokens(Mode::Dark, Contrast::Standard);
+    let mut frames = Frames::new();
+    let room = Rect::from_min_size(egui::pos2(4.0, 4.0), vec2(80.0, 80.0));
+    let [plain, large] = [1.0, 2.0].map(|scale| {
+        let (shapes, _) = paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+            draw.mark_within(&TextRun::new("?").size_scale(scale), room);
+        });
+        let mark = flat(shapes).into_iter().find_map(|shape| match shape {
+            Shape::Text(text) => Some(text.galley.mesh_bounds.translate(text.pos.to_vec2())),
+            _ => None,
+        });
+        mark.expect("the mark")
+    });
+    assert!(large.height() > plain.height() * 1.5, "twice the size asked for: {large:?} against {plain:?}");
+    assert!([plain, large].iter().all(|mark| mark.center().distance(room.center()) < 1.0), "in the middle: {plain:?} {large:?}");
 }
 
 /// The name of a well in a failure message, and the swatch that shows it.

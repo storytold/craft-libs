@@ -938,6 +938,12 @@ pub fn sectpr(pc: &PropCtx, e: &El) -> (SectionProps, Vec<HfRef>) {
             _ => {}
         }
     }
+    s.page_border_art = e
+        .els()
+        .filter(|k| k.name == "w:pgBorders")
+        .last()
+        .zip(s.page_borders.as_ref())
+        .and_then(|(el, lines)| crate::page_border_art::read(el, lines));
     (s, refs)
 }
 

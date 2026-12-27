@@ -248,9 +248,11 @@ fn drive_slot(field: Id) -> Id {
     sub(field, "drives")
 }
 
-/// Records that the text field `field` drives the collection `list` in this pass.
+/// Records that the text field `field` drives the collection `list` in this pass. A settled view's replay records it
+/// again, so the list keys still reach the list after passes that did not run the field.
 #[doc(hidden)]
 pub fn drive(ctx: &Context, field: Id, list: Id, empty: bool) {
+    crate::runtime::replay::journal(ctx, || (field, list, empty), |ctx, &(field, list, empty)| drive(ctx, field, list, empty));
     let slot = drive_slot(field);
     store::put(ctx, slot, Drive { list, empty, pass: crate::runtime::pointer::pass_of(ctx) });
     crate::runtime::memory::adopt::<Drive>(ctx, field, slot);
@@ -276,6 +278,7 @@ fn tree_slot(collection: Id) -> Id {
 /// Records whether the collection `collection` navigates as a tree in this pass: the item step writes it from its
 /// layout, and the key router reads it for the text field that drives the collection.
 pub(crate) fn record_tree(ctx: &Context, collection: Id, tree: bool) {
+    crate::runtime::replay::journal(ctx, || (collection, tree), |ctx, &(collection, tree)| record_tree(ctx, collection, tree));
     let slot = tree_slot(collection);
     store::put(ctx, slot, TreeFact { tree, pass: crate::runtime::pointer::pass_of(ctx) });
     crate::runtime::memory::adopt::<TreeFact>(ctx, collection, slot);
@@ -301,6 +304,7 @@ fn lead_slot(collection: Id) -> Id {
 /// Records whether the collection `collection` has a lead row in this pass: the item step writes it, and the key
 /// router reads it for the text field that drives the collection.
 pub(crate) fn record_lead(ctx: &Context, collection: Id, lead: bool) {
+    crate::runtime::replay::journal(ctx, || (collection, lead), |ctx, &(collection, lead)| record_lead(ctx, collection, lead));
     let slot = lead_slot(collection);
     store::put(ctx, slot, LeadFact { lead, pass: crate::runtime::pointer::pass_of(ctx) });
     crate::runtime::memory::adopt::<LeadFact>(ctx, collection, slot);
