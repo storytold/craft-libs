@@ -311,8 +311,8 @@ fn a_name_given_under_an_explanation_alone_keeps_its_delay_beside_a_box_that_jus
         let text = shown(&fixture, SPLIT).map(|(text, _)| text);
         assert_eq!(text.as_deref(), Some(SPLIT), "goes {goes}: the premise, the explanation alone");
         named.set(true);
-        for _ in 0..4 {
-            fixture.idle(1);
+        for _ in 0..3 {
+            wait(&mut fixture, 0.1);
             assert!(shown(&fixture, "Razor").is_none(), "goes {goes}: the name is not due yet");
         }
         wait(&mut fixture, 1.0);
