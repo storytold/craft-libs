@@ -82,15 +82,20 @@ pub(crate) fn style_is_empty(b: &[u8]) -> bool {
     let Some(text) = b.get(8..) else { return false };
     // A character that is no brace, name or colon is passed over; a value follows its colon.
     let mut after_colon = false;
-    let mut opened = false;
+    let (mut opened, mut depth) = (false, 0usize);
     for c in text.iter().filter(|c| **c != 0 && !c.is_ascii_whitespace()) {
         if after_colon && *c != b'{' {
             return false;
         }
-        opened |= *c == b'{';
+        match c {
+            b'{' => (opened, depth) = (true, depth + 1),
+            b'}' if depth == 0 => return false,
+            b'}' => depth -= 1,
+            _ => {}
+        }
         after_colon = *c == b':';
     }
-    opened && !after_colon
+    opened && depth == 0
 }
 
 #[cfg(test)]
@@ -105,7 +110,7 @@ mod tests {
         for text in ["{}", r#"{"halo":{}}"#, r#"{ "halo" : { }, "fill" : {} }"#] {
             assert!(style_is_empty(&bytes(text)) && style_is_empty(&wide(text)), "{text}");
         }
-        for text in ["", r#"{"fill":{"type":"1"}}"#, r#"{"fill":1}"#, r#"{"fill":"#] {
+        for text in ["", r#"{"fill":{"type":"1"}}"#, r#"{"fill":1}"#, r#"{"fill":"#, r#"{"fill":{"#, "{}}"] {
             assert!(!style_is_empty(&bytes(text)) && !style_is_empty(&wide(text)), "{text}");
         }
         assert!(!style_is_empty(&[1, 0, 0]));

@@ -1085,7 +1085,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         };
         let path = link.and_then(|l| l.path);
         // How the steps are spread along a path, and whether they turn with it, is not read.
-        if !whole || path.is_some() {
+        if !whole || link.is_some_and(|l| l.along) {
             push(self.warn, Warning::UnsupportedObjects);
         }
         frame.skipped = false;
@@ -1232,15 +1232,15 @@ impl<'a, 'b> Ctx<'a, 'b> {
         if !self.is_shape(loda.kind) {
             return None;
         }
-        std::mem::swap(self.budget, &mut self.blends.path_budget);
-        let geometry = self.shape_of(&loda);
-        std::mem::swap(self.budget, &mut self.blends.path_budget);
-        let geometry = geometry?;
+        // Before the points, so that a path without a place takes none of their budget.
         let matrix = match own_chunk(ix, list, Own::Trfd.ids()) {
             Some(c) => records::trfd(ix.data(c), &self.p)?,
             None => Matrix::IDENTITY,
         };
-        Some(BlendPath { geometry, matrix })
+        std::mem::swap(self.budget, &mut self.blends.path_budget);
+        let geometry = self.shape_of(&loda);
+        std::mem::swap(self.budget, &mut self.blends.path_budget);
+        Some(BlendPath { geometry: geometry?, matrix })
     }
 
     /// Adds an object and its nested chains. Completes a blend waiting for this object.

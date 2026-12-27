@@ -20,7 +20,9 @@ const HEADER: usize = 12;
 pub(crate) struct BlendLink {
     /// The numbers of the two objects it runs between.
     pub(crate) ends: [u32; 2],
-    /// The number of the object whose path its steps follow; 0 when the entry ends before it.
+    /// Whether its steps follow a path.
+    pub(crate) along: bool,
+    /// The number of the object with that path; `None` when the entry ends before it.
     pub(crate) path: Option<u32>,
 }
 
@@ -50,25 +52,36 @@ pub(crate) fn read(b: &[u8], budget: &mut Budget) -> Result<Links, Error> {
         return Ok(out);
     }
     let held = count.min(b.len().saturating_sub(table) / 4);
+    if held == 0 {
+        return Ok(out);
+    }
     out.whole = held == count;
     budget.take_chunks(held)?;
-    // The table of offsets ends where the first of the links begins.
+    // The table of offsets ends where the first of the links begins. The offset after those of the
+    // links is where the last one ends.
     let mut links_from = b.len();
-    for at in (table..).step_by(4).take(held) {
+    let mut starts = Vec::new();
+    let mut ends = Vec::new();
+    for (i, at) in (table..).step_by(4).take(held + 1).enumerate() {
         let after = at + 4;
         if after > links_from {
-            out.whole = false;
+            out.whole &= i == held;
             break;
         }
-        let Some(from) = u32_at(b, at).map(|from| from as usize).filter(|from| (after..b.len()).contains(from)) else {
-            out.whole = false;
-            continue;
-        };
-        links_from = links_from.min(from);
-        // A link ends where the next one starts, and the last at the offset after it.
-        let next = if after + 4 <= links_from { u32_at(b, after) } else { None };
-        let end = next.map_or(b.len(), |end| end as usize).min(b.len());
-        let entry = b.get(from..if end > from { end } else { b.len() }).unwrap_or_default();
+        let from = u32_at(b, at).map(|from| from as usize).filter(|from| (after..b.len()).contains(from));
+        ends.extend(from);
+        if i == held {
+            break;
+        }
+        out.whole &= from.is_some();
+        links_from = from.map_or(links_from, |from| links_from.min(from));
+        starts.extend(from);
+    }
+    // A link ends where the next one in the chunk starts, whatever the order of their offsets.
+    ends.sort_unstable();
+    for from in starts {
+        let end = ends.get(ends.partition_point(|end| *end <= from)).copied().unwrap_or(b.len());
+        let entry = b.get(from..end).unwrap_or_default();
         out.whole &= link(entry, &mut out).is_some();
     }
     Ok(out)
@@ -80,8 +93,8 @@ fn link(entry: &[u8], out: &mut Links) -> Option<()> {
     match word(0)? {
         kind @ (BLEND | BLEND_ALONG) => {
             let (group, ends) = (word(1)?, [word(2)?, word(3)?]);
-            let path = (kind == BLEND_ALONG).then(|| word(4).unwrap_or(0));
-            out.blends.entry(group).or_insert(BlendLink { ends, path });
+            let along = kind == BLEND_ALONG;
+            out.blends.entry(group).or_insert(BlendLink { ends, along, path: word(4).filter(|_| along) });
         }
         TEXT_ALONG => {
             if let (Some(text), Some(path)) = (word(1), word(2)) {
@@ -121,18 +134,21 @@ mod tests {
     /// objects and a table without its header or offsets leave the table read in part.
     #[test]
     fn blend_links_stop_within_their_bytes() {
-        let first = BlendLink { ends: [2, 3], path: None };
+        let first = BlendLink { ends: [2, 3], along: false, path: None };
         let twice = words(&[60, 3, 12, 24, 40, u32::MAX, 0x10, 1, 2, 3, 0x20, 1, 5, 6, 7]);
         assert_eq!(blends(&twice), (HashMap::from([(1, first)]), false));
         // The second link of another group, whole, without its path and without its last end.
         let two = words(&[60, 2, 12, 24, 40, 60, 0x10, 1, 2, 3, 0x20, 4, 5, 6, 7]);
-        let along = |path| (4, BlendLink { ends: [5, 6], path: Some(path) });
-        assert_eq!(blends(&two), (HashMap::from([(1, first), along(7)]), true));
-        assert_eq!(blends(&two[..56]), (HashMap::from([(1, first), along(0)]), true));
+        let along = |path| (4, BlendLink { ends: [5, 6], along: true, path });
+        assert_eq!(blends(&two), (HashMap::from([(1, first), along(Some(7))]), true));
+        assert_eq!(blends(&two[..56]), (HashMap::from([(1, first), along(None)]), true));
         assert_eq!(blends(&two[..52]), (HashMap::from([(1, first)]), false));
         // A link without its path takes none from the link after it.
         let short = words(&[56, 2, 12, 24, 40, 56, 0x20, 4, 5, 6, 0x10, 1, 2, 3]);
-        assert_eq!(blends(&short), (HashMap::from([(1, first), along(0)]), true));
+        assert_eq!(blends(&short), (HashMap::from([(1, first), along(None)]), true));
+        // Nor when the offset between theirs is damaged.
+        let gap = words(&[60, 3, 12, 28, 1, 44, 60, 0x20, 4, 5, 6, 0x10, 1, 2, 3]);
+        assert_eq!(blends(&gap), (HashMap::from([(1, first), along(None)]), false));
         assert_eq!(blends(&words(&[12, 0, 12])), (HashMap::new(), true));
         for short in [words(&[]), words(&[12, 1]), words(&[12, 1, 400]), words(&[12, 0, 400]), words(&[12, u32::MAX, u32::MAX])] {
             assert_eq!(blends(&short), (HashMap::new(), false), "{short:?}");
