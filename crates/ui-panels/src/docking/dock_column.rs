@@ -35,7 +35,7 @@ mod sizing;
 use bar::panel_names;
 
 pub(super) use bar::{
-    BarRecord, CHEVRON, ColumnGrip, ColumnRowsFn, ColumnStatesFn, HostRows, bar_band, bar_name, bar_slots, describe_chevron, paint_chevron,
+    BarRecord, CHEVRON, ColumnGrip, ColumnRowsFn, ColumnStatesFn, HostRows, MenuAsk, bar_band, bar_name, bar_slots, describe_chevron, paint_chevron,
     points_right, show_bar,
 };
 pub use sizing::{
@@ -343,7 +343,7 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             let plan = column_plan(column, spec, inner, own, &sizes, saved_height_floors, drags);
             if own == ColumnBar::Own {
                 let band = bar_band(ui, plan.bar, edge);
-                *shown = show_bar(ui, band, true, auto_collapse, arrow, false, after, column_grip(column, spec, body));
+                *shown = show_bar(ui, band, true, auto_collapse, arrow, false, after, None, column_grip(column, spec, body));
             }
             for (group, rect) in column.groups.iter().zip(&plan.groups) {
                 view(group, *rect, ui, body);

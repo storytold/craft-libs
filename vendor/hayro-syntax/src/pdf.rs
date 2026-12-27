@@ -23,9 +23,11 @@ use crate::metadata::Metadata;
 /// These limits do not impose a total document memory or execution-time limit.
 ///
 /// The image limits bound one image `XObject`, inline image or mask of known size: the bytes its
-/// last Flate, LZW or RunLength filter may produce, and the pixels the interpreter decodes,
-/// whatever its filters. Their defaults are 1 GiB and 2^28 pixels. A caller that can hold larger images
-/// raises them; where pointers are narrower than 64 bits, a raise is clamped to the default.
+/// last Flate, LZW or RunLength filter or its JPEG 2000 decoder may produce, and the pixels the
+/// interpreter decodes, whatever its filters. Their defaults are 1 GiB and 2^28 pixels. A
+/// JPEG 2000 decoder may produce up to 64 MiB even when the byte limit is lower
+/// ([`Self::with_max_decoded_image`]). A caller that can hold larger images raises the limits;
+/// where pointers are narrower than 64 bits, a raise is clamped to the default.
 ///
 /// A caller can also raise them for the images whose encoded data is long enough
 /// ([`Self::with_decoded_image_raise`], [`Self::with_image_pixels_raise`]), so a short stream that
@@ -86,13 +88,19 @@ impl DecodeLimits {
 
     /// Set the most bytes the last Flate, LZW or RunLength filter of an image of known size may
     /// produce, lower or (with 64-bit pointers) higher than the 1 GiB default. The filter also
-    /// stops at twice the image's own pixel bytes.
+    /// stops at twice the image's own pixel bytes. A JPEG 2000 image that decodes to
+    /// more than its limit is refused. Its limit is twice its pixel bytes, with a depth below 8
+    /// counted as 8, when its dictionary has both a color space and a bit depth, and otherwise
+    /// `max`; it is at most `max`, and never below 64 MiB. With 32-bit pointers the ordinary
+    /// stream limit takes the place of `max` when either entry is missing, and the depth counts
+    /// as it is.
     pub const fn with_max_decoded_image(self, max: u64) -> Self {
         Self { max_decoded_image: narrow_clamp(max, crate::filter::MAX_DECODED_IMAGE), ..self }
     }
 
     /// The most bytes the last Flate, LZW or RunLength filter of an image of known size may
     /// produce, before any raise for the length of the image's data ([`Self::for_image_data`]).
+    /// [`Self::with_max_decoded_image`] says how it applies to a JPEG 2000 image.
     pub const fn max_decoded_image(self) -> u64 {
         self.max_decoded_image
     }

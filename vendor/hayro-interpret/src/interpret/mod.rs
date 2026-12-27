@@ -198,10 +198,14 @@ pub enum InterpreterWarning {
     /// Currently, only CID fonts with non-identity encoding are unsupported.
     UnsupportedFont,
     /// An image failed to decode.
+    /// Craft patch (skipped images): or the renderer left a decoded image out because it is past
+    /// one of the renderer's own limits or its buffers could not be allocated.
     ImageDecodeFailure,
     /// PdfCraft patch (18): a page content stream was skipped after exhausting its safety budget.
     /// Patch (73): or an image was left out for the page's JBIG2 allowance, or because its JBIG2
     /// mask is past the allowance or one of the decoder's limits.
+    /// Craft patch (cut images): or an image or mask lacks samples its stream holds, because a
+    /// filter stopped at one of the document's decode limits. What was decoded is drawn.
     ContentTruncated,
 }
 
