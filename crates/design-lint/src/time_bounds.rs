@@ -2852,6 +2852,20 @@ pub(crate) struct FunctionLines {
     end_column: usize,
 }
 
+impl FunctionLines {
+    /// A function that starts at `start` with its attributes and at `signature` without them, and ends at `end`.
+    pub(crate) fn between(start: Span, signature: Span, keyword: Span, end: Span) -> Self {
+        Self {
+            start: start.start().line,
+            start_column: start.start().column + 1,
+            signature: signature.start().line,
+            keyword: keyword.start().line,
+            end: end.end().line,
+            end_column: end.end().column,
+        }
+    }
+}
+
 pub(crate) fn function_lines(attrs: &[Attribute], vis: &Visibility, sig: &syn::Signature, span: Span) -> FunctionLines {
     let signature = if matches!(vis, Visibility::Inherited) { sig.span().start().line } else { vis.span().start().line };
     let start = attrs.iter().find(|a| !a.path().is_ident("doc")).map_or(signature, |a| a.pound_token.span.start().line);

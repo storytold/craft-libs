@@ -15,7 +15,7 @@ use craft_behavior::{EditEvent, IconId, Selection};
 use craft_host::Section;
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
-    ActivateOn, Bind, BodyCx, CollectionEvent, CommandSet, Entry, LeastHeight, NoValue, Notch, Outcome, Pad, Pattern, Props, Remember as _,
+    ActivateOn, Bind, BodyCx, CollectionEvent, CommandSet, Entry, LeastHeight, NoValue, Notch, Outcome, Pad, Pattern, Props, Remember as _, Scroll,
     SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
 use craft_ui::display::{Elide, Shade, Spinner, Text};
@@ -717,6 +717,18 @@ fn factor(saved: f32, zoom: TileZoom) -> f64 {
     if saved.is_finite() && saved > 0.0 { f64::from(saved).clamp(*range.start(), *range.end()) } else { zoom.default_value() }
 }
 
+/// The height of the panel's grid, whose rows are `row` high: what the controls leave of the panel's view, at least a row.
+/// So the grid scrolls its own rows and builds only the tiles in view: without a height of its own a scrolling body would
+/// show every row.
+fn grid_height(ui: &Ui, row: f32) -> f32 {
+    // The measuring run decides whether the panel scrolls, and its view still has the footer's room: there the grid counts
+    // the row it needs, else a panel with room for everything would scroll by the footer's height.
+    if ui.is_sizing_pass() {
+        return row;
+    }
+    craft_ui::layout::view_room(ui, &Env::of(ui), craft_behavior::Axis::Y).unwrap_or_default().max(row)
+}
+
 /// Names the list a grid shows, for `rows_stamp`: its category and, for the recents, their order. The keyboard lead is a
 /// position, so another list must set it again from the selection, which [`Marked::follow`] keeps on its glyph.
 fn list_stamp(category: &str, recent: &[(GlyphCell, GlyphFont)]) -> u64 {
@@ -1000,7 +1012,10 @@ impl<'a> GlyphsPanel<'a> {
                 write_bind(&mut settings, cx, state, "Glyphs panel");
             }
         };
-        let shown = Stack::new().label(label).command_scope(GlyphsCommand::SCOPE).footer(footer).show(ui, |ui, cx| {
+        // A panel too short for its controls and a row of glyphs scrolls them above the footer.
+        let panel =
+            Stack::new().label(label).command_scope(GlyphsCommand::SCOPE).sizing(Sizing::FillHeight).scroll(Scroll::vertical()).footer(footer);
+        let shown = panel.show(ui, |ui, cx| {
             cx.publish(GlyphsCommand::Alternates, CommandState::new());
             let mut state = read_bind(&mut settings.borrow_mut(), cx).unwrap_or_default();
             if state.category.is_empty() {
@@ -1214,18 +1229,7 @@ impl<'a> GlyphsPanel<'a> {
                     Text::new(text.clone()).shade(Shade::Muted).show(ui);
                 }
                 _ => {
-                    let mut grid = TileGrid::<usize>::new(words.grid.clone())
-                        .thumb_size(ThumbSize::Medium)
-                        .zoom(GridZoom::Fixed(size))
-                        .caption(CaptionPlace::None)
-                        .select(SelectMode::Single)
-                        .selection(Bind::bound(&mut marked.selection))
-                        .rows_stamp(list_stamp(&category, &recent).wrapping_add(marked.grid_turn));
-                    let marked_at = marked_at.filter(|_| reveal_cell == marked_cell);
-                    if let Some(at) = marked_at.or_else(|| reveal_cell.and_then(index_of)) {
-                        grid = grid.reveal(at);
-                    }
-                    let shown_grid = grid.show_items(ui, &Cells(&cells), &mut |key, _| {
+                    let tile = |key: &usize| {
                         let cell = cells[*key];
                         let shown_in = face_at(*key);
                         let info = source.describe(shown_in.0, shown_in.1, cell);
@@ -1241,7 +1245,32 @@ impl<'a> GlyphsPanel<'a> {
                             tile = tile.action(IconId::new(ALTERNATES_ICON), GlyphsCommand::Alternates);
                         }
                         tile
+                    };
+                    let grid = || {
+                        TileGrid::<usize>::new(words.grid.clone())
+                            .thumb_size(ThumbSize::Medium)
+                            .zoom(GridZoom::Fixed(size))
+                            .caption(CaptionPlace::None)
+                            .select(SelectMode::Single)
+                    };
+                    let height = grid_height(ui, grid().column_width(ui));
+                    let stamp = list_stamp(&category, &recent).wrapping_add(marked.grid_turn);
+                    let reveal_at = marked_at.filter(|_| reveal_cell == marked_cell).or_else(|| reveal_cell.and_then(index_of));
+                    let rest = Row::new().id(picker_ids.with("grid")).fill_width().least_height(LeastHeight::Points(height)).room_height(height);
+                    let shown = rest.show(ui, |ui, _| {
+                        let mut grid = grid().selection(Bind::bound(&mut marked.selection)).rows_stamp(stamp);
+                        if let Some(at) = reveal_at {
+                            grid = grid.reveal(at);
+                        }
+                        grid.show_items(ui, &Cells(&cells), &mut |key, _| tile(key))
                     });
+                    let Some(shown_grid) = shown.inner else {
+                        return;
+                    };
+                    // The grid scrolls only its own rows to a glyph: a short panel scrolls to the grid as well.
+                    if reveal_at.is_some() || shown_grid.response.response.gained_focus() {
+                        cx.reveal_widget(&shown_grid.response.response);
+                    }
                     // The click names the glyph. Later passes keep that glyph: the grid remembers the row, so a
                     // same-length list must not move the open menu onto whatever glyph is there now.
                     let clicked = shown_grid.response.events.iter().find_map(|event| match event {

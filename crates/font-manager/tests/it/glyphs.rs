@@ -1,11 +1,12 @@
 //! The Glyphs panel's flows over a source of plain cells: a marked cell far down the grid, and a pick in a cell's
 //! alternates popup.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use craft_behavior::PartKey;
 use craft_font_manager::glyphs::{CellInfo, FontType, GlyphCell, GlyphFont, GlyphSource, GlyphsPanel, GlyphsPanelSettings, GlyphsWords, RecentGlyph};
 use craft_ui::contract::{Bind, MemoProps, MemoView, Role, Show as _, ShowContainer as _};
 use craft_ui::menu::{Menu, MenuItem};
@@ -97,6 +98,11 @@ fn saved(c: char) -> RecentGlyph {
 
 fn visible(fx: &Fixture, c: char) -> bool {
     fx.by_label(&name(c)).and_then(|cell| fx.visible(&cell)).is_some()
+}
+
+/// The piece of the control `label` that shows, without what a scrolling body hides; `None` when all of it is hidden.
+fn in_view(fx: &Fixture, label: &str) -> Option<egui::Rect> {
+    fx.platform_tree().bounds_of(fx.by_label(label)?.node).filter(|rect| rect.is_positive())
 }
 
 fn selected(fx: &Fixture, c: char) -> bool {
@@ -388,6 +394,91 @@ fn the_footer_stays_inside_the_panel_under_a_grid_that_fills_it() {
     let grid = fx.by_role(Role::LIST_BOX).into_iter().map(|list| list.rect.bottom()).fold(f32::NEG_INFINITY, f32::max);
     assert!(grid.is_finite(), "the panel shows the glyph grid");
     assert!(grid <= zoom.rect.top(), "the glyph grid ends at {grid}, below the footer's top {}", zoom.rect.top());
+}
+
+/// A panel docked in a short group (storytold/photocraft#30342): no control is drawn over another, and scrolling the
+/// controls away brings a glyph into view. A panel with room for everything does not scroll.
+#[trial]
+fn a_short_panel_keeps_its_controls_apart_and_scrolls_to_the_glyphs() {
+    for height in [80.0, 110.0, 140.0, 180.0, 260.0, 420.0] {
+        let families = ["Plain".to_owned()];
+        let styles = ["Regular".to_owned()];
+        let (mut family, mut style, mut settings) = ("Plain".to_owned(), "Regular".to_owned(), GlyphsPanelSettings::default());
+        let panel = Rc::new(Cell::new(egui::Id::NULL));
+        let shown_as = Rc::clone(&panel);
+        let mut fx = Fixture::new(move |ui| {
+            let out = GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings))
+                .families(&families)
+                .styles(&styles)
+                .show(ui);
+            shown_as.set(out.response.id);
+        });
+        let room = egui::vec2(274.0, height);
+        fx.room(room).settle();
+        let shown = |fx: &Fixture| -> Vec<(&'static str, egui::Rect)> {
+            let labels = ["Font", "Style", "Category", "Recently Used", "300 glyphs", "Zoom", "Edit text to insert glyphs"];
+            labels.into_iter().filter_map(|label| Some((label, in_view(fx, label)?))).collect()
+        };
+        let apart = |fx: &Fixture, when: &str| {
+            let shown = shown(fx);
+            assert!(shown.iter().any(|(label, _)| *label == "Zoom"), "{height} high, {when}: the footer shows: {shown:?}");
+            for (at, (label, rect)) in shown.iter().enumerate() {
+                for (other, over) in &shown[at + 1..] {
+                    let common = rect.intersect(*over);
+                    assert!(common.width() <= 0.5 || common.height() <= 0.5, "{height} high, {when}: {label} {rect:?} lies over {other} {over:?}");
+                }
+            }
+        };
+        apart(&fx, "at the top");
+        let bar = fx.part_rect(panel.get(), PartKey::new("body_scroll_y"));
+        assert_eq!(bar.is_some(), height < 200.0, "{height} high: only a panel without room for everything has a scroll bar: {bar:?}");
+        fx.frame(vec![pointer::moved(egui::pos2(room.x / 2.0, 8.0))]);
+        fx.frame(vec![pointer::wheel(-10_000.0)]).settle();
+        apart(&fx, "scrolled");
+        assert!(
+            (0x100..0x22C).filter_map(char::from_u32).any(|c| in_view(&fx, &name(c)).is_some()),
+            "{height} high: a glyph is in view after scrolling"
+        );
+    }
+}
+
+/// The grid scrolls its own rows, so a short panel has to scroll to the grid as well: for the glyph a host reveals, and
+/// for the one Tab reaches.
+#[trial]
+fn a_short_panel_scrolls_to_the_glyph_that_is_revealed_or_takes_the_focus() {
+    let short = |reveal: Rc<Cell<Option<char>>>| {
+        let families = ["Plain".to_owned()];
+        let styles = ["Regular".to_owned()];
+        let (mut family, mut style, mut settings) = ("Plain".to_owned(), "Regular".to_owned(), GlyphsPanelSettings::default());
+        let mut fx = Fixture::new(move |ui| {
+            let mut panel = GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings))
+                .families(&families)
+                .styles(&styles);
+            if let Some(c) = reveal.get() {
+                panel = panel.reveal(GlyphCell::Char(c));
+            }
+            panel.show(ui);
+        });
+        fx.room(egui::vec2(274.0, 110.0)).settle();
+        fx
+    };
+    let any_glyph = |fx: &Fixture| (0x100..0x22C).filter_map(char::from_u32).any(|c| in_view(fx, &name(c)).is_some());
+
+    let (reveal, far) = (Rc::new(Cell::new(None)), char::from_u32(0x100 + 200).expect("a character"));
+    let mut fx = short(Rc::clone(&reveal));
+    assert!(!any_glyph(&fx), "the controls fill the view at first");
+    reveal.set(Some(far));
+    fx.frame(Vec::new());
+    reveal.set(None);
+    fx.settle();
+    assert!(in_view(&fx, &name(far)).is_some(), "the revealed glyph shows");
+
+    let mut fx = short(Rc::default());
+    let reached = (0..8).any(|_| {
+        fx.key(Key::Tab, Modifiers::NONE).settle();
+        any_glyph(&fx)
+    });
+    assert!(reached, "Tab into the grid shows a glyph");
 }
 
 /// storytold/photocraft#30284: one click on a recent glyph inserted it, and a double-click inserted it twice.
