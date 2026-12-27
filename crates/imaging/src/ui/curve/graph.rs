@@ -15,6 +15,7 @@ use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth};
 use craft_ui::runtime::access::Name;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
+use craft_ui::runtime::memory::with_shown;
 use craft_ui::style::{ComponentStyle, DataChannel, DataColor, FocusLook, Mix as _, RuleKind, StyleColor, StyleCx};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 use std::ops::Deref;
@@ -483,6 +484,9 @@ pub struct CurveGraph<'a> {
     chosen: Option<usize>,
     /// The input under the pointer after `update`, for the output.
     hovered: Option<f32>,
+    /// Count actual text formatting calls in the dense graph trial.
+    #[cfg(test)]
+    pub(crate) point_formats: Option<&'a std::cell::Cell<usize>>,
 }
 
 impl<'a> CurveGraph<'a> {
@@ -515,6 +519,8 @@ impl<'a> CurveGraph<'a> {
             fill_width: false,
             chosen: None,
             hovered: None,
+            #[cfg(test)]
+            point_formats: None,
         }
         .label(label)
         .ltr_axis()
@@ -602,14 +608,8 @@ impl<'a> CurveGraph<'a> {
         }
     }
 
-    /// Formatting every point on every drag frame is expensive on dense curves.
-    /// Cache only the text. Roles, positions, actions and selection stay live.
-    fn point_labels(&self, cx: &Cx<'_, Self>, words: &Arc<CurveWords>, count: usize, name: impl Fn(usize) -> String) -> Option<PointLabels> {
-        // Small curves are cheap to format. Bound how much one editor can retain.
-        if !(64..=4096).contains(&count) {
-            return None;
-        }
-        let labels = LabelCache::take(&cx.response)?;
+    /// Only formatted text survives between passes. Report roles, bounds, actions and selection live.
+    fn refresh_labels(&self, labels: &mut PointLabels, cx: &Cx<'_, Self>, words: &Arc<CurveWords>, count: usize, name: impl Fn(usize) -> String) {
         let format = cx.format().generation();
         let scale = (self.levels.to_bits(), self.field_levels, self.percent);
         if labels.points.len() == count
@@ -622,51 +622,18 @@ impl<'a> CurveGraph<'a> {
                     && old.percent == words.percent
             })
         {
-            return Some(labels);
+            return;
         }
-        Some(PointLabels {
+        *labels = PointLabels {
             format,
             scale,
             words: Some(words.clone()),
             points: (0..count).map(|i| PointLabel { name: name(i), value: None }).collect(),
-        })
+        };
     }
 }
 
-/// Keep up to two visible dense editors independently. Drop unused entries at
-/// frame end. The caller takes a slot while building it, keeping work outside the context lock.
-#[derive(Default)]
-struct LabelCache(std::collections::HashMap<egui::Id, (bool, PointLabels)>);
-
-impl egui::cache::CacheTrait for LabelCache {
-    fn update(&mut self) {
-        self.0.retain(|_, (used, _)| std::mem::take(used));
-    }
-
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-}
-
-impl LabelCache {
-    fn take(response: &Response) -> Option<PointLabels> {
-        response.ctx.memory_mut(|memory| {
-            let entries = &mut memory.caches.cache::<Self>().0;
-            if let Some((_, entry)) = entries.remove(&response.id) {
-                return Some(entry);
-            }
-            (entries.len() < 2).then(PointLabels::default)
-        })
-    }
-
-    fn keep(response: &Response, data: PointLabels) {
-        response.ctx.memory_mut(|memory| {
-            memory.caches.cache::<Self>().0.insert(response.id, (true, data));
-        });
-    }
-}
-
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct PointLabels {
     words: Option<Arc<CurveWords>>,
     format: u64,
@@ -674,6 +641,7 @@ struct PointLabels {
     points: Vec<PointLabel>,
 }
 
+#[derive(Clone)]
 struct PointLabel {
     name: String,
     value: Option<([u32; 2], bool, String)>,
@@ -949,36 +917,53 @@ impl Component for CurveGraph<'_> {
         access.value(value);
         let Some(points) = curve.and_then(Curve::points).filter(|_| !self.pencil) else { return };
         let count = cx.format().integer(n as u64);
-        let name = |i: usize| words.point.fill(&[("i", cx.format().integer(i as u64 + 1).as_str()), ("n", count.as_str())]);
-        let mut previous = self.point_labels(cx, &words, n, name);
-        for (i, p) in points.iter().enumerate() {
-            let corner = curve.is_some_and(|curve| curve.is_corner(i));
-            let describe = || {
-                let template = if corner { &words.corner_value } else { &words.point_value };
-                template.fill(&[("x", self.level_text(cx, &words, p[0]).as_str()), ("y", self.level_text(cx, &words, p[1]).as_str())])
-            };
-            let (name, value) = if let Some(label) = previous.as_mut().and_then(|cache| cache.points.get_mut(i)) {
+        #[cfg(test)]
+        let formatted = || {
+            if let Some(calls) = self.point_formats {
+                calls.set(calls.get() + 1);
+            }
+        };
+        let name = |i: usize| {
+            #[cfg(test)]
+            formatted();
+            words.point.fill(&[("i", cx.format().integer(i as u64 + 1).as_str()), ("n", count.as_str())])
+        };
+        let corner = |i| curve.is_some_and(|curve| curve.is_corner(i));
+        let describe = |p: &[f32; 2], corner: bool| {
+            #[cfg(test)]
+            formatted();
+            let template = if corner { &words.corner_value } else { &words.point_value };
+            template.fill(&[("x", self.level_text(cx, &words, p[0]).as_str()), ("y", self.level_text(cx, &words, p[1]).as_str())])
+        };
+        let mut report = |i: usize, name, description| {
+            let node = access.node(POINT.at(i as u64), Role::GRAPHICS_OBJECT);
+            node.name = Name::Text(name);
+            node.description = Some(description);
+            node.current(self.selection == Some(i));
+        };
+        // Skip small curves and cap each editor's retained text. The shown slot follows the graph's lifetime.
+        if !(128..=4096).contains(&n) {
+            for (i, p) in points.iter().enumerate() {
+                report(i, name(i), describe(p, corner(i)));
+            }
+            return;
+        }
+        with_shown(&cx.response.ctx, cx.id, cx.id, |labels: &mut PointLabels| {
+            self.refresh_labels(labels, cx, &words, n, name);
+            for (i, (p, label)) in points.iter().zip(&mut labels.points).enumerate() {
                 let xy = p.map(f32::to_bits);
+                let corner = corner(i);
                 let value = match &label.value {
                     Some((old, was, value)) if *old == xy && *was == corner => value.clone(),
                     _ => {
-                        let value = describe();
+                        let value = describe(p, corner);
                         label.value = Some((xy, corner, value.clone()));
                         value
                     }
                 };
-                (label.name.clone(), value)
-            } else {
-                (name(i), describe())
-            };
-            let node = access.node(POINT.at(i as u64), Role::GRAPHICS_OBJECT);
-            node.name = Name::Text(name);
-            node.description = Some(value);
-            node.current(self.selection == Some(i));
-        }
-        if let Some(last) = previous {
-            LabelCache::keep(&cx.response, last);
-        }
+                report(i, label.name.clone(), value);
+            }
+        });
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
