@@ -1544,6 +1544,9 @@ impl<'p> Pass<'p> {
             if option.refuses_typed_decimal() {
                 field = field.refuse_typed_decimal(true);
             }
+            if option.step_keeps_decimals() {
+                field = field.step_keeps_decimals();
+            }
             let shown = number_after_undo(ui, field).show(ui);
             let alert = shown.out_of_range.map(|mut alert| {
                 if let Some(places) = option.alert_decimals() {
