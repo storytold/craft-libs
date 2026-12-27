@@ -470,6 +470,28 @@ fn a_wheel_line_pans_the_canvas_photoshops_line_and_ctrl_alt_zooms_as_alt_does()
 }
 
 #[trial]
+fn with_modifier_wheel_zooms_the_zoom_scheme_zooms_with_alt_cmd_or_ctrl_held() {
+    for os in [Platform::Mac, Platform::Windows, Platform::Linux] {
+        let mut held = vec![Modifiers::ALT, Mods::CMD.to_egui(os)];
+        if os.is_mac() {
+            held.push(Mods::CTRL.to_egui(os));
+        }
+        for modifiers in held {
+            let mut options = NavigationOptions::default();
+            options.wheel = WheelScheme::Zoom;
+            options.ctrl_wheel_sideways = true;
+            options.modifier_wheel_zooms = true;
+            let (mut fixture, view, _, _) = wheel_rig(os, options);
+            // egui's own zoom modifier, under which a Cmd/Ctrl wheel reaches the canvas as a zoom factor.
+            fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = Modifiers::COMMAND);
+            let before = view.get();
+            wheel_line(&mut fixture, &view, 1.0, modifiers);
+            assert!(view.get().zoom > before.zoom, "{os:?} {modifiers:?}: {before:?} -> {:?}", view.get());
+        }
+    }
+}
+
+#[trial]
 fn a_pinch_on_the_pasteboard_keeps_the_pointer_still_with_zoom_at_pointer_off_document() {
     let size = Size::new(400.0, 300.0);
     let start = CanvasView::new(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0)), Point::new(200.0, 150.0), 0.5);

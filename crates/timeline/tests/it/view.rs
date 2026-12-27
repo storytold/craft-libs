@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_timeline::ui::{TimelineLook, TimelineView, WheelScroll};
+use craft_timeline::ui::{AltWheel, TimelineLook, TimelineView, WheelScroll};
 use craft_timeline::{FollowMode, FrameRate, Tick, TimeFormat, TimeView};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, CommandSet, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
@@ -27,6 +27,8 @@ struct Setup {
     end: Tick,
     points_per_second: f64,
     wheel: WheelScroll,
+    modifier_zooms: bool,
+    alt_wheel: AltWheel,
     zoom_limit: u32,
     /// A scrolling pane of buttons over the top half of the time area.
     pane: bool,
@@ -39,6 +41,8 @@ impl Setup {
             end: Tick::from_seconds_f64(end_seconds),
             points_per_second,
             wheel: WheelScroll::Tracks,
+            modifier_zooms: false,
+            alt_wheel: AltWheel::Zoom,
             zoom_limit: 0,
             pane: false,
             room: vec2(600.0, 200.0),
@@ -68,6 +72,8 @@ fn rig(setup: Setup) -> Rig {
             .automation_key("time")
             .track_key("timeline.tracks")
             .wheel_scroll(setup.wheel)
+            .modifier_zooms(setup.modifier_zooms)
+            .alt_wheel(setup.alt_wheel)
             .zoom_limit(setup.zoom_limit)
             .follow(FollowMode::Page, false, at.get())
             .show(ui, |ui, _| {
@@ -387,6 +393,28 @@ fn a_modified_wheel_scrolls_time_or_zooms_and_the_wheel_option_swaps_plain_and_c
         rig.turn(over_pane, -DOWN, Modifiers::ALT);
         assert!(rig.shown().points_per_second > before, "{option:?}: Alt+wheel zooms over the pane too");
         assert_eq!(rig.row_top(ROW), row, "{option:?}: Alt+wheel scrolls no pane");
+    }
+}
+
+#[trial]
+fn with_modifier_zooms_a_ctrl_wheel_zooms_unless_alt_belongs_to_the_pane() {
+    const DOWN: f32 = -12.0;
+    for option in [WheelScroll::Tracks, WheelScroll::Time] {
+        for alt_wheel in [AltWheel::Zoom, AltWheel::Pane] {
+            let pane = option == WheelScroll::Tracks;
+            let setup = Setup { wheel: option, modifier_zooms: true, alt_wheel, pane, room: vec2(600.0, 300.0), ..Setup::new(600.0, 40.0) };
+            let mut rig = rig(setup);
+            let area = rig.area();
+            // Under Tracks a pane that scrolls lies under this point, and the view still takes the wheel.
+            let at = pos2(area.center().x, area.top() + area.height() / 4.0);
+            let before = rig.shown().points_per_second;
+            rig.turn(at, DOWN, Modifiers::CTRL);
+            assert!(rig.shown().points_per_second < before, "{option:?} {alt_wheel:?}: Ctrl+wheel zooms");
+            let before = rig.shown().points_per_second;
+            rig.turn(at, DOWN, Modifiers { alt: true, ..Modifiers::CTRL });
+            let zoomed = rig.shown().points_per_second < before;
+            assert_eq!(zoomed, alt_wheel == AltWheel::Zoom, "{option:?} {alt_wheel:?}: Ctrl+Alt+wheel");
+        }
     }
 }
 

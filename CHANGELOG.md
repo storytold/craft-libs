@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline, craft-ui-canvas: opt in to zooming with Alt, Cmd or Ctrl and the wheel
+
+- `TimelineView::modifier_zooms` makes a vertical wheel with Cmd or Ctrl zoom time instead of scrolling it.
+- `NavigationOptions::modifier_wheel_zooms` makes a wheel with Alt, Cmd or Ctrl zoom under the Zoom wheel scheme too. It
+  overrides `ctrl_wheel_sideways`.
+- Both are off by default.
+
 ### craft-suite-account, craft-atomic: a lock file is not opened through a link
 
 - A symbolic link in place of a lock file is refused, so the file it names is neither opened nor created. The account
