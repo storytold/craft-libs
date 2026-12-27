@@ -598,11 +598,11 @@ fn filmstrip_fixture(count: usize, room: f32, pictures: &[(f32, f32)]) -> (Rc<Re
 }
 
 /// A filmstrip picture keeps its own proportions in the tile's square cell, centred and never stretched: a landscape, a
-/// portrait and a square picture are painted at 3:2, 2:3 and 1:1 inside their cells. Painted at the cell's own shape,
-/// the round subject of every raw shows as an ellipse.
+/// portrait and a square picture are painted at 3:2, 2:3 and 1:1 inside their cells, as large as the cell lets them be.
+/// Painted at the cell's own shape, the round subject of every raw shows as an ellipse.
 #[trial]
 fn filmstrip_pictures_keep_their_proportions_in_the_cell() {
-    let (_host, mut fixture) = filmstrip_fixture(4, 700.0, &[(300.0, 200.0), (200.0, 300.0), (200.0, 200.0)]);
+    let (_host, mut fixture) = filmstrip_fixture(4, 700.0, &[(300.0, 200.0), (200.0, 300.0), (200.0, 200.0), (0.0, 0.0)]);
     let shapes = fixture.frame_shapes();
     let pictures = painted_pictures(&shapes);
     let painted = |at: u64| pictures.iter().find(|(id, _)| *id == egui::TextureId::User(at)).map(|(_, rect)| *rect).expect("the picture is painted");
@@ -612,17 +612,17 @@ fn filmstrip_pictures_keep_their_proportions_in_the_cell() {
         assert!((seen - shape).abs() < 0.02, "{name}: painted at {seen:.3}, the picture's own shape is {shape:.3}");
         assert!(tile.contains_rect(picture), "{name}: the picture {picture:?} stays inside its tile {tile:?}");
     }
-    let (landscape, portrait, square) = (painted(1), painted(2), painted(3));
-    assert!((landscape.width() - portrait.height()).abs() < 0.5, "the long side fills the cell for both: {landscape:?} {portrait:?}");
-    assert!(
-        (square.width() - landscape.width()).abs() < 0.5 && (square.height() - landscape.width()).abs() < 0.5,
-        "a square one fills it: {square:?}"
-    );
-    let cell_of = |name: &str| {
-        painted(3).translate(fixture.by_label(name).expect("the tile").rect.min - fixture.by_label("IMG_0002.CR3").expect("the tile").rect.min)
-    };
-    for (picture, name) in [(landscape, "IMG_0000.CR3"), (portrait, "IMG_0001.CR3")] {
-        let cell = cell_of(name);
+    // The cell of a tile: a picture without a size is painted over the whole of it, in the same place on every tile.
+    let tile = |name: &str| fixture.by_label(name).expect("the tile").rect;
+    let cell_of = |name: &str| painted(4).translate(tile(name).min - tile("IMG_0003.CR3").min);
+    let cell = painted(4);
+    assert!((cell.width() - cell.height()).abs() < 0.5, "the cell is square: {cell:?}");
+    let room = tile("IMG_0003.CR3").width();
+    assert!(cell.width() > room * 0.75, "and takes most of the tile's width, {room}: {cell:?}");
+    for (at, name) in [(1, "IMG_0000.CR3"), (2, "IMG_0001.CR3"), (3, "IMG_0002.CR3")] {
+        let (picture, cell) = (painted(at), cell_of(name));
+        let long = picture.width().max(picture.height());
+        assert!((long - cell.width()).abs() < 0.5, "{name}: the long side fills the cell {cell:?}: {picture:?}");
         assert!((picture.center() - cell.center()).length() < 0.5, "{name}: centred in its cell {cell:?}, not pinned to a corner: {picture:?}");
     }
 }
