@@ -22,6 +22,12 @@ impl ImageColorSpace {
 /// image dictionary's size, which a decoder may round differently from the codestream's.
 const MIN_LIMIT: usize = 64 << 20;
 
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    /// Images that passed every size check on this thread, counted before their bitmap is made.
+    static DECODES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// PdfCraft patch: `limit` is the most bytes the filter may produce (see `Filter::output_limit`), and
 /// `max_pixels` the most pixels the codestream may decode to. A codestream's size comes from the
 /// SIZ marker, not the image dictionary, and the decoder allocates it infallibly, so a tiny file
@@ -236,6 +242,8 @@ fn decode_within(data: &[u8], params: &ImageDecodeParams, limit: usize, max_pixe
     if !coefficients_fit(source, max_allocation / size_of::<f32>() as u64)? {
         return None;
     }
+    #[cfg(all(test, feature = "std"))]
+    DECODES.set(DECODES.get() + 1);
     let mut bitmap = Vec::new();
     bitmap.try_reserve_exact(len).ok()?;
     bitmap.resize(len, 0);
@@ -2069,12 +2077,16 @@ mod tests {
         let large = 8200;
         let samples = large as usize * large as usize;
         assert!(samples > MIN_LIMIT && samples <= low.max_decoded_stream());
+        #[cfg(feature = "std")]
+        super::DECODES.set(0);
         assert!(decoded(1, low));
         assert!(!decoded(large, low));
+        #[cfg(feature = "std")]
+        assert_eq!(super::DECODES.get(), 1, "only the small image reaches the decoder");
     }
 
     /// An image whose 8-bit samples fit the output limit is refused when its samples at the depth
-    /// in the dictionary do not.
+    /// in the dictionary do not, before it is decoded.
     #[test]
     fn samples_repacked_past_the_limit_are_refused() {
         let side = 6000;
@@ -2084,8 +2096,12 @@ mod tests {
             let params = ImageDecodeParams { width: side, height: side, bpc: Some(16), num_components: Some(1), ..ImageDecodeParams::default() };
             decode(&jp2_with_size(side, side, 0), &params, 0, 1 << 28).map(|r| r.data.len())
         };
+        #[cfg(feature = "std")]
+        super::DECODES.set(0);
         assert_eq!(at_16_bits(1), Some(2));
         assert_eq!(at_16_bits(side), None);
+        #[cfg(feature = "std")]
+        assert_eq!(super::DECODES.get(), 1, "only the small image reaches the decoder");
     }
 
     /// The size check uses the full-resolution size, not the target's. With four decomposition

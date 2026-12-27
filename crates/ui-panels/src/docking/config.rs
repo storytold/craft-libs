@@ -161,8 +161,10 @@ pub struct DockConfig {
     /// A tab group in a row under the canvas gets the same menu without Collapse to Icons.
     /// A right click on the empty room of the group's tab row, right of the last tab, opens the shown tab's menu.
     /// The menu of a collapsed column's icon, docked or in a floating window, gets the host's `tab_rows` rows after its
-    /// own too. The panel menu button keeps the full menu either way; accordion sections and iconic flyouts keep the
-    /// panel menu on a right click.
+    /// own too, and so does the menu of a docked column's bar where the column collapses, its first row then named as
+    /// in the tab menu. The panel menu button keeps the full menu either way; accordion sections and the shown tab of
+    /// an iconic flyout keep the panel menu on a right click. The flyout's tabs behind the shown one get the tab menu
+    /// without Minimize and Collapse to Icons.
     ///
     /// [`tab_rows`]: crate::docking::DockPanels::tab_rows
     pub tab_context_menu: bool,
@@ -293,7 +295,8 @@ impl DockConfig {
         self
     }
 
-    /// The tab menu of docked and floating groups on or off ([`tab_context_menu`](Self::tab_context_menu)).
+    /// The tab menu of docked and floating groups, and of the tabs behind the shown one in a flyout, on or off
+    /// ([`tab_context_menu`](Self::tab_context_menu)).
     #[must_use]
     pub fn tab_context_menu(mut self, on: bool) -> Self {
         self.tab_context_menu = on;
