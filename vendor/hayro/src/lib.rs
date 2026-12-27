@@ -1445,16 +1445,18 @@ mod skipped_image_tests {
                 content.as_bytes(),
             )
         };
-        for (what, nested, images) in [
-            ("a group", "/I true", halves("")),
-            ("a nested knockout group", "/K true /I true", halves("")),
+        let nested_in = ("/K true /I true", "/Fm1 Do".to_owned());
+        for (what, nested, images, (attributes, element)) in [
+            ("a group", "/I true", halves(""), nested_in.clone()),
+            ("a nested knockout group", "/K true /I true", halves(""), nested_in.clone()),
             // The group is drawn in two passes, which both meet both images.
-            ("a knockout group in the group", "/I true", "/Fm2 Do".to_owned()),
+            ("a knockout group in the group", "/I true", "/Fm2 Do".to_owned(), nested_in),
+            ("a knockout group drawn in two passes", "/I true", String::new(), ("/K true", halves("/GS1 gs"))),
         ] {
             for refused in [None, Some(0), Some(1)] {
                 REFUSED_IMAGE_BUFFER.set(refused);
                 let more = vec![b"null".to_vec(), form(&halves("/GS1 gs"))];
-                let knockout = ("/K true /I true", "/Fm1 Do");
+                let knockout = (attributes, element.as_str());
                 let (pixmap, warnings) = render_knockout(gray(1, BLACK, ""), (nested, &images), knockout, more);
                 assert_eq!(REFUSED_IMAGE_BUFFER.replace(None), None, "{what}, {refused:?}");
                 assert_eq!(warnings.len(), usize::from(refused.is_some()), "{what}, {refused:?}");
@@ -1492,6 +1494,34 @@ mod skipped_image_tests {
             let again = page(nested, Some(2));
             KEPT_IMAGE_BYTES.set(kept);
             assert_eq!(again, (replaced, 0, Some(0)), "{nested}: two buffers");
+        }
+    }
+
+    /// A non-isolated knockout group is drawn once per blend mode. An image left out of the first
+    /// pass is left out of the others too, or it would be blended with the red it left.
+    #[test]
+    fn the_passes_of_a_knockout_group_agree_on_an_image() {
+        let image = format!("q {} /Im0 Do Q", placed(30));
+        let page = |element: &str, refused: Option<usize>| {
+            REFUSED_IMAGE_BUFFER.set(refused);
+            let knockout = ("/K true", element);
+            let (pixmap, warnings) = render_knockout(gray(1, BLACK, ""), ("/I true", &image), knockout, vec![]);
+            (color(&pixmap, 15, 15), warnings.len(), REFUSED_IMAGE_BUFFER.replace(None))
+        };
+        for element in [format!("/GS1 gs {image}"), "/GS1 gs /Fm1 Do".to_owned()] {
+            let (replaced, warnings, _) = page(&element, None);
+            assert!(replaced[0] == replaced[1] && replaced[1] == replaced[2], "{element}: {replaced:?}");
+            assert!(replaced[0] > 0 && replaced[0] < 255, "{element}: {replaced:?}");
+            assert_eq!(warnings, 0, "{element}");
+            assert_eq!(page(&element, Some(0)), (RED, 1, None), "{element}: left out of both passes");
+            assert_eq!(page(&element, Some(1)), (replaced, 0, Some(0)), "{element}: one buffer for both passes");
+
+            let kept = KEPT_IMAGE_BYTES.replace(0);
+            let left_out = page(&element, Some(0));
+            let drawn = page(&element, None);
+            KEPT_IMAGE_BYTES.set(kept);
+            assert_eq!(left_out, (RED, 1, None), "{element}: left out, without kept pixels");
+            assert_eq!(drawn, (replaced, 0, None), "{element}: drawn, without kept pixels");
         }
     }
 

@@ -1008,6 +1008,9 @@ pub(crate) struct Renderer {
     /// Craft patch (skipped images): one entry per group that is an element of a knockout group,
     /// from its erase pass until it is drawn, innermost last.
     erased_images: Vec<ErasedImages>,
+    /// Craft patch (skipped images): the images of the knockout group that is drawn in blend-mode
+    /// passes, when no group around it had an erase pass.
+    pass_images: Option<PassImages>,
     /// Craft patch (skipped images): the raster images whose kept resolution was logged. The passes
     /// of a knockout group draw an image several times, and it is logged once. A stencil is logged
     /// each time it is drawn.
@@ -1208,7 +1211,8 @@ enum ErasedImage {
     Cleared(Option<PreparedImage>),
 }
 
-/// Craft patch (skipped images): the most memory that the pixels kept from erase passes take.
+/// Craft patch (skipped images): the most memory that the pixels and alpha masks kept from erase
+/// passes and from the first blend-mode pass take.
 const MAX_KEPT_IMAGE_BYTES: usize = 64 << 20;
 
 #[cfg(test)]
@@ -1284,6 +1288,16 @@ impl ErasedImages {
     }
 }
 
+/// Craft patch (skipped images): the images that the Normal pass over a knockout group met. Each
+/// later pass meets the same images in the same order and uses the same outcomes, so an image is
+/// cleared for and drawn in every pass or in none.
+struct PassImages {
+    /// `depth` is the length of `Renderer::knockout` in the group.
+    images: ErasedImages,
+    /// How many passes have not ended; `None` during the Normal pass, which finds the others.
+    left: Option<usize>,
+}
+
 #[derive(Clone, Copy)]
 enum ImagePixelFormat {
     Luma,
@@ -1345,6 +1359,7 @@ impl Renderer {
             erase_groups: 0,
             prepared_image: None,
             erased_images: Vec::new(),
+            pass_images: None,
             logged_kept_images: HashSet::new(),
             inside_pattern: false,
             soft_mask_cache: HashMap::default(),
@@ -1506,6 +1521,7 @@ impl Renderer {
                 erase_groups: 0,
                 prepared_image: None,
                 erased_images: Vec::new(),
+                pass_images: None,
                 logged_kept_images: HashSet::new(),
                 inside_pattern: false,
                 soft_mask_cache: HashMap::default(),
@@ -1736,8 +1752,9 @@ impl Renderer {
         prepared
     }
 
-    /// Craft patch (skipped images): `prepare_raster` for an image that is drawn now, or `None` when the erase pass of the group around it left it out (see
-    /// [`ErasedImages`]). Pixels kept from that pass are used again.
+    /// Craft patch (skipped images): `prepare_raster` for an image that is drawn now, or `None` when
+    /// the erase pass of the group around it (see [`ErasedImages`]) or an earlier blend-mode pass
+    /// (see [`PassImages`]) left it out. Pixels kept from that pass are used again.
     fn prepare_drawn_raster(
         &mut self,
         image: &hayro_interpret::RasterImage<'_>,
@@ -1747,45 +1764,96 @@ impl Renderer {
         // The last entry is the pass that is running. The one before it, of the innermost group
         // being drawn, already follows the groups around that group.
         let finished = self.erased_images.len().saturating_sub(usize::from(self.erasing));
-        let erased = self.erased_images[..finished]
-            .last_mut()
-            .filter(|erased| erased.count > 0)
-            .and_then(|erased| erased.come_to(&image_placement(image, transform)));
-        match erased {
+        let erased = self.erased_images[..finished].last_mut().filter(|erased| erased.count > 0);
+        if erased.is_none() && self.pass_images.is_none() {
+            // The placement of an inline image hashes all of its data.
+            return self.prepare_raster(image, transform, size);
+        }
+        let placement = image_placement(image, transform);
+        let earlier = erased
+            .and_then(|erased| erased.come_to(&placement))
+            .or_else(|| {
+                let passes = self.pass_images.as_mut().filter(|passes| passes.left.is_some())?;
+                passes.images.come_to(&placement)
+            });
+        match earlier {
             Some(ErasedImage::LeftOut) => None,
             Some(ErasedImage::Cleared(Some(kept))) => Some(kept),
-            Some(ErasedImage::Cleared(None)) | None => self.prepare_raster(image, transform, size),
+            Some(ErasedImage::Cleared(None)) => self.prepare_raster(image, transform, size),
+            None => {
+                let mut prepared = self.prepare_raster(image, transform, size);
+                if self.pass_images.as_ref().is_some_and(|passes| passes.left.is_none()) {
+                    let (outcome, bytes) = self.image_outcome(prepared.as_mut());
+                    if let Some(passes) = &mut self.pass_images {
+                        passes.images.kept_bytes += bytes;
+                        passes.images.record(placement, outcome);
+                    }
+                }
+                prepared
+            }
         }
     }
 
     /// Craft patch (skipped images): notes for the draw what the running erase pass did for an
     /// image: `prepared`, or nothing when it was left out.
     fn record_erased_image(&mut self, placement: ImagePlacement, prepared: Option<&mut PreparedImage>) {
-        let kept_bytes: usize = self.erased_images.iter().map(|erased| erased.kept_bytes).sum();
-        let Some(erased) = self.erased_images.last_mut() else {
-            return;
+        let (outcome, bytes) = self.image_outcome(prepared);
+        if let Some(erased) = self.erased_images.last_mut() {
+            erased.kept_bytes += bytes;
+            erased.record(placement, outcome);
+        }
+    }
+
+    /// Craft patch (skipped images): the outcome to note for an image that was `prepared`, or left
+    /// out, and the bytes of the pixels and the alpha mask it keeps.
+    fn image_outcome(&self, prepared: Option<&mut PreparedImage>) -> (ErasedImage, usize) {
+        let Some(prepared) = prepared else {
+            return (ErasedImage::LeftOut, 0);
         };
-        let image = match prepared {
-            None => ErasedImage::LeftOut,
-            Some(prepared) => {
-                // Pixels that a group further out keeps are shared, and counted there.
-                let bytes = match Arc::get_mut(&mut prepared.pixels) {
-                    Some(pixels) => {
-                        // The draw may need this mark, and could not set it on shared pixels.
-                        pixels.set_may_have_transparency(true);
-                        size_of_val(pixels.data())
-                    }
-                    None => 0,
-                };
-                if bytes <= max_kept_image_bytes().saturating_sub(kept_bytes) {
-                    erased.kept_bytes += bytes;
-                    ErasedImage::Cleared(Some(prepared.clone()))
-                } else {
-                    ErasedImage::Cleared(None)
-                }
+        // One byte for each pixel of the canvas.
+        let mask = prepared.mask.as_ref().map_or(0, |mask| usize::from(mask.width()) * usize::from(mask.height()));
+        // Pixels that a group further out keeps are shared, and counted there with their mask.
+        let bytes = match Arc::get_mut(&mut prepared.pixels) {
+            Some(pixels) => {
+                // The draw may need this mark, and could not set it on shared pixels.
+                pixels.set_may_have_transparency(true);
+                size_of_val(pixels.data()).saturating_add(mask)
             }
+            None => 0,
         };
-        erased.record(placement, image);
+        let passes = self.pass_images.iter().map(|passes| &passes.images);
+        let kept_bytes: usize = self.erased_images.iter().chain(passes).map(|images| images.kept_bytes).sum();
+        if bytes <= max_kept_image_bytes().saturating_sub(kept_bytes) {
+            (ErasedImage::Cleared(Some(prepared.clone())), bytes)
+        } else {
+            (ErasedImage::Cleared(None), 0)
+        }
+    }
+
+    /// Craft patch (skipped images): the pass of blend mode `mode` over the innermost group starts.
+    fn start_image_pass(&mut self, mode: BlendMode) {
+        let depth = self.knockout.len();
+        if let Some(erased) = self.erased_images.last_mut() {
+            erased.start_pass(depth, mode);
+        } else if let Some(passes) = &mut self.pass_images {
+            if passes.images.depth == depth {
+                passes.images.next = 0;
+            }
+        } else if mode == BlendMode::Normal {
+            self.pass_images = Some(PassImages { images: ErasedImages::new(depth), left: None });
+        }
+    }
+
+    /// Craft patch (skipped images): a pass over the group at `depth` ended, in which elements had
+    /// `other_modes` other blend modes. The Normal pass meets every mode, and each has one pass.
+    fn end_image_pass(&mut self, depth: usize, other_modes: usize) {
+        if let Some(passes) = self.pass_images.as_mut().filter(|passes| passes.images.depth == depth) {
+            let left = passes.left.map_or(other_modes, |left| left.saturating_sub(1));
+            passes.left = Some(left);
+            if left == 0 {
+                self.pass_images = None;
+            }
+        }
     }
 
     /// Craft patch (skipped images): draws what `prepare_image` made. The limits and buffers are
@@ -2120,6 +2188,7 @@ impl Renderer {
             erase_groups: 0,
             prepared_image: None,
             erased_images: Vec::new(),
+            pass_images: None,
             logged_kept_images: HashSet::new(),
             cur_mask: None,
             inside_pattern: true,
@@ -2216,6 +2285,7 @@ impl Renderer {
             knockout_passes: Vec::new(),
             prepared_image: None,
             erased_images: Vec::new(),
+            pass_images: None,
             logged_kept_images: HashSet::new(),
         };
         renderer.ctx.set_aliasing_threshold(self.edges.threshold);
@@ -3119,9 +3189,7 @@ impl<'a> Device<'a> for Renderer {
 
     fn begin_knockout_pass(&mut self, mode: BlendMode) {
         if self.in_knockout() && !self.erasing {
-            if let Some(erased) = self.erased_images.last_mut() {
-                erased.start_pass(self.knockout.len(), mode);
-            }
+            self.start_image_pass(mode);
             self.knockout_passes.push(KnockoutPass {
                 depth: self.knockout.len(),
                 mode,
@@ -3140,7 +3208,9 @@ impl<'a> Device<'a> for Renderer {
         let depth = self.knockout.len();
         match self.knockout_passes.last() {
             Some(pass) if pass.depth == depth => {
-                self.knockout_passes.pop().map(|pass| pass.other_modes).unwrap_or_default()
+                let other_modes = self.knockout_passes.pop().map(|pass| pass.other_modes).unwrap_or_default();
+                self.end_image_pass(depth, other_modes.len());
+                other_modes
             }
             _ => Vec::new(),
         }
@@ -3413,6 +3483,7 @@ fn soft_mask_renderer(
         erase_groups: 0,
         prepared_image: None,
         erased_images: Vec::new(),
+        pass_images: None,
         logged_kept_images: HashSet::new(),
         inside_pattern: false,
         cur_mask: None,
@@ -4069,6 +4140,28 @@ pub(crate) mod skipped_image_tests {
     /// A one-column image that is drawn at its own size when it is placed by [`STRETCHED`].
     fn tall() -> ImageData {
         ImageData::Luma(luma(vec![0; 16_400], 1, 16_400))
+    }
+
+    /// One pixel of four bytes and a mask of eight, with room for both and for one byte less.
+    #[test]
+    fn the_alpha_mask_of_a_kept_image_counts_toward_the_limit() {
+        use super::{ErasedImage, ImageQuality, KEPT_IMAGE_BYTES, Mask, Pixmap, PreparedImage};
+
+        for (most, expected) in [(12, (true, 12)), (11, (false, 0))] {
+            let mut prepared = PreparedImage {
+                pixels: Arc::new(Pixmap::new(1, 1)),
+                quality: ImageQuality::Low,
+                transform: Affine::IDENTITY,
+                mask: Some(Mask::from_parts(vec![255; 8], 4, 2)),
+                kept: false,
+            };
+            let before = KEPT_IMAGE_BYTES.replace(most);
+            warnings_and_kept_logs(|r| {
+                let (outcome, bytes) = r.image_outcome(Some(&mut prepared));
+                assert_eq!((matches!(outcome, ErasedImage::Cleared(Some(_))), bytes), expected, "{most} bytes");
+            });
+            KEPT_IMAGE_BYTES.set(before);
+        }
     }
 
     #[test]

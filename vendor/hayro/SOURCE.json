@@ -62,13 +62,13 @@
       "path": "src/lib.rs",
       "source_sha256": "682db2a32fbf4d875c0e9dd7ac5dc875a6b09ade375efbce6f104de9197de078",
       "source_git_blob": "6333ed5808ae0cf9cf158e4730e973c1d7089bab",
-      "sha256": "758a8fe0bf148015fe53e16dd3a20150e16d3747c971272445fc7f246af79b51"
+      "sha256": "80f25c244174c38b113944df50b3a94ff821389e141487026a51af80146e90c7"
     },
     {
       "path": "src/renderer.rs",
       "source_sha256": "f7ff7bd088ceb43823ede33151138384af331cf71403f7d23f7b2937212efc3b",
       "source_git_blob": "6aa53716ad2d0203a8058b2f7271515b4fc1db22",
-      "sha256": "7c0add0537efea6c615ba4ec4210abae41966cab374baf12f9842b9bcf606d01"
+      "sha256": "955b639619738dd09cab6b897619d85fe9ab5c7fe8d71da379cf582eb9849313"
     }
   ]
 }
