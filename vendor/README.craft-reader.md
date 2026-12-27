@@ -338,6 +338,26 @@ ported.
   `filter::jpx::tests::more_components_than_the_decoder_can_count_are_refused`,
   `filter::jpx::tests::a_truncated_palette_does_not_hide_an_earlier_palette` and
   `filter::jpx::tests::planes_past_the_output_limit_are_refused` in hayro-syntax.
+- A JPEG 2000 file with a palette no longer panics when it has more channels than its color space.
+  With a `/ColorSpace`, the full-size codestream supplies the indices alone or the matching color
+  components, with at most four components. Otherwise the palette output uses the channel count
+  when the header color space is unknown or does not fit. A channel definition box can mark the
+  last written channel as opacity. The decoder needs at least three channels for sYCC or CIELab
+  conversion. Unsupported channel layouts and palette columns of 31 bits or more used by written
+  channels are refused. Tests:
+  `filter::jpx::tests::indexed_palette_keeps_full_resolution_with_a_size_hint`,
+  `filter::jpx::tests::palette_indices_are_drawn_without_the_other_components`,
+  `filter::jpx::tests::palette_indices_are_not_converted_from_the_header_color_space`,
+  `filter::jpx::tests::a_color_space_of_several_components_takes_those_of_a_file_with_a_palette`,
+  `filter::jpx::tests::repacked_palette_indices_are_counted_without_the_other_components`,
+  `filter::jpx::tests::palette_channels_that_do_not_match_the_color_space_give_their_own`,
+  `filter::jpx::tests::palette_channels_without_a_color_space_are_refused`,
+  `filter::jpx::tests::palette_with_unknown_color_space_uses_the_channel_count`,
+  `filter::jpx::tests::a_palette_column_of_31_bits_is_refused_when_a_channel_uses_it`,
+  `filter::jpx::tests::a_fourth_color_channel_of_an_rgb_image_is_opacity`,
+  `filter::jpx::tests::components_past_the_channel_definition_box_are_left_out`,
+  `filter::jpx::tests::a_palette_box_the_decoder_ignores_gives_no_channels` and
+  `filter::jpx::tests::a_channel_definition_box_the_decoder_ignores_gives_no_count` in hayro-syntax.
 
 Paint fixes from the [PdfCraft revision 0b670caf4a090e9d83a7f41a84b4cb2144a2d33e ledger](https://github.com/storytold/pdfcraft/blob/0b670caf4a090e9d83a7f41a84b4cb2144a2d33e/vendor/README.md),
 each marked `PdfCraft patch` in the source: hayro-interpret (46) with its hayro counterpart
