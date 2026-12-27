@@ -142,7 +142,8 @@ pub fn group_largest_contours<C: AsRef<[P]>>(contours: &[C]) -> Result<Vec<Outli
 /// contour of larger area that holds its first point, even where the two cross. Of two contours
 /// whose areas round to the same value, one counts as larger only when its bounding box holds the
 /// other's and is not the same box. A hole goes to the smallest outer contour that holds its first
-/// point, and is left out when no outer contour does.
+/// point, and is left out when no outer contour does. A first point on an edge counts as inside
+/// when the contour's inside lies next to it towards larger x, or towards larger y on a level edge.
 ///
 /// Contours that nest without crossing or touching give the outlines of
 /// [`group_largest_contours`].
@@ -724,7 +725,8 @@ pub fn extrude_surfaces_stacked(outlines: &[Outline], p: &ExtrudeParams, level: 
 /// [`crate::triangulate::triangulate_best_effort`], and every contour keeps its walls and bevels,
 /// so the mesh can cross itself, have triangles without area or facing into the solid, and leave
 /// edges open. `level` is the stacking level, 0 for a mesh that starts at z = 0. Caps that the
-/// stacking offset rounds to one `f32` depth stay in the mesh.
+/// stacking offset rounds to one `f32` depth stay in the mesh. A contour whose bevel is less than
+/// 1e-300 is built without a bevel.
 ///
 /// For outlines that [`extrude_stacked`] accepts, the mesh is the same.
 ///
@@ -844,7 +846,7 @@ fn build(outlines: &[Outline], p: &ExtrudeParams, limits: &Limits, split: bool, 
     let mut work = Work::new(limits);
     let mut plans = try_vec(outlines.len(), "outlines")?;
     if limits.best_effort {
-        if p.depth as f32 == 0.0 {
+        if !outlines.is_empty() && p.depth as f32 == 0.0 {
             return Err(GeomError::Invalid("the extrusion depth rounds to 0 in f32".into()));
         }
         for o in outlines {
@@ -1498,18 +1500,34 @@ mod tests {
         assert!(over(&extrude(&[bar()], &p, &Limits { max_outline_vertices: 3, ..l }), "outline vertex count"));
         assert!(over(&extrude(&[ring_outline()], &p, &Limits { max_outline_contours: 1, ..l }), "outline contour count"));
         assert!(over(&extrude(&[bar()], &p, &Limits { max_triangles: 10, ..l }), "triangle count"));
-        // Bevels that move no point in f32 keep unit normals.
-        for bevel_depth in [1e-60, 1e-320] {
-            let m = extrude_best_effort(&[bar()], &ExtrudeParams { bevel_depth, ..p }, 0).unwrap();
-            assert!(m.normals.iter().all(|n| (dot(*n, *n) - 1.0).abs() < 1e-3), "{bevel_depth}");
+        // Without outlines there is nothing whose depth could round to 0.
+        let none = ExtrudeParams { depth: 1e-60, ..p };
+        assert_eq!(extrude_best_effort(&[], &none, 0).unwrap(), super::extrude(&[], &none).unwrap());
+        // Bevels that move no point in f32 keep unit normals. Under 1e-300 there is no bevel.
+        for (bevel_depth, triangles) in [(1e-60, 16), (1e-320, 0)] {
+            let m = extrude_surfaces_best_effort(&[bar()], &ExtrudeParams { bevel_depth, ..p }, 0).unwrap();
+            assert_eq!(m[OutlineSurface::Bevel.index()].triangle_count(), triangles, "{bevel_depth}");
+            assert!(m.iter().flat_map(|m| &m.normals).all(|n| (dot(*n, *n) - 1.0).abs() < 1e-3), "{bevel_depth}");
         }
+    }
+
+    #[test]
+    fn best_effort_keeps_caps_that_round_to_one_depth() {
+        let thin = ExtrudeParams { bevel: BevelStyle::None, bevel_depth: 0.0, hole_bevel: 1.0, depth: 1e-7 };
+        assert!(super::extrude_stacked(&[square(10.0)], &thin, 1000).is_err());
+        let m = extrude_best_effort(&[square(10.0)], &thin, 1000).unwrap();
+        let caps = |nz: f32| m.normals.iter().filter(|n| n[2] == nz).count();
+        assert_eq!((m.triangle_count(), caps(-1.0), caps(1.0)), (12, 4, 4));
+        assert!(m.positions.iter().all(|q| q[2] == m.positions[0][2]));
     }
 
     #[test]
     fn a_contour_past_the_work_limit_does_not_change_the_next_one() {
         let zig = (0..200).map(|i| [f64::from(i), f64::from(i % 2)]).chain([[199.0, -5.0], [0.0, -5.0]]).collect();
         let zig = Outline { outer: zig, holes: vec![] };
-        let (p, tight) = (ExtrudeParams::default(), Limits { max_outline_work: 100, ..Limits::best_effort() });
+        let (p, tight) = (ExtrudeParams::default(), Limits { max_outline_work: 150, ..Limits::best_effort() });
+        // The first contour uses none of the steps, and the ring's bridge takes 3 for each of its 48
+        // outer points.
         let m = extrude_surfaces(&[zig.clone(), ring_outline()], &p, &tight).unwrap();
         assert!(over(&extrude(std::slice::from_ref(&zig), &p, &Limits { best_effort: false, ..tight }), "outline work"));
         assert_eq!(m[0].triangle_count(), 200 + 80);
@@ -1529,6 +1547,10 @@ mod tests {
         let crossing = [over.clone(), big.clone()];
         assert_eq!(super::group_contours(&crossing).unwrap().len(), 2);
         assert_eq!(group_contours_best_effort(&crossing).unwrap(), [Outline { outer: big.clone(), holes: vec![over.clone()] }]);
+        // A first point on the left edge is inside, and one on the right edge is not.
+        let touching = [big.clone(), rect(0.0, 4.0, 2.0, 6.0), vec![[10.0, 4.0], [10.0, 6.0], [8.0, 6.0], [8.0, 4.0]]];
+        let right = Outline { outer: touching[2].clone(), holes: vec![] };
+        assert_eq!(group_contours_best_effort(&touching).unwrap(), [Outline { outer: big.clone(), holes: vec![touching[1].clone()] }, right]);
         // Contours of one area stay apart, copies included.
         let equal = [big.clone(), rect(5.0, 5.0, 15.0, 15.0), big.clone()];
         assert!(group_contours_best_effort(&equal).unwrap().iter().zip(&equal).all(|(o, c)| o.outer == *c && o.holes.is_empty()));

@@ -590,13 +590,13 @@ pub fn triangulate(outer: &[P], holes: &[&[P]]) -> Result<Vec<[u32; 3]>> {
 /// The triangles index the contours concatenated in order, as those of [`triangulate`] do. Where
 /// no ear is left, a corner is clipped as it is, so triangles can overlap, reach outside the
 /// contours or run clockwise. Their signed areas still add up to the area of the outer contour
-/// less the areas of the holes joined to it. A hole is left out, and the triangles cover it, when
-/// it has fewer than three points or no edge of the outer contour, or of a hole already joined to
-/// it, lies to the right of its rightmost point. An outer contour with fewer than three points
-/// gives no triangles.
+/// less the areas of the holes joined to it. A hole is ignored, so that it cuts nothing out of the
+/// triangles, when it has fewer than three points or no edge of the outer contour, or of a hole
+/// already joined to it, lies to the right of its rightmost point. An outer contour with fewer than
+/// three points gives no triangles.
 ///
-/// Past [`MAX_OUTLINE_WORK`] steps, a hole whose bridge does not fit in the steps left is left
-/// out, and the rest of the ring becomes a fan of triangles around one of its points.
+/// Past [`MAX_OUTLINE_WORK`] steps, a hole whose bridge does not fit in the steps left is ignored
+/// too, and the rest of the ring becomes a fan of triangles around one of its points.
 ///
 /// Errors: `Invalid` for a non-finite point, a bounding box wider or taller than 1e150, and input
 /// past [`MAX_OUTLINE_VERTICES`] or [`MAX_OUTLINE_CONTOURS`].
@@ -645,10 +645,20 @@ pub(crate) fn triangulate_counted(outer: &[P], holes: &[&[P]], limits: &Limits, 
 /// edges that run upward across the ray count: the ring is counterclockwise, so those face the
 /// ray from inside. The two copies of a bridge run opposite ways, so only one of them counts.
 fn ray_hit(pts: &[P], ring: &[usize], mp: P) -> Option<(f64, usize)> {
+    nearest_edge(pts, ring, mp, false)
+}
+
+/// [`ray_hit`], or with `down` the same search over the edges that run downward across the ray.
+fn nearest_edge(pts: &[P], ring: &[usize], mp: P, down: bool) -> Option<(f64, usize)> {
     let n = ring.len();
+    // The lower end first when edge `i` runs the way that counts.
+    let ends = |i: usize| {
+        let (a, b) = (pts[ring[i]], pts[ring[(i + 1) % n]]);
+        if down { (b, a) } else { (a, b) }
+    };
     let mut best: Option<(f64, usize, f64)> = None;
     for i in 0..n {
-        let (a, b) = (pts[ring[i]], pts[ring[(i + 1) % n]]);
+        let (a, b) = ends(i);
         // The edge reaches the ray at or past `mp` when `mp` lies on it or on its left.
         if !(a[1] <= mp[1] && mp[1] <= b[1] && a[1] < b[1]) || cross(a, b, mp) < 0.0 {
             continue;
@@ -662,10 +672,13 @@ fn ray_hit(pts: &[P], ring: &[usize], mp: P) -> Option<(f64, usize)> {
             // A sum under the normal range can come from products that lost their rounding
             // errors, and one that is not finite from products that overflow; the rounded
             // positions then decide.
-            Some((bx, j, _)) => match ray_hit_side(a, b, pts[ring[j]], pts[ring[(j + 1) % n]], mp[1]) {
-                s if s.abs() >= f64::MIN_POSITIVE && s.is_finite() => s > 0.0,
-                _ => x < bx,
-            },
+            Some((bx, j, _)) => {
+                let (c, d) = ends(j);
+                match ray_hit_side(a, b, c, d, mp[1]) {
+                    s if s.abs() >= f64::MIN_POSITIVE && s.is_finite() => s > 0.0,
+                    _ => x < bx,
+                }
+            }
         };
         if nearer {
             best = Some((x, i, error));
@@ -750,24 +763,6 @@ fn add_product(sums: &mut [[u64; 100]; 2], factors: [f64; 3]) {
     }
 }
 
-/// The nearest downward edge hit by the ray, by the rounded x coordinate of the hit.
-fn downward_ray_hit(pts: &[P], ring: &[usize], mp: P) -> Option<usize> {
-    let n = ring.len();
-    let mut best: Option<(f64, usize)> = None;
-    for i in 0..n {
-        let (hi, lo) = (pts[ring[i]], pts[ring[(i + 1) % n]]);
-        if !(lo[1] <= mp[1] && mp[1] <= hi[1] && lo[1] < hi[1]) || cross(lo, hi, mp) < 0.0 {
-            continue;
-        }
-        let t = (mp[1] - lo[1]) / (hi[1] - lo[1]);
-        let x = (lo[0] + t * (hi[0] - lo[0])).max(mp[0]);
-        if best.is_none_or(|(bx, _)| x < bx) {
-            best = Some((x, i));
-        }
-    }
-    best.map(|(_, i)| i)
-}
-
 /// The ends of an edge, the lower one first.
 fn upward(a: P, b: P) -> (P, P) {
     if a[1] <= b[1] { (a, b) } else { (b, a) }
@@ -791,7 +786,7 @@ fn bridge_edge(pts: &[P], ring: &[usize], mp: P, work: &mut Work) -> Result<Opti
     if !work.best_effort {
         return up.map(Some).ok_or_else(no_bridge);
     }
-    let down = downward_ray_hit(pts, ring, mp);
+    let down = nearest_edge(pts, ring, mp, true).map(|(_, i)| i);
     match (up, down) {
         (Some(i), Some(j)) => {
             let (a, b) = (pts[ring[i]], pts[ring[(i + 1) % n]]);
@@ -1547,6 +1542,29 @@ mod tests {
         let (outer, hole) = (rect(0.0, 0.0, 10.0, 10.0), rect(2.0, 2.0, 3.0, 3.0));
         let tris = triangulate(&outer, &[&hole], &Limits { max_outline_work: 7, ..l }).unwrap();
         assert!((area_of(&joined(&outer, &[&hole]), &tris) - 100.0).abs() < 1e-9);
+        // The rightmost point of this hole lies on the outer contour, so its bridge looks for a
+        // better visit of its end once the 12 steps of the first search are used.
+        let touching = [[10.0, 5.0], [5.0, 6.0], [5.0, 4.0]];
+        let uses_hole = |max_outline_work| {
+            let tris = triangulate(&outer, &[&touching], &Limits { max_outline_work, ..l }).unwrap();
+            tris.iter().flatten().any(|&v| v as usize >= outer.len())
+        };
+        assert!(!uses_hole(12) && uses_hole(1_000));
+    }
+
+    #[test]
+    fn best_effort_clips_corners_that_double_back() {
+        // Every corner turns straight back, so none is an ear.
+        let back = [[0.0, 0.0], [1.0, 0.0], [0.0, 0.0], [1.0, 0.0]];
+        assert!(super::triangulate(&back, &[]).is_err());
+        assert_eq!(triangulate_best_effort(&back, &[]).unwrap(), [[2, 3, 0], [0, 1, 2]]);
+    }
+
+    #[test]
+    fn downward_edges_are_ordered_exactly() {
+        // Both edges round to x = 1 at y = 1, and the second one is closer.
+        let pts = [[2.0, 2f64.powi(55)], [1.0, 0.0], [2.0, 2f64.powi(56)], [1.0, 0.0]];
+        assert_eq!(nearest_edge(&pts, &[0, 1, 2, 3], [0.0, 1.0], true).unwrap().1, 2);
     }
 
     #[test]

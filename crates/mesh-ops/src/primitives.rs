@@ -1487,6 +1487,15 @@ mod shape_tests {
                 assert!(matches!(try_shape_with(k, &p, allow), Err(GeomError::Invalid(_))), "{k:?} {bad}");
             }
         }
+        for (k, bad) in [
+            (ShapeKind::Torus, ShapeParams { tube: -1.0, ..p }),
+            (ShapeKind::Cone, ShapeParams { height: -1.0, ..p }),
+            (ShapeKind::Cylinder, ShapeParams { height: f32::NAN, ..p }),
+            // The radius and the tube are finite and their sum is not.
+            (ShapeKind::Torus, ShapeParams { radius: f32::MAX, tube: f32::MAX, ..p }),
+        ] {
+            assert!(matches!(try_shape_with(k, &bad, allow), Err(GeomError::Invalid(_))), "{k:?} {bad:?}");
+        }
         // The side of a cone without height faces up, like the limit of ever flatter cones.
         let disk = try_shape_with(ShapeKind::Cone, &ShapeParams { height: 0.0, ..p }, allow).unwrap();
         assert_eq!(disk.normals[0], Vec3::Y);
