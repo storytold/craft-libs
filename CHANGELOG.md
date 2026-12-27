@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-update: a named pipe in place of one of its files is not waited for
+
+- `Manifest::load`, `Pins::load` and `GitHubSource::new` read only a regular file, on Unix without waiting for a named
+  pipe, and up to a size: 64 MiB for the manifest and the saved release answers, 1 MiB for the version choices. Anything
+  else reads as a missing file does, with a warning in the log. `Manifest::save` and `Pins::save` return an error for
+  more than that and keep the file that is there.
+- The record of the last self-update (4 KiB) and the menu entries on Linux and FreeBSD (1 MiB) are read the same way.
+- `sha256_file` returns an error for anything but a regular file.
+
 ### craft-atomic: opening a lock file never waits
 
 - On Unix, a named pipe in place of a lock file no longer holds up the app. craft-artcraft-account waited for one when it
