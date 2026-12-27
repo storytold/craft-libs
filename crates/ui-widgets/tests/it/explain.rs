@@ -286,6 +286,40 @@ fn a_name_given_while_the_explanation_shows_alone_keeps_its_delay() {
     assert_eq!(text(&fixture), Some(format!("Razor (R)\n{SPLIT}")), "one box with both");
 }
 
+/// So does a name given right after another button's box hid, when a neighbour's name would show at once: also where the
+/// explanation goes as the name comes.
+#[trial]
+fn a_name_given_under_an_explanation_alone_keeps_its_delay_beside_a_box_that_just_hid() {
+    for goes in [false, true] {
+        let named = Rc::new(Cell::new(false));
+        let give = named.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            ui.horizontal(|ui| {
+                Button::new("Glue").tooltip("Join (J)").automation_key("join").show(ui);
+                let button = Button::new("Cut").automation_key("split");
+                let _ = if give.get() { button.tooltip("Razor (R)").show(ui) } else { button.enabled(!goes).show(ui) };
+            });
+        });
+        let explain = move |control: &Explained<'_>| (control.key? == "split" && !(goes && control.enabled)).then(|| SPLIT.to_owned());
+        set_explainer(fixture.ctx(), Some(Explainer::new(0.0, explain)));
+        fixture.settle();
+        let [join, split] = ["Glue", "Cut"].map(|label| fixture.by_label(label).expect("the button").center());
+        hover(&mut fixture, join);
+        wait(&mut fixture, 1.0);
+        assert!(shown(&fixture, "Join (J)").is_some(), "goes {goes}: the premise, the neighbour's name shows");
+        hover(&mut fixture, split);
+        let text = shown(&fixture, SPLIT).map(|(text, _)| text);
+        assert_eq!(text.as_deref(), Some(SPLIT), "goes {goes}: the premise, the explanation alone");
+        named.set(true);
+        for _ in 0..4 {
+            fixture.idle(1);
+            assert!(shown(&fixture, "Razor").is_none(), "goes {goes}: the name is not due yet");
+        }
+        wait(&mut fixture, 1.0);
+        assert!(shown(&fixture, "Razor").is_some(), "goes {goes}: it comes after its delay");
+    }
+}
+
 /// A greyed-out button is explained; while the pointer rests there the app enables it and gives it a tooltip. The app is
 /// asked again, so the box goes, and the name comes after its own delay, not at once as beside a box that just hid.
 #[trial]

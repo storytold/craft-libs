@@ -77,8 +77,8 @@ struct TipState {
     /// Where the pointer was, on the screen, when it opened the tooltip; `None` for one the keyboard opened. Kept while
     /// the tooltip shows and fades, so the card does not follow the pointer.
     opened_at: Option<egui::Pos2>,
-    /// The subject came under a pointer that did not move, as a scrolled row does: its tooltip waits for the whole
-    /// delay, also in the grace of another one.
+    /// The subject came under a pointer that did not move, as a scrolled row does, or its explanation showed alone: its
+    /// tooltip waits for the whole delay, also in the grace of another one.
     scrolled_in: bool,
     /// The rest on a component the app may explain; `None` while the pointer and the keyboard are off it. It stays while
     /// the subject changes within the component.
@@ -653,12 +653,14 @@ fn show_tip(call: TipCall<'_>) {
     }
     let delay = spec.and_then(|spec| spec.delay).unwrap_or(DELAY);
     let due = state.since.map(|since| since + if when_now { 0.0 } else { delay });
+    // A name that a component gets while its explanation shows alone comes after its whole delay, also in the grace.
+    let alone = state.shown && !state.named;
+    state.scrolled_in = wants_input && (state.scrolled_in || alone);
     let in_grace = !state.scrolled_in && pass_state::with::<Grace, _>(ctx, |grace| grace.0.is_some_and(|hid| now - hid < GRACE));
     // A tooltip the grace showed early stays when the grace ends before its own delay does.
     let named = wants && !suppressed && due.is_some_and(|due| (state.shown && state.named) || now >= due || in_grace);
     // With a wait shorter than the tooltip's own delay, the explanation waits for the tooltip, unless it already showed
     // alone when the component got one.
-    let alone = state.shown && !state.named;
     let grown = !suppressed && (named || !wants || alone) && coming.is_some_and(|(_, due)| now >= due);
     let show = named || grown;
     // One request, for the next moment the box changes.
