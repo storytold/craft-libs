@@ -1881,6 +1881,8 @@ fn simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indices: 
 }
 
 fn wide_cross_difference(x: [f32; 3], y: [f32; 3]) -> f64 {
+    #[cfg(test)]
+    tests::EXACT_SUMS.with(|count| count.set(count.get() + 1));
     let [ax, bx, cx] = x.map(f64::from);
     let [ay, by, cy] = y.map(f64::from);
     let products = [ax * by, -ay * bx, bx * cy, -by * cx, cx * ay, -cy * ax];
@@ -2043,6 +2045,8 @@ fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indi
     }
 }
 
+/// Whether MikkTSpace's f32 arithmetic keeps the UV orientation and the gradient directions of a
+/// triangle. The exact gradients are computed only where [`directions_certain`] cannot tell.
 fn mikk_uvs_safe(positions: &[Vec3], uvs: &[Vec2], indices: &[u32]) -> bool {
     let [a, b, c] = indices else { return false };
     let (a, b, c) = (*a as usize, *b as usize, *c as usize);
@@ -2062,12 +2066,41 @@ fn mikk_uvs_safe(positions: &[Vec3], uvs: &[Vec2], indices: &[u32]) -> bool {
     let (e1, e2) = (positions[b] - positions[a], positions[c] - positions[a]);
     let tangent = e1 * d2.y - e2 * d1.y;
     let bitangent = e2 * d1.x - e1 * d2.x;
-    let Some((wide_tangent, wide_bitangent, _, _)) = fallback_gradients(positions, uvs, indices) else { return false };
-    [tangent, bitangent, tangent / determinant, bitangent / determinant]
-        .into_iter()
-        .all(|v| v.length_squared().is_finite() && v.length_squared() > 0.0)
-        && (tangent / determinant).as_dvec3().dot(wide_tangent) > 0.0
-        && (bitangent / determinant).as_dvec3().dot(wide_bitangent) > 0.0
+    let rounded = [tangent / determinant, bitangent / determinant];
+    if ![tangent, bitangent, rounded[0], rounded[1]].into_iter().all(|v| v.length_squared().is_finite() && v.length_squared() > 0.0) {
+        return false;
+    }
+    let corners = [positions[a], positions[b], positions[c]];
+    if corners[0] == corners[1] || corners[0] == corners[2] || corners[1] == corners[2] {
+        return false;
+    }
+    if directions_certain(rounded, wide_determinant.is_sign_negative(), corners, [uvs[a], uvs[b], uvs[c]]) {
+        return true;
+    }
+    fallback_gradients(positions, uvs, indices)
+        .is_some_and(|(tangent, bitangent, ..)| rounded[0].as_dvec3().dot(tangent) > 0.0 && rounded[1].as_dvec3().dot(bitangent) > 0.0)
+}
+
+/// Whether f64 differences prove that the `rounded` tangent and bitangent of a triangle point to
+/// the side of the gradients [`fallback_gradients`] computes. `false` leaves the question open.
+/// `mirrored` says that the exact UV determinant is negative; it must not be zero.
+///
+/// With `u` = 2^-53, each component of a gradient numerator, a difference of two products of
+/// differences, is within `4u` of the exact one, relative to the sum of the magnitudes of the
+/// products. The dot product adds at most `3u`. [`fallback_gradients`] and its dot product are
+/// within `29u` and `3u` of the exact values. `64u` covers the total and the higher-order terms.
+/// Products of finite f32 values neither overflow nor underflow here.
+fn directions_certain(rounded: [Vec3; 2], mirrored: bool, corners: [Vec3; 3], uvs: [Vec2; 3]) -> bool {
+    const ERROR: f64 = 32.0 * f64::EPSILON;
+    let [pa, pb, pc] = corners.map(|p| p.as_dvec3());
+    let [ua, ub, uc] = uvs.map(|uv| uv.as_dvec2());
+    let (e1, e2, d1, d2) = (pb - pa, pc - pa, ub - ua, uc - ua);
+    let sign = if mirrored { -1.0 } else { 1.0 };
+    let certain = |rounded: Vec3, plus: DVec3, minus: DVec3| {
+        let direction = rounded.as_dvec3() * sign;
+        direction.dot(plus - minus) > ERROR * direction.abs().dot(plus.abs() + minus.abs())
+    };
+    certain(rounded[0], e1 * d2.y, e2 * d1.y) && certain(rounded[1], e2 * d1.x, e1 * d2.x)
 }
 
 /// Whether the values are finite and their largest magnitude is zero or lies between the
@@ -3028,6 +3061,129 @@ mod tests {
         pub(super) static APPEND_INDICES_SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// Endpoint alias lookups [`Mesh::wire_edges`] made on this thread.
         pub(super) static WIRE_ALIAS_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Exact six-product sums [`wide_cross_difference`] made on this thread.
+        pub(super) static EXACT_SUMS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// [`mikk_uvs_safe`] with the exact gradients computed for every face.
+    fn uvs_safe_by_exact_gradients(p: [Vec3; 3], uv: [Vec2; 3]) -> bool {
+        let (d1, d2) = (uv[1] - uv[0], uv[2] - uv[0]);
+        let (exact, determinant) = (wide_uv_origin(uv).1, d1.perp_dot(d2));
+        if exact == 0.0 {
+            return determinant == 0.0;
+        }
+        if determinant.abs() <= f32::MIN_POSITIVE
+            || !determinant.is_finite()
+            || !determinant.recip().is_finite()
+            || determinant.is_sign_negative() != exact.is_sign_negative()
+        {
+            return false;
+        }
+        let (e1, e2) = (p[1] - p[0], p[2] - p[0]);
+        let (t, b) = (e1 * d2.y - e2 * d1.y, e2 * d1.x - e1 * d2.x);
+        let Some((exact_t, exact_b, _, _)) = fallback_gradients(&p, &uv, &[0, 1, 2]) else { return false };
+        [t, b, t / determinant, b / determinant].into_iter().all(|v| v.length_squared().is_finite() && v.length_squared() > 0.0)
+            && (t / determinant).as_dvec3().dot(exact_t) > 0.0
+            && (b / determinant).as_dvec3().dot(exact_b) > 0.0
+    }
+
+    /// The answer of [`mikk_uvs_safe`], which must be that of the exact gradients, and whether it
+    /// computed them. The exact determinant takes one exact sum and the gradients seven.
+    fn checked_uv_safety(p: [Vec3; 3], uv: [Vec2; 3]) -> (bool, bool) {
+        EXACT_SUMS.with(|count| count.set(0));
+        let safe = mikk_uvs_safe(&p, &uv, &[0, 1, 2]);
+        let sums = EXACT_SUMS.with(|count| count.get());
+        assert!(sums == 1 || sums == 8, "{sums} exact sums for {p:?} {uv:?}");
+        assert_eq!(safe, uvs_safe_by_exact_gradients(p, uv), "{p:?} {uv:?}");
+        (safe, sums == 8)
+    }
+
+    #[test]
+    fn uv_safety_matches_the_exact_gradients_on_faces_of_every_size() {
+        const FACES: usize = 2000;
+        let families = [
+            ("ordinary", 1.0, 1.0, None),
+            ("tiny", 2.0f32.powi(-40), 2.0f32.powi(-20), None),
+            ("huge", 2.0f32.powi(40), 2.0f32.powi(20), None),
+            ("sliver", 1.0, 1.0, Some(2.0f32.powi(-24))),
+        ];
+        for (name, position_scale, uv_scale, sliver) in families {
+            let mut state = 0x9E37_79B9_u32;
+            let mut random = || {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+            };
+            let (mut safe, mut exact) = (0, 0);
+            for _ in 0..FACES {
+                let mut p: [Vec3; 3] = std::array::from_fn(|_| Vec3::new(random(), random(), random()) * position_scale);
+                let mut uv: [Vec2; 3] = std::array::from_fn(|_| Vec2::new(random(), random()) * uv_scale);
+                if let Some(width) = sliver {
+                    let along = random();
+                    p[2] = p[0] + (p[1] - p[0]) * along + p[2] * width;
+                    uv[2] = uv[0] + (uv[1] - uv[0]) * along + uv[2] * width;
+                }
+                let (is_safe, computed) = checked_uv_safety(p, uv);
+                safe += usize::from(is_safe);
+                exact += usize::from(computed);
+            }
+            if sliver.is_some() {
+                assert!(safe > 0 && safe < FACES, "{name}: {safe} safe faces");
+                assert!(exact > 0 && exact < FACES / 20, "{name}: {exact} faces needed the exact gradients");
+            } else {
+                assert_eq!((safe, exact), (FACES, 0), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn uv_safety_computes_the_exact_gradients_where_f64_cannot_decide() {
+        // x = factor * v before the step, so the exact tangent is zero, or the step alone. In the
+        // rows with factor 5, f64 differences without an error bound give the wrong side.
+        for (factor, first_v, step, expected) in [
+            (3.0, 5.0 * 2.0f32.powi(-23), 1, false),
+            (3.0, 5.0 * 2.0f32.powi(-23), 0, false),
+            (3.0, 5.0 * 2.0f32.powi(-23), -1, true),
+            (5.0, 5.0 * 2.0f32.powi(-22), 0, false),
+            (5.0, 5.0 * 2.0f32.powi(-22), -1, false),
+        ] {
+            let v = [first_v, 1.0, 2.0f32.powi(-73)];
+            let mut p = v.map(|v| Vec3::X * (factor * v));
+            p[2].x = f32::from_bits(p[2].x.to_bits().wrapping_add_signed(step));
+            let uv = [Vec2::new(0.0, v[0]), Vec2::new(1.0, v[1]), Vec2::new(0.0, v[2])];
+            assert_eq!(checked_uv_safety(p, uv), (expected, true), "factor {factor}, step {step}");
+        }
+    }
+
+    #[test]
+    fn uv_safety_rejects_coincident_corners_without_the_exact_gradients() {
+        let uv = [Vec2::ZERO, Vec2::new(1.0, 0.25), Vec2::new(0.25, 1.0)];
+        for p in [[Vec3::ZERO, Vec3::ZERO, Vec3::ONE], [Vec3::ZERO, Vec3::ONE, Vec3::ZERO], [Vec3::ZERO, Vec3::ONE, Vec3::ONE]] {
+            assert_eq!(checked_uv_safety(p, uv), (false, false), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn tangents_of_an_ordinary_mesh_take_one_exact_sum_per_face() {
+        const SIDE: u32 = 8;
+        let mut mesh = Mesh::default();
+        for y in 0..=SIDE {
+            for x in 0..=SIDE {
+                mesh.positions.push(Vec3::new(x as f32, y as f32, (x * y % 3) as f32 * 0.1));
+                mesh.uvs.push(Vec2::new(x as f32, y as f32) / SIDE as f32);
+            }
+        }
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                let at = y * (SIDE + 1) + x;
+                mesh.indices.extend([at, at + 1, at + SIDE + 2, at, at + SIDE + 2, at + SIDE + 1]);
+            }
+        }
+        EXACT_SUMS.with(|count| count.set(0));
+        mesh.corner_tangents();
+        // The sum is the UV determinant. The exact gradients would take seven more per face.
+        assert_eq!(EXACT_SUMS.with(|count| count.get()), 128);
     }
 
     /// Let `copies` name copies on this thread succeed and fail the next one, or none with `None`.
