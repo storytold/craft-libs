@@ -65,10 +65,12 @@ impl<P, S: PanelSpecs<P>> SpecSource<P> for Tracked<S> {
 ///    has `PanelSpec::strip`, and `footer` under the body of a shown panel whose spec has `PanelSpec::footer`.
 ///
 /// Each of these runs every pass the group runs. Where every shown panel of a column has a version
-/// ([`content`](Self::content)), the column runs only when one of them (or the version of a panel behind whose tab
-/// menu is open), the arrangement, the specs or its place changed, or input reached it. A host memoizes inside them: a
-/// body or view shown through a [`MemoView`](crate::contract::MemoView) runs only when its props changed or input reached
-/// it, and otherwise repaints its last run. The dock's own chrome (each group's tab row, each column's bar) is memoized on what it shows: the
+/// ([`content`](Self::content)), and, with `DockConfig::tab_context_menu`, its first panel has one too (its bar's menu
+/// reads that panel's rows and holds), the column runs only when one of them (or the version of a panel behind whose
+/// tab menu is open), the arrangement, the specs or its place changed, or input reached it. A host memoizes inside
+/// them: a body or view shown through a [`MemoView`](crate::contract::MemoView) runs only when its props changed or
+/// input reached it, and otherwise repaints its last run. The dock's own chrome (each group's tab row, each column's
+/// bar) is memoized on what it shows: the
 /// panels' specs ([`PanelSpecs`]), the arrangement and the look.
 ///
 /// `panel_rows` is read while the group's menu is open. The dock's actions name a group by one of its panels.
@@ -183,12 +185,13 @@ pub trait DockPanels<P> {
     }
 
     /// The host's rows of `panel`'s tab menu, shown after the dock's own tab rows (the default has none): the menu a
-    /// right click opens on `panel`'s tab in a docked or floating group, with
+    /// right click opens on `panel`'s tab in a docked or floating group, or behind the shown tab of a flyout, with
     /// [`DockConfig::tab_context_menu`](super::DockConfig::tab_context_menu) on, and the rows a collapsed column's icon
     /// menu ends with. The menu of a collapsible docked column's bar ends with those of the column's first panel. Command
     /// rows run by themselves, except a dock command ([`DockCommands`](super::DockCommands)) in the bar's menu, which
-    /// reads the first panel's state and runs on it, whichever group has the focus; on a tab behind the shown one they
-    /// run with the shown panel in front, so a command there that acts on `panel` names it itself.
+    /// reads the first panel's state and runs on it, whichever group has the focus; on a tab behind the shown one of a
+    /// docked or floating group or a flyout they run with the shown panel in front, so a command there that acts on
+    /// `panel` names it itself.
     fn tab_rows(&mut self, _panel: &P) -> Vec<PanelRow> {
         Vec::new()
     }

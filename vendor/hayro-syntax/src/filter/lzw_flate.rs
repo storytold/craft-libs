@@ -19,87 +19,97 @@ pub(crate) mod flate {
 
     /// PdfCraft patch: `limit` is the most bytes inflated (see `filter::decode_limit`), and `rows`
     /// the `/Height` of the image the data is the samples of, if it is (see [`untagged_png_rows`]).
-    #[cfg(feature = "unsafe")]
+    #[cfg(test)]
     pub(crate) fn decode(
         data: &[u8],
         params: &Dict<'_>,
         limit: usize,
         rows: Option<usize>,
     ) -> Option<Vec<u8>> {
-        decode_controlled(data, params, limit, None, rows)
+        decode_controlled(data, params, limit, None, rows, &mut false)
     }
 
-    #[cfg(feature = "unsafe")]
     pub(crate) fn decode_controlled(
         data: &[u8],
         params: &Dict<'_>,
         limit: usize,
         control: Option<&crate::cancel::Control>,
         rows: Option<usize>,
+        cut: &mut bool,
     ) -> Option<Vec<u8>> {
+        let mut output_cut = false;
+        #[cfg(feature = "unsafe")]
+        let (data, complete) = {
+            let decoded = inflate(data, limit, control, &mut output_cut)?;
+            // Craft patch (cut images): a zero-byte read can mean EOF. Check for a final block
+            // when a cut in the input matters, keeping the bytes from the normal decoder.
+            let complete = if *cut && !output_cut {
+                let mut state = FlateState::new(data);
+                let mut probe = Vec::new();
+                state.decode_into_controlled(data, &mut probe, decoded.len().saturating_add(1), control);
+                crate::cancel::check(control)?;
+                state.complete() && probe == decoded
+            } else {
+                false
+            };
+            (decoded, complete)
+        };
+        #[cfg(not(feature = "unsafe"))]
+        let (data, complete) = fallback::decode(data, limit, control, &mut output_cut)?;
+        // PdfCraft patch: output cut at the limit is reported, never dropped silently.
+        if output_cut {
+            warn!("flate stream stopped at its decode limit of {limit} bytes");
+        }
+        let mut params = PredictorParams::from_params(params);
+        params.control = control.cloned();
+        // Craft patch (cut images): the length of cut data doesn't say whether its rows have tags.
+        // A complete Flate stream can still be read when an earlier filter cut trailing bytes.
+        let rows = rows.filter(|_| !output_cut && (!*cut || complete));
+        *cut = output_cut || (*cut && !complete);
+        undo_predictor(data, &params, rows)
+    }
+
+    /// The inflated data before any predictor is undone.
+    #[cfg(feature = "unsafe")]
+    fn inflate(data: &[u8], limit: usize, control: Option<&crate::cancel::Control>, cut: &mut bool) -> Option<Vec<u8>> {
         use flate2::read::{DeflateDecoder, ZlibDecoder};
         use std::io::Read;
 
-        // Read in chunks and never past `limit`, so the buffer doesn't grow past it either.
-        fn read_up_to(mut decoder: impl Read, limit: usize, control: Option<&crate::cancel::Control>) -> Option<Vec<u8>> {
+        // Craft patch (cut images): read in chunks, with at most one byte past the limit to tell
+        // whether the stream goes on.
+        fn read_up_to(
+            mut decoder: impl Read,
+            limit: usize,
+            control: Option<&crate::cancel::Control>,
+            cut: &mut bool,
+        ) -> Option<Vec<u8>> {
             let mut result = Vec::new();
             let mut chunk = vec![0; 64 * 1024];
-            while result.len() < limit {
+            loop {
                 crate::cancel::check(control)?;
-                let n = decoder.read(&mut chunk).ok()?;
-                if n == 0 {
-                    break;
+                let left = limit.saturating_sub(result.len());
+                let request = chunk.len().min(left.saturating_add(1));
+                let n = match decoder.read(&mut chunk[..request]) {
+                    Ok(0) => return Some(result),
+                    Ok(n) => n,
+                    // Broken past the limit: what it holds up to there is read.
+                    Err(_) if left == 0 && !result.is_empty() => return Some(result),
+                    Err(_) => return None,
+                };
+                result.extend_from_slice(chunk.get(..n.min(left))?);
+                if n > left {
+                    *cut = true;
+                    return Some(result);
                 }
-                let take = n.min(limit - result.len());
-                result.extend_from_slice(chunk.get(..take)?);
             }
-            Some(result)
         }
-        let zlib_stream = |data: &[u8]| read_up_to(ZlibDecoder::new(crate::cancel::Input::new(data, control)), limit, control);
-        let deflate_stream = |data: &[u8]| read_up_to(DeflateDecoder::new(crate::cancel::Input::new(data, control)), limit, control);
-
-        let decoded = zlib_stream(data)
-            .or_else(|| deflate_stream(data))
+        read_up_to(ZlibDecoder::new(crate::cancel::Input::new(data, control)), limit, control, cut)
+            .or_else(|| read_up_to(DeflateDecoder::new(crate::cancel::Input::new(data, control)), limit, control, cut))
             .or_else(|| {
                 warn!("flate stream is broken, decoding with fallback");
 
-                fallback::decode(data, limit, control)
-            })?;
-        // PdfCraft patch: output cut at the limit is reported, never dropped silently.
-        if decoded.len() >= limit {
-            warn!("flate stream stopped at its decode limit of {limit} bytes");
-        }
-        let mut params = PredictorParams::from_params(params);
-        params.control = control.cloned();
-        undo_predictor(decoded, &params, rows)
-    }
-
-    #[cfg(not(feature = "unsafe"))]
-    pub(crate) fn decode(
-        data: &[u8],
-        params: &Dict<'_>,
-        limit: usize,
-        rows: Option<usize>,
-    ) -> Option<Vec<u8>> {
-        decode_controlled(data, params, limit, None, rows)
-    }
-
-    #[cfg(not(feature = "unsafe"))]
-    pub(crate) fn decode_controlled(
-        data: &[u8],
-        params: &Dict<'_>,
-        limit: usize,
-        control: Option<&crate::cancel::Control>,
-        rows: Option<usize>,
-    ) -> Option<Vec<u8>> {
-        let decoded = fallback::decode(data, limit, control)?;
-        // PdfCraft patch: output cut at the limit is reported, never dropped silently.
-        if decoded.len() >= limit {
-            warn!("flate stream stopped at its decode limit of {limit} bytes");
-        }
-        let mut params = PredictorParams::from_params(params);
-        params.control = control.cloned();
-        undo_predictor(decoded, &params, rows)
+                fallback::decode(data, limit, control, cut).map(|(decoded, _)| decoded)
+            })
     }
 
     /// PdfCraft patch: the predictor undone, unless the image's rows carry none
@@ -125,17 +135,25 @@ pub(crate) mod flate {
         use alloc::vec;
         use alloc::vec::Vec;
 
-        pub(crate) fn decode(data: &[u8], limit: usize, control: Option<&crate::cancel::Control>) -> Option<Vec<u8>> {
-            flate_decode(data, limit, control)
-        }
-
-        fn flate_decode(data: &[u8], limit: usize, control: Option<&crate::cancel::Control>) -> Option<Vec<u8>> {
+        pub(super) fn decode(
+            data: &[u8],
+            limit: usize,
+            control: Option<&crate::cancel::Control>,
+            cut: &mut bool,
+        ) -> Option<(Vec<u8>, bool)> {
             let mut state = FlateState::new(data);
             let mut output = Vec::new();
             state.decode_into_controlled(data, &mut output, limit, control);
+            // Craft patch (cut images): one more byte says whether the stream goes on past the
+            // limit.
+            let mut next = Vec::new();
+            if output.len() >= limit {
+                state.decode_into_controlled(data, &mut next, 1, control);
+            }
 
             crate::cancel::check(control)?;
-            Some(output)
+            *cut = !next.is_empty();
+            Some((output, state.complete()))
         }
 
         /// PdfCraft patch: where a Flate stream is between two calls of [`FlateState::decode_into`].
@@ -953,21 +971,31 @@ pub(crate) mod lzw {
     /// Decode a LZW-encoded stream. PdfCraft patch: `limit` is the most bytes produced (see
     /// `filter::decode_limit`); with a full table every 12-bit code can repeat an entry of
     /// thousands of bytes.
+    #[cfg(test)]
     pub(crate) fn decode(data: &[u8], params: &Dict<'_>, limit: usize) -> Option<Vec<u8>> {
-        decode_controlled(data, params, limit, None)
+        decode_controlled(data, params, limit, None, &mut false)
     }
 
-    pub(crate) fn decode_controlled(data: &[u8], params: &Dict<'_>, limit: usize, control: Option<&crate::cancel::Control>) -> Option<Vec<u8>> {
+    pub(crate) fn decode_controlled(
+        data: &[u8],
+        params: &Dict<'_>,
+        limit: usize,
+        control: Option<&crate::cancel::Control>,
+        cut: &mut bool,
+    ) -> Option<Vec<u8>> {
         let mut params = PredictorParams::from_params(params);
         params.control = control.cloned();
 
-        let decoded = decode_impl(data, params.early_change, limit, control)?;
+        let mut output_cut = false;
+        let (data, complete) = decode_impl(data, params.early_change, limit, control, &mut output_cut)?;
         // PdfCraft patch: output cut at the limit is reported, never dropped silently.
-        if decoded.len() >= limit {
+        if output_cut {
             warn!("LZW stream stopped at its decode limit of {limit} bytes");
         }
 
-        apply_predictor(decoded, &params)
+        // Craft patch (cut images): the EOD code makes any missing suffix irrelevant.
+        *cut = output_cut || (*cut && !complete);
+        apply_predictor(data, &params)
     }
 
     const CLEAR_TABLE: usize = 256;
@@ -975,7 +1003,13 @@ pub(crate) mod lzw {
     const MAX_ENTRIES: usize = 4096;
     const INITIAL_SIZE: u16 = 258;
 
-    fn decode_impl(data: &[u8], early_change: bool, limit: usize, control: Option<&crate::cancel::Control>) -> Option<Vec<u8>> {
+    fn decode_impl(
+        data: &[u8],
+        early_change: bool,
+        limit: usize,
+        control: Option<&crate::cancel::Control>,
+        cut: &mut bool,
+    ) -> Option<(Vec<u8>, bool)> {
         let mut table = Table::new(early_change);
         let mut bit_size = table.code_length();
         let mut reader = BitReader::new(data);
@@ -990,14 +1024,11 @@ pub(crate) mod lzw {
             checks.at(codes)?;
             output_checks.at(decoded.len())?;
             codes += 1;
-            if decoded.len() >= limit {
-                return Some(decoded);
-            }
             let next = match reader.read(bit_size) {
                 Some(code) => code as usize,
                 None => {
                     warn!("premature EOF in LZW stream, EOD code missing");
-                    return Some(decoded);
+                    return Some((decoded, false));
                 }
             };
 
@@ -1007,7 +1038,12 @@ pub(crate) mod lzw {
                     prev = None;
                     bit_size = table.code_length();
                 }
-                EOD => return Some(decoded),
+                EOD => return Some((decoded, true)),
+                // Craft patch (cut images): the stream goes on past the limit, if the code is one.
+                code if decoded.len() >= limit => {
+                    *cut = code < table.size() || (code == table.size() && prev.is_some());
+                    return Some((decoded, false));
+                }
                 new => {
                     if new > table.size() {
                         warn!("invalid LZW code: {} (table size: {})", new, table.size());
@@ -1016,10 +1052,12 @@ pub(crate) mod lzw {
 
                     // PdfCraft patch: never past `limit`.
                     let left = limit.saturating_sub(decoded.len());
+                    let produced;
                     if new < table.size() {
                         let entry = table.get(new)?;
                         let first_byte = entry[0];
-                        decoded.extend_from_slice(entry.get(..entry.len().min(left))?);
+                        produced = entry.len();
+                        decoded.extend_from_slice(entry.get(..produced.min(left))?);
 
                         if let Some(prev_code) = prev {
                             table.register(prev_code, first_byte);
@@ -1030,10 +1068,16 @@ pub(crate) mod lzw {
                         let first_byte = prev_entry[0];
 
                         let new_entry = table.register(prev_code, first_byte)?;
-                        decoded.extend_from_slice(new_entry.get(..new_entry.len().min(left))?);
+                        produced = new_entry.len();
+                        decoded.extend_from_slice(new_entry.get(..produced.min(left))?);
                     } else {
                         warn!("LZW decode error: code {new} not found and prev is None");
                         return None;
+                    }
+                    // Craft patch (cut images): part of this entry is past the limit.
+                    if produced > left {
+                        *cut = true;
+                        return Some((decoded, false));
                     }
 
                     bit_size = table.code_length();
@@ -1502,15 +1546,77 @@ impl Predictor for Sub {
 #[cfg(test)]
 #[rustfmt::skip]
 mod tests {
+    use crate::filter::Filter;
     use crate::filter::lzw_flate::{PredictorParams, apply_predictor, flate, lzw};
-    use crate::object::Dict;
+    use crate::object::stream::{DecodeFailure, ImageDecodeParams};
+    use crate::object::{Dict, FromBytes};
+
+    const LZW_INPUT: [u8; 9] = [0x80, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85, 0x01];
 
     #[test]
     fn decode_lzw() {
-        let input = [0x80, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85, 0x01];
-        let decoded = lzw::decode(&input, &Dict::default(), usize::MAX).unwrap();
+        let decoded = lzw::decode(&LZW_INPUT, &Dict::default(), usize::MAX).unwrap();
 
         assert_eq!(decoded, vec![45, 45, 45, 45, 45, 65, 45, 45, 45, 66]);
+    }
+
+    /// Craft patch (cut images): the raw Deflate retry still supplies the bytes after an input cut.
+    #[cfg(feature = "unsafe")]
+    #[test]
+    fn cut_input_keeps_the_raw_flate_retry() {
+        // The low three bits of 0x78 mark a non-final stored block. LEN is 156 and NLEN is 0xFF63.
+        let mut input = vec![0x78, 0x9c, 0x00, 0x63, 0xff];
+        input.extend_from_slice(&[b'A'; 156]);
+        // A final stored block has one byte with LEN 1 and NLEN 0xFFFE.
+        input.extend_from_slice(&[0x01, 0x01, 0x00, 0xfe, 0xff, b'B']);
+        let mut expected = vec![b'A'; 156];
+        expected.push(b'B');
+        for input_cut in [false, true] {
+            let mut cut = input_cut;
+            let decoded = flate::decode_controlled(&input, &Dict::default(), usize::MAX, None, None, &mut cut).unwrap();
+            assert_eq!(decoded, expected);
+            // The fallback reads 0x78 0x9C as a zlib header and cannot verify this raw stream.
+            assert_eq!(cut, input_cut);
+        }
+    }
+
+    /// Craft patch (cut images): output is cut only when the data holds more bytes than the limit,
+    /// whether the limit falls inside a code's bytes or between two codes.
+    #[test]
+    fn only_a_limit_that_leaves_bytes_out_cuts() {
+        let whole = lzw::decode(&LZW_INPUT, &Dict::default(), usize::MAX).unwrap();
+        for limit in 0..=whole.len() + 1 {
+            let mut cut = false;
+            let decoded = lzw::decode_controlled(&LZW_INPUT, &Dict::default(), limit, None, &mut cut).unwrap();
+            assert_eq!(decoded, whole[..limit.min(whole.len())]);
+            assert_eq!(cut, limit < whole.len(), "LZW, limit {limit}");
+        }
+        // The limit falls inside the copies of one back-reference, or at the end of the block.
+        for limit in [0, 1, 100, 299, 300, 301] {
+            let mut cut = false;
+            let decoded = flate::decode_controlled(&ZEROS_300, &Dict::default(), limit, None, None, &mut cut).unwrap();
+            assert_eq!(decoded, vec![0; limit.min(300)]);
+            assert_eq!(cut, limit < 300, "Flate, limit {limit}");
+        }
+    }
+
+    /// Craft patch (cut images): a predictor that rejects a zero-width row still reports the cut.
+    fn assert_cut_on_predictor_failure(filter: Filter, input: &[u8]) {
+        let params = Dict::from_bytes(b"<< /Predictor 15 /Columns 0 >>").unwrap();
+        let mut cut = false;
+        let decoded = filter.apply(input, &params, &ImageDecodeParams::default(), 1, u64::MAX, None, None, &mut cut);
+        assert!(matches!(decoded, Err(DecodeFailure::StreamDecode)));
+        assert!(cut);
+    }
+
+    #[test]
+    fn flate_reports_a_cut_when_the_predictor_fails() {
+        assert_cut_on_predictor_failure(Filter::FlateDecode, &ZEROS_300);
+    }
+
+    #[test]
+    fn lzw_reports_a_cut_when_the_predictor_fails() {
+        assert_cut_on_predictor_failure(Filter::LzwDecode, &LZW_INPUT);
     }
 
     #[test]
@@ -1746,6 +1852,13 @@ mod pdfcraft_png_predictor_tests {
         }
         assert_eq!(tagged.len(), 40);
         assert_eq!(inflate(RGB3, &tagged, Some(4)).unwrap(), samples);
+
+        // Craft patch (cut images): cut to the length of the image without tags, it still has them.
+        let parms = Dict::from_bytes(RGB3).unwrap();
+        let mut cut = false;
+        let decoded = flate::decode_controlled(&stored(&tagged), &parms, 36, None, Some(4), &mut cut).unwrap();
+        assert!(cut);
+        assert_eq!(decoded, samples[..27]);
     }
 
     #[test]

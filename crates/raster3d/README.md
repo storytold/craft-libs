@@ -158,6 +158,35 @@ app.
   `try_resolve_aux` takes no scene: it needs a factor that divides both sides, as `try_resolve`
   does, and planes that each hold width × height values. The other functions do not read
   `Scene::part_ids` and do not allocate the planes.
+- **Ray tracing.** With the `ray-trace` feature, `try_ray_trace(&scene, &options, &limits, &progress)`
+  renders the same `Scene` into the same `Target` with rays in place of rasterization and shadow
+  maps. `RayTraceOptions::samples` (1 to 4096, default 16) is the number of camera rays per pixel,
+  and each pixel is their mean, so `Scene::ssaa` can stay at 1. At every surface a sample draws, it
+  casts one ray to each light and to the environment light's dominant direction, for a light whose
+  `shadow` is 0 or more, and, when `ambient_distance` is above 0, one ray over the hemisphere of the
+  surface. A shadow caster within `ambient_distance` keeps the ambient and environment light of that
+  ray from the surface. `light_radius` (world units, for point and spot lights) and `light_angle`
+  (radians, for parallel lights and the environment) give the lights a size, and with it soft
+  shadows that widen with the distance from the caster; both default to 0, which gives sharp
+  shadows. They take the place of `shadow_diffusion`. Casters are the triangles whose material casts
+  shadows, with the alpha tests of the shadow maps, and `shadow_darkness` applies as in the
+  rasterizer. A shadows-only surface shows the strongest shadow of each sample. Facing, materials,
+  textures, the alpha test and the direct and environment light are the rasterizer's own code. The
+  transparent triangles can be in any order: a ray blends them by distance, and those that lie on one
+  another in no set order. Surfaces reflect the
+  environment image and do not reflect one another, light does not bounce between surfaces, and a
+  smooth-shaded mesh that casts shadows shows its flat triangles where the light grazes it. There
+  are no auxiliary outputs.
+  `progress` receives the finished and the total number of camera rays, at least once per 256 pixels,
+  and stops the render with `RenderError::Canceled` when it returns false. It is not called while the
+  triangle tree is built. An option out of range is `BadRayTraceOption`, a clip transform that cannot
+  be inverted is `BadTransform`, and `Limits::max_ray_work` (`MAX_RAY_WORK`, 2^38) bounds the rays,
+  the boxes of the triangle tree they open and the triangles they are tested on.
+  The memory for the tree (`craft-mesh-ops`' `Bvh`) is reserved fallibly. The same scene, options and
+  platform give the same image with or without `parallel`. Rays start at `f32` positions, measured
+  from the scene's center when it is far from the origin. A pixel smaller than an `f32` step of the
+  scene's extent can sample a neighboring position, and a caster closer to a surface than such a step
+  may not shadow it.
 - **Limits.** `Limits` caps the raster pixels (`MAX_RENDER_PIXELS`, 2^24), the triangles of a
   scene (`MAX_RENDER_TRIANGLES`, 2^24), its vertices, used or not (`MAX_RENDER_VERTICES`, 2^24), the lights
   (1024) and the coverage tests of the visibility, transparent and fallback passes (`MAX_RENDER_WORK`, 2^31).
@@ -243,7 +272,8 @@ app.
   `wasm32-unknown-unknown`. Every output is the same either way. When several bands of rows or
   shadow maps fail, the serial build returns the first one's error and the threaded build the
   error of one of them, and the `needed` count of `TooMuchWork` from the fallback search or the
-  shadow maps can differ, since each thread stops counting at its own point.
+  shadow maps can differ, since each thread stops counting at its own point. `ray-trace` adds
+  `try_ray_trace` and the dependency on `craft-mesh-ops`; `parallel` runs it on several threads too.
 
 ## Origin
 
@@ -420,6 +450,24 @@ list below). Changes from those files:
 - `Camera::apply` refuses an image axis whose clip row rounds to zero in `f32`.
 - Each error is a `CameraError` variant inside `RenderError::BadCamera` in place of PdfCraft's
   message string.
+
+The ray tracer in `src/ray.rs` is adapted from MaterialCraft's `crates/render/src/preview.rs`, at
+`90845e4bcf`: the sample positions in a pixel (`sample_offset`), the rays to a disc around a light
+(`light_open`), the cosine-weighted occlusion rays (`ambient_occlusion`) and the walk through
+transparent surfaces. The triangle tree is the one already in `craft-mesh-ops`. Changes from that
+file:
+
+- It renders a `Scene` with this crate's shading. MaterialCraft's renderer shades one mesh with its
+  own material models.
+- Each camera ray casts one ray per light and one ambient ray, spread over the pixel's samples with a
+  low-discrepancy sequence. MaterialCraft casts a fixed number per camera ray, by default 4 per light.
+- The size of the lights and the reach of the ambient rays are options in world units, in place of
+  fixed fractions of the scene's radius.
+- A ray blends every transparent surface it meets. MaterialCraft stops after 8.
+- A ray exactly through an edge that two triangles share meets one of them, by the rasterizer's
+  top-left rule.
+- Shadow and ambient rays start at the hit point rounded to `f32` away from the triangle, in place of
+  a lift by a fixed fraction of the scene's radius.
 
 ## Migration
 
