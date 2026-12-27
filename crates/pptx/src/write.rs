@@ -17,8 +17,8 @@ use craft_xml::{Local, Writer};
 use crate::text::{ListStyle, Paragraph, TextBody};
 use crate::theme::Theme;
 use crate::{
-    Background, Comment, CommentExport, Defaults, Error, Layout, LayoutId, Master, MediaId, PhType, Placeholder, Presentation, Shape, ShapeId, Slide,
-    SlideId,
+    Background, Comment, CommentExport, Defaults, Error, Layout, LayoutId, Master, MediaId, PhType, Placeholder, Presentation, Shape, ShapeId,
+    ShapeKind, Slide, SlideId,
 };
 
 pub(crate) const NS_A: &str = craft_drawingml::ns::NS_A;
@@ -26,6 +26,8 @@ pub(crate) const NS_R: &str = craft_drawingml::ns::NS_R;
 pub(crate) const NS_P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
 pub(crate) const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 pub(crate) const NS_P188: &str = "http://schemas.microsoft.com/office/powerpoint/2018/8/main";
+/// The drawing-element monikers a comment's `ac:deMkLst` anchor uses (MS-ODRAWXML).
+pub(crate) const NS_AC: &str = "http://schemas.microsoft.com/office/drawing/2013/main/command";
 pub(crate) const NS_P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
 pub(crate) const RT_MEDIA: &str = "http://schemas.microsoft.com/office/2007/relationships/media";
 pub(crate) const RT_MODEL3D: &str = "http://schemas.microsoft.com/office/2017/06/relationships/model3d";
@@ -717,7 +719,8 @@ pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str, comment_
             }
             let mname = format!("ppt/comments/modernComment{n_comments}.xml");
             let rid = so.rels.add(RT_COMMENTS_MODERN, &craft_opc::relative(&sname, &mname), false);
-            x.pkg.xml_part(&mname, CT_COMMENTS_MODERN, modern_comments_xml(&s.comments, &legacy_name, &mut authors, &mut author_map));
+            let anchors = shape_anchors(&s.shapes);
+            x.pkg.xml_part(&mname, CT_COMMENTS_MODERN, modern_comments_xml(&s.comments, &legacy_name, &anchors, &mut authors, &mut author_map));
             comment_rel = Some(rid);
         }
         let xml = slide_xml(&mut x, &mut so, s, comment_rel.as_deref());
@@ -938,16 +941,53 @@ fn author_slot(c: &Comment, authors: &mut Vec<(String, String, u32)>, map: &mut 
 fn modern_comments_xml(
     list: &[Comment],
     part: &str,
+    anchors: &HashMap<ShapeId, Moniker>,
     authors: &mut Vec<(String, String, u32)>,
     author_map: &mut std::collections::HashMap<String, usize>,
 ) -> Vec<u8> {
     let mut w = Writer::document();
-    w.tag("p188:cmLst").attr("xmlns:p188", NS_P188).attr("xmlns:a", NS_A).attr("xmlns:r", NS_R).open();
+    w.tag("p188:cmLst").attr("xmlns:p188", NS_P188).attr("xmlns:a", NS_A).attr("xmlns:r", NS_R).attr("xmlns:ac", NS_AC).open();
     for (ti, c) in list.iter().take(10_000).enumerate() {
-        modern_comment(&mut w, c, part, ti, authors, author_map, 0);
+        modern_comment(&mut w, c, part, ti, anchors, authors, author_map, 0);
     }
     w.close();
     w.into_bytes()
+}
+
+/// Where a comment's anchor points on its slide: the `cNvPr` id the slide part writes for the
+/// shape, and the moniker list and element that name its kind.
+#[derive(Clone, Copy)]
+struct Moniker {
+    id: u32,
+    list: &'static str,
+    elem: &'static str,
+}
+
+/// The anchor target of every shape on a slide, by model id. The ids are the ones `csld` writes,
+/// since both build their map from the same shapes with [`shapes::IdMap`].
+fn shape_anchors(shapes: &[Shape]) -> HashMap<ShapeId, Moniker> {
+    let ids = shapes::IdMap::build(shapes);
+    let mut out = HashMap::new();
+    crate::walk(shapes, &mut |s, _| {
+        if let Some(id) = ids.get(s.id) {
+            let (list, elem) = moniker_names(&s.kind);
+            out.entry(s.id).or_insert(Moniker { id, list, elem });
+        }
+    });
+    out
+}
+
+/// The moniker list and element for a shape, by the element the slide writes it as: a picture
+/// (and a media clip) is a `p:pic`, ink is written as a group, a table or chart as a graphic
+/// frame. Other kinds have no moniker of their own in MS-ODRAWXML and use the shape moniker.
+fn moniker_names(kind: &ShapeKind) -> (&'static str, &'static str) {
+    match kind {
+        ShapeKind::Picture { .. } | ShapeKind::Media(_) => ("picMkLst", "picMk"),
+        ShapeKind::Group { .. } | ShapeKind::Ink { .. } => ("grpSpMkLst", "grpSpMk"),
+        ShapeKind::Connector { .. } => ("cxnSpMkLst", "cxnSpMk"),
+        ShapeKind::Table(_) | ShapeKind::Chart(_) => ("graphicFrameMkLst", "graphicFrameMk"),
+        ShapeKind::Shape | ShapeKind::Model3d { .. } | ShapeKind::Opaque { .. } => ("spMkLst", "spMk"),
+    }
 }
 
 fn modern_comment(
@@ -955,6 +995,7 @@ fn modern_comment(
     c: &Comment,
     part: &str,
     ti: usize,
+    anchors: &HashMap<ShapeId, Moniker>,
     authors: &mut Vec<(String, String, u32)>,
     author_map: &mut std::collections::HashMap<String, usize>,
     depth: usize,
@@ -970,7 +1011,18 @@ fn modern_comment(
         a = a.a("status", "resolved");
     }
     w.tag("p188:cm").list(a).open();
-    w.empty("p188:unknownAnchor", &[]);
+    match c.shape.and_then(|sid| anchors.get(&sid)) {
+        // The shape's drawing element, named by the id its `cNvPr` carries on the slide.
+        Some(m) => {
+            w.open("ac:deMkLst", &[]);
+            w.open(m.list, &[]);
+            w.tag(m.elem).attr("id", m.id).empty();
+            w.close();
+            w.close();
+        }
+        // Unattached (or attached to a shape the slide no longer has): the anchor stays unknown.
+        None => w.empty("p188:unknownAnchor", &[]),
+    }
     let emu = |v: f64| if v.is_finite() { (v * 12_700.0).round().clamp(0.0, 1.0e9) as i64 } else { 0 };
     w.tag("p188:pos").attr("x", emu(c.x)).attr("y", emu(c.y)).empty();
     if depth < 4 && !c.replies.is_empty() {

@@ -20,7 +20,7 @@ use crate::placeholder::{Owner, parents};
 use crate::text::TextBody;
 use crate::{
     Background, Comment, CustomShow, Defaults, EmbeddedFont, Error, Geom, HeaderFooter, Layout, LayoutId, LayoutType, Master, MasterId, MediaId,
-    MediaItem, PhType, Presentation, Properties, Section, ShowSettings, Size, Slide, SlideId,
+    MediaItem, PhType, Presentation, Properties, Section, ShapeId, ShowSettings, Size, Slide, SlideId,
 };
 
 /// Import state shared by all parts.
@@ -638,12 +638,12 @@ fn read_slides(
         let part = Part::new(pkg, path, doc);
         let layout =
             part.rels.first("slideLayout").and_then(|r| layout_by_part.get(&craft_opc::normalize(&r.target)).copied()).unwrap_or(fallback_layout);
-        let mut slide = read_slide(imp, &part, doc, *id, layout);
+        let (mut slide, shape_ids) = read_slide(imp, &part, doc, *id, layout);
         if let Some(notes) = slide_notes(imp, &part, &mut owned_parts) {
             slide.notes = notes;
             slide.has_notes_slide = true;
         }
-        read_slide_comments(pkg, pres_part, &part, &mut slide, &mut owned_parts);
+        read_slide_comments(pkg, pres_part, &part, &mut slide, &mut owned_parts, &shape_ids);
         file_slide_ids.insert(*file_id, *id);
         p.slides.push(Arc::new(slide));
     }
@@ -666,7 +666,14 @@ fn slide_notes(imp: &mut Imp, part: &Part, owned: &mut HashSet<String>) -> Optio
 /// Comments. A modern part and the legacy part can describe the same threads (PowerPoint
 /// writes both): the modern one wins, its flattened legacy copy is skipped.
 /// Each comments part is read once, for the first slide that names it.
-fn read_slide_comments(pkg: &Package, pres_part: &Part, part: &Part, slide: &mut Slide, owned: &mut HashSet<String>) {
+fn read_slide_comments(
+    pkg: &Package,
+    pres_part: &Part,
+    part: &Part,
+    slide: &mut Slide,
+    owned: &mut HashSet<String>,
+    shape_ids: &HashMap<u32, ShapeId>,
+) {
     let mut parts: Vec<(Doc, bool, bool)> = vec![];
     for c in part.rels.all("comments") {
         // An already-owned part is not re-read, but its kind still decides modern precedence.
@@ -683,7 +690,7 @@ fn read_slide_comments(pkg: &Package, pres_part: &Part, part: &Part, slide: &mut
         if !fresh || (has_modern && !modern) {
             continue;
         }
-        slide.comments.extend(read_comments(pkg, pres_part, &cd.root, modern));
+        slide.comments.extend(read_comments(pkg, pres_part, &cd.root, modern, shape_ids));
     }
 }
 
@@ -1192,7 +1199,9 @@ fn color_map_override(root: &El) -> Option<Vec<(String, String)>> {
     root.child(Local("clrMapOvr"))?.child(Local("overrideClrMapping")).map(color_map)
 }
 
-fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: LayoutId) -> Slide {
+/// The slide, and the file shape id → model shape id map its shapes were read with (comment
+/// anchors name shapes by file id).
+fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: LayoutId) -> (Slide, HashMap<u32, ShapeId>) {
     let root = &doc.root;
     let mut s = Slide {
         id,
@@ -1226,7 +1235,7 @@ fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: Layout
         s.raw_ext = Some(ext.elements().map(|e| part.keep(e)).collect());
     }
     imp.slide_shape_ids = ctx.used;
-    s
+    (s, ctx.map)
 }
 
 fn read_notes(imp: &mut Imp, part: &Part, root: &El) -> TextBody {
@@ -1252,7 +1261,17 @@ fn read_notes(imp: &mut Imp, part: &Part, root: &El) -> TextBody {
     if t.is_empty() { TextBody::default() } else { t }
 }
 
-fn read_comments(pkg: &Package, pres: &Part, root: &El, modern: bool) -> Vec<Comment> {
+/// The shape a comment's drawing-element anchor names (`ac:deMkLst`, MS-PPTX §2.16). The
+/// moniker's `id` is a file shape id, mapped to the model's with the slide's ids. Any other
+/// anchor, or an id the slide does not have, gives `None`: the comment stays, unattached.
+fn anchored_shape(e: &El, shapes: &HashMap<u32, ShapeId>) -> Option<ShapeId> {
+    e.child(Local("deMkLst"))?
+        .descendants()
+        .filter(|m| m.local().ends_with("Mk"))
+        .find_map(|m| m.attr_local("id").and_then(value::to_u32_lossy).and_then(|i| shapes.get(&i).copied()))
+}
+
+fn read_comments(pkg: &Package, pres: &Part, root: &El, modern: bool, shape_ids: &HashMap<u32, ShapeId>) -> Vec<Comment> {
     // Authors: legacy commentAuthors.xml (numeric ids) and modern authors.xml (GUIDs).
     let mut authors: HashMap<String, (String, String)> = HashMap::new();
     for kind in ["commentAuthors", "authors"] {
@@ -1269,7 +1288,7 @@ fn read_comments(pkg: &Package, pres: &Part, root: &El, modern: bool) -> Vec<Com
     }
     // Legacy positions are 1/8 pt; the modern part's p188:pos is an a:CT_Point2D in EMU.
     let scale = if modern { 12_700.0 } else { 8.0 };
-    fn one(e: &El, authors: &HashMap<String, (String, String)>, depth: usize, scale: f64) -> Comment {
+    fn one(e: &El, authors: &HashMap<String, (String, String)>, depth: usize, scale: f64, shapes: &HashMap<u32, ShapeId>) -> Comment {
         let (author, initials) = e.attr_local("authorId").and_then(|a| authors.get(a).cloned()).unwrap_or_default();
         let text = if let Some(t) = e.child(Local("text")) {
             t.deep_text()
@@ -1281,7 +1300,7 @@ fn read_comments(pkg: &Package, pres: &Part, root: &El, modern: bool) -> Vec<Com
         let pos = e.child(Local("pos"));
         let replies = if depth < 4 {
             e.child(Local("replyLst"))
-                .map(|l| l.children(Local("reply")).take(1000).map(|r| one(r, authors, depth + 1, scale)).collect())
+                .map(|l| l.children(Local("reply")).take(1000).map(|r| one(r, authors, depth + 1, scale, shapes)).collect())
                 .unwrap_or_default()
         } else {
             vec![]
@@ -1295,10 +1314,10 @@ fn read_comments(pkg: &Package, pres: &Part, root: &El, modern: bool) -> Vec<Com
             y: pos.and_then(|p| p.attr_local("y").and_then(value::to_f64)).unwrap_or(0.0) / scale,
             resolved: e.attr_local("status") == Some("resolved"),
             replies,
-            shape: None,
+            shape: anchored_shape(e, shapes),
         }
     }
-    root.children(Local("cm")).take(10_000).map(|c| one(c, &authors, 0, scale)).collect()
+    root.children(Local("cm")).take(10_000).map(|c| one(c, &authors, 0, scale, shape_ids)).collect()
 }
 
 fn read_show(sp: &El, shows: &HashMap<String, String>) -> ShowSettings {

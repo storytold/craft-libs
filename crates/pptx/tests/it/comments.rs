@@ -6,7 +6,7 @@ use super::common;
 use std::sync::Arc;
 
 use common::{add_slide, export, import, part, rewrite};
-use craft_pptx::{Comment, CommentExport, Plain, Presentation, export_as_with_comments};
+use craft_pptx::{Comment, CommentExport, Plain, Presentation, Shape, ShapeId, export_as_with_comments};
 
 fn deck() -> Presentation {
     let mut p = common::deck();
@@ -233,6 +233,43 @@ fn modern_only_package_imports() {
     assert_eq!(b[0].replies.len(), 2);
     assert!(b[0].resolved);
     assert_eq!((b[0].x, b[0].y), (90.0, 45.0), "modern positions are EMU");
+}
+
+/// A comment attached to a shape comes back attached to that shape, and an unattached one stays
+/// unattached: the shape anchor is written with the shape's own id, not as an unknown anchor.
+#[test]
+fn comment_on_a_shape_round_trips_to_that_shape() {
+    let mut p = deck();
+    Arc::make_mut(&mut p.slides[0]).shapes = vec![
+        Shape { id: ShapeId(4), name: "Title".into(), ..Default::default() },
+        Shape { id: ShapeId(9), name: "Box".into(), ..Default::default() },
+    ];
+    Arc::make_mut(&mut p.slides[0]).comments = vec![
+        Comment { author: "Ada".into(), text: "On the box".into(), shape: Some(ShapeId(9)), ..Default::default() },
+        Comment { author: "Bob".into(), text: "Loose".into(), shape: None, ..Default::default() },
+    ];
+    let bytes = export(&p);
+    let q = import(&bytes);
+    let b = &q.slides[0].comments;
+    assert_eq!(b.len(), 2, "{b:?}");
+    assert_eq!(b[0].shape, Some(ShapeId(9)));
+    assert_eq!(b[1].shape, None);
+    // Only the unattached comment still carries the unknown anchor.
+    assert_eq!(part(&bytes, "ppt/comments/modernComment1.xml").matches("p188:unknownAnchor").count(), 1);
+}
+
+/// An anchor to a shape the slide does not have stays unattached rather than naming a dangling
+/// shape, and the comment itself is kept.
+#[test]
+fn comment_on_a_missing_shape_stays_unattached() {
+    let mut p = deck();
+    Arc::make_mut(&mut p.slides[0]).comments =
+        vec![Comment { author: "Ada".into(), text: "Gone".into(), shape: Some(ShapeId(77)), ..Default::default() }];
+    let q = import(&export(&p));
+    let b = &q.slides[0].comments;
+    assert_eq!(b.len(), 1, "{b:?}");
+    assert_eq!(b[0].text, "Gone");
+    assert_eq!(b[0].shape, None);
 }
 
 /// Every prefix an exported part uses is bound: PowerPoint refuses a package whose part is not
