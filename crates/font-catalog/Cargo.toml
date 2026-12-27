@@ -51,6 +51,8 @@ winx = "0.36.4"
 
 [dev-dependencies]
 craft-font-instructions = { workspace = true, features = ["test-support"] }
+# The scripts of a language's regions, which the catalog's own list has to match (scan.rs).
+craft-i18n = { workspace = true }
 write-fonts = "0.54"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dev-dependencies]

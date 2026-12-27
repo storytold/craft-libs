@@ -31,6 +31,8 @@ pub use place::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, Resize, Resiz
 pub use placement::layer_room;
 pub(crate) use placement::{fits_by_panel, measuring_room, region_for, resolve_anchor, screen_for};
 pub(crate) use popups::dwell;
+#[doc(hidden)]
+pub use popups::popup_ended;
 pub use popups::{HOLD, Overlays, PopupHandle, end_popups};
 pub(crate) use popups::{apply_closes, begin_owner, note_layer_closed, open_map, popup_layer_open, popup_shown, popups_shown, write_open};
 pub use props::{Dismiss, OpenerEscape, Outside, Overlay, PlacementChange, PlacementKind, UnfocusedEscape};

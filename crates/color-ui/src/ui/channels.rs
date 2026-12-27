@@ -1,7 +1,7 @@
 //! The channel maths the colour area, strip, wheel and ramp share: a model channel's range and step, web-safe
 //! quantizing and the spoken form of a component.
 
-use craft_theme::{ColorModel, ModelValues, Srgba};
+use craft_theme::{ColorModel, ModelValues, RgbModel, Srgba};
 use std::ops::RangeInclusive;
 
 /// The levels of a web colour's channels: 0x00, 0x33 ... 0xFF.
@@ -21,6 +21,13 @@ pub(crate) fn channel_range(model: &dyn ColorModel, channel: usize) -> RangeIncl
 /// chroma).
 pub(crate) fn channel_step(model: &dyn ColorModel, channel: usize) -> f64 {
     f64::from(model.channels()[channel].step)
+}
+
+/// The values of `model` an area, a strip or a wheel draws its colours around, and starts an edit from, while the host
+/// gives none: pure red, so that a hue or a saturation picked alone is a colour and not black. In RGB they are black,
+/// around which each channel shows its own colour.
+pub(crate) fn unset_values(model: &dyn ColorModel) -> ModelValues {
+    if model.id() == RgbModel.id() { ModelValues::new(model.id(), &[]) } else { model.from_srgb(Srgba::rgb(1.0, 0.0, 0.0)) }
 }
 
 /// `value` of `channel` kept in the channel's range and on its step.

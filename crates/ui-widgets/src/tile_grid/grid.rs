@@ -82,7 +82,8 @@ impl Default for GridZoom<'_> {
     }
 }
 
-/// How equal cards make their columns; justified tiles ignore this rule.
+/// How equal cards make their columns; justified tiles ignore this rule. Columns that share the width share what the
+/// scroll bar leaves of it while the grid scrolls.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ColumnRule {
@@ -531,7 +532,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
         Some(crate::contract::ReorderMove::new(movement.key.clone(), movement.keys.clone(), to, movement.copy).in_group(movement.parent.clone()))
     }
 
-    /// Queries the grid arrangement in the supplied room through the same style and column rule.
+    /// Queries the grid arrangement in the supplied room through the same style and column rule. It takes the whole width
+    /// of `room`: a grid that scrolls lays columns that share the width out in what its scroll bar leaves.
     pub fn layout_in(&self, source: &dyn ItemSource<K>, room: Vec2, env: &crate::runtime::env::Env, ctx: &egui::Context) -> GridLayout {
         self.laid_out(source, room, None, &StyleCx::of_env(ctx, env))
     }
@@ -798,7 +800,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
                 }
                 arrangement.height += by.y;
             }
-            GridLayout::arranged(arrangement, width, around)
+            GridLayout::arranged(arrangement, width, around).shared_by(columns.filter(|_| !fitted))
         } else {
             GridLayout::equal(source, width, spacing.inset, style.card(side, aspect, around), spacing.gap)
         }
@@ -1439,6 +1441,16 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
         layout
     }
 
+    /// Columns that share the width reach the grid's end edge, where the scroll bar shows. Every other tiling keeps an
+    /// inset from it.
+    fn layout_beside_bar(&self, layout: &GridLayout, bar: f32) -> Option<GridLayout> {
+        layout.narrower(bar)
+    }
+
+    fn layout_settled(&self, layout: &GridLayout) {
+        *self.laid.borrow_mut() = Some(layout.clone());
+    }
+
     /// Every tile gets the grid's caption place, detail line, picture edge, row rules and actions' place, the card look, and its
     /// row's rename state. Under `checks` a tile's check is its own selection, so the app keeps no second copy of it.
     fn dress<'r>(&self, tile: Self::Item<'r>, row: &RowState) -> Self::Item<'r> {
@@ -1509,8 +1521,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {
-        let field = crate::text::rename_field(draft, name);
-        let field = if self.items.rename_selects_name { field.select_name_on_focus() } else { field };
+        let field = crate::text::collection_rename_field(draft, name, &self.items);
         Some(field.show_at(ui, label))
     }
 }

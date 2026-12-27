@@ -183,8 +183,8 @@ pub trait DockPanels<P> {
     }
 
     /// The host's rows of `panel`'s tab menu, shown after the dock's own tab rows (the default has none): the menu a
-    /// right click opens on `panel`'s tab in a docked group, with
-    /// [`DockConfig::tab_context_menu`](super::DockConfig::tab_context_menu) on, and the rows a docked column's icon
+    /// right click opens on `panel`'s tab in a docked or floating group, with
+    /// [`DockConfig::tab_context_menu`](super::DockConfig::tab_context_menu) on, and the rows a collapsed column's icon
     /// menu ends with. Command rows run by themselves.
     fn tab_rows(&mut self, _panel: &P) -> Vec<PanelRow> {
         Vec::new()
@@ -247,6 +247,8 @@ pub enum HeaderPlace {
     /// room of one control (`size.control.md`), so an icon button stays whole and the tabs that no longer fit overflow.
     /// A header whose `group_header` shows nothing reserves the same room, so the tabs of a group keep their places
     /// when only some of its panels have items; answer [`Start`](Self::Start) for a group none of whose panels has any.
+    /// Beside a tab strip, a drag where the items leave their room empty moves the group and a double press there
+    /// minimizes it, as in the tab strip's empty room.
     #[non_exhaustive]
     End {
         /// The most of the line the items take when the tabs need the room, between 0 and 1. At 0 the items keep one
