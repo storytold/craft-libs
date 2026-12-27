@@ -318,6 +318,20 @@ The mesh operations in crates/mesh-ops are moved from:
   Copyright (c) 2026 ArtCraft Team and the EffectCraft contributors.
   All licensed MIT OR Apache-2.0.
 
+The material document model in crates/material-document (craft-material-document) is moved from:
+- MaterialCraft, crates/core (with its tests), revision
+  90845e4bcf67697fbc64daf4b9dc8d2371373ee8.
+  https://github.com/storytold/materialcraft
+  Copyright (c) 2026 ArtCraft Team and the MaterialCraft contributors.
+  Licensed MIT OR Apache-2.0.
+
+The function graphs and texture sampling in crates/material-nodes (craft-material-nodes) are moved from:
+- MaterialCraft, crates/nodes/src: function, texture_sampler, output_precision, random and image_input
+  (with their tests), revision 90845e4bcf67697fbc64daf4b9dc8d2371373ee8.
+  https://github.com/storytold/materialcraft
+  Copyright (c) 2026 ArtCraft Team and the MaterialCraft contributors.
+  Licensed MIT OR Apache-2.0.
+
 The image-based lighting in crates/pbr (craft-pbr) is adapted from:
 - TextureCraft, crates/render/src/ibl.rs, revision fe8ee1bdb0243335560d3e726633cc0433ee99fc,
   copied without its tests to crates/pbr/tests/it/reference/texturecraft.rs.
