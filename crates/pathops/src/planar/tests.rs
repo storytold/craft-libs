@@ -1567,6 +1567,25 @@ fn a_map_past_its_edge_cap_is_not_built() {
     assert!(crate::pathfinder::regions_capped(&bars, DEFAULT_PRECISION, 1000).is_none());
 }
 
+/// Filled areas cut into more pieces than the limit are given up before the points of the pieces
+/// are gathered, and those cut into as many as the limit are not given up.
+#[test]
+fn filled_areas_past_their_edge_cap_are_not_welded() {
+    use crate::pathfinder::{regions_capped, regions_with, undivided_regions};
+    let bars = bar_grid(20);
+    let welded = |run: &dyn Fn() -> Option<Vec<crate::Region>>| {
+        crate::weld::WELDED_PIECES.with(|n| n.set(0));
+        let regions = run();
+        (regions, crate::weld::WELDED_PIECES.with(std::cell::Cell::get))
+    };
+    let (all, pieces) = welded(&|| Some(regions_with(&bars, DEFAULT_PRECISION)));
+    assert!(pieces > 1000, "{pieces} pieces");
+    assert_eq!(welded(&|| regions_capped(&bars, DEFAULT_PRECISION, pieces)), (all.clone(), pieces));
+    assert_eq!(welded(&|| undivided_regions(&bars, DEFAULT_PRECISION, pieces)), (all, pieces));
+    assert_eq!(welded(&|| regions_capped(&bars, DEFAULT_PRECISION, pieces - 1)), (None, 0));
+    assert_eq!(welded(&|| undivided_regions(&bars, DEFAULT_PRECISION, pieces - 1)), (None, 0));
+}
+
 #[test]
 fn divide_and_live_paint_report_the_edge_cap() {
     // A filled square under 300 lines each way crosses the production edge cap.

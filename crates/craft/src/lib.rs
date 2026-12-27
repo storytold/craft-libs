@@ -289,6 +289,8 @@ pub use craft_markdown as markdown;
 pub use craft_material_document as material_document;
 #[cfg(feature = "material-graph")]
 pub use craft_material_graph as material_graph;
+#[cfg(feature = "material-nodes")]
+pub use craft_material_nodes as material_nodes;
 #[cfg(feature = "material-source")]
 pub use craft_material_source as material_source;
 #[cfg(feature = "materialx")]

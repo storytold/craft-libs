@@ -81,6 +81,29 @@ fn coerce_rejects_numbers_beyond_f32() {
 }
 
 #[test]
+fn typed_curves_and_gradients_are_sorted() {
+    use serde_json::json;
+    let points = |xs: [f32; 3]| xs.map(|x| CurvePoint::new(x, x * x)).to_vec();
+    let curve = Value::Curve(Curve { points: points([1.0, 0.0, 0.5]) });
+    let sorted = Curve { points: points([0.0, 0.5, 1.0]) };
+    let Some(Value::Curve(read)) = curve.coerce_json(&json!(curve)) else { panic!("a typed curve is a curve") };
+    assert_eq!(read, sorted);
+    assert_eq!(read.eval(0.5), 0.25);
+
+    let keys = |stops: [f32; 3]| stops.map(|pos| GradientKey::new(pos, [pos, 0.0, 0.0, 1.0])).to_vec();
+    let gradient = Value::Gradient(Gradient { keys: keys([1.0, 0.0, 0.5]) });
+    let Some(Value::Gradient(read)) = gradient.coerce_json(&json!(gradient)) else { panic!("a typed gradient is a gradient") };
+    assert_eq!(read.keys, keys([0.0, 0.5, 1.0]));
+    assert_eq!(read.eval(0.5), [0.5, 0.0, 0.0, 1.0]);
+
+    // Points at one position keep their order, and -0.0 is the same position as 0.0
+    let curve = Value::Curve(Curve { points: vec![CurvePoint::new(0.0, 0.25), CurvePoint::new(-0.0, 0.75)] });
+    assert_eq!(curve.coerce_json(&json!(curve)), Some(curve));
+    let gradient = Value::Gradient(Gradient { keys: vec![GradientKey::new(0.0, [0.0; 4]), GradientKey::new(-0.0, [1.0; 4])] });
+    assert_eq!(gradient.coerce_json(&json!(gradient)), Some(gradient));
+}
+
+#[test]
 fn gradient_reaches_a_stop_right_after_another() {
     let stops = [GradientKey::new(0.0, [0.0, 0.0, 0.0, 1.0]), GradientKey::new(1e-7, [1.0; 4])];
     assert_eq!(Gradient { keys: stops.to_vec() }.eval(1e-7), [1.0; 4]);

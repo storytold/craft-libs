@@ -3400,6 +3400,35 @@ fn paragraph_text_opens_in_its_frame() {
     }
 }
 
+/// Paragraph text in several columns opens as one column in its whole frame, with the
+/// unsupported-objects warning. A frame that counts one column gives no warning (R81).
+#[test]
+fn paragraph_text_in_several_columns_opens_as_one() {
+    use synth::{TxPara, TxText};
+    let told = [Warning::UnsupportedObjects].as_slice();
+    let cases = [
+        ([(2_000_000, 0)].as_slice(), [].as_slice()),
+        (&[(900_000, 200_000), (900_000, 0)], told),
+        (&[(500_000, 200_000), (700_000, 100_000), (500_000, 0)], told),
+    ];
+    for (version, frame_34) in TEXT_VERSIONS.iter().map(|v| (*v, false)).chain([(800, true)]) {
+        let v = V(version);
+        let t = TxText { frame: 9, artistic: false, on_path: false, frame_34, paras: vec![TxPara::plain(0x30, "one"), TxPara::plain(0x30, "two")] };
+        for (columns, expect) in cases {
+            let of = format!("{version} {frame_34} {}", columns.len());
+            let object = synth::text_object(v, 6, &[(200, 0x30u32.to_le_bytes().to_vec()), synth::frame_arg(v, 200.0, 100.0)], None, &t);
+            let object = synth::map_chunk(object, b"txsm", |_| synth::txsm_columns(v, &t, columns));
+            let d = read(&text_drawing(version, vec![object]), Limits::default()).unwrap_or_else(|e| panic!("{of}: {e}"));
+            assert_eq!((d.warnings.as_slice(), d.left_out.text), (expect, 0), "{of}");
+            let [text] = texts(&d)[..] else { panic!("{of}: {:?}", d.pages[0].layers[0].objects) };
+            let (w, h) = text.frame.unwrap();
+            assert!((w - 200.0).abs() < 0.01 && (h - 100.0).abs() < 0.01, "{of}: {w} {h}");
+            let words: Vec<&str> = text.paragraphs.iter().flat_map(|p| p.runs.iter().map(|r| r.text.as_str())).collect();
+            assert_eq!(words, ["one", "two"], "{of}");
+        }
+    }
+}
+
 /// The versions whose version 16 and later text layouts differ (R108): the JSON in UTF-16, in
 /// UTF-8, and with the trailing word.
 const TEXT16_VERSIONS: [u16; 5] = [1600, 1700, 2100, 2200, 2400];
@@ -3482,6 +3511,35 @@ fn json_styled_paragraph_text_has_its_frame() {
         assert!((w - 200.0).abs() < 0.01 && (h - 100.0).abs() < 0.01, "{version}: {w} {h}");
         let run = &text.paragraphs[0].runs[0];
         assert_eq!((run.text.as_str(), run.font.as_deref(), run.weight), ("one", Some("Face One"), 400), "{version}");
+    }
+}
+
+/// Several columns and a vertical alignment, which the frame of version 16 and later paragraph text
+/// sets, are told, and the text is read. A frame of one column at the top, or one that says nothing,
+/// gives no warning (R118).
+#[test]
+fn json_styled_frames_tell_columns_and_vertical_alignment() {
+    let told = [Warning::UnsupportedObjects].as_slice();
+    let cases = [
+        ("", [].as_slice()),
+        ("\"columns\":\"1000,0\",\"equalWidthColumns\":\"1\",\"rtlColumns\":\"0\",\"v_justify\":\"0\"", &[]),
+        ("\"columns\":\"1000,50\"", &[]),
+        ("\"columns\":\"450,100,450,0\",\"equalWidthColumns\":\"1\"", told),
+        ("\"columns\":{}", told),
+        ("\"columns\":\"1000,0\",\"v_justify\":\"1\"", told),
+        ("\"v_justify\":\"x\"", told),
+    ];
+    let t = synth::Tx16Text::plain("one", false);
+    for version in TEXT16_VERSIONS {
+        let v = V(version);
+        for (frame, expect) in cases {
+            let object = synth::text_object16(v, 6, &[synth::frame_arg(v, 200.0, 100.0)], None, &t);
+            let object = synth::map_chunk(object, b"txsm", |_| synth::txsm16_framed(v, &t, frame));
+            let d = read(&text_drawing(version, vec![object]), Limits::default()).unwrap_or_else(|e| panic!("{version} {frame}: {e}"));
+            assert_eq!(d.warnings, expect, "{version} {frame}");
+            let [text] = texts(&d)[..] else { panic!("{version} {frame}: {:?}", d.pages[0].layers[0].objects) };
+            assert_eq!((text.paragraphs[0].runs[0].text.as_str(), d.left_out.text), ("one", 0), "{version} {frame}");
+        }
     }
 }
 

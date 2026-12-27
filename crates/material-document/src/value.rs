@@ -117,8 +117,13 @@ impl Value {
             }
         };
         // A typed value as the API writes it ({"t": .., "v": ..})
-        if let Ok(v) = serde_json::from_value::<Value>(j.clone()) {
+        if let Ok(mut v) = serde_json::from_value::<Value>(j.clone()) {
             if v.type_name() == self.type_name() {
+                match &mut v {
+                    Value::Curve(curve) => curve.sort(),
+                    Value::Gradient(gradient) => gradient.sort(),
+                    _ => {}
+                }
                 return Some(v);
             }
             // Another type (a float input bound to an int parameter): coerce its payload
@@ -148,9 +153,9 @@ impl Value {
             Value::Text(_) => Value::Text(j.as_str()?.to_string()),
             Value::Curve(_) => {
                 let pts: Vec<[f32; 2]> = serde_json::from_value(j.clone()).ok()?;
-                let mut points: Vec<CurvePoint> = pts.into_iter().map(|p| CurvePoint::new(p[0], p[1])).collect();
-                points.sort_by(|a, b| a.x.total_cmp(&b.x));
-                Value::Curve(Curve { points })
+                let mut curve = Curve { points: pts.into_iter().map(|p| CurvePoint::new(p[0], p[1])).collect() };
+                curve.sort();
+                Value::Curve(curve)
             }
             Value::Gradient(_) => {
                 let keys: Vec<(f32, serde_json::Value)> = serde_json::from_value(j.clone()).ok()?;

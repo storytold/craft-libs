@@ -105,7 +105,8 @@ impl FunctionGraph {
 
         let value = match value {
             Value::Color(color) => Value::Float4(color),
-            Value::Enum(index) => Value::Int(index.min(i32::MAX as u32) as i32),
+            // An index past the signed range stays a choice, so evaluation reports it instead of using another one
+            Value::Enum(index) => i32::try_from(index).map_or(Value::Enum(index), Value::Int),
             value => value,
         };
 
