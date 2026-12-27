@@ -3640,8 +3640,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     }
 
     /// The key of `column` shown at `at` ([`Pass::area_key`], its size, any unshifted coordinates its splitters or open
-    /// flyout read, and the versions of the panels it shows), or `None` where one of those panels has no version
-    /// ([`DockPanels::content`]).
+    /// flyout read, and the versions of the panels it shows and of its first panel, whose menu its bar opens), or
+    /// `None` where one of those panels has no version ([`DockPanels::content`]).
     fn column_key(&self, ctx: &Context, column: &Column<P>, at: &ColumnAt<P>) -> Option<u128> {
         let scene = self.scene;
         let open = at.open.as_ref().filter(|panel| column.iconic && column.panels().any(|held| held == *panel));
@@ -3686,6 +3686,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let inline = self.revealing_dock || in_window || column.iconic;
         self.revealing_dock.key(&mut key);
         self.feed_column(&mut key, column, [open, scene.rail_footer], inline)?;
+        self.feed_menu(&mut key, column, in_window)?;
         Some(key.finish())
     }
 
@@ -3765,6 +3766,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 };
                 for column in columns {
                     self.feed_column(key, column, [open, self.scene.rail_footer], column.iconic || layered)?;
+                    self.feed_menu(key, column, false)?;
                 }
                 Some(())
             }
@@ -3785,6 +3787,17 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
         }
         self.feed_versions(key, extra.into_iter().flatten().filter(|panel| column.panels().any(|held| held == *panel)))
+    }
+
+    /// Feeds the version of the first panel of the docked `column`, whose rows and holds its bar's menu reads
+    /// (`DockPanels::tab_rows`, `DockPanels::dock_command_enabled`) with `DockConfig::tab_context_menu`, whichever
+    /// panel its first group shows; the menu opens from the bar and from an icon group's grip. A window's column has no
+    /// such menu. `None` where the panel has no version.
+    fn feed_menu(&self, key: &mut MemoKey, column: &Column<P>, in_window: bool) -> Option<()> {
+        if in_window || !self.scene.config.tab_context_menu {
+            return Some(());
+        }
+        self.feed_versions(key, column.panels().next().into_iter())
     }
 
     /// Whether the docked group `group` shows its host view apart from the tree (`DockPanels::group_view_apart`), asked
