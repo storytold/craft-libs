@@ -346,7 +346,7 @@ pub(crate) mod stories;
 /// A custom picker face calls it from `update` with the popup it declares, so it opens and closes from the keyboard
 /// as the built-in faces do. Escape and a press outside close the popup through its dismissal rule.
 pub fn toggle_on_key<C: Component>(cx: &mut Cx<'_, C>, popup: PopupHandle) {
-    if cx.activation().is_some_and(|activation| activation.by_key) {
+    if cx.activation().is_some_and(|activation| activation.by_key && !activation.repeat) {
         if popup.is_open(cx) {
             popup.close(cx);
         } else {

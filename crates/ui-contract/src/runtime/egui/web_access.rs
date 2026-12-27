@@ -1,6 +1,6 @@
 //! Expose the settled egui accessibility tree beside its web canvas. Stable DOM elements keep
 //! assistive-technology focus across incremental updates. The canvas remains the visual surface.
-use accesskit::{Action, ActionData, ActionRequest, Live, Node, NodeId, Role, Toggled, TreeId, TreeUpdate};
+use accesskit::{Action, ActionData, ActionRequest, AriaCurrent, HasPopup, Invalid, Live, Node, NodeId, Role, Toggled, TreeId, TreeUpdate};
 use egui::{Context, RawInput};
 use std::{
     cell::RefCell,
@@ -395,6 +395,7 @@ impl Mirror {
         attr(e, "aria-readonly", n.is_read_only().then_some("true"));
         attr(e, "aria-selected", n.is_selected().map(boolean));
         attr(e, "aria-expanded", n.is_expanded().map(boolean));
+        states(e, n);
         // Buttons expose a pressed state. Clear the other attribute too when a DOM element changes roles.
         let toggled = n.toggled().map(|s| match s {
             Toggled::False => "false",
@@ -557,6 +558,44 @@ fn attr(e: &Element, k: &str, v: Option<&str>) {
     } else if e.has_attribute(k) {
         let _ = e.remove_attribute(k);
     }
+}
+/// The kind of popup a node opens, and whether it is required, busy, invalid or the current one of its set.
+fn states(e: &Element, n: &Node) {
+    attr(
+        e,
+        "aria-haspopup",
+        n.has_popup().map(|kind| match kind {
+            HasPopup::Menu => "menu",
+            HasPopup::Listbox => "listbox",
+            HasPopup::Tree => "tree",
+            HasPopup::Grid => "grid",
+            HasPopup::Dialog => "dialog",
+        }),
+    );
+    attr(e, "aria-required", n.is_required().then_some("true"));
+    attr(e, "aria-busy", n.is_busy().then_some("true"));
+    attr(
+        e,
+        "aria-invalid",
+        n.invalid().map(|kind| match kind {
+            Invalid::True => "true",
+            Invalid::Grammar => "grammar",
+            Invalid::Spelling => "spelling",
+        }),
+    );
+    attr(
+        e,
+        "aria-current",
+        n.aria_current().map(|kind| match kind {
+            AriaCurrent::False => "false",
+            AriaCurrent::True => "true",
+            AriaCurrent::Page => "page",
+            AriaCurrent::Step => "step",
+            AriaCurrent::Location => "location",
+            AriaCurrent::Date => "date",
+            AriaCurrent::Time => "time",
+        }),
+    );
 }
 fn boolean(v: bool) -> &'static str {
     if v { "true" } else { "false" }

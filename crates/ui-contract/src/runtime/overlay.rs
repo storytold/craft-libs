@@ -317,6 +317,8 @@ pub(crate) struct Pass {
     activated: Vec<(Id, Vec<Id>)>,
     /// The components whose activation this pass opened or closed a popup (`claim_activation`).
     claimed: Vec<Id>,
+    /// The components an auto-repeat of a held key activated this pass (`note_repeat`).
+    repeated: Vec<Id>,
     /// The layers a primary press landed outside of, this pass, while their dismissal keeps them open.
     pressed_outside: Vec<Id>,
     /// Where navigation takes a primary press, and what that press needs held, as this pass's canvases noted
@@ -466,6 +468,7 @@ fn with_pass_of<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut Pass
             pass.spaces.clear();
             pass.activated.clear();
             pass.claimed.clear();
+            pass.repeated.clear();
             pass.pressed_outside.clear();
             pass.navigation.clear();
             pass.dragged_release = None;
@@ -1125,6 +1128,17 @@ pub(crate) fn note_activated(ctx: &Context, id: Id) {
     };
     let closes = crate::runtime::focus::menus_closed_from(ctx, layer);
     with_pass(ctx, |pass| pass.activated.push((id, closes)));
+}
+
+/// Records that an auto-repeat of a held key activated the component `id`, whose response does not tell it from the
+/// key's press: a layer it opens (`Overlay::opened_by`) toggles at the press only.
+pub(crate) fn note_repeat(ctx: &Context, id: Id) {
+    with_pass(ctx, |pass| pass.repeated.push(id));
+}
+
+/// Whether an auto-repeat of a held key activated the component `id` in this pass (`note_repeat`).
+pub(crate) fn activated_by_repeat(ctx: &Context, id: Id) -> bool {
+    with_pass(ctx, |pass| pass.repeated.contains(&id))
 }
 
 /// Records a pick made in the body of the innermost running layer by a control that does not activate as a menu row
