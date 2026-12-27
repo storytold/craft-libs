@@ -1564,8 +1564,9 @@ mod tests {
     #[test]
     fn bookkeeping_leaves_room_for_list_growth() {
         let max_bytes = isize::MAX as u64 / 2;
-        assert!(Bookkeeping { components: 1, bytes: max_bytes }.fits(1 << 28));
-        assert!(!Bookkeeping { components: 1, bytes: max_bytes + 1 }.fits(1 << 28));
+        let bookkeeping = |bytes| Bookkeeping { components: 1, bytes, least_tile_levels: None };
+        assert!(bookkeeping(max_bytes).fits(1 << 28));
+        assert!(!bookkeeping(max_bytes + 1).fits(1 << 28));
     }
 
     /// Each tile has a copy of the quantization step sizes.
