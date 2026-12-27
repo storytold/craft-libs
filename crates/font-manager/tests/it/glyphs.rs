@@ -1027,11 +1027,12 @@ fn glyph_cells_and_the_panels_controls_have_tooltips() {
     // Neither recent glyph is in the grid, so a label names the recent cell only.
     let mut settings = GlyphsPanelSettings::default();
     settings.recent = ["€", "→"].map(|c| RecentGlyph::new(c, GlyphFont::new("Other", "Bold"))).to_vec();
-    // The largest cells: the button for larger ones is unavailable and still says what it is.
-    settings.zoom = f32::MAX;
+    let settings = Rc::new(RefCell::new(settings));
+    let held = Rc::clone(&settings);
     let lists = ["Plain".to_owned(), "Regular".to_owned()];
     let mut fx = Fixture::new(move |ui| {
-        GlyphsPanel::new("Glyphs", &Named, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings))
+        let mut settings = held.borrow_mut();
+        GlyphsPanel::new("Glyphs", &Named, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut *settings))
             .families(&lists)
             .styles(&lists)
             .show(ui);
@@ -1050,8 +1051,15 @@ fn glyph_cells_and_the_panels_controls_have_tooltips() {
         ("Zoom".to_owned(), "Zoom slider"),
         ("Larger Thumbnails".to_owned(), "Zoom in"),
     ];
+    let check = |fx: &mut Fixture, label: &str, text: &str| {
+        let at = fx.by_label(label).unwrap_or_else(|| panic!("no {label}")).rect.center();
+        assert_eq!(tooltip(fx, at), text, "{label}");
+    };
     for (label, text) in expected {
-        let at = fx.by_label(&label).unwrap_or_else(|| panic!("no {label}")).rect.center();
-        assert_eq!(tooltip(&mut fx, at), text, "{label}");
+        check(&mut fx, &label, text);
     }
+    // The largest cells: the button for larger ones is unavailable and still says what it is.
+    settings.borrow_mut().zoom = f32::MAX;
+    fx.frame(vec![pointer::gone()]).settle();
+    check(&mut fx, "Larger Thumbnails", "Zoom in");
 }
