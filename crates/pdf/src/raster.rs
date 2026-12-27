@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Bounded, premultiplied RGBA8 raster output, with explicit viewport and background.
 
 use crate::{
@@ -40,6 +42,12 @@ pub struct Options {
     /// omitted while preserving what already fitted, and `Diagnostics::content_truncated` is set
     /// alongside `InterpreterWarning::ContentTruncated`. `None` keeps up to `2^31` values.
     pub max_coverage: Option<usize>,
+    /// Paint invisible text (rendering modes 3 and 7, such as an OCR layer) in this opaque sRGB
+    /// colour, for a view that shows where it lies; `None` paints none, as the standard says.
+    /// The colour wins over the text's own colours and over `color_replacement`; see
+    /// `hayro::RenderSettings::invisible_text` for the full rule. Display only: a print or plate
+    /// render leaves it `None`, since it paints RGB that is not in the document.
+    pub invisible_text: Option<[u8; 3]>,
     /// Draw fills, strokes, glyph outlines and clips with hard edges, each pixel covered or not,
     /// instead of anti-aliased. Anti-aliased shapes that meet partway across a pixel each cover
     /// part of it, so the background shows through the join. With hard edges, where two shapes
@@ -64,7 +72,16 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { scale: [1.0, 1.0], size: None, offset: [0.0, 0.0], background: [0; 4], color_replacement: None, max_coverage: None, hard_edges: false }
+        Self {
+            scale: [1.0, 1.0],
+            size: None,
+            offset: [0.0, 0.0],
+            background: [0; 4],
+            color_replacement: None,
+            max_coverage: None,
+            hard_edges: false,
+            invisible_text: None,
+        }
     }
 }
 
@@ -198,6 +215,7 @@ fn render_scaled_into<'a>(
     let rs = hayro::RenderSettings {
         color_replacement: options.color_replacement,
         max_coverage: options.max_coverage,
+        invisible_text: options.invisible_text,
         hard_edges: options.hard_edges,
         output_pixel: output_pixel as f32,
         x_scale: options.scale[0],

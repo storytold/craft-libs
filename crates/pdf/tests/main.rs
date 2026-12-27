@@ -13,6 +13,7 @@ mod hard_edges;
 mod image_alpha_is_shape;
 mod image_default_spaces;
 mod interpretation;
+mod invisible_text;
 mod knockout;
 mod knockout_backdrop;
 mod plates;
