@@ -12,6 +12,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   objects in the drawing and gives the step count, rotation, accelerations, color settings and
   path when available. Blends that are read are excluded from the linked group count.
 
+### craft-cdr: a bitmap whose crop outlines cancel shows nothing
+
+- `Image::clip` is a path without subpaths when the crop's outlines cancel each other by the even-odd rule. The whole
+  bitmap was shown, with the damaged warning.
+- A crop that is not kept, such as one around the whole bitmap, takes no points from the curves of the drawing.
+- Text along a path in linked groups keeps the path when the groups bring it to a size that can be used. The path was
+  checked where its own object places it.
+- Text whose path lost its transform to damage or a limit is straight, with the unsupported-objects warning. The path
+  was used without its transform.
+
 ### craft-dwg: a conversion reports an error when the worker's pipe threads can't start
 
 - `decode`, `encode_as` and the other calls that use the worker stop it and return the "could not start" error when the

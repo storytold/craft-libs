@@ -39,7 +39,7 @@ pub(crate) struct Links {
 
 /// The links of a `lnkt` chunk: a length, the link count, where the table of offsets starts, then
 /// that table and the links. Links of other kinds are passed over, and so are those that don't lie
-/// in the chunk. Each link the chunk has an offset for counts toward the chunk limit.
+/// in the chunk. Each offset of a link counts toward the chunk limit.
 pub(crate) fn read(b: &[u8], budget: &mut Budget) -> Result<Links, Error> {
     let mut out = Links::default();
     let (Some(count), Some(table)) = (u32_at(b, 4), u32_at(b, 8)) else { return Ok(out) };
@@ -56,7 +56,6 @@ pub(crate) fn read(b: &[u8], budget: &mut Budget) -> Result<Links, Error> {
         return Ok(out);
     }
     out.whole = held == count;
-    budget.take_chunks(held)?;
     // The table of offsets ends where the first of the links begins. The offset after those of the
     // links is where the last one ends.
     let mut links_from = b.len();
@@ -73,6 +72,7 @@ pub(crate) fn read(b: &[u8], budget: &mut Budget) -> Result<Links, Error> {
         if i == held {
             break;
         }
+        budget.take_chunks(1)?;
         out.whole &= from.is_some();
         links_from = from.map_or(links_from, |from| links_from.min(from));
         starts.extend(from);
@@ -187,5 +187,10 @@ mod tests {
         let within = |chunks| read(&b, &mut Budget::new(Limits { chunks, ..Limits::default() }));
         assert_eq!(within(2).map(|links| links.text_paths.len()).ok(), Some(2));
         assert!(matches!(within(1), Err(Error::Limit(_))));
+        // A table that states more links than it has offsets for counts the offsets alone.
+        let b = words(&[32, u32::MAX, 12, 16, 0x10, 7, 1, 2]);
+        let within = |chunks| read(&b, &mut Budget::new(Limits { chunks, ..Limits::default() }));
+        assert_eq!(within(1).map(|links| (links.blends.len(), links.whole)).ok(), Some((1, false)));
+        assert!(matches!(within(0), Err(Error::Limit(_))));
     }
 }
