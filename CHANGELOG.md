@@ -9,6 +9,27 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `test-lint` reports a generator of `rand` that the system seeds in test code, and a `TestRunner` whose seed
   `PROPTEST_RNG_SEED` does not replace. `// test/random-seed: allow(<reason>)` exempts a test that needs one.
 
+### craft-font-catalog: fonts a font manager turns on or off are noticed while an app runs
+
+- `Catalog::watch` hears from the system when fonts change, so a font that a font manager turns on or off without
+  installing it shows or goes at once. On macOS it listens for the notice that the fonts registered for the login
+  session changed, which macOS gives to an app whose main thread runs its run loop. On Windows it listens for
+  `WM_FONTCHANGE` and for changes of the registry's font lists. On every system it listens for changes in the font
+  folders, on Linux and FreeBSD also in the folders of the files that fontconfig names. A burst of notices is one rescan.
+- `Catalog::watch` no longer looks at every font folder and file each `interval`. It looks without a notice every 30
+  seconds, or every `interval` when that is longer. A change on a network drive that sends no notice shows by then. It
+  keeps to `interval` while a font folder can't be watched, on systems with kqueue and without the `system` feature.
+  Every `interval` it checks for newly made font folders on macOS and for font folders on drives that were missing on
+  Windows.
+- `Catalog::font_services_changed` tells whether a lister, or the font service of macOS or Windows, names other files
+  than at the last scan. `app::on_activated` rescans when it does.
+- A file in a font folder that is not a font, such as a README, no longer makes each rescan count as a change.
+  `Catalog::generation` stays, and loaded families stay loaded.
+- A file in a font folder that was read only because a lister named it leaves the catalog at the first scan after the
+  lister leaves it out. It stayed until the file changed.
+- The `system` feature depends on `notify`, and on macOS on `craft-appkit`, whose new `fonts` module has
+  `available_font_files` and `observe_font_changes`. `craft-font-os-windows` has `watch_font_changes`.
+
 ### craft-dwg: a conversion reports an error when the worker's pipe threads can't start
 
 - `decode`, `encode_as` and the other calls that use the worker stop it and return the "could not start" error when the
@@ -26,6 +47,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Views returned by `Collection::filtered` can supply caller positions with `ItemSource::given_at`. When it returns
   `None` (the default), the collection looks up the item's key in the caller's source. A key absent from the source
   keeps its position in the view.
+
+### craft-platform, craft-control, craft-automation, craft-agent, craft-cloud-local: no panic when no thread can start
+
+- These crates started some threads with a call that panics when the system has no thread to give. Each now reports the
+  failure.
+- `open_with` and `open_url_with` return the error and start nothing, where they run a launcher (macOS, and a browser
+  opened from a Flatpak).
+- `Hub::listen` and `Hub::listen_stoppable` return the error and close the port. A connection to that server, or to one
+  started with `craft_automation::server::serve_with`, that gets no thread is refused with
+  `no thread can start for this connection`, and the server goes on accepting.
+- Both servers read up to 64 KiB of what a refused client has already sent before they close, so a client that sent its
+  first request gets the reason and not a reset connection. This also covers a client refused because too many are
+  connected.
+- `cli::run` puts the error in `Outcome::error` and does not start the program.
+- `LocalBackend` answers a listing, read or save with a `Fault`. The jobs with a fixed answer, such as `Job::Account`,
+  need no thread and are answered at once.
 
 ### craft-ui-panels, craft-ui-patterns: the menu of a dock column's bar holds the host's tab rows
 
@@ -48,12 +85,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
   was refused. Relative input with a unit (`+5 px`) applies to the value the edit started from.
 - `NumberCodec::or_parse_from` is `or_parse` for a second reader that also gets that value.
 
+### craft-exr: a file is written when no worker thread can start
+
+- The scan-line and tile writers compress large blocks on the workers that did start, or on the calling thread when none
+  did, when the system can't start another thread. The write failed with a "block writer panicked" error, and a program
+  built with `panic = "abort"` ended.
+
 ### craft-plotter: a long HP-GL path is written as several short instructions
 
 - `hpgl::encode`, `hpgl::encode_with` and `hpgl::write::write_hpgl` write a path as `PD` instructions of at most 255
   bytes. A path was one instruction of any length. Plotter software that reads an instruction into a buffer of fixed size
   dropped the rest of a long one, so the drawing lost part of the path and got a stray line to a coordinate cut short. The
   output of a path that fits one instruction is unchanged.
+
+### craft-pdf: a PDF with many parts takes less memory to write
+
+- `write::Writer::finish` frees each part of the document, such as an image or a page, once it has been copied to the
+  output. Before, all parts stayed in memory until the file was finished, and a placed PDF stayed there twice. The order
+  and the numbering of the parts in the file stay the same.
 
 ### craft-font-catalog: a font whose read failed is read again by the next scan
 
@@ -274,6 +323,27 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `GridCursor::settling` makes a cursor for a sweep that sizes the grid. `GridCursor::settled_end` tells where its
   cells end in the next pass, `GridCursor::taken` what a cell takes of the flow meanwhile, and `GridCursor::overhang`
   records content that runs past the cell last placed.
+
+### craft-cdr: text of versions 16 and later is read
+
+- `craft-cdr` reads artistic and paragraph text of version 16 and later files, where the paragraph and character styles
+  are JSON texts: fonts, sizes, weights, italic, fill and outline colors per run, alignment, line breaks, wide
+  characters and the frames of paragraph text. Before, that text was left out. What is not read (spacing between
+  characters and words, indents, bullets, drop caps, underlines, shifted characters, palette and tint colors) is
+  reported with the existing warnings.
+- Text set along a path, from version 7, names its path: `Text` gains `on_path: Option<TextPath>`, with the path, the
+  matrix that places it, how far along the path and from it the text lies, and whether that place is the text's start
+  or its middle. Such text was straight text with the unsupported-objects warning, which it now gives only when the
+  path is not found, is placed as one point or its place is not certain. An application that does not use `on_path` draws the text straight,
+  so it warns on its own when `on_path` is `Some`. VectorCraft does that when it takes this version. Breaking for code
+  that builds a `Text` with a struct literal, which adds `on_path: None`, as VectorCraft's import tests do.
+- A paragraph text whose frame was resized keeps the size of its letters: `Text::frame` holds the resized width and
+  height, and `Text::matrix` no longer scales, except by a scale that flattens a side. An application that multiplied the frame by the matrix's scale drops
+  that step or multiplies by 1.
+- `Paragraph` gains `line_spacing: Option<f64>`, the file's line spacing as a fraction of the font's own line height;
+  the crate has no font metrics, so the application applies it. Breaking only for code that builds a `Paragraph` with
+  a struct literal, which adds `line_spacing: None`, or that takes one apart with a pattern naming every field, which
+  adds `line_spacing` or `..`.
 
 ### craft-ps: a large CIDFont no longer runs an EPS into the step limit
 
@@ -1000,12 +1070,18 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 ### craft-ui: a right click on a dock tab behind the shown one keeps the shown panel
 
-- With `DockConfig::tab_context_menu`, a right click on a docked tab that is not the shown one opens that panel's menu,
+- With `DockConfig::tab_context_menu`, a right click on a docked or floating tab that is not the shown one opens that panel's menu,
   without Minimize, and no longer brings the panel to the front or expands a minimized group. The dock's rows act
   on the clicked panel. The Menu key, Shift+F10 and a locked workspace keep the menu they had.
-- `DockGroup::behind_menu` gives the rows, and `DockGroupOutput::item_panel` names the panel a picked row acts on.
-- With these rows a dock group's strip shows a tab on a primary press only, as document tabs do, so a middle click there
-  closes a tab without showing it first.
+- The same goes for a tab behind the shown one in the flyout of a collapsed column. Its menu has no Collapse to Icons
+  row, and the flyout keeps the panel it shows.
+- `DockGroup::behind_menu` gives the rows, and `DockGroupOutput::item_panel` names the panel a picked item row
+  (`PanelRow::Item`) acts on. A command row does not set it and runs in the shown panel's scope, so a host's command has
+  to name the panel behind itself.
+- With these rows a dock group's strip shows a tab on a primary press only, as document tabs do. A middle click there
+  no longer shows a tab; it closes one that can be closed (for a panel, with `DockConfig::tab_close_buttons`). A strip
+  without these rows (a locked workspace, a host without `DockConfig::tab_context_menu`) keeps
+  showing a tab on any press.
 
 ### craft-ui-patterns: a preset browser can forget the row its keys were on
 
@@ -1423,6 +1499,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   after Save is pressed in the chooser, and before the app takes the answer, is asked about too.
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
+
+### craft-draw: the shape gear serves the Ellipse tool
+
+- `BoxConstraintsPopover::kind` words the gear for its tool: for `ShapeKind::Ellipse` the Square radio reads "Circle
+  (draw diameter or radius)" and stores the same constraint.
+- `BoxConstraintsPopover::path_options` leads the popover with the path Thickness and Color;
+  `BoxConstraintsOutput::path_options` and `pick_color` report their edits. Without it the popover is unchanged.
 
 ### craft-ui-contract: a painted pointer keeps the white parts of its icon
 
@@ -2916,7 +2999,9 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `Shape::opacity_mask` (`OpacityMask`) holds a linear graded transparency of versions 13 to 15, which read as opaque with
   `Warning::Lenses`. A caller that does not draw masks checks the field.
 - `Image::clip` holds the outline that a bitmap of version 9 or later is cropped to, in the space of its pixels. The whole
-  bitmap showed before. A linked group is placed by the part of a bitmap that shows.
+  bitmap showed before. A linked group is placed by the part of a bitmap that shows. Lines, and equal curves, that
+  cancel each other by the even-odd rule are left out, and an outline with nothing left is dropped with
+  `Warning::Damaged`.
 - The stops of all fountain fills count toward the new `Limits::fountain_stops`, a shared fill's once. Past it a shape
   reads without its fountain fill or opacity mask, with `Warning::TooDeep`. A mask past the limit also gives
   `Warning::Lenses`.
@@ -4798,6 +4883,19 @@ Breaking (migrate as shown):
 - The scales take whole numbers from 0 to 1000 %. Vertical scale, Horizontal scale and Baseline shift share one line when
   they follow each other, and a line stands above Language.
 - `TextStyleOptions::languages` gives the list its `(tag, name)` pairs. Without them there is no Language row.
+
+### craft-text: the style options editor can show what a style leaves out as blank
+
+- With `TextStyleOptions::blank_unset` the character rows have no include checks. What the style does not define is an
+  empty field, Normal, no tick, or a white well with a question mark, and an edit alone sets it. That goes for the
+  scales and Language too: with the option no `StyleOptionsChange::Include` with `on` true comes before their value, so
+  an app that keeps the included attributes adds the attribute when it applies the value. Emptying the size, the
+  tracking, the baseline shift or a scale reports `Include` with `on` false. Emptying the kerning sets Metrics, and
+  emptying the leading, or passing it empty with Tab, sets Auto. A Tab that leaves text the leading field refuses sets
+  nothing. An edit of an unset size, leading, kerning, tracking, baseline shift or scale reports the attribute not
+  included as its value from before, so a cancelled one leaves it out. So does the `Update` of an unset one that is
+  empty again while still being edited. The switches are checkboxes with their names. Without the option nothing changes.
+- `Swatch::mixed_label` is what a mixed well reads to assistive technology in place of "Mixed".
 
 ### craft-text: the style options editor can switch OpenType features
 
