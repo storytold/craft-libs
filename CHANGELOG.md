@@ -846,8 +846,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 - A click on the empty space of an unlocked lane, or a box from there that takes no clip, reports
   `SelectionChange::Clear` also when only a transition in view is selected; the box reports it at its release. A Shift
-  or Cmd/Ctrl click or box reports none, as before. An app that handles `Clear` should also drop its selected
-  transitions and edit points.
+  or Cmd/Ctrl click reports none, and neither does such a box that never takes a clip, as before. An app that handles
+  `Clear` should also drop its selected transitions and edit points.
 - A box cancelled by Escape reports no `Clear` when no clip was selected before it and none is now.
 - A `ClipLane` shown on its own takes the new `transition_selected` for the click; `Timeline` sets it. Such a lane reports
   a box as `marquee` and `marquee_ended`, and its host decides what a box that takes no clip lets go of.
