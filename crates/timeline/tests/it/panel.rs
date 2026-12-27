@@ -713,48 +713,128 @@ fn the_last_audio_rows_bottom_edge_grabs_from_either_side_of_its_line() {
     assert!(inside.is_some_and(|(_, height)| height < from - SLACK), "dragging up from inside the line makes it shorter: {inside:?} from {from}");
 }
 
+/// One turn of the wheel by `by` points at `at`, with `mods` held.
+fn turn_wheel(panel: &mut Panel, at: Pos2, mods: Modifiers, by: f32) {
+    let turn = Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, by),
+        phase: TouchPhase::Move,
+        modifiers: mods,
+        source: MouseWheelSource::Wheel,
+    };
+    panel.fixture.hold(mods);
+    panel.fixture.frame(vec![moved(at)]);
+    panel.fixture.frame(vec![turn]);
+    panel.fixture.settle();
+    panel.fixture.hold(Modifiers::NONE);
+}
+
+/// A point over the headers of the panel that shows `track`, at the height `y`.
+fn over_header(panel: &Panel, track: TrackId, y: f32) -> Pos2 {
+    let row = panel.shown_row(track);
+    Pos2::new(row.rect.left().midpoint(row.lane_left), y)
+}
+
+/// The zoom of the panel's view.
+fn zoom_of(panel: &Panel) -> f64 {
+    panel.sequence.borrow().view.points_per_second
+}
+
 /// The Alt wheel over the headers sizes the track there, taller for a turn that zooms in over the clips, and leaves the
 /// zoom; over the clips it still zooms and sizes nothing. The plain wheel over the headers sizes nothing.
 #[trial]
 fn the_alt_wheel_over_the_headers_sizes_the_track_there() {
-    // The heights a wheel turn over A1 gives, over its header or its lane, with the zoom before and after it.
-    let turned = |over_header: bool, mods: Modifiers, by: f32| {
-        let mut panel = panel();
-        // Room to shrink as well as to grow.
-        let tall = panel.row("A1").height() * 1.5;
-        panel.set(|sequence| {
-            sequence.sizes_tracks = true;
-            sequence.height = Some(tall);
-        });
-        let zoom = |panel: &Panel| panel.sequence.borrow().view.points_per_second;
-        let (before, a1, lane_left) = (zoom(&panel), panel.row("A1"), panel.shown_row(A1).lane_left);
-        let at = if over_header { Pos2::new(a1.left().midpoint(lane_left), a1.center().y) } else { panel.at(A1, 1.0) };
-        let turn = Event::MouseWheel {
-            unit: MouseWheelUnit::Point,
-            delta: Vec2::new(0.0, by),
-            phase: TouchPhase::Move,
-            modifiers: mods,
-            source: MouseWheelSource::Wheel,
-        };
-        panel.fixture.hold(mods);
-        panel.fixture.frame(vec![moved(at)]);
-        panel.fixture.frame(vec![turn]);
-        panel.fixture.settle();
-        panel.fixture.hold(Modifiers::NONE);
-        (a1.height(), panel.heights(), before, zoom(&panel))
-    };
-    for (by, taller) in [(WHEEL_STEP, true), (-WHEEL_STEP, false)] {
-        let (from, heights, before, after) = turned(true, Modifiers::ALT, by);
-        assert!(!heights.is_empty() && heights.iter().all(|(track, _)| *track == A1), "a turn of {by} sizes A1 alone: {heights:?}");
-        let last = heights.last().map_or(from, |(_, height)| *height);
-        assert!(if taller { last > from + SLACK } else { last < from - SLACK }, "a turn of {by} from {from}: {heights:?}");
-        assert_eq!(before, after, "a turn of {by} over the header keeps the zoom");
+    for (track, name) in [(V1, "V1"), (V2, "V2"), (A1, "A1")] {
+        for (by, taller) in [(WHEEL_STEP, true), (-WHEEL_STEP, false)] {
+            let mut panel = panel();
+            // Room to shrink as well as to grow.
+            let tall = panel.row(name).height() * 1.5;
+            panel.set(|sequence| (sequence.sizes_tracks, sequence.height) = (true, Some(tall)));
+            let (from, before) = (panel.row(name).height(), zoom_of(&panel));
+            let at = over_header(&panel, track, panel.row(name).center().y);
+            turn_wheel(&mut panel, at, Modifiers::ALT, by);
+            let heights = panel.heights();
+            assert!(!heights.is_empty() && heights.iter().all(|(sized, _)| *sized == track), "a turn of {by} sizes {name} alone: {heights:?}");
+            let last = heights.last().map_or(from, |(_, height)| *height);
+            assert!(if taller { last > from + SLACK } else { last < from - SLACK }, "a turn of {by} from {from}: {heights:?}");
+            assert_eq!(before, zoom_of(&panel), "a turn of {by} over the header keeps the zoom");
+        }
     }
-    let (_, heights, before, after) = turned(false, Modifiers::ALT, WHEEL_STEP);
-    assert!(heights.is_empty(), "over the clips no track changes its height: {heights:?}");
-    assert!(after > before, "over the clips the turn still zooms in: {before} to {after}");
-    let (_, heights, ..) = turned(true, Modifiers::NONE, WHEEL_STEP);
-    assert!(heights.is_empty(), "the plain wheel changes no height: {heights:?}");
+    let mut panel = panel();
+    let (before, at) = (zoom_of(&panel), panel.at(A1, 1.0));
+    turn_wheel(&mut panel, at, Modifiers::ALT, WHEEL_STEP);
+    assert!(panel.heights().is_empty(), "over the clips no track changes its height: {:?}", panel.heights());
+    assert!(zoom_of(&panel) > before, "over the clips the turn still zooms in from {before}");
+    let at = over_header(&panel, A1, panel.row("A1").center().y);
+    turn_wheel(&mut panel, at, Modifiers::NONE, WHEEL_STEP);
+    assert!(panel.heights().is_empty(), "the plain wheel changes no height: {:?}", panel.heights());
+}
+
+/// In the empty part of a pane the turn sizes the track nearest to it, and a locked track is sized as a drag of its edge
+/// sizes it. A track at its most reports nothing more.
+#[trial]
+fn the_alt_wheel_in_a_panes_empty_part_sizes_the_nearest_track() {
+    let mut panel = panel();
+    // Room for both video tracks, with empty pane under them.
+    panel.fixture.room(TALL_ROOM).settle();
+    panel.set(|sequence| (sequence.sizes_tracks, sequence.locked) = (true, vec![V1]));
+    let at = over_header(&panel, V1, panel.row("V1").bottom() + WHEEL_STEP);
+    assert!(at.y < panel.row("A1").top() - WHEEL_STEP, "premise: {at:?} is in the video pane's empty part");
+    turn_wheel(&mut panel, at, Modifiers::ALT, WHEEL_STEP);
+    let heights = panel.heights();
+    assert!(!heights.is_empty() && heights.iter().all(|(sized, _)| *sized == V1), "V1 is the nearest video track: {heights:?}");
+
+    panel.set(|sequence| sequence.heights = vec![(A1, TALLEST)]);
+    panel.clear();
+    let at = over_header(&panel, A1, panel.row("A1").top() + SLACK * 4.0);
+    turn_wheel(&mut panel, at, Modifiers::ALT, WHEEL_STEP);
+    assert!(panel.heights().is_empty(), "A1 is as tall as it gets: {:?}", panel.heights());
+}
+
+/// Over a pane whose tracks overflow it, the Alt wheel over the headers sizes and does not scroll.
+#[trial]
+fn the_alt_wheel_over_headers_that_scroll_sizes_and_scrolls_nothing() {
+    let mut panel = panel_with(many(2, TALL_SCROLLED_TRACKS), None);
+    panel.set(|sequence| (sequence.sizes_tracks, sequence.scroll) = (true, Some([0.0, 0.0])));
+    let at = over_header(&panel, A1, panel.row("A1").center().y);
+    turn_wheel(&mut panel, at, Modifiers::ALT, WHEEL_STEP);
+    let heights = panel.heights();
+    assert!(!heights.is_empty() && heights.iter().all(|(sized, _)| *sized == A1), "A1 alone is sized: {heights:?}");
+    let scroll = panel.sequence.borrow().scroll;
+    assert_eq!(scroll, Some([0.0, 0.0]), "the pane stays where it was");
+}
+
+/// The Alt wheel sizes no caption track. A pinch over the headers, and the Alt wheel over them where no pane is beside the
+/// pointer (the toolbar, a sequence without tracks), do what they do without the panel's sizing.
+#[trial]
+fn the_header_wheel_keeps_the_zoom_where_no_track_is_beside_it() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.sizes_tracks = true);
+    let before = zoom_of(&panel);
+    let above = over_header(&panel, V2, panel.ruler().rect.center().y);
+    turn_wheel(&mut panel, above, Modifiers::ALT, WHEEL_STEP);
+    assert!(panel.heights().is_empty(), "beside the ruler no track is sized: {:?}", panel.heights());
+    assert!(zoom_of(&panel) > before, "beside the ruler the turn zooms in from {before}");
+
+    let before = zoom_of(&panel);
+    let header = over_header(&panel, A1, panel.row("A1").center().y);
+    panel.fixture.frame(vec![moved(header)]);
+    panel.fixture.frame(vec![Event::Zoom(1.5)]);
+    panel.fixture.settle();
+    assert!(panel.heights().is_empty(), "a pinch sizes no track: {:?}", panel.heights());
+    assert!(zoom_of(&panel) > before, "a pinch over the header zooms in from {before}");
+
+    panel.set(|sequence| sequence.tracks.clear());
+    let before = zoom_of(&panel);
+    turn_wheel(&mut panel, header, Modifiers::ALT, WHEEL_STEP);
+    assert!(panel.heights().is_empty(), "with no tracks nothing is sized: {:?}", panel.heights());
+    assert!(zoom_of(&panel) > before, "with no tracks the turn zooms in from {before}");
+
+    let mut panel = panel_with(named(&[(V1, TrackKind::Caption, "C1"), (A1, TrackKind::Audio, "A1")]), None);
+    panel.set(|sequence| sequence.sizes_tracks = true);
+    let caption = over_header(&panel, V1, panel.shown_row(V1).rect.center().y);
+    turn_wheel(&mut panel, caption, Modifiers::ALT, WHEEL_STEP);
+    assert!(panel.heights().is_empty(), "a caption track keeps its height: {:?}", panel.heights());
 }
 
 /// The distance a height edge is dragged in the resize trial.

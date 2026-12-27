@@ -25,7 +25,7 @@ use craft_ui::runtime::env::{AppValues, EnvValue, EnvView, Label};
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::runtime::motion::{Animate as _, spec};
 use craft_ui::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, StyleColor, StyleCx, TypeRole, UiTokens};
-use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
+use egui::{CornerRadius, Pos2, Rangef, Rect, Response, Vec2};
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
 use std::sync::Arc;
@@ -480,8 +480,8 @@ impl Overlay {
 /// Tab stop and an F6 pane; its keys are Premiere's, each an exact chord: Left and Right step the playhead a frame
 /// (Shift: five), Home and End go to the start and the end, Up and Down to the previous and next edit point, and the
 /// [`TimeCommand`]s zoom and fit. The Menu key and Shift+F10 report [`TimelineViewOutput::context_menu`]. Alt+wheel,
-/// a pinch, and a plain vertical wheel over a zoom zone (the ruler) zoom about the pointer; over the headers of a
-/// [`Timeline`](super::Timeline) Alt+wheel changes a track's height instead.
+/// a pinch, and a plain vertical wheel over a zoom zone (the ruler) zoom about the pointer; over the headers beside the
+/// panes of a [`Timeline`](super::Timeline) Alt+wheel changes a track's height instead.
 #[derive(Component, Props)]
 #[component(container, content_painter)]
 pub struct TimelineView<'a> {
@@ -773,6 +773,11 @@ pub enum PressView {
 /// The view a [`PressView::Held`] view showed at the press it holds.
 #[derive(Clone, Copy, Debug, Default)]
 struct HeldAtPress(Option<TimeView>);
+
+/// The top and bottom of the panes the body reported in the latest pass. The header wheel is the panel's only beside
+/// them: beside the ruler over them and the Mix row under them it stays the view's.
+#[derive(Clone, Copy, Debug, Default)]
+struct PaneSpan(Option<Rangef>);
 
 /// What a plain wheel over the time area scrolls.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -1380,7 +1385,8 @@ impl Component for TimelineView<'_> {
         if let Some(wheel) = cx.take_wheel() {
             // The wheel's own point: over a child (the ruler) the view itself has no hover.
             let pointer = wheel.at.unwrap_or_else(|| cx.rect.center());
-            let over_headers = self.hands_header_wheel && self.inset() > 0.0 && !(left..span.right()).contains(&pointer.x);
+            let beside_panes = cx.memory::<PaneSpan>().0.is_some_and(|panes| panes.contains(pointer.y));
+            let over_headers = self.hands_header_wheel && beside_panes && !(left..span.right()).contains(&pointer.x);
             if over_headers && wheel.mods.alt && !pinched(&wheel) && wheel.scroll.y != 0.0 {
                 self.header_wheel = Some((pointer, wheel.scroll.y));
             } else {
@@ -1601,8 +1607,12 @@ impl Component for TimelineView<'_> {
         }
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> TimelineViewOutput {
-        // The body has run by now: the overlay holds this pass's drop.
+    fn finish(self, mut cx: Cx<'_, Self>) -> TimelineViewOutput {
+        // The body has run by now: the overlay holds this pass's panes and drop.
+        if self.hands_header_wheel {
+            let panes = self.overlay.and_then(|overlay| overlay.panes.get());
+            *cx.memory::<PaneSpan>() = PaneSpan(panes.map(|(panes, _)| panes.y_range()));
+        }
         let drop_parts = self.overlay.map(Overlay::drop_parts).unwrap_or_default();
         TimelineViewOutput {
             view: cx.edit_response(),

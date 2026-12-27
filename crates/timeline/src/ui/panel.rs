@@ -108,7 +108,8 @@ pub enum TimelineEdit {
         label: Option<MarkerColor>,
     },
     /// A row's edge dragged, a double click on its header, or the Alt wheel turned over the headers: the new height in
-    /// points, within the least and most of the track sizes. A drag is one gesture (Esc cancels).
+    /// points, within the least and most of the track sizes. A drag is one gesture (Esc cancels); the other two report
+    /// `DragEvent::Set`, the wheel one for each step of its turn.
     #[non_exhaustive]
     TrackHeight {
         /// The track that is resized.

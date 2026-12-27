@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: Alt + wheel over the track headers changes a track's height
+
+- In a `Timeline` an Alt wheel turn over the track headers makes the track there taller or shorter and reports
+  `TimelineEdit::TrackHeight` with `DragEvent::Set`, as a double click on a header does. In the empty part of a pane it
+  sizes the nearest track, and caption tracks keep their height. Everywhere else the Alt wheel and a pinch zoom as
+  before. A host that does not apply `TrackHeight` gets no zoom from the Alt wheel over the headers any more.
+
 ### craft-ps: a large CIDFont no longer runs an EPS into the step limit
 
 - The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes
@@ -2450,13 +2457,6 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 - `Select::mixed_label` sets the word a select shows while its value is mixed; without it the select keeps the
   pickers' "Mixed". A mixed select now reads that word as its accessible value instead of an empty one.
-
-### craft-timeline: Alt + wheel over the track headers changes a track's height
-
-- In a `Timeline` an Alt wheel turn over the track headers makes the track there taller or shorter and reports
-  `TimelineEdit::TrackHeight`, as a drag of its edge does. In the empty part of a pane it sizes the nearest track, and
-  caption tracks keep their height. Over the timecode and the toolbar it does nothing now. Over the clips and the
-  ruler the Alt wheel still zooms, and so does a pinch everywhere.
 
 ### craft-text: the styles panels can select several styles for Delete alone
 
