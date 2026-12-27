@@ -67,10 +67,6 @@ fn lock(inner: &Mutex<Inner>) -> std::sync::MutexGuard<'_, Inner> {
 }
 
 fn file_error(e: std::io::Error, path: &Path) -> FileError {
-    // The file was written; the message says only its folder flush failed.
-    if craft_atomic::written_but_not_flushed(&e) {
-        return FileError::Other(e.to_string());
-    }
     match e.kind() {
         std::io::ErrorKind::NotFound => FileError::NotFound(path.to_owned()),
         std::io::ErrorKind::PermissionDenied => FileError::PermissionDenied(path.to_owned()),
@@ -78,10 +74,16 @@ fn file_error(e: std::io::Error, path: &Path) -> FileError {
     }
 }
 
-/// Writes `bytes` to `path` atomically: the one write of [`Files::write`] and of a finished save.
-// pc: apps/photocraft/src/services.rs:359 write_atomic
-fn write_file(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
-    craft_atomic::atomic_write(path, bytes).map_err(|e| file_error(e, path))
+/// The outcome of a write to `path`. A file that is in place counts as written when only the flush of its folder
+/// failed: its bytes are there and flushed, and the log says that the name may not survive a power loss.
+fn written(result: std::io::Result<()>, path: &Path) -> Result<(), FileError> {
+    match result {
+        Err(e) if craft_atomic::written_but_not_flushed(&e) => {
+            log::warn!("{e}");
+            Ok(())
+        }
+        result => result.map_err(|e| file_error(e, path)),
+    }
 }
 
 /// The folder a picker starts in: the request's own folder, else the purpose's remembered one
@@ -484,7 +486,12 @@ pub struct FileService {
     inner: Arc<Mutex<Inner>>,
     wake: Wake,
     to_panels: Sender<(PickId, PickRequest)>,
+    /// Writes a file for [`Files::write`], replacing one there.
+    write_file: WriteFile,
 }
+
+/// Writes the bytes to the path atomically.
+type WriteFile = fn(&Path, &[u8]) -> std::io::Result<()>;
 
 /// The main-thread side: owns the native panels and settles answers. Built with the service by
 /// [`FileService::new`].
@@ -503,7 +510,9 @@ pub struct FilePanels {
     /// Whether the app runs in a sandbox, where a Save panel answers a path in the document portal.
     sandboxed: fn() -> bool,
     /// Writes a save to a path nothing has asked about: it fails with `AlreadyExists` instead of replacing a file.
-    create_file: fn(&Path, &[u8]) -> std::io::Result<()>,
+    create_file: WriteFile,
+    /// Writes a finished save, replacing a file at its path.
+    write_file: WriteFile,
     /// Whether no panel shows: a request waits in `held` for a forced answer ([`Files::answer_next`]).
     hold: bool,
     /// The requests waiting for a forced answer while the panels are held, oldest first.
@@ -585,6 +594,7 @@ impl FileService {
             backend_problem: probe::known_problem,
             sandboxed: in_sandbox,
             create_file: craft_atomic::write_new,
+            write_file: craft_atomic::atomic_write,
             hold: false,
             held: Vec::new(),
             #[cfg(feature = "ui")]
@@ -594,7 +604,8 @@ impl FileService {
             #[cfg(feature = "ui")]
             wake: wake.clone(),
         };
-        (Self { inner, wake, to_panels }, panels)
+        // pc: apps/photocraft/src/services.rs:359 write_atomic
+        (Self { inner, wake, to_panels, write_file: craft_atomic::atomic_write }, panels)
     }
 
     /// A service whose panels answer each pick with the next of `answers` instead of opening a
@@ -1199,9 +1210,9 @@ impl FilePanels {
                     // Written, or failed: `complete` has nothing left to write.
                     bytes = None;
                 }
-                match created {
-                    Some(Err(e)) => Picked::Failed(file_error(e, &settled).to_string()),
-                    _ => Picked::Saved { path: settled, file_type: filter },
+                match created.map_or(Ok(()), |result| written(result, &settled)) {
+                    Err(e) => Picked::Failed(e.to_string()),
+                    Ok(()) => Picked::Saved { path: settled, file_type: filter },
                 }
             }
             (Answer::Paths(paths), _) if paths.is_empty() => Picked::Cancelled,
@@ -1270,7 +1281,7 @@ impl FilePanels {
     /// system's message), remembers the folder of a chosen path and queues the answer.
     fn complete(&self, id: PickId, request: PickRequest, picked: Picked, bytes: Option<Vec<u8>>) {
         let picked = match (picked, bytes) {
-            (Picked::Saved { path, file_type }, Some(bytes)) => match write_file(&path, &bytes) {
+            (Picked::Saved { path, file_type }, Some(bytes)) => match written((self.write_file)(&path, &bytes), &path) {
                 Ok(()) => Picked::Saved { path, file_type },
                 Err(e) => Picked::Failed(e.to_string()),
             },
@@ -1359,7 +1370,7 @@ impl Files for FileService {
 
     // A desktop app has no host page: every intent writes the path, and no page took the bytes.
     fn write(&self, path: &Path, bytes: &[u8], _intent: WriteIntent) -> Result<bool, FileError> {
-        write_file(path, bytes)?;
+        written((self.write_file)(path, bytes), path)?;
         Ok(false)
     }
 
@@ -1865,6 +1876,63 @@ pub(crate) mod service_tests {
         let failure = answered(&service, failed);
         assert!(matches!(failure, Picked::Failed(_)), "{failure:?}");
         assert_eq!(log.borrow().len(), 2, "two save panels and no question");
+    }
+
+    /// A file system whose folder flush fails, so every write is in place but reported as not flushed.
+    struct NoDirSync;
+
+    impl craft_atomic::AtomicFs for NoDirSync {
+        fn create_new(&self, path: &Path, permissions: craft_atomic::NewFilePermissions) -> std::io::Result<std::fs::File> {
+            craft_atomic::RealFs.create_new(path, permissions)
+        }
+        fn sync(&self, file: &std::fs::File) -> std::io::Result<()> {
+            craft_atomic::RealFs.sync(file)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+            craft_atomic::RealFs.rename(from, to)
+        }
+        fn hard_link(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+            craft_atomic::RealFs.hard_link(from, to)
+        }
+        fn remove(&self, path: &Path) -> std::io::Result<()> {
+            craft_atomic::RealFs.remove(path)
+        }
+        fn sync_dir(&self, _: &Path) -> std::io::Result<()> {
+            Err(std::io::Error::other("folder flush failed"))
+        }
+        fn set_permissions(&self, file: &std::fs::File, perms: std::fs::Permissions) -> std::io::Result<()> {
+            craft_atomic::RealFs.set_permissions(file, perms)
+        }
+        #[cfg(unix)]
+        fn set_group(&self, file: &std::fs::File, gid: u32) -> std::io::Result<()> {
+            craft_atomic::RealFs.set_group(file, gid)
+        }
+    }
+
+    // The file is in place and only the flush of its folder failed: a save that creates its file and one that replaces
+    // it answer `Saved` and remember the folder, and a write without a pick succeeds.
+    #[trial]
+    fn a_save_that_only_misses_the_folder_flush_is_saved() {
+        let replace: WriteFile = |path, bytes| craft_atomic::atomic_write_custom(&NoDirSync, craft_atomic::RenameRetry::platform(), path, bytes);
+        let scratch = scratch_dir("craft-dialogs-unflushed");
+        let dir = scratch.path();
+        let path = dir.join("New.png");
+        // The panel did not ask about the first name, which gets its extension here; it asked about the second.
+        for (typed, bytes) in [("New", b"first"), ("New.png", b"again")] {
+            let (mut service, mut panels, log) = service_with(vec![Answer::Saved { path: dir.join(typed), filter: None }]);
+            service.write_file = replace;
+            panels.write_file = replace;
+            panels.create_file = |path, bytes| craft_atomic::write_new_custom(&NoDirSync, path, bytes);
+            let id = service.save(PickRequest::save("export").suggested_extension("png"), bytes.to_vec());
+            panels.pump(NONE);
+            assert_eq!(answered(&service, id), Picked::Saved { path: path.clone(), file_type: None }, "{typed}");
+            assert_eq!(std::fs::read(&path).expect("the save wrote the file"), bytes, "{typed}");
+            assert_eq!(service.last_folder("export"), Some(dir.to_path_buf()), "{typed}");
+            assert_eq!(log.borrow().len(), 1, "the save panel and no question");
+
+            assert_eq!(service.write(&path, b"plain", WriteIntent::Save), Ok(false), "{typed}");
+            assert_eq!(std::fs::read(&path).expect("the write replaced the file"), b"plain", "{typed}");
+        }
     }
 
     // A save is a ticketed pick that writes: the answer names the written file once; a target

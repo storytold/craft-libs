@@ -705,8 +705,10 @@ impl Type0Font {
         let id_width = |cid: u32| self.widths.get(&cid).copied();
         // Codes are CIDs, and CIDs glyph ids: an identity `/CIDToGIDMap` says so of a TrueType
         // program, and a CFF program's charset must say so of a CFF one (with charset
-        // `[0 34 66]`, CID 34 draws glyph 1).
-        let identity = self.identity_codes()
+        // `[0 34 66]`, CID 34 draws glyph 1). Only of an embedded program: a substitute's glyph
+        // ids are its own.
+        let identity = !self.fallback
+            && self.identity_codes()
             && cid_cff.is_none_or(|c| {
                 *self.cff_cids_are_glyph_ids.get_or_init(|| {
                     let cids = c.charset_cids();

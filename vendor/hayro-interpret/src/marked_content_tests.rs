@@ -1,21 +1,31 @@
 //! Craft patch (language) tests: a marked content sequence's `/Lang` (ISO 32000-2 §14.9.2)
 //! reaches the device, from an inline property list or one named in the resources' `/Properties`.
+//!
+//! Craft patch (XObject groups) tests: a form or image drawn with an `/OC` of its own (§8.11.3.3)
+//! reaches the device.
 
 use crate::font::Glyph;
 use crate::{
     BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask, interpret_page,
 };
 use hayro_syntax::Pdf;
+use hayro_syntax::object::{Dict, Name};
 use kurbo::{Affine, BezPath, Rect};
 
 /// A PDF with one 200 by 200 page that draws `content` with the page resources `resources`.
 fn pdf(content: &str, resources: &str) -> Pdf {
-    let bodies = [
-        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+    pdf_with(content, resources, "", &[])
+}
+
+/// [`pdf`] with the entries `catalog` in its catalog and the objects `extra`, numbered from 5.
+fn pdf_with(content: &str, resources: &str, catalog: &str, extra: &[String]) -> Pdf {
+    let mut bodies = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
         "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_string(),
         format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources {resources} >>"),
-        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        stream("", content),
     ];
+    bodies.extend_from_slice(extra);
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, body) in bodies.iter().enumerate() {
@@ -31,7 +41,12 @@ fn pdf(content: &str, resources: &str) -> Pdf {
     Pdf::new(out).expect("synthetic pdf")
 }
 
-/// A device that records the marked content calls, in order.
+/// A stream object with the entries `dict` and the data `data`.
+fn stream(dict: &str, data: &str) -> String {
+    format!("<< {dict} /Length {} >>\nstream\n{data}\nendstream", data.len())
+}
+
+/// A device that records the marked content and XObject calls and what is drawn, in order.
 #[derive(Default)]
 struct Marks(Vec<String>);
 
@@ -40,19 +55,31 @@ impl<'a> Device<'a> for Marks {
 
     fn set_blend_mode(&mut self, _: BlendMode) {}
 
-    fn draw_path(&mut self, _: &BezPath, _: Affine, _: &Paint<'a>, _: &PathDrawMode) {}
+    fn draw_path(&mut self, _: &BezPath, _: Affine, _: &Paint<'a>, _: &PathDrawMode) {
+        self.0.push("path".into());
+    }
 
-    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn push_clip_path(&mut self, _: &ClipPath) {
+        self.0.push("clip".into());
+    }
 
-    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {
+        self.0.push("group".into());
+    }
 
     fn draw_glyph(&mut self, _: &Glyph<'a>, _: Affine, _: Affine, _: &Paint<'a>, _: &GlyphDrawMode) {}
 
-    fn draw_image(&mut self, _: Image<'a, '_>, _: Affine) {}
+    fn draw_image(&mut self, _: Image<'a, '_>, _: Affine) {
+        self.0.push("image".into());
+    }
 
-    fn pop_clip_path(&mut self) {}
+    fn pop_clip_path(&mut self) {
+        self.0.push("unclip".into());
+    }
 
-    fn pop_transparency_group(&mut self) {}
+    fn pop_transparency_group(&mut self) {
+        self.0.push("ungroup".into());
+    }
 
     fn begin_marked_content(&mut self, tag: &[u8], _: Option<i32>) {
         self.0.push(format!("begin {}", String::from_utf8_lossy(tag)));
@@ -69,9 +96,18 @@ impl<'a> Device<'a> for Marks {
     fn end_marked_content(&mut self) {
         self.0.push("end".into());
     }
+
+    fn begin_xobject_optional_content(&mut self, xobject: &Dict<'_>) {
+        let kind = xobject.get::<Name<'_>>(b"Subtype").map(|n| String::from_utf8_lossy(&n).into_owned());
+        self.0.push(format!("begin {}", kind.unwrap_or_default()));
+    }
+
+    fn end_xobject_optional_content(&mut self) {
+        self.0.push("end xobject".into());
+    }
 }
 
-/// The marked content calls the page of `pdf` makes.
+/// The calls the page of `pdf` makes.
 fn marks(pdf: &Pdf) -> Vec<String> {
     let cache = InterpreterCache::new();
     let mut ctx = Context::new(Affine::IDENTITY, Rect::new(0.0, 0.0, 200.0, 200.0), &cache, pdf.xref(), InterpreterSettings::default());
@@ -96,4 +132,53 @@ fn a_sequences_language_reaches_the_device() {
     );
     // A `/Lang` that is not a string is not a language.
     assert_eq!(marks(&pdf("/Span << /Lang /de >> BDC EMC", "<< >>")), ["begin Span", "end"]);
+}
+
+const SQUARE: &str = "10 10 20 20 re f";
+
+/// The calls of a page that draws `content` with a form `/F` (entries `form`) round `inner` and an
+/// image `/I` (entries `image`). Object 5 is a group that is on, 6 one that is off and 7 a
+/// membership dictionary of the first.
+fn xobject_marks(content: &str, form: &str, inner: &str, image: &str) -> Vec<String> {
+    let extra = [
+        "<< /Type /OCG /Name (On) >>".to_string(),
+        "<< /Type /OCG /Name (Off) >>".to_string(),
+        "<< /Type /OCMD /OCGs [5 0 R] >>".to_string(),
+        stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 100 100] {form}"), inner),
+        stream(&format!("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 {image}"), "g"),
+    ];
+    let catalog = "/OCProperties << /OCGs [5 0 R 6 0 R] /D << /OFF [6 0 R] >> >>";
+    marks(&pdf_with(content, "<< /XObject << /F 8 0 R /I 9 0 R >> >>", catalog, &extra))
+}
+
+#[test]
+fn an_xobject_with_a_group_of_its_own_reaches_the_device() {
+    let image = ["begin Image", "group", "image", "ungroup", "end xobject"];
+    // A group and a membership dictionary, by reference and in place.
+    for oc in ["/OC 5 0 R", "/OC 7 0 R", "/OC << /Type /OCMD /OCGs [5 0 R] >>"] {
+        assert_eq!(xobject_marks("/F Do", oc, SQUARE, ""), ["begin Form", "clip", "path", "unclip", "end xobject"], "{oc}");
+        assert_eq!(xobject_marks("/I Do", "", SQUARE, oc), image, "{oc}");
+    }
+    // An inline image with the entry is drawn or hidden by it too. Its dictionary has no subtype.
+    let inline = "BI /W 1 /H 1 /CS /G /BPC 8 /OC << /Type /OCMD >> ID g EI";
+    assert_eq!(xobject_marks(inline, "", SQUARE, ""), ["begin ", "group", "image", "ungroup", "end xobject"]);
+    // One without a group of its own isn't told.
+    assert_eq!(xobject_marks("/F Do /I Do", "", SQUARE, ""), ["clip", "path", "unclip", "group", "image", "ungroup"]);
+    // Nor is one that is hidden, by its own group or by the content round it.
+    assert_eq!(xobject_marks("/F Do /I Do", "/OC 6 0 R", SQUARE, "/OC 6 0 R"), [""; 0]);
+    // The calls nest.
+    let nested = xobject_marks("/F Do", "/OC 5 0 R /Resources << /XObject << /I 9 0 R >> >>", "/I Do", "/OC 5 0 R");
+    let expected = ["begin Form", "clip", "begin Image", "group", "image", "ungroup", "end xobject", "unclip", "end xobject"];
+    assert_eq!(nested, expected);
+}
+
+#[test]
+fn a_form_ends_after_its_clip_and_group() {
+    let isolated = xobject_marks("/F Do", "/OC 5 0 R /Group << /S /Transparency /I true >>", SQUARE, "");
+    assert_eq!(isolated, ["begin Form", "group", "clip", "path", "unclip", "ungroup", "end xobject"]);
+    // A clip the form's content sets, and one drawn in passes as a knockout group.
+    let clipped = xobject_marks("/F Do", "/OC 5 0 R", &format!("0 0 50 50 re W n {SQUARE}"), "");
+    assert_eq!(clipped, ["begin Form", "clip", "clip", "path", "unclip", "unclip", "end xobject"]);
+    let knockout = xobject_marks("/F Do", "/OC 5 0 R /Group << /S /Transparency /K true >>", SQUARE, "");
+    assert_eq!(knockout, ["begin Form", "group", "clip", "path", "unclip", "ungroup", "end xobject"]);
 }

@@ -4,8 +4,8 @@
 use craft_behavior::{EditEvent, Mixed};
 use craft_color_ui::ui::Paint;
 use craft_draw::ui::{
-    Arrowheads, ArrowheadsPopover, BoxConstraint, BoxConstraints, BoxConstraintsPopover, LiveShape, ShapeAppearance, ShapeBar, ShapeChange,
-    ShapeKind, ShapePanel, ShapeToolSettings,
+    Arrowheads, ArrowheadsPopover, BoxConstraint, BoxConstraints, BoxConstraintsPopover, LiveShape, PathOptionsSettings, ShapeAppearance, ShapeBar,
+    ShapeChange, ShapeKind, ShapePanel, ShapeToolSettings,
 };
 use craft_host::{AppInfo, Host};
 use craft_ui::bars::{Bar, BarKind};
@@ -294,6 +294,41 @@ fn a_fixed_size_typed_past_its_range_keeps_the_end_and_reports_it_once_and_an_em
     assert_eq!(host.borrow().alerts.len(), 1, "an emptied field reports nothing");
 }
 
+/// The Ellipse's gear (storytold/photocraft#13233): Circle in Square's place, stored as the same constraint, and the
+/// host's Path Options, whose edits leave the constraints alone.
+#[trial]
+fn the_ellipse_gear_words_the_square_as_a_circle_and_edits_the_path_options() {
+    let host = Rc::new(RefCell::new((BoxConstraints::default(), PathOptionsSettings::default())));
+    let shown = Rc::clone(&host);
+    let mut open = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = shown.borrow_mut();
+        let gear = BoxConstraintsPopover::new(Bind::given(held.0), Bind::bound(&mut open), 72.0);
+        let out = gear.kind(ShapeKind::Ellipse).path_options(held.1).show(ui);
+        if let Some(next) = out.edits.iter().rev().find_map(|event| event.value()) {
+            held.0 = *next;
+        }
+        if let Some(next) = out.path_options {
+            held.1 = next;
+        }
+    });
+    fixture.room(vec2(900.0, 700.0)).settle();
+    assert!(fixture.by_label("Square").is_none(), "the Ellipse has no Square");
+    let circle = fixture.by_label("Circle (draw diameter or radius)").expect("the Circle radio");
+    fixture.click(&circle).settle();
+    let popover = fixture.by_role(Role::DIALOG).pop().expect("the popover").rect;
+    let last = fixture.by_label("Proportional H").expect("the last field of the widest row").rect;
+    let spare = popover.max.x - last.max.x;
+    assert!(
+        popover.contains_rect(last) && spare < 40.0 && popover.width() < 400.0,
+        "the popover ends at its widest row plus its padding, not at the window: {popover:?}, {last:?}"
+    );
+    type_into(&mut fixture, "Thickness", "3");
+    let (constraints, paths) = *host.borrow();
+    assert_eq!(constraints, BoxConstraints { constraint: BoxConstraint::Square, ..Default::default() });
+    assert_eq!(paths.thickness, Some(3.0));
+}
+
 struct BarHost {
     settings: ShapeToolSettings,
     look: ShapeAppearance,
@@ -570,6 +605,8 @@ fn shown(fixture: &Fixture, label: &str) -> f64 {
 struct WeightHost {
     weight: f64,
     look: ShapeAppearance,
+    /// The Weight's unit; `None` for a bar that is given none.
+    unit: Option<UnitKind>,
     alerts: Vec<RangeAlert>,
     invalid: Vec<RangeAlert>,
 }
@@ -580,18 +617,27 @@ fn line_bar(weight: f64) -> (Fixture, Rc<RefCell<WeightHost>>) {
     let host = Rc::new(RefCell::new(WeightHost {
         weight,
         look: ShapeAppearance::new(Paint::None, Paint::None, 2.0),
+        unit: None,
         alerts: Vec::new(),
         invalid: Vec::new(),
     }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut held = shown.borrow_mut();
-        let WeightHost { weight, look, alerts, invalid } = &mut *held;
+        let WeightHost { weight, look, unit, alerts, invalid } = &mut *held;
         note_mark(ui);
         let mut settings = ShapeToolSettings::default();
         settings.line_weight = *weight;
-        let out = Bar::new("Shape options", BarKind::Options).show(ui, |ui, _| ShapeBar::new(ShapeKind::Line, &settings, look, 72.0).show(ui)).inner;
+        let line = |ui: &mut Ui| {
+            let bar = ShapeBar::new(ShapeKind::Line, &settings, look, 72.0);
+            match *unit {
+                Some(unit) => bar.weight_unit(unit).show(ui),
+                None => bar.show(ui),
+            }
+        };
+        let out = Bar::new("Shape options", BarKind::Options).show(ui, |ui, _| line(ui)).inner;
         let Some(out) = out else { return };
+        *unit = out.weight_unit.or(*unit);
         if let Some(ShapeChange::Weight(next)) = out.events.iter().rev().find_map(|event| event.value()) {
             *weight = *next;
         }
@@ -839,6 +885,27 @@ fn arrow_cases(label: &str, read: fn(&Arrowheads) -> f64, cases: &[(&str, f64, b
         fixture.settle();
         assert_eq!(shown(&fixture, label), kept, "{label}: the field shows {kept} after {typed}");
     }
+}
+
+/// storytold/photocraft#28400: a length typed into the Weight in another unit switches the field to that unit, and the
+/// next bare number is read in it. The weight and its range stay in pixels.
+#[trial]
+fn the_line_weight_keeps_a_typed_unit_for_the_next_bare_number() {
+    let (mut fixture, host) = line_bar(3.0);
+    host.borrow_mut().unit = Some(UnitKind::Pixels);
+    fixture.settle();
+    type_into(&mut fixture, "Weight", "1 cm");
+    assert_eq!(host.borrow().unit, Some(UnitKind::Centimetres), "the typed unit becomes the field's");
+    assert!((host.borrow().weight - 72.0 / 2.54).abs() < 1e-9, "1 cm at 72 px/in: {}", host.borrow().weight);
+    assert_eq!(shown(&fixture, "Weight"), 1.0, "the field shows the length as typed");
+    type_into(&mut fixture, "Weight", &local("2.5"));
+    assert!((host.borrow().weight - 2.5 * 72.0 / 2.54).abs() < 1e-9, "a bare number is in cm: {}", host.borrow().weight);
+    assert!(host.borrow().alerts.is_empty(), "both lengths are in range");
+    type_into(&mut fixture, "Weight", "100");
+    assert!((host.borrow().weight - 1000.0).abs() < 1e-9, "100 cm is held to 1000 px: {}", host.borrow().weight);
+    assert_eq!(host.borrow().alerts.len(), 1, "and reported once");
+    type_into(&mut fixture, "Weight", "4 px");
+    assert_eq!((host.borrow().weight, host.borrow().unit), (4.0, Some(UnitKind::Pixels)), "4 px goes back to pixels");
 }
 
 #[trial]

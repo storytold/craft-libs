@@ -4787,6 +4787,7 @@ pub fn dxf_to_dwg_noted_options(_dxf: &[u8], _version: &str, _kept: Option<&str>
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(no_dwg_bridge))]
     use std::fmt::Write as _;
 
     use super::*;
@@ -5746,6 +5747,39 @@ mod tests {
             checked += 1;
         }
         assert_eq!(checked, styles);
+    }
+
+    /// The true colors of a multiline style's fill and lines survive a DWG 2004 and a DWG 2018,
+    /// and a line with a color index keeps it.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn multiline_style_true_colors_survive_dxf_to_dwg_to_dxf() {
+        use acadrust::objects::{MLineStyleElement, ObjectType};
+        use acadrust::types::Color as Cad;
+        use craft_dxf::model::{Color, Document, objects::MLineStyle};
+        let mut doc = acadrust::CadDocument::new();
+        doc.version = acadrust::types::DxfVersion::AC1032;
+        let mut styles = 0;
+        for o in doc.objects.values_mut() {
+            let ObjectType::MLineStyle(s) = o else { continue };
+            s.fill_color = Cad::Rgb { r: 0x12, g: 0x34, b: 0x56 };
+            s.elements =
+                vec![MLineStyleElement::with_color(0.5, Cad::Rgb { r: 255, g: 128, b: 0 }), MLineStyleElement::with_color(-0.5, Cad::Index(3))];
+            styles += 1;
+        }
+        assert_eq!(styles, 1, "the new drawing has one multiline style");
+        let dxf = acadrust::DxfWriter::new(&doc).write_to_vec().unwrap();
+        for version in ["AC1018", "AC1032"] {
+            let dwg = dxf_to_dwg_as(&dxf, version).unwrap();
+            assert_eq!(super::version(&dwg).as_deref(), Some(version), "the DWG's own version");
+            let out = dwg_to_dxf(&dwg).unwrap();
+            let tags = craft_dxf::parse(&out).unwrap();
+            let read: Vec<MLineStyle> = Document::read(&tags).objects_of("MLINESTYLE").filter_map(MLineStyle::read).collect();
+            assert_eq!(read.len(), 1, "{version}: styles");
+            let colors: Vec<Color> = read[0].elements.iter().map(|e| e.color).collect();
+            assert_eq!(read[0].fill, Color::Rgb([0x12, 0x34, 0x56]), "{version}: the fill");
+            assert_eq!(colors, [Color::Rgb([255, 128, 0]), Color::Index(3)], "{version}: the elements");
+        }
     }
 
     /// A drawing whose ASCII DXF is over the limit is read through binary DXF, and its table

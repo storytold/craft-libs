@@ -6,7 +6,7 @@ use std::fmt::Debug;
 use std::hash::Hash;
 
 use craft_behavior::geometry::selection_op::SelectionOperation;
-use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, ItemSource, Selection, SelectionChange};
+use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, ItemSource, Selection, SelectionChange, SelectionModel as _};
 use craft_ui::contract::{
     Bind, CollectionEvent, ColumnSpec, ListDrag, Props as _, SelectMode, ShowCollection as _, ShowContainer as _, request_rename,
 };
@@ -23,15 +23,17 @@ use super::menu::{RowMenu, RowPick, show_row_menu};
 use super::rows::{NAME, path_row};
 use super::{PathKind, PathRow, PathsCommands, PathsEvent, PathsOutput, PathsWords};
 
-/// What the panel keeps between passes, in its root slot: the row the last context request opened the menu on.
+/// What the panel keeps between passes, in its root slot: the row the last context request opened the menu on, and the
+/// selection the user made last, whose lead and anchor the next Shift-click or arrow key extends from.
 #[derive(Clone)]
 struct Session<K> {
     menu: Option<K>,
+    picked: Option<Selection<K>>,
 }
 
 impl<K> Default for Session<K> {
     fn default() -> Self {
-        Session { menu: None }
+        Session { menu: None, picked: None }
     }
 }
 
@@ -62,15 +64,18 @@ impl<K: Clone> ItemSource<K> for Order<'_, K> {}
 /// [`can_fill`](Self::can_fill) is false.
 ///
 /// - **Selection**: rebuilt each pass from [`PathRow::selected`]; a click reports [`PathsEvent::Select`], `None` on
-///   the empty area. A Cmd/Ctrl-click on the name is a plain select.
+///   the empty area. A Cmd/Ctrl-click on the name is a plain select. With [`multi_select`](Self::multi_select) it adds
+///   or removes that row, a Shift-click selects the range, and several rows report [`PathsEvent::SelectSeveral`].
+///   Escape is left to the app either way.
 /// - **Load**: a Cmd/Ctrl-click on the thumbnail reports [`PathsEvent::LoadSelection`] with the operation of Shift and
 ///   Alt, and no `Select` for that click.
 /// - **Rename**: a double click on a saved or work row, F2 or [`start_rename`](Self::start_rename). A work row's
 ///   field starts with [`work_name`](Self::work_name) and a commit reports [`PathsEvent::Rename`] even when the text
 ///   is unchanged; a saved row's empty or unchanged text reports nothing.
-/// - **Drag**: saved, work and vector-mask rows drop on the footer's Delete button.
+/// - **Drag**: saved, work and vector-mask rows drop on the footer's Delete button; with
+///   [`multi_select`](Self::multi_select) a selected row takes the others selected with it, else only the grabbed row drops.
 /// - **Menus**: a right-click opens the row's menu; [`row_menu`](Self::row_menu) adds the host's entries after the
-///   panel's, and a pick of one reports [`PathsEvent::Menu`]; commands of the panel menu act on the selected row.
+///   panel's, and a pick of one reports [`PathsEvent::Menu`]; commands of the panel menu act on the selected row, with several on the target row.
 /// - **Passes**: a pass reports only its own input and takes the commands queued for it, so a second pass in one
 ///   frame repeats nothing.
 #[must_use = "show the panel with `show`"]
@@ -83,12 +88,14 @@ pub struct PathsPanel<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> 
     work_name: Option<Label>,
     row_menu: Option<Box<RowMenu<'a, K>>>,
     rename: Option<K>,
+    several: bool,
+    target: Option<K>,
 }
 
 impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> PathsPanel<'a, K> {
     /// The panel showing `rows` in their order, thumbnails scaled to the `document`'s size.
     pub fn new(rows: &'a [PathRow<K>], document: kurbo::Size) -> Self {
-        PathsPanel { rows, document, can_fill: true, work_name: None, row_menu: None, rename: None }
+        PathsPanel { rows, document, can_fill: true, work_name: None, row_menu: None, rename: None, several: false, target: None }
     }
 
     /// Whether the document can be filled and stroked; true by default.
@@ -117,15 +124,24 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> PathsPanel<'a, K>
         self
     }
 
+    /// Lets the user select several rows; off by default. `target` is the selected row that the panel menu's commands
+    /// act on, the first selected row when it is `None` or not selected.
+    pub fn multi_select(mut self, target: Option<K>) -> Self {
+        self.several = true;
+        self.target = target;
+        self
+    }
+
     /// Shows the panel.
     pub fn show(self, ui: &mut Ui) -> PathsOutput<K> {
-        let PathsPanel { rows, document, can_fill, work_name, row_menu, rename } = self;
+        let PathsPanel { rows, document, can_fill, work_name, row_menu, rename, several, target } = self;
         let env = Env::of(ui);
         let words = env.words::<PathsWords>();
         let list = ui.scope_id().with("paths-rows");
         let events: RefCell<Vec<PathsEvent<K>>> = RefCell::new(Vec::new());
         let ctx = ui.ctx().clone();
-        let lead = rows.iter().find(|row| row.selected);
+        let is_target = |row: &&PathRow<K>| row.selected && target.as_ref() == Some(&row.key);
+        let lead = rows.iter().find(is_target).or_else(|| rows.iter().find(|row| row.selected));
 
         let shown = Stack::new()
             .fill()
@@ -158,6 +174,18 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> PathsPanel<'a, K>
                 let selected: Vec<K> = rows.iter().filter(|row| row.selected).map(|row| row.key.clone()).collect();
                 let lead_key = selected.last().cloned();
                 let mut selection = Selection::new(selected, lead_key.clone(), lead_key);
+                if several {
+                    // One the app has replaced since is dropped for good: its anchor must not come back with the same rows.
+                    let picked = &mut stack.memory::<Session<K>>().picked;
+                    if picked.as_ref().is_some_and(|picked| !same_rows(picked, &selection)) {
+                        *picked = None;
+                    }
+                    selection = picked.clone().unwrap_or(selection);
+                } else {
+                    // Off, the app's selection is the only one: nothing remembered may come back when it is turned on.
+                    stack.memory::<Session<K>>().picked = None;
+                }
+                let before = selection.clone();
                 let kinds: Vec<(K, PathKind)> = rows.iter().map(|row| (row.key.clone(), row.kind)).collect();
                 let payload_kinds = kinds.clone();
                 let work_name = work_name.as_ref().map(|name| name.as_str().to_owned());
@@ -166,7 +194,8 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> PathsPanel<'a, K>
                 let out = List::new(words.list.clone())
                     .id(list)
                     .allow_empty(true)
-                    .select(SelectMode::Single)
+                    .escape_clears(false)
+                    .select(if several { SelectMode::Multi } else { SelectMode::Single })
                     .rename(true)
                     .rename_column(NAME)
                     .columns(columns)
@@ -176,12 +205,16 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> PathsPanel<'a, K>
                     .rename_draft(|key| if kind_of(key) == Some(PathKind::Work) { work_name.clone() } else { None })
                     .drag_payload(move |drag: &ListDrag<K>| {
                         let kind = payload_kinds.iter().find(|(key, _)| *key == drag.grabbed).map(|(_, kind)| *kind)?;
-                        kind.drags().then(|| PathDrag { list: drag.list, grabbed: drag.grabbed.clone(), kind })
+                        // Without multi-select a drag carries the grabbed row alone, whatever else the app flags as selected.
+                        let dragged = payload_kinds
+                            .iter()
+                            .filter(|(key, kind)| kind.drags() && if several { drag.keys.contains(key) } else { *key == drag.grabbed });
+                        kind.drags().then(|| PathDrag { list: drag.list, rows: dragged.map(|(key, _)| key.clone()).collect(), kind })
                     })
                     .show_items(ui, &order, &mut |_key, item| path_row(&rows[item.at], document, &words).cells(item.cells()).state(item.row.clone()));
 
                 let mut found = Vec::new();
-                map_events(rows, out.events, &mut found, stack.memory::<Session<K>>());
+                map_events(rows, out.events, before, &mut found, stack.memory::<Session<K>>());
                 events.borrow_mut().extend(found);
 
                 let open = stack.memory::<Session<K>>().menu.clone();
@@ -207,13 +240,31 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> PathsPanel<'a, K>
     }
 }
 
-/// What the list's events mean for the app: selects, loads and renames.
+/// Whether two selections hold the same rows, in any order.
+fn same_rows<K: PartialEq>(a: &Selection<K>, b: &Selection<K>) -> bool {
+    a.items.len() == b.items.len() && a.items.iter().all(|key| b.items.contains(key))
+}
+
+/// The event of a changed selection: one row or none as a `Select`, several in the rows' order with the row `toggled`
+/// if that is among them now.
+fn select_event<K: Clone + PartialEq>(rows: &[PathRow<K>], selection: &Selection<K>, toggled: Option<K>) -> PathsEvent<K> {
+    let mut keys: Vec<K> = rows.iter().filter(|row| selection.items.contains(&row.key)).map(|row| row.key.clone()).collect();
+    if keys.len() > 1 {
+        let added = toggled.filter(|key| keys.contains(key));
+        PathsEvent::select_several(keys, added)
+    } else {
+        PathsEvent::Select(keys.pop())
+    }
+}
+
+/// What the list's events mean for the app: selects, loads and renames. `selection` is the one the pass started with.
 ///
 /// A Cmd/Ctrl-click on a thumbnail arrives as a thumbnail click and, in either order, as a selection of that row; the
 /// batch is scanned first so the selection that only picks a loaded row is dropped.
-fn map_events<K: Clone + PartialEq>(
+fn map_events<K: Clone + PartialEq + Send + Sync + 'static>(
     rows: &[PathRow<K>],
     list: Vec<CollectionEvent<K, RowEvent>>,
+    mut selection: Selection<K>,
     events: &mut Vec<PathsEvent<K>>,
     session: &mut Session<K>,
 ) {
@@ -226,12 +277,20 @@ fn map_events<K: Clone + PartialEq>(
         .collect();
     for event in list {
         match event {
-            CollectionEvent::Selection { change: SelectionChange::Clear, .. } => events.push(PathsEvent::Select(None)),
-            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
-                if matches!(keys.as_slice(), [only] if loaded.contains(only)) {
+            CollectionEvent::Selection { change, .. } => {
+                // The row a change picked is the last of `Set` and the one `Toggle` names.
+                let picked = match &change {
+                    SelectionChange::Set(keys) => keys.last(),
+                    SelectionChange::Toggle(key) => Some(key),
+                    _ => None,
+                };
+                if picked.is_some_and(|key| loaded.contains(key)) {
                     continue;
                 }
-                events.push(PathsEvent::Select(keys.last().cloned()));
+                let toggled = if let SelectionChange::Toggle(key) = &change { Some(key.clone()) } else { None };
+                selection.apply(change);
+                events.push(select_event(rows, &selection, toggled));
+                session.picked = Some(selection.clone());
             }
             CollectionEvent::Item(key, RowEvent::ThumbClicked { mods, clicks: 1, .. }) if mods.cmd => {
                 events.push(PathsEvent::load_selection(key, SelectionOperation::from_mods(mods)));

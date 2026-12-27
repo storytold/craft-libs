@@ -882,7 +882,8 @@ pub enum ScrollAxes {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ScrollIndicator {
-    /// A scroll bar over the view's end edge, and fades at the edges past which content is hidden.
+    /// A scroll bar over the view's end edge, and fades at the edges past which content is hidden, unless the scroll
+    /// turns them off ([`Scroll::unfaded`]).
     Bar,
     /// A strip with an arrow above the view and one below it while the content overflows along y, as a menu shows:
     /// resting the pointer on a strip scrolls toward it. The strips take their height from the view, never width.
@@ -925,6 +926,8 @@ pub struct Scroll {
     pub past_end: PastEnd,
     /// The distance a vertical overlay bar keeps from the container's end edge, in points ([`Scroll::clear`]).
     pub clear: f32,
+    /// Whether the content fades at the edges past which more of it is hidden ([`Scroll::unfaded`]).
+    pub fades: bool,
 }
 
 impl Scroll {
@@ -937,6 +940,7 @@ impl Scroll {
             at_rest: false,
             past_end: PastEnd::None,
             clear: 0.0,
+            fades: true,
         }
     }
 
@@ -981,6 +985,13 @@ impl Scroll {
     /// resizes its column. A bar of another indicator stays at the edge.
     pub const fn clear(mut self, clear: f32) -> Scroll {
         self.clear = clear;
+        self
+    }
+
+    /// Cuts the content off at the edges of the view without a fade, for content whose colors must show as they are,
+    /// such as color swatches. The bar still shows that more is hidden. Scroll strips have no fades in any case.
+    pub const fn unfaded(mut self) -> Scroll {
+        self.fades = false;
         self
     }
 
