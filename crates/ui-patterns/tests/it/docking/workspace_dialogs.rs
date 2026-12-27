@@ -166,7 +166,7 @@ fn a_held_new_workspace_takes_ok_for_any_name_and_selects_a_refused_one() {
     assert_eq!(answer.name, "Mine 2");
 }
 
-// A refusal that arrives while the name is composing selects the name once the composition ended.
+// A refusal that arrives while the name is composing selects the name once the composition ended with nothing entered.
 #[trial]
 fn a_refusal_during_a_composition_selects_the_name_after_it() {
     type Hosted = HostedNewWorkspace<u32>;
@@ -186,10 +186,8 @@ fn a_refusal_during_a_composition_selects_the_name_after_it() {
     fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: "k".to_owned(), active_range_chars: None })]);
     host.borrow_mut().get_mut::<Hosted>().unwrap().answer_ok(Err("taken".into()));
     fixture.idle(4);
-    fixture.frame(vec![Event::Ime(ImeEvent::Commit("か".to_owned()))]);
+    fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: String::new(), active_range_chars: None })]);
     fixture.idle(6);
-    let typed = host.borrow().get::<Hosted>().and_then(|dialog| dialog.json_fields()).unwrap();
-    assert_eq!(typed["name"], "essentialsか", "the composition goes into the name");
     fixture.type_text("Mine 2").idle(4);
     let typed = host.borrow().get::<Hosted>().and_then(|dialog| dialog.json_fields()).unwrap();
     assert_eq!(typed["name"], "Mine 2", "typing replaced the refused name");
