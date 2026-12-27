@@ -327,9 +327,13 @@ impl Decoder {
 /// this rule: a pre-R2007 binary file has no way to escape to UTF-8, so its strings are read
 /// from the code page (see [`BinaryText::string`]).
 pub(crate) fn decode_text(bytes: &[u8], d: Decoder) -> Cow<'_, str> {
+    decode_word(bytes, || d)
+}
+
+fn decode_word(bytes: &[u8], fallback: impl FnOnce() -> Decoder) -> Cow<'_, str> {
     match std::str::from_utf8(bytes) {
         Ok(s) => Cow::Borrowed(s),
-        Err(_) => decode(bytes, d),
+        Err(_) => decode(bytes, fallback()),
     }
 }
 
@@ -349,11 +353,18 @@ pub(crate) struct AsciiText {
     decoder: Decoder,
     /// Every line comes from the code page, also one that is valid UTF-8.
     code_page_only: bool,
+    /// Where the declared code page took effect during the scan.
+    words: Option<(u64, Decoder)>,
 }
 
 impl AsciiText {
     pub(crate) fn line<'a>(&self, bytes: &'a [u8]) -> Cow<'a, str> {
         if self.code_page_only { decode(bytes, self.decoder) } else { decode_text(bytes, self.decoder) }
+    }
+
+    /// Decodes a group code as the scan did at this offset.
+    pub(crate) fn word<'a>(&self, bytes: &'a [u8], start: u64) -> Cow<'a, str> {
+        decode_word(bytes, || self.words.filter(|(at, _)| start >= *at).map_or(Decoder::Utf8, |(_, decoder)| decoder))
     }
 }
 
@@ -364,6 +375,7 @@ pub(crate) struct AsciiScan {
     percent: bool,
     header: bool,
     code_page: HeaderLines,
+    code_page_at: Option<u64>,
     acadver: HeaderLines,
     legacy: Option<Decoder>,
 }
@@ -376,6 +388,7 @@ impl Default for AsciiScan {
             percent: false,
             header: true,
             code_page: HeaderLines::Name(b"$DWGCODEPAGE", b"3"),
+            code_page_at: None,
             acadver: HeaderLines::Name(b"$ACADVER", b"1"),
             legacy: None,
         }
@@ -383,7 +396,7 @@ impl Default for AsciiScan {
 }
 
 impl AsciiScan {
-    pub(crate) fn line(&mut self, bytes: &[u8]) {
+    pub(crate) fn line(&mut self, bytes: &[u8], group_end: u64) {
         if !bytes.is_ascii() {
             self.ascii = false;
             self.utf8 = self.utf8 && std::str::from_utf8(bytes).is_ok();
@@ -394,16 +407,16 @@ impl AsciiScan {
             return;
         }
         self.code_page.line(line);
+        if self.code_page.value().is_some() {
+            self.code_page_at.get_or_insert(group_end);
+        }
         self.acadver.line(line);
         self.header = line != b"ENDSEC";
     }
 
     /// Decodes a group code or section word during the scan.
     pub(crate) fn word<'a>(&mut self, bytes: &'a [u8]) -> Cow<'a, str> {
-        match std::str::from_utf8(bytes) {
-            Ok(text) => Cow::Borrowed(text),
-            Err(_) => decode(bytes, self.legacy_decoder()),
-        }
+        decode_word(bytes, || self.legacy_decoder())
     }
 
     fn legacy_decoder(&mut self) -> Decoder {
@@ -415,12 +428,14 @@ impl AsciiScan {
 
     /// Chooses the decoder for the second reading.
     pub(crate) fn text(&mut self) -> AsciiText {
-        if self.utf8 {
+        let (decoder, code_page_only) = if self.utf8 {
             let dos864 = self.ascii && self.percent && names_pre_2007_dos864(self.code_page.value(), self.acadver.value());
-            return AsciiText { decoder: if dos864 { Decoder::Dos864 } else { Decoder::Utf8 }, code_page_only: dos864 };
-        }
-        let decoder = self.legacy_decoder();
-        AsciiText { decoder, code_page_only: decoder.is_east_asian() }
+            (if dos864 { Decoder::Dos864 } else { Decoder::Utf8 }, dos864)
+        } else {
+            let decoder = self.legacy_decoder();
+            (decoder, decoder.is_east_asian())
+        };
+        AsciiText { decoder, code_page_only, words: self.code_page_at.zip(self.legacy) }
     }
 }
 

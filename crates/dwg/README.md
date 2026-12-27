@@ -4,13 +4,19 @@ A byte-level bridge between DWG and DXF. It does not expose `acadrust` types: ca
 choose limits, and receive converted bytes plus notes about data the conversion could not preserve.
 Application document mapping remains with the caller.
 
-`decode_to` reads a large DWG without holding its DXF: it takes any source that can seek and writes
-the DXF to the caller's writer as the worker makes it. A closure of the caller is told how far the
-read is and can cancel it. Write the DXF to a temporary file and read that with
+`decode_to` reads a large DWG from a `Read + Seek + Send` source and writes ASCII DXF to the
+caller's writer as the worker makes it. A callback receives progress and can cancel the read.
+Write the DXF to a temporary file and read it with
 `craft_dxf::parts::PartReader`, which returns the tables and objects first, then the blocks and the
 entities in batches:
 
 ```rust,ignore
+use std::{fs::File, ops::ControlFlow};
+use craft_dwg::StreamLimits;
+use craft_dxf::parts::{PartOptions, PartReader};
+
+// Use a fresh path in a temporary directory. Remove the file after import.
+let mut dxf = File::options().read(true).write(true).create_new(true).open("plan.tmp.dxf")?;
 let on = |_| ControlFlow::Continue(());
 let notes = craft_dwg::decode_to(File::open("plan.dwg")?, StreamLimits::default(), &mut dxf, on)?;
 let mut parts = PartReader::open(dxf, PartOptions::default(), |_| ControlFlow::Continue(()))?;

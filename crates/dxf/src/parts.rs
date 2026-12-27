@@ -106,10 +106,12 @@ pub enum PartError {
     /// The source failed.
     #[error("the drawing can't be read: {0}")]
     Io(#[from] std::io::Error),
-    /// One part (the drawing without its blocks and entities, one block, or one entity) takes more
-    /// than [`PartOptions::max_bytes`] of the file.
+    /// A line, value, or part exceeds the byte limit. A batch of small records can exceed it together.
     #[error("one part of this drawing takes more than {limit} bytes of the file")]
-    TooLarge { limit: u64 },
+    TooLarge {
+        /// The limit in bytes, from [`PartOptions::max_bytes`].
+        limit: u64,
+    },
     /// The caller's `watch` answered [`ControlFlow::Break`].
     #[error("the reading was canceled")]
     Canceled,
@@ -289,14 +291,15 @@ impl Lines {
     fn next<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>>(
         &mut self,
         input: &mut Input<R, W>,
-        mut decode: impl for<'a> FnMut(&'a [u8]) -> Cow<'a, str>,
+        mut decode: impl for<'a> FnMut(&'a [u8], u64) -> Cow<'a, str>,
     ) -> Result<Pair> {
         loop {
+            let start = input.pos;
             if !input.line(&mut self.code)? {
                 return Ok(Pair::End);
             }
             self.read += 1;
-            let text = decode(&self.code);
+            let text = decode(&self.code, start);
             let text = text.trim();
             if text.is_empty() {
                 continue;
@@ -504,6 +507,8 @@ pub struct PartReader<R, W> {
 
 impl<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>> PartReader<R, W> {
     /// Reads `source` once, from its start, to find its sections. No tags are kept.
+    /// The source must stay unchanged until the last part is read. Only some changes are detected
+    /// and returned as errors.
     ///
     /// `watch` receives progress before each buffer refill and at the start of each part read by
     /// [`Self::next_part`]. When it answers [`ControlFlow::Break`] the reading stops with
@@ -511,6 +516,8 @@ impl<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>> PartReader<R, W>
     ///
     /// A damaged ASCII file is read up to the damage ([`Self::damaged`]). Text decoding is based
     /// on the groups read up to that point or through the `EOF` record.
+    /// A group code padded with a space that needs a code page the header has yet to declare
+    /// counts as damage or returns [`DxfError::BadCode`].
     ///
     /// # Errors
     ///
@@ -556,10 +563,12 @@ impl<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>> PartReader<R, W>
     /// The next part, or `None` after the last one. The first is always [`Part::Drawing`], then come
     /// the [`Part::Blocks`] and then the [`Part::Entities`], each in file order. A drawing without
     /// blocks or entities has no parts of that kind.
+    /// The source must stay unchanged until the last part is read. Only some changes are detected
+    /// and returned as errors.
     ///
     /// # Errors
     ///
-    /// Returns an error when the source fails or was changed since [`Self::open`], when the part is
+    /// Returns an error when the source fails or a change is detected, when the part is
     /// over a limit of the [`PartOptions`], when there is no memory for it, or when `watch` stops
     /// the reading. No more parts follow an error.
     pub fn next_part(&mut self) -> Result<Option<Part>> {
@@ -641,7 +650,7 @@ impl<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>> PartReader<R, W>
     fn tag(&mut self) -> Result<(Tag, u64)> {
         let start = self.input.pos;
         let tag = match &mut self.form {
-            Form::Ascii { text, lines } => match lines.next(&mut self.input, |bytes| text.line(bytes))? {
+            Form::Ascii { text, lines } => match lines.next(&mut self.input, |bytes, start| text.word(bytes, start))? {
                 Pair::Group(code) => Tag { code, value: ascii_value(code, &text.line(&lines.value)) },
                 Pair::End => return Err(DxfError::Eof.into()),
                 Pair::Damaged(error, _) => return Err(error.into()),
@@ -716,7 +725,7 @@ fn scan_ascii<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>>(
     let mut lines = Lines::default();
     let (mut end, mut any, mut damaged) = (input.pos, false, None);
     loop {
-        let code = match lines.next(input, |bytes| scan.word(bytes))? {
+        let code = match lines.next(input, |bytes, _| scan.word(bytes))? {
             Pair::Group(code) => code,
             Pair::End => break,
             Pair::Damaged(_, line) if any => {
@@ -726,8 +735,8 @@ fn scan_ascii<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>>(
             Pair::Damaged(error, _) => return Err(error.into()),
         };
         any = true;
-        scan.line(&lines.code);
-        scan.line(&lines.value);
+        scan.line(&lines.code, input.pos);
+        scan.line(&lines.value, input.pos);
         let start = std::mem::replace(&mut end, input.pos);
         if sections.reads(code) {
             let value = ascii_value(code, &scan.word(&lines.value));

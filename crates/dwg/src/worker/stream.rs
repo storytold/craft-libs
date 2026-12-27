@@ -35,11 +35,11 @@ const TICK: Duration = Duration::from_millis(50);
 /// What the worker does, for its errors.
 const DOING: &str = "reading this file";
 
-/// Reads the DWG in `source`, from its start, and writes its ASCII DXF to `out` as it is made. The
-/// DXF is the one [`super::decode`] returns, but neither this process nor the worker holds it, so a
-/// drawing whose DXF is larger than the memory can take is still read: write it to a file, and read
-/// that with `craft_dxf::parts::PartReader`. The worker still holds the DWG and acadrust's drawing
-/// of it. Returns the notes on what the read left out.
+/// Reads the DWG in `source` from its start and always writes ASCII DXF to `out`. It has no binary
+/// fallback, so [`super::decode`] can return binary DXF at a byte limit where this fails.
+/// Neither process holds the whole DXF. Write it to a file to read it with
+/// `craft_dxf::parts::PartReader`. The worker still holds the DWG and acadrust's drawing of it.
+/// Returns the notes on what the read left out.
 ///
 /// `watch` is told how far the read is, at least every 50 milliseconds while a worker runs. When it
 /// answers [`ControlFlow::Break`] the worker is stopped and the result is [`StreamError::Canceled`].
@@ -97,7 +97,7 @@ pub fn decode_to<S: Read + Seek + Send>(
                 log::warn!("DWG worker: can't start a thread for its pipes: {e}");
                 StreamError::Failed(format!("the DWG worker could not start ({e}); nothing else is affected"))
             })?;
-        let mut run = Run::new(watch);
+        let mut run = Run::new(watch, TIMEOUT);
         let notes = relay(&arrived, unread, Sizes { dwg: size, max_dxf: limits.max_dxf_bytes }, out, &mut run)?;
         // The worker exits once it has sent its last frame, and with an error if that went wrong.
         loop {
@@ -122,13 +122,14 @@ fn stopped() -> StreamError {
 struct Run<W> {
     watch: W,
     began: Instant,
+    limit: Duration,
     read: u16,
     written: u64,
 }
 
 impl<W: FnMut(StreamProgress) -> ControlFlow<()>> Run<W> {
-    fn new(watch: W) -> Self {
-        Self { watch, began: Instant::now(), read: 0, written: 0 }
+    fn new(watch: W, limit: Duration) -> Self {
+        Self { watch, began: Instant::now(), limit, read: 0, written: 0 }
     }
 
     /// Asks `watch`, and whether the worker has run for too long.
@@ -137,7 +138,7 @@ impl<W: FnMut(StreamProgress) -> ControlFlow<()>> Run<W> {
         if (self.watch)(progress).is_break() {
             return Err(StreamError::Canceled);
         }
-        if self.began.elapsed() > TIMEOUT {
+        if self.began.elapsed() >= self.limit {
             return Err(StreamError::Failed(format!("{DOING} took too long, so the DWG worker was stopped; nothing else is affected")));
         }
         Ok(())
@@ -221,7 +222,7 @@ fn read_array<const N: usize>(from: &mut impl Read) -> Option<[u8; N]> {
 fn read_frame(from: &mut impl Read) -> Option<Frame> {
     let [kind] = read_array(from)?;
     match kind {
-        PROGRESS => Some(Frame::Progress(u16::from_le_bytes(read_array(from)?))),
+        PROGRESS => Some(u16::from_le_bytes(read_array(from)?)).filter(|value| *value <= 1000).map(Frame::Progress),
         DATA => {
             let n = usize::try_from(u32::from_le_bytes(read_array(from)?)).ok().filter(|n| *n <= MAX_FRAME)?;
             let mut data = vec![0; n];
@@ -242,7 +243,7 @@ fn read_frame(from: &mut impl Read) -> Option<Frame> {
                 }
                 notes.push(String::from_utf8_lossy(&note).into_owned());
             }
-            Some(Frame::Done(notes))
+            from.read_exact(&mut [0]).is_err_and(|e| e.kind() == std::io::ErrorKind::UnexpectedEof).then_some(Frame::Done(notes))
         }
         FAILED => {
             let mut why = Vec::new();
@@ -275,7 +276,7 @@ fn relay(
             return Err(StreamError::Io(e));
         }
         match frame {
-            Ok(Frame::Progress(thousandths)) => run.read = run.read.max(thousandths.min(1000)),
+            Ok(Frame::Progress(thousandths)) => run.read = run.read.max(thousandths),
             Ok(Frame::Data(data)) => {
                 run.written = run.written.saturating_add(data.len() as u64);
                 if run.written > sizes.max_dxf {
@@ -283,6 +284,7 @@ fn relay(
                 }
                 out.write_all(&data)?;
             }
+            Ok(Frame::Done(_)) if run.written == 0 => return Err(stopped()),
             Ok(Frame::Done(notes)) => {
                 out.flush()?;
                 return Ok(notes);
@@ -416,10 +418,12 @@ impl<O: Write> Write for DataFrames<'_, O> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
+    use std::io::{Cursor, ErrorKind};
 
-    use super::super::tests::OnlyWorker;
-    use super::super::{allow_in_process, decode, use_worker};
+    #[cfg(unix)]
+    use super::super::tests::thread_refusal;
+    use super::super::tests::{OnlyWorker, SharedOutput};
+    use super::super::{allow_in_process, decode, serve as serve_request, use_worker};
     use super::*;
     use crate::{Limits, dxf_to_dwg};
 
@@ -427,34 +431,23 @@ mod tests {
         dxf_to_dwg(b"  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n  0\nEOF\n").unwrap()
     }
 
-    /// Bytes that can be shared with the worker's side, which keeps its output.
-    #[derive(Clone, Default)]
-    struct Shared(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for Shared {
-        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(b);
-            Ok(b.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     /// The worker's reply to `dwg`.
     fn reply(limits: StreamLimits, dwg: &[u8]) -> Vec<u8> {
-        let output = Shared::default();
         let request = [request(limits), dwg.to_vec()].concat();
-        assert!(asked(&request));
-        assert_eq!(serve(request, output.clone()), 0);
-        output.0.lock().unwrap().clone()
+        serve_reply(&request)
+    }
+
+    fn serve_reply(request: &[u8]) -> Vec<u8> {
+        let output = SharedOutput::default();
+        assert_eq!(serve_request(request, output.clone()), 0);
+        output.bytes()
     }
 
     /// The frames of `reply`, as the calling process gets them.
     fn relayed(
         mut reply: &[u8],
         max_dxf: u64,
-        out: &mut Vec<u8>,
+        out: &mut impl Write,
         watch: impl FnMut(StreamProgress) -> ControlFlow<()>,
     ) -> Result<Vec<String>, StreamError> {
         let (frames, arrived) = std::sync::mpsc::channel();
@@ -462,7 +455,7 @@ mod tests {
             frames.send(frame).unwrap();
         }
         drop(frames);
-        relay(&arrived, &Mutex::new(None), Sizes { dwg: 1, max_dxf }, out, &mut Run::new(watch))
+        relay(&arrived, &Mutex::new(None), Sizes { dwg: 1, max_dxf }, out, &mut Run::new(watch, TIMEOUT))
     }
 
     fn go_on(_: StreamProgress) -> ControlFlow<()> {
@@ -521,10 +514,61 @@ mod tests {
         for n in 0..whole.len() {
             assert!(relayed(&whole[..n], 2, &mut Vec::new(), go_on).is_err(), "cut at {n}");
         }
+        let trailing = [&whole[..], b"x"].concat();
+        let empty_data = [&[DATA, 0, 0, 0, 0][..], &done(&[])].concat();
+        for bad in [done(&[]), empty_data, trailing] {
+            let err = relayed(&bad, 2, &mut Vec::new(), go_on).unwrap_err();
+            assert_eq!(err.to_string(), stopped().to_string());
+        }
+        assert_eq!(read_frame(&mut &[PROGRESS, 0xe8, 3][..]), Some(Frame::Progress(1000)));
+        assert_eq!(read_frame(&mut &[PROGRESS, 0xe9, 3][..]), None);
         assert_eq!(read_frame(&mut &[DATA, 0xff, 0xff, 0xff, 0xff][..]), None, "a frame longer than any the worker sends");
         assert_eq!(read_frame(&mut &[DONE, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff][..]), None, "a note longer than all may be");
         // What a worker of another version answers.
         assert_eq!(read_frame(&mut &b"\x01no"[..]), Some(Frame::Failed("no".to_string())));
+    }
+
+    #[test]
+    fn a_stream_request_with_a_short_header_is_refused() {
+        let header = request(StreamLimits::default());
+        for end in 2..HEADER {
+            let reply = serve_reply(&header[..end]);
+            assert!(matches!(read_frame(&mut reply.as_slice()), Some(Frame::Failed(why)) if why.contains("request it can't read")));
+        }
+    }
+
+    #[test]
+    fn a_read_past_its_deadline_fails() {
+        let error = Run::new(go_on, Duration::ZERO).check().unwrap_err();
+        assert!(matches!(error, StreamError::Failed(why) if why.contains("took too long")));
+    }
+
+    #[test]
+    fn a_callers_writer_error_keeps_its_kind() {
+        struct FailingWriter {
+            write_fails: bool,
+        }
+        impl Write for FailingWriter {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                if self.write_fails { Err(ErrorKind::PermissionDenied.into()) } else { Ok(bytes.len()) }
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(ErrorKind::BrokenPipe.into())
+            }
+        }
+
+        let _only = OnlyWorker::new();
+        allow_in_process();
+        let dwg = dwg();
+        let limits = StreamLimits::default();
+        let reply = reply(limits, &dwg);
+        for (write_fails, kind) in [(true, ErrorKind::PermissionDenied), (false, ErrorKind::BrokenPipe)] {
+            let mut out = FailingWriter { write_fails };
+            for result in [relayed(&reply, limits.max_dxf_bytes, &mut out, go_on), decode_to(Cursor::new(&dwg), limits, &mut out, go_on)] {
+                assert!(matches!(&result, Err(StreamError::Io(e)) if e.kind() == kind), "{result:?}");
+            }
+        }
     }
 
     #[test]
@@ -563,10 +607,13 @@ mod tests {
         assert_eq!(read(), std::io::ErrorKind::UnexpectedEof);
         #[cfg(unix)]
         {
-            use_worker("sh".into(), vec!["-c".into(), "cat > /dev/null; printf '\\000\\000\\000\\000\\000'".into()]);
+            use_worker("sh".into(), vec!["-c".into(), SHELL_REPLY.into()]);
             assert_eq!(read(), std::io::ErrorKind::UnexpectedEof);
         }
     }
+
+    #[cfg(unix)]
+    const SHELL_REPLY: &str = "cat > /dev/null; printf '\\002\\002\\000\\000\\000hi\\000\\000\\000\\000\\000'";
 
     /// A whole reply counts only when the worker then exits without an error, as for `decode`.
     #[cfg(unix)]
@@ -574,13 +621,67 @@ mod tests {
     fn a_worker_that_exits_with_an_error_has_failed() {
         let _only = OnlyWorker::new();
         let read = |exit: &str| {
-            let script = format!("cat > /dev/null; printf '\\002\\002\\000\\000\\000hi\\000\\000\\000\\000\\000'; exit {exit}");
+            let script = format!("{SHELL_REPLY}; exit {exit}");
             use_worker("sh".into(), vec!["-c".into(), script.into()]);
             let mut out = Vec::new();
             decode_to(Cursor::new(b"AC1032"), StreamLimits::default(), &mut out, go_on).map(|notes| (out, notes))
         };
         assert_eq!(read("0").unwrap(), (b"hi".to_vec(), Vec::new()));
         assert!(matches!(read("3"), Err(StreamError::Failed(why)) if why.contains("the DWG worker stopped")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refusing_either_pipe_thread_stops_the_worker() {
+        let _only = OnlyWorker::new();
+        use_worker("sh".into(), vec!["-c".into(), "exec sleep 120".into()]);
+        for allowed in [0, 1] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                thread_refusal::after(allowed);
+                // More than a pipe holds, so the writer can block if it starts.
+                let source = Cursor::new(vec![0; 1 << 20]);
+                let result = decode_to(source, StreamLimits::default(), &mut Vec::new(), go_on);
+                let _ = tx.send(result);
+            });
+            let result = rx.recv_timeout(Duration::from_secs(60)).expect("the worker was not stopped");
+            assert!(
+                matches!(&result, Err(StreamError::Failed(why)) if why.contains("could not start (thread refused by the test)")),
+                "{allowed} threads allowed: {result:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_can_be_canceled_after_the_reply_while_the_worker_is_alive() {
+        use std::cell::Cell;
+
+        struct FlushSignal<'a>(&'a Cell<bool>);
+        impl Write for FlushSignal<'_> {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.0.set(true);
+                Ok(())
+            }
+        }
+
+        let _only = OnlyWorker::new();
+        let script = format!("{SHELL_REPLY}; exec 1>&-; exec sleep 120");
+        use_worker("sh".into(), vec!["-c".into(), script.into()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let flushed = Cell::new(false);
+            let result = decode_to(Cursor::new(b"AC1032"), StreamLimits::default(), &mut FlushSignal(&flushed), |_| {
+                if flushed.get() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+            });
+            let _ = tx.send(result);
+        });
+        let result = rx.recv_timeout(Duration::from_secs(60)).expect("the worker was not stopped");
+        assert!(matches!(result, Err(StreamError::Canceled)), "{result:?}");
     }
 
     /// A worker that never answers is stopped when the read is canceled, when the source fails, and

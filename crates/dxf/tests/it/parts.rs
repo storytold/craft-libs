@@ -177,6 +177,20 @@ fn a_damaged_code_line_does_not_change_utf8_text() {
 }
 
 #[test]
+fn ascii_group_codes_keep_their_scan_decoding_on_the_second_read() {
+    let tail = b"\nSECTION\n2\nENTITIES\n0\nTEXT\n1\n\x95\xc7\n0\nENDSEC\n0\nEOF\n";
+    // Windows-1252 supplies the first space before the declaration. The other
+    // space is UTF-8 even though values in this file come from Shift-JIS.
+    for (opening, body) in [(&b"0\xa0"[..], &b"0"[..]), (&b"0"[..], "0\u{3000}".as_bytes())] {
+        let file = [opening, b"\nSECTION\n2\nHEADER\n9\n$DWGCODEPAGE\n3\nANSI_932\n0\nENDSEC\n", body, tail].concat();
+        let (parts, damaged) = parts(&file, smallest()).unwrap();
+        assert_eq!(damaged, None);
+        let value = parts.iter().flat_map(Part::tags).find(|tag| tag.code == 1).and_then(Tag::str_ref);
+        assert_eq!(value, Some("壁"));
+    }
+}
+
+#[test]
 fn the_limits_are_for_one_part_and_not_for_the_file() {
     let mut text = "0\nSECTION\n2\nENTITIES\n".to_string();
     text.push_str(&"0\nLINE\n8\nwalls\n".repeat(50));

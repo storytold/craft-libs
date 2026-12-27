@@ -98,11 +98,8 @@ fn in_process_allowed() -> bool {
 
 /// Serve one request and return the exit code if this process was started as a worker.
 pub fn serve_if_asked() -> Option<i32> {
-    (std::env::args_os().nth(1)? == WORKER_ARG).then(|| match read_request(std::io::stdin().lock(), MAX_REQUEST) {
-        // Not locked here: the reader of the DWG reports progress from threads of its own.
-        Ok(request) if stream::asked(&request) => stream::serve(request, std::io::stdout()),
-        request => answer(request, std::io::stdout().lock()),
-    })
+    // Leave stdout unlocked for progress reports from the DWG reader's threads.
+    (std::env::args_os().nth(1)? == WORKER_ARG).then(|| serve(std::io::stdin().lock(), std::io::stdout()))
 }
 
 /// [`super::dwg_to_dxf_noted`] in the worker. With no worker configured this is refused unless
@@ -462,16 +459,37 @@ fn read_request(input: impl Read, max: u64) -> Result<Vec<u8>, String> {
     Ok(request)
 }
 
-/// Reply to a request, or say why it couldn't be read. The exit code is 0 unless the reply couldn't
-/// be sent.
-fn answer(request: Result<Vec<u8>, String>, mut output: impl Write) -> i32 {
-    let reply = request.and_then(|request| handle(&request));
-    i32::from(write_reply(&mut output, reply).is_err())
+/// Serves one request. The exit code is 0 unless the reply couldn't be sent.
+fn serve(input: impl Read, mut output: impl Write + Send + 'static) -> i32 {
+    match read_request(input, MAX_REQUEST) {
+        Ok(request) if stream::asked(&request) => stream::serve(request, output),
+        request => i32::from(write_reply(&mut output, request.and_then(|request| handle(&request))).is_err()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Collects a reply from a worker that owns its writer.
+    #[derive(Clone, Default)]
+    pub(super) struct SharedOutput(std::sync::Arc<Mutex<Vec<u8>>>);
+
+    impl SharedOutput {
+        pub(super) fn bytes(&self) -> Vec<u8> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl Write for SharedOutput {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(b)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
 
     /// Lets a test refuse the threads that [`start_thread`] starts for this thread after the first
     /// few.
@@ -494,7 +512,7 @@ mod tests {
 
         /// Refuses this thread's starts after the first `allowed`.
         #[cfg(unix)]
-        pub(super) fn after(allowed: usize) {
+        pub(in super::super) fn after(allowed: usize) {
             ALLOWED.set(Some(allowed));
         }
     }
@@ -708,8 +726,9 @@ mod tests {
     fn serving_reports_a_decode_failure_as_a_reply() {
         let mut request = self::request(DECODE, LimitOptions::fixed(Limits::DEFAULT), "");
         request.extend(b"AC1032 not really a drawing");
-        let mut out = Vec::new();
-        assert_eq!(answer(read_request(&request[..], MAX_REQUEST), &mut out), 0);
-        assert!(matches!(parse_reply(out.clone()), Some(Err(_))), "{out:?}");
+        let out = SharedOutput::default();
+        assert_eq!(serve(&request[..], out.clone()), 0);
+        let reply = out.bytes();
+        assert!(matches!(parse_reply(reply.clone()), Some(Err(_))), "{reply:?}");
     }
 }
