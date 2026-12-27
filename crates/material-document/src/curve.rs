@@ -19,6 +19,12 @@ impl Default for Curve {
 }
 
 impl Curve {
+    /// Points sorted by position (call after editing). Points at the same position keep their order.
+    pub fn sort(&mut self) {
+        // Adding 0.0 turns -0.0 into 0.0, which `total_cmp` puts after it
+        self.points.sort_by(|a, b| (a.x + 0.0).total_cmp(&(b.x + 0.0)));
+    }
+
     pub fn eval(&self, x: f32) -> f32 {
         self.eval_from(x, &mut 0)
     }
