@@ -784,8 +784,8 @@ fn user_field_decls(props: &[craft_wordmodel::CustomProp]) -> String {
 
 /// The sections of a flow: each one's setup and the top-level blocks it holds. A paragraph that
 /// carries a section's properties ends it; the document's last section follows the last such
-/// paragraph (and is left out when nothing follows it, unless it is the only one).
-fn flow_sections(blocks: &[FBlock], last: &SectionProps) -> Vec<(SectionProps, std::ops::Range<usize>)> {
+/// paragraph. A blank final page needs a paragraph to carry its master page.
+fn flow_sections(blocks: &mut Vec<FBlock>, last: &SectionProps) -> Vec<(SectionProps, std::ops::Range<usize>)> {
     let mut out = Vec::new();
     let mut from = 0;
     for (i, b) in blocks.iter().enumerate() {
@@ -795,6 +795,10 @@ fn flow_sections(blocks: &[FBlock], last: &SectionProps) -> Vec<(SectionProps, s
             out.push(((**s).clone(), from..i + 1));
             from = i + 1;
         }
+    }
+    // An empty continuous section can just mark the end of columns.
+    if from == blocks.len() && from > 0 && matches!(last.start, SectionStart::NextPage | SectionStart::EvenPage | SectionStart::OddPage) {
+        blocks.push(FBlock::Para(model::Para::default()));
     }
     if from < blocks.len() || out.is_empty() {
         out.push((last.clone(), from..blocks.len()));
@@ -1151,7 +1155,8 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     w.forms_allowed = true;
     w.ranged = model::ranged_anchors(&flow.blocks);
     let mut body = String::new();
-    let sections = flow_sections(&flow.blocks, &doc.last_section);
+    let mut flow = flow;
+    let sections = flow_sections(&mut flow.blocks, &doc.last_section);
     // One master page per section that starts a page; the first one is "Standard".
     let mut pages: Vec<(String, SectionProps)> = Vec::new();
     // The columns of the page in force: a continuous section with others is a `text:section`.
