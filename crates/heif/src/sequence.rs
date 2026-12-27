@@ -82,6 +82,10 @@ fn sample_entries(stsd: &[u8]) -> impl Iterator<Item = BoxHeader<'_>> {
     BoxIter::new(stsd.get(8..).unwrap_or_default()).map_while(Result::ok).take(declared)
 }
 
+fn is_hevc(entry: &BoxHeader<'_>) -> bool {
+    entry.is(b"hvc1") || entry.is(b"hev1")
+}
+
 /// A track of HEVC pictures.
 struct Track<'a> {
     /// Quarter turns counter-clockwise, as `irot` has them, from the track's matrix.
@@ -102,7 +106,7 @@ impl<'a> Track<'a> {
         let samples = child(&child(&media, b"minf")?, b"stbl")?;
         let entries = child(&samples, b"stsd")?.payload;
         let first = sample_entries(entries).next()?;
-        (first.is(b"hvc1") || first.is(b"hev1")).then_some(())?;
+        is_hevc(&first).then_some(())?;
         Some(Track { turns: child(track, b"tkhd").map_or(0, |b| quarter_turns(b.payload)), samples, entries })
     }
 
@@ -149,8 +153,9 @@ impl<'a> Track<'a> {
                 }
             }
         };
-        let start = match entry(self.table(b"stco"), 8, 4, chunk) {
-            Some(at) => u64::from(be32(at, 0)?),
+        // A file has one of the two; `stco` counts when it has both.
+        let start = match child(&self.samples, b"stco") {
+            Some(offsets) => u64::from(be32(entry(offsets.payload, 8, 4, chunk)?, 0)?),
             None => u64::from_be_bytes(*entry(self.table(b"co64"), 8, 8, chunk)?.first_chunk()?),
         };
         // The samples before it in its chunk. Their sizes are in the file unless they are all the same.
@@ -168,7 +173,7 @@ impl<'a> Track<'a> {
         let (start, len, description) = self.first_picture().ok_or_else(bad)?;
         let start = usize::try_from(start).map_err(|_| bad())?;
         let data = file.get(start..start.checked_add(len as usize).ok_or_else(bad)?).ok_or_else(bad)?;
-        let sample_entry = sample_entries(self.entries).nth(description).ok_or_else(bad)?;
+        let sample_entry = sample_entries(self.entries).nth(description).filter(is_hevc).ok_or_else(bad)?;
         let (width, height) = be16(sample_entry.payload, 24).zip(be16(sample_entry.payload, 26)).ok_or_else(bad)?;
         let boxes = || BoxIter::new(sample_entry.payload.get(VISUAL_ENTRY..).unwrap_or_default()).map_while(Result::ok);
 

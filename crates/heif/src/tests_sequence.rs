@@ -101,6 +101,46 @@ fn a_damaged_sequence_is_an_error_not_a_panic() {
         assert!(decode(&fewer, &options).is_err(), "{}", String::from_utf8_lossy(table));
         assert!(probe(&fewer).is_err(), "{}", String::from_utf8_lossy(table));
     }
+    // Chunk offsets that end too early, with a `co64` that holds all of them: the file has two
+    // answers, and the first is damaged.
+    let inserted = |file: &[u8], parents: &[&[u8; 4]], at: usize, added: &[u8]| {
+        let mut b = file.to_vec();
+        b.splice(at..at, added.iter().copied());
+        for kind in parents {
+            let size = b.windows(4).position(|w| w == *kind).unwrap() - 4;
+            let grown = u32::from_be_bytes(b[size..size + 4].try_into().unwrap()) + added.len() as u32;
+            b[size..size + 4].copy_from_slice(&grown.to_be_bytes());
+        }
+        b
+    };
+    let parents = [b"moov", b"trak", b"mdia", b"minf", b"stbl"];
+    let offsets = fifth.windows(4).position(|w| w == b"stco").unwrap() - 4;
+    let chunks = 3;
+    let mut wide = [&(16 + 8 * chunks as u32).to_be_bytes()[..], b"co64\0\0\0\0", &(chunks as u32).to_be_bytes()].concat();
+    for chunk in fifth[offsets + 16..][..4 * chunks].chunks(4) {
+        wide.extend([&[0; 4], chunk].concat());
+    }
+    let mut both = inserted(&fifth, &parents, offsets, &wide);
+    assert!(decode(&both, &options).is_ok());
+    let count = both.windows(4).position(|w| w == b"stco").unwrap() + 8;
+    both[count + 3] = 2;
+    assert!(matches!(decode(&both, &options), Err(Error::Malformed(_))));
+    both[count - 8..count - 4].copy_from_slice(b"free");
+    assert!(decode(&both, &options).is_ok(), "co64 alone");
+    // The picture's own sample entry is of another kind than the first, whatever boxes it holds.
+    let first = fifth.windows(4).position(|w| w == b"hvc1").unwrap() - 4;
+    let len = u32::from_be_bytes(fifth[first..first + 4].try_into().unwrap()) as usize;
+    let mut second = fifth[first..first + len].to_vec();
+    let described = |second: &[u8]| {
+        let mut b = inserted(&fifth, &[&parents[..], &[b"stsd"]].concat(), first + len, second);
+        b[first - 1] = 2; // sample entries
+        let runs = b.windows(4).position(|w| w == b"stsc").unwrap() + 12;
+        b[runs + 12 + 11] = 2; // the second run of chunks
+        b
+    };
+    assert!(decode(&described(&second), &options).is_ok());
+    second[4..8].copy_from_slice(b"avc1");
+    assert!(matches!(decode(&described(&second), &options), Err(Error::Malformed(_))));
     // Tables that claim far more samples than they hold, all of one size.
     let at = bytes.windows(4).position(|w| w == b"stsz").unwrap() + 8;
     let runs = bytes.windows(4).position(|w| w == b"stsc").unwrap() + 16;
