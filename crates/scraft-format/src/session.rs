@@ -343,6 +343,29 @@ impl AutoName {
     }
 }
 
+/// Decode only the optional archive separately. A damaged receipt cannot prevent
+/// playback or erase a valid sibling. Invalid JSON still fails the whole read.
+fn read_originals<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<std::collections::BTreeMap<SourceId, crate::OriginalAudio>, D::Error> {
+    use serde::Deserialize as _;
+    use serde_json::value::RawValue;
+    use std::collections::BTreeMap;
+
+    let raw = Box::<RawValue>::deserialize(deserializer)?;
+    let Ok(records) = serde_json::from_str::<BTreeMap<String, &RawValue>>(raw.get()) else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(records
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let id = key.parse::<u64>().ok()?;
+            if id.to_string() != key {
+                return None;
+            }
+            Some((SourceId(id), serde_json::from_str(value.get()).ok()?))
+        })
+        .collect())
+}
+
 /// The document.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Session {
@@ -361,7 +384,7 @@ pub struct Session {
     pub sources: Vec<Source>,
     /// Optional native archival copies. Older readers may discard this metadata
     /// on save without affecting playback, as with source digests.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[serde(default, deserialize_with = "read_originals", skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub originals: std::collections::BTreeMap<SourceId, crate::OriginalAudio>,
     /// Movies referenced by Video track clips.
     #[serde(default)]

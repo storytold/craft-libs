@@ -230,6 +230,21 @@ mod tests {
         let saved = Session::from_json(&session.to_json().unwrap()).unwrap();
         assert_eq!(saved.originals, session.originals);
         assert_eq!(saved.format_version, Session::from_json(&legacy).unwrap().format_version);
+        // A damaged optional record must not take another original or the song with it.
+        let mut damaged = serde_json::from_str::<serde_json::Value>(&session.to_json().unwrap()).unwrap();
+        damaged["originals"]["2"] = serde_json::json!({"blake3": [0]});
+        let recovered = Session::from_json(&damaged.to_string()).unwrap();
+        assert_eq!(recovered.originals, saved.originals);
+        assert_eq!(recovered.sources, saved.sources);
+        for invalid in [serde_json::json!({"1": {"bytes": "unknown"}}), serde_json::json!(false)] {
+            damaged["originals"] = invalid;
+            let recovered = Session::from_json(&damaged.to_string()).unwrap();
+            assert!(recovered.originals.is_empty());
+            assert_eq!(recovered.sources, saved.sources);
+        }
+        damaged["sources"] = serde_json::json!(false);
+        assert!(Session::from_json(&damaged.to_string()).is_err());
+
         let (bytes, fresh) = write_bundle(&session, DEFAULT_BUNDLE_LIMITS).unwrap();
         assert!(fresh.originals.is_empty());
         let (text, files) = read_bundle(&bytes, DEFAULT_BUNDLE_LIMITS).unwrap();
