@@ -9,6 +9,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The buttons of a dialog keep their size when a message appears in the footer. After a refused Apply in the
   preferences window, OK, Cancel and Apply were not painted and took no clicks.
 
+### craft-mesh-ops: the check before MikkTSpace takes less exact arithmetic
+
+- `Mesh::compute_tangents` and `compute_tangents_split` check each triangle before MikkTSpace gets it. That check computes
+  the exact UV gradients only where rounding could change a direction. An ordinary triangle takes one exact sum there
+  instead of eight. The tangents are the same.
+
+### craft-mesh-ops: best-effort extrusion, and shapes without tangents
+
+- `outline::extrude_best_effort` and `outline::extrude_surfaces_best_effort` build a mesh from outlines that
+  `outline::extrude` rejects: contours that cross, touch or repeat points, and bevels too wide for the outline, such as
+  those of small text. `triangulate::triangulate_best_effort` does the same for one polygon. Where the strict functions
+  succeed, the result is the same. The limits on points, contours and output size and the checks for finite values still
+  apply. Past the work limit, caps become fans of triangles instead of an error.
+- `outline::group_contours_best_effort` groups overlapping contours by the first point of each, and groups many
+  overlapping contours that take `outline::group_largest_contours` past the work limit.
+- `primitives::try_shape_with` takes `primitives::ShapeOptions`: `without_tangents` skips the tangents, which take most of
+  the time of a shape, and `allow_degenerate` accepts sizes of 0 and a torus tube as wide as its radius or wider.
+
 ### craft-atomic: opening a lock file never waits
 
 - On Unix, a named pipe in place of a lock file no longer holds up the app. craft-artcraft-account waited for one when it
