@@ -9,14 +9,14 @@
 /// `None` for a file a PDF reader could show differently from a decoder: other than 8-bit Huffman baseline,
 /// extended or progressive, other than grey or YCbCr, not of `size`, or without a Huffman table it uses (Motion
 /// JPEG frames leave them out; see [`with_avi1_default_huffman`](crate::with_avi1_default_huffman)); also for one of
-/// more than `most` bytes.
+/// more than `most` bytes, one without a scan, and one with bytes to spare in a segment that is kept.
 pub fn plain_jpeg(bytes: &[u8], size: (u32, u32), most: usize) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(bytes.len().min(most));
     out.extend_from_slice(bytes.get(..2).filter(|b| *b == [0xff, 0xd8])?);
     let (mut at, mut jfif, mut adobe, mut frame) = (2usize, false, None, None);
     // The Huffman tables defined so far, by class (0 for DC, 1 for AC) and number as in the file.
     let mut tables = std::collections::BTreeSet::new();
-    let mut progressive = false;
+    let (mut progressive, mut scanned) = (false, false);
     loop {
         if *bytes.get(at)? != 0xff {
             return None;
@@ -44,7 +44,9 @@ pub fn plain_jpeg(bytes: &[u8], size: (u32, u32), most: usize) -> Option<Vec<u8>
             }
             0xee if body.starts_with(b"Adobe") => {
                 let transform = *body.get(11)?;
-                adobe = Some(transform);
+                if adobe.replace(transform).is_some_and(|before| before != transform) {
+                    return None;
+                }
                 // Version 100 and no flags, then how the colours are stored.
                 out.extend_from_slice(b"\xff\xee\0\x0eAdobe\0\x64\0\0\0\0");
                 out.push(transform);
@@ -52,9 +54,10 @@ pub fn plain_jpeg(bytes: &[u8], size: (u32, u32), most: usize) -> Option<Vec<u8>
             0xe0..=0xef | 0xfe => {}
             0xc0..=0xc2 => {
                 let &[8, h1, h0, w1, w0, n, ref parts @ ..] = body else { return None };
-                let ids: Vec<u8> = parts.as_chunks::<3>().0.iter().map(|[id, _, _]| *id).collect();
+                let (parts, spare) = parts.as_chunks::<3>();
+                let ids: Vec<u8> = parts.iter().map(|[id, _, _]| *id).collect();
                 let same = (u32::from(u16::from_be_bytes([w1, w0])), u32::from(u16::from_be_bytes([h1, h0]))) == size;
-                if frame.is_some() || !same || ids.len() != usize::from(n) {
+                if frame.is_some() || !same || !spare.is_empty() || ids.len() != usize::from(n) {
                     return None;
                 }
                 frame = Some(ids);
@@ -68,10 +71,21 @@ pub fn plain_jpeg(bytes: &[u8], size: (u32, u32), most: usize) -> Option<Vec<u8>
                     rest = values.get(counts.iter().map(|n| usize::from(*n)).sum()..)?;
                     tables.insert(id);
                 }
+                if !rest.is_empty() {
+                    return None;
+                }
                 out.extend_from_slice(segment);
             }
-            // Quantisation tables and the restart interval.
-            0xdb | 0xdd => out.extend_from_slice(segment),
+            0xdb => {
+                // Each quantisation table: its precision and number, and 64 values of one or two bytes.
+                let mut rest = body;
+                while let Some((&id, values)) = rest.split_first() {
+                    rest = values.get(if id >> 4 == 0 { 64 } else { 128 }..)?;
+                }
+                out.extend_from_slice(segment);
+            }
+            // The restart interval.
+            0xdd if body.len() == 2 => out.extend_from_slice(segment),
             0xda => {
                 let (&n, scan) = body.split_first()?;
                 let (parts, rest) = scan.split_at_checked(2 * usize::from(n))?;
@@ -80,7 +94,8 @@ pub fn plain_jpeg(bytes: &[u8], size: (u32, u32), most: usize) -> Option<Vec<u8>
                 let dc = !progressive || (first == 0 && bits >> 4 == 0);
                 let ac = !progressive || last > 0;
                 let known = |[_, t]: &[u8; 2]| (!dc || tables.contains(&(t >> 4))) && (!ac || tables.contains(&(0x10 | (t & 0xf))));
-                if !parts.as_chunks::<2>().0.iter().all(known) {
+                let ids = frame.as_ref()?;
+                if n == 0 || !parts.as_chunks::<2>().0.iter().all(|part| ids.contains(&part[0]) && known(part)) {
                     return None;
                 }
                 out.extend_from_slice(segment);
@@ -92,6 +107,7 @@ pub fn plain_jpeg(bytes: &[u8], size: (u32, u32), most: usize) -> Option<Vec<u8>
                 }
                 out.extend_from_slice(data.get(..next)?);
                 at += next;
+                scanned = true;
             }
             _ => return None,
         }
@@ -104,7 +120,7 @@ pub fn plain_jpeg(bytes: &[u8], size: (u32, u32), most: usize) -> Option<Vec<u8>
         (ids @ [_, _, _], None) => ids == [1, 2, 3] || (jfif && ids != b"RGB"),
         _ => false,
     };
-    (plain && out.len() <= most).then_some(out)
+    (plain && scanned && out.len() <= most).then_some(out)
 }
 
 #[cfg(test)]
@@ -194,6 +210,44 @@ mod tests {
         let frame = with_segment(&without_segments(&fixture("testorig.jpg"), 0xc4), 0xe0, b"AVI1\0\0\0\0\0\0\0\0\0\0");
         assert!(plain(&frame).is_none());
         assert!(plain(&with_avi1_default_huffman(&frame)).is_some(), "a frame that brings its tables");
+    }
+
+    /// Decoders go by the first Adobe header, a PDF reader may go by the last.
+    #[test]
+    fn adobe_headers_that_disagree_are_refused() {
+        let file = fixture("testorig.jpg");
+        let adobe = |file: &[u8], transform: u8| with_segment(file, 0xee, &[&b"Adobe\0\x64\0\0\0\0"[..], &[transform]].concat());
+        assert!(plain(&adobe(&adobe(&file, 1), 0)).is_none());
+        assert!(plain(&adobe(&adobe(&file, 1), 1)).is_some());
+    }
+
+    /// Decoders pass over bytes after what a segment defines, so they could carry anything into the output.
+    #[test]
+    fn segments_with_bytes_to_spare_are_refused() {
+        let file = fixture("testorig.jpg");
+        assert!(plain(&with_segment(&file, 0xdd, &[0, 0])).is_some());
+        assert!(plain(&with_segment(&file, 0xdd, b"\0\0SECRET")).is_none());
+        for marker in [0xdb, 0xc4, 0xc0] {
+            let at = file.windows(2).position(|w| w == [0xff, marker]).unwrap() + 2;
+            let len = usize::from(u16::from_be_bytes([file[at], file[at + 1]]));
+            let longer = u16::try_from(len + 2).unwrap().to_be_bytes();
+            let spare = [&file[..at], &longer, &file[at + 2..at + len], b"NO", &file[at + len..]].concat();
+            assert!(plain(&spare).is_none(), "{marker:x}");
+        }
+    }
+
+    #[test]
+    fn a_file_without_a_scan_of_its_frame_is_refused() {
+        let file = fixture("testorig.jpg");
+        let scan = file.windows(2).position(|w| w == [0xff, 0xda]).unwrap();
+        assert!(plain(&[&file[..scan], &[0xff, 0xd9]].concat()).is_none(), "no scan");
+        let mut other = file.clone();
+        other[scan + 5] = 9;
+        assert!(plain(&other).is_none(), "a scan of a component the frame lacks");
+        let start = file.windows(2).position(|w| w == [0xff, 0xc0]).unwrap();
+        let end = start + 2 + usize::from(u16::from_be_bytes([file[start + 2], file[start + 3]]));
+        let late = [&file[..start], &file[end..file.len() - 2], &file[start..end], &[0xff, 0xd9]].concat();
+        assert!(plain(&late).is_none(), "a scan before the frame");
     }
 
     #[test]
