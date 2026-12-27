@@ -50,6 +50,10 @@ pub(super) struct Drag {
     /// past the click time starts its drag within slop, and a release that jumps far with no move never leaves it,
     /// so a drawn frame or a Straighten line that never leaves it is no drag the user meant.
     pub left_slop: bool,
+    /// The release itself started this drag, and its DragStart step already consumed the release point
+    /// (a resize, move or turn) or the last move (a draw or line): the deferred Release must not step
+    /// it again to the older last move from before the release.
+    pub started_at_release: bool,
 }
 
 impl Drag {

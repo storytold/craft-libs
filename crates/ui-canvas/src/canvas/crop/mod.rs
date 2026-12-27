@@ -465,6 +465,7 @@ impl CropOverlay<'_> {
             changed: false,
             pointer: origin,
             left_slop: false,
+            started_at_release: false,
         })
     }
 
@@ -493,7 +494,9 @@ impl CropOverlay<'_> {
             // A frame with no extent on screen declares no parts, which would end the press with the edit still open: it
             // is remembered (the release cancels the edit) but not proposed. A drawn frame whose press has not left
             // slop yet is not proposed either: a slow press that drifts a point or two draws nothing.
-            if !degenerate(&screen_corners(&view, &next)) && (drag.left_slop || !matches!(drag.kind, Kind::Draw { .. })) {
+            // Only into the gesture this drag opened: a step in the release pass of a drag whose gesture the
+            // host cancelled mid-drag must not open a fresh edit over the host's crop.
+            if !degenerate(&screen_corners(&view, &next)) && (drag.left_slop || !matches!(drag.kind, Kind::Draw { .. })) && cx.gesture().is_some() {
                 cx.propose(next);
                 if let Some(moved) = gesture::followed(drag, self.auto_center, &next) {
                     self.report.view = Some(moved);
@@ -538,8 +541,10 @@ impl CropOverlay<'_> {
             // A drawn frame within slop was remembered but never proposed; if moves batched into the release pass
             // took the press past slop and back to the stepped endpoint, no final step proposed it either, and a
             // commit with no proposal commits the frame at the press. Publish the validated candidate first; a
-            // proposal equal to the last one reports nothing again.
-            if matches!(drag.kind, Kind::Draw { .. }) {
+            // proposal equal to the last one reports nothing again. Only into the gesture this drag opened: if
+            // the host replaced the bound crop mid-drag, that gesture was cancelled while the press stayed, and
+            // proposing now would open a fresh edit over the host's crop (the commit below then does nothing).
+            if matches!(drag.kind, Kind::Draw { .. }) && cx.gesture().is_some() {
                 cx.propose(drag.last);
             }
             cx.commit();
@@ -860,6 +865,7 @@ impl Component for CropOverlay<'_> {
                         } else {
                             press.last_move().unwrap_or(if start.handed { pos } else { start.origin })
                         };
+                        drag.started_at_release = press.started_at_release();
                         self.step(cx, &space, &mut drag, at, press.moved(), mods);
                         live.drag = Some(drag);
                     }
@@ -889,8 +895,12 @@ impl Component for CropOverlay<'_> {
                         // Judged by where the drag moved, not where the button came up: moves batched into the
                         // release pass count, and a release that jumps far with no move before it does not turn a
                         // within-slop drag into a drawn frame. Those batched moves got no Drag step, so step the
-                        // pending frame to the last move first; the release position itself never steps it.
-                        if let Some(at) = press.last_move().filter(|at| *at != drag.pointer) {
+                        // pending frame to the last move first; the release position itself never steps it. A
+                        // drag the release itself started already consumed its step at DragStart, so its older
+                        // last move from before the release is not replayed over it.
+                        if !drag.started_at_release
+                            && let Some(at) = press.last_move().filter(|at| *at != drag.pointer)
+                        {
                             self.step(cx, &space, &mut drag, at, press.moved(), mods);
                         }
                         drag.left_slop |= press.moved() > cx.style.slop.max(DRAG_SLOP);

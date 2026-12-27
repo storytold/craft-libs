@@ -783,6 +783,21 @@ impl<T> Open<T> {
         }
     }
 
+    /// The pass ended at `pos`: a passing press waits at the pass's end, unless the button already came
+    /// up, when it waits where it came up and a later move in the pass counts for nothing.
+    fn note_pass_end(&mut self, pos: Pos2) {
+        if let Some(at) = &mut self.passing {
+            *at = self.released_at.map_or(pos, |(up, _)| up);
+        }
+    }
+
+    /// Where a `DragStart` reported in a pass ending at `pos` points: once the button is up, where it
+    /// came up, even when a move after it took the pass position on without the button. How the drag
+    /// started does not matter: a start still owed at the release reports the release point either way.
+    fn drag_start_pos(&self, pos: Pos2) -> Pos2 {
+        self.released_at.map_or(pos, |(at, _)| at)
+    }
+
     /// A release now is a click.
     fn clicks(&self) -> bool {
         !self.dragging && !self.abandoned && !self.left && self.passing.is_none() && self.sense.contains(Sense::CLICK)
@@ -1084,15 +1099,13 @@ impl<T: Copy> PressMachine<T> {
         if open.silent {
             return quiet;
         }
-        if let Some(at) = &mut open.passing {
-            *at = pos;
-        }
+        open.note_pass_end(pos);
         open.note_drag_start(pos);
         let phase = if !open.reported {
             PressPhase::Down { start: open.start }
         } else if open.dragging && !open.drag_reported {
             open.drag_reported = true;
-            PressPhase::DragStart { start: open.start, pos }
+            PressPhase::DragStart { start: open.start, pos: open.drag_start_pos(pos) }
         } else if open.dragging {
             PressPhase::Drag { start: open.start, pos, delta: input.delta }
         } else {
@@ -1585,6 +1598,44 @@ mod tests {
         assert!(
             matches!(handed.phase, Some(PressPhase::DragStart { .. })) && handed.started_at_release,
             "the release started the passed drag: {handed:?}"
+        );
+
+        // A move after the release in the same pass is the pointer going on without the button: the
+        // release-started DragStart still reports where the button came up, not where the pointer went next.
+        let mut machine = PressMachine::new();
+        pass(&mut machine, &[press(0.0, 1.0)], sense);
+        let start = pass(&mut machine, &[up(far), moved(2.0)], sense);
+        assert!(
+            matches!(start.phase, Some(PressPhase::DragStart { pos, .. }) if pos == pos2(far, 0.0)) && start.started_at_release,
+            "the DragStart reports the release point: {start:?}"
+        );
+        let mut machine = PressMachine::new();
+        passing_pass(&mut machine, &[press(0.0, 1.0)]);
+        assert!(passing_pass(&mut machine, &[up(far), moved(2.0)]).passes.is_some());
+        let handed = machine.hand_over(2, Sense::DRAG).expect("the shape below takes the drag");
+        assert!(
+            matches!(handed.phase, Some(PressPhase::DragStart { pos, .. }) if pos == pos2(far, 0.0)) && handed.started_at_release,
+            "the handed-over DragStart reports the release point: {handed:?}"
+        );
+
+        // The same move after the release counts for nothing when a move started the drag and its
+        // DragStart is still owed, or when a passing press is handed over: both report where the
+        // button came up, and neither is marked started at the release.
+        let mut machine = PressMachine::new();
+        machine.step(PassInput::new(&[press(0.0, 1.0), moved(far)], SLOP, pos2(far, 0.0), true), |_, _| Some(PressPick::new(1u8, sense)));
+        let start = pass(&mut machine, &[up(far), moved(2.0)], sense);
+        assert!(
+            matches!(start.phase, Some(PressPhase::DragStart { pos, .. }) if pos == pos2(far, 0.0)) && !start.started_at_release,
+            "an owed move-started DragStart reports the release point: {start:?}"
+        );
+        assert_eq!(start.last_move, Some(pos2(far, 0.0)), "the move after the release is not the last move: {start:?}");
+        let mut machine = PressMachine::new();
+        passing_pass(&mut machine, &[press(0.0, 1.0)]);
+        assert!(passing_pass(&mut machine, &[moved(far), up(far), moved(2.0)]).passes.is_some());
+        let handed = machine.hand_over(2, Sense::DRAG).expect("the shape below takes the drag");
+        assert!(
+            matches!(handed.phase, Some(PressPhase::DragStart { pos, .. }) if pos == pos2(far, 0.0)) && !handed.started_at_release,
+            "a handed-over move-started DragStart reports the release point: {handed:?}"
         );
     }
 

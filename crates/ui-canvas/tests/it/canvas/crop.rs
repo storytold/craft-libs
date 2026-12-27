@@ -1070,6 +1070,57 @@ fn a_quick_release_far_with_no_move_resizes_moves_and_turns_to_the_release_point
     assert!(rig.crop().angle.abs() > 1.0, "the frame turns to the release: {:?}", rig.crop());
 }
 
+// A quick press that moved within slop, then released far, starts its drag at the release: the deferred
+// Release must not step it back to that older within-slop move.
+#[trial]
+fn a_release_started_drag_does_not_step_back_to_the_move_before_the_release() {
+    let mut rig = Rig::upright();
+    let corner = rig.at(300.0, 220.0);
+    rig.press(corner);
+    rig.move_to(corner + Vec2::new(2.0, 2.0));
+    rig.release(corner + Vec2::new(60.0, 40.0));
+    assert!(
+        rig.rect().width() > RECT.width() + 40.0 && rig.rect().height() > RECT.height() + 25.0,
+        "the corner ends at the release, not the older move: {:?}",
+        rig.rect()
+    );
+    assert!(rig.events().contains(&"commit"), "and it commits: {:?}", rig.events());
+}
+
+// The host replacing the bound crop mid-draw cancels the edit (HostChanged) while the press stays: the
+// release must not publish the retained drawn frame into a fresh edit over the host's new crop.
+#[trial]
+fn a_draw_the_host_replaced_mid_drag_commits_nothing_on_release() {
+    let mut setup = Setup::new();
+    setup.hidden = true;
+    let mut rig = Rig::new(CropBox::upright(RECT), setup);
+    let at = rig.at(150.0, 100.0);
+    rig.press(at);
+    let end = at + Vec2::new(80.0, 60.0);
+    rig.move_to(end);
+    let host = CropBox::upright(Rect::new(20.0, 20.0, 120.0, 90.0));
+    *rig.crop.borrow_mut() = host;
+    rig.frame(Vec::new());
+    rig.release(end);
+    assert_eq!(rig.crop(), host, "the host's crop stands: {:?}", rig.crop());
+    assert!(rig.events().contains(&"cancel"), "the edit was cancelled: {:?}", rig.events());
+    assert!(!rig.events().contains(&"commit"), "and nothing commits after it: {:?}", rig.events());
+
+    // The same, with a final move batched into the release pass: its step must not open the fresh edit either.
+    let mut setup = Setup::new();
+    setup.hidden = true;
+    let mut rig = Rig::new(CropBox::upright(RECT), setup);
+    rig.press(at);
+    rig.move_to(end);
+    *rig.crop.borrow_mut() = host;
+    rig.frame(Vec::new());
+    let past = end + Vec2::new(10.0, 10.0);
+    rig.frame(vec![pointer::moved(past), pointer::release(past)]);
+    rig.frame(Vec::new());
+    assert_eq!(rig.crop(), host, "the host's crop stands after a release-pass move: {:?}", rig.crop());
+    assert!(!rig.events().contains(&"commit"), "and nothing commits: {:?}", rig.events());
+}
+
 // A step batched into the release pass ends the drag in that pass: the pass that commits reports no drag
 // running, so the tool that stores the flag does not withhold its pending-crop keys after the release.
 #[trial]
