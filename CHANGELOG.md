@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-material-document: a shared model for procedural materials
+
+- New crate with the packages, graphs, nodes, connections, exposed inputs and typed parameters of a procedural material,
+  moved from MaterialCraft with its tests. It reads no files and evaluates no graphs.
+
 ### craft-cdr: fonts by script, gradient midpoints and bitmap crops
 
 - In text of version 16 and later, Hebrew and Arabic letters take the font and size that the style names for

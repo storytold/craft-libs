@@ -404,6 +404,10 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   annotations: container, bit-level primitives, schema, tessellations and the product tree as
   placed, coloured triangle meshes and a model tree. Bounded on hostile input. From PdfCraft;
   rendering stays in the app.
+- [`craft-material-document`](crates/material-document/README.md): the document model of a procedural
+  material: packages, graphs, nodes, connections, exposed inputs and typed parameters, with
+  cycle-checked editing, output size rules and serde support. It reads no files and evaluates no
+  graphs. From MaterialCraft.
 - [`craft-material-source`](crates/material-source/src/lib.rs): a read-only client for the ambientCG
   catalog of CC0 materials: bounded search, exact-ID lookup, previews and texture archive downloads,
   with each request and redirect limited to the provider's HTTPS endpoints. The HTTPS client is behind
