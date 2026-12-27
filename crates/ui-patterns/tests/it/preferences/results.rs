@@ -3,13 +3,14 @@
 
 use super::suggestions::{key, listing, search};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Props as _, Role, Show as _};
+use craft_ui::contract::{Bind, Props as _, Role, Scroll, Show as _, ShowContainer as _, scrolled_down_around};
+use craft_ui::layout_components::Stack;
 use craft_ui::patterns::preferences::{
     PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, RowSpec,
     SUGGESTIONS_MOST, SettingSpec, setting_row,
 };
 use craft_ui::runtime::frame::take_output;
-use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::testing::{Fixture, is_measuring, pointer, trial};
 use craft_ui_test_kit::windows::Windows;
 use egui::{Key, Modifiers, Rect, Shape, Ui, vec2};
 use std::cell::{Cell, RefCell};
@@ -282,35 +283,108 @@ fn resizing_the_window_later_does_not_scroll_back_to_the_row() {
     assert!(!in_view, "the window's new size does not scroll back");
 }
 
-/// A resize alone that hides the highlighted row scrolls back to it. A scroll away from the row in the pass that
-/// resizes the window, smaller or larger, stays.
+/// When the user scrolls away from the highlighted row, beside the pass that resizes the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Scrolls {
+    Never,
+    InThatPass,
+    InTheNextPass,
+}
+
+/// Shows the setting `Grid 30` of `page` in a system window `from` points high, resizes it to `to` and scrolls away from
+/// the row as `scrolls` says. Gives whether the window scrolled to the row at first, whether the resize hid it, and
+/// whether it is in view in the end.
+fn resized(model: &mut impl PreferencesDraft, page: &str, (from, to): (f32, f32), scrolls: Scrolls) -> (bool, bool, bool) {
+    let windows = Windows::new();
+    let mut state = PreferencesState::default();
+    state.pick_result(page, "Grid 30");
+    let mut frame = |height: f32, events: Vec<egui::Event>| {
+        let room = Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, height));
+        windows.child_info(egui::ViewportInfo { inner_rect: Some(room), ..egui::ViewportInfo::default() });
+        let out = windows.frame(Vec::new(), events, |ui| {
+            let _ = PreferencesWindow::new(Bind::bound(&mut state)).size(vec2(600.0, 400.0)).show(ui, model);
+        });
+        out.texts.iter().flat_map(|(_, texts)| texts).any(|text| text.text == "Grid 30" && text.visible_bounds.is_positive())
+    };
+    for _ in 0..40 {
+        frame(from, Vec::new());
+    }
+    let first = frame(from, vec![egui::Event::PointerMoved(egui::pos2(300.0, 150.0))]);
+    let scroll = |now: bool| if now { vec![pointer::trackpad(4000.0)] } else { Vec::new() };
+    let hidden = !frame(to, scroll(scrolls == Scrolls::InThatPass));
+    frame(to, scroll(scrolls == Scrolls::InTheNextPass));
+    let mut last = false;
+    for _ in 0..20 {
+        last = frame(to, Vec::new());
+    }
+    (first, hidden, last)
+}
+
+/// A resize alone that hides the highlighted row scrolls back to it. A scroll away from the row stays, in the pass that
+/// resizes the window, smaller or larger, and in the pass after it.
 #[trial]
-fn a_scroll_in_the_pass_that_resizes_the_window_stays() {
-    for (from, to, scrolls) in [(500.0, 300.0, false), (500.0, 300.0, true), (300.0, 320.0, true)] {
-        let windows = Windows::new();
-        let mut model = Model::default();
-        let mut state = PreferencesState::default();
-        state.pick_result("guides", "Grid 30");
-        let mut frame = |height: f32, events: Vec<egui::Event>| {
-            let room = Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, height));
-            windows.child_info(egui::ViewportInfo { inner_rect: Some(room), ..egui::ViewportInfo::default() });
-            let out = windows.frame(Vec::new(), events, |ui| {
-                let _ = PreferencesWindow::new(Bind::bound(&mut state)).size(vec2(600.0, 400.0)).show(ui, &mut model);
-            });
-            out.texts.iter().flat_map(|(_, texts)| texts).any(|text| text.text == "Grid 30" && text.visible_bounds.is_positive())
-        };
-        let mut in_view = false;
-        for _ in 0..40 {
-            in_view = frame(from, Vec::new());
-        }
-        assert!(in_view, "{from} to {to}: the window scrolled to the row");
-        frame(from, vec![egui::Event::PointerMoved(egui::pos2(300.0, 150.0))]);
-        let events = if scrolls { vec![pointer::trackpad(4000.0)] } else { Vec::new() };
-        assert!(!frame(to, events), "{from} to {to}, scrolls {scrolls}: the pass hides the row");
-        for _ in 0..20 {
-            in_view = frame(to, Vec::new());
-        }
-        assert_eq!(in_view, !scrolls, "{from} to {to}, scrolls {scrolls}: only a resize alone scrolls back");
+fn a_scroll_beside_a_resize_of_the_window_stays() {
+    for (sizes, scrolls) in [
+        ((500.0, 300.0), Scrolls::Never),
+        ((500.0, 300.0), Scrolls::InThatPass),
+        ((300.0, 320.0), Scrolls::InThatPass),
+        ((500.0, 300.0), Scrolls::InTheNextPass),
+    ] {
+        let seen = resized(&mut Model::default(), "guides", sizes, scrolls);
+        assert_eq!(seen, (true, true, scrolls == Scrolls::Never), "{sizes:?}, scrolls {scrolls:?}: only a resize alone scrolls back");
+    }
+}
+
+/// A page the host draws, whose settings are in a scroll area of their own that fills the window's height.
+#[derive(Default)]
+struct OwnScrollArea {
+    /// How far down that area is scrolled.
+    down: f32,
+}
+
+impl PreferencesModel for OwnScrollArea {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        vec![PageSpec::custom("presets", "Presets").settings(GRIDS.iter().map(|label| SettingSpec::new(label, label, None)).collect())]
+    }
+    fn set(&mut self, _: &str, _: PrefValue) {}
+    fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn custom_page(&mut self, ui: &mut Ui, _: &str) -> bool {
+        let height = ui.ctx().content_rect().height() - 180.0;
+        Stack::new().scroll(Scroll::vertical()).room_height(height).show(ui, |ui, _| {
+            if !is_measuring(ui.ctx()) {
+                self.down = scrolled_down_around(ui).expect("the area scrolls");
+            }
+            for label in GRIDS {
+                setting_row(ui, label, |ui| {
+                    Checkbox::new(Bind::given(true)).label(label).show(ui);
+                });
+            }
+        });
+        false
+    }
+    fn reset_page(&mut self, _: &str) {}
+}
+
+impl PreferencesDraft for OwnScrollArea {
+    fn differs(&self) -> bool {
+        false
+    }
+    fn apply(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn cancel(&mut self) {}
+}
+
+/// The same for a row in a scroll area inside the page: the page itself does not move.
+#[trial]
+fn a_scroll_of_an_area_inside_the_page_beside_a_resize_stays() {
+    for scrolls in [Scrolls::Never, Scrolls::InThatPass, Scrolls::InTheNextPass] {
+        let mut model = OwnScrollArea::default();
+        let seen = resized(&mut model, "presets", (500.0, 300.0), scrolls);
+        assert_eq!(seen, (true, true, scrolls == Scrolls::Never), "scrolls {scrolls:?}: only a resize alone scrolls back");
+        assert_eq!(model.down > 1.0, scrolls == Scrolls::Never, "scrolls {scrolls:?}: the scroll moved the area itself: {}", model.down);
     }
 }
 

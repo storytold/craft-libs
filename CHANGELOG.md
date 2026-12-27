@@ -16,6 +16,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `PreferencesState::pick_result` scrolls to the setting's row also when a new window is larger in its first passes than
   the size it then takes. The whole page fitted at first, and it stayed at its top. Apps change nothing.
+- `craft_ui::contract::scrolled_down_around` gives how far down the innermost scrolling body around a `Ui` is scrolled.
 
 ### craft-ui-patterns: a slow preferences window still scrolls to the setting it opens at
 

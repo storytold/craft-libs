@@ -6,7 +6,7 @@ use super::window::PreferencesState;
 use super::words::PreferencesWords;
 use crate::contract::overlay::{OverlayFit, ViewportShare};
 use crate::contract::{ActivateOn, Animate as _, Bind, BodyCx, CollectionEvent, Lazy, LeadOnOpen, LeastWidth, Politeness, SelectMode};
-use crate::contract::{Props as _, Show as _, ShowCollection as _, ShowContainer as _, announce};
+use crate::contract::{Props as _, Show as _, ShowCollection as _, ShowContainer as _, announce, scrolled_down_around};
 use crate::display::{TargetMark, Text};
 use crate::list::{List, ListRow};
 use crate::popover::Popover;
@@ -154,15 +154,34 @@ pub fn setting_row<R>(ui: &mut Ui, key: &str, draw: impl FnOnce(&mut Ui) -> R) -
     show_marked(ui, mark.0.as_ref(), key, draw)
 }
 
+/// How far the content around the highlighted row is scrolled. Each top is below the top of its view, so it is negative
+/// once the content is scrolled.
+#[derive(Clone, Copy, Debug, Default)]
+struct Scrolled {
+    /// The top of the page.
+    page: f32,
+    /// The top of the content of the innermost scroll area around the row: the page's own, or one a custom page has.
+    area: f32,
+}
+
+impl Scrolled {
+    /// Whether the content moved from here to `now` toward the edge the row left its view through: the bottom edge when
+    /// the row is `below` the view, else the top one. The scroll to the row moves the content the other way.
+    fn left_row(self, now: Scrolled, below: bool) -> bool {
+        [now.page - self.page, now.area - self.area].iter().any(|moved| if below { *moved > 0.5 } else { *moved < -0.5 })
+    }
+}
+
 /// Where the highlighted row was in the window's last pass, to tell a resize that hides it from a scroll.
 #[derive(Clone, Debug, Default)]
 struct RowSeen {
-    /// The window's size and `page_top` in that pass, when it showed the row.
-    shown: Option<(Vec2, f32)>,
-    /// How far the page's top is below the top of its view: negative once the page is scrolled.
+    /// The window's size and the scroll in that pass, when it showed the row.
+    shown: Option<(Vec2, Scrolled)>,
+    /// How far the page's top is below the top of its view in this pass.
     page_top: f32,
-    /// A resize hid the row, and the next pass scrolls to it again.
-    hidden: bool,
+    /// A resize hid the row at this scroll, below its view or above it: the next pass scrolls to the row again, unless
+    /// the user scrolls away in it.
+    hidden: Option<(Scrolled, bool)>,
 }
 
 impl RowSeen {
@@ -190,9 +209,17 @@ pub(super) fn show_marked<R>(ui: &mut Ui, mark: Option<&Mark>, key: &str, draw: 
     let real = is_real(ui);
     let window = ui.ctx().content_rect().size();
     let slot = RowSeen::slot(ui);
-    let hidden = real && with_session(ui.ctx(), slot, |seen: &mut RowSeen| std::mem::take(&mut seen.hidden)) && !mark.reveal;
+    let area = -scrolled_down_around(ui).unwrap_or(0.0);
+    let (scrolled, again) = if real {
+        with_session(ui.ctx(), slot, |seen: &mut RowSeen| {
+            let now = Scrolled { page: seen.page_top, area };
+            (now, seen.hidden.take().is_some_and(|(was, below)| !was.left_row(now, below)))
+        })
+    } else {
+        (Scrolled::default(), false)
+    };
     // A contract scroll body ignores `scroll_to_rect`; a reveal mark at the row's top makes it glide there.
-    Lazy::new(("result", key), 0.0).reveal(mark.reveal || hidden).mark(ui);
+    Lazy::new(("result", key), 0.0).reveal(mark.reveal || again).mark(ui);
     let top = ui.cursor().min.y;
     let drawn = draw(ui);
     if !real {
@@ -202,19 +229,13 @@ pub(super) fn show_marked<R>(ui: &mut Ui, mark: Option<&Mark>, key: &str, draw: 
     let rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=bottom).intersect(ui.clip_rect());
     // A new system window can be larger in its first passes than the size it then takes. The scroll of those passes ends
     // where the larger window shows the row, so the next pass asks for it again when a resize hides the row. A row the
-    // user scrolled away stays there, also when the window changes its size in the same pass: the page then moved toward
-    // the edge the row left through. The scroll to the row moves the page the other way.
+    // user scrolled away stays there, also when the window changes its size in the same pass or in the one before.
     let below = top >= ui.clip_rect().bottom();
     let hides = with_session(ui.ctx(), slot, |seen: &mut RowSeen| {
-        let before = std::mem::replace(&mut seen.shown, rect.is_positive().then_some((window, seen.page_top)));
-        seen.hidden = !mark.reveal
-            && !rect.is_positive()
-            && before.is_some_and(|(size, page_top)| {
-                let moved = seen.page_top - page_top;
-                let scrolled_away = if below { moved > 0.5 } else { moved < -0.5 };
-                size != window && !scrolled_away
-            });
-        seen.hidden
+        let before = std::mem::replace(&mut seen.shown, rect.is_positive().then_some((window, scrolled)));
+        let hides = !mark.reveal && !rect.is_positive() && before.is_some_and(|(size, was)| size != window && !was.left_row(scrolled, below));
+        seen.hidden = hides.then_some((scrolled, below));
+        hides
     });
     if hides {
         crate::runtime::frame::request_repaint(ui.ctx());
