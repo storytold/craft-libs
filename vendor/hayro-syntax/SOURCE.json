@@ -162,9 +162,9 @@
     },
     {
       "path": "src/filter/jpx.rs",
-      "source_sha256": "c9f068629c9cbe79af6793c3c125df4631ca1455691cb1335b44ff43cb1b4056",
+      "source_sha256": "f0a2b01c692c086d30a26562d7548f9e837af166be737d2c543de7c886a45f82",
       "source_git_blob": "74efd8b31e2b2935ff2bbceda2c1ffd36ea9c20d",
-      "sha256": "91cea4a3c58fc0aaa06cd82fa0ed3ebdf836e147a57d1a13dfdef7eaa7f789d8"
+      "sha256": "96956aceb0e55e6972b1cb49ef8bd2fab174bdcc5fdfd30fc561fd2d9dfc7500"
     },
     {
       "path": "src/filter/lzw_flate.rs",
