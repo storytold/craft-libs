@@ -260,3 +260,14 @@ fn a_supersampled_hairline_in_a_soft_mask_matches_one_on_the_page() {
         assert!(masked.abs_diff(on_page) <= 16, "{kind} mask: {masked}, page: {on_page}");
     }
 }
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_slanted_image_keeps_hard_edges() {
+    let image = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    let options = Options { hard_edges: true, ..Default::default() };
+    let content = "q 80 -8 8 80 6 14 cm /I Do Q";
+    let drawn = render_with(100, 100, content, "/XObject << /I 5 0 R >>", &[(image, "\0")], options, 0).unwrap();
+    assert!(drawn.contains(&0), "the image is drawn");
+    assert!(drawn.iter().all(|v| [0, 255].contains(v)), "a pixel is covered in part");
+}
