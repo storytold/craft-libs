@@ -671,6 +671,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
   `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
 
+### craft-text: style options without include checks
+
+- `TextStyleOptions::unchecked` shows the rows without include checks: every field shows its value and takes input, and
+  an edit alone includes its attribute (photocraft#29166).
+  Emptying the kerning there sets Metrics, and a missing language is a dash.
+
 ### craft-text: the Paragraph fields show their names
 
 - Resting the pointer on the icon or the value of the indent and space fields of `ParagraphControls` shows the field's
@@ -797,12 +803,6 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   a conjunct (क्ष), a half form, a reph or a consonant with a nukta. An app that writes new text in such a font can use
   that glyph instead of drawing the letters apart. The app supplies the font's ToUnicode entries and ranges.
 - Moved from PdfCraft's text editing (pdfcraft#2509, pdfcraft#10910).
-
-### craft-text: style options without include checks
-
-- `TextStyleOptions::unchecked` shows the rows without include checks: every field shows its value and takes input, and
-  an edit alone includes its attribute (photocraft#29166).
-  Emptying the kerning there sets Metrics, and a missing language is a blank field.
 
 ### craft-draw: Space moves the anchor during a Convert Point drag
 
