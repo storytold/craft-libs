@@ -10,13 +10,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
   `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
 
-### craft-draw: the shape gear serves the Ellipse tool
-
-- `BoxConstraintsPopover::kind` words the gear for its tool: for `ShapeKind::Ellipse` the Square radio reads "Circle
-  (draw diameter or radius)" and stores the same constraint.
-- `BoxConstraintsPopover::path_options` leads the popover with the path Thickness and Color;
-  `BoxConstraintsOutput::path_options` and `pick_color` report their edits. Without it the popover is unchanged.
-
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 
 - An option that `decorate` gives a `ListRow::depth` stands one indent step past the level above it. The first nested
@@ -160,6 +153,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   after Save is pressed in the chooser, and before the app takes the answer, is asked about too.
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
+
+### craft-draw: the shape gear serves the Ellipse tool
+
+- `BoxConstraintsPopover::kind` words the gear for its tool: for `ShapeKind::Ellipse` the Square radio reads "Circle
+  (draw diameter or radius)" and stores the same constraint.
+- `BoxConstraintsPopover::path_options` leads the popover with the path Thickness and Color;
+  `BoxConstraintsOutput::path_options` and `pick_color` report their edits. Without it the popover is unchanged.
 
 ### craft-ui-contract: a painted pointer keeps the white parts of its icon
 
