@@ -281,6 +281,12 @@ craft-artcraft-account = { workspace = true, optional = true }
 craft-artcraft-ui = { workspace = true, optional = true }
 craft-haptics = { workspace = true, optional = true }
 craft-barcode = { workspace = true, optional = true }
+craft-cpio = { workspace = true, optional = true }
+craft-iso9660 = { workspace = true, optional = true }
+craft-libvirt-xml = { workspace = true, optional = true }
+craft-ovf = { workspace = true, optional = true }
+craft-vbox = { workspace = true, optional = true }
+craft-vmx = { workspace = true, optional = true }
 craft-http-server = { workspace = true, optional = true }
 craft-qmp = { workspace = true, optional = true }
 craft-vt100 = { workspace = true, optional = true }
@@ -475,6 +481,8 @@ control = ["dep:craft-control"]
 control-agents = ["control", "craft-control/agents"]
 
 control-protocol = ["dep:craft-control-protocol"]
+
+cpio = ["dep:craft-cpio"]
 
 crop-geom = ["dep:craft-crop-geom"]
 
@@ -729,6 +737,8 @@ ipc = ["dep:craft-ipc"]
 
 ipp = ["dep:craft-ipp"]
 
+iso9660 = ["dep:craft-iso9660"]
+
 java-class = ["dep:craft-java-class"]
 
 jmap = ["dep:craft-jmap"]
@@ -756,6 +766,8 @@ kra = ["dep:craft-kra"]
 latex = ["dep:craft-latex"]
 
 layers = ["dep:craft-layers"]
+
+libvirt-xml = ["dep:craft-libvirt-xml"]
 
 lottie = ["dep:craft-lottie"]
 
@@ -852,6 +864,8 @@ opc-test-support = ["opc", "craft-opc/test-support"]
 openpgp = ["dep:craft-openpgp"]
 
 ora = ["dep:craft-ora"]
+
+ovf = ["dep:craft-ovf"]
 
 pages = ["dep:craft-pages", "keymap", "text"]
 
@@ -1124,6 +1138,8 @@ update-oci_migration = ["update", "craft-update/oci_migration"]
 
 usd = ["dep:craft-usd"]
 
+vbox = ["dep:craft-vbox"]
+
 vcard = ["dep:craft-vcard"]
 
 vectorcraft-format = ["dep:craft-vectorcraft-format"]
@@ -1174,6 +1190,8 @@ video-vp8-encode = ["video", "craft-video/vp8-encode"]
 video-vp9 = ["video", "craft-video/vp9"]
 video-vp9-decode = ["video", "craft-video/vp9-decode"]
 video-vp9-encode = ["video", "craft-video/vp9-encode"]
+
+vmx = ["dep:craft-vmx"]
 
 vt100 = ["dep:craft-vt100"]
 
