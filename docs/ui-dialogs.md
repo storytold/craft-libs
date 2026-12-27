@@ -44,7 +44,7 @@ Other settings:
 | `Dialog::prompt` | A prompt: centred, content capped, fixed in place, not remembered. |
 | `modeless` | A tool window: no modal layer and no backdrop. |
 | `viewport` | Shows the dialog in its own OS window, with the layer as the fallback where windows are unavailable. |
-| `resizable` | Edge grips resize it; the size is saved with `remember`. |
+| `resizable` | A `Dialog::new` has grips on its sides and bottom and a least size of 240x120 by default. `resizable(true)` puts grips on every edge, drops that default least size and saves the size with `remember`; `resizable(false)` keeps the size its content gives. |
 | `remember` | Saves placement and size under a `SaveKey`. |
 | `initial_focus` | What takes focus when it opens (`runtime::focus::Initial`). |
 | `backdrop` | What is drawn behind a modal dialog (`runtime::overlay::Backdrop`). |
@@ -77,7 +77,7 @@ A dialog on the host is a `StackDialog`: the app builds the value, `open`s it, a
 
 Rules of the host:
 
-- One modal at a time: the newest open dialog takes the input. `open_child` opens a dialog over its parent; it closes with the parent.
+- One modal at a time: the newest open dialog takes the input. `open_child` opens a dialog over its parent; it closes with the parent. Over a parent in an OS window of its own (`viewport`), it shows in that window.
 - One open dialog per type and `StackDialog::instance`. Opening a second one cancels the first and drops its untaken result. `open_unless_open` refuses while one is open.
 - A result stays until it is taken or a dialog of the same type and instance opens.
 - `enqueue` queues a startup modal by `StartupStage` (recovery, first-launch offer, warning, update). Each opens when no modal dialog is open, one at a time; a modeless dialog stays open beside it.

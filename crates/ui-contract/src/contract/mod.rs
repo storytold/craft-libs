@@ -70,16 +70,16 @@ pub use collection::{
     ActivateOn, BarZoom, CollectionEvent, CollectionProps, CollectionResponse, ColumnAlign, ColumnEvent, ColumnKind, ColumnLayout, ColumnRemove,
     ColumnRequest, ColumnSort, ColumnSpec, ContextMenuRequest, DragPayload, DragPicture, DragScope, DragSelection, DropAt, DropKind, DropPayload,
     DropPlace, EdgePress, HeaderMenuRequest, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, Line, ListDrag, OpenChange, PendingDrop, Rename,
-    ReorderMove, ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, ShownRow, SpaceAction, ToggleColumn, ToggleEdit,
+    RenameTab, ReorderMove, ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, ShownRow, SpaceAction, ToggleColumn, ToggleEdit,
 };
 #[doc(hidden)]
 pub use container::InBar;
 #[doc(hidden)]
 pub use container::InMenu;
 pub use container::{
-    BandFill, Bracket, Collapse, ContainerProps, ContentAlign, DragBand, EndRegion, FooterPlace, FooterRegion, Gap, HeaderEdge, HeaderParts,
-    HeaderRegion, HeaderRoom, LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges, PaneEdge,
-    PastEnd, PressKeepsFocus, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope,
+    BandFill, Bracket, Collapse, ContainerProps, ContentAlign, DragBand, EndRegion, EnterConfirms, FooterPlace, FooterRegion, Gap, HeaderEdge,
+    HeaderParts, HeaderRegion, HeaderRoom, LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges,
+    PaneEdge, PastEnd, PressKeepsFocus, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope,
     WrapWidth,
 };
 pub use craft_tracked::{PlainData, Revision, Tracked};
@@ -589,11 +589,37 @@ pub trait Component: Meta + Sized {
         cx.activation().is_some()
     }
 
+    /// Whether an activation while `part` is the focused part (`None` for the component's own focus) flips something
+    /// back and forth, as a check, a disclosure or a popup does: a held Enter or Space then activates at its press, and
+    /// its auto-repeats activate nothing. The default is a component that shows a `bool`, with the focus on the
+    /// component itself. A bound toggle command and the popup of the focused part (`PartBuilder::toggles`) flip
+    /// whatever this returns.
+    fn flips_on_activation(&self, cx: &Cx<'_, Self>, part: Option<PartRef>) -> bool {
+        part.is_none() && steps::shows_two_states(cx)
+    }
+
     /// Content only; surface, state fill and focus ring are painted by the pipeline.
     fn paint(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>) {}
 
     /// Content above the body or items.
     fn paint_over(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>) {}
+
+    /// The rect inside the component its own tooltip hangs from, or its field's when it shows that one, in the
+    /// component's layer; `None`, the default, hangs it from the whole rect. A component that draws its content at one
+    /// edge of a wider hit area returns the part the content stands in (an icon button at the end of a caption row).
+    /// The hit area stays the whole rect, and the tooltips of parts hang from the parts. An anchor the clip hides whole
+    /// is not used.
+    fn tooltip_anchor(&self, _cx: &Cx<'_, Self>) -> Option<Rect> {
+        None
+    }
+
+    /// Whether what a click on `part` opens and closes is open now, for a part whose node says
+    /// `SubNode::expands_by_click`; `None` when the click no longer opens and closes anything. The node said `shown`,
+    /// which the default gives back, and the app can have changed it since. An Expand of an open part, or a Collapse of
+    /// a closed one, then clicks nothing. The pipeline asks before `update`, for such a request only.
+    fn part_expanded(&self, _part: craft_behavior::PartRef, shown: bool) -> Option<bool> {
+        Some(shown)
+    }
 
     /// Value, range, relations, sub-nodes and custom actions beyond role, label and flags.
     fn access(&self, _access: &mut Access, _cx: &Cx<'_, Self>) {}
@@ -761,6 +787,19 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         self.item_layout(source, room.x, cx)
     }
 
+    /// `layout` made `bar` narrower and no higher, for rows that lie beside the scroll bar while it shows: a grid whose
+    /// tiles fill the width answers it, so the bar covers no tile. `None`, the default, leaves the bar over the end of
+    /// the rows. The items step asks for it when the rows run past the view or the bar zooms them, at most twice a pass.
+    fn layout_beside_bar(&self, _layout: &Self::ItemLayout, _bar: f32) -> Option<Self::ItemLayout> {
+        None
+    }
+
+    /// Told which layout the rows use once `layout_beside_bar` gave one: that layout, also where its rows then fit and no
+    /// scroll bar shows, or the one across the full width where the rows fit at that width. Without this call the rows
+    /// use the layout `item_layout_in_room` gave. A collection that keeps its layout for `parts` keeps this one in its
+    /// place.
+    fn layout_settled(&self, _layout: &Self::ItemLayout) {}
+
     /// Whether the layout sizes its items from their own measure: the items step measures every item at its ideal
     /// size and hands the largest to `item_layout_in_room` and `ideal_width`. The measure is kept while the items' inputs
     /// hold (the rows stamp or the source's revision, the item count, the room, the env and `dress_inputs`).
@@ -856,6 +895,14 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// Whether the item `key` may be renamed; a rename request on another item does nothing.
     fn can_rename(&self, _key: &Self::Key) -> bool {
         true
+    }
+
+    /// What Tab and Shift+Tab in an open rename do at the item `key`: they commit, select the next item to stop at and go
+    /// on there. In a collection whose selection is a pick beside the current item
+    /// ([`picks_beside_current`](CollectionProps::picks_beside_current)), they move the current item and keep the picks.
+    /// `None`, the default, keeps the selection and opens the field of the next renamable item.
+    fn rename_tab(&self, _key: &Self::Key) -> Option<RenameTab> {
+        None
     }
 
     /// Whether the section `key` may use the collection's rename lifecycle, while remaining outside selection.

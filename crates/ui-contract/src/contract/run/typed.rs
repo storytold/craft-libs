@@ -261,6 +261,10 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
         self.hooks.fills_width(self.comp.get_ref())
     }
 
+    fn takes_given_width(&self, place: &Env) -> bool {
+        self.hooks.takes_given_width(self.comp.get_ref(), place)
+    }
+
     fn overflow(&self) -> f32 {
         self.hooks.overflow()
     }
@@ -408,6 +412,10 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         steps::scrub_by_label(self.comp, self.cx);
     }
 
+    fn expand_clicks(&mut self) {
+        steps::expand_clicks(self.comp, self.cx.core);
+    }
+
     fn update(&mut self) {
         self.comp.update(self.cx);
     }
@@ -466,6 +474,14 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
 
     fn shows_label(&self) -> bool {
         self.comp.shows_label()
+    }
+
+    fn tooltip_anchor(&self) -> Option<Rect> {
+        self.comp.tooltip_anchor(self.cx)
+    }
+
+    fn flips_on_activation(&self) -> bool {
+        self.comp.flips_on_activation(self.cx, self.cx.core.active_now())
     }
 
     fn activated(&self) -> bool {
@@ -575,7 +591,7 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     /// Reports a selection part's activation before the pipeline checks whether to fire the command.
     fn settle(&mut self) {
         if let Some(click) = C::SELECTION_ACTIVATION.and_then(|part| self.cx.selection_click(part)) {
-            self.cx.core.activation = Some(crate::contract::Activation { by_key: false, mods: click.mods });
+            self.cx.core.activation = Some(crate::contract::Activation { by_key: false, mods: click.mods, repeat: false });
             self.cx.core.response.flags.insert(egui::response::Flags::CLICKED);
             self.cx.core.response.interact_pointer_pos_or_nan = click.pos;
         }
@@ -917,6 +933,11 @@ pub(crate) fn paint_face<C: Show>(
         };
         face.paint(&mut pui, &cx);
     });
+    // The faces of a disabled composite lie inside its own outline; one disabled alone draws its own.
+    if source.enabled && face.sense().takes_press() {
+        let ink = source.ink.filter(|_| source.on_fill).map(|ink| state.resolve(ink));
+        steps::paint_disabled_outline(ui, env, cx.core, &*style, None, ink);
+    }
     let (baseline, elided) = {
         let paint = cx.core.paint.borrow();
         (paint.baseline, paint.elided.clone())
@@ -1081,6 +1102,7 @@ pub(crate) fn member_show<C: Show>(
     core.member_of = Some(node.owner);
     core.node = node.reported;
     core.intents = crate::runtime::keys::intents_of(&ctx, Some(id), rtl);
+    steps::expand_clicks(&item, &mut core);
     let mut cx = Cx::<C> {
         core: &mut core,
         style: &style,
@@ -1112,6 +1134,11 @@ pub(crate) fn member_show<C: Show>(
     });
     steps::unfade(ui, cx.core, fade);
     ui.set_clip_rect(outer_clip);
+    // A separator, a spacer or a caption is no control, so it has no outline.
+    let part_pressed = || cx.core.faded && decls.parts().iter().any(|part| part.sense.takes_press());
+    if !enabled && (node.item_sense.takes_press() || part_pressed()) {
+        steps::paint_disabled_outline(ui, env, cx.core, &*style, steps::own_shape(cx.core, decls.parts()), None);
+    }
     if node.reported {
         let mut access = Access::default();
         #[cfg(feature = "testing")]

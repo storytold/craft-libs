@@ -590,6 +590,13 @@ impl Overlay {
         self
     }
 
+    /// The corner grips show a mark ([`Resize::corner_marks`]). Call it after [`Self::resizable`] or
+    /// [`Self::resize_edges`], which set the grips afresh.
+    pub fn resize_corner_marks(mut self) -> Overlay {
+        self.resize.corner_marks = true;
+        self
+    }
+
     /// The caller sizes the layer or OS window from the resizes its grips report ([`Resize::by_caller`]).
     pub fn sized_by_caller(mut self) -> Overlay {
         self.resize.by_caller = true;
@@ -669,6 +676,12 @@ impl Overlay {
     pub fn fit_saved_layer_size_to_room(mut self, on: bool) -> Overlay {
         self.fit_saved_layer_size_to_room = on;
         self
+    }
+
+    /// Whether a saved size is fitted to the current room: the layer opted in, and it sizes from a size the user can
+    /// keep (a resizable one, or one capped from its content).
+    pub(crate) fn fits_saved_size_to_room(&self) -> bool {
+        self.fit_saved_layer_size_to_room && matches!(self.fit, OverlayFit::Resizable | OverlayFit::ContentCapped(_))
     }
 
     /// Places the layer at `rect` in its parent's space. The container reports the moves and resizes the user makes

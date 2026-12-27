@@ -4,6 +4,7 @@
 //! resulting [COLR](https://learn.microsoft.com/en-us/typography/opentype/spec/colr)
 //! and [CPAL](https://learn.microsoft.com/en-us/typography/opentype/spec/cpal) tables
 //! retain COLR version 0 for glyphs that need only ordinary palette layers.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::collections::BTreeMap;
 use write_fonts::{
@@ -120,25 +121,28 @@ pub fn encode(glyph_count: u16, glyphs: &[Glyph], palettes: &[Vec<[u8; 4]>], byt
     let mut v1_layers = Vec::new();
     for (base, glyph) in sorted {
         let mut paints = Vec::with_capacity(glyph.layers.len());
-        let mut simple = true;
+        // The glyph's layers as version 0 has them, while each one is an opaque palette color in place.
+        let mut simple = Some(Vec::with_capacity(glyph.layers.len()));
         for layer in &glyph.layers {
             if layer.glyph >= glyph_count {
                 return Err("Unknown color layer glyph.".into());
             }
-            simple &= layer.transform.is_none() && matches!(layer.fill, Fill::Solid { alpha: OPAQUE, .. });
+            match (&mut simple, &layer.fill) {
+                (Some(simple), Fill::Solid { palette_index, alpha: OPAQUE }) if layer.transform.is_none() => {
+                    simple.push(OtLayer::new(GlyphId16::new(layer.glyph), *palette_index));
+                }
+                _ => simple = None,
+            }
             paints.push(layer_paint(layer, entries)?);
         }
-        if simple {
+        if let Some(simple) = simple {
             let first = u16::try_from(v0_layers.len()).map_err(|_| "Too many COLR version 0 layers.")?;
             let count = u16::try_from(glyph.layers.len()).map_err(|_| "Too many COLR version 0 layers.")?;
             if first.checked_add(count).is_none() {
                 return Err("Too many COLR version 0 layers.".into());
             }
             bases.push(BaseGlyph::new(GlyphId16::new(base), first, count));
-            for layer in &glyph.layers {
-                let Fill::Solid { palette_index, .. } = layer.fill else { unreachable!("simple layers are solid") };
-                v0_layers.push(OtLayer::new(GlyphId16::new(layer.glyph), palette_index));
-            }
+            v0_layers.extend(simple);
         } else {
             v1_bases.push(BaseGlyphPaint::new(GlyphId16::new(base), layer_group(paints, &mut v1_layers)?));
         }

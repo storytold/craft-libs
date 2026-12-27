@@ -31,6 +31,7 @@ workspace = true
 [dependencies]
 craft-ui-gallery = { path = "../ui-gallery", default-features = false }
 # The gallery's optional domain crates, with the gallery's features (`cl doctor` checks that the lists match).
+craft-artcraft-ui = { workspace = true, features = ["suite"] }
 craft-automation = { workspace = true, features = ["suite"] }
 craft-browse = { workspace = true, features = ["suite"] }
 craft-color-ui = { workspace = true, features = ["suite"] }

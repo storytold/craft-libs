@@ -5,6 +5,12 @@ Licensed under the MIT License or the Apache License, Version 2.0, at your optio
 
 Third-party material
 
+QR Code symbols
+
+`craft-barcode` uses the unmodified `qrcodegen` 1.8.0 dependency (Copyright (c) Project Nayuki, MIT License,
+https://www.nayuki.io/page/qr-code-generator-library). Applications distributing this crate retain the
+copyright and permission notice.
+
 UFO filename comparison
 
 `craft-font-source` uses unmodified `caseless` 0.2.2 (Copyright (c) 2017 Simon Sapin,
@@ -113,6 +119,18 @@ crates/text/assets/spell/en-us-scowl-50.txt.deflate: SCOWL (Spell Checker Orient
 The optional PDF writer bundles four CC0 ICC profiles by Clinton Ingram. See ATTRIBUTION.md for per-file sources and hashes.
 
 Source provenance
+
+crates/xcf/src/transport.rs (craft-xcf) adapts the outer wrapper reader from
+storytold/photocraft, crates/io/src/xcf/transport.rs at revision
+4b9913bb0d653882c8f37bf31f55b6f40afc890e.
+https://github.com/storytold/photocraft
+The replacement validator in crates/xcf/src/transport/xz.rs has a separate
+source record in crates/xcf/PROVENANCE.md.
+
+crates/xcf/src/samples.rs (craft-xcf) adapts the PhotoCraft precision visitor from
+crates/io/src/xcf/samples.rs at revision 4b9913bb0d653882c8f37bf31f55b6f40afc890e.
+https://github.com/storytold/photocraft
+See crates/xcf/PROVENANCE.md for the migration history and separate tile-framing record.
 
 crates/image-codecs (craft-image-codecs) is moved from PhotoCraft's standalone `photocraft-codecs`
 crate, including its bounded decoders, encoders, format registry, image model, metadata handling,
@@ -340,7 +358,7 @@ upstream licence files. The first five are patched sources transferred from PdfC
 (https://github.com/storytold/pdfcraft): hayro-cmap from revision
 a2ec27b4775f53c40cad3456936d9406611e3a8d, the others from revision
 ec0a965074f376a5bf610435948e4e5184bf3299. hayro-postscript is the crates.io 0.1.0 package
-(upstream revision a2354aebaf86f5ab13e5fd6b6b0521306488bf9d) with one local patch.
+(upstream revision a2354aebaf86f5ab13e5fd6b6b0521306488bf9d) with three local patches.
 See vendor/README.craft-reader.md and each crate's SOURCE.json for provenance and local changes.
 The hayro-interpret plate mode (separations, overprint and output-intent simulation) is ported
 from PdfCraft pull request #2770 by Guillem Hermida, commit
@@ -385,6 +403,24 @@ stored in vendor/craft-skrifa under the name craft-skrifa, with its upstream lic
 patches to its TrueType interpreter in src/outline/glyf/hint. See
 vendor/craft-skrifa/README.craft.md and vendor/craft-skrifa/SOURCE.json for provenance and the local
 patches.
+
+simplecss
+
+simplecss 0.2.2 (https://crates.io/crates/simplecss/0.2.2, https://github.com/linebender/simplecss),
+MIT OR Apache-2.0, is stored in vendor/simplecss with its upstream license files and local patches,
+to src/lib.rs, src/selector.rs and src/stream.rs. Its source files carry "Copyright <year> the
+SimpleCSS Authors" lines (2016 and 2019), and its LICENSE-MIT reads "Copyright (c) 2018 Reizner
+Evgeniy". See vendor/simplecss/README.craft.md and vendor/simplecss/SOURCE.json for provenance and
+the local patches.
+
+usvg
+
+usvg 0.48.1 (https://crates.io/crates/usvg/0.48.1, https://github.com/linebender/resvg),
+Apache-2.0 OR MIT, is stored in vendor/usvg with its upstream license files and a local patch, to
+src/lib.rs, src/parser/converter.rs and src/tree/mod.rs. Its source files carry "Copyright <year>
+the Resvg Authors" lines (2018 to 2025), and its LICENSE-MIT reads "Copyright 2017 the Resvg
+Authors". See vendor/usvg/README.craft.md and vendor/usvg/SOURCE.json for provenance and the local
+patch.
 
 Platform lifecycle source provenance
 
@@ -820,3 +856,16 @@ ef8864bb42bf244f0295d1c5a403b27e3d139695 (colors/gruvbox.vim), under the MIT Lic
 Pavel Pertsev. The upstream repository ships no LICENSE file; its README ("MIT/X11") and package.json
 ("license": "MIT") declare the licence, and licenses/gruvbox/LICENSE.txt holds the standard MIT text
 with that author's name and no year, since upstream gives none.
+
+XCF transport dependencies
+
+craft-xcf uses the unmodified crabz2 0.7.0 dependency under the MIT License.
+Copyright (c) 2026 John Murray.
+Source: https://github.com/jwmurray/crabz2 and crates.io/crates/crabz2/0.7.0.
+The MIT permission and warranty terms are retained in LICENSE-MIT.
+
+craft-xcf uses the unmodified lzma-rust2 0.23.0 dependency under Apache-2.0.
+Source: https://github.com/hasenbanck/lzma-rust2 and crates.io/crates/lzma-rust2/0.23.0.
+The Apache-2.0 terms are retained in LICENSE-APACHE. Neither published package
+contains a separate NOTICE file. This records the package licences and notices,
+not an audit of the dependencies' implementation provenance.

@@ -672,19 +672,38 @@ fn photoshop_s_marquee_corners_leave_out_layers_and_the_document_edge() {
     let events = stroke(&mut rig, (104.0, 20.0), (247.0, 60.0), NONE, NONE);
     assert_eq!(events, [commit((104.0, 20.0, 250.0, 60.0), SelectionOperation::New)], "the guide snaps");
 
-    // The Single Column Marquee keeps snapping to every kind: a click 2.5 pixels right of the layer's edge selects the
-    // column on it.
-    let mut column = MarqueeTool::new(MarqueeKind::SingleColumn);
-    column.snapping(SelectSnap::PHOTOSHOP);
-    let mut rig = snapped_to("Marquee", column, Fake::empty(), kinds_apart());
-    click(&mut rig, (102.5, 45.0), NONE);
-    assert_eq!(rig.tool_mut().events(), [commit((100.0, 0.0, 101.0, 300.0), SelectionOperation::New)], "the column snaps to the edge");
-
     let mut rig = snapped_to("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), Fake::empty(), kinds_apart());
     let events = stroke(&mut rig, (104.0, 20.0), (157.0, 60.0), NONE, NONE);
     assert_eq!(events, [commit((100.0, 20.0, 160.0, 60.0), SelectionOperation::New)], "every kind pulls onto the edges");
     let events = stroke(&mut rig, (104.0, 20.0), (197.0, 60.0), NONE, NONE);
     assert_eq!(events, [commit((100.0, 20.0, 200.0, 60.0), SelectionOperation::New)], "and onto the document's edge");
+}
+
+// storytold/photocraft#28579: a line marquee selects the line under the pointer beside every target but a guide or the
+// grid, whatever the tool's rules, for a press outside the selection and a click inside it.
+#[trial]
+fn line_marquees_snap_to_guides_and_the_grid_only() {
+    let mut targets = kinds_apart();
+    targets.add(SnapTarget::new(Axis::Y, 60.0, SnapKind::Center));
+    targets.add(SnapTarget::new(Axis::Y, 80.0, SnapKind::Selection));
+    targets.add(SnapTarget::new(Axis::Y, 300.0, SnapKind::Grid));
+    let column = |x: f64| commit((x, 0.0, x + 1.0, 300.0), SelectionOperation::New);
+    // Beside the layer's edges and centre, the document's edge and centre and the selection's edge, then the guide at
+    // 250 and the grid line at 300.
+    let clicks = [(102.5, 102.0), (127.5, 127.0), (157.5, 157.0), (197.5, 197.0), (62.5, 62.0), (77.5, 77.0), (247.5, 250.0), (302.5, 300.0)];
+    for rules in [SelectSnap::ALL, SelectSnap::PHOTOSHOP] {
+        for selected in [false, true] {
+            let probe = if selected { Fake::selected(Rect::new(10.0, 10.0, 390.0, 290.0)) } else { Fake::empty() };
+            let mut tool = MarqueeTool::new(MarqueeKind::SingleColumn);
+            tool.snapping(rules);
+            let mut rig = snapped_to("Marquee", tool, probe, targets.clone());
+            for (x, selects) in clicks {
+                click(&mut rig, (x, 45.0), NONE);
+                let events = rig.tool_mut().events();
+                assert_eq!(events.last(), Some(&column(selects)), "a click at {x}, inside a selection: {selected}, {rules:?}");
+            }
+        }
+    }
 }
 
 // storytold/photocraft#16863: under Photoshop's rules a dragged selection's bounds snap to no layer edge or centre, and
