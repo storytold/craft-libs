@@ -333,11 +333,12 @@ pub struct DirectoryBundleWriter {
     reverify_budget: u64,
     lock_wait: Duration,
     verified: HashMap<String, CachedFile>,
+    unflushed: bool,
 }
 
 impl Default for DirectoryBundleWriter {
     fn default() -> Self {
-        Self { root: None, generation: 0, reverify_budget: 16 << 20, lock_wait: Duration::from_secs(10), verified: HashMap::new() }
+        Self { root: None, generation: 0, reverify_budget: 16 << 20, lock_wait: Duration::from_secs(10), verified: HashMap::new(), unflushed: false }
     }
 }
 
@@ -367,12 +368,28 @@ impl DirectoryBundleWriter {
         self.lock_wait = wait;
     }
 
+    /// Whether the last save put the manifest or a preview in place but could not flush its folder.
+    /// The save succeeded, but it may not survive a power loss.
+    pub fn unflushed(&self) -> bool {
+        self.unflushed
+    }
+
     /// Saves an entry set incrementally. Existing objects are reused only after a hash check;
     /// unchanged file signatures may skip checks until they enter the rolling verification
     /// window. The manifest is atomically published last, then stale previews and objects are
     /// collected while the bundle lock is held. Collection is best-effort after publication:
     /// inaccessible or unsafe leftovers cannot turn a committed save into a reported failure.
+    ///
+    /// An object whose folder cannot be flushed fails the save before the manifest that names it is
+    /// published. A manifest whose folder cannot be flushed is published, but nothing is collected:
+    /// after a power loss the previous manifest can be back, and it needs its objects.
+    /// The log says so, and [`Self::unflushed`] tells the caller.
     pub fn save_directory(&mut self, root: &Path, bundle: ZipBundleWriter) -> Result<DirectoryStats> {
+        self.save_directory_with(&craft_atomic::RealFs, root, bundle)
+    }
+
+    fn save_directory_with(&mut self, files: &dyn craft_atomic::AtomicFs, root: &Path, bundle: ZipBundleWriter) -> Result<DirectoryStats> {
+        self.unflushed = false;
         if !bundle.entries.contains_key(craft_pcraft_format::MANIFEST) {
             return Err(Error::InvalidBundle("manifest not set".into()));
         }
@@ -409,13 +426,14 @@ impl DirectoryBundleWriter {
         self.generation = self.generation.saturating_add(1);
         let generation = self.generation;
         let recheck = self.rolling_recheck(&bundle.entries);
+        let retry = craft_atomic::RenameRetry::platform();
         let mut stats = DirectoryStats::default();
+        let mut flushed: HashSet<PathBuf> = HashSet::new();
 
+        // First, since `safe_target` makes a missing folder without flushing it.
+        ensure_object_directories(files, &root, bundle.entries.keys())?;
         for (path, bytes) in bundle.entries.iter().filter(|(path, _)| is_object_path(path)) {
             let target = safe_target(&root, path)?;
-            if let Some(parent) = target.parent() {
-                ensure_directory(parent)?;
-            }
             refuse_symlink(&target)?;
             if let Some(signature) = file_signature(&target)? {
                 let cached = self.verified.get(path).is_some_and(|entry| entry.signature == signature);
@@ -426,6 +444,11 @@ impl DirectoryBundleWriter {
                 }
                 let existing = read_bounded(&target, 1 << 30)?;
                 if decode_object(path, &existing, 1 << 30).is_ok() {
+                    // An earlier save can have failed after it put this object in place.
+                    if let Some(folder) = target.parent().filter(|folder| !cached && !flushed.contains(*folder)) {
+                        flush_directory(files, folder)?;
+                        flushed.insert(folder.to_path_buf());
+                    }
                     if let Some(signature) = file_signature(&target)? {
                         self.verified.insert(path.clone(), CachedFile { signature, checked_at: generation });
                     }
@@ -435,7 +458,9 @@ impl DirectoryBundleWriter {
                 }
             }
             let _ = decode_object(path, bytes, 1 << 30)?;
-            craft_atomic::atomic_write(&target, bytes).map_err(io_error)?;
+            // A failed folder flush stops the save here: the manifest must not outlast the objects it names.
+            craft_atomic::atomic_write_custom(files, retry, &target, bytes).map_err(io_error)?;
+            flushed.extend(target.parent().map(Path::to_path_buf));
             if let Some(signature) = file_signature(&target)? {
                 self.verified.insert(path.clone(), CachedFile { signature, checked_at: generation });
             }
@@ -443,20 +468,42 @@ impl DirectoryBundleWriter {
             stats.written_objects.push(path.clone());
         }
 
+        // A later write in the same folder flushes the earlier ones too.
+        let mut unflushed: HashSet<PathBuf> = HashSet::new();
         for (path, bytes) in bundle.entries.iter().filter(|(path, _)| !is_object_path(path) && path.as_str() != craft_pcraft_format::MANIFEST) {
             let target = safe_target(&root, path)?;
-            if let Some(parent) = target.parent() {
-                ensure_directory(parent)?;
-            }
+            let folder = target.parent().unwrap_or(&root);
+            ensure_directory(folder)?;
             refuse_symlink(&target)?;
-            craft_atomic::atomic_write(&target, bytes).map_err(io_error)?;
+            match craft_atomic::atomic_write_custom(files, retry, &target, bytes) {
+                Err(e) if craft_atomic::written_but_not_flushed(&e) => {
+                    unflushed.insert(folder.to_path_buf());
+                }
+                written => {
+                    written.map_err(io_error)?;
+                    unflushed.remove(folder);
+                }
+            }
             stats.written = stats.written.saturating_add(1);
         }
 
         let manifest = bundle.entries.get(craft_pcraft_format::MANIFEST).ok_or_else(|| Error::InvalidBundle("manifest not set".into()))?;
         refuse_symlink(&manifest_path)?;
-        craft_atomic::atomic_write(&manifest_path, manifest).map_err(io_error)?;
+        let durable = match craft_atomic::atomic_write_custom(files, retry, &manifest_path, manifest) {
+            Err(e) if craft_atomic::written_but_not_flushed(&e) => false,
+            written => written.map(|()| true).map_err(io_error)?,
+        };
         stats.written = stats.written.saturating_add(1);
+        unflushed.remove(&root);
+        self.unflushed = !durable || !unflushed.is_empty();
+        if self.unflushed {
+            log::warn!("the save of {} may not survive a power loss: a folder could not be flushed", root.display());
+        }
+        if !durable {
+            // A power loss can bring the previous manifest back, so its objects and previews stay.
+            self.verified.retain(|path, _| bundle.entries.contains_key(path));
+            return Ok(stats);
+        }
 
         // The durable manifest is the commit boundary. Cleanup owns only canonical regular
         // object files and previews; leave unsafe, inaccessible or locked leftovers for later.
@@ -579,14 +626,39 @@ fn refuse_symlink(path: &Path) -> Result<()> {
     }
 }
 
-fn ensure_directory(path: &Path) -> Result<()> {
+/// Flushes a folder. One on a file system that cannot flush folders counts as flushed, as in an atomic write.
+fn flush_directory(files: &dyn craft_atomic::AtomicFs, folder: &Path) -> Result<()> {
+    match files.sync_dir(folder) {
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput) => Ok(()),
+        flushed => flushed.map_err(io_error),
+    }
+}
+
+/// Makes the folders of the objects among `paths` that are missing, and flushes their entries in `root`: the manifest must
+/// not outlast them. A folder whose entry could not be flushed is removed, so that the next save makes it again. An empty
+/// one can be left from a save that ended before the flush, so it is flushed too.
+fn ensure_object_directories<'a>(files: &dyn craft_atomic::AtomicFs, root: &Path, paths: impl Iterator<Item = &'a String>) -> Result<()> {
+    let kinds: HashSet<&str> = paths.filter(|path| is_object_path(path)).filter_map(|path| path.split_once('/')).map(|(kind, _)| kind).collect();
+    for kind in kinds {
+        let folder = root.join(kind);
+        let new = ensure_directory(&folder)? || fs::read_dir(&folder).is_ok_and(|mut entries| entries.next().is_none());
+        if new && let Err(error) = flush_directory(files, root) {
+            let _ = fs::remove_dir(&folder);
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+/// Makes the folder at `path` when it is missing; `true` when this call made it.
+fn ensure_directory(path: &Path) -> Result<bool> {
     refuse_symlink(path)?;
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() => Ok(()),
+        Ok(metadata) if metadata.is_dir() => Ok(false),
         Ok(_) => Err(Error::InvalidBundle(format!("{} is not a directory", path.display()))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             fs::create_dir(path).map_err(io_error)?;
-            Ok(())
+            Ok(true)
         }
         Err(error) => Err(io_error(error)),
     }
@@ -670,5 +742,127 @@ impl DirectoryBundle {
             return Err(Error::LimitExceeded { entry: path.to_owned(), limit });
         }
         Ok(Some(bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use craft_atomic::{AtomicFs, NewFilePermissions, RealFs};
+    use std::fs::{File, Permissions};
+    use std::io;
+
+    /// The real file system with every flush of the folder of this name failing.
+    struct NoDirSync(&'static str);
+
+    impl AtomicFs for NoDirSync {
+        fn create_new(&self, path: &Path, permissions: NewFilePermissions) -> io::Result<File> {
+            RealFs.create_new(path, permissions)
+        }
+        fn sync(&self, file: &File) -> io::Result<()> {
+            RealFs.sync(file)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            RealFs.rename(from, to)
+        }
+        fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+            RealFs.hard_link(from, to)
+        }
+        fn remove(&self, path: &Path) -> io::Result<()> {
+            RealFs.remove(path)
+        }
+        fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+            if dir.ends_with(self.0) { Err(io::Error::other("folder flush failed")) } else { RealFs.sync_dir(dir) }
+        }
+        fn set_permissions(&self, file: &File, perms: Permissions) -> io::Result<()> {
+            RealFs.set_permissions(file, perms)
+        }
+        #[cfg(unix)]
+        fn set_group(&self, file: &File, gid: u32) -> io::Result<()> {
+            RealFs.set_group(file, gid)
+        }
+    }
+
+    /// A bundle folder named `document.pcraft`, holding a saved manifest and its object.
+    fn saved(name: &str) -> (PathBuf, String) {
+        let root = std::env::temp_dir().join(format!("craft-bundle-{name}-{}", std::process::id())).join("document.pcraft");
+        let _ = fs::remove_dir_all(&root);
+        let mut bundle = ZipBundleWriter::default();
+        bundle.set_manifest(br#"{"revision":1}"#.to_vec()).unwrap();
+        let object = bundle.add_object(ObjectKind::Tile, b"first").unwrap();
+        bundle.save_directory(&root).unwrap();
+        (root, object)
+    }
+
+    fn next() -> ZipBundleWriter {
+        let mut bundle = ZipBundleWriter::default();
+        bundle.set_manifest(br#"{"revision":2}"#.to_vec()).unwrap();
+        bundle.set_preview(craft_pcraft_format::THUMB, b"thumb".to_vec()).unwrap();
+        bundle.add_object(ObjectKind::Tile, b"second").unwrap();
+        bundle
+    }
+
+    #[test]
+    fn a_manifest_whose_folder_cannot_be_flushed_is_saved_and_keeps_the_previous_objects() {
+        let (root, first) = saved("manifest-flush");
+        let mut writer = DirectoryBundleWriter::default();
+        let stats = writer.save_directory_with(&NoDirSync("document.pcraft"), &root, next()).unwrap();
+        assert_eq!((stats.written, stats.removed, writer.unflushed()), (3, 0, true));
+        let bundle = DirectoryBundle::open(&root, Limits::default()).unwrap();
+        assert_eq!(bundle.manifest().unwrap(), br#"{"revision":2}"#);
+        assert_eq!(bundle.object(&first).unwrap(), b"first");
+        // The next save that is flushed collects them.
+        let stats = writer.save_directory(&root, next()).unwrap();
+        assert_eq!((stats.removed, writer.unflushed()), (1, false));
+        fs::remove_dir_all(root.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_preview_whose_folder_cannot_be_flushed_is_reported() {
+        let (root, _) = saved("preview-flush");
+        let mut bundle = next();
+        bundle.set_preview(craft_pcraft_format::COMPOSITE, b"composite".to_vec()).unwrap();
+        let mut writer = DirectoryBundleWriter::default();
+        let stats = writer.save_directory_with(&NoDirSync("composite"), &root, bundle).unwrap();
+        // The manifest is flushed, so the objects of the previous one are collected.
+        assert_eq!((stats.removed, writer.unflushed()), (1, true));
+        assert_eq!(DirectoryBundle::open(&root, Limits::default()).unwrap().manifest().unwrap(), br#"{"revision":2}"#);
+        fs::remove_dir_all(root.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn an_object_whose_folder_cannot_be_flushed_keeps_the_previous_manifest() {
+        let (root, first) = saved("object-flush");
+        let mut writer = DirectoryBundleWriter::default();
+        // The second save finds the object in place, and its folder still has to be flushed.
+        for _ in 0..2 {
+            let failed = writer.save_directory_with(&NoDirSync(craft_pcraft_format::TILES_DIR), &root, next());
+            assert!(matches!(failed, Err(Error::Io(_))));
+        }
+        let bundle = DirectoryBundle::open(&root, Limits::default()).unwrap();
+        assert_eq!(bundle.manifest().unwrap(), br#"{"revision":1}"#);
+        assert_eq!(bundle.object(&first).unwrap(), b"first");
+        fs::remove_dir_all(root.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_new_object_folder_that_cannot_be_flushed_into_the_bundle_fails_the_save() {
+        let root = std::env::temp_dir().join(format!("craft-bundle-folder-flush-{}", std::process::id())).join("document.pcraft");
+        let _ = fs::remove_dir_all(&root);
+        let mut writer = DirectoryBundleWriter::default();
+        // An earlier save ended before it flushed the folder. The second save makes it again, and still has to flush it.
+        fs::create_dir_all(root.join(craft_pcraft_format::TILES_DIR)).unwrap();
+        for _ in 0..2 {
+            let failed = writer.save_directory_with(&NoDirSync("document.pcraft"), &root, next());
+            assert!(matches!(failed, Err(Error::Io(_))));
+            assert!(!root.join(craft_pcraft_format::TILES_DIR).exists());
+            assert!(!root.join(craft_pcraft_format::MANIFEST).exists());
+        }
+        writer.save_directory(&root, next()).unwrap();
+        assert!(!writer.unflushed());
+        assert_eq!(DirectoryBundle::open(&root, Limits::default()).unwrap().manifest().unwrap(), br#"{"revision":2}"#);
+        fs::remove_dir_all(root.parent().unwrap()).unwrap();
     }
 }

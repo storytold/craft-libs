@@ -83,7 +83,14 @@ pub(crate) fn load_from(path: Option<PathBuf>, named: bool, env: Option<&str>) -
 /// Turn the flag `id` on or off in the file at `path` (made if missing). Everything else in the
 /// file, comments included, is kept; the write is atomic. Two programs changing flags at once
 /// (the launcher and an app) take turns, so neither change is lost.
+///
+/// The flag is set once the new file is in place. When only its folder could not be flushed, the log says that the change
+/// may not survive a power loss.
 pub fn set(path: &Path, id: &str, on: bool) -> Result<(), FlagError> {
+    set_with(&craft_atomic::RealFs, path, id, on)
+}
+
+pub(crate) fn set_with(fs: &dyn craft_atomic::AtomicFs, path: &Path, id: &str, on: bool) -> Result<(), FlagError> {
     if !valid_id(id) {
         return Err(FlagError::BadId(id.to_string()));
     }
@@ -115,5 +122,11 @@ pub fn set(path: &Path, id: &str, on: bool) -> Result<(), FlagError> {
     if text.len() as u64 > MAX_FILE_BYTES {
         return Err(FlagError::Unreadable(format!("the flags file would grow past {MAX_FILE_BYTES} bytes")));
     }
-    craft_atomic::atomic_write(path, text.as_bytes()).map_err(FlagError::Io)
+    match craft_atomic::atomic_write_custom(fs, craft_atomic::RenameRetry::platform(), path, text.as_bytes()) {
+        Err(e) if craft_atomic::written_but_not_flushed(&e) => {
+            log::warn!("{e}");
+            Ok(())
+        }
+        written => written.map_err(FlagError::Io),
+    }
 }

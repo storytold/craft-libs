@@ -563,7 +563,7 @@ pub struct FontPickerSource<'a> {
     pub settings: Option<Bind<'a, FontPickerSettings>>,
     /// The picker's filters; `None` for a caller without them.
     pub filters: Option<Bind<'a, FontFilters>>,
-    /// The text the previews show; the family's name when `None`.
+    /// The text of the preview above the picker's list (the font picker's `preview_text`).
     pub preview_text: Option<&'a str>,
     /// The selectable sample texts offered by the host.
     pub sample_texts: &'a [SampleText<'a>],
@@ -647,7 +647,7 @@ impl<'a> FontPickerSource<'a> {
         self
     }
 
-    /// The text the previews show.
+    /// The text of the preview above the picker's list.
     pub fn preview_text(mut self, text: &'a str) -> Self {
         self.preview_text = Some(text);
         self
@@ -862,7 +862,8 @@ pub struct CharacterValues {
     pub upright_roman: Option<bool>,
     /// The OpenType features that are on, by tag: the [`OPENTYPE_FEATURES`] and the tags of the host's
     /// [`CharacterControls::opentype_rows`], whose button is pressed while its tag is here unless the host gives
-    /// that row's state with [`OpenTypeRow::on`].
+    /// that row's state with [`OpenTypeRow::on`]. The style options' [`StyleAttribute::OpenType`] row has boxes for the
+    /// [`OPENTYPE_FEATURES`] and two more tags, `onum` (Oldstyle) and `ornm` (Ornaments).
     pub opentype: Vec<&'static str>,
     /// The app's tag for the digits the text is drawn with (see [`CharacterControls::digits`]).
     pub digits: Option<String>,
@@ -1549,7 +1550,7 @@ impl<'a> CharacterControls<'a> {
                                 words.kerning.clone(),
                                 mark(GlyphLabel::icon(IconId::new("text_cursor")), Some(words.kerning_hint.clone()), FieldLayout::Inside),
                             ),
-                            values.kerning.map(kerning_shown),
+                            mixed(values.kerning.map(kerning_shown)),
                             &kerning_presets,
                             Some(keys::KERNING),
                             false,

@@ -145,7 +145,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         if let Source::Given(given) = self.source
             && let Some(view) = comp.filtered(given, env, kept.as_ref())
         {
-            self.source = Source::Filtered(view);
+            self.source = Source::Filtered { given, view, positions: std::cell::OnceCell::new() };
         }
         if let Some(key) = self.renaming.key.as_ref()
             && self.source.index_of(key).is_some_and(|at| self.source.is_section(at))
@@ -727,7 +727,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 let closed_toggles: Vec<craft_behavior::ColumnKey> = toggle_keys.iter().filter(|key| !self.toggle_open(at, key)).cloned().collect();
                 let mut icx = ItemCx {
                     key: &key,
-                    at,
+                    at: self.source.caller_at(at, Some(&key)),
                     rect: row,
                     row: state.clone(),
                     depth: self.source.depth(at),

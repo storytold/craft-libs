@@ -2,7 +2,7 @@
 
 use crate::primitives::{COLORED_TEXT_LIMIT, ColorRange, ColorRanges, RangeInk};
 use crate::runtime::env::Env;
-use crate::runtime::text_budget::utf16_insert;
+use crate::runtime::text_budget::{first_line as cut_first_line, utf16_insert};
 use craft_behavior::CursorPriority;
 use craft_theme::TypeRole;
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
@@ -42,6 +42,8 @@ pub(crate) struct Edit<'a> {
     pub filter: EventFilter,
     pub char_limit: Option<usize>,
     pub max_utf16_units: Option<usize>,
+    /// Typed text of several lines enters only its first line (`LineBreaks::FirstLine`).
+    pub first_line: bool,
     /// The bytes of `text` that are IME preedit, underlined.
     pub preedit: Option<Range<usize>>,
     pub rtl: bool,
@@ -128,6 +130,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         filter,
         char_limit,
         max_utf16_units,
+        first_line,
         preedit,
         rtl,
         centred,
@@ -330,7 +333,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         let shown = if read_only {
             build!(&mut read)
         } else {
-            let mut tracked = TrackedText { text, edits: &mut edits, max_utf16_units, removed: String::new(), refused: &mut refused };
+            cut_middle_click_pastes(ui, placed, first_line);
+            let mut tracked = TrackedText { text, edits: &mut edits, max_utf16_units, first_line, removed: String::new(), refused: &mut refused };
             build!(&mut tracked)
         };
         // egui gives a widget of a disabled `Ui` no focus stop and drops its focus, and so does one that is not
@@ -413,6 +417,42 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         galley_pos: output.galley_pos,
         elided: elided.get(),
     }
+}
+
+/// With `first_line`, cuts the text of the middle clicks that land on what `ui`'s clip shows of `rect`, a rect in the space
+/// of `ui`'s layer, to its first line. A middle click pastes the primary selection straight into egui's widget, which
+/// joins the lines with spaces before the buffer sees them, so the cut is made on the event. The events are shared: a
+/// click that lands on a layer above this one belongs to a field there, which keeps its lines.
+fn cut_middle_click_pastes(ui: &Ui, rect: Rect, first_line: bool) {
+    if !first_line {
+        return;
+    }
+    let (ctx, layer) = (ui.ctx(), ui.layer_id());
+    // The event's position is on screen, which a transformed layer maps to other points than its own.
+    let (map, shown) = (super::areas::layer_map(ctx, layer), rect.intersect(ui.clip_rect()));
+    let over = |pos: egui::Pos2| shown.contains(map.map_or(pos, |map| map.to_layer(pos)));
+    let clicks: Vec<(usize, egui::Pos2)> = ui.input(|input| {
+        let events = input.events.iter().enumerate();
+        events
+            .filter_map(|(at, event)| match event {
+                egui::Event::MiddleClickPaste { pos, .. } if over(*pos) => Some((at, *pos)),
+                _ => None,
+            })
+            .collect()
+    });
+    // egui's context is locked while the events are changed, so the layers are read before.
+    let mine: Vec<usize> =
+        clicks.into_iter().filter(|&(_, pos)| super::areas::layer_at(ctx, pos).is_none_or(|top| top == layer)).map(|(at, _)| at).collect();
+    if mine.is_empty() {
+        return;
+    }
+    ui.input_mut(|input| {
+        for at in mine {
+            if let Some(egui::Event::MiddleClickPaste { text, .. }) = input.events.get_mut(at) {
+                *text = cut_first_line(text).into_owned();
+            }
+        }
+    });
 }
 
 /// Selects the characters `refused`, `(start, end)`, that text was entered over in the widget `id` when none of it fit:
@@ -599,6 +639,7 @@ struct TrackedText<'a> {
     text: &'a mut String,
     edits: &'a mut Vec<(usize, usize, usize)>,
     max_utf16_units: Option<usize>,
+    first_line: bool,
     /// What the last deletion removed. egui enters text over a selection as a deletion, empty with no selection, and
     /// then an insertion.
     removed: String,
@@ -622,7 +663,8 @@ impl egui::TextBuffer for TrackedText<'_> {
 
     fn insert_text(&mut self, text: &str, at: egui::text::CharIndex) -> usize {
         let removed = std::mem::take(&mut self.removed);
-        let Some(text) = utf16_insert(self.text, at.0..at.0, text, self.max_utf16_units) else {
+        let text = if self.first_line { cut_first_line(text) } else { text.into() };
+        let Some(text) = utf16_insert(self.text, at.0..at.0, &text, self.max_utf16_units) else {
             // Nothing fits: the deletion before it is taken back.
             let kept = egui::TextBuffer::insert_text(self.text, &removed, at);
             if kept != 0 {
