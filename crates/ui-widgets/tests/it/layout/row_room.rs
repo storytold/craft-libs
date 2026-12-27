@@ -4,7 +4,8 @@
 
 use craft_behavior::Mixed;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, FieldLayout, Show as _, ShowContainer as _};
+use craft_ui::choice::Segmented;
+use craft_ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::testing::{Fixture, trial};
@@ -158,6 +159,37 @@ fn leaves_that_do_not_fill_keep_their_places_in_a_row_sized_from_its_content() {
     for ((left, width), (whole_left, whole_width)) in widths(beside).into_iter().zip(widths(whole)) {
         let kept = (left - whole_left).abs() <= SLACK && (width - whole_width).abs() <= SLACK;
         assert!(kept, "a filling leaf that fits moved its neighbours: {beside:?} from {whole:?}");
+    }
+}
+
+/// The rects of a segmented strip that fills the width and of the button after it, when `button` is set, in a row of a
+/// `ROOM` wide room, the row as wide as its room or as its content.
+fn filling_strip(fill: bool, button: bool) -> [Rect; 2] {
+    let seen = Rc::new(Cell::new([Rect::NOTHING; 2]));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let row = if fill { Row::new().fill_width() } else { Row::new() };
+        row.show(ui, |ui, _| {
+            let entries = [Entry::new(0_u8, "Foreground"), Entry::new(1, "Background"), Entry::new(2, "Stroke")];
+            let strip = Segmented::new("Paint", Bind::given(0), &entries).sizing(Sizing::FillWidth).show(ui).response.rect;
+            let after = if button { Button::new("Apply").show(ui).rect } else { Rect::NOTHING };
+            out.set([strip, after]);
+        });
+    });
+    fixture.room(ROOM).settle();
+    seen.get()
+}
+
+/// A strip that fills takes the room it is offered and asks for squares in none. In a row sized from its content it
+/// takes the room as in a row that fills, less what the control after it needs: it never closes up to its squares.
+#[trial]
+fn a_filling_strip_takes_the_room_of_a_row_sized_from_its_content() {
+    let [alone, _] = filling_strip(false, false);
+    let [filled, _] = filling_strip(true, false);
+    assert!((alone.width() - filled.width()).abs() <= SLACK, "alone the strip is {} wide, in a filling row {}", alone.width(), filled.width());
+    let (beside, filled) = (filling_strip(false, true), filling_strip(true, true));
+    for (at, (rect, filled)) in beside.into_iter().zip(filled).enumerate() {
+        assert!((rect.width() - filled.width()).abs() <= SLACK, "child {at} is {} wide, in a filling row {}", rect.width(), filled.width());
     }
 }
 

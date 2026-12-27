@@ -2149,6 +2149,12 @@ fn ideal_call(
     if !takes_room {
         return (call, asked);
     }
+    // One that fills still asks for the room: what the others need comes out of it first, as it is room beyond the
+    // leaf's content. Asking for its width in no room, a segmented strip would close up to its squares.
+    let asked = match t.fills() {
+        Some(craft_behavior::Axis::X) => asked.map(|(_, whole)| (call.took.x, whole)),
+        _ => asked,
+    };
     let room = Some(ideal);
     let (took, inputs) = measured(t, &MeasureIn { ui, env, proposal, room }, style, resolved, extent);
     (Call { proposal, room, inputs, took }, asked)
