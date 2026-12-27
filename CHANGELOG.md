@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: filled areas past the edge limit are given up sooner
+
+- Shape Builder and Divide check the edge limit of the filled areas right after the sweep. They gathered the points of
+  all the pieces first, only to drop them. Results are the same.
+
 ### craft-cdr: fonts by script in text of versions 7 to 15
 
 - In text of versions 7 to 15, Hebrew and Arabic letters take the font, size, weight and italic that the paragraph's style
