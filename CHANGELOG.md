@@ -191,6 +191,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `test-lint` reports a generator of `rand` that the system seeds in test code, and a `TestRunner` whose seed
   `PROPTEST_RNG_SEED` does not replace. `// test/random-seed: allow(<reason>)` exempts a test that needs one.
 
+### craft-mesh-ops: a triangle with a far corner keeps its normal in every corner order
+
+- `auto_unwrap` and `Mesh::compute_normals` took a triangle's normal from the edges at its first corner. When that corner
+  was very far from the other two, both edges rounded to one direction, so the unwrap projected the triangle along +Z and
+  its smooth normal was +Y. They now use the triangle's own normal. Triangles whose smallest angle is
+  above about 1e-9 radians give the same bits as before.
+
 ### craft-font-catalog: fonts a font manager turns on or off are noticed while an app runs
 
 - `Catalog::watch` hears from the system when fonts change, so a font that a font manager turns on or off without
