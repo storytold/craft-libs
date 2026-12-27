@@ -99,7 +99,7 @@ fn bar_form_in_a_length_unit(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             TransformFields::new("Transform", state_at.bind(&mut state.0), START, state_at.bind(&mut state.1))
                 .bar()
                 .rulers(craft_ui::canvas::CanvasRulers::new(inches(), inches(), craft_behavior::kurbo::Point::ZERO))
-                .size_unit(size_unit_of(UnitKind::Inches, inches(), UnitKind::POINTS_PER_INCH))
+                .size_unit(size_unit_of(UnitKind::Inches, inches(), UnitKind::POINTS_PER_INCH, None))
                 .size_units(&units)
                 .show(ui);
         })

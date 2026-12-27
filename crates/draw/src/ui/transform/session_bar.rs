@@ -108,6 +108,7 @@ pub struct TransformBar<'a, W> {
     after_fields: Option<BarSlot<'a>>,
     extra: Option<BarSlot<'a>>,
     units: (RulerText, RulerText),
+    resolution: Option<f64>,
     position_zero: Point,
     size_units: Option<&'a [Entry<UnitKind>]>,
     unavailable: &'a [Interpolation],
@@ -128,6 +129,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
             after_fields: None,
             extra: None,
             units: (pixels, pixels),
+            resolution: None,
             position_zero: Point::ZERO,
             size_units: None,
             unavailable: &[],
@@ -174,6 +176,13 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
         self
     }
 
+    /// Sets the document resolution for physical lengths and typed units. Without it the
+    /// bar infers the resolution from the X ruler, which pixel and percent rulers cannot supply.
+    pub fn pixels_per_inch(mut self, resolution: f64) -> Self {
+        self.resolution = Some(resolution).filter(|v| v.is_finite() && *v > 0.0);
+        self
+    }
+
     /// The most decimals X and Y show for their unit ([`TransformFields::position_decimals`]).
     pub fn position_decimals(mut self, rule: fn(UnitKind) -> usize) -> Self {
         self.position_decimals = Some(rule);
@@ -214,6 +223,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
             mut after_fields,
             mut extra,
             units,
+            resolution,
             position_zero,
             size_units,
             unavailable,
@@ -251,10 +261,13 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
                     .groups(groups)
                     .relative(Bind::given(current.relative_position))
                     .rulers(craft_ui::canvas::CanvasRulers::new(units.0, units.1, position_zero))
-                    .size_unit(size_unit_of(unit, units.0, points))
+                    .size_unit(size_unit_of(unit, units.0, points, resolution))
                     .interpolation(Bind::given(session.interpolation()))
                     .unavailable_interpolations(unavailable)
                     .reference_toggle(Bind::given(session.reference_point()));
+                if let Some(ppi) = resolution {
+                    fields = fields.pixels_per_inch(ppi);
+                }
                 if let Some(entries) = &entries {
                     fields = fields.size_units(entries);
                 }
