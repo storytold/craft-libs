@@ -1429,7 +1429,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 // The strip's own toggle hides the tiles only: the bar, the filter row and Grid View stay.
                 let strip_on = show_strip && browse.borrow().show_strip;
                 // With no tile on screen, in the strip or the grid, the bar says how many photos are selected.
-                let unseen = Some(w.selected().len()).filter(|count| *count > 1 && show_strip && !strip_on && !grid_on);
+                let tiles_show = (strip_on || grid_on) && !order.is_empty();
+                let unseen = Some(w.selected().len()).filter(|count| *count > 1 && show_strip && !tiles_show);
                 let marks_on = w.target == RawTarget::OpenRaw && !items.is_empty();
                 let offers_save = !w.save_formats.is_empty();
                 let current = Cell::new(w.current);
