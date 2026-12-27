@@ -65,7 +65,7 @@ where
     #[cfg(test)]
     {
         if FAIL_WORKER_START.with(|fail| fail.get()) == Some(worker) {
-            return Err(std::io::Error::new(std::io::ErrorKind::Other, "injected worker start failure"));
+            return Err(std::io::Error::other("injected worker start failure"));
         }
     }
     std::thread::Builder::new().name(worker.thread_name().into()).spawn_scoped(scope, work)

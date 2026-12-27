@@ -2413,6 +2413,7 @@ fn a_cancel_monitor_that_cannot_start_releases_the_job_once_and_sends_no_documen
     server.join().unwrap();
     let error = result.expect_err("the scan cannot watch its job");
     assert_eq!(error.kind(), ErrorKind::Other, "{error}");
+    assert!(error.message().contains("could not start a thread to watch for cancellation"), "{error}");
     assert_eq!(counted.posts.load(Ordering::Acquire), 1, "the feeder job is created once");
     assert_eq!(counted.deletes.load(Ordering::Acquire), 1, "the job is released once");
     assert_eq!(counted.documents.load(Ordering::Acquire), 0, "no document is requested from a job the scan cannot watch");
@@ -2429,6 +2430,7 @@ fn a_status_worker_that_cannot_start_stops_the_monitor_and_releases_the_job_once
     server.join().unwrap();
     let error = result.expect_err("the scan cannot read the job's status");
     assert_eq!(error.kind(), ErrorKind::Other, "{error}");
+    assert!(error.message().contains("could not start a thread to read the job's status"), "{error}");
     assert_eq!(counted.posts.load(Ordering::Acquire), 1, "the feeder job is created once");
     assert_eq!(counted.deletes.load(Ordering::Acquire), 1, "the job is released once");
     assert_eq!(counted.documents.load(Ordering::Acquire), 0, "no document is requested from a job the scan cannot read");
@@ -2444,6 +2446,7 @@ fn a_create_watchdog_that_cannot_start_submits_no_job() {
     server.join().unwrap();
     let error = result.expect_err("the scan cannot watch the job's creation");
     assert_eq!(error.kind(), ErrorKind::Other, "{error}");
+    assert!(error.message().contains("could not start a thread to watch for cancellation"), "{error}");
     assert_eq!(counted.posts.load(Ordering::Acquire), 0, "nothing is submitted before its watchdog starts");
     assert_eq!(counted.deletes.load(Ordering::Acquire), 0, "no job was held to release");
 }
@@ -2458,9 +2461,38 @@ fn a_retry_deadline_watchdog_that_cannot_start_sends_no_retry() {
     server.join().unwrap();
     let error = result.expect_err("the scan cannot watch the retry deadline");
     assert_eq!(error.kind(), ErrorKind::Other, "{error}");
+    assert!(error.message().contains("could not start a thread to watch the retry deadline"), "{error}");
     assert_eq!(counted.posts.load(Ordering::Acquire), 1, "the feeder job is created once");
     assert_eq!(counted.documents.load(Ordering::Acquire), 1, "the retry is not sent without the deadline watchdog");
     assert_eq!(counted.deletes.load(Ordering::Acquire), 1, "the job is released once");
+}
+
+#[test]
+fn a_cancel_heard_when_the_monitor_cannot_start_still_releases_the_job_once() {
+    let counted = std::sync::Arc::new(Counted::default());
+    let (scanner, server) = counting_scanner(counted.clone());
+    // The cancel arrives once the job is held and the scan is about to transfer, which the Scanning event marks:
+    // before that the creation watchdog would hear it instead, and this test is about the transfer's way out.
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let heard = cancel.clone();
+    fail_worker_start(Some(Worker::Monitor));
+    let result = scanner.acquire_with_progress(
+        &Capabilities::parse(&caps()).unwrap(),
+        duplex(),
+        || cancel.load(Ordering::Acquire),
+        |event| {
+            if matches!(event, ScanEvent::Scanning) {
+                heard.store(true, Ordering::Release);
+            }
+        },
+    );
+    fail_worker_start(None);
+    server.join().unwrap();
+    let error = result.expect_err("the scan is cancelled");
+    assert_eq!(error.kind(), ErrorKind::Cancelled, "{error}");
+    assert_eq!(counted.posts.load(Ordering::Acquire), 1, "the feeder job is created once");
+    assert_eq!(counted.deletes.load(Ordering::Acquire), 1, "the cancelled job is released once");
+    assert_eq!(counted.documents.load(Ordering::Acquire), 0, "no document is requested after the cancel");
 }
 
 #[test]
