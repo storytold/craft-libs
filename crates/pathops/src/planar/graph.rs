@@ -92,7 +92,7 @@ fn half_seg_iter(edges: &[Edge], h: usize) -> impl Iterator<Item = Seg> + '_ {
     let forward = h.is_multiple_of(2);
     (0..segs.len()).filter_map(move |k| {
         let s = segs.get(if forward { k } else { segs.len() - 1 - k })?;
-        Some(if forward { *s } else { Seg { c: CubicBez::new(s.c.p3, s.c.p2, s.c.p1, s.c.p0), line: s.line } })
+        Some(if forward { *s } else { s.reversed() })
     })
 }
 
@@ -125,7 +125,7 @@ fn swept_seg_iter(edges: &[Edge], h: usize) -> impl Iterator<Item = Seg> + '_ {
             s.c.p3 -= d3;
             s.c.p2 -= d3;
         }
-        Some(if forward { s } else { Seg { c: CubicBez::new(s.c.p3, s.c.p2, s.c.p1, s.c.p0), line: s.line } })
+        Some(if forward { s } else { s.reversed() })
     })
 }
 

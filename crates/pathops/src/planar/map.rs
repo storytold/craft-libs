@@ -285,11 +285,48 @@ fn sweep_graph(
     // nearly level segments (a finely flattened or traced path) is real geometry, not one stub after
     // another, and must not collapse into one vertex.
     let (stub_x, stub_y) = stub_limits(eps, DEFAULT_PRECISION);
+    let outlines = Outlines::new(inputs, eps);
     let mut extent: Vec<kurbo::Rect> = points.iter().map(|&p| kurbo::Rect::from_points(p, p)).collect();
-    for (segs, [v0, v1]) in &pieces {
+    // The pieces at each end of those that go out and back below, once one of them is found.
+    let mut at_ends: Option<HashMap<usize, Vec<usize>>> = None;
+    let stub_apart = |[v0, v1]: [usize; 2]| {
+        let (Some(p), Some(q)) = (points.get(v0), points.get(v1)) else { return false };
+        (p.y - q.y).abs() <= stub_y && (p.x - q.x).abs() <= stub_x
+    };
+    for (k, (segs, ends @ [v0, v1])) in pieces.iter().enumerate() {
         let Some(&p0) = points.get(*v0) else { continue };
-        if !segs.iter().flat_map(|s| [s.c.p1, s.c.p2, s.c.p3]).all(|p| (p.y - p0.y).abs() <= stub_y && (p.x - p0.x).abs() <= stub_x) {
+        let level = segs.iter().flat_map(|s| [s.c.p1, s.c.p2, s.c.p3]).all(|p| (p.y - p0.y).abs() <= stub_y);
+        if !level || !stub_apart(*ends) {
             continue;
+        }
+        // Where a path turns around in height, the sweep can also draw a stub that leaves along one
+        // side of the turn and comes back, further out the wider the turn is. The path's piece on that
+        // side covers it. A line that really runs out and back has only its own copies there.
+        if segs.iter().flat_map(|s| [s.c.p1, s.c.p2]).any(|p| (p.x - p0.x).abs() > stub_x) {
+            let at_ends = at_ends.get_or_insert_with(|| {
+                let mut at: HashMap<usize, Vec<usize>> = HashMap::new();
+                for (k, (_, ends)) in pieces.iter().enumerate() {
+                    for v in ends {
+                        at.entry(*v).or_default().push(k);
+                    }
+                }
+                at
+            });
+            let sources = |segs: &[Seg]| mid(segs).map(|m| outlines.sources_at(m)).unwrap_or_default();
+            let own = sources(segs);
+            let covers = |j: usize| {
+                j != k
+                    && pieces.get(j).is_some_and(|(other, ends)| {
+                        let same_paths = || {
+                            let others = sources(other);
+                            !own.is_empty() && own.iter().all(|i| others.contains(i))
+                        };
+                        !stub_apart(*ends) && follows(segs, other, tol) && same_paths()
+                    })
+            };
+            if ![v0, v1].into_iter().filter_map(|v| at_ends.get(v)).flatten().any(|&j| covers(j)) {
+                continue;
+            }
         }
         let (a, b) = (find(&mut joined, *v0), find(&mut joined, *v1));
         let (Some(&ra), Some(&rb)) = (extent.get(a), extent.get(b)) else { continue };
@@ -331,7 +368,6 @@ fn sweep_graph(
     }
     let mut edges: Vec<Edge> = Vec::new();
     let mut between: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
-    let outlines = Outlines::new(inputs, eps);
     for (mut segs, ends) in pieces {
         let ends = ends.map(|v| find(&mut joined, v));
         let (Some(&p0), Some(&p1)) = (points.get(ends[0]), points.get(ends[1])) else { continue };
@@ -372,7 +408,127 @@ fn sweep_graph(
         between.entry(key).or_default().push(edges.len());
         edges.push(Edge { segs, ends, sources, pinned });
     }
+    // Honor finer precision down to stub_y (4 * eps), the most the sweep moves a point.
+    join_turns(&mut edges, &points, inputs, stub_y, stub_x.min(precision).max(stub_y));
     Some((points, edges))
+}
+
+/// Joins the edges that the sweep cut where a path turns around in height, and then merges the
+/// copies of one edge.
+///
+/// Near such a turn, a path's copies (such as an open path's two passes) are too close to tell
+/// apart, and the sweep can cut each copy at a place of its own along the nearly level curve. At
+/// each end of a nearly level edge that is no input's anchor, the two edges become one when no other
+/// edge ends there and both lie on the same inputs. Two edges that make a loop stay two. The copies
+/// then have the same ends, and one of them goes.
+///
+/// `level` is the height up to which an edge is nearly level, and the distance within which an
+/// anchor holds a cut. Copies lie within `apart` of each other.
+pub(super) fn join_turns(edges: &mut Vec<Edge>, points: &[Point], inputs: &[(BezPath, usize)], level: f64, apart: f64) {
+    let is_level = |e: &Edge| {
+        let start = e.segs.first().map_or(Point::ZERO, |s| s.c.p0);
+        e.segs.iter().flat_map(|s| [s.c.p1, s.c.p2, s.c.p3]).all(|p| (p.y - start.y).abs() <= level)
+    };
+    let mut marked = vec![false; points.len()];
+    let mut queue = Vec::new();
+    for e in edges.iter().filter(|e| is_level(e)) {
+        for v in e.ends {
+            if let Some(mark @ false) = marked.get_mut(v) {
+                *mark = true;
+                queue.push(v);
+            }
+        }
+    }
+    if queue.is_empty() {
+        return;
+    }
+    let anchors = InputAnchors::new(inputs.iter().flat_map(|(p, _)| p.elements().iter().filter_map(kurbo::PathEl::end_point)), level);
+    // The edges at each vertex.
+    let mut at: Vec<Vec<usize>> = vec![Vec::new(); points.len()];
+    for (k, e) in edges.iter().enumerate() {
+        for v in e.ends {
+            if let Some(list) = at.get_mut(v) {
+                list.push(k);
+            }
+        }
+    }
+    let mut gone = vec![false; edges.len()];
+    while let Some(v) = queue.pop() {
+        let Some(&[e, f]) = at.get(v).map(Vec::as_slice) else { continue };
+        if e == f || points.get(v).is_none_or(|&p| anchors.near(p).is_some()) {
+            continue;
+        }
+        // Grow the longer segment list when several cuts lie along one chain.
+        let (e, f) = if edges[e].segs.len() >= edges[f].segs.len() { (e, f) } else { (f, e) };
+        let Ok([a, b]) = edges.get_disjoint_mut([e, f]) else { continue };
+        let start = usize::from(a.ends[0] == v);
+        let end = usize::from(b.ends[0] == v);
+        let (near, far) = (a.ends[start], b.ends[end]);
+        if near == far || a.sources != b.sources {
+            continue;
+        }
+        let pinned = [a.pinned[start], b.pinned[end]];
+        let mut segs = std::mem::take(&mut a.segs);
+        if start == 1 {
+            segs.reverse();
+            segs.iter_mut().for_each(|s| *s = s.reversed());
+        }
+        if end == 1 {
+            segs.append(&mut b.segs);
+        } else {
+            segs.extend(b.segs.drain(..).rev().map(|s| s.reversed()));
+        }
+        b.segs = segs;
+        b.ends = [near, far];
+        b.pinned = pinned;
+        gone[e] = true;
+        at[v].clear();
+        if let Some(k) = at.get_mut(near).into_iter().flatten().find(|k| **k == e) {
+            *k = f;
+        }
+        let copy = at.get(near).into_iter().flatten().copied().find(|&g| {
+            g != f && matches!((edges.get(g), edges.get(f)), (Some(a), Some(b)) if (a.ends == b.ends || a.ends == [far, near]) && same_course(&a.segs, &b.segs, apart))
+        });
+        if let Some(copy) = copy {
+            let sources = std::mem::take(&mut edges[f].sources);
+            let sources_of_copy = &mut edges[copy].sources;
+            sources_of_copy.extend(sources);
+            sources_of_copy.sort_unstable();
+            sources_of_copy.dedup();
+            gone[f] = true;
+            for v in [near, far] {
+                if let Some(list) = at.get_mut(v) {
+                    list.retain(|&k| k != f);
+                }
+            }
+            queue.extend([near, far].into_iter().filter(|&v| marked.get(v) == Some(&true)));
+        }
+    }
+    let mut gone = gone.into_iter();
+    edges.retain(|_| gone.next() != Some(true));
+}
+
+/// Do the chains `a` and `b`, which have the same ends, run within `apart` of each other at the points
+/// [`follows`] measures? The middles of two copies can lie far apart along their course when they are
+/// cut into different segments.
+fn same_course(a: &[Seg], b: &[Seg], apart: f64) -> bool {
+    follows(a, b, apart) && follows(b, a, apart)
+}
+
+/// Checks the eighths, end, and x and y extremes of each segment in `a` against `b` within `apart`.
+pub(super) fn follows(a: &[Seg], b: &[Seg], apart: f64) -> bool {
+    /// How many stretches the measured points divide a segment into.
+    const STRETCHES: u32 = 8;
+    let near = |p: Point| {
+        b.iter().any(|s| {
+            let hull = kurbo::Rect::from_points(s.c.p0, s.c.p1).union(kurbo::Rect::from_points(s.c.p2, s.c.p3));
+            hull.inflate(apart, apart).contains(p) && kurbo::ParamCurveNearest::nearest(&s.c, p, 1e-9).distance_sq <= apart * apart
+        })
+    };
+    a.iter().all(|s| {
+        let samples = (1..=STRETCHES).map(|k| f64::from(k) / f64::from(STRETCHES));
+        samples.chain(kurbo::ParamCurveExtrema::extrema(&s.c)).all(|t| near(s.c.eval(t)))
+    })
 }
 
 impl Map {

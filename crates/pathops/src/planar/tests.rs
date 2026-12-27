@@ -2864,6 +2864,206 @@ fn contours_that_cross_cleanly_cost_the_gap_search_little() {
     }
 }
 
+/// An open path of one curve from `p[0]` to `p[3]`.
+fn curve(p: [(f64, f64); 4], key: u64) -> Shape {
+    let [a, b, c, d] = p.map(Point::from);
+    let mut bp = BezPath::new();
+    bp.move_to(a);
+    bp.curve_to(b, c, d);
+    Shape::new(PathData::from_bezpath(&bp), FillRule::NonZero, key)
+}
+
+/// The areas of the pieces of a 20 x 80 rectangle that the open paths `cutters` cut, both turned by
+/// `turn`: as Pathfinder Divide, Shape Builder and Live Paint find them, the smaller piece first,
+/// in units of the rectangle before it is turned.
+fn cut_areas(cutters: &[Shape], turn: Affine) -> [Vec<f64>; 3] {
+    let turned = |s: &Shape| Shape::new(s.path.transformed(turn), s.rule, s.key);
+    let mut s = vec![turned(&rect(40.0, 10.0, 60.0, 90.0, 0))];
+    s.extend(cutters.iter().map(turned));
+    let divided = crate::pathfinder(crate::PathfinderOp::Divide, &s);
+    let sizes: [Vec<f64>; 3] = [
+        divided.iter().map(|p| p.path.to_bezpath().area()).collect(),
+        shape_builder(&s, false).regions.iter().map(area).collect(),
+        live_paint(&s).0.iter().map(area).collect(),
+    ];
+    sizes.map(|v| {
+        let mut v: Vec<f64> = v.iter().map(|a| a.abs() / turn.determinant().abs()).collect();
+        v.sort_by(f64::total_cmp);
+        v
+    })
+}
+
+fn turn_edge(points: &[Point], ends: [usize; 2], source: usize) -> graph::Edge {
+    graph::Edge { segs: vec![Seg::line(points[ends[0]], points[ends[1]])], ends, sources: vec![source], pinned: [kurbo::Vec2::ZERO; 2] }
+}
+
+#[test]
+fn joining_turns_keeps_input_anchors() {
+    let points = [Point::ZERO, Point::new(1.0, 0.0), Point::new(2.0, 1.0)];
+    let mut edges = vec![turn_edge(&points, [0, 1], 0), turn_edge(&points, [1, 2], 0)];
+    let mut input = BezPath::new();
+    input.move_to(points[0]);
+    input.line_to(points[1]);
+    input.line_to(points[2]);
+    map::join_turns(&mut edges, &points, &[(input, 0)], 0.1, 0.1);
+    assert_eq!(edges.iter().map(|e| e.ends).collect::<Vec<_>>(), [[0, 1], [1, 2]]);
+}
+
+#[test]
+fn joining_turns_keeps_a_junction() {
+    let points = [Point::ZERO, Point::new(1.0, 0.0), Point::new(2.0, 1.0), Point::new(2.0, -1.0)];
+    let ends = [[0, 1], [1, 2], [1, 3]];
+    let mut edges = Vec::from(ends.map(|pair| turn_edge(&points, pair, 0)));
+    map::join_turns(&mut edges, &points, &[], 0.1, 0.1);
+    assert_eq!(edges.iter().map(|e| e.ends).collect::<Vec<_>>(), ends);
+}
+
+#[test]
+fn joining_turns_keeps_different_sources_apart() {
+    let points = [Point::ZERO, Point::new(1.0, 0.0), Point::new(2.0, 1.0)];
+    let mut edges = vec![turn_edge(&points, [0, 1], 0), turn_edge(&points, [1, 2], 1)];
+    map::join_turns(&mut edges, &points, &[], 0.1, 0.1);
+    assert_eq!(edges.iter().map(|e| (e.ends, e.sources.as_slice())).collect::<Vec<_>>(), [([0, 1], &[0][..]), ([1, 2], &[1][..])]);
+}
+
+#[test]
+fn joining_turns_clears_both_cuts_of_a_level_piece() {
+    let points = [Point::ZERO, Point::new(1.0, 0.2), Point::new(2.0, 0.2), Point::new(3.0, 0.4)];
+    // Only B-C is nearly level. D-A follows the chain within the copy tolerance.
+    let mut edges = vec![turn_edge(&points, [0, 1], 0), turn_edge(&points, [1, 2], 0), turn_edge(&points, [2, 3], 0), turn_edge(&points, [3, 0], 1)];
+    map::join_turns(&mut edges, &points, &[], 0.1, 0.1);
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].ends, [3, 0]);
+    assert_eq!(edges[0].sources, [0, 1]);
+}
+
+#[test]
+fn joining_turns_clears_a_cut_that_loses_its_third_edge() {
+    // B-D-C is a copy of B-C. B is looked at first, while three edges meet there. C is an anchor.
+    let points = [Point::ZERO, Point::new(1.0, 0.0), Point::new(3.0, 0.0), Point::new(2.0, 0.0)];
+    let mut edges = Vec::from([[3, 2], [1, 3], [1, 2], [0, 1]].map(|pair| turn_edge(&points, pair, 0)));
+    let mut anchor = BezPath::new();
+    anchor.move_to(points[2]);
+    map::join_turns(&mut edges, &points, &[(anchor, 0)], 0.1, 0.1);
+    assert_eq!(edges.len(), 1);
+    let mut ends = edges[0].ends;
+    ends.sort_unstable();
+    assert_eq!(ends, [0, 2]);
+}
+
+#[test]
+fn joining_turns_keeps_pins_at_the_far_ends() {
+    let points = [Point::ZERO, Point::new(1.0, 0.0), Point::new(2.0, 1.0)];
+    let pins = points.map(|p| p.to_vec2());
+    for a in [[0, 1], [1, 0]] {
+        for b in [[1, 2], [2, 1]] {
+            let mut edges = vec![turn_edge(&points, a, 0), turn_edge(&points, b, 0)];
+            for e in &mut edges {
+                e.pinned = e.ends.map(|v| pins[v]);
+            }
+            map::join_turns(&mut edges, &points, &[], 0.1, 0.1);
+            assert_eq!(edges.len(), 1);
+            let e = &edges[0];
+            assert_eq!(e.ends, [0, 2]);
+            assert_eq!(e.pinned, [pins[0], pins[2]]);
+            assert_eq!(e.segs.iter().map(|s| (s.c.p0, s.c.p3)).collect::<Vec<_>>(), [(points[0], points[1]), (points[1], points[2])]);
+        }
+    }
+}
+
+#[test]
+fn joining_turns_keeps_both_edges_of_a_loop() {
+    let points = [Point::ZERO, Point::new(1.0, 0.0)];
+    let ends = [[0, 1], [1, 0]];
+    let mut edges = Vec::from(ends.map(|pair| turn_edge(&points, pair, 0)));
+    edges[1].segs[0] = Seg { c: CubicBez::new(points[1], Point::new(1.0, 1.0), Point::new(0.0, 1.0), points[0]), line: false };
+    map::join_turns(&mut edges, &points, &[], 0.1, 0.1);
+    assert_eq!(edges.iter().map(|e| e.ends).collect::<Vec<_>>(), ends);
+}
+
+#[test]
+fn follows_checks_an_extreme_between_samples() {
+    // The cubic reaches x = 400/9 at t = 1/3.
+    let cubic = [Seg { c: CubicBez::new(Point::ZERO, Point::new(100.0, 0.0), Point::ZERO, Point::ZERO), line: false }];
+    let line_to = |x| [Seg::line(Point::ZERO, Point::new(x, 0.0))];
+    assert!(!map::follows(&cubic, &line_to(44.0), 0.1));
+    assert!(map::follows(&cubic, &line_to(45.0), 0.1));
+}
+
+#[test]
+fn an_open_curve_that_turns_around_inside_a_shape_cuts_it() {
+    let curves = [
+        [(10.0, 90.0), (90.0, 10.0), (50.0, 40.0), (30.0, 45.0)],
+        [(12.0, 88.0), (92.0, 10.0), (50.0, 41.0), (30.0, 46.0)],
+        [(10.0, 90.0), (90.0, 10.0), (50.0, 40.0), (30.0, 50.0)],
+        [(0.0, 80.0), (80.0, 0.0), (40.0, 30.0), (20.0, 40.0)],
+        [(10.0, 90.0), (90.0, 10.0), (50.0, 40.0), (20.0, 35.5)],
+        [(10.0, 90.0), (90.0, 10.0), (50.0, 40.0), (30.0, 46.0)],
+    ];
+    let inputs = [rect(40.0, 10.0, 60.0, 90.0, 0), curve(curves[0], 1)];
+    let divided = crate::pathfinder_with(crate::PathfinderOp::Divide, &inputs, 1e-5);
+    assert_eq!(divided.len(), 2);
+    let total_area: f64 = divided.iter().map(|p| p.path.to_bezpath().area().abs()).sum();
+    assert!((total_area - 1600.0).abs() < 0.1, "{total_area}");
+
+    let turns = [
+        Affine::IDENTITY,
+        Affine::FLIP_X,
+        Affine::FLIP_Y,
+        Affine::rotate(0.5),
+        Affine::rotate(std::f64::consts::FRAC_PI_2),
+        Affine::scale(0.05),
+        Affine::scale(40.0),
+    ];
+    for c in curves {
+        let there = curve(c, 1);
+        let back = curve([c[3], c[2], c[1], c[0]], 1);
+        // The same course drawn with short straight segments.
+        let steps = there.path.to_bezpath().segments().next().unwrap();
+        let points: Vec<(f64, f64)> = (0..=400).map(|k| steps.eval(f64::from(k) / 400.0)).map(|p| (p.x, p.y)).collect();
+        let [flat, ..] = cut_areas(&[open(&points, 1)], Affine::IDENTITY);
+        assert_eq!(flat.len(), 2, "{c:?}: {flat:?}");
+        for turn in turns {
+            for cutters in [vec![there.clone()], vec![back.clone()], vec![there.clone(), back.clone()]] {
+                for areas in cut_areas(&cutters, turn) {
+                    assert_eq!(areas.len(), 2, "{c:?} {turn:?}: {areas:?}");
+                    assert!((areas[0] + areas[1] - 1600.0).abs() < 0.1, "{c:?} {turn:?}: {areas:?}");
+                    // Results at a twentieth of the size are refit more coarsely for their size.
+                    assert!((areas[0] - flat[0]).abs() < 4.0, "{c:?} {turn:?}: {areas:?} vs {flat:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_open_path_that_turns_and_meets_nothing_keeps_its_loop() {
+    // An ellipse drawn as an open path that ends where it starts, there twice.
+    let mut path = shapes::ellipse(Rect::new(42.0, 20.0, 58.0, 50.0));
+    let first = path.subpaths[0].anchors[0];
+    path.subpaths[0].closed = false;
+    path.subpaths[0].anchors.push(first);
+    let loops = [Shape::new(path.clone(), FillRule::NonZero, 1), Shape::new(path, FillRule::NonZero, 2)];
+    for areas in cut_areas(&loops, Affine::IDENTITY) {
+        assert_eq!(areas.len(), 2, "{areas:?}");
+        assert!((areas[0] - std::f64::consts::PI * 8.0 * 15.0).abs() < 0.5, "{areas:?}");
+    }
+}
+
+#[test]
+fn a_nearly_level_curve_that_runs_out_and_back_keeps_its_length() {
+    // It ends 1e-4 from its start and rises 2e-6 in the sweep's frame: as short as a stub from end to
+    // end, but 30 out at its middle.
+    let out = [(0.0, 0.0), (40.0, 0.0), (40.0, 2e-6), (1e-4, 2e-6)].map(|(x, y)| (x, y - x / 32.0));
+    // Another path's line that starts where the curve does and runs along it is not its copy.
+    let along = line((0.0, 0.0), (100.0, -100.0 / 32.0), 1);
+    for other in [line((100.0, -10.0), (100.0, 10.0), 1), along] {
+        let (_, edges) = live_paint(&[other, curve(out, 0)]);
+        let length: f64 = edges.iter().filter(|e| e.key == 0).map(|e| e.path.length()).sum();
+        assert!(length > 50.0, "{length}: {edges:?}");
+    }
+}
+
 #[test]
 fn holes_touching_at_a_point_stay_holes() {
     // Two small circles inside a big one, touching each other at (30,85): the big circle's face
