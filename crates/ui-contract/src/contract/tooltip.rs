@@ -5,6 +5,9 @@
 //! component opened and a running drag hide it. A press on the component, or on one of its parts for the component's
 //! own tooltip, keeps its tooltip hidden until the pointer leaves it, so what the press opens (a popover under a
 //! swatch, a select's list) is not covered.
+//! Typing into a control hides its tooltip too, also with the pointer elsewhere, so the card covers nothing beside the
+//! field while a value is typed. It stays hidden until neither the pointer nor the keyboard is on the control, or the
+//! pointer comes back to it once the typing has ended. A validity message still shows: it is about what is typed.
 //! When the pointer goes from a part whose tooltip shows to another part of the component, that part's tooltip shows at
 //! once. A part that a scroll brings under a resting pointer waits for the whole delay. The tooltip of a part goes
 //! without a fade when the pointer leaves the part: the component then has only the text and the place of what the
@@ -67,6 +70,11 @@ struct TipState {
     subject: Option<PartRef>,
     /// A press on the subject hid the tooltip; it stays hidden until neither the pointer nor the keyboard is on it.
     dismissed: bool,
+    /// Typing hid the tooltip; it stays hidden until neither the pointer nor the keyboard is on the subject, or the
+    /// pointer comes to it with no typing open.
+    typed: bool,
+    /// The pointer was on the subject in the last pass.
+    pointer_on: bool,
     /// Where the pointer was, on the screen, when it opened the tooltip; `None` for one the keyboard opened. Kept while
     /// the tooltip shows and fades, so the card does not follow the pointer.
     opened_at: Option<egui::Pos2>,
@@ -311,6 +319,9 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
             .unwrap_or_else(|| core.press.phase.is_press()),
         None => core.press.phase.is_press() || core.results.values().any(|result| result.press.phase.is_press()),
     };
+    // A tooltip the pointer asks for on another part of the control (a clear button) shows while text is typed, and so
+    // does the validity message of the text.
+    let typing = hovered && !(subject.is_some() && pointer_on) && input.message.is_none() && super::text::run_open(core.memory, core.id);
     let call = TipCall {
         ctx: &core.ctx,
         owner: core.memory.owner(),
@@ -326,6 +337,8 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
         wants_input: hovered,
         pointer_on,
         pressed,
+        typing,
+        validity: subject.is_none() && message.is_some(),
         // A list, menu or panel the component opened hangs where its tooltip would, so none of its tooltips shows over it,
         // however it was opened.
         opened: core.state.flags.contains(Flags::OPEN),
@@ -358,6 +371,8 @@ pub fn attach(response: &egui::Response, tooltip: &Tooltip) {
         wants_input: response.hovered() || response.has_focus(),
         pointer_on: response.hovered(),
         pressed: crate::runtime::egui::response::is_pressed(response),
+        typing: false,
+        validity: false,
         opened: false,
         subject: None,
         describes: Some(response.id),
@@ -391,6 +406,8 @@ pub fn at_pointer(ui: &Ui, owner: egui::Id, tip: Option<&Tooltip>, at: Option<eg
         wants_input: at.is_some(),
         pointer_on: at.is_some(),
         pressed,
+        typing: false,
+        validity: false,
         opened: false,
         subject: None,
         describes: Some(owner),
@@ -426,6 +443,10 @@ struct TipCall<'a> {
     /// writes none.
     pointer_on: bool,
     pressed: bool,
+    /// Text typed into the component is not committed yet.
+    typing: bool,
+    /// The text is the component's validity message, which typing does not hide.
+    validity: bool,
     /// A popup or container the owner opened shows: the tooltip hides while it does.
     opened: bool,
     subject: Option<PartRef>,
@@ -449,6 +470,8 @@ fn show_tip(call: TipCall<'_>) {
         wants_input,
         pointer_on,
         pressed,
+        typing,
+        validity,
         opened,
         subject,
         describes,
@@ -497,8 +520,20 @@ fn show_tip(call: TipCall<'_>) {
     } else if pressed && !at_pointer {
         state.dismissed = true;
     }
-    let suppressed =
-        pressed || opened || state.dismissed || overlay_blocks(ctx, screen.center()) || pointer::press_captured(ctx) || drag::running(ctx);
+    if typing {
+        state.typed = true;
+    } else if state.typed && (!wants_input || validity || (pointer_on && !state.pointer_on)) {
+        state.typed = false;
+        state.since = None;
+    }
+    state.pointer_on = pointer_on;
+    let suppressed = pressed
+        || opened
+        || state.dismissed
+        || state.typed
+        || overlay_blocks(ctx, screen.center())
+        || pointer::press_captured(ctx)
+        || drag::running(ctx);
     if wants {
         state.since.get_or_insert(now);
     } else {
