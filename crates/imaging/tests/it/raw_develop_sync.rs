@@ -429,13 +429,13 @@ fn the_menu_of_an_unselected_tile_marks_that_photo_and_leaves_the_selection_unma
     assert_eq!(marks(&harness), [(false, false), (false, false), (false, false), (true, false)], "the row marks the photo under the pointer alone");
 
     assert!(harness.named(Role::MENU_ITEM, "Copy Edit Settings").is_none(), "the row closed the menu");
-    // With the menu closed, a mark is the selection's again.
-    harness.fixture.key(Key::Delete, Modifiers::ALT).idle(4);
-    assert_eq!(marks(&harness), [(false, true), (false, true), (false, false), (true, false)], "the key rejects the two selected photos");
-    // So is a mark another menu sends: the tile went with the menu it belonged to.
+    // With the menu closed, a mark is the selection's again, also one another menu sends: the tile went with the menu it
+    // belonged to. No key comes before it, which would forget the tile too.
     assert!(commands::fire(harness.fixture.ctx(), RawDevelopCommands::MarkForDeletion, FireSource::Menu));
     harness.fixture.idle(4);
-    assert_eq!(marks(&harness), [(true, true), (true, true), (false, false), (true, false)], "it marks the two selected photos");
+    assert_eq!(marks(&harness), [(true, false), (true, false), (false, false), (true, false)], "it marks the two selected photos");
+    harness.fixture.key(Key::Delete, Modifiers::ALT).idle(4);
+    assert_eq!(marks(&harness), [(true, true), (true, true), (false, false), (true, false)], "the key rejects the two selected photos");
 
     // On a tile inside the selection the menu acts on all of it.
     right_click(&mut harness, 1);
