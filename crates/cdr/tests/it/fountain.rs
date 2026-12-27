@@ -440,7 +440,6 @@ fn a_graded_transparency_in_an_unverified_layout_is_not_applied() {
             "radial type" => {
                 bad[body + 37..body + 39].copy_from_slice(&2u16.to_le_bytes());
                 bad[body + 77] = 9;
-                bad[body + 105..body + 109].copy_from_slice(&0u32.to_le_bytes());
             }
             "reverse amounts" => {
                 bad[body + 61..body + 69].copy_from_slice(&100f64.to_le_bytes());

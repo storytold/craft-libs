@@ -197,6 +197,19 @@ RGB data instead of copying them into a second buffer. Tests:
 `decode_limits_tests::inline_images_have_the_limits_of_their_document` in
 hayro-syntax and `image_limits` in `crates/pdf/tests/interpretation.rs`.
 
+An image or mask that lacks samples because a filter stopped at a decode limit is reported as
+`InterpreterWarning::ContentTruncated` and is drawn from what was decoded (`Craft patch (cut
+images)` in code comments). `Stream::decoded_image_and_cut` says whether a limit left out data the
+stream holds: a stream that ends at the limit is not cut, and an image that has all of its samples
+is not reported. Neither is an image whose data was cut only after the end marker of a later
+filter's stream. When a limit cuts the input of a JPEG, JPEG 2000 or JBIG2 decoder, or a JBIG2
+image's globals, the image is always reported. An image that cannot be decoded from cut data is
+reported the same way, instead of as `ImageDecodeFailure`. The decoded-image cache reports a kept
+image's warnings again each time the image is drawn. Tests: the
+`only_a_limit_that_leaves_*_out_cuts` tests of the filters and
+`a_cut_before_the_last_filter_is_told` in hayro-syntax, and `image_limits` in
+`crates/pdf/tests/interpretation.rs`.
+
 Compatibility patches follow the resource scopes and text-showing order in
 [Hayro 0.8.0, revision ea9c81dc70cde40c64205986fdcfcd481fe934d8](https://github.com/LaurenzV/hayro/tree/ea9c81dc70cde40c64205986fdcfcd481fe934d8),
 under the same MIT OR Apache-2.0 licence. Explicit page and nested-object resource
@@ -289,9 +302,12 @@ ported.
   Without a `/ColorSpace` or a `/BitsPerComponent` its output limit is the document's image limit
   (1 GiB by default), not the 256 MiB of an ordinary stream, and a `/BitsPerComponent` below 8
   counts as 8 for the limit (`Filter::output_limit`). With 32-bit pointers neither applies. The
-  size of the samples repacked to another depth is also checked before decoding. Tests:
+  size of the samples repacked to another depth is also checked before decoding. An alpha channel
+  keeps its 8-bit samples at every depth, as the interpreter reads them. Tests:
   `filter::output_limit_tests`,
-  `filter::jpx::tests::samples_repacked_past_the_limit_are_refused` and
+  `filter::jpx::tests::samples_repacked_past_the_limit_are_refused`,
+  `filter::jpx::tests::repacked_samples_are_counted_with_one_alpha_byte_per_pixel`,
+  `filter::jpx::tests::alpha_keeps_eight_bit_samples_at_every_depth` and
   `filter::jpx::tests::a_stream_without_a_color_space_follows_the_image_limit` in hayro-syntax.
 - A JPEG 2000 image is refused before decoding when the decoder's buffer for a tile, which holds
   all components at full resolution with 4 bytes for each sample, would take more than

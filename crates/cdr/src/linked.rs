@@ -1,5 +1,7 @@
 //! Placing the objects of linked groups: contours, brush strokes and the like (R95).
 
+use std::collections::HashMap;
+
 use kurbo::{Affine, ParamCurveExtrema};
 
 use crate::Warning;
@@ -78,7 +80,7 @@ impl Linked {
                 Object::Image(i) => &mut i.matrix,
                 Object::Text(t) => {
                     if let Some(p) = &mut t.on_path
-                        && !self.place_path(p, budget, warn)
+                        && !self.place_path(p, warn)
                     {
                         t.on_path = None;
                         push(warn, Warning::UnsupportedObjects);
@@ -112,9 +114,9 @@ impl Linked {
     /// it grow with its size, and a matrix that mirrors the path swaps its sides. A matrix that
     /// changes the path's proportions changes both by its mean scale, with the unsupported-objects
     /// warning, since the text's place then depends on the way the path runs. Returns false if an
-    /// axis collapses to zero, the path collapses to a point or the result is not finite, and, with
-    /// the limit's warning, past the limit of what a read measures.
-    fn place_path(&self, p: &mut TextPath, budget: &mut Budget, warn: &mut Vec<Warning>) -> bool {
+    /// axis collapses to zero or the result is not finite. [`settle_paths`] checks the path in its
+    /// last place.
+    fn place_path(&self, p: &mut TextPath, warn: &mut Vec<Warning>) -> bool {
         let [a, b, c, d, ..] = self.matrix.0;
         let (across, up) = (a.hypot(b), c.hypot(d));
         if across == 0.0 || up == 0.0 {
@@ -129,16 +131,39 @@ impl Linked {
         p.matrix = self.matrix.after(&p.matrix);
         p.offset *= scale;
         p.distance *= if a * d < b * c { -scale } else { scale };
-        if !p.matrix.0.into_iter().chain([p.offset, p.distance]).all(f64::is_finite) {
-            return false;
+        p.matrix.0.into_iter().chain([p.offset, p.distance]).all(f64::is_finite)
+    }
+}
+
+/// Checks the paths of the texts in a linked group that lies in no other one, once the matrices of
+/// it and of the linked groups in it have placed them. A text whose path collapses to a point or
+/// lies past what an f64 holds is straight, with the unsupported-objects warning, and so is one past
+/// the limit of what a read measures, with that warning too. `own` gives the matrix each path had
+/// before, and whether text can lie along it there: a path that no group moved is not measured again.
+pub(crate) fn settle_paths(objects: &mut [Object], own: &HashMap<*const Geometry, (Matrix, bool)>, budget: &mut Budget, warn: &mut Vec<Warning>) {
+    let mut stack: Vec<&mut Object> = objects.iter_mut().collect();
+    while let Some(o) = stack.pop() {
+        let text = match o {
+            Object::Text(t) => t,
+            Object::Group { objects, .. } | Object::Clip { objects, .. } => {
+                stack.extend(objects);
+                continue;
+            }
+            Object::Shape(_) | Object::Image(_) => continue,
+        };
+        let Some(p) = &text.on_path else { continue };
+        let carries = match (own.get(&std::ptr::from_ref(&*p.geometry)), &*p.geometry) {
+            (Some((matrix, carries)), _) if *matrix == p.matrix => *carries,
+            (_, Geometry::Path(path)) if take_path(path, budget).is_err() => {
+                push(warn, Warning::TooDeep);
+                false
+            }
+            _ => carries_text(&p.geometry, &p.matrix),
+        };
+        if !carries {
+            text.on_path = None;
+            push(warn, Warning::UnsupportedObjects);
         }
-        if let Geometry::Path(path) = &*p.geometry
-            && take_path(path, budget).is_err()
-        {
-            push(warn, Warning::TooDeep);
-            return false;
-        }
-        carries_text(&p.geometry, &p.matrix)
     }
 }
 
@@ -348,8 +373,9 @@ mod tests {
             flags: Flags::default(),
         }))];
         let linked = Linked { matrix, bounds: None, nearer: 0.01, around: Matrix::IDENTITY, dropped: 0 };
-        let mut warn = Vec::new();
-        linked.place(&mut objects, &mut [], true, &mut Budget::new(limits), &mut warn);
+        let (mut warn, mut budget) = (Vec::new(), Budget::new(limits));
+        linked.place(&mut objects, &mut [], true, &mut budget, &mut warn);
+        settle_paths(&mut objects, &HashMap::new(), &mut budget, &mut warn);
         let [Object::Text(text)] = objects else { panic!("{objects:?}") };
         (text.on_path, warn)
     }
