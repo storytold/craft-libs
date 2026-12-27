@@ -23,6 +23,9 @@ struct Host {
     linked: bool,
     enabled: bool,
     relative: bool,
+    bar: bool,
+    hidden: bool,
+    edit_target: Option<usize>,
     events: Vec<EditEvent<TransformRow>>,
     sources: Vec<TransformSource>,
     submitted: Vec<(TransformField, craft_keymap::Mods)>,
@@ -40,6 +43,8 @@ struct Config {
     relative: bool,
     length_decimals: Option<fn(UnitKind) -> usize>,
     length_steps: Option<fn(UnitKind) -> f64>,
+    /// Whether the app keeps the whole row the fields leave, or its box and V skew only.
+    keeps_row: bool,
 }
 
 struct Harness {
@@ -59,6 +64,7 @@ fn plain() -> Config {
         relative: false,
         length_decimals: None,
         length_steps: None,
+        keeps_row: false,
     }
 }
 
@@ -68,6 +74,9 @@ fn harness_of(row: TransformRow, config: Config) -> Harness {
         linked: config.linked,
         enabled: true,
         relative: config.relative,
+        bar: config.bar,
+        hidden: false,
+        edit_target: None,
         events: Vec::new(),
         sources: Vec::new(),
         submitted: Vec::new(),
@@ -75,12 +84,18 @@ fn harness_of(row: TransformRow, config: Config) -> Harness {
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
-        let Host { row, linked, enabled, relative, events, sources, submitted } = &mut *host;
-        let mut fields = TransformFields::new("Transform", Bind::bound(row), config.start, Bind::bound(linked))
+        let Host { row, linked, enabled, relative, bar, hidden, edit_target, events, sources, submitted } = &mut *host;
+        if *hidden {
+            return;
+        }
+        let mut fields = TransformFields::new("Transform", Bind::bound(&mut *row), config.start, Bind::bound(linked))
             .size_unit(config.size_unit.clone())
             .enabled(*enabled);
-        if config.bar {
+        if *bar {
             fields = fields.bar().groups(config.groups);
+        }
+        if let Some(target) = *edit_target {
+            fields = fields.edit_target(target);
         }
         if let Some(rulers) = config.rulers {
             fields = fields.rulers(rulers);
@@ -101,6 +116,11 @@ fn harness_of(row: TransformRow, config: Config) -> Harness {
         events.extend(output.events);
         sources.extend(output.sources);
         submitted.extend(output.submitted);
+        if !config.keeps_row {
+            let typed = row.typed;
+            *row = TransformRow::new(row.state, row.skew_v);
+            row.typed = typed;
+        }
     });
     fixture.settle();
     Harness { fixture, host }
@@ -1571,6 +1591,130 @@ fn a_box_made_flat_again_by_an_undo_opens_again() {
     }
 }
 
+/// The fields of an app that keeps the whole row open a flat box after they were hidden, after they showed another edit
+/// target, and in the bar when the panel form left it flat.
+#[trial]
+fn a_flat_row_the_app_keeps_opens_wherever_it_shows_again() {
+    let start = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let other = TransformRow::new(BoxState::from_rect(Rect::new(300.0, 50.0, 420.0, 130.0)), 0.0);
+    for way in ["hidden", "another edit target", "the bar"] {
+        let mut h = harness_of(start, Config { keeps_row: true, ..plain() });
+        h.fixture.room(egui::vec2(1600.0, 400.0)).settle();
+        h.host.borrow_mut().edit_target = Some(0);
+        h.fixture.idle(1);
+        h.type_into("Angle", "30");
+        h.type_into("Width", "0");
+        let flat = h.row();
+        {
+            let mut host = h.host.borrow_mut();
+            match way {
+                "another edit target" => (host.row, host.edit_target) = (other, Some(1)),
+                _ => host.hidden = true,
+            }
+        }
+        h.fixture.idle(3);
+        {
+            let mut host = h.host.borrow_mut();
+            (host.row, host.edit_target, host.hidden) = (flat, Some(0), false);
+            host.bar = way == "the bar";
+        }
+        h.fixture.idle(3);
+        assert!(close(h.number("Angle"), 30.0) && close(h.number("Width"), 0.0), "{way}: {}, {}", h.number("Angle"), h.number("Width"));
+        h.type_into("Width", "50");
+        let parts = h.parts();
+        assert!(close(parts.w, 0.5) && close(parts.h, 0.5) && close(parts.angle, 30.0), "{way}: {parts:?}");
+    }
+}
+
+/// Of two flat boxes at one point, each opens with its own angle after the app's Undo and Redo put its row back.
+#[trial]
+fn each_flat_row_an_undo_puts_back_opens_with_its_own_angle() {
+    let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), Config { keeps_row: true, ..plain() });
+    h.type_into("Width", "0");
+    let level = h.row();
+    h.type_into("Width", "50");
+    h.type_into("Angle", "30");
+    h.type_into("Width", "0");
+    let turned = h.row();
+    for (row, angle) in [(level, 0.0), (turned, 30.0), (level, 0.0)] {
+        h.host.borrow_mut().row = row;
+        h.fixture.idle(3);
+        assert!(close(h.number("Angle"), angle), "{angle}: {}", h.number("Angle"));
+        h.type_into("Width", "25");
+        let parts = h.parts();
+        assert!(close(parts.w, 0.25) && close(parts.h, 0.25) && close(parts.angle, angle), "{angle}: {parts:?}");
+    }
+}
+
+/// A flat row that the app moves while the fields are hidden opens at its new place, and one whose box the app replaces
+/// reads the new box.
+#[trial]
+fn a_kept_flat_row_follows_a_move_and_not_another_box() {
+    for replaced in [false, true] {
+        let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), Config { linked: false, keeps_row: true, ..plain() });
+        h.type_into("Angle", "30");
+        h.type_into("Width", "0");
+        h.host.borrow_mut().hidden = true;
+        h.fixture.idle(3);
+        let flat = h.row().state;
+        let next = if replaced { BoxState::from_rect(START) } else { flat.moved(Vec2::new(13.3, -7.1)) };
+        {
+            let mut host = h.host.borrow_mut();
+            (host.row.state, host.hidden) = (next, false);
+        }
+        h.fixture.idle(3);
+        let (width, angle) = if replaced { (100.0, 0.0) } else { (0.0, 30.0) };
+        assert!(close(h.number("Width"), width) && close(h.number("Angle"), angle), "{replaced}: {}, {}", h.number("Width"), h.number("Angle"));
+        h.type_into("Width", "50");
+        let parts = h.parts();
+        assert!(close(parts.w, 0.5) && close(parts.h, 1.0) && close(parts.angle, angle), "{replaced}: {parts:?}");
+        assert!(h.row().state.pivot.distance(next.pivot) < 1e-6, "{replaced}: {:?}", h.row().state.pivot);
+    }
+}
+
+/// A flat row that the app turns and moves while the fields are hidden opens as the open box would have turned, and it
+/// still reads as typed.
+#[trial]
+fn a_kept_flat_row_turned_while_hidden_opens_turned() {
+    let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), Config { linked: false, keeps_row: true, ..plain() });
+    h.type_into("Angle", "30");
+    h.type_into("Width", "0");
+    h.host.borrow_mut().hidden = true;
+    h.fixture.idle(3);
+    {
+        let mut host = h.host.borrow_mut();
+        (host.row.state, host.hidden) = (host.row.state.turned_about_pivot(40f64.to_radians()).moved(Vec2::new(13.3, -7.1)), false);
+    }
+    h.fixture.idle(3);
+    assert!(close(h.number("Width"), 0.0) && close(h.number("Angle"), 70.0), "{}, {}", h.number("Width"), h.number("Angle"));
+    h.type_into("Width", "50");
+    let parts = h.parts();
+    assert!(close(parts.w, 0.5) && close(parts.h, 1.0) && close(parts.angle, 70.0), "{parts:?}");
+    assert!(h.row().typed);
+}
+
+/// A kept flat row whose V skew the app changes is read as the box alone: the open box was read with another skew. It does
+/// not open as the last flat box the fields left either, which has that skew at the same point.
+#[trial]
+fn a_kept_flat_row_with_another_vertical_skew_stays_flat() {
+    let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), Config { keeps_row: true, ..plain() });
+    h.type_into("Width", "0");
+    let flat = h.row();
+    h.type_into("Width", "50");
+    h.type_into("Vertical skew", "5");
+    h.type_into("Width", "0");
+    let skewed = h.row();
+    assert!(close(skewed.skew_v, 5.0), "{skewed:?}");
+    {
+        let mut host = h.host.borrow_mut();
+        host.row = flat;
+        host.row.skew_v = skewed.skew_v;
+    }
+    h.fixture.idle(3);
+    h.type_into("Width", "50");
+    assert_eq!(h.row().state, flat.state);
+}
+
 fn same_box(got: &BoxState, want: &BoxState) -> bool {
     got.pivot.distance(want.pivot) < 1e-6 && got.quad.iter().zip(&want.quad).all(|(got, want)| got.distance(*want) < 1e-6)
 }
@@ -1697,7 +1841,7 @@ fn an_undo_some_passes_after_the_app_ended_a_gesture_finds_the_earlier_flat_box(
 fn a_negative_length_mirrors_a_box_in_place_at_any_angle() {
     for angle in ["30", "90", "100", "-135"] {
         for (label, w, height) in [("Width", -1.0, 1.0), ("Height", 1.0, -1.0)] {
-            let mut h = harness();
+            let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), Config { keeps_row: true, ..plain() });
             h.type_into("Angle", angle);
             let before = h.row().state;
             h.type_into(label, "-100");
@@ -1720,7 +1864,7 @@ fn a_negative_length_mirrors_a_box_in_place_at_any_angle() {
 #[trial]
 fn a_flat_box_opens_mirrored_in_place_beyond_a_quarter_turn() {
     let pixels = RulerText::new(RulerUnits::new(1.0, Ticks::decimal(true)), UnitKind::Pixels);
-    let config = Config { size_unit: SizeUnit::length(pixels, pixels), length_decimals: Some(|_| 8), ..plain() };
+    let config = Config { size_unit: SizeUnit::length(pixels, pixels), length_decimals: Some(|_| 8), keeps_row: true, ..plain() };
     let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), config);
     h.type_into("Angle", "100");
     let before = h.row().state;

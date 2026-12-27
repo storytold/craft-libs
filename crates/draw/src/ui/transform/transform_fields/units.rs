@@ -314,7 +314,7 @@ impl Conversion {
             };
         let turns = matches!(field, TransformField::Angle | TransformField::SkewH | TransformField::SkewV);
         let typed = row.typed || (turns && value != self.shown_row(row, field));
-        TransformRow { state, skew_v, typed, half_turn_scales }
+        TransformRow { state, skew_v, typed, half_turn_scales, flat: None }
     }
 
     /// What `field` shows for `row`: a flat side's share of the open box's value, and the open box's value for the rest.

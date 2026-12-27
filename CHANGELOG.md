@@ -21,6 +21,31 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A family that `Catalog::load_family` loaded without a face whose file couldn't be read loads again after the next
   rescan. It stayed without that face until a rescan found a change.
 
+### craft-draw: a transform box left at a width of 0 opens again after an undo and in other fields
+
+- A `TransformRow` that a W or H of 0 left in `TransformFields` carries the open box, and so does each undo step of a
+  `TransformSession`. A new value typed into the field of the flat side opens it from the size, angle and skew the box
+  had. This now works after an undo or redo to that row, after the fields were hidden or showed another edit target, and
+  in the bar when the panel form left the side at 0. The box stayed flat in those cases, or opened with the angle of a
+  later flat box.
+- A new value of 0, or one too small to scale back up from, does not open the side. A value in the other field does not
+  open it either, unless one edit flattened both sides and the two still scale together. Where the box had no length
+  along a side before the transform, that side's field opens nothing unless it shows percent.
+- An app has to keep the whole `TransformRow` for this. For one that keeps only `state` and `skew_v`, the fields open the
+  flat boxes they remember as before.
+- `TransformEdit::Fields` holds a `Box<EditEvent<TransformRow>>`. An app that builds one wraps the event in `Box::new`,
+  and one that passes the bar's edits to `TransformSession::apply` changes nothing.
+
+### craft-color-ui: None, Black and White swatches in the Color Guide
+
+- `HarmonyPanel::plain_colors` adds None, Black and White swatches at the end of the rule's row or under it in a narrow
+  panel. A click reports `HarmonyPanelOutput::plain`, a `PlainColor`, and leaves the base, the rule and the picked cells
+  as they are. An app that does not call it shows the panel as before.
+- `HarmonyPanelState::plain_colors`, on by default, shows or hides the swatches. `HarmonyMenu::rows_with_plain_colors`
+  adds Show None, Black and White (`HarmonyCommand::PlainColors`) to the panel menu. `states_with_plain_colors`
+  enables the command and checks it when the swatches are visible. `states` disables the command.
+- `HarmonyPanel::plain_drawn` sets the color Black and White draw, and `plain_payload` sets what each swatch drags.
+
 ### craft-ui-contract: page keys scroll a dialog from its buttons
 
 - Page Up, Page Down, Home and End scroll the body of a dialog or another layer while a control of its header, end
@@ -588,6 +613,15 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - The check that leaves out a CRW capture time before 1970 or after 2200 uses jiff, because chrono is unmaintained
   (RUSTSEC-2026-0543). `Camera::capture_unix` has the same values as before, and the public API is the same.
 
+### craft-ical: calendar times are jiff values instead of chrono ones (breaking)
+
+- Breaking: the public types are `jiff::civil::Date`, `DateTime` and `Weekday` in place of chrono's `NaiveDate`,
+  `NaiveDateTime` and `Weekday`, because chrono is unmaintained (RUSTSEC-2026-0543). They are in `When`, `Recurrence`,
+  `VTimezone`, `rrule` and `values`. The workspace is on jiff 1.1.
+- Code that formats a time calls `strftime` in place of `format`. A year is an `i16`, and a month, a day, an hour, a
+  minute and a second are `i8`. The weekdays are `Weekday::Monday` to `Weekday::Sunday`.
+- Every text is read as before and written the same. A jiff date ends at 9999-12-31, the last day iCalendar can write.
+
 ### craft-pdf: the text of a PDF date is worked out with jiff instead of chrono
 
 - `cos::pdf_date` and `cos::civil_from_days` find the day with jiff, because chrono is unmaintained (RUSTSEC-2026-0543).
@@ -870,6 +904,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   a conjunct (क्ष), a half form, a reph or a consonant with a nukta. An app that writes new text in such a font can use
   that glyph instead of drawing the letters apart. The app supplies the font's ToUnicode entries and ranges.
 - Moved from PdfCraft's text editing (pdfcraft#2509, pdfcraft#10910).
+
+### craft-ui-patterns: a preset browser can forget the row its keys were on
+
+- `PresetBrowser::lead_version`: when a host gives another value, the browser starts its lead over, so no row stays
+  marked after the host clears the selection. The list stays scrolled where it is and keeps the key focus.
 
 ### craft-draw: Space moves the anchor during a Convert Point drag
 
@@ -1535,6 +1574,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A bar docked at the top and dragged out to float lands where it was dropped. It landed its own height higher, because
   its corner was kept relative to the body before the body grew over the band the bar left.
 
+### craft-draw: Convert Point can move an anchor that is not drawn
+
+- `BezierOverlay::hidden_anchor_move` (off by default): under `BezierTool::Convert` a drag from an anchor the selection
+  does not show moves it and draws the path's anchors, and a click on empty canvas hides them. A click still converts.
+
 ### craft-ui-shell: a dragged options bar follows the pointer
 
 - While an options bar is dragged by its grip, the bar with its controls follows the pointer, with the point it was
@@ -1786,6 +1830,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A right-click in the text of a field inside a `MemoView` shows the edit menu. The view used to replay instead of
   running, so no menu came up.
 
+### craft-ui-contract: a shortcut on Cmd or Ctrl+Enter runs with the document canvas focused
+
+- Cmd or Ctrl+Enter that the keymap binds to an enabled command runs it while the document canvas has the focus, as it
+  does with nothing focused. Before, the focused canvas took Cmd+Enter (Ctrl+Enter off the Mac) as a forced submit.
+  Unbound, that chord still is one, and a text editor keeps it.
+
 ### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
 
 - `RootEnv::scale_over_window` (`ScaleChoice::OverWindow`) sets the interface scale over the window's own scale, with
@@ -1840,6 +1890,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A bar takes its lane and takes presses only along an axis whose content overflows. The horizontal bar of a body
   whose content fits along y runs to the body's end edge, and a press at that edge reaches the content. Content that
   fits along an axis until the other bar takes its lane gets a bar there too.
+
+### craft-draw: Delete Anchor's ⌥ drag from an anchor copies its subpath
+
+- Under `BezierTool::DeleteAnchor` a drag from an anchor with only ⌥ held moves a copy of the anchor's subpath, on a path
+  that takes copies (`EditPath::copies`), reported as `PathEdit::DuplicateSubpath` with the anchor in `grabbed`. It used
+  to do nothing. A click still picks the subpath.
 
 ### craft-draw: Shift draws a square artboard
 
@@ -2753,6 +2809,37 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `Param::alert_without_unit` writes a plain number row's range-alert bounds as bare numbers ("between 1 and 100"). The
   unit stays beside the field. Rows that do not opt in keep their wording.
 
+### craft-ui-patterns, craft-ui-widgets: an inline range row can drop a typed decimal
+
+- `Param::refuse_typed_decimal` applies to a range row without a popup slider too (`SliderField::refuse_typed_decimal`).
+  Such a row used to ignore the option.
+- `Param::explicit_plus` writes a range row's positive value with its plus sign, and such a field reads a typed "+30" as
+  30. `Param::whole_only_inline_range` and `SliderField::whole_only` make a range row without a popup slider take whole
+  numbers only.
+- A whole-only number field with `stored_offsets` scrubs by whole numbers without a popup slider too. A scrub to a
+  fractional range end holds that end.
+
+### craft-ui-widgets: a whole-only field does not snap a typed value to a fractional step
+
+- A `whole_only` number field with `snap_typed` and a step that is not a whole number commits a typed fraction to the
+  nearest whole number. It used to snap to the step first, so 12.49 by 0.25 committed 13. The same holds for
+  `SliderField::whole_only` and `Param::whole_only_inline_range`. Keys, the wheel and drags keep the step.
+
+### craft-ui-patterns: a remembered, preset or automation-set range number is stored as an edit stores it
+
+- A range row with `Param::decimals` stores a remembered value, a preset's value and a value from `set_param_field` at
+  the decimals an edit of the row stores. A fraction saved before a row took whole numbers used to stay unrounded: a
+  field with a unit showed "7 px" while OK sent 6.687. Automation that sets 6.687 on such a row now stores 7, as typing
+  it does. A whole-only length popup keeps the digits its shown unit needs, and a row with `truncated_range_display`,
+  an exact arrow-step endpoint and values an app binds before opening keep their numbers.
+- The current preset, which Rename and Delete are for, is the one applied last while the dialog holds its values, also
+  after a rename; once it is deleted, only one whose saved values the dialog holds is current. Else it is the one whose
+  saved values the dialog holds, else one it holds once applied at the rows' decimals; when presets with different saved
+  values all round to what it holds, none is current. A hosted dialog reads it this way before its first pass too.
+  Save as New ends the applied preset only once the catalog holds a new preset; a save the host refuses leaves it
+  current.
+- Writing back a whole number a row holds, as an int or a number, is no change, so the rows it resets keep their values.
+
 ### craft-ui-patterns: which New Document presets take the app's resolutions
 
 - Of the standard presets, only Photo and Print take `NewDocumentDialog::print_resolution`, and only Film & Video takes
@@ -2892,6 +2979,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `TextStylesPanel::duplicate_none` enables Duplicate for character style 0 in the footer, the panel menu and the row's
   menu, and lets its row be dragged onto New in a panel with `highlighting`. Style Options, Delete and Redefine stay
   disabled for that row. Off by default.
+
+### craft-font-manager: the font list's rows show the sample word
+
+- `FontPicker::preview_text` shows in the banner over the list only. Every row shows "Sample", or the chosen one of
+  `sample_texts`. A host that wants its own text in the rows offers it through `sample_texts`.
 
 ### craft-draw: the Shape bar's Weight keeps a typed unit
 
