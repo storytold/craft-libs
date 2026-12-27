@@ -690,7 +690,7 @@ fn read_slide_comments(
     slide: &mut Slide,
     owned: &mut HashSet<String>,
     file_id: Option<u32>,
-    shape_ids: &HashMap<u32, ShapeId>,
+    shape_ids: &HashMap<u32, (ShapeId, &'static str)>,
 ) {
     let mut parts: Vec<(Doc, bool, bool)> = vec![];
     for c in part.rels.all("comments") {
@@ -1219,7 +1219,7 @@ fn color_map_override(root: &El) -> Option<Vec<(String, String)>> {
 
 /// The slide, and the file shape id → model shape id map its shapes were read with (comment
 /// anchors name shapes by file id).
-fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: LayoutId) -> (Slide, HashMap<u32, ShapeId>) {
+fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: LayoutId) -> (Slide, HashMap<u32, (ShapeId, &'static str)>) {
     let root = &doc.root;
     let mut s = Slide {
         id,
@@ -1255,7 +1255,13 @@ fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: Layout
     imp.slide_shape_ids = ctx.used;
     // A file id two shapes of this slide carry names no one shape, so a comment anchor on it does
     // not attach (the map alone would pick the first of them).
-    let shape_ids = ctx.map.into_iter().filter(|(file, _)| !ctx.duplicated.contains(file)).collect();
+    // A shape with no drawing-element moniker (a 3-D model) names nothing, so it is left out.
+    let shape_ids = ctx
+        .map
+        .into_iter()
+        .filter(|(file, _)| !ctx.duplicated.contains(file))
+        .filter_map(|(file, (id, moniker))| Some((file, (id, moniker?))))
+        .collect();
     (s, shape_ids)
 }
 
@@ -1282,28 +1288,29 @@ fn read_notes(imp: &mut Imp, part: &Part, root: &El) -> TextBody {
     if t.is_empty() { TextBody::default() } else { t }
 }
 
-/// The drawing-element monikers MS-ODRAWXML allows as the last moniker of `ac:deMkLst`.
-const DRAWING_MONIKERS: [&str; 6] = ["spMk", "grpSpMk", "graphicFrameMk", "cxnSpMk", "picMk", "inkMk"];
-
 /// Is `prefix` bound to `uri` where the nearest declaration among `scopes` (innermost first) puts it?
 fn bound_to<'a>(prefix: &str, uri: &str, scopes: impl IntoIterator<Item = &'a El>) -> bool {
     scopes.into_iter().find_map(|s| s.ns_decls().find(|(p, _)| *p == prefix)).is_some_and(|(_, u)| u == uri)
 }
 
-/// The shape a comment's drawing-element anchor names (`ac:deMkLst`, MS-PPTX §2.16). The flat
-/// moniker list is a slide-base chain (`pc:docMk`, then `pc:sldMk`) and then one drawing-element
-/// moniker. The anchor is read strictly, and any failure leaves the comment unattached:
-/// - the container is in the `ac` namespace;
-/// - the target is the exact last direct child: a drawing-element moniker in the `ac` namespace.
-///   A malformed, unrecognised or foreign last child is not replaced by an earlier valid one;
-/// - the child just before the target is a `pc:sldMk` whose `sldId` is `file_id`, the file id of
-///   the slide that holds the comment, so an anchor naming another slide's shape does not attach.
-///   No `file_id` (the id is held by more than one sldId) attaches nothing;
-/// - the target's `id` is an unqualified unsigned integer naming a shape of this slide.
+/// The shape a comment's drawing-element anchor names (`ac:deMkLst`, MS-PPTX §2.16). The list is
+/// exactly three direct children, in order: `pc:docMk`, then `pc:sldMk`, then one drawing-element
+/// moniker in the `ac` namespace. The anchor is read strictly, and any failure leaves the comment
+/// unattached:
+/// - the container is in the `ac` namespace, and each `pc:` moniker resolves to the `pc` namespace;
+/// - the list has exactly those three children. A missing, extra, reordered or foreign child is
+///   not repaired, and an earlier valid child is never taken as the target;
+/// - the `pc:sldMk` `sldId` is `file_id`, the file id of the slide that holds the comment, so an
+///   anchor naming another slide's shape does not attach. No `file_id` (the id is held by more
+///   than one sldId, or by none) attaches nothing;
+/// - the target's `id` is an unqualified unsigned integer naming a shape of this slide, and the
+///   target's moniker is the one that shape was written as: the element name the slide gives it
+///   (`spMk` for `p:sp`, `picMk` for `p:pic`, `grpSpMk`, `cxnSpMk`, `graphicFrameMk`). A 3-D model
+///   has none, so nothing names it.
 ///
 /// `ancestors` are the comment's ancestors, innermost first, where prefixes may be declared. The
 /// file shape id is mapped to the model's with the slide's ids.
-fn anchored_shape(e: &El, ancestors: &[&El], file_id: Option<u32>, shapes: &HashMap<u32, ShapeId>) -> Option<ShapeId> {
+fn anchored_shape(e: &El, ancestors: &[&El], file_id: Option<u32>, shapes: &HashMap<u32, (ShapeId, &'static str)>) -> Option<ShapeId> {
     let file_id = file_id?;
     let list = e.child(Local("deMkLst"))?;
     let resolves = |m: &El, uri: &str| bound_to(m.prefix(), uri, [m, list, e].into_iter().chain(ancestors.iter().copied()));
@@ -1311,20 +1318,27 @@ fn anchored_shape(e: &El, ancestors: &[&El], file_id: Option<u32>, shapes: &Hash
         return None;
     }
     let kids: Vec<&El> = list.elements().collect();
-    let &[.., chain_end, target] = kids.as_slice() else { return None };
-    if !DRAWING_MONIKERS.contains(&target.local()) || !resolves(target, crate::write::NS_AC) {
+    let &[doc, slide, target] = kids.as_slice() else { return None };
+    if doc.local() != "docMk" || !resolves(doc, crate::write::NS_PC) {
         return None;
     }
-    let names_this_slide = chain_end.local() == "sldMk"
-        && resolves(chain_end, crate::write::NS_PC)
-        && chain_end.attr("sldId").and_then(|s| s.parse::<u32>().ok()) == Some(file_id);
-    if !names_this_slide {
+    let names_this_slide =
+        slide.local() == "sldMk" && resolves(slide, crate::write::NS_PC) && slide.attr("sldId").and_then(|s| s.parse::<u32>().ok()) == Some(file_id);
+    if !names_this_slide || !resolves(target, crate::write::NS_AC) {
         return None;
     }
-    target.attr("id").and_then(|id| id.parse::<u32>().ok()).and_then(|i| shapes.get(&i).copied())
+    let (shape, moniker) = *shapes.get(&target.attr("id")?.parse::<u32>().ok()?)?;
+    (target.local() == moniker).then_some(shape)
 }
 
-fn read_comments(pkg: &Package, pres: &Part, root: &El, modern: bool, file_id: Option<u32>, shape_ids: &HashMap<u32, ShapeId>) -> Vec<Comment> {
+fn read_comments(
+    pkg: &Package,
+    pres: &Part,
+    root: &El,
+    modern: bool,
+    file_id: Option<u32>,
+    shape_ids: &HashMap<u32, (ShapeId, &'static str)>,
+) -> Vec<Comment> {
     // Authors: legacy commentAuthors.xml (numeric ids) and modern authors.xml (GUIDs).
     let mut authors: HashMap<String, (String, String)> = HashMap::new();
     for kind in ["commentAuthors", "authors"] {

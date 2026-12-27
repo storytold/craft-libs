@@ -467,6 +467,36 @@ fn a_shape_id_two_shapes_share_leaves_the_anchor_unattached() {
     assert_eq!(q.slides[0].comments[0].shape, None);
 }
 
+/// A content part the reader skips (its relationship is missing, so it is not a 3-D model it can
+/// read) still holds its file id on the slide. Added after the box, it shares the box's id, so the
+/// id names no single shape and the comment on the box stays unattached. The unchanged package is
+/// the positive control.
+#[test]
+fn a_skipped_content_part_sharing_a_shape_id_leaves_the_anchor_unattached() {
+    let bytes = export(&titled_and_boxed());
+    assert_eq!(import(&bytes).slides[0].comments[0].shape, Some(ShapeId(9)));
+
+    let boxed = file_id(&bytes, "Box");
+    let part = format!(
+        r#"<p:contentPart r:id="rIdMissing"><p:nvContentPartPr><p:cNvPr id="{boxed}" name="Part"/><p:cNvContentPartPr/><p:nvPr/></p:nvContentPartPr></p:contentPart></p:spTree>"#
+    );
+    let dup = rewrite(
+        &bytes,
+        |name, data| {
+            if name != "ppt/slides/slide1.xml" {
+                return Some(data.to_vec());
+            }
+            let text = String::from_utf8_lossy(data);
+            assert_eq!(text.matches("</p:spTree>").count(), 1, "the tree closes once");
+            Some(text.replace("</p:spTree>", &part).into_bytes())
+        },
+        &[],
+    );
+    let q = import(&dup);
+    assert_eq!(q.slides[0].comments.len(), 1);
+    assert_eq!(q.slides[0].comments[0].shape, None);
+}
+
 /// The slide's `p:sldId` has no `id`, so the reader reads its file id as 0. An anchor naming
 /// `sldId="0"` must not attach to that slide. The unchanged package (file id 256) is the positive
 /// control.
@@ -508,6 +538,52 @@ fn a_drawing_moniker_needs_its_slide_moniker_before_it() {
     ] {
         let q = import(&with_hand_anchor(&bytes, &anchor));
         assert_eq!(q.slides[0].comments[0].shape, None, "{anchor}");
+    }
+}
+
+/// The terminal moniker names the kind the slide wrote the shape as. The box is a plain shape, so
+/// a picture, group, connector, frame or ink moniker names no shape, while `ac:spMk` (the positive
+/// control) attaches to it.
+#[test]
+fn a_wrong_kind_moniker_leaves_the_anchor_unattached() {
+    let bytes = export(&titled_and_boxed());
+    let boxed = file_id(&bytes, "Box");
+    let chain = r#"<pc:docMk/><pc:sldMk sldId="256"/>"#;
+    let control = import(&with_hand_anchor(&bytes, &format!(r#"{chain}<ac:spMk id="{boxed}"/>"#)));
+    assert_eq!(control.slides[0].comments[0].shape, Some(ShapeId(9)));
+    for kind in ["picMk", "grpSpMk", "cxnSpMk", "graphicFrameMk", "inkMk"] {
+        let q = import(&with_hand_anchor(&bytes, &format!(r#"{chain}<ac:{kind} id="{boxed}"/>"#)));
+        let b = &q.slides[0].comments;
+        assert_eq!(b.len(), 1, "{kind}");
+        assert_eq!(b[0].text, "Hand written");
+        assert_eq!(b[0].shape, None, "{kind}");
+    }
+}
+
+/// The anchor is exactly `pc:docMk`, `pc:sldMk`, then one drawing moniker. An extra, missing,
+/// reordered or foreign-namespace chain child leaves the comment unattached, even though the
+/// target names the box. The exact chain is the positive control.
+#[test]
+fn an_extra_or_reordered_chain_child_leaves_the_anchor_unattached() {
+    let bytes = export(&titled_and_boxed());
+    let boxed = file_id(&bytes, "Box");
+    let target = format!(r#"<ac:spMk id="{boxed}"/>"#);
+    let control = import(&with_hand_anchor(&bytes, &format!(r#"<pc:docMk/><pc:sldMk sldId="256"/>{target}"#)));
+    assert_eq!(control.slides[0].comments[0].shape, Some(ShapeId(9)));
+    let anchors = [
+        format!(r#"<pc:docMk/><pc:docMk/><pc:sldMk sldId="256"/>{target}"#),
+        format!(r#"<pc:docMk/><pc:sldMk sldId="256"/><pc:sldMk sldId="256"/>{target}"#),
+        format!(r#"<pc:docMk/><pc:sldMk sldId="256"/>{target}<ac:spMk id="{boxed}"/>"#),
+        format!(r#"<pc:sldMk sldId="256"/><pc:docMk/>{target}"#),
+        format!(r#"<pc:docMk/>{target}"#),
+        format!(r#"<x:docMk xmlns:x="urn:not-office"/><pc:sldMk sldId="256"/>{target}"#),
+    ];
+    for anchor in anchors {
+        let q = import(&with_hand_anchor(&bytes, &anchor));
+        let b = &q.slides[0].comments;
+        assert_eq!(b.len(), 1, "{anchor}");
+        assert_eq!(b[0].text, "Hand written");
+        assert_eq!(b[0].shape, None, "{anchor}");
     }
 }
 
