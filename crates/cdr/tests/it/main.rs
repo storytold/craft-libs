@@ -2,10 +2,13 @@
 // Unwrapping and panicking on failure is fine here, unlike in shipped code (AGENTS.md › Robustness).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod arrows;
 mod bench;
 mod bitmap;
 mod cmx;
 mod cmx_write;
 mod provenance;
 mod read;
+mod tiles;
+mod vector_tiles;
 mod write;

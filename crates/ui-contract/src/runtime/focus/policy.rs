@@ -27,12 +27,14 @@ pub enum Initial {
     Field,
     /// The first Tab entry of the scope's body that is not a text or number field, else nothing: a flyout that opens
     /// on a panel focuses its first control, so the app's shortcuts keep working, and a button in the header of the
-    /// group it shows does not take the focus.
+    /// group it shows does not take the focus. Where the body holds only such fields the focus stays on the stop the
+    /// scope opened from, and the next Tab goes to the first field.
     Control,
     /// `Control` when the scope appears while a stop has the keyboard (its focus ring shows), else focus stays: a
     /// floating tool window the app opens from a keyed control takes the focus, and one opened by the pointer, or
-    /// restored with nothing focused, leaves it. Only a stop that had the keyboard is the scope's opener, which a
-    /// restoring scope gives the focus back to.
+    /// restored with nothing focused, or hidden by the shell and shown again, leaves it. Only a stop that had the
+    /// keyboard is the scope's opener, which a restoring scope gives the focus back to. One the shell hides after a press
+    /// in it gives the focus back only to the document canvas or a control on it.
     KeyboardControl,
     /// The stop registered as the default.
     Default,
@@ -668,8 +670,8 @@ impl KeyUse {
     }
 
     /// Whether the focused component keeps an arrow pressed with `mods` (`nudge_mods`). A component that takes the
-    /// arrows as nudges (a canvas) keeps every one while it has the focus; its `nudge_mods` speak for the window with
-    /// nothing focused.
+    /// arrows as nudges (a canvas) keeps every one while it has the focus, except that a document canvas leaves an arrow
+    /// with Cmd, Ctrl or Alt to a command bound to it there; its `nudge_mods` speak for the window with nothing focused.
     pub const fn keeps_arrow_mods(&self, mods: Mods) -> bool {
         self.nudge || self.nudge_mods.contains(mods)
     }

@@ -40,6 +40,19 @@ impl DockSides {
     }
 }
 
+/// How a dock marks where a dragged panel would land ([`DockConfig::drop_marks`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DropMarks {
+    /// The area the panel takes, washed and outlined, for a dock, a tab join and a float alike.
+    #[default]
+    Regions,
+    /// A line along the edge the panel docks at, as long as the column or row it makes. A tab join marks a frame around
+    /// the group and tints its tab strip. A float has no mark. The panel's name shows where it does with `Regions`.
+    /// A join of a group of icons, which has no tab strip, marks its area as `Regions` does.
+    Lines,
+}
+
 /// How a dock behaves. The sizes of its drop bands and zones are `DockSizes`; the
 /// look is the dock's style; the words are `DockWords`.
 ///
@@ -75,6 +88,8 @@ pub struct DockConfig {
     /// protected canvas; a release over the dragged unit's own group leaves it where it is. Off: that release cancels
     /// the drag; only Ctrl/Cmd held at the release or a release outside the window floats.
     pub float_on_empty_drop: bool,
+    /// How the dock marks where a dragged panel would land.
+    pub drop_marks: DropMarks,
     /// Dragging a floating window's title bar onto a drop target docks the whole window there. Off: the title bar
     /// only moves the window; tabs and drag bars dock, and so does a window that took over a panel's drag
     /// (`DockArea::continue_move`).
@@ -111,6 +126,9 @@ pub struct DockConfig {
     /// A transient side reveal draws over the body while leaving its original dock allocation in place.
     /// During Shift+Tab, the host's `HidePanels::Except` identifies the panels visible before the reveal.
     pub overlay_edge_reveals: bool,
+    /// The docks at the start and end edges lie over the canvas, which keeps the whole room, instead of beside it: a
+    /// full-screen mode that keeps its panels. In body-only mode they always do.
+    pub docks_over_canvas: bool,
     /// Shows a close button on the tabs of closable panels in docked and floating groups, where a middle click also
     /// closes them, for tabs that act as documents. Off: panels close from their menu. Accordion headers and iconic
     /// columns never show it.
@@ -137,11 +155,14 @@ pub struct DockConfig {
     pub native_windows: bool,
     /// Docked groups' menus get Minimize and Move Group Up and Down.
     pub group_order_items: bool,
-    /// Right-clicking a docked group's tab opens a tab menu of its own instead of the group's panel menu: the Close
-    /// rows `close_menu_items` shows, the Minimize row `group_order_items` shows, a separator, and the column's
+    /// Right-clicking a docked or floating group's tab opens a tab menu of its own instead of the group's panel menu: the
+    /// Close rows `close_menu_items` shows, the Minimize row `group_order_items` shows, a separator, and the column's
     /// Collapse to Icons and Auto-Collapse Iconic Panels rows, with the host's [`tab_rows`] rows after them.
-    /// The menu of a docked column's icon gets the host's `tab_rows` rows after its own too. The panel menu button keeps
-    /// the full menu either way; floating groups, accordion sections and iconic flyouts keep today's context menu.
+    /// A tab group in a row under the canvas gets the same menu without Collapse to Icons.
+    /// A right click on the empty room of the group's tab row, right of the last tab, opens the shown tab's menu.
+    /// The menu of a collapsed column's icon, docked or in a floating window, gets the host's `tab_rows` rows after its
+    /// own too. The panel menu button keeps the full menu either way; accordion sections and iconic flyouts keep the
+    /// panel menu on a right click.
     ///
     /// [`tab_rows`]: crate::docking::DockPanels::tab_rows
     pub tab_context_menu: bool,
@@ -204,6 +225,7 @@ impl Default for DockConfig {
             close_others_item: false,
             maximize_item: false,
             float_on_empty_drop: true,
+            drop_marks: DropMarks::Regions,
             title_bar_docks: true,
             title_double_docks: false,
             close_menu_items: true,
@@ -213,6 +235,7 @@ impl Default for DockConfig {
             column_cards: ColumnCards::None,
             flush_docks: false,
             overlay_edge_reveals: false,
+            docks_over_canvas: false,
             tab_close_buttons: false,
             titled_headers: false,
             centered_titled_headers: false,
@@ -263,7 +286,7 @@ impl DockConfig {
         self
     }
 
-    /// The tab menu of docked groups on or off ([`tab_context_menu`](Self::tab_context_menu)).
+    /// The tab menu of docked and floating groups on or off ([`tab_context_menu`](Self::tab_context_menu)).
     #[must_use]
     pub fn tab_context_menu(mut self, on: bool) -> Self {
         self.tab_context_menu = on;
@@ -288,6 +311,13 @@ impl DockConfig {
     #[must_use]
     pub fn overlay_edge_reveals(mut self, on: bool) -> Self {
         self.overlay_edge_reveals = on;
+        self
+    }
+
+    /// The start and end docks over the canvas or beside it ([`docks_over_canvas`](Self::docks_over_canvas)).
+    #[must_use]
+    pub fn docks_over_canvas(mut self, on: bool) -> Self {
+        self.docks_over_canvas = on;
         self
     }
 
@@ -344,6 +374,13 @@ impl DockConfig {
     #[must_use]
     pub fn float_on_empty_drop(mut self, on: bool) -> Self {
         self.float_on_empty_drop = on;
+        self
+    }
+
+    /// How the dock marks where a dragged panel would land.
+    #[must_use]
+    pub fn drop_marks(mut self, marks: DropMarks) -> Self {
+        self.drop_marks = marks;
         self
     }
 

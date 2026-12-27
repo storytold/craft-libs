@@ -317,6 +317,12 @@ pub struct ToolHostResponse {
     /// Its direction includes Alt. Not a wheel, command, drag, continuous hold, momentary/stand-in
     /// tool, or a tool the app marked temporary at the press.
     pub zoom_step: Option<ViewZoomStep>,
+    /// What a press of the Zoom tool did to [`view`](Self::view) this pass, for an app whose other views follow it
+    /// (Zoom All Windows). It comes from the selected Zoom tool and from the Zoom that Cmd or Alt lends the selected
+    /// Hand ([`Momentary::hand_selected`](super::Momentary::hand_selected)). Not a wheel, command, continuous hold, a
+    /// Zoom held by its own keys, a stand-in, or a tool the app marked temporary at the press. A cancelled drag
+    /// reports none: [`GesturePhase::Cancel`] (or [`Self::cancelled`] from [`ToolHost::cancel`]) says so.
+    pub zoom: Option<ViewZoom>,
     /// The text of the tip the tool asked for at the pointer ([`ToolContext::tip`]) while it stands: the host shows it
     /// after the tooltip delay; this is the data for automation.
     pub tip: Option<Label>,
@@ -394,6 +400,38 @@ pub struct ViewZoomStep {
     pub out: bool,
 }
 
+/// What a press of the Zoom tool did to the view, from [`ToolHostResponse::zoom`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum ViewZoom {
+    /// One step in or out: a click, or the release of a rectangle drag that zooms out. The view stays when the click
+    /// found it at its limit.
+    #[non_exhaustive]
+    Step {
+        /// The direction of the step the press made, the one the source view was asked to take: true is out, false is
+        /// in. The selected Zoom tool takes the direction of its zoom-out mode ([`ZoomTool::out`](super::ZoomTool::out)),
+        /// which Alt held at the release flips, as its cursor shows; the Zoom that Cmd or Alt lends the Hand keeps the
+        /// direction those keys chose at the press. The source view may not move that way (at its limit, or with the
+        /// minimum-click toggle), so a view that steps along takes the direction from here.
+        out: bool,
+    },
+    /// A scrub, reported in every pass from its start to its release: the view is the press's view scaled so far.
+    Scrub,
+    /// The release of a zoom rectangle, which framed a part of the document.
+    #[non_exhaustive]
+    Rectangle {
+        /// The rectangle's middle, in document units.
+        center: kurbo::Point,
+        /// The rectangle's width and height along the screen, in document units.
+        size: kurbo::Size,
+        /// Whether the release asked to fill the view, its shorter side meeting the view's edges, instead of fitting
+        /// the rectangle in it. It is the request, not the result: the source document's zoom range still clamps the
+        /// zoom, so the source view may not fill, and a rectangle that runs onto the pasteboard is reported as
+        /// fitting.
+        fill: bool,
+    },
+}
+
 /// A key whose hold at a press makes the host run a stand-in tool, from [`ToolHost::stand_in`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -443,6 +481,13 @@ struct HostState {
     spent: bool,
     /// The keys the tool claimed at the end of the last pass.
     claims: ToolClaims,
+    /// A momentary tool ran in the last pass, so `claims` are its own: in the pass where one starts, the claims of the
+    /// tool it replaces are not its to take.
+    claims_from_momentary: bool,
+    /// The keys held at the end of the last pass for the tool a momentary one stood in for. The tool gets them when the
+    /// momentary tool ends in the pass that brings them; while a momentary tool runs, or after
+    /// [`ToolHost::switch_from`], nobody does.
+    kept_claims: ToolClaims,
     /// The canvas of the last pass, for [`ToolHost::cancel`] outside a pass.
     rect: Option<Rect>,
     space: Option<CanvasSpace>,
@@ -828,7 +873,8 @@ impl<'m> ToolHost<'m> {
 
     /// The app supplied a temporary tool (for example from its spring-loaded tool selection).
     /// This semantic origin is latched with a press; no key polling or release-time reread is
-    /// needed. It only suppresses selected Zoom click receipts, not the tool's behavior.
+    /// needed. It only suppresses the Zoom receipts, [`zoom_step`](ToolHostResponse::zoom_step) and
+    /// [`zoom`](ToolHostResponse::zoom) (scrubs, rectangles and steps, also from a Zoom the Hand lends), not the tool's behavior.
     #[must_use]
     pub fn temporary_tool(mut self, temporary: bool) -> Self {
         self.temporary_tool = temporary;
@@ -923,6 +969,8 @@ impl<'m> ToolHost<'m> {
                 None
             }
         };
+        // The held Hand makes the keys of its scope work (`MomentaryCommands::Hand`): a key hold with the Hand in effect.
+        let hand_held = momentary_tool == Some(MomentaryTool::Hand) && momentary.as_deref().is_some_and(|set| set.held().is_some());
         let (view_only, takes_primary) = {
             let active = run_as(momentary.as_deref_mut(), momentary_tool, &mut *tool);
             (active.view_only(), active.takes(PointerButton::Primary, input.mods))
@@ -1056,14 +1104,6 @@ impl<'m> ToolHost<'m> {
         let phase = pass.press.phase;
         let over = phase.is_press() || matches!(phase, PressPhase::Hover) || state.gesture.is_some();
         let current = state.gesture.map(|active| active.last).or_else(|| over.then(|| hover_pointer(&input, pass.press)).flatten());
-        // The tool of hover, cursor, paint and claims: the one the running gesture latched, else the stand-in lent for
-        // the held key, else the momentary tool in effect, else the selected tool.
-        let in_effect: &dyn CanvasTool = run_as(momentary, momentary_tool, &mut *tool);
-        let effective: &dyn CanvasTool = match state.gesture.map_or(lent, |active| active.stand_in) {
-            Some(StandInKey::Command) => command_stand_in.as_deref().unwrap_or(in_effect),
-            Some(StandInKey::Alt) => alt_stand_in.as_deref().unwrap_or(in_effect),
-            None => in_effect,
-        };
         let over_target = state.gesture.is_some_and(|active| active.started) && drag::mark(&ctx).is_some();
         let context = || {
             let cx = ToolContext::new(rect, space)
@@ -1082,6 +1122,23 @@ impl<'m> ToolHost<'m> {
                 Some(snap) => cx.snapping(snap),
                 None => cx,
             }
+        };
+        // A tool that keeps the keyboard has something open (a lasso's outline). While a momentary tool runs in its place
+        // the outline stays on screen and in the accessibility tree, and its keys stay from the app's shortcuts, except
+        // those the held Hand's scope binds.
+        let kept = (!disabled && momentary_tool.is_some() && tool.claims().keyboard).then(|| {
+            paint_tool(ui, &env, &*tool, context(), true);
+            (tool.claims(), tool.access(&context()))
+        });
+        let (kept_claims, kept_access) = kept.unwrap_or_default();
+        let runs_momentary = momentary.is_some();
+        // The tool of hover, cursor, paint and claims: the one the running gesture latched, else the stand-in lent for
+        // the held key, else the momentary tool in effect, else the selected tool.
+        let in_effect: &dyn CanvasTool = run_as(momentary, momentary_tool, &mut *tool);
+        let effective: &dyn CanvasTool = match state.gesture.map_or(lent, |active| active.stand_in) {
+            Some(StandInKey::Command) => command_stand_in.as_deref().unwrap_or(in_effect),
+            Some(StandInKey::Alt) => alt_stand_in.as_deref().unwrap_or(in_effect),
+            None => in_effect,
         };
         paint_tool(ui, &env, effective, context(), runs_here);
         // The tip stands while the pointer rests on the background with no gesture running; each hover answers anew.
@@ -1103,7 +1160,8 @@ impl<'m> ToolHost<'m> {
         let cx = context();
         // A disabled host delivers no key, so it holds none from the app.
         state.claims = if disabled { ToolClaims::NONE } else { effective.claims() };
-        if let Some(access) = effective.access(&cx) {
+        state.claims_from_momentary = momentary_tool.is_some();
+        if let Some(access) = effective.access(&cx).or(kept_access) {
             report_access(&ctx, pass, (rect, ui.clip_rect()), &access, state.claims.nudges);
         }
         if over {
@@ -1123,15 +1181,10 @@ impl<'m> ToolHost<'m> {
         // Requests belong to this run; a rerun starts with an empty queue and receives no frame events.
         response.urls = requests.urls;
         response.held = down.clone();
-        for chord in claimed_chords(state.claims) {
-            keys::claim(&ctx, pass.id, chord);
-        }
-        if state.claims.alt_tap {
-            keys::claim_alt_tap(&ctx, pass.id);
-        }
-        if !state.claims.keyboard && state.gesture.is_some() {
-            keys::claim(&ctx, pass.id, Chord::new(Mods::NONE, Key::Space));
-        }
+        state.kept_claims = kept_claims;
+        // The kept tool's keys that the Hand's scope binds stay out of the claims, so they run their commands.
+        let hand_keys = if hand_held && kept_claims != ToolClaims::NONE { hand_scope_chords(&ctx) } else { Vec::new() };
+        hold_keys(&ctx, pass.id, [state.claims, state.kept_claims], runs_momentary, state.gesture.is_some(), &hand_keys);
         state.rect = Some(rect);
         state.space = space;
         state.around = env.view().command_chain().clone();
@@ -1236,6 +1289,8 @@ impl<'m> ToolHost<'m> {
     /// open draft ends it as its documentation says (the Pen commits a path with enough anchors). Call it before the
     /// app selects the next tool. Returns whether a tool was told: false only before the canvas's first pass.
     pub fn switch_from(self, ctx: &Context, canvas: Id, leaving: &mut dyn CanvasTool) -> bool {
+        // The keys held for the leaving tool while a momentary one ran are not the next tool's.
+        with_session(ctx, state_id(canvas), |slot: &mut HostState| slot.kept_claims = ToolClaims::NONE);
         if self.cancel(ctx, canvas, leaving, CancelReason::HostChanged).cancelled {
             return true;
         }
@@ -1468,9 +1523,55 @@ fn delete_chords(claims: ToolClaims) -> impl Iterator<Item = Chord> {
     mods.iter().flat_map(|mods| [Key::Delete, Key::Backspace].map(|key| Chord::new(*mods, key)))
 }
 
-/// Every chord `claims` holds from the app's shortcuts.
-fn claimed_chords(claims: ToolClaims) -> impl Iterator<Item = Chord> {
-    kept_chords().filter(move |_| claims.keyboard).chain(delete_chords(claims)).chain(claims.keys.iter().copied())
+/// Every chord `claims` holds from the app's shortcuts. Without `keeps_space` a kept keyboard leaves Space, with and
+/// without Shift, to the momentary Hand.
+fn claimed_chords(claims: ToolClaims, keeps_space: bool) -> impl Iterator<Item = Chord> {
+    kept_chords()
+        .filter(move |chord| claims.keyboard && (keeps_space || chord.key != Key::Space))
+        .chain(delete_chords(claims))
+        .chain(claims.keys.iter().copied())
+}
+
+/// The chords the keymap binds in the scope that the held momentary Hand makes work (`holds` of
+/// [`MomentaryCommands::Hand`]), whichever command binds them there. Empty before the window has a keymap.
+fn hand_scope_chords(ctx: &Context) -> Vec<Chord> {
+    let hand = MomentaryCommands::Hand.id();
+    let Some(scope) = MomentaryCommands::holds().into_iter().find_map(|(id, scope)| (id == hand).then(|| scope.name())) else {
+        return Vec::new();
+    };
+    // Reads the keymap, so a change of it runs the canvas's view again.
+    commands::keymap_generation(ctx);
+    let Some(keymap) = commands::keymap(ctx) else { return Vec::new() };
+    let mut chords = Vec::new();
+    for def in keymap.catalog() {
+        for binding in keymap.bindings(&def.command) {
+            let home = binding.scope.as_ref().unwrap_or(&def.scope);
+            if home.as_str() == scope
+                && let Some(chord) = binding.trigger.chord()
+            {
+                chords.push(chord);
+            }
+        }
+    }
+    chords
+}
+
+/// Holds the keys of `claims`, the running tool's and those of the tool a momentary one stands in for, from the app until
+/// the next pass. Between presses a host that runs a momentary set leaves Space to its Hand; `in_gesture` keeps it. The
+/// replaced tool's keys leave out `hand_keys`, the chords of the scope the held Hand makes work: they run their commands.
+fn hold_keys(ctx: &Context, canvas: Id, claims: [ToolClaims; 2], runs_momentary: bool, in_gesture: bool, hand_keys: &[Chord]) {
+    let keeps_space = !runs_momentary || in_gesture;
+    let [running, kept] = claims;
+    let kept_chords = claimed_chords(kept, keeps_space).filter(|chord| !hand_keys.contains(chord));
+    for chord in claimed_chords(running, keeps_space).chain(kept_chords) {
+        keys::claim(ctx, canvas, chord);
+    }
+    if running.alt_tap {
+        keys::claim_alt_tap(ctx, canvas);
+    }
+    if !running.keyboard && in_gesture {
+        keys::claim(ctx, canvas, Chord::new(Mods::NONE, Key::Space));
+    }
 }
 
 /// The sample of a press at `pos` taken at `time`: the button the press runs with, and its sample.
@@ -1612,6 +1713,13 @@ impl<'a, 't: 'a> Run<'a, 't> {
         }
     }
 
+    /// Whether the tool of the running (or just ended) press is the momentary set's, lent by a modifier of the selected
+    /// Hand.
+    fn lent_by_hand(&self) -> bool {
+        matches!(self.momentary, Some(MomentaryTool::ZoomIn | MomentaryTool::ZoomOut))
+            && self.set.as_deref().is_some_and(super::Momentary::zoom_by_hand)
+    }
+
     /// Takes what a call asked for. A view it set is the view the calls after it in the pass start from.
     fn absorb(&mut self, mut cx: ToolContext<'_>, selected: bool) {
         self.state.eases = self.state.eases.max(cx.eases_asked());
@@ -1619,6 +1727,11 @@ impl<'a, 't: 'a> Run<'a, 't> {
         let temporary = self.state.gesture.map_or(self.temporary_tool, |active| active.temporary_tool);
         if selected && !temporary {
             self.response.zoom_step = asked.zoom_step.or(self.response.zoom_step);
+        }
+        // A view set later in the pass without a zoom (a cancel) takes back what an earlier call reported. A pan (a
+        // Hand's glide that still runs) moves the zoomed view on.
+        if asked.zoom.is_some() || (asked.view.is_some() && asked.pan.is_none()) {
+            self.response.zoom = asked.zoom.filter(|_| (selected || self.lent_by_hand()) && !temporary);
         }
         self.requests.readout = asked.readout.or(self.requests.readout.take());
         self.requests.repaint |= asked.repaint;
@@ -2293,7 +2406,25 @@ impl<'a, 't: 'a> Run<'a, 't> {
         if taken {
             keys::settle(ctx, Some(canvas), &intents);
         }
-        let claims = self.state.claims;
+        // The keys held for the tool a momentary one stands in for, and the claims of the pass before it started, are not
+        // the momentary tool's: it gets none, and the Hand's glide does not stop for them.
+        let own = self.momentary.is_none() || self.state.claims_from_momentary;
+        if own {
+            self.claimed_keys(ctx, canvas, self.state.claims);
+        }
+        if self.momentary.is_none() {
+            self.claimed_keys(ctx, canvas, self.state.kept_claims);
+        }
+        if own && self.state.claims.alt_tap && keys::take_alt_tap(ctx, canvas) {
+            let tap = ToolKey::AltTap;
+            if self.key(&tap) {
+                self.response.took_key = Some(tap);
+            }
+        }
+    }
+
+    /// Hands the tool of the pass the chords of `claims`, held since the last pass, that were pressed.
+    fn claimed_keys(&mut self, ctx: &Context, canvas: Id, claims: ToolClaims) {
         for chord in delete_chords(claims).filter(|chord| keys::take_claimed(ctx, canvas, *chord)) {
             let delete = ToolKey::delete(chord.key == Key::Delete);
             if self.key(&delete) {
@@ -2312,12 +2443,6 @@ impl<'a, 't: 'a> Run<'a, 't> {
             let kept = ToolKey::Kept(chord);
             if self.key(&kept) {
                 self.response.took_key = Some(kept);
-            }
-        }
-        if claims.alt_tap && keys::take_alt_tap(ctx, canvas) {
-            let tap = ToolKey::AltTap;
-            if self.key(&tap) {
-                self.response.took_key = Some(tap);
             }
         }
     }

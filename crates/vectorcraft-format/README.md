@@ -20,7 +20,7 @@ version 4, entries of `INLINE_MAX` (8 KiB) or more follow the JSON after `BLOB_M
 | Member | Type | Written |
 |---|---|---|
 | `format` | `String` | `"vectorcraft"`, or `"drawcraft"` in versions 1 and 2 |
-| `version` | `u32` | 1 to `VERSION` (6); live stars in the document from `LIVE_STAR_SINCE` (5), an infinite canvas from `INFINITE_CANVAS_SINCE` (6) |
+| `version` | `u32` | 1 to `VERSION` (7); live stars in the document from `LIVE_STAR_SINCE` (5), an infinite canvas from `INFINITE_CANVAS_SINCE` (6), live hearts, arrows and gears from `LIVE_FIGURE_SINCE` (7) |
 | `generator` | `Option<String>` | `"VectorCraft <app version>"` |
 | `preview` | `Option<Image>` | a PNG of the first artboard, at most `PREVIEW_MAX` (256) pixels on its longer side |
 | `profiles` | `BTreeMap<String, Image>` | ICC files by profile name, when there are any |
