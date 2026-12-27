@@ -282,6 +282,66 @@ fn a_space_that_runs_a_command_leaves_the_focus_ring_as_it_was() {
     }
 }
 
+/// A click while the Space of a command is held hides the ring, and the key's auto-repeats leave it hidden: whether the
+/// ring showed already as Space went down, or the click reached the pass of the press.
+#[trial]
+fn a_held_space_that_ran_a_command_leaves_the_ring_hidden_after_a_click() {
+    use craft_behavior::Sense;
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+    use craft_ui::runtime::focus::KeyUse;
+    use craft_ui::runtime::frame::take_output;
+    use craft_ui::testing::focus::{Stop, focus_visible, is_focused, key_release, named_id, press_shape, register_stop, widget};
+    use craft_ui::testing::input::{key_press, text};
+    use craft_ui::testing::pointer::{click, moved, press, release};
+    use egui::{Key, Modifiers};
+
+    let play = CommandDef::new("ringHeld.play", "Play", Scope::app()).with_default(Binding::parse("Space").expect("the trial's chord parses"));
+    let divider = named_id("held_space_ring_divider");
+    let rect = Cell::new(Rect::NOTHING);
+    let mut show = |ui: &mut Ui| {
+        let bounds = widget(ui, divider);
+        register_stop(ui.ctx(), Stop::new(divider, KeyUse::SPLITTER));
+        press_shape(ui, bounds, Sense::CLICK | Sense::TAKE_FOCUS, divider);
+        rect.set(bounds);
+    };
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(AppCatalog::new(vec![play], 1).expect("the trial's catalog is taken")));
+    frames.idle(2, &mut show);
+    let space = || vec![key_press(Key::Space, Modifiers::NONE), text(" ")];
+
+    // The cases whose held Space brought the ring back.
+    let mut ringed = Vec::new();
+    for (name, one_pass) in [("the ring showed already", false), ("the click in the press's pass", true)] {
+        click(&mut frames, rect.get().center(), &mut show);
+        assert!(is_focused(&frames.ctx, divider), "{name}: the pointer focuses the divider");
+        let at = rect.get().center();
+        take_output(&frames.ctx);
+        if one_pass {
+            frames.frame(vec![moved(at)], &mut show);
+            let mut events = space();
+            events.extend([press(at), release(at)]);
+            frames.frame(events, &mut show);
+            frames.idle(2, &mut show);
+        } else {
+            frames.frame(vec![key_press(Key::F8, Modifiers::NONE)], &mut show);
+            frames.frame(vec![key_release(Key::F8, Modifiers::NONE)], &mut show);
+            frames.frame(space(), &mut show);
+            assert!(focus_visible(&frames.ctx, divider), "{name}: the keyboard shows the ring");
+            click(&mut frames, at, &mut show);
+        }
+        assert!(!take_output(&frames.ctx).fired.is_empty(), "{name}: Space runs the command");
+        assert!(!focus_visible(&frames.ctx, divider), "{name}: the click hides the ring");
+        for _ in 0..3 {
+            frames.frame(space(), &mut show);
+        }
+        if focus_visible(&frames.ctx, divider) {
+            ringed.push(name);
+        }
+        frames.frame(vec![key_release(Key::Space, Modifiers::NONE)], &mut show);
+    }
+    assert!(ringed.is_empty(), "the held Space brings up no ring: {ringed:?}");
+}
+
 /// Presses that reach one pass together: the ring stays away when a command runs for each, an auto-repeat counts with
 /// its press, and a key that runs nothing shows it.
 #[trial]

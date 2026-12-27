@@ -137,8 +137,8 @@ impl RingPresses {
     }
 }
 
-/// Whether a press of `input` is an auto-repeat (`held`) of the press `ring_held` names, which ran a command and brought
-/// up no ring. A new press of that key forgets it.
+/// Whether a press of `input` is an auto-repeat (`held`) of the key `ring_held` names, whose press a command fired for:
+/// it brings up no ring. A new press of that key forgets it.
 fn repeats_a_command(ring_held: &mut Option<Key>, input: &KeyInput, held: bool) -> bool {
     let repeats = ring_held.is_some() && *ring_held == input.physical.or(input.typed);
     if repeats && !held {

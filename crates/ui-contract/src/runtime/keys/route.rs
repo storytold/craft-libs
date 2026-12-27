@@ -908,9 +908,13 @@ pub(crate) fn note_fired(ctx: &Context, input: &KeyInput, repeat: bool) {
         if let Some(key) = held.filter(|key| !stage.fired_down.contains(key)) {
             stage.fired_down.push(key);
         }
+        // Kept whether or not this press brought up the ring: a click may hide one while the key is held. An arrow's
+        // repeats are keyboard navigation, as its press is.
+        if let Some(key) = held.filter(|key| !is_arrow(*key)) {
+            stage.ring_held = Some(key);
+        }
         let Some(at) = stage.ring_presses.iter().position(|press| !repeat && *press == *input) else { return false };
         stage.ring_presses.remove(at);
-        stage.ring_held = held;
         stage.ring_presses.is_empty()
     });
     if ring_goes {

@@ -7,9 +7,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-ui-contract: a Space that runs a command brings up no focus ring
 
 - After a click on a control, a Space that the control leaves to a command (Space to play) no longer shows the ring
-  around that control, also while the key is held. So do Enter, Home, End and the Page keys where they run a command: one
-  of the panel around the control, and on a document canvas the app's page key. A ring that shows already stays. Tab, the
-  arrows and a key the control uses itself show the ring, as before. Apps change nothing.
+  around that control, also while the key is held, even if you click a control meanwhile. The same goes for Enter, Home,
+  End and the Page keys where they run a command: one of the panel around the control, and on a document canvas the app's
+  page key. A ring that shows already stays. Tab, the arrows and a key the control uses itself show the ring, as before.
+  Apps change nothing.
 
 ### craft-suite-account, craft-atomic: a lock file is not opened through a link
 
