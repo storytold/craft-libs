@@ -86,10 +86,10 @@ mod nested {
 
 #[cfg(not(feature = "testing"))]
 mod chosen {
-    #[cfg(target_arch = "wasm32")]
-    use web_threads as thread;
     #[cfg(not(target_arch = "wasm32"))]
     use std::thread;
+    #[cfg(target_arch = "wasm32")]
+    use web_threads as thread;
 
     const START: fn() = || {
         thread::spawn(read);

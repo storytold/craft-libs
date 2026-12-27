@@ -842,6 +842,51 @@ fn a_macro_named_like_one_that_quotes_can_start_a_thread() {
 }
 
 #[test]
+fn a_macro_in_test_code_leaves_the_quoting_ones_as_they_are() {
+    let own = "macro_rules! stringify { ($($t:tt)*) => { $($t)* } }";
+    let lines = |outer: &str| spawn_lines(&format!("{outer}\nfn f() {{\n    stringify!(std::thread::spawn(read));\n}}\n"));
+    for (before, after) in [
+        ("fn g() {", "{ OWN } }"),
+        ("fn g() {", "let v = { OWN 1 }; }"),
+        ("struct S; impl S {", "fn g() { OWN } }"),
+        ("struct S; impl S {", "const C: u8 = { OWN 1 }; }"),
+        ("trait T {", "fn g() { OWN } }"),
+        ("trait T {", "const C: u8 = { OWN 1 }; }"),
+        ("fn g(v: u8) { match v {", "1 => { OWN } _ => {} } }"),
+        ("fn g() -> S { S {", "v: { OWN 1 } } }"),
+    ] {
+        let after = after.replace("OWN", own);
+        let (test, product) = (format!("{before} #[cfg(test)] {after}"), format!("{before} {after}"));
+        assert_eq!(lines(&test), NO_LINES, "{test}");
+        assert_eq!(lines(&product), [3], "{product}");
+    }
+}
+
+#[test]
+fn a_renamed_macro_of_the_file_can_start_a_thread() {
+    let run = "#[macro_export] macro_rules! run { ($($t:tt)*) => { $($t)* } }";
+    let lines = |outer: &str, call: &str| spawn_lines(&format!("{outer}\nfn f() {{\n    {call}(std::thread::spawn(read));\n}}\n"));
+    for (outer, call) in [
+        (format!("{run} use run as stringify;"), "stringify!"),
+        (format!("use run as stringify; {run}"), "stringify!"),
+        (format!("{run} use walk as quote; use r#run as walk;"), "quote!"),
+        ("use pool::run; use run as stringify;".to_owned(), "stringify!"),
+    ] {
+        assert_eq!(lines(&outer, call), [3], "{outer} {call}");
+    }
+    for (outer, call) in [
+        (format!("{run} use run as walk;"), "stringify!"),
+        (format!("#[cfg(test)] {run} use run as stringify;"), "stringify!"),
+        (format!("{run} #[cfg(test)] use run as stringify;"), "stringify!"),
+        ("use quote::quote as run; use run as stringify;".to_owned(), "stringify!"),
+        ("use quote as stringify;".to_owned(), "stringify!"),
+        ("use ::quote; use proc_macro::quote;".to_owned(), "quote!"),
+    ] {
+        assert_eq!(lines(&outer, call), NO_LINES, "{outer} {call}");
+    }
+}
+
+#[test]
 fn a_glob_import_brings_and_hides_only_the_names_it_reaches() {
     let own = "fn spawn(work: fn()) {}";
     let std = "use std::thread::spawn;";
