@@ -809,6 +809,25 @@ fn cell_name(words: &GlyphsWords, cell: GlyphCell, info: &CellInfo) -> String {
     }
 }
 
+/// `tile` as a cell of the grid: its picture painted by `glyph`, dimmed as `info` says, and with alternates the mark and
+/// the action. Only the grid's cells open the alternates, so only they carry the mark.
+fn grid_tile<'s>(tile: Tile<'s>, glyph: impl Fn(&ContentPainterCx, Rect) + 's, info: &CellInfo) -> Tile<'s> {
+    let marked = info.has_alternates;
+    let mut tile = tile.thumb(ThumbAspect::SQUARE, move |cx: &ContentPainterCx<'_>, rect: Rect| {
+        glyph(cx, rect);
+        if marked {
+            paint_alternates_mark(cx, rect);
+        }
+    });
+    if info.dimmed {
+        tile = tile.dimmed();
+    }
+    if marked {
+        tile = tile.action(IconId::new(ALTERNATES_ICON), GlyphsCommand::Alternates).keyboard_actions();
+    }
+    tile
+}
+
 /// The mark of a cell with alternates: a small triangle in the picture's lower right corner, in the glyph's ink.
 fn paint_alternates_mark(cx: &ContentPainterCx<'_>, rect: Rect) {
     let side = rect.width().min(rect.height()) * ALTERNATES_MARK_RATIO;
@@ -1211,26 +1230,11 @@ impl<'a> GlyphsPanel<'a> {
                         let cell = cells[*key];
                         let shown_in = face_at(*key);
                         let info = source.describe(shown_in.0, shown_in.1, cell);
-                        let glyph = scaled_glyph_painter(&ctx, source, shown_in, cell, scale);
-                        // Only the grid's cells open the alternates, so only they carry the mark.
-                        let marked = info.has_alternates;
-                        let mut tile = match recent.get(*key).filter(|_| shows_recent) {
+                        let tile = match recent.get(*key).filter(|_| shows_recent) {
                             Some(entry) => recent_tile(&ctx, source, &words, face, entry, &info),
                             None => cell_tile(&ctx, source, &words, face, cell, &info),
-                        }
-                        .thumb(ThumbAspect::SQUARE, move |cx: &ContentPainterCx<'_>, rect: Rect| {
-                            glyph(cx, rect);
-                            if marked {
-                                paint_alternates_mark(cx, rect);
-                            }
-                        });
-                        if info.dimmed {
-                            tile = tile.dimmed();
-                        }
-                        if info.has_alternates {
-                            tile = tile.action(IconId::new(ALTERNATES_ICON), GlyphsCommand::Alternates).keyboard_actions();
-                        }
-                        tile
+                        };
+                        grid_tile(tile, scaled_glyph_painter(&ctx, source, shown_in, cell, scale), &info)
                     });
                     // The click names the glyph. Later passes keep that glyph: the grid remembers the row, so a
                     // same-length list must not move the open menu onto whatever glyph is there now.
@@ -1253,16 +1257,12 @@ impl<'a> GlyphsPanel<'a> {
                     menu = held.0.as_ref().map(|held| GlyphCellMenu { cell: held.cell, font: held.font.clone(), recent: held.recent, opener });
                     *cx.memory::<HeldMenu>() = held;
                     let mut held_press = *cx.memory::<HeldPress>();
-                    if let Some(key) = held_cell(&ctx, &shown_grid.response, &mut held_press.0)
-                        && let Some(&cell) = cells.get(key)
-                        && let shown_in = face_at(key)
-                        && source.describe(shown_in.0, shown_in.1, cell).has_alternates
-                    {
-                        let font = font_at(key);
-                        let recent = shows_recent && has_own_font(&state.recent, cell, &font);
-                        let cells = source.alternates(&font.family, &font.style, cell);
-                        *cx.memory::<Popup>() = Popup { open: true, cell: Some(cell), font, recent, cells };
-                    }
+                    let has_alternates = |key: usize| {
+                        let (family, style) = face_at(key);
+                        cells.get(key).is_some_and(|cell| source.describe(family, style, *cell).has_alternates)
+                    };
+                    // The cell to open the alternates of: held, or its corner action pressed.
+                    let mut opened = held_cell(&ctx, &shown_grid.response, &mut held_press.0).filter(|key| has_alternates(*key));
                     *cx.memory::<HeldPress>() = held_press;
                     for event in shown_grid.response.events {
                         match event {
@@ -1272,16 +1272,14 @@ impl<'a> GlyphsPanel<'a> {
                                     from_recent = shows_recent;
                                 }
                             }
-                            CollectionEvent::Item(key, TilePartEvent::Action(0)) => {
-                                if let Some(&cell) = cells.get(key) {
-                                    let font = font_at(key);
-                                    let recent = shows_recent && has_own_font(&state.recent, cell, &font);
-                                    let cells = source.alternates(&font.family, &font.style, cell);
-                                    *cx.memory::<Popup>() = Popup { open: true, cell: Some(cell), font, recent, cells };
-                                }
-                            }
+                            CollectionEvent::Item(key, TilePartEvent::Action(0)) => opened = Some(key),
                             _ => {}
                         }
+                    }
+                    if let Some((&cell, font)) = opened.and_then(|key| cells.get(key).zip(Some(font_at(key)))) {
+                        let recent = shows_recent && has_own_font(&state.recent, cell, &font);
+                        let cells = source.alternates(&font.family, &font.style, cell);
+                        *cx.memory::<Popup>() = Popup { open: true, cell: Some(cell), font, recent, cells };
                     }
                 }
             }
