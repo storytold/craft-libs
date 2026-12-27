@@ -641,6 +641,23 @@ pub fn adopt_composition(ctx: &Context, id: Id, key: PartKey, marked: &str) {
     });
 }
 
+/// Passes the text that waits for `owner` through `entered`: committed text, marked text and the preedit it left.
+pub(crate) fn map_waiting(ctx: &Context, owner: Id, entered: impl Fn(&str) -> String) {
+    current(ctx, |engine| {
+        if let Some((_, text)) = engine.leaving.as_mut().filter(|(left, _)| *left == owner) {
+            *text = entered(text);
+        }
+        if engine.owner == Some(owner) {
+            engine.deliver();
+            for (edit, _) in &mut engine.edits {
+                if let EditorInput::Text(text) | EditorInput::Preedit { text, .. } = edit {
+                    *text = entered(text).into();
+                }
+            }
+        }
+    });
+}
+
 /// The edits waiting for `owner`, in arrival order; empty for any other component. A read-only owner takes none and
 /// never composes: a composition it was in is interrupted.
 pub(crate) fn take(ctx: &Context, owner: Id, read_only: bool) -> Vec<EditorInput> {
@@ -869,6 +886,23 @@ pub(crate) fn waits_for(ctx: &Context, owner: Id) -> bool {
         }
         engine.deliver();
         !engine.edits.is_empty()
+    })
+}
+
+/// Whether the editor that owns the input method in this viewport is composing. A text part drops a select-all asked
+/// for meanwhile, so a dialog that wants its field selected waits until this is `false`.
+///
+/// Call it after the owning editor has run in this pass (after showing its field). Before that the pass's input is not
+/// folded in yet, since the owner has not declared its composition, and this reports the state as the pass began.
+pub fn is_composing(ctx: &Context) -> bool {
+    current(ctx, |engine| {
+        if engine.owner.is_none() {
+            return false;
+        }
+        if engine.ran {
+            engine.deliver();
+        }
+        engine.composing
     })
 }
 

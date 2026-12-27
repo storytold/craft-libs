@@ -20,7 +20,9 @@ use crate::list::{List, ListRow, TreeLeaves};
 use crate::primitives::{TextKey, TextOptions, TextRun};
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
+use crate::text::number::ladder_steps;
 use crate::text::{Adornment, place, reserve};
+use craft_behavior::nav::{ValueAxes, WheelRule, wheel_notches};
 use craft_behavior::{HitLevel, HitPriority, NavMove, PartKey, PlainText, Preview, Proposal, Selection, Sense};
 use craft_i18n::matcher::Matcher;
 use egui::{Rect, Response, Vec2};
@@ -82,7 +84,8 @@ impl Outcome for ComboBoxOutput {
 /// A text field with a list of options. The typed text filters the list by the options' labels: the labels that
 /// match it best first, ignoring case and accents. The chevron and Alt+Down open the list on every option. Enter or a
 /// click on a row puts the option's text in the field; Escape closes the list, and the next Escape restores the text.
-/// Up, Down and the wheel on the focused, closed field step to the previous or next stepped option ([`Entry::stepped`]).
+/// Up, Down and the wheel on the focused, closed field step to the previous or next stepped option
+/// ([`Entry::stepped`]), the wheel one option a whole notch.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(overlay)]
 pub struct ComboBox<'a> {
@@ -176,10 +179,16 @@ impl<'a> ComboBox<'a> {
         self.options.iter().filter(|option| option.is_item()).any(|option| matcher.score(cx.env.resolve(option.label()).as_str()).is_some())
     }
 
-    /// The option whose text steps from the field's text in the direction of the move, over the stepped options.
-    fn neighbour(&self, text: &str, forward: bool) -> Option<usize> {
+    /// The option `count` steps from the field's text in the direction of the move, over the stepped options. A step
+    /// holds at either end.
+    fn neighbour(&self, text: &str, forward: bool, count: usize) -> Option<usize> {
         let here = self.options.iter().position(|option| option.value().is_some_and(|value| value == text));
-        step_stop(&step_stops(self.options), here, forward)
+        let stops = step_stops(self.options);
+        let more = count.checked_sub(1)?;
+        let first = step_stop(&stops, here, forward)?;
+        let at = stops.iter().position(|&stop| stop == first)?;
+        let to = if forward { at.saturating_add(more).min(stops.len() - 1) } else { at.saturating_sub(more) };
+        Some(stops[to])
     }
 }
 
@@ -278,15 +287,18 @@ impl Component for ComboBox<'_> {
                 _ => continue,
             };
             let text = cx.value().map_or("", String::as_str);
-            if let Some(value) = self.neighbour(text, forward).and_then(|at| self.options[at].value()) {
+            if let Some(value) = self.neighbour(text, forward, 1).and_then(|at| self.options[at].value()) {
                 cx.set(value.clone());
             }
         }
-        if let Some(wheel) = cx.take_wheel()
-            && wheel.scroll.y != 0.0
-            && let Some(value) = self.neighbour(cx.value().map_or("", String::as_str), wheel.scroll.y < 0.0).and_then(|at| self.options[at].value())
+        // One option a whole notch, as a select steps: part notches add up across the shares of a gesture.
+        if let Some(wheel) = cx.take_value_wheel()
+            && let Some(turn) = wheel_notches(&ladder_steps(), ValueAxes::Vertical, &wheel, false, WheelRule::Scaled)
         {
-            cx.set(value.clone());
+            let text = cx.value().map_or("", String::as_str);
+            if let Some(value) = self.neighbour(text, turn.direction < 0, turn.count as usize).and_then(|at| self.options[at].value()) {
+                cx.set(value.clone());
+            }
         }
     }
 

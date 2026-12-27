@@ -2,7 +2,7 @@ use crate::CMapResolverFn;
 use crate::context::{
     Context, HeldContent, MAX_CACHED_TYPE3_PROCS, Type3Procs, content_left, hold_content,
 };
-use crate::device::Device;
+use crate::device::{Device, TextShow};
 use crate::font::glyph_simulator::GlyphSimulator;
 use crate::font::true_type::{Width, read_encoding, read_widths};
 use crate::font::{
@@ -380,6 +380,23 @@ impl<'a, T: Device<'a>> Device<'a> for Type3ShapeGlyphDevice<'a, '_, T> {
     ) {
         self.inner
             .draw_glyph(g, transform, glyph_transform, p, draw_mode);
+    }
+
+    // Craft patch (text operators): text in the procedure is the inner device's to group too.
+    fn begin_text_object(&mut self) {
+        self.inner.begin_text_object();
+    }
+
+    fn end_text_object(&mut self) {
+        self.inner.end_text_object();
+    }
+
+    fn begin_text_show(&mut self, show: TextShow) {
+        self.inner.begin_text_show(show);
+    }
+
+    fn end_text_show(&mut self) {
+        self.inner.end_text_show();
     }
 
     fn pop_clip_path(&mut self) {
