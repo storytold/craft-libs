@@ -8,7 +8,8 @@ use super::{Held, ITEM_NODE, ItemsHooks, LastLayout, Lead, LeftEnd, Placement, R
 use super::{request, rows};
 use crate::contract::ValueOf;
 use crate::contract::collection::{
-    BarZoom, CollectionEvent, CollectionProps, ColumnLayout, DropAt, Gestures, HoverLead, ItemsOut, PendingDrop, Rename, RowState, ShownRow,
+    BarZoom, CollectionEvent, CollectionProps, ColumnLayout, DropAt, Gestures, HoverLead, ItemsOut, PendingDrop, Rename, RenameTab, RowState,
+    ShownRow,
 };
 use crate::contract::cx::{BodyCx, CxCore, Pointer as _, THUMB_END, THUMB_START};
 use crate::contract::run::{Measuring, ShapeHooks, ShowAt};
@@ -135,7 +136,12 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.renaming = stage.session::<Renaming<C::Key>>(sub(id, "rename")).clone();
         // The pass walks the collection's view of the source. The view keeps the row whose rename runs, or is asked
         // for, whether or not it matches, so the row is named in place.
-        let kept = self.renaming.key.clone().or_else(|| request::peek_rename::<C::Key>(&ctx, id));
+        // A Tab that stops at a row it only selects opens no field to keep in place: a row the filter excludes stays out
+        // of the view and the Tab ends there, so no selection is made for a row that is not shown.
+        let kept = self.renaming.key.clone().or_else(|| {
+            let (key, picks) = request::peek_rename::<C::Key>(&ctx, id)?;
+            (!picks || comp.rename_tab(&key) != Some(RenameTab::Select)).then_some(key)
+        });
         if let Source::Given(given) = self.source
             && let Some(view) = comp.filtered(given, env, kept.as_ref())
         {
@@ -388,6 +394,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.open_lead(comp);
         self.requested_lead(comp);
         self.follow_lead_source(comp);
+        self.user_events_from = self.events.len();
         // A lead set in place (from the selection, `open_lead`, a row that left) has not rested yet: a lead that comes
         // back to a row it rested on before reports the rest again.
         if self.lead.rested != self.lead.key {
@@ -1568,9 +1575,25 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// A rename left by Tab continues on the next renamable row that is shown, past the rows of a closed group; past
-    /// the last one focus returns to the collection.
+    /// the last one focus returns to the collection. Where the collection says what Tab does at its items
+    /// (`Collection::rename_tab`), the next pass selects the item it stops at.
     fn continue_tab_rename(&mut self, comp: &C, (ctx, id): (&Context, Id), layout: &C::ItemLayout) {
         let Some((at, forward)) = self.tab_rename.take() else { return };
+        // Asked at the row left, which the collection answers as it does every other one.
+        if comp.rename_tab(&self.source.key(at)).is_some() {
+            let stop = |row: &usize| self.rename_tab_at(comp, layout, *row);
+            let next = if forward {
+                (at + 1..self.source.len()).find(|row| stop(row).is_some())
+            } else {
+                let ends = || (at + 1..self.source.len()).rev().find(|row| stop(row) == Some(RenameTab::Select));
+                (0..at).rev().find(|row| stop(row).is_some()).or_else(ends)
+            };
+            self.refocus = next.is_none_or(|row| stop(&row) == Some(RenameTab::Select));
+            if let Some(next) = next {
+                request::request_pick(ctx, id, &self.source.key(next));
+            }
+            return;
+        }
         let renamable = |row: &usize| layout.shown(*row) && self.can_rename_at(comp, *row);
         let next = if forward { (at + 1..self.source.len()).find(renamable) } else { (0..at).rev().find(renamable) };
         self.refocus = next.is_none();

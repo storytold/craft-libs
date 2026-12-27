@@ -305,7 +305,7 @@ impl PublicKey {
 
     /// At most `room` keys in binary packets.
     pub(crate) fn binary(bytes: &[u8], room: usize, total: &mut Budget) -> Vec<PublicKey> {
-        if room == 0 || count_packets(bytes) > MAX_PACKETS {
+        if room == 0 || !few_packets(bytes) {
             return Vec::new();
         }
         let Some(Ok(keys)) = crate::guard(|| SignedPublicKey::from_bytes_many(bytes).map(|it| it.take(room).collect::<Vec<_>>())) else {
@@ -325,6 +325,15 @@ impl PublicKey {
             || key.details.users.len() > MAX_USERS
             || key.public_subkeys.len() > MAX_SUBKEYS
         {
+            return None;
+        }
+        // A malformed signature may be a revocation: no key at all. (rPGP leaves out one cut short
+        // before it gets here: that is no more than one taken away.)
+        let signatures = (key.details.revocation_signatures.iter().chain(&key.details.direct_signatures))
+            .chain(key.details.users.iter().flat_map(|u| &u.signatures))
+            .chain(key.details.user_attributes.iter().flat_map(|a| &a.signatures))
+            .chain(key.public_subkeys.iter().flat_map(|s| &s.signatures));
+        if signatures.into_iter().any(malformed) {
             return None;
         }
         let primary = &key.primary_key;
@@ -545,8 +554,8 @@ fn earlier(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 
 /// When a signature stops being valid by its own expiry (RFC 9580 §5.2.3.18).
 fn signature_until(sig: &Signature) -> Option<u64> {
-    let after = sig.signature_expiration_time()?.as_secs();
-    (after > 0).then(|| u64::from(created(sig)).saturating_add(u64::from(after)))
+    let after = sig.signature_expiration_time()?.as_secs()?;
+    Some(u64::from(created(sig)).saturating_add(u64::from(after)))
 }
 
 /// Makes `sig` the `newest` when it is at least as new.
@@ -568,6 +577,12 @@ fn usable(sig: &Signature) -> bool {
     sig.hash_alg().is_some_and(|h| h != HashAlgorithm::Md5) && matches!(sig.version(), SignatureVersion::V4 | SignatureVersion::V6)
 }
 
+/// Whether `sig` is of a version that is read and still has no fields: rPGP gives one with bytes
+/// left over after its value so (malformed: RFC 9580 §5.2.5).
+pub(crate) fn malformed(sig: &Signature) -> bool {
+    sig.config().is_none() && matches!(sig.version(), SignatureVersion::V2 | SignatureVersion::V3 | SignatureVersion::V4 | SignatureVersion::V6)
+}
+
 /// Whether `sig` names `key` as its issuer, or names nobody (a hint only: the check decides).
 fn is_self(sig: &Signature, key: &impl KeyDetails) -> bool {
     let (ids, fps) = (sig.issuer_key_id(), sig.issuer_fingerprint());
@@ -584,14 +599,18 @@ fn flags(sig: &Signature) -> Option<KeyFlags> {
 
 /// When a key made at `created` stops being valid by self-signature `sig`.
 fn expiry(created: u32, sig: &Signature) -> Option<u64> {
-    let after = sig.key_expiration_time()?.as_secs();
-    (after > 0).then(|| u64::from(created).saturating_add(u64::from(after)))
+    let after = sig.key_expiration_time()?.as_secs()?;
+    Some(u64::from(created).saturating_add(u64::from(after)))
 }
 
-/// How many packet headers `bytes` holds, counted without reading them (RFC 9580 §4.2): a
-/// cap on work for a block of many tiny packets.
-fn count_packets(bytes: &[u8]) -> usize {
-    packet_tags(bytes, MAX_PACKETS.saturating_add(1)).len()
+/// Whether `bytes` holds at most [`MAX_PACKETS`] packets, counted from their headers without
+/// reading them (RFC 9580 §4.2): a cap on work for a block of many tiny packets. A packet of
+/// partial or indeterminate length hides how many follow it, and none is in a key (partial ones
+/// are for data only, §4.2.1.4): a block with one is over the cap.
+fn few_packets(bytes: &[u8]) -> bool {
+    let (tags, end) = packets(bytes, MAX_PACKETS.saturating_add(1));
+    // Under the cap, the count stops at a packet's header only for such a length.
+    tags.len() <= MAX_PACKETS && bytes.get(end).is_none_or(|b| b & 0x80 == 0)
 }
 
 /// The tags of the first `max` packets of `bytes` (RFC 9580 §4.2), read from their headers

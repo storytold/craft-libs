@@ -13,7 +13,8 @@ use craft_behavior::kurbo::Point;
 use craft_text::quotes::QuoteStyle;
 use craft_text::ui::character::TextAlign;
 use craft_text::ui::editor::{
-    CaretLine, CaretStop, EditKind, EditorEnd, EditorMode, HostCx, HostLine, StyleKey, TabKeys, TextEditor, TextEditorHost, TextSelection,
+    AltDeleteKeys, CaretLine, CaretStop, EditKind, EditorEnd, EditorMode, HostCx, HostLine, StyleKey, TabKeys, TextEditor, TextEditorHost,
+    TextSelection,
 };
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{Canvas, CanvasTool, ToolAction, ToolContext, ToolHost, ToolKey, ToolPath, ToolPointer, tool_pass};
@@ -64,6 +65,10 @@ struct Host {
     keep_plain_pages: bool,
     /// The Tabs the host took, `true` for Shift+Tab.
     tabs: Vec<bool>,
+    /// The editor is shown read-only.
+    read_only: bool,
+    /// The Alt deletes the host was given, `true` for Alt+Delete.
+    alt_deletes: Vec<bool>,
 }
 
 /// The chars of one line.
@@ -230,6 +235,10 @@ impl TextEditorHost for Host {
         if self.own_keys { Some(self) } else { None }
     }
 
+    fn alt_delete_keys(&mut self) -> Option<&mut dyn AltDeleteKeys> {
+        if self.own_keys { Some(self) } else { None }
+    }
+
     fn caret_stop(&mut self, offset: usize, stop: CaretStop, forward: bool) -> Option<usize> {
         if !self.own_keys {
             return None;
@@ -255,6 +264,17 @@ impl TextEditorHost for Host {
     fn copy_html(&mut self, selection: TextSelection) -> Option<String> {
         let range = selection.range();
         self.own_keys.then(|| format!("<b>{}</b>", self.text.chars().skip(range.start).take(range.len()).collect::<String>()))
+    }
+}
+
+impl AltDeleteKeys for Host {
+    fn alt_delete(&mut self, selection: TextSelection, forward: bool) -> Option<TextSelection> {
+        self.alt_deletes.push(forward);
+        // Alt+Delete deletes one char, Alt+Backspace is left untaken.
+        forward.then(|| {
+            self.text = self.text.chars().enumerate().filter(|(at, _)| *at != selection.caret).map(|(_, char)| char).collect();
+            selection
+        })
     }
 }
 
@@ -317,11 +337,13 @@ fn session_on(host: Host, quotes: Option<QuoteStyle>, beside: bool, mode: Editor
             let esc_commits = !host.esc_cancels;
             let keypad_commits = host.keypad_commits;
             let click_runs = host.click_runs;
+            let read_only = host.read_only;
             let editor = TextEditor::new("Text", &mut *host, Bind::bound(&mut *selection))
                 .esc_commits(esc_commits)
                 .keypad_enter_commits(keypad_commits)
                 .mode(mode)
-                .click_runs(click_runs);
+                .click_runs(click_runs)
+                .read_only(read_only);
             let editor = if masked { editor.masked() } else { editor };
             let output = if let Some(style) = quotes { editor.smart_quotes(style) } else { editor }.show_at(ui, bounds);
             let commits = output.edit.events.iter().filter(|event| matches!(event, craft_behavior::EditEvent::Commit { .. })).count() as u32;
@@ -996,6 +1018,33 @@ fn a_host_takes_tab_the_word_keys_and_rich_copy() {
     editor.fixture.key(Key::A, ctrl).settle();
     editor.fixture.frame(vec![Event::Copy]);
     assert_eq!(editor.fixture.copied().to_vec(), ["ab.cd ef\t\n".to_owned()], "Copy offers the plain text beside the host's HTML");
+}
+
+/// Off the Mac, Alt+Backspace and Alt+Delete go to a host that has them, in their place among a frame's other keys;
+/// without one, and in a read-only editor, they do nothing (storytold/photocraft#28594).
+#[trial]
+fn a_host_takes_alt_backspace_and_alt_delete() {
+    use craft_ui::testing::input::key_press;
+    for (own_keys, read_only) in [(true, false), (false, false), (true, true)] {
+        let host = Host { text: "ab cde".to_owned(), own_keys, read_only, ..Host::default() };
+        let mut editor = session_on(host, None, false, EditorMode::Canvas, false);
+        editor.fixture.os(craft_host::target::Os::Linux);
+        editor.focus();
+        *editor.selection.borrow_mut() = TextSelection::caret_at(3);
+        editor.fixture.settle();
+        let (alt, none) = (Event::ModifiersChanged(Modifiers::ALT), Event::ModifiersChanged(Modifiers::NONE));
+        let deletes = [Key::Delete, Key::Backspace].map(|key| key_press(key, Modifiers::ALT));
+        editor.fixture.frame([vec![alt], deletes.to_vec(), vec![none, key_press(Key::ArrowRight, Modifiers::NONE)]].concat()).settle();
+        let taken = own_keys && !read_only;
+        assert_eq!(editor.host.borrow().alt_deletes, if taken { vec![true, false] } else { vec![] });
+        assert_eq!(editor.text(), if taken { "ab de" } else { "ab cde" }, "the delete comes before Right");
+        assert_eq!(editor.selection.borrow().caret, if read_only { 3 } else { 4 });
+        // The caret stays where it is, so only the text's change can report this one.
+        let updates = editor.updates.get();
+        editor.fixture.frame(vec![Event::ModifiersChanged(Modifiers::ALT), key_press(Key::Delete, Modifiers::ALT)]).settle();
+        assert_eq!(editor.text(), if taken { "ab d" } else { "ab cde" });
+        assert_eq!(editor.updates.get() > updates, taken, "the delete is reported as an Update");
+    }
 }
 
 /// A masked editor puts nothing on the clipboard for Copy or Cut, and a Cut keeps the text; the same editor

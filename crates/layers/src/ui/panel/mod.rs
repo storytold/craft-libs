@@ -290,6 +290,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     effects_parts: bool,
     eye_alt: EyeAlt,
     rename_on: RenameOn,
+    rename_tab_selects: bool,
     rename_ignores_down: bool,
     rename_plain_enter: bool,
     label_colors: Option<&'a [LabelColor]>,
@@ -397,6 +398,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts: true,
             eye_alt: EyeAlt::default(),
             rename_on: RenameOn::default(),
+            rename_tab_selects: false,
             rename_ignores_down: false,
             rename_plain_enter: false,
             label_colors: None,
@@ -637,6 +639,14 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Tab and Shift+Tab in a layer's name field commit, select the next layer below or above and open its field. They
+    /// pass hidden layers. The Background is selected without a field, and Shift+Tab on the top layer goes to it. Off,
+    /// the default, they open the field of the next renamable row and keep the selection.
+    pub fn rename_tab_selects(mut self, on: bool) -> Self {
+        self.rename_tab_selects = on;
+        self
+    }
+
     /// The plain Down arrow does nothing in the name field, which stays open with the typed text. Off, the default, it
     /// commits the name and selects the next row.
     pub fn rename_ignores_down(mut self, on: bool) -> Self {
@@ -747,6 +757,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts,
             eye_alt,
             rename_on,
+            rename_tab_selects,
             rename_ignores_down,
             rename_plain_enter,
             label_colors,
@@ -791,6 +802,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts,
             eye_alt,
             rename_on,
+            rename_tab_selects,
             rename_ignores_down,
             rename_plain_enter,
             label_colors: label_colors.unwrap_or(&LabelColor::ALL),

@@ -201,9 +201,11 @@ as they are, also with the same account. There are two exceptions:
 
 - When the portable folder is a link to the installed apps' suite folder, it is the same folder, and both use one
   sign-in.
-- A sign-in that an earlier build made and both used is one session on the server. When one of them signs out or
-  signs in again and the server ends that session, it is over for both. When the server can't be reached, the
-  session can stay open.
+- Earlier builds kept one session for an account on each computer, for the portable folder and the installed apps
+  together. The portable folder copies it when it first uses an account that such a build signed in there. When the
+  installed apps have signed in to that account again since, the copy is of their newer session. When the installed
+  apps use the account too, both then have one session on the server. When one of them signs out or signs in again
+  and the server ends that session, it is over for both. When the server can't be reached, the session can stay open.
 
 A change reads, writes and reads back, and a failed one puts the earlier sign-in back. All of that happens
 under the lock file `artcraft-sign-in.lock` in the suite folder, which every app that uses `SuiteStore`

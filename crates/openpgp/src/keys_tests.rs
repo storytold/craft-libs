@@ -4,13 +4,18 @@
 use pgp::composed::{SignedPublicKey, SignedSecretKey};
 use pgp::packet::{RevocationCode, SignatureType, SubpacketData};
 use pgp::ser::Serialize;
-use pgp::types::{Duration, Password, Tag};
+use pgp::types::{ExpirationDuration, Password, Tag};
 
 use crate::fixtures::*;
 use crate::keys::{Budget, max_checks, with_max_checks};
 use crate::{CantCheck, Fingerprint, KeyRing, NotVerified, Outcome, PublicKey, verify};
 
 const ALICE: &str = "Alice <alice@example.org>";
+
+/// An expiry `n` seconds after the time it counts from.
+fn seconds(n: u32) -> ExpirationDuration {
+    ExpirationDuration::from_secs(std::num::NonZero::new(n).unwrap())
+}
 
 fn yes(_: &Fingerprint, _: &str) -> bool {
     true
@@ -88,7 +93,7 @@ fn the_primary_keys_expiry_and_revocation_hold_for_its_subkeys() {
     let t = made(&alice);
     // The newest self-signature says the key expires 50 seconds after it was made.
     let mut key = SignedPublicKey::from(alice.clone());
-    recertified(&alice, &mut key, 0, t + 10, vec![SubpacketData::KeyExpirationTime(Duration::from_secs(50))]);
+    recertified(&alice, &mut key, 0, t + 10, vec![SubpacketData::KeyExpirationTime(seconds(50))]);
     let keys = ring_of(&key);
     assert!(matches!(outcome(&signed_at(&alice, t + 20), ALICE, &keys), Outcome::Verified(_)));
     assert!(matches!(outcome(&signed_at(&alice, t + 100), ALICE, &keys), Outcome::CantCheck { why: CantCheck::KeyExpired, .. }));
@@ -120,7 +125,7 @@ fn an_expired_user_id_self_signature_takes_its_address_away() {
     let alias = key.details.users.iter().position(|u| u.id.id().starts_with(b"Alias")).unwrap();
     // The alias's newest self-signature expires 50 seconds after it was made; then a newer one
     // on the primary User ID that doesn't, so that the key itself stays valid.
-    recertified(&alice, &mut key, alias, t + 10, vec![SubpacketData::SignatureExpirationTime(Duration::from_secs(50))]);
+    recertified(&alice, &mut key, alias, t + 10, vec![SubpacketData::SignatureExpirationTime(seconds(50))]);
     recertified(&alice, &mut key, 1 - alias, t + 20, vec![]);
     let keys = ring_of(&key);
     let from_alias = |at| outcome(&signed_at(&alice, at), "alias@example.org", &keys);
@@ -137,11 +142,8 @@ fn an_expired_subkey_binding_stops_the_subkey() {
     let back = key.public_subkeys[0].signatures[0].embedded_signature().unwrap().clone();
     let mut flags = pgp::packet::KeyFlags::default();
     flags.set_sign(true);
-    let extra = vec![
-        SubpacketData::KeyFlags(flags),
-        SubpacketData::SignatureExpirationTime(Duration::from_secs(50)),
-        SubpacketData::EmbeddedSignature(Box::new(back)),
-    ];
+    let extra =
+        vec![SubpacketData::KeyFlags(flags), SubpacketData::SignatureExpirationTime(seconds(50)), SubpacketData::EmbeddedSignature(Box::new(back))];
     let binding = config(&alice.primary_key, SignatureType::SubkeyBinding, t + 10, extra)
         .sign_subkey_binding(&alice.primary_key, &key.primary_key, &Password::empty(), &key.public_subkeys[0].key)
         .unwrap();
@@ -159,7 +161,7 @@ fn rsa_under_2048_bits_is_too_weak_to_trust() {
     use pgp::types::{KeyVersion, PlainSecretParams, PublicParams, RsaPublicParams, SecretParams, SignedUser, Timestamp};
     use rand::SeedableRng;
     // rPGP won't make a key this small, so it is put together from one the rsa crate makes.
-    let private = rsa::RsaPrivateKey::new(&mut rand::rngs::StdRng::seed_from_u64(3), 1024).unwrap();
+    let private = rsa::PrivateKey::new(&mut rand::rngs::StdRng::seed_from_u64(3), 1024).unwrap();
     let t = 1_704_067_200;
     let public_params = PublicParams::RSA(RsaPublicParams { key: private.to_public_key() });
     let inner = PubKeyInner::new(KeyVersion::V4, PublicKeyAlgorithm::RSA, Timestamp::from_secs(t), None, public_params).unwrap();

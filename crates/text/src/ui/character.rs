@@ -779,6 +779,15 @@ impl KerningName {
     }
 }
 
+/// What a kerning field shows for `kerning`: the number, or the name of its presets row.
+fn kerning_shown(kerning: Kerning) -> NamedOr<KerningName> {
+    match kerning {
+        Kerning::Manual(value) => NamedOr::Number(f64::from(value)),
+        Kerning::Metrics => NamedOr::Named(KerningName::Metrics),
+        Kerning::Optical => NamedOr::Named(KerningName::Optical),
+    }
+}
+
 /// The kerning a kerning field's value stands for; a value that is neither a number nor one of the names is the
 /// default, Metrics.
 fn kerning_of(value: NamedOr<KerningName>) -> Kerning {
@@ -849,6 +858,8 @@ pub struct CharacterValues {
     pub underline: Option<bool>,
     /// The strikethrough.
     pub strikethrough: Option<bool>,
+    /// The standard alignment of Roman letters in vertical type: upright (`true`) or lying sideways along the column.
+    pub upright_roman: Option<bool>,
     /// The OpenType features that are on, by tag: the [`OPENTYPE_FEATURES`] and the tags of the host's
     /// [`CharacterControls::opentype_rows`], whose button is pressed while its tag is here unless the host gives
     /// that row's state with [`OpenTypeRow::on`].
@@ -933,6 +944,7 @@ impl CharacterValues {
             position: agree(&self.position, &other.position),
             underline: agree(&self.underline, &other.underline),
             strikethrough: agree(&self.strikethrough, &other.strikethrough),
+            upright_roman: agree(&self.upright_roman, &other.upright_roman),
             opentype: self.opentype.iter().copied().filter(|tag| other.opentype.contains(tag)).collect(),
             digits: agree(&self.digits, &other.digits),
             language: agree(&self.language, &other.language),
@@ -986,6 +998,8 @@ pub enum CharacterChange {
     Underline(bool),
     /// Strikethrough.
     Strikethrough(bool),
+    /// Roman letters stand upright in vertical type.
+    UprightRoman(bool),
     /// An OpenType feature switched on or off.
     #[non_exhaustive]
     OpenType {
@@ -1350,12 +1364,6 @@ impl<'a> CharacterControls<'a> {
         let digit_entries = self.digits.map(|digits| string_entries(digits.iter().cloned()));
         let language_entries = languages.map(|languages| string_entries(languages.iter().cloned()));
 
-        let kerning_shown = values.kerning.map(|kerning| match kerning {
-            Kerning::Manual(value) => NamedOr::Number(f64::from(value)),
-            Kerning::Metrics => NamedOr::Named(KerningName::Metrics),
-            Kerning::Optical => NamedOr::Named(KerningName::Optical),
-        });
-
         let mut edits: Vec<EditEvent<CharacterChange>> = Vec::new();
         let mut preview_family = Preview::Unchanged;
         let mut preview_style = None;
@@ -1570,11 +1578,14 @@ impl<'a> CharacterControls<'a> {
                         // (Metrics, Optical) and `auto_kerning` is not shown.
                         let event = lengths.kerning(
                             ui,
-                            words.kerning.clone(),
-                            mark(GlyphLabel::icon(IconId::new("text_cursor")), Some(words.kerning_hint.clone()), FieldLayout::Inside),
-                            kerning_shown,
+                            (
+                                words.kerning.clone(),
+                                mark(GlyphLabel::icon(IconId::new("text_cursor")), Some(words.kerning_hint.clone()), FieldLayout::Inside),
+                            ),
+                            values.kerning.map(kerning_shown),
                             &kerning_presets,
                             Some(keys::KERNING),
+                            false,
                         );
                         edits.extend(event.map(|value| CharacterChange::Kerning(kerning_of(value))));
                     }
