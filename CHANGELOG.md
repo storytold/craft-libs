@@ -9,6 +9,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The buttons of a dialog keep their size when a message appears in the footer. After a refused Apply in the
   preferences window, OK, Cancel and Apply were not painted and took no clicks.
 
+### craft-ui-contract: the window under a point after a user move that follows a raise or a sent size
+
+- A focused window shown inside a deferred window's pass is listed in front of a window raised over it as soon as the
+  user moves or resizes it. A move right after the raise left it listed behind.
+- A size that the app sent a window still counts as the app's when it arrives up to half a second after the user began to
+  move the window without resizing it. So does a corner after the user began to resize the window from an edge that
+  leaves its corner in place. A window raised in between stays in front.
+- A size limit sent while an earlier size is on its way also counts as the app's when it resizes the window from the size
+  it has. The earlier size then has half a second more to arrive, also when the limit resizes the window by less than
+  half a unit.
+- An app that sends a window the same place in every frame no longer keeps a size it sent before on its way, so a
+  resize by the user to that size puts the window in front.
+- A corner and a size sent together can arrive one after the other when one of them is a unit from the window's own. The
+  second no longer counts as the user's.
+- Small steps by which the user moves a window add up also while a size the app sent arrives or is given up. Apps change
+  nothing.
+
 ### craft-ipc: looking for running and installed apps never waits for a named pipe
 
 - On Unix, a named pipe in place of an instance record made `Discovery::scan` and `Discovery::publish` wait until another
