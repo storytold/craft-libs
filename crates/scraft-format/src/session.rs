@@ -359,6 +359,10 @@ pub struct Session {
     pub key_signatures: Vec<(Samples, String)>,
     pub tracks: Vec<Track>,
     pub sources: Vec<Source>,
+    /// Optional native archival copies. Older readers may discard this metadata
+    /// on save without affecting playback, as with source digests.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub originals: std::collections::BTreeMap<SourceId, crate::OriginalAudio>,
     /// Movies referenced by Video track clips.
     #[serde(default)]
     pub videos: Vec<VideoSource>,
@@ -412,6 +416,7 @@ impl serde::Serialize for SavedSession<'_> {
             key_signatures,
             tracks,
             sources,
+            originals,
             videos,
             busses,
             outputs,
@@ -427,7 +432,7 @@ impl serde::Serialize for SavedSession<'_> {
             pool: _,
             folder: _,
         } = self.0;
-        let len = 20 + usize::from(group_attribute_defaults.is_some()) + usize::from(room_tone.is_some());
+        let len = 20 + usize::from(!originals.is_empty()) + usize::from(group_attribute_defaults.is_some()) + usize::from(room_tone.is_some());
         let mut s = serializer.serialize_struct("Session", len)?;
         s.serialize_field("format_version", &self.0.saved_format_version())?;
         s.serialize_field("name", name)?;
@@ -439,6 +444,11 @@ impl serde::Serialize for SavedSession<'_> {
         s.serialize_field("key_signatures", key_signatures)?;
         s.serialize_field("tracks", tracks)?;
         s.serialize_field("sources", sources)?;
+        if originals.is_empty() {
+            s.skip_field("originals")?;
+        } else {
+            s.serialize_field("originals", originals)?;
+        }
         s.serialize_field("videos", videos)?;
         s.serialize_field("busses", busses)?;
         s.serialize_field("outputs", outputs)?;
@@ -557,6 +567,7 @@ impl Session {
             key_signatures: Vec::new(),
             tracks: Vec::new(),
             sources: Vec::new(),
+            originals: Default::default(),
             videos: Vec::new(),
             busses: Vec::new(),
             outputs: vec![OutputPath { name: "Out 1-2".into(), first_channel: 0, format: ChannelFormat::Stereo }],

@@ -45,6 +45,8 @@ pub enum BundleError {
 /// its format set to `Wav`, and `unsaved` cleared.
 pub fn write_bundle(session: &Session, limits: BundleLimits) -> Result<(Vec<u8>, Session), BundleError> {
     let mut fresh = session.clone();
+    // The portable archive carries playable media only.
+    fresh.originals.clear();
     let mut zip = Writer::new();
     let mut names = HashSet::new();
     let mut count = 0usize;
@@ -199,6 +201,25 @@ mod tests {
         let (text, files) = read_bundle(&bytes, DEFAULT_BUNDLE_LIMITS).unwrap();
         assert!(files.is_empty());
         assert_eq!(Session::from_json(&text).unwrap(), session);
+    }
+
+    #[test]
+    fn native_originals_round_trip_but_do_not_travel_in_a_bundle() {
+        let mut session = Session::default();
+        let legacy = session.to_json().unwrap();
+        assert!(!legacy.contains("\"originals\""));
+        assert!(Session::from_json(&legacy).unwrap().originals.is_empty());
+        let original = crate::OriginalAudio { file_name: "take.flac".into(), bytes: 42, blake3: [7; 32] };
+        session.originals.insert(crate::SourceId(3), original);
+        let saved = Session::from_json(&session.to_json().unwrap()).unwrap();
+        assert_eq!(saved.originals, session.originals);
+        assert_eq!(saved.format_version, Session::from_json(&legacy).unwrap().format_version);
+        let (bytes, fresh) = write_bundle(&session, DEFAULT_BUNDLE_LIMITS).unwrap();
+        assert!(fresh.originals.is_empty());
+        let (text, files) = read_bundle(&bytes, DEFAULT_BUNDLE_LIMITS).unwrap();
+        assert!(files.is_empty());
+        assert!(Session::from_json(&text).unwrap().originals.is_empty());
+        assert_eq!(session.originals, saved.originals);
     }
 
     #[test]
