@@ -3387,6 +3387,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `WorkspaceSet::save_stored` saves a workspace from old settings under a name `check_name` would refuse today.
 - `ListManager::exact_names` and `HostedListManager::exact_names` tell names apart that differ by more than case, such
   as in accents or the spaces around them, and keep those spaces in a rename. Edit Workspaces uses it.
+- The `name` field of the hosted Delete Workspace and Edit Workspaces takes the workspace with exactly that name before
+  one with that id (Edit Workspaces: then a title, then an id), since a name with spaces around it can hold another's id.
 
 ### craft-ui-patterns, craft-behavior: an app can judge New Workspace's name itself
 

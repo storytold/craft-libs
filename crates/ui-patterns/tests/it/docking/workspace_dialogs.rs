@@ -7,8 +7,8 @@ use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, HoldsOk, StackDialog};
 use craft_ui::docking::WorkspaceCommands;
 use craft_ui::patterns::dock::{
-    DeleteWorkspaceDialog, EditWorkspaces, EditWorkspacesAction, EditWorkspacesDialog, HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog,
-    SwitcherActions, SwitcherKind, WorkspaceSwitcher,
+    DeleteWorkspaceDialog, EditWorkspaces, EditWorkspacesAction, EditWorkspacesDialog, HostedDeleteWorkspace, HostedEditWorkspaces,
+    HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog, SwitcherActions, SwitcherKind, WorkspaceSwitcher,
 };
 use craft_ui::runtime::commands::CommandRef;
 use craft_ui::testing::{Fixture, trial};
@@ -319,6 +319,44 @@ fn edit_workspaces_tells_apart_the_names_the_set_does() {
         let expected = [EditWorkspacesAction::Delete("picked".to_owned()), EditWorkspacesAction::rename("picked", renamed)];
         assert_eq!(*actions.borrow(), expected, "{picked:?} beside {other:?}");
     }
+}
+
+// Automation's `name` of the hosted dialogs takes the workspace with exactly that name before the one with that id: " Mine "
+// holds the id "mine" beside a workspace named "mine".
+#[trial]
+fn the_hosted_dialogs_name_field_takes_an_exact_name_before_an_id() {
+    let mut set: WorkspaceSet<u32> =
+        WorkspaceSet::new(vec![NamedWorkspace::new("essentials", "Essentials", Workspace::default())]).deletes(WorkspaceDeletes::Current);
+    for name in [" Mine ", "mine"] {
+        set.save(name, Workspace::default(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    }
+    let padded = set.saved.iter().find(|w| w.name == " Mine ").map(|w| w.id.clone()).unwrap();
+    let plain = set.saved.iter().find(|w| w.name == "mine").map(|w| w.id.clone()).unwrap();
+    assert_eq!(padded, "mine", "the padded name holds the id the plain name is spelled as");
+    assert_ne!(plain, padded);
+
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    let ctx = fixture.ctx().clone();
+
+    let edit = host.borrow_mut().open(HostedEditWorkspaces::new(&set));
+    fixture.idle(10);
+    host.borrow_mut().set_json_field(&ctx, edit, "name", json!("mine")).expect("the name field takes a name");
+    let fields = host.borrow().get::<HostedEditWorkspaces<u32>>().and_then(|dialog| dialog.json_fields()).expect("the dialog lists its fields");
+    assert_eq!(fields["name"], "mine", "the workspace named so is picked, not the one whose id it is");
+    host.borrow_mut().set_json_field(&ctx, edit, "name", json!(" Mine ")).expect("the name field takes a name");
+    let fields = host.borrow().get::<HostedEditWorkspaces<u32>>().and_then(|dialog| dialog.json_fields()).expect("the dialog lists its fields");
+    assert_eq!(fields["name"], " Mine ");
+    host.borrow_mut().take::<HostedEditWorkspaces<u32>>();
+
+    let delete = host.borrow_mut().open(HostedDeleteWorkspace::new(&set));
+    fixture.idle(10);
+    host.borrow_mut().set_json_field(&ctx, delete, "name", json!("mine")).expect("the name field takes a name");
+    assert!(host.borrow_mut().confirm::<HostedDeleteWorkspace<u32>>(&ctx), "the pick is deletable");
+    let answer = host.borrow_mut().take::<HostedDeleteWorkspace<u32>>().and_then(DialogResult::ok).expect("the answer reaches the app");
+    assert_eq!(answer, plain, "the workspace named \"mine\" is the one to delete");
 }
 
 // FilmCraft's Edit Workspaces (`WorkspaceRemoval::Switching`): one button that reads Restore Original on a changed

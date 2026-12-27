@@ -813,13 +813,16 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedEditWorkspaces
         Some(serde_json::json!({ "name": self.list.name_text() }))
     }
 
-    /// `name` puts a workspace of the set, by id, name or title, in the name box (as its row shows it), which picks its row.
+    /// `name` puts a workspace of the set, by name, title or id, in the name box (as its row shows it), which picks its
+    /// row. A name goes before a title and a title before an id, since a name with spaces around it can hold the id of
+    /// another workspace.
     fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
         if field != "name" {
             return Err(FieldRefusal::Unknown.message(field));
         }
         let serde_json::Value::String(wanted) = &value else { return Err(rejected(field, &value)) };
-        let named = self.set.builtin.iter().chain(&self.set.saved).find(|w| w.id == *wanted || w.name == *wanted || w.title() == wanted);
+        let all = || self.set.builtin.iter().chain(&self.set.saved);
+        let named = all().find(|w| w.name == *wanted).or_else(|| all().find(|w| w.title() == wanted)).or_else(|| all().find(|w| w.id == *wanted));
         let Some(w) = named else { return Err(rejected(field, &value)) };
         self.list.set_name(w.title().to_owned());
         Ok(())
