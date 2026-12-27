@@ -1252,7 +1252,8 @@ fn a_cancelled_key_held_behind_a_press_never_arrives() {
     }
 }
 
-/// A drag released over a target has not run until its drop is delivered: a cancel between the two cancels its reply.
+/// The release that ends a drag over a target has not run until the drop is delivered: a cancel between the two cancels
+/// its reply.
 #[trial]
 fn a_drag_cancelled_before_its_drop_is_not_answered_as_run() {
     use craft_automation::control::{ControlChannel, ControlRequest, Reply};
@@ -1260,7 +1261,6 @@ fn a_drag_cancelled_before_its_drop_is_not_answered_as_run() {
 
     let (_transport, requests) = std::sync::mpsc::channel();
     let channel = Rc::new(RefCell::new(ControlChannel::new(requests)));
-    let params = json!({"from": {"x": TILE.center().x, "y": TILE.center().y}, "to": {"x": SLOT.center().x, "y": SLOT.center().y}, "steps": 4});
     let (polling, dropped, pending) = (channel.clone(), Rc::new(Cell::new(None)), Rc::new(Cell::new(false)));
     let (taken, awaits) = (dropped.clone(), pending.clone());
     let mut fx = Fixture::new(move |ui| {
@@ -1278,8 +1278,14 @@ fn a_drag_cancelled_before_its_drop_is_not_answered_as_run() {
     });
     fx.idle(2);
     let host = WindowHost::of(fx.ctx());
-    input_method("ui.drag", &params, &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
-    let (req, reply) = ControlRequest::new("ui.drag", params);
+    let send = |method: &str, params: &Value| input_method(method, params, &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
+    let (from, to) = (TILE.center(), SLOT.center());
+    send("ui.click", &json!({"x": from.x, "y": from.y, "hold": true}));
+    send("ui.move", &json!({"x": from.lerp(to, 0.5).x, "y": from.lerp(to, 0.5).y}));
+    send("ui.move", &json!({"x": to.x, "y": to.y}));
+    let params = json!({"x": to.x, "y": to.y});
+    send("ui.release", &params);
+    let (req, reply) = ControlRequest::new("ui.release", params);
     channel.borrow_mut().settle(req, Reply::after_input_request(host.injected_last_request()), None, 0.0);
     for _ in 0..32 {
         fx.frame(Vec::new());
