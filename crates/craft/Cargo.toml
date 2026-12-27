@@ -294,6 +294,8 @@ craft-osinfo = { workspace = true, optional = true }
 craft-vdi = { workspace = true, optional = true }
 craft-vhd = { workspace = true, optional = true }
 craft-vmdk = { workspace = true, optional = true }
+craft-qcow2 = { workspace = true, optional = true }
+craft-rfb = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -976,6 +978,8 @@ pst-test-writer = ["pst", "craft-pst/test-writer"]
 publish = ["dep:craft-publish"]
 publish-net = ["publish", "craft-publish/net"]
 
+qcow2 = ["dep:craft-qcow2"]
+
 qmp = ["dep:craft-qmp"]
 
 quit = ["dep:craft-quit"]
@@ -1007,6 +1011,8 @@ raw-rw2 = ["raw", "craft-raw/rw2"]
 raw-srw = ["raw", "craft-raw/srw"]
 
 review = ["dep:craft-review", "keymap", "pages"]
+
+rfb = ["dep:craft-rfb"]
 
 rtf = ["dep:craft-rtf"]
 rtf-doc = ["rtf", "craft-rtf/doc"]
