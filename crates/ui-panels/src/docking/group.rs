@@ -288,12 +288,12 @@ const MENU_BEHIND: &str = "menu_behind";
 #[derive(Clone, Copy, Default)]
 struct MenuBehind(Option<PanelKey>);
 
-/// Whether the open group menu shows the rows the user hid: its Show All Menu Items ran. The menu's next opening hides
-/// them again.
-const SHOW_HIDDEN: &str = "menu_show_hidden";
+/// Whether the open menu (a group's, or a column bar's) shows the rows the user hid: its Show All Menu Items ran. The
+/// menu's next opening hides them again.
+pub(super) const SHOW_HIDDEN: &str = "menu_show_hidden";
 
 #[derive(Clone, Copy, Default)]
-struct ShowHidden(bool);
+pub(super) struct ShowHidden(pub(super) bool);
 
 /// The point of a request to open the group menu, a shown slot of the group read once by its next `update`: a context
 /// request on a tab in the last pass, with the tab when it is one behind the shown one whose own menu opens, or a
