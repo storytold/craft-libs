@@ -189,12 +189,17 @@ impl<'a> Stream<'a> {
         &self.dict
     }
 
-    /// The immutable ordinary-stream decode policy of this stream's document.
+    /// The immutable decode limits of this stream's document, for ordinary streams and images.
+    /// [`Stream::image_limits`] also applies the raise for an image's own data.
+    ///
+    /// For an inline image, these are the limits set on the content iterator that returned it
+    /// ([`UntypedIter::set_decode_limits`](crate::content::UntypedIter::set_decode_limits)), or the
+    /// default limits if none were set.
     pub fn decode_limits(&self) -> crate::DecodeLimits {
         self.dict.ctx().decode_limits()
     }
 
-    /// Craft patch: the limits of this stream decoded as an image: its document's, raised by the
+    /// Craft patch: the limits of this stream decoded as an image: its decode limits, raised by the
     /// length of the stream's own data as stored in the file, before any filter
     /// ([`DecodeLimits::for_image_data`](crate::DecodeLimits::for_image_data)). JBIG2 globals are a
     /// stream of their own and do not count. Data without an `endstream` right after its `/Length`

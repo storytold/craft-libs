@@ -5,9 +5,9 @@ use kurbo::{Affine, ParamCurveExtrema};
 use crate::Warning;
 use crate::crop::each_shown;
 use crate::limits::Budget;
-use crate::model::{Geometry, Guideline, Matrix, Object, Path, Pt};
+use crate::model::{Geometry, Guideline, Matrix, Object, Path, Pt, Text, TextPath};
 use crate::riff::push;
-use crate::tiles::reach;
+use crate::tiles::{carries_text, reach};
 
 /// A linked group.
 pub(crate) struct Linked {
@@ -76,7 +76,17 @@ impl Linked {
             let matrix = match o {
                 Object::Shape(s) => &mut s.matrix,
                 Object::Image(i) => &mut i.matrix,
-                Object::Text(t) => &mut t.matrix,
+                Object::Text(t) => {
+                    if let Some(p) = &mut t.on_path
+                        && !self.place_path(p, budget, warn)
+                    {
+                        t.on_path = None;
+                        push(warn, Warning::UnsupportedObjects);
+                    }
+                    t.matrix = self.matrix.after(&t.matrix);
+                    unstretch(t);
+                    continue;
+                }
                 Object::Group { objects, .. } => {
                     stack.extend(objects);
                     continue;
@@ -96,6 +106,52 @@ impl Linked {
                 g.angle = (b * cos + d * sin).atan2(a * cos + c * sin).to_degrees();
             }
         }
+    }
+
+    /// Places the path of a text object with the group's matrix. The distances along it and from
+    /// it grow with its size, and a matrix that mirrors the path swaps its sides. A matrix that
+    /// changes the path's proportions changes both by its mean scale, with the unsupported-objects
+    /// warning, since the text's place then depends on the way the path runs. Returns false if an
+    /// axis collapses to zero, the path collapses to a point or the result is not finite, and, with
+    /// the limit's warning, past the limit of what a read measures.
+    fn place_path(&self, p: &mut TextPath, budget: &mut Budget, warn: &mut Vec<Warning>) -> bool {
+        let [a, b, c, d, ..] = self.matrix.0;
+        let (across, up) = (a.hypot(b), c.hypot(d));
+        if across == 0.0 || up == 0.0 {
+            return false;
+        }
+        // The directions of the two axes, so that no product overflows.
+        let [a, b, c, d] = [a / across, b / across, c / up, d / up];
+        if (across - up).abs() > 1e-6 * across.max(up) || (a * c + b * d).abs() > 1e-6 {
+            push(warn, Warning::UnsupportedObjects);
+        }
+        let scale = across.sqrt() * up.sqrt();
+        p.matrix = self.matrix.after(&p.matrix);
+        p.offset *= scale;
+        p.distance *= if a * d < b * c { -scale } else { scale };
+        if !p.matrix.0.into_iter().chain([p.offset, p.distance]).all(f64::is_finite) {
+            return false;
+        }
+        if let Geometry::Path(path) = &*p.geometry
+            && take_path(path, budget).is_err()
+        {
+            push(warn, Warning::TooDeep);
+            return false;
+        }
+        carries_text(&p.geometry, &p.matrix)
+    }
+}
+
+/// Moves the scale of a paragraph text's matrix to its frame: the scale sizes the frame and leaves
+/// the letters at the sizes of their styles (R114). A matrix that flattens a side stays as it is.
+pub(crate) fn unstretch(t: &mut Text) {
+    let Some((w, h)) = t.frame else { return };
+    let [a, b, c, d, e, f] = t.matrix.0;
+    let (across, down) = (a.hypot(b), c.hypot(d));
+    let frame = (w * across, h * down);
+    if [across, down, frame.0, frame.1].into_iter().all(|n| n.is_finite() && n > 0.0) {
+        t.frame = Some(frame);
+        t.matrix = Matrix([a / across, b / across, c / down, d / down, e, f]);
     }
 }
 
@@ -250,7 +306,7 @@ impl Bounds {
 mod tests {
     use super::*;
     use crate::Limits;
-    use crate::model::{Flags, Paragraph, Segment, Shape, SubPath, Text};
+    use crate::model::{Flags, Paragraph, Segment, Shape, SubPath};
 
     fn by(x: f64) -> Matrix {
         Matrix([1.0, 0.0, 0.0, 1.0, x, 0.0])
@@ -277,6 +333,53 @@ mod tests {
     fn arch() -> Geometry {
         let segments = vec![Segment::Cubic(Pt { x: -40.0, y: 80.0 }, Pt { x: 140.0, y: 80.0 }, Pt { x: 100.0, y: 0.0 })];
         Geometry::Path(Path { subpaths: vec![SubPath { start: Pt { x: 0.0, y: 0.0 }, segments, closed: false }] })
+    }
+
+    /// The path of a text on `geometry` once a linked group with `matrix` has placed it.
+    fn placed_path(geometry: Geometry, matrix: Matrix, limits: Limits) -> (Option<TextPath>, Vec<Warning>) {
+        let path = TextPath { geometry: geometry.into(), matrix: Matrix::IDENTITY, offset: 0.0, distance: 0.0, centered: false };
+        let mut objects = [Object::Text(Box::new(Text {
+            frame: None,
+            matrix: Matrix::IDENTITY,
+            on_path: Some(path),
+            paragraphs: Vec::new(),
+            opacity: 1.0,
+            blend: crate::model::Blend::Normal,
+            flags: Flags::default(),
+        }))];
+        let linked = Linked { matrix, bounds: None, nearer: 0.01, around: Matrix::IDENTITY, dropped: 0 };
+        let mut warn = Vec::new();
+        linked.place(&mut objects, &mut [], true, &mut Budget::new(limits), &mut warn);
+        let [Object::Text(text)] = objects else { panic!("{objects:?}") };
+        (text.on_path, warn)
+    }
+
+    /// A line from (0, 0) to (50, `y`).
+    fn line(y: f64) -> Geometry {
+        let segments = vec![Segment::Line(Pt { x: 50.0, y })];
+        Geometry::Path(Path { subpaths: vec![SubPath { start: Pt { x: 0.0, y: 0.0 }, segments, closed: false }] })
+    }
+
+    #[test]
+    fn a_group_that_flattens_a_path_leaves_its_text_straight() {
+        let onto_a_line = Matrix([1.0, 1.0, 1.0, 1.0, 0.0, 0.0]);
+        let huge = Matrix([1e307, 0.0, 0.0, 1e307, 0.0, 0.0]);
+        for (geometry, matrix) in [(arch(), Matrix([0.0; 6])), (line(-50.0), onto_a_line), (arch(), huge)] {
+            assert_eq!(placed_path(geometry, matrix, Limits::default()), (None, vec![Warning::UnsupportedObjects]), "{matrix:?}");
+        }
+        // The same group leaves a level line its length, and only its place is not certain.
+        let (path, warn) = placed_path(line(0.0), onto_a_line, Limits::default());
+        assert_eq!((path.map(|p| p.matrix), warn), (Some(onto_a_line), vec![Warning::UnsupportedObjects]));
+    }
+
+    /// The path of a text counts toward what the linked groups of a read measure.
+    #[test]
+    fn a_text_path_past_the_limit_leaves_its_text_straight() {
+        // The text, and the start and the one curve of its path.
+        let (path, warn) = placed_path(arch(), by(5.0), Limits { coordinates: 3, ..Limits::default() });
+        assert_eq!((path.map(|p| p.matrix), warn), (Some(by(5.0)), vec![]));
+        let past = placed_path(arch(), by(5.0), Limits { coordinates: 2, ..Limits::default() });
+        assert_eq!(past, (None, vec![Warning::TooDeep, Warning::UnsupportedObjects]));
     }
 
     /// The box of a curve is measured along the curve, not at its control points, and the box of a
@@ -350,6 +453,7 @@ mod tests {
             Object::Text(Box::new(Text {
                 frame: None,
                 matrix: Matrix::IDENTITY,
+                on_path: None,
                 paragraphs,
                 opacity: 1.0,
                 blend: crate::model::Blend::Normal,

@@ -351,8 +351,32 @@ pub struct Run {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Paragraph {
     pub align: Align,
+    /// The distance between lines as a fraction of the font's own line height (1.0 is 100 %), from
+    /// version 16 text (R112); `None` where the file gives none. The reader has no font metrics: the
+    /// application applies the fraction to the line height of the run's font.
+    pub line_spacing: Option<f64>,
     /// In reading order.
     pub runs: Vec<Run>,
+}
+
+/// The path text is set along, and where on it (R114, R115). The path's own object, when the file
+/// shows it, is among the drawing's objects like any other.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextPath {
+    /// The path, whose direction and start the text follows. A whole ellipse is a closed
+    /// [`Geometry::Path`] that starts where the file's ellipse does.
+    pub geometry: Arc<Geometry>,
+    /// Places the path, as [`Shape::matrix`] places a shape.
+    pub matrix: Matrix,
+    /// How far along the placed path the text is, in points, measured on the line that lies
+    /// `distance` from it.
+    pub offset: f64,
+    /// How far the baseline lies from the placed path, in points: above 0 to the left of the path's
+    /// direction, below 0 to its right.
+    pub distance: f64,
+    /// Whether `offset` is where the text's middle lies, as on a closed path, rather than where it
+    /// starts.
+    pub centered: bool,
 }
 
 /// Artistic text, set from a point, or paragraph text, set in a frame.
@@ -364,8 +388,13 @@ pub struct Text {
     /// text, the frame's width and height: the frame spans from the origin, its top left corner,
     /// to (`w`, -`h`).
     pub frame: Option<(f64, f64)>,
-    /// Places the text, as [`Shape::matrix`] places a shape.
+    /// Places the text, as [`Shape::matrix`] places a shape. For paragraph text, the scale sizes
+    /// the frame (R114). A scale that flattens a side stays in the matrix.
     pub matrix: Matrix,
+    /// The path the text is set along. `matrix` places the text as it is without the path. The read
+    /// gives no warning for a path it is sure of, so an application that draws the text straight
+    /// reports it.
+    pub on_path: Option<TextPath>,
     pub paragraphs: Vec<Paragraph>,
     /// 1 opaque, 0 clear.
     pub opacity: f32,
@@ -410,8 +439,10 @@ pub struct Image {
     /// Places the bitmap: pixel space, with (0, 0) at the top left corner of the first pixel and
     /// (`width`, `height`) at the bottom right corner of the last, to the drawing.
     pub matrix: Matrix,
-    /// The outline the bitmap is cropped to (R100), in pixel space as `matrix` takes it. The pixels
-    /// outside it are kept and do not show. `None` for a bitmap that shows whole.
+    /// The outline the bitmap is cropped to (R100), in pixel space as `matrix` takes it, by the
+    /// even-odd rule. Parts of the stored lines that cancel each other are left out, and so are two
+    /// equal curves, but not a curve and the pieces of the same curve. The pixels outside it are kept
+    /// and do not show. `None` for a bitmap that shows whole.
     pub clip: Option<Path>,
     /// The fill and outline the object carries, read as a shape's are. They are not drawn around
     /// the bitmap; on a 1-bit bitmap they give [`Image::mono`].
@@ -492,17 +523,21 @@ pub struct Page {
 /// What was left out or changed while reading. Each kind is listed once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Warning {
-    /// Text before version 7 or from version 16, bitmaps before version 6 or in color models not
+    /// Text before version 7, bitmaps before version 6 or in color models not
     /// read, blends and the other linked groups that hold no objects, splines and other objects not
-    /// read yet; text set along a path, which is read as straight text; and characters turned or
-    /// shifted by their style, which are read in place.
+    /// read yet, and characters turned or shifted by their style, which are read in place.
+    /// This warning also covers text along a path. Text reads straight when its path is missing
+    /// or cannot be read. When its place on the path is uncertain, it reads straight or keeps
+    /// [`Text::on_path`].
     /// Underlines, overlines, strikethrough, superscript, subscript, nonzero paragraph indents and
     /// the tab, bullet, hyphenation and drop cap entries of paragraph styles in text are not read,
-    /// nor are bytes of a multibyte character set, which read as Windows-1252. The case (all
-    /// capitals, small capitals) and paragraph spacing are not read either, and give no warning.
-    /// [`Drawing::left_out`] counts the objects left out by kind; text set along a path, turned or
-    /// shifted characters and the text formatting not read belong to objects that are read, and
-    /// it does not count them.
+    /// nor are bytes of a multibyte character set, which read as Windows-1252. In text of version
+    /// 16 and later the spacing between characters and words, indents, bullets, drop caps,
+    /// hyphenation, tab characters, dashed text outlines and text colors with a palette or tint are
+    /// not read either. The case (all capitals, small capitals) and paragraph spacing in versions
+    /// 7 to 15 are not read, and give no warning.
+    /// [`Drawing::left_out`] counts the objects left out by kind, including text from version 16
+    /// on in more than one frame or with a nonzero value after its paragraphs.
     UnsupportedObjects,
     /// PostScript fills. Linear and radial fountain fills are read as [`Shape::fountain`] from
     /// version 13, two-color pattern, color bitmap and texture fills as [`Shape::tiles`] from version
@@ -547,8 +582,10 @@ pub enum Warning {
 /// the chunk limit, with every object in it. The too-deep warning is listed for them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LeftOut {
-    /// Text objects the reader leaves out: those before version 7 or from version 16, and those
-    /// without a `txsm` chunk, with a damaged one, or past the text limits.
+    /// Text objects the reader leaves out: those before version 7, those without a `txsm` chunk,
+    /// with a damaged one or one in a layout not read, and those past the text limits. From
+    /// version 16, text in more than one frame or with a nonzero value after its paragraphs is
+    /// left out.
     pub text: usize,
     /// Bitmap objects the reader leaves out: those before version 6, and those whose bitmap is
     /// damaged, of a color model or bit depth not read, or past the bitmap limits.

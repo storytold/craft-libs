@@ -1,7 +1,5 @@
 //! What a bitmap's crop (R100) encloses, and the part of the bitmap it shows.
 
-use std::collections::VecDeque;
-
 use kurbo::{CubicBez, Line, ParamCurve, ParamCurveExtrema, PathEl, PathSeg, Point, Rect, Shape, Vec2, common::solve_itp};
 
 use crate::model::{Path, Pt, Segment, SubPath};
@@ -11,16 +9,196 @@ use crate::model::{Path, Pt, Segment, SubPath};
 /// is a larger share of any bitmap.
 const ROUNDING: f64 = 1e-10;
 
-/// Whether a part of `path`, whose subpaths are closed and hold the coordinates as they are read,
-/// encloses an area.
-pub(crate) fn encloses(path: &Path) -> bool {
-    path.subpaths.iter().any(|sub| !outline(sub, 0.0).is_empty())
+/// A point as a file stores it.
+type At = (i32, i32);
+
+/// A line, with its ends in order, and the line without an end that it lies on: the direction in
+/// lowest terms, and the direction's cross product with any point there. Two lines lie on the same
+/// one just when these are equal, and they sort by it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Run {
+    along: (i64, i64),
+    off: i128,
+    from: At,
+    to: At,
+}
+
+/// A line, or a curve with its two control points, that parts the inside of a crop from the outside.
+struct Edge {
+    from: At,
+    to: At,
+    bend: Option<[At; 2]>,
+}
+
+/// `path`, whose subpaths are closed and hold coordinates of `unit` points as they are read, without
+/// what parts nothing by the even-odd rule: a place that an even number of its lines run over, or of
+/// the same curve, has the inside or the outside on both sides. `None` when nothing is left, so
+/// `path` encloses no area. Two curves cancel only from end to end, not where a part of one runs
+/// along the other.
+///
+/// The coordinates are compared as the whole numbers of the file, so nothing is taken for rounding.
+/// The work is that of sorting the segments, and the result has no more of them than `path`.
+pub(crate) fn boundary(path: Path, unit: f64) -> Option<Path> {
+    let (mut runs, mut curves) = (Vec::new(), Vec::new());
+    let mut changed = false;
+    for sub in &path.subpaths {
+        changed |= split(sub, unit, &mut runs, &mut curves);
+    }
+    runs.sort_unstable();
+    curves.sort_unstable();
+    changed |= runs.windows(2).any(|pair| on_one_line(&pair[0], &pair[1]) && pair[1].from < pair[0].to);
+    changed |= curves.windows(2).any(|pair| pair[0] == pair[1]);
+    if !changed {
+        return (!runs.is_empty() || !curves.is_empty()).then_some(path);
+    }
+    // Its points are in the lists by now, and a crop may have millions of them.
+    drop(path);
+    let mut edges = odd_lines(runs);
+    edges.extend(odd_curves(curves));
+    (!edges.is_empty()).then(|| joined(&edges, unit))
+}
+
+/// Adds the lines and the curves of `sub`, closed. A curve that lies on one line is the line between
+/// its ends, since it runs over the rest there and back. Whether one did, or a line had no length.
+fn split(sub: &SubPath, unit: f64, runs: &mut Vec<Run>, curves: &mut Vec<[At; 4]>) -> bool {
+    let at = |p: Pt| ((p.x / unit).round() as i32, (p.y / unit).round() as i32);
+    let start = at(sub.start);
+    let mut from = start;
+    let mut changed = false;
+    for seg in &sub.segments {
+        let to = match *seg {
+            Segment::Line(to) => {
+                let to = at(to);
+                changed |= from == to;
+                runs.extend(run(from, to));
+                to
+            }
+            Segment::Cubic(a, b, to) => {
+                let curve = [from, at(a), at(b), at(to)];
+                if on_a_line(curve) {
+                    changed = true;
+                    runs.extend(run(from, curve[3]));
+                } else {
+                    let [p0, p1, p2, p3] = curve;
+                    curves.push(curve.min([p3, p2, p1, p0]));
+                }
+                curve[3]
+            }
+        };
+        from = to;
+    }
+    runs.extend(run(from, start));
+    changed
+}
+
+/// The line between two points, `None` for one without a length.
+fn run(a: At, b: At) -> Option<Run> {
+    let (from, to) = (a.min(b), a.max(b));
+    let (dx, dy) = apart(from, to);
+    // The greatest common divisor.
+    let (mut most, mut rest) = (dx.abs(), dy.abs());
+    while rest != 0 {
+        (most, rest) = (rest, most % rest);
+    }
+    if most == 0 {
+        return None;
+    }
+    let along = (dx / most, dy / most);
+    Some(Run { along, off: cross(along, (from.0.into(), from.1.into())), from, to })
+}
+
+fn apart(a: At, b: At) -> (i64, i64) {
+    (i64::from(b.0) - i64::from(a.0), i64::from(b.1) - i64::from(a.1))
+}
+
+fn cross(a: (i64, i64), b: (i64, i64)) -> i128 {
+    i128::from(a.0) * i128::from(b.1) - i128::from(a.1) * i128::from(b.0)
+}
+
+fn on_a_line([p0, p1, p2, p3]: [At; 4]) -> bool {
+    let [a, b, c] = [p1, p2, p3].map(|p| apart(p0, p));
+    cross(a, b) == 0 && cross(b, c) == 0 && cross(a, c) == 0
+}
+
+fn on_one_line(a: &Run, b: &Run) -> bool {
+    (a.along, a.off) == (b.along, b.off)
+}
+
+/// The parts of `runs`, which are sorted, that an odd number of them cover.
+fn odd_lines(runs: Vec<Run>) -> Vec<Edge> {
+    let mut edges = Vec::new();
+    let mut ends: Vec<At> = Vec::new();
+    for line in runs.chunk_by(on_one_line) {
+        // Along the line, the count turns odd or even where an odd number of them end.
+        ends.clear();
+        ends.extend(line.iter().flat_map(|run| [run.from, run.to]));
+        ends.sort_unstable();
+        let mut turns = ends.chunk_by(PartialEq::eq).filter(|same| same.len() % 2 == 1).map(|same| same[0]);
+        while let (Some(from), Some(to)) = (turns.next(), turns.next()) {
+            edges.push(Edge { from, to, bend: None });
+        }
+    }
+    edges
+}
+
+/// The curves that are in `curves`, which are sorted, an odd number of times.
+fn odd_curves(curves: Vec<[At; 4]>) -> Vec<Edge> {
+    let odd = curves.chunk_by(PartialEq::eq).filter(|same| same.len() % 2 == 1);
+    odd.map(|same| {
+        let [from, a, b, to] = same[0];
+        Edge { from, to, bend: Some([a, b]) }
+    })
+    .collect()
+}
+
+/// The closed subpaths that `edges` make. An even number of ends lies at every point, as in the
+/// closed subpaths they are left of, so a walk that leaves a point can go on until it is back there.
+fn joined(edges: &[Edge], unit: f64) -> Path {
+    let mut ends: Vec<(At, usize)> = edges.iter().enumerate().flat_map(|(i, e)| [(e.from, i), (e.to, i)]).collect();
+    ends.sort_unstable();
+    // How many of the ends at a point are looked at, kept at the first of them.
+    let mut seen = vec![0; ends.len()];
+    let mut used = vec![false; edges.len()];
+    let mut next = |at: At| {
+        let first = ends.partition_point(|end| end.0 < at);
+        while let Some(&(_, i)) = ends.get(first + *seen.get(first)?).filter(|end| end.0 == at) {
+            seen[first] += 1;
+            if !std::mem::replace(&mut used[i], true) {
+                return Some(&edges[i]);
+            }
+        }
+        None
+    };
+    let pt = |(x, y): At| Pt { x: f64::from(x) * unit, y: f64::from(y) * unit };
+    let mut subpaths = Vec::new();
+    for start in edges.iter().map(|e| e.from) {
+        let (mut at, mut segments) = (start, Vec::new());
+        while let Some(edge) = next(at) {
+            let back = at != edge.from;
+            at = if back { edge.from } else { edge.to };
+            segments.push(match edge.bend {
+                None => Segment::Line(pt(at)),
+                Some([a, b]) if back => Segment::Cubic(pt(b), pt(a), pt(at)),
+                Some([a, b]) => Segment::Cubic(pt(a), pt(b), pt(at)),
+            });
+            if at == start {
+                break;
+            }
+        }
+        if !segments.is_empty() {
+            // A closed subpath draws the line back to its start itself.
+            segments.pop_if(|last| matches!(last, Segment::Line(_)));
+            subpaths.push(SubPath { start: pt(start), segments, closed: true });
+        }
+    }
+    Path { subpaths }
 }
 
 /// Gives `add` pieces of lines and curves whose reach, in every direction, is that of the part of a
 /// `w` by `h` bitmap that `clip` shows: the outline where it runs inside the bitmap, and the
 /// bitmap's corners inside the outline, by the even-odd rule. A part of the outline that only
-/// touches the bitmap, or that encloses nothing, shows none of it.
+/// touches the bitmap shows none of it. All of `clip` parts the inside from the outside, as in what
+/// [`boundary`] gives.
 ///
 /// The outline is cut where it turns back and where it crosses the bitmap's edges, so a segment has
 /// at most 25 pieces.
@@ -32,7 +210,7 @@ pub(crate) fn each_shown(clip: &Path, w: f64, h: f64, mut add: impl FnMut(PathSe
     let bitmap = Rect::new(w * ROUNDING, h * ROUNDING, w * (1.0 - ROUNDING), h * (1.0 - ROUNDING));
     let corners = [(bitmap.x0, bitmap.y0), (bitmap.x1, bitmap.y0), (bitmap.x1, bitmap.y1), (bitmap.x0, bitmap.y1)].map(Point::from);
     let mut windings = [0; 4];
-    for seg in clip.subpaths.iter().flat_map(|sub| outline(sub, w.min(h) * ROUNDING)).filter(PathSeg::is_finite) {
+    for seg in clip.subpaths.iter().flat_map(outline).filter(PathSeg::is_finite) {
         // A segment on its own always has a winding of 0; as path elements it adds its share.
         let elements = [PathEl::MoveTo(seg.start()), seg.as_path_el()];
         for (winding, corner) in windings.iter_mut().zip(corners) {
@@ -73,83 +251,23 @@ fn each_inside(seg: PathSeg, r: Rect, add: &mut impl FnMut(PathSeg)) {
     }
 }
 
-/// The segments of `sub`, closed, without those that run back along the one before and so enclose
-/// nothing with it. Empty when nothing else is there. Lengths up to `near`, and those an f64 loses in
-/// its coordinates, are rounding.
-fn outline(sub: &SubPath, near: f64) -> VecDeque<PathSeg> {
-    let near = near + rounding(sub);
+/// The segments of `sub` and the line that closes it.
+fn outline(sub: &SubPath) -> impl Iterator<Item = PathSeg> {
     let start = point(sub.start);
-    let mut out = VecDeque::with_capacity(sub.segments.len() + 1);
-    for seg in sub.segments.iter().copied().chain([Segment::Line(sub.start)]) {
-        let from = out.back().map_or(start, PathSeg::end);
-        let seg = match seg {
+    let mut from = start;
+    let drawn = sub.segments.iter().map(move |seg| {
+        let seg = match *seg {
             Segment::Line(to) => PathSeg::Line(Line::new(from, point(to))),
-            Segment::Cubic(a, b, to) => bent(CubicBez::new(from, point(a), point(b), point(to)), near),
+            Segment::Cubic(a, b, to) => PathSeg::Cubic(CubicBez::new(from, point(a), point(b), point(to))),
         };
-        join(&mut out, seg, near);
-    }
-    // The start itself may lie on a line that runs back.
-    while out.len() > 1
-        && let (Some(&last), Some(&first)) = (out.back(), out.front())
-        && let Some(left) = retraced(last, first, near)
-    {
-        out.pop_back();
-        out.pop_front();
-        join(&mut out, left, near);
-    }
-    out
-}
-
-/// Adds `seg` to the end of `out`, less what runs back along the segments there.
-fn join(out: &mut VecDeque<PathSeg>, mut seg: PathSeg, near: f64) {
-    loop {
-        if let PathSeg::Line(line) = seg
-            && (line.p1 - line.p0).hypot() <= near
-        {
-            return;
-        }
-        let Some(left) = out.back().and_then(|&last| retraced(last, seg, near)) else { break };
-        out.pop_back();
-        seg = left;
-    }
-    out.push_back(seg);
-}
-
-/// The line that is left of `last` and `next` when `next` runs back along `last`.
-fn retraced(last: PathSeg, next: PathSeg, near: f64) -> Option<PathSeg> {
-    let back = match (last, next) {
-        (PathSeg::Line(a), PathSeg::Line(b)) => {
-            let (u, v) = (a.p1 - a.p0, b.p1 - b.p0);
-            u.dot(v) < 0.0 && u.cross(v).abs() <= near * u.hypot().max(v.hypot())
-        }
-        (PathSeg::Cubic(a), PathSeg::Cubic(b)) => {
-            [(a.p0, b.p3), (a.p1, b.p2), (a.p2, b.p1), (a.p3, b.p0)].iter().all(|(p, q)| p.distance(*q) <= near)
-        }
-        _ => false,
+        from = seg.end();
+        seg
+    });
+    let end = match sub.segments.last() {
+        Some(Segment::Line(to) | Segment::Cubic(_, _, to)) => point(*to),
+        None => start,
     };
-    back.then(|| PathSeg::Line(Line::new(last.start(), next.end())))
-}
-
-/// `c`, or the line between its ends when all of it lies on one line.
-fn bent(c: CubicBez, near: f64) -> PathSeg {
-    let [a, b, to] = [c.p1, c.p2, c.p3].map(|p| p - c.p0);
-    let most = [a, b, to].into_iter().fold(a, |most, v| if v.hypot2() > most.hypot2() { v } else { most });
-    let flat = [a, b, to].iter().all(|v| most.cross(*v).abs() <= near * most.hypot());
-    if flat { PathSeg::Line(Line::new(c.p0, c.p3)) } else { PathSeg::Cubic(c) }
-}
-
-/// The length that an f64 loses in the coordinates of `sub`.
-fn rounding(sub: &SubPath) -> f64 {
-    let start = point(sub.start);
-    let mut around = Rect::from_points(start, start);
-    for seg in &sub.segments {
-        match *seg {
-            Segment::Line(to) => around = around.union_pt(point(to)),
-            Segment::Cubic(a, b, to) => around = around.union_pt(point(a)).union_pt(point(b)).union_pt(point(to)),
-        }
-    }
-    let far = [around.x0, around.y0, around.x1, around.y1].iter().fold(0f64, |far, v| far.max(v.abs()));
-    8.0 * f64::EPSILON * far
+    drawn.chain((end != start).then(|| PathSeg::Line(Line::new(end, start))))
 }
 
 fn point(p: Pt) -> Point {
@@ -232,9 +350,73 @@ mod tests {
         assert_shows(vec![rect(-1.0, -1.0, 4.0, 4.0), rect(-0.5, -0.5, 1.0, 3.5)], 3.0, [1.0, 0.0, 3.0, 3.0]);
     }
 
+    /// The points of `path`, in tenths, that its subpaths start at and run to.
+    fn corners(path: &Path) -> Vec<Vec<(i32, i32)>> {
+        let tenths = |p: Point| ((p.x * 10.0).round() as i32, (p.y * 10.0).round() as i32);
+        path.subpaths.iter().map(|sub| outline(sub).map(|seg| tenths(seg.start())).collect()).collect()
+    }
+
+    #[test]
+    fn parts_that_cancel_by_the_even_odd_rule_do_not_show() {
+        let boundary = |subpaths| boundary(Path { subpaths }, 0.1);
+        let square = || rect(1.0, 1.0, 2.0, 2.0);
+        // The same square from another corner, the other way round, with a point on one side.
+        let again = || polygon(&[(2.0, 2.0), (2.0, 1.0), (1.4, 1.0), (1.0, 1.0), (1.0, 2.0)]);
+        let bow = || curve([(1.0, 1.0), (1.0, 2.0), (2.0, 2.0), (2.0, 1.0)]);
+        let bow_back = curve([(2.0, 1.0), (2.0, 2.0), (1.0, 2.0), (1.0, 1.0)]);
+        let beside = || rect(2.2, 0.5, 2.8, 2.5);
+        for pair in [[square(), square()], [square(), again()], [bow(), bow()], [bow(), bow_back]] {
+            assert_eq!(boundary(pair.to_vec()), None);
+            let left = boundary([pair.to_vec(), vec![beside()]].concat()).expect("a square that shows");
+            assert_shows(left.subpaths, 3.0, [2.2, 0.5, 2.8, 2.5]);
+        }
+        // What nothing cancels stays as it is drawn.
+        for kept in [vec![square()], vec![square(), beside()], vec![again()], vec![bow()]] {
+            assert_eq!(boundary(kept.clone()), Some(Path { subpaths: kept }));
+        }
+        assert_eq!(boundary(vec![square(), square(), square()]).map(|path| corners(&path).concat().len()), Some(4));
+        // The left part of a wide box is hidden, and the sides that the two share are cut there.
+        let left = boundary(vec![rect(0.0, 1.0, 3.0, 2.0), rect(0.0, 1.0, 2.0, 2.0)]).expect("a part that shows");
+        let mut points = corners(&left).concat();
+        points.sort_unstable();
+        assert_eq!(points, [(20, 10), (20, 20), (30, 10), (30, 20)]);
+        assert_shows(left.subpaths, 3.0, [2.0, 1.0, 3.0, 2.0]);
+        // Two boxes that touch at a corner lose none of their sides beside a third that cancels. Two
+        // of the eight go on past the corner as one line each.
+        let touching = vec![rect(0.5, 0.5, 1.0, 1.0), square(), beside(), beside()];
+        let left = boundary(touching).expect("two squares that show");
+        assert_eq!(corners(&left).concat().len(), 6);
+        assert_shows(left.subpaths, 3.0, [0.5, 0.5, 2.0, 2.0]);
+    }
+
+    #[test]
+    fn a_thin_triangle_shows_however_near_its_sides_are() {
+        // Twice its area is 4 square units of the coordinates, whose lengths are past 1e8.
+        let unit = 3e-8;
+        let thin = [(0.0, 0.0), (100_000_000.0, 99_999_998.0), (99_999_998.0, 99_999_996.0)].map(|(x, y)| (x * unit, y * unit));
+        let path = Path { subpaths: vec![polygon(&thin)] };
+        let kept = boundary(path.clone(), unit);
+        assert_eq!(kept, Some(path.clone()));
+        assert_shows(path.subpaths, 3.0, [0.0, 0.0, 3.0, 3.0]);
+        // At the ends of what a file can store.
+        let (low, high) = (f64::from(i32::MIN), f64::from(i32::MAX));
+        assert!(boundary(Path { subpaths: vec![polygon(&[(low, low), (high, high), (high - 1.0, high - 2.0)])] }, 1.0).is_some());
+        assert_eq!(boundary(Path { subpaths: vec![polygon(&[(low, low), (high, high), (0.0, 0.0)])] }, 1.0), None);
+    }
+
+    /// Many outlines through one point are joined in one pass over them.
+    #[test]
+    fn a_star_of_many_outlines_keeps_them_all() {
+        let leaf = |i: i32| polygon(&[(0.0, 0.0), (1000.0, f64::from(2 * i)), (1000.0, f64::from(2 * i + 1))]);
+        let mut subpaths: Vec<SubPath> = (0..50_000).map(leaf).collect();
+        subpaths.extend([leaf(-9), leaf(-9)]);
+        let left = boundary(Path { subpaths }, 1.0).expect("leaves that show");
+        assert_eq!(corners(&left).concat().len(), 150_000);
+    }
+
     #[test]
     fn an_outline_that_runs_back_along_itself_encloses_nothing() {
-        let encloses = |sub: SubPath| encloses(&Path { subpaths: vec![sub] });
+        let encloses = |sub: SubPath| boundary(Path { subpaths: vec![sub] }, 0.1).is_some();
         let there_and_back = SubPath {
             start: pt((0.0, 0.0)),
             segments: vec![
@@ -269,7 +451,8 @@ mod tests {
         let side = polygon(&[(1.0, 1.0), (2.0, 1.0), (2.0, 1.5), (2.8, 1.5), (2.0, 1.5), (2.0, 2.0), (1.0, 2.0)]);
         let start = polygon(&[(0.2, 0.2), (1.0, 1.0), (2.0, 1.0), (2.0, 2.0), (1.0, 2.0), (1.0, 1.0)]);
         for sub in [side, start] {
-            assert_shows(vec![sub], 3.0, [1.0, 1.0, 2.0, 2.0]);
+            let left = boundary(Path { subpaths: vec![sub] }, 0.1).expect("a square");
+            assert_shows(left.subpaths, 3.0, [1.0, 1.0, 2.0, 2.0]);
         }
     }
 }
