@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui: an item's `at` is its position in the app's source under a filter, groups or another order
+
+- `ItemCx::at` is the item's position in the source passed to `show_items`. In a `TileGrid` with groups it also counted
+  the group headers above the tile, in a filtered `List` it was the position among the rows the filter kept, and in a
+  `PadGrid` under `PadOrder::BottomUp` it was the place on screen. An app that looked up its data by `at` showed another
+  item's data there.
+- `ItemCx::row_index` still gives the position among the collection's rows in display order. It counts the headers and
+  the items of closed groups, which are not shown.
+- Views returned by `Collection::filtered` can supply caller positions with `ItemSource::given_at`. When it returns
+  `None` (the default), the collection looks up the item's key in the caller's source. A key absent from the source
+  keeps its position in the view.
+
 ### craft-ui-panels, craft-ui-patterns: the menu of a dock column's bar holds the host's tab rows
 
 - With `DockConfig::tab_context_menu`, a right click on the bar of a docked column opens a menu that ends with the host's
@@ -1235,6 +1247,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   bevel join leaves at an inward corner. The same goes for a miter join past its limit, for holes when a shape grows,
   and for the space past the butt end of an open path that runs into its own loop.
 
+### craft-draw: a line's side handles change its thickness
+
+- `LineLook::with_sides` puts a handle on each side of a line shown in a `TransformBox`. A drag of one is reported as
+  `TransformBoxOutput::line_side` (`LineSideDrag`) for the host to commit, as a free end's is. With side handles, the
+  line has no round mark at its middle, and its outline no drawn-only squares.
+
 ### craft-ui-patterns: a form's range row can be empty while it is disabled
 
 - `Param::blank_when_disabled` leaves the number field of a disabled range row empty and hides its slider thumb. The row
@@ -1327,6 +1345,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `paths::keeps_own_entries` says whether a folder has its own entries. A `TokenStore` gets the folder's id, a dot and
   the account handle for them. A portable folder that is a link to the platform's suite folder is that folder.
 - An account list or a session file that grows past its size limit while it is read is refused.
+
+### craft-draw: the Curvature Pen's Alt works on finished paths
+
+- An Alt click on an anchor of a finished path toggles it between smooth and corner, as a double-click does, and an Alt
+  drag moves it as a corner. An app that maps `PathEdit::MoveCurvature` to a command of its own must read its new
+  `corner` field, or the anchor stays smooth on release. `PathEdit::move_curvature_corner` makes one.
 
 ### craft-imaging: the Magnetic Lasso drags the selection it is pressed in
 
@@ -3827,6 +3851,12 @@ even when the embedding binary disables defaults.
   added, and the footer's Delete gets every selected or dragged row.
 - New `CollectionProps::escape_clears` and the same setting on the collections, on by default as before. Off, Escape on
   a focused multi-select collection leaves the selection alone and reaches the app; the Paths panel turns it off.
+
+### craft-ui-patterns, craft-behavior: an app can judge New Workspace's name itself
+
+- `HostedNewWorkspace::held_ok` keeps OK enabled for any name and files the answer for the app, which accepts it or
+  refuses it with a reason. After a refusal the dialog stays open with the name selected. Without it nothing changes.
+- `WorkspaceSet::reserved` holds names the app keeps for itself; `check_name` refuses them like a built-in's name.
 
 ### craft-behavior, craft-draw: the Shape bar reports text its length fields cannot read
 
