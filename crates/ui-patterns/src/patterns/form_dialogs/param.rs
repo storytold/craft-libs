@@ -759,6 +759,8 @@ pub(crate) struct RowOptions {
     enabled_when_differs: Option<(String, String)>,
     /// The value the row shows while it is disabled ([`Param::disabled_value`]).
     disabled_value: Option<FieldValue>,
+    /// A range row shows no value while it is disabled ([`Param::blank_when_disabled`]).
+    pub(crate) blank_when_disabled: bool,
     /// How a section head draws ([`Param::group`], [`Param::section_check`]).
     head: Head,
     /// The row's label shows a reset dot ([`Param::resettable`]).
@@ -800,6 +802,8 @@ pub(crate) struct RowOptions {
     content_line: bool,
     /// The labelled marks of a range row's slider.
     marks: Vec<(f64, Label)>,
+    /// A plain number row's arrow steps go from the value as it is ([`Param::step_keeps_decimals`]).
+    step_keeps_decimals: bool,
     /// The link the row's help button reports ([`Param::help_link`]).
     help_link: Option<String>,
     /// The row's access key and the character of its label it sits on ([`Param::access_key`]).
@@ -1385,6 +1389,14 @@ impl Param {
     #[must_use]
     pub fn disabled_value(mut self, value: impl Into<FieldValue>) -> Self {
         self.options.get_or_insert_default().disabled_value = Some(value.into());
+        self
+    }
+
+    /// A [`ParamKind::Range`] row with its slider in the form shows an empty number field and no slider thumb while it
+    /// is disabled. It keeps its value, which it shows once enabled. Other rows are unchanged.
+    #[must_use]
+    pub fn blank_when_disabled(mut self) -> Self {
+        self.options.get_or_insert_default().blank_when_disabled = true;
         self
     }
 
@@ -2079,6 +2091,17 @@ impl Param {
         self
     }
 
+    /// An arrow key on a plain [`number`](Param::number) row adds or takes away its step from the value as it is
+    /// (`NumberField::step_keeps_decimals`): with a step of 100, 101 goes up to 201 and 12.5 to 112.5, where the row
+    /// otherwise goes to the next multiple of the step first. A Page key, or Shift with an arrow, does so by ten steps. The
+    /// row's bounds still hold. The sum is rounded as the field's is, to nine decimals or to the step's own where it has
+    /// more. Other row kinds are unchanged.
+    #[must_use]
+    pub fn step_keeps_decimals(mut self) -> Self {
+        self.options.get_or_insert_default().step_keeps_decimals = true;
+        self
+    }
+
     /// A Random button after the field of a [`ParamKind::Int`] row (a seed): it sets a random value within the row's
     /// bounds (an open side is `0` or `i32::MAX`); other kinds are unchanged.
     #[must_use]
@@ -2620,6 +2643,10 @@ impl RowOptions {
     /// Whether an int row has a Random button.
     pub(crate) fn randomize(&self) -> bool {
         self.randomize
+    }
+
+    pub(crate) fn step_keeps_decimals(&self) -> bool {
+        self.step_keeps_decimals
     }
 
     /// The value an int row takes when its text is emptied ([`Param::empty_value`]).

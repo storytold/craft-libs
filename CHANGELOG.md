@@ -12,6 +12,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   objects in the drawing and gives the step count, rotation, accelerations, color settings and
   path when available. Blends that are read are excluded from the linked group count.
 
+### craft-plotter: a long HP-GL path is written as several short instructions
+
+- `hpgl::encode`, `hpgl::encode_with` and `hpgl::write::write_hpgl` write a path as `PD` instructions of at most 255
+  bytes. A path was one instruction of any length. Plotter software that reads an instruction into a buffer of fixed size
+  dropped the rest of a long one, so the drawing lost part of the path and got a stray line to a coordinate cut short. The
+  output of a path that fits one instruction is unchanged.
+
 ### craft-font-catalog: a font whose read failed is read again by the next scan
 
 - A font file that opens but that the system then fails to read, as a network drive can for a moment, is read again by
@@ -61,6 +68,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   long list until the user pressed Tab into it. A control that uses the keys itself keeps them. Apps change nothing.
 - Home and End in a text field, and Page Up and Page Down in one of several lines, move its caret only. They no longer
   scroll the body around the field.
+
+### craft-ui-patterns: a preferences window that takes its size late scrolls to the setting it opens at
+
+- `PreferencesState::pick_result` scrolls to the setting's row also when a new window is larger in its first passes than
+  the size it then takes. The whole page fitted at first, and it stayed at its top. Apps change nothing.
+- `craft_ui::contract::scrolled_down_around` gives how far down the innermost scrolling body around a `Ui` is scrolled.
 
 ### craft-ui-patterns: a slow preferences window still scrolls to the setting it opens at
 
@@ -579,6 +592,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A crop that leaves less than 1 % of a side counts as it stands in `read` and `write`.
 - A cropped picture in a `.doc` file that an earlier `write` saved now opens at its uncropped size, which is the size
   that file gives.
+
+### craft-font-manager: a Glyphs panel source can offer its own category list in groups
+
+- `GlyphSource::category_groups` returns the category list in groups; the panel draws a separator between them. Without
+  it the list stays as it was: `CATEGORIES`, then the source's `categories`.
+- A category the face lacks shows the entire font and is kept for a face that offers it. The settings change only when a
+  category is picked, not while the keys or the wheel preview one.
 
 ### craft-ai-core: the days and times of the history are worked out with jiff instead of chrono
 
@@ -1176,6 +1196,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   bevel join leaves at an inward corner. The same goes for a miter join past its limit, for holes when a shape grows,
   and for the space past the butt end of an open path that runs into its own loop.
 
+### craft-ui-patterns: a form's range row can be empty while it is disabled
+
+- `Param::blank_when_disabled` leaves the number field of a disabled range row empty and hides its slider thumb. The row
+  keeps its value and shows it once it is enabled. A row whose slider opens in a popup (`popup_slider`) is unchanged.
+
 ### craft-ui: a floating window's tabs and icons open the docked menus
 
 - With `DockConfig::tab_context_menu`, a right click on a tab of a floating group opens the short tab menu a docked tab
@@ -1263,6 +1288,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `paths::keeps_own_entries` says whether a folder has its own entries. A `TokenStore` gets the folder's id, a dot and
   the account handle for them. A portable folder that is a link to the platform's suite folder is that folder.
 - An account list or a session file that grows past its size limit while it is read is refused.
+
+### craft-imaging: the Magnetic Lasso drags the selection it is pressed in
+
+- With no outline open, a plain New press inside the selection drags it as the Lasso's does, and a click there is a zero
+  move, which the app takes as Deselect (photocraft#33368). Before, it started an outline.
+- A double-click on the outline's start closes it with the first press; the second press neither starts a selection
+  drag nor clicks inside the new selection.
+- `MagneticLassoTool::snapping` sets what the dragged selection snaps to, as the other selection tools' does.
 
 ### craft-artcraft-ui: a panel with the person's own pictures
 
@@ -3393,6 +3426,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   straight edges. 3:2, 4:3 and square sources get `base_detail_radius` unchanged. It is opt-in: `plane_sigmas` and
   `tone_base_detail` are unchanged, so existing edits render as before until a consumer takes it under a new rendering
   process.
+
+### craft-ui-shell: a docked options bar's grip stands on the controls' line
+
+- The grip that leads a docked options bar is as tall as the bar, so its icon stands on the line of the bar's controls. It
+  stood at the top of the bar. A drag starts anywhere from the bar's start edge to the control after the grip, over the
+  bar's full height, and not only on the icon. A bar as tall as its content and a floating bar are unchanged.
 
 ### craft-ui-contract, craft-behavior, craft-table, craft-text: text composed through an input method replaces the selection
 

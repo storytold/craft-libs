@@ -59,7 +59,7 @@ stroke_drawings = [
     "stroke-align-inside", "stroke-align-outside", "stroke-cap-butt", "stroke-cap-round",
     "stroke-cap-square", "stroke-join-bevel", "stroke-join-miter", "stroke-join-round", "symmetry-diagonal",
     "symmetry-dual", "symmetry-horizontal", "symmetry-vertical", "sync-lock", "text-align-bottom",
-    "text-align-middle", "text-align-top", "track-lock-open", "track-mic", "track-sync-lock"
+    "text-align-middle", "text-align-top", "text-larger", "text-smaller", "track-lock-open", "track-mic", "track-sync-lock"
 ]
 
 [[set]]
@@ -2095,6 +2095,20 @@ directional = false
 lucide = "case-sensitive"
 phosphor = "text-t"  # near: no capitals mark in Phosphor
 tabler = "letter-case"
+
+[[icon]]
+name = "text_smaller"
+directional = false
+lucide = "a-arrow-down"
+phosphor = "text-smaller"
+tabler = "text-decrease"
+
+[[icon]]
+name = "text_larger"
+directional = false
+lucide = "a-arrow-up"
+phosphor = "text-larger"
+tabler = "text-increase"
 
 [[icon]]
 name = "text_align_top"

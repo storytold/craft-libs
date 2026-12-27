@@ -1242,6 +1242,9 @@ impl<'p> Pass<'p> {
         let mut show = |ui: &mut Ui| {
             let mut slider =
                 SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout).after_slider(after);
+            if option.blank_when_disabled {
+                slider = slider.blank_when_disabled();
+            }
             // `typed_range` leaves the field's default step to the track, where `SliderField::numeric_range` widens it too.
             if let Some(bounds) = &option.numeric_range {
                 slider = slider.typed_range(bounds.clone());
@@ -1543,6 +1546,9 @@ impl<'p> Pass<'p> {
             }
             if option.refuses_typed_decimal() {
                 field = field.refuse_typed_decimal(true);
+            }
+            if option.step_keeps_decimals() {
+                field = field.step_keeps_decimals();
             }
             let shown = number_after_undo(ui, field).show(ui);
             let alert = shown.out_of_range.map(|mut alert| {
