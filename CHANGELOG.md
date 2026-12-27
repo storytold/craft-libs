@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-catalog: `app::start` hears font store changes from the system
+
+- `app::start` waits for notices of changes in the font store's folders, as `Catalog::watch` does. Where the system
+  sends notices, it no longer compares the folders' times every second. A family that the launcher installs or removes
+  shows about as fast as before.
+- `AppFonts::store_poll` is how often it compares the times when no notices come: while a folder can't be watched, on
+  systems with kqueue and without the `system` feature. Otherwise it compares them without a notice every 30 seconds, or
+  every `store_poll` when that is longer. On macOS it checks every `store_poll` for a font store that was missing.
+- A font installed in the store while an activation's rescan runs is read when that rescan ends.
+- `Catalog::watch` and `app::start` also notice a folder that is made on the way to a missing font folder while its
+  watch is being set up. Before, a font installed there could take 30 seconds or longer to show.
+
 ### craft-cdr: opt-in reading of blend chains
 
 - `read` is unchanged. It returns the end objects in their usual lists and counts each blend
