@@ -173,7 +173,7 @@ Synthetic unit tests cover these boundaries; two version tests and the introduct
 use synthetic PDFs so they do not rely on the absent upstream corpus. No corpus is copied.
 
 `DecodeLimits` also carries the two image limits: `with_max_decoded_image` sets the most bytes
-the last filter of an image of known size may produce (1 GiB by default), and
+the last filter of an image of known size, not counting `/Crypt`, may produce (1 GiB by default), and
 `with_max_image_pixels` sets the most pixels an image or mask may have for the interpreter to
 decode it (2^28 by default, at most 2^32), before and after its codec decodes it. With 64-bit
 pointers a caller may raise either one; elsewhere a raise is clamped to the default.
@@ -193,7 +193,8 @@ The CCITT, JBIG2 and JPEG 2000 decoders hold an image to its pixel limit.
 RGB data instead of copying them into a second buffer. Tests:
 `decode_limits_tests::image_limits_default_and_caller_figures`,
 `decode_limits_tests::encoded_data_raises_the_image_limits_by_its_length`,
-`decode_limits_tests::a_long_file_does_not_raise_the_pixel_limit_of_a_short_image` and
+`decode_limits_tests::a_long_file_does_not_raise_the_pixel_limit_of_a_short_image`,
+`decode_limits_tests::a_crypt_filter_does_not_change_which_filter_is_the_last` and
 `decode_limits_tests::inline_images_have_the_limits_of_their_document` in
 hayro-syntax and `image_limits` in `crates/pdf/tests/interpretation.rs`.
 
@@ -302,9 +303,12 @@ ported.
   Without a `/ColorSpace` or a `/BitsPerComponent` its output limit is the document's image limit
   (1 GiB by default), not the 256 MiB of an ordinary stream, and a `/BitsPerComponent` below 8
   counts as 8 for the limit (`Filter::output_limit`). With 32-bit pointers neither applies. The
-  size of the samples repacked to another depth is also checked before decoding. Tests:
+  size of the samples repacked to another depth is also checked before decoding. An alpha channel
+  keeps its 8-bit samples at every depth, as the interpreter reads them. Tests:
   `filter::output_limit_tests`,
-  `filter::jpx::tests::samples_repacked_past_the_limit_are_refused` and
+  `filter::jpx::tests::samples_repacked_past_the_limit_are_refused`,
+  `filter::jpx::tests::repacked_samples_are_counted_with_one_alpha_byte_per_pixel`,
+  `filter::jpx::tests::alpha_keeps_eight_bit_samples_at_every_depth` and
   `filter::jpx::tests::a_stream_without_a_color_space_follows_the_image_limit` in hayro-syntax.
 - A JPEG 2000 image is refused before decoding when the decoder's buffer for a tile, which holds
   all components at full resolution with 4 bytes for each sample, would take more than
