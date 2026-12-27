@@ -4,6 +4,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-atomic: opening a lock file never waits
+
+- On Unix, a named pipe in place of a lock file no longer holds up the app. craft-artcraft-account waited for one when it
+  looked whether a picture is being worked on. craft-ipc and craft-platform checked the type before the open, so a pipe
+  put there in between made them wait.
+- New `craft_atomic::open_existing_lock_file` opens a lock file that is there, without creating it, and refuses anything
+  but a file. The three crates look at a lock with it.
+- `open_lock_file` and `open_lock_file_with` open without waiting on every Unix system. On those other than Apple's,
+  Linux, Android and FreeBSD they checked the name first and could wait.
+- New `craft_atomic::is_named_by` says whether a name still leads to an open lock file.
+- craft-ipc: `Discovery::scan` deletes the files of an instance only while it holds that instance's lock. It could delete
+  the record and the socket of an instance that started at that moment. `Server` takes the lock before it binds its
+  socket, and `Discovery::publish` tries a held lock again for a moment before it returns `Busy`.
+- craft-platform: `RecoveryStore::open` takes another lock file when a second run removed its new one. The second run
+  later offered the copies of the running one as leftovers.
+- craft-platform: the log of a side-by-side instance stays when its lock file cannot be opened for lack of permission.
+
 ### craft-draw: a flat transform box keeps its mirrored side when the app turns it, and opens after an undo
 
 - `TransformFields` keeps a negative W or H on its own side when the app turns a box left at a W or H of 0 past a quarter
