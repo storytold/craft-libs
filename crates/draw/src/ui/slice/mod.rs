@@ -154,10 +154,13 @@ pub enum SliceCommand {
 
 impl SliceCommand {
     /// Whether the command is available: with `selected` the origin of the selected slice, `locked` for View › Lock
-    /// Slices (every command is off) and `has_document` for an open document (Slices From Guides needs one).
+    /// Slices and `has_document` for an open document (Slices From Guides needs one).
+    ///
+    /// While `locked`, every command is off except Slices From Guides, which stays available so the app can answer it
+    /// by telling the user that slices are locked: the app must not make slices from it then.
     pub fn enabled(self, selected: Option<SliceOrigin>, locked: bool, has_document: bool) -> bool {
         if locked {
-            return false;
+            return self == SliceCommand::FromGuides && has_document;
         }
         match self {
             SliceCommand::Promote => matches!(selected, Some(SliceOrigin::Auto | SliceOrigin::Layer)),

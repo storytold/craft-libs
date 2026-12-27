@@ -208,6 +208,29 @@ fn delete_takes_the_key_for_the_selected_slice() {
     }
 }
 
+/// With Lock Slices on, Slices From Guides stays available whenever a document is open, so the app can answer the
+/// click by saying that slices are locked, and every other command is off whatever is selected.
+#[trial]
+fn lock_slices_turns_off_every_command_but_slices_from_guides() {
+    let selections = [None, Some(SliceOrigin::User), Some(SliceOrigin::Auto), Some(SliceOrigin::Layer)];
+    for selected in selections {
+        for has_document in [false, true] {
+            let state = format!("{selected:?} selected, document open: {has_document}");
+            assert_eq!(SliceCommand::FromGuides.enabled(selected, true, has_document), has_document, "Slices From Guides while locked, {state}");
+            assert_eq!(
+                SliceCommand::FromGuides.enabled(selected, true, has_document),
+                SliceCommand::FromGuides.enabled(selected, false, has_document),
+                "the lock does not change Slices From Guides, {state}"
+            );
+            for command in [SliceCommand::Delete, SliceCommand::Options, SliceCommand::Promote, SliceCommand::Divide] {
+                assert!(!command.enabled(selected, true, has_document), "{command:?} is off while locked, {state}");
+            }
+        }
+    }
+    let unlocked = [SliceCommand::Delete, SliceCommand::Options, SliceCommand::Promote, SliceCommand::Divide];
+    assert!(unlocked.iter().all(|command| command.enabled(Some(SliceOrigin::Layer), false, true)), "unlocked, a layer slice has every command");
+}
+
 /// The names a screen reader reads for the nodes of `role` in the shown Divide Slice dialog, in tree order.
 fn divide_names(divide: DivideSlices, role: Role) -> Vec<String> {
     let host = Rc::new(RefCell::new(DialogHost::new()));
