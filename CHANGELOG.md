@@ -22,6 +22,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `None` (the default), the collection looks up the item's key in the caller's source. A key absent from the source
   keeps its position in the view.
 
+### craft-platform, craft-control, craft-automation, craft-agent, craft-cloud-local: no panic when no thread can start
+
+- These crates started some threads with a call that panics when the system has no thread to give. Each now reports the
+  failure.
+- `open_with` and `open_url_with` return the error and start nothing, where they run a launcher (macOS, and a browser
+  opened from a Flatpak).
+- `Hub::listen` and `Hub::listen_stoppable` return the error and close the port. A connection to that server, or to one
+  started with `craft_automation::server::serve_with`, that gets no thread is refused with
+  `no thread can start for this connection`, and the server goes on accepting.
+- Both servers read up to 64 KiB of what a refused client has already sent before they close, so a client that sent its
+  first request gets the reason and not a reset connection. This also covers a client refused because too many are
+  connected.
+- `cli::run` puts the error in `Outcome::error` and does not start the program.
+- `LocalBackend` answers a listing, read or save with a `Fault`. The jobs with a fixed answer, such as `Job::Account`,
+  need no thread and are answered at once.
+
 ### craft-ui-panels, craft-ui-patterns: the menu of a dock column's bar holds the host's tab rows
 
 - With `DockConfig::tab_context_menu`, a right click on the bar of a docked column opens a menu that ends with the host's
