@@ -29,6 +29,69 @@ fn body(xml: &str) -> Vec<u8> {
 }
 
 #[test]
+fn hidden_text_uses_the_saved_state_only_for_its_own_result() {
+    // Original ODF 1.3 §7.7.4 sample. Deliberately contradict the expressions: §19.821 is
+    // the saved state until a consumer evaluates them. §19.877.3 gives the text to display.
+    let d = import(&body(r#"<text:p xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2">A<text:hidden-text text:condition="of:1=2" text:is-hidden="true">B</text:hidden-text>C<text:hidden-text text:condition="of:1=1" text:is-hidden="false" text:string-value="D"/>E<text:hidden-text text:condition="of:1=1">F</text:hidden-text></text:p>"#)).unwrap();
+    let p = d.body[0].as_para().unwrap();
+    assert_eq!(p.props_of_char(1).hidden, Some(true));
+    assert_eq!(p.plain_text(), "ABCDEF");
+    assert_ne!(p.props_of_char(0).hidden, Some(true));
+    let after = p.text.find('C').unwrap();
+    assert!(p.text[after..].char_indices().all(|(i, _)| p.props_of_char(after + i).hidden != Some(true)));
+    assert_ne!(p.mark.hidden, Some(true));
+}
+
+#[test]
+fn a_hidden_paragraph_includes_its_mark_unless_another_field_says_show() {
+    // ODF 1.3 §7.7.11: a false condition wins even if it precedes the true one.
+    let d = import(&body(r#"<text:p>Before<text:span><text:hidden-paragraph text:condition="x" text:is-hidden="true"/></text:span>After</text:p>
+        <text:p><text:hidden-paragraph text:condition="y" text:is-hidden="false"/>Shown<text:hidden-paragraph text:condition="x" text:is-hidden="true"/></text:p>
+        <text:p>Next</text:p>"#)).unwrap();
+    let p = d.body[0].as_para().unwrap();
+    assert_eq!(p.plain_text(), "BeforeAfter");
+    assert!(p.runs.iter().all(|r| r.props.hidden == Some(true)));
+    assert_eq!(p.mark.hidden, Some(true));
+    for (i, text) in [(1, "Shown"), (2, "Next")] {
+        let p = d.body[i].as_para().unwrap();
+        assert_eq!(p.plain_text(), text);
+        assert_ne!(p.mark.hidden, Some(true));
+        assert_ne!(p.props_of_char(p.text.find(text).unwrap()).hidden, Some(true));
+    }
+}
+
+#[test]
+fn formatting_a_paragraph_keeps_its_hidden_fields_and_conditions() {
+    use crate::text::tests::content_of;
+    use craft_wordmodel::{Path, StoryRef};
+
+    let d = import(&body(r#"<text:p xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2">A<text:hidden-text text:condition="of:3 &lt; 4" text:is-hidden="true" text:string-value="B">B</text:hidden-text>C</text:p>
+        <text:p><text:hidden-paragraph text:condition="x" text:is-hidden="true"/>D</text:p>"#)).unwrap();
+    let check_fields = |d: &Document| {
+        let bytes = export(d).unwrap();
+        let xml = content_of(&bytes);
+        assert!(xml.contains("<text:hidden-text ") && xml.contains("<text:hidden-paragraph "));
+        assert!(xml.contains(r#"text:condition="of:3 &lt; 4""#) && xml.contains(r#"text:condition="x""#));
+        assert!(xml.contains(r#"xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2""#));
+        import(&bytes).unwrap()
+    };
+    let mut d = check_fields(&d);
+    for i in 0..2 {
+        let p = d.para_mut(StoryRef::Body, &Path::top(i)).unwrap();
+        p.format(0, p.text.len(), &|c| c.italic = Some(true)).unwrap();
+    }
+    let back = check_fields(&d);
+    let p = back.body[0].as_para().unwrap();
+    let q = back.body[1].as_para().unwrap();
+    assert_eq!(p.plain_text(), "ABC");
+    assert_eq!(q.plain_text(), "D");
+    assert_eq!(p.props_of_char(1).hidden, Some(true));
+    assert_eq!(p.props_of_char(1).italic, Some(true));
+    assert_eq!(q.mark.hidden, Some(true));
+    assert_eq!(q.props_of_char(q.text.find('D').unwrap()).italic, Some(true));
+}
+
+#[test]
 fn numeric_expressions_keep_their_cached_results_when_imported_and_rewritten() {
     let content = format!(
         r#"<office:document-content {NS_T} xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2" xmlns:ooow="http://openoffice.org/2004/writer"><office:body><office:text>

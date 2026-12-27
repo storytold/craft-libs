@@ -1310,6 +1310,16 @@ impl Body<'_> {
                 }
             }
         }
+        // A marker anywhere governs the whole paragraph, including text already read.
+        // A single false condition wins (ODF 1.3 §7.7.11); no marker changes nothing.
+        let mut conditions = p.inlines.iter().filter_map(|i| {
+            let Inline::Field { instr, .. } = i else { return None };
+            let ("hidden-paragraph", hidden, _) = super::fields::hidden_field(instr)? else { return None };
+            Some(hidden)
+        });
+        if conditions.next() == Some(true) && conditions.all(|hidden| hidden) {
+            hide_para(&mut p);
+        }
         self.paras_done += 1;
         if std::mem::take(&mut self.para_cont) {
             unnumbered(&mut p);
@@ -1893,8 +1903,24 @@ impl Body<'_> {
             let anchor = (local(q) == "sequence")
                 .then(|| get(a, "text:ref-name").map(str::trim).filter(|n| !n.is_empty() && n.len() <= 1024).map(String::from))
                 .flatten();
-            let fixed = get(a, "text:fixed").is_some_and(|v| v.trim() == "true");
-            self.field = Some(OpenField { instr, result: String::new(), name: q.to_string(), depth: self.depth, fmt: self.cur_fmt(), anchor, fixed });
+            let mut fmt = self.cur_fmt();
+            let saved = super::fields::hidden_field(&instr);
+            if let Some(("hidden-text", hidden, _)) = saved {
+                if hidden {
+                    fmt.extra.get_or_insert_with(Default::default).hidden = Some(true);
+                }
+                // §19.877.3: the element content is the fallback, not a second copy.
+                if let Some(value) = get(a, "text:string-value") {
+                    fmt.ins = self.open_insertion();
+                    let result = value[..value.floor_char_boundary(MAX_FIELD_RESULT)].to_owned();
+                    self.push_inline(Inline::Field { instr, result, fmt, locked: true });
+                    self.skip = 1;
+                    self.xml_space_end = false;
+                    return true;
+                }
+            }
+            let fixed = saved.is_some() || get(a, "text:fixed").is_some_and(|v| v.trim() == "true");
+            self.field = Some(OpenField { instr, result: String::new(), name: q.to_string(), depth: self.depth, fmt, anchor, fixed });
             return true;
         }
         match local(q) {
@@ -2486,25 +2512,29 @@ fn keepable(q: &str) -> bool {
         || (q.ends_with("-start") || q.ends_with("-end")) && !q.starts_with("text:bookmark-"))
 }
 
+fn hide_para(p: &mut Para) {
+    let hidden = |f: &mut Fmt| f.extra.get_or_insert_with(Default::default).hidden = Some(true);
+    for i in &mut p.inlines {
+        match i {
+            Inline::Text(_, f)
+            | Inline::Control { fmt: f, .. }
+            | Inline::Ruby { fmt: f, .. }
+            | Inline::Field { fmt: f, .. }
+            | Inline::Note { fmt: f, .. } => {
+                hidden(f);
+            }
+            _ => {}
+        }
+    }
+    p.mark.get_or_insert_with(Default::default).hidden = Some(true);
+}
+
 /// `blocks` hidden: their text and paragraph marks, and those in their tables' cells.
 fn hide(blocks: &mut [FBlock], depth: usize) {
-    let hidden = |f: &mut Fmt| f.extra.get_or_insert_with(Default::default).hidden = Some(true);
     for b in blocks {
         match b {
             FBlock::Para(p) => {
-                for i in &mut p.inlines {
-                    match i {
-                        Inline::Text(_, f)
-                        | Inline::Control { fmt: f, .. }
-                        | Inline::Ruby { fmt: f, .. }
-                        | Inline::Field { fmt: f, .. }
-                        | Inline::Note { fmt: f, .. } => {
-                            hidden(f);
-                        }
-                        _ => {}
-                    }
-                }
-                p.mark.get_or_insert_with(Default::default).hidden = Some(true);
+                hide_para(p);
                 (p.kept, p.index) = (None, None);
             }
             FBlock::Table(t) if depth < model::MAX_DEPTH => {

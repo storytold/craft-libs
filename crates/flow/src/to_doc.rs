@@ -719,6 +719,9 @@ impl<'a> Builder<'a> {
         }
         if let Some(m) = p.mark.as_deref().filter(|_| p.textless()) {
             out.mark = self.budget(CharProps { ins: None, del: None, fmt_change: None, ..m.clone() });
+        } else if p.mark.as_ref().is_some_and(|m| m.hidden == Some(true)) {
+            // A hidden paragraph has no line of its own, even when it contains text.
+            out.mark.hidden = Some(true);
         }
         out.mark.ins = p.mark_ins.as_deref().map(|m| self.revision(RevisionKind::Insert, m));
         out.mark.del = p.mark_del.as_deref().map(|m| self.revision(RevisionKind::Delete, m));
