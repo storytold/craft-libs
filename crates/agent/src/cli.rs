@@ -177,7 +177,7 @@ pub fn models(kind: CliKind) -> Option<Vec<String>> {
         return None;
     }
     let path = locate(kind)?;
-    let (ok, out, cut) = finished(&path, &["models"], None, &start_thread).ok()??;
+    let (ok, out, cut) = asked(&path, &["models"])?;
     if !ok || cut {
         // A list cut short or a failed run is no list: the preset stays.
         return None;
@@ -188,7 +188,16 @@ pub fn models(kind: CliKind) -> Option<Vec<String>> {
 
 /// Run `program args`, giving up after 20 seconds; its standard output and error, or `None`.
 fn output(program: &Path, args: &[&str]) -> Option<String> {
-    finished(program, args, None, &start_thread).ok()?.map(|(_, s, _)| s)
+    asked(program, args).map(|(_, s, _)| s)
+}
+
+/// [`finished`] without a way to stop it early. A thread that can't start is logged, and is `None`
+/// like every other run that gave no answer.
+fn asked(program: &Path, args: &[&str]) -> Option<(bool, String, bool)> {
+    finished(program, args, None, &start_thread).unwrap_or_else(|e| {
+        log::warn!("can't start a thread to ask the program: {e}");
+        None
+    })
 }
 
 /// Runs a job on a thread of its own, or gives the error when no thread can start; the job is then
@@ -1475,6 +1484,8 @@ mod tests {
         let missing = dir.join("no-such-program");
         for (kind, program, can_start) in [
             (CliKind::OpenCode, &program, 0),
+            (CliKind::OpenCode, &program, 1),
+            (CliKind::OpenCode, &program, 2),
             // Its own three threads start, and those of the question about its flags don't.
             (CliKind::OpenCode, &program, 3),
             (CliKind::OpenCode, &program, 4),

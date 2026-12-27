@@ -13,8 +13,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Hub::listen` and `Hub::listen_stoppable` return the error and close the port. A connection to that server, or to one
   started with `craft_automation::server::serve_with`, that gets no thread is refused with
   `no thread can start for this connection`, and the server goes on accepting.
-- Both servers read what a refused client has already sent before they close, so the client gets the reason and not a
-  reset connection. This also covers a client refused because too many are connected.
+- Both servers read up to 64 KiB of what a refused client has already sent before they close, so a client that sent its
+  first request gets the reason and not a reset connection. This also covers a client refused because too many are
+  connected.
 - `cli::run` puts the error in `Outcome::error` and does not start the program.
 - `LocalBackend` answers a listing, read or save with a `Fault`. The jobs with a fixed answer, such as `Job::Account`,
   need no thread and are answered at once.

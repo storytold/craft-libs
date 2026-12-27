@@ -81,6 +81,8 @@ fn input_sent_before_a_refusal_does_not_reset_the_connection() {
     peer.set_read_timeout(Some(Duration::from_secs(60))).expect("timeout");
     let (mut refused, _) = listener.accept().expect("accepted");
     peer.write_all(b"a request\n").expect("sent");
+    // Waits until the request has arrived.
+    refused.peek(&mut [0]).expect("arrived");
     refused.write_all(b"a refusal\n").expect("replied");
     discard_received(&refused);
     drop(refused);

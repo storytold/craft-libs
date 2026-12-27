@@ -21,7 +21,8 @@
 //! [`CloudBackend::submit`] must return before the file is opened, let alone
 //! read, or a twenty megabyte document would freeze the window that called it.
 //! When the system has no thread to give, the job is not run and its answer is
-//! a [`Fault`]. The other jobs have a fixed answer, which is sent at once.
+//! a [`Fault`]. The other jobs have a fixed answer, which is sent at once,
+//! except [`Job::SignOut`], which has none.
 //!
 //! # The no-escape policy
 //!

@@ -1642,13 +1642,9 @@ mod tests {
         });
         let refused = MAX_CONNECTIONS + 1;
         let asked = AtomicUsize::new(0);
-        let (sent_tx, sent) = channel::<()>();
-        let sent = Mutex::new(sent);
-        // The first thread accepts the connections; the next ones, one per connection, fail once
-        // the client has sent its request, which is then left unread.
+        // The first thread accepts the connections; the next ones, one per connection, fail.
         let start: Start = Arc::new(move |work| {
             if (1..=refused).contains(&asked.fetch_add(1, Ordering::SeqCst)) {
-                sent.lock().unwrap().recv_timeout(Duration::from_secs(20)).unwrap();
                 return Err(std::io::Error::other("no thread left"));
             }
             std::thread::Builder::new().spawn(work).map(drop)
@@ -1660,12 +1656,8 @@ mod tests {
             s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
             s
         };
-        let request = json!({"id": 1, "method": "ui.view", "token": token});
         for at in 0..refused {
-            let mut client = connect();
-            writeln!(client, "{request}").unwrap();
-            sent_tx.send(()).unwrap();
-            let mut lines = BufReader::new(client);
+            let mut lines = BufReader::new(connect());
             let mut l = String::new();
             lines.read_line(&mut l).unwrap();
             let reply: Value = serde_json::from_str(&l).unwrap();
@@ -1674,11 +1666,32 @@ mod tests {
             assert_eq!(lines.read_line(&mut l).unwrap(), 0, "connection {at} is closed: {l}");
         }
         let mut client = connect();
-        writeln!(client, "{request}").unwrap();
+        writeln!(client, "{}", json!({"id": 1, "method": "ui.view", "token": token})).unwrap();
         let mut l = String::new();
         BufReader::new(&client).read_line(&mut l).unwrap();
         assert!(serde_json::from_str::<Value>(&l).is_ok_and(|r| r["ok"] == true), "{l}");
         stop.stop();
+    }
+
+    /// A refused client that has sent its first request reads the reply and then the end, not a
+    /// reset.
+    #[test]
+    fn input_sent_before_a_refusal_does_not_reset_the_connection() {
+        use std::io::Read;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        // Only stops a hung test.
+        client.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let (mut refused, _) = listener.accept().unwrap();
+        client.write_all(b"a request\n").unwrap();
+        // Waits until the request has arrived.
+        refused.peek(&mut [0u8; 1]).unwrap();
+        refused.write_all(b"a refusal\n").unwrap();
+        discard_received(&refused);
+        drop(refused);
+        let mut said = String::new();
+        client.read_to_string(&mut said).unwrap();
+        assert_eq!(said, "a refusal\n");
     }
 
     /// A stopped listener frees its port at once and ends the connections it had, so a channel

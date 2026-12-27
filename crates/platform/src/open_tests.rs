@@ -274,6 +274,49 @@ fn a_launch_without_its_threads_is_an_error_and_starts_nothing() {
     }
 }
 
+/// A launcher still running after the wait counts as started: the call returns while it runs, and it is reaped once it
+/// ends. `kill -0` finds a process that runs, or that has ended and was not waited for, and doesn't find one that was.
+#[cfg(unix)]
+#[test]
+fn a_launcher_that_outlasts_the_wait_is_a_success_and_is_reaped() {
+    use crate::open::run_launcher_on;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc::channel;
+    use std::sync::{Arc, Barrier};
+    use std::time::Duration;
+
+    let (reader, writer) = std::io::pipe().unwrap();
+    let mut reader = BufReader::new(reader);
+    let found = |pid: &str| Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success();
+    // The threads wait until the test sees the launcher running.
+    let release = Arc::new(Barrier::new(3));
+    let mut launcher = Command::new("sh");
+    launcher.args(["-c", "echo $$; exec cat"]).stdin(Stdio::piped()).stdout(writer);
+    let (ended_tx, ended) = channel::<()>();
+    let start = |work: Box<dyn FnOnce() + Send>| {
+        let (ended, release) = (ended_tx.clone(), Arc::clone(&release));
+        std::thread::Builder::new()
+            .spawn(move || {
+                release.wait();
+                work();
+                let _ = ended.send(());
+            })
+            .map(drop)
+    };
+    run_launcher_on(launcher, Duration::ZERO, start).unwrap();
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let pid = line.trim();
+    assert!(!pid.is_empty(), "the launcher never ran");
+    assert!(found(pid), "the call returned only once the launcher had ended");
+    release.wait();
+    for _ in 0..2 {
+        ended.recv_timeout(Duration::from_secs(20)).expect("both threads end with the launcher");
+    }
+    assert!(!found(pid), "the launcher was left as a zombie process");
+}
+
 /// A launcher's standard error is read to its end but kept only from its start: a short refusal comes through whole,
 /// and a log far longer than the kept part is cut down.
 #[cfg(not(target_arch = "wasm32"))]
