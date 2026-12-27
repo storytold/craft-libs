@@ -301,6 +301,10 @@ fn tagged_preview_plan(bytes: &[u8], loaded: &Ranges, meta: &Ranges) -> HeaderPl
     let Ok(tiff) = Tiff::parse(bytes) else { return HeaderPlan::Whole("TIFF structure") };
     let mut spans = Vec::new();
     for ifd in tiff.all_ifds() {
+        // (a child pointer of 0, which the walk takes for none: that "directory" is the header and whatever follows)
+        if ifd.offset == 0 {
+            return HeaderPlan::Whole("a directory at the start of the file");
+        }
         let Ok(info) = ifd.image() else { continue };
         if !matches!(info.photometric, t::photometric::CFA | t::photometric::LINEAR_RAW) {
             continue;
@@ -1014,6 +1018,21 @@ mod tests {
                 let (plan, _, _) = run_plan(preview_plan, &raw.file, 4096, fill);
                 assert_eq!(plan, HeaderPlan::Whole("preview inside sample data"), "{what}");
             }
+        }
+    }
+
+    /// The reader takes a child pointer of 0 for a directory at the start of the file, whose table can run into the
+    /// samples: such a file is read whole.
+    #[cfg(feature = "nef")]
+    #[test]
+    fn a_nef_with_a_child_directory_at_the_file_start_is_read_whole() {
+        let mut raw = preview_raw("NIKON CORPORATION");
+        let children = Tiff::parse(&raw.file).unwrap().ifds[0].get(t::SUB_IFDS).unwrap().offset as usize;
+        raw.point(children, 0);
+        assert!(Tiff::parse(&raw.file).unwrap().ifds[0].sub_ifds.iter().any(|ifd| ifd.offset == 0), "the reader follows it");
+        for fill in [0, 0xff] {
+            let (plan, _, _) = run_plan(preview_plan, &raw.file, 4096, fill);
+            assert!(matches!(plan, HeaderPlan::Whole(_)), "{plan:?}");
         }
     }
 
