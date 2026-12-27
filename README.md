@@ -426,6 +426,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   and its notices, the person's own pictures and folders to list and download, and sign-out. One sign-in, kept in the suite's shared account store, serves every
   Craft app. The feature `generate` adds making a picture from a description for credits.
 - [`craft-offcrypto`](crates/offcrypto/README.md): clean-room Office document cryptography ([MS-OFFCRYPTO]): password-encrypted OOXML packages on `craft-cfb` (agile and standard encryption read, with the integrity check enforced; agile written), unsupported schemes named, the RC4 and RC4 CryptoAPI encryption of the Office 97-2003 binary formats, and the password hashes of document and sheet protection.
+- [`craft-ole-object`](crates/ole-object/README.md): the file inside an embedded OLE object, such as
+  `oleObject1.bin` in a `.docx`: an older Office document told by its main stream, or any file wrapped
+  by the Windows packager, with its names. On `craft-cfb`, bounded on untrusted input.
 - [`craft-ods`](crates/ods/README.md): OpenDocument spreadsheets (`.ods`, `.ots`) on `craft-odf`: the tables of `content.xml` with typed values, displayed text, formulas as text, style names, repeats expanded and merged cells, with dates and durations as serial numbers. Bounded cells, merges and text; strict XML.
 - [`craft-opc`](crates/opc/README.md): Open Packaging Conventions, the ZIP container of DOCX, XLSX and PPTX
   files: bounded readers (every part up front, or on demand), part names, relationships, content

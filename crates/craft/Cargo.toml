@@ -139,6 +139,7 @@ craft-nightly = { workspace = true, optional = true }
 craft-odf = { workspace = true, optional = true }
 craft-ods = { workspace = true, optional = true }
 craft-offcrypto = { workspace = true, optional = true }
+craft-ole-object = { workspace = true, optional = true }
 craft-opc = { workspace = true, optional = true }
 craft-openpgp = { workspace = true, optional = true }
 craft-ora = { workspace = true, optional = true }
@@ -872,6 +873,8 @@ ods = ["dep:craft-ods"]
 ods-test-support = ["ods", "craft-ods/test-support"]
 
 offcrypto = ["dep:craft-offcrypto"]
+
+ole-object = ["dep:craft-ole-object"]
 
 opc = ["dep:craft-opc"]
 opc-test-support = ["opc", "craft-opc/test-support"]

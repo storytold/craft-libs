@@ -337,6 +337,8 @@ pub use craft_odf as odf;
 pub use craft_ods as ods;
 #[cfg(feature = "offcrypto")]
 pub use craft_offcrypto as offcrypto;
+#[cfg(feature = "ole-object")]
+pub use craft_ole_object as ole_object;
 #[cfg(feature = "opc")]
 pub use craft_opc as opc;
 #[cfg(feature = "openpgp")]

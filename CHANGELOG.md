@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ole-object: the file inside an embedded OLE object
+
+- New crate, also `craft::ole_object` behind the `ole-object` feature. `read` takes the storage a
+  document keeps for an embedded object and gives the file in it: an older Word, Excel or PowerPoint
+  document, or a file of any kind that the Windows packager wrapped, with its label and source path.
+
 ### craft-atomic: opening a lock file never waits
 
 - On Unix, a named pipe in place of a lock file no longer holds up the app. craft-artcraft-account waited for one when it

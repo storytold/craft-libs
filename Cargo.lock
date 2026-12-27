@@ -1963,6 +1963,7 @@ dependencies = [
  "craft-odf",
  "craft-ods",
  "craft-offcrypto",
+ "craft-ole-object",
  "craft-opc",
  "craft-openpgp",
  "craft-ora",
@@ -4140,6 +4141,16 @@ dependencies = [
  "sha2 0.11.1",
  "thiserror 2.0.21",
  "zeroize",
+]
+
+[[package]]
+name = "craft-ole-object"
+version = "0.1.0"
+dependencies = [
+ "craft-cfb",
+ "craft-codepage",
+ "craft-media-testkit",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

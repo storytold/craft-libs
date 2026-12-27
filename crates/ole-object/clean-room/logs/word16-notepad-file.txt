@@ -1,0 +1,23 @@
+     0 size: 671
+       the size is the rest of the stream: True
+     4 first marker: 2
+     6 label: 18 bytes, then a NUL
+    25 source path: 53 bytes, then a NUL
+       the source path ends with the label: True
+    79 reserved: 0
+    81 second marker: 3
+    83 temporary path, count: 131
+    87 temporary path: 131 bytes
+       its count includes a final NUL: True
+   218 file, count: 39
+   222 file: 39 bytes
+   261 temporary path in UTF-16, count: 130
+   265 temporary path in UTF-16: 260 bytes
+       the same text as the first temporary path: True
+   525 label in UTF-16, count: 18
+   529 label in UTF-16: 36 bytes
+       the same text as the first label: True
+   565 source path in UTF-16, count: 53
+   569 source path in UTF-16: 106 bytes
+       the same text as the first source path: True
+   675 end; bytes left over: 0
