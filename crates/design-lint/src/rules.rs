@@ -399,6 +399,29 @@ pub(crate) fn is_test_attr(attr: &Attribute) -> bool {
     }
 }
 
+/// Whether the attribute is `#[test]` or a `cfg` that only tests or a feature for tests turn on, such as
+/// `#[cfg(any(test, feature = "testing"))]`. Code under `#[cfg(any(test, windows))]` ships on one system.
+pub(crate) fn is_test_support_attr(attr: &Attribute) -> bool {
+    attr.path().is_ident("test") || attr.path().is_ident("cfg") && attr.parse_args::<Meta>().is_ok_and(|meta| cfg_needs_tests(&meta))
+}
+
+fn cfg_needs_tests(meta: &Meta) -> bool {
+    let inner = |l: &syn::MetaList| l.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated).unwrap_or_default();
+    match meta {
+        Meta::Path(p) => p.is_ident("test"),
+        Meta::List(l) if l.path.is_ident("all") => inner(l).iter().any(cfg_needs_tests),
+        Meta::List(l) if l.path.is_ident("any") => {
+            let inner = inner(l);
+            !inner.is_empty() && inner.iter().all(cfg_needs_tests)
+        }
+        Meta::NameValue(nv) if nv.path.is_ident("feature") => {
+            matches!(&nv.value, Expr::Lit(syn::ExprLit { lit: Lit::Str(name), .. })
+                if name.value().split(['-', '_']).any(|word| word == "test" || word == "testing"))
+        }
+        _ => false,
+    }
+}
+
 /// Whether the attribute is `allow(..)` or `expect(..)` naming a `clippy::disallowed_*` lint.
 fn is_disallowed_clippy_allow(attr: &Attribute) -> bool {
     if !(attr.path().is_ident("allow") || attr.path().is_ident("expect")) {

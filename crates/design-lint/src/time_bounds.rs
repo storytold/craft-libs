@@ -81,7 +81,7 @@ use syn::{Attribute, BinOp, Expr, Item, Member, Meta, Pat, ReturnType, Token, Ty
 
 use crate::markers::MIN_REASON;
 use crate::report::{Finding, Report};
-use crate::rules::{PARSE, is_test_attr};
+use crate::rules::{PARSE, is_test_attr, is_test_support_attr};
 use crate::{Baseline, Error};
 
 /// Rule id of a wall-clock bound in test code.
@@ -356,7 +356,7 @@ pub fn check_time_bounds(root: &Path) -> Result<Report, Error> {
             Err(e) => report.findings.push(Finding { path: relative, ..parse_finding(&e) }),
         }
     }
-    let tests = test_files(&files.iter().map(|(modules, ..)| modules).collect::<Vec<_>>(), &targets);
+    let tests = test_files(&files.iter().map(|(modules, ..)| modules).collect::<Vec<_>>(), &targets, Purpose::Test);
     for ((modules, src, tree), test) in files.into_iter().zip(tests) {
         let (findings, markers) = analyze_parsed(&src, &tree, test);
         report.markers += markers;
@@ -444,12 +444,34 @@ pub fn analyze_time_bounds(src: &str, test_file: bool) -> Vec<Finding> {
     }
 }
 
+/// What a file or a module is for, by its attributes.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum Purpose {
+    Product,
+    /// Only tests or a feature for tests turn it on: `#[cfg(any(test, feature = "testing"))]`.
+    TestSupport,
+    /// `#[cfg(test)]`.
+    Test,
+}
+
+impl Purpose {
+    fn of(attrs: &[Attribute]) -> Self {
+        if attrs.iter().any(is_test_attr) {
+            Self::Test
+        } else if attrs.iter().any(is_test_support_attr) {
+            Self::TestSupport
+        } else {
+            Self::Product
+        }
+    }
+}
+
 /// What decides whether a file, and the files it declares, are test code.
 pub(crate) struct FileModules {
     /// The file's path from the root.
     pub relative: PathBuf,
-    /// Whether the file has an inner test attribute.
-    test: bool,
+    /// What the file is for, by its inner attributes.
+    purpose: Purpose,
     /// The modules it declares in other files, when a plain declaration loads the file and when `#[path]` does.
     declared: [Vec<ModDecl>; 2],
 }
@@ -458,7 +480,7 @@ impl FileModules {
     pub(crate) fn of(relative: &Path, tree: &syn::File) -> Self {
         Self {
             relative: relative.to_owned(),
-            test: tree.attrs.iter().any(is_test_attr),
+            purpose: Purpose::of(&tree.attrs),
             declared: [false, true].map(|path_override| declared_modules(relative, tree, path_override)),
         }
     }
@@ -567,10 +589,12 @@ fn explicit_targets(root: &Path, manifests: &[PathBuf], report: &mut Report) -> 
     Ok(targets)
 }
 
-/// Which files are test code by path, by an inner attribute, or by a declaration in test code.
-pub(crate) fn test_files(files: &[&FileModules], targets: &HashMap<PathBuf, bool>) -> Vec<bool> {
+/// Which files are test code by path, by an inner attribute, or by a declaration in test code. Attributes count from the
+/// purpose `least`: [`Purpose::TestSupport`] adds the files of test support to those of tests.
+pub(crate) fn test_files(files: &[&FileModules], targets: &HashMap<PathBuf, bool>, least: Purpose) -> Vec<bool> {
     let index: HashMap<&Path, usize> = files.iter().enumerate().map(|(i, f)| (f.relative.as_path(), i)).collect();
-    let test: Vec<bool> = files.iter().map(|f| targets.get(&f.relative).copied().unwrap_or(false) || is_test_source(&f.relative) || f.test).collect();
+    let test: Vec<bool> =
+        files.iter().map(|f| targets.get(&f.relative).copied().unwrap_or(false) || is_test_source(&f.relative) || f.purpose >= least).collect();
     let referenced: HashSet<&Path> =
         files.iter().flat_map(|f| &f.declared).flatten().flat_map(|decl| decl.candidates.iter().map(PathBuf::as_path)).collect();
     let roots = (0..files.len()).filter(|&i| !referenced.contains(files[i].relative.as_path()));
@@ -599,18 +623,19 @@ pub(crate) fn test_files(files: &[&FileModules], targets: &HashMap<PathBuf, bool
             *seen = Some(test);
             for decl in &files[i].declared[layout] {
                 let children = decl.candidates.iter().filter_map(|candidate| index.get(candidate.as_path()));
-                pending.extend(children.map(|&child| (child, decl.path_override, test || decl.test)));
+                pending.extend(children.map(|&child| (child, decl.path_override, test || decl.purpose >= least)));
             }
         }
     }
     visited.into_iter().map(|layouts| layouts.into_iter().flatten().any(|test| test)).collect()
 }
 
-/// A `mod name;` declaration: the files it may load, and whether it is under `#[cfg(test)]`.
+/// A `mod name;` declaration: the files it may load, and what it is for by its attributes and those of the modules
+/// around it.
 struct ModDecl {
     candidates: Vec<PathBuf>,
     path_override: bool,
-    test: bool,
+    purpose: Purpose,
 }
 
 fn declared_modules(relative: &Path, tree: &syn::File, path_override: bool) -> Vec<ModDecl> {
@@ -618,20 +643,20 @@ fn declared_modules(relative: &Path, tree: &syn::File, path_override: bool) -> V
     let name = relative.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let dir = if path_override || name == "mod.rs" { file_dir.to_owned() } else { file_dir.join(relative.file_stem().unwrap_or_default()) };
     let mut out = Vec::new();
-    collect_mods(&tree.items, file_dir, &dir, false, false, &mut out);
+    collect_mods(&tree.items, file_dir, &dir, false, Purpose::Product, &mut out);
     out
 }
 
-fn collect_mods(items: &[Item], file_dir: &Path, dir: &Path, inline: bool, test: bool, out: &mut Vec<ModDecl>) {
+fn collect_mods(items: &[Item], file_dir: &Path, dir: &Path, inline: bool, outer: Purpose, out: &mut Vec<ModDecl>) {
     for item in items {
         let Item::Mod(m) = item else { continue };
-        let test = test || m.attrs.iter().any(is_test_attr);
+        let purpose = outer.max(Purpose::of(&m.attrs));
         let name = m.ident.unraw().to_string();
         let path = path_attr(&m.attrs);
         match &m.content {
             Some((_, inner)) => {
                 let sub = path.map_or_else(|| dir.join(&name), |p| dir.join(p));
-                collect_mods(inner, file_dir, &sub, true, test, out);
+                collect_mods(inner, file_dir, &sub, true, purpose, out);
             }
             None => {
                 let path_override = path.is_some();
@@ -639,7 +664,7 @@ fn collect_mods(items: &[Item], file_dir: &Path, dir: &Path, inline: bool, test:
                     Some(p) => vec![normalize(&if inline { dir.join(p) } else { file_dir.join(p) })],
                     None => vec![normalize(&dir.join(format!("{name}.rs"))), normalize(&dir.join(&name).join("mod.rs"))],
                 };
-                out.push(ModDecl { candidates, path_override, test });
+                out.push(ModDecl { candidates, path_override, purpose });
             }
         }
     }
@@ -2793,7 +2818,7 @@ fn has_cfg(attrs: &[Attribute]) -> bool {
 }
 
 /// The attributes of a statement that can change a local or end a path.
-fn stmt_attrs(stmt: &syn::Stmt) -> &[Attribute] {
+pub(crate) fn stmt_attrs(stmt: &syn::Stmt) -> &[Attribute] {
     match stmt {
         syn::Stmt::Local(local) => &local.attrs,
         syn::Stmt::Macro(mac) => &mac.attrs,
@@ -2819,7 +2844,8 @@ fn stmt_attrs(stmt: &syn::Stmt) -> &[Attribute] {
     }
 }
 
-fn item_attrs(item: &Item) -> &[Attribute] {
+/// Returns the attributes of the item kinds listed here and an empty slice for the rest.
+pub(crate) fn item_attrs(item: &Item) -> &[Attribute] {
     match item {
         Item::Fn(i) => &i.attrs,
         Item::Mod(i) => &i.attrs,

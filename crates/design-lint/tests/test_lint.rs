@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
     COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, SAVE_KEY, SLEEP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER,
-    THREAD_JOBS, UNFLUSHED, VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
@@ -361,6 +361,17 @@ fn a_held_folder_marker_needs_a_reason() {
     assert_eq!(hits_at(OWN, &src("// test/held-folder: allow()")), [(TEST_MARKER, 2), (HELD_FOLDER, 3)]);
 }
 
+#[test]
+fn a_thread_spawn_does_not_extend_a_held_folder_marker() {
+    let src = r#"// test/held-folder: allow(the system reads fonts by path)
+fn f(held: &Dir) {
+    std::thread::spawn(read);
+    std::fs::read(held.path().join("a"));
+}
+"#;
+    assert_eq!(hits_at(OWN, src), [(TEST_MARKER, 1), (THREAD_SPAWN, 3), (HELD_FOLDER, 4)]);
+}
+
 /// The rule reads code outside tests, except that of `craft_atomic` itself.
 #[test]
 fn an_atomic_write_whose_flush_is_not_considered_is_checked() {
@@ -371,6 +382,71 @@ fn an_atomic_write_whose_flush_is_not_considered_is_checked() {
     assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
     assert_eq!(found("reject", "crates/atomic/src/lib.rs"), []);
     assert_eq!(hits(&fixture("reject", "unflushed.rs"), &[]), []);
+}
+
+/// The rule reads code outside tests, except build scripts and examples.
+#[test]
+fn a_thread_whose_start_can_panic_is_checked() {
+    let found = |dir: &str, path: &str| -> Vec<_> {
+        analyze_tests(&fixture(dir, "thread-spawn.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let lines = [7, 8, 9, 13, 19, 21, 22, 26, 28, 32, 38, 39, 40, 43, 49, 55, 69, 74, 82, 95, 105, 106, 117, 122, 126, 131, 137, 144];
+    assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (THREAD_SPAWN, line)));
+    assert_eq!(found("reject", "crates/x/src/affix/build.rs"), lines.map(|line| (THREAD_SPAWN, line)));
+    assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(found("reject", path), [], "{path}");
+    }
+    assert_eq!(hits(&fixture("reject", "thread-spawn.rs"), &[]), []);
+}
+
+/// Files that test support declares are left out of this rule alone: the rules for tests still take them as product code.
+#[test]
+fn a_file_of_test_support_may_start_threads() {
+    let src = "pub fn start() {\n    std::thread::spawn(read);\n    std::thread::sleep(WAIT);\n}\n";
+    let tree = Tree::new(
+        "test-support",
+        &[
+            (
+                "crates/a/src/lib.rs",
+                "#[cfg(any(test, feature = \"testing\"))]\npub mod kit;\n#[cfg(any(test, windows))]\nmod windows;\nmod worker;\n",
+            ),
+            ("crates/a/src/kit.rs", &format!("mod deep;\n#[cfg(test)]\nmod checks;\n{src}")),
+            ("crates/a/src/kit/deep.rs", src),
+            ("crates/a/src/kit/checks.rs", "#[test]\nfn t() {\n    std::thread::sleep(WAIT);\n    assert!(done());\n}\n"),
+            ("crates/a/src/windows.rs", src),
+            ("crates/a/src/worker.rs", src),
+        ],
+    );
+    let report = check_tests(&tree.0).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
+    assert_eq!(
+        found,
+        [
+            ("crates/a/src/kit/checks.rs".to_owned(), SLEEP, 3),
+            ("crates/a/src/windows.rs".to_owned(), THREAD_SPAWN, 2),
+            ("crates/a/src/worker.rs".to_owned(), THREAD_SPAWN, 2),
+        ]
+    );
+}
+
+#[test]
+fn a_thread_spawn_marker_needs_a_reason_and_a_finding() {
+    let found = |src: &str| -> Vec<_> {
+        analyze_tests(src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    assert_eq!(found("fn f() {\n    // thread/spawn: allow()\n    std::thread::spawn(read);\n}\n"), [(TEST_MARKER, 2), (THREAD_SPAWN, 3)]);
+    assert_eq!(found("fn f() {\n    // thread/spawn: allow(nothing starts here)\n    read();\n}\n"), [(TEST_MARKER, 2)]);
+}
+
+#[test]
+fn a_glob_import_names_the_items_of_std_thread() {
+    let src = "use std::thread::*;\nfn f() {\n    spawn(read);\n    scope(|s| {\n        s.spawn(read);\n    });\n}\nfn g(s: &Scope) {\n    s.spawn(read);\n}\n";
+    let found = |src: &str| -> Vec<_> {
+        analyze_tests(src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    assert_eq!(found(src), [3, 5, 9].map(|line| (THREAD_SPAWN, line)));
+    assert_eq!(found(&src.replace("std::thread", "pool")), []);
 }
 
 #[test]

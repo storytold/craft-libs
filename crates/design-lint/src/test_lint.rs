@@ -70,7 +70,13 @@
 //!   and so do a write that is passed on as a value and the code of `craft_atomic` itself. A method named `write_new`
 //!   counts only when its receiver names `WriteOptions`, since other types have one too. A function that considers the
 //!   flush for one of its writes passes for all of them, and an import outside test code counts in the whole
-//!   file.
+//!   file;
+//! - `thread/spawn`: `std::thread::spawn` or `Scope::spawn` outside test code, called or passed on as a value. Both panic
+//!   when the system can start no more threads, and the `spawn` and `spawn_scoped` of `std::thread::Builder` return the
+//!   error. A scope is the parameter of the closure that `std::thread::scope(..)` runs, or a parameter of the type
+//!   `std::thread::Scope`, also through a `let`; one in a field is not followed. The `spawn` of another library passes.
+//!   So does an item under a `cfg` that only tests or a feature for tests turn on (`any(test, feature = "testing")`, not
+//!   `any(test, windows)`) or in a file that such an item declares, and so do build scripts and `examples` folders.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
@@ -79,10 +85,12 @@
 //!
 //! The marker `// <rule>: allow(<reason>)`, such as `// test/sleep: allow(the pause is what the test measures)`, covers
 //! the findings of that rule on its line, or on the next code line when it stands alone. Alone above a function in test
-//! code, or above one with an `atomic/unflushed` finding, it covers the whole function. `test/marker` reports a marker
+//! code, or above one with an `atomic/unflushed` finding, it covers the whole function. A `thread/spawn` marker alone
+//! above a function with a `thread/spawn` finding covers the whole function for that rule. `test/marker` reports a marker
 //! that has no reason or covers nothing.
 
 mod held_folder;
+mod thread_spawn;
 mod ui_rules;
 mod unflushed;
 mod wheel_focus;
@@ -109,7 +117,7 @@ use self::wheel_focus::WheelFocus;
 use crate::report::{Finding, Report};
 use crate::rules::{PARSE, is_test_attr};
 use crate::time_bounds::{
-    FileModules, FunctionLines, Marker, MarkerForm, Sources, apply_markers, bound_name, function_lines, is_test_harness, markers, normalize,
+    FileModules, FunctionLines, Marker, MarkerForm, Purpose, Sources, apply_markers, bound_name, function_lines, is_test_harness, markers, normalize,
     parse_finding, render_named_check, test_files,
 };
 use crate::{Baseline, Error};
@@ -140,13 +148,15 @@ pub const WINDOW_OS: &str = "test/window-os";
 pub const WHEEL_FOCUS: &str = "test/wheel-focus";
 /// Rule id of an atomic write whose caller takes a failed folder flush for a failed write.
 pub const UNFLUSHED: &str = "atomic/unflushed";
+/// Rule id of a thread whose start panics when the system can start no more threads.
+pub const THREAD_SPAWN: &str = "thread/spawn";
 /// Rule id of a `// <rule>: allow(<reason>)` marker that has no reason, is malformed, or covers nothing.
 pub const TEST_MARKER: &str = "test/marker";
 
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 13] = [
+const FORMS: [MarkerForm; 14] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -160,9 +170,10 @@ const FORMS: [MarkerForm; 13] = [
     MarkerForm { prefix: "test/window-os: allow", rule: TEST_MARKER, covers: "test/window-os finding" },
     MarkerForm { prefix: "test/wheel-focus: allow", rule: TEST_MARKER, covers: "test/wheel-focus finding" },
     MarkerForm { prefix: "atomic/unflushed: allow", rule: TEST_MARKER, covers: "atomic/unflushed finding" },
+    MarkerForm { prefix: "thread/spawn: allow", rule: TEST_MARKER, covers: "thread/spawn finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 13] = [
+const RULES: [&str; 14] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -176,12 +187,14 @@ const RULES: [&str; 13] = [
     WINDOW_OS,
     WHEEL_FOCUS,
     UNFLUSHED,
+    THREAD_SPAWN,
 ];
 
 const USAGE: &str = "usage:
   craft-design-lint test-lint [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
       tests under <root>/crates that pass on one system or by luck of timing, or check nothing, atomic writes that
-      report a file in place as a failed save, and font store files used by path in a folder that is held open.
+      report a file in place as a failed save, threads whose start panics when the system can start no more, and font
+      store files used by path in a folder that is held open.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";
@@ -281,7 +294,7 @@ fn scan_files(
         let mut workers = Vec::new();
         for _ in 0..threads {
             let (send_modules, modules) = channel::<Vec<(usize, Result<FileModules, Finding>)>>();
-            let (send_tests, tests) = channel::<Arc<HashSet<usize>>>();
+            let (send_tests, tests) = channel::<Arc<HashMap<usize, Purpose>>>();
             let next = &next;
             let worker = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, move || {
                 let mut trees = Vec::new();
@@ -303,7 +316,8 @@ fn scan_files(
                     return Vec::new();
                 }
                 let Ok(tests) = tests.recv() else { return Vec::new() };
-                trees.iter().map(|(i, tree)| FileScan::of(&texts[*i].1, tree, tests.contains(i), &texts[*i].0, converts)).collect()
+                let purpose = |i| tests.get(i).copied().unwrap_or(Purpose::Product);
+                trees.iter().map(|(i, tree)| FileScan::of(&texts[*i].1, tree, purpose(i), &texts[*i].0, converts)).collect()
             })?;
             workers.push((worker, modules, send_tests));
         }
@@ -318,7 +332,11 @@ fn scan_files(
         }
         modules.sort_by_key(|(i, _)| *i);
         let files: Vec<_> = modules.iter().map(|(_, file)| file).collect();
-        let tests = modules.iter().zip(test_files(&files, targets)).filter(|(_, test)| *test).map(|((i, _), _)| *i).collect();
+        let mut tests = HashMap::new();
+        for purpose in [Purpose::TestSupport, Purpose::Test] {
+            let of_purpose = modules.iter().zip(test_files(&files, targets, purpose)).filter(|(_, test)| *test);
+            tests.extend(of_purpose.map(|((i, _), _)| (*i, purpose)));
+        }
         let tests = Arc::new(tests);
         for (_, _, send) in &workers {
             // A worker that panicked has no receiver; its `join` below reports it.
@@ -341,7 +359,8 @@ fn scan_files(
 pub fn analyze_tests(src: &str, path: &Path, test_file: bool, converts: &dyn Fn(&Path) -> bool) -> Vec<Finding> {
     match syn::parse_file(src) {
         Ok(tree) => {
-            let mut scan = FileScan::of(src, &tree, test_file, path, converts);
+            let purpose = if test_file { Purpose::Test } else { Purpose::Product };
+            let mut scan = FileScan::of(src, &tree, purpose, path, converts);
             let asserting = Asserting::of(std::iter::once((path, std::mem::take(&mut scan.bodies))));
             scan.finish(&asserting)
         }
@@ -361,16 +380,18 @@ struct FileScan {
     /// The `test/no-assertion` finding of each test that asserts nothing itself, with the names it uses.
     silent: Vec<(Finding, HashSet<String>)>,
     /// The markers of each of [`FORMS`].
-    markers: [Vec<Marker>; 13],
+    markers: [Vec<Marker>; 14],
     functions: Vec<FunctionLines>,
+    /// The functions outside test code that hold a `thread/spawn` finding, for the markers of that rule.
+    spawn_functions: Vec<FunctionLines>,
     /// The functions and macros of test code, by name.
     bodies: Vec<(String, Body)>,
 }
 
 impl FileScan {
-    fn of(src: &str, tree: &syn::File, test_file: bool, path: &Path, converts: &dyn Fn(&Path) -> bool) -> Self {
+    fn of(src: &str, tree: &syn::File, purpose: Purpose, path: &Path, converts: &dyn Fn(&Path) -> bool) -> Self {
         let lines: Vec<&str> = src.lines().collect();
-        let test = usize::from(test_file || is_kit(path) || tree.attrs.iter().any(is_test_attr));
+        let test = usize::from(purpose == Purpose::Test || is_kit(path) || tree.attrs.iter().any(is_test_attr));
         let mut facts = FileFacts::of(tree, src.contains("texture_id"));
         // Both rules follow locals, so they read only the files that can hold a finding.
         facts.ui_rules = ["name_of", "label", "center"].iter().any(|name| src.contains(name)).then(|| ui_rules::name_counters(tree));
@@ -379,6 +400,9 @@ impl FileScan {
         let mut outside_tests = if src.contains("SaveKey") { ui_rules::save_keys(tree) } else { Vec::new() };
         if test == 0 && held_folder::applies(path) {
             outside_tests.extend(held_folder::check(tree));
+        }
+        if test == 0 && purpose == Purpose::Product && src.contains("spawn") && thread_spawn::applies(path) {
+            outside_tests.extend(thread_spawn::check(tree));
         }
         let cx = Cx { path, converts };
         let mut walk = Walk {
@@ -391,16 +415,17 @@ impl FileScan {
             findings: outside_tests,
             silent: Vec::new(),
             functions: Vec::new(),
+            spawn_functions: Vec::new(),
             bodies: Vec::new(),
             window_uses: src.contains("Windows::").then(Vec::new),
             wheel_focus: ["wheel", "MouseWheel", "trackpad"].iter().any(|word| src.contains(word)).then(|| WheelFocus::of(tree)),
         };
         walk.visit_file(tree);
-        let Walk { mut findings, silent, functions, bodies, window_uses, wheel_focus, .. } = walk;
+        let Walk { mut findings, silent, functions, spawn_functions, bodies, window_uses, wheel_focus, .. } = walk;
         findings.extend(window_uses.iter().flat_map(|uses| window_os::check(uses)));
         findings.extend(wheel_focus.into_iter().flat_map(WheelFocus::findings));
         let markers = FORMS.each_ref().map(|form| markers(form, src, &lines));
-        Self { path: path.to_owned(), findings, silent, markers, functions, bodies }
+        Self { path: path.to_owned(), findings, silent, markers, functions, spawn_functions, bodies }
     }
 
     /// The findings after the markers, when `asserting` names the helpers that assert.
@@ -412,7 +437,8 @@ impl FileScan {
         let mut out = Vec::new();
         for ((form, rule), markers) in FORMS.iter().zip(RULES).zip(&self.markers) {
             let of_rule = findings.iter().filter(|f| f.rule == rule).cloned().collect();
-            out.extend(apply_markers(form, markers, of_rule, &self.functions));
+            let functions = if rule == THREAD_SPAWN { &self.spawn_functions } else { &self.functions };
+            out.extend(apply_markers(form, markers, of_rule, functions));
         }
         out.sort_by_key(|f| (f.line, f.column));
         out
@@ -1003,6 +1029,7 @@ struct Walk<'a> {
     findings: Vec<Finding>,
     silent: Vec<(Finding, HashSet<String>)>,
     functions: Vec<FunctionLines>,
+    spawn_functions: Vec<FunctionLines>,
     bodies: Vec<(String, Body)>,
     /// What each function does with windows; `None` when the file cannot break `test/window-os`.
     window_uses: Option<Vec<window_os::WindowUse>>,
@@ -1113,6 +1140,10 @@ impl Walk<'_> {
             if !unflushed.is_empty() {
                 self.functions.push(function_lines(attrs, vis, sig, span));
                 self.findings.extend(unflushed);
+            }
+            let lines = span.start().line..=span.end().line;
+            if self.findings.iter().any(|f| f.rule == THREAD_SPAWN && lines.contains(&f.line)) {
+                self.spawn_functions.push(function_lines(attrs, vis, sig, span));
             }
             return;
         }
