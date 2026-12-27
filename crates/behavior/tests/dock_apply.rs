@@ -313,6 +313,16 @@ fn a_workspace_name_refuses_some_characters_and_keeps_its_spaces() {
     }
     let names: Vec<&str> = set.saved.iter().map(|w| w.name.as_str()).collect();
     assert_eq!(names, ["Mine", " Mine ", "a*?\"<>|", "a&b.", "Kept"]);
+
+    // A stored name with a control character at an end (the earlier trim kept it) stays its own workspace: a save under
+    // it updates it and leaves the plain name's layout and edit alone.
+    let plain = set.saved[0].id.clone();
+    let legacy = set.save_stored("\u{1}Mine", Workspace::default(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    assert_ne!(legacy, plain);
+    set.edited.insert(plain.clone(), Workspace::default());
+    assert_eq!(save(&mut set, "\u{1}Mine"), Ok(legacy));
+    assert!(set.edited.contains_key(&plain), "the plain name's edit is kept");
+    assert_eq!(set.saved.iter().filter(|w| w.name.contains("Mine")).count(), 3, "no name took another's place");
 }
 
 /// By default the current workspace can't be deleted and the live layout stays; another saved one can. A set that never

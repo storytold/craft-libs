@@ -363,7 +363,9 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
     /// or `\`, one with a period, one of only spaces, and a built-in's name, title or id or a
     /// [`reserved`](Self::reserved) name, whatever spaces are around it.
     pub fn check_name<'n>(&self, name: &'n str) -> Result<(&'n str, Option<&str>), WorkspaceError> {
-        let name = name.trim_matches(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'));
+        // Only the line breaks and tabs the earlier trim cut: another control character stays, so a stored name that has
+        // one at an end keeps its own identity beside the name without it.
+        let name = name.trim_matches(|c: char| matches!(c, '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}'));
         if name.contains(['&', '/', ':', '\\']) {
             return Err(WorkspaceError::SpecialCharacters);
         }

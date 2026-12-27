@@ -622,7 +622,7 @@ impl Naming {
 
     /// A new name as a rename reports it: [`clean`](Naming::clean), and never with a line break or tab at its ends.
     fn committed<'n>(&self, name: &'n str) -> &'n str {
-        self.clean(name.trim_matches(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')))
+        self.clean(name.trim_matches(|c: char| matches!(c, '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')))
     }
 
     /// What two names share when they are the same name.
