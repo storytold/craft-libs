@@ -71,7 +71,7 @@ pub(super) fn identify(instructions: &[Instruction], output: usize) -> Vec<Visit
             Value(i) if !needed[i] => {
                 needed[i] = true;
                 let op = &instructions[i];
-                if op.definition.id == "rand" || op.definition.id.starts_with("get_") {
+                if matches!(op.definition.id, "rand" | "isdefined") || op.definition.id.starts_with("get_") {
                     pending.push(Effect(i));
                 }
                 if let ("sequence", &[_, last]) = (op.definition.id, op.inputs.as_slice()) {

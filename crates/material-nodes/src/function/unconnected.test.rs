@@ -80,6 +80,61 @@ fn vector_constructors_place_a_single_connected_operand_in_the_leading_lanes() {
     }
 }
 
+/// The node's reported type and value, with `None` for an open input. The compiler has to report the same type.
+fn partial(operation: &str, inputs: &[Option<Value>], declared: u32, setting: Option<Value>) -> (u32, Result<Value, String>) {
+    let mut graph = FunctionGraph::default();
+    let inputs: Vec<_> = inputs.iter().map(|value| value.clone().map(|value| graph.add_constant(value))).collect();
+    let id = graph.add(operation, &[], setting);
+    let node = graph.nodes.last_mut().unwrap();
+    node.inputs = inputs;
+    node.type_code = declared;
+    graph.output = Some(id);
+    let variables = Default::default();
+    let context = EvaluationContext {
+        image_formats: &[],
+        scope: Default::default(),
+        position: [0.5; 2],
+        size: [16.0; 2],
+        images: &[],
+        tile: true,
+        variables: &variables,
+    };
+    let program = compile(&graph, 0).unwrap();
+    let reported = super::node_types(&graph).unwrap()[&id];
+    assert_eq!(program.node_type(id), Some(reported), "{operation}");
+    (reported, program.evaluate(&context, &mut EvaluationState::default()))
+}
+
+#[test]
+fn an_open_value_does_not_take_the_type_of_a_factor_or_a_discarded_input() {
+    let float = Some(Value::Float(0.5));
+    let pair = Some(Value::Float2([2.0, 4.0]));
+    for (operation, inputs, setting, expected) in [
+        ("mulscalar", vec![None, float.clone()], None, [0.0; 2]),
+        ("lerp", vec![None, None, float.clone()], None, [0.0; 2]),
+        ("lerp", vec![None, pair.clone(), float.clone()], None, [1.0, 2.0]),
+        ("lerp", vec![pair.clone(), pair, None], None, [2.0, 4.0]),
+        ("sequence", vec![Some(Value::Int(3)), None], None, [0.0; 2]),
+        ("while", vec![Some(Value::Int(3)), None, None], Some(Value::Int(2)), [0.0; 2]),
+    ] {
+        assert_eq!(partial(operation, &inputs, 512, setting), (512, Ok(Value::Float2(expected))), "{operation} {inputs:?}");
+    }
+}
+
+#[test]
+fn node_types_reports_the_compiled_type_of_a_partially_connected_node() {
+    let integer = Some(Value::Int(5));
+    for (operation, inputs, expected) in [
+        ("ifelse", vec![Some(Value::Bool(false)), None, integer.clone()], 5),
+        ("add", vec![None, integer.clone()], 5),
+        ("min", vec![None, integer], 0),
+    ] {
+        assert_eq!(partial(operation, &inputs, 0, None), (16, Ok(Value::Int(expected))), "{operation}");
+    }
+    let factor = Some(Value::Float2([0.5; 2]));
+    assert_eq!(partial("lerp", &[None, None, factor], 0, None), (512, Ok(Value::Float2([0.0; 2]))), "a vector factor sets the width");
+}
+
 #[test]
 fn partially_connected_dot_uses_the_connected_vector_width() {
     for vector in [Value::Float3([1.0, 2.0, 3.0]), Value::Float4([1.0, 2.0, 3.0, 4.0])] {

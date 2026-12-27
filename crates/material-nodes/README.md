@@ -13,6 +13,8 @@ resizes the images they read.
 - `FunctionScope` names the caller. It decides which system variables a function can read, how random
   numbers are drawn, and how each operation rounds.
 - `function::resolve_instances` links calls to the function graphs of a package and its dependencies.
+  Graphs that call each other get an error at the call that closes the cycle, and the work spent on
+  them is limited.
 - `function::FUNCTIONS`, `node_types` and `warnings` describe the operations, the type of each node,
   and what an editor should tell the user about an unfinished graph.
 - `resize_bound_image`, `resize_connected_image` and `resize_input_level` resize an image, and

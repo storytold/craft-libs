@@ -15,7 +15,7 @@ impl UniformSample {
         let offset = if bilinear { 0.5 } else { 0.0 };
         let axis = |v: f32, size: u32| {
             let extent = size as f32;
-            let scaled = v * extent;
+            let scaled = super::scaled_coordinate(v, size, repeat);
             if !repeat {
                 // Clamp the tap indices while keeping the original filter weights at corners
                 let texel = if scaled.is_finite() { scaled - offset } else { scaled.signum() * extent };
@@ -23,12 +23,12 @@ impl UniformSample {
                 return (first.clamp(-1.0, extent) as i64, texel - first);
             }
 
-            // At extreme magnitudes the UV represents a whole number of repeats
-            let texel = if scaled.is_finite() { scaled - offset } else { -offset };
+            let texel = scaled - offset;
             let first = texel.floor();
 
-            // A nearest read on a negative texel boundary belongs to the preceding texel
-            let previous = !bilinear && texel < 0.0 && texel == first;
+            // A nearest read on a negative texel boundary belongs to the preceding texel. Test the original
+            // coordinate, because reducing whole repeats leaves a zero.
+            let previous = !bilinear && v * extent < 0.0 && texel == first;
             ((first % extent) as i64 - i64::from(previous), texel - first)
         };
         let (x, dx) = axis(uv[0], size[0]);
@@ -55,11 +55,11 @@ impl UniformSample {
         let to_levels = |pixel: [f32; 4]| levels.map_or(pixel, |maximum| pixel.map(|v| (v * maximum).round()));
         let filtered = if self.bilinear {
             let [a, b, c, d] = pixels.map(to_levels);
-            std::array::from_fn(|i| {
-                let top = a[i] * (1.0 - dx) + b[i] * dx;
-                let bottom = c[i] * (1.0 - dx) + d[i] * dx;
-                top * (1.0 - dy) + bottom * dy
-            })
+            // A texel without weight takes no part, because zero times an infinity or a NaN is NaN
+            let mix = |first: f32, second: f32, fraction: f32| {
+                if fraction == 0.0 { first } else { first * (1.0 - fraction) + second * fraction }
+            };
+            std::array::from_fn(|i| mix(mix(a[i], b[i], dx), mix(c[i], d[i], dx), dy))
         } else {
             to_levels(pixels[0])
         };

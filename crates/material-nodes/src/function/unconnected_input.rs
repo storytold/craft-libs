@@ -1,10 +1,16 @@
 use craft_material_document::ValueType;
 
-/// Missing operands have their port's type, which can differ from the result.
-pub(super) fn value_type(operation: &str, input_name: &str, inferred_type_code: u32, sibling_type_code: Option<u32>) -> ValueType {
+/// The type an open input reads. `declared` is the node's own type code, and `connected` holds the type
+/// of the source of each wired slot. The compiler and `node_types` both use it, so they agree.
+pub(super) fn value_type(operation: &str, names: &[&str], slot: usize, declared: u32, connected: &[Option<u32>]) -> ValueType {
+    let input_name = names.get(slot).copied().unwrap_or_default();
     if matches!(input_name, "cond" | "condition") || matches!(operation, "and" | "or" | "not") {
         return ValueType::Boolean;
     }
+
+    // Only a port that carries the result can lend its type. A factor, a condition or a discarded value cannot.
+    let shared = names.iter().zip(connected).filter(|(name, _)| carries_value(operation, name)).find_map(|(_, kind)| *kind);
+    let sibling_type_code = connected.get(usize::from(slot == 0)).copied().flatten();
 
     if operation == "dot" {
         return sibling_type_code
@@ -17,7 +23,7 @@ pub(super) fn value_type(operation: &str, input_name: &str, inferred_type_code: 
         return ValueType::Float2;
     }
 
-    if operation == "cartesian" || (operation == "mulscalar" && input_name == "scalar") {
+    if operation == "cartesian" || matches!((operation, input_name), ("mulscalar", "scalar") | ("lerp", "x")) {
         return ValueType::Float;
     }
 
@@ -47,7 +53,16 @@ pub(super) fn value_type(operation: &str, input_name: &str, inferred_type_code: 
         return numeric_type(operation.starts_with('i'), width);
     }
 
-    ValueType::from_code(inferred_type_code).unwrap_or(ValueType::Float)
+    // A vector factor of an interpolation has to match its operands, so it is the last hint for them
+    let factor = connected.get(2).copied().flatten().filter(|_| operation == "lerp");
+    shared.and_then(ValueType::from_code).or(ValueType::from_code(declared)).or(factor.and_then(ValueType::from_code)).unwrap_or(ValueType::Float)
+}
+
+fn carries_value(operation: &str, input_name: &str) -> bool {
+    !matches!(
+        (operation, input_name),
+        ("ifelse", "condition") | ("mulscalar", "scalar") | ("lerp", "x") | ("sequence", "seqin") | ("while", "init" | "cond")
+    )
 }
 
 fn numeric_type(is_integer: bool, component_count: u32) -> ValueType {

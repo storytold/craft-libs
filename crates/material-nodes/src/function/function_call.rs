@@ -115,6 +115,47 @@ impl PatternArguments {
     }
 }
 
+/// The scalar instructions that replace a swizzle of a component-wise expression, as in
+/// `vector::identify_pattern_components`. They show which lanes of an argument the function reads.
+#[derive(Default)]
+struct Projection {
+    /// Numbered after the function's own instructions
+    generated: Vec<super::instruction::Instruction>,
+    /// The component that each swizzle of one lane reads
+    selected: BTreeMap<usize, super::vector::PatternComponent>,
+}
+
+impl Projection {
+    fn new(instructions: &[super::instruction::Instruction]) -> Self {
+        use super::vector::PatternComponent;
+
+        let mut projection = Self::default();
+        // The function still computes the lanes that nobody reads, from zeros. Only an integer cast can lead
+        // to an error for them, so such a function reads its whole argument.
+        if instructions.iter().any(|op| op.definition.id.starts_with("toint")) {
+            return projection;
+        }
+        let mut sources: Vec<[Option<PatternComponent>; 4]> = Vec::with_capacity(instructions.len());
+        for (index, op) in instructions.iter().enumerate() {
+            let mut lanes = if let Some(lanes) = super::returned_product::forwarded(op, instructions, &sources, Some(PatternComponent::Zero)) {
+                if op.definition.id == "swizzle1"
+                    && let Some(source) = lanes[0]
+                {
+                    projection.selected.insert(index, source);
+                }
+                lanes
+            } else {
+                super::pattern_channel_operations::project(op, instructions, &sources, &mut projection.generated).unwrap_or([None; 4])
+            };
+            if op.type_code == 256 && lanes[0].is_none() {
+                lanes[0] = Some(PatternComponent::Register(index));
+            }
+            sources.push(lanes);
+        }
+        projection
+    }
+}
+
 impl FunctionCall {
     /// A straight-line function can read the components of a packed argument in a
     /// different order from the pack. Repeated reads use the first draw for that lane.
@@ -151,18 +192,29 @@ impl FunctionCall {
             origins.push(lanes);
         }
 
+        let projection = Projection::new(instructions);
         let mut pending = vec![self.program.output];
-        let mut visited = vec![false; instructions.len()];
+        let mut visited = vec![false; instructions.len() + projection.generated.len()];
         let mut lanes = [None; 4];
         let mut reads = Vec::new();
         while let Some(index) = pending.pop() {
             if std::mem::replace(visited.get_mut(index)?, true) {
                 continue;
             }
-            let op = instructions.get(index)?;
-            let selected = origins.get(index)?.get(..float_width(op.type_code))?;
+            let (op, known) = match index.checked_sub(instructions.len()) {
+                None => (instructions.get(index)?, *origins.get(index)?),
+                Some(generated) => {
+                    let op = projection.generated.get(generated)?;
+                    (op, forwarded(op, instructions, &origins, Some(PatternComponent::Zero)).unwrap_or([None; 4]))
+                }
+            };
+            let selected = known.get(..float_width(op.type_code))?;
             if selected.is_empty() || selected.iter().any(Option::is_none) {
-                pending.extend(op.inputs.iter().rev().copied());
+                match projection.selected.get(&index) {
+                    Some(PatternComponent::Register(source)) => pending.push(*source),
+                    Some(PatternComponent::Zero) => {}
+                    None => pending.extend(op.inputs.iter().rev().copied()),
+                }
                 continue;
             }
             for &origin in selected.iter().flatten() {

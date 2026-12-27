@@ -20,6 +20,9 @@ impl std::ops::Deref for Program {
 }
 
 /// Fetch a value processor's image sample only when execution reaches the sampler.
+///
+/// It must return the same result for the same arguments during one evaluation. A loop whose state has settled
+/// skips its remaining iterations and the samples in them, so the number of calls is not defined.
 pub type ValueImageSampler<'a> = dyn Fn(usize, [f32; 2], bool, bool) -> Result<Option<([f32; 4], craft_texture::Kind)>, String> + 'a;
 
 pub(super) const MAX_EVALUATION_STEPS: usize = 100_000;

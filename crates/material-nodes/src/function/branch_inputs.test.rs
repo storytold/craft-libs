@@ -18,6 +18,46 @@ fn constant_call(graph: &mut FunctionGraph, value: f32) -> u32 {
 }
 
 #[test]
+fn draws_that_happen_only_inside_calls_keep_the_order_of_inline_draws() {
+    let output = |called: bool, flag: bool| {
+        let mut graph = FunctionGraph::default();
+        let choice = graph.add("get_bool", &[], Some(Value::Text("flag".into())));
+        let zero = graph.add_constant(Value::Float(0.0));
+        let unit = graph.add_constant(Value::Float(1.0));
+        let [shared, next] = std::array::from_fn(|_| {
+            if !called {
+                return graph.add("rand", &[unit], None);
+            }
+            let mut body = FunctionGraph::default();
+            let unit = body.add_constant(Value::Float(1.0));
+            body.output = Some(body.add("rand", &[unit], None));
+            let id = constant_call(&mut graph, 0.0);
+            graph.nodes.last_mut().unwrap().source = Some(Ok(std::sync::Arc::new(body)));
+            id
+        });
+        let branch = graph.add("ifelse", &[choice, shared, zero], None);
+        let pair = graph.add("vector2", &[branch, next], None);
+        graph.output = Some(graph.add("vector3", &[pair, shared], None));
+        let variables = BTreeMap::from([("flag".into(), Value::Bool(flag))]);
+        let context = EvaluationContext {
+            scope: FunctionScope::FxMap,
+            position: [0.5; 2],
+            size: [16.0; 2],
+            images: &[],
+            image_formats: &[],
+            tile: true,
+            variables: &variables,
+        };
+        compile(&graph, 31).unwrap().evaluate(&context, &mut EvaluationState::default()).unwrap()
+    };
+    let Value::Float3([first, second, _]) = output(false, true) else { panic!("three channels") };
+    for called in [false, true] {
+        assert_eq!(output(called, true), Value::Float3([first, second, first]), "called: {called}");
+        assert_eq!(output(called, false), Value::Float3([0.0, second, first]), "called: {called}");
+    }
+}
+
+#[test]
 fn a_closed_function_call_preserves_shared_draw_order_in_a_pattern_assignment() {
     let mut graph = FunctionGraph::default();
     let first = graph.add("get_bool", &[], Some(Value::Text("first".into())));

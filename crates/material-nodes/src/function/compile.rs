@@ -152,27 +152,18 @@ fn compile_nested(graph: &FunctionGraph, seen: &mut BTreeSet<*const FunctionGrap
         let inputs = if node.instance.is_some() || ports.iter().all(|(_, input)| input.is_some()) {
             connected
         } else {
-            let sibling = if node.op == "ifelse" {
-                // Absent value branches must use a value-port type
-                ports.iter().skip(1).find_map(|(_, input)| {
-                    input.and_then(|id| indices.get(&id)).and_then(|index| instructions.get(*index)).map(|instruction| instruction.type_code)
-                })
-            } else {
-                connected.first().and_then(|index| instructions.get(*index)).map(|instruction| instruction.type_code)
-            };
+            let names: Vec<_> = ports.iter().map(|(name, _)| *name).collect();
+            let port_types: Vec<Option<u32>> = ports
+                .iter()
+                .map(|(_, input)| input.and_then(|id| indices.get(&id)).and_then(|index| instructions.get(*index)).map(|source| source.type_code))
+                .collect();
             let mut connected = connected.into_iter();
             let mut inputs = Vec::with_capacity(ports.len());
-            for (slot, (name, input)) in ports.iter().enumerate() {
+            for (slot, (_, input)) in ports.iter().enumerate() {
                 let index = match input {
                     Some(_) => connected.next().ok_or("unresolved function input")?,
                     None => {
-                        let sibling_type_code = ports
-                            .get(if slot == 0 { 1 } else { 0 })
-                            .and_then(|(_, input)| **input)
-                            .and_then(|id| indices.get(&id))
-                            .and_then(|index| instructions.get(*index))
-                            .map(|instruction| instruction.type_code);
-                        let kind = super::unconnected_input::value_type(&node.op, name, sibling.unwrap_or(node.type_code), sibling_type_code);
+                        let kind = super::unconnected_input::value_type(&node.op, &names, slot, node.type_code, &port_types);
                         let (definition, value) = unconnected(kind)?;
                         let type_code = super::value_type::type_code(&value);
                         instructions.push(Instruction {
@@ -225,7 +216,8 @@ fn compile_nested(graph: &FunctionGraph, seen: &mut BTreeSet<*const FunctionGrap
             let names: Vec<_> = ports.iter().filter(|(_, input)| input.is_some()).map(|(name, _)| (*name).to_string()).collect();
             let mut defaults = instance.defaults.clone();
             if !names.is_empty() {
-                // Once a call supplies arguments, an omitted numeric argument reads its typed zero.
+                // Once a call supplies arguments, an omitted numeric argument reads its typed zero. That includes
+                // one its source does not mark as connectable: its authored value applies only to a call without wires.
                 for (name, input) in &ports {
                     if input.is_none()
                         && let Some(value) = defaults.get_mut(*name)
@@ -263,7 +255,8 @@ fn compile_nested(graph: &FunctionGraph, seen: &mut BTreeSet<*const FunctionGrap
         }
         let input_type = |index: usize| inputs.get(index).and_then(|index| instructions.get(*index)).map_or(256, |instruction| instruction.type_code);
         let inferred = super::inferred_type::inferred_type(&node.op, value.as_ref(), input_type);
-        let type_code = call.as_ref().map_or_else(|| if node.type_code == 0 { inferred } else { node.type_code }, |call| call.program.output_type());
+        let own_type = if node.type_code == 0 { inferred } else { node.type_code };
+        let type_code = call.as_ref().map_or(own_type, |call| call.program.output_type());
         let operation = |inputs, value, call| Instruction { call, ..Instruction::new(id, definition, inputs, value, type_code) };
         let mut inputs = inputs;
         if definition.id == "rand"

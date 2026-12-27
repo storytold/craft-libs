@@ -172,6 +172,46 @@ fn measured_pattern_argument(graph: &FunctionGraph, seed: u32) -> Value {
 }
 
 #[test]
+fn a_called_function_draws_only_the_lanes_that_its_selected_channel_uses() {
+    let mut body = FunctionGraph::default();
+    let point = body.add("get_float2", &[], Some(Value::Text("point".into())));
+    let two = body.add_constant(Value::Float(2.0));
+    let scaled = body.add("mulscalar", &[point, two], None);
+    body.output = Some(body.add("swizzle1", &[scaled], Some(Value::Int(1))));
+
+    let mut graph = FunctionGraph::default();
+    let unit = graph.add_constant(Value::Float(1.0));
+    let [x, y, next] = std::array::from_fn(|_| graph.add("rand", &[unit], None));
+    let packed = graph.add("vector2", &[x, y], None);
+    let sample = graph.add("instance", &[packed], None);
+    let node = graph.nodes.last_mut().unwrap();
+    node.instance = Some(craft_material_document::GraphInstance {
+        graph: "scaled_component".into(),
+        label: String::new(),
+        package: String::new(),
+        inputs: vec![craft_material_document::GraphPort { identifier: "point".into(), type_code: 512 }],
+        outputs: vec![],
+        defaults: BTreeMap::from([("point".into(), Value::Float2([0.0; 2]))]),
+    });
+    node.source = Some(Ok(std::sync::Arc::new(body)));
+    let called = graph.add("vector2", &[sample, next], None);
+
+    let two = graph.add_constant(Value::Float(2.0));
+    let scaled = graph.add("mulscalar", &[packed, two], None);
+    let selected = graph.add("swizzle1", &[scaled], Some(Value::Int(1)));
+    let direct = graph.add("vector2", &[selected, next], None);
+    let draws = graph.add("vector2", &[x, y], None);
+    for seed in [11_038_009, 9_766_418] {
+        graph.output = Some(draws);
+        let Value::Float2([first, second]) = measured_pattern_argument(&graph, seed) else { panic!("two draws") };
+        for (name, output) in [("direct", direct), ("called", called)] {
+            graph.output = Some(output);
+            assert_eq!(measured_pattern_argument(&graph, seed), Value::Float2([2.0 * first, second]), "{name}, {seed}");
+        }
+    }
+}
+
+#[test]
 fn a_returned_pattern_offset_finishes_each_component_in_read_order() {
     let mut graph = FunctionGraph::default();
     let one = graph.add_constant(Value::Float(1.0));

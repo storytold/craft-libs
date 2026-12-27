@@ -186,9 +186,7 @@ pub(super) fn evaluate(
                         let format = context.image_formats.get(index).copied().unwrap_or(craft_material_document::OutputFormat::F32);
                         crate::texture_sampler::sample_pixel(image, uv, format, bilinear, repeat)
                     }
-                    Some(image) if !bilinear => {
-                        image.get((position[0] * image.width() as f32).floor() as i64, (position[1] * image.height() as f32).floor() as i64, repeat)
-                    }
+                    Some(image) if !bilinear => crate::texture_sampler::nearest(image, uv, repeat),
                     Some(image) => image.sample_stored(position[0], position[1], context.tile),
                     None => [0.0; 4],
                 };

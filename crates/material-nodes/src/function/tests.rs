@@ -2093,6 +2093,70 @@ fn finite_sum_checks_exit_and_increments_that_read_the_accumulator() {
 }
 
 #[test]
+fn a_seed_sum_in_a_loop_adds_words_on_every_iteration() {
+    let mut graph = FunctionGraph::default();
+    let sum = Some(Value::Text("sum".into()));
+    let start = graph.add_constant(Value::Float(-4.0));
+    let one = graph.add_constant(Value::Float(1.0));
+    let never = graph.add_constant(Value::Bool(false));
+    let init = graph.add("set", &[start], sum.clone());
+    let total = graph.add("get_float1", &[], sum.clone());
+    let add = graph.add("add", &[total, one], None);
+    let body = graph.add("set", &[add], sum);
+    graph.output = Some(graph.add("while", &[init, never, body], Some(Value::Int(4))));
+    let program = compile(&graph, 0).unwrap();
+    // The third word sum repeats a numeric one, from 0 to 1. The fourth does not.
+    for (scope, expected) in
+        [(super::FunctionScope::Node, 0.0), (super::FunctionScope::RandomSeed, -0.25), (super::FunctionScope::FxMapRandomSeed, -0.25)]
+    {
+        let context = EvaluationContext {
+            image_formats: &[],
+            scope,
+            position: [0.5; 2],
+            size: [16.0; 2],
+            images: &[],
+            tile: true,
+            variables: &BTreeMap::new(),
+        };
+        assert_eq!(program.evaluate(&context, &mut EvaluationState::default()), Ok(Value::Float(expected)), "{scope:?}");
+    }
+}
+
+#[test]
+fn a_settled_loop_stops_reading_its_image_and_stays_within_the_step_budget() {
+    let mut graph = FunctionGraph::default();
+    let never = graph.add_constant(Value::Bool(false));
+    let position = graph.add_constant(Value::Float2([0.5; 2]));
+    let sample = graph.add("samplecol", &[position], Some(Value::Int2([0, 0])));
+    graph.output = Some(graph.add("while", &[never, never, sample], Some(Value::Int(65_536))));
+    let calls = std::cell::Cell::new(0);
+    let read = |_: usize, _: [f32; 2], _: bool, _: bool| {
+        calls.set(calls.get() + 1);
+        Ok(Some(([0.25; 4], Kind::Color)))
+    };
+    let context = EvaluationContext {
+        image_formats: &[],
+        scope: super::FunctionScope::ValueProcessor,
+        position: [0.0; 2],
+        size: [16.0; 2],
+        images: &[],
+        tile: true,
+        variables: &BTreeMap::new(),
+    };
+    let value = compile(&graph, 0).unwrap().evaluate_with_image_sampler(&context, &mut EvaluationState::default(), Some(&read));
+    assert_eq!(value, Ok(Value::Float4([0.25; 4])));
+    assert!((1..10).contains(&calls.get()), "{} reads", calls.get());
+}
+
+#[test]
+fn a_constant_choice_past_the_signed_range_is_an_error() {
+    assert_eq!(evaluate(&FunctionGraph::constant(Value::Enum(7)), &BTreeMap::new()), Ok(Value::Int(7)));
+    assert_eq!(evaluate(&FunctionGraph::constant(Value::Enum(i32::MAX as u32)), &BTreeMap::new()), Ok(Value::Int(i32::MAX)));
+    let error = evaluate(&FunctionGraph::constant(Value::Enum(i32::MAX as u32 + 1)), &BTreeMap::new()).unwrap_err();
+    assert!(error.contains("exceeds the signed integer range"), "{error}");
+}
+
+#[test]
 fn finite_loop_preserves_each_random_draw_with_a_constant_body_result() {
     let mut graph = FunctionGraph::default();
     let one = graph.add_constant(Value::Float(1.0));

@@ -28,6 +28,33 @@ fn value_processor_random_draws_use_the_scalar_evaluation_position() {
 }
 
 #[test]
+fn a_shared_defined_test_keeps_its_answer_from_before_an_assignment() {
+    let mut graph = FunctionGraph::default();
+    let name = Some(Value::Text("tone".into()));
+    let one = graph.add_constant(Value::Float(1.0));
+    let draw = graph.add("rand", &[one], None);
+    let defined = graph.add("isdefined", &[], name.clone());
+    let write = graph.add("set", &[draw], name);
+    let assigned = graph.add("sequence", &[write, defined], None);
+    let observed_first = graph.add("sequence", &[defined, assigned], None);
+    let variables = BTreeMap::new();
+    let context = EvaluationContext {
+        scope: FunctionScope::Node,
+        position: [0.0; 2],
+        size: [16.0; 2],
+        images: &[],
+        image_formats: &[],
+        tile: true,
+        variables: &variables,
+    };
+    for (output, expected) in [(assigned, true), (observed_first, false)] {
+        graph.output = Some(output);
+        let value = compile(&graph, 0).unwrap().evaluate(&context, &mut EvaluationState::default());
+        assert_eq!(value, Ok(Value::Bool(expected)));
+    }
+}
+
+#[test]
 fn discarded_sequence_values_preserve_assignments_and_shared_random_draws() {
     let mut graph = FunctionGraph::default();
     let one = graph.add_constant(Value::Float(1.0));

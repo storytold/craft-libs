@@ -24,7 +24,9 @@ impl BranchInputs {
 pub(super) fn identify(program: &mut ProgramCode, pattern_tail: Range<usize>) {
     let instructions = &program.instructions;
     if !instructions.iter().any(|op| op.definition.id == "ifelse")
-        || !instructions.iter().any(|op| matches!(op.definition.id, "rand" | "set"))
+        || !instructions
+            .iter()
+            .any(|op| matches!(op.definition.id, "rand" | "set") || op.call.as_ref().is_some_and(|call| call.pattern_access == PatternAccess::Random))
         || instructions.iter().any(|op| op.definition.id == "while" || op.call.as_ref().is_some_and(|call| call.exports))
     {
         return;

@@ -456,7 +456,9 @@ impl ProgramCode {
                         // Check consecutive visits for fixed points
                         // A sum can retain increments until the rest of the loop state repeats
                         if maximum > 0 && (maximum as u32).saturating_sub(iteration) > 1 && iteration.is_power_of_two() {
-                            checkpoint = super::evaluation_state::LoopCheckpoint::capture(state, self.loop_sums.get(&index));
+                            // A seed scope adds the words of the numbers, which a numeric replay would not reproduce
+                            let sum = self.loop_sums.get(&index).filter(|_| !context.scope.uses_seed_words());
+                            checkpoint = super::evaluation_state::LoopCheckpoint::capture(state, sum);
                         }
                         self.clear_loop_results(index, state)?;
                         state.steps.push(LoopBody { instruction: index, iteration: iteration.saturating_add(1), checkpoint });

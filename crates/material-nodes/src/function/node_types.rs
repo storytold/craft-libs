@@ -39,7 +39,15 @@ pub fn node_types(graph: &FunctionGraph) -> Result<BTreeMap<u32, u32>, String> {
             }
 
             active.remove(&id);
-            let input_type = |slot| node.inputs.get(slot).copied().flatten().and_then(|id| types.get(&id).copied()).unwrap_or(256);
+            let names: Vec<_> = super::input_identifiers(node).collect();
+            let connected: Vec<Option<u32>> = node.inputs.iter().map(|input| input.and_then(|id| types.get(&id).copied())).collect();
+            let input_type = |slot: usize| {
+                connected
+                    .get(slot)
+                    .copied()
+                    .flatten()
+                    .unwrap_or_else(|| super::unconnected_input::value_type(&node.op, &names, slot, node.type_code, &connected) as u32)
+            };
             let inferred = node
                 .instance
                 .as_ref()

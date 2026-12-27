@@ -95,6 +95,20 @@ pub(crate) fn sample(image: &Image, uv: [f32; 2], tiling: [bool; 2], format: Out
     filter_taps(image, taps(image, uv, tiling), tiling, format, matte, std::convert::identity)
 }
 
+/// The texel that holds a coordinate.
+pub(crate) fn nearest(image: &Image, uv: [f32; 2], repeat: bool) -> [f32; 4] {
+    let texel = |v: f32, size: u32| scaled_coordinate(v, size, repeat).floor() as i64;
+    image.get(texel(uv[0], image.width()), texel(uv[1], image.height()), repeat)
+}
+
+/// A coordinate in texels. From 2^23 texels an `f32` holds no fraction of one, so drop the whole
+/// repeats first. Nearer coordinates keep the rounding of the plain product.
+fn scaled_coordinate(uv: f32, size: u32, repeat: bool) -> f32 {
+    let extent = size as f32;
+    let scaled = uv * extent;
+    if repeat && scaled.abs() >= 8_388_608.0 { uv % 1.0 * extent } else { scaled }
+}
+
 /// Pixel functions address each coordinate before selecting or filtering texels.
 pub(crate) fn sample_pixel(image: &Image, uv: [f32; 2], format: OutputFormat, bilinear: bool, repeat: bool) -> [f32; 4] {
     // A singular projection can invalidate just one axis. Repeats sample the seam,
@@ -109,7 +123,7 @@ pub(crate) fn sample_pixel(image: &Image, uv: [f32; 2], format: OutputFormat, bi
         }
     });
     if !bilinear {
-        return image.get((uv[0] * image.width() as f32).floor() as i64, (uv[1] * image.height() as f32).floor() as i64, repeat);
+        return nearest(image, uv, repeat);
     }
     let tiling = [repeat; 2];
     if format != OutputFormat::F32 {
@@ -272,6 +286,46 @@ mod tests {
                 let edge = if mode >= 2 && value == f32::INFINITY { 0.25 } else { edge };
                 assert_eq!(sampled, Value::Float4([edge, row, 0.5, 1.0]), "{value} in mode {mode}");
             }
+        }
+    }
+
+    #[test]
+    fn repeating_reads_ignore_whole_repeats_at_any_distance() {
+        use craft_material_document::OutputFormat;
+
+        // Three columns, because a power of two hides the rounding of the scaled coordinate
+        for width in [2, 3] {
+            let image = Image::gray(width, 1, |x, _| x as f32);
+            let first = image.get(0, 0, false);
+            let last = image.get(i64::from(width) - 1, 0, false);
+            for distant in [4_194_303.0, 4_194_304.0, 8_388_608.0, 8_388_609.0, 1e20, f32::MAX] {
+                let uv = [distant, 0.5];
+                assert_eq!(super::nearest(&image, uv, true), first, "{width}, {distant}");
+                assert_eq!(super::sample_pixel(&image, uv, OutputFormat::F32, false, true), first, "{width}, {distant}");
+                assert_eq!(super::sample_uniform(&image, uv, OutputFormat::F32, false, true), first, "{width}, {distant}");
+                // A nearest read on a negative boundary takes the preceding texel, as one repeat below zero does
+                for negative in [-1.0, -distant] {
+                    assert_eq!(super::sample_uniform(&image, [negative, 0.5], OutputFormat::F32, false, true), last, "{width}, {negative}");
+                }
+                for near in [uv, [-distant, 0.5]] {
+                    let origin = super::sample_uniform(&image, [0.0, 0.5], OutputFormat::F32, true, true);
+                    assert_eq!(super::sample_uniform(&image, near, OutputFormat::F32, true, true), origin, "{width}, {near:?}");
+                }
+                assert_eq!(super::nearest(&image, uv, false), last, "a clamped read keeps the edge, {width}, {distant}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_uniform_read_at_a_texel_center_ignores_its_neighbors() {
+        use craft_material_document::OutputFormat;
+
+        for neighbor in [f32::INFINITY, f32::NAN] {
+            let image = Image::gray(2, 2, |x, y| if (x, y) == (0, 0) { 1.0 } else { neighbor });
+            let pixel = super::sample_uniform(&image, [0.25, 0.25], OutputFormat::F32, true, true);
+            assert_eq!(pixel[0], 1.0, "{neighbor}");
+            let between = super::sample_uniform(&image, [0.5, 0.25], OutputFormat::F32, true, true);
+            assert!(!between[0].is_finite(), "a neighbor with weight still counts");
         }
     }
 
