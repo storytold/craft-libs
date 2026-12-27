@@ -500,7 +500,8 @@ pub struct BlendSteps {
     pub turn_in_place: bool,
     /// How unevenly the steps are spread, from -1 to 1: above 0 they lie closer to the front
     /// object, below 0 closer to the back one. A step `t` of the way (0 to 1) lies
-    /// `ln(1 + (f - 1) t) / ln f` of the way, with `f` as `1.3 ^ (25 a)` for the acceleration `a`.
+    /// `ln(1 + (f - 1) t) / ln f` of the way, with `f` as `1.3 ^ (25 a)` for the acceleration `a`,
+    /// and `t` of the way for an acceleration of 0.
     pub object_acceleration: f64,
     /// The same for the colors of the steps.
     pub color_acceleration: f64,
