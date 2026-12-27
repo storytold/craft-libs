@@ -1102,7 +1102,7 @@ mod type3_one_bit_minification_tests {
 /// reported through the page's warning sink, wherever on the page it is drawn.
 #[cfg(test)]
 mod skipped_image_tests {
-    use super::renderer::REFUSED_IMAGE_BUFFER;
+    use super::renderer::{KEPT_IMAGE_BYTES, REFUSED_IMAGE_BUFFER};
     use super::{InterpreterSettings, Pdf, Pixmap, RenderCache, RenderSettings, render};
     use hayro_interpret::InterpreterWarning;
     use std::sync::{Arc, Mutex};
@@ -1330,7 +1330,7 @@ mod skipped_image_tests {
     /// Renders a red rectangle with `element` drawn half opaque over it, both in a group with the
     /// attributes `knockout` that covers the white page. `element` can draw `image` as `/Im0` and a
     /// group with the attributes `nested` and the content `images` as `/Fm1`. `more` are the objects
-    /// from 8, the font `/F0` first.
+    /// from 8, the font `/F0` first and the form `/Fm2` second. `/GS1` sets the blend mode Multiply.
     fn render_knockout(
         image: Vec<u8>,
         (nested, images): (&str, &str),
@@ -1341,7 +1341,8 @@ mod skipped_image_tests {
             stream(
                 &format!(
                     "/Type /XObject /Subtype /Form /BBox [0 0 40 20] /Group << /S /Transparency {attributes} >> \
-                     /Resources << /XObject << /Im0 5 0 R /Fm1 6 0 R >> /ExtGState << /GS0 << /ca 0.5 >> >> \
+                     /Resources << /XObject << /Im0 5 0 R /Fm1 6 0 R /Fm2 9 0 R >> \
+                     /ExtGState << /GS0 << /ca 0.5 >> /GS1 << /BM /Multiply >> >> \
                      /Font << /F0 8 0 R >> >>"
                 ),
                 content.as_bytes(),
@@ -1397,8 +1398,8 @@ mod skipped_image_tests {
         }
     }
 
-    /// The images of a nested group are prepared twice, for the clear and for the draw. One whose
-    /// buffer is refused for the clear isn't drawn over the red it left.
+    /// An image of a nested group whose buffer is refused for the clear isn't drawn over the red it
+    /// left.
     #[test]
     fn an_image_out_of_memory_in_a_knockout_group_keeps_what_is_under_it() {
         let image = format!("q {} /Im0 Do Q ", placed(30));
@@ -1423,6 +1424,73 @@ mod skipped_image_tests {
             ("in the first of two groups", 0, "/I true", image.as_str(), "/Fm1 Do /Fm1 Do", replaced),
         ] {
             assert_eq!(page(Some(refused), nested, images, element), (expected, 1), "{what}");
+        }
+    }
+
+    /// Draws one image twice in one place, first in the left half of the page and then in the right
+    /// one. The half whose buffer is refused stays red, and only that half.
+    #[test]
+    fn an_image_out_of_memory_under_one_clip_is_drawn_under_the_other() {
+        let halves = |state: &str| {
+            let place = placed(40);
+            format!(
+                "q 0 0 20 20 re W n {state} {place} /Im0 Do Q q 20 0 20 20 re W n {place} /Im0 Do Q"
+            )
+        };
+        let form = |content: &str| {
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 40 20] /Group << /S /Transparency /K true >> \
+                 /Resources << /XObject << /Im0 5 0 R >> /ExtGState << /GS1 << /BM /Multiply >> >> >>",
+                content.as_bytes(),
+            )
+        };
+        for (what, nested, images) in [
+            ("a group", "/I true", halves("")),
+            ("a nested knockout group", "/K true /I true", halves("")),
+            // The group is drawn in two passes, which both meet both images.
+            ("a knockout group in the group", "/I true", "/Fm2 Do".to_owned()),
+        ] {
+            for refused in [None, Some(0), Some(1)] {
+                REFUSED_IMAGE_BUFFER.set(refused);
+                let more = vec![b"null".to_vec(), form(&halves("/GS1 gs"))];
+                let knockout = ("/K true /I true", "/Fm1 Do");
+                let (pixmap, warnings) = render_knockout(gray(1, BLACK, ""), (nested, &images), knockout, more);
+                assert_eq!(REFUSED_IMAGE_BUFFER.replace(None), None, "{what}, {refused:?}");
+                assert_eq!(warnings.len(), usize::from(refused.is_some()), "{what}, {refused:?}");
+                for (half, x) in [5, 35].into_iter().enumerate() {
+                    let color = color(&pixmap, x, 15);
+                    if refused == Some(half) {
+                        assert_eq!(color, RED, "{what}, {refused:?}: column {x}");
+                    } else {
+                        assert!(color[0] == color[1] && color[1] == color[2], "{what}, {refused:?}: {color:?}");
+                        assert!(color[0] > 0 && color[0] < 255, "{what}, {refused:?}: {color:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The draw takes the pixels of the clear, so no buffer is left to refuse between them. Past the
+    /// limit for kept pixels the image is prepared again.
+    #[test]
+    fn an_image_in_a_nested_group_is_prepared_once() {
+        let image = format!("{} /Im0 Do", placed(30));
+        let page = |nested: &str, refused: Option<usize>| {
+            REFUSED_IMAGE_BUFFER.set(refused);
+            let knockout = ("/K true /I true", "/Fm1 Do");
+            let (pixmap, warnings) = render_knockout(gray(1, BLACK, ""), (nested, &image), knockout, vec![]);
+            (color(&pixmap, 15, 15), warnings.len(), REFUSED_IMAGE_BUFFER.replace(None))
+        };
+        for nested in ["/I true", "/K true /I true"] {
+            let (replaced, warnings, _) = page(nested, None);
+            assert_ne!(replaced, RED, "{nested}");
+            assert_eq!(warnings, 0, "{nested}");
+            assert_eq!(page(nested, Some(1)), (replaced, 0, Some(0)), "{nested}: one buffer");
+
+            let kept = KEPT_IMAGE_BYTES.replace(0);
+            let again = page(nested, Some(2));
+            KEPT_IMAGE_BYTES.set(kept);
+            assert_eq!(again, (replaced, 0, Some(0)), "{nested}: two buffers");
         }
     }
 

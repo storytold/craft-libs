@@ -1173,12 +1173,10 @@ impl InkState {
 }
 
 /// Craft patch (skipped images): an image within the renderer's limits, with every buffer it needs
-/// allocated, ready to be drawn (see [`Renderer::prepare_image`]).
+/// allocated, ready to be drawn (see [`Renderer::prepare_image`]). A copy shares the pixels.
+#[derive(Clone)]
 struct PreparedImage {
-    pixels: Vec<PremulRgba8>,
-    width: u16,
-    height: u16,
-    may_have_transparency: bool,
+    pixels: Arc<Pixmap>,
     quality: ImageQuality,
     /// From the pixels to the device.
     transform: Affine,
@@ -1193,16 +1191,90 @@ fn image_placement(image: &hayro_interpret::RasterImage<'_>, transform: Affine) 
     (image.cache_key(), transform.as_coeffs().map(f64::to_bits))
 }
 
+/// Craft patch (skipped images): what an erase pass did for one drawing of an unmasked image.
+#[derive(Clone)]
+enum ErasedImage {
+    /// The image could not be prepared, so nothing was cleared for it.
+    LeftOut,
+    /// What is under the image was cleared. The pixels are kept for the draw while
+    /// [`MAX_KEPT_IMAGE_BYTES`] allows it; without them the draw prepares the image again.
+    Cleared(Option<PreparedImage>),
+}
+
+/// Craft patch (skipped images): the most memory that the pixels kept from erase passes take.
+const MAX_KEPT_IMAGE_BYTES: usize = 64 << 20;
+
+#[cfg(test)]
+thread_local! {
+    /// Replaces `MAX_KEPT_IMAGE_BYTES` on this thread.
+    pub(crate) static KEPT_IMAGE_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(MAX_KEPT_IMAGE_BYTES) };
+}
+
+#[cfg(test)]
+fn max_kept_image_bytes() -> usize {
+    KEPT_IMAGE_BYTES.get()
+}
+
+#[cfg(not(test))]
+fn max_kept_image_bytes() -> usize {
+    MAX_KEPT_IMAGE_BYTES
+}
+
 /// Craft patch (skipped images): the unmasked images the erase pass of a group met. The group is
-/// drawn after its erase pass and prepares its images again. An image whose buffer could not be
-/// allocated for the erase pass is left out of the draw too, or it would be drawn over the artwork
-/// it should have replaced.
+/// drawn after its erase pass and meets the same images in the same order. Each is drawn only if
+/// the pass cleared what is under it, or it would be drawn over the artwork it should have
+/// replaced. One image can be drawn several times in one place, under different clips.
 struct ErasedImages {
     /// The length of `Renderer::knockout` while the group is drawn.
     depth: usize,
-    /// Whether the pass cleared what is under each image. An image drawn twice in one place has one
-    /// entry, true if either was cleared.
-    cleared: HashMap<ImagePlacement, bool>,
+    /// The drawings of each image in one place, with their numbers in the pass, in order.
+    drawings: HashMap<ImagePlacement, Vec<(usize, ErasedImage)>>,
+    /// How many drawings the pass met.
+    count: usize,
+    /// The number of the first drawing that the draw has not come to.
+    next: usize,
+    /// `next` at the start of a nested knockout group drawn in blend-mode passes, by the length of
+    /// `Renderer::knockout` in it. Every pass meets the images of the group again.
+    pass_starts: HashMap<usize, usize>,
+    /// The size of the pixels kept for this group.
+    kept_bytes: usize,
+}
+
+impl ErasedImages {
+    fn new(depth: usize) -> Self {
+        Self {
+            depth,
+            drawings: HashMap::new(),
+            count: 0,
+            next: 0,
+            pass_starts: HashMap::new(),
+            kept_bytes: 0,
+        }
+    }
+
+    fn record(&mut self, placement: ImagePlacement, image: ErasedImage) {
+        self.drawings.entry(placement).or_default().push((self.count, image));
+        self.count += 1;
+    }
+
+    /// What the pass did for the drawing of `placement` that the draw comes to now; `None` when the
+    /// pass did not meet it.
+    fn come_to(&mut self, placement: &ImagePlacement) -> Option<ErasedImage> {
+        let drawings = self.drawings.get(placement)?;
+        let (number, image) = drawings.get(drawings.partition_point(|(number, _)| *number < self.next))?;
+        self.next = number + 1;
+        Some(image.clone())
+    }
+
+    /// The pass of blend mode `mode` over a nested knockout group starts. The Normal pass is the
+    /// first one.
+    fn start_pass(&mut self, depth: usize, mode: BlendMode) {
+        if mode == BlendMode::Normal {
+            self.pass_starts.insert(depth, self.next);
+        } else if let Some(start) = self.pass_starts.get(&depth) {
+            self.next = *start;
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1653,34 +1725,70 @@ impl Renderer {
         prepared
     }
 
-    /// Craft patch (skipped images): whether the finished erase pass of a group being drawn left out
-    /// `image`, placed by `transform`, so nothing was cleared for it (see [`ErasedImages`]).
-    fn erase_left_out(&self, image: &hayro_interpret::RasterImage<'_>, transform: Affine) -> bool {
-        // The last entry is the pass that is running, in which a later draw of the image can
-        // succeed.
+    /// Craft patch (skipped images): `prepare_raster` for an image that is drawn now, or `None` when the erase pass of the group around it left it out (see
+    /// [`ErasedImages`]). Pixels kept from that pass are used again.
+    fn prepare_drawn_raster(
+        &mut self,
+        image: &hayro_interpret::RasterImage<'_>,
+        transform: Affine,
+        size: (u32, u32),
+    ) -> Option<PreparedImage> {
+        // The last entry is the pass that is running. The one before it, of the innermost group
+        // being drawn, already follows the groups around that group.
         let finished = self.erased_images.len().saturating_sub(usize::from(self.erasing));
-        let finished = &self.erased_images[..finished];
-        if finished.iter().all(|erased| erased.cleared.is_empty()) {
-            return false;
+        let erased = self.erased_images[..finished]
+            .last_mut()
+            .filter(|erased| erased.count > 0)
+            .and_then(|erased| erased.come_to(&image_placement(image, transform)));
+        match erased {
+            Some(ErasedImage::LeftOut) => None,
+            Some(ErasedImage::Cleared(Some(kept))) => Some(kept),
+            Some(ErasedImage::Cleared(None)) | None => self.prepare_raster(image, transform, size),
         }
-        let placement = image_placement(image, transform);
-        finished.iter().any(|erased| erased.cleared.get(&placement) == Some(&false))
+    }
+
+    /// Craft patch (skipped images): notes for the draw what the running erase pass did for an
+    /// image: `prepared`, or nothing when it was left out.
+    fn record_erased_image(&mut self, placement: ImagePlacement, prepared: Option<&mut PreparedImage>) {
+        let kept_bytes: usize = self.erased_images.iter().map(|erased| erased.kept_bytes).sum();
+        let Some(erased) = self.erased_images.last_mut() else {
+            return;
+        };
+        let image = match prepared {
+            None => ErasedImage::LeftOut,
+            Some(prepared) => {
+                // Pixels that a group further out keeps are shared, and counted there.
+                let bytes = match Arc::get_mut(&mut prepared.pixels) {
+                    Some(pixels) => {
+                        // The draw may need this mark, and could not set it on shared pixels.
+                        pixels.set_may_have_transparency(true);
+                        size_of_val(pixels.data())
+                    }
+                    None => 0,
+                };
+                if bytes <= max_kept_image_bytes().saturating_sub(kept_bytes) {
+                    erased.kept_bytes += bytes;
+                    ErasedImage::Cleared(Some(prepared.clone()))
+                } else {
+                    ErasedImage::Cleared(None)
+                }
+            }
+        };
+        erased.record(placement, image);
     }
 
     /// Craft patch (skipped images): draws what `prepare_image` made. The limits and buffers are
     /// checked there; only the canvas's `max_coverage` can still leave the image out.
-    fn draw_prepared_image(&mut self, image: PreparedImage) {
+    fn draw_prepared_image(&mut self, mut image: PreparedImage) {
         let masked = image.mask.is_some();
-        let pixmap = Pixmap::from_parts_with_opacity(
-            image.pixels,
-            image.width,
-            image.height,
-            image.may_have_transparency || masked || self.force_images_may_have_transparency(),
-        );
+        if (masked || self.force_images_may_have_transparency()) && !image.pixels.may_have_transparency() {
+            // Doesn't copy the pixels: shared ones have the mark (`record_erased_image`).
+            Arc::make_mut(&mut image.pixels).set_may_have_transparency(true);
+        }
         if let Some(mask) = image.mask {
             self.ctx.push_mask_layer(mask);
         }
-        self.draw_pixmap(Arc::new(pixmap), image.quality, image.transform);
+        self.draw_pixmap(image.pixels, image.quality, image.transform);
         if masked {
             self.ctx.pop_layer();
         }
@@ -1963,10 +2071,12 @@ impl Renderer {
             _ => cur_transform * additional_transform,
         };
         Some(PreparedImage {
-            pixels: bytemuck::cast_vec(rgba_data),
-            width: img_width as u16,
-            height: img_height as u16,
-            may_have_transparency,
+            pixels: Arc::new(Pixmap::from_parts_with_opacity(
+                bytemuck::cast_vec(rgba_data),
+                img_width as u16,
+                img_height as u16,
+                may_have_transparency,
+            )),
             quality,
             transform: draw_transform,
             mask: None,
@@ -2807,8 +2917,7 @@ impl<'a> Device<'a> for Renderer {
             hayro_interpret::Image::Raster(r) => {
                 let prepared = match knockout_prepared {
                     Some(prepared) => prepared,
-                    None if self.erase_left_out(&r, transform) => None,
-                    None => self.prepare_raster(&r, transform, (target_width, target_height)),
+                    None => self.prepare_drawn_raster(&r, transform, (target_width, target_height)),
                 };
                 if let Some(prepared) = prepared {
                     self.draw_prepared_image(prepared);
@@ -2984,10 +3093,7 @@ impl<'a> Device<'a> for Renderer {
         self.erasing = true;
         self.erase_groups = 0;
         // The interpreter pushes the group's layer right after the erase pass.
-        self.erased_images.push(ErasedImages {
-            depth: self.knockout.len() + 1,
-            cleared: HashMap::new(),
-        });
+        self.erased_images.push(ErasedImages::new(self.knockout.len() + 1));
     }
 
     fn end_knockout_erase(&mut self) {
@@ -2998,6 +3104,9 @@ impl<'a> Device<'a> for Renderer {
 
     fn begin_knockout_pass(&mut self, mode: BlendMode) {
         if self.in_knockout() && !self.erasing {
+            if let Some(erased) = self.erased_images.last_mut() {
+                erased.start_pass(self.knockout.len(), mode);
+            }
             self.knockout_passes.push(KnockoutPass {
                 depth: self.knockout.len(),
                 mode,
@@ -3037,11 +3146,7 @@ impl<'a> Device<'a> for Renderer {
         let Some(size) = self.image_draw_size(image.width(), image.height(), transform) else {
             return;
         };
-        let prepared = if self.erase_left_out(image, transform) {
-            None
-        } else {
-            self.prepare_raster(image, transform, size)
-        };
+        let mut prepared = self.prepare_drawn_raster(image, transform, size);
         if let Some(prepared) = &prepared {
             // The rectangle and edges the image is drawn with, so a pixel it doesn't paint, such as
             // one it was snapped away from, isn't cleared. A glyph's image fades into a transparent
@@ -3051,17 +3156,15 @@ impl<'a> Device<'a> for Renderer {
             } else {
                 (0.0, IMAGE_ALIASING_THRESHOLD)
             };
-            let pixels = Rect::new(0.0, 0.0, f64::from(prepared.width), f64::from(prepared.height))
-                .inflate(-frame, -frame);
+            let (width, height) = (prepared.pixels.width(), prepared.pixels.height());
+            let pixels = Rect::new(0.0, 0.0, f64::from(width), f64::from(height)).inflate(-frame, -frame);
             let shape = prepared.transform * pixels.to_path(0.1);
             self.ctx.set_aliasing_threshold(threshold);
             self.knockout_shape(&shape);
             self.ctx.set_aliasing_threshold(self.edges.threshold);
         }
-        if self.erasing
-            && let Some(erased) = self.erased_images.last_mut()
-        {
-            *erased.cleared.entry(image_placement(image, transform)).or_insert(false) |= prepared.is_some();
+        if self.erasing {
+            self.record_erased_image(image_placement(image, transform), prepared.as_mut());
         }
         self.prepared_image = Some(prepared);
     }
