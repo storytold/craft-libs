@@ -65,10 +65,12 @@ impl<P, S: PanelSpecs<P>> SpecSource<P> for Tracked<S> {
 ///    has `PanelSpec::strip`, and `footer` under the body of a shown panel whose spec has `PanelSpec::footer`.
 ///
 /// Each of these runs every pass the group runs. Where every shown panel of a column has a version
-/// ([`content`](Self::content)), the column runs only when one of them (or the version of a panel behind whose tab
-/// menu is open), the arrangement, the specs or its place changed, or input reached it. A host memoizes inside them: a
-/// body or view shown through a [`MemoView`](crate::contract::MemoView) runs only when its props changed or input reached
-/// it, and otherwise repaints its last run. The dock's own chrome (each group's tab row, each column's bar) is memoized on what it shows: the
+/// ([`content`](Self::content)), and, with `DockConfig::tab_context_menu`, its first panel has one too (its bar's menu
+/// reads that panel's rows and holds), the column runs only when one of them (or the version of a panel behind whose
+/// tab menu is open), the arrangement, the specs or its place changed, or input reached it. A host memoizes inside
+/// them: a body or view shown through a [`MemoView`](crate::contract::MemoView) runs only when its props changed or
+/// input reached it, and otherwise repaints its last run. The dock's own chrome (each group's tab row, each column's
+/// bar) is memoized on what it shows: the
 /// panels' specs ([`PanelSpecs`]), the arrangement and the look.
 ///
 /// `panel_rows` is read while the group's menu is open. The dock's actions name a group by one of its panels.

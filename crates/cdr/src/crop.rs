@@ -32,9 +32,10 @@ struct Edge {
 
 /// `path`, whose subpaths are closed and hold coordinates of `unit` points as they are read, without
 /// what parts nothing by the even-odd rule: a place that an even number of its lines run over, or of
-/// the same curve, has the inside or the outside on both sides. `None` when nothing is left, so
-/// `path` encloses no area. Two curves cancel only from end to end, not where a part of one runs
-/// along the other.
+/// the same curve, has the inside or the outside on both sides. Two curves cancel only from end to
+/// end, not where a part of one runs along the other. A path without subpaths, which shows nothing,
+/// is what is left of subpaths that enclose an area and cancel each other. `None` when none of them
+/// encloses an area by itself.
 ///
 /// The coordinates are compared as the whole numbers of the file, so nothing is taken for rounding.
 /// The work is that of sorting the segments, and the result has no more of them than `path`.
@@ -51,11 +52,27 @@ pub(crate) fn boundary(path: Path, unit: f64) -> Option<Path> {
     if !changed {
         return (!runs.is_empty() || !curves.is_empty()).then_some(path);
     }
+    if cancel(&runs, &curves) {
+        let encloses = |sub: &SubPath| {
+            let (mut runs, mut curves) = (Vec::new(), Vec::new());
+            split(sub, unit, &mut runs, &mut curves);
+            runs.sort_unstable();
+            curves.sort_unstable();
+            !cancel(&runs, &curves)
+        };
+        return path.subpaths.iter().any(encloses).then(|| Path { subpaths: Vec::new() });
+    }
     // Its points are in the lists by now, and a crop may have millions of them.
     drop(path);
     let mut edges = odd_lines(runs);
-    edges.extend(odd_curves(curves));
-    (!edges.is_empty()).then(|| joined(&edges, unit))
+    edges.extend(odd_curves(&curves));
+    Some(joined(&edges, unit))
+}
+
+/// Whether nothing is left of `runs` and `curves`, which are sorted.
+fn cancel(runs: &[Run], curves: &[[At; 4]]) -> bool {
+    let mut ends = Vec::new();
+    runs.chunk_by(on_one_line).all(|line| turns(line, &mut ends).next().is_none()) && odd_curves(curves).next().is_none()
 }
 
 /// Adds the lines and the curves of `sub`, closed. A curve that lies on one line is the line between
@@ -124,16 +141,21 @@ fn on_one_line(a: &Run, b: &Run) -> bool {
     (a.along, a.off) == (b.along, b.off)
 }
 
+/// The points along `line`, runs on one line, where the count of them there turns odd or even: those
+/// where an odd number of them end. `ends` is room to sort in.
+fn turns(line: &[Run], ends: &mut Vec<At>) -> impl Iterator<Item = At> {
+    ends.clear();
+    ends.extend(line.iter().flat_map(|run| [run.from, run.to]));
+    ends.sort_unstable();
+    ends.chunk_by(PartialEq::eq).filter(|same| same.len() % 2 == 1).map(|same| same[0])
+}
+
 /// The parts of `runs`, which are sorted, that an odd number of them cover.
 fn odd_lines(runs: Vec<Run>) -> Vec<Edge> {
     let mut edges = Vec::new();
     let mut ends: Vec<At> = Vec::new();
     for line in runs.chunk_by(on_one_line) {
-        // Along the line, the count turns odd or even where an odd number of them end.
-        ends.clear();
-        ends.extend(line.iter().flat_map(|run| [run.from, run.to]));
-        ends.sort_unstable();
-        let mut turns = ends.chunk_by(PartialEq::eq).filter(|same| same.len() % 2 == 1).map(|same| same[0]);
+        let mut turns = turns(line, &mut ends);
         while let (Some(from), Some(to)) = (turns.next(), turns.next()) {
             edges.push(Edge { from, to, bend: None });
         }
@@ -142,13 +164,12 @@ fn odd_lines(runs: Vec<Run>) -> Vec<Edge> {
 }
 
 /// The curves that are in `curves`, which are sorted, an odd number of times.
-fn odd_curves(curves: Vec<[At; 4]>) -> Vec<Edge> {
+fn odd_curves(curves: &[[At; 4]]) -> impl Iterator<Item = Edge> {
     let odd = curves.chunk_by(PartialEq::eq).filter(|same| same.len() % 2 == 1);
     odd.map(|same| {
         let [from, a, b, to] = same[0];
         Edge { from, to, bend: Some([a, b]) }
     })
-    .collect()
 }
 
 /// The closed subpaths that `edges` make. An even number of ends lies at every point, as in the
@@ -366,10 +387,13 @@ mod tests {
         let bow_back = curve([(2.0, 1.0), (2.0, 2.0), (1.0, 2.0), (1.0, 1.0)]);
         let beside = || rect(2.2, 0.5, 2.8, 2.5);
         for pair in [[square(), square()], [square(), again()], [bow(), bow()], [bow(), bow_back]] {
-            assert_eq!(boundary(pair.to_vec()), None);
+            assert_eq!(boundary(pair.to_vec()), Some(Path { subpaths: vec![] }));
             let left = boundary([pair.to_vec(), vec![beside()]].concat()).expect("a square that shows");
             assert_shows(left.subpaths, 3.0, [2.2, 0.5, 2.8, 2.5]);
         }
+        // Two lines out and back enclose nothing, together or by themselves.
+        let line = || polygon(&[(1.0, 1.0), (2.0, 1.0)]);
+        assert_eq!(boundary(vec![line(), line()]), None);
         // What nothing cancels stays as it is drawn.
         for kept in [vec![square()], vec![square(), beside()], vec![again()], vec![bow()]] {
             assert_eq!(boundary(kept.clone()), Some(Path { subpaths: kept }));

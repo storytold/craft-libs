@@ -197,6 +197,19 @@ RGB data instead of copying them into a second buffer. Tests:
 `decode_limits_tests::inline_images_have_the_limits_of_their_document` in
 hayro-syntax and `image_limits` in `crates/pdf/tests/interpretation.rs`.
 
+An image or mask that lacks samples because a filter stopped at a decode limit is reported as
+`InterpreterWarning::ContentTruncated` and is drawn from what was decoded (`Craft patch (cut
+images)` in code comments). `Stream::decoded_image_and_cut` says whether a limit left out data the
+stream holds: a stream that ends at the limit is not cut, and an image that has all of its samples
+is not reported. Neither is an image whose data was cut only after the end marker of a later
+filter's stream. When a limit cuts the input of a JPEG, JPEG 2000 or JBIG2 decoder, or a JBIG2
+image's globals, the image is always reported. An image that cannot be decoded from cut data is
+reported the same way, instead of as `ImageDecodeFailure`. The decoded-image cache reports a kept
+image's warnings again each time the image is drawn. Tests: the
+`only_a_limit_that_leaves_*_out_cuts` tests of the filters and
+`a_cut_before_the_last_filter_is_told` in hayro-syntax, and `image_limits` in
+`crates/pdf/tests/interpretation.rs`.
+
 Compatibility patches follow the resource scopes and text-showing order in
 [Hayro 0.8.0, revision ea9c81dc70cde40c64205986fdcfcd481fe934d8](https://github.com/LaurenzV/hayro/tree/ea9c81dc70cde40c64205986fdcfcd481fe934d8),
 under the same MIT OR Apache-2.0 licence. Explicit page and nested-object resource
@@ -696,3 +709,7 @@ Ported from approved PdfCraft head `8b1d5f96a8f293e7280169b2d57fbbc8d93c7e41` (M
 The interpreter expands complete, unmasked one-bit DeviceGray rows directly to grayscale samples for the default or inverted Decode array. It avoids the intermediate component and RGB buffers. Images with masks, transfer functions, other Decode arrays or incomplete samples keep their existing decoding path. A synthetic PDF regression in `crates/pdf/tests/interpretation.rs` exercises the actual interpreter and checks row padding, inversion and the existing masked and truncated cases.
 
 If the grayscale buffer cannot be reserved, the interpreter reports an image decoding failure and permits a later request to retry. Vendor unit tests exercise the warning and the successful retry followed by a cache hit using a deterministic reservation failure.
+
+## Images the renderer leaves out
+
+A craft-libs patch, labeled `Craft patch (skipped images)` in code comments. `hayro`'s renderer draws images of at most 2^28 pixels (`MAX_IMAGE_PIXELS`), whatever `DecodeLimits` allows, and its pixmaps hold at most 65,535 pixels a side. An image past the pixel limit, one that does not fit a pixmap at the size it is drawn, or one whose buffers can't be allocated is left out and reported as `InterpreterWarning::ImageDecodeFailure`; before, it was only logged. `Renderer` holds the page's `warning_sink` and passes it to the renderers of alpha masks, soft masks, tiling cells and ink passes. A stencil's color buffer and the staging image of an alpha mask are allocated only when the stencil or mask passes the limits at the size it is drawn (`raster_plan`). An image that is skipped before it is decoded, because it lies off the canvas or is collapsed to no area, is not reported. The collapse test (`is_flat`) allows for the rounding of dividing the image's matrix by the image's size. The off-canvas test has a margin of a few pixels, so an image just outside the canvas can be reported, as one that fails to decode there already was. Tests: the `skipped_image_tests` modules in `hayro/src/lib.rs` and `hayro/src/renderer.rs`.

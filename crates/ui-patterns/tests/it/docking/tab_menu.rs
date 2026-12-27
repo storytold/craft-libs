@@ -661,6 +661,67 @@ fn a_column_bar_s_menu_ends_with_the_host_s_tab_rows() {
     }
 }
 
+/// A right click on the grip of any group of a docked icon column opens the menu of the column's bar, and its first row
+/// expands the whole column, not only the grip's group (storytold/photocraft#27822).
+#[trial]
+fn a_group_s_grip_opens_the_menu_of_its_icon_column() {
+    let mut member = Column::new(vec![Group::new(vec![0], 0), Group::new(vec![1], 0)]);
+    member.iconic = true;
+    let dock = Node::dock(DockEdge::Start, vec![member]);
+    let root = Node::split(Axis::X, SplitSize::FixedFirst(ICONIC_COLUMN), dock, Node::tabs(vec![2], 0));
+    let (mut fixture, workspace, ..) = bed_over(option_on(), Specs::default(), Layout::new(Some(root), Vec::new()), false);
+    let rows = |fixture: &Fixture| {
+        let items = fixture.by_role(Role::MENU_ITEM).into_iter();
+        items.filter_map(|row| fixture.tree().name_of(row.node).map(str::to_owned)).collect::<Vec<_>>()
+    };
+    let bar = fixture.by_label("Move panel column").expect("the column's bar").center();
+    let mut grips: Vec<Rect> = fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .filter(|part| fixture.tree().name_of(part.node) == Some("Move tab group"))
+        .map(|part| part.rect)
+        // The group beside the column has a grip too.
+        .filter(|grip| grip.center().x < ICONIC_COLUMN)
+        .collect();
+    grips.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    assert_eq!(grips.len(), 2, "every group has a grip");
+    let upper = grips[0];
+    right_click(&mut fixture, bar);
+    let expected = rows(&fixture);
+    assert!(expected.iter().any(|row| row == HOST_ROW), "the bar's menu is open: {expected:?}");
+    // The menu's first row lies right under the grip the menu was opened at.
+    let first_row = |fixture: &Fixture| fixture.by_label("Expand Panels").expect("the menu's first row").rect;
+    let hangs_from = |fixture: &Fixture, grip: Rect| {
+        let row = first_row(fixture);
+        let below = row.top() - grip.bottom();
+        assert!((0.0..row.height()).contains(&below) && row.x_range().intersects(grip.x_range()), "{row:?} hangs from {grip:?}");
+    };
+    for grip in grips {
+        fixture.key(Key::Escape, Modifiers::NONE).idle(3);
+        assert!(rows(&fixture).is_empty(), "the menu closed");
+        right_click(&mut fixture, grip.center());
+        assert_eq!(rows(&fixture), expected);
+        hangs_from(&fixture, grip);
+    }
+    // A right click on another grip moves the open menu there.
+    right_click(&mut fixture, upper.center());
+    assert_eq!(rows(&fixture), expected);
+    hangs_from(&fixture, upper);
+    // The bar's own menu is back at the bar afterwards, not at the last grip.
+    let at_grip = first_row(&fixture).top();
+    fixture.key(Key::Escape, Modifiers::NONE).idle(3);
+    right_click(&mut fixture, bar);
+    assert_eq!(rows(&fixture), expected);
+    assert!(first_row(&fixture).top() < at_grip, "the bar's menu opens at the bar");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(3);
+    right_click(&mut fixture, upper.center());
+    let expand = fixture.by_label("Expand Panels").expect("the menu's first row");
+    fixture.click(&expand).idle(3);
+    let workspace = workspace.borrow();
+    let Some(Node::Split { first, .. }) = &workspace.layout().root else { panic!("the split is still there") };
+    assert!(matches!(&**first, Node::Dock { columns, .. } if !columns[0].iconic && columns[0].groups.len() == 2), "the whole column expanded");
+}
+
 /// A host whose tab rows are a Close of its own and a row the user hid, and which holds its closing commands while
 /// `held` is on.
 struct ClosesAndHides {
