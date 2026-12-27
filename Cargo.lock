@@ -4669,6 +4669,7 @@ dependencies = [
 name = "craft-raster3d"
 version = "0.1.0"
 dependencies = [
+ "craft-mesh-ops",
  "craft-pbr",
  "craft-wasm",
  "rayon",

@@ -988,6 +988,7 @@ raster-codecs = ["dep:craft-raster-codecs"]
 
 raster3d = ["dep:craft-raster3d"]
 raster3d-parallel = ["raster3d", "craft-raster3d/parallel"]
+raster3d-ray-trace = ["raster3d", "craft-raster3d/ray-trace"]
 
 raw = ["dep:craft-raw"]
 raw-arw = ["raw", "craft-raw/arw"]

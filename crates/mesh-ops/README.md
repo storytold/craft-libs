@@ -92,8 +92,12 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   output over `MAX_TRIANGLES` vertices or triangles return `GeomError::Invalid`.
 - **BVH.** `Bvh` is a binned SAH tree on all three axes with a median split when no split beats a
   leaf. It answers closest-hit, any-hit and filtered ray casts, nearest-point queries and box
-  queries. Ray and triangle tests run in double precision and sum a value exactly when it is too
-  close to zero for its rounding error, so the edge-function signs that decide whether the ray
+  queries. `Bvh::new` takes a `Mesh`, and `Bvh::try_from_triangles` takes loose triangles with the
+  index to report for each and returns `GeomError::OutOfMemory` when the tree cannot be reserved.
+  `closest_where` and `occluded_where` pass each candidate `WideHit` with its `f64` ray parameter
+  and barycentric weights to a test. They report each box they open, so a
+  caller can count and stop the search. Ray and triangle tests run in double precision and sum a
+  value exactly when it is too close to zero for its rounding error, so the edge-function signs that decide whether the ray
   crosses the triangle are exact and a ray nearly along a triangle keeps its hit distance. Slab
   intervals include a floating-point rounding margin, and subnormal intervals are
   checked again in double precision. Nearest-point queries skip triangles with no area and find
