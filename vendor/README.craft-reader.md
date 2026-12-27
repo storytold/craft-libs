@@ -310,6 +310,19 @@ ported.
   `filter::jpx::tests::repacked_samples_are_counted_with_one_alpha_byte_per_pixel`,
   `filter::jpx::tests::alpha_keeps_eight_bit_samples_at_every_depth` and
   `filter::jpx::tests::a_stream_without_a_color_space_follows_the_image_limit` in hayro-syntax.
+- A JPEG 2000 image is refused before decoding when the decoder's buffer for a tile, which holds
+  all components at full resolution with 4 bytes for each sample, would take more than
+  `isize::MAX` bytes, because the decoder allocates it infallibly. Images reach that size only with
+  32-bit pointers. The check includes the capacity a `Vec` takes when it grows for a larger tile.
+  An image with a tile that ends past the 32-bit reference grid is refused on every platform. The
+  image area's offset and the tile sizes are read from the last codestream of a JP2 file, the one
+  the decoder reads. Tests:
+  `filter::jpx::tests::a_tile_larger_than_one_allocation_is_refused`,
+  `filter::jpx::tests::the_largest_tile_is_measured_inside_the_image_area`,
+  `filter::jpx::tests::a_buffer_that_grows_for_a_later_tile_is_counted_at_its_new_capacity`,
+  `filter::jpx::tests::a_tile_size_that_cannot_be_read_is_not_measured`,
+  `filter::jpx::tests::a_tile_that_ends_past_the_reference_grid_is_refused` and
+  `filter::jpx::tests::the_last_codestream_of_a_jp2_file_is_the_one_checked` in hayro-syntax.
 
 Paint fixes from the [PdfCraft revision 0b670caf4a090e9d83a7f41a84b4cb2144a2d33e ledger](https://github.com/storytold/pdfcraft/blob/0b670caf4a090e9d83a7f41a84b4cb2144a2d33e/vendor/README.md),
 each marked `PdfCraft patch` in the source: hayro-interpret (46) with its hayro counterpart

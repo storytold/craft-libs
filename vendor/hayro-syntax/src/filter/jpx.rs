@@ -35,7 +35,15 @@ std::thread_local! {
 /// area, divided by a component subsampling (`XRsiz`, `YRsiz`) that every component shares, the
 /// size the decoder allocates each channel and component tile at. Components sampled differently
 /// leave the area undivided.
+///
+/// Craft patch: an image with a tile whose coefficients take more bytes than one allocation can
+/// hold is refused too ([`coefficients_fit`]).
 pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_pixels: u64) -> Option<FilterResult<'static>> {
+    decode_within(data, params, limit, max_pixels, isize::MAX as u64)
+}
+
+/// [`decode`], where `max_allocation` is the most bytes the decoder's coefficient buffer may take.
+fn decode_within(data: &[u8], params: &ImageDecodeParams, limit: usize, max_pixels: u64, max_allocation: u64) -> Option<FilterResult<'static>> {
     use crate::object::stream::ImageColorSpace;
 
     let settings = DecodeSettings {
@@ -132,6 +140,12 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_
             return None;
         }
     }
+    // Craft patch: the decoder keeps the coefficients of all components of a tile, at full
+    // resolution, in one `Vec<f32>` that it allocates infallibly. With 32-bit pointers three
+    // components of 2^28 pixels are more than a `Vec` can hold.
+    if !coefficients_fit(source, max_allocation / size_of::<f32>() as u64)? {
+        return None;
+    }
     #[cfg(all(test, feature = "std"))]
     DECODES.set(DECODES.get() + 1);
     let mut bitmap = Vec::new();
@@ -195,21 +209,132 @@ fn has_palette(data: &[u8]) -> bool {
         .is_some_and(|header| boxes(header).any(|(kind, _, _)| kind == *b"pclr"))
 }
 
+/// Craft patch: the codestream of raw codestream or JP2 file `data`, from its SOC and SIZ markers.
+/// In a JP2 file it is the contents of the `jp2c` box (ISO 15444-1 I.5.4), the last one when there
+/// are several, as in the decoder. `None` when it can't be read.
+fn codestream(data: &[u8]) -> Option<&[u8]> {
+    const SOC_SIZ: [u8; 4] = [0xff, 0x4f, 0xff, 0x51];
+    if data.starts_with(&SOC_SIZ) {
+        return Some(data);
+    }
+    let (_, start, end) = boxes(data).filter(|&(kind, _, _)| kind == *b"jp2c").last()?;
+    data.get(start..end).filter(|c| c.starts_with(&SOC_SIZ))
+}
+
+/// The four-byte integer at `at` in `data`.
+fn read_u32(data: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(data.get(at..at.checked_add(4)?)?.try_into().ok()?))
+}
+
 /// PdfCraft patch (review on #3884): the offset of the image area on the reference grid
 /// (`XOsiz`, `YOsiz`) in the SIZ marker segment (ISO 15444-1 A.5.1) of raw codestream or JP2 file
-/// `data`, whose codestream is the contents of its `jp2c` box (I.5.4). `None` when it can't be read.
+/// `data`. `None` when it can't be read.
 fn image_area_offset(data: &[u8]) -> Option<(u32, u32)> {
-    const SOC_SIZ: [u8; 4] = [0xff, 0x4f, 0xff, 0x51];
-    let codestream = if data.starts_with(&SOC_SIZ) {
-        data
-    } else {
-        let (_, start, end) = boxes(data).find(|&(kind, _, _)| kind == *b"jp2c")?;
-        data.get(start..end).filter(|c| c.starts_with(&SOC_SIZ))?
-    };
+    let codestream = codestream(data)?;
     // After SOC and SIZ: Lsiz (2), Rsiz (2), Xsiz (4), Ysiz (4), XOsiz (4), YOsiz (4).
-    let read = |at: usize| Some(u32::from_be_bytes(codestream.get(at..at + 4)?.try_into().ok()?));
-    Some((read(16)?, read(20)?))
+    Some((read_u32(codestream, 16)?, read_u32(codestream, 20)?))
 }
+
+/// Craft patch: whether the decoder's buffer for the coefficients of a tile stays within
+/// `max_samples` for every tile of raw codestream or JP2 file `data`, from its SIZ marker segment
+/// (ISO 15444-1 A.5.1 and B.3). A tile has the samples of all components at full resolution. `None`
+/// when the segment can't be read, or when a tile ends past the 32-bit reference grid (see
+/// [`TileAxis::read`]).
+///
+/// The decoder allocates a `Vec` of the first tile's size and resizes it for each later tile. A
+/// `Vec` that has to grow takes twice its capacity when that is more than it needs.
+/// This check omits the minimum capacity of four samples when a `Vec` grows.
+fn coefficients_fit(data: &[u8], max_samples: u64) -> Option<bool> {
+    let codestream = codestream(data)?;
+    let (x, y) = (TileAxis::read(codestream, 0)?, TileAxis::read(codestream, 4)?);
+    // Csiz (2), then Ssiz (1), XRsiz (1) and YRsiz (1) for each component.
+    let count = u16::from_be_bytes(codestream.get(40..42)?.try_into().ok()?);
+    let components = codestream.get(42..42 + 3 * usize::from(count))?;
+    let samples = |count: &dyn Fn(u32, u32) -> u64| {
+        components.chunks_exact(3).try_fold(0u64, |total, component| {
+            let &[_, x_step, y_step] = component else { return None };
+            if x_step == 0 || y_step == 0 {
+                return None;
+            }
+            total.checked_add(count(x_step.into(), y_step.into()))
+        })
+    };
+    // Growing never takes twice the largest tile, so the tiles are walked only when that is over.
+    let (width, height) = (x.longest(), y.longest());
+    let largest = samples(&|x_step, y_step| u64::from(width.div_ceil(x_step)) * u64::from(height.div_ceil(y_step)))?;
+    if largest <= max_samples / 2 {
+        return Some(true);
+    }
+    let (mut length, mut capacity) = (0, 0u64);
+    for (y0, y1) in y.tiles() {
+        for (x0, x1) in x.tiles() {
+            let needed = samples(&|x_step, y_step| {
+                u64::from(x1.div_ceil(x_step) - x0.div_ceil(x_step)) * u64::from(y1.div_ceil(y_step) - y0.div_ceil(y_step))
+            })?;
+            if length == 0 {
+                capacity = needed;
+            } else if needed > capacity {
+                capacity = needed.max(capacity.checked_mul(2)?);
+            }
+            if capacity > max_samples {
+                return Some(false);
+            }
+            length = needed;
+        }
+    }
+    Some(true)
+}
+
+/// Craft patch: the tiles along one axis of the reference grid.
+struct TileAxis {
+    /// Where the image area starts and ends.
+    image: (u32, u32),
+    /// Where the first tile starts, before the image area cuts it.
+    start: u32,
+    /// The length of a tile.
+    tile: u32,
+    /// The number of tiles.
+    count: u32,
+}
+
+impl TileAxis {
+    /// The tiles along the axis whose fields start `offset` bytes after Xsiz in the SIZ marker
+    /// segment of `codestream`: 0 for x, 4 for y.
+    ///
+    /// `None` when the last tile, before the image area cuts it, ends past `u32::MAX`: the decoder
+    /// computes that end in 32 bits, and one that wraps makes a tile of billions of samples from a
+    /// small image.
+    fn read(codestream: &[u8], offset: usize) -> Option<Self> {
+        // Xsiz (4), Ysiz (4), XOsiz (4), YOsiz (4), XTsiz (4), YTsiz (4), XTOsiz (4), YTOsiz (4).
+        let field = |index: usize| read_u32(codestream, 8 + 8 * index + offset);
+        let (image_end, image_start, tile, tile_start) = (field(0)?, field(1)?, field(2)?, field(3)?);
+        if tile == 0 {
+            return None;
+        }
+        let count = image_end.checked_sub(tile_start)?.div_ceil(tile);
+        tile_start.checked_add(count.checked_mul(tile)?)?;
+        // The first tile holds the start of the image area (B-3 and B-4).
+        if image_start >= image_end || image_start < tile_start || image_start - tile_start >= tile {
+            return None;
+        }
+        Some(Self { image: (image_start, image_end), start: tile_start, tile, count })
+    }
+
+    /// Where each tile starts and ends inside the image area.
+    fn tiles(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        (0..self.count).map(|index| {
+            let start = self.start + index * self.tile;
+            (start.max(self.image.0), (start + self.tile).min(self.image.1))
+        })
+    }
+
+    /// The length of the longest tile inside the image area: the first or the second one, because
+    /// only the first and the last are cut.
+    fn longest(&self) -> u32 {
+        self.tiles().take(2).map(|(start, end)| end - start).max().unwrap_or(0)
+    }
+}
+
 /// The enumerated colour spaces (`EnumCS`, ISO 15444-1 I.5.3.3 and 15444-2 M.11.7.2) the decoder
 /// handles: CMYK, CIELab, sRGB, greyscale, sYCC, e-sRGB and ROMM-RGB.
 const DECODED_ENUMERATED: [u32; 7] = [12, 14, 16, 17, 18, 20, 21];
@@ -272,7 +397,9 @@ fn boxes(data: &[u8]) -> impl Iterator<Item = ([u8; 4], usize, usize)> + '_ {
             // An 8-byte length follows the type.
             1 => {
                 let large = u64::from_be_bytes(data.get(at + 8..at.checked_add(16)?)?.try_into().ok()?);
-                (16, usize::try_from(large).ok()?)
+                // Craft patch: cut to `usize` as the decoder does, so with 32-bit pointers both read
+                // the same boxes.
+                (16, (large.checked_sub(16)? as usize).checked_add(16)?)
             }
             n => (8, usize::try_from(n).ok()?),
         };
@@ -335,7 +462,7 @@ fn scale(
 
 #[cfg(test)]
 mod tests {
-    use super::{MIN_LIMIT, decode, image_area_offset, repacked_len, scale, without_refused_enumerated_colour};
+    use super::{MIN_LIMIT, coefficients_fit, decode, decode_within, image_area_offset, repacked_len, scale, without_refused_enumerated_colour};
     use crate::bit_reader::{BitReader, bit_mask};
     use crate::object::stream::{ImageColorSpace, ImageDecodeParams};
     use alloc::vec::Vec;
@@ -594,19 +721,155 @@ mod tests {
     /// (`x`, `y`): one tile from the grid origin, one decomposition level, reversible wavelet,
     /// and an empty packet per resolution, so every sample is 128.
     fn one_level_codestream(x: u32, y: u32) -> Vec<u8> {
-        let mut out = alloc::vec![0xff, 0x4f, 0xff, 0x51, 0, 41, 0, 0]; // SOC, SIZ, Lsiz, Rsiz.
-        for value in [x + 4, y + 4, x, y, x + 4, y + 4, 0, 0] {
+        codestream_with([x + 4, y + 4, x, y, x + 4, y + 4, 0, 0], &[[1, 1]], 1)
+    }
+
+    /// An 8-bit codestream of `tiles` tiles with one decomposition level, reversible wavelet and an
+    /// empty packet per component and resolution. `grid` is Xsiz, Ysiz, XOsiz, YOsiz, XTsiz, YTsiz,
+    /// XTOsiz and YTOsiz; `steps` is the subsampling (XRsiz, YRsiz) of each component.
+    fn codestream_with(grid: [u32; 8], steps: &[[u8; 2]], tiles: u16) -> Vec<u8> {
+        let count = steps.len() as u8;
+        let mut out = alloc::vec![0xff, 0x4f, 0xff, 0x51, 0, 38 + 3 * count, 0, 0]; // SOC, SIZ, Lsiz, Rsiz.
+        for value in grid {
             out.extend_from_slice(&value.to_be_bytes());
         }
-        out.extend_from_slice(&[0, 1, 7, 1, 1]); // One component: eight bits, no subsampling.
+        out.extend_from_slice(&[0, count]);
+        for &[x_step, y_step] in steps {
+            out.extend_from_slice(&[7, x_step, y_step]);
+        }
         // COD: LRCP, one layer, no component transform, one decomposition level, 64x64
         // codeblocks, reversible wavelet. QCD: no quantization, four subbands.
         out.extend_from_slice(&[0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 1, 4, 4, 0, 1]);
         out.extend_from_slice(&[0xff, 0x5c, 0, 7, 0x40, 0x40, 0x48, 0x48, 0x50]);
-        // SOT for tile zero, one tile part of 16 bytes, SOD, two empty packets, EOC.
-        out.extend_from_slice(&[0xff, 0x90, 0, 10, 0, 0, 0, 0, 0, 16, 0, 1, 0xff, 0x93, 0, 0]);
-        out.extend_from_slice(&[0xff, 0xd9]);
+        let packets = 2 * count;
+        for tile in 0..tiles {
+            // SOT for the tile, one tile part, SOD, the empty packets.
+            out.extend_from_slice(&[0xff, 0x90, 0, 10]);
+            out.extend_from_slice(&tile.to_be_bytes());
+            out.extend_from_slice(&[0, 0, 0, 14 + packets, 0, 1, 0xff, 0x93]);
+            out.extend(core::iter::repeat_n(0, packets.into()));
+        }
+        out.extend_from_slice(&[0xff, 0xd9]); // EOC.
         out
+    }
+
+    /// Whether the coefficient buffer fits depends on the tiles at full resolution, regardless of
+    /// the decoded image size or the target resolution. An 8x8 image has 3 x 64 samples of 4 bytes
+    /// in one tile, and a quarter of them in each of four tiles.
+    #[test]
+    fn a_tile_larger_than_one_allocation_is_refused() {
+        let rgb = [[1, 1]; 3];
+        let one_tile = codestream_with([8, 8, 0, 0, 8, 8, 0, 0], &rgb, 1);
+        let four_tiles = codestream_with([8, 8, 0, 0, 4, 4, 0, 0], &rgb, 4);
+        let decoded = |image: &[u8], target_dimension, max_allocation| {
+            let params = ImageDecodeParams { target_dimension, ..ImageDecodeParams::default() };
+            decode_within(image, &params, usize::MAX, 1 << 28, max_allocation).map(|r| r.data.into_owned())
+        };
+        assert_eq!(decoded(&one_tile, None, 768), Some(alloc::vec![128; 192]));
+        assert_eq!(decoded(&one_tile, None, 767), None);
+        assert_eq!(decoded(&one_tile, Some((4, 4)), 768), Some(alloc::vec![128; 48]));
+        assert_eq!(decoded(&one_tile, Some((4, 4)), 767), None);
+        assert_eq!(decoded(&four_tiles, None, 192), Some(alloc::vec![128; 192]));
+        assert_eq!(decoded(&four_tiles, None, 191), None);
+    }
+
+    /// The image is within the pixel limit, but its 3 x 2^28 samples of 4 bytes exceed
+    /// `isize::MAX` bytes on 32-bit targets.
+    #[cfg(target_pointer_width = "32")]
+    #[test]
+    fn the_coefficients_of_a_large_image_are_refused_with_narrow_pointers() {
+        let image = codestream_with([16384, 16384, 0, 0, 16384, 16384, 0, 0], &[[1, 1]; 3], 1);
+        assert!(decode(&image, &ImageDecodeParams::default(), usize::MAX, 1 << 28).is_none());
+    }
+
+    /// The least limit in samples that the tiles of `data` fit, under 1000.
+    fn least_limit(data: &[u8]) -> Option<u64> {
+        (0..1000).find(|&limit| coefficients_fit(data, limit) == Some(true))
+    }
+
+    #[test]
+    fn the_largest_tile_is_measured_inside_the_image_area() {
+        let samples = |grid, steps: &[[u8; 2]]| least_limit(&codestream_with(grid, steps, 1));
+        // A tile size past the image, and components at half the size.
+        assert_eq!(samples([8, 8, 0, 0, 100, 100, 0, 0], &[[1, 1], [2, 2], [2, 2]]), Some(64 + 16 + 16));
+        // One tile from column 1 to 4: a component at half the size has only column 2.
+        assert_eq!(samples([4, 1, 1, 0, 4, 1, 0, 0], &[[2, 1]]), Some(1));
+        // The image area leaves 12 columns of the first tile and 4 of the second.
+        assert_eq!(samples([20, 1, 4, 0, 16, 1, 0, 0], &[[1, 1]]), Some(12));
+        // It leaves 4 and 14, along either axis.
+        assert_eq!(samples([30, 1, 12, 0, 16, 1, 0, 0], &[[1, 1]]), Some(14));
+        assert_eq!(samples([1, 30, 0, 12, 1, 16, 0, 0], &[[1, 1]]), Some(14));
+        // Tiles of three columns from column 1 at half the size: one sample, then two.
+        assert_eq!(samples([7, 1, 1, 0, 3, 1, 1, 0], &[[2, 1]]), Some(2));
+    }
+
+    /// Resizing a `Vec` for a larger tile doubles its capacity when that is more than the tile needs.
+    #[test]
+    fn a_buffer_that_grows_for_a_later_tile_is_counted_at_its_new_capacity() {
+        let samples = |grid, steps: &[[u8; 2]]| least_limit(&codestream_with(grid, steps, 1));
+        // The tiles have 10 and 14 samples, along either axis.
+        assert_eq!(samples([30, 1, 6, 0, 16, 1, 0, 0], &[[1, 1]]), Some(2 * 10));
+        assert_eq!(samples([1, 30, 0, 6, 1, 16, 0, 0], &[[1, 1]]), Some(2 * 10));
+        // They have 10, 0, 14 and 0 samples. The decoder allocates again after an empty tile.
+        assert_eq!(samples([2, 30, 0, 6, 1, 16, 0, 0], &[[2, 1]]), Some(14));
+        // The two-by-two grid has 4, 10, 6 and 15 samples row by row.
+        // Taken column by column, the result would be 16.
+        assert_eq!(samples([10, 6, 3, 1, 5, 3, 0, 0], &[[1, 1]]), Some(20));
+    }
+
+    #[test]
+    fn a_tile_size_that_cannot_be_read_is_not_measured() {
+        let measured = |grid, steps: &[[u8; 2]]| coefficients_fit(&codestream_with(grid, steps, 1), u64::MAX);
+        assert_eq!(measured([8, 8, 0, 0, 8, 8, 0, 0], &[[1, 1]]), Some(true));
+        assert_eq!(measured([8, 8, 0, 0, 0, 8, 0, 0], &[[1, 1]]), None, "no tile width");
+        assert_eq!(measured([8, 8, 0, 0, 8, 8, 0, 0], &[[1, 0]]), None, "no subsampling step");
+        assert_eq!(measured([8, 8, 8, 0, 8, 8, 0, 0], &[[1, 1]]), None, "an empty image area");
+        assert_eq!(measured([8, 8, 4, 0, 4, 8, 0, 0], &[[1, 1]]), None, "a first tile outside the image area");
+        assert_eq!(measured([8, 8, 0, 0, 8, 8, 1, 0], &[[1, 1]]), None, "a first tile after the image area starts");
+        let whole = codestream_with([8, 8, 0, 0, 8, 8, 0, 0], &[[1, 1]; 3], 1);
+        assert_eq!(coefficients_fit(whole.get(..51).unwrap(), u64::MAX), Some(true));
+        assert_eq!(coefficients_fit(whole.get(..50).unwrap(), u64::MAX), None, "a segment cut in its last component");
+    }
+
+    /// The decoder adds up a tile's end in 32 bits. The second tile of this 15x4 image ends past
+    /// them, and the wrapped end gave it a width of billions of samples.
+    #[test]
+    fn a_tile_that_ends_past_the_reference_grid_is_refused() {
+        let grid = |tile| [u32::MAX, 4, u32::MAX - 15, 0, tile, 4, 1 << 31, 0];
+        let wrapping = codestream_with(grid(0x7fff_fff8), &[[1, 1]], 2);
+        assert!(decode(&wrapping, &ImageDecodeParams::default(), usize::MAX, 1 << 28).is_none());
+        let within = codestream_with(grid(0x7fff_ffff), &[[1, 1]], 1);
+        assert_eq!(least_limit(&within), Some(15 * 4));
+    }
+
+    /// The decoder reads the last codestream of a JP2 file, so the offset of its image area, not
+    /// that of the first one, decides whether the size hint is dropped.
+    #[test]
+    fn the_last_codestream_of_a_jp2_file_is_the_one_checked() {
+        let mut image = jp2_with_size(4, 4, 1);
+        let last = codestream_with([15, 4, 7, 0, 15, 4, 0, 0], &[[1, 1]], 1);
+        image.extend_from_slice(&(8 + last.len() as u32).to_be_bytes());
+        image.extend_from_slice(b"jp2c");
+        image.extend_from_slice(&last);
+        assert_eq!(image_area_offset(&image), Some((7, 0)));
+        assert_eq!(least_limit(&image), Some(8 * 4));
+        let params = ImageDecodeParams { target_dimension: Some((2, 2)), ..ImageDecodeParams::default() };
+        let decoded = decode(&image, &params, usize::MAX, 1 << 28).unwrap().image_data.unwrap();
+        assert_eq!((decoded.width, decoded.height), (8, 4));
+    }
+
+    #[cfg(target_pointer_width = "32")]
+    #[test]
+    fn an_extended_box_length_is_cut_as_in_the_decoder() {
+        let mut image = jp2_with_size(4, 4, 1);
+        image.extend_from_slice(&1u32.to_be_bytes());
+        image.extend_from_slice(b"free");
+        image.extend_from_slice(&((1u64 << 32) + 16).to_be_bytes());
+        let last = codestream_with([15, 4, 7, 0, 15, 4, 0, 0], &[[1, 1]], 1);
+        image.extend_from_slice(&(8 + last.len() as u32).to_be_bytes());
+        image.extend_from_slice(b"jp2c");
+        image.extend_from_slice(&last);
+        assert_eq!(image_area_offset(&image), Some((7, 0)));
     }
 
     #[test]
@@ -695,16 +958,16 @@ mod tests {
     /// is refused before the decoder makes its full-resolution, infallible allocation (tens of
     /// gigabytes from a tiny file, which aborts the process), with or without a small target
     /// resolution, since a target shrinks the reported size but not the per-tile buffers: with
-    /// four decomposition levels a 1 x 1 target reports 4096 x 4096, under the cap. The same
-    /// builder at 1 x 1 decodes, so the `None` at 65536 x 65536 (2^32 pixels) is the cap and not
-    /// a parse error.
+    /// four decomposition levels a 1 x 1 target reports 1250 x 1250, under the cap. The full
+    /// 20000 x 20000 image (4 x 10^8 pixels) fits the decoder's header limit of 60000 pixels per
+    /// side, so the pixel cap causes `None` in both cases.
     #[test]
     fn a_codestream_over_the_pixel_cap_is_refused() {
         let params = ImageDecodeParams { width: 1, height: 1, ..ImageDecodeParams::default() };
         assert!(decode(&jp2_with_size(1, 1, 0), &params, usize::MAX, 1 << 28).is_some());
-        assert!(decode(&jp2_with_size(65536, 65536, 0), &params, usize::MAX, 1 << 28).is_none());
+        assert!(decode(&jp2_with_size(20000, 20000, 0), &params, usize::MAX, 1 << 28).is_none());
         let small_target = ImageDecodeParams { target_dimension: Some((1, 1)), ..params };
-        assert!(decode(&jp2_with_size(65536, 65536, 4), &small_target, usize::MAX, 1 << 28).is_none());
+        assert!(decode(&jp2_with_size(20000, 20000, 4), &small_target, usize::MAX, 1 << 28).is_none());
     }
 
     /// An image whose dictionary has no `/ColorSpace` or `/BitsPerComponent` is held to the
