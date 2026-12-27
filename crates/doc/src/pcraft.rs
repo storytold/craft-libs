@@ -18,27 +18,33 @@ use crate::{Budget, Canvas, Error, Kind, Layer, Outline, Rendition, RenditionKin
 /// [`Zip::find`] checks its central-directory names. Otherwise the reader checks the local headers
 /// that `head` holds.
 pub(crate) fn sniff(head: &[u8]) -> bool {
-    sniff_checked(head, None).unwrap_or(false)
+    !matches!(open(head, None), Ok(None))
 }
 
-pub(crate) fn sniff_checked(head: &[u8], control: Option<&crate::cancel::Control<'_>>) -> Result<bool, Error> {
-    if !head.starts_with(b"PK\x03\x04") {
-        return Ok(false);
+/// The archive of the bundle `bytes`, or `None` when they are not a bundle, as [`sniff`] tells. A
+/// bundle recognized only by its local headers gives the error that opening its archive gave.
+pub(crate) fn open<'a>(bytes: &'a [u8], control: Option<&crate::cancel::Control<'_>>) -> Result<Option<Zip<'a>>, Error> {
+    if !bytes.starts_with(b"PK\x03\x04") {
+        return Ok(None);
     }
-    match Zip::open(head, control) {
-        Ok(zip) => Ok(zip.find(MANIFEST, control)?.is_some()),
+    match Zip::open(bytes, control) {
+        Ok(zip) => Ok(zip.find(MANIFEST, control)?.is_some().then_some(zip)),
         Err(Error::Cancelled) => Err(Error::Cancelled),
-        Err(_) => local_names_include(head, MANIFEST, control),
+        Err(e) => {
+            if local_names_include(bytes, MANIFEST, control)? {
+                Err(e)
+            } else {
+                Ok(None)
+            }
+        }
     }
 }
 
-/// The archive and its `manifest.json`.
-fn manifest<'a>(bytes: &'a [u8], budget: &mut Budget) -> Result<(Zip<'a>, Vec<u8>), Error> {
-    let zip = Zip::open(bytes, budget.control)?;
+/// The bytes of the archive's `manifest.json`.
+fn manifest(zip: &Zip, budget: &mut Budget) -> Result<Vec<u8>, Error> {
     let entry = zip.find(MANIFEST, budget.control)?.ok_or_else(|| malformed("the bundle has no manifest.json"))?;
     let max = budget.limits.max_json.min(budget.limits.max_entry);
-    let json = zip.read(entry, max, budget, MANIFEST)?;
-    Ok((zip, json))
+    zip.read(entry, max, budget, MANIFEST)
 }
 
 /// A `T` read only from a JSON object, as [`craft_pcraft_format::read_manifest`] reads the
@@ -159,15 +165,15 @@ fn read_with_items<D: DeserializeOwned>(json: &[u8], budget: &Budget, max_items:
     Ok(m)
 }
 
-pub(crate) fn info(bytes: &[u8], budget: &mut Budget) -> Result<(u32, Option<String>), Error> {
-    let (_, json) = manifest(bytes, budget)?;
+pub(crate) fn info(zip: &Zip, budget: &mut Budget) -> Result<(u32, Option<String>), Error> {
+    let json = manifest(zip, budget)?;
     stamp(&json, budget)
 }
 
 /// Extract declared previews, retaining whether the selected composite names the full member. A
 /// bundle of a newer version is read when its envelope still reads.
-pub(crate) fn renditions(bytes: &[u8], wanted: Option<RenditionKind>, budget: &mut Budget) -> Result<Vec<Rendition>, Error> {
-    let (zip, json) = manifest(bytes, budget)?;
+pub(crate) fn renditions(zip: &Zip, wanted: Option<RenditionKind>, budget: &mut Budget) -> Result<Vec<Rendition>, Error> {
+    let json = manifest(zip, budget)?;
     let m: Envelope<IgnoredAny> = read_with_items(&json, budget, format::MAX_MANIFEST_ITEMS, true)?;
     let composite_is_full = m.full_composite.is_some();
     let mut out = vec![];
@@ -230,8 +236,8 @@ fn layer(l: LayerM, budget: &Budget) -> Result<Layer, Error> {
     })
 }
 
-pub(crate) fn outline(bytes: &[u8], budget: &mut Budget) -> Result<Outline, Error> {
-    let (_, json) = manifest(bytes, budget)?;
+pub(crate) fn outline(zip: &Zip, budget: &mut Budget) -> Result<Outline, Error> {
+    let json = manifest(zip, budget)?;
     let d = read::<DocM>(&json, budget)?.document;
     document_outline(d, budget)
 }
@@ -244,25 +250,16 @@ fn document_outline(d: DocM, budget: &Budget) -> Result<Outline, Error> {
     })
 }
 
-/// The archive and a document head, with structural items checked before deserialization.
+/// The manifest's document read as `D`, checked as [`outline`] reads it.
 #[cfg(feature = "pcraft-pixels")]
-pub(crate) fn document_with_items<'a, D: DeserializeOwned>(bytes: &'a [u8], budget: &mut Budget) -> Result<(Zip<'a>, D), Error> {
-    let (zip, json) = manifest(bytes, budget)?;
-    let max_items = usize::try_from(budget.limits.max_items).unwrap_or(usize::MAX);
-    Ok((zip, read_with_items::<D>(&json, budget, max_items, false)?.document))
+pub(crate) fn document<D: DeserializeOwned>(zip: &Zip, budget: &mut Budget) -> Result<D, Error> {
+    let json = manifest(zip, budget)?;
+    Ok(read::<D>(&json, budget)?.document)
 }
 
-/// The archive and the manifest's document read as `D`, checked as [`outline`] reads it.
-#[cfg(feature = "pcraft-pixels")]
-pub(crate) fn document<'a, D: DeserializeOwned>(bytes: &'a [u8], budget: &mut Budget) -> Result<(Zip<'a>, D), Error> {
-    let (zip, json) = manifest(bytes, budget)?;
-    let document = read::<D>(&json, budget)?.document;
-    Ok((zip, document))
-}
-
-/// The caller's document head, with its structural item limit checked before deserialization.
-pub(crate) fn head<D: DeserializeOwned>(bytes: &[u8], budget: &mut Budget) -> Result<D, Error> {
-    let (_, json) = manifest(bytes, budget)?;
+/// The manifest's document read as `D`, with structural items checked before deserialization.
+pub(crate) fn document_with_items<D: DeserializeOwned>(zip: &Zip, budget: &mut Budget) -> Result<D, Error> {
+    let json = manifest(zip, budget)?;
     let max_items = usize::try_from(budget.limits.max_items).unwrap_or(usize::MAX);
     Ok(read_with_items::<D>(&json, budget, max_items, false)?.document)
 }

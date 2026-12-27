@@ -1,6 +1,8 @@
 //! Resources: style groups and styles, swatches, inks, stroke styles, colour groups, and the
 //! preference elements.
 
+use std::collections::BTreeSet;
+
 use craft_xml::{El, Local, Node};
 
 use super::{Values, tidy};
@@ -1776,7 +1778,7 @@ pub struct InkDefinition {
 }
 
 impl InkDefinition {
-    fn to_el(&self) -> El {
+    fn to_el(&self, print: bool) -> El {
         let mut el = El::new("Ink")
             .with_attr("Self", &self.self_id)
             .with_attr("Name", &self.name)
@@ -1784,7 +1786,7 @@ impl InkDefinition {
             .with_attr("ConvertToProcess", self.convert_to_process)
             .with_attr("Frequency", &self.frequency)
             .with_attr("NeutralDensity", &self.neutral_density)
-            .with_attr("PrintInk", "true")
+            .with_attr("PrintInk", print)
             .with_attr("TrapOrder", self.trap_order)
             .with_attr("InkType", &self.ink_type);
         if let Some(alias) = &self.alias {
@@ -1921,6 +1923,9 @@ pub struct GraphicPart {
     pub gradients: Vec<GradientDefinition>,
     pub color_groups: Vec<ColorGroupDefinition>,
     pub stroke_styles: Vec<StrokeDefinition>,
+    /// `Self` ids of the `inks` whose plates are not output, written with `PrintInk="false"`;
+    /// the others print.
+    pub non_printing_inks: BTreeSet<String>,
 }
 
 impl GraphicPart {
@@ -1930,7 +1935,7 @@ impl GraphicPart {
             root.push(color.to_el());
         }
         for ink in &self.inks {
-            root.push(ink.to_el());
+            root.push(ink.to_el(!self.non_printing_inks.contains(&ink.self_id)));
         }
         for tint in &self.tints {
             root.push(tint.to_el());

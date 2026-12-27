@@ -42,7 +42,7 @@ Consuming workspaces need a `hayro-cmap` patch entry beside the other Hayro entr
 
 `hayro-postscript` 0.1.0 is the crates.io package (upstream revision
 a2354aebaf86f5ab13e5fd6b6b0521306488bf9d), the PostScript token scanner `hayro-cmap` uses
-to parse the CMap streams PDFs embed. Two local patches. The scanner, which does not parse
+to parse the CMap streams PDFs embed. Three local patches. The scanner, which does not parse
 dictionaries yet, skips runs of `<<` and `>>` in a loop and returns the next object, instead
 of recursing once per delimiter, so a long run of `<` or `>` bytes no longer overflows the
 stack. Tests: `object::tests::long_open_dict_run_does_not_overflow`,
@@ -52,7 +52,11 @@ the low eight bits of its value, as ISO 32000-2 §7.3.4.2 asks ("high-order over
 ignored"), so `\737` decodes to `0xDF` instead of being dropped; code comments label it
 `Craft patch (octal overflow, craft-libs #2321)`. Tests:
 `string::tests::literal_octal_overflow_keeps_the_low_eight_bits` and
-`string::tests::literal_octal_short_escape_stops_at_a_non_octal_byte`. Its `SOURCE.json` records the
+`string::tests::literal_octal_short_escape_stops_at_a_non_octal_byte`. A `<~ ~>` string also ends
+at a `~` and `>` with white space between them, as when a line ends there; code comments label it
+`Craft patch (split ASCII85 end mark)`. Tests: `string::tests::ascii85_end_mark_split_by_whitespace`,
+`string::tests::ascii85_split_end_mark_leaves_the_next_object` and
+`string::tests::ascii85_without_a_whole_end_mark_is_an_error`. Its `SOURCE.json` records the
 registry hashes. Consuming workspaces need a `hayro-postscript` patch entry beside the other
 Hayro entries.
 
@@ -173,11 +177,38 @@ the last filter of an image of known size may produce (1 GiB by default), and
 `with_max_image_pixels` sets the most pixels an image or mask may have for the interpreter to
 decode it (2^28 by default, at most 2^32), before and after its codec decodes it. With 64-bit
 pointers a caller may raise either one; elsewhere a raise is clamped to the default.
-The CCITT, JBIG2 and JPEG 2000 decoders hold an image to the document's pixel limit.
+`with_decoded_image_raise` and `with_image_pixels_raise` let an image go past those two limits
+when its own stored data is long enough: its limit is the higher of the document's and `per_byte`
+bytes or pixels for each byte of that data, the latter at most `max`. A short stream that declares
+a huge size keeps the document's limit in a file of any length, and so does a stream without an
+`endstream` right after its `/Length` bytes (whitespace apart).
+`Stream::image_limits` gives the limits that apply to one image. Neither raise is set by default.
+An inline image has its document's limits without a raise, in page, form, pattern and Type 3
+content: the interpreter and `Page::operations` pass them to the content iterator with
+`set_decode_limits`, and the interpreter keeps limits a caller set on its iterator. An iterator
+made from bytes gives its images the default limits until limits are set.
+The `hayro` renderer skips an image of more than 2^28 pixels, whatever a caller sets.
+The CCITT, JBIG2 and JPEG 2000 decoders hold an image to its pixel limit.
 `image_size_ok` and `ccitt_size_ok` keep the 2^28 default. An 8-bit `DeviceRGB` image with the default or inverted `/Decode` and no transfer function keeps its decoded samples as its
 RGB data instead of copying them into a second buffer. Tests:
-`decode_limits_tests::image_limits_default_and_caller_figures` in hayro-syntax and
-`image_limits` in `crates/pdf/tests/interpretation.rs`.
+`decode_limits_tests::image_limits_default_and_caller_figures`,
+`decode_limits_tests::encoded_data_raises_the_image_limits_by_its_length`,
+`decode_limits_tests::a_long_file_does_not_raise_the_pixel_limit_of_a_short_image` and
+`decode_limits_tests::inline_images_have_the_limits_of_their_document` in
+hayro-syntax and `image_limits` in `crates/pdf/tests/interpretation.rs`.
+
+An image or mask that lacks samples because a filter stopped at a decode limit is reported as
+`InterpreterWarning::ContentTruncated` and is drawn from what was decoded (`Craft patch (cut
+images)` in code comments). `Stream::decoded_image_and_cut` says whether a limit left out data the
+stream holds: a stream that ends at the limit is not cut, and an image that has all of its samples
+is not reported. Neither is an image whose data was cut only after the end marker of a later
+filter's stream. When a limit cuts the input of a JPEG, JPEG 2000 or JBIG2 decoder, or a JBIG2
+image's globals, the image is always reported. An image that cannot be decoded from cut data is
+reported the same way, instead of as `ImageDecodeFailure`. The decoded-image cache reports a kept
+image's warnings again each time the image is drawn. Tests: the
+`only_a_limit_that_leaves_*_out_cuts` tests of the filters and
+`a_cut_before_the_last_filter_is_told` in hayro-syntax, and `image_limits` in
+`crates/pdf/tests/interpretation.rs`.
 
 Compatibility patches follow the resource scopes and text-showing order in
 [Hayro 0.8.0, revision ea9c81dc70cde40c64205986fdcfcd481fe934d8](https://github.com/LaurenzV/hayro/tree/ea9c81dc70cde40c64205986fdcfcd481fe934d8),
@@ -372,6 +403,14 @@ resource that is a device space reports the default substituted for it too
 (`named_color_space_and_default` in hayro-interpret `interpret/mod.rs`). Tests:
 `crates/pdf/tests/image_default_spaces.rs`.
 
+Alpha is shape, marked `Craft patch (alpha is shape)` in hayro-interpret `types.rs`,
+`x_object.rs`, `context.rs`, `pattern.rs` and `interpret/state.rs`: `RasterImage::alpha_is_shape`
+returns the alpha source parameter (`AIS` of a graphics state parameter dictionary, ISO 32000-2
+§11.6.4.3) of one draw of an image. When it is `true`, the image's soft mask is a shape rather than
+an opacity. The cell of a tiling pattern starts with the value at the start of the content that set
+the pattern (§8.7.3.1). The renderers here do not read it. Tests:
+`crates/pdf/tests/image_alpha_is_shape.rs`.
+
 A rendering speedup from the [PdfCraft revision 0b670caf4a090e9d83a7f41a84b4cb2144a2d33e ledger](https://github.com/storytold/pdfcraft/blob/0b670caf4a090e9d83a7f41a84b4cb2144a2d33e/vendor/README.md),
 hayro-interpret (35) with hayro (19), PdfCraft #3296, marked `PdfCraft patch (#3296)` because
 the plate-mode code uses (35) for #2770's own numbers. `EncodedShadingPattern::extent` is the
@@ -494,11 +533,26 @@ comments label them `Craft patch (flatten)`.
 | hayro-interpret `types.rs`, `x_object.rs` | `RasterImage::with_inks`: an image's samples in its own space's inks (`InkImage`), `/Decode` and `/Matte` applied, transfer functions left out, with its alpha at the alpha's own size |
 | hayro-interpret `interpret/mod.rs` | The `sh` operator drops the shading's `/Background`, which only a shading pattern paints (ISO 32000-2 §8.7.4.5.1) |
 
+Optional content of XObjects, marked `Craft patch (XObject groups)` in hayro-interpret `device.rs`
+and `x_object.rs`: `Device::begin_xobject_optional_content` and `end_xobject_optional_content` are
+called round a form, image XObject or inline image that is drawn and has an `/OC` entry of its own
+(ISO 32000-2 §8.11.3.3), with its dictionary. Both default to no-ops. Tests:
+`marked_content_tests::an_xobject_with_a_group_of_its_own_reaches_the_device` and
+`a_form_ends_after_its_clip_and_group`.
+
 Marked content language, marked `Craft patch (language)` in hayro-interpret `device.rs` and
 `interpret/mod.rs`: `Device::language` receives the `/Lang` text string of a `BDC` sequence's
 property list (ISO 32000-2 §14.9.2), inline or named in the resources' `/Properties`, right after
 `begin_marked_content` and `actual_text`. It defaults to a no-op. Test:
 `marked_content_tests::a_sequences_language_reaches_the_device`.
+
+Text operators, marked `Craft patch (text operators)` in hayro-interpret `context.rs`, `device.rs`,
+`interpret/{mod,state,text}.rs`, `font/{mod,type3}.rs` and `pattern.rs`: `Device::begin_text_object`
+and `end_text_object` are called at `BT` and `ET` (a text object without an `ET` ends at the next
+`BT` or with its content stream), and `begin_text_show` and `end_text_show` round
+the glyphs of each `Tj`, `TJ`, `'` and `"`. `TextShow` holds the operator's text knockout (`TK` of a
+graphics state parameter dictionary, ISO 32000-2 §9.3.8) and the constant alpha that it fills with
+and that it strokes with, if it does. All four default to no-ops. Tests: `text_operator_tests`.
 
 Repair scan, ported from PdfCraft [4a0b1dd1](https://github.com/storytold/pdfcraft/commit/4a0b1dd15)
 (hayro-syntax patch 34, `xref.rs`, #5580): in a table rebuilt by scanning the file, an object whose
@@ -655,3 +709,7 @@ Ported from approved PdfCraft head `8b1d5f96a8f293e7280169b2d57fbbc8d93c7e41` (M
 The interpreter expands complete, unmasked one-bit DeviceGray rows directly to grayscale samples for the default or inverted Decode array. It avoids the intermediate component and RGB buffers. Images with masks, transfer functions, other Decode arrays or incomplete samples keep their existing decoding path. A synthetic PDF regression in `crates/pdf/tests/interpretation.rs` exercises the actual interpreter and checks row padding, inversion and the existing masked and truncated cases.
 
 If the grayscale buffer cannot be reserved, the interpreter reports an image decoding failure and permits a later request to retry. Vendor unit tests exercise the warning and the successful retry followed by a cache hit using a deterministic reservation failure.
+
+## Images the renderer leaves out
+
+A craft-libs patch, labeled `Craft patch (skipped images)` in code comments. `hayro`'s renderer draws images of at most 2^28 pixels (`MAX_IMAGE_PIXELS`), whatever `DecodeLimits` allows, and its pixmaps hold at most 65,535 pixels a side. An image past the pixel limit, one that does not fit a pixmap at the size it is drawn, or one whose buffers can't be allocated is left out and reported as `InterpreterWarning::ImageDecodeFailure`; before, it was only logged. `Renderer` holds the page's `warning_sink` and passes it to the renderers of alpha masks, soft masks, tiling cells and ink passes. A stencil's color buffer and the staging image of an alpha mask are allocated only when the stencil or mask passes the limits at the size it is drawn (`raster_plan`). An image that is skipped before it is decoded, because it lies off the canvas or is collapsed to no area, is not reported. The collapse test (`is_flat`) allows for the rounding of dividing the image's matrix by the image's size. The off-canvas test has a margin of a few pixels, so an image just outside the canvas can be reported, as one that fails to decode there already was. Tests: the `skipped_image_tests` modules in `hayro/src/lib.rs` and `hayro/src/renderer.rs`.

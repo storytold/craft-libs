@@ -447,6 +447,42 @@ fn a_panel_scope_hold_binding_runs_only_while_the_keyboard_is_inside_its_contain
     assert_eq!(ran(fired_in_panel(false, false, true)), 0, "in the plain container beside it the hold runs nothing");
 }
 
+/// Production 62d34a3 (LoopCraft `a_saved_tab_binding_cannot_edit_clips_on_leaving_the_playlist`): a panel-scope def
+/// bound to Tab or Shift+Tab never fires, even with the keyboard inside its container: the key moves the focus out of
+/// the panel instead, so a saved binding of it cannot edit on the way out.
+#[trial]
+fn a_panel_scope_def_bound_to_tab_never_fires_and_tab_leaves_the_panel() {
+    for (chord, modifiers) in [("Tab", Modifiers::NONE), ("Shift+Tab", Modifiers::SHIFT)] {
+        let scope = PANEL.scope().expect("the trial's scope name is valid");
+        let binding = Binding::parse(chord).expect("the trial's chord parses");
+        let catalog = AppCatalog::new(vec![CommandDef::new(PANEL_COMMAND, "Panel command", scope).with_default(binding)], 1)
+            .expect("a panel-scope def is taken");
+        let (scoped, plain) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+        let mut show = |ui: &mut Ui| {
+            Scoped { common: Common::new(), props: ContainerProps::new().command_scope(PANEL) }.id_salt("scoped").show(ui, |ui, _| {
+                Probe::new(&scoped).id_salt("in scope").size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+            });
+            Scoped { common: Common::new(), props: ContainerProps::new() }.id_salt("plain").show(ui, |ui, _| {
+                Probe::new(&plain).id_salt("beside").size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+            });
+        };
+        let mut frames = Frames::new();
+        frames.commands(CommandInput::new().catalog(catalog));
+        frames.idle(4, &mut show);
+        let inside = scoped.borrow().id.expect("the probe showed");
+        request(&frames.ctx, FocusTarget::Id(inside));
+        frames.idle(2, &mut show);
+        assert_eq!(frames.ctx.memory(|memory| memory.focused()), Some(inside), "the probe in the panel has the focus");
+        take_output(&frames.ctx);
+        frames.frame(vec![key_press(Key::Tab, modifiers)], &mut show);
+        frames.frame(vec![key_release(Key::Tab, modifiers)], &mut show);
+        frames.idle(1, &mut show);
+        let fired: Vec<String> = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
+        assert!(!fired.iter().any(|id| id == PANEL_COMMAND), "{chord} fires no panel command: {fired:?}");
+        assert_ne!(frames.ctx.memory(|memory| memory.focused()), Some(inside), "{chord} moves the focus out of the panel");
+    }
+}
+
 /// sh.C9: an app catalog's def in a panel scope fires only while the keyboard is inside a container of that scope,
 /// reaches the app as a press, and follows the app's state of it; a def in a linked set's held or typing scope is
 /// refused.

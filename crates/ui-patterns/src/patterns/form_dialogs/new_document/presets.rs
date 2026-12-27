@@ -274,8 +274,10 @@ pub struct DocumentPreset {
     pub pixels_per_inch: f64,
     /// Picking the card turns Artboards on (Photoshop's Web and Mobile presets).
     pub artboard: bool,
-    /// A print preset sized in pixels (a pixel grid): it shows and applies its pixels, at the app's print resolution.
+    /// A print preset sized in pixels (a pixel grid): it shows and applies its pixels, not a page size in inches.
     pub pixel_sized: bool,
+    /// The preset keeps its own resolution and size, whatever the app's print and screen resolutions are.
+    pub listed_resolution: bool,
     /// The paper, `[width, height]` in inches, that the pixels are rounded from; see
     /// [`millimetres`](Self::millimetres).
     pub paper: Option<[f64; 2]>,
@@ -284,7 +286,7 @@ pub struct DocumentPreset {
 impl DocumentPreset {
     /// The card `id`, named `name` in English, for a page of `width` x `height` pixels at `pixels_per_inch`.
     pub const fn new(id: &'static str, name: &'static str, width: u32, height: u32, pixels_per_inch: f64) -> Self {
-        Self { id, name, width, height, pixels_per_inch, artboard: false, pixel_sized: false, paper: None }
+        Self { id, name, width, height, pixels_per_inch, artboard: false, pixel_sized: false, listed_resolution: false, paper: None }
     }
 
     /// The card turns Artboards on when picked.
@@ -294,11 +296,18 @@ impl DocumentPreset {
         self
     }
 
-    /// The card keeps its pixels: it shows and applies them at the app's print resolution instead of keeping a page
-    /// size in inches.
+    /// The card keeps its pixels: it shows and applies them, also at another print resolution, instead of keeping a
+    /// page size in inches.
     #[must_use]
     pub const fn pixel_sized(mut self) -> Self {
         self.pixel_sized = true;
+        self
+    }
+
+    /// The card keeps its own resolution and size: the app's print and screen resolutions do not change it.
+    #[must_use]
+    pub const fn listed_resolution(mut self) -> Self {
+        self.listed_resolution = true;
         self
     }
 
@@ -311,7 +320,7 @@ impl DocumentPreset {
     }
 
     /// Whether the preset is for print (300 ppi and up): it takes the app's print resolution; screen presets take the
-    /// screen resolution.
+    /// screen resolution. A preset with a [`listed_resolution`](Self::listed_resolution) takes neither.
     pub fn is_print(&self) -> bool {
         self.pixels_per_inch >= 300.0
     }
@@ -333,11 +342,17 @@ impl DocumentPreset {
 
     /// The preset as settings: the unit (inches for print, pixels for screen and pixel-sized presets) and the
     /// resolution moved to the app's print or screen resolution, keeping a print preset's physical size and any other
-    /// preset's pixels.
+    /// preset's pixels. A preset with a [`listed_resolution`](Self::listed_resolution) keeps its resolution and size.
     pub fn options(&self, print_ppi: f64, screen_ppi: f64) -> DocumentOptions {
         let inches = self.in_inches();
         let paper = self.paper.filter(|_| inches);
-        let wanted = if self.is_print() { print_ppi } else { screen_ppi };
+        let wanted = if self.listed_resolution {
+            self.pixels_per_inch
+        } else if self.is_print() {
+            print_ppi
+        } else {
+            screen_ppi
+        };
         let (width, height, pixels_per_inch) = if !(wanted.is_finite() && wanted > 0.0) {
             (self.width, self.height, self.pixels_per_inch)
         } else if inches {
@@ -380,14 +395,16 @@ impl<P> PresetCategory<P> {
 
 impl PresetCategory<DocumentPreset> {
     /// PhotoCraft's categories in tab order: Photo, Print, Art & Illustration, Web, Mobile, Film & Video, with their
-    /// presets. Recent and Saved are not in this list: the dialog adds them first and last.
+    /// presets. Recent and Saved are not in this list: the dialog adds them first and last. The Photo and Print presets
+    /// take the app's print resolution and the Film & Video presets its screen resolution; the default size and the
+    /// Art & Illustration, Web and Mobile presets keep their own.
     pub fn standard() -> Vec<PresetCategory> {
         vec![
             PresetCategory::new(
                 "photo",
                 "Photo",
                 vec![
-                    DocumentPreset::new(DEFAULT_ID, "Default Size", 2100, 1500, 300.0),
+                    DocumentPreset::new(DEFAULT_ID, "Default Size", 2100, 1500, 300.0).listed_resolution(),
                     DocumentPreset::new("landscape-3x2", "Landscape, 3 x 2", 900, 600, 300.0),
                     DocumentPreset::new("landscape-6x4", "Landscape, 6 x 4", 1800, 1200, 300.0),
                     DocumentPreset::new("landscape-7x5", "Landscape, 7 x 5", 2100, 1500, 300.0),
@@ -422,34 +439,34 @@ impl PresetCategory<DocumentPreset> {
                 "art",
                 "Art & Illustration",
                 vec![
-                    DocumentPreset::new("grid-1000", "1000 pixel grid", 1000, 1000, 300.0).pixel_sized(),
-                    DocumentPreset::new("grid-2000", "2000 pixel grid", 2000, 2000, 300.0).pixel_sized(),
-                    DocumentPreset::new("poster", "Poster", 5400, 7200, 300.0),
-                    DocumentPreset::new("postcard", "Postcard", 1200, 1800, 300.0),
-                    DocumentPreset::new("video-1080p", "1080p", 1920, 1080, 72.0),
-                    DocumentPreset::new("video-720p", "720p", 1280, 720, 72.0),
+                    DocumentPreset::new("grid-1000", "1000 pixel grid", 1000, 1000, 300.0).pixel_sized().listed_resolution(),
+                    DocumentPreset::new("grid-2000", "2000 pixel grid", 2000, 2000, 300.0).pixel_sized().listed_resolution(),
+                    DocumentPreset::new("poster", "Poster", 5400, 7200, 300.0).listed_resolution(),
+                    DocumentPreset::new("postcard", "Postcard", 1200, 1800, 300.0).listed_resolution(),
+                    DocumentPreset::new("video-1080p", "1080p", 1920, 1080, 72.0).listed_resolution(),
+                    DocumentPreset::new("video-720p", "720p", 1280, 720, 72.0).listed_resolution(),
                 ],
             ),
             PresetCategory::new(
                 "web",
                 "Web",
                 vec![
-                    DocumentPreset::new("web-most-common", "Web Most Common", 1366, 768, 72.0).artboard(),
-                    DocumentPreset::new("web-minimum", "Web Minimum", 1024, 768, 72.0).artboard(),
-                    DocumentPreset::new("web-large", "Web Large", 1920, 1080, 72.0).artboard(),
-                    DocumentPreset::new("macbook-pro-16", "MacBook Pro 16\"", 3456, 2234, 72.0).artboard(),
-                    DocumentPreset::new("imac-24", "iMac 24\"", 4480, 2520, 72.0).artboard(),
+                    DocumentPreset::new("web-most-common", "Web Most Common", 1366, 768, 72.0).artboard().listed_resolution(),
+                    DocumentPreset::new("web-minimum", "Web Minimum", 1024, 768, 72.0).artboard().listed_resolution(),
+                    DocumentPreset::new("web-large", "Web Large", 1920, 1080, 72.0).artboard().listed_resolution(),
+                    DocumentPreset::new("macbook-pro-16", "MacBook Pro 16\"", 3456, 2234, 72.0).artboard().listed_resolution(),
+                    DocumentPreset::new("imac-24", "iMac 24\"", 4480, 2520, 72.0).artboard().listed_resolution(),
                 ],
             ),
             PresetCategory::new(
                 "mobile",
                 "Mobile",
                 vec![
-                    DocumentPreset::new("iphone-16", "iPhone 16", 1179, 2556, 72.0).artboard(),
-                    DocumentPreset::new("iphone-16-pro-max", "iPhone 16 Pro Max", 1320, 2868, 72.0).artboard(),
-                    DocumentPreset::new("ipad-pro-13", "iPad Pro 13\"", 2064, 2752, 72.0).artboard(),
-                    DocumentPreset::new("android-1080p", "Android 1080p", 1080, 1920, 72.0).artboard(),
-                    DocumentPreset::new("apple-watch-45", "Apple Watch 45mm", 396, 484, 72.0).artboard(),
+                    DocumentPreset::new("iphone-16", "iPhone 16", 1179, 2556, 72.0).artboard().listed_resolution(),
+                    DocumentPreset::new("iphone-16-pro-max", "iPhone 16 Pro Max", 1320, 2868, 72.0).artboard().listed_resolution(),
+                    DocumentPreset::new("ipad-pro-13", "iPad Pro 13\"", 2064, 2752, 72.0).artboard().listed_resolution(),
+                    DocumentPreset::new("android-1080p", "Android 1080p", 1080, 1920, 72.0).artboard().listed_resolution(),
+                    DocumentPreset::new("apple-watch-45", "Apple Watch 45mm", 396, 484, 72.0).artboard().listed_resolution(),
                 ],
             ),
             PresetCategory::new(
@@ -500,13 +517,14 @@ pub(crate) fn push_recent<S: DocumentSettings>(recent: &mut Vec<S>, settings: S,
 }
 
 /// The size line of a card or a saved preset: "1800 x 1200 px @ 300 ppi", or inches for a print preset
-/// ("6 x 4 in @ 300 ppi"), numbers in the user's format with at most two decimals.
+/// ("6 x 4 in @ 300 ppi"), the resolution in the settings' own unit, numbers in the user's format with at most two
+/// decimals.
 pub(crate) fn size_line(options: &DocumentOptions, words: &NewDocumentWords, units: &Units) -> String {
     let unit = if SIZE_UNITS.contains(&options.unit) { options.unit } else { UnitKind::Pixels };
     let mut linked = options.linked(units.points_per_inch());
     linked.set_unit(unit);
     let (width, height) = (units.number_ungrouped(linked.width(), 0..=2), units.number_ungrouped(linked.height(), 0..=2));
-    let resolution = units.show(UnitKind::PixelsPerInch, options.pixels_per_inch);
+    let resolution = units.show(linked.resolution_unit(), linked.resolution());
     words.size_line.fill(&[("width", &width), ("height", &height), ("unit", &units.symbol(unit)), ("resolution", &resolution)])
 }
 

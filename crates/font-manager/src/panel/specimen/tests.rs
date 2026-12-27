@@ -133,6 +133,125 @@ fn a_sample_whose_face_is_too_large_to_draw_says_its_preview_is_unavailable() {
     }
 }
 
+/// The filled rects a frame of `fixture` paints.
+fn blocks(fixture: &mut Fixture) -> usize {
+    fixture.frame_shapes().iter().filter(|shape| matches!(shape, Shape::Rect(rect) if rect.fill.a() > 0 && rect.rect.is_positive())).count()
+}
+
+/// Where the caller asks for it a block stands for a sample whose face isn't there yet, in the band the sample has.
+#[trial]
+fn a_waiting_sample_shows_a_block_where_asked() {
+    let waiting = |shows: bool| {
+        let height = Rc::new(Cell::new(0.0));
+        let seen = Rc::clone(&height);
+        let mut fixture = Fixture::new(move |ui| {
+            seen.set(FontSample::new("Sarabun: sample", SAMPLE, SampleFace::Missing, 24.0).shows_wait(shows).show(ui).rect.height());
+        });
+        fixture.settle();
+        (blocks(&mut fixture), height.get())
+    };
+    let ((plain, height), (block, same)) = (waiting(false), waiting(true));
+    assert_eq!(block, plain + 1);
+    assert_eq!(same, height, "the row keeps its height when the sample comes");
+}
+
+/// A sample set smaller to stay in its band is cut only where it does not fit at that size.
+#[trial]
+fn a_sample_shrunk_to_its_band_is_not_cut_for_its_full_size() {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let Some((face, _)) = faces(&catalog) else { return };
+    let cut = |points: f32, band: f32, room: f32| {
+        let (catalog, face) = (Arc::clone(&catalog), face.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let face = SampleFace::Face { catalog: &catalog, owner: Owner::Installed, face: &face };
+            FontSample::new("Sarabun: sample", SAMPLE, face, points).band(band).show(ui);
+        });
+        fixture.host(host()).room(egui::vec2(room, 200.0)).settle();
+        let cut = |shape: &Shape| matches!(shape, Shape::Text(text) if text.galley.job.text != SAMPLE || text.galley.elided);
+        let shapes = fixture.frame_shapes();
+        assert!(shapes.iter().any(|shape| matches!(shape, Shape::Text(_))), "the sample is drawn");
+        shapes.iter().any(cut)
+    };
+    let (points, band, room) = (48.0, 48.0, 150.0);
+    assert!(cut(points, points * 2.0, room), "at its full size it is wider than the room");
+    assert!(!cut(points, band, room), "at the size its band leaves it, it fits");
+}
+
+/// A sample that is cut keeps its size where only the part past the cut would leave the band.
+#[trial]
+fn a_cut_sample_keeps_its_size_for_the_part_that_shows() {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let Some((face, _)) = faces(&catalog) else { return };
+    let size = |sample: &'static str, room: f32| {
+        let (catalog, face) = (Arc::clone(&catalog), face.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let face = SampleFace::Face { catalog: &catalog, owner: Owner::Installed, face: &face };
+            FontSample::new("Sarabun: sample", sample, face, 40.0).band(48.0).show(ui);
+        });
+        fixture.host(host()).room(egui::vec2(room, 200.0)).settle();
+        let shapes = fixture.frame_shapes();
+        shapes.iter().find_map(|shape| match shape {
+            Shape::Text(text) => text.galley.job.sections.first().map(|section| section.format.font_id.size),
+            _ => None,
+        })
+    };
+    let plain = size("Hands Hands Hands Hands", 200.0);
+    assert!(plain.is_some(), "the sample is drawn");
+    // Marks stacked over a tall letter reach over the band.
+    assert!(size("Hands Hands Hands ปี่ปี่", 2000.0) < plain, "whole, the marks set the size");
+    assert_eq!(size("Hands Hands Hands ปี่ปี่", 200.0), plain);
+}
+
+/// A sample that is cut stays inside its band where each smaller size shows more of it that is taller.
+#[trial]
+fn a_cut_sample_stays_inside_its_band() {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let Some((face, _)) = faces(&catalog) else { return };
+    let mut sample = "n".repeat(20);
+    for taller in ["H", "É", "Ấ", "ป่", "ปิ่", "ปี่", "ปื่"] {
+        sample.push_str(&taller.repeat(3));
+    }
+    sample.push_str(&"n".repeat(40));
+    for room in (400..900).step_by(5) {
+        let (catalog, face, sample) = (Arc::clone(&catalog), face.clone(), sample.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let face = SampleFace::Face { catalog: &catalog, owner: Owner::Installed, face: &face };
+            FontSample::new("Sarabun: sample", sample.as_str(), face, 48.0).band(40.0).show(ui);
+        });
+        fixture.host(host()).room(egui::vec2(room as f32, 200.0)).settle();
+        let shapes = fixture.frame_shapes();
+        let inks = shapes.iter().filter_map(|shape| match shape {
+            Shape::Text(text) => Some(text.galley.mesh_bounds.translate(text.pos.to_vec2())),
+            _ => None,
+        });
+        let inks: Vec<Rect> = inks.collect();
+        assert!(!inks.is_empty() && inks.iter().all(|ink| ink.top() > -1.0 && ink.bottom() < 41.0), "{inks:?} in {room}");
+    }
+}
+
+/// A sample with a line break shows its first line, as large as that line alone.
+#[trial]
+fn a_sample_of_two_lines_shows_the_first_at_its_size() {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let Some((face, _)) = faces(&catalog) else { return };
+    let drawn = |sample: &'static str| {
+        let (catalog, face) = (Arc::clone(&catalog), face.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let face = SampleFace::Face { catalog: &catalog, owner: Owner::Installed, face: &face };
+            FontSample::new("Sarabun: sample", sample, face, 24.0).show(ui);
+        });
+        fixture.host(host()).room(egui::vec2(400.0, 200.0)).settle();
+        let shapes = fixture.frame_shapes();
+        shapes.iter().find_map(|shape| match shape {
+            Shape::Text(text) => text.galley.rows.first().map(|row| (text.galley.rows.len(), row.row.size.y)),
+            _ => None,
+        })
+    };
+    let one = drawn(SAMPLE);
+    assert!(one.is_some(), "the sample is drawn");
+    assert_eq!(drawn("Hamburg\nHamburg"), one);
+}
+
 #[trial]
 fn the_banner_announces_an_unavailable_preview_again_when_its_list_opens_again() {
     let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));

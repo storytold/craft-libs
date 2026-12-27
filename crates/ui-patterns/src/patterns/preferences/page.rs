@@ -4,6 +4,7 @@
 pub(crate) mod stories;
 
 use super::model::{PageArrangement, PageSpec, PreferencesModel};
+use super::results;
 use super::rows::{RowsOut, ShownRow, reset_button, show_row};
 use super::search::{self, Listed};
 use super::window::PreferencesState;
@@ -23,22 +24,24 @@ use crate::patterns::form_dialogs::SectionList;
 use crate::patterns::form_dialogs::section_list::section_body;
 use crate::popover::PopupList;
 use crate::primitives::IconSpec;
-use crate::runtime::access::announce_focus_entry;
+use crate::runtime::access::{announce_focus_entry, part_key};
 use crate::runtime::env::{Env, Label, Units};
 use crate::runtime::memory::Remember as _;
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::requests::ColorRequest;
 use crate::sections::{GroupBox, HeaderStrength, Section};
 use crate::style::{SurfaceKind, TypeRole};
+use crate::tabs::{DialogTabLook, Tab, TabStrip, TabWidth};
 use crate::text::TextField;
-use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Proposal, Selection, SizeHint};
+use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Proposal, Selection, SelectionChange, SizeHint};
 use craft_i18n::matcher::Matcher;
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
-/// How a [`PreferencesPage`] lays out the host's pages. Both keep the same search, rows, edits and Reset Section.
+/// How a [`PreferencesPage`] lays out the host's pages. Each keeps the same rows and edits; where the search
+/// field and Reset Section stand, if anywhere, is as each layout says.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PreferencesLayout {
@@ -58,6 +61,9 @@ pub enum PreferencesLayout {
     /// field: the window leads its footer with Help and Reset… (the shown page's Reset Section, keyed `<key>.reset`)
     /// and ends it with Cancel and OK, with no Apply: FilmCraft's preferences.
     ClassicFooter,
+    /// A tab strip of the pages with equal-width tabs, the shown page below in a sunken container; no search, page
+    /// list or Reset Section. A tab press sets the selected page and reports it in [`PreferencesPageOutput::page`].
+    Tabs,
 }
 
 impl PreferencesLayout {
@@ -73,7 +79,9 @@ impl PreferencesLayout {
 /// - **Pages and search.** The page lists the host's pages that match the search (the empty ones dimmed) and shows
 ///   the picked one, or the first listed when the search hides it. Up, Down and Enter in the search field go to the
 ///   page list. With [`PreferencesLayout::Classic`] a suggestion list opens under the field while it holds text: Up
-///   and Down move its highlight, and Enter or a click on a setting shows that setting's page and keeps the text. With [`PreferencesLayout::Cards`] every listed page shows as a card in one scrolling column instead,
+///   and Down move its highlight, and Enter or a click on a setting shows that setting's page and keeps the text. Its
+///   first row opens a panel of every match with its description; a pick there clears the text, shows the setting's
+///   page and highlights its row for about two seconds. With [`PreferencesLayout::Cards`] every listed page shows as a card in one scrolling column instead,
 ///   the search field shows how many settings match, and a picked page the column has not scrolled to is brought
 ///   into view once.
 /// - **Edits.** Each edit reaches [`PreferencesModel::set`] in the pass it lands in, and Reset Section reaches
@@ -151,6 +159,10 @@ struct BodyOut {
     custom_changed: bool,
     /// Escape reached the suggestion list.
     escaped: bool,
+    /// The pass time the body runs at.
+    now: f64,
+    /// The row to highlight.
+    mark: Option<results::Mark>,
 }
 
 /// What one run of the page's body did: the state it read and the state it leaves, and what the rows asked for.
@@ -211,9 +223,21 @@ impl<'a> PreferencesPage<'a> {
                 work.search.clear();
                 work.error = None;
                 work.suggestions = SuggestionMemory::default();
+                work.results = None;
+                // A pick the panel made before the window was hidden must not start its highlight in this session.
+                results::forget_session(cx, &mut work);
+            }
+            let now = results::expire(cx, &mut work);
+            if !matches!(layout, PreferencesLayout::Paged | PreferencesLayout::Classic | PreferencesLayout::ClassicFooter) {
+                // Only a page beside its list draws the highlight. A kept pick would start it once the layout changes.
+                work.located = None;
+            }
+            if layout != PreferencesLayout::Classic {
+                // Only the classic layout draws the results panel. A kept one would reopen once that layout returns.
+                work.results = None;
             }
             let folder = env.folder();
-            let mut out = BodyOut::default();
+            let mut out = BodyOut { now, ..BodyOut::default() };
             out.rows.describe = descriptions;
             let listed: Vec<String>;
             let responsive = spacious && layout == PreferencesLayout::Paged;
@@ -227,6 +251,7 @@ impl<'a> PreferencesPage<'a> {
                     let snap = show_body(ui, &mut *host, &mut work, &look, search_slot, &mut out, |host, work| {
                         snapshot(host, &Matcher::new(&folder, work.search.trim()), &work.selected, order, spacious)
                     });
+                    results::wake(cx, &work);
                     listed = snap.list.iter().map(|entry| entry.id.clone()).collect();
                     snap.shown.map(|page| page.id)
                 }
@@ -236,6 +261,15 @@ impl<'a> PreferencesPage<'a> {
                     listed = snap.shown.iter().map(|page| page.id.clone()).collect();
                     let shown = snap.shown.iter().find(|page| page.id == work.selected).or(snap.shown.first());
                     shown.map(|page| page.id.clone())
+                }
+                PreferencesLayout::Tabs => {
+                    // The tabs have no search field, so no suggestions: every page is listed, whatever search another
+                    // layout left.
+                    let everything = Matcher::new(&env.folder(), "");
+                    let snap = snapshot(&*host, &everything, &work.selected, None, false);
+                    show_tabs(ui, &mut *host, &snap, &mut work, &look, &mut out);
+                    listed = snap.list.iter().map(|entry| entry.id.clone()).collect();
+                    snap.shown.map(|page| page.id)
                 }
             };
             let description = if descriptions {
@@ -278,6 +312,8 @@ impl<'a> PreferencesPage<'a> {
 struct PageEntry {
     id: String,
     title: Label,
+    /// [`PageSpec::hint`](super::PageSpec::hint): the tab's or list row's tooltip.
+    hint: Option<Label>,
     /// Drawn before the title.
     icon: Option<IconId>,
     dimmed: bool,
@@ -313,7 +349,10 @@ struct Snapshot {
 impl Snapshot {
     fn row(&self, key: &str) -> ListRow<'static> {
         let entry = self.list.iter().find(|entry| entry.id == key);
-        let row = ListRow::new(entry.map_or_else(Label::default, |entry| entry.title.clone()));
+        let mut row = ListRow::new(entry.map_or_else(Label::default, |entry| entry.title.clone()));
+        if let Some(hint) = entry.and_then(|entry| entry.hint.clone()) {
+            row = row.tooltip(hint);
+        }
         let row = match entry.and_then(|entry| entry.icon.clone()) {
             Some(icon) => row.icon(IconSpec::svg(icon)),
             None => row,
@@ -327,7 +366,8 @@ impl Snapshot {
 struct CardsSnapshot {
     shown: Vec<ShownPage>,
     searching: bool,
-    /// The settings the search matched: rows whose text matches, and a listed page that has none counts itself.
+    /// The settings the search matched: rows whose text matches and a custom page's own settings that match; a listed
+    /// page that has none counts itself.
     matches: usize,
 }
 
@@ -348,6 +388,7 @@ fn snapshot<H: PreferencesModel + ?Sized>(host: &H, matcher: &Matcher, selected:
             PageEntry {
                 id: page.id.to_owned(),
                 title: Label::from(page.title.to_owned()),
+                hint: page.hint.map(|hint| Label::from(hint.to_owned())),
                 icon: icon.or_else(|| page.icon.clone()),
                 dimmed: l.dimmed,
             }
@@ -381,7 +422,9 @@ fn cards_snapshot<H: PreferencesModel + ?Sized>(host: &H, matcher: &Matcher) -> 
             let page = &pages[l.index];
             if searching {
                 let rows = page.groups.iter().flat_map(|g| &g.rows).filter(|r| r.visible && search::row_matches(matcher, r)).count();
-                matches += rows.max(usize::from(!page.has_content() || l.all_rows && rows == 0));
+                let own = page.own_settings().iter().filter(|setting| search::setting_matches(matcher, setting)).count();
+                let found = rows + own;
+                matches += found.max(usize::from(!page.has_content() || l.all_rows && found == 0));
             }
             shown_page(matcher, l, page)
         })
@@ -486,9 +529,11 @@ fn show_body<H: PreferencesModel + ?Sized>(
     };
     let field = (!in_column && look.layout != PreferencesLayout::ClassicFooter).then(|| search(ui, &mut state.search));
     let mut snap = build(&*host, state);
+    out.mark = results::mark(ui, out.now, &*host, state, snap.shown.as_ref().map(|page| page.id.as_str()), words);
     if let Some(field) = field.as_ref().filter(|_| classic) {
         state.suggestions.follow(&state.search);
         out.escaped |= show_suggestions(ui, field, suggestions_id, &snap, state, words);
+        results::show(ui, field, &*host, state, words);
     }
     let no_matches = |ui: &mut Ui| {
         Notice::new(Tone::Info, words.no_matches.clone()).layout(NoticeLayout::Centred).show(ui);
@@ -510,6 +555,7 @@ fn show_body<H: PreferencesModel + ?Sized>(
                     search(ui, &mut state.search);
                     if state.search != previous {
                         snap = build(&*host, state);
+                        out.mark = results::mark(ui, out.now, &*host, state, snap.shown.as_ref().map(|page| page.id.as_str()), words);
                     }
                 }
                 if let Some(page) = &snap.shown {
@@ -584,7 +630,7 @@ fn suggesting(state: &PreferencesState) -> bool {
 
 /// A row of the suggestion list.
 enum Offer {
-    /// The first row: the typed text, to see every result.
+    /// The first row: the typed text, to open the results panel.
     SeeAll,
     /// A setting, by its place in the snapshot's suggestions.
     Setting(usize),
@@ -619,7 +665,8 @@ impl ItemSource<usize> for Offers<'_> {}
 /// the list opens, then the offered settings, or a no-results row. The field keeps the key focus, so typing goes on
 /// there, and drives the list: Up and Down move the highlight, which is the list's selected option. Enter or a click on a setting closes
 /// the list and shows the setting's page with its page-list row selected, keeping the typed text, and announces the
-/// page. Enter on the see-all or the no-results row changes nothing. Tab or a press outside closes the list; Escape,
+/// page. Enter or a click on the see-all row closes the list and opens the results panel ([`results::show`]); on the
+/// no-results row it changes nothing. Tab or a press outside closes the list; Escape,
 /// which the list takes as the top layer, is reported (`true`), so the window cancels as Escape in the field does.
 fn show_suggestions(
     ui: &mut Ui,
@@ -657,7 +704,7 @@ fn show_suggestions(
     let shown = PopupList::new(name.clone(), Bind::bound(&mut open))
         .opened_by(field)
         .overlay(|mut overlay| {
-            // A row closes the list only when it picks a setting.
+            // The no-results row does not close the list.
             overlay.dismiss.on_activate = false;
             overlay.most_width(wide)
         })
@@ -676,7 +723,12 @@ fn show_suggestions(
             }
         });
     state.suggestions.highlight = highlight;
-    if let Some(Offer::Setting(at)) = picked.and_then(|at| offers.get(at))
+    let picked = picked.and_then(|at| offers.get(at));
+    if let Some(Offer::SeeAll) = picked {
+        state.results = Some(typed);
+        open = false;
+    }
+    if let Some(Offer::Setting(at)) = picked
         && let Some((offered, page)) = snap.suggestions.get(*at)
     {
         state.selected.clone_from(&offered.page);
@@ -690,15 +742,67 @@ fn show_suggestions(
     shown.output.closed == Some(CloseReason::Escape)
 }
 
+/// Shows the pages as a strip of equal-width tabs over the shown page in a sunken panel. A tab press, or a pick from
+/// the strip's overflow menu, sets `state.selected`; the rows' edits go to `out`. Each tab is keyed
+/// `<key>.tab.<page id>`.
+fn show_tabs<H: PreferencesModel + ?Sized>(
+    ui: &mut Ui,
+    host: &mut H,
+    snap: &Snapshot,
+    state: &mut PreferencesState,
+    look: &Look<'_>,
+    out: &mut BodyOut,
+) {
+    let Some(page) = &snap.shown else {
+        // With no search, only a host without pages lists none.
+        Notice::new(Tone::Info, look.words.empty_page.clone()).layout(NoticeLayout::Centred).show(ui);
+        return;
+    };
+    let source = Pages { entries: &snap.list, size: SizeHint::Auto };
+    let kind = Env::of(ui).get::<DialogTabLook>().kind();
+    let strip = TabStrip::new(look.words.pages_label.clone()).kind(kind).width(TabWidth::Fill).shown(page.id.clone()).show_items(
+        ui,
+        &source,
+        &mut |id: &String, _| {
+            let entry = snap.list.iter().find(|entry| entry.id == *id);
+            let mut tab = Tab::new(entry.map_or_else(Label::default, |entry| entry.title.clone()));
+            if let Some(hint) = entry.and_then(|entry| entry.hint.clone()) {
+                tab = tab.tooltip(hint);
+            }
+            match look.key {
+                Some(owner) => tab.automation_key(part_key(owner, &format!("tab.{id}"))),
+                None => tab,
+            }
+        },
+    );
+    for event in strip.response.events {
+        if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
+            && let Some(id) = keys.into_iter().last()
+        {
+            state.selected = id;
+        }
+    }
+    if let Some(id) = strip.picked {
+        state.selected = id;
+    }
+    Stack::new().fill_width().surface(SurfaceKind::Sunken).pad(Pad::Regular).label(page.title.clone()).show(ui, |ui, _| {
+        show_page(ui, host, page, false, look, out);
+    });
+}
+
 /// The page's title, groups, footnote and Reset Section.
 fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &ShownPage, searching: bool, look: &Look<'_>, out: &mut BodyOut) {
     let Look { words, units, layout, spacious, key, .. } = *look;
     let classic = layout.framed();
-    if !classic {
+    if out.mark.is_some() {
+        results::note_page_top(ui);
+    }
+    // A framed page list names the page beside it, and the shown tab names the page over it.
+    if !classic && layout != PreferencesLayout::Tabs {
         Text::new(page.title.clone()).role(if spacious { TypeRole::PageTitle } else { TypeRole::Title }).show(ui);
     }
     if page.custom {
-        Stack::new().show(ui, |ui, _| out.custom_changed |= host.custom_page(ui, &page.id));
+        Stack::new().show(ui, |ui, _| out.custom_changed |= results::mark_for_host(ui, out.mark.as_ref(), |ui| host.custom_page(ui, &page.id)));
     } else if page.groups.is_empty() && !searching {
         Notice::new(Tone::Info, words.empty_page.clone()).layout(NoticeLayout::Centred).show(ui);
     }
@@ -712,7 +816,9 @@ fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
                 let group = &page.groups[at];
                 let mut rows = |ui: &mut Ui| {
                     show_columns(ui, at, &group.rows, spacious, |ui, row| {
-                        show_row(ui, host, row, units, (PreferencesLayout::Paged, key), &mut out.rows)
+                        results::show_marked(ui, out.mark.as_ref(), &row.key, |ui| {
+                            show_row(ui, host, row, units, (PreferencesLayout::Paged, key), &mut out.rows);
+                        });
                     });
                 };
                 match &group.title {
@@ -734,9 +840,10 @@ fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
     if let Some(note) = &page.footnote {
         Text::new(note.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
     }
-    // ClassicFooter's window carries the page's reset in its footer.
+    // ClassicFooter's window carries the page's reset in its footer; the tabs offer none.
     if page.resettable
         && layout != PreferencesLayout::ClassicFooter
+        && layout != PreferencesLayout::Tabs
         && !searching
         && (page.custom || !page.groups.is_empty())
         && reset_button(ui, words.reset_section.clone(), key.map(|key| format!("{key}.reset")))
@@ -829,14 +936,16 @@ const HALVES: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)
 
 /// Shows the rows of group `at`, each through `row`: in one stack, or, when some stand in the second column, in two
 /// columns of equal width side by side, the other rows in order down the first and those down the second. Two columns
-/// wider at their least than the room stand one under the other.
+/// wider at their least than the room stand one under the other. One drag sets every check box of the group it crosses,
+/// in either column and in the rows the host draws.
 fn show_columns(ui: &mut Ui, at: usize, rows: &[ShownRow], spacious: bool, mut row: impl FnMut(&mut Ui, &ShownRow)) {
     let stack = || if spacious { Stack::new().gap(Gap::Item) } else { Stack::new() };
     if !rows.iter().any(|shown| shown.second_column) {
-        stack().id_salt(at).show(ui, |ui, _| rows.iter().for_each(|shown| row(ui, shown)));
+        stack().toggle_sweep().id_salt(at).show(ui, |ui, _| rows.iter().for_each(|shown| row(ui, shown)));
         return;
     }
-    Grid::new(&HALVES).fill_width().gap(Gap::Section).cells(CellAlign::Top).fit(GridFit::Stack).id_salt(at).show(ui, |ui, _| {
+    let columns = Grid::new(&HALVES).fill_width().gap(Gap::Section).cells(CellAlign::Top).fit(GridFit::Stack);
+    columns.toggle_sweep().id_salt(at).show(ui, |ui, _| {
         for second in [false, true] {
             stack()
                 .id_salt((at, second))

@@ -34,6 +34,7 @@ pub(crate) fn apply_values<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) -> Va
 }
 
 /// [`apply_values`] for a value type.
+#[inline(never)]
 pub(super) fn apply_of<V: Value>(s: &mut StepsOf<'_, '_, V>) -> ValueEdit {
     let from = *s.applied;
     *s.applied = s.vals.events.len();
