@@ -1460,7 +1460,10 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     let sources = move_sources(model, &placed, &tracks, *track, clips);
                     let row = Rect::from_min_max(Pos2::new(left, pointer.row.top()), pointer.row.max);
                     let await_selection = edits.iter().any(|edit| matches!(edit, TimelineEdit::Select { change: SelectionChange::Set(_), .. }));
-                    let start = held.moving_start(start.clone());
+                    let mut start = held.moving_start(start.clone());
+                    if held.track_select.is_none() {
+                        start.merge_moving(clips, &clip_starts(model, &tracks, clips));
+                    }
                     let origin = start.origin;
                     held.move_capture = Some(MoveCapture { start, track: *track, row, sources, before, await_selection });
                     cx.take_part_drag(MOVE_CAPTURE, origin);
@@ -1471,7 +1474,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     && let Some(capture) = held.move_capture.as_mut().filter(|capture| capture.await_selection)
                 {
                     capture.await_selection = false;
-                    capture.start.set_moving(&selection, &clip_starts(model, &tracks, &selection));
+                    capture.start.merge_moving(&selection, &clip_starts(model, &tracks, &selection));
                     capture.sources = move_sources(model, &placed, &tracks, capture.track, &selection);
                 }
                 if let (Some(capture), Some((id, _)), Some(axis)) = (&held.move_capture, &memory.moving, axis) {

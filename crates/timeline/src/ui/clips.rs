@@ -1070,6 +1070,17 @@ impl MoveStart {
         self.pressed.bounds = bounds.to_vec();
     }
 
+    /// Update the moved clip list while preserving any original start bounds already captured
+    /// before a preview could shift them.
+    pub fn merge_moving(&mut self, clips: &[ClipId], bounds: &[(ClipId, Tick)]) {
+        self.pressed.moving = clips.to_vec();
+        for &(id, start) in bounds {
+            if !self.pressed.bounds.iter().any(|(existing, _)| *existing == id) {
+                self.pressed.bounds.push((id, start));
+            }
+        }
+    }
+
     pub fn edit(
         &self,
         axis: &TimeAxis,
@@ -3280,9 +3291,10 @@ impl Lane<'_> {
             let raw = if self.live_moves && self.snap.is_some_and(SnapTargets::quantises) { moved } else { self.rate_snap(moved) };
             // The moved clips' own edges are no targets: they move with the drag.
             let (start, start_hit) = self.snapped(first + raw, moving);
-            // An exact landing is a hit: `snapped` reports the target even when the first edge
-            // already stands on it, and the last edge must not pull the group off it.
-            let (offset, hit) = if start_hit.is_some() {
+            // An exact landing is a hit (`snapped` reports the target even when the first edge
+            // already stands on it), and a grid-quantised first edge (`start != first + raw` with
+            // no point target) must also stand instead of falling through to the last edge.
+            let (offset, hit) = if start_hit.is_some() || start != first + raw {
                 (start - first, start_hit)
             } else {
                 let (end, end_hit) = self.snapped(last + raw, moving);
