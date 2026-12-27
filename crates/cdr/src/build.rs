@@ -24,7 +24,7 @@ use crate::package::Reads;
 use crate::records::{self, Fill, Loda, TileFill, TileSize, TileSource, VectorFill};
 use crate::riff::{Chunk, Index, push};
 use crate::script::{self, Script};
-use crate::styles::{FontEntry, Styles};
+use crate::styles::{ScriptFonts, Styles};
 use crate::{Error, Warning};
 use crate::{blends, cmx, crop, links, shadows, text, text16, tiles};
 
@@ -246,6 +246,9 @@ struct LinkTable<'b> {
     /// inside when it has more than the chunk limit left at that time. A blend that read them
     /// earlier does not give a text links that a read without blends would refuse.
     links: [Option<Option<Links>>; 2],
+    /// Whether the links fit in the chunk limit left when a blend first asked for them, which is
+    /// checked apart from an earlier read for a shadow. `None` before that.
+    fit_blends: Option<bool>,
     /// The texts and paths of the links, by number, the first object with each, as the drawing and
     /// as the blends find them ([`Reads`]): each may read numbers that the other has no bytes for.
     /// They are looked for the first time a path is read.
@@ -262,7 +265,15 @@ impl<'b> LinkTable<'b> {
     fn new(chunk: Option<&'b Chunk>) -> Self {
         // A drawing without a table has no links that were not read.
         let links = [(); 2].map(|()| chunk.is_none().then(|| Some(Links { whole: true, ..Links::default() })));
-        LinkTable { chunk, links, objects: [None, None], texts: HashMap::new(), text_lines: HashMap::new(), own_places: HashMap::new() }
+        LinkTable {
+            chunk,
+            links,
+            fit_blends: None,
+            objects: [None, None],
+            texts: HashMap::new(),
+            text_lines: HashMap::new(),
+            own_places: HashMap::new(),
+        }
     }
 }
 
@@ -1241,7 +1252,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let (mut steps, whole) = self.blend_settings(list)?;
         self.drop_blend(frame);
         steps.flags = flags;
-        let links = self.links(Reads::Blends)?;
+        let links = self.blend_links()?;
         let (table_whole, empty) = (links.whole, links.blends.is_empty());
         // A number that is there and can't be read leaves the blend out, whatever the table holds.
         let number = self.number(list)?;
@@ -1366,6 +1377,28 @@ impl<'a, 'b> Ctx<'a, 'b> {
             }
         }
         self.links.links[slot].as_ref()?.as_ref()
+    }
+
+    /// The links for a blend. Those that only a shadow has read are checked again the first time,
+    /// against what is left of the chunk limit then, so that the blend is read as without shadows.
+    /// The shadows keep the links when the blend can't have them.
+    fn blend_links(&mut self) -> Option<&Links> {
+        if self.links.fit_blends.is_none() {
+            let fit = match (self.links.chunk, &self.links.links) {
+                (Some(chunk), [None | Some(None), Some(Some(_))]) => {
+                    links::read(self.ix.data_for(Reads::Blends, chunk), &mut self.budget.clone()).is_ok()
+                }
+                _ => true,
+            };
+            if !fit {
+                push(self.warn, Warning::TooDeep);
+            }
+            self.links.fit_blends = Some(fit);
+        }
+        if self.links.fit_blends == Some(false) {
+            return None;
+        }
+        self.links(Reads::Blends)
     }
 
     /// The first object with `number`, for the texts and paths that the link table names.
@@ -2471,8 +2504,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
         (w > 0.0 && h > 0.0).then_some((w, h))
     }
 
-    /// A paragraph's runs: each character takes the look its paragraph's style gives (R84) with
-    /// what its character style sets over it (R82). Characters that look the same, side by side,
+    /// A paragraph's runs: each character takes the look its paragraph's style gives its script (R84)
+    /// with what its character style sets over it (R82). Characters that look the same, side by side,
     /// form one run; a carriage return becomes a line break. A character that names a character
     /// style the paragraph doesn't have takes the first entry of the list, the paragraph's own
     /// (R82), and is damage.
@@ -2498,7 +2531,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 if s.indented(p.style) || s.decorated(p.style) {
                     push(self.warn, Warning::UnsupportedObjects);
                 }
-                (s.font(p.style), s.align(p.style))
+                (s.fonts(p.style), s.align(p.style))
             }
             Err(()) => {
                 push(self.warn, Warning::Damaged);
@@ -2513,7 +2546,22 @@ impl<'a, 'b> Ctx<'a, 'b> {
             Some(5) => Align::ForceJustify,
             _ => Align::None,
         };
-        let runs = self.runs(&p.chars, p.styles.len(), &mut equal, |cx, at| cx.look(p.styles.get(at), base, fill, outline));
+        // Most text needs no second list of its characters.
+        if script::all_latin(&p.chars) {
+            let runs = self.runs(&p.chars, p.styles.len(), &mut equal, |cx, at| cx.look(p.styles.get(at), base, Script::Latin, fill, outline));
+            return Paragraph { align, line_spacing: None, runs };
+        }
+        if p.chars.iter().any(|&(at, _)| at >= p.styles.len()) {
+            push(self.warn, Warning::Damaged);
+        }
+        // Each character style gives a look for each script, and a paragraph without any its own.
+        let faces = Script::ALL.len();
+        let charset = |at: usize| byte_set(p.styles.get(at), base);
+        let in_set = |at: usize, script: Script| base.is_none_or(|b| b[script as usize].charset == charset(at));
+        let chars = script::by_face(&p.chars, p.styles.len(), charset, in_set);
+        let runs = self.runs(&chars, p.styles.len().max(1).saturating_mul(faces), &mut equal, |cx, at| {
+            cx.look(p.styles.get(at / faces), base, Script::ALL[at % faces], fill, outline)
+        });
         Paragraph { align, line_spacing: None, runs }
     }
 
@@ -2538,7 +2586,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         // Each entry gives a look for each script.
         let faces = Script::ALL.len();
-        let chars = script::by_face(&p.chars, &p.looks);
+        let chars = script::by_face(&p.chars, p.looks.len(), |at| p.looks.get(at).map_or(0, |l| l.charset), |_, _| true);
         let runs = self.runs(&chars, p.looks.len().saturating_mul(faces), &mut |a: &Look, b: &Look| same_look(a, b, &mut eq), |cx, at| {
             let look = &p.looks[at / faces];
             cx.styled_look(look, &look.faces[at % faces], fill, outline)
@@ -2662,23 +2710,38 @@ impl<'a, 'b> Ctx<'a, 'b> {
         runs
     }
 
-    /// The appearance of characters and their character set: the font entry `base`
-    /// that the paragraph's style gives, with what `own` sets over it. Fills and outlines that
+    /// The name of font record `font` (R85). The record in character set `charset` names it, else
+    /// any record of the font: files list a font once for each character set its text uses.
+    fn font_name(&self, font: u16, charset: u16) -> Option<Arc<str>> {
+        self.font_names.get(&(font, charset)).or_else(|| self.font_ids.get(&font)).cloned()
+    }
+
+    /// The appearance of characters of `script` and the character set that reads their bytes: the
+    /// font that `base`, the fonts of the paragraph's style, gives the script, with what `own` sets
+    /// over it. A script whose font has no record takes the Latin one. Fills and outlines that
     /// `own` names come from their records, others are the object's. Underline, overline,
     /// strikethrough and script position in the chosen flags, and a turn or shift of the
     /// character (R82, R84, R85), are not read and give the unsupported-objects warning; the case
     /// bits above them are not read either, and give none. A size that is not above 0 is damage:
-    /// a character style's is taken as not set, and a paragraph style's gives no size.
-    fn look(&mut self, own: Option<&text::CharStyle>, base: Option<FontEntry>, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> (Look, u16) {
+    /// a character style's is taken as not set, and a paragraph style's gives the Latin size, or
+    /// none when that is not above 0 either.
+    fn look(
+        &mut self,
+        own: Option<&text::CharStyle>,
+        base: Option<ScriptFonts>,
+        script: Script,
+        fill: Option<&Color>,
+        outline: Option<&Rc<Outline>>,
+    ) -> (Look, u16) {
+        let read_in = byte_set(own, base);
         let own = own.copied().unwrap_or_default();
+        let latin = base.map(|b| b[Script::Latin as usize]);
+        let base = base.map(|b| b[script as usize]).filter(|b| self.font_name(b.font, b.charset).is_some()).or(latin);
         // A character style that turns or shifts the character is not read (R82).
         if own.moved {
             push(self.warn, Warning::UnsupportedObjects);
         }
-        let (font, charset) = match own.font {
-            Some(f) => (Some(f.0), f.1),
-            None => (base.map(|b| b.font), base.map_or(0, |b| b.charset)),
-        };
+        let font = own.font.or(base.map(|b| (b.font, b.charset)));
         let flags = own.style.or(base.map(|b| b.style)).unwrap_or(0);
         // After the 18 style bits come underline, overline and strikethrough (3 bits each), then
         // script position (2 bits); the 3 bits above them, which hold the case, do not count
@@ -2688,17 +2751,15 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         let (weight, italic) = text::weight(flags);
         // A size that is not above 0 is damage: the character style's is taken as not set, and the
-        // paragraph style's gives no size.
+        // paragraph style's gives the Latin size when that is above 0.
         let own_size = own.size.filter(|s| *s > 0.0);
         let base_size = base.map(|b| b.size);
         if own.size.is_some_and(|s| s <= 0.0) || (own_size.is_none() && base_size.is_some_and(|s| s <= 0.0)) {
             push(self.warn, Warning::Damaged);
         }
-        let size = own_size.or(base_size.filter(|s| *s > 0.0));
+        let size = own_size.or(base_size.filter(|s| *s > 0.0)).or(latin.map(|l| l.size).filter(|s| *s > 0.0));
         let look = Look {
-            // The record of the font in the run's character set names it, else any record of the
-            // font: files list a font once for each character set its text uses.
-            font: font.and_then(|f| self.font_names.get(&(f, charset)).or_else(|| self.font_ids.get(&f)).cloned()),
+            font: font.and_then(|(font, charset)| self.font_name(font, charset)),
             size,
             weight,
             italic,
@@ -2711,7 +2772,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 None => outline.cloned(),
             },
         };
-        (look, charset)
+        (look, read_in)
     }
 
     /// Whether the clipped group `id` holds objects, and guidelines, as [`holds_objects`] says,
@@ -3141,6 +3202,15 @@ fn flush(
                 outline,
             });
         }
+    }
+}
+
+/// The character set that reads the bytes of a character style of versions 7 to 15: the one it sets
+/// (R82), else that of the Latin font of its paragraph's style (R84).
+fn byte_set(own: Option<&text::CharStyle>, base: Option<ScriptFonts>) -> u16 {
+    match own.and_then(|s| s.font) {
+        Some((_, charset)) => charset,
+        None => base.map_or(0, |b| b[Script::Latin as usize].charset),
     }
 }
 

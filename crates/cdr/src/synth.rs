@@ -916,10 +916,8 @@ pub fn stlt(v: V, fills: &[(u32, u32)], outlines: &[(u32, u32)], styles: &[Style
     Node::Chunk(*b"LIST", [b"stlt".to_vec(), stlt_body(v, fills, outlines, styles, text)].concat())
 }
 
-/// A font entry of a [`stlt_text`] (R84), for the Latin script: its table id, `font` record id,
-/// character set, size in points and style flags. The East Asian and other scripts name record
-/// `font + 100`, character set 0 and heavy italic flags, and from version 10, where the table
-/// holds a size for each script, 1 point.
+/// A font entry of a [`stlt_text`] (R84), for the Latin script, or one script's part of an entry of a
+/// [`stlt_scripts`]: its table id, `font` record id, character set, size in points and style flags.
 #[derive(Clone, Copy, Debug)]
 pub struct FontRow {
     pub id: u32,
@@ -942,8 +940,23 @@ pub struct TextStyle {
 
 /// A `LIST stlt` of `v` (7 to 15) whose styles are `styles`, all of kind 2: the fill table
 /// (`(entry, fild id)`), the font table, the alignment table (`(entry, alignment)`) and empty other
-/// tables.
+/// tables. The East Asian and other scripts of a font entry name record `font + 100`, character set
+/// 0 and heavy italic flags, and from version 10, where the table holds a size for each script, 1
+/// point.
 pub fn stlt_text(v: V, fills: &[(u32, u32)], fonts: &[FontRow], aligns: &[(u32, u32)], styles: &[TextStyle]) -> Node {
+    let fonts: Vec<_> = fonts
+        .iter()
+        .map(|&latin| {
+            let other = FontRow { id: latin.id, font: latin.font.saturating_add(100), charset: 0, size: 1.0, style: 0x2_0000 };
+            [latin, other, other]
+        })
+        .collect();
+    stlt_scripts(v, fills, &fonts, aligns, styles)
+}
+
+/// A [`stlt_text`] whose font entries give the Latin, East Asian and other scripts in turn a font of
+/// their own. An entry takes the table id of its Latin row and, before version 10, its size.
+pub fn stlt_scripts(v: V, fills: &[(u32, u32)], fonts: &[[FontRow; 3]], aligns: &[(u32, u32)], styles: &[TextStyle]) -> Node {
     let version = v.0;
     let u32s = |vals: &[u32]| -> Vec<u8> { vals.iter().flat_map(|x| x.to_le_bytes()).collect() };
     // A table without styles is its style count alone.
@@ -957,21 +970,19 @@ pub fn stlt_text(v: V, fills: &[(u32, u32)], fonts: &[FontRow], aligns: &[(u32, 
         b.extend(e);
     }
     b.extend(u32s(&[0, fonts.len() as u32]));
-    for f in fonts {
-        let mut e = u32s(&[f.id, 0, 0xffff, 1]);
+    for scripts in fonts {
+        b.extend(u32s(&[scripts[0].id, 0, 0xffff, 1]));
         if version >= 1000 {
-            e.extend(u32s(&[0, 0]));
+            b.extend(u32s(&[0, 0]));
         }
-        for (font, charset) in [(f.font, f.charset), (f.font + 100, 0), (f.font + 100, 0)] {
-            e.extend(font.to_le_bytes());
-            e.extend(charset.to_le_bytes());
+        for f in scripts {
+            b.extend(f.font.to_le_bytes());
+            b.extend(f.charset.to_le_bytes());
         }
-        e.extend(v.coord(f.size));
-        if version >= 1000 {
-            e.extend([v.coord(1.0), v.coord(1.0)].concat());
+        for f in &scripts[..if version >= 1000 { 3 } else { 1 }] {
+            b.extend(v.coord(f.size));
         }
-        e.extend(u32s(&[f.style, 0x2_0000, 0x2_0000]));
-        b.extend(e);
+        b.extend(u32s(&scripts.map(|f| f.style)));
     }
     b.extend(u32s(&[aligns.len() as u32]));
     for (entry, align) in aligns {
