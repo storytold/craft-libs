@@ -3,7 +3,8 @@
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{CommandSet, Politeness, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{CommandSet, Politeness, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::notices::{Notice, NoticeAction, NoticeCenter, NoticeEnd, NoticeId, NoticeLayout, PostedNotice, ToastStack};
 use craft_ui::runtime::commands::{CommandState, Commands as _};
@@ -270,6 +271,39 @@ fn a_centred_notice_hosts_content_under_its_actions() {
     assert!((hosted.rect.center().x - action.rect.center().x).abs() < 1.0, "both are centred in the column");
     fixture.click(&hosted).settle();
     assert!(clicked.get(), "the click reaches the app");
+}
+
+/// A text hosted in a row notice that is too narrow for it wraps, and the actions stand below its last line.
+#[trial]
+fn a_row_notice_keeps_every_line_of_a_hosted_text() {
+    for layout in [NoticeLayout::Inline, NoticeLayout::Card] {
+        let hosted = "Check that the website is signed in as @mira.";
+        let bounds = Rc::new(Cell::new(Rect::NOTHING));
+        let rect = bounds.clone();
+        let show = |width: f32| {
+            let rect = rect.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let notice = Notice::new(Tone::Info, "Low").layout(layout).sizing(Sizing::FillWidth).action(NoticeAction::new("Buy"));
+                rect.set(notice.content(Text::new(hosted), |_| ()).show(ui).response.rect);
+            });
+            fixture.window(Vec2::new(width, 240.0)).settle();
+            let text = fixture.by_label(hosted).expect("the hosted text").rect;
+            let action = fixture.by_label("Buy").expect("the action").rect;
+            assert!(bounds.get().contains_rect(text), "{layout:?}: the text stands inside the notice");
+            // An inline notice has room for the action beside its message.
+            let beside = layout == NoticeLayout::Inline && action.bottom() <= text.top();
+            assert!(beside || action.top() >= text.bottom(), "{layout:?}: the action covers no line of the text");
+            let line = fixture.texts().iter().find(|painted| painted.text == hosted).expect("the painted text").rect.width();
+            (text.height(), line)
+        };
+        let (one_line, wide) = show(600.0);
+        // In a window as wide as the text only the padding of a card makes it wrap.
+        let around = if layout == NoticeLayout::Card { wide + 4.0 } else { wide - 4.0 };
+        for width in [around, 220.0] {
+            let (height, _) = show(width);
+            assert!(height > 1.5 * one_line, "{layout:?} at {width}: the text takes the height of its lines: {height}");
+        }
+    }
 }
 
 /// When a row notice's actions exceed its width, they wrap onto further rows inside the notice's bounds so none is cut

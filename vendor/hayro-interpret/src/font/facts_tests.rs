@@ -758,6 +758,39 @@ fn a_substitute_cid_fonts_facts_give_no_program() {
     );
 }
 
+/// A substitute for a Type 0 font with an identity CMap, `/CIDToGIDMap` and a `/ToUnicode`:
+/// the glyph ids it draws are the substitute's own, not the CIDs, so no text is given by glyph
+/// id, and the `/ToUnicode` can't be checked against them.
+#[cfg(feature = "embed-fonts")]
+#[test]
+fn a_substitute_identity_cid_fonts_facts_give_no_text_by_glyph_id() {
+    let to_unicode = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+        1 begincodespacerange <0000> <FFFF> endcodespacerange \
+        2 beginbfchar <0001> <0041> <0002> <0042> endbfchar endcmap end end";
+    let pdf = document(
+        "/F1 5 0 R",
+        "BT /F1 10 Tf <0001> Tj ET",
+        &[
+            b"<< /Type /Font /Subtype /Type0 /BaseFont /Missing /Encoding /Identity-H \
+               /DescendantFonts [6 0 R] /ToUnicode 9 0 R >>"
+                .to_vec(),
+            b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Missing \
+               /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> \
+               /CIDToGIDMap /Identity /FontDescriptor 7 0 R >>"
+                .to_vec(),
+            b"<< /Type /FontDescriptor /Flags 4 >>".to_vec(),
+            b"null".to_vec(),
+            stream(to_unicode, ""),
+        ],
+    );
+    let seen = glyphs(&pdf);
+    assert_eq!(seen.len(), 1);
+    let a = &seen[0].facts;
+    assert!(a.substitute && a.has_to_unicode && a.identity_encoding);
+    assert!(!a.to_unicode_checkable, "a substitute's glyph ids are not CIDs");
+    assert_eq!((a.id_text.as_ref(), a.id_width.as_ref()), (None, None));
+}
+
 /// The font dictionaries of page 1, in object order.
 fn page_fonts(pdf: &Pdf) -> Vec<Dict<'_>> {
     let pages = pdf.pages();

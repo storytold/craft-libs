@@ -606,6 +606,25 @@ test binary again as a child process with that variable set.
 
 The tests use channel handshakes and contain no sleeps or time limits.
 
+## port
+
+`port` is native only. A test that needs a port number nothing listens on, or that closes a listener
+and binds its number again, takes a `ReservedPort` instead of binding port 0 and dropping the
+listener. With port 0 the system can give the number to another program in between.
+
+```rust
+let reserved = craft_testkit::port::ReservedPort::new()?;
+let listener = reserved.listen()?; // or pass `reserved.port()` to the server under test
+drop(listener);
+let again = reserved.listen()?;
+```
+
+- The number is from 20000 to 26999, below the ports that Linux, macOS and Windows hand out by
+  default.
+- Until it is dropped, a `ReservedPort` holds the UDP port of the same number, so no other
+  reservation in any process gets the number. Declare it before the servers that use it.
+- A program that binds a fixed port in the range during the test is not kept out.
+
 ## prop
 
 The `prop` feature adds the `prop` module and the `proptest` dependency. The module is not built for
@@ -620,7 +639,9 @@ reads proptest's own variables:
 | `PROPTEST_RNG_SEED` | `prop::SEED` (`0x5eed_9a7f`) | The value as a `u64`. Any other value makes `config` panic. |
 
 A suite under `prop::config` repeats the same cases on every run. To run it with other cases, set
-`PROPTEST_RNG_SEED` to another number. No file under `proptest-regressions/` is read
+`PROPTEST_RNG_SEED` to another number, as the nightly run does. CI sets the variable to `prop::SEED` for every other
+property test, except in `vector-kernel.yml` and the SonarCloud run, which leave it unset
+([docs/development.md](../../docs/development.md), "Property tests"). No file under `proptest-regressions/` is read
 or written, so a minimal failure found with other seeds or counts is kept as a named regression test
 in the suite.
 

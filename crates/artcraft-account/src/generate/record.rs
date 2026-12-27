@@ -194,6 +194,9 @@ pub(super) struct Record {
     /// The account's identifier.
     pub account: String,
     pub pressed_at: i64,
+    /// How many seconds ArtCraft's clock was ahead of this computer's at the press. `None` when ArtCraft
+    /// did not say, and in a record of a version that did not keep it.
+    pub clock_ahead: Option<i64>,
     pub settings: Settings,
     pub model_name: String,
     pub description: String,
@@ -220,6 +223,7 @@ impl Record {
             "id": self.id.as_str(),
             "account": self.account,
             "pressed_at": self.pressed_at,
+            "clock_ahead": self.clock_ahead,
             "model": self.settings.model.as_str(),
             "model_name": self.model_name,
             "shape": self.settings.shape.as_str(),
@@ -251,6 +255,7 @@ impl Record {
             id: JobId::parse(text("id")?)?,
             account: text("account")?.to_owned(),
             pressed_at: field("pressed_at")?.as_i64()?,
+            clock_ahead: field("clock_ahead").and_then(Value::as_i64),
             settings: Settings { model: ModelId::new(text("model")?), shape: Shape::named(text("shape")?)?, size: Size::named(text("size")?)? },
             model_name: text("model_name")?.to_owned(),
             description: text("description")?.to_owned(),
@@ -279,6 +284,13 @@ impl Record {
     /// ArtCraft is making the picture as far as this computer knows, and the person waits for it.
     pub fn holds_up_the_next(&self) -> bool {
         self.stage == Stage::Started && self.waiting && self.save_problem.is_none()
+    }
+
+    /// The picture is being made, may have been started, or is finished with [`Privacy::NotYet`]. The
+    /// person cannot take such a record away, since ArtCraft may have charged for the picture or other
+    /// people may be able to see it.
+    pub fn has_to_stay(&self) -> bool {
+        matches!(self.stage, Stage::Sending | Stage::Started) || self.may_be_seen()
     }
 
     /// The picture is finished, and other people may be able to see it.

@@ -48,6 +48,7 @@ pub(crate) mod levels_dialog_layout;
 pub(crate) mod liquify;
 pub(crate) mod live_preview;
 pub(crate) mod marquee_shift_shorter_side;
+pub(crate) mod momentary_zoom;
 pub(crate) mod perspective_warp;
 pub(crate) mod pin_warp;
 pub(crate) mod raw_develop;

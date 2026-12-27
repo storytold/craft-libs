@@ -254,15 +254,15 @@ impl Discovery {
         let stem = format!("{}-{}", record.app, record.pid);
         let lock_path = dir.path().join(format!("{stem}.lock"));
         let mut opts = OpenOptions::new();
-        opts.read(true).write(true).create(true);
+        opts.read(true).write(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        let lock = opts.open(&lock_path)?;
+        let lock = craft_atomic::open_lock_file_with(&mut opts, &lock_path)?;
         #[cfg(unix)]
-        crate::discovery::enforce_mode(&lock_path, 0o600)?;
+        make_lock_private(&lock, &lock_path)?;
         match lock.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
@@ -455,6 +455,20 @@ fn remove_socket_inside(runtime: &Path, candidate: &Path) {
     let _ = (runtime, candidate);
 }
 
+/// Sets the open lock file to mode 0600 and refuses a different result. A lock file with another name (a hard link)
+/// is refused first, so the mode of a file that name leads to stays as it is.
+#[cfg(unix)]
+fn make_lock_private(lock: &File, path: &Path) -> Result<(), LinkError> {
+    use std::os::unix::fs::PermissionsExt;
+    let refused = |reason: String| LinkError::Refused { path: path.display().to_string(), reason };
+    if !craft_atomic::is_only_name(path, lock) {
+        return Err(refused("the lock file was moved or has more than one name".into()));
+    }
+    lock.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    let got = lock.metadata()?.permissions().mode() & 0o777;
+    if got == 0o600 { Ok(()) } else { Err(refused(format!("mode is {got:o}, want 600"))) }
+}
+
 /// `.<app>-<pid>.<random>.tmp`, then rename onto `<app>-<pid>.json`.
 fn write_atomic(dir: &Path, stem: &str, bytes: &[u8]) -> Result<(), LinkError> {
     let mut rand = [0u8; 8];
@@ -556,6 +570,28 @@ mod tests {
         assert!(Discovery::scan(&dir).unwrap().is_empty());
         assert!(!Path::new(&sock).exists(), "scan removes the socket once the lock is free");
         drop(listener);
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publish_keeps_the_mode_of_a_file_linked_in_place_of_the_lock() {
+        use std::os::unix::fs::PermissionsExt;
+        let (path, dir) = scratch("lock-link");
+        let (other, lock) = (path.join("other.txt"), path.join("effectcraft-4343.lock"));
+        std::fs::write(&other, b"kept").unwrap();
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let refused_and_kept = || {
+            let endpoint = dir.unix_endpoint("effectcraft", 4343).unwrap();
+            let record = InstanceRecord::new("effectcraft", "0.8.3", 4343, endpoint).unwrap();
+            assert!(Discovery::publish(&dir, record).is_err());
+            assert_eq!(std::fs::metadata(&other).unwrap().permissions().mode() & 0o777, 0o640);
+        };
+        std::os::unix::fs::symlink(&other, &lock).unwrap();
+        refused_and_kept();
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::hard_link(&other, &lock).unwrap();
+        refused_and_kept();
         let _ = std::fs::remove_dir_all(&path);
     }
 

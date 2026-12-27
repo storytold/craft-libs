@@ -1,11 +1,11 @@
 //! Cell sizes: a grid sizes content cells from what its tiles measure and keeps that measure while nothing it reads
 //! changes, and packs tiles without a caption closer than captioned ones.
 
-use craft_behavior::{IconId, keyed};
+use craft_behavior::{DisplayOrder, IconId, ItemSource, keyed};
 use craft_ui::contract::{Props as _, ShowCollection as _, Sizing};
 use craft_ui::primitives::IconSpec;
 use craft_ui::testing::{Fixture, pointer, trial, widest_runs};
-use craft_ui::tile_grid::{CaptionPlace, Tile, TileActionPlace, TileGrid};
+use craft_ui::tile_grid::{CaptionPlace, TailRow, Tile, TileActionPlace, TileGrid, TileGroup};
 use egui::Vec2;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -96,6 +96,58 @@ fn content_cells_fit_the_icons_and_keep_their_measure() {
     let over = cells.by_label("Icon 1").expect("tile").center();
     cells.frame(vec![pointer::moved(over)]);
     assert!(widest_runs(cells.ctx()).is_empty(), "a pointer move measured the tiles again: {:?}", widest_runs(cells.ctx()));
+}
+
+/// Counts tile key reads and lets the source advertise its direct lookup.
+struct CountedTiles<'a> {
+    reads: &'a Cell<usize>,
+    indexed: bool,
+}
+
+impl DisplayOrder<usize> for CountedTiles<'_> {
+    fn len(&self) -> usize {
+        KEYS.len()
+    }
+
+    fn key(&self, at: usize) -> usize {
+        self.reads.set(self.reads.get() + 1);
+        KEYS[at]
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < self.len()).then_some(*key)
+    }
+}
+
+impl ItemSource<usize> for CountedTiles<'_> {
+    fn indexed_auto_rows(&self) -> bool {
+        self.indexed
+    }
+}
+
+/// Measuring a stamped content-cell grid skips caller position lookups for the group and tail rows.
+#[trial]
+fn group_and_tail_rows_do_not_scan_the_tile_source_for_caller_positions() {
+    let reads_in_first_frame = |indexed| {
+        let reads = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&reads);
+        let mut fixture = Fixture::new(move |ui| {
+            let source = CountedTiles { reads: &counted, indexed };
+            let groups = [TileGroup::new(100, 0, source.len(), "Group")];
+            let tail = [TailRow::new(101, "Add tile")];
+            let _ = TileGrid::new("Icons").caption(CaptionPlace::None).content_cells().rows_stamp(1).groups(&groups).tail(&tail).show_items(
+                ui,
+                &source,
+                &mut |key, _| Tile::new(format!("Icon {key}")).icon(IconSpec::svg(IconId::new("settings"))),
+            );
+        });
+        fixture.room(Vec2::new(600.0, 400.0)).frame(Vec::new());
+        reads.get()
+    };
+    let indexed_reads = reads_in_first_frame(true);
+    assert!(indexed_reads > 0, "the grid reads its tile keys");
+    // Looking up a section key would read every tile key when the source does not advertise an index.
+    assert_eq!(reads_in_first_frame(false), indexed_reads, "section stops do not add tile key reads");
 }
 
 /// A content-sized grid of `count` icon cells that asks for nine columns, with an empty text.

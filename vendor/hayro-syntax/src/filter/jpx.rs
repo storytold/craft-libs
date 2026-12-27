@@ -1,7 +1,9 @@
 use crate::bit_reader::{BitWriter, bit_mask};
+use crate::byte_reader::Reader;
 use crate::filter::FilterResult;
 use crate::object::stream::{ImageColorSpace, ImageData, ImageDecodeParams};
 use alloc::borrow::Cow;
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use hayro_jpeg2000::{ColorSpace, DecodeSettings};
 
@@ -20,7 +22,13 @@ impl ImageColorSpace {
 /// image dictionary's size, which a decoder may round differently from the codestream's.
 const MIN_LIMIT: usize = 64 << 20;
 
-/// PdfCraft patch: `limit` is the most bytes the filter may produce (see `decode_limit`), and
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    /// Images that passed every size check on this thread, counted before their bitmap is made.
+    static DECODES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// PdfCraft patch: `limit` is the most bytes the filter may produce (see `Filter::output_limit`), and
 /// `max_pixels` the most pixels the codestream may decode to. A codestream's size comes from the
 /// SIZ marker, not the image dictionary, and the decoder allocates it infallibly, so a tiny file
 /// could ask for tens of gigabytes and abort the process (#5078).
@@ -29,8 +37,30 @@ const MIN_LIMIT: usize = 64 << 20;
 /// area, divided by a component subsampling (`XRsiz`, `YRsiz`) that every component shares, the
 /// size the decoder allocates each channel and component tile at. Components sampled differently
 /// leave the area undivided.
+///
+/// Craft patch: an image with a tile whose coefficients take more bytes than one allocation can
+/// hold is refused too ([`coefficients_fit`]). So is one with more than 255 components, one whose
+/// components have more samples than `limit`, and one whose tiles, precincts, code blocks and layers
+/// take far more memory than its samples ([`Bookkeeping`]), and one that ends so close to the end of
+/// the reference grid that its precincts pass it ([`precincts_end_on_grid`]).
 pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_pixels: u64) -> Option<FilterResult<'static>> {
+    decode_within(data, params, limit, max_pixels, isize::MAX as u64)
+}
+
+/// [`decode`], where `max_allocation` is the most bytes the decoder's coefficient buffer may take.
+fn decode_within(data: &[u8], params: &ImageDecodeParams, limit: usize, max_pixels: u64, max_allocation: u64) -> Option<FilterResult<'static>> {
     use crate::object::stream::ImageColorSpace;
+
+    // Craft patch: with a /ColorSpace, only the codestream of a file with a palette is decoded.
+    // The raw codestream decoder skips JP2 channel definitions and color conversion and accepts
+    // at most four components.
+    let channel_boxes = ChannelBoxes::read(data);
+    let unmapped = params.num_components.is_some() && channel_boxes.palette.is_some();
+    let (data, channel_boxes, index_boxes) = if unmapped {
+        (codestream(data)?, ChannelBoxes::default(), Some(channel_boxes))
+    } else {
+        (data, channel_boxes, None)
+    };
 
     let settings = DecodeSettings {
         // PdfCraft patch: (PdfCraft #3184) with no /ColorSpace in the image dictionary the colors
@@ -44,9 +74,11 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_
         // PdfCraft patch (review on #3884): `hayro-jpeg2000` 0.3.5 places a reduced resolution's
         // samples using the image area's offset on the reference grid unscaled, so with an offset
         // it leaves rows out or slices past a row (a panic); such an image is decoded at full size.
+        // Craft patch: with a /ColorSpace, files with a palette are decoded at full size because
+        // the raw codestream decoder does not see the palette box that disables reduction.
         target_resolution: params
             .target_dimension
-            .filter(|_| image_area_offset(data) == Some((0, 0))),
+            .filter(|_| !unmapped && image_area_offset(data) == Some((0, 0))),
     };
 
     // PdfCraft patch (21): a JP2 colour specification naming an enumerated colour space the
@@ -61,6 +93,9 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_
         target_resolution: None,
         ..settings
     };
+    // Craft patch: read before the decoder parses the header, because it copies the coding and
+    // quantization parameters for each component as it does.
+    let bookkeeping = Bookkeeping::read(data)?;
     let repaired;
     let (source, full) = match hayro_jpeg2000::Image::new(data, &full_resolution) {
         Ok(image) => (data, image),
@@ -70,11 +105,21 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_
             (repaired.as_slice(), image)
         }
     };
-    if u64::from(full.width()) * u64::from(full.height()) > max_pixels {
+    let full_pixels = u64::from(full.width()) * u64::from(full.height());
+    if full_pixels > max_pixels || !bookkeeping.fits(full_pixels) {
         return None;
     }
     let image = match settings.target_resolution {
-        Some(_) => hayro_jpeg2000::Image::new(source, &settings).ok()?,
+        // Craft patch: the decoder chooses how many resolutions to skip from the main header alone,
+        // and panics when a tile has fewer.
+        Some((width, height)) => {
+            let target = (
+                bookkeeping.least_target(full.width()).max(width),
+                bookkeeping.least_target(full.height()).max(height),
+            );
+            let reduced = DecodeSettings { target_resolution: Some(target), ..settings };
+            hayro_jpeg2000::Image::new(source, &reduced).ok()?
+        }
         None => full,
     };
 
@@ -83,15 +128,33 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_
     // PdfCraft patch: (PdfCraft #3184) a resolved palette gives colors, decoded to 8 bits like
     // every sample; the codestream's precision is that of the indices (1 bit, say), and rescaling
     // the colors to it kept only 0 or 255 per channel.
-    let palette_resolved = settings.resolve_palette_indices && has_palette(data);
+    let mapped = channel_boxes.mapped();
+    let components = usize::from(bookkeeping.components);
+    let written = channel_boxes.written(mapped.unwrap_or(components));
+    // The decoder reads the first channel before interleaving, even with an empty mapping.
+    if written == 0 {
+        return None;
+    }
+    // Craft patch: CIELab conversion computes (1 << depth) - 1 as an i32, which overflows
+    // at 31 bits and above. Palette descriptors store the depth less one.
+    if channel_boxes.written_columns(written).any(|column| column >= 30) {
+        return None;
+    }
+    // Craft patch: a /ColorSpace of one component takes the palette indices alone, without the
+    // other components, such as opacity.
+    let index = index_boxes
+        .filter(|_| params.num_components == Some(1))
+        .map(|boxes| boxes.index_component(components));
     // A `/BitsPerComponent` the dictionary gives (JPXDecode ignores it) can't apply to
     // resolved colors either.
-    let bpc = if palette_resolved {
+    let bpc = if mapped.is_some() {
         8
+    } else if let Some(index) = index {
+        params.bpc.or_else(|| component_depth(source, index))?
     } else {
-        params.bpc.unwrap_or(image.original_bit_depth())
+        params.bpc.unwrap_or_else(|| image.original_bit_depth())
     };
-    let cs = match image.color_space() {
+    let mut cs = match image.color_space() {
         ColorSpace::Gray => ImageColorSpace::Gray,
         ColorSpace::RGB => ImageColorSpace::Rgb,
         ColorSpace::CMYK => ImageColorSpace::Cmyk,
@@ -106,36 +169,109 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_
             _ => return None,
         },
     };
-    let has_alpha = image.has_alpha();
+    let colors = usize::from(cs.num_components());
+    let unknown_palette = mapped.is_some() && matches!(cs, ImageColorSpace::Unknown(_));
+    let mut has_alpha = if let Some(definitions) = &channel_boxes.definitions {
+        // The decoder takes the written channels in channel-number order, then stably sorts them
+        // by association. Opacity can be split off only at the end of that order.
+        let mut channels = definitions[..written].to_vec();
+        channels.sort_by_key(|&(key, _)| key);
+        let (&(_, last_is_opacity), earlier) = channels.split_last()?;
+        if earlier.iter().any(|&(_, is_opacity)| is_opacity) {
+            return None;
+        }
+        last_is_opacity
+    } else {
+        image.has_alpha()
+    };
+    // Craft patch: the decoder writes `written` channels per pixel. The count determines the
+    // output color space if the header's color space is unknown for a palette or does not fit.
+    if index.is_some() {
+        (cs, has_alpha) = (ImageColorSpace::Gray, false);
+    } else if unmapped {
+        // The caller keeps the dictionary's /ColorSpace. Every component must be a color
+        // component because the codestream alone does not identify an opacity component.
+        let count = params.num_components?;
+        if usize::from(count) != components {
+            return None;
+        }
+        has_alpha = false;
+        cs = match count {
+            3 => ImageColorSpace::Rgb,
+            4 => ImageColorSpace::Cmyk,
+            _ => ImageColorSpace::Unknown(count),
+        };
+    } else if !unknown_palette && written == colors + 1 {
+        // The decoder reads a file without a palette the same way.
+        has_alpha = true;
+    } else if unknown_palette || written != colors + usize::from(has_alpha) {
+        (cs, has_alpha) = match (written, has_alpha) {
+            (1, _) => (ImageColorSpace::Gray, false),
+            (2, true) => (ImageColorSpace::Gray, true),
+            (3, false) => (ImageColorSpace::Rgb, false),
+            (4, true) => (ImageColorSpace::Rgb, true),
+            (4, false) => (ImageColorSpace::Cmyk, false),
+            _ => return None,
+        };
+    }
     // PdfCraft patch: the decoder sizes its output from the codestream's own dimensions, not the
     // image dictionary's, and allocates it infallibly. Refuse more than `max_pixels` pixels or
     // more than `limit` bytes before decoding, and reserve the buffer fallibly.
     if u64::from(width) * u64::from(height) > max_pixels {
         return None;
     }
-    let channels = usize::from(cs.num_components()) + usize::from(has_alpha);
-    let len = (width as usize).checked_mul(height as usize)?.checked_mul(channels)?;
+    let len = (width as usize).checked_mul(height as usize)?.checked_mul(written)?;
     let output_limit = limit.max(MIN_LIMIT);
     if len > output_limit {
         return None;
     }
+    // Craft patch: the decoder makes a plane of the whole image for each component, and one for
+    // each channel that a palette gives. A palette's `cmap` box can use a component any number of
+    // times, and need not use all of them.
+    let planes = components.max(mapped.unwrap_or(0));
+    if (width as usize).checked_mul(height as usize)?.checked_mul(planes)? > output_limit {
+        return None;
+    }
+    if bpc != 8 {
+        // PdfCraft patch: the rescaled buffer can be larger than the 8-bit bitmap (up to 32 bits
+        // per component), so bound it, with alpha, by the same output limit, before decoding.
+        if repacked_len(width, height, cs.num_components(), bpc, has_alpha)? > output_limit {
+            return None;
+        }
+    }
+    // Craft patch: the decoder keeps the coefficients of all components of a tile, at full
+    // resolution, in one `Vec<f32>` that it allocates infallibly. With 32-bit pointers three
+    // components of 2^28 pixels are more than a `Vec` can hold.
+    if !coefficients_fit(source, max_allocation / size_of::<f32>() as u64)? {
+        return None;
+    }
+    #[cfg(all(test, feature = "std"))]
+    DECODES.set(DECODES.get() + 1);
     let mut bitmap = Vec::new();
     bitmap.try_reserve_exact(len).ok()?;
     bitmap.resize(len, 0);
     let mut context = hayro_jpeg2000::DecoderContext::default();
     image.decode_into(&mut bitmap, &mut context).ok()?;
+    if let Some(index) = index.filter(|_| written > 1) {
+        let pixels = bitmap.len() / written;
+        for pixel in 0..pixels {
+            bitmap[pixel] = bitmap[pixel * written + index];
+        }
+        bitmap.truncate(pixels);
+        bitmap.shrink_to_fit();
+    }
 
-    let (mut data, mut alpha) = if !has_alpha {
+    let (mut data, alpha) = if !has_alpha {
         (bitmap, None)
     } else {
         // Extract the alpha channel.
-        let total_channels = cs.num_components() + 1;
+        let total_channels = usize::from(cs.num_components()) + 1;
         let mut color_channels = Vec::with_capacity(
-            (bitmap.len() / total_channels as usize) * cs.num_components() as usize,
+            (bitmap.len() / total_channels) * cs.num_components() as usize,
         );
-        let mut alpha_channel = Vec::with_capacity(bitmap.len() / total_channels as usize);
+        let mut alpha_channel = Vec::with_capacity(bitmap.len() / total_channels);
 
-        for sample in bitmap.chunks_exact(total_channels as usize) {
+        for sample in bitmap.chunks_exact(total_channels) {
             let (alpha, color) = sample.split_last()?;
             alpha_channel.push(*alpha);
             color_channels.extend_from_slice(color);
@@ -145,22 +281,9 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_
     };
 
     // The decoded image is always 8-bit, so if necessary we have to rescale
-    // ourselves.
+    // ourselves. Craft patch: the alpha channel keeps its 8-bit samples (see `ImageData::alpha`).
     if bpc != 8 {
-        // PdfCraft patch: the rescaled buffer can be larger than the 8-bit bitmap (up to 32 bits
-        // per component), so bound it, with alpha, by the same output limit.
-        let bits_per_row = (width as usize)
-            .checked_mul(usize::from(cs.num_components()))?
-            .checked_mul(usize::from(bpc))?;
-        let scaled_len = bits_per_row
-            .div_ceil(8)
-            .checked_mul(height as usize)?
-            .checked_mul(if alpha.is_some() { 2 } else { 1 })?;
-        if scaled_len > output_limit {
-            return None;
-        }
         data = scale(&data, bpc, cs.num_components(), width, height)?;
-        alpha = alpha.and_then(|alpha| scale(&alpha, bpc, cs.num_components(), width, height));
     }
 
     Some(FilterResult {
@@ -175,30 +298,602 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_
     })
 }
 
-/// PdfCraft patch: (PdfCraft #3184) whether JP2 file `data` has a palette box (`pclr`) in its
-/// header box (`jp2h`, ISO 15444-1 I.5.3.4). A raw codestream has none.
-fn has_palette(data: &[u8]) -> bool {
-    boxes(data)
-        .find(|&(kind, _, _)| kind == *b"jp2h")
-        .and_then(|(_, start, end)| data.get(start..end))
-        .is_some_and(|header| boxes(header).any(|(kind, _, _)| kind == *b"pclr"))
+/// Craft patch: the bytes of a `width` x `height` image whose color samples are repacked to `bpc`
+/// bits, in rows of whole bytes, with one 8-bit alpha sample for each pixel when `has_alpha`.
+fn repacked_len(width: u32, height: u32, num_components: u8, bpc: u8, has_alpha: bool) -> Option<usize> {
+    let (width, height) = (width as usize, height as usize);
+    let bits_per_row = width.checked_mul(usize::from(num_components))?.checked_mul(usize::from(bpc))?;
+    let alpha_per_row = if has_alpha { width } else { 0 };
+    bits_per_row.div_ceil(8).checked_add(alpha_per_row)?.checked_mul(height)
+}
+
+/// Craft patch: the contents of the boxes of type `wanted` in `data`.
+fn contents(data: &[u8], wanted: [u8; 4]) -> impl Iterator<Item = &[u8]> {
+    boxes(data).filter(move |&(kind, _, _)| kind == wanted).filter_map(move |(_, start, end)| data.get(start..end))
+}
+
+/// The two-byte integer at `at` in `data`.
+fn read_u16(data: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(data.get(at..at.checked_add(2)?)?.try_into().ok()?))
+}
+
+/// Craft patch: the boxes that decide which channels the decoder makes from the components, from
+/// the last JP2 header box (`jp2h`) of a file, as in the decoder. A raw codestream has none.
+#[derive(Default)]
+struct ChannelBoxes<'a> {
+    /// The descriptor of each column of the palette (`pclr`, ISO 15444-1 I.5.3.4): the bit depth
+    /// less one. When a palette box can't be read the decoder keeps an earlier one.
+    palette: Option<&'a [u8]>,
+    /// The entries of the component mapping box (`cmap`, I.5.3.5), of four bytes each.
+    mapping: Option<&'a [u8]>,
+    /// The association sort key and opacity flag for each channel, in channel-number order, from
+    /// the last readable channel definition box (`cdef`, I.5.3.6).
+    definitions: Option<Vec<(u16, bool)>>,
+}
+
+impl<'a> ChannelBoxes<'a> {
+    fn read(data: &'a [u8]) -> Self {
+        let Some(header) = contents(data, *b"jp2h").last() else {
+            return Self::default();
+        };
+        Self {
+            palette: contents(header, *b"pclr").filter_map(Self::palette_columns).last(),
+            mapping: contents(header, *b"cmap").last(),
+            definitions: contents(header, *b"cdef").filter_map(Self::defined_channels).last(),
+        }
+    }
+
+    /// The column descriptors of a palette box. `None` when the decoder ignores the box: it has no
+    /// row or column, a signed column, or too little data.
+    fn palette_columns(palette: &[u8]) -> Option<&[u8]> {
+        let rows = usize::from(read_u16(palette, 0)?);
+        let (columns, values) = palette.get(3..)?.split_at_checked(usize::from(*palette.get(2)?))?;
+        if rows == 0 || columns.is_empty() || columns.iter().any(|column| column & 0x80 != 0) {
+            return None;
+        }
+        let row: usize = columns.iter().map(|column| usize::from(column / 8) + 1).sum();
+        (values.len() >= rows.checked_mul(row)?).then_some(columns)
+    }
+
+    /// The channel sort keys and opacity flags. The decoder requires consecutive channel numbers
+    /// starting at zero, color or opacity channel types, and a specified association.
+    fn defined_channels(definitions: &[u8]) -> Option<Vec<(u16, bool)>> {
+        let count = usize::from(read_u16(definitions, 0)?);
+        let entries = definitions.get(2..)?.get(..count.checked_mul(6)?)?;
+        if count == 0 {
+            return None;
+        }
+        let mut channels = alloc::vec![None; count];
+        for entry in entries.chunks_exact(6) {
+            let (channel, kind, association) = (read_u16(entry, 0)?, read_u16(entry, 2)?, read_u16(entry, 4)?);
+            if kind > 1 || association == u16::MAX {
+                return None;
+            }
+            let key = if association == 0 { u16::MAX } else { association };
+            if channels.get_mut(usize::from(channel))?.replace((key, kind == 1)).is_some() {
+                return None;
+            }
+        }
+        channels.into_iter().collect()
+    }
+
+    /// The number of channels that the palette gives, one for each entry of the component mapping
+    /// box or, without one, for each column. `None` without a palette.
+    fn mapped(&self) -> Option<usize> {
+        self.palette.map(|columns| self.mapping.map_or(columns.len(), |mapping| mapping.len() / 4))
+    }
+
+    /// The palette column descriptors used by the first `written` channels.
+    fn written_columns(&self, written: usize) -> impl Iterator<Item = u8> + '_ {
+        let columns = self.palette.unwrap_or_default();
+        (0..written).filter_map(move |channel| {
+            let column = match self.mapping {
+                Some(mapping) => {
+                    let entry = mapping.get(channel * 4..channel * 4 + 4)?;
+                    (entry[2] == 1).then_some(usize::from(entry[3]))?
+                }
+                None => channel,
+            };
+            columns.get(column).copied()
+        })
+    }
+
+    /// The number of channels that the decoder writes for each pixel when it has `channels` of
+    /// them: it leaves out those past the end of the channel definition box.
+    fn written(&self, channels: usize) -> usize {
+        self.definitions.as_ref().map_or(channels, |definitions| channels.min(definitions.len()))
+    }
+
+    /// Which of `components` components holds the palette indices: the one that the first entry of
+    /// the component mapping box with a palette column names, or the first component.
+    fn index_component(&self, components: usize) -> usize {
+        self.mapping
+            .and_then(|mapping| mapping.chunks_exact(4).find(|entry| entry[2] == 1))
+            .and_then(|entry| read_u16(entry, 0))
+            .map(usize::from)
+            .filter(|&component| component < components)
+            .unwrap_or(0)
+    }
+}
+
+/// Craft patch: the bit depth of component `component` in the SIZ marker segment (ISO 15444-1
+/// A.5.1) of raw codestream or JP2 file `data`.
+fn component_depth(data: &[u8], component: usize) -> Option<u8> {
+    // Each three-byte entry stores the signedness and depth less one, then XRsiz and YRsiz.
+    let depth = codestream(data)?.get(component.checked_mul(3)?.checked_add(42)?)?;
+    Some((depth & 0x7f) + 1)
+}
+
+/// Craft patch: the codestream of raw codestream or JP2 file `data`, from its SOC and SIZ markers.
+/// In a JP2 file it is the contents of the `jp2c` box (ISO 15444-1 I.5.4), the last one when there
+/// are several, as in the decoder. `None` when it can't be read.
+fn codestream(data: &[u8]) -> Option<&[u8]> {
+    const SOC_SIZ: [u8; 4] = [0xff, 0x4f, 0xff, 0x51];
+    if data.starts_with(&SOC_SIZ) {
+        return Some(data);
+    }
+    let (_, start, end) = boxes(data).filter(|&(kind, _, _)| kind == *b"jp2c").last()?;
+    data.get(start..end).filter(|c| c.starts_with(&SOC_SIZ))
+}
+
+/// The four-byte integer at `at` in `data`.
+fn read_u32(data: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(data.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
 
 /// PdfCraft patch (review on #3884): the offset of the image area on the reference grid
 /// (`XOsiz`, `YOsiz`) in the SIZ marker segment (ISO 15444-1 A.5.1) of raw codestream or JP2 file
-/// `data`, whose codestream is the contents of its `jp2c` box (I.5.4). `None` when it can't be read.
+/// `data`. `None` when it can't be read.
 fn image_area_offset(data: &[u8]) -> Option<(u32, u32)> {
-    const SOC_SIZ: [u8; 4] = [0xff, 0x4f, 0xff, 0x51];
-    let codestream = if data.starts_with(&SOC_SIZ) {
-        data
-    } else {
-        let (_, start, end) = boxes(data).find(|&(kind, _, _)| kind == *b"jp2c")?;
-        data.get(start..end).filter(|c| c.starts_with(&SOC_SIZ))?
-    };
+    let codestream = codestream(data)?;
     // After SOC and SIZ: Lsiz (2), Rsiz (2), Xsiz (4), Ysiz (4), XOsiz (4), YOsiz (4).
-    let read = |at: usize| Some(u32::from_be_bytes(codestream.get(at..at + 4)?.try_into().ok()?));
-    Some((read(16)?, read(20)?))
+    Some((read_u32(codestream, 16)?, read_u32(codestream, 20)?))
 }
+
+/// Craft patch: whether the decoder's buffer for the coefficients of a tile stays within
+/// `max_samples` for every tile of raw codestream or JP2 file `data`, from its SIZ marker segment
+/// (ISO 15444-1 A.5.1 and B.3). A tile has the samples of all components at full resolution. `None`
+/// when the segment can't be read, or when a tile ends past the 32-bit reference grid (see
+/// [`TileAxis::read`]).
+///
+/// The decoder allocates a `Vec` of the first tile's size and resizes it for each later tile. A
+/// `Vec` that has to grow takes twice its capacity when that is more than it needs.
+/// This check omits the minimum capacity of four samples when a `Vec` grows.
+fn coefficients_fit(data: &[u8], max_samples: u64) -> Option<bool> {
+    let codestream = codestream(data)?;
+    let (x, y) = (TileAxis::read(codestream, 0)?, TileAxis::read(codestream, 4)?);
+    // Csiz (2), then Ssiz (1), XRsiz (1) and YRsiz (1) for each component.
+    let count = u16::from_be_bytes(codestream.get(40..42)?.try_into().ok()?);
+    let components = codestream.get(42..42 + 3 * usize::from(count))?;
+    let samples = |count: &dyn Fn(u32, u32) -> u64| {
+        components.chunks_exact(3).try_fold(0u64, |total, component| {
+            let &[_, x_step, y_step] = component else { return None };
+            if x_step == 0 || y_step == 0 {
+                return None;
+            }
+            total.checked_add(count(x_step.into(), y_step.into()))
+        })
+    };
+    // Growing never takes twice the largest tile, so the tiles are walked only when that is over.
+    let (width, height) = (x.longest(), y.longest());
+    let largest = samples(&|x_step, y_step| u64::from(width.div_ceil(x_step)) * u64::from(height.div_ceil(y_step)))?;
+    if largest <= max_samples / 2 {
+        return Some(true);
+    }
+    let (mut length, mut capacity) = (0, 0u64);
+    for (y0, y1) in y.tiles() {
+        for (x0, x1) in x.tiles() {
+            let needed = samples(&|x_step, y_step| {
+                u64::from(x1.div_ceil(x_step) - x0.div_ceil(x_step)) * u64::from(y1.div_ceil(y_step) - y0.div_ceil(y_step))
+            })?;
+            if length == 0 {
+                capacity = needed;
+            } else if needed > capacity {
+                capacity = needed.max(capacity.checked_mul(2)?);
+            }
+            if capacity > max_samples {
+                return Some(false);
+            }
+            length = needed;
+        }
+    }
+    Some(true)
+}
+
+/// Craft patch: the tiles along one axis of the reference grid.
+struct TileAxis {
+    /// Where the image area starts and ends.
+    image: (u32, u32),
+    /// Where the first tile starts, before the image area cuts it.
+    start: u32,
+    /// The length of a tile.
+    tile: u32,
+    /// The number of tiles.
+    count: u32,
+}
+
+impl TileAxis {
+    /// The tiles along the axis whose fields start `offset` bytes after Xsiz in the SIZ marker
+    /// segment of `codestream`: 0 for x, 4 for y.
+    ///
+    /// `None` when the last tile, before the image area cuts it, ends past `u32::MAX`: the decoder
+    /// computes that end in 32 bits, and one that wraps makes a tile of billions of samples from a
+    /// small image.
+    fn read(codestream: &[u8], offset: usize) -> Option<Self> {
+        // Xsiz (4), Ysiz (4), XOsiz (4), YOsiz (4), XTsiz (4), YTsiz (4), XTOsiz (4), YTOsiz (4).
+        let field = |index: usize| read_u32(codestream, 8 + 8 * index + offset);
+        let (image_end, image_start, tile, tile_start) = (field(0)?, field(1)?, field(2)?, field(3)?);
+        if tile == 0 {
+            return None;
+        }
+        let count = image_end.checked_sub(tile_start)?.div_ceil(tile);
+        tile_start.checked_add(count.checked_mul(tile)?)?;
+        // The first tile holds the start of the image area (B-3 and B-4).
+        if image_start >= image_end || image_start < tile_start || image_start - tile_start >= tile {
+            return None;
+        }
+        Some(Self { image: (image_start, image_end), start: tile_start, tile, count })
+    }
+
+    /// Where each tile starts and ends inside the image area.
+    fn tiles(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        (0..self.count).map(|index| self.bounds(index))
+    }
+
+    /// Where the tile at `index` starts and ends inside the image area.
+    fn bounds(&self, index: u32) -> (u32, u32) {
+        let start = self.start + index * self.tile;
+        (start.max(self.image.0), (start + self.tile).min(self.image.1))
+    }
+
+    /// The length of the longest tile inside the image area: the first or the second one, because
+    /// only the first and the last are cut.
+    fn longest(&self) -> u32 {
+        self.tiles().take(2).map(|(start, end)| end - start).max().unwrap_or(0)
+    }
+}
+
+/// Craft patch: Estimates the memory the decoder allocates for tiles, precincts, code blocks and
+/// layers, apart from image samples. A tiny file can specify counts large enough to require
+/// hundreds of gigabytes.
+///
+/// The estimate counts all tiles and takes a separate maximum over the main header and all tiles
+/// for each list of precincts, code blocks and layer entries. The decoder clears the lists between
+/// tiles but keeps their capacity. The lists can take up to twice their estimated size as they grow.
+/// Every component counts as sampled like the finest one. The main header counts at the size of
+/// the largest tile. The tag trees of a row of code blocks have up to half as many nodes again as counted here.
+struct Bookkeeping {
+    /// The number of components (Csiz).
+    components: u8,
+    /// The estimate, in bytes.
+    bytes: u64,
+    /// The fewest decomposition levels in a tile-part header, when one has coding parameters.
+    least_tile_levels: Option<u8>,
+}
+
+impl Bookkeeping {
+    /// The bytes allowed for each sample of the image, all components at full resolution. Code
+    /// blocks of 8x8 samples with the 32 layers the decoder accepts take 15, and the usual ones of
+    /// 64x64 with one layer less than 1.
+    const PER_SAMPLE: u64 = 16;
+
+    // The decoder's structures with 64-bit pointers, in bytes.
+    const TILE: u64 = 72;
+    /// The parameters of a component in a tile, without the lists counted by
+    /// [`CodingLimits::component_bytes`].
+    const COMPONENT: u64 = 112;
+    /// A precinct, the roots of its two tag trees, and its record in a position-based progression.
+    const PRECINCT: u64 = 48 + 2 * 48 + 24;
+    /// A code block and its nodes in the two tag trees, which have 4 nodes for 3 blocks.
+    const CODE_BLOCK: u64 = 48 + 2 * 64;
+    const LAYER: u64 = 24;
+
+    /// The estimate for raw codestream or JP2 file `data`. `None` when its SIZ marker segment
+    /// (ISO 15444-1 A.5.1) can't be read, when a codestream in it has more than the 255 components
+    /// that the decoder can count, or when its precincts pass the end of the reference grid (see
+    /// [`precincts_end_on_grid`]). The decoder reads the main header of each codestream in a JP2
+    /// file and copies its parameters, up to 256 KiB, for each component.
+    fn read(data: &[u8]) -> Option<Self> {
+        let count = |codestream: &[u8]| u8::try_from(u16::from_be_bytes(codestream.get(40..42)?.try_into().ok()?)).ok();
+        let codestream = codestream(data)?;
+        let components = count(codestream)?;
+        if !contents(data, *b"jp2c").all(|codestream| count(codestream).is_some()) {
+            return None;
+        }
+        let (x, y) = (TileAxis::read(codestream, 0)?, TileAxis::read(codestream, 4)?);
+        let end = 42 + 3 * usize::from(components);
+        let sizes = codestream.get(42..end)?;
+        let steps = |at: usize| sizes.iter().skip(at).step_by(3).copied();
+        let finest = |at: usize| steps(at).min().filter(|&step| step > 0);
+        let (x_step, y_step) = (u32::from(finest(1)?), u32::from(finest(2)?));
+        let samples = |width: u32, height: u32| (width.div_ceil(x_step), height.div_ceil(y_step));
+        let tile_size = |tile: u16| {
+            let tile = u32::from(tile);
+            let row = tile / x.count;
+            if row >= y.count {
+                return None;
+            }
+            let (left, right) = x.bounds(tile % x.count);
+            let (top, bottom) = y.bounds(row);
+            Some(samples(right - left, bottom - top))
+        };
+
+        let limits = CodingLimits::read(codestream.get(end..)?, samples(x.longest(), y.longest()), tile_size);
+        let (across, down) = limits.exponents;
+        if !precincts_end_on_grid(x.image.1, steps(1), across) || !precincts_end_on_grid(y.image.1, steps(2), down) {
+            return None;
+        }
+        let count = u64::from(components);
+        let one_tile = Self::TILE + count * (Self::COMPONENT + limits.component_bytes());
+        let tiles = (u64::from(x.count) * u64::from(y.count)).saturating_mul(one_tile);
+        let (precincts, code_blocks, layer_entries) = core::iter::once(&limits.main).chain(limits.tiles.values()).fold(
+            (0u64, 0u64, 0u64),
+            |(precincts, code_blocks, layer_entries), coding| {
+                (precincts.max(coding.precincts), code_blocks.max(coding.code_blocks), layer_entries.max(coding.layer_entries()))
+            },
+        );
+        let retained = precincts
+            .saturating_mul(Self::PRECINCT)
+            .saturating_add(code_blocks.saturating_mul(Self::CODE_BLOCK))
+            .saturating_add(layer_entries.saturating_mul(Self::LAYER));
+        Some(Self {
+            components,
+            bytes: tiles.saturating_add(retained.saturating_mul(count)),
+            least_tile_levels: limits.least_tile_levels,
+        })
+    }
+
+    /// The least target along an axis of `length` pixels that skips no more resolutions than every
+    /// tile has. For a target `t` the decoder skips the whole part of log2(`length` / `t`), so
+    /// `t` has to be more than `length` / 2^(levels + 1).
+    fn least_target(&self, length: u32) -> u32 {
+        self.least_tile_levels
+            .map_or(1, |levels| length.checked_shr(u32::from(levels) + 1).unwrap_or(0) + 1)
+    }
+
+    /// Checks the budget for an image of `pixels` pixels, with a floor of [`MIN_LIMIT`].
+    /// The budget leaves room for a single list to double its capacity within `isize::MAX` bytes.
+    fn fits(&self, pixels: u64) -> bool {
+        let samples = pixels.saturating_mul(self.components.into());
+        let budget = samples.saturating_mul(Self::PER_SAMPLE).max(MIN_LIMIT as u64).min(isize::MAX as u64 / 2);
+        self.bytes <= budget
+    }
+}
+
+/// Craft patch: Counts the layers per code block and the precincts and code blocks per component
+/// for one tile or the main header. The precinct and code block counts each use the largest count
+/// among the components.
+/// The number of layer entries uses the code block and layer counts from the same coding parameters.
+#[derive(Clone, Copy, Default)]
+struct Coding {
+    layers: u64,
+    precincts: u64,
+    code_blocks: u64,
+}
+
+impl Coding {
+    /// Counts one layer entry per layer in each code block.
+    fn layer_entries(&self) -> u64 {
+        self.code_blocks.saturating_mul(self.layers)
+    }
+
+    /// Counts the precincts and code blocks of `other`, the parameters of some of the components.
+    fn add(&mut self, other: Self) {
+        self.precincts = self.precincts.max(other.precincts);
+        self.code_blocks = self.code_blocks.max(other.code_blocks);
+    }
+}
+
+/// Craft patch: the values in the marker segments of a codestream (ISO 15444-1 A.6) that decide how
+/// much the decoder allocates for a component of a tile, how many resolutions a tile has and how
+/// large its precincts are on the reference grid.
+#[derive(Default)]
+struct CodingLimits {
+    /// The component size used for the current header.
+    size: (u32, u32),
+    /// The most resolutions in any header.
+    resolutions: u64,
+    /// The fewest decomposition levels in a tile-part header, when one has coding parameters.
+    least_tile_levels: Option<u8>,
+    /// The precinct sizes of every resolution in any header, across and down: bit `n` is set for
+    /// precincts of 2^`n` samples at full resolution.
+    exponents: (u64, u64),
+    /// The most quantization step sizes in any header.
+    steps: u64,
+    /// From the main header.
+    main: Coding,
+    /// The tiles whose tile-part headers have coding parameters, by tile index.
+    tiles: BTreeMap<u16, Coding>,
+}
+
+impl CodingLimits {
+    /// Reads the main header after SIZ at the largest tile's component `size`, then each tile-part
+    /// header at its `tile_size`. It reads at least as far as the decoder does. It can read past a
+    /// segment the decoder refuses. The decoder returns its own error in that case.
+    fn read(data: &[u8], size: (u32, u32), tile_size: impl Fn(u16) -> Option<(u32, u32)>) -> Self {
+        let mut limits = Self { size, ..Self::default() };
+        let mut reader = Reader::new(data);
+        let _ = limits.read_all(&mut reader, tile_size);
+        limits
+    }
+
+    /// The bytes of the lists in the decoder's parameters for a component: 4 for each step size and
+    /// 2 for the precinct size of each resolution.
+    fn component_bytes(&self) -> u64 {
+        4 * self.steps + 2 * self.resolutions
+    }
+
+    fn read_all(&mut self, reader: &mut Reader<'_>, tile_size: impl Fn(u16) -> Option<(u32, u32)>) -> Option<()> {
+        const SOT: u8 = 0x90;
+        const SOD: u8 = 0x93;
+        const EOC: u8 = 0xd9;
+
+        while peek_marker(reader)? != SOT {
+            self.read_segment(reader, None)?;
+        }
+        while peek_marker(reader)? == SOT {
+            // SOT (2), Lsot (2), Isot (2), Psot (4), TPsot (1), TNsot (1).
+            reader.skip_bytes(4)?;
+            let tile = reader.read_u16()?;
+            let length = reader.read_u32()? as usize;
+            reader.skip_bytes(2)?;
+            self.size = tile_size(tile)?;
+            // Psot counts from the SOT marker, and 0 means the rest of the data.
+            let length = if length == 0 { reader.data.len() - reader.offset } else { length.checked_sub(12)? };
+            let start = reader.offset;
+            loop {
+                match peek_marker(reader)? {
+                    SOD => {
+                        reader.skip_bytes(2)?;
+                        break;
+                    }
+                    EOC => break,
+                    _ => self.read_segment(reader, Some(tile))?,
+                }
+            }
+            // The decoder goes on after a header longer than its tile part.
+            if let Some(body) = length.checked_sub(reader.offset - start) {
+                reader.skip_bytes(body)?;
+            }
+        }
+        Some(())
+    }
+
+    /// Reads a marker segment of the main header or, with a tile index, of a tile-part header, and
+    /// moves as far as the decoder does: it ignores the length of a segment whose fields it reads.
+    fn read_segment(&mut self, reader: &mut Reader<'_>, tile: Option<u16>) -> Option<()> {
+        let marker = peek_marker(reader)?;
+        reader.skip_bytes(2)?;
+        match marker {
+            // COD: Lcod (2), Scod (1), progression order (1), layers (2), component transform (1).
+            0x52 => {
+                reader.skip_bytes(2)?;
+                let style = reader.read_byte()?;
+                reader.skip_bytes(1)?;
+                let layers = reader.read_u16()?.into();
+                reader.skip_bytes(1)?;
+                let read = self.read_coding_style(reader, style, tile.is_some())?;
+                match tile {
+                    // It replaces the parameters of every component of the tile.
+                    Some(tile) => {
+                        self.tiles.insert(tile, Coding { layers, ..read });
+                    }
+                    // A COC before or after it keeps those of its component.
+                    None => {
+                        self.main.layers = layers;
+                        self.main.add(read);
+                    }
+                }
+                Some(())
+            }
+            // COC: Lcoc (2), Ccoc (1 with at most 255 components), Scoc (1).
+            0x53 => {
+                reader.skip_bytes(3)?;
+                let style = reader.read_byte()?;
+                let read = self.read_coding_style(reader, style, tile.is_some())?;
+                match tile {
+                    Some(tile) => self.tiles.entry(tile).or_insert(self.main).add(read),
+                    None => self.main.add(read),
+                }
+                Some(())
+            }
+            // QCD: Lqcd (2), Sqcd (1). QCC has Cqcc (1 with at most 255 components) between them.
+            0x5c | 0x5d => {
+                let component = u16::from(marker == 0x5d);
+                let rest = reader.read_u16()?.checked_sub(3 + component)?;
+                reader.skip_bytes(component.into())?;
+                let (steps, size) = match reader.read_byte()? & 0x1f {
+                    0 => (rest, 1),
+                    1 => (1, 2),
+                    2 => (rest / 2, 2),
+                    _ => return None,
+                };
+                reader.skip_bytes(usize::from(steps) * size)?;
+                self.steps = self.steps.max(steps.into());
+                Some(())
+            }
+            // These have no segment.
+            0x30..=0x3f => Some(()),
+            _ => {
+                let length = usize::from(reader.read_u16()?);
+                let skipped = length.checked_sub(2).and_then(|rest| reader.skip_bytes(rest));
+                // The decoder goes on after the length of a CRG segment that it can't skip.
+                if marker == 0x63 { Some(()) } else { skipped }
+            }
+        }
+    }
+
+    /// Reads the coding parameters of a COD or COC segment with Scod or Scoc `style`, and counts the
+    /// precincts and code blocks they give a component of a tile (ISO 15444-1 B.5 to B.7). It also
+    /// records the decomposition levels, as those of a tile-part header when `in_tile`, and the
+    /// precinct sizes.
+    fn read_coding_style(&mut self, reader: &mut Reader<'_>, style: u8, in_tile: bool) -> Option<Coding> {
+        // The most decomposition levels, which the decoder checks too.
+        const MAX_LEVELS: u8 = 32;
+        let levels = Some(reader.read_byte()?).filter(|&levels| levels <= MAX_LEVELS)?;
+        let block = (reader.read_byte()?.checked_add(2)?, reader.read_byte()?.checked_add(2)?);
+        // The code block style and the wavelet transform.
+        reader.skip_bytes(2)?;
+        let sizes = if style & 1 != 0 { Some(reader.read_bytes(usize::from(levels) + 1)?) } else { None };
+
+        let (mut precincts, mut code_blocks) = (0u64, 0u64);
+        for resolution in 0..=levels {
+            let size = sizes.and_then(|sizes| sizes.get(usize::from(resolution))).copied().unwrap_or(0xff);
+            let (x, y) = (size & 0xf, size >> 4);
+            // Above the lowest resolution a precinct is halved in each of the three subbands, which
+            // are one decomposition level further down.
+            let (subbands, halved) = if resolution == 0 { (1, 0) } else { (3, 1) };
+            if x < halved || y < halved {
+                // The decoder stops here.
+                break;
+            }
+            let level = levels - resolution;
+            self.exponents.0 |= 1 << (level + x);
+            self.exponents.1 |= 1 << (level + y);
+            let count =
+                |length: u32, precinct: u8, block: u8| (cells(length, level, precinct), cells(length, level + halved, block.min(precinct - halved)));
+            let (across, down) = (count(self.size.0, x, block.0), count(self.size.1, y, block.1));
+            precincts = precincts.saturating_add(across.0.saturating_mul(down.0).saturating_mul(subbands));
+            code_blocks = code_blocks.saturating_add(across.1.saturating_mul(down.1).saturating_mul(subbands));
+        }
+        self.resolutions = self.resolutions.max(u64::from(levels) + 1);
+        if in_tile {
+            self.least_tile_levels = Some(self.least_tile_levels.map_or(levels, |least| least.min(levels)));
+        }
+        Some(Coding { layers: 0, precincts, code_blocks })
+    }
+}
+
+/// Craft patch: the code of the marker at the offset of `reader`.
+fn peek_marker(reader: &Reader<'_>) -> Option<u8> {
+    match reader.peek_bytes(2)? {
+        &[0xff, code] => Some(code),
+        _ => None,
+    }
+}
+
+/// Craft patch: whether every precinct along an axis ends within the 32-bit reference grid, for an
+/// image area that ends at `end`, components subsampled by `steps` and precincts of 2^`n` samples
+/// for each bit `n` set in `exponents` (ISO 15444-1 B.6).
+///
+/// The decoder computes the end of each precinct and code block, and where the next precinct starts
+/// on the reference grid, in 32 bits, also past the image area. Wrapped ends can give it billions of
+/// code blocks. It returns an error for a precinct of 2^32 grid points or more, so those are left
+/// out here.
+fn precincts_end_on_grid(end: u32, steps: impl Iterator<Item = u8>, exponents: u64) -> bool {
+    let sizes = move || (0..u32::BITS).filter(move |exponent| exponents >> exponent & 1 == 1).map(|exponent| 1u32 << exponent);
+    steps
+        .flat_map(|step| sizes().filter_map(move |size| size.checked_mul(step.into())))
+        .all(|precinct| end.checked_next_multiple_of(precinct).is_some())
+}
+
+/// Craft patch: the most cells of 2^`exponent` samples that `length` samples can touch, wherever
+/// they start, after `level` halvings that each round up.
+fn cells(length: u32, level: u8, exponent: u8) -> u64 {
+    let length = u64::from(length).div_ceil(1 << level);
+    if length == 0 { 0 } else { ((length + (1 << exponent) - 2) >> exponent) + 1 }
+}
+
 /// The enumerated colour spaces (`EnumCS`, ISO 15444-1 I.5.3.3 and 15444-2 M.11.7.2) the decoder
 /// handles: CMYK, CIELab, sRGB, greyscale, sYCC, e-sRGB and ROMM-RGB.
 const DECODED_ENUMERATED: [u32; 7] = [12, 14, 16, 17, 18, 20, 21];
@@ -261,7 +956,9 @@ fn boxes(data: &[u8]) -> impl Iterator<Item = ([u8; 4], usize, usize)> + '_ {
             // An 8-byte length follows the type.
             1 => {
                 let large = u64::from_be_bytes(data.get(at + 8..at.checked_add(16)?)?.try_into().ok()?);
-                (16, usize::try_from(large).ok()?)
+                // Craft patch: cut to `usize` as the decoder does, so with 32-bit pointers both read
+                // the same boxes.
+                (16, (large.checked_sub(16)? as usize).checked_add(16)?)
             }
             n => (8, usize::try_from(n).ok()?),
         };
@@ -324,7 +1021,10 @@ fn scale(
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, image_area_offset, scale, without_refused_enumerated_colour};
+    use super::{
+        Bookkeeping, ChannelBoxes, MIN_LIMIT, codestream, coefficients_fit, decode, decode_within, image_area_offset, repacked_len, scale,
+        without_refused_enumerated_colour,
+    };
     use crate::bit_reader::{BitReader, bit_mask};
     use crate::object::stream::{ImageColorSpace, ImageDecodeParams};
     use alloc::vec::Vec;
@@ -583,19 +1283,746 @@ mod tests {
     /// (`x`, `y`): one tile from the grid origin, one decomposition level, reversible wavelet,
     /// and an empty packet per resolution, so every sample is 128.
     fn one_level_codestream(x: u32, y: u32) -> Vec<u8> {
-        let mut out = alloc::vec![0xff, 0x4f, 0xff, 0x51, 0, 41, 0, 0]; // SOC, SIZ, Lsiz, Rsiz.
-        for value in [x + 4, y + 4, x, y, x + 4, y + 4, 0, 0] {
+        codestream_with([x + 4, y + 4, x, y, x + 4, y + 4, 0, 0], &[[1, 1]], 1)
+    }
+
+    /// An 8-bit codestream of `tiles` tiles with one decomposition level, reversible wavelet and an
+    /// empty packet per component and resolution. `grid` is Xsiz, Ysiz, XOsiz, YOsiz, XTsiz, YTsiz,
+    /// XTOsiz and YTOsiz; `steps` is the subsampling (XRsiz, YRsiz) of each component.
+    fn codestream_with(grid: [u32; 8], steps: &[[u8; 2]], tiles: u16) -> Vec<u8> {
+        let count = steps.len() as u16;
+        let mut out = alloc::vec![0xff, 0x4f, 0xff, 0x51];
+        out.extend_from_slice(&(38 + 3 * count).to_be_bytes());
+        out.extend_from_slice(&[0, 0]);
+        for value in grid {
             out.extend_from_slice(&value.to_be_bytes());
         }
-        out.extend_from_slice(&[0, 1, 7, 1, 1]); // One component: eight bits, no subsampling.
+        out.extend_from_slice(&count.to_be_bytes());
+        for &[x_step, y_step] in steps {
+            out.extend_from_slice(&[7, x_step, y_step]);
+        }
         // COD: LRCP, one layer, no component transform, one decomposition level, 64x64
         // codeblocks, reversible wavelet. QCD: no quantization, four subbands.
         out.extend_from_slice(&[0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 1, 4, 4, 0, 1]);
         out.extend_from_slice(&[0xff, 0x5c, 0, 7, 0x40, 0x40, 0x48, 0x48, 0x50]);
-        // SOT for tile zero, one tile part of 16 bytes, SOD, two empty packets, EOC.
-        out.extend_from_slice(&[0xff, 0x90, 0, 10, 0, 0, 0, 0, 0, 16, 0, 1, 0xff, 0x93, 0, 0]);
-        out.extend_from_slice(&[0xff, 0xd9]);
+        let packets = 2 * count;
+        for tile in 0..tiles {
+            // SOT for the tile, one tile part, SOD, the empty packets.
+            out.extend_from_slice(&[0xff, 0x90, 0, 10]);
+            out.extend_from_slice(&tile.to_be_bytes());
+            out.extend_from_slice(&(14 + u32::from(packets)).to_be_bytes());
+            out.extend_from_slice(&[0, 1, 0xff, 0x93]);
+            out.extend(core::iter::repeat_n(0, packets.into()));
+        }
+        out.extend_from_slice(&[0xff, 0xd9]); // EOC.
         out
+    }
+
+    /// Whether the coefficient buffer fits depends on the tiles at full resolution, regardless of
+    /// the decoded image size or the target resolution. An 8x8 image has 3 x 64 samples of 4 bytes
+    /// in one tile, and a quarter of them in each of four tiles.
+    #[test]
+    fn a_tile_larger_than_one_allocation_is_refused() {
+        let rgb = [[1, 1]; 3];
+        let one_tile = codestream_with([8, 8, 0, 0, 8, 8, 0, 0], &rgb, 1);
+        let four_tiles = codestream_with([8, 8, 0, 0, 4, 4, 0, 0], &rgb, 4);
+        let decoded = |image: &[u8], target_dimension, max_allocation| {
+            let params = ImageDecodeParams { target_dimension, ..ImageDecodeParams::default() };
+            decode_within(image, &params, usize::MAX, 1 << 28, max_allocation).map(|r| r.data.into_owned())
+        };
+        assert_eq!(decoded(&one_tile, None, 768), Some(alloc::vec![128; 192]));
+        assert_eq!(decoded(&one_tile, None, 767), None);
+        assert_eq!(decoded(&one_tile, Some((4, 4)), 768), Some(alloc::vec![128; 48]));
+        assert_eq!(decoded(&one_tile, Some((4, 4)), 767), None);
+        assert_eq!(decoded(&four_tiles, None, 192), Some(alloc::vec![128; 192]));
+        assert_eq!(decoded(&four_tiles, None, 191), None);
+    }
+
+    /// The image is within the pixel limit, but its 3 x 2^28 samples of 4 bytes exceed
+    /// `isize::MAX` bytes on 32-bit targets.
+    #[cfg(target_pointer_width = "32")]
+    #[test]
+    fn the_coefficients_of_a_large_image_are_refused_with_narrow_pointers() {
+        let image = codestream_with([16384, 16384, 0, 0, 16384, 16384, 0, 0], &[[1, 1]; 3], 1);
+        assert!(decode(&image, &ImageDecodeParams::default(), usize::MAX, 1 << 28).is_none());
+    }
+
+    /// The least limit in samples that the tiles of `data` fit, under 1000.
+    fn least_limit(data: &[u8]) -> Option<u64> {
+        (0..1000).find(|&limit| coefficients_fit(data, limit) == Some(true))
+    }
+
+    #[test]
+    fn the_largest_tile_is_measured_inside_the_image_area() {
+        let samples = |grid, steps: &[[u8; 2]]| least_limit(&codestream_with(grid, steps, 1));
+        // A tile size past the image, and components at half the size.
+        assert_eq!(samples([8, 8, 0, 0, 100, 100, 0, 0], &[[1, 1], [2, 2], [2, 2]]), Some(64 + 16 + 16));
+        // One tile from column 1 to 4: a component at half the size has only column 2.
+        assert_eq!(samples([4, 1, 1, 0, 4, 1, 0, 0], &[[2, 1]]), Some(1));
+        // The image area leaves 12 columns of the first tile and 4 of the second.
+        assert_eq!(samples([20, 1, 4, 0, 16, 1, 0, 0], &[[1, 1]]), Some(12));
+        // It leaves 4 and 14, along either axis.
+        assert_eq!(samples([30, 1, 12, 0, 16, 1, 0, 0], &[[1, 1]]), Some(14));
+        assert_eq!(samples([1, 30, 0, 12, 1, 16, 0, 0], &[[1, 1]]), Some(14));
+        // Tiles of three columns from column 1 at half the size: one sample, then two.
+        assert_eq!(samples([7, 1, 1, 0, 3, 1, 1, 0], &[[2, 1]]), Some(2));
+    }
+
+    /// Resizing a `Vec` for a larger tile doubles its capacity when that is more than the tile needs.
+    #[test]
+    fn a_buffer_that_grows_for_a_later_tile_is_counted_at_its_new_capacity() {
+        let samples = |grid, steps: &[[u8; 2]]| least_limit(&codestream_with(grid, steps, 1));
+        // The tiles have 10 and 14 samples, along either axis.
+        assert_eq!(samples([30, 1, 6, 0, 16, 1, 0, 0], &[[1, 1]]), Some(2 * 10));
+        assert_eq!(samples([1, 30, 0, 6, 1, 16, 0, 0], &[[1, 1]]), Some(2 * 10));
+        // They have 10, 0, 14 and 0 samples. The decoder allocates again after an empty tile.
+        assert_eq!(samples([2, 30, 0, 6, 1, 16, 0, 0], &[[2, 1]]), Some(14));
+        // The two-by-two grid has 4, 10, 6 and 15 samples row by row.
+        // Taken column by column, the result would be 16.
+        assert_eq!(samples([10, 6, 3, 1, 5, 3, 0, 0], &[[1, 1]]), Some(20));
+    }
+
+    #[test]
+    fn a_tile_size_that_cannot_be_read_is_not_measured() {
+        let measured = |grid, steps: &[[u8; 2]]| coefficients_fit(&codestream_with(grid, steps, 1), u64::MAX);
+        assert_eq!(measured([8, 8, 0, 0, 8, 8, 0, 0], &[[1, 1]]), Some(true));
+        assert_eq!(measured([8, 8, 0, 0, 0, 8, 0, 0], &[[1, 1]]), None, "no tile width");
+        assert_eq!(measured([8, 8, 0, 0, 8, 8, 0, 0], &[[1, 0]]), None, "no subsampling step");
+        assert_eq!(measured([8, 8, 8, 0, 8, 8, 0, 0], &[[1, 1]]), None, "an empty image area");
+        assert_eq!(measured([8, 8, 4, 0, 4, 8, 0, 0], &[[1, 1]]), None, "a first tile outside the image area");
+        assert_eq!(measured([8, 8, 0, 0, 8, 8, 1, 0], &[[1, 1]]), None, "a first tile after the image area starts");
+        let whole = codestream_with([8, 8, 0, 0, 8, 8, 0, 0], &[[1, 1]; 3], 1);
+        assert_eq!(coefficients_fit(whole.get(..51).unwrap(), u64::MAX), Some(true));
+        assert_eq!(coefficients_fit(whole.get(..50).unwrap(), u64::MAX), None, "a segment cut in its last component");
+    }
+
+    /// The decoder adds up a tile's end in 32 bits. The second tile of this 15x4 image ends past
+    /// them, and the wrapped end gave it a width of billions of samples.
+    #[test]
+    fn a_tile_that_ends_past_the_reference_grid_is_refused() {
+        let grid = |tile| [u32::MAX, 4, u32::MAX - 15, 0, tile, 4, 1 << 31, 0];
+        let wrapping = codestream_with(grid(0x7fff_fff8), &[[1, 1]], 2);
+        assert!(decode(&wrapping, &ImageDecodeParams::default(), usize::MAX, 1 << 28).is_none());
+        let within = codestream_with(grid(0x7fff_ffff), &[[1, 1]], 1);
+        assert_eq!(least_limit(&within), Some(15 * 4));
+    }
+
+    /// The decoder reads the last codestream of a JP2 file, so the offset of its image area, not
+    /// that of the first one, decides whether the size hint is dropped.
+    #[test]
+    fn the_last_codestream_of_a_jp2_file_is_the_one_checked() {
+        let mut image = jp2_with_size(4, 4, 1);
+        let last = codestream_with([15, 4, 7, 0, 15, 4, 0, 0], &[[1, 1]], 1);
+        image.extend_from_slice(&(8 + last.len() as u32).to_be_bytes());
+        image.extend_from_slice(b"jp2c");
+        image.extend_from_slice(&last);
+        assert_eq!(image_area_offset(&image), Some((7, 0)));
+        assert_eq!(least_limit(&image), Some(8 * 4));
+        let params = ImageDecodeParams { target_dimension: Some((2, 2)), ..ImageDecodeParams::default() };
+        let decoded = decode(&image, &params, usize::MAX, 1 << 28).unwrap().image_data.unwrap();
+        assert_eq!((decoded.width, decoded.height), (8, 4));
+    }
+
+    /// A gray, `width` x `height` codestream in tiles of `tile`, where the only tile or the first two
+    /// have a tile part.
+    fn gray(width: u32, height: u32, tile: [u32; 2]) -> Vec<u8> {
+        let tile_parts = if tile == [width, height] { 1 } else { 2 };
+        codestream_with([width, height, 0, 0, tile[0], tile[1], 0, 0], &[[1, 1]], tile_parts)
+    }
+
+    /// A COD segment with no decomposition level and code blocks of 4x4 samples.
+    fn small_blocks(layers: u8) -> Vec<u8> {
+        alloc::vec![0xff, 0x52, 0, 12, 0, 0, 0, layers, 0, 0, 0, 0, 0, 1]
+    }
+
+    /// Where the `nth` marker segment that starts with `start` begins in `image`.
+    fn segment_at(image: &[u8], start: &[u8], nth: usize) -> usize {
+        image.windows(start.len()).enumerate().filter(|(_, window)| *window == start).nth(nth).unwrap().0
+    }
+
+    /// `image` with `segments` in place of its COD segment.
+    fn with_main_segments(mut image: Vec<u8>, segments: &[u8]) -> Vec<u8> {
+        let at = segment_at(&image, &[0xff, 0x52, 0, 12], 0);
+        image.splice(at..at + 14, segments.iter().copied());
+        image
+    }
+
+    /// Inserts `segments` into the header of the first or second tile part of a gray codestream.
+    fn with_tile_segments(mut image: Vec<u8>, tile_part: usize, segments: &[u8]) -> Vec<u8> {
+        let at = segment_at(&image, &[0xff, 0x90, 0, 10], tile_part);
+        let length = if tile_part == 1 { 0 } else { 16 + segments.len() as u32 };
+        image[at + 6..at + 10].copy_from_slice(&length.to_be_bytes());
+        image.splice(at + 12..at + 12, segments.iter().copied());
+        image
+    }
+
+    fn fits(image: &[u8], pixels: u64) -> bool {
+        Bookkeeping::read(image).unwrap().fits(pixels)
+    }
+
+    fn refused(image: &[u8]) -> bool {
+        decode(image, &ImageDecodeParams::default(), usize::MAX, 1 << 28).is_none()
+    }
+
+    /// The header of a file of about a hundred bytes can ask for hundreds of megabytes of tiles,
+    /// layers or precincts for an image of a few megabytes. The same images are accepted with
+    /// ordinary values.
+    #[test]
+    fn an_image_with_far_more_tiles_layers_or_precincts_than_samples_is_refused() {
+        let megapixel = |tile| gray(1024, 1024, [tile, tile]);
+        assert!(refused(&megapixel(1)));
+        assert!(fits(&megapixel(16), 1 << 20));
+
+        let four_megapixels = |layers| with_main_segments(gray(2048, 2048, [2048, 2048]), &small_blocks(layers));
+        assert!(refused(&four_megapixels(32)));
+        assert!(fits(&four_megapixels(1), 1 << 22));
+
+        // The lowest resolution in precincts of 2^`exponent` samples on each side.
+        let precincts = |exponent: u8| {
+            let cod = [0xff, 0x52, 0, 13, 1, 0, 0, 1, 0, 0, 4, 4, 0, 1, exponent << 4 | exponent];
+            with_main_segments(gray(1024, 1024, [1024, 1024]), &cod)
+        };
+        assert!(refused(&precincts(0)));
+        assert!(fits(&precincts(7), 1 << 20));
+    }
+
+    /// Small images can have a tile for each sample, whatever that takes for each.
+    #[test]
+    fn a_small_image_of_one_sample_tiles_is_decoded() {
+        let image = codestream_with([4, 4, 0, 0, 1, 1, 0, 0], &[[1, 1]], 16);
+        let decoded = decode(&image, &ImageDecodeParams::default(), usize::MAX, 1 << 28).unwrap();
+        assert_eq!(decoded.data.as_ref(), [128; 16]);
+    }
+
+    #[test]
+    fn tile_part_coding_counts_at_the_size_of_its_tile() {
+        let image = || gray(4097, 4096, [4096, 4096]);
+        let cod = [0xff, 0x52, 0, 13, 1, 0, 0, 1, 0, 0, 4, 4, 0, 1, 0x22];
+        let pixels = 4097 * 4096;
+        assert!(fits(&with_tile_segments(image(), 1, &cod), pixels));
+        let mut first = with_tile_segments(image(), 0, &cod);
+        assert!(!fits(&first, pixels));
+        let at = segment_at(&first, &[0xff, 0x90, 0, 10], 0);
+        first[at + 4..at + 6].copy_from_slice(&2u16.to_be_bytes());
+        assert!(fits(&first, pixels));
+    }
+
+    /// Any header the decoder reads can set the code blocks and layers: the main one, also after a
+    /// CRG segment that is longer than the file, and that of any tile part, for one component or
+    /// all of them.
+    #[test]
+    fn coding_parameters_are_read_wherever_the_decoder_reads_them() {
+        let image = || gray(2048, 2048, [2048, 1024]);
+        let layered = small_blocks(32);
+        assert!(fits(&image(), 1 << 22));
+
+        let after_crg = [&[0xff, 0x63, 0xff, 0xff][..], &layered].concat();
+        assert!(!fits(&with_main_segments(image(), &after_crg), 1 << 22));
+
+        assert!(!fits(&with_tile_segments(image(), 0, &layered), 1 << 22));
+        assert!(!fits(&with_tile_segments(image(), 1, &layered), 1 << 22));
+
+        // COC: 4x4 code blocks for component 0, with the 32 layers of a COD that has 64x64 ones.
+        let many_layers = [0xff, 0x52, 0, 12, 0, 0, 0, 32, 0, 1, 4, 4, 0, 1];
+        let coc = [0xff, 0x53, 0, 9, 0, 0, 0, 0, 0, 0, 1];
+        let both = [&many_layers[..], &coc].concat();
+        let main_layers = with_main_segments(image(), &many_layers);
+        assert!(fits(&main_layers, 1 << 22));
+        assert!(!fits(&with_main_segments(image(), &both), 1 << 22));
+        assert!(!fits(&with_tile_segments(main_layers, 1, &coc), 1 << 22));
+        assert!(!fits(&with_tile_segments(image(), 1, &both), 1 << 22));
+
+        // The main header gives the most precincts, the first tile gives the most code blocks,
+        // and the second tile gives the most layer entries. Each header fits on its own.
+        let many_precincts = [0xff, 0x52, 0, 13, 1, 0, 0, 1, 0, 0, 4, 4, 0, 1, 0x33];
+        let many_layer_entries = [0xff, 0x52, 0, 12, 0, 0, 0, 27, 0, 0, 0, 1, 0, 1];
+        let precinct_main = with_main_segments(image(), &many_precincts);
+        let small_first = with_tile_segments(precinct_main, 0, &small_blocks(1));
+        assert!(!fits(&with_tile_segments(small_first, 1, &many_layer_entries), 1 << 22));
+
+        // Each tile's layer entries are counted using that tile's own number of layers.
+        let small_first = with_tile_segments(image(), 0, &small_blocks(1));
+        assert!(fits(&with_tile_segments(small_first, 1, &many_layers), 1 << 22));
+
+        // The second part of the first tile uses the layer count from its first part.
+        let mut split = with_tile_segments(with_tile_segments(image(), 0, &many_layers), 1, &coc);
+        let first = segment_at(&split, &[0xff, 0x90, 0, 10], 0);
+        let second = segment_at(&split, &[0xff, 0x90, 0, 10], 1);
+        split[first + 11] = 2;
+        split[second + 4..second + 6].copy_from_slice(&0u16.to_be_bytes());
+        split[second + 10..second + 12].copy_from_slice(&[1, 2]);
+        assert!(!fits(&split, 1 << 22));
+
+        // The first header is read in full even when Psot ends before SOD.
+        split[first + 6..first + 10].copy_from_slice(&12u32.to_be_bytes());
+        split.drain(second - 2..second);
+        assert!(!fits(&split, 1 << 22));
+    }
+
+    /// Craft patch: The bookkeeping budget leaves room for a list to double in capacity.
+    #[cfg(target_pointer_width = "32")]
+    #[test]
+    fn bookkeeping_leaves_room_for_list_growth() {
+        let max_bytes = isize::MAX as u64 / 2;
+        let bookkeeping = |bytes| Bookkeeping { components: 1, bytes, least_tile_levels: None };
+        assert!(bookkeeping(max_bytes).fits(1 << 28));
+        assert!(!bookkeeping(max_bytes + 1).fits(1 << 28));
+    }
+
+    /// Each tile has a copy of the quantization step sizes.
+    #[test]
+    fn long_quantization_segments_count_for_every_tile() {
+        let image = gray(1024, 1024, [32, 32]);
+        assert!(fits(&image, 1 << 20));
+        let at = segment_at(&image, &[0xff, 0x5c], 0);
+        for prefix in [&[0xff, 0x5c, 0xff, 0xff, 0x40][..], &[0xff, 0x5d, 0xff, 0xff, 0, 0x40], &[0xff, 0x5c, 0xff, 0xff, 0x42]] {
+            let mut image = image.clone();
+            let mut quantization = prefix.to_vec();
+            quantization.resize(65537, 0x40);
+            let start = if prefix[1] == 0x5d { at + 9 } else { at };
+            image.splice(start..at + 9, quantization);
+            assert!(!fits(&image, 1 << 20));
+        }
+    }
+
+    #[test]
+    fn more_components_than_the_decoder_can_count_are_refused() {
+        let header = |components: u16| {
+            let mut out = gray(1, 1, [1, 1]);
+            out.truncate(40);
+            out.extend_from_slice(&components.to_be_bytes());
+            out.extend((0..components).flat_map(|_| [7, 1, 1]));
+            out
+        };
+        assert_eq!(Bookkeeping::read(&header(255)).map(|b| b.components), Some(255));
+        assert!(Bookkeeping::read(&header(256)).is_none());
+
+        // The decoder reads the header of a codestream that isn't the last one too.
+        let two_codestreams = |first: &[u8]| {
+            let mut out = one_bit_jp2(&[]);
+            for codestream in [first, &gray(1, 1, [1, 1])] {
+                out.extend_from_slice(&(8 + codestream.len() as u32).to_be_bytes());
+                out.extend_from_slice(b"jp2c");
+                out.extend_from_slice(codestream);
+            }
+            out
+        };
+        assert_eq!(Bookkeeping::read(&two_codestreams(&header(255))).map(|b| b.components), Some(1));
+        assert!(Bookkeeping::read(&two_codestreams(&header(256))).is_none());
+
+        let image = |components| palette_jp2(&codestream_with([1, 1, 0, 0, 1, 1, 0, 0], &[[1, 1]; 256][..components], 1), 3);
+        assert!(!refused(&image(255)));
+        assert!(refused(&image(256)));
+    }
+
+    /// `codestream` as a JP2 file with a palette of three columns and 256 rows and, unless
+    /// `entries` is 0, a component mapping box of that many entries that all use column 0 for
+    /// component 0.
+    fn palette_jp2(codestream: &[u8], entries: usize) -> Vec<u8> {
+        let mut header = Vec::new();
+        header.extend_from_slice(&(8 + 6 + 3 * 256u32).to_be_bytes());
+        header.extend_from_slice(b"pclr");
+        header.extend_from_slice(&[1, 0, 3, 7, 7, 7]);
+        header.extend(core::iter::repeat_n(9, 3 * 256));
+        if entries > 0 {
+            header.extend_from_slice(&(8 + 4 * entries as u32).to_be_bytes());
+            header.extend_from_slice(b"cmap");
+            header.extend((0..entries).flat_map(|_| [0, 0, 1, 0]));
+        }
+        let mut out = one_bit_jp2(&header);
+        let ihdr = segment_at(&out, b"ihdr", 0) + 4;
+        out[ihdr..ihdr + 4].copy_from_slice(&codestream[12..16]);
+        out[ihdr + 4..ihdr + 8].copy_from_slice(&codestream[8..12]);
+        out[ihdr + 8..ihdr + 11].copy_from_slice(&[codestream[40], codestream[41], codestream[42]]);
+        out.truncate(segment_at(&out, b"jp2c", 0) - 4);
+        out.extend_from_slice(&(8 + codestream.len() as u32).to_be_bytes());
+        out.extend_from_slice(b"jp2c");
+        out.extend_from_slice(codestream);
+        out
+    }
+
+    /// The number of channels that the palette of `file` gives.
+    fn mapped(file: &[u8]) -> Option<usize> {
+        ChannelBoxes::read(file).mapped()
+    }
+
+    /// Craft patch: A truncated palette box can leave the earlier palette in use.
+    #[test]
+    fn a_truncated_palette_does_not_hide_an_earlier_palette() {
+        let palette = b"\0\0\0\x11pclr\0\x01\x03\x07\x07\x07\x09\x09\x09";
+        let truncated = b"\0\0\0\x0apclr\0\x01";
+        let missing_column_data = b"\0\0\0\x0bpclr\0\x01\x01";
+        let mapping = b"\0\0\0\x0ccmap\0\0\x01\0";
+        let two_entries = b"\0\0\0\x10cmap\0\0\x01\0\0\0\x01\x01";
+        assert_eq!(mapped(&one_bit_jp2(&[&palette[..], truncated].concat())), Some(3));
+        assert_eq!(mapped(&one_bit_jp2(&[&palette[..], missing_column_data].concat())), Some(3));
+        assert_eq!(mapped(&one_bit_jp2(&[&palette[..], two_entries, mapping, truncated].concat())), Some(1));
+        assert_eq!(mapped(&one_bit_jp2(&[&truncated[..], mapping].concat())), None);
+        assert_eq!(mapped(&one_bit_jp2(mapping)), None);
+    }
+
+    /// A palette box of no rows, no columns or a signed column, or one without its last byte, is
+    /// ignored by the decoder. A column of nine bits takes two bytes for each row.
+    #[test]
+    fn a_palette_box_the_decoder_ignores_gives_no_channels() {
+        for (columns, box_contents) in [
+            (Some(1), &[0, 2, 1, 7, 1, 2][..]),
+            (None, &[0, 2, 1, 7, 1]),
+            (Some(2), &[0, 1, 2, 8, 7, 1, 2, 3]),
+            (None, &[0, 1, 2, 8, 7, 1, 2]),
+            (None, &[0, 0, 1, 7]),
+            (None, &[0, 1, 0]),
+            (None, &[0, 1, 1, 0x87, 1]),
+        ] {
+            assert_eq!(ChannelBoxes::palette_columns(box_contents).map(<[u8]>::len), columns, "{box_contents:?}");
+        }
+    }
+
+    /// The contents of a channel definition box: the type and association of each channel.
+    fn definitions(channels: &[[u8; 2]]) -> Vec<u8> {
+        let mut out = alloc::vec![0, channels.len() as u8];
+        for (channel, &[kind, association]) in (0u8..).zip(channels) {
+            out.extend_from_slice(&[0, channel, 0, kind, 0, association]);
+        }
+        out
+    }
+
+    #[test]
+    fn a_channel_definition_box_the_decoder_ignores_gives_no_count() {
+        let read = ChannelBoxes::defined_channels;
+        let good = definitions(&[[0, 1], [1, 0]]);
+        let expected = Some(alloc::vec![(1, false), (u16::MAX, true)]);
+        assert_eq!(read(&good), expected);
+        let changed = |at: usize, value: u8| {
+            let mut changed = good.clone();
+            changed[at] = value;
+            changed
+        };
+        // The channels may be in any order, and each one is there once.
+        assert_eq!(read(&[0, 2, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1]), expected);
+        assert_eq!(read(&changed(9, 0)), None);
+        assert_eq!(read(&changed(9, 2)), None);
+        // Premultiplied opacity and an unspecified association.
+        assert_eq!(read(&changed(11, 2)), None);
+        assert_eq!(read(&[0, 1, 0, 0, 0, 0, 0xff, 0xff]), None);
+        assert_eq!(read(&good[..good.len() - 1]), None);
+        assert_eq!(read(&[0, 0]), None);
+    }
+
+    /// A 4x4 JP2 file of components with the bit depths `depths`, whose samples are all the middle
+    /// of their range, with the given header boxes and an enumerated color space if specified.
+    /// A method-3 color specification is read as unknown by the decoder.
+    fn channels_jp2(depths: &[u8], color: impl Into<Option<u8>>, header_boxes: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        let mut codestream = codestream_with([4, 4, 0, 0, 4, 4, 0, 0], &alloc::vec![[1, 1]; depths.len()], 1);
+        for (component, depth) in depths.iter().enumerate() {
+            codestream[42 + 3 * component] = depth - 1;
+        }
+        let jp2_box = |kind: &[u8], body: &[u8]| [&(8 + body.len() as u32).to_be_bytes()[..], kind, body].concat();
+        let mut header = jp2_box(b"ihdr", &[0, 0, 0, 4, 0, 0, 0, 4, 0, depths.len() as u8, 0xff, 7, 0, 0]);
+        match color.into() {
+            Some(color) => header.extend(jp2_box(b"colr", &[1, 0, 0, 0, 0, 0, color])),
+            None => header.extend(jp2_box(b"colr", &[3, 0, 0])),
+        }
+        for (kind, body) in header_boxes {
+            header.extend(jp2_box(&kind[..], body));
+        }
+        let mut out = b"\0\0\0\x0cjP  \r\n\x87\n".to_vec();
+        out.extend(jp2_box(b"ftyp", b"jp2 \0\0\0\0jp2 "));
+        out.extend(jp2_box(b"jp2h", &header));
+        out.extend(jp2_box(b"jp2c", &codestream));
+        out
+    }
+
+    const SRGB: u8 = 16;
+    const GRAY: u8 = 17;
+    const SYCC: u8 = 18;
+
+    /// The contents of a palette box of 256 rows, each of which is `row`, in 8-bit columns.
+    fn palette_of(row: &[u8]) -> Vec<u8> {
+        let mut out = alloc::vec![1, 0, row.len() as u8];
+        out.extend(core::iter::repeat_n(7, row.len()));
+        out.extend(row.repeat(256));
+        out
+    }
+
+    /// The color space, first pixel and its opacity for a 4x4 file with 8-bit output, decoded
+    /// without a /ColorSpace or with one of `num_components` components.
+    fn first_pixel(file: &[u8], num_components: Option<u8>) -> Option<(ImageColorSpace, Vec<u8>, Option<u8>)> {
+        let params = ImageDecodeParams { num_components, ..ImageDecodeParams::default() };
+        let result = decode(file, &params, usize::MAX, 1 << 28)?;
+        let image = result.image_data?;
+        let color_space = image.color_space?;
+        assert_eq!((image.width, image.height), (4, 4));
+        assert_eq!(image.bits_per_component, 8);
+        let channels = usize::from(color_space.num_components());
+        assert_eq!(result.data.len(), 16 * channels);
+        assert!(image.alpha.as_ref().is_none_or(|alpha| alpha.len() == 16));
+        let pixel = result.data[..channels].to_vec();
+        Some((color_space, pixel, image.alpha.map(|alpha| alpha[0])))
+    }
+
+    /// With a /ColorSpace of one component the palette is not applied, and the image is the
+    /// component with the indices. The decoder refuses a codestream with more than four
+    /// components. The 5-bit component's samples are 16, and the 8-bit ones are 128.
+    #[test]
+    fn palette_indices_are_drawn_without_the_other_components() {
+        let palette = palette_of(&[9, 8, 7]);
+        let mapping = |index: u8, other: u8| [[0, index, 1, 0], [0, index, 1, 1], [0, index, 1, 2], [0, other, 0, 0]].concat();
+        // The palette's channels are blue, green and red, then opacity.
+        let blue_first = definitions(&[[0, 3], [0, 2], [0, 1], [1, 0]]);
+        let indices = |depths: &[u8], header_boxes: &[(&[u8; 4], &[u8])]| {
+            let params = ImageDecodeParams { is_indexed: true, num_components: Some(1), ..ImageDecodeParams::default() };
+            let result = decode(&channels_jp2(depths, SRGB, header_boxes), &params, usize::MAX, 1 << 28)?;
+            let image = result.image_data?;
+            assert!(matches!(image.color_space, Some(ImageColorSpace::Gray)) && image.alpha.is_none());
+            Some((image.bits_per_component, result.data.into_owned()))
+        };
+        let eight_bit = Some((8, alloc::vec![128; 16]));
+        // Four samples of 16 in 5 bits each, in three bytes for each row.
+        let five_bit = Some((5, [0b1000_0100, 0b0010_0001, 0b0000_0000].repeat(4)));
+
+        assert_eq!(indices(&[8, 8], &[(b"pclr", &palette)]), eight_bit);
+        assert_eq!(indices(&[8; 5], &[(b"pclr", &palette)]), None);
+        let index_first = mapping(0, 1);
+        let index_last = mapping(1, 0);
+        for definition_box in [None, Some((b"cdef", &blue_first[..]))] {
+            let boxes = |mapping| [Some((b"pclr", &palette[..])), Some((b"cmap", mapping)), definition_box].into_iter().flatten().collect::<Vec<_>>();
+            assert_eq!(indices(&[8, 5], &boxes(&index_first[..])), eight_bit);
+            assert_eq!(indices(&[5, 8], &boxes(&index_first[..])), five_bit);
+            assert_eq!(indices(&[5, 8], &boxes(&index_last[..])), eight_bit);
+            assert_eq!(indices(&[8, 5], &boxes(&index_last[..])), five_bit);
+        }
+        // An entry for a component that isn't there.
+        assert_eq!(indices(&[8, 5], &[(b"pclr", &palette), (b"cmap", &mapping(2, 1))]), eight_bit);
+    }
+
+    #[test]
+    fn indexed_palette_keeps_full_resolution_with_a_size_hint() {
+        let file = channels_jp2(&[8], SRGB, &[(b"pclr", &palette_of(&[9, 8, 7]))]);
+        let params = ImageDecodeParams {
+            is_indexed: true,
+            num_components: Some(1),
+            target_dimension: Some((1, 1)),
+            ..ImageDecodeParams::default()
+        };
+        let result = decode(&file, &params, usize::MAX, 1 << 28).unwrap();
+        let image = result.image_data.unwrap();
+        assert_eq!((image.width, image.height), (4, 4));
+        assert_eq!(result.data.as_ref(), &[128; 16]);
+    }
+
+    #[test]
+    fn palette_indices_are_not_converted_from_the_header_color_space() {
+        let palette = palette_of(&[9, 8, 7]);
+        // In the three-component file, sYCC conversion would change the first component
+        // because the 5-bit Cr sample is below the offset used for the 8-bit Y component.
+        for depths in [&[8][..], &[8, 8, 5]] {
+            let file = channels_jp2(depths, SYCC, &[(b"pclr", &palette)]);
+            let decoded = first_pixel(&file, Some(1));
+            assert!(matches!(decoded, Some((ImageColorSpace::Gray, pixel, None)) if pixel.as_slice() == [128]), "{depths:?}");
+        }
+    }
+
+    /// With a /ColorSpace of several components, a file with a palette gives colors without
+    /// opacity only when the codestream has the same component count as the /ColorSpace.
+    #[test]
+    fn a_color_space_of_several_components_takes_those_of_a_file_with_a_palette() {
+        let decoded = |depths: &[u8], num_components| {
+            first_pixel(&channels_jp2(depths, SRGB, &[(b"pclr", &palette_of(&[9, 8, 7]))]), Some(num_components))
+        };
+        assert!(matches!(decoded(&[8; 2], 2), Some((ImageColorSpace::Unknown(2), pixel, None)) if pixel == [128; 2]));
+        assert!(decoded(&[8; 3], 2).is_none());
+        assert!(decoded(&[8; 2], 3).is_none());
+        assert!(matches!(decoded(&[8; 3], 3), Some((ImageColorSpace::Rgb, pixel, None)) if pixel == [128; 3]));
+        assert!(decoded(&[8; 4], 3).is_none());
+        assert!(decoded(&[8; 3], 4).is_none());
+        assert!(matches!(decoded(&[8; 4], 4), Some((ImageColorSpace::Cmyk, pixel, None)) if pixel == [128; 4]));
+    }
+
+    /// The limit on the size of the repacked samples counts the indices only. At 32 bits they take
+    /// less than the limit, and all three components would take more.
+    #[test]
+    fn repacked_palette_indices_are_counted_without_the_other_components() {
+        let side = 2400;
+        let codestream = codestream_with([side, side, 0, 0, side, side, 0, 0], &[[1, 1]; 3], 1);
+        let params = ImageDecodeParams { bpc: Some(32), num_components: Some(1), ..ImageDecodeParams::default() };
+        let packed = |channels: usize| channels * (side * side) as usize * 4;
+        assert!(packed(1) <= MIN_LIMIT && packed(3) > MIN_LIMIT);
+        let result = decode(&palette_jp2(&codestream, 3), &params, 0, 1 << 28);
+        assert_eq!(result.map(|result| result.data.len()), Some(packed(1)));
+    }
+
+    /// A palette's channel count determines the output when the header's color space does not fit.
+    #[test]
+    fn palette_channels_that_do_not_match_the_color_space_give_their_own() {
+        let decoded = |color, row: &[u8], more: &[(&[u8; 4], &[u8])]| {
+            let palette = palette_of(row);
+            let boxes = [&[(b"pclr", &palette[..])][..], more].concat();
+            first_pixel(&channels_jp2(&[8], color, &boxes), None)
+        };
+        // The three columns, then the component itself.
+        let with_direct = [0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 2, 0, 0, 0, 0];
+
+        assert!(matches!(decoded(SRGB, &[9, 8, 7], &[]), Some((ImageColorSpace::Rgb, pixel, None)) if pixel == [9, 8, 7]));
+        assert!(matches!(decoded(GRAY, &[9, 8, 7], &[]), Some((ImageColorSpace::Rgb, pixel, None)) if pixel == [9, 8, 7]));
+        assert!(matches!(decoded(GRAY, &[9, 8], &[]), Some((ImageColorSpace::Gray, pixel, Some(8))) if pixel == [9]));
+        assert!(matches!(decoded(GRAY, &[9, 8, 7, 6], &[]), Some((ImageColorSpace::Cmyk, pixel, None)) if pixel == [9, 8, 7, 6]));
+        assert!(matches!(decoded(SRGB, &[9], &[]), Some((ImageColorSpace::Gray, pixel, None)) if pixel == [9]));
+        assert!(matches!(
+            decoded(SRGB, &[9, 8, 7], &[(b"cmap", &with_direct)]),
+            Some((ImageColorSpace::Rgb, pixel, Some(128))) if pixel == [9, 8, 7]
+        ));
+        // The channel definition box leaves out the last channel, or says that it is opacity.
+        assert!(matches!(
+            decoded(SRGB, &[9, 8, 7], &[(b"cmap", &with_direct), (b"cdef", &definitions(&[[0, 1], [0, 2], [0, 3]]))]),
+            Some((ImageColorSpace::Rgb, pixel, None)) if pixel == [9, 8, 7]
+        ));
+        assert!(matches!(
+            decoded(GRAY, &[9, 8, 7], &[(b"cmap", &with_direct), (b"cdef", &definitions(&[[0, 1], [0, 2], [0, 3], [1, 0]]))]),
+            Some((ImageColorSpace::Rgb, pixel, Some(128))) if pixel == [9, 8, 7]
+        ));
+        let direct_first = [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 2];
+        assert!(matches!(
+            decoded(GRAY, &[9, 8, 7], &[(b"cmap", &direct_first), (b"cdef", &definitions(&[[1, 0], [0, 1], [0, 2], [0, 3]]))]),
+            Some((ImageColorSpace::Rgb, pixel, Some(128))) if pixel == [9, 8, 7]
+        ));
+        assert!(matches!(decoded(GRAY, &[9], &[(b"cdef", &definitions(&[[1, 0]]))]), Some((ImageColorSpace::Gray, pixel, None)) if pixel == [9]));
+        assert!(matches!(
+            decoded(GRAY, &[9, 8, 7, 6], &[(b"cdef", &definitions(&[[0, 1], [0, 2], [0, 3], [0, 4], [1, 0]]))]),
+            Some((ImageColorSpace::Cmyk, pixel, None)) if pixel == [9, 8, 7, 6]
+        ));
+        assert!(decoded(SRGB, &[9, 8, 7, 6], &[(b"cdef", &definitions(&[[0, 1], [0, 2], [0, 3], [1, 1]]))]).is_none());
+        assert!(matches!(
+            decoded(GRAY, &[9, 8], &[(b"cdef", &definitions(&[[0, 1], [1, 1]]))]),
+            Some((ImageColorSpace::Gray, pixel, Some(8))) if pixel == [9]
+        ));
+        assert!(matches!(
+            decoded(SRGB, &[9, 8], &[(b"cdef", &definitions(&[[0, 1], [1, 0]]))]),
+            Some((ImageColorSpace::Gray, pixel, Some(8))) if pixel == [9]
+        ));
+        assert!(decoded(SRGB, &[9, 8, 7], &[(b"cdef", &definitions(&[[0, 1], [0, 2], [1, 0]]))]).is_none());
+    }
+
+    /// An sRGB header without channel definitions cannot describe zero, two, or five channels.
+    #[test]
+    fn palette_channels_without_a_color_space_are_refused() {
+        let palette = palette_of(&[9, 8, 7]);
+        for mapping in [&[][..], &[0, 0, 1, 0].repeat(2)[..], &[0, 0, 1, 0].repeat(5)[..]] {
+            let file = channels_jp2(&[8], SRGB, &[(b"pclr", &palette), (b"cmap", mapping)]);
+            assert!(first_pixel(&file, None).is_none(), "{mapping:?}");
+        }
+    }
+
+    #[test]
+    fn palette_with_unknown_color_space_uses_the_channel_count() {
+        let unknown = None::<u8>;
+        let three = palette_of(&[9, 8, 7]);
+        let five = palette_of(&[9, 8, 7, 6, 5]);
+        let mapping = [0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 2];
+        assert!(first_pixel(&channels_jp2(&[8], unknown, &[(b"pclr", &five)]), None).is_none());
+        for boxes in [&[(b"pclr", &three[..])][..], &[(b"pclr", &five[..]), (b"cmap", &mapping[..])]] {
+            assert!(matches!(
+                first_pixel(&channels_jp2(&[8], unknown, boxes), None),
+                Some((ImageColorSpace::Rgb, pixel, None)) if pixel == [9, 8, 7]
+            ));
+        }
+        assert!(matches!(
+            first_pixel(&channels_jp2(&[8; 5], unknown, &[]), None),
+            Some((ImageColorSpace::Unknown(5), pixel, None)) if pixel == [128; 5]
+        ));
+    }
+
+    #[test]
+    fn a_palette_column_of_31_bits_is_refused_when_a_channel_uses_it() {
+        // Rows of an 8-bit column of 9 and a 31-bit one of 0.
+        let mut two_columns = alloc::vec![1, 0, 2, 7, 30];
+        two_columns.extend([9, 0, 0, 0, 0].repeat(256));
+        let column = |index: u8| first_pixel(&channels_jp2(&[8], GRAY, &[(b"pclr", &two_columns), (b"cmap", &[0, 0, 1, index])]), None);
+        assert!(matches!(column(0), Some((ImageColorSpace::Gray, pixel, None)) if pixel == [9]));
+        assert!(column(1).is_none());
+        let file = channels_jp2(&[8], GRAY, &[
+            (b"pclr", &two_columns),
+            (b"cmap", &[0, 0, 1, 0, 0, 0, 1, 1]),
+            (b"cdef", &definitions(&[[0, 1]])),
+        ]);
+        assert!(matches!(first_pixel(&file, None), Some((ImageColorSpace::Gray, pixel, None)) if pixel == [9]));
+
+        let palette = |depth: u8| {
+            let mut palette = alloc::vec![1, 0, 1, depth - 1];
+            palette.extend([0; 4 * 256]);
+            palette
+        };
+        let decoded = |depth| first_pixel(&channels_jp2(&[8], GRAY, &[(b"pclr", &palette(depth))]), None);
+        assert!(matches!(decoded(30), Some((ImageColorSpace::Gray, pixel, None)) if pixel == [0]));
+        assert!(decoded(31).is_none());
+    }
+
+    /// One component more than the colors is opacity, although the channel definition box says
+    /// that it is a color, with a palette or without one.
+    #[test]
+    fn a_fourth_color_channel_of_an_rgb_image_is_opacity() {
+        let colors = definitions(&[[0, 1], [0, 2], [0, 3], [0, 4]]);
+        let components = channels_jp2(&[8; 4], SRGB, &[(b"cdef", &colors)]);
+        assert!(matches!(first_pixel(&components, None), Some((ImageColorSpace::Rgb, pixel, Some(128))) if pixel == [128; 3]));
+        let palette = channels_jp2(&[8], SRGB, &[(b"pclr", &palette_of(&[9, 8, 7, 6])), (b"cdef", &colors)]);
+        assert!(matches!(first_pixel(&palette, None), Some((ImageColorSpace::Rgb, pixel, Some(6))) if pixel == [9, 8, 7]));
+    }
+
+    /// A channel definition box without a palette can also leave out components.
+    #[test]
+    fn components_past_the_channel_definition_box_are_left_out() {
+        let file = channels_jp2(&[8, 8, 8], SRGB, &[(b"cdef", &definitions(&[[0, 1]]))]);
+        assert!(matches!(first_pixel(&file, None), Some((ImageColorSpace::Gray, pixel, None)) if pixel == [128]));
+    }
+
+    /// The decoder makes a plane of the whole image for each component, and for each entry of a
+    /// component mapping box. Both are held to the output limit.
+    #[test]
+    fn planes_past_the_output_limit_are_refused() {
+        let (side, small_side) = (4096u32, 2048u32);
+        let pixels = |side: u32| side as usize * side as usize;
+        let image = gray(side, side, [side, side]);
+        assert_eq!(mapped(&image), None);
+        assert_eq!(mapped(&palette_jp2(&image, 0)), Some(3));
+        assert_eq!(mapped(&palette_jp2(&image, 1)), Some(1));
+        assert_eq!(mapped(&palette_jp2(&image, 5)), Some(5));
+
+        // The palette gives five channels and the channel definition box keeps three of them. The
+        // RGB output fits the limit, and five planes of the image do not.
+        let params = ImageDecodeParams::default();
+        let five_channels = |side: u32| {
+            let mut file = palette_jp2(&gray(side, side, [side, side]), 5);
+            let kept = definitions(&[[0, 1], [0, 2], [0, 3]]);
+            let end = segment_at(&file, b"jp2c", 0) - 4;
+            file.splice(end..end, [&(8 + kept.len() as u32).to_be_bytes()[..], b"cdef", &kept].concat());
+            let header = segment_at(&file, b"jp2h", 0) - 4;
+            let length = (end - header + 8 + kept.len()) as u32;
+            file[header..header + 4].copy_from_slice(&length.to_be_bytes());
+            file
+        };
+        assert!(3 * pixels(side) <= MIN_LIMIT && 5 * pixels(side) > MIN_LIMIT);
+        assert_eq!(decode(&five_channels(4), &params, 0, 1 << 28).map(|r| r.data.into_owned()), Some(alloc::vec![9; 3 * 16]));
+        assert!(decode(&five_channels(side), &params, 0, 1 << 28).is_none());
+
+        // The palette uses one of 17 components.
+        let many = |side: u32| palette_jp2(&codestream_with([side, side, 0, 0, side, side, 0, 0], &[[1, 1]; 17], 1), 3);
+        assert!(3 * pixels(small_side) <= MIN_LIMIT && 17 * pixels(small_side) > MIN_LIMIT);
+        assert_eq!(decode(&many(4), &params, 0, 1 << 28).map(|r| r.data.into_owned()), Some(alloc::vec![9; 3 * 16]));
+        assert!(decode(&many(small_side), &params, 0, 1 << 28).is_none());
+    }
+
+    #[cfg(target_pointer_width = "32")]
+    #[test]
+    fn an_extended_box_length_is_cut_as_in_the_decoder() {
+        let mut image = jp2_with_size(4, 4, 1);
+        image.extend_from_slice(&1u32.to_be_bytes());
+        image.extend_from_slice(b"free");
+        image.extend_from_slice(&((1u64 << 32) + 16).to_be_bytes());
+        let last = codestream_with([15, 4, 7, 0, 15, 4, 0, 0], &[[1, 1]], 1);
+        image.extend_from_slice(&(8 + last.len() as u32).to_be_bytes());
+        image.extend_from_slice(b"jp2c");
+        image.extend_from_slice(&last);
+        assert_eq!(image_area_offset(&image), Some((7, 0)));
     }
 
     #[test]
@@ -628,32 +2055,105 @@ mod tests {
         }
     }
 
+    /// The decoder chooses how many resolutions a size hint skips from the main header, and skipped
+    /// more than a tile with fewer has (a panic). The hint is held to the resolutions every tile has.
+    #[test]
+    fn a_size_hint_skips_no_more_resolutions_than_every_tile_has() {
+        let decoded = |image: &[u8], target_dimension| {
+            let params = ImageDecodeParams { target_dimension, bpc: Some(8), ..ImageDecodeParams::default() };
+            let decoded = decode(image, &params, usize::MAX, 1 << 28).unwrap();
+            let size = decoded.image_data.map(|image| (image.width, image.height)).unwrap();
+            assert!(decoded.data.iter().all(|sample| *sample == decoded.data[0]), "{size:?}");
+            (size, decoded.data[0], decoded.data.len())
+        };
+        // 9x9 equal samples with two decomposition levels, and a tile-part header with other levels.
+        let image = codestream(&jp2_with_size(9, 9, 2)).unwrap().to_vec();
+        let (full_size, sample, _) = decoded(&image, None);
+        assert_eq!(full_size, (9, 9));
+        let cod = |levels| [0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, levels, 4, 4, 0, 1].to_vec();
+        let coc = |levels| [0xff, 0x53, 0, 9, 0, 0, levels, 4, 4, 0, 1].to_vec();
+        for (segment, side) in [(cod(0), 9), (cod(1), 5), (coc(0), 9), (coc(1), 5), (cod(2), 3), (coc(2), 3), (cod(3), 3)] {
+            let image = with_tile_segments(image.clone(), 0, &segment);
+            let expected = ((side, side), sample, (side * side) as usize);
+            assert_eq!(decoded(&image, Some((2, 2))), expected, "{segment:?}");
+        }
+        // A target that skips fewer resolutions than the tile has is unchanged.
+        let one_level = with_tile_segments(image, 0, &cod(1));
+        assert_eq!(decoded(&one_level, Some((9, 9))).0, (9, 9));
+
+        // Only the second of two tiles has fewer.
+        let two_tiles = gray(8, 8, [8, 4]);
+        assert_eq!(decoded(&two_tiles, Some((4, 4))).0, (4, 4));
+        assert_eq!(decoded(&with_tile_segments(two_tiles, 1, &small_blocks(1)), Some((4, 4))).0, (8, 8));
+    }
+
+    /// The decoder computes in 32 bits where a precinct ends, also past the image. With one level
+    /// and the default precincts, those of a component at full size are 2^16 grid points long.
+    #[test]
+    fn an_image_whose_precincts_pass_the_end_of_the_reference_grid_is_refused() {
+        // An image of 15 samples by 4 or 4 by 15 that ends at `end`, in one tile.
+        let ending_at = |end: u32, down: bool, step: u8| {
+            let start = 1 << 31;
+            let (along, across) = ([end, end - 15, end - start, start], [4, 0, 4, 0]);
+            let (x, y) = if down { (across, along) } else { (along, across) };
+            let grid = [x[0], y[0], x[1], y[1], x[2], y[2], x[3], y[3]];
+            codestream_with(grid, &[if down { [1, step] } else { [step, 1] }], 1)
+        };
+        let last = u32::MAX - 0xffff;
+        for down in [false, true] {
+            let decoded = decode(&ending_at(last, down, 1), &ImageDecodeParams::default(), usize::MAX, 1 << 28).unwrap();
+            assert_eq!(decoded.data.as_ref(), [128; 15 * 4], "down: {down}");
+            assert!(refused(&ending_at(last + 1, down, 1)), "down: {down}");
+            assert!(refused(&ending_at(u32::MAX, down, 1)), "down: {down}");
+            // Subsampling by two doubles the precincts on the grid.
+            assert!(refused(&ending_at(last, down, 2)), "down: {down}");
+        }
+
+        // Precincts of 2^7 samples at the lower resolution and 2^8 at the full one, in either header.
+        let smaller = [0xff, 0x52, 0, 14, 1, 0, 0, 1, 0, 1, 4, 4, 0, 1, 0x77, 0x88];
+        let small_precincts = |end| with_main_segments(ending_at(end, false, 1), &smaller);
+        assert!(!refused(&small_precincts(u32::MAX - 0xff)));
+        assert!(refused(&small_precincts(u32::MAX - 0xfe)));
+        let default = [0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 1, 4, 4, 0, 1];
+        assert!(!refused(&with_tile_segments(small_precincts(last), 0, &default)));
+        assert!(refused(&with_tile_segments(small_precincts(last + 1), 0, &default)));
+    }
+
     /// `one_bit_jp2`'s file with the SIZ image and tile sizes set to `xsiz` x `ysiz` (one tile
     /// covering the whole image, so the header still parses cheaply), a matching `ihdr`, and
     /// `levels` wavelet decomposition levels in COD. With none, a target resolution can't shrink
     /// the image (there is no lower resolution to decode); with some, a small target decodes it
     /// up to 2^`levels` times smaller on each side.
     fn jp2_with_size(xsiz: u32, ysiz: u32, levels: u8) -> Vec<u8> {
+        jp2_with_components(xsiz, ysiz, levels, 1)
+    }
+
+    /// [`jp2_with_size`]'s file with `components` one-bit components. Its color specification is
+    /// sRGB, so the decoder takes the last of four as alpha.
+    fn jp2_with_components(xsiz: u32, ysiz: u32, levels: u8, components: u8) -> Vec<u8> {
         let jp2_box = |kind: &[u8], body: &[u8]| {
             let mut b = ((8 + body.len()) as u32).to_be_bytes().to_vec();
             b.extend_from_slice(kind);
             b.extend_from_slice(body);
             b
         };
-        let mut codestream = alloc::vec![0xff, 0x4f, 0xff, 0x51, 0, 41, 0, 0];
+        let mut codestream = alloc::vec![0xff, 0x4f, 0xff, 0x51, 0, 38 + 3 * components, 0, 0];
         // Xsiz, Ysiz, XOsiz, YOsiz, XTsiz, YTsiz, XTOsiz, YTOsiz: one tile spans the whole image.
         for value in [xsiz, ysiz, 0, 0, xsiz, ysiz, 0, 0] {
             codestream.extend_from_slice(&value.to_be_bytes());
         }
-        codestream.extend_from_slice(&[0, 1, 0, 1, 1]);
+        codestream.extend_from_slice(&[0, components]);
+        for _ in 0..components {
+            codestream.extend_from_slice(&[0, 1, 1]);
+        }
         // COD: Scod, LRCP order, one layer, no MCT, `levels`, 64 x 64 code blocks, 5/3 wavelet.
         codestream.extend_from_slice(&[0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, levels, 4, 4, 0, 1]);
         // QCD: no quantization, one exponent per subband (3 per level and the lowest band).
         let subbands = 3 * usize::from(levels) + 1;
         codestream.extend_from_slice(&[0xff, 0x5c, 0, (3 + subbands) as u8, 0x40]);
         codestream.extend(core::iter::repeat_n(0x40, subbands));
-        // One tile part holding an empty packet (one zero byte) per resolution level.
-        let packets = usize::from(levels) + 1;
+        // One tile part holding an empty packet (one zero byte) per resolution level and component.
+        let packets = (usize::from(levels) + 1) * usize::from(components);
         codestream.extend_from_slice(&[0xff, 0x90, 0, 10, 0, 0]);
         codestream.extend_from_slice(&((14 + packets) as u32).to_be_bytes());
         codestream.extend_from_slice(&[0, 1, 0xff, 0x93]);
@@ -661,7 +2161,7 @@ mod tests {
         codestream.extend_from_slice(&[0xff, 0xd9]);
         let mut ihdr = ysiz.to_be_bytes().to_vec();
         ihdr.extend_from_slice(&xsiz.to_be_bytes());
-        ihdr.extend_from_slice(&[0, 1, 0, 7, 0, 0]);
+        ihdr.extend_from_slice(&[0, components, 0, 7, 0, 0]);
         let mut header = jp2_box(b"ihdr", &ihdr);
         header.extend(jp2_box(b"colr", &[1, 0, 0, 0, 0, 0, 16]));
         let mut out = alloc::vec![0, 0, 0, 12, b'j', b'P', b' ', b' ', 0x0d, 0x0a, 0x87, 0x0a];
@@ -675,16 +2175,99 @@ mod tests {
     /// is refused before the decoder makes its full-resolution, infallible allocation (tens of
     /// gigabytes from a tiny file, which aborts the process), with or without a small target
     /// resolution, since a target shrinks the reported size but not the per-tile buffers: with
-    /// four decomposition levels a 1 x 1 target reports 4096 x 4096, under the cap. The same
-    /// builder at 1 x 1 decodes, so the `None` at 65536 x 65536 (2^32 pixels) is the cap and not
-    /// a parse error.
+    /// four decomposition levels a 1 x 1 target reports 1250 x 1250, under the cap. The full
+    /// 20000 x 20000 image (4 x 10^8 pixels) fits the decoder's header limit of 60000 pixels per
+    /// side, so the pixel cap causes `None` in both cases.
     #[test]
     fn a_codestream_over_the_pixel_cap_is_refused() {
         let params = ImageDecodeParams { width: 1, height: 1, ..ImageDecodeParams::default() };
         assert!(decode(&jp2_with_size(1, 1, 0), &params, usize::MAX, 1 << 28).is_some());
-        assert!(decode(&jp2_with_size(65536, 65536, 0), &params, usize::MAX, 1 << 28).is_none());
+        assert!(decode(&jp2_with_size(20000, 20000, 0), &params, usize::MAX, 1 << 28).is_none());
         let small_target = ImageDecodeParams { target_dimension: Some((1, 1)), ..params };
-        assert!(decode(&jp2_with_size(65536, 65536, 4), &small_target, usize::MAX, 1 << 28).is_none());
+        assert!(decode(&jp2_with_size(20000, 20000, 4), &small_target, usize::MAX, 1 << 28).is_none());
+    }
+
+    /// An image whose dictionary has no `/ColorSpace` or `/BitsPerComponent` is held to the
+    /// document's image limit, not to its ordinary stream limit: with a low image limit, one of
+    /// more than [`MIN_LIMIT`] samples is refused, though the stream limit allows it. The refusal
+    /// comes before the decoder allocates the image.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_stream_without_a_color_space_follows_the_image_limit() {
+        use crate::DecodeLimits;
+        use crate::object::{Dict, Stream};
+        use crate::reader::{Reader, ReaderContext, ReaderExt};
+
+        let decoded = |side: u32, limits: DecodeLimits| {
+            let ctx = ReaderContext::dummy_with_limits(limits);
+            let dict = Reader::new(b"<< /Filter /JPXDecode >>").read_with_context::<Dict<'_>>(&ctx).unwrap();
+            let image = jp2_with_size(side, side, 0);
+            let params = ImageDecodeParams { width: side, height: side, ..ImageDecodeParams::default() };
+            let result = Stream::new(&image, dict).decoded_image(&params);
+            result.is_ok()
+        };
+        let low = DecodeLimits::default().with_max_decoded_image(1);
+        let large = 8200;
+        let samples = large as usize * large as usize;
+        assert!(samples > MIN_LIMIT && samples <= low.max_decoded_stream());
+        #[cfg(feature = "std")]
+        super::DECODES.set(0);
+        assert!(decoded(1, low));
+        assert!(!decoded(large, low));
+        #[cfg(feature = "std")]
+        assert_eq!(super::DECODES.get(), 1, "only the small image reaches the decoder");
+    }
+
+    /// An image whose 8-bit samples fit the output limit is refused when its samples at the depth
+    /// in the dictionary do not, before it is decoded.
+    #[test]
+    fn samples_repacked_past_the_limit_are_refused() {
+        let side = 6000;
+        let samples = side as usize * side as usize;
+        assert!(samples <= MIN_LIMIT && samples * 2 > MIN_LIMIT);
+        let at_16_bits = |side: u32| {
+            let params = ImageDecodeParams { width: side, height: side, bpc: Some(16), num_components: Some(1), ..ImageDecodeParams::default() };
+            decode(&jp2_with_size(side, side, 0), &params, 0, 1 << 28).map(|r| r.data.len())
+        };
+        #[cfg(feature = "std")]
+        super::DECODES.set(0);
+        assert_eq!(at_16_bits(1), Some(2));
+        assert_eq!(at_16_bits(side), None);
+        #[cfg(feature = "std")]
+        assert_eq!(super::DECODES.get(), 1, "only the small image reaches the decoder");
+    }
+
+    #[test]
+    fn repacked_samples_are_counted_with_one_alpha_byte_per_pixel() {
+        assert_eq!(repacked_len(4, 3, 3, 16, false), Some(72));
+        assert_eq!(repacked_len(4, 3, 3, 16, true), Some(72 + 12));
+        // A row of nine 1-bit samples takes two bytes.
+        assert_eq!(repacked_len(3, 5, 3, 1, true), Some(10 + 15));
+        assert_eq!(repacked_len(u32::MAX, u32::MAX, 4, 32, true), None);
+    }
+
+    /// The color samples of an RGB image with alpha are repacked to the depth in the dictionary,
+    /// and its alpha stays at 8 bits, which is what the interpreter reads for `/SMaskInData 1`.
+    /// The color samples of the larger image fit the output limit, but not with its alpha.
+    #[test]
+    fn alpha_keeps_eight_bit_samples_at_every_depth() {
+        let decoded = |width: u32, height: u32, bpc| {
+            let params = ImageDecodeParams { width, height, bpc: Some(bpc), num_components: Some(3), ..ImageDecodeParams::default() };
+            let result = decode(&jp2_with_components(width, height, 0, 4), &params, 0, 1 << 28)?;
+            Some((result.data.len(), result.image_data?.alpha?))
+        };
+        #[cfg(feature = "std")]
+        super::DECODES.set(0);
+        let (len, alpha) = decoded(4, 3, 8).unwrap();
+        assert_eq!((len, alpha.len()), (36, 12));
+        assert_eq!(decoded(4, 3, 1), Some((6, alpha.clone())));
+        assert_eq!(decoded(4, 3, 16), Some((72, alpha)));
+        let side = 3200;
+        let pixels = side as usize * side as usize;
+        assert!(pixels * 6 <= MIN_LIMIT && pixels * 7 > MIN_LIMIT);
+        assert_eq!(decoded(side, side, 16), None);
+        #[cfg(feature = "std")]
+        assert_eq!(super::DECODES.get(), 3, "only the small images reach the decoder");
     }
 
     /// The size check uses the full-resolution size, not the target's. With four decomposition
