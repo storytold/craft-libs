@@ -25,6 +25,8 @@
 //! and `--contrast standard|high` the theme, mode, density and contrast (ArtCraft Dark and the gallery's density and
 //! contrast without them). A value that is not one of these is refused. `stories.tsv` lists the scale of every image.
 
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
 use craft_behavior::ColumnWidth;
 use craft_theme::ThemeDef;
 use craft_theme::format::{self, ThemeFile};

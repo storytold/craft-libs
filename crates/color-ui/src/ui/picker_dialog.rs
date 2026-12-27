@@ -1194,7 +1194,8 @@ impl StackDialog for ColorPickerDialog {
         let mut clicked = None;
         let mut restored = false;
         let mut sample_processed = false;
-        let dialog = Dialog::new(title.clone());
+        // The body has one size, so no edge is a grip: a press beside the title moves the dialog.
+        let dialog = Dialog::new(title.clone()).resizable(false);
         let picker_dialog = match placement {
             Some(key) => dialog.remember(key.clone()),
             None => dialog,

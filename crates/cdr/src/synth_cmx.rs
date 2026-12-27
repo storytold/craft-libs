@@ -1,5 +1,5 @@
 //! Synthetic `.cmx` files for tests and fuzz seeds, built from the layouts in `PROVENANCE.md` (R53
-//! to R63). Not a `.cmx` writer: nothing checks that other programs open these files.
+//! to R63, R106). Not a `.cmx` writer: nothing checks that other programs open these files.
 
 /// A chunk: its id, a u32 size, the body and a pad byte after an odd body (R53).
 pub fn chunk(id: &[u8; 4], body: &[u8]) -> Vec<u8> {
@@ -129,6 +129,22 @@ pub fn arrowheads(pairs: &[(u16, u16)]) -> Vec<u8> {
         d.extend(e.to_le_bytes());
     }
     chunk(b"rota", &d)
+}
+
+/// An arrowhead entry (R106): the point count, `points` (each with its type byte) and `stop`, how
+/// far from its end the line stops, in outline widths.
+pub fn arrowhead(points: &[(f64, f64, u8)], stop: f64) -> Vec<u8> {
+    let units = |v: f64| (v * 127_000.0).round() as i32;
+    let mut d = (points.len() as u16).to_le_bytes().to_vec();
+    d.extend(points.iter().flat_map(|(x, y, _)| [units(*x), units(*y)]).flat_map(i32::to_le_bytes));
+    d.extend(points.iter().map(|p| p.2));
+    d.extend(units(stop).to_le_bytes());
+    fields(&[field(1, &d)])
+}
+
+/// The arrowheads chunk (R106): `entries` one after the other, without a count.
+pub fn arrowhead_table(entries: &[Vec<u8>]) -> Vec<u8> {
+    chunk(b"rarw", &entries.concat())
 }
 
 /// An instruction in the short form: a u16 size counting the whole instruction, the code, the

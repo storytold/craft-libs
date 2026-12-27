@@ -41,10 +41,56 @@ impl WriteLock {
     /// as on `wasm32`).
     pub fn hold(locks_dir: &Path, path: &Path) -> io::Result<WriteLock> {
         std::fs::create_dir_all(locks_dir)?;
-        let file = OpenOptions::new().create(true).truncate(false).write(true).open(locks_dir.join(lock_name(&canonical(path)?)))?;
+        let file = open_lock_file(&locks_dir.join(lock_name(&canonical(path)?)))?;
         file.lock()?;
         Ok(WriteLock { _file: file })
     }
+}
+
+/// Opens the lock file at `path` to write, creating it when missing and keeping what is in it.
+///
+/// Fails with [`io::ErrorKind::InvalidInput`] when the name holds a symbolic link (also one that leads to no file)
+/// or something other than a file, so a lock is never taken on, and nothing is written to, the file a link names.
+/// Links among the folders of `path` are followed. A named pipe at `path` is not waited for. A hard link is opened
+/// like any file: a caller that changes its lock file asks [`is_only_name`] first.
+///
+/// On a system other than Windows, Apple's, Linux, Android and FreeBSD, the name is checked before the open instead
+/// of by it.
+pub fn open_lock_file(path: &Path) -> io::Result<File> {
+    open_lock_file_with(OpenOptions::new().write(true), path)
+}
+
+/// [`open_lock_file`] with the access, the permissions of a new file (Unix `mode`) and the sharing (Windows
+/// `share_mode`) of `options`, which must allow writing. The call sets the creation options and replaces the custom flags.
+pub fn open_lock_file_with(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
+    let not_a_file = || std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_file());
+    let refused = || io::Error::new(io::ErrorKind::InvalidInput, "a link or something other than a file has the lock file's name");
+    options.create(true).create_new(false).truncate(false);
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: a link at the name is opened itself, and refused below.
+        options.custom_flags(0x0020_0000);
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple")))]
+    if not_a_file() {
+        return Err(refused());
+    }
+    let file = options.open(path).map_err(|e| if not_a_file() { refused() } else { e })?;
+    if file.metadata()?.is_file() { Ok(file) } else { Err(refused()) }
+}
+
+/// Whether the open `file` is the regular file at `path` and has no other name (hard link), so that a change to it
+/// reaches no file that another name leads to. `false` when that cannot be read. On a system other than Unix and
+/// Windows, only whether regular files are at the name and open.
+pub fn is_only_name(path: &Path, file: &File) -> bool {
+    crate::still_at_name(path, file).is_ok()
 }
 
 fn lock_name(canonical: &Path) -> String {
