@@ -1,5 +1,7 @@
 pub(crate) mod backdrop;
 
+pub(crate) mod checker;
+
 pub(crate) mod chunk_members;
 
 pub(crate) mod dashed;
