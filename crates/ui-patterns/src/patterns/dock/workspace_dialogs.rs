@@ -483,6 +483,12 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedDeleteWorkspac
         }
     }
 
+    /// The host closed the dialog as a Cancel from outside: no OK was clicked, so the action it leaves says no Alt-click
+    /// and an earlier dialog's untaken one does not outlast it.
+    fn cancelled(&mut self, _: &egui::Context) {
+        self.alt_click = Some(false);
+    }
+
     fn take_actions(&mut self) -> Vec<serde_json::Value> {
         self.alt_click.take().map(|alt| serde_json::json!({ ALT_CLICK: alt })).into_iter().collect()
     }

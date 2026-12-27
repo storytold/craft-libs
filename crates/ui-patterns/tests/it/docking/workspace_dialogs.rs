@@ -231,6 +231,23 @@ fn an_alt_click_does_not_count_for_the_answer_of_the_next_delete_workspace() {
     }
 }
 
+// The untaken Alt-click of the first dialog does not reach the Cancel the host gives the next one.
+#[trial]
+fn an_alt_click_does_not_count_for_the_cancel_of_the_next_delete_workspace() {
+    let (host, mut fixture) = hosted_delete();
+    fixture.hold(Modifiers::ALT);
+    let ok = fixture.by_label("OK").unwrap();
+    fixture.click(&ok).hold(Modifiers::NONE).idle(10);
+    host.borrow_mut().open(HostedDeleteWorkspace::new(&workspaces()));
+    fixture.idle(10);
+    let ctx = fixture.ctx().clone();
+    assert!(host.borrow_mut().cancel::<HostedDeleteWorkspace<u32>>(&ctx));
+    fixture.idle(10);
+    let mut host = host.borrow_mut();
+    assert!(!HostedDeleteWorkspace::<u32>::take_alt_click(&mut host));
+    assert!(matches!(host.take::<HostedDeleteWorkspace<u32>>(), Some(DialogResult::Cancel)));
+}
+
 #[trial]
 fn enter_with_an_alt_release_elsewhere_in_the_same_pass_is_no_alt_click() {
     let (host, mut fixture) = hosted_delete();
