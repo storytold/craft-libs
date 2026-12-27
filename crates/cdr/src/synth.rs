@@ -322,6 +322,15 @@ impl V {
         out
     }
 
+    /// A color bitmap's fill record (R89), of a version from 13, whose 36 bytes hold the tile `t`
+    /// themselves.
+    pub fn bitmap_fill(self, id: u32, t: Tile) -> Vec<u8> {
+        let head = |tag: u32, len: usize| [tag.to_le_bytes(), (len as u32).to_le_bytes()].concat();
+        let tile = [&t.bytes()[..], &[0; 17], &t.picture.to_le_bytes()].concat();
+        let body = [&9u16.to_le_bytes()[..], &head(1600, 16), &[0; 16], &head(1300, tile.len()), &tile, &[0; 6]].concat();
+        [&id.to_le_bytes()[..], &head(1300, body.len()), &body].concat()
+    }
+
     /// A vector pattern's fill record (R107), of a version from 6: the tile `t`, whose picture is
     /// the id of a `vpat` chunk, shows `part` of its drawing (left, top, right and bottom as the file
     /// stores them). `late` is the layout with the part and the id 2 bytes later, of versions from
@@ -645,7 +654,76 @@ impl BlendSettings {
 
 /// The linked group of a blend (R113), numbered `number`, whose `loda` holds `args`.
 pub fn blend(v: V, number: u32, args: &[(u32, Vec<u8>)]) -> Node {
-    numbered(list(b"lnkg", vec![chunk(b"flgs", vec![1, 0, 0, 0x18]), list(b"lgob", vec![chunk(b"loda", v.loda(7, args))])]), number)
+    linked_effect(v, 7, number, args)
+}
+
+/// A linked group of type `kind` without objects (R95), numbered `number`, whose `loda` holds
+/// `args`.
+fn linked_effect(v: V, kind: u32, number: u32, args: &[(u32, Vec<u8>)]) -> Node {
+    numbered(list(b"lnkg", vec![chunk(b"flgs", vec![1, 0, 0, 0x18]), list(b"lgob", vec![chunk(b"loda", v.loda(kind, args))])]), number)
+}
+
+/// The settings of a synthetic drop shadow (R116).
+#[derive(Clone, Copy, Debug)]
+pub struct ShadowSettings {
+    /// The version its record names: 1300, or 2200 for the layout with a depth.
+    pub layout: u32,
+    /// In points.
+    pub offset: [f64; 2],
+    /// Out of 250.
+    pub opacity: u32,
+    pub feather: u32,
+    /// 3 a flat shadow; 4 one that falls away from its object.
+    pub kind: u32,
+    /// The edge a shadow of kind 4 starts from, its turn in degrees and its reach.
+    pub falls: (u32, f64, f64),
+    pub color: [u8; 12],
+    pub merge: u32,
+}
+
+impl ShadowSettings {
+    /// A black, flat shadow of half opacity that multiplies.
+    pub fn flat(layout: u32, offset: [f64; 2]) -> ShadowSettings {
+        let black = color(2, [0, 0, 0, 100]);
+        ShadowSettings { layout, offset, opacity: 125, feather: 15, kind: 3, falls: (0, 0.0, 0.0), color: black, merge: 9 }
+    }
+
+    /// Argument 3000 of a drop shadow.
+    pub fn record(self) -> Vec<u8> {
+        let v = V(1300);
+        let mut body = self.offset.map(|o| v.coord(o)).concat();
+        body.extend([self.opacity, self.feather, self.kind].map(u32::to_le_bytes).concat());
+        if self.layout == 1300 {
+            body.resize(44, 0);
+        } else {
+            body.resize(28, 0);
+            body.extend(self.falls.0.to_le_bytes());
+            body.extend(v.angle(self.falls.1));
+            body.extend(self.falls.2.to_le_bytes());
+            body.resize(48, 0);
+        }
+        body.extend(properties(&self.color, None));
+        body.extend([0, 1, self.merge].map(u32::to_le_bytes).concat());
+        body.extend([0; 12]);
+        [&self.layout.to_le_bytes()[..], &(body.len() as u32).to_le_bytes(), &body].concat()
+    }
+}
+
+/// The linked group of a drop shadow (R116), numbered `number`, whose settings are `record`.
+pub fn drop_shadow(v: V, number: u32, record: Vec<u8>) -> Node {
+    linked_effect(v, 23, number, &[(3000, record)])
+}
+
+/// The argument 8000 of a transparency that the color bitmap of fill `fill` grades (R117), from
+/// version 13: `white` and `black` are the transparency in percent where the picture is white and
+/// where it is black.
+pub fn picture_transparency(white: f64, black: f64, merge: u8, fill: u32) -> (u32, Vec<u8>) {
+    let (id, mut b) = transparency_of(V(1300), white, merge, fill);
+    // The record's body follows its version and length.
+    b[8 + 29] = 1;
+    b[8 + 37] = 9;
+    b[8 + 69..8 + 77].copy_from_slice(&black.to_le_bytes());
+    (id, b)
 }
 
 /// `n`, an object, group or linked group list, with a `spnd` chunk that gives it `number`, by which
@@ -1108,6 +1186,13 @@ pub struct Tx16Look {
     pub italic: Option<bool>,
     pub charset: Option<u16>,
     pub underline: bool,
+    /// The members of the East Asian and the right-to-left font, as `"name":"value"` text separated
+    /// by commas; empty writes none.
+    pub far_east: String,
+    pub rtl: String,
+    /// The language of the entry's characters, such as `JPN`. Without one the first entry of a
+    /// paragraph is written with `ENU` and the others with none.
+    pub locale: Option<String>,
     /// A horizontal shift, which the reader does not read.
     pub shift: bool,
     /// The fill's `primaryColor` text, such as `RGB255,USER,255,0,0,100,id`; `Some("")` writes a
@@ -1153,6 +1238,11 @@ impl Tx16Look {
         let mut character = Vec::new();
         if !latin.is_empty() {
             character.push(format!("\"latin\":{{{}}}", latin.join(",")));
+        }
+        for (script, members) in [("farEast", &self.far_east), ("RTL", &self.rtl)] {
+            if !members.is_empty() {
+                character.push(format!("\"{script}\":{{{members}}}"));
+            }
         }
         match self.fill.as_deref() {
             Some("") => character.push("\"fill\":{\"type\":\"0\"}".to_string()),
@@ -1262,12 +1352,13 @@ pub fn txsm16(v: V, t: &Tx16Text) -> Vec<u8> {
         for (i, e) in p.entries.iter().enumerate() {
             let chars = p.chars.iter().filter(|c| usize::from(c.0) == i).count() + usize::from(i == 0);
             b.extend((chars as u16).to_le_bytes());
-            if i == 0 {
-                b.extend([0, 0, 4, 0]);
-                b.extend(u32s(&[3]));
-                b.extend("ENU".encode_utf16().flat_map(u16::to_le_bytes));
-            } else {
-                b.extend([0xff, 0x3f, 0x10, 0]);
+            let locale = e.locale.as_deref().or((i == 0).then_some("ENU"));
+            let members = if i == 0 { [0, 0] } else { [0xff, 0x3f] };
+            b.extend(members);
+            b.extend([if i == 0 { 0 } else { 0x10 } | if locale.is_some() { 4 } else { 0 }, 0]);
+            if let Some(locale) = locale {
+                b.extend(u32s(&[locale.encode_utf16().count() as u32]));
+                b.extend(locale.encode_utf16().flat_map(u16::to_le_bytes));
             }
             b.extend(doc(&e.json("")));
         }

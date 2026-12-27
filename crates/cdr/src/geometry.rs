@@ -52,6 +52,18 @@ pub(crate) fn point_list(b: &[u8], p: &Profile, budget: &mut Budget, warn: &mut 
     points(b, r, count, p, budget, warn)
 }
 
+/// The path of a complete point list with 32-bit coordinates (R16) of at most `most` points, which
+/// takes nothing from the limit of curve points. `None` for a longer list or one cut short.
+pub(crate) fn short_point_list(b: &[u8], p: &Profile, most: usize) -> Option<Path> {
+    let mut r = Rd::new(b);
+    let n = r.u32()? as usize;
+    if n > most {
+        return None;
+    }
+    let points = (0..n).map(|_| Some(Pt { x: coord(&mut r, p)?, y: coord(&mut r, p)? })).collect::<Option<Vec<_>>>()?;
+    Some(path_of(&points, r.bytes(n)?))
+}
+
 /// A path record (object type 0x25, R30): 4 bytes, two u16 counts whose sum is the point count, 16
 /// bytes, then the points and their type bytes as in a point list.
 pub(crate) fn path_record(b: &[u8], p: &Profile, budget: &mut Budget, warn: &mut Vec<Warning>) -> Option<Path> {

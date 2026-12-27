@@ -11,6 +11,7 @@ mod cmx_write;
 mod fountain;
 mod provenance;
 mod read;
+mod shadows;
 mod tiles;
 mod vector_tiles;
 mod write;
