@@ -328,10 +328,17 @@ struct ReaperSlot(&'static AtomicUsize);
 impl ReaperSlot {
     /// Count one more reaper in `live`, unless `max` are alive.
     fn reserve(live: &'static AtomicUsize, max: usize) -> Option<Self> {
-        // The slot gives its count back when it is dropped, also when it is refused here.
-        let before = live.fetch_add(1, Ordering::AcqRel);
-        let slot = Self(live);
-        (before < max).then_some(slot)
+        Self::reserve_with(live, max, || {})
+    }
+
+    /// Like `reserve`, calling `looked` after each look at the count and before the count is raised.
+    /// A refused reservation never raises it, so it cannot take the place of a reaper that fits.
+    fn reserve_with(live: &'static AtomicUsize, max: usize, mut looked: impl FnMut()) -> Option<Self> {
+        let raise = |count: usize| {
+            looked();
+            (count < max).then(|| count + 1)
+        };
+        live.try_update(Ordering::AcqRel, Ordering::Acquire, raise).ok().map(|_| Self(live))
     }
 }
 
@@ -887,21 +894,46 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_child_that_was_not_reaped_in_time_is_reaped_in_the_background() {
+        use rustix::process::{Pid, Signal, kill_process};
         use std::os::unix::process::ExitStatusExt;
+        use std::sync::atomic::AtomicI32;
 
-        let mut seen = Observed {
-            // Kill the child, but report that it did not exit in time.
-            reap: Some(|child| {
-                child.kill()?;
-                Err(io::Error::from(io::ErrorKind::TimedOut))
-            }),
-            ..Observed::default()
-        };
-        let limits = RunLimits { max_output_bytes: 1, ..LIMITS };
-        // The shell stops itself, so only the kill ends it.
-        let got = run(sh("printf 12345; kill -STOP $$"), limits, &mut seen);
+        /// The process id of the stopped child, or 0 when there is none to kill.
+        static STOPPED: AtomicI32 = AtomicI32::new(0);
+
+        /// Kills the stopped child when dropped, so a failed test does not leave it behind.
+        struct KillStopped;
+
+        impl Drop for KillStopped {
+            fn drop(&mut self) {
+                if let Some(pid) = Pid::from_raw(STOPPED.swap(0, Ordering::AcqRel)) {
+                    let _ = kill_process(pid, Signal::KILL);
+                }
+            }
+        }
+
+        let stopped = KillStopped;
+        // The child stays alive until this test kills it, so a run that waits for it never returns.
+        // The deadline only turns that hang into a failure.
+        let (got, reaper) = crate::deadline::with_deadline(Duration::from_secs(120), "a run whose child was not reaped", || {
+            let mut seen = Observed {
+                // Leave the child alone and report that it did not exit in time.
+                reap: Some(|child| {
+                    STOPPED.store(Pid::from_child(child).as_raw_nonzero().get(), Ordering::Release);
+                    Err(io::Error::from(io::ErrorKind::TimedOut))
+                }),
+                ..Observed::default()
+            };
+            let limits = RunLimits { max_output_bytes: 1, ..LIMITS };
+            // The shell stops itself, so only the kill ends it. It closes standard error first, so
+            // the run does not wait for that pipe.
+            let got = run(sh("exec 2>&-; printf 12345; kill -STOP $$"), limits, &mut seen);
+            (got, seen.late_reaper)
+        });
         assert!(matches!(got, Err(RunError::Unreaped { .. })), "{got:?}");
-        let reaper = seen.late_reaper.take().expect("a thread must wait for the unreaped child");
+        let reaper = reaper.expect("a thread must wait for the unreaped child");
+        assert!(!reaper.is_finished(), "the thread must still wait while the child is alive");
+        drop(stopped);
         let status = reaper.join().unwrap().expect("the child must be reaped");
         assert_eq!(status.signal(), Some(rustix::process::Signal::KILL.as_raw()));
     }
@@ -915,6 +947,37 @@ mod tests {
         assert!(ReaperSlot::reserve(&LIVE, 2).is_none(), "a reaper past the limit must be refused");
         drop(first);
         assert!(ReaperSlot::reserve(&LIVE, 2).is_some(), "the slot of an ended reaper must be reusable");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_background_reaper_does_not_take_the_place_of_one_that_fits() {
+        static LIVE: AtomicUsize = AtomicUsize::new(0);
+        let mut first = ReaperSlot::reserve(&LIVE, 2);
+        let _second = ReaperSlot::reserve(&LIVE, 2).expect("the second reaper fits");
+        let mut next = None;
+        // While one caller is being refused, a reaper ends and another caller asks for its place.
+        let refused = ReaperSlot::reserve_with(&LIVE, 2, || {
+            drop(first.take());
+            next = ReaperSlot::reserve(&LIVE, 2);
+        });
+        assert!(refused.is_none(), "the caller that saw the limit must be refused");
+        assert!(next.is_some(), "the refused caller must not count against the limit");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_background_reapers_cannot_both_take_the_last_place() {
+        static LIVE: AtomicUsize = AtomicUsize::new(0);
+        let mut other = None;
+        // Both callers see the last place free, and the other one takes it first.
+        let late = ReaperSlot::reserve_with(&LIVE, 1, || {
+            if other.is_none() {
+                other = ReaperSlot::reserve(&LIVE, 1);
+            }
+        });
+        assert!(other.is_some(), "the caller that came first must get the place");
+        assert!(late.is_none(), "the place must not be given twice");
     }
 
     #[test]
