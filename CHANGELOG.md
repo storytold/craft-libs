@@ -24,6 +24,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A list too short for its form type is lost alone, with the damaged warning. In files other than packages of versions
   16 and later, the objects after it in the same list were lost too.
 
+### craft-design-lint: `test/random-seed` reports test input that differs on every run
+
+- `test-lint` reports a generator of `rand` that the system seeds in test code, and a `TestRunner` whose seed
+  `PROPTEST_RNG_SEED` does not replace. `// test/random-seed: allow(<reason>)` exempts a test that needs one.
+
 ### craft-font-catalog: fonts a font manager turns on or off are noticed while an app runs
 
 - `Catalog::watch` hears from the system when fonts change, so a font that a font manager turns on or off without
