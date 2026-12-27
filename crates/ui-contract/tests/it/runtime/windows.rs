@@ -7439,7 +7439,7 @@ fn a_popup_window_closed_in_a_deferred_windows_pass_gives_no_focus_back_after_th
             shown
         };
         // The windows after `count` passes of each.
-        let passes = |count: usize| (0..count).map(|_| panel_pass(&main_pass())).last().unwrap_or_default();
+        let passes = |count: usize| (0..count).fold(Default::default(), |_, _| panel_pass(&main_pass()));
         let palette = passes(4).into_iter().find(|(_, title)| title.as_deref() == Some("tool"));
         let Some((palette, _)) = palette else { panic!("premise: left the app: {left}: the palette shows") };
         windows.focus(palette);
