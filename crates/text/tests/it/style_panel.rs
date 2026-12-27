@@ -417,6 +417,7 @@ fn an_access_click_does_not_take_the_alt_release_of_a_click_elsewhere() {
                 vec![TextStyleAction::apply(2, clears)],
                 "alt_click_keeps {alt_keeps}, held {held:?}"
             );
+            assert_eq!(state.borrow().0.items, [2], "the row it applies is selected: alt_click_keeps {alt_keeps}, held {held:?}");
         }
     }
 }

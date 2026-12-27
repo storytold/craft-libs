@@ -815,11 +815,14 @@ impl<'a> TextStylesPanel<'a> {
                 let alt = acting.alt && !plain_click;
                 // Whether the click applies its row: an Alt-click of the pointer applies nothing here, unless it is a plain one.
                 let applies = plain && !(only_alt && by_pointer);
-                // The list selected nothing for an Alt-click, but a double click selects the row whose options it opens.
+                // The list selected nothing for an Alt-click, but a double click selects the row whose options it opens. It
+                // selected nothing for AccessKit's click either, which the release of an Alt-click elsewhere in its pass does
+                // not speak for: that click picks its row as it does without the release.
+                let by_access = !by_pointer && !by_key;
                 if only_alt
-                    && second
+                    && (second || by_access)
                     && let Some(id) = events.iter().find_map(|event| match event {
-                        CollectionEvent::Activate(id) if *id != 0 || base => Some(*id),
+                        CollectionEvent::Activate(id) if by_access || *id != 0 || base => Some(*id),
                         _ => None,
                     })
                 {
