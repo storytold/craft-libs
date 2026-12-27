@@ -51,7 +51,9 @@ pub(crate) fn read_regular(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
 /// of the input, so it returns and the caller sees what it did with them. Nothing here depends on
 /// time: a second name keeps the pipe in reach when `read` removes `path`, and a reader opened
 /// there afterwards lets a writer that met nobody finish.
-#[cfg(all(test, unix))]
+// Two attributes, since clippy's `allow-unwrap-in-tests` does not see `test` inside `all(…)`.
+#[cfg(test)]
+#[cfg(unix)]
 pub(crate) fn with_offered_pipe<T>(path: &Path, bytes: &[u8], read: impl FnOnce() -> T) -> T {
     use std::io::Write;
     // Forking `mkfifo` while another test holds a discovery lock would hand the child a copy of the lock fd.
