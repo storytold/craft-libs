@@ -123,8 +123,8 @@ pub use shape_drag::{
 };
 pub use shape_presets::{ShapeMenu, ShapePresetWords};
 pub use slice::{
-    DivideBy, DivideSlices, DivideSlicesDialog, SliceBackground, SliceBar, SliceBarOutput, SliceCellAlign, SliceCellVAlign, SliceCommand, SliceEvent,
-    SliceItem, SliceKind, SliceMode, SliceOptions, SliceOptionsDialog, SliceOverlay, SliceTool, SliceToolSettings,
+    DivideBy, DivideSlices, DivideSlicesDialog, SliceBackground, SliceBar, SliceBarOutput, SliceCellAlign, SliceCellVAlign, SliceCommand,
+    SliceCommandContext, SliceEvent, SliceItem, SliceKind, SliceMode, SliceOptions, SliceOptionsDialog, SliceOverlay, SliceTool, SliceToolSettings,
 };
 pub use stroke::{DashAlign, DashUnit, LineCap, LineJoin, LineStyle, StrokeAlign, StrokeButton, StrokeEditor, StrokePreview, StrokeStyle};
 pub use symmetry::{Symmetry, SymmetryChoice, SymmetryCommand, SymmetryEvent, SymmetryMenu, SymmetryMode, SymmetryOverlay, SymmetryTransform};

@@ -130,7 +130,7 @@ impl Default for SliceRules {
 }
 
 /// A command the Slice tools, [`SliceBar`] and the keyboard ask the app for. The app owns the slices and the dialogs,
-/// gates the commands with [`SliceCommand::enabled`] as command state, and runs them when they fire.
+/// gates the commands with [`SliceCommand::enabled_in`] as command state, and runs them when they fire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui::contract::CommandSet)]
 #[command(prefix = "sliceCommand")]
 #[non_exhaustive]
@@ -152,10 +152,56 @@ pub enum SliceCommand {
     FromGuides,
 }
 
+/// What decides whether a [`SliceCommand`] is available ([`SliceCommand::enabled_in`]): nothing selected, unlocked
+/// and no guides by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SliceCommandContext {
+    /// The origin of the selected slice.
+    pub selected: Option<SliceOrigin>,
+    /// View › Lock Slices is on: every command is off.
+    pub locked: bool,
+    /// The open document has at least one guide; false with no document.
+    pub has_guides: bool,
+}
+
+impl SliceCommandContext {
+    /// The context of a document with `selected` the origin of its selected slice, unlocked and with no guides.
+    pub fn new(selected: Option<SliceOrigin>) -> Self {
+        SliceCommandContext { selected, ..SliceCommandContext::default() }
+    }
+
+    /// Sets whether View › Lock Slices is on.
+    #[must_use]
+    pub const fn locked(mut self, on: bool) -> Self {
+        self.locked = on;
+        self
+    }
+
+    /// Sets whether the open document has guides.
+    #[must_use]
+    pub const fn has_guides(mut self, on: bool) -> Self {
+        self.has_guides = on;
+        self
+    }
+}
+
 impl SliceCommand {
+    /// Whether the command is available in `context`. Slices From Guides needs a document with guides: with none
+    /// there is nothing to slice by, so its button is greyed instead of failing on the click.
+    pub fn enabled_in(self, context: &SliceCommandContext) -> bool {
+        self.gate(context.selected, context.locked, context.has_guides)
+    }
+
     /// Whether the command is available: with `selected` the origin of the selected slice, `locked` for View › Lock
     /// Slices (every command is off) and `has_document` for an open document (Slices From Guides needs one).
+    #[deprecated(note = "use `SliceCommand::enabled_in`, which also asks whether the document has guides")]
     pub fn enabled(self, selected: Option<SliceOrigin>, locked: bool, has_document: bool) -> bool {
+        self.gate(selected, locked, has_document)
+    }
+
+    /// The gate of both: `from_guides` is what Slices From Guides needs besides the lock being off.
+    fn gate(self, selected: Option<SliceOrigin>, locked: bool, from_guides: bool) -> bool {
         if locked {
             return false;
         }
@@ -163,7 +209,7 @@ impl SliceCommand {
             SliceCommand::Promote => matches!(selected, Some(SliceOrigin::Auto | SliceOrigin::Layer)),
             SliceCommand::Divide | SliceCommand::Options => selected.is_some(),
             SliceCommand::Delete => selected.is_some_and(SliceOrigin::stored),
-            SliceCommand::FromGuides => has_document,
+            SliceCommand::FromGuides => from_guides,
         }
     }
 }

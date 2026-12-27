@@ -35,6 +35,8 @@ craft_ui::words! {
         hide_auto: "slice.hideAuto" = "Hide Auto Slices";
         /// The name of the bar's command strips.
         commands: "slice.commands" = "Slice commands";
+        /// The tooltip of Slices From Guides.
+        from_guides_tip: "slice.fromGuidesTip" = "Create slices from guides";
         options_title: "slice.optionsTitle" = "Slice Options";
         kind: "slice.kind" = "Slice Type";
         image: "slice.image" = "Image";

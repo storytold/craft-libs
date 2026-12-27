@@ -42,10 +42,11 @@ impl Outcome for SliceBarOutput {
 
 /// The members a Slice tool adds to the options bar.
 ///
-/// - Slice: the Style, Width, swap and Height cells ([`ConstraintFields`]) over [`SliceToolSettings::style`], a rule,
-///   Slices From Guides. Fixed Size shows in the units of [`size_units`](Self::size_units).
+/// - Slice: the Style, Width and Height cells ([`ConstraintFields`] with no swap button, the ratio style named "Fixed
+///   Aspect Ratio" and empty fields in Normal) over [`SliceToolSettings::style`], a rule, Slices From Guides with the
+///   tooltip "Create slices from guides". Fixed Size shows in the units of [`size_units`](Self::size_units).
 /// - Select: Promote, Divide…, Delete, a rule, the Hide Auto Slices check box, a rule, Slice Options….
-/// - The buttons are the commands of [`SliceCommand`]: the app gates them with [`SliceCommand::enabled`] as command
+/// - The buttons are the commands of [`SliceCommand`]: the app gates them with [`SliceCommand::enabled_in`] as command
 ///   state, and takes them when they run.
 /// - [`locked`](Self::locked): a muted notice after the members in both modes, with no rule before it.
 /// - Keyboard: each member is a Tab stop in the bar's order.
@@ -90,7 +91,7 @@ impl<'a> SliceBar<'a> {
             SliceMode::Slice => {
                 let before = settings.style;
                 let mut style = before;
-                let mut fields = ConstraintFields::new(Bind::bound(&mut style));
+                let mut fields = ConstraintFields::new(Bind::bound(&mut style)).aspect_ratio_label(true).swap(false).blank_normal(true);
                 if let Some(SizeUnits { unit, units, pixels_per_inch, document }) = size_units {
                     fields = fields.size_units(unit, units, pixels_per_inch, document);
                 }
@@ -99,7 +100,8 @@ impl<'a> SliceBar<'a> {
                 unit_picked = shown.unit_picked;
                 settings.style = style;
                 Divider::vertical().show(ui);
-                text(&[SliceCommand::FromGuides]).show(ui).response
+                let from_guides = BarItem::new(SliceCommand::FromGuides).display(ItemDisplay::Text).tooltip(words.from_guides_tip.clone());
+                BarItems::new(vec![from_guides]).label(words.commands.clone()).show(ui).response
             }
             SliceMode::Select => {
                 text(&[SliceCommand::Promote, SliceCommand::Divide, SliceCommand::Delete]).show(ui);
