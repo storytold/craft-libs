@@ -94,13 +94,18 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   leaf. It answers closest-hit, any-hit and filtered ray casts, nearest-point queries and box
   queries. `Bvh::new` takes a `Mesh`, and `Bvh::try_from_triangles` takes loose triangles with the
   index to report for each and returns `GeomError::OutOfMemory` when the tree cannot be reserved.
+  `Bvh::write_to` writes a tree to a stream, and `Bvh::read_for` reads it back for the same positions
+  and indices. It returns an error unless the tree holds every triangle that `Bvh::new` keeps
+  exactly once, inside the bounds of its nodes. `Bvh::depth` gives the number of levels, for a
+  traversal with a fixed stack.
   `closest_where` and `occluded_where` pass each candidate `WideHit` with its `f64` ray parameter
   and barycentric weights to a test. They report each box they open, so a
   caller can count and stop the search. `signed_volume` tells on which side of a triangle's plane a
   point lies, with an exact sign. `plane_order` tells which of two triangles' planes a line meets
   first, exactly. Ray and triangle tests run in double precision and sum a
   value exactly when it is too close to zero for its rounding error, so the edge-function signs that decide whether the ray
-  crosses the triangle are exact and a ray nearly along a triangle keeps its hit distance. Slab
+  crosses the triangle are exact and a ray nearly along a triangle keeps its hit distance. A triangle
+  that single precision shows to be missed, whatever its rounding error, is not tested further. Slab
   intervals include a floating-point rounding margin, and subnormal intervals are
   checked again in double precision. Nearest-point queries skip triangles with no area and find
   only points closer than the cutoff distance: a point exactly at the cutoff is left out, so a zero
