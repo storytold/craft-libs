@@ -4105,3 +4105,30 @@ fn focus_return_skips_a_parent_dialog_that_closed_under_its_question() {
     assert_ne!(fixture.tree().focused_key(), ask_button.node, "the focus does not go back to the closed dialog's control");
     assert_eq!(fixture.tree().focused_key(), opener.node, "the focus goes back to the window's opener of the closed dialog");
 }
+
+/// A dialog opens with the focus on its default button, in the footer: the page keys scroll its body from there.
+#[trial]
+fn page_keys_on_a_footer_button_scroll_the_dialogs_body() {
+    let mut fixture = Fixture::new(|ui| {
+        Dialog::new("Long list").buttons([FooterButton::new("Done", DialogRole::Accept)]).show(ui, |ui, _| {
+            for row in 0..80 {
+                Text::new(format!("Row {row}")).show(ui);
+            }
+        });
+    });
+    fixture.window(vec2(500.0, 400.0)).settle();
+    let done = fixture.by_label("Done").expect("the button shows").node;
+    assert_eq!(fixture.tree().focused_key(), done, "the default button has the focus");
+    let shown = |fixture: &Fixture| ["Row 0", "Row 79"].map(|row| fixture.by_label(row).is_some_and(|text| !fixture.tree().clipped(text.node)));
+    let press = |fixture: &mut Fixture, key| {
+        fixture.key(key, Modifiers::NONE).settle();
+        shown(fixture)
+    };
+    assert_eq!(shown(&fixture), [true, false], "the dialog opens at its first row");
+    assert_eq!(press(&mut fixture, egui::Key::PageDown), [false, false], "Page Down leaves the first row and does not reach the last");
+    assert_eq!(press(&mut fixture, egui::Key::End), [false, true], "End shows the last row");
+    assert_eq!(press(&mut fixture, egui::Key::Home), [true, false], "Home shows the first row");
+    fixture.key(egui::Key::Tab, Modifiers::NONE).settle();
+    assert_ne!(fixture.tree().focused_key(), done, "Tab moves on to the header's Close");
+    assert_eq!(press(&mut fixture, egui::Key::PageDown), [false, false], "Page Down on the header's button scrolls the body too");
+}
