@@ -27,6 +27,7 @@ craft-score = { path = "crates/score" }
 craft-sqlite = { path = "crates/sqlite" }
 craft-shx = { path = "crates/shx" }
 craft-http-url = { path = "crates/http-url" }
+craft-http-server = { path = "crates/http-server" }
 craft-usd = { path = "crates/usd" }
 craft-smime = { path = "crates/smime" }
 craft-ssip = { path = "crates/ssip" }
@@ -228,6 +229,7 @@ craft-offcrypto = { path = "crates/offcrypto" }
 craft-opc = { path = "crates/opc" }
 craft-openpgp = { path = "crates/openpgp" }
 craft-ora = { path = "crates/ora" }
+craft-osinfo = { path = "crates/osinfo" }
 craft-ovf = { path = "crates/ovf" }
 craft-pptx = { path = "crates/pptx" }
 craft-ppt-binary = { path = "crates/ppt-binary" }
@@ -246,6 +248,8 @@ craft-image-codecs = { path = "crates/image-codecs" }
 craft-dds = { path = "crates/dds" }
 craft-psd = { path = "crates/psd" }
 craft-pst = { path = "crates/pst" }
+craft-qmp = { path = "crates/qmp" }
+craft-qcow2 = { path = "crates/qcow2" }
 craft-quit = { path = "crates/quit" }
 craft-rtf = { path = "crates/rtf" }
 craft-raw = { path = "crates/raw" }
@@ -255,6 +259,7 @@ craft-develop-model = { path = "crates/develop-model" }
 craft-sheet = { path = "crates/sheet" }
 craft-sketch = { path = "crates/sketch" }
 craft-review = { path = "crates/review" }
+craft-rfb = { path = "crates/rfb" }
 craft-settings = { path = "crates/settings" }
 craft-figcraft-format = { path = "crates/figcraft-format" }
 craft-scraft-format = { path = "crates/scraft-format" }
@@ -297,8 +302,11 @@ craft-ui-macros = { path = "crates/ui-macros" }
 craft-update = { path = "crates/update" }
 craft-vbox = { path = "crates/vbox" }
 craft-vcard = { path = "crates/vcard" }
+craft-vdi = { path = "crates/vdi" }
+craft-vhd = { path = "crates/vhd" }
 craft-vectorcraft-format = { path = "crates/vectorcraft-format" }
 craft-vectordrawable = { path = "crates/vectordrawable" }
+craft-vt100 = { path = "crates/vt100" }
 craft-xls = { path = "crates/xls" }
 craft-xfl = { path = "crates/xfl" }
 craft-wordmodel = { path = "crates/wordmodel" }
@@ -315,6 +323,7 @@ craft-mcp-server = { path = "crates/mcp-server" }
 craft-epub = { path = "crates/epub" }
 craft-ews = { path = "crates/ews" }
 craft-video = { path = "crates/video" }
+craft-vmdk = { path = "crates/vmdk" }
 craft-vmx = { path = "crates/vmx" }
 craft-snappy = { path = "crates/snappy" }
 craft-web-api = { path = "crates/web-api" }

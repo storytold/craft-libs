@@ -731,6 +731,9 @@ fn show_tabs<H: PreferencesModel + ?Sized>(
 fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &ShownPage, searching: bool, look: &Look<'_>, out: &mut BodyOut) {
     let Look { words, units, layout, key } = *look;
     let classic = layout.framed();
+    if out.mark.is_some() {
+        results::note_page_top(ui);
+    }
     // A framed page list names the page beside it, and the shown tab names the page over it.
     if !classic && layout != PreferencesLayout::Tabs {
         Text::new(page.title.clone()).role(TypeRole::Title).show(ui);

@@ -6,13 +6,13 @@ use craft_behavior::Axis;
 use craft_behavior::Mixed;
 use craft_behavior::dock::{Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, StackEntry, Workspace};
 use craft_ui::contract::{Bind, BodyCx, PlainData, Role, Tracked};
-use craft_ui::docking::{DockConfig, DockEvent, DockPanels, PanelSpec, PanelSpecs};
+use craft_ui::docking::{DockCommands, DockConfig, DockEvent, DockPanels, PanelSpec, PanelSpecs};
 use craft_ui::menu::PanelRow;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -187,18 +187,123 @@ fn a_tab_menu_close_row_closes_the_panel() {
     assert!(fixture.by_label(HOST_ROW).is_none(), "the menu closed with the row");
 }
 
-/// The tab menu of a tab that is not the shown one is that tab's: its Close row closes the right-clicked panel, and
-/// the group's shown panel stays.
+/// Points in the empty room of the docked group's tab row: just right of its last tab, and just left of its panel menu
+/// button, which is the band the group is dragged by.
+fn empty_room(fixture: &Fixture) -> [Pos2; 2] {
+    let last = fixture.by_label("Panel 1").expect("the group's last tab").rect;
+    let button = fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .filter(|button| fixture.tree().name_of(button.node) == Some("Panel Menu") && button.rect.left() > last.right())
+        .min_by(|a, b| a.rect.left().total_cmp(&b.rect.left()))
+        .expect("the group's panel menu button");
+    let room = [Pos2::new(last.right() + 8.0, last.center().y), Pos2::new(button.rect.left() - 8.0, last.center().y)];
+    assert!(room[0].x < room[1].x, "the tab row has empty room: {room:?}");
+    room
+}
+
+/// A right click on the empty room right of the last tab opens the shown tab's menu, whose rows act on the shown panel
+/// (storytold/photocraft#27814).
 #[trial]
-fn an_inactive_tab_s_close_row_closes_that_tab() {
-    let (mut fixture, workspace, _flyout, _events) = bed(option_on(), Specs::default(), false, false);
-    let tab = fixture.by_label("Panel 1").expect("the group's second tab");
-    right_click(&mut fixture, tab.center());
-    let close = fixture.by_label("Close").expect("the tab menu's Close row");
-    fixture.click(&close).idle(3);
-    let mut panels: Vec<usize> = workspace.borrow().layout().panels().into_iter().copied().collect();
-    panels.sort_unstable();
-    assert_eq!(panels, vec![0, 2], "Close closes the right-clicked panel and keeps the one that was shown");
+fn a_right_click_on_the_empty_tab_row_opens_the_shown_tab_s_menu() {
+    for at in 0..2 {
+        let (mut fixture, workspace, _flyout, _events) = bed(option_on(), Specs::default(), false, false);
+        let empty = empty_room(&fixture)[at];
+        right_click(&mut fixture, empty);
+        assert!(fixture.by_label(HOST_ROW).is_some(), "the tab menu opens at {empty:?}");
+        let close = fixture.by_label("Close").expect("the tab menu's Close row");
+        fixture.click(&close).idle(3);
+        let mut panels: Vec<usize> = workspace.borrow().layout().panels().into_iter().copied().collect();
+        panels.sort_unstable();
+        assert_eq!(panels, vec![1, 2], "Close closes the shown panel");
+    }
+}
+
+/// A right click on the tab of a panel behind the shown one opens that panel's menu, without Minimize, and changes
+/// nothing: the shown panel stays in front and a minimized group stays minimized. Its Close row closes the
+/// right-clicked panel only (storytold/photocraft#27813).
+#[trial]
+fn a_right_click_on_a_tab_behind_keeps_the_shown_panel() {
+    for minimized in [false, true] {
+        let mut group = Group::new(vec![0, 1, 3], 0);
+        group.minimized = minimized;
+        let dock = Node::dock(DockEdge::Start, vec![Column::new(vec![group])]);
+        let root = Node::split(Axis::X, SplitSize::FixedFirst(EXPANDED_COLUMN), dock, Node::tabs(vec![2], 0));
+        let (mut fixture, workspace, _flyout, _events) = bed_over(option_on(), Specs::default(), Layout::new(Some(root), Vec::new()), false);
+        let group = || {
+            let held = workspace.borrow();
+            let place = held.layout().place(&0).expect("the shown panel stays docked");
+            held.layout().group(&place).expect("its group").clone()
+        };
+        let before = group();
+        let tab = fixture.by_label("Panel 1").expect("the group's second tab");
+        right_click(&mut fixture, tab.center());
+        let shown: Vec<_> = fixture.tree().keys().into_iter().filter_map(|key| fixture.tree().name_of(key)).collect();
+        assert!(fixture.by_label(HOST_ROW).is_some(), "the clicked tab's menu opens, minimized: {minimized}; on the screen: {shown:?}");
+        let names = ["Close", "Close Tab Group", "Collapse to Icons", "Auto-Collapse Iconic Panels", HOST_ROW];
+        assert_top_to_bottom(&menu_order(&fixture, &names), &names);
+        assert!(fixture.by_label("Minimize").is_none(), "only the shown panel's tab offers Minimize");
+        assert_eq!(group(), before, "the right click leaves the group as it was, minimized: {minimized}");
+        let close = fixture.by_label("Close").expect("the tab menu's Close row");
+        fixture.click(&close).idle(3);
+        let after = group();
+        assert_eq!(
+            (after.panels.as_slice(), after.active, after.minimized),
+            ([0, 3].as_slice(), 0, minimized),
+            "Close closes the clicked panel only"
+        );
+    }
+}
+
+/// A host that versions its panels and holds panel 1 open while `held`: it greys that panel's Close and counts the
+/// answer in the panel's version.
+struct Holding {
+    held: Rc<Cell<bool>>,
+}
+
+impl DockPanels<usize> for Holding {
+    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn content(&self, panel: &usize) -> Option<u64> {
+        Some(u64::from(*panel == 1 && self.held.get()))
+    }
+
+    fn dock_command_enabled(&self, panel: &usize, command: DockCommands) -> bool {
+        !(*panel == 1 && command == DockCommands::ClosePanel && self.held.get())
+    }
+}
+
+/// The open menu of a tab behind shows the host's hold on its panel as it is now, though no input reaches the menu or
+/// its group: the views over them key on that panel's version too. In a dock column and in a row under the canvas.
+#[trial]
+fn the_menu_of_a_tab_behind_follows_the_hold_on_its_panel() {
+    let column = || Node::dock(DockEdge::Start, vec![Column::new(vec![Group::new(vec![0, 1], 0)])]);
+    let docked = Node::split(Axis::X, SplitSize::FixedFirst(EXPANDED_COLUMN), column(), Node::tabs(vec![CANVAS], 0));
+    let under = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![CANVAS], 0), Node::tabs(vec![0, 1], 0));
+    for root in [docked, under] {
+        let held = Rc::new(Cell::new(false));
+        let shown = Rc::clone(&held);
+        let specs = Tracked::new(Specs::default());
+        let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = workspace.borrow().clone();
+            let mut panels = Holding { held: Rc::clone(&shown) };
+            DockArea::new("Dock", Bind::bound(&mut current), &specs, &mut panels, option_on()).show(ui);
+            *workspace.borrow_mut() = current;
+        });
+        fixture.room(Vec2::new(1200.0, 600.0)).settle();
+        let tab = fixture.by_label("Panel 1").expect("the group's second tab");
+        right_click(&mut fixture, tab.center());
+        // Away from the menu and its group, over the canvas.
+        fixture.frame(vec![pointer::moved(Pos2::new(1100.0, 100.0))]);
+        fixture.idle(3);
+        for hold in [true, false] {
+            held.set(hold);
+            fixture.idle(3);
+            let close = fixture.by_label("Close").expect("the tab menu stays open");
+            assert_eq!(fixture.tree().is_disabled_key(close.node), hold, "Close follows the hold on the panel behind, held: {hold}");
+        }
+    }
 }
 
 /// The tab menu Shift+F10 opens on the focused tab is that tab's, though the arrows moved the keyboard to it without
@@ -288,6 +393,10 @@ fn a_tab_under_the_canvas_opens_the_tab_menu_without_collapse_to_icons() {
 #[trial]
 fn without_the_option_a_tab_right_click_still_opens_the_group_menu() {
     let (mut fixture, _workspace, _flyout, _events) = bed(DockConfig::default().group_order_items(true), Specs::default(), false, false);
+    for empty in empty_room(&fixture) {
+        right_click(&mut fixture, empty);
+        assert!(fixture.by_label("Close Tab Group").is_none(), "the empty tab row opens no menu at {empty:?}");
+    }
     let tab = fixture.by_label("Panel 0").expect("the docked group's tab");
     right_click(&mut fixture, tab.center());
     assert!(fixture.by_label("Float").is_some(), "today's tab right click opens the group menu");
