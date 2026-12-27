@@ -74,8 +74,13 @@ In that text, Hebrew and Arabic letters take the font, size, weight and italic t
 for right-to-left text, and Chinese, Japanese and Korean ones the font, weight and italic it names for
 East Asian text. In a Chinese, Japanese or Korean language Latin and East Asian letters take the East
 Asian size, in any other the Latin one. An East Asian letter gives the unsupported-objects warning
-when the two sizes differ and the language is another one. Versions 7 to 15 name such fonts too, which
-are not read.
+when the two sizes differ and the language is another one.
+
+In text of versions 7 to 15, the same letters take the font, size, weight and italic that the
+paragraph's style names for their script, whatever the language. A script whose font has no record in
+the drawing takes the Latin one. A font, size or style flags set on characters apply to every script.
+Before version 12 a Hebrew or Arabic letter takes the font for right-to-left text only when the two
+share a character set.
 
 The midpoint of a fountain fill is given and not applied to its stops. When a stop
 holds a midpoint other than the fill's, 50 and 0, or the stops hold different ones, those are left out

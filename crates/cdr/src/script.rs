@@ -1,8 +1,7 @@
-//! Which of the three fonts of a character style sets each character of version 16 and later text
-//! (R110): the Latin one, the East Asian one or the one for right-to-left scripts.
+//! Which of the three fonts of a style sets each character of text (R84 for versions 7 to 15, R110
+//! from version 16): the Latin one, the East Asian one or the one for right-to-left scripts.
 
 use crate::text::{Unit, byte_char};
-use crate::text16::Look;
 
 /// The scripts a style names a font for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -13,7 +12,7 @@ pub(crate) enum Script {
 }
 
 impl Script {
-    /// In the order of [`Look::faces`].
+    /// In the order of [`crate::text16::Look::faces`] and of a style table's fonts (R84).
     pub(crate) const ALL: [Script; 3] = [Script::Latin, Script::EastAsian, Script::RightToLeft];
 
     /// The member of a style's `character` that holds the font (R110).
@@ -77,23 +76,39 @@ fn starts(unit: u16, next: Option<&(usize, Unit)>) -> u32 {
     }
 }
 
-/// Maps character style numbers to faces in [`Script::ALL`] order. An invalid style number uses
-/// entry 0's face for the character's script.
-pub(crate) fn by_face(chars: &[(usize, Unit)], looks: &[Look]) -> Vec<(usize, Unit)> {
+/// Whether every one of `chars` is below U+0300 in any character set, so that all take the Latin font.
+pub(crate) fn all_latin(chars: &[(usize, Unit)]) -> bool {
+    chars.iter().all(|&(_, unit)| match unit {
+        Unit::Byte(b) => b < 0x80,
+        Unit::Wide(u) => u < 0x300,
+    })
+}
+
+/// Maps the numbers of `count` character styles to faces in [`Script::ALL`] order. An invalid style
+/// number uses entry 0's face for the character's script. `charset` gives the character set that
+/// reads the bytes of a style, and `in_set` whether the font a style has for a script takes letters
+/// stored as bytes of that set; the Latin font sets those it does not take.
+pub(crate) fn by_face(
+    chars: &[(usize, Unit)],
+    count: usize,
+    charset: impl Fn(usize) -> u16,
+    in_set: impl Fn(usize, Script) -> bool,
+) -> Vec<(usize, Unit)> {
     let faces = Script::ALL.len();
     let mut last = Script::Latin;
     // Where the marks after the last letter start.
     let mut open: Option<usize> = None;
     let mut out: Vec<(usize, Unit)> = Vec::with_capacity(chars.len());
     for (i, &(at, unit)) in chars.iter().enumerate() {
-        let at = if at < looks.len() { at } else { 0 };
+        let at = if at < count { at } else { 0 };
         let said = says(match unit {
             Unit::Wide(u) => starts(u, chars.get(i + 1)),
             // A byte below 0x80 is the same character in every set.
             Unit::Byte(b) if b < 0x80 => u32::from(b),
-            Unit::Byte(b) => u32::from(byte_char(looks.get(at).map_or(0, |l| l.charset), b)),
+            Unit::Byte(b) => u32::from(byte_char(charset(at), b)),
         });
         let script = match said {
+            Says::Is(script) if matches!(unit, Unit::Byte(_)) && !in_set(at, script) => Script::Latin,
             Says::Is(script) => script,
             Says::Same if open.is_none() => last,
             Says::Same | Says::Nothing => {
@@ -120,7 +135,25 @@ mod tests {
     /// The script of each unit of `text`, all in one style entry.
     fn scripts(text: &str) -> Vec<usize> {
         let chars: Vec<_> = text.encode_utf16().map(|u| (0, Unit::Wide(u))).collect();
-        by_face(&chars, &[]).iter().map(|c| c.0).collect()
+        by_face(&chars, 1, |_| 0, |_, _| true).iter().map(|c| c.0).collect()
+    }
+
+    /// Text that may hold a letter or mark of another script is not all Latin, whatever its set.
+    #[test]
+    fn only_characters_of_no_other_script_are_all_latin() {
+        let all = |unit| all_latin(&[(0, Unit::Byte(b'a')), (0, unit)]);
+        assert!(all(Unit::Byte(b' ')) && all(Unit::Wide(0xe9)));
+        assert!(!all(Unit::Byte(0xe0)) && !all(Unit::Wide(0x5d0)) && !all(Unit::Wide(0x4e2d)));
+    }
+
+    /// Hebrew letters stored as bytes of set 177 take the right-to-left font when it takes that set,
+    /// and the Latin font otherwise; letters stored as UTF-16 take it either way.
+    #[test]
+    fn bytes_take_the_font_of_their_script_when_it_takes_their_set() {
+        let faces = |unit, right: bool| by_face(&[(1, unit)], 2, |_| 177, |_, script| script == Script::Latin || right)[0].0;
+        let hebrew = Unit::Byte(0xe0);
+        assert_eq!((faces(hebrew, true), faces(hebrew, false)), (5, 3));
+        assert_eq!(faces(Unit::Wide(0x5d0), false), 5);
     }
 
     #[test]
