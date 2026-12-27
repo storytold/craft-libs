@@ -1,8 +1,9 @@
 //! Opt-in replay of a passive fixed-size row. Run the normal item closure first so the host can
 //! withdraw its generation token on any change to the leaf, even when its placement is unchanged.
 
+use crate::runtime::egui::{LayerId, memory};
 use crate::runtime::{access::SetPosition, keys, replay};
-use egui::{Context, Event, Id, LayerId, RecordShift, Rect};
+use egui::{Context, Event, Id, RecordShift, Rect, Ui};
 use std::sync::Arc;
 
 /// A per-context limit. A pass which no longer shows the leaf releases its recording.
@@ -18,7 +19,7 @@ struct Row {
     record: Arc<replay::Record>,
 }
 
-impl egui::cache::CacheTrait for Rows {
+impl memory::CacheTrait for Rows {
     fn update(&mut self) {
         self.0.retain(|_, row| std::mem::take(&mut row.used));
     }
@@ -41,8 +42,14 @@ pub(super) struct Place {
 
 /// The input router can have taken the event before we get here. In particular, a port can be
 /// invoked through its accessibility node without the pointer ever entering the row.
-pub(super) fn idle(ctx: &Context) -> bool {
-    !ctx.input(|input| input.pointer.any_down() || input.events.iter().any(|event| matches!(event, Event::Touch { .. })))
+pub(super) fn idle(ui: &Ui) -> bool {
+    // A transformed body starts in its own invisible sizing pass, even when the parent is painting.
+    // Its empty paint and incomplete accessibility tree must never be recorded for the visible pass.
+    let ctx = ui.ctx();
+    ui.is_visible()
+        && !ui.is_sizing_pass()
+        && !crate::runtime::measure::active(ctx)
+        && !ctx.input(|input| input.pointer.any_down() || input.events.iter().any(|event| matches!(event, Event::Touch { .. })))
         && !keys::pass_events(ctx).iter().any(|(_, event)| matches!(event, Event::Key { .. } | Event::PointerButton { .. }))
 }
 
@@ -55,8 +62,7 @@ pub(super) enum Pass {
 
 impl Place {
     pub(super) fn begin(self, ctx: &Context, id: Id, generation: Arc<()>, routed: &[Id]) -> Pass {
-        let record = ctx.memory_mut(|memory| {
-            let rows = memory.caches.cache::<Rows>();
+        let record = memory::with_cache(ctx, |rows: &mut Rows| {
             let cached = rows.0.get_mut(&id)?;
             if !Arc::ptr_eq(&cached.generation, &generation) || cached.place != self {
                 return None;
@@ -87,8 +93,8 @@ impl Pass {
             return;
         }
         let row = Row { generation, place, used: true, record: Arc::new(record) };
-        let old = ctx.memory_mut(|memory| {
-            let rows = &mut memory.caches.cache::<Rows>().0;
+        let old = memory::with_cache(ctx, |cache: &mut Rows| {
+            let rows = &mut cache.0;
             if rows.len() < MAX_ROWS || rows.contains_key(&id) { rows.insert(id, row) } else { None }
         });
         drop(old);

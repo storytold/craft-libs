@@ -731,10 +731,11 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// value and takes no rich tooltip.
     const MEMBERS: bool = false;
 
-    /// Whether the items share this collection's run. Changing modes changes the items' accessibility IDs.
-    /// Keep the mode stable while an assistive client is using the collection.
-    fn items_as_members(&self) -> bool {
-        Self::MEMBERS
+    /// Opt draw-only items into a shared run in a transformed body. Unlike [`Self::MEMBERS`], these items can
+    /// extend past their row and use the body's view to clip their accessible bounds. Rows with rich tooltips
+    /// or detail bodies keep their own run. Keep the mode stable while an assistive client uses the collection.
+    fn batch_transformed_items(&self) -> bool {
+        false
     }
 
     /// Plain data: selection mode, reorder, rename, columns.

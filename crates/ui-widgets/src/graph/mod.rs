@@ -323,8 +323,9 @@ pub struct NodeGraph<'a, E: 'static = ()> {
     #[prop]
     frame_timings: Option<&'a Cell<timings::FrameWork>>,
     /// For a graph with `zoom` set whose cards only draw, share the collection's run across visible nodes.
-    /// Leave it off for inline controls, rich tooltips or detail rows. Switching modes changes accessibility IDs,
-    /// so keep the mode stable while assistive technology is active.
+    /// A card with a rich tooltip keeps its own run. Leave batching off for cards with inline controls.
+    /// Nodes have fixed rects, so auto-height detail bodies are unavailable in either mode.
+    /// Switching modes changes accessibility IDs, so keep the mode stable while assistive technology is active.
     /// Node selection, port presses, drag and drop, plain tooltips and accessibility remain active.
     #[prop]
     batch_nodes: bool,
@@ -877,8 +878,8 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
     type Item<'r> = Node<'r, E>;
     type ItemEvent = NodeEvent<E>;
 
-    fn items_as_members(&self) -> bool {
-        self.batch_nodes && self.props.transform.is_some()
+    fn batch_transformed_items(&self) -> bool {
+        self.batch_nodes
     }
 
     fn items(&self) -> &CollectionProps {

@@ -9,8 +9,9 @@ use craft_host::target::Os;
 use craft_keymap::{Chord, Key as ChordKey, Mods};
 use craft_theme::{ColorToken, ColorTokens, Contrast, Mode, Rgba, contrast_ratio, non_text_contrast_min, text_contrast_min};
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{Bind, CollectionEvent, PaintUi, Props as _, ShowCollection as _, SpaceAction, TooltipSpec, lead_position};
+use craft_ui::contract::{Bind, CollectionEvent, PaintUi, Props as _, Show as _, ShowCollection as _, SpaceAction, TooltipSpec, lead_position};
 use craft_ui::controls::disclosure::Disclosure;
+use craft_ui::display::Text;
 use craft_ui::graph::{
     Node, NodeEvent, NodeFooter, NodeGraph, NodeHeader, NodeId, NodeKind, NodeShape, NodeTextBounds, PortDirection, PortLabels, PortRef, PortSide,
     Wire, WireEvent, WireLook, WireRoute,
@@ -57,6 +58,7 @@ struct Kind {
     detaches: bool,
     shape: NodeShape,
     tooltip: Option<&'static str>,
+    rich_tip: Option<&'static str>,
     footer: Option<&'static str>,
     /// Whether its left port pairs with either direction (`PortDirection::Any`) instead of being an input.
     any: bool,
@@ -84,6 +86,7 @@ impl Kind {
             detaches: true,
             shape: NodeShape::Card,
             tooltip: None,
+            rich_tip: None,
             footer: None,
             any: false,
             overlay: false,
@@ -265,7 +268,15 @@ fn graph_rig(setup: Setup, batch: bool) -> Rig {
                 Some(route) => graph.wire_route(route),
                 None => graph,
             };
-            let out = graph.show_items(ui, &source, &mut |id, _| Node::new(*id, shown[id.0 as usize]).dimmed(dimmed.contains(&id.0)));
+            let out = graph.show_items(ui, &source, &mut |id, cx| {
+                let index = id.0 as usize;
+                if let Some(tip) = kinds[index].rich_tip {
+                    cx.tip(move |ui| {
+                        Text::new(tip).show(ui);
+                    });
+                }
+                Node::new(*id, shown[index]).dimmed(dimmed.contains(&id.0))
+            });
             events_in.borrow_mut().extend(out.collection.events);
             let pulled = out.wires.iter().find_map(|event| match event {
                 WireEvent::Pulled { at, .. } => Some(*at),
@@ -1596,10 +1607,55 @@ fn batched_ports_at_the_clip_edge_keep_their_screen_position_and_actions() {
     assert_eq!(graph.nodes.borrow().items, [NodeId::new(1)]);
 }
 
+/// A card between two batched neighbours can show rich content and still route clicks to its own controls.
+#[trial]
+fn a_batched_graph_keeps_a_cards_rich_tip_and_inline_control() {
+    const TIP: &str = "Preview settings";
+    let middle = Kind { rich_tip: Some(TIP), folds: true, ..Kind::new("Middle", ["B in", "B out"]) };
+    let kinds = vec![Kind::new("First", ["A in", "A out"]), middle, Kind::new("Last", ["C in", "C out"])];
+    let places = vec![Pos2::new(20., 40.), Pos2::new(180., 40.), Pos2::new(340., 40.)];
+    let setup = Setup { sizes: vec![Vec2::new(140., 100.); 3], zoom: 0.75, pan: Vec2::new(10., 20.), ..Setup::cards(kinds, places) };
+    let mut graph = graph_rig(setup, true);
+    let titles = ["First", "Middle", "Last"];
+    let runs = graph.fixture.texts();
+    let painted = runs.iter().map(|run| run.text.as_str()).filter(|text| titles.contains(text)).collect::<Vec<_>>();
+    assert_eq!(painted, titles, "the independent card paints between its neighbours");
+    let card = graph.fixture.by_label("Middle").unwrap();
+    graph.fixture.frame(vec![pointer::moved(card.center())]).advance(DELAY).settle();
+    assert!(graph.fixture.texts().iter().any(|run| run.text == TIP), "the rich tooltip paints over the zoomed graph");
+
+    let details = graph.fixture.by_label("Details").unwrap();
+    assert!(card.rect.contains(details.center()));
+    graph.click(details.center(), Modifiers::NONE);
+    let edits = graph
+        .events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Item(id, NodeEvent::Edit(())) => Some(*id),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(edits, [NodeId::new(1)]);
+    graph.fixture.key(Key::Tab, Modifiers::NONE).access(AccessActionKind::Focus, &details).settle();
+    assert_eq!(graph.fixture.tree().focused_key(), details.node, "focus reaches the inline control");
+
+    for (id, name) in titles.into_iter().enumerate() {
+        let target = graph.fixture.by_label(name).unwrap();
+        graph.fixture.access(AccessActionKind::Click, &target).settle();
+        assert_eq!(graph.nodes.borrow().items, [NodeId::new(id as u32)], "accessibility click on {name}");
+    }
+}
+
 /// A cached node still offers its port to assistive technology, and a generation change replaces the
 /// accessible name even when the new card has exactly the old geometry.
 #[trial]
 fn a_retained_port_tracks_the_card_generation_and_accepts_an_access_action() {
+    check_retained_port(None);
+    check_retained_port(Some(CanvasTransform::new(0.75, Vec2::new(10., 20.))));
+}
+
+fn check_retained_port(transform: Option<CanvasTransform>) {
     use std::sync::Arc;
     let changed = Rc::new(Cell::new(false));
     let clicked = Rc::new(Cell::new(false));
@@ -1616,7 +1672,9 @@ fn a_retained_port_tracks_the_card_generation_and_accepts_an_access_action() {
         let ids = [NodeId::new(0), NodeId::new(1), NodeId::new(2)];
         let rects = ids.map(|id| Rect::from_min_size(Pos2::new(20. + 120. * id.0 as f32, 40.), CARD));
         let source = keyed(&ids, |id: &NodeId| *id);
-        let out = NodeGraph::new(&rects, &shown, &[]).label("Graph").show_items(ui, &source, &mut |id, cx| {
+        let graph = NodeGraph::new(&rects, &shown, &[]).label("Graph");
+        let graph = if let Some(transform) = transform { graph.zoom(transform) } else { graph };
+        let out = graph.show_items(ui, &source, &mut |id, cx| {
             cx.retain_idle_leaf(&generation[revision]);
             Node::new(*id, shown[id.0 as usize])
         });
@@ -1626,6 +1684,7 @@ fn a_retained_port_tracks_the_card_generation_and_accepts_an_access_action() {
         }
     });
     fixture.room(Vec2::new(420., 260.)).settle().idle(3);
+    assert!(fixture.texts().iter().any(|run| run.text == "Middle"), "the visible pass retains the painted card");
     assert!(fixture.by_label("Original").is_some());
     let idle = craft_ui::testing::last_pass_access_builds(fixture.ctx());
     changed.set(true);
