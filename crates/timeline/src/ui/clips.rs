@@ -1579,13 +1579,7 @@ impl<'a> ClipLane<'a> {
                 .pointer_only("the active body drag belongs to the original lane until release");
         }
         let cuts = (trims && !self.locked && !self.edges_inside).then(|| CutOwners::new(&self.clips));
-        // Where the clips that move whole lie, left to right: a neighbour's edge zone stops at them.
-        let mut whole: Vec<Rect> = if trims && !self.locked {
-            self.clips.iter().filter(|clip| geometry.moves_whole(clip)).map(|clip| geometry.whole(clip)).collect()
-        } else {
-            Vec::new()
-        };
-        whole.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        let whole = if trims && !self.locked { geometry.moving_whole() } else { Vec::new() };
         for clip in &self.clips {
             let Some(body) = geometry.body(clip) else { continue };
             let part = cx.part(CLIP.at(clip.id.0), body).sense(sense).priority(CLIP_PRIORITY).nudges().inactive(!clip.enabled);
@@ -1626,19 +1620,7 @@ impl<'a> ClipLane<'a> {
                     (ClipEdge::Out, true) => (zone, 0.0),
                     _ => (zone, zone),
                 };
-                // Past the edge, the zone reaches into a gap only, not into a clip that moves whole.
-                let (before, after) = match edge {
-                    ClipEdge::In => {
-                        let left = whole.partition_point(|other| other.right() <= at);
-                        let room = left.checked_sub(1).and_then(|i| whole.get(i)).map_or(before, |other| at - other.right());
-                        (before.min(room), after)
-                    }
-                    ClipEdge::Out => {
-                        let right = whole.partition_point(|other| other.left() < at);
-                        let room = whole.get(right).map_or(after, |other| other.left() - at);
-                        (before, after.min(room))
-                    }
-                };
+                let (before, after) = clear_of_whole(&whole, edge, at, (before, after));
                 let mut area = Rect::from_min_max(pos2(at - before, lane.top()), pos2(at + after, lane.bottom())).intersect(lane);
                 // The edge being dragged stays declared where the preview carries it out of the lane's view, so the
                 // press that holds it is not lost and the trim goes on to the media's end.
@@ -2885,6 +2867,23 @@ pub(crate) fn context_menu<C: Component>(cx: &mut Cx<'_, C>, part: impl Into<Par
     cx.part_context_menu(part)
 }
 
+/// The zone of an edge at `at`, `before` and `after` it, kept out of the clips that move whole (`whole`, left to right):
+/// past the edge it reaches into a gap only.
+fn clear_of_whole(whole: &[Rect], edge: ClipEdge, at: f32, (before, after): (f32, f32)) -> (f32, f32) {
+    match edge {
+        ClipEdge::In => {
+            let left = whole.partition_point(|other| other.right() <= at);
+            let room = left.checked_sub(1).and_then(|i| whole.get(i)).map_or(before, |other| at - other.right());
+            (before.min(room), after)
+        }
+        ClipEdge::Out => {
+            let right = whole.partition_point(|other| other.left() < at);
+            let room = whole.get(right).map_or(after, |other| other.left() - at);
+            (before, after.min(room))
+        }
+    }
+}
+
 /// The lane's clips and the numbers its rules read.
 struct Lane<'a> {
     clips: &'a [ClipInfo<'a>],
@@ -3130,6 +3129,13 @@ impl Lane<'_> {
             && self.tool == TimelineTool::Selection
             && clip.range.duration > self.axis.format.rate.frame_duration()
             && self.whole(clip).width() < self.zones.edge * SHORT_CLIP_ZONES
+    }
+
+    /// Where the clips that [move whole](Self::moves_whole) lie, left to right.
+    fn moving_whole(&self) -> Vec<Rect> {
+        let mut whole: Vec<Rect> = self.clips.iter().filter(|clip| self.moves_whole(clip)).map(|clip| self.whole(clip)).collect();
+        whole.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        whole
     }
 
     /// The clip edge a pointer at `x` reaches ([`edge_at`] over the lane's clips). Over a clip that
