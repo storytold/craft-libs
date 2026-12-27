@@ -43,7 +43,7 @@ craft-keymap = { workspace = true, optional = true }
 craft-theme = { workspace = true }
 craft-ui = { workspace = true, optional = true }
 egui = { workspace = true, optional = true }
-png = "0.17"
+png = "0.18"
 serde = { workspace = true }
 serde_json = { workspace = true }
 craft-platform = { workspace = true }
@@ -53,8 +53,8 @@ web-time = "1.1"
 
 # The server, client, token files, profiler and trace.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-getrandom = "0.3"
-hmac = "0.12"
+getrandom = "0.4"
+hmac = "0.13"
 sha2 = { version = "0.10", default-features = false, features = ["std"] }
 thiserror = { workspace = true }
 

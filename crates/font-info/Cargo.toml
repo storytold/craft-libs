@@ -12,8 +12,8 @@ workspace = true
 
 [dependencies]
 craft-font-cmap = { workspace = true }
-icu_locale_core = { version = "~2.3", default-features = false, features = ["alloc"] }
+icu_locale_core = { version = "~2.4", default-features = false, features = ["alloc"] }
 skrifa.workspace = true
 
 [dev-dependencies]
-write-fonts = "0.54"
+write-fonts = "0.55"

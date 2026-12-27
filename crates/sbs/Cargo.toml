@@ -11,7 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-quick-xml = { version = "0.41", default-features = false }
+quick-xml = { version = "0.42", default-features = false }
 sha2 = "0.10"
 base64 = "0.23"
 craft-mime = { workspace = true }
