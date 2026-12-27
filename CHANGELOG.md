@@ -416,6 +416,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - After an undo or a redo to any of the last 32 boxes left flat, the box opens with its own size and angle. The fields
   remembered the last one only.
 
+### craft-markdown: a quoted sublist stays in its item
+
+- Markdown export: a quoted sublist of an item outside the quote had its quote at the margin and its indent inside it,
+  so it was read back as indented code after the list. The quote is now at the item's text, and the sublist starts at the
+  quote's edge.
+- An item whose parent item is missing, or is in a quote that has ended, was indented for its level and read back as code
+  too. It is now a list item at the edge of what it is in.
+- An empty sublist item right under its parent's text was read back as part of that text, and a bullet made the text a
+  heading. An empty line now keeps them apart.
+
 ### craft-markdown, craft-flow, craft-html, craft-odf: a quoted list item keeps its further paragraphs
 
 - Markdown import: a further paragraph of a list item in a block quote, and a quote in a list item, were joined to the
