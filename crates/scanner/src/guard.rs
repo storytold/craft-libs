@@ -320,11 +320,13 @@ pub(crate) enum Attempt<T> {
 
 /// Make attempts at an operation a busy device refuses, for at most `wait`, counted from before the first attempt.
 ///
-/// `attempt` receives the budget left, or `None` when `wait` is zero, which makes exactly one attempt and no retry.
-/// Between attempts it pauses as [`backoff`] gives, cut to the budget left, checking `cancelled` at least every
-/// [`CANCEL_CHECK`]; no attempt starts once the budget is spent or a cancel came. `now` and `sleep` are the clock, so
-/// tests can run with a fake one. Cancellation and the budget are cooperative: an attempt that cannot be interrupted
-/// is not a hard wall-clock limit.
+/// `attempt` receives the one absolute deadline the whole wait shares, or `None` when `wait` is zero, which makes
+/// exactly one ordinary attempt and no retry. Between attempts it pauses as [`backoff`] gives, cut to the time left
+/// before that deadline, checking `cancelled` at least every [`CANCEL_CHECK`]; no attempt starts at or after the
+/// deadline or after a cancel came, and a positive wait already spent before the first attempt makes no attempt and
+/// returns `expired`. `now` and `sleep` are the clock, so tests can run with a fake one. Cancellation and the budget
+/// are cooperative: an attempt that cannot be interrupted is not a hard wall-clock limit, but its own polling sleeps
+/// are cut to the deadline.
 ///
 /// A success is returned, unless a cancel came while the attempt ran: then the value is dropped and the answer is
 /// `Cancelled`. Any other refusal is returned as it is. A busy refusal left when the budget runs out is returned with
@@ -332,12 +334,14 @@ pub(crate) enum Attempt<T> {
 #[cfg(any(windows, test))]
 pub(crate) fn retry_busy<T>(
     wait: Duration,
+    expired: ScanError,
     cancelled: &dyn Fn() -> bool,
     now: &dyn Fn() -> Instant,
     sleep: &dyn Fn(Duration),
-    mut attempt: impl FnMut(Option<Duration>) -> Attempt<T>,
+    mut attempt: impl FnMut(Option<Instant>) -> Attempt<T>,
 ) -> Result<T, ScanError> {
     let start = now();
+    let deadline = (!wait.is_zero()).then(|| start + wait);
     let waited_so_far = || now().saturating_duration_since(start);
     let mut last_busy: Option<ScanError> = None;
     let mut pauses: u32 = 0;
@@ -345,15 +349,12 @@ pub(crate) fn retry_busy<T>(
         if cancelled() {
             return Err(ScanError::cancelled());
         }
-        // The budget left is worked out once, here: an attempt never starts with none left. Only a later attempt can
-        // find it spent, and then the last busy refusal is the answer.
-        let budget = (!wait.is_zero()).then(|| wait.saturating_sub(waited_so_far()));
-        if budget.is_some_and(|left| left.is_zero())
-            && let Some(busy) = last_busy.take()
-        {
-            return Err(waited(busy, waited_so_far()));
+        // An attempt never starts at or after the shared deadline: the last busy refusal is the answer, or the
+        // caller's expiry error when even the first attempt finds the wait already spent.
+        if deadline.is_some_and(|deadline| now() >= deadline) {
+            return Err(last_busy.map_or(expired, |busy| waited(busy, waited_so_far())));
         }
-        let refusal = match attempt(budget) {
+        let refusal = match attempt(deadline) {
             Attempt::Done(value) => return if cancelled() { Err(ScanError::cancelled()) } else { Ok(value) },
             Attempt::Final(error) => return Err(error),
             Attempt::Expired(error) => return Err(last_busy.map_or(error, |busy| waited(busy, waited_so_far()))),
@@ -622,12 +623,17 @@ mod tests {
         ScanError::new(ErrorKind::Busy, "The scanner is busy with another job.").with_windows_code(Some(code))
     }
 
+    /// The answer when a positive wait is spent before any attempt could be made.
+    fn expired() -> ScanError {
+        ScanError::new(ErrorKind::Offline, "Windows timed out opening the selected scanner.")
+    }
+
     #[test]
     fn a_busy_then_locked_open_is_tried_again_until_it_succeeds_once() {
         let clock = FakeClock::new();
         let mut script = vec![Attempt::Busy(busy(BUSY)), Attempt::Busy(busy(LOCKED)), Attempt::Done("handle")].into_iter();
         let mut tries = 0;
-        let result = retry_busy(Duration::from_secs(30), &|| false, &|| clock.now(), &|time| clock.pass(time), |_| {
+        let result = retry_busy(Duration::from_secs(30), expired(), &|| false, &|| clock.now(), &|time| clock.pass(time), |_| {
             tries += 1;
             script.next().unwrap_or(Attempt::Final(busy(OTHER)))
         });
@@ -640,8 +646,8 @@ mod tests {
         let clock = FakeClock::new();
         let wait = Duration::from_secs(3);
         let mut starts = Vec::new();
-        let result: Result<(), ScanError> = retry_busy(wait, &|| false, &|| clock.now(), &|time| clock.pass(time), |budget| {
-            starts.push((clock.passed.get(), budget));
+        let result: Result<(), ScanError> = retry_busy(wait, expired(), &|| false, &|| clock.now(), &|time| clock.pass(time), |deadline| {
+            starts.push((clock.passed.get(), deadline));
             Attempt::Busy(busy(LOCKED))
         });
         let error = result.expect_err("a busy device never opened");
@@ -651,19 +657,22 @@ mod tests {
         assert!(starts.len() >= 2, "a busy refusal was not tried again");
         assert!(starts.len() as u128 <= 1 + wait.as_millis() / (BUSY_PAUSE.as_millis() / 2), "more attempts than the pauses allow");
         assert!(starts.iter().all(|(passed, _)| *passed < wait), "an attempt started after the budget was spent");
-        assert!(starts.iter().all(|(_, budget)| budget.is_some_and(|left| left <= wait)), "an attempt was given more than its budget");
+        assert!(
+            starts.iter().all(|(_, deadline)| *deadline == Some(clock.origin + wait)),
+            "an attempt was given a deadline other than the one shared deadline"
+        );
     }
 
     #[test]
     fn a_zero_budget_makes_one_attempt_and_returns_its_busy_refusal_at_once() {
         let clock = FakeClock::new();
-        let mut budgets = Vec::new();
-        let result: Result<(), ScanError> = retry_busy(Duration::ZERO, &|| false, &|| clock.now(), &|time| clock.pass(time), |budget| {
-            budgets.push(budget);
+        let mut deadlines = Vec::new();
+        let result: Result<(), ScanError> = retry_busy(Duration::ZERO, expired(), &|| false, &|| clock.now(), &|time| clock.pass(time), |deadline| {
+            deadlines.push(deadline);
             Attempt::Busy(busy(BUSY))
         });
-        assert_eq!(budgets.len(), 1, "a zero wait retried");
-        assert!(budgets[0].is_none(), "a zero wait clamped an attempt");
+        assert_eq!(deadlines.len(), 1, "a zero wait retried");
+        assert!(deadlines[0].is_none(), "a zero wait clamped an attempt");
         assert!(result.is_err_and(|e| e.kind() == ErrorKind::Busy && e.windows_code() == Some(BUSY) && !e.message().contains("waiting")));
     }
 
@@ -680,10 +689,11 @@ mod tests {
         ];
         for refusal in refusals {
             let mut tries = 0;
-            let result: Result<(), ScanError> = retry_busy(Duration::from_secs(30), &|| false, &|| clock.now(), &|time| clock.pass(time), |_| {
-                tries += 1;
-                Attempt::Final(refusal.clone())
-            });
+            let result: Result<(), ScanError> =
+                retry_busy(Duration::from_secs(30), expired(), &|| false, &|| clock.now(), &|time| clock.pass(time), |_| {
+                    tries += 1;
+                    Attempt::Final(refusal.clone())
+                });
             assert_eq!(tries, 1, "{} was tried again", refusal.message());
             assert_eq!(result.expect_err("a final refusal succeeded").message(), refusal.message());
         }
@@ -705,10 +715,11 @@ mod tests {
         let stages = ["while reading the scanner's capabilities", "while configuring the scanner", "while submitting the scan job"];
         for stage in stages {
             let mut tries = 0;
-            let result: Result<(), ScanError> = retry_busy(Duration::from_secs(30), &|| false, &|| clock.now(), &|time| clock.pass(time), |_| {
-                tries += 1;
-                Attempt::Final(busy(BUSY).at_stage(stage))
-            });
+            let result: Result<(), ScanError> =
+                retry_busy(Duration::from_secs(30), expired(), &|| false, &|| clock.now(), &|time| clock.pass(time), |_| {
+                    tries += 1;
+                    Attempt::Final(busy(BUSY).at_stage(stage))
+                });
             assert_eq!(tries, 1, "{stage}: a refusal after configuration or submission was tried again");
             let error = result.expect_err("a final refusal succeeded");
             assert_eq!((error.kind(), error.windows_code()), (ErrorKind::Busy, Some(BUSY)));
@@ -720,10 +731,11 @@ mod tests {
     fn a_cancel_before_the_first_attempt_makes_no_attempt() {
         let clock = FakeClock::new();
         let mut tries = 0;
-        let result: Result<(), ScanError> = retry_busy(Duration::from_secs(30), &|| true, &|| clock.now(), &|time| clock.pass(time), |_| {
-            tries += 1;
-            Attempt::Done(())
-        });
+        let result: Result<(), ScanError> =
+            retry_busy(Duration::from_secs(30), expired(), &|| true, &|| clock.now(), &|time| clock.pass(time), |_| {
+                tries += 1;
+                Attempt::Done(())
+            });
         assert_eq!(tries, 0);
         assert!(result.is_err_and(|e| e.kind() == ErrorKind::Cancelled));
     }
@@ -736,6 +748,7 @@ mod tests {
         let mut tries = 0;
         let result: Result<(), ScanError> = retry_busy(
             Duration::from_secs(30),
+            expired(),
             &|| stop.get(),
             &|| clock.now(),
             &|time| {
@@ -758,7 +771,7 @@ mod tests {
         let clock = FakeClock::new();
         let stop = Cell::new(false);
         let handle = Rc::new(());
-        let result = retry_busy(Duration::from_secs(30), &|| stop.get(), &|| clock.now(), &|time| clock.pass(time), |_| {
+        let result = retry_busy(Duration::from_secs(30), expired(), &|| stop.get(), &|| clock.now(), &|time| clock.pass(time), |_| {
             stop.set(true);
             Attempt::Done(Rc::clone(&handle))
         });
@@ -771,7 +784,7 @@ mod tests {
         let clock = FakeClock::new();
         let wait = Duration::from_secs(3);
         let mut tries = 0;
-        let result: Result<(), ScanError> = retry_busy(wait, &|| false, &|| clock.now(), &|time| clock.pass(time), |_| {
+        let result: Result<(), ScanError> = retry_busy(wait, expired(), &|| false, &|| clock.now(), &|time| clock.pass(time), |_| {
             tries += 1;
             clock.pass(wait);
             Attempt::Busy(busy(BUSY))
@@ -785,12 +798,12 @@ mod tests {
         let clock = FakeClock::new();
         let wait = Duration::from_secs(3);
         let mut tries = 0;
-        let result: Result<(), ScanError> = retry_busy(wait, &|| false, &|| clock.now(), &|time| clock.pass(time), |budget| {
+        let result: Result<(), ScanError> = retry_busy(wait, expired(), &|| false, &|| clock.now(), &|time| clock.pass(time), |deadline| {
             tries += 1;
             if tries == 1 {
                 return Attempt::Busy(busy(BUSY));
             }
-            clock.pass(budget.unwrap_or_default());
+            clock.pass(deadline.map_or(Duration::ZERO, |deadline| deadline.saturating_duration_since(clock.now())));
             Attempt::Expired(ScanError::new(ErrorKind::Offline, "Windows timed out opening the selected scanner."))
         });
         assert_eq!(tries, 2);
@@ -800,9 +813,10 @@ mod tests {
     #[test]
     fn an_attempt_cut_short_with_no_busy_refusal_gives_its_own_error() {
         let clock = FakeClock::new();
-        let result: Result<(), ScanError> = retry_busy(Duration::from_secs(3), &|| false, &|| clock.now(), &|time| clock.pass(time), |_| {
-            Attempt::Expired(ScanError::new(ErrorKind::Offline, "Windows timed out opening the selected scanner."))
-        });
+        let result: Result<(), ScanError> =
+            retry_busy(Duration::from_secs(3), expired(), &|| false, &|| clock.now(), &|time| clock.pass(time), |_| {
+                Attempt::Expired(ScanError::new(ErrorKind::Offline, "Windows timed out opening the selected scanner."))
+            });
         assert!(result.is_err_and(|e| e.kind() == ErrorKind::Offline && e.windows_code().is_none()));
     }
 
@@ -814,6 +828,7 @@ mod tests {
         let checked = Cell::new(0u32);
         let result: Result<(), ScanError> = retry_busy(
             Duration::from_secs(1),
+            expired(),
             &|| false,
             &|| clock.now(),
             &|time| {
@@ -837,7 +852,7 @@ mod tests {
             let key = format!("guard-test-unsent-{}-{cancel}", line!());
             let job = lease(&key).unwrap().before_sending();
             let result: Result<(), ScanError> =
-                retry_busy(Duration::from_secs(1), &|| cancel, &|| clock.now(), &|time| clock.pass(time), |_| Attempt::Busy(busy(BUSY)));
+                retry_busy(Duration::from_secs(1), expired(), &|| cancel, &|| clock.now(), &|time| clock.pass(time), |_| Attempt::Busy(busy(BUSY)));
             assert!(result.is_err());
             drop(job);
             lease(&key).expect("an unsent open left the device resting or taken").unused();
@@ -852,13 +867,54 @@ mod tests {
         let clock = FakeClock::new();
         let held = settings_lease(&key, None).expect("a rest does not refuse settings");
         let result: Result<(), ScanError> =
-            retry_busy(Duration::from_secs(1), &|| false, &|| clock.now(), &|time| clock.pass(time), |_| Attempt::Busy(busy(BUSY)));
+            retry_busy(Duration::from_secs(1), expired(), &|| false, &|| clock.now(), &|time| clock.pass(time), |_| Attempt::Busy(busy(BUSY)));
         drop(held);
         assert!(result.is_err());
         let after = devices().0.get(&key).map(|device| (device.until, device.failures));
         assert!(before.is_some_and(|(until, _)| until.is_some()), "the test did not start a rest");
         assert_eq!(before, after, "the wait cleared or restarted the rest");
         assert!(lease(&key).is_err_and(|e| e.kind() == ErrorKind::Resting), "the device stopped resting");
+    }
+
+    #[test]
+    fn a_millisecond_left_makes_no_further_attempt_and_the_wait_never_overshoots() {
+        let clock = FakeClock::new();
+        let wait = Duration::from_secs(3);
+        let mut tries = 0;
+        let result: Result<(), ScanError> = retry_busy(wait, expired(), &|| false, &|| clock.now(), &|time| clock.pass(time), |deadline| {
+            tries += 1;
+            assert_eq!(deadline, Some(clock.origin + wait), "the attempt did not get the shared deadline");
+            // The attempt leaves one millisecond of the budget.
+            clock.pass(wait - Duration::from_millis(1));
+            Attempt::Busy(busy(BUSY))
+        });
+        assert_eq!(tries, 1, "an attempt started with a millisecond or less left after the pause");
+        assert!(clock.passed.get() <= wait, "the pause overshot the deadline");
+        assert!(result.is_err_and(|e| e.kind() == ErrorKind::Busy && e.windows_code() == Some(BUSY)));
+    }
+
+    #[test]
+    fn a_positive_wait_spent_before_the_first_attempt_makes_no_attempt() {
+        let clock = FakeClock::new();
+        let mut tries = 0;
+        // Checking for a cancel spends the whole wait, as a slow callback could: no attempt may start, and with no
+        // busy refusal to stand, the caller's expiry error is the answer.
+        let result: Result<(), ScanError> = retry_busy(
+            Duration::from_millis(1),
+            expired(),
+            &|| {
+                clock.pass(Duration::from_secs(1));
+                false
+            },
+            &|| clock.now(),
+            &|time| clock.pass(time),
+            |_| {
+                tries += 1;
+                Attempt::Done(())
+            },
+        );
+        assert_eq!(tries, 0, "an attempt started at or after the deadline");
+        assert!(result.is_err_and(|e| e.kind() == ErrorKind::Offline), "the expiry error was not the answer");
     }
 
     #[test]

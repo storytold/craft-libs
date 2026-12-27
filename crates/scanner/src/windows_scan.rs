@@ -64,20 +64,28 @@ fn pending(status: windows::core::Result<AsyncStatus>) -> windows::core::Result<
     progress(status, Duration::ZERO)
 }
 
+/// How long to sleep before reading a pending operation's status again: at most 40 ms, and never past `deadline`, so
+/// a millisecond left sleeps a millisecond, not a whole poll.
+fn poll_pause(deadline: Instant, now: Instant) -> Duration {
+    deadline.saturating_duration_since(now).min(Duration::from_millis(40))
+}
+
 /// Wait while a startup operation is pending. When `stop` gives a reason to give up, `cancel` cancels the operation
-/// and the reason is the answer; any other failure of its status is returned at once.
+/// and the reason is the answer; any other failure of its status is returned at once. The status is read before each
+/// stop check, so an operation that has just ended is taken as ended. `pause` is asked again before each sleep, so
+/// the sleep can be cut to the time left before a deadline.
 fn await_start(
     mut status: impl FnMut() -> windows::core::Result<AsyncStatus>,
     mut stop: impl FnMut() -> Option<ScanError>,
     cancel: impl FnOnce(),
-    pause: Duration,
+    mut pause: impl FnMut() -> Duration,
 ) -> Result<(), ScanError> {
     while pending(status()).map_err(|e| describe(&e))? == AsyncStatus::Started {
         if let Some(reason) = stop() {
             cancel();
             return Err(reason);
         }
-        std::thread::sleep(pause);
+        std::thread::sleep(pause());
     }
     Ok(())
 }
@@ -101,7 +109,7 @@ fn storage_folder(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<StorageFo
         || {
             let _ = op.Cancel();
         },
-        Duration::from_millis(40),
+        || poll_pause(deadline, Instant::now()),
     )?;
     op.GetResults().map_err(|e| describe(&e))
 }
@@ -472,12 +480,12 @@ fn refused_opening<T>(error: &windows::core::Error) -> Attempt<T> {
 
 /// How an open attempt that [`await_start`] stopped is classed. `stopped_by` is the kind of the reason it stopped
 /// with, or `None` when reading the operation's status failed, so the operation may still be running and no second
-/// attempt is made. A timeout that the budget imposed (the budget left was no more than one attempt's limit, give or
-/// take a status poll) is [`Attempt::Expired`], so the last busy refusal stands; a timeout at the attempt's own
-/// limit with budget still left, and a cancel, are final.
+/// attempt is made. A timeout that the budget imposed (the budget left when the attempt began was no more than one
+/// attempt's limit, so the attempt's deadline was the shared deadline) is [`Attempt::Expired`], so the last busy
+/// refusal stands; a timeout at the attempt's own limit with budget still left, and a cancel, are final.
 fn stopped_attempt<T>(stopped_by: Option<ErrorKind>, budget: Option<Duration>, error: ScanError) -> Attempt<T> {
     match stopped_by {
-        Some(ErrorKind::Offline) if budget.is_some_and(|left| left <= OPEN_LIMIT + Duration::from_millis(40)) => Attempt::Expired(error),
+        Some(ErrorKind::Offline) if budget.is_some_and(|left| left <= OPEN_LIMIT) => Attempt::Expired(error),
         Some(_) => Attempt::Final(error),
         None => Attempt::Final(error.at_stage(OPENING)),
     }
@@ -486,14 +494,18 @@ fn stopped_attempt<T>(stopped_by: Option<ErrorKind>, budget: Option<Duration>, e
 impl OpenDevice {
     /// Open the device `id`, trying again for a busy or locked refusal within `wait`: see [`WindowsScanner::open_with_busy_wait`].
     fn open_within(id: &str, wait: Duration, cancelled: &dyn Fn() -> bool) -> Result<Self, ScanError> {
-        guard::retry_busy(wait, cancelled, &Instant::now, &std::thread::sleep, |budget| Self::open_attempt(id, cancelled, budget))
+        let expired = ScanError::new(ErrorKind::Offline, "Windows timed out opening the selected scanner.");
+        guard::retry_busy(wait, expired, cancelled, &Instant::now, &std::thread::sleep, |deadline| Self::open_attempt(id, cancelled, deadline))
     }
 
-    /// One attempt at opening the device, given the budget left when there is one. Its operation is cancelled if it is
-    /// still pending when the budget runs out, which makes the attempt [`Attempt::Expired`].
-    fn open_attempt(id: &str, cancelled: &dyn Fn() -> bool, budget: Option<Duration>) -> Attempt<Self> {
-        // The attempt's deadline is taken first, so the calls that start the operation count against the budget too.
-        let deadline = Instant::now() + attempt_limit(budget);
+    /// One attempt at opening the device, given the wait's shared deadline when there is one. Its operation is
+    /// cancelled if it is still pending at that deadline, which makes the attempt [`Attempt::Expired`].
+    fn open_attempt(id: &str, cancelled: &dyn Fn() -> bool, shared: Option<Instant>) -> Attempt<Self> {
+        // The attempt's deadline is taken first, so the calls that start the operation count against the budget too:
+        // the earlier of the shared deadline and one attempt's own limit from now.
+        let began = Instant::now();
+        let budget = shared.map(|deadline| deadline.saturating_duration_since(began));
+        let deadline = began + attempt_limit(budget);
         if let Err(error) = runtime() {
             return Attempt::Final(describe(&error).at_stage(OPENING));
         }
@@ -513,7 +525,7 @@ impl OpenDevice {
             || {
                 let _ = op.Cancel();
             },
-            Duration::from_millis(40),
+            || poll_pause(deadline, Instant::now()),
         );
         if let Err(error) = started {
             return stopped_attempt(stopped_by.get(), budget, error);
@@ -2473,13 +2485,13 @@ mod tests {
             checks += 1;
             (checks > 1).then(|| ScanError::new(ErrorKind::Offline, "Windows timed out opening the selected scanner."))
         };
-        let result = await_start(not_started, stop, || cancelled = true, Duration::ZERO);
+        let result = await_start(not_started, stop, || cancelled = true, || Duration::ZERO);
         assert_eq!(result.err().map(|e| e.kind()), Some(ErrorKind::Offline));
         assert!(cancelled, "the operation was left running");
         // Another failure of its status is returned at once, uncancelled.
         let busy = || Err(windows::core::Error::from(windows::core::HRESULT(0x8021_0006u32 as i32)));
         let mut cancelled = false;
-        assert!(await_start(busy, || None, || cancelled = true, Duration::ZERO).is_err());
+        assert!(await_start(busy, || None, || cancelled = true, || Duration::ZERO).is_err());
         assert!(!cancelled);
     }
     #[test]
@@ -4812,6 +4824,14 @@ mod tests {
         let short = Duration::from_millis(400);
         assert!(attempt_limit(Some(short)) <= short, "an attempt waited past the budget left");
         assert!(attempt_limit(Some(Duration::from_secs(3600))) <= OPEN_LIMIT);
+    }
+
+    #[test]
+    fn a_status_poll_never_sleeps_past_the_deadline() {
+        let now = Instant::now();
+        assert!(poll_pause(now + Duration::from_millis(1), now) <= Duration::from_millis(1), "a millisecond left slept a whole poll");
+        assert_eq!(poll_pause(now, now), Duration::ZERO, "a spent deadline still slept");
+        assert!(poll_pause(now + Duration::from_secs(30), now) <= Duration::from_millis(40), "a poll slept longer than its interval");
     }
 
     #[test]
