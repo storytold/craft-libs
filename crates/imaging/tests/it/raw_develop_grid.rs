@@ -189,7 +189,12 @@ fn a_long_file_name_keeps_its_extension_on_the_smallest_grid_tiles() {
     let cut = texts.iter().find(|text| text.starts_with("a-") && text.contains('\u{2026}')).unwrap_or_else(|| panic!("the name is cut: {texts:?}"));
     let (head, tail) = cut.split_once('\u{2026}').expect("the ellipsis");
     assert!(long.starts_with(head) && !head.is_empty() && tail.ends_with(".jpeg") && long.ends_with(tail), "{cut}");
-    assert!(fixture.by_label(long).is_some(), "the tile's accessible name is the whole file name");
+    // The tile in Grid View, not the one of the filmstrip beside it.
+    let tree = fixture.tree();
+    let grid = fixture.by_role(Role::LIST_BOX).into_iter().find(|list| tree.name_of(list.node) == Some("Grid View")).expect("the grid");
+    let tiles = fixture.by_role(Role::LIST_ITEM).into_iter().filter(|tile| grid.rect.contains(tile.rect.center()));
+    let names: Vec<&str> = tiles.filter_map(|tile| tree.name_of(tile.node)).collect();
+    assert!(names.contains(&long), "the tile's accessible name is the whole file name: {names:?}");
 }
 
 #[trial]
