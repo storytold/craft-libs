@@ -322,6 +322,12 @@ pub struct NodeGraph<'a, E: 'static = ()> {
     #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
     #[prop]
     frame_timings: Option<&'a Cell<timings::FrameWork>>,
+    /// For a graph with `zoom` set whose cards only draw, share the collection's run across visible nodes.
+    /// Leave it off for inline controls, rich tooltips or detail rows. Switching modes changes accessibility IDs,
+    /// so keep the mode stable while assistive technology is active.
+    /// Node selection, port presses, drag and drop, plain tooltips and accessibility remain active.
+    #[prop]
+    batch_nodes: bool,
     declared_wires: Vec<usize>,
     /// The selection, owned by the app.
     #[prop]
@@ -464,6 +470,7 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
             row_layout: None,
             #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
             frame_timings: None,
+            batch_nodes: false,
             declared_wires: Vec::new(),
             selection: None,
             wire_selection: None,
@@ -869,6 +876,10 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
     type Selection = Selection<NodeId>;
     type Item<'r> = Node<'r, E>;
     type ItemEvent = NodeEvent<E>;
+
+    fn items_as_members(&self) -> bool {
+        self.batch_nodes && self.props.transform.is_some()
+    }
 
     fn items(&self) -> &CollectionProps {
         &self.items

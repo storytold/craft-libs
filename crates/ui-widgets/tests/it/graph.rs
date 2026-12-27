@@ -226,6 +226,10 @@ impl Setup {
 }
 
 fn rig(setup: Setup) -> Rig {
+    graph_rig(setup, false)
+}
+
+fn graph_rig(setup: Setup, batch: bool) -> Rig {
     let events: Events = Rc::default();
     let wire_events = Rc::new(RefCell::new(Vec::new()));
     let nodes = Rc::new(RefCell::new(Selection::default()));
@@ -246,6 +250,7 @@ fn rig(setup: Setup) -> Rig {
             let source = keyed(&ids, |id: &NodeId| *id);
             let (mut nodes, mut wired) = (nodes_in.borrow_mut(), wired_in.borrow_mut());
             let graph = NodeGraph::new(&rects, &shown, &wires)
+                .batch_nodes(batch)
                 .label("Graph")
                 .enabled(enabled_in.get())
                 .read_only(read_only_in.get())
@@ -1571,4 +1576,64 @@ fn a_dimmed_node_stays_readable_in_high_contrast() {
         let ratio = shown_contrast(&shapes, canvas, details.center(), index, ink);
         assert!(ratio >= mark_least, "{case}: the control's glyph shows at {ratio:.2}:1");
     }
+}
+
+/// Accessible bounds on a clipped, zoomed card still point to the parts a user can drag from and onto.
+#[trial]
+fn batched_ports_at_the_clip_edge_keep_their_screen_position_and_actions() {
+    let kinds = vec![Kind::new("First", ["A in", "A out"]), Kind::new("Second", ["B in", "B out"])];
+    let places = vec![Pos2::new(40., 40.), Pos2::new(280., 40.)];
+    let setup = Setup { zoom: 0.5, pan: Vec2::new(-21., 65.), ..Setup::cards(kinds, places) };
+    let mut graph = graph_rig(setup, true);
+    let card = graph.fixture.by_label("First").unwrap().rect;
+    let input = graph.fixture.by_label("A in").unwrap().rect;
+    assert!(input.is_positive() && input.min.x >= card.min.x && input.intersects(card));
+    graph.drag(graph.at("A out"), graph.at("B in"));
+    assert_eq!(graph.wired(), [(port(0, 1), port(1, 0), None)]);
+
+    let target = graph.fixture.by_label("Second").unwrap();
+    graph.fixture.access(AccessActionKind::Click, &target).settle();
+    assert_eq!(graph.nodes.borrow().items, [NodeId::new(1)]);
+}
+
+/// A cached node still offers its port to assistive technology, and a generation change replaces the
+/// accessible name even when the new card has exactly the old geometry.
+#[trial]
+fn a_retained_port_tracks_the_card_generation_and_accepts_an_access_action() {
+    use std::sync::Arc;
+    let changed = Rc::new(Cell::new(false));
+    let clicked = Rc::new(Cell::new(false));
+    let (edit, activation) = (changed.clone(), clicked.clone());
+    let generation = [Arc::new(()), Arc::new(())];
+    let mut fixture = Fixture::new(move |ui| {
+        let revision = usize::from(edit.get());
+        let kinds = [
+            Kind::new("First", ["A in", "A out"]),
+            Kind::new("Middle", ["B in", ["Original", "Replaced"][revision]]),
+            Kind::new("Last", ["C in", "C out"]),
+        ];
+        let shown = kinds.each_ref().map(|kind| kind as &dyn NodeKind);
+        let ids = [NodeId::new(0), NodeId::new(1), NodeId::new(2)];
+        let rects = ids.map(|id| Rect::from_min_size(Pos2::new(20. + 120. * id.0 as f32, 40.), CARD));
+        let source = keyed(&ids, |id: &NodeId| *id);
+        let out = NodeGraph::new(&rects, &shown, &[]).label("Graph").show_items(ui, &source, &mut |id, cx| {
+            cx.retain_idle_leaf(&generation[revision]);
+            Node::new(*id, shown[id.0 as usize])
+        });
+        if out.collection.events.iter().any(|event| matches!(event, CollectionEvent::Item(id, NodeEvent::Clicked { port: Some(1), .. }) if id.0 == 1))
+        {
+            activation.set(true);
+        }
+    });
+    fixture.room(Vec2::new(420., 260.)).settle().idle(3);
+    assert!(fixture.by_label("Original").is_some());
+    let idle = craft_ui::testing::last_pass_access_builds(fixture.ctx());
+    changed.set(true);
+    fixture.idle(1);
+    assert!(craft_ui::testing::last_pass_access_builds(fixture.ctx()) > idle);
+    assert!(fixture.by_label("Original").is_none());
+    fixture.idle(2);
+    let target = fixture.by_label("Replaced").unwrap();
+    fixture.access(AccessActionKind::Click, &target).settle();
+    assert!(clicked.get());
 }

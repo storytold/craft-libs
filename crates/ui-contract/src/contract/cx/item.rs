@@ -52,6 +52,7 @@ pub struct ItemCx<'a, 'r, K> {
     /// Base id of the item's stage: `sub(item_id, "item")`.
     pub(crate) id: Id,
     pub(crate) memory: &'a mut MemoryStage,
+    pub(crate) static_leaf: Option<std::sync::Arc<()>>,
     pub(crate) tip: Option<ItemTip<'r>>,
     pub(crate) detail: Option<ItemTip<'r>>,
     pub(crate) openers: Vec<ItemOpener>,
@@ -61,6 +62,14 @@ pub struct ItemCx<'a, 'r, K> {
 }
 
 impl<'r, K> ItemCx<'_, 'r, K> {
+    /// Reuse this fixed, passive leaf and its native registrations at the same place.
+    /// Supply a new token after any change to its content, style, transform or context.
+    /// Only use for a leaf without children, editors, actions or output on an idle pass.
+    /// On an input pass that could reach the leaf, omit the call to run it normally.
+    pub fn retain_idle_leaf(&mut self, generation: &std::sync::Arc<()>) {
+        self.static_leaf = Some(generation.clone());
+    }
+
     /// The visible columns of the row with their rects.
     pub fn cells(&self) -> &[(craft_behavior::ColumnKey, Rect)] {
         &self.cells

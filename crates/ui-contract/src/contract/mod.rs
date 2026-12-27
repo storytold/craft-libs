@@ -731,6 +731,12 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// value and takes no rich tooltip.
     const MEMBERS: bool = false;
 
+    /// Whether the items share this collection's run. Changing modes changes the items' accessibility IDs.
+    /// Keep the mode stable while an assistive client is using the collection.
+    fn items_as_members(&self) -> bool {
+        Self::MEMBERS
+    }
+
     /// Plain data: selection mode, reorder, rename, columns.
     fn items(&self) -> &CollectionProps;
 
