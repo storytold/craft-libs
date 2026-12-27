@@ -1,10 +1,13 @@
 //! Placing the objects of linked groups: contours, brush strokes and the like (R95).
 
+use kurbo::{Affine, ParamCurveExtrema};
+
 use crate::Warning;
+use crate::crop::each_shown;
 use crate::limits::Budget;
-use crate::model::{Geometry, Guideline, Matrix, Object, Path, Pt, Segment, Text, TextPath};
+use crate::model::{Geometry, Guideline, Matrix, Object, Path, Pt, Text, TextPath};
 use crate::riff::push;
-use crate::tiles::{cubic, path_box, path_reach, reach, subpath_box};
+use crate::tiles::{carries_text, reach};
 
 /// A linked group.
 pub(crate) struct Linked {
@@ -75,7 +78,7 @@ impl Linked {
                 Object::Image(i) => &mut i.matrix,
                 Object::Text(t) => {
                     if let Some(p) = &mut t.on_path
-                        && !self.place_path(p, warn)
+                        && !self.place_path(p, budget, warn)
                     {
                         t.on_path = None;
                         push(warn, Warning::UnsupportedObjects);
@@ -109,8 +112,9 @@ impl Linked {
     /// it grow with its size, and a matrix that mirrors the path swaps its sides. A matrix that
     /// changes the path's proportions changes both by its mean scale, with the unsupported-objects
     /// warning, since the text's place then depends on the way the path runs. Returns false if an
-    /// axis collapses to zero or the result is not finite.
-    fn place_path(&self, p: &mut TextPath, warn: &mut Vec<Warning>) -> bool {
+    /// axis collapses to zero, the path collapses to a point or the result is not finite, and, with
+    /// the limit's warning, past the limit of what a read measures.
+    fn place_path(&self, p: &mut TextPath, budget: &mut Budget, warn: &mut Vec<Warning>) -> bool {
         let [a, b, c, d, ..] = self.matrix.0;
         let (across, up) = (a.hypot(b), c.hypot(d));
         if across == 0.0 || up == 0.0 {
@@ -125,7 +129,16 @@ impl Linked {
         p.matrix = self.matrix.after(&p.matrix);
         p.offset *= scale;
         p.distance *= if a * d < b * c { -scale } else { scale };
-        p.matrix.0.into_iter().chain([p.offset, p.distance]).all(f64::is_finite)
+        if !p.matrix.0.into_iter().chain([p.offset, p.distance]).all(f64::is_finite) {
+            return false;
+        }
+        if let Geometry::Path(path) = &*p.geometry
+            && take_path(path, budget).is_err()
+        {
+            push(warn, Warning::TooDeep);
+            return false;
+        }
+        carries_text(&p.geometry, &p.matrix)
     }
 }
 
@@ -187,20 +200,13 @@ fn boxes(objects: &[Object], then: &[Matrix; 4], budget: &mut Budget) -> Result<
                 let matrices = then.map(|m| m.after(&i.matrix));
                 if let Some(clip) = &i.clip {
                     take_path(clip, budget)?;
-                    let Some([x0, y0, x1, y1]) = path_box(clip).filter(|&b| overlaps_pixels(b, w, h)) else { continue };
-                    if x0 >= 0.0 && y0 >= 0.0 && x1 <= w && y1 <= h {
+                    each_shown(clip, w, h, |seg| {
                         for (b, m) in out.iter_mut().zip(&matrices) {
-                            b.add_box(path_reach(clip, m));
+                            let r = (Affine::new(m.0) * seg).bounding_box();
+                            b.add_box(Some([r.x0, r.y0, r.x1, r.y1]));
                         }
                         any = true;
-                    } else {
-                        for p in cropped_points(clip, w, h) {
-                            for (b, m) in out.iter_mut().zip(&matrices) {
-                                b.add(m.apply(p));
-                            }
-                            any = true;
-                        }
-                    }
+                    });
                 } else if w > 0.0 && h > 0.0 {
                     for (b, m) in out.iter_mut().zip(&matrices) {
                         b.add_rect(m, [0.0, 0.0, w, h]);
@@ -228,54 +234,6 @@ fn boxes(objects: &[Object], then: &[Matrix; 4], budget: &mut Budget) -> Result<
 fn take_path(path: &Path, budget: &mut Budget) -> Result<(), PastLimit> {
     let within = path.subpaths.iter().all(|sub| budget.take_measured(sub.segments.len().saturating_add(1)));
     if within { Ok(()) } else { Err(PastLimit) }
-}
-
-/// Whether a box shares area with the pixel rectangle.
-fn overlaps_pixels([x0, y0, x1, y1]: [f64; 4], w: f64, h: f64) -> bool {
-    x0.max(0.0) < x1.min(w) && y0.max(0.0) < y1.min(h)
-}
-
-/// Flattens subpaths whose boxes share area with the pixel rectangle and clips them to it. Each
-/// cubic contributes 16 lines.
-fn cropped_points(path: &Path, w: f64, h: f64) -> impl Iterator<Item = Pt> + '_ {
-    path.subpaths.iter().filter(move |sub| subpath_box(sub).is_some_and(|b| overlaps_pixels(b, w, h))).flat_map(move |sub| {
-        let mut from = sub.start;
-        let ends = sub.segments.iter().flat_map(move |&seg| {
-            let at = from;
-            let (to, steps) = match seg {
-                Segment::Line(to) => (to, 1),
-                Segment::Cubic(_, _, to) => (to, 16),
-            };
-            from = to;
-            (1..=steps).map(move |step| match seg {
-                Segment::Line(to) => to,
-                Segment::Cubic(a, b, to) => {
-                    let t = f64::from(step) / f64::from(steps);
-                    Pt { x: cubic(at.x, a.x, b.x, to.x, t), y: cubic(at.y, a.y, b.y, to.y, t) }
-                }
-            })
-        });
-        let points = std::iter::once(sub.start).chain(ends);
-        let points = clip_side(points, |p| p.x);
-        let points = clip_side(points, move |p| w - p.x);
-        let points = clip_side(points, |p| p.y);
-        clip_side(points, move |p| h - p.y)
-    })
-}
-
-/// Clips a closed polygon to the side where `distance` is nonnegative.
-fn clip_side(mut points: impl Iterator<Item = Pt>, distance: impl Fn(Pt) -> f64) -> impl Iterator<Item = Pt> {
-    let first = points.next();
-    let mut last = first;
-    points.chain(first).flat_map(move |to| {
-        let from = last.replace(to).unwrap_or(to);
-        let (a, b) = (distance(from), distance(to));
-        let cross = ((a >= 0.0) != (b >= 0.0)).then(|| {
-            let t = a / (a - b);
-            Pt { x: (1.0 - t) * from.x + t * to.x, y: (1.0 - t) * from.y + t * to.y }
-        });
-        cross.into_iter().chain((b >= 0.0).then_some(to))
-    })
 }
 
 /// A box on the page, in points.
@@ -348,22 +306,10 @@ impl Bounds {
 mod tests {
     use super::*;
     use crate::Limits;
-    use crate::model::{Flags, Paragraph, Shape, SubPath};
+    use crate::model::{Flags, Paragraph, Segment, Shape, SubPath};
 
     fn by(x: f64) -> Matrix {
         Matrix([1.0, 0.0, 0.0, 1.0, x, 0.0])
-    }
-
-    #[test]
-    fn a_crop_subpath_that_only_touches_the_pixel_rectangle_contributes_no_points() {
-        let rect = |left, right| SubPath {
-            start: Pt { x: left, y: 1.0 },
-            segments: vec![Segment::Line(Pt { x: right, y: 1.0 }), Segment::Line(Pt { x: right, y: 2.0 }), Segment::Line(Pt { x: left, y: 2.0 })],
-            closed: true,
-        };
-        let path = Path { subpaths: vec![rect(-1.0, 0.0), rect(2.0, 4.0)] };
-        let points: Vec<_> = cropped_points(&path, 3.0, 3.0).collect();
-        assert!(!points.is_empty() && points.iter().all(|p| (2.0..=3.0).contains(&p.x)), "{points:?}");
     }
 
     fn shape(geometry: Geometry, matrix: Matrix) -> Object {
@@ -389,9 +335,9 @@ mod tests {
         Geometry::Path(Path { subpaths: vec![SubPath { start: Pt { x: 0.0, y: 0.0 }, segments, closed: false }] })
     }
 
-    #[test]
-    fn a_group_that_flattens_a_path_leaves_its_text_straight() {
-        let path = TextPath { geometry: arch().into(), matrix: Matrix::IDENTITY, offset: 0.0, distance: 0.0, centered: false };
+    /// The path of a text on `geometry` once a linked group with `matrix` has placed it.
+    fn placed_path(geometry: Geometry, matrix: Matrix, limits: Limits) -> (Option<TextPath>, Vec<Warning>) {
+        let path = TextPath { geometry: geometry.into(), matrix: Matrix::IDENTITY, offset: 0.0, distance: 0.0, centered: false };
         let mut objects = [Object::Text(Box::new(Text {
             frame: None,
             matrix: Matrix::IDENTITY,
@@ -401,11 +347,39 @@ mod tests {
             blend: crate::model::Blend::Normal,
             flags: Flags::default(),
         }))];
-        let linked = Linked { matrix: Matrix([0.0; 6]), bounds: None, nearer: 0.01, around: Matrix::IDENTITY, dropped: 0 };
+        let linked = Linked { matrix, bounds: None, nearer: 0.01, around: Matrix::IDENTITY, dropped: 0 };
         let mut warn = Vec::new();
-        linked.place(&mut objects, &mut [], true, &mut Budget::new(Limits::default()), &mut warn);
-        assert!(matches!(&objects[0], Object::Text(t) if t.on_path.is_none()));
-        assert_eq!(warn, vec![Warning::UnsupportedObjects]);
+        linked.place(&mut objects, &mut [], true, &mut Budget::new(limits), &mut warn);
+        let [Object::Text(text)] = objects else { panic!("{objects:?}") };
+        (text.on_path, warn)
+    }
+
+    /// A line from (0, 0) to (50, `y`).
+    fn line(y: f64) -> Geometry {
+        let segments = vec![Segment::Line(Pt { x: 50.0, y })];
+        Geometry::Path(Path { subpaths: vec![SubPath { start: Pt { x: 0.0, y: 0.0 }, segments, closed: false }] })
+    }
+
+    #[test]
+    fn a_group_that_flattens_a_path_leaves_its_text_straight() {
+        let onto_a_line = Matrix([1.0, 1.0, 1.0, 1.0, 0.0, 0.0]);
+        let huge = Matrix([1e307, 0.0, 0.0, 1e307, 0.0, 0.0]);
+        for (geometry, matrix) in [(arch(), Matrix([0.0; 6])), (line(-50.0), onto_a_line), (arch(), huge)] {
+            assert_eq!(placed_path(geometry, matrix, Limits::default()), (None, vec![Warning::UnsupportedObjects]), "{matrix:?}");
+        }
+        // The same group leaves a level line its length, and only its place is not certain.
+        let (path, warn) = placed_path(line(0.0), onto_a_line, Limits::default());
+        assert_eq!((path.map(|p| p.matrix), warn), (Some(onto_a_line), vec![Warning::UnsupportedObjects]));
+    }
+
+    /// The path of a text counts toward what the linked groups of a read measure.
+    #[test]
+    fn a_text_path_past_the_limit_leaves_its_text_straight() {
+        // The text, and the start and the one curve of its path.
+        let (path, warn) = placed_path(arch(), by(5.0), Limits { coordinates: 3, ..Limits::default() });
+        assert_eq!((path.map(|p| p.matrix), warn), (Some(by(5.0)), vec![]));
+        let past = placed_path(arch(), by(5.0), Limits { coordinates: 2, ..Limits::default() });
+        assert_eq!(past, (None, vec![Warning::TooDeep, Warning::UnsupportedObjects]));
     }
 
     /// The box of a curve is measured along the curve, not at its control points, and the box of a

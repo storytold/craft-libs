@@ -2385,6 +2385,7 @@ dependencies = [
  "craft-codepage",
  "crc32fast",
  "flate2",
+ "kurbo",
  "proptest",
 ]
 

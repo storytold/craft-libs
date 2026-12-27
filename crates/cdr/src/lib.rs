@@ -25,6 +25,7 @@ mod build;
 mod bytes;
 mod cmx;
 mod cmx_write;
+mod crop;
 mod fountain;
 mod geometry;
 mod inline;

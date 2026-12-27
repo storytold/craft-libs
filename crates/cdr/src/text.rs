@@ -195,7 +195,8 @@ pub(crate) fn read(b: &[u8], version: u16, left: usize) -> (Result<Txsm, Refused
     }
     let (read, taken) = crate::text16::txsm(b, left);
     match read {
-        Ok(t) => (Ok(Txsm { paras: Vec::new(), styled: t.paras, on_path: t.on_path, along: t.along, taken, frames: 0 }), 0),
+        // A chunk with any other count of frames is refused.
+        Ok(t) => (Ok(Txsm { paras: Vec::new(), styled: t.paras, on_path: t.on_path, along: t.along, taken, frames: 1 }), 0),
         Err(e) => (Err(e), taken),
     }
 }
