@@ -133,6 +133,15 @@ fn an_additional_layout_of_another_length_is_an_error() {
     let mut m = quad();
     assert!(m.append(&short).is_err());
     assert_eq!(m, quad());
+
+    let mut seam = with_layouts(quad());
+    seam.uvs = vec![Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE];
+    assert!(!seam.clone().compute_tangents_split().is_empty());
+    seam.extra_uvs[1].pop();
+    let (indices, vertex_count) = (seam.indices.clone(), seam.vertex_count());
+    assert!(seam.compute_tangents_split().is_empty());
+    assert_eq!(seam.indices, indices);
+    assert_eq!(seam.vertex_count(), vertex_count);
 }
 
 #[test]
@@ -145,6 +154,7 @@ fn remapped_layouts_take_each_new_vertex_from_its_source() {
     // A source past the last vertex, a new vertex past the count, and one that no pair names.
     for bad in [[(4, 0), (0, 1)], [(0, 0), (1, 2)], [(0, 0), (1, 0)]] {
         assert!(m.remapped_extra_uvs(bad.into_iter()).is_err(), "{bad:?}");
+        assert!(quad().remapped_extra_uvs(bad.into_iter()).unwrap().is_empty(), "{bad:?}");
     }
 }
 

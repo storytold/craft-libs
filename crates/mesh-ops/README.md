@@ -49,8 +49,9 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   empty or one per vertex; any other mesh gets the `compute_tangents` result. Corners whose copy
   would need an index above `u32::MAX` keep the first frame. Tangents
   are always finite; a non-finite normal counts as +Y.
-  Two consecutive triangles whose `Mesh::diagonals` mark the edge they share go to MikkTSpace as
-  one face with four corners, so a warped quad gets the frames of the original quad.
+  Two consecutive triangles whose `Mesh::diagonals` mark their shared edge may go to MikkTSpace as
+  one face with four corners, so a warped quad gets the frames of the original quad. See
+  `Mesh::compute_tangents` for the attribute, geometry, UV gradient and work limits for joining.
 - **UV unwrapping.** `unwrap::auto_unwrap` makes a non-overlapping layout per material, splitting
   vertices where charts meet. The new layout replaces `uvs`, and the additional layouts keep their
   UVs. It checks the mesh against its size limits and its attribute data

@@ -253,6 +253,43 @@ fn a_uv_remap_computes_tangents_from_the_quads() {
 }
 
 #[test]
+fn a_uv_remap_uses_source_triangle_adjacency_for_quads() {
+    for gap in [false, true] {
+        let mut m = trapezoid_quad(0.6);
+        let separate = Mesh::from_parts(
+            vec![Vec3::X * 3.0, Vec3::X * 4.0, Vec3::X * 3.0 + Vec3::Y],
+            None,
+            vec![Vec2::ZERO, Vec2::X, Vec2::Y],
+            vec![0, 1, 2],
+            "Default",
+        )
+        .unwrap();
+        m.append(&separate).unwrap();
+        if gap {
+            m.indices[3..].rotate_left(3);
+            m.diagonals.swap(1, 2);
+            m.materials.push("Other".into());
+        }
+        let middle_material = usize::from(gap);
+        let (separate_start, second_half_start) = if gap { (3, 6) } else { (6, 3) };
+        m.submeshes = [(0, 0), (separate_start, middle_material), (second_half_start, 0)]
+            .map(|(start, material)| SubMesh { start, count: 3, material, name: m.materials[material].clone() })
+            .to_vec();
+
+        let remap = |uv| uv + Vec2::X;
+        let mut expected = m.clone();
+        let remapped_vertices = if gap { 4 } else { expected.vertex_count() };
+        for uv in &mut expected.uvs[..remapped_vertices] {
+            *uv = remap(*uv);
+        }
+        expected.compute_tangents_split();
+        m.map_material_uvs(0, remap).unwrap();
+        let quad_tangents = |m: &Mesh| [0, 1, 2, second_half_start as usize + 2].map(|slot| m.tangents[m.indices[slot] as usize]);
+        assert_same_tangents(&quad_tangents(&m), &quad_tangents(&expected));
+    }
+}
+
+#[test]
 fn append_computes_missing_tangents_from_the_quads() {
     let warped = trapezoid_quad(0.6);
     let mut without = warped.clone();
@@ -276,7 +313,7 @@ fn joined_faces(m: &Mesh) -> Option<Vec<usize>> {
     };
     let cost = g.welding();
     assert!(within_limits(cost), "{cost:?}");
-    g.join_quads(cost);
+    g.join_quads(cost, None);
     g.faces
 }
 

@@ -24,9 +24,13 @@ pub struct OrbitCamera {
     pub free: bool,
     /// The camera's orientation while `free`: the eye is at `target + orient * Z * distance`, and
     /// `orient * Y` points up the screen. `yaw` and `pitch` follow it and are not read. An
-    /// orientation without a direction (zero or not finite) counts as the one of `yaw` and `pitch`.
-    #[serde(default)]
+    /// orientation that is missing, zero or non-finite uses `yaw` and `pitch` instead.
+    #[serde(default = "missing_orientation")]
     pub orient: Quat,
+}
+
+fn missing_orientation() -> Quat {
+    Quat::from_xyzw(0.0, 0.0, 0.0, 0.0)
 }
 
 /// The largest pitch, in degrees above or below the horizon.
@@ -57,6 +61,8 @@ pub struct Ray {
 }
 
 impl OrbitCamera {
+    /// The world-space eye, offset from the target by `distance` in the direction set by
+    /// `yaw` and `pitch` while constrained or by the effective orientation's +Z while free.
     pub fn eye(&self) -> Vec3 {
         if self.free {
             return self.target + self.free_orientation() * Vec3::Z * self.distance;
@@ -96,6 +102,9 @@ impl OrbitCamera {
     /// Turn the camera to `yaw` and `pitch` (radians), level: a free camera loses its roll. The
     /// pitch is clamped to ±89°. Angles that produce no finite view leave the camera unchanged.
     pub fn set_angles(&mut self, yaw: f32, pitch: f32) {
+        if !(yaw.is_finite() && pitch.is_finite()) {
+            return;
+        }
         let pitch = clamp_pitch(pitch);
         self.replace_if_finite(OrbitCamera { yaw, pitch, orient: Self::orientation_from_angles(yaw, pitch), ..*self });
     }
@@ -120,7 +129,7 @@ impl OrbitCamera {
     fn angles_from_orientation(&mut self) {
         let back = self.free_orientation() * Vec3::Z;
         self.pitch = clamp_pitch(back.y.clamp(-1.0, 1.0).asin());
-        if back.x.hypot(back.z) > 1e-4 {
+        if back.x.hypot(back.z) > 1e-6 {
             self.yaw = back.x.atan2(back.z);
         }
     }
@@ -132,6 +141,8 @@ impl OrbitCamera {
         }
     }
 
+    /// The world-to-view matrix looking from the eye at the target. The up direction is world +Y
+    /// while constrained or the effective orientation's +Y while free.
     pub fn view(&self) -> Mat4 {
         Mat4::look_at_rh(self.eye(), self.target, self.up())
     }
@@ -239,17 +250,20 @@ impl OrbitCamera {
     /// yaw, and its pitch up to ±89°, and a free one turns about its own axes. A movement
     /// that produces no finite view leaves the camera unchanged.
     pub fn orbit(&mut self, dx: f32, dy: f32) {
+        if !(dx.is_finite() && dy.is_finite()) {
+            return;
+        }
         let candidate = if self.free {
-            // A turn that is not finite would leave no orientation to normalize.
-            if !(dx.is_finite() && dy.is_finite()) {
-                return;
-            }
             let orient = (self.free_orientation() * Quat::from_rotation_y(-dx) * Quat::from_rotation_x(-dy)).normalize();
             let mut turned = OrbitCamera { orient, ..*self };
             turned.angles_from_orientation();
             turned
         } else {
-            OrbitCamera { yaw: self.yaw - dx, pitch: clamp_pitch(self.pitch + dy), ..*self }
+            let pitch = self.pitch + dy;
+            if !pitch.is_finite() {
+                return;
+            }
+            OrbitCamera { yaw: self.yaw - dx, pitch: clamp_pitch(pitch), ..*self }
         };
         self.replace_if_finite(candidate);
     }
@@ -292,8 +306,8 @@ impl OrbitCamera {
         Ray { origin, dir }
     }
 
-    /// Project a world point to NDC (x, y in -1..1, y up; z depth). None behind the camera, in
-    /// both projections: the point's depth in front of the eye must be over 1e-6.
+    /// Project a world point to finite NDC (x, y in -1..1 within the viewport, y up; z depth).
+    /// In both projection modes the point's depth in front of the eye must be over 1e-6.
     pub fn project(&self, p: Vec3, aspect: f32) -> Option<Vec3> {
         let in_view = self.view() * p.extend(1.0);
         // The view looks down -Z.
@@ -305,9 +319,8 @@ impl OrbitCamera {
 
     /// Project a world point to NDC with a view-projection matrix that
     /// [`OrbitCamera::view_proj`] returned, for callers that project many points through one
-    /// camera and viewport. `None` for a point behind a perspective camera. An orthographic
-    /// matrix does not tell which points are behind the camera, so those are projected too;
-    /// [`OrbitCamera::project`] leaves them out.
+    /// camera and viewport. Returns `None` for non-finite NDC or a point behind a perspective
+    /// camera. With an orthographic matrix, points behind the camera still project here.
     #[inline]
     pub fn project_with_view_projection(view_projection: Mat4, p: Vec3) -> Option<Vec3> {
         perspective_divide(view_projection * p.extend(1.0))
@@ -319,9 +332,9 @@ fn clamp_pitch(pitch: f32) -> f32 {
     pitch.clamp(-MAX_PITCH.to_radians(), MAX_PITCH.to_radians())
 }
 
-/// The NDC of a clip-space point, or `None` when its homogeneous coordinate is not above 1e-6.
+/// The finite NDC of a clip-space point with a homogeneous coordinate above 1e-6.
 fn perspective_divide(clip: Vec4) -> Option<Vec3> {
-    (clip.w > 1e-6).then(|| clip.truncate() / clip.w)
+    (clip.w > 1e-6).then(|| clip.truncate() / clip.w).filter(|ndc| ndc.is_finite())
 }
 
 #[cfg(test)]
@@ -570,6 +583,17 @@ mod tests {
     }
 
     #[test]
+    fn leaving_free_rotation_near_the_pole_keeps_the_azimuth() {
+        let orient = OrbitCamera::orientation_from_angles(std::f32::consts::PI, 89.999_f32.to_radians());
+        let mut c = OrbitCamera { yaw: 0.0, free: true, orient, ..OrbitCamera::default() };
+        let before = c.eye() - c.target;
+        c.set_free(false);
+        assert!(!c.free);
+        assert_eq!(c.pitch, MAX_PITCH.to_radians());
+        assert!(before.z < 0.0 && (c.eye() - c.target).z < 0.0);
+    }
+
+    #[test]
     fn set_angles_levels_a_free_camera_and_stays_inside_the_pitch_limit() {
         let mut c = OrbitCamera::default();
         c.set_free(true);
@@ -583,10 +607,16 @@ mod tests {
             let mut c = OrbitCamera { free, ..OrbitCamera::default() };
             c.set_angles(0.0, 3.0);
             assert_eq!(c.pitch, 89f32.to_radians());
+            c.set_angles(0.0, 0.25);
             let before = c;
             c.set_angles(f32::NAN, 0.0);
-            c.set_angles(0.0, f32::NAN);
             assert_eq!(c, before);
+            for pitch in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                c.set_angles(0.0, pitch);
+                assert_eq!(c, before, "free {free}, pitch {pitch}");
+                c.orbit(0.0, pitch);
+                assert_eq!(c, before, "free {free}, pitch delta {pitch}");
+            }
         }
     }
 
@@ -642,6 +672,15 @@ mod tests {
     }
 
     #[test]
+    fn a_free_camera_stored_without_an_orientation_uses_its_angles() {
+        let stored = r#"{"target":[1.0,2.0,3.0],"yaw":0.5,"pitch":0.25,"distance":4.0,"fov":40.0,"scene_radius":2.0,"free":true}"#;
+        let c: OrbitCamera = serde_json::from_str(stored).unwrap();
+        let level = OrbitCamera { free: false, ..c };
+        assert!(c.free);
+        assert!(c.eye().abs_diff_eq(level.eye(), 1e-5));
+    }
+
+    #[test]
     fn a_shared_view_projection_projects_like_the_camera() {
         let c = OrbitCamera { yaw: 0.4, ..OrbitCamera::default() };
         let view_proj = c.view_proj(1.5);
@@ -655,10 +694,24 @@ mod tests {
     fn orthographic_projection_finds_nothing_behind_the_camera() {
         for ortho in [false, true] {
             let c = OrbitCamera { ortho, ..OrbitCamera::default() };
-            assert!(c.project(c.eye() - c.forward(), 1.5).is_none(), "ortho {ortho}");
+            let behind = c.eye() - c.forward();
+            assert!(c.project(behind, 1.5).is_none(), "ortho {ortho}");
+            assert_eq!(OrbitCamera::project_with_view_projection(c.view_proj(1.5), behind).is_some(), ortho);
             assert!(c.project(c.eye() - c.forward() * 1e-3, 1.5).is_none(), "ortho {ortho}");
             assert!(c.project(c.target, 1.5).is_some(), "ortho {ortho}");
         }
+    }
+
+    #[test]
+    fn projection_rejects_overflow_in_the_perspective_divide() {
+        let c = OrbitCamera { yaw: 0.0, pitch: 0.0, distance: 1.0, ..OrbitCamera::default() };
+        let p = Vec3::new(f32::MAX / 8.0, 0.0, 1.0 - 1e-4);
+        let vp = c.view_proj(1.0);
+        let clip = vp * p.extend(1.0);
+        assert!(clip.is_finite() && clip.w > 1e-6);
+        assert!(!(clip.x / clip.w).is_finite());
+        assert_eq!(c.project(p, 1.0), None);
+        assert_eq!(OrbitCamera::project_with_view_projection(vp, p), None);
     }
 
     #[test]

@@ -157,6 +157,16 @@ fn largest_slack(side: f64) -> f64 {
     1e-6 + 8.0 * f64::EPSILON * side
 }
 
+/// The signed area used for coverage. Use the exact sum when rounding can change the area
+/// cutoff, or when the triangle's smallest height can limit the slack.
+fn coverage_area([a, b, c]: [DVec2; 3], longest_edge: f64, max_slack: f64) -> f64 {
+    let (area, error) = edge_bounded(a, b, c);
+    let abs_area = area.abs();
+    let crosses_cutoff = (abs_area - 1e-12).abs() <= error;
+    let height_limits_slack = abs_area + error >= 1e-12 && 1e-3 * ((abs_area - error) / longest_edge) <= max_slack;
+    if error > 0.0 && (crosses_cutoff || height_limits_slack) { edge_exact(a, b, c) } else { area }
+}
+
 /// The three edge functions of a triangle over the texel centers of its box, stepped from the
 /// box's first center. Each one is its distance to the edge times the edge's length, positive
 /// inside the triangle.
@@ -976,7 +986,8 @@ impl UvGBuffer {
         let mut tri = filled_in_parallel(n, NO_TRI)?;
         let mut bary = filled_in_parallel(n, [0.0f32; 2])?;
         let band_len = BAND as usize * w as usize;
-        let reach = 2.0 * largest_slack(size.max_element());
+        let max_slack = largest_slack(size.max_element());
+        let reach = 2.0 * max_slack;
         let (overlaps, shared_surfaces) = tri
             .par_chunks_mut(band_len)
             .zip(bary.par_chunks_mut(band_len))
@@ -1013,9 +1024,10 @@ impl UvGBuffer {
                     if y0 >= y1 || x0 >= x1 {
                         continue;
                     }
-                    // The area sets the slack cutoff, so its sign is exact and its value is within
-                    // 1e-9 of the exact one.
-                    let area = edge(qa, qb, qc);
+                    let edges = [(qb, qc), (qc, qa), (qa, qb)];
+                    let lengths = edges.map(|(a, b)| (b - a).length());
+                    let longest_edge = lengths.into_iter().fold(0.0, f64::max);
+                    let area = coverage_area([qa, qb, qc], longest_edge, max_slack);
                     if area.abs() < 1e-12 {
                         continue;
                     }
@@ -1027,15 +1039,13 @@ impl UvGBuffer {
                     // inside: both triangles that share the edge write it. The slack is at most
                     // 1e-3 of the triangle's smallest height, so a thin triangle is not widened.
                     let start = DVec2::new(f64::from(x0) + 0.5, f64::from(y0) + 0.5);
-                    let edges = [(qb, qc), (qc, qa), (qa, qb)];
                     let seeds = edges.map(|(a, b)| edge_bounded(a, b, start));
                     let base = seeds.map(|(e, _)| e * area.signum());
                     // The plain seed's own error is carried into each stepped value's bound.
                     let seed_error = seeds.map(|(_, e)| e);
                     let step = edges.map(|(a, b)| DVec2::new(a.y - b.y, b.x - a.x) * area.signum());
-                    let lengths = edges.map(|(a, b)| (b - a).length());
-                    let lowest = area.abs() / lengths.iter().copied().fold(0.0, f64::max);
-                    let slack = largest_slack(size.max_element()).min(1e-3 * lowest);
+                    let lowest = area.abs() / longest_edge;
+                    let slack = max_slack.min(1e-3 * lowest);
                     let eps = lengths.map(|length| -slack * length);
                     let steps = EdgeSteps::new(base, step, seed_error, eps, DVec2::new(f64::from(x1 - x0), f64::from(y1 - y0)));
                     let inv = 1.0 / area.abs();
@@ -2335,9 +2345,11 @@ mod tests {
     #[test]
     fn exact_edge_at_the_slack_cutoff_covers_the_center() {
         let y = 0.5 + 3.0 * 2.0_f32.powi(-24);
-        let m = mesh_with_uvs([[-3.0 * 2.0_f32.powi(-53), y], [1.003_f32, y], [0.5, y + 3000.0 * 2.0_f32.powi(-24)]]);
-        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
-        assert!(g.covered(0));
+        for x in [-3.0 * 2.0_f32.powi(-53), -2.0_f32.powi(-53)] {
+            let m = mesh_with_uvs([[x, y], [1.003_f32, y], [0.5, y + 3000.0 * 2.0_f32.powi(-24)]]);
+            let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+            assert!(g.covered(0), "first U {x}");
+        }
     }
 
     #[test]

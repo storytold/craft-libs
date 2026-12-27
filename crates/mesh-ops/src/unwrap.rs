@@ -9,7 +9,7 @@ use std::collections::{HashMap, VecDeque};
 
 use glam::{DVec2, DVec3, Vec2, Vec3};
 
-use crate::mesh::corner_cross;
+use crate::mesh::{check_uv_values, corner_cross};
 use crate::{GeomError, Mesh, Result};
 
 mod projection;
@@ -157,6 +157,7 @@ fn check_input(mesh: &Mesh) -> Result<()> {
         return Err(GeomError::Invalid("mesh colors are not one finite color per vertex".into()));
     }
     mesh.check_extra_uv_counts()?;
+    check_uv_values(mesh.extra_uvs.iter().flatten())?;
     if all_triangles_degenerate(mesh) {
         return Err(GeomError::Invalid("every triangle of the mesh is degenerate".into()));
     }
@@ -1138,6 +1139,14 @@ mod tests {
         let p = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z, Vec3::ONE];
         let mut m = Mesh::from_parts(p, None, Vec::new(), vec![0, 1, 2, 0, 2, 3], "m").unwrap();
         m.extra_uvs = [1.0, -1.0].map(|sign| (0..5).map(|v| Vec2::new(v as f32 * sign, 0.5)).collect()).to_vec();
+        for bad in [Vec2::NAN, Vec2::splat(2.0 * crate::MAX_UV)] {
+            let mut invalid = m.clone();
+            let original = std::mem::replace(&mut invalid.extra_uvs[1][4], bad);
+            assert!(auto_unwrap(&mut invalid, 4.0, 256).is_err(), "{bad:?}");
+            assert_eq!(invalid.extra_uvs[1][4].to_array().map(f32::to_bits), bad.to_array().map(f32::to_bits));
+            invalid.extra_uvs[1][4] = original;
+            assert_eq!(invalid, m);
+        }
         let corners = |m: &Mesh, set: usize| -> Vec<Vec2> { m.indices.iter().map(|&i| m.extra_uvs[set][i as usize]).collect() };
         let before = [corners(&m, 0), corners(&m, 1)];
 
