@@ -27,6 +27,8 @@ pub struct RootEnv {
     pub direction: Direction,
     /// The motion choice; `System` follows the OS where it reports a preference, else full motion.
     pub motion: MotionChoice,
+    /// Optional asymmetric control feedback. Omitting it keeps the theme timings.
+    pub control_motion: Option<&'static crate::runtime::motion::ControlMotion>,
     /// Light, dark, or the OS's mode.
     pub mode: ModeChoice,
     /// Standard, high, or the OS's contrast.
@@ -112,6 +114,7 @@ impl Default for RootEnv {
             text_size: TextSize::default(),
             direction: Direction::Ltr,
             motion: MotionChoice::Full,
+            control_motion: None,
             mode: ModeChoice::Light,
             contrast: ContrastChoice::Standard,
             density: Size::default(),

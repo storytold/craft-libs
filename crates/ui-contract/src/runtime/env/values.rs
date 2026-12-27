@@ -111,12 +111,14 @@ pub struct MotionPolicy {
     /// How a text caret blinks where `mode` lets it: the system's setting, or [`CaretBlink::DEFAULT`] where the system
     /// gives none. Read through `Driver::blink` only, which notes the read (`Input::Caret`).
     pub(crate) caret: CaretBlink,
+    /// Optional control feedback supplied by the host.
+    pub controls: Option<&'static crate::runtime::motion::ControlMotion>,
 }
 
 impl MotionPolicy {
     /// The policy that runs animations at `mode` with `tokens`, and blinks a caret at [`CaretBlink::DEFAULT`].
     pub const fn new(mode: MotionMode, tokens: MotionTokens) -> Self {
-        Self { mode, tokens, caret: CaretBlink::DEFAULT }
+        Self { mode, tokens, caret: CaretBlink::DEFAULT, controls: None }
     }
 }
 
@@ -238,6 +240,18 @@ impl EnterConfirms {
     pub const fn new(confirms: bool) -> Self {
         EnterConfirms(confirms)
     }
+}
+
+/// Feedback for list items in a scope with a control motion profile. Menu items and
+/// listbox options always respond immediately, even inside an animated collection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum ListItemMotion {
+    /// Show the current hover and selection without a transition.
+    #[default]
+    Immediate,
+    /// Follow the control profile, including the user's reduced motion preference.
+    Control,
 }
 
 /// The component set: an app sets it on its root (`RootEnv::set`) and a container may set another for its subtree

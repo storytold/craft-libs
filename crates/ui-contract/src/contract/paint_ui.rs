@@ -34,6 +34,8 @@ pub struct PaintUi<'a> {
     pub(crate) id: Id,
     pub(crate) rect: Rect,
     pub(crate) record: &'a RefCell<PaintRecord>,
+    /// Button faces share their group's motion and lifetime without opening a stage of their own.
+    pub(crate) button_stage: Option<&'a crate::runtime::memory::MemoryStage>,
     /// The part results of this pass; faces read their part's state from here.
     pub(crate) results: &'a PartResults,
     pub(crate) response: &'a Response,
@@ -464,6 +466,7 @@ impl PaintUi<'_> {
         let focus = self.active.filter(|(active, _)| *active == part).map(|(_, visible)| visible);
         let source = FaceSource {
             id: self.id,
+            button_stage: self.button_stage,
             result,
             focus,
             response: self.response,

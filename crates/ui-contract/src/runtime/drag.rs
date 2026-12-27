@@ -78,6 +78,19 @@ pub enum DragBadgeLook {
     Status,
 }
 
+/// A source that draws its own target feedback for one payload type. The drag keeps the
+/// target's mark for hit testing, accessibility and [`mark`], but the ghost omits it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+pub struct CustomDropMark(#[memo_props(hash = "the primary drag payload type")] Option<TypeId>);
+
+impl CustomDropMark {
+    /// Use the source's own feedback when the primary payload is `P`.
+    pub fn for_payload<P: Send + Sync + 'static>() -> Self {
+        Self(Some(TypeId::of::<P>()))
+    }
+}
+
 /// Where a drop would land, as geometry in the target's egui layer space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -1834,12 +1847,23 @@ pub(crate) fn ghost(ctx: &Context) -> Option<Ghost> {
         return None;
     }
     let viewport = pass::current_viewport(ctx);
-    let (preview, env, mark, moves_this, would_take) = board(ctx, |board| {
+    let (preview, env, mark, moves_this, would_take, payload) = board(ctx, |board| {
         board.session.as_ref().map(|session| {
-            (session.preview.clone(), session.env.clone(), session.mark.clone(), session.moving.viewport == Some(viewport), session.would_take)
+            (
+                session.preview.clone(),
+                session.env.clone(),
+                session.mark.clone(),
+                session.moving.viewport == Some(viewport),
+                session.would_take,
+                Any::type_id(&*session.payload),
+            )
         })
     })?;
     let mark = mark.and_then(|mark| {
+        if env.as_ref().is_some_and(|env| env.view().get::<CustomDropMark>().0 == Some(payload)) {
+            return None;
+        }
+
         let shown = if mark.viewport == viewport {
             mark.shown
         } else if moves_this {

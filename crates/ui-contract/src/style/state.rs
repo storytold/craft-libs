@@ -13,12 +13,21 @@ pub struct StateSet {
     pub flags: Flags,
     /// The animated hover, press and on values.
     pub t: StateMix,
+    // Only paint blends the focus flag. Accessibility and keyboard navigation read the real flag.
+    focus_mix: Option<f32>,
 }
 
 impl StateSet {
     /// A state set.
     pub const fn new(state: State, flags: Flags, t: StateMix) -> Self {
-        StateSet { state, flags, t }
+        StateSet { state, flags, t, focus_mix: None }
+    }
+
+    pub(crate) fn with_focus_mix(mut self, mix: f32) -> Self {
+        if mix != f32::from(u8::from(self.flags.contains(Flags::FOCUSED))) {
+            self.focus_mix = Some(mix);
+        }
+        self
     }
 
     /// The component is disabled.
@@ -28,7 +37,13 @@ impl StateSet {
 
     /// The value of `look` in this state.
     pub fn resolve<T: Mix>(&self, look: &Stateful<T>) -> T {
-        look.resolve(self.state, self.flags, self.t)
+        if let Some(t) = self.focus_mix {
+            let rest = look.resolve(self.state, self.flags - Flags::FOCUSED, self.t);
+            let focused = look.resolve(self.state, self.flags | Flags::FOCUSED, self.t);
+            rest.mix(focused, t)
+        } else {
+            look.resolve(self.state, self.flags, self.t)
+        }
     }
 }
 

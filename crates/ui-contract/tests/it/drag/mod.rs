@@ -150,6 +150,34 @@ impl Component for Slot<'_> {
     }
 }
 
+/// A source that draws its own target still needs to read the mark and deliver the drop.
+#[trial]
+fn a_custom_drop_mark_replaces_only_the_matching_payloads_outline() {
+    for (custom, expect_outline) in [(drag::CustomDropMark::for_payload::<Payload>(), false), (drag::CustomDropMark::for_payload::<u32>(), true)] {
+        let mut root = RootEnv::default();
+        root.values.set(custom);
+        let mut frames = Frames::new();
+        frames.root(root);
+        let seen = RefCell::new(Seen::default());
+        let mark = DropMark::Into(SLOT);
+        let mut show = |ui: &mut Ui| {
+            Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+            Slot { common: Common::new(), seen: &seen, mark }.id_salt("slot").show_at(ui, SLOT);
+        };
+        drag_chip_to(&mut frames, SLOT.center(), &mut show);
+        let shapes = frames.frame_shapes(&mut show);
+        assert_eq!(drag::mark(&frames.ctx), Some(mark));
+        // The slot itself paints nothing. Look for a band across it, away from the pointer.
+        let outline = shapes.iter().any(|shape| {
+            matches!(shape, Shape::Rect(r) if SLOT.contains(r.rect.center()) && r.rect.width() > SLOT.width() / 2.0 && !r.rect.contains(SLOT.center()))
+        });
+        assert_eq!(outline, expect_outline);
+        frames.frame(vec![release(SLOT.center())], &mut show);
+        frames.idle(2, &mut show);
+        assert_eq!(seen.borrow().dropped, [(7, DropOperation::Move)]);
+    }
+}
+
 /// A drag whose preview names its payload shows nothing away from every target, and its name once, inside the region a
 /// target marks.
 #[trial]
