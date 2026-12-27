@@ -43,6 +43,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   was refused. Relative input with a unit (`+5 px`) applies to the value the edit started from.
 - `NumberCodec::or_parse_from` is `or_parse` for a second reader that also gets that value.
 
+### craft-exr: a file is written when no worker thread can start
+
+- The scan-line and tile writers compress large blocks on the workers that did start, or on the calling thread when none
+  did, when the system can't start another thread. The write failed with a "block writer panicked" error, and a program
+  built with `panic = "abort"` ended.
+
 ### craft-plotter: a long HP-GL path is written as several short instructions
 
 - `hpgl::encode`, `hpgl::encode_with` and `hpgl::write::write_hpgl` write a path as `PD` instructions of at most 255
