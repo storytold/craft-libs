@@ -55,7 +55,8 @@ impl BezierTool {
     /// `straight` whether a segment has both handles retracted.
     ///
     /// - Direct and DirectConvert: every part. Convert: anchors and handles, and a straight segment (a drag bends it, or
-    ///   moves a fully selected path); never a curved one.
+    ///   moves a fully selected path); a curved one only through
+    ///   [`alt_takes_subpath`](super::BezierOverlay::alt_takes_subpath).
     /// - Add Anchor: every part: a segment adds an anchor, an anchor or a shown handle is selected and dragged as
     ///   under Direct. Delete Anchor: an anchor, or a segment (a drag bends it). Delete Anchor never takes a handle.
     /// - Auto Add/Delete: a segment, or an anchor that is not the first or last of an open subpath (those are the
@@ -116,13 +117,14 @@ impl BezierTool {
     }
 
     /// Whether a handle drag always moves that handle alone, as Convert Point's does: Convert and DirectConvert. Under
-    /// the other tools only ⌥ does.
+    /// the other tools only ⌥ does. These tools' handle drags also snap to guides and the grid only.
     pub(super) fn converts_handles(self) -> bool {
         matches!(self, BezierTool::Convert | BezierTool::DirectConvert)
     }
 
     /// Whether a click with ⌥ on an anchor picks its whole subpath: Delete Anchor with ⌥, where the swapped Add
-    /// Anchor has nothing to do on an anchor.
+    /// Anchor has nothing to do on an anchor. With only ⌥ held, a drag from it moves a copy of the
+    /// subpath of a path that takes copies.
     pub(super) fn picks_subpath(self, mods: Mods) -> bool {
         self == BezierTool::DeleteAnchor && mods.alt
     }
