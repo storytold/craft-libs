@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use craft_cdr::model::{Color, Image, LeftOut, Mono, Object, Pixels, Pt};
+use craft_cdr::model::{Color, Image, LeftOut, Mono, Object, Pixels, Pt, Segment};
 use craft_cdr::synth::{self, Bitmap, V, chunk};
 use craft_cdr::{Limits, Warning, read};
 use proptest::prelude::*;
@@ -544,6 +544,117 @@ fn a_container_that_clips_only_a_bitmap_reads_as_a_clip_holding_the_image() {
         let [Object::Image(image)] = inside.as_slice() else { panic!("{version}: {inside:?}") };
         assert_eq!(image.raster.pixels, Pixels::Gray(vec![1, 2, 3, 4, 5, 6]), "{version}");
     }
+}
+
+/// The image of a bitmap that lies from (0, 10) to (30, 0) and is cropped to `outline`, in a linked
+/// group of `group` (its matrix and box) when there is one, and what the read warned of.
+fn cropped(outline: &[(f64, f64, u8)], group: Option<([f64; 6], [f64; 4])>) -> (Image, Vec<Warning>) {
+    let v = V(1300);
+    let gray = bitmap(5, 8, vec![1, 2, 3], vec![4, 5, 6], vec![]);
+    let object = synth::cropped_bitmap(v, 1, (0.0, 10.0), (30.0, 0.0), None, outline);
+    let object = match group {
+        Some((matrix, bounds)) => synth::linked_group(v, 15, Some(matrix), Some(bounds), vec![object]),
+        None => object,
+    };
+    let d = read(&drawing(1300, vec![synth::bmp(v, 1, &gray, None)], vec![object]), Limits::default()).unwrap();
+    let image = match &d.pages[0].layers[0].objects[..] {
+        [Object::Image(i)] => (**i).clone(),
+        [Object::Group { objects, .. }] => match &objects[..] {
+            [Object::Image(i)] => (**i).clone(),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    };
+    (image, d.warnings)
+}
+
+/// Where the image's matrix places its crop: the start and the end of each segment.
+fn placed_crop(image: &Image) -> Vec<(f64, f64)> {
+    let [s] = &image.clip.as_ref().expect("a crop").subpaths[..] else { panic!("{:?}", image.clip) };
+    let ends = s.segments.iter().map(|seg| match seg {
+        Segment::Line(to) | Segment::Cubic(_, _, to) => *to,
+    });
+    std::iter::once(s.start).chain(ends).map(|p| image.matrix.apply(p)).map(|p| (p.x.round(), p.y.round())).collect()
+}
+
+const CORNER_CROP: [(f64, f64, u8); 4] = [(6.0, 2.0, 0x00), (9.0, 2.0, 0x40), (9.0, 8.0, 0x40), (6.0, 8.0, 0x48)];
+
+#[test]
+fn a_bitmap_is_cropped_to_its_outline_in_pixel_space() {
+    let (image, warnings) = cropped(&CORNER_CROP, None);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(placed_crop(&image), [(6.0, 2.0), (9.0, 2.0), (9.0, 8.0), (6.0, 8.0)]);
+    // Inside the bitmap's own pixels: a fifth of them from the left, as 6 of 30.
+    let start = image.clip.as_ref().unwrap().subpaths[0].start;
+    assert!((start.x / f64::from(image.raster.width) - 0.2).abs() < 1e-3, "{start:?}");
+}
+
+/// The outline of an uncropped bitmap, from any corner, with or without a line back to its start.
+#[test]
+fn an_outline_around_the_whole_bitmap_is_no_crop() {
+    let around = [(30.0, 0.0, 0x00), (30.0, 10.0, 0x40), (0.0, 10.0, 0x40), (0.0, 0.0, 0x40), (30.0, 0.0, 0x48)];
+    let mut short = around[..4].to_vec();
+    short[3].2 = 0x48;
+    for outline in [&around[..], &short] {
+        let (image, warnings) = cropped(outline, None);
+        assert!(image.clip.is_none() && warnings.is_empty(), "{:?} {warnings:?}", image.clip);
+    }
+}
+
+#[test]
+fn one_closed_curve_crops_a_bitmap_and_a_flat_or_open_outline_is_damage() {
+    let curve = [(5.0, 2.0, 0x00), (5.0, 9.0, 0xc0), (15.0, 9.0, 0xc0), (15.0, 2.0, 0x88)];
+    let (image, warnings) = cropped(&curve, None);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(placed_crop(&image), [(5.0, 2.0), (15.0, 2.0)]);
+    let open = [(6.0, 2.0, 0x00), (9.0, 2.0, 0x40), (9.0, 8.0, 0x40)];
+    let flat = [(5.0, 2.0, 0x00), (15.0, 2.0, 0x40), (10.0, 2.0, 0x48)];
+    let narrow = [(5.0, 2.0, 0x00), (5.0, 9.0, 0xc0), (5.0, 8.0, 0xc0), (5.0, 3.0, 0x88)];
+    // Its box has a width and a height, but it encloses nothing.
+    let diagonal = [(1.0, 1.0, 0x00), (2.0, 2.0, 0x40), (3.0, 3.0, 0x48)];
+    for outline in [&[(5.0, 2.0, 0x00), (15.0, 2.0, 0x48)][..], &open, &flat, &narrow, &diagonal] {
+        let (image, warnings) = cropped(outline, None);
+        assert!(image.clip.is_none());
+        assert_eq!(warnings, vec![Warning::Damaged]);
+    }
+}
+
+/// A linked group moves the crop with its bitmap, and the group's box is compared with the part of
+/// the bitmap that shows: the whole bitmap would lie as far from a box around the crop either way.
+#[test]
+fn a_linked_group_places_a_cropped_bitmap_by_what_shows_of_it() {
+    let move_by_5 = [1.0, 0.0, 0.0, 1.0, 5.0, 0.0];
+    let (moved, warnings) = cropped(&CORNER_CROP, Some((move_by_5, [11.0, 8.0, 14.0, 2.0])));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(placed_crop(&moved), [(11.0, 2.0), (14.0, 2.0), (14.0, 8.0), (11.0, 8.0)]);
+    let (kept, warnings) = cropped(&CORNER_CROP, Some((move_by_5, [6.0, 8.0, 9.0, 2.0])));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(placed_crop(&kept), [(6.0, 2.0), (9.0, 2.0), (9.0, 8.0), (6.0, 8.0)]);
+    // A crop that reaches past the bitmap on the left shows none of it there.
+    let past = [(-5.0, 0.0, 0x00), (20.0, 0.0, 0x40), (20.0, 10.0, 0x40), (-5.0, 10.0, 0x48)];
+    let (kept, warnings) = cropped(&past, Some((move_by_5, [0.0, 10.0, 20.0, 0.0])));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(placed_crop(&kept)[0], (-5.0, 0.0));
+}
+
+#[test]
+fn a_linked_group_measures_a_triangle_crop_at_the_bitmap_edge() {
+    // The sloping edge meets the top of the bitmap at x = 5.
+    let triangle = [(-5.0, 20.0, 0x00), (15.0, 0.0, 0x40), (20.0, 0.0, 0x48)];
+    let move_by_5 = [1.0, 0.0, 0.0, 1.0, 5.0, 0.0];
+    let (kept, warnings) = cropped(&triangle, Some((move_by_5, [5.0, 10.0, 20.0, 0.0])));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(placed_crop(&kept), [(-5.0, 20.0), (15.0, 0.0), (20.0, 0.0)]);
+}
+
+/// The curve shows only between x = 0 and 0.3, y = 3.41 and 3.59: a small part of its length.
+#[test]
+fn a_linked_group_measures_the_short_part_of_a_curve_that_shows() {
+    let curve = [(-333.0333, 0.5, 0x00), (333.6333, 3.5, 0xc0), (0.3, 6.5, 0xc0), (-1333.0333, 9.5, 0x88)];
+    let move_by_5 = [1.0, 0.0, 0.0, 1.0, 5.0, 0.0];
+    let (kept, warnings) = cropped(&curve, Some((move_by_5, [0.0, 3.59, 0.3, 3.41])));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(placed_crop(&kept)[0].0, -333.0);
 }
 
 #[test]
