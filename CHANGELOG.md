@@ -33,6 +33,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `FullWindowCanvas::cancel` ends the gesture on a full-window canvas, with the momentary tools the canvas keeps. An app
   that calls `ToolHost::cancel` with the id of a `FullWindowCanvas` should call it instead.
 
+### craft-texture: offsets that lay artwork on a photographed surface
+
+- `relief::SurfaceOffsets::from_height` reads a depth picture and `from_shading` the light and dark of a photo. The
+  result says how far each point of flat artwork moves to follow the surface. `place` gives a matching point where
+  the artwork lands, possibly outside the photo, or `None` if no point matches or an input is not finite. This is
+  PhotoCraft's mockup surface mapping, for any app that maps artwork onto a photo.
+
 ### craft-ui-contract: right-to-left text keeps its first letter at the right edge
 
 - In a right-to-left interface, text as wide as its column could lose its first letter at the right edge: the longest
