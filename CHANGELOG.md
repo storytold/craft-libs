@@ -3596,6 +3596,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   or releasing Alt or Ctrl/Cmd during such a drag no longer changes it, as the drag itself does not change; after the
   release it follows the keys again. The cursor of a press on the empty canvas or a marquee still follows the keys.
 
+### egui pin: letters and icons no longer go missing on some AMD integrated graphics
+
+- Repinned egui at `22b325fab91da713d78cc17974b1270865845e12` (storytold/egui#150), matching `craft::egui_fork::REV`.
+  Some AMD integrated graphics lose the last triangles of each draw, so words lost their last letters and icons
+  vanished. Every mesh now ends with eight empty triangles, and only those are lost. The winit pin does not change.
+
 ### craft-draw: Pulled String Mode disables the catch-up options
 
 - In `PaintBar`'s smoothing options, Stroke Catch-up and Catch-up on Stroke End are disabled while Pulled String Mode is
