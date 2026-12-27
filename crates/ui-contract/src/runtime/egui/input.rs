@@ -89,6 +89,11 @@ impl Arrived {
         matches!(self.event, Event::PointerMoved(_) | Event::PointerButton { .. }) && !self.physical_pointer
     }
 
+    /// Whether the window system delivered this pointer press.
+    pub(crate) fn physical_press(&self) -> bool {
+        self.physical_pointer && matches!(self.event, Event::PointerButton { pressed: true, .. })
+    }
+
     /// Makes `events` egui's input events.
     pub(crate) fn into_input(ctx: &Context, events: Vec<Arrived>, input: &mut RawInput) {
         let injected_pointed = events.iter().any(Arrived::injected_pointer);

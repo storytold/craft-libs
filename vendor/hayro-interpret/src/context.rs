@@ -288,6 +288,7 @@ pub(crate) struct StreamState {
     floor: usize,
     text_clip: TextClip,
     in_text_object: bool,
+    alpha_is_shape: bool,
 }
 
 /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].
@@ -316,6 +317,9 @@ pub struct Context<'a> {
     /// The graphics-state depth at entry to page or nested content. A `Q` at this depth has
     /// no matching `q` in the current content.
     stream_floor: usize,
+    /// Craft patch (alpha is shape): the `AIS` at entry to page or nested content. The cells of the
+    /// tiling patterns it sets start with it, whatever it sets itself (ISO 32000-2 §8.7.3.1).
+    pub(crate) stream_alpha_is_shape: bool,
     // PdfCraft patch (63).
     /// This is the content of a luminosity soft mask whose group colour space is `/DeviceCMYK`,
     /// so a `/DeviceCMYK` fill or stroke colour paints as its gray (ISO 32000-2 §11.5.3,
@@ -408,6 +412,7 @@ impl<'a> Context<'a> {
             saved_bytes: 0,
             skipped_saves: Vec::new(),
             stream_floor: 0,
+            stream_alpha_is_shape: false,
             luminosity_in_device_cmyk: false,
         }
     }
@@ -668,7 +673,9 @@ impl<'a> Context<'a> {
     /// Start page or nested content with its own pending text clip and graphics-state floor.
     pub(crate) fn enter_stream(&mut self) -> StreamState {
         let depth = self.num_states();
+        let alpha_is_shape = self.get().graphics_state.alpha_is_shape;
         StreamState {
+            alpha_is_shape: std::mem::replace(&mut self.stream_alpha_is_shape, alpha_is_shape),
             floor: std::mem::replace(&mut self.stream_floor, depth),
             text_clip: std::mem::take(&mut self.text_clip),
             in_text_object: std::mem::take(&mut self.in_text_object),
@@ -678,6 +685,7 @@ impl<'a> Context<'a> {
     /// Discard unfinished text clipping before returning to the enclosing content.
     pub(crate) fn leave_stream(&mut self, outer: StreamState) {
         self.stream_floor = outer.floor;
+        self.stream_alpha_is_shape = outer.alpha_is_shape;
         self.text_clip = outer.text_clip;
         self.in_text_object = outer.in_text_object;
     }
