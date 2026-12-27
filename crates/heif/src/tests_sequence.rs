@@ -193,3 +193,24 @@ fn the_sample_entry_of_the_picture_decides() {
     other_first[first + 4..first + 8].copy_from_slice(b"avc1");
     assert!(shows_fifth(&other_first), "the second entry's picture");
 }
+
+#[test]
+fn a_picture_in_another_file_is_refused() {
+    let bytes = build_sequence(&sequence());
+    // `dinf` with a `dref` of one `url ` entry, whose flag says that the data is in this file, or
+    // isn't. The sample entry names that entry, or one that isn't there.
+    let with = |flag: u8, index: u8| {
+        let entry = [&[0, 0, 0, 12][..], b"url ", &[0, 0, 0, flag]].concat();
+        let dref = [&[0, 0, 0, 28][..], b"dref", &[0, 0, 0, 0, 0, 0, 0, 1], &entry].concat();
+        let dinf = [&[0, 0, 0, 36][..], b"dinf", &dref].concat();
+        let tables = bytes.windows(4).position(|w| w == b"stbl").unwrap() - 4;
+        let mut b = inserted(&bytes, &PARENTS[..4], tables, &dinf);
+        let entry = b.windows(4).position(|w| w == b"hvc1").unwrap() + 4;
+        b[entry + 7] = index;
+        b
+    };
+    let shown = |b: &[u8]| decode(b, &Options::default());
+    assert!(shown(&with(1, 1)).is_ok());
+    assert!(matches!(shown(&with(0, 1)), Err(Error::Unsupported(_))));
+    assert!(matches!(shown(&with(1, 2)), Err(Error::Unsupported(_))));
+}

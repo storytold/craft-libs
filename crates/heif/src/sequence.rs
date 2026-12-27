@@ -76,10 +76,10 @@ fn entry(table: &[u8], from: usize, len: usize, n: usize) -> Option<&[u8]> {
     table.get(at..at.checked_add(len)?)
 }
 
-/// The sample entries that `stsd` declares, up to the first damaged one.
-fn sample_entries(stsd: &[u8]) -> impl Iterator<Item = BoxHeader<'_>> {
-    let declared = be32(stsd, 4).unwrap_or(0) as usize;
-    BoxIter::new(stsd.get(8..).unwrap_or_default()).map_while(Result::ok).take(declared)
+/// The boxes that a table of them (`stsd`, `dref`) declares, up to the first damaged one.
+fn table_boxes(table: &[u8]) -> impl Iterator<Item = BoxHeader<'_>> {
+    let declared = be32(table, 4).unwrap_or(0) as usize;
+    BoxIter::new(table.get(8..).unwrap_or_default()).map_while(Result::ok).take(declared)
 }
 
 fn is_hevc(entry: &BoxHeader<'_>) -> bool {
@@ -93,6 +93,8 @@ struct Track<'a> {
     samples: BoxHeader<'a>,
     /// `stsd`, the sample entries.
     entries: &'a [u8],
+    /// `dref`, where the data of the samples is, if the track says.
+    places: Option<&'a [u8]>,
 }
 
 impl<'a> Track<'a> {
@@ -103,10 +105,12 @@ impl<'a> Track<'a> {
         if child(&media, b"hdlr")?.payload.get(8..12)? != kind {
             return None;
         }
-        let samples = child(&child(&media, b"minf")?, b"stbl")?;
+        let info = child(&media, b"minf")?;
+        let samples = child(&info, b"stbl")?;
+        let places = child(&info, b"dinf").and_then(|b| child(&b, b"dref")).map(|b| b.payload);
         let entries = child(&samples, b"stsd")?.payload;
-        sample_entries(entries).any(|e| is_hevc(&e)).then_some(())?;
-        Some(Track { turns: child(track, b"tkhd").map_or(0, |b| quarter_turns(b.payload)), samples, entries })
+        table_boxes(entries).any(|e| is_hevc(&e)).then_some(())?;
+        Some(Track { turns: child(track, b"tkhd").map_or(0, |b| quarter_turns(b.payload)), samples, entries, places })
     }
 
     fn table(&self, kind: &[u8; 4]) -> &'a [u8] {
@@ -169,13 +173,25 @@ impl<'a> Track<'a> {
         Some((start, size(sample)?, description))
     }
 
+    /// Whether the samples of `entry` are in the file itself: the flag of the data reference it names
+    /// (ISO/IEC 14496-12, 8.7.2). A track without data references says nothing else.
+    fn in_this_file(&self, entry: &BoxHeader<'_>) -> bool {
+        let Some(places) = self.places else { return true };
+        let named = be16(entry.payload, 6).and_then(|n| usize::from(n).checked_sub(1));
+        let place = named.and_then(|n| table_boxes(places).nth(n));
+        place.and_then(|b| be32(b.payload, 0)).is_some_and(|flags| flags & 1 != 0)
+    }
+
     /// A still image of the first picture of the track in `file`.
     fn still(&self, file: &[u8]) -> Result<Vec<u8>, Error> {
         let bad = || Error::Malformed("the first picture of the image sequence can't be found".into());
         let (start, len, description) = self.first_picture().ok_or_else(bad)?;
         let start = usize::try_from(start).map_err(|_| bad())?;
         let data = file.get(start..start.checked_add(len as usize).ok_or_else(bad)?).ok_or_else(bad)?;
-        let sample_entry = sample_entries(self.entries).nth(description).filter(is_hevc).ok_or_else(bad)?;
+        let sample_entry = table_boxes(self.entries).nth(description).filter(is_hevc).ok_or_else(bad)?;
+        if !self.in_this_file(&sample_entry) {
+            return Err(Error::Unsupported("an image sequence whose pictures are in another file"));
+        }
         let (width, height) = be16(sample_entry.payload, 24).zip(be16(sample_entry.payload, 26)).ok_or_else(bad)?;
         let boxes = || BoxIter::new(sample_entry.payload.get(VISUAL_ENTRY..).unwrap_or_default()).map_while(Result::ok);
 
