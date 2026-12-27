@@ -14,6 +14,8 @@ of its pixels.
 - `render` holds about 20 bytes per pixel of the area it is asked for. The app limits the size of that
   area.
 - Sizes are in pixels: the same settings merge areas of the same number of pixels at any resolution.
+- `Traced::scaled` gives the same shapes at another size, with sharp edges. An app that wants the same
+  shapes at every resolution traces a copy of the picture at a fixed one and scales the result.
 - Colors have no alpha. The app chooses the color of a transparent pixel and keeps its coverage.
 
 Tracing runs on a rayon thread pool, and on one thread in WebAssembly, with the same result.

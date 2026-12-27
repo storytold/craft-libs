@@ -185,6 +185,18 @@ struct Region {
     edges: Vec<(u32, bool)>,
 }
 
+/// How many pixels wide and high [`Traced::scaled`] makes a picture at most: up to it, an `f32` holds
+/// the place of an outline to a sixteenth of a pixel.
+const WIDEST: f64 = 1_048_576.0;
+
+/// The bounding box of no point.
+const NOWHERE: [f32; 4] = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+
+/// The bounding box of the chains `edges` names, whose own are `boxes`.
+fn around(boxes: &[[f32; 4]], edges: &[(u32, bool)]) -> [f32; 4] {
+    edges.iter().filter_map(|(k, _)| boxes.get(*k as usize)).fold(NOWHERE, |a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+}
+
 /// Traces `c`, the sRGB colour (each channel 0–1) of every pixel of `r`, row by row. A sample that
 /// is not finite counts as 0. An empty `r`, or a `c` of another length, traces to nothing.
 pub fn trace(c: &[[f32; 3]], r: Rect, s: &Settings) -> Traced {
@@ -212,21 +224,51 @@ pub fn trace(c: &[[f32; 3]], r: Rect, s: &Settings) -> Traced {
     let (chains, sides) = follow_edges(&reg, &colours, c, w, h);
     let chains: Vec<Vec<Pt>> = par::map(chains.len(), |i| fit(&chains[i].0, chains[i].1, s));
     let chain_boxes: Vec<[f32; 4]> = chains.iter().map(|ch| bounds(ch)).collect();
-    let mut regions: Vec<Region> =
-        colours.into_iter().map(|colour| Region { colour, bbox: [f32::MAX, f32::MAX, f32::MIN, f32::MIN], edges: Vec::new() }).collect();
+    let mut regions: Vec<Region> = colours.into_iter().map(|colour| Region { colour, bbox: NOWHERE, edges: Vec::new() }).collect();
     for (k, &(left, right)) in sides.iter().enumerate() {
         for (side, rev) in [(left, false), (right, true)] {
             if let Some(g) = regions.get_mut(side as usize) {
                 g.edges.push((k as u32, rev));
-                let b = chain_boxes[k];
-                g.bbox = [g.bbox[0].min(b[0]), g.bbox[1].min(b[1]), g.bbox[2].max(b[2]), g.bbox[3].max(b[3])];
             }
         }
+    }
+    for g in &mut regions {
+        g.bbox = around(&chain_boxes, &g.edges);
     }
     Traced { x0: r.x0, y0: r.y0, chains, chain_boxes, regions }
 }
 
 impl Traced {
+    /// The same shapes at another size: the point `p` of an outline, in the coordinates it was traced
+    /// in, lies at `p * scale + offset`. What is traced on a small copy of a picture fills the full-size
+    /// picture with sharp edges, and its sizes are those of the copy. A pixel partly outside the traced
+    /// area takes the full colour of the shapes in it, unless they cover less than a millionth of it.
+    /// `None` when `scale` is not above zero, when an outline or the origin of the traced area would leave
+    /// the range of an `i32`, or when the result would be more than 1,048,576 pixels wide or high.
+    pub fn scaled(&self, scale: f64, offset: [f64; 2]) -> Option<Traced> {
+        if !(scale > 0.0 && scale.is_finite()) {
+            return None;
+        }
+        let range = f64::from(i32::MIN)..=f64::from(i32::MAX);
+        let from = [f64::from(self.x0) * scale + offset[0], f64::from(self.y0) * scale + offset[1]];
+        // Outlines stay relative to a whole pixel beside them, so they keep their precision far out.
+        let origin = from.map(f64::floor);
+        if !origin.iter().all(|v| range.contains(v)) {
+            return None;
+        }
+        let place = |v: f32, axis: usize| {
+            let v = f64::from(v) * scale + from[axis];
+            let near = v - origin[axis];
+            (range.contains(&v) && near.abs() <= WIDEST).then_some(near as f32)
+        };
+        let point = |p: &Pt| Some([place(p[0], 0)?, place(p[1], 1)?]);
+        let chains = self.chains.iter().map(|chain| chain.iter().map(point).collect()).collect::<Option<Vec<Vec<Pt>>>>()?;
+        let chain_boxes: Vec<[f32; 4]> = chains.iter().map(|chain| bounds(chain)).collect();
+        let regions =
+            self.regions.iter().map(|g| Region { colour: g.colour, bbox: around(&chain_boxes, &g.edges), edges: g.edges.clone() }).collect();
+        Some(Traced { x0: origin[0] as i32, y0: origin[1] as i32, chains, chain_boxes, regions })
+    }
+
     /// The cut paper over `r`, in the coordinates it was traced in: the sRGB colour of every pixel,
     /// row by row. Pixels outside the traced area are black. It holds about 20 bytes per pixel of `r`,
     /// so the caller limits the size of `r`.
@@ -407,6 +449,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A slanted edge traced at one size stays one sharp edge at eight times the size: a pixel is
+    /// mixed only where the edge runs through it, however large the pixels of the copy are.
+    #[test]
+    fn scaled_shapes_have_sharp_edges_in_the_same_place() {
+        let (w, h) = (40usize, 30usize);
+        let c: Vec<Px> = (0..w * h).map(|i| if i % w < 10 + (i / w) / 2 { [0.1, 0.2, 0.1] } else { [0.9, 0.8, 0.9] }).collect();
+        let r = Rect::new(5, 7, 5 + w as i32, 7 + h as i32);
+        let t = trace(&c, r, &settings(4, 2.0, 2.0));
+        let small = t.render(r);
+        let (scale, offset) = (8, [3.0, -2.0]);
+        let large = t.scaled(f64::from(scale), offset).unwrap();
+        // The traced area in the new coordinates.
+        let to = Rect::new(r.x0 * scale + 3, r.y0 * scale - 2, r.x1 * scale + 3, r.y1 * scale - 2);
+        let out = large.render(to);
+        let n = scale as usize;
+        let mixed = |p: &Px| p[0] > 0.11 && p[0] < 0.89;
+        for (y, row) in out.chunks_exact(w * n).enumerate() {
+            let blends = row.iter().filter(|p| mixed(p)).count();
+            assert!(blends <= 2, "row {y}: {blends} mixed pixels");
+        }
+        // Each pixel of the copy is the mean of those it became.
+        for (i, p) in small.iter().enumerate() {
+            let (x, y) = (i % w * n, i / w * n);
+            let sum: f32 = (0..n * n).map(|k| out[(y + k / n) * w * n + x + k % n][0]).sum();
+            assert!((sum / (n * n) as f32 - p[0]).abs() < 1e-3, "pixel {i}");
+        }
+    }
+
+    #[test]
+    fn a_scale_or_place_that_cannot_be_drawn_is_refused() {
+        let t = trace(&[[0.5; 3]; 4], Rect::new(0, 0, 2, 2), &Settings::default());
+        for scale in [0.0, -1.0, f64::NAN, f64::INFINITY, WIDEST] {
+            assert!(t.scaled(scale, [0.0; 2]).is_none(), "{scale}");
+        }
+        assert!(t.scaled(1.0, [f64::NAN, 0.0]).is_none());
+        assert!(t.scaled(1.0, [f64::from(i32::MAX), 0.0]).is_none());
+        // The first and the last place in range keep the picture whole.
+        for x in [i32::MIN, i32::MAX - 2] {
+            let far = t.scaled(1.0, [f64::from(x), 0.0]).unwrap();
+            assert_eq!(far.render(Rect::new(x, 0, x + 2, 2)), t.render(Rect::new(0, 0, 2, 2)), "{x}");
+        }
+        let empty = trace(&[], Rect::new(0, 0, 0, 0), &Settings::default());
+        assert_eq!(empty.scaled(2.0, [0.0; 2]).unwrap().render(Rect::new(0, 0, 1, 1)), [[0.0; 3]]);
     }
 
     #[test]
