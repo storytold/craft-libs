@@ -772,9 +772,9 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
     let mut go = None;
     let mut assign = false;
     let live = env.options.keyboard_live;
+    let mods = state.keyboard.mods;
     // The toggles keep their own state; what is held counts with them until it is let go.
-    let toggles = state.keyboard.mods;
-    let mods = if live { with_held(toggles, ui.input(|i| Mods::from_egui(&i.modifiers, platform))) } else { toggles };
+    let shown = if live { with_held(mods, ui.input(|i| Mods::from_egui(&i.modifiers, platform))) } else { mods };
     let recording = state.is_recording();
     let mut drawn: Option<[Rect; 2]> = None;
     let index = state.keyboard.index(env.keymap);
@@ -793,9 +793,9 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
             let layout = if mac { &words.keyboard_us_macos } else { &words.keyboard_us };
             Text::new(layout.clone()).show(ui);
             for &m in mods_shown(platform) {
-                let mut on = m.get(toggles);
+                let mut on = m.get(mods);
                 ToggleButton::new(mod_name(say, m, mac), Bind::bound(&mut on)).id_salt(("shortcuts.mod", m.glyph())).show(ui);
-                if on != m.get(toggles) {
+                if on != m.get(mods) {
                     toggled = Some(m);
                 }
             }
@@ -808,7 +808,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
             Stack::new().fill_width().show(ui, |ui, _| {
                 let caps = KeyCaps {
                     common: craft_ui::contract::Common::new(),
-                    caps: cap_views(env, &state.keyboard, &index.1, mods),
+                    caps: cap_views(env, &state.keyboard, &index.1, shown),
                     keys: env.key.clone(),
                     names: env.options.cap_names,
                     live,
@@ -825,7 +825,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
                 let keys = Rect::from_x_y_ranges(ui.max_rect().x_range().union(pane.response.rect.x_range()), pane.response.rect.y_range());
                 drawn = Some([toggle_row.response().rect, keys]);
             });
-            Stack::new().fill_width().show(ui, |ui, _| key_list(ui, env, state, &index.1, mods, &mut go, &mut assign));
+            Stack::new().fill_width().show(ui, |ui, _| key_list(ui, env, state, &index.1, shown, &mut go, &mut assign));
         });
         if legend_below {
             Row::new().show(ui, |ui, _| legend(ui));
@@ -839,7 +839,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
     }
     if let Some(key) = picked_key {
         if live {
-            pick(cx, env, state, &index.1, Chord { mods, key });
+            pick(cx, env, state, &index.1, Chord { mods: shown, key });
         } else {
             state.keyboard.key = Some(key);
         }
@@ -848,7 +848,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
         state.go_to(env, &c);
     }
     if assign && let (Some(command), Some(key)) = (state.selected.clone(), state.keyboard.key) {
-        let trigger = Trigger::single(Chord { mods, key });
+        let trigger = Trigger::single(Chord { mods: shown, key });
         let binding = match &state.context {
             Some(scope) => Binding::in_scope(trigger, scope.clone()),
             None => Binding::new(trigger),
