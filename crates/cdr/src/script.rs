@@ -152,7 +152,11 @@ pub(crate) fn by_face(
     in_set: impl Fn(usize, Script) -> bool,
 ) -> Vec<(usize, Unit)> {
     let faces = Script::ALL.len();
-    let takes = |at: usize, unit: Unit, script: Script| !matches!(unit, Unit::Byte(0x80..)) || in_set(at, script);
+    // Any font sets the spaces of any character set.
+    let takes = |at: usize, unit: Unit, script: Script| match unit {
+        Unit::Byte(b @ 0x80..) if !matches!(says(u32::from(byte_char(charset(at), b))), Says::Nothing) => in_set(at, script),
+        _ => true,
+    };
     let mut last = Script::Latin;
     // Where the marks after the last letter start.
     let mut open: Option<usize> = None;
@@ -232,6 +236,9 @@ mod tests {
         assert_eq!(faces(&[letter, mark, (0, Unit::Wide(0x5bc))]), [2, 3, 2]);
         assert_eq!(faces(&[letter, (0, Unit::Byte(b' ')), mark, letter]), [2, 2, 3, 2]);
         assert_eq!(faces(&[letter, (1, Unit::Wide(0x64e))]), [2, 5]);
+        // The space that does not break a line is no letter or mark.
+        assert_eq!(faces(&[letter, (1, Unit::Byte(0xa0)), letter]), [2, 5, 2]);
+        assert_eq!(faces(&[letter, (1, Unit::Wide(0xa0)), letter]), [2, 5, 2]);
     }
 
     #[test]
