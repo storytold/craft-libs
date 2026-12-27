@@ -864,6 +864,11 @@ impl DialogHost {
         let mut pending: VecDeque<DialogId> = ids.iter().copied().collect();
         let mut shown_ids: Vec<DialogId> = Vec::with_capacity(ids.len());
         while let Some(id) = pending.pop_front() {
+            // A child requested earlier in this run can replace a dialog whose id is still pending.
+            // Retire the old opening before its successor uses the same drawing ids.
+            if !self.replaced.is_empty() {
+                self.release_replaced(&ctx);
+            }
             let place = shown_ids.len();
             shown_ids.push(id);
             let Some(at) = self.position_by_id(id) else { continue };

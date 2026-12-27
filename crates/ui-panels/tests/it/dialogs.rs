@@ -3925,10 +3925,19 @@ fn dialog_placement_keeps_the_alert_and_its_keys_in_the_same_window() {
     }
 }
 
+/// A native host whose application prefers dialogs in separate windows.
+fn dialog_windows() -> craft_ui_test_kit::windows::Windows {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let mut root = craft_ui::runtime::env::RootEnv::default();
+    root.values.set(DialogPlacement::Viewport);
+    windows.root_env(root);
+    windows
+}
+
 /// The scope that shows a dialog decides its placement, even when another scope measured it first.
 #[trial]
 fn measuring_a_dialog_does_not_choose_its_window() {
-    use craft_ui::runtime::env::{RootEnv, with_env};
+    use craft_ui::runtime::env::with_env;
     use craft_ui::runtime::windows::WindowSpec;
 
     #[derive(Clone, Copy, Debug)]
@@ -3940,10 +3949,7 @@ fn measuring_a_dialog_does_not_choose_its_window() {
     for (request, before) in
         [(Request::Inherit, false), (Request::Window, true), (Request::Window, false), (Request::Tool, true), (Request::Tool, false)]
     {
-        let windows = craft_ui_test_kit::windows::Windows::new();
-        let mut root = RootEnv::default();
-        root.values.set(DialogPlacement::Viewport);
-        windows.root_env(root);
+        let windows = dialog_windows();
         let mut owner = None;
         let out = windows.frame(vec![], vec![], |ui| {
             let choose = |dialog: Dialog<'static>| match request {
@@ -3984,13 +3990,9 @@ fn measuring_a_dialog_does_not_choose_its_window() {
 /// A tool explicitly opened without focus should not take focus under the app's window preference.
 #[trial]
 fn dialog_placement_preserves_an_explicit_window_spec() {
-    use craft_ui::runtime::env::RootEnv;
     use craft_ui::runtime::windows::WindowSpec;
 
-    let windows = craft_ui_test_kit::windows::Windows::new();
-    let mut root = RootEnv::default();
-    root.values.set(DialogPlacement::Viewport);
-    windows.root_env(root);
+    let windows = dialog_windows();
     let out = windows.frame(vec![], vec![], |ui| {
         Dialog::new("Inspector").modeless().viewport_with(WindowSpec::tool().takes_focus(false)).show(ui, |ui, _| {
             Text::new("Details").show(ui);
@@ -4022,26 +4024,17 @@ fn dialog_placement_uses_the_last_explicit_window_spec() {
 #[trial]
 fn dialog_placement_keeps_a_refused_full_window_on_the_opener() {
     use craft_ui::contract::Overlay;
-    use craft_ui::runtime::env::RootEnv;
-    use craft_ui_test_kit::windows::Windows;
 
-    let setup = || {
-        let windows = Windows::new();
-        let mut root = RootEnv::default();
-        root.values.set(DialogPlacement::Viewport);
-        windows.root_env(root);
-        windows
-    };
-    let frame = |windows: &Windows| {
+    let frame = |windows: &craft_ui_test_kit::windows::Windows| {
         windows.frame(vec![], vec![], |ui| {
             Dialog::new("Details").overlay(|layer| Overlay::full_window(layer.focus)).show(ui, |ui, _| {
                 Text::new("Document settings").show(ui);
             });
         })
     };
-    let first = frame(&setup());
+    let first = frame(&dialog_windows());
     let child = first.builders.iter().find(|(_, spec)| spec.title.as_deref() == Some("Details")).expect("the window opens").0;
-    let windows = setup();
+    let windows = dialog_windows();
     windows.refuse(child);
     for _ in 0..5 {
         frame(&windows);
@@ -4053,18 +4046,42 @@ fn dialog_placement_keeps_a_refused_full_window_on_the_opener() {
     }));
 }
 
+/// An externally controlled dialog can close and reopen before the frame retires unused fallbacks.
+#[trial]
+fn reopening_a_bound_dialog_retries_its_refused_window_in_the_same_frame() {
+    let show = |ui: &mut Ui, mut open: bool| {
+        Dialog::new("Details").opened(Bind::bound(&mut open)).show(ui, |ui, _| {
+            Text::new("Document settings").show(ui);
+        });
+    };
+    let first = dialog_windows().frame(vec![], vec![], |ui| show(ui, true));
+    let child = first.builders.iter().find(|(_, spec)| spec.title.as_deref() == Some("Details")).expect("the window opens").0;
+    let windows = dialog_windows();
+    windows.refuse(child);
+    for _ in 0..4 {
+        windows.frame(vec![], vec![], |ui| show(ui, true));
+    }
+    assert_eq!(windows.refused_attempts(child), 1);
+    windows.ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN.saturating_add(2));
+    let mut passes = 0;
+    windows.frame(vec![], vec![], |ui| {
+        let pass = ui.ctx().current_pass_index();
+        passes += 1;
+        show(ui, pass != 1);
+        if pass < 2 {
+            ui.ctx().request_discard("close and reopen the bound dialog in separate passes");
+        }
+    });
+    assert_eq!(passes, 3, "the frame shows, closes and reopens the dialog");
+    assert_eq!(windows.refused_attempts(child), 2, "reopening through the binding starts a new native attempt");
+}
+
 /// A host can retire an opening directly, without running its dialog's close path.
 #[trial]
 fn a_replaced_dialog_retries_its_refused_window_after_host_cancellation() {
-    use craft_ui::runtime::env::RootEnv;
-    use craft_ui_test_kit::windows::Windows;
-
     let alert = || HostedAlert::new(Alert::new("Not saved", "Choose a different path."));
     let setup = || {
-        let windows = Windows::new();
-        let mut root = RootEnv::default();
-        root.values.set(DialogPlacement::Viewport);
-        windows.root_env(root);
+        let windows = dialog_windows();
         let mut host = DialogHost::new();
         host.open(alert());
         (windows, host)
@@ -4094,6 +4111,33 @@ fn a_replaced_dialog_retries_its_refused_window_after_host_cancellation() {
         });
         assert_eq!(windows.refused_attempts(child), 2, "the replacement starts a fresh opening, before_layer: {before_layer}");
     }
+}
+
+/// A child can replace an alert whose turn in the current host run is still pending. Retiring
+/// the previous alert on the next pass must leave the child's fallback intact.
+#[trial]
+fn a_replacement_alert_keeps_its_refused_window_on_the_opener() {
+    let setup = || {
+        let windows = dialog_windows();
+        let child = HostedAlert::new(Alert::new("Not saved", "Choose a different path."));
+        let mut host = DialogHost::new();
+        host.open(Asker { ask: false, child: Some(ChildDialog::new(child)), finish: None });
+        host.open(HostedAlert::new(Alert::new("Previous alert", "The file changed.")));
+        (windows, host)
+    };
+    let (windows, mut host) = setup();
+    let out = windows.frame(vec![], vec![], |ui| host.run(ui));
+    let child = out.builders.iter().find(|(_, spec)| spec.title.as_deref() == Some("Not saved")).expect("the replacement alert opened").0;
+
+    let (windows, mut host) = setup();
+    windows.refuse(child);
+    for _ in 0..4 {
+        windows.frame(vec![], vec![], |ui| host.run(ui));
+    }
+
+    assert_eq!(host.take::<HostedAlert>(), Some(DialogResult::Cancel), "the original alert was replaced");
+    assert!(host.is_open::<HostedAlert>(), "the replacement still needs an answer");
+    assert_eq!(windows.refused_attempts(child), 1, "the replacement stays on its fallback after its first refusal");
 }
 
 /// A dialog sized by its content opens at that size in a window of its own and keeps it, also when it is shown from a

@@ -34,7 +34,19 @@ pub(super) fn open_now(comp: &mut dyn ContainerView, stage: &mut MemoryStage, id
     }
     let initially_open = props.collapse.is_none_or(|collapse| collapse.initially_open);
     match caller_open(comp) {
-        Some(bind) => matches!(bind.get(), Some(Mixed::Same(true))),
+        Some(bind) => {
+            let open = matches!(bind.get(), Some(Mixed::Same(true)));
+            // A bound close never reaches write_open. The unshown check can see the layer before
+            // the dialog has adapted it to the app's viewport preference.
+            if !open
+                && matches!(props.mount, Mount::Layer(_) | Mount::Viewport { .. })
+                && !stage.is_peek()
+                && !crate::runtime::measure::active(stage.ctx())
+            {
+                crate::runtime::windows::clear_fallback(stage.ctx(), id);
+            }
+            open
+        }
         None => match opener_of(props) {
             Some(opener) => crate::contract::overlay::opener_open(stage, id, opener),
             None => *open_slot(stage, id, props.save.as_ref()).0.get_or_insert(initially_open),
