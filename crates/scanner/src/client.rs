@@ -796,14 +796,25 @@ impl Scanner {
                 std::thread::scope(|scope| {
                     let (finished, stop) = mpsc::channel::<()>();
                     let interrupt = transfer.agent.clone();
-                    let watchdog = scope.spawn(move || {
+                    // Without its watchdog a cancel could not interrupt creating the job, so a thread that cannot
+                    // start ends the scan before anything is submitted.
+                    let watchdog = match std::thread::Builder::new().name("scanner-create-watchdog".into()).spawn_scoped(scope, move || {
                         while stop.recv_timeout(Duration::from_millis(50)) == Err(RecvTimeoutError::Timeout) {
                             if cancelled() {
                                 interrupt.shutdown();
                                 break;
                             }
                         }
-                    });
+                    }) {
+                        Ok(watchdog) => watchdog,
+                        Err(error) => {
+                            check.confirm_idle();
+                            return Err(ScanError::new(
+                                ErrorKind::Other,
+                                format!("The scan could not start a thread to watch for cancellation: {error}"),
+                            ));
+                        }
+                    };
                     let result = if cancelled() {
                         check.confirm_idle();
                         Err(ScanError::cancelled())
@@ -882,15 +893,18 @@ impl Scanner {
                 let (finished, stop) = mpsc::channel::<()>();
                 let (current, stopped) = (&job, &cancelled);
                 let interrupt = transfer.agent.clone();
-                let monitor = scope.spawn(move || {
-                    while matches!(stop.recv_timeout(Duration::from_millis(100)), Err(RecvTimeoutError::Timeout)) {
-                        if stopped() {
-                            interrupt.shutdown();
-                            return Some(release());
+                let monitor = std::thread::Builder::new()
+                    .name("scanner-cancel-monitor".into())
+                    .spawn_scoped(scope, move || {
+                        while matches!(stop.recv_timeout(Duration::from_millis(100)), Err(RecvTimeoutError::Timeout)) {
+                            if stopped() {
+                                interrupt.shutdown();
+                                return Some(release());
+                            }
                         }
-                    }
-                    None
-                });
+                        None
+                    })
+                    .ok();
                 // Query only our job while a scanner buffers pages. A slow status endpoint must
                 // never occupy the cancellation monitor or prevent it from releasing the feeder.
                 let (status_done, status_stop) = mpsc::channel::<()>();
@@ -899,30 +913,33 @@ impl Scanner {
                 let active = &accepting_status;
                 let polled = &polled_images;
                 // Both acquisition calls poll for feeder faults; only the image count is optional.
-                let status_worker = scope.spawn(move || {
-                    while matches!(status_stop.recv_timeout(Duration::from_millis(850)), Err(RecvTimeoutError::Timeout)) && !stopped() {
-                        if let Ok(xml) = control.xml_with_timeout("ScannerStatus", Duration::from_millis(1200)) {
-                            let state = read_status(&xml, Some(current), feeder);
-                            // The count is kept before a fault is acted on, so the fault does not hide what was scanned;
-                            // it is reported only once the fault, if any, has stopped the job.
-                            let raised = state.images.filter(|n| *n > polled.fetch_max(*n, std::sync::atomic::Ordering::AcqRel));
-                            if let Some(message) = state.problem {
-                                if !active.swap(false, std::sync::atomic::Ordering::AcqRel) {
-                                    break;
+                let status_worker = std::thread::Builder::new()
+                    .name("scanner-status".into())
+                    .spawn_scoped(scope, move || {
+                        while matches!(status_stop.recv_timeout(Duration::from_millis(850)), Err(RecvTimeoutError::Timeout)) && !stopped() {
+                            if let Ok(xml) = control.xml_with_timeout("ScannerStatus", Duration::from_millis(1200)) {
+                                let state = read_status(&xml, Some(current), feeder);
+                                // The count is kept before a fault is acted on, so the fault does not hide what was scanned;
+                                // it is reported only once the fault, if any, has stopped the job.
+                                let raised = state.images.filter(|n| *n > polled.fetch_max(*n, std::sync::atomic::Ordering::AcqRel));
+                                if let Some(message) = state.problem {
+                                    if !active.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                                        break;
+                                    }
+                                    fault.store(true, std::sync::atomic::Ordering::Release);
+                                    status_interrupt.shutdown();
+                                    return Some((message, release()));
                                 }
-                                fault.store(true, std::sync::atomic::Ordering::Release);
-                                status_interrupt.shutdown();
-                                return Some((message, release()));
-                            }
-                            if let Some(n) = raised
-                                && let Some(report) = image_count
-                            {
-                                report(n);
+                                if let Some(n) = raised
+                                    && let Some(report) = image_count
+                                {
+                                    report(n);
+                                }
                             }
                         }
-                    }
-                    None
-                });
+                        None
+                    })
+                    .ok();
                 let mut limits = limits;
                 if feeder && caps.model.split(|c: char| c.is_whitespace() || c == ',').any(|word| word.eq_ignore_ascii_case("MFC-L2710DW")) {
                     limits.inter_document = Duration::from_secs(1);
@@ -932,9 +949,10 @@ impl Scanner {
                 accepting_status.store(false, std::sync::atomic::Ordering::Release);
                 drop(status_done);
                 drop(finished);
-                let fault = status_worker.join().ok().flatten();
-                // A monitor that failed released nothing, so the job is released below as if it had not stopped it.
-                let cleanup = monitor.join().unwrap_or(None);
+                // A worker that could not start, or that failed, heard no fault and released nothing: the job is
+                // released below as if it had not stopped it, and the transfer's own timeouts still bound the scan.
+                let fault = status_worker.and_then(|worker| worker.join().ok()).flatten();
+                let cleanup = monitor.and_then(|monitor| monitor.join().ok()).flatten();
                 (result, cleanup, fault)
             });
             let polled = polled_images.into_inner();
@@ -1176,7 +1194,9 @@ impl Scanner {
                 let (response, answered) = std::thread::scope(|scope| {
                     let (done, finished) = mpsc::channel::<()>();
                     let phase = &phase;
-                    scope.spawn(move || {
+                    // Without its watchdog the request's own timeouts still bound it, and a reply past the edge is
+                    // not read either way.
+                    let _watchdog = std::thread::Builder::new().name("scanner-edge-watchdog".into()).spawn_scoped(scope, move || {
                         if finished.recv_timeout(edge.saturating_duration_since(Instant::now())) == Err(RecvTimeoutError::Timeout) && phase.expired()
                         {
                             self.agent.clone().shutdown();
