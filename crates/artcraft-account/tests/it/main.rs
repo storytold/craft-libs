@@ -3,6 +3,8 @@
 mod account;
 mod cancel;
 mod fake;
+#[cfg(feature = "generate")]
+mod generate;
 mod library;
 mod notice;
 mod save;

@@ -167,6 +167,37 @@ fn textured_write_requires_uvs_at_every_placement() {
 }
 
 #[test]
+fn a_textured_point_cloud_names_its_texture() {
+    use crate::Mesh;
+
+    // Original synthetic points with a UV each and no faces.
+    let uvs = vec![[0.25, 0.5], [0.75, 0.125]];
+    let cloud = Mesh { positions: vec![[0.0, 0.0, 0.0], [1.0, 2.0, 3.0]], uv_sets: vec![uvs.clone()], ..Mesh::default() };
+    let mut scene = Scene::from_meshes(vec![cloud], Vec::new());
+    let limits = Limits::default();
+    let texture = Some("wood grain.png");
+
+    let bytes = write_binary(&scene, texture, &limits).unwrap();
+    let header = parse_header(&bytes).unwrap();
+    assert_eq!(header.comments, ["TextureFile wood grain.png"]);
+    assert_eq!((header.count("vertex"), header.count("face")), (2, 0));
+    // The comment is all that the texture adds to the file.
+    let plain = write_binary(&scene, None, &limits).unwrap();
+    assert!(parse_header(&plain).unwrap().comments.is_empty());
+    assert_eq!(bytes.len(), plain.len() + "comment TextureFile wood grain.png\n".len());
+    assert_eq!(parse(&bytes).unwrap().meshes[0].uv_sets, [uvs]);
+
+    // Without a UV for every point the texture is refused, as it is for faces.
+    scene.meshes[0].uv_sets.clear();
+    assert!(matches!(write_binary(&scene, texture, &limits), Err(Error::Malformed(message)) if message.contains("TextureFile requires")));
+    assert!(write_binary(&scene, None, &limits).is_ok());
+
+    // No vertex lacks a UV in an empty scene.
+    let empty = write_binary(&Scene::from_meshes(Vec::new(), Vec::new()), texture, &limits).unwrap();
+    assert_eq!(parse_header(&empty).unwrap().comments, ["TextureFile wood grain.png"]);
+}
+
+#[test]
 fn written_normals_keep_the_rotated_direction_across_magnitudes() {
     use crate::{IDENTITY, Mesh};
 

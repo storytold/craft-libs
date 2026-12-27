@@ -58,6 +58,10 @@ struct Shared {
     /// Holds a message after each [`Watcher::set_active`] with `true`, for a source that reads again then.
     #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
     activated: (async_channel::Sender<()>, async_channel::Receiver<()>),
+    /// Holds a message while the desktop's own schemas are to be read again: after an activation, as `activated`, and
+    /// after the portal changed what it says of contrast, motion or text size.
+    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+    schemas_due: (async_channel::Sender<()>, async_channel::Receiver<()>),
     /// True once the source has answered, found no answer, or been cancelled.
     settled: Mutex<bool>,
     settled_changed: Condvar,
@@ -87,6 +91,8 @@ impl Shared {
             active: AtomicBool::new(active),
             #[cfg(all(unix, not(target_os = "macos")))]
             activated: async_channel::bounded(1),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            schemas_due: async_channel::bounded(1),
             settled: Mutex::new(false),
             settled_changed: Condvar::new(),
             layout: Mutex::new(None),
@@ -318,7 +324,8 @@ impl Watcher {
     /// - Linux and the BSDs: the portal's `org.freedesktop.appearance` `contrast`, over the same
     ///   connection as the theme. Where the portal asks for no more contrast, the desktop's own
     ///   schemas answer: Cinnamon's high-contrast theme, GNOME's `high-contrast` switch (`gsettings`,
-    ///   run on the host from a Flatpak).
+    ///   run on the host from a Flatpak). They send no changes: they are read at the start, on each
+    ///   [`Watcher::set_active`] with `true`, and after the portal's contrast changed.
     /// - Windows: the contrast theme (`AccessibilitySettings::HighContrast`).
     /// - macOS: Accessibility ▸ Display ▸ Increase contrast, through `NSWorkspace`.
     ///
@@ -340,7 +347,7 @@ impl Watcher {
     ///   portal has none of the three, the user's `kdeglobals` and GTK `settings.ini` files under
     ///   `$XDG_CONFIG_HOME` (or `~/.config`) answer instead, read once. On Cinnamon and GNOME the
     ///   desktop's own schemas (desktop effects, animations; `gsettings`, on the host from a
-    ///   Flatpak) are one more answer.
+    ///   Flatpak) are one more answer, read when [`Watcher::contrast`] reads them.
     /// - Windows: Settings › Accessibility › Visual effects › Animation effects (off), through
     ///   `UISettings`; nothing when the Windows Runtime can't be asked.
     /// - macOS: System Settings › Accessibility › Display › Reduce motion, through `NSWorkspace`.
@@ -364,7 +371,8 @@ impl Watcher {
     ///   `gsettings`, else GNOME's key as the portal passes it on.
     /// - Windows: Accessibility ▸ Text size (`UISettings::TextScaleFactor`).
     ///
-    /// `gsettings` runs on the host from a Flatpak. A finite value within 0.5..=3.0 is the scale;
+    /// `gsettings` runs on the host from a Flatpak, at the start and on each [`Watcher::set_active`]
+    /// with `true`. A finite value within 0.5..=3.0 is the scale;
     /// one outside that range or one that doesn't parse is no scaling and gives `None`, never a
     /// clamped value. A change raises the generation and wakes, as the other appearance values do.
     ///
@@ -382,6 +390,7 @@ impl Watcher {
     ///   user defaults `NSTextInsertionPointBlinkPeriodOn` and `NSTextInsertionPointBlinkPeriodOff`.
     /// - GNOME: `org.gnome.desktop.interface` `cursor-blink` and `cursor-blink-time` through the portal,
     ///   and `gsettings` for a key the portal has no value for.
+    /// - Cinnamon: the same two keys of `org.cinnamon.desktop.interface`, read the same way.
     /// - Other Linux desktops and the BSDs: `gtk-cursor-blink` and `gtk-cursor-blink-time` of the user's
     ///   GTK `settings.ini` files under `$XDG_CONFIG_HOME` (or `~/.config`).
     ///
@@ -437,6 +446,7 @@ impl Watcher {
         if active {
             // A full channel already holds a message the worker has not taken.
             let _ = self.shared.activated.0.try_send(());
+            let _ = self.shared.schemas_due.0.try_send(());
         }
     }
     #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]

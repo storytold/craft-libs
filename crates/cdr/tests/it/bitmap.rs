@@ -389,6 +389,51 @@ fn a_bitmap_naming_an_empty_group_is_not_counted() {
     let d = read(&file(vec![synth::list(b"obj ", vec![chunk(b"loda", damaged)])]), Limits::default()).unwrap();
     assert_eq!(d.warnings, vec![Warning::UnsupportedObjects]);
     assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
+    // So does a group whose chunks are lost from an unreadable one to its end.
+    let mut lost = file(vec![chunk(b"lost", vec![0; 4])]);
+    let at = lost.windows(4).position(|w| w == b"lost").unwrap() + 4;
+    lost[at..at + 4].copy_from_slice(&0x7fff_fff0u32.to_le_bytes());
+    let d = read(&lost, Limits::default()).unwrap();
+    assert_eq!(d.warnings, vec![Warning::Damaged, Warning::UnsupportedObjects]);
+    assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
+}
+
+/// A container that lost an object and keeps only a 1-bit bitmap whose pixels are all clear is
+/// counted, and keeps the bitmap; one whose bitmap shows is not. The pixels are clear when they are
+/// of a color the object has none of, or when the mask leaves them clear.
+#[test]
+fn a_container_left_with_only_a_clear_bitmap_is_counted() {
+    let v = V(1300);
+    let id = |n: u32| n.to_le_bytes().to_vec();
+    // Without a fill or an outline of its own the bitmap shows black and white; fill id 0 is none.
+    let (none, fill, outline) = (vec![(20, id(0))], vec![(20, id(2))], vec![(10, id(3))]);
+    let mixed = [0b1010_0000, 0b0110_0000];
+    let (black, one_white) = ([0, 0], [0, 0b0010_0000]);
+    let (white, one_black) = ([0b1110_0000; 2], [0b1110_0000, 0b1100_0000]);
+    let cases = [
+        ("no colors", none, mixed, None, 1),
+        ("black and white", vec![], mixed, None, 0),
+        ("a fill and black pixels", fill.clone(), black, None, 1),
+        ("a fill and a white pixel", fill.clone(), one_white, None, 0),
+        ("an outline and white pixels", outline.clone(), white, None, 1),
+        ("an outline and a black pixel", outline, one_black, None, 0),
+        ("a fill and a masked white pixel", fill, one_white, Some([255, 255, 0]), 1),
+        ("masked black and white", vec![], mixed, Some([0; 3]), 0),
+    ];
+    for (what, args, [top, bottom], mask, emptied) in cases {
+        let mono = bitmap(6, 1, vec![top], vec![bottom], vec![]);
+        // The mask of the bottom row; the top row's shows every pixel.
+        let mask = mask.map(|m| bitmap(99, 8, vec![255; 3], m.to_vec(), vec![]));
+        let kept = synth::bitmap_object_with(v, 1, (0.0, 2.0), (3.0, 0.0), None, &args);
+        let unread = synth::object(v, 0x31, &[(30, vec![0; 8])], None);
+        let container = synth::object(v, 1, &[(30, v.rect(40.0, 40.0, 0.0)), synth::container(0x77)], None);
+        let doc = synth::list(b"doc ", vec![synth::clpt(vec![(0x77, vec![kept, unread])])]);
+        let d = read(&drawing(1300, vec![mono_paints(v), synth::bmp(v, 1, &mono, mask.as_ref()), doc], vec![container]), Limits::default()).unwrap();
+        let objects = &d.pages[0].layers[0].objects;
+        let [Object::Clip { objects: clipped, .. }] = objects.as_slice() else { panic!("{what}: {objects:?}") };
+        assert!(matches!(clipped.as_slice(), [Object::Image(_)]), "{what}: {clipped:?}");
+        assert_eq!(d.left_out, LeftOut { other: 1, emptied_clips: emptied, ..LeftOut::default() }, "{what}");
+    }
 }
 
 /// A bitmap object left out, however it fails (no bitmap, a model not read, past the limits), that

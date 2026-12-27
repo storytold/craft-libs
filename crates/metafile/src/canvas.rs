@@ -10,7 +10,7 @@ use crate::dib::Rgba;
 use crate::geom::{Op, P};
 use crate::plusclip::STEPS_PER_POINT;
 use crate::text::{ETO_CLIPPED, ETO_OPAQUE, Font, TA_UPDATECP, Text, align};
-use crate::{Cap, Join, LineStyle, MAX_BYTES, MAX_ITEMS, MAX_OBJECTS, MAX_PATH_OPS, MAX_STACK, budget, clip, rop};
+use crate::{Cap, Join, LineStyle, MAX_BYTES, MAX_ITEMS, MAX_OBJECTS, MAX_PATH_OPS, MAX_STACK, budget, clip, frame, rop};
 
 pub(crate) const MM_TEXT: u32 = 1;
 const MM_ISOTROPIC: u32 = 7;
@@ -84,9 +84,10 @@ pub(crate) const MAX_DASH_ENTRIES: usize = 16;
 pub(crate) const MAX_CLIP_PATHS: usize = 32;
 /// Clip paths remembered, so a file that goes back and forth between a few clips holds each once.
 const KEPT_CLIPS: usize = 16;
-/// Steps of work charged for each rectangle a region record combines with the clip: it is mapped,
-/// sorted, made a figure of a path and compared with the clips remembered.
-const STEPS_PER_RECT: usize = 32;
+/// Steps of work charged for each rectangle a region record combines with the clip (it is mapped,
+/// sorted, made a figure of a path and compared with the clips remembered) or paints, and for each
+/// shape of a gradient record.
+pub(crate) const STEPS_PER_RECT: usize = 32;
 const PS_DASH: u32 = 1;
 const PS_DOT: u32 = 2;
 const PS_DASHDOT: u32 = 3;
@@ -154,6 +155,20 @@ impl Brush {
         }
         let pattern = Arc::new(Pattern { w: img.w, h: img.h, px: img.px, mono, plain: OnceLock::new() });
         Some(Brush { style: BS_DIBPATTERNPT, color: [0, 0, 0, 255], hatch: 0, pattern: Some(pattern) })
+    }
+}
+
+/// The brush among the stock objects `i`, WHITE_BRUSH to NULL_BRUSH and DC_BRUSH.
+fn stock_brush(i: u32) -> Option<Brush> {
+    let solid = |v: u8| Some(Brush::new(BS_SOLID, [v, v, v, 255]));
+    match i {
+        0 | 18 => solid(255),
+        1 => solid(192),
+        2 => solid(128),
+        3 => solid(64),
+        4 => solid(0),
+        5 => Some(Brush::new(BS_NULL, [0, 0, 0, 255])),
+        _ => None,
     }
 }
 
@@ -493,7 +508,7 @@ pub(crate) struct Canvas {
     arc_clockwise: bool,
     /// Where the open figure of the path bracket started (logical), for CLOSEFIGURE.
     fig_start: P,
-    /// Records of a type the readers do not know.
+    /// See [`crate::Picture::skipped_records`].
     pub skipped: u32,
     /// Bitmaps a record asks to draw whose pixels were not read (see [`crate::Picture::dropped_images`]).
     pub dropped_images: u32,
@@ -845,45 +860,105 @@ impl Canvas {
     /// [`Canvas::shade_shape`] for device ops inside `region`, with about `most` cells or fewer over
     /// the shape's box.
     pub fn shade_device(&mut self, dev: Vec<Op>, even_odd: bool, region: RawClip, most: usize, shade: &dyn Fn(P) -> [u8; 4]) {
-        if self.hidden() {
-            return;
-        }
-        let Some([l, t, r, b]) = crate::cliprect::ops_bbox(&dev) else { return };
-        let side = (r - l).max(b - t);
-        if dev.len() < 2 || !(side.is_finite() && side > 0.0) {
-            return;
-        }
-        // Nothing is sampled for a shape beside the clip polygon.
-        if let Some(clip) = self.plus_clip.clone()
-            && (!self.work(clip.len()) || crate::cliprect::misses([l, t, r, b], &clip))
-        {
-            return;
-        }
+        let Some(area) = self.shaded_box(&dev) else { return };
+        let (width, height) = (area[2] - area[0], area[3] - area[1]);
+        let side = width.max(height);
         // A thin shape has few cells across, so it can have more along.
-        let cells = ((most as f64 * side / (r - l).min(b - t)).sqrt() as usize).clamp(1, SHADE_RES);
+        let cells = ((most as f64 * side / width.min(height)).sqrt() as usize).clamp(1, SHADE_RES);
         let cell = side / cells as f64;
-        let w = (((r - l) / cell).ceil() as usize + 1).clamp(1, cells + 1);
-        let h = (((b - t) / cell).ceil() as usize + 1).clamp(1, cells + 1);
-        if !self.work(w * h) {
-            return;
+        let count = |v: f64| ((v / cell).ceil() as usize).min(cells);
+        if let Some(tile) = self.shaded_tile(area, [count(width), count(height)], [cell; 2], shade) {
+            self.push(Raw::Pattern { ops: dev, even_odd, tile: Arc::new(tile), region });
         }
-        // The tile starts at the shape's corner, so its first and last columns are at the edges of
-        // its image and smoothing does not mix them. Column or row `i` is sampled in the middle of
-        // the part of it that the shape's box covers, and the spare last one as the one before it.
-        let middle = |lo: f64, hi: f64, i: usize| {
+    }
+
+    /// The box of a shape in device units that a tile is to be sampled over. None when none is
+    /// needed: nothing drawn now is kept, or the shape has no size or lies beside the clip polygon.
+    fn shaded_box(&mut self, dev: &[Op]) -> Option<[f64; 4]> {
+        if self.hidden() || dev.len() < 2 {
+            return None;
+        }
+        let area = crate::cliprect::ops_bbox(dev)?;
+        let side = (area[2] - area[0]).max(area[3] - area[1]);
+        if !(side.is_finite() && side > 0.0) {
+            return None;
+        }
+        if let Some(clip) = self.plus_clip.clone()
+            && (!self.work(clip.len()) || crate::cliprect::misses(area, &clip))
+        {
+            return None;
+        }
+        Some(area)
+    }
+
+    /// `shade` sampled over a box in `count` columns and rows of `cell` device units, and a spare one
+    /// of each. The tile starts at the box's corner, so its first and last columns are at the edges
+    /// of its image and smoothing does not mix them. None, with the parse stopped, when the work
+    /// budget does not have a step for each cell.
+    fn shaded_tile(&mut self, [l, t, r, b]: [f64; 4], count: [usize; 2], cell: [f64; 2], shade: &dyn Fn(P) -> [u8; 4]) -> Option<RawTile> {
+        let [w, h] = count.map(|n| n + 1);
+        if !self.work(w * h) {
+            return None;
+        }
+        // Column or row `i` is sampled in the middle of the part of it that the box covers, and the
+        // spare last one as the one before it.
+        let middle = |lo: f64, hi: f64, cell: f64, i: usize| {
             let last = (((hi - lo) / cell - 1e-6).ceil() - 1.0).max(0.0);
             let from = lo + (i as f64).min(last) * cell;
             (from + (from + cell).min(hi)) / 2.0
         };
         let mut px = Vec::with_capacity(w * h * 4);
         for j in 0..h {
-            let y = middle(t, b, j);
+            let y = middle(t, b, cell[1], j);
             for i in 0..w {
-                px.extend_from_slice(&shade((middle(l, r, i), y)));
+                px.extend_from_slice(&shade((middle(l, r, cell[0], i), y)));
             }
         }
-        let tile = Arc::new(RawTile { w, h, px, cell: [cell; 2], origin: (l, t), sampled: true });
-        self.push(Raw::Pattern { ops: dev, even_odd, tile, region });
+        Some(RawTile { w, h, px, cell, origin: (l, t), sampled: true })
+    }
+
+    /// GRADIENTFILL: fills the logical polygon `shape` with colors (16 bits a channel) that change
+    /// evenly over the plane through three `corners`, which need not be corners of the shape. The mix
+    /// mode does not change them. The tile has a column or row for each step of 1/256 that a channel
+    /// takes across or down the shape, up to one for each device unit and [`SHADE_RES`]. Smoothed, it
+    /// is the same gradient, except that a diagonal triangle thinner than a cell does not keep the
+    /// colors across it apart. A shape of one color is a solid fill, and corners on one line fill
+    /// nothing.
+    pub fn fill_gradient(&mut self, shape: &[P], corners: [(P, [u16; 3]); 3]) {
+        let mut dev: Vec<Op> = shape.iter().map(|p| Op::L(self.map.device(*p))).collect();
+        if let Some(first) = dev.first_mut()
+            && let Op::L(p) = *first
+        {
+            *first = Op::M(p);
+        }
+        dev.push(Op::Z);
+        let Some(area) = self.shaded_box(&dev) else { return };
+        let [(from, color), (p, at_p), (q, at_q)] = corners.map(|(p, c)| (self.map.device(p), c.map(f64::from)));
+        let (p, q) = ((p.0 - from.0, p.1 - from.1), (q.0 - from.0, q.1 - from.1));
+        let det = p.0 * q.1 - p.1 * q.0;
+        if !det.is_normal() {
+            return;
+        }
+        // What each channel gains in one device unit across, and in one down.
+        let gain = |i: usize| (at_p[i] - color[i], at_q[i] - color[i]);
+        let across = [0, 1, 2].map(|i| (gain(i).0 * q.1 - gain(i).1 * p.1) / det);
+        let down = [0, 1, 2].map(|i| (gain(i).1 * p.0 - gain(i).0 * q.0) / det);
+        let shade = |at: P| {
+            let [r, g, b] = [0, 1, 2].map(|i| (color[i] + (at.0 - from.0) * across[i] + (at.1 - from.1) * down[i]) / 256.0);
+            // A float past the ends of a byte becomes the nearest one.
+            [r as u8, g as u8, b as u8, 255]
+        };
+        let count = |side: f64, gain: [f64; 3]| {
+            let steps = gain.iter().fold(0.0, |most: f64, g| most.max(g.abs())) * side / 256.0;
+            (steps.min(side).ceil() as usize).clamp(1, SHADE_RES)
+        };
+        let (width, height) = (area[2] - area[0], area[3] - area[1]);
+        let counts = [count(width, across), count(height, down)];
+        if across == [0.0; 3] && down == [0.0; 3] {
+            self.push_filled(dev, false, Some(Paint::Solid(shade(from))));
+        } else if let Some(tile) = self.shaded_tile(area, counts, [width / counts[0] as f64, height / counts[1] as f64], &shade) {
+            self.push_filled(dev, false, Some(Paint::Tile(Arc::new(tile))));
+        }
     }
 
     /// Pushes the drawing state. Past [`MAX_STACK`] levels the parse stops, since later restores
@@ -1263,17 +1338,32 @@ impl Canvas {
         }
     }
 
+    /// The brush that a handle names, stock brushes included.
+    fn brush_object(&self, i: u32) -> Option<Brush> {
+        if i & STOCK != 0 {
+            return stock_brush(i & !STOCK);
+        }
+        match self.objects.get(i as usize)? {
+            Some(Obj::Brush(b)) => Some(b.clone()),
+            _ => None,
+        }
+    }
+
+    /// The rectangles of the WMF region that a handle names. None for one that was not read.
+    pub fn region_object(&self, i: u32) -> Option<Arc<Vec<[f64; 4]>>> {
+        match self.objects.get(i as usize)? {
+            Some(Obj::Region(region)) => region.clone(),
+            _ => None,
+        }
+    }
+
     fn select_stock(&mut self, i: u32) {
         let white = [255, 255, 255, 255];
         let black = [0, 0, 0, 255];
-        let gray = |v: u8| Brush::new(BS_SOLID, [v, v, v, 255]);
+        if let Some(brush) = stock_brush(i) {
+            self.brush = brush;
+        }
         match i {
-            0 | 18 => self.brush = Brush::new(BS_SOLID, white),
-            1 => self.brush = gray(192),
-            2 => self.brush = gray(128),
-            3 => self.brush = gray(64),
-            4 => self.brush = Brush::new(BS_SOLID, black),
-            5 => self.brush = Brush::new(BS_NULL, black),
             6 => self.pen = Pen::new(0, 0.0, white),
             7 | 19 => self.pen = Pen::new(0, 0.0, black),
             8 => self.pen = Pen::new(PS_NULL, 0.0, black),
@@ -1348,7 +1438,15 @@ impl Canvas {
     /// Pushes device ops filled with `fill` and stroked with `stroke`: a tile fill and its outline
     /// are two items.
     fn push_shape(&mut self, ops: Vec<Op>, fill: Option<Paint>, stroke: Option<([u8; 4], f64)>) {
-        let even_odd = self.even_odd;
+        self.push_painted(ops, self.even_odd, fill, stroke);
+    }
+
+    /// Pushes device ops filled with `fill` under the fill rule `even_odd`.
+    fn push_filled(&mut self, ops: Vec<Op>, even_odd: bool, fill: Option<Paint>) {
+        self.push_painted(ops, even_odd, fill, None);
+    }
+
+    fn push_painted(&mut self, ops: Vec<Op>, even_odd: bool, fill: Option<Paint>, stroke: Option<([u8; 4], f64)>) {
         let region = RawClip::default();
         let line = if stroke.is_some() { self.line_style() } else { LineStyle::default() };
         match fill {
@@ -1557,6 +1655,71 @@ impl Canvas {
     pub fn fill_rect_with(&mut self, [l, t, r, b]: [f64; 4], color: [u8; 4]) {
         let dev: Vec<Op> = crate::geom::rect(l, t, r, b).iter().map(|o| self.map_op(*o)).collect();
         self.push(Raw::Path { ops: dev, fill: Some(color), stroke: None, line: LineStyle::default(), even_odd: true, region: RawClip::default() });
+    }
+
+    /// FILLRGN and PAINTRGN: fills a region of logical rectangles with the brush that handle `brush`
+    /// names, or with the current one. A handle that names no brush is counted in `skipped`.
+    pub fn fill_region(&mut self, rects: &[[f64; 4]], brush: Option<u32>) {
+        let brush = match brush.map(|i| self.brush_object(i)) {
+            Some(None) => return self.skip(),
+            named => named.flatten(),
+        };
+        let rects = self.region_to_paint(rects);
+        self.paint_rects(&rects, brush);
+    }
+
+    /// FRAMERGN: fills the band inside a region's edge that strokes of the logical `width` (the
+    /// vertical ones) and `height` (the horizontal ones) cover, with the brush that a handle names.
+    /// Negative sizes are read without their sign, as a pen's width is. A handle that names no brush,
+    /// and a frame of more than [`frame::MAX_STROKES`] rectangles a direction, are counted in
+    /// `skipped`.
+    pub fn frame_region(&mut self, rects: &[[f64; 4]], brush: u32, width: f64, height: f64) {
+        let Some(brush) = self.brush_object(brush) else { return self.skip() };
+        let rects = self.region_to_paint(rects);
+        match frame::frame(&rects, width.abs(), height.abs(), &mut |steps| self.work(steps)) {
+            Some(band) if self.work(band.len() * STEPS_PER_RECT) => self.paint_rects(&band, Some(brush)),
+            None if !self.full => self.skip(),
+            _ => {}
+        }
+    }
+
+    /// INVERTRGN: what the region inverts is counted as DSTINVERT over it would be.
+    pub fn invert_region(&mut self, rects: &[[f64; 4]]) {
+        if !self.region_to_paint(rects).is_empty() {
+            self.unplayed_rop();
+        }
+    }
+
+    /// The rectangles of a region that have an area, their sides in order. None of them when nothing
+    /// drawn now is kept. A record that names a region again costs a few bytes, however many
+    /// rectangles it has, so each one is taken from the work budget.
+    fn region_to_paint(&mut self, rects: &[[f64; 4]]) -> Vec<[f64; 4]> {
+        if self.hidden() || !self.work(rects.len() * STEPS_PER_RECT) {
+            return Vec::new();
+        }
+        rects.iter().filter_map(|r| clip::normalize(*r)).collect()
+    }
+
+    /// Fills logical rectangles, their sides in order, as one shape with `brush` or the current one.
+    /// The rectangles all run the same way round, so where they overlap the winding rule fills once.
+    fn paint_rects(&mut self, rects: &[[f64; 4]], brush: Option<Brush>) {
+        if rects.is_empty() {
+            return;
+        }
+        let selected = brush.map(|b| std::mem::replace(&mut self.brush, b));
+        let fill = if self.mix_skips(true) { None } else { self.fill_paint() };
+        if let Some(brush) = selected {
+            self.brush = brush;
+        }
+        if fill.is_some() {
+            let ops = rects.iter().flat_map(|[l, t, r, b]| crate::geom::rect(*l, *t, *r, *b)).map(|o| self.map_op(o)).collect();
+            self.push_filled(ops, false, fill);
+        }
+    }
+
+    /// Counts a record that was not played (see [`crate::Picture::skipped_records`]).
+    pub fn skip(&mut self) {
+        self.skipped = self.skipped.saturating_add(1);
     }
 
     /// Whether a raster operation draws without a source bitmap (such as PATCOPY or BLACKNESS).

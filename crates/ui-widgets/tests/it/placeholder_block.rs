@@ -160,11 +160,16 @@ fn faded_blocks_keep_their_whole_edge_in_high_contrast() {
 
 /// Whether a block on `ground` has an edge in a root of `root`.
 fn has_edge(root: RootEnv, ground: SurfaceKind, mode: Mode, contrast: Contrast) -> bool {
+    block_has_edge(|| PlaceholderBlock::new(PlaceholderSize::Control), root, ground, mode, contrast)
+}
+
+/// Whether the block `block` makes has an edge on `ground` in a root of `root`.
+fn block_has_edge(block: impl Fn() -> PlaceholderBlock + 'static, root: RootEnv, ground: SurfaceKind, mode: Mode, contrast: Contrast) -> bool {
     let place = Rc::new(Cell::new(Rect::NOTHING));
     let seen = Rc::clone(&place);
     let mut fixture = Fixture::new(move |ui| {
         Stack::new().surface(ground).pad(Pad::Control).fill_width().show(ui, |ui, _| {
-            seen.set(PlaceholderBlock::new(PlaceholderSize::Control).show(ui).rect);
+            seen.set(block().show(ui).rect);
         });
     });
     fixture.root(root).theme(mode, contrast).settle();
@@ -216,6 +221,29 @@ fn a_block_stands_still() {
         assert_eq!(blocks(&fixture.frame_shapes()), before, "{motion:?}: the block changed");
         assert!(!before.is_empty(), "{motion:?}: the block shows");
     }
+}
+
+/// An edgeless block has no edge at the standard contrast, also where the panel, the controls and the hover fill are one
+/// color, and has one in high contrast.
+#[trial]
+fn an_edgeless_block_has_an_edge_in_high_contrast_only() {
+    let mut theme = builtins().iter().find(|theme| theme.id.as_str() == "craft.graphite").expect("a built-in theme").clone();
+    theme.id = ThemeId::parse("test.one-fill").expect("a theme id");
+    for token in [ColorToken::SurfacePanel, ColorToken::SurfaceControl, ColorToken::StateHover] {
+        theme.pins.light.colors.insert(token, Rgba::rgb(0xe8, 0xe8, 0xe8));
+    }
+    let theme = Arc::new(theme);
+    let edge = |root: RootEnv, contrast: Contrast, edgeless: bool| {
+        let block = move || {
+            let block = PlaceholderBlock::new(PlaceholderSize::Control);
+            if edgeless { block.edgeless() } else { block }
+        };
+        block_has_edge(block, root, SurfaceKind::Panel, Mode::Light, contrast)
+    };
+    let one_fill = || RootEnv::new().library_theme(Arc::clone(&theme));
+    assert!(edge(one_fill(), Contrast::Standard, false), "a plain block shows by its edge there");
+    assert!(!edge(one_fill(), Contrast::Standard, true));
+    assert!(edge(RootEnv::new(), Contrast::High, true));
 }
 
 /// A block without a label is no element for a screen reader; a labelled one is found under its label.

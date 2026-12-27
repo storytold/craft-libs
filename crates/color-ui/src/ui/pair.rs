@@ -184,6 +184,11 @@ impl<'a> PickerSetup<'a> {
 #[derive(Clone, Copy, Default)]
 struct Opened(Option<u64>);
 
+/// The start time of the last press that began a payload drag. Kept to that press's release, whose own phase does not
+/// say that it dragged; the time tells it from the release of a later press.
+#[derive(Clone, Copy, Default)]
+struct Dragged(Option<f64>);
+
 /// What a swatch pair reports.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -199,6 +204,10 @@ pub struct SwatchPairOutput<P = ()> {
     pub clicked: Option<Well>,
     /// The well double-clicked in this pass.
     pub double_clicked: Option<Well>,
+    /// The well whose press ended in this pass away from it, over the other well or outside both, and was no click. A
+    /// press let go within the click tolerance of where it went down can be a click wherever that is: it then reports
+    /// `clicked`, not this. A press that dragged the well's payload (`drags`) reports none.
+    pub released_away: Option<Well>,
     /// The edits of the picker in the popup, in order; empty while no popup is open.
     pub events: EditEvents<PickedColor>,
     /// The well `events` belong to: the one whose popup is open.
@@ -305,6 +314,7 @@ pub struct SwatchPair<'a, P: Clone + Send + Sync + 'static = ()> {
     over: Option<Well>,
     clicked: Option<Well>,
     double_clicked: Option<Well>,
+    released_away: Option<Well>,
     activated: bool,
     swap: bool,
     defaults: bool,
@@ -335,6 +345,7 @@ impl<'a> SwatchPair<'a, ()> {
             over: None,
             clicked: None,
             double_clicked: None,
+            released_away: None,
             activated: false,
             swap: false,
             defaults: false,
@@ -367,6 +378,7 @@ impl<'a> SwatchPair<'a, ()> {
             over: None,
             clicked: self.clicked,
             double_clicked: self.double_clicked,
+            released_away: self.released_away,
             activated: self.activated,
             swap: self.swap,
             defaults: self.defaults,
@@ -564,7 +576,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             let mut flags = Flags::empty();
             flags.set(Flags::MIXED, self.wells[i].paint.same().is_none());
             flags.set(Flags::CHECKED, well == active);
-            let shape = if cx.style.round { HitShape::circle(at.center(), at.width() / 2.0) } else { HitShape::Rect(at) };
+            let shape = well_shape(cx.style, at);
             let part = cx
                 .part(WELL.at(i as u64), shape)
                 .sense(sense)
@@ -598,10 +610,23 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
         for i in 0..2u64 {
             let well = Well::of(i);
             let press = cx.part(WELL.at(i)).press;
-            if matches!(press.phase, PressPhase::DragStart { .. })
+            if let PressPhase::DragStart { start, .. } = press.phase
                 && let Some(payload) = self.payload(i as usize)
             {
+                cx.memory::<Dragged>().0 = Some(start.time);
                 cx.start_drag(payload.clone(), DragPreview::None);
+            }
+            if let PressPhase::Release { start, pos, click: false, .. } = press.phase
+                && cx.memory::<Dragged>().0 != Some(start.time)
+            {
+                let rects = self.placed(cx.style, cx.rect, cx.flow.is_rtl());
+                let front = self.front(active);
+                // A well's clipped-away part is off the well, as it is for the press.
+                let under =
+                    [front, front.other()].into_iter().find(|w| cx.visible.contains(pos) && well_shape(cx.style, rects[w.index() as usize]).hit(pos));
+                if under != Some(well) {
+                    self.released_away = Some(well);
+                }
             }
             if let PressPhase::Release { start, click: true, .. } = press.phase {
                 self.clicked = Some(well);
@@ -784,6 +809,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             activated: self.activated,
             clicked: self.clicked,
             double_clicked: self.double_clicked,
+            released_away: self.released_away,
             events: self.edit,
             well: self.edited.unwrap_or_default(),
             swap: self.swap,
@@ -795,6 +821,11 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             over: self.over,
         }
     }
+}
+
+/// Where a well drawn in `at` takes the pointer.
+fn well_shape(style: &SwatchPairStyle, at: Rect) -> HitShape {
+    if style.round { HitShape::circle(at.center(), at.width() / 2.0) } else { HitShape::Rect(at) }
 }
 
 /// The one drop target of a pair: it takes a payload on the well under the pointer, the front well first where they

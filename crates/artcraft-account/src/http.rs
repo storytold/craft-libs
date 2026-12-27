@@ -1,5 +1,7 @@
 //! Calls to the account service and the picture host. No cookies, no redirects, and no server text
 //! or picture address in an error.
+#[cfg(feature = "generate")]
+use crate::last_look::LastLook;
 use crate::{
     clock::CancelToken,
     config::AccountConfig,
@@ -8,6 +10,11 @@ use crate::{
 };
 use serde_json::Value;
 use std::{io::Read, time::Duration};
+#[cfg(feature = "generate")]
+use ureq::unversioned::{
+    resolver::DefaultResolver,
+    transport::{Connector, DefaultConnector},
+};
 use ureq::{
     Agent, Body, Proxy, Timeout,
     config::Config,
@@ -54,6 +61,12 @@ impl Fail {
         Self { error, status: None, again: false, lost: false }
     }
 
+    /// This crate did not send it.
+    #[cfg(feature = "generate")]
+    pub fn refused_here(error: Error) -> Self {
+        Self { error, status: None, again: false, lost: false }
+    }
+
     /// `ours` is an answer with ArtCraft's own error body. A firewall or a proxy in between can send
     /// 401 and 403 too, and that says nothing about the session.
     fn refused(status: u16, ours: bool, retry_after: Option<u64>) -> Self {
@@ -80,6 +93,35 @@ pub(crate) struct Http {
     base: String,
     settings: Config,
     download_timeout: Duration,
+    #[cfg(feature = "generate")]
+    made_picture_timeout: Duration,
+    #[cfg(feature = "generate")]
+    generate_timeout: Duration,
+}
+
+/// How long the download of a picture may take.
+#[derive(Clone, Copy)]
+pub(crate) enum Wait {
+    /// As long as an ordinary request.
+    Request,
+    Picture,
+    #[cfg(feature = "generate")]
+    MadePicture,
+}
+
+/// What is known about a request that is sent only once.
+#[cfg(feature = "generate")]
+pub(crate) enum Once {
+    Yes(Reply),
+    /// Refused by ArtCraft itself with 400, 401 or 402.
+    Refused {
+        status: u16,
+        message: String,
+    },
+    /// No connection was opened.
+    NotSent(Error),
+    /// ArtCraft may have acted on it.
+    Unsure,
 }
 
 impl Http {
@@ -95,7 +137,15 @@ impl Http {
             .timeout_connect(Some(config.connect_timeout))
             .timeout_global(Some(config.request_timeout))
             .build();
-        Self { base: config.base.clone(), settings, download_timeout: config.download_timeout }
+        Self {
+            base: config.base.clone(),
+            settings,
+            download_timeout: config.download_timeout,
+            #[cfg(feature = "generate")]
+            made_picture_timeout: config.made_picture_timeout,
+            #[cfg(feature = "generate")]
+            generate_timeout: config.generate_timeout,
+        }
     }
 
     /// A new agent for every call. The server also sends the session as a cookie, and an agent
@@ -120,13 +170,18 @@ impl Http {
 
     /// Downloads a picture of up to `limit` bytes. The picture host gets no session.
     ///
-    /// The caller has checked that `address` is on the picture host. A `small` picture gets the time
-    /// of an ordinary request.
-    pub fn picture(&self, address: &str, limit: u64, small: bool, cancel: &CancelToken) -> Result<Vec<u8>, Error> {
+    /// The caller has checked that `address` is on the picture host.
+    pub fn picture(&self, address: &str, limit: u64, wait: Wait, cancel: &CancelToken) -> Result<Vec<u8>, Error> {
         picture_log_is_safe()?;
+        let longest = match wait {
+            Wait::Request => None,
+            Wait::Picture => Some(self.download_timeout),
+            #[cfg(feature = "generate")]
+            Wait::MadePicture => Some(self.made_picture_timeout),
+        };
         let mut request = self.agent().get(address);
-        if !small {
-            request = request.config().timeout_global(Some(self.download_timeout)).build();
+        if longest.is_some() {
+            request = request.config().timeout_global(longest).build();
         }
         let response = request.call().map_err(|_| Error::new(ErrorKind::Network, "could not reach ArtCraft's pictures"))?;
         let status = response.status().as_u16();
@@ -148,6 +203,46 @@ impl Http {
             request = request.header("session", session.expose());
         }
         decode(request.send(body.to_string().as_bytes()), MAX_REPLY)
+    }
+
+    /// Sends a request that can cost credits. The caller must not send it again after
+    /// [`Once::Unsure`].
+    ///
+    /// `last_look` is asked when the connection is there, right before the request is written. When it
+    /// refuses, the request is not sent and its reason is the error. Through a proxy it is asked twice,
+    /// as [`LastLook`] says.
+    #[cfg(feature = "generate")]
+    pub fn post_once<E: std::error::Error + Send + Sync + 'static>(
+        &self,
+        path: &str,
+        body: &Value,
+        session: &Session,
+        last_look: impl Fn() -> Result<(), E> + Send + Sync + 'static,
+    ) -> Result<Once, E> {
+        if let Err(error) = picture_log_is_safe() {
+            return Ok(Once::NotSent(error));
+        }
+        // An agent of its own, as in `agent`.
+        let connector = DefaultConnector::new().chain(LastLook(last_look));
+        let agent = Agent::with_parts(self.settings.clone(), connector, DefaultResolver::default());
+        let request = agent.post(format!("{}{path}", self.base)).content_type("application/json").header("session", session.expose());
+        let request = request.config().timeout_global(Some(self.generate_timeout)).build();
+        let mut response = match request.send(body.to_string().as_bytes()) {
+            Ok(response) => response,
+            Err(ureq::Error::Other(error)) => return error.downcast::<E>().map_or(Ok(Once::Unsure), |refused| Err(*refused)),
+            Err(error) if may_have_arrived(&error) => return Ok(Once::Unsure),
+            Err(_) => return Ok(Once::NotSent(Error::new(ErrorKind::Network, "could not reach ArtCraft"))),
+        };
+        let status = response.status().as_u16();
+        let date = response.headers().get("date").and_then(|date| Some(date.to_str().ok()?.to_owned()));
+        Ok(match (status, read(&mut response, MAX_REPLY)) {
+            (200, Ok(body)) if succeeded(&body) == Some(true) => Once::Yes(Reply { body, date }),
+            (400..=402, Ok(body)) if succeeded(&body) == Some(false) => {
+                let message = body.get("message").and_then(Value::as_str).unwrap_or_default().to_owned();
+                Once::Refused { status, message }
+            }
+            _ => Once::Unsure,
+        })
     }
 }
 
@@ -180,8 +275,8 @@ fn read_picture(mut from: impl Read, limit: u64, cancel: &CancelToken) -> Result
     }
 }
 
-/// Refuses to download while the program's log would record the picture's address.
-fn picture_log_is_safe() -> Result<(), Error> {
+/// Refuses to send while the program's log would record a whole address.
+pub(crate) fn picture_log_is_safe() -> Result<(), Error> {
     log_is_safe().map_err(|fail| fail.error)?;
     if log::log_enabled!(target: ADDRESS_LOG, log::Level::Trace) {
         let message = "ArtCraft pictures are off while the log records web addresses; turn off trace logging";
@@ -336,6 +431,63 @@ mod tests {
         let read = |length| read_picture(std::io::repeat(7).take(length).chain(Stalled), limit, &CancelToken::new());
         assert_eq!(read(limit + 1).unwrap_err().kind, ErrorKind::TooLarge);
         assert_eq!(read(limit).unwrap_err().kind, ErrorKind::Network);
+    }
+
+    /// A refusal of the last look stands for a cancel that came while the connection was opened.
+    #[cfg(feature = "generate")]
+    #[test]
+    fn a_refusal_after_the_connection_is_opened_sends_nothing() {
+        use std::{
+            net::TcpListener,
+            sync::{Arc, Mutex},
+        };
+        let service = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let config = AccountConfig::new(format!("http://{}", service.local_addr().unwrap()));
+        let opened = Arc::new(Mutex::new(None));
+        let seen = Arc::clone(&opened);
+        let refuse = move || {
+            // This line waits for the client's connection. A build that asks before it connects never gets past this line.
+            *seen.lock().unwrap() = service.accept().ok().map(|(connection, _)| connection);
+            Err(Error::new(ErrorKind::Cancelled, "not any more"))
+        };
+        let session = Session::read("session").unwrap();
+        let answer = Http::new(&config, true).post_once("/paid", &Value::Null, &session, refuse);
+        assert_eq!(answer.err().map(|refused| refused.kind), Some(ErrorKind::Cancelled));
+        let mut connection = opened.lock().unwrap().take().expect("the connection was open when it was asked");
+        let mut sent = Vec::new();
+        connection.read_to_end(&mut sent).unwrap();
+        assert!(sent.is_empty(), "{sent:?}");
+    }
+
+    #[cfg(feature = "generate")]
+    #[test]
+    fn the_last_look_is_not_asked_when_the_tls_handshake_fails() {
+        use std::{
+            net::{TcpListener, TcpStream},
+            sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering},
+            },
+        };
+        let service = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = service.local_addr().unwrap();
+        let config = AccountConfig::new(format!("https://{address}"));
+        let first_byte = std::thread::spawn(move || {
+            let (mut connection, _) = service.accept().unwrap();
+            let mut byte = [0];
+            connection.read_exact(&mut byte).ok().map(|()| byte[0])
+        });
+        let asked = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&asked);
+        let look = move || {
+            seen.store(true, Ordering::Relaxed);
+            Err(Error::new(ErrorKind::Cancelled, "not any more"))
+        };
+        let session = Session::read("session").unwrap();
+        let _ = Http::new(&config, true).post_once("/paid", &Value::Null, &session, look);
+        drop(TcpStream::connect(address));
+        assert_eq!(first_byte.join().unwrap(), Some(22), "the client began a TLS handshake");
+        assert!(!asked.load(Ordering::Relaxed));
     }
 
     #[test]

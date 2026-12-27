@@ -1,5 +1,6 @@
 use super::index::segment_footprint;
 use super::map::build;
+use super::touch::{Turning, can_be_parallel, gap_contact};
 use super::*;
 use std::hash::{Hash, Hasher};
 
@@ -102,6 +103,39 @@ fn place_order(a: &Place, b: &Place) -> std::cmp::Ordering {
     a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
 }
 
+/// A place where an open subpath passes a point ([`contacts`]), and the lengths of its [`Mark`]
+/// from the first time a way from it is measured.
+struct Contact {
+    place: Place,
+    lengths: std::cell::OnceCell<(f64, f64)>,
+}
+
+impl Contact {
+    fn new(place: Place) -> Self {
+        Self { place, lengths: std::cell::OnceCell::new() }
+    }
+
+    /// The [`Track::mark`] of this place on `track`, the subpath it is on.
+    fn mark(&self, track: &Track) -> Mark {
+        let &(before, after) = self.lengths.get_or_init(|| {
+            let (_, before, after) = track.mark(self.place);
+            (before, after)
+        });
+        (self.place, before, after)
+    }
+
+    /// The order of contacts along a subpath.
+    fn order(&self, other: &Self) -> std::cmp::Ordering {
+        place_order(&self.place, &other.place)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many places [`Track::mark`] has measured on this thread.
+    static MARKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One subpath's segments for [`find_gaps`], with the length of each.
 struct Track {
     segs: Vec<PathSeg>,
@@ -169,6 +203,8 @@ impl Track {
 
     /// The place `p` with the lengths of its segment before and after it.
     fn mark(&self, p: Place) -> Mark {
+        #[cfg(test)]
+        MARKS.set(MARKS.get() + 1);
         (p, self.part(p.0, 0.0, p.1), self.part(p.0, p.1, 1.0))
     }
 
@@ -190,14 +226,15 @@ impl Track {
 }
 
 /// Do two boxes (lines' boxes included, which have no area) touch or overlap?
-fn boxes_meet(a: kurbo::Rect, b: kurbo::Rect) -> bool {
+pub(super) fn boxes_meet(a: kurbo::Rect, b: kurbo::Rect) -> bool {
     a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1
 }
 
-/// Where track `o`, within `reach` along it of `from`, crosses the segments `near` of track `q`:
-/// (place on `o`, place on `q`) of each crossing. The segments tried are those that start or end
-/// within `reach` of `from`, found by summing the lengths of the segments between. `eps` is the
-/// distance within which two points count as one.
+/// Calls `found` with each place where track `o`, within `reach` along it of `from`, crosses the
+/// segments `near` of track `q`: the place on `o`, the place on `q` and `left`. The crossings are
+/// not listed here, so a caller that keeps something for each holds no second list of them. The
+/// segments tried are those that start or end within `reach` of `from`, found by summing the
+/// lengths of the segments between. `eps` is the distance within which two points count as one.
 /// Each segment of `o` tried costs one unit of `left`, and each chord of it one unit for each
 /// segment of `near`.
 fn crossings(
@@ -207,9 +244,9 @@ fn crossings(
     q: &Track,
     near: impl Iterator<Item = usize>,
     left: &mut usize,
-) -> Result<Vec<(Place, Place)>, TooManyPieces> {
+    mut found: impl FnMut(Place, Place, &mut usize) -> Result<(), TooManyPieces>,
+) -> Result<(), TooManyPieces> {
     let near: Vec<(usize, &PathSeg)> = near.filter_map(|j| Some((j, q.segs.get(j)?))).collect();
-    let mut out = vec![];
     // `first` is the first segment that ends within reach, `last` the last that starts within it;
     // each segment is charged as the range takes it in.
     gap_work(left, 1)?;
@@ -249,13 +286,13 @@ fn crossings(
                     if !(st.is_finite() && lt.is_finite()) || ((st, lt) != (x.segment_t, x.line_t) && qs.eval(st).distance(chord.eval(lt)) > eps) {
                         continue;
                     }
-                    out.push(((k, t0 + lt * (t1 - t0)), (j, st)));
+                    found((k, t0 + lt * (t1 - t0)), (j, st), left)?;
                 }
             }
             prev = p;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Most pieces about a cell long that [`SegGrid`] cuts a segment into at first; a longer segment
@@ -267,6 +304,12 @@ const GAP_GRID_LIMIT: f64 = 1_048_576.0;
 
 /// Most cell listings [`SegGrid`] holds, or four for each segment where that is more.
 const GAP_GRID_ENTRIES: usize = 1 << 20;
+
+/// How many cell listings the gap searches read for a unit of work. A line crosses fewer cells than
+/// this of the widest square [`gap_from`] looks at, about 20 cells wide, so reading a line within
+/// range costs no more than the unit for finding it. A search reads at most this many times its
+/// work budget.
+const GAP_GRID_READS: usize = 64;
 
 /// A listing of [`SegGrid`]: (level, column, row) of a cell, and (track, segment) of a segment it
 /// holds.
@@ -305,6 +348,8 @@ struct SegGrid {
     listings: Vec<Listing>,
     /// Where the listings of each level start in `listings`, then their number.
     levels: Vec<usize>,
+    /// The bounds of each segment of each track, widened by [`rounding`].
+    bounds: Vec<Vec<kurbo::Rect>>,
     /// Segments whose widened bounds are not finite, or that would take the grid past its cap,
     /// near every point.
     wide: Vec<(usize, usize)>,
@@ -319,19 +364,23 @@ impl SegGrid {
     /// at most two cells on each axis, rounding included, so at 1/4 the listings fit unless the
     /// widths of coarser levels overflow.
     fn new(tracks: &[Track], origin: Point, cell: f64, entries: usize) -> Self {
-        let mut grid = Self { origin, cell, listings: vec![], levels: vec![0], wide: vec![] };
+        let mut grid = Self { origin, cell, listings: vec![], levels: vec![0], bounds: vec![], wide: vec![] };
         let mut segs: Vec<GridSeg> = vec![];
         for (j, t) in tracks.iter().enumerate() {
-            for (k, s) in t.segs.iter().enumerate() {
+            let widened = |s: &PathSeg| {
                 let b = s.bounding_box();
                 let m = rounding(s, b);
-                let b = b.inflate(m.x, m.y);
+                b.inflate(m.x, m.y)
+            };
+            let bounds: Vec<kurbo::Rect> = t.segs.iter().map(widened).collect();
+            for (k, (s, &b)) in t.segs.iter().zip(&bounds).enumerate() {
                 if [b.x0, b.y0, b.x1, b.y1, b.width(), b.height()].iter().all(|v| v.is_finite()) {
                     segs.push(((j, k), s, b));
                 } else {
                     grid.wide.push((j, k));
                 }
             }
+            grid.bounds.push(bounds);
         }
         let cap = entries.max(segs.len().saturating_mul(4));
         // Each try counts the listings without storing any, and stops counting past the cap.
@@ -434,47 +483,41 @@ impl SegGrid {
         (at(p.x, self.origin.x), at(p.y, self.origin.y))
     }
 
-    /// The listings of the cells within `r` of `p`, a column of cells of one level at a time, with
-    /// the number of cells in the column.
-    fn listed(&self, p: Point, r: f64) -> impl Iterator<Item = (&[Listing], usize)> {
-        self.listed_in(kurbo::Rect::from_points(p, p).inflate(r, r))
-    }
-
-    /// The listings for a rectangular window, one column at a time.
-    fn listed_in(&self, window: kurbo::Rect) -> impl Iterator<Item = (&[Listing], usize)> {
+    /// The listings of the cells that `window` meets, a column of cells of one level at a time.
+    fn listed_in(&self, window: kurbo::Rect) -> impl Iterator<Item = &[Listing]> {
         self.levels.windows(2).enumerate().filter(|(_, at)| at[0] < at[1]).flat_map(move |(level, at)| {
             let of_level = self.listings.get(at[0]..at[1]).unwrap_or_default();
             let ((x0, y0), (x1, y1)) = (self.cell_at(window.origin(), level), self.cell_at(Point::new(window.x1, window.y1), level));
             (x0..=x1).map(move |x| {
                 let start = of_level.partition_point(|l| l.0 < (level, x, y0));
                 let end = of_level.partition_point(|l| l.0 <= (level, x, y1));
-                (of_level.get(start..end).unwrap_or_default(), usize::try_from(y1 - y0 + 1).unwrap_or(0))
+                of_level.get(start..end).unwrap_or_default()
             })
         })
     }
 
-    /// The segments that come within `r` of `p` (and some farther ones), each once, in track order.
-    fn near(&self, p: Point, r: f64) -> Vec<(usize, usize)> {
-        let mut out = self.wide.clone();
-        out.extend(self.listed(p, r).flat_map(|(run, _)| run.iter().map(|l| l.1)));
-        out.sort_unstable();
-        out.dedup();
-        out
+    /// The bounds of segment `k` of track `j`, widened by [`rounding`].
+    fn bounds_of(&self, (j, k): (usize, usize)) -> Option<kurbo::Rect> {
+        self.bounds.get(j)?.get(k).copied()
     }
 
-    /// [`Self::near`], after charging a unit of `left` for each segment it finds, once however many
-    /// of the cells it reads list that segment. A cell lists a segment at most once, so reading `n`
-    /// listings of `c` cells finds at least `n / c` segments; when that is more than `left`, the
-    /// lookup fails before it reads them. The callers' `r` is at most `GAP_DETOUR + 1` cells of
-    /// level 0, so `c` is at most a fixed number for each level.
+    /// The segments whose widened bounds come within `r` of `p` on both axes: each once, in track
+    /// order. Costs a unit of `left` for each of them, or for every [`GAP_GRID_READS`] listings read
+    /// where that is more, charged before they are read. A cell can be much wider than `r` and list
+    /// many segments farther from `p`, which cost no more than their reading.
     fn near_charged(&self, p: Point, r: f64, left: &mut usize) -> Result<Vec<(usize, usize)>, TooManyPieces> {
-        // `wide` counts as one more cell.
-        let (n, c) = self.listed(p, r).fold((self.wide.len(), 1usize), |(n, c), (run, h)| (n.saturating_add(run.len()), c.saturating_add(h)));
-        if n > left.saturating_mul(c) {
-            return Err(TooManyPieces);
-        }
-        let out = self.near(p, r);
-        gap_work(left, out.len())?;
+        let window = kurbo::Rect::from_points(p, p).inflate(r, r);
+        let read = self.listed_in(window).fold(self.wide.len(), |n, run| n.saturating_add(run.len())).div_ceil(GAP_GRID_READS);
+        gap_work(left, read)?;
+        // The same differences as in the distance from `p` to a line along an axis, so one measured
+        // at exactly `r` is within it.
+        let far = |b: kurbo::Rect| b.x0 - p.x > r || p.x - b.x1 > r || b.y0 - p.y > r || p.y - b.y1 > r;
+        let within = |&at: &(usize, usize)| self.bounds_of(at).is_some_and(|b| !far(b));
+        let mut out: Vec<_> = self.wide.iter().copied().filter(within).collect();
+        out.extend(self.listed_in(window).flatten().map(|l| l.1).filter(within));
+        out.sort_unstable();
+        out.dedup();
+        gap_work(left, out.len().saturating_sub(read))?;
         Ok(out)
     }
 }
@@ -483,7 +526,7 @@ impl SegGrid {
 /// nearest point of any path within `max_gap` of it, leaving out points the paths already join to
 /// `e` along a way less than [`GAP_DETOUR`] times as long as the gap. None when there is no such
 /// point, or when `e` lies on a path (it is no loose end). `max_gap` comes with `eps`, the distance
-/// within which two points count as one. The grid listings read near `e`
+/// within which two points count as one. The segments looked up near `e`
 /// ([`SegGrid::near_charged`]), each sample of its own segment, each crossing compared and the work
 /// of [`crossings`] and [`Track::along`] cost units of `left`.
 fn gap_from(
@@ -540,12 +583,13 @@ fn gap_from(
                     let segs = around.as_ref().and_then(|a| a.get(&j)).map(Vec::as_slice).unwrap_or_default();
                     // Each crossing within `limit` along `o` keeps the way to it, measured once.
                     let mut xs = vec![];
-                    for (a, b) in crossings(o, from.0, (reach, eps), q, segs.iter().copied(), left)? {
+                    crossings(o, from.0, (reach, eps), q, segs.iter().copied(), left, |a, b, left| {
                         let to_x = o.along(from, o.mark(a), limit, left)?;
                         if to_x.is_finite() {
                             xs.push((to_x, q.mark(b)));
                         }
-                    }
+                        Ok(())
+                    })?;
                     slot.insert(xs)
                 }
             };
@@ -654,7 +698,7 @@ fn find_gaps_with_work(
     report.searched = true;
     let (tracks, grid, eps) = gap_tracks(shapes, max_gap, entries);
     let [closed_left, loose_left] = left;
-    match closed_gaps(&tracks, grid.as_ref(), max_gap, eps, closed_left) {
+    match closed_gaps(&tracks, grid.as_ref(), max_gap, closed_contact(eps), closed_left) {
         Ok(gaps) => report.gaps = gaps,
         Err(e) if checked => return Err(e),
         Err(TooManyPieces) => report.closed_limited = true,
@@ -707,7 +751,7 @@ fn repeated_closed_segments_can_match_after_a_different_start() {
 
 /// The subpaths of `shapes` as [`find_gaps`] searches them, a grid of their segments when any of
 /// them is open (holding at most `entries` cell listings), and the distance within which two points
-/// count as one.
+/// count as one, for a loose end. Closed contours count as one within [`closed_contact`] of it.
 fn gap_tracks(shapes: &[Shape], max_gap: f64, entries: usize) -> (Vec<Track>, Option<SegGrid>, f64) {
     let tracks: Vec<Track> = shapes.iter().flat_map(|s| &s.path.subpaths).filter_map(Track::new).collect();
     let eps = (max_gap * 1e-4).max(1e-6);
@@ -717,6 +761,14 @@ fn gap_tracks(shapes: &[Shape], max_gap: f64, entries: usize) -> (Vec<Track>, Op
         SegGrid::new(&tracks, bounds.origin(), max_gap.max(bounds.width().max(bounds.height()) / 4096.0), entries)
     });
     (tracks, grid, eps)
+}
+
+/// The distance within which two closed contours count as touching, where a loose end counts as
+/// joined within `eps`: at least [`gap_contact`] of the finest sweep, as the map joins contours
+/// nearer than that. A loose end that near a path still gets a bridge: callers match the ends of
+/// paths themselves, and the map does not move the ends of short segments.
+fn closed_contact(eps: f64) -> f64 {
+    eps.max(gap_contact(1e-6))
 }
 
 /// The gap search of [`gap_search_work`] with a grid of at most `entries` cell listings, and the
@@ -733,11 +785,12 @@ pub(super) fn gap_grid(shapes: &[Shape], max_gap: f64, entries: usize, p: Point)
     (gaps, [grid.len(), grid.levels.len().saturating_sub(1), LOOSE_GAP_WORK - left[1], read])
 }
 
-/// The segments that the grid [`find_gaps`] builds for `max_gap` lists within `r` of `p`.
+/// The segments that the grid [`find_gaps`] builds for `max_gap` finds within `r` of `p`.
 #[cfg(test)]
 pub(super) fn gap_grid_near(shapes: &[Shape], max_gap: f64, p: Point, r: f64) -> Vec<(usize, usize)> {
     let (_, grid, _) = gap_tracks(shapes, max_gap, GAP_GRID_ENTRIES);
-    grid.map(|g| g.near(p, r)).unwrap_or_default()
+    let mut left = LOOSE_GAP_WORK;
+    grid.and_then(|g| g.near_charged(p, r, &mut left).ok()).unwrap_or_default()
 }
 
 /// Adds the loose-end gaps of `tracks` to `gaps`, which holds the closed-contour gaps. Each
@@ -788,8 +841,39 @@ pub(super) fn contact_work(shapes: &[Shape], p: Point, max_gap: f64) -> Result<(
     let (tracks, grid, eps) = gap_tracks(shapes, max_gap, GAP_GRID_ENTRIES);
     let Some(grid) = grid else { return Ok((0, 0)) };
     let mut left = CLOSED_GAP_WORK;
-    let places = contacts(&tracks, &grid, p, eps, &mut left)?;
+    let places = contacts(&tracks, &grid, p, closed_contact(eps), &mut left)?;
     Ok((places.len(), CLOSED_GAP_WORK - left))
+}
+
+/// Whether an open subpath of `shapes` spans `gap` ([`spanned`]), how many places the open subpaths
+/// pass its two ends at, and how many places are measured to tell, with the grid and tolerance
+/// [`find_gaps`] uses for `max_gap`.
+#[cfg(test)]
+pub(super) fn spanned_marks(shapes: &[Shape], gap: [Point; 2], max_gap: f64) -> Result<(bool, usize, usize), TooManyPieces> {
+    let mut places = 0;
+    for p in gap {
+        places += contact_work(shapes, p, max_gap)?.0;
+    }
+    let (tracks, grid, eps) = gap_tracks(shapes, max_gap, GAP_GRID_ENTRIES);
+    let (before, mut left) = (MARKS.get(), CLOSED_GAP_WORK);
+    let spans = spanned(&tracks, grid.as_ref(), gap, closed_contact(eps), &mut left)?;
+    Ok((spans, places, MARKS.get() - before))
+}
+
+/// The first `most` crossings that [`crossings`] finds between the first two subpaths of `shapes`,
+/// at any distance along the first from its start, with points within `eps` counting as one, and
+/// the work charged when it stops there.
+#[cfg(test)]
+pub(super) fn first_crossings(shapes: &[Shape], eps: f64, most: usize) -> (Vec<(Place, Place)>, usize) {
+    let (tracks, _, _) = gap_tracks(shapes, 1.0, GAP_GRID_ENTRIES);
+    let [o, q, ..] = tracks.as_slice() else { return (vec![], 0) };
+    let (mut out, mut left) = (vec![], LOOSE_GAP_WORK);
+    // Stopping early is this caller's own error, not a limit reached.
+    let _ = crossings(o, (0, 0.0), (f64::INFINITY, eps), q, 0..q.segs.len(), &mut left, |a, b, _| {
+        out.push((a, b));
+        if out.len() < most { Ok(()) } else { Err(TooManyPieces) }
+    });
+    (out, LOOSE_GAP_WORK - left)
 }
 
 /// Bound both cheap pair visits and the more expensive curve-distance searches.
@@ -799,7 +883,7 @@ const CLOSED_GAP_WORK: usize = 1 << 20;
 /// Bounds additional work on narrow-bank probes that continue to the full search.
 const FAILED_NARROW_BANK_PROBE_WORK: usize = CLOSED_GAP_WORK / 16;
 
-/// The loose-end search's work budget, mostly a unit for each grid listing read near a loose end.
+/// The loose-end search's work budget, mostly a unit for each segment found near a loose end.
 /// Without it, the ends of thousands of coincident open paths are each compared with every path.
 const LOOSE_GAP_WORK: usize = 1 << 24;
 
@@ -940,13 +1024,18 @@ enum Near {
 }
 
 /// How near two pieces of segments that do not cross come, as [`nearest_pair`] measures it (512
-/// units of `left`), or exactly for two lines when `exact_lines` is set (1 unit).
+/// units of `left`, or the few that [`stay_apart`] takes to rule it out), or exactly for two lines when
+/// `exact_lines` is set (1 unit).
 fn near_approach(s: PathSeg, t: PathSeg, (max_gap, eps): (f64, f64), exact_lines: bool, left: &mut usize) -> Result<Near, TooManyPieces> {
     let (reported, pair) = if let (true, PathSeg::Line(a), PathSeg::Line(b)) = (exact_lines, s, t) {
         gap_work(left, 1)?;
         let pair = nearest_of_lines(a, b);
         (pair[0].distance(pair[1]), pair)
     } else {
+        if let Some(work) = stay_apart(s, t, max_gap) {
+            gap_work(left, work)?;
+            return Ok(Near::Far);
+        }
         gap_work(left, 512)?;
         nearest_pair(s, t)
     };
@@ -958,6 +1047,75 @@ fn near_approach(s: PathSeg, t: PathSeg, (max_gap, eps): (f64, f64), exact_lines
     } else {
         Near::Far
     })
+}
+
+/// How many pairs of boxes round halves of `s` and `t` it takes to show them to be farther apart
+/// than `max_gap`. `None` when 32 don't show it.
+fn stay_apart(s: PathSeg, t: PathSeg, max_gap: f64) -> Option<usize> {
+    let mut pending = vec![(s, t)];
+    let mut looked = 0;
+    while let Some((s, t)) = pending.pop() {
+        looked += 1;
+        let (a, b) = (s.bounding_box(), t.bounding_box());
+        let across = kurbo::Vec2::new((a.x0 - b.x1).max(b.x0 - a.x1).max(0.0), (a.y0 - b.y1).max(b.y0 - a.y1).max(0.0));
+        if across.hypot() > max_gap {
+            continue;
+        }
+        if looked + pending.len() >= 32 {
+            return None;
+        }
+        if a.width().max(a.height()) >= b.width().max(b.height()) {
+            pending.extend([(s.subsegment(0.0..0.5), t), (s.subsegment(0.5..1.0), t)]);
+        } else {
+            pending.extend([(s, t.subsegment(0.0..0.5)), (s, t.subsegment(0.5..1.0))]);
+        }
+    }
+    Some(looked)
+}
+
+/// Can the nearest points of two pieces of the closed contours `a` and `b`, which touch each other,
+/// be a place where [`stays_nearest`] holds? The way across is square to both contours there, so
+/// the pieces run parallel somewhere and lie side by side, or one of them ends in a corner of its
+/// contour within `max_gap` of the other. Halves of a piece that can't hold such a place can't either.
+fn can_stay_nearest((a, b): (&Track, &Track), &(s, t, sa, sb): &Apart, max_gap: f64) -> bool {
+    // As wide as the angles that `ends_in_corner` takes for smooth, on both contours.
+    let slack = 4.0 * SMOOTH_ANGLE;
+    let (along_s, along_t) = (Turning::of(&s), Turning::of(&t));
+    let square = Turning::across(s.bounding_box(), t.bounding_box());
+    if can_be_parallel(along_s, along_t, slack) && can_be_parallel(square, along_s, slack) && can_be_parallel(square, along_t, slack) {
+        return true;
+    }
+    [(a, s, sa, t), (b, t, sb, s)].into_iter().any(|(o, piece, (k, from, to), other)| {
+        let near = other.bounding_box().inflate(max_gap, max_gap);
+        [(from, piece.start()), (to, piece.end())]
+            .into_iter()
+            .any(|(at, p)| boxes_meet(near, kurbo::Rect::from_points(p, p)) && ends_in_corner(o, k, at))
+    })
+}
+
+/// The widest angle, in radians, between two segments that join smoothly.
+const SMOOTH_ANGLE: f64 = 1e-3;
+
+/// Does closed contour `o` turn at parameter `t` of its segment `k`: at a joint of two segments, or
+/// where the segment has no direction of its own?
+fn ends_in_corner(o: &Track, k: usize, t: f64) -> bool {
+    use kurbo::ParamCurveDeriv;
+    let n = o.segs.len();
+    let Some(s) = o.segs.get(k) else { return false };
+    if t > 0.0 && t < 1.0 {
+        let c = s.to_cubic();
+        let handles = (c.p1 - c.p0).hypot() + (c.p2 - c.p1).hypot() + (c.p3 - c.p2).hypot();
+        return c.deriv().eval(t).to_vec2().hypot() <= 1e-6 * handles;
+    }
+    let (before, after) = if t <= 0.0 { (o.segs.get((k + n - 1) % n), Some(s)) } else { (Some(s), o.segs.get((k + 1) % n)) };
+    // The way in or out of the joint, past handles that lie on it.
+    let way = |s: &PathSeg, out: bool| {
+        let c = s.to_cubic();
+        let ways = if out { [c.p1 - c.p0, c.p2 - c.p0, c.p3 - c.p0] } else { [c.p3 - c.p2, c.p3 - c.p1, c.p3 - c.p0] };
+        ways.into_iter().find(|v| v.hypot() > 1e-9 * (c.p3 - c.p0).hypot())
+    };
+    let (Some(u), Some(v)) = (before.and_then(|s| way(s, false)), after.and_then(|s| way(s, true))) else { return true };
+    u.cross(v).abs().atan2(u.dot(v)) > SMOOTH_ANGLE
 }
 
 /// The nearest points of two lines that do not cross: an end of one and its nearest point on the
@@ -1086,11 +1244,11 @@ impl Hash for SegmentOrder<'_> {
     }
 }
 
-fn coordinate_bits(value: f64) -> u64 {
+pub(super) fn coordinate_bits(value: f64) -> u64 {
     if value == 0.0 { 0 } else { value.to_bits() }
 }
 
-fn segment_key(segment: &PathSeg) -> (usize, [u64; 8]) {
+pub(super) fn segment_key(segment: &PathSeg) -> (usize, [u64; 8]) {
     let points: &[Point] = match segment {
         PathSeg::Line(line) => &[line.p0, line.p1],
         PathSeg::Quad(quad) => &[quad.p0, quad.p1, quad.p2],
@@ -1167,7 +1325,7 @@ fn pair_gap(
     let mut approaches = Approaches::new();
     for pieces in apart {
         gap_work(left, 1)?;
-        touch |= queue_approach(pieces, 0, (limits, exact_lines), &mut approaches, left)?;
+        touch |= queue_approach((a, b), pieces, 0, (limits, exact_lines), &mut approaches, left)?;
     }
     while let Some((_, (pair, pieces, depth))) = approaches.pop_first() {
         gap_work(left, 1)?;
@@ -1183,7 +1341,7 @@ fn pair_gap(
             return Ok(Some(pair));
         }
         if depth < RETRY_DEPTH && !matches!((s, t), (PathSeg::Line(_), PathSeg::Line(_))) {
-            retry_approach(pieces, depth + 1, (limits, exact_lines), &mut approaches, left)?;
+            retry_approach((a, b), pieces, depth + 1, (limits, exact_lines), &mut approaches, left)?;
         }
     }
     Ok(None)
@@ -1212,14 +1370,20 @@ fn touching_banks_stay_narrow(a: &[PathSeg], b: &[PathSeg], limit: f64) -> bool 
     shared
 }
 
-/// Measures a pair and queues its gap, or reports that the pieces touch.
+/// Measures a pair of pieces of `contours` and queues its gap, or reports that the pieces touch.
+/// With `exact_lines`, which is set for contours that touch elsewhere, a pair that
+/// [`can_stay_nearest`] rules out is not measured.
 fn queue_approach(
+    contours: (&Track, &Track),
     pieces @ (s, t, (ks, s0, _), (kt, t0, _)): Apart,
     depth: u32,
     (limits, exact_lines): ((f64, f64), bool),
     approaches: &mut Approaches,
     left: &mut usize,
 ) -> Result<bool, TooManyPieces> {
+    if exact_lines && !matches!((s, t), (PathSeg::Line(_), PathSeg::Line(_))) && !can_stay_nearest(contours, &pieces, limits.0) {
+        return Ok(false);
+    }
     match near_approach(s, t, limits, exact_lines, left)? {
         Near::Touch => Ok(true),
         Near::Gap(distance, pair) => {
@@ -1232,6 +1396,7 @@ fn queue_approach(
 
 /// Queues the approaches of the nearby half pairs of a rejected pair.
 fn retry_approach(
+    contours: (&Track, &Track),
     (s, t, sa, sb): Apart,
     depth: u32,
     measure @ ((max_gap, _), _): ((f64, f64), bool),
@@ -1244,7 +1409,7 @@ fn retry_approach(
         for (tp, sb) in halve_piece(t, sb) {
             gap_work(left, 1)?;
             if boxes_meet(window, tp.bounding_box()) {
-                queue_approach((sp, tp, sa, sb), depth, measure, approaches, left)?;
+                queue_approach(contours, (sp, tp, sa, sb), depth, measure, approaches, left)?;
             }
         }
     }
@@ -1643,15 +1808,7 @@ fn channel_step(
 fn piece_spanned(piece: PathSeg, other: Bank<'_>, search: &ChannelSearch<'_>, left: &mut usize) -> Result<bool, TooManyPieces> {
     let Some(grid) = search.grid else { return Ok(false) };
     let window = piece.bounding_box().inflate(search.limits.1, search.limits.1);
-    let mut candidates = std::collections::BTreeSet::new();
-    gap_work(left, grid.wide.len())?;
-    candidates.extend(grid.wide.iter().copied().filter(|&(j, _)| !search.tracks[j].closed));
-    for (run, _) in grid.listed_in(window) {
-        gap_work(left, run.len() + 1)?;
-        candidates.extend(run.iter().map(|l| l.1).filter(|&(j, _)| !search.tracks[j].closed));
-    }
-    for (j, k) in candidates {
-        gap_work(left, 1)?;
+    for (j, k) in open_segments_in(window, search.tracks, grid, left)? {
         let open = search.tracks[j].segs[k];
         if !boxes_meet(window, open.bounding_box()) {
             continue;
@@ -1664,6 +1821,55 @@ fn piece_spanned(piece: PathSeg, other: Bank<'_>, search: &ChannelSearch<'_>, le
         }
     }
     Ok(false)
+}
+
+/// The segments of open paths whose widened bounds meet `window`, in track order. Costs a unit of
+/// `left` for each of them, or for the reading where that is more: a unit for every
+/// [`GAP_GRID_READS`] listings of a column of cells, and at least one for each column, as a window
+/// can be many cells wide.
+fn open_segments_in(
+    window: kurbo::Rect,
+    tracks: &[Track],
+    grid: &SegGrid,
+    left: &mut usize,
+) -> Result<std::collections::BTreeSet<(usize, usize)>, TooManyPieces> {
+    let mut found = std::collections::BTreeSet::new();
+    let meets = |&at: &(usize, usize)| !tracks[at.0].closed && grid.bounds_of(at).is_some_and(|b| boxes_meet(window, b));
+    let mut paid = 0usize;
+    let mut pay = |units: usize| {
+        let due = units.saturating_sub(paid);
+        paid += due;
+        gap_work(left, due)
+    };
+    let mut read = grid.wide.len().div_ceil(GAP_GRID_READS);
+    pay(read)?;
+    for at in grid.wide.iter().copied().filter(meets) {
+        found.insert(at);
+        pay(found.len())?;
+    }
+    for run in grid.listed_in(window) {
+        read = read.saturating_add(run.len().div_ceil(GAP_GRID_READS).max(1));
+        pay(read)?;
+        for at in run.iter().map(|l| l.1).filter(meets) {
+            found.insert(at);
+            pay(found.len())?;
+        }
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+#[test]
+fn open_segments_cost_the_greater_of_their_number_and_the_columns_read() {
+    // Each line lies in the cell between (0, 0) and (1, 1).
+    let line = |i: u32| SubPath::polyline(&[Point::new(0.2, 0.2 + 0.1 * f64::from(i)), Point::new(0.5, 0.2 + 0.1 * f64::from(i))], false);
+    for (lines, right, units) in [(1, 0.8, 1), (3, 0.8, 3), (1, 3.5, 4), (3, 3.5, 4), (5, 3.5, 5)] {
+        let tracks: Vec<Track> = (0..lines).filter_map(|i| Track::new(&line(i))).collect();
+        let grid = SegGrid::new(&tracks, Point::ORIGIN, 1.0, GAP_GRID_ENTRIES);
+        let mut left = 100;
+        let found = open_segments_in(kurbo::Rect::new(0.1, 0.1, right, 0.9), &tracks, &grid, &mut left).expect("within the budget");
+        assert_eq!((found.len(), 100 - left), (tracks.len(), units), "{lines} lines, columns up to {right}");
+    }
 }
 
 /// Finds a short open path from `p` to the other bank near the channel. Looks for contacts
@@ -1683,7 +1889,8 @@ fn crosses_to_bank(p: Point, (bank, boxes): Bank<'_>, grid: &SegGrid, search: &C
     }
     let reach = GAP_DETOUR * width + 2.0 * eps;
     let from = contacts(search.tracks, grid, p, eps, left)?;
-    let near = grid.near_charged(p, reach, left)?;
+    // A segment within `eps` of the reach can still meet the bank inside it.
+    let near = grid.near_charged(p, reach + eps, left)?;
     for (j, k) in near {
         gap_work(left, 1)?;
         let on = &from[from.partition_point(|&(track, _)| track < j)..from.partition_point(|&(track, _)| track <= j)];
@@ -1699,7 +1906,7 @@ fn reaches_bank(
     (j, k): (usize, usize),
     (p, reach): (Point, f64),
     (bank, boxes): Bank<'_>,
-    from: &[(usize, Place)],
+    from: &[(usize, Contact)],
     search: &ChannelSearch<'_>,
     left: &mut usize,
 ) -> Result<bool, TooManyPieces> {
@@ -1723,9 +1930,9 @@ fn reaches_bank(
             if p.distance(q) > reach {
                 continue;
             }
-            let to = [(j, (k, open.nearest(on_open, 1e-9).t))];
-            let way = |_, a, b, left: &mut usize| track.along(track.mark(a), track.mark(b), reach, left);
-            if joined(from, &to, reach, place_order, way, left)? {
+            let mut to = [(j, Contact::new((k, open.nearest(on_open, 1e-9).t)))];
+            let way = |_: usize, a: &Contact, b: &Contact, left: &mut usize| track.along(a.mark(track), b.mark(track), reach, left);
+            if joined(from, &mut to, reach, Contact::order, way, left)? {
                 return Ok(true);
             }
         }
@@ -1810,37 +2017,37 @@ fn spanned(tracks: &[Track], grid: Option<&SegGrid>, gap: [Point; 2], eps: f64, 
     if from.is_empty() {
         return Ok(false);
     }
-    let to = contacts(tracks, grid, gap[1], eps, left)?;
-    let way =
-        |j: usize, a: Place, b: Place, left: &mut usize| tracks.get(j).map_or(Ok(f64::INFINITY), |t| t.along(t.mark(a), t.mark(b), reach, left));
-    joined(&from, &to, reach, place_order, way, left)
+    let mut to = contacts(tracks, grid, gap[1], eps, left)?;
+    let way = |j: usize, a: &Contact, b: &Contact, left: &mut usize| {
+        tracks.get(j).map_or(Ok(f64::INFINITY), |t| t.along(a.mark(t), b.mark(t), reach, left))
+    };
+    joined(&from, &mut to, reach, Contact::order, way, left)
 }
 
 /// Is a place in `from` within `reach` of a place in `to` on the same open subpath? Each place is
 /// (track, place on it); `order` orders places along a subpath, and `way` measures the way along
 /// track `j` between two of its places. Each place in `from` whose track has places in `to` costs
-/// one unit of `left`, as does the work of `way`; the places in `to` are sorted by track and order,
-/// and a binary search finds the nearest ones.
-pub(super) fn joined<P: Copy>(
+/// one unit of `left`, as does the work of `way`; the places in `to` are sorted in place by track
+/// and order, and a binary search finds the nearest ones.
+pub(super) fn joined<P>(
     from: &[(usize, P)],
-    to: &[(usize, P)],
+    to: &mut [(usize, P)],
     reach: f64,
     order: impl Fn(&P, &P) -> std::cmp::Ordering,
-    mut way: impl FnMut(usize, P, P, &mut usize) -> Result<f64, TooManyPieces>,
+    mut way: impl FnMut(usize, &P, &P, &mut usize) -> Result<f64, TooManyPieces>,
     left: &mut usize,
 ) -> Result<bool, TooManyPieces> {
-    let mut to = to.to_vec();
     to.sort_by(|a, b| a.0.cmp(&b.0).then(order(&a.1, &b.1)));
-    for &(j, a) in from {
-        let on = &to[to.partition_point(|&(i, _)| i < j)..to.partition_point(|&(i, _)| i <= j)];
+    for (j, a) in from {
+        let on = &to[to.partition_point(|(i, _)| i < j)..to.partition_point(|(i, _)| i <= j)];
         if on.is_empty() {
             continue;
         }
         gap_work(left, 1)?;
         // Along an open subpath, the nearest places on either side are the nearest along it.
-        let next = on.partition_point(|(_, b)| order(b, &a).is_lt());
-        for &(_, b) in [next.checked_sub(1), Some(next)].into_iter().flatten().filter_map(|i| on.get(i)) {
-            if way(j, a, b, left)? <= reach {
+        let next = on.partition_point(|(_, b)| order(b, a).is_lt());
+        for (_, b) in [next.checked_sub(1), Some(next)].into_iter().flatten().filter_map(|i| on.get(i)) {
+            if way(*j, a, b, left)? <= reach {
                 return Ok(true);
             }
         }
@@ -1850,12 +2057,11 @@ pub(super) fn joined<P: Copy>(
 
 /// Every place where an open subpath passes within `eps` of `p`: (track, place on it). A curve
 /// that passes `p` more than once, as a loop can, gives a place for each pass.
-fn contacts(tracks: &[Track], grid: &SegGrid, p: Point, eps: f64, left: &mut usize) -> Result<Vec<(usize, Place)>, TooManyPieces> {
+fn contacts(tracks: &[Track], grid: &SegGrid, p: Point, eps: f64, left: &mut usize) -> Result<Vec<(usize, Contact)>, TooManyPieces> {
     use kurbo::ParamCurveNearest;
     let at = kurbo::Rect::from_points(p, p);
     let mut out = vec![];
-    for (j, k) in grid.near(p, eps) {
-        gap_work(left, 1)?;
+    for (j, k) in grid.near_charged(p, eps, left)? {
         let Some(s) = tracks.get(j).filter(|o| !o.closed).and_then(|o| o.segs.get(k)) else {
             continue;
         };
@@ -1867,7 +2073,7 @@ fn contacts(tracks: &[Track], grid: &SegGrid, p: Point, eps: f64, left: &mut usi
             let near = s.nearest(p, 1e-9);
             if near.distance_sq <= eps * eps {
                 gap_work(left, 16)?;
-                out.push((j, (k, near.t)));
+                out.push((j, Contact::new((k, near.t))));
             }
             continue;
         }
@@ -1891,7 +2097,7 @@ fn contacts(tracks: &[Track], grid: &SegGrid, p: Point, eps: f64, left: &mut usi
             let near = piece.nearest(p, 1e-9);
             if near.distance_sq <= eps * eps {
                 gap_work(left, 16)?;
-                out.push((j, (k, t0 + near.t * (t1 - t0))));
+                out.push((j, Contact::new((k, t0 + near.t * (t1 - t0)))));
             }
         }
     }
