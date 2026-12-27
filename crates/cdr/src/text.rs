@@ -3,8 +3,6 @@
 //! that name the fonts (R85). Fonts, sizes and alignments that a paragraph's style gives come from
 //! the style table (`styles.rs`, R84). The text of versions 16 and later is in `text16.rs`.
 
-use std::collections::HashMap;
-
 use crate::bytes::Rd;
 
 /// Object types (R6).
@@ -86,37 +84,6 @@ pub(crate) fn along(r: &mut Rd, version: u16) -> Option<Along> {
         }
     }
     Some(Along { offset, distance, plain })
-}
-
-/// The path of each text object set along one, by their `spnd` ids, as link table `b` (`lnkt`)
-/// pairs them (R115), from its first `most` links. Links of other kinds are passed over, and so
-/// are entries that don't lie in the chunk.
-pub(crate) fn path_links(b: &[u8], most: usize) -> HashMap<u32, u32> {
-    const ON_PATH: u32 = 0x40;
-    let mut out = HashMap::new();
-    let mut head = Rd::at(b, 4);
-    let (Some(count), Some(table)) = (head.u32(), head.u32()) else { return out };
-    let mut offsets = Rd::at(b, table as usize);
-    let mut first_link = b.len();
-    for _ in 0..(count as usize).min(most) {
-        // The offset table ends where the link records begin.
-        if first_link.saturating_sub(offsets.pos()) < 4 {
-            break;
-        }
-        let Some(at) = offsets.u32() else { break };
-        let at = at as usize;
-        if at < offsets.pos() {
-            continue;
-        }
-        first_link = first_link.min(at);
-        let mut entry = Rd::at(b, at);
-        if entry.u32() == Some(ON_PATH)
-            && let (Some(text), Some(path)) = (entry.u32(), entry.u32())
-        {
-            out.entry(text).or_insert(path);
-        }
-    }
-    out
 }
 
 /// A `txsm` chunk: its paragraphs, whether the text is set along a path, how many paragraphs,
@@ -532,26 +499,6 @@ mod tests {
         b.splice(106..106, extension);
         assert_eq!(txsm(&b, 1300, 3).map(|t| t.taken), Ok(3));
         assert_eq!(txsm(&b, 1300, 2).err(), Some(Refused::Limit));
-    }
-
-    /// Links are read as far as the chunk holds them, whatever count it names, and the first path
-    /// of a text is the one taken.
-    #[test]
-    fn a_damaged_link_table_gives_the_links_it_holds() {
-        let crate::synth::Node::Chunk(_, whole) = crate::synth::link_table(&[(0x40, 1, 2), (0x20, 5, 6), (0x40, 1, 3), (0x40, 7, 8)]) else {
-            panic!("not a chunk")
-        };
-        assert_eq!(path_links(&whole, 4), HashMap::from([(1, 2), (7, 8)]));
-        assert_eq!(path_links(&whole, 3), HashMap::from([(1, 2)]));
-        let mut b = whole.clone();
-        b[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
-        // The last entry's place lies past the chunk.
-        b[12 + 12..12 + 16].copy_from_slice(&u32::MAX.to_le_bytes());
-        // The second link's text id points to the last link's record.
-        let last = u32::from_le_bytes(whole[24..28].try_into().unwrap());
-        b[48..52].copy_from_slice(&last.to_le_bytes());
-        assert_eq!(path_links(&b, usize::MAX), HashMap::from([(1, 2)]));
-        assert_eq!(path_links(&whole[..10], usize::MAX), HashMap::new());
     }
 
     #[test]

@@ -20,7 +20,7 @@ use hayro_syntax::object::Name;
 use hayro_syntax::object::Object;
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::*;
-use hayro_syntax::object::stream::{FilterResult, ImageColorSpace, ImageDecodeParams};
+use hayro_syntax::object::stream::{DecodeCut, FilterResult, ImageColorSpace, ImageDecodeParams};
 use hayro_syntax::page::Resources;
 use kurbo::{Affine, Rect, Shape};
 use smallvec::{SmallVec, smallvec};
@@ -1128,9 +1128,8 @@ fn decode_context<'a>(
     // PdfCraft patch (73): what refused an image decoded before this one says nothing about it,
     // whether or not its filters reach JBIG2.
     hayro_syntax::clear_jbig2_limited();
-    let decoded = obj
-        .stream
-        .decoded_image(&decode_params)
+    let (decoded, cut) = obj.stream.decoded_image_and_cut(&decode_params);
+    let decoded = decoded
         .map_err(|_| {
             // PdfCraft patch (73): left out for the page's allowance, it is content the page's
             // budget skipped, which is reported, and no failure of this image. So is a picture's
@@ -1141,10 +1140,15 @@ fn decode_context<'a>(
             let limited = obj.masks_picture && hayro_syntax::jbig2_limited();
             let left_out =
                 (hayro_syntax::page_jbig2_work_spent() || limited) && uses_jbig2(&obj.stream);
-            crate::cache::note_stream_limited(
-                left_out && obj.masks_picture && hayro_syntax::jbig2_limited_by_stream(),
-            );
-            (obj.warning_sink)(if left_out {
+            // Craft patch (cut images): so is an image that failed on data a decode limit cut, each
+            // time it is decoded.
+            let cut = cut != DecodeCut::None;
+            crate::cache::note_stream_limited(if left_out {
+                obj.masks_picture && hayro_syntax::jbig2_limited_by_stream()
+            } else {
+                cut
+            });
+            (obj.warning_sink)(if left_out || cut {
                 InterpreterWarning::ContentTruncated
             } else {
                 InterpreterWarning::ImageDecodeFailure
@@ -1200,6 +1204,22 @@ fn decode_context<'a>(
         .map(|i| i.bits_per_component)
         .or(dict_bpc)
         .unwrap_or(fallback_bpc);
+
+    // Craft patch (cut images): a decode limit left out samples the stream holds. A filter also
+    // stops at twice the image's own bytes, which leaves out none of them.
+    let lacks_samples = match cut {
+        DecodeCut::None => false,
+        DecodeCut::End => {
+            let row_bits = u64::from(width) * u64::from(color_space.num_components()) * u64::from(bits_per_component);
+            (decoded.data.len() as u64) < row_bits.div_ceil(8).saturating_mul(u64::from(height))
+        }
+        // `CodecInput`: the length doesn't show what is missing.
+        _ => true,
+    };
+    if lacks_samples {
+        crate::cache::note_stream_limited(true);
+        (obj.warning_sink)(InterpreterWarning::ContentTruncated);
+    }
 
     let decode_arr = dict
         .get::<Array<'_>>(D)
