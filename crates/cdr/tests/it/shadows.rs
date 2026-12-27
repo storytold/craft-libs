@@ -157,7 +157,12 @@ fn a_shadow_beside_lost_chunks_needs_its_link_and_the_matrix_of_its_object() {
     let args = [(20, 1u32.to_le_bytes().to_vec()), (30, v.rect(10.0, 10.0, 0.0))];
     let Node::List(form, mut kids) = synth::numbered(synth::object(v, 1, &args, None), 1) else { panic!("not a list") };
     let whole = list(&form, kids.clone());
-    kids.push(lost());
+    // The `lgob` list holds the matrix of an object.
+    for kid in &mut kids {
+        if let Node::List(_, own) = kid {
+            own.push(lost());
+        }
+    }
     for (caster, shadows) in [(whole, 1), (list(&form, kids), 0)] {
         let d = with_effects(1500, &[[0xe0, 7, 1]], vec![caster, shadow()]);
         assert_eq!((d.shadows.len(), d.drawing.left_out.linked_groups), (shadows, 1 - shadows));

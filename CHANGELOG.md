@@ -53,6 +53,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   checked where its own object places it.
 - Text whose path lost its transform to damage or a limit is straight, with the unsupported-objects warning. The path
   was used without its transform.
+- A list too short for its form type is lost alone, with the damaged warning. In files other than packages of versions
+  16 and later, the objects after it in the same list were lost too.
 
 ### craft-font-catalog: fonts a font manager turns on or off are noticed while an app runs
 

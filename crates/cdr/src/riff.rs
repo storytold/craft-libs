@@ -465,7 +465,8 @@ impl<'a> Index<'a> {
             };
             return Some((read, next, false));
         }
-        Some((Read::Chunk(self.chunk(id, src, body, size)?), next, false))
+        // A list too short for its form type is lost alone, since its size gives the place of the next.
+        Some((self.chunk(id, src, body, size).map_or(Read::Lost, Read::Chunk), next, false))
     }
 
     /// Chunk `id` whose body is `len` bytes at `body` of source `src`; a list's body starts with

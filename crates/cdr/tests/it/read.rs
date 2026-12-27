@@ -1118,6 +1118,27 @@ fn unreadable_records_and_lists_are_damage() {
     assert!(d.warnings.contains(&Warning::Damaged), "guid: {:?}", d.warnings);
 }
 
+/// A list too short for its form type is damage, and the objects after it are read, in a plain file
+/// and in a package.
+#[test]
+fn a_list_too_short_for_its_form_type_is_lost_alone() {
+    for version in [1300, 1500, 1600] {
+        let v = V(version);
+        let rect = |w: f64| synth::object(v, 1, &[(30, v.rect(w, w, 0.0))], None);
+        for len in 0..4 {
+            let objects = vec![rect(10.0), chunk(b"LIST", vec![0; len]), rect(20.0), rect(30.0)];
+            let page = synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", objects)]);
+            let d = read(&synth::file_of(version, vec![page]), Limits::default()).unwrap();
+            let widths: Vec<_> = shapes(&d.pages[0].layers[0].objects)
+                .iter()
+                .map(|s| if let Geometry::Rect { w, .. } = s.geometry { w.round() as i64 } else { 0 })
+                .collect();
+            assert_eq!(widths, [10, 20, 30], "{version} {len}");
+            assert_eq!(d.warnings, [Warning::Damaged], "{version} {len}");
+        }
+    }
+}
+
 /// Pages keep their layers in a `gobj` list, and layers and objects their `loda` (and objects
 /// their transform) in a `lgob` list. The layout with those chunks directly in the page, layer and
 /// object lists reads the same.
@@ -4076,8 +4097,8 @@ fn text_on_a_path_placed_as_a_point_is_straight() {
 fn text_on_a_path_without_its_transform_is_straight() {
     let objects = vec![text_along(1300, 30.0, 0.0), guide_curve(1300, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0])];
     let file = text_drawing_with(1300, vec![synth::link_table(&[[0x40, 1, 2]])], objects);
-    // A page, a layer, an object, its `lgob` list and the `trfl` list in it.
-    for (depth, on_path) in [(5, true), (4, false)] {
+    // A page, its `gobj` list, a layer, an object, its `lgob` list and the `trfl` list in it.
+    for (depth, on_path) in [(6, true), (5, false)] {
         let d = read(&file, Limits { depth, ..Limits::default() }).unwrap();
         assert_eq!(texts(&d)[0].on_path.is_some(), on_path, "{depth}");
         assert_eq!(d.warnings.contains(&Warning::UnsupportedObjects), !on_path, "{depth}: {:?}", d.warnings);
