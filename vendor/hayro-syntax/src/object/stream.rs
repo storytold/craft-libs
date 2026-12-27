@@ -194,6 +194,15 @@ impl<'a> Stream<'a> {
         self.dict.ctx().decode_limits()
     }
 
+    /// Craft patch: the limits of this stream decoded as an image: its document's, raised by the
+    /// length of the stream's own data as stored in the file, before any filter
+    /// ([`DecodeLimits::for_image_data`](crate::DecodeLimits::for_image_data)). JBIG2 globals are a
+    /// stream of their own and do not count. Data without an `endstream` right after its `/Length`
+    /// bytes (whitespace apart) raises nothing: a search for its end can take in later objects.
+    pub fn image_limits(&self) -> crate::DecodeLimits {
+        self.decode_limits().for_image_data(if self.verified_endstream { self.data.len() } else { 0 })
+    }
+
     /// Return the object identifier of the stream.
     pub fn obj_id(&self) -> ObjectIdentifier {
         self.dict.obj_id().unwrap_or_else(|| {
@@ -280,6 +289,8 @@ impl<'a> Stream<'a> {
         let filters_and_params = self.filters_and_params();
         crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
         let count = filters_and_params.filters.len();
+        // Craft patch: only an image of known size is read past the document's own image limits.
+        let limits = if image_params.width > 0 && image_params.height > 0 { self.image_limits() } else { self.decode_limits() };
 
         let mut current: Option<FilterResult<'a>> = None;
 
@@ -295,7 +306,6 @@ impl<'a> Stream<'a> {
                 continue;
             }
             // PdfCraft patch: see `filter::decode_limit`.
-            let limits = self.dict.ctx().decode_limits();
             let limit = crate::filter::decode_limit(image_params, i + 1 == count, limits).min(max);
             // PdfCraft patch: the last filter of an image produces its rows.
             let rows = (i + 1 == count && image_params.height > 0)

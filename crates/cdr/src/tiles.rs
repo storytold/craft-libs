@@ -129,11 +129,15 @@ pub(crate) fn carries_text(g: &Geometry, m: &Matrix) -> bool {
     let (Ok(Some([x0, y0, x1, y1])), Ok(Some(own)), Ok(_)) = (bounds(g, &still), bounds(g, &Matrix::IDENTITY), bounds(g, m)) else {
         return false;
     };
-    // The largest numbers whose sums are the placed coordinates.
     let (x, y) = (own[0].abs().max(own[2].abs()), own[1].abs().max(own[3].abs()));
-    let largest = (a.abs().max(b.abs()) * x).max(c.abs().max(d.abs()) * y);
-    let across = (x1 - x0).hypot(y1 - y0);
-    across.is_finite() && across > largest * 1e-12
+    // An extent as a multiple of the rounding on its own axis, which goes by the larger of the two
+    // numbers whose sum is a placed coordinate there.
+    let long = |extent: f64, by_x: f64, by_y: f64| {
+        let rounding = (by_x.abs() * x).max(by_y.abs() * y) * 1e-12;
+        if extent > 0.0 { extent / rounding } else { 0.0 }
+    };
+    let (w, h) = (x1 - x0, y1 - y0);
+    w.hypot(h).is_finite() && long(w, a, c).hypot(long(h, b, d)) > 1.0
 }
 
 fn measure(g: &Geometry, m: &Matrix) -> Bounds {
@@ -349,6 +353,13 @@ mod tests {
         assert!(!carries_text(&slanted, &Matrix([1.0, 0.0, 0.0, 1.0, f64::INFINITY, 0.0])));
         assert!(!carries_text(&Geometry::Path(Path::default()), &Matrix::IDENTITY));
         assert!(carries_text(&slanted, &Matrix([1.0, 0.0, 0.0, 1.0, 1e20, 1e20])));
+        // The rounding of one axis, here about 504, does not hide the 72 points along the other.
+        let line = |from, to| Geometry::Path(Path { subpaths: vec![SubPath { start: from, segments: vec![Segment::Line(to)], closed: false }] });
+        assert!(carries_text(&line(pt(504_000.0, 0.0), pt(504_000.0, 72.0)), &Matrix([1e9, 0.0, 0.0, 1.0, -5.04e14, 0.0])));
+        assert!(carries_text(&line(pt(0.0, 504_000.0), pt(72.0, 504_000.0)), &Matrix([1.0, 0.0, 0.0, 1e9, 0.0, -5.04e14])));
+        // Two extents of about 396 and 432 that each are less than the rounding, and together more.
+        let nearly_flat = Matrix([1e9, 1e9, -999_999_994.5, -999_999_994.0, 0.0, 0.0]);
+        assert!(carries_text(&line(pt(500_000.0, 500_000.0), pt(500_072.0, 500_072.0)), &nearly_flat));
     }
 
     #[test]
