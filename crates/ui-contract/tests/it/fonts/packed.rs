@@ -143,11 +143,13 @@ impl FontProvider for NoSystemFonts {
     }
 }
 
+type MakeFonts = fn() -> UiFonts<'static>;
+
 /// English stacks with [`SystemFonts::AfterCraft`] that ask no installed font: one that replaces the context's
 /// providers, and one that keeps them, which only a build without the `system_fonts` feature has.
-fn stacks_after_craft() -> Vec<(&'static str, fn() -> UiFonts<'static>)> {
-    let replaces: fn() -> UiFonts<'static> = || fonts("en").system_fonts(SystemFonts::AfterCraft).system_provider(Arc::new(NoSystemFonts));
-    let keeps: fn() -> UiFonts<'static> = || fonts("en").system_fonts(SystemFonts::AfterCraft);
+fn stacks_after_craft() -> Vec<(&'static str, MakeFonts)> {
+    let replaces: MakeFonts = || fonts("en").system_fonts(SystemFonts::AfterCraft).system_provider(Arc::new(NoSystemFonts));
+    let keeps: MakeFonts = || fonts("en").system_fonts(SystemFonts::AfterCraft);
     let mut stacks = vec![("replaces the providers", replaces)];
     if cfg!(not(feature = "system_fonts")) {
         stacks.push(("keeps the providers", keeps));
@@ -211,6 +213,27 @@ fn a_stack_leaves_no_packed_faces_behind() {
         assert!(has_arabic(&mut frames, &fonts("en").packed_faces(&packed()[..1])), "{stack}");
         assert!(!has_arabic(&mut frames, &after_craft()), "{stack}: a stack with them");
     }
+}
+
+/// Without a system font provider of its own, a stack keeps the last one's, whatever packed faces it has.
+#[cfg(not(feature = "system_fonts"))]
+#[trial]
+fn a_stack_without_a_provider_keeps_the_last_ones() {
+    struct SystemArabic;
+    impl FontProvider for SystemArabic {
+        fn font_for(&self, request: &FallbackRequest<'_>) -> Option<FontInsert> {
+            let family = egui::InsertFontFamily { family: request.family.clone(), priority: egui::FontPriority::Lowest };
+            Some(FontInsert::new("system-arabic", FontData::from_static(ARABIC), vec![family]))
+        }
+    }
+
+    let mut frames = Frames::new();
+    let stack = || fonts("en").system_fonts(SystemFonts::AfterCraft);
+    assert!(has_arabic(&mut frames, &stack().system_provider(Arc::new(SystemArabic))), "a stack with a provider");
+    assert!(has_arabic(&mut frames, &stack()), "one without");
+    assert!(has_arabic(&mut frames, &stack().packed_faces(&packed()[2..])), "a packed face without Arabic added");
+    assert!(has_arabic(&mut frames, &stack()), "the packed face removed");
+    assert!(!has_arabic(&mut frames, &fonts("en")), "a stack without system fonts replaces them");
 }
 
 /// A served face that has not been fetched sets no rows, so the packed face after it is unpacked for them.
