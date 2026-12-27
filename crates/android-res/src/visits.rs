@@ -1,8 +1,10 @@
 //! A count of the namespace bindings looked at while writing XML, for its linear-time tests: 8x
 //! the input must cost about 8x the visits, however busy the machine is. The bindings are held in
-//! [`Counted`], which counts each one read. Outside tests the count is nothing.
+//! [`Counted`], which counts each one read. [`CountedName`] counts the comparisons of the
+//! configurations of a resource table the same way. Outside tests the count is nothing.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 #[cfg(test)]
 thread_local! {
@@ -25,6 +27,23 @@ pub(crate) fn count<R>(f: impl FnOnce() -> R) -> (R, usize) {
     let before = VISITS.with(std::cell::Cell::get);
     let out = f();
     (out, VISITS.with(std::cell::Cell::get).saturating_sub(before))
+}
+
+/// A name that counts a visit for each comparison with another one, in whatever collection it is.
+#[derive(Eq)]
+pub(crate) struct CountedName(pub(crate) String);
+
+impl PartialEq for CountedName {
+    fn eq(&self, other: &Self) -> bool {
+        visits(1);
+        self.0 == other.0
+    }
+}
+
+impl Hash for CountedName {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
 }
 
 /// A collection of bindings that counts a visit for each one read. It does not give out the

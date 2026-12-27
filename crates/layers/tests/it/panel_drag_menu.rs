@@ -888,6 +888,131 @@ fn a_rename_draft_for_a_row_that_is_no_longer_listed_ends_without_committing() {
     assert!(!events.iter().any(|event| matches!(event, LayersEvent::Rename { .. })), "the draft commits nothing: {events:?}");
 }
 
+/// With `rename_max_utf16_units`, the name field keeps the first units of a longer text, typed or pasted, and never half a
+/// character. A longer name the layer has already opens whole and leaving the field unchanged renames nothing.
+#[trial]
+fn a_rename_limit_cuts_entered_text_at_whole_characters_and_keeps_a_longer_name() {
+    let old = "o".repeat(300);
+    let renamed = |entered: Option<egui::Event>| -> Vec<String> {
+        let mut tree = FakeLayers::default();
+        let layer = tree.add(None, LayerInfo::new(old.clone(), LayerKind::Pixel), false);
+        let tree = Tracked::new(tree);
+        let seen: Seen = Rc::default();
+        let sink = Rc::clone(&seen);
+        let mut request = Some(LayerRowKey::Layer(layer));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut panel = LayersPanel::new(&tree).rename_max_utf16_units(255);
+            if let Some(row) = request.clone() {
+                panel = panel.start_rename(row);
+            }
+            let out = panel.show(ui);
+            if out.requests_taken {
+                request = None;
+            }
+            sink.borrow_mut().extend(out.events);
+        });
+        fixture.room(PANEL);
+        fixture.settle();
+        if let Some(event) = entered {
+            fixture.frame(vec![event]).settle();
+        }
+        fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+        let seen = seen.borrow();
+        seen.iter()
+            .filter_map(|event| match event {
+                LayersEvent::Rename { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let long = "0123456789".repeat(30);
+    assert_eq!(renamed(Some(egui::Event::Text(long.clone()))), [&long[..255]], "typed text keeps its first 255 units");
+    assert_eq!(renamed(Some(egui::Event::Paste(long.clone()))), [&long[..255]], "pasted text keeps its first 255 units");
+    // The emoji takes two units, and one is left.
+    let edge = format!("{}\u{1F600}b", &long[..254]);
+    assert_eq!(renamed(Some(egui::Event::Paste(edge))), [&long[..254]], "a character that does not fit is left out whole");
+    assert!(renamed(None).is_empty(), "leaving a longer name unchanged does not cut it");
+}
+
+/// With `rename_first_line` the name field keeps the first line of a paste; without it the lines are joined by spaces.
+#[trial]
+fn a_first_line_rename_keeps_the_first_line_of_a_paste() {
+    for (first_line, expected) in [(true, "one"), (false, "one two")] {
+        let mut tree = FakeLayers::default();
+        let layer = tree.add(None, LayerInfo::new("Old".to_owned(), LayerKind::Pixel), false);
+        let tree = Tracked::new(tree);
+        let seen: Seen = Rc::default();
+        let sink = Rc::clone(&seen);
+        let mut request = Some(LayerRowKey::Layer(layer));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut panel = LayersPanel::new(&tree).rename_first_line(first_line);
+            if let Some(row) = request.clone() {
+                panel = panel.start_rename(row);
+            }
+            let out = panel.show(ui);
+            if out.requests_taken {
+                request = None;
+            }
+            sink.borrow_mut().extend(out.events);
+        });
+        fixture.room(PANEL);
+        fixture.settle();
+        fixture.frame(vec![egui::Event::Paste("one\ntwo".to_owned())]).settle();
+        fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+        let seen = seen.borrow();
+        let names: Vec<&str> =
+            seen.iter().filter_map(|event| if let LayersEvent::Rename { text, .. } = event { Some(text.as_str()) } else { None }).collect();
+        assert_eq!(names, [expected], "rename_first_line({first_line})");
+    }
+}
+
+/// With `rename_ignores_down` the Down arrow leaves the name field open on its layer with the typed text, and the list has
+/// its arrows back once the rename ends. Without it Down commits the name and selects the next layer.
+#[trial]
+fn a_rename_can_ignore_the_down_arrow() {
+    let down = craft_keymap::Chord::plain(craft_keymap::Key::Down);
+    let run = |ignores: bool, eye: Option<craft_keymap::Chord>| {
+        let mut tree = FakeLayers::default();
+        let top = tree.add(None, LayerInfo::new("Top", LayerKind::Pixel), false);
+        tree.add(None, LayerInfo::new("Low", LayerKind::Pixel), false);
+        let tree = Tracked::new(tree);
+        let seen: Seen = Rc::default();
+        let sink = Rc::clone(&seen);
+        let mut request = Some(LayerRowKey::Layer(top));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut panel = LayersPanel::new(&tree).rename_ignores_down(ignores);
+            if let Some(key) = eye {
+                panel = panel.visibility_key(key);
+            }
+            if let Some(row) = request.clone() {
+                panel = panel.start_rename(row);
+            }
+            let out = panel.show(ui);
+            if out.requests_taken {
+                request = None;
+            }
+            sink.borrow_mut().extend(out.events);
+        });
+        fixture.room(PANEL).settle();
+        fixture.type_text("New").settle();
+        seen.borrow_mut().clear();
+        fixture.key(egui::Key::ArrowDown, Modifiers::NONE).settle();
+        (fixture, seen)
+    };
+    let renames = |seen: &Seen| seen.borrow().iter().filter(|event| matches!(event, LayersEvent::Rename { text, .. } if text == "New")).count();
+    let (mut fixture, seen) = run(true, None);
+    assert!(seen.borrow().is_empty(), "Down does nothing in the field: {:?}", seen.borrow());
+    fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(renames(&seen), 1, "the field is still open with the typed name");
+    seen.borrow_mut().clear();
+    fixture.key(egui::Key::ArrowDown, Modifiers::NONE).settle();
+    assert!(!seen.borrow().is_empty(), "Down on the list moves the selection");
+    let (_fixture, seen) = run(true, Some(down));
+    assert!(seen.borrow().is_empty(), "Down bound to the eyes does nothing in the field: {:?}", seen.borrow());
+    let (_fixture, seen) = run(false, None);
+    assert_eq!(renames(&seen), 1, "without the option Down commits the name");
+}
+
 /// With `rename_plain_enter` an Enter with Shift alone or Ctrl alone leaves the name field open, so Escape still ends the
 /// rename with the old name. Enter and Alt+Enter rename, as Control+Enter does on macOS, and without the option every one of
 /// them does.

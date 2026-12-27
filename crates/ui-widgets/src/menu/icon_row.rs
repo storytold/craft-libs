@@ -180,7 +180,7 @@ impl Component for MenuIconRow<'_> {
             frame::request_repaint(&ctx);
         }
         // The row's letter names no icon to run: it moves focus to the first icon that can run.
-        if level.take_run(cx.id)
+        if level.take_run(cx.id).is_some()
             && runs
             && let Some(first) = self.icons.iter().position(|icon| icon.enabled)
         {

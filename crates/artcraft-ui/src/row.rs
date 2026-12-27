@@ -11,9 +11,11 @@ use craft_ui::runtime::focus::{FocusRequest, focus_in_run};
 use craft_ui::style::TypeRole;
 use egui::Ui;
 
-use crate::account::{Account, AccountAction, Balance, SignedIn, WebPage, credits_text, one_ending};
+use crate::account::{
+    Account, AccountAction, Balance, SignedIn, WebPage, credits_text, in_own_direction, last_checked_text, one_ending, text_in_own_direction,
+};
 use crate::by_person;
-use crate::notices::{AccountNotices, FocusIn, Kind, Step};
+use crate::notices::{AccountNotices, FocusIn, Kind, NoticePress, Step};
 use crate::words::ArtCraftWords;
 
 /// What an [`AccountRow`] reports.
@@ -56,7 +58,7 @@ impl<'a> AccountRow<'a> {
     /// Shows the row.
     pub fn show(self, ui: &mut Ui) -> AccountRowOutput {
         let AccountRow { app, account, notices } = self;
-        let step = notices.settle(ui, app, account);
+        let step = notices.settle(ui, app, account, None);
         let mut action = None;
         let ctx = ui.ctx().clone();
         let mut credits_focused = false;
@@ -66,11 +68,12 @@ impl<'a> AccountRow<'a> {
                     Stack::new().fill_width().gap(Gap::Stack).id_salt("account").show(ui, |ui, _| {
                         action = action.or(balance_row(ui, signed_in, &step, &mut credits_focused));
                         action = action.or(buy(ui, app, signed_in));
-                        let check = check_website(&Env::of(ui).words::<ArtCraftWords>(), signed_in);
-                        Text::new(check).role(TypeRole::Label).shade(Shade::Muted).show(ui);
+                        let env = Env::of(ui);
+                        let check = check_website(&env.words::<ArtCraftWords>(), signed_in);
+                        text_in_own_direction(&env, check).role(TypeRole::Label).shade(Shade::Muted).show(ui);
                     });
                 }
-                action = action.or(notices.show(ui, app, account, &step, false));
+                action = action.or(notices.show(ui, app, account, &step, false).and_then(NoticePress::account));
             })
         });
         let action = action.filter(|_| by_person(&ctx));
@@ -83,7 +86,7 @@ impl<'a> AccountRow<'a> {
 
 /// Whose account it is, with the credits line of `step` at the end edge. Without the credits the name keeps the height
 /// it has beside them.
-fn balance_row(ui: &mut Ui, signed_in: &SignedIn, step: &Step, focused: &mut bool) -> Option<AccountAction> {
+pub(crate) fn balance_row(ui: &mut Ui, signed_in: &SignedIn, step: &Step, focused: &mut bool) -> Option<AccountAction> {
     let mut action = None;
     let row = Row::new().fill_width().align(RowAlign::SpaceBetween).id_salt("balance");
     let row = if step.credits {
@@ -93,7 +96,7 @@ fn balance_row(ui: &mut Ui, signed_in: &SignedIn, step: &Step, focused: &mut boo
         row.least_height(LeastHeight::Points(refresh.y)).center_line()
     };
     row.show(ui, |ui, _| {
-        Text::new(signed_in.name.as_str().to_owned()).role(TypeRole::BodyStrong).elide(Elide::End).show(ui);
+        text_in_own_direction(&Env::of(ui), signed_in.name.as_str().to_owned()).role(TypeRole::BodyStrong).elide(Elide::End).show(ui);
         action = action.or(credits_line(ui, signed_in, step, (TypeRole::Body, IconButtonShape::Glyph), focused));
     });
     action
@@ -119,7 +122,7 @@ pub(crate) fn credits_line(
     let mut pressed = false;
     let (_, focus) = focus_in_run(&ctx, || {
         Row::new().least_height(LeastHeight::Points(height)).center_line().id_salt("credits").show(ui, |ui, _| {
-            credits(ui, signed_in, look.0);
+            credits(ui, signed_in, look.0, step.out_of_reach());
             let mut refresh = refresh_button(&words, look.1).loading(signed_in.reading());
             if step.focus_lost {
                 refresh = refresh.request_focus(FocusRequest::Take);
@@ -141,21 +144,23 @@ pub(crate) fn page_role(ui: &mut Ui, signed_in: &SignedIn) -> TypeRole {
     let key = ui.scope_id().with("balance fits");
     let fits = fits_one_line(ui, key, |ui| {
         Row::new().show(ui, |ui, _| {
-            credits(ui, signed_in, TypeRole::Display);
+            credits(ui, signed_in, TypeRole::Display, false);
             refresh_button(&words, IconButtonShape::Square).show(ui);
         });
     });
     if fits { TypeRole::Display } else { TypeRole::Heading }
 }
 
-/// The credits of `signed_in`: a balance that is known in `role`, or where its reading stands.
-fn credits(ui: &mut Ui, signed_in: &SignedIn, role: TypeRole) {
+/// The credits of `signed_in`: a balance that is known in `role`, or where its reading stands. With `last` a balance that
+/// is not known gives way to the last one that was read.
+fn credits(ui: &mut Ui, signed_in: &SignedIn, role: TypeRole, last: bool) {
     let env = Env::of(ui);
     let words = env.words::<ArtCraftWords>();
     let line = match signed_in.balance {
         Balance::Known(credits) => Text::new(credits_text(&env, &words, credits)).role(role),
         Balance::Loading => Text::new(words.credits_loading.clone()),
         Balance::Unknown(_) if signed_in.refreshing => Text::new(words.credits_loading.clone()),
+        Balance::Unknown(Some(known)) if last => Text::new(last_checked_text(&env, &words, known)).shade(Shade::Muted),
         Balance::Unknown(_) => Text::new(words.credits_unknown.clone()).shade(Shade::Muted),
     };
     line.show(ui);
@@ -174,9 +179,10 @@ pub(crate) fn check_website(words: &ArtCraftWords, signed_in: &SignedIn) -> Stri
 
 /// Buy Credits on Website, whose tooltip names the account the app uses.
 pub(crate) fn buy(ui: &mut Ui, app: &str, signed_in: &SignedIn) -> Option<AccountAction> {
-    let words = Env::of(ui).words::<ArtCraftWords>();
+    let env = Env::of(ui);
+    let words = env.words::<ArtCraftWords>();
     let name = signed_in.name.short();
-    let tip = one_ending(&words.buy_tip.fill(&[("app", app), ("name", &name)]));
+    let tip = in_own_direction(&env, one_ending(&words.buy_tip.fill(&[("app", app), ("name", &name)])));
     let out = Button::new(words.buy.clone()).tooltip(tip).id_salt("buy").show(ui);
     clicked(&out).then_some(AccountAction::Open(WebPage::BuyCredits))
 }

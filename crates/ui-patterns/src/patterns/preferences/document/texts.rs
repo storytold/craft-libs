@@ -54,6 +54,8 @@ pub(super) struct RowText {
     pub(super) group: Option<usize>,
     /// The row stands in its group's second column.
     second_column: bool,
+    /// The width of a choice's drop-down.
+    choice_width: Option<crate::contract::LeastWidth>,
     shape: Shape,
 }
 
@@ -258,6 +260,7 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
                 key: path,
                 group,
                 second_column: rule.is_some_and(|rule| rule.second_column),
+                choice_width: rule.and_then(|rule| rule.choice_width),
                 shape,
             });
         }
@@ -295,6 +298,10 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
         };
         let spec =
             RowSpec::new(&row.key, &row.label, kind).keywords(&row.keywords).visible(self.row_visible(&row.key)).second_column(row.second_column);
+        let spec = match row.choice_width {
+            Some(width) => spec.choice_width(width),
+            None => spec,
+        };
         let spec = match &row.help {
             Some(help) => spec.help(help),
             None => spec,
