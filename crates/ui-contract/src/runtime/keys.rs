@@ -30,6 +30,10 @@ pub use claims::capture;
 #[doc(hidden)]
 pub use claims::take_claimed;
 #[doc(hidden)]
+pub use claims::take_claimed_press;
+#[doc(hidden)]
+pub use claims::take_claimed_repeat;
+#[doc(hidden)]
 pub use claims::take_first_claimed;
 pub use claims::take_first_claimed_placed;
 #[doc(hidden)]
@@ -63,9 +67,12 @@ pub(crate) use intents::{
     lend, release_on_escape, request_context, route_whole_reset, scope_escape, take_cancel, take_every_escape, take_routed_input, take_window_cancel,
 };
 pub use intents::{with_canvas_window_intents, with_window_intents};
-pub(crate) use nodes::{mark_inert, mark_inert_in, redirect_node, register_disabled, register_expanded, register_keeps_focus, register_node};
+pub(crate) use nodes::{
+    mark_inert, mark_inert_in, redirect_node, register_disabled, register_expanded, register_expands_by_click, register_keeps_focus, register_node,
+};
 pub(crate) use route::{
-    activated_member, begin, focus_in_modal_dialog, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to, take_shortcuts,
+    activated_member, begin, focus_in_modal_dialog, layout_of, member_repeats, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to,
+    take_shortcuts,
 };
 pub use route::{escape_mods, focus_holds, leftover_events, unclaimed_events};
 
@@ -437,6 +444,8 @@ struct Routed {
     set_value: Option<(Option<PartRef>, f64)>,
     /// The node an AccessKit Click named this pass: the component's own (`None`) or a part's.
     access_click: Option<Option<PartRef>>,
+    /// The parts AccessKit's Expand and Collapse click this pass (`SubNode::expands_by_click`).
+    expand_clicks: Vec<PartRef>,
     /// A `Reset` the label step routed: it resets the whole binding, whatever part holds focus.
     whole_reset: bool,
 }
@@ -455,6 +464,8 @@ struct Node {
     expanded: Option<bool>,
     /// A submenu row opens on activation even when already open. Forward the requested direction.
     submenu: bool,
+    /// Expand and Collapse on a part with no focus stop are a click on the part (`nodes::register_expands_by_click`).
+    expands_by_click: bool,
     /// The part of the owner that opens the popup whose state the node reports, when that part has no node of its own:
     /// Expand and Collapse on the node go to the part instead of activating the owner.
     toggle: Option<PartRef>,
@@ -474,7 +485,8 @@ struct AltTrack {
     other_key: bool,
     /// The window lost the focus and has not got it back: an Alt held now went down in another window.
     away: bool,
-    /// The right Alt key is down: text typed with it (AltGr) teaches the layout nothing.
+    /// The right Alt key is down: text typed with it (AltGr) teaches the layout nothing, and on Windows a press with it is a
+    /// Ctrl+Alt press outside typing (`Strip::alt_gr_chord`).
     right: bool,
     /// The pointer buttons held for the Alt rules: the ones egui holds as the pass begins, less the `stale` ones and the
     /// ones the system reports up, then pressed and released by the pass's events, except the events held for the next
@@ -521,7 +533,8 @@ pub(crate) struct Stage {
     last_nodes: HashMap<u64, Node>,
     /// Opt-in real rows declared this pass; taken at the next begin, so unmounted rows cannot accumulate.
     scalar_rows: Vec<scalar::ScalarRow>,
-    activated: IdMap<Id>,
+    /// The member each group root's `Activate` names, and whether only the auto-repeats of a held key activated it.
+    activated: IdMap<(Id, bool)>,
     alt: AltTrack,
     /// The keys down now, as the input hook read them before it withheld any press, each with the press that put it
     /// down: a held chord is matched against that press (`HeldKeys::holds`).
