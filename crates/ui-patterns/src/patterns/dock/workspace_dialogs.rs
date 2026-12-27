@@ -7,7 +7,8 @@ pub(crate) mod stories;
 use super::words::WorkspaceDialogWords;
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Entry, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
-use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id};
+use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
+use crate::dialog::{HeldAnswer, HeldOk, HoldsOk};
 use crate::display::{Shade, Text};
 use crate::form::{Field, Help};
 use crate::patterns::form_dialogs::form::{read_bind, write_bind};
@@ -19,7 +20,6 @@ use crate::patterns::form_dialogs::{
 use crate::pickers::Select;
 use crate::runtime::access::part_key;
 use crate::runtime::env::{Env, Label};
-use crate::runtime::focus::{self, FocusTarget};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::words::CommonWords;
 use crate::sections::GroupBox;
@@ -146,9 +146,10 @@ impl<'a, P: Clone + Eq + Hash> NewWorkspaceDialog<'a, P> {
                 let selecting = select.as_deref().is_some_and(|on| *on);
                 let name = name.select_all(selecting).show(ui);
                 if selecting {
-                    focus::request(ui.ctx(), FocusTarget::Id(name.response.id));
+                    let target = crate::runtime::focus::FocusTarget::Id(name.response.id);
+                    crate::runtime::focus::request(ui.ctx(), target);
                     // A measuring run selects nothing: the real run that follows still has to.
-                    if focus::is_focused(ui.ctx(), name.response.id)
+                    if crate::runtime::focus::is_focused(ui.ctx(), name.response.id)
                         && !crate::runtime::measure::active(ui.ctx())
                         && let Some(on) = select.as_deref_mut()
                     {
