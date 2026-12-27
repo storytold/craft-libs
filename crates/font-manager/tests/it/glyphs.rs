@@ -180,14 +180,34 @@ fn a_double_click_without_a_place_to_insert_only_makes_the_glyph_recent() {
     assert_eq!(*activated, None, "the host is asked to insert nothing");
 }
 
+/// The corner action of the grid's first cell, which the keyboard moves to from the cell `label`.
+fn corner_action(fx: &mut Fixture, label: &str) -> craft_ui::testing::Target {
+    let cell = fx.by_label(label).expect("a cell of the grid");
+    fx.click(&cell).key(Key::Home, Modifiers::NONE).settle();
+    fx.by_label("Show Alternates").expect("the corner action shows with keyboard focus on the cell")
+}
+
+#[trial]
+fn a_double_click_on_the_middle_of_a_cell_with_alternates_inserts_it() {
+    let inserted = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&inserted);
+    let (mut family, mut style, mut settings) = ("Plain".to_owned(), "Regular".to_owned(), GlyphsPanelSettings::default());
+    let mut fx = Fixture::new(move |ui| {
+        let panel = GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings));
+        seen.borrow_mut().extend(panel.can_insert(true).show(ui).activated);
+    });
+    fx.in_room(Room::Window).settle();
+    let cell = fx.by_label(&name(FIRST)).expect("the first cell");
+    // The pointer rests on the cell first, as a hand does: a button that shows under it would take the clicks.
+    fx.frame(vec![Event::PointerMoved(cell.center())]).settle();
+    fx.click(&cell).click(&cell).settle();
+    assert_eq!(*inserted.borrow(), [GlyphCell::Char(FIRST)]);
+}
+
 #[trial]
 fn a_corner_pick_reports_the_cell_and_the_glyph() {
     let (mut fx, seen) = rig();
-    let cell = fx.by_label(&name(FIRST)).expect("the first cell");
-    fx.frame(vec![Event::PointerMoved(cell.center())]);
-    // A tile declares its hover-revealed parts from the last pass's hover.
-    fx.settle();
-    let action = fx.by_label("Show Alternates").expect("the corner action shows while the pointer is over the cell");
+    let action = corner_action(&mut fx, &name('ā'));
     fx.click(&action);
     fx.settle();
     assert!(visible(&fx, 'Ⓑ'), "the corner action opens the popup of alternates");
@@ -380,11 +400,8 @@ fn an_open_menu_does_not_report_a_glyph_id_after_the_source_replaces_the_face() 
 #[trial]
 fn glyphs_panel_alternates() {
     let (mut fx, _seen) = rig();
-    let cell = fx.by_label(&name(FIRST)).expect("the first cell");
-    assert!(fx.by_label("Show Alternates").is_none(), "the corner action stays hidden while the pointer is elsewhere");
-    fx.frame(vec![Event::PointerMoved(cell.center())]);
-    fx.settle();
-    let action = fx.by_label("Show Alternates").expect("the corner action shows while the pointer is over the cell");
+    assert!(fx.by_label("Show Alternates").is_none(), "the corner action stays hidden without keyboard focus");
+    let action = corner_action(&mut fx, &name('ā'));
     fx.click(&action);
     fx.settle();
     for alternate in ['Ⓐ', 'Ⓑ', 'Ⓒ'] {
@@ -679,7 +696,7 @@ fn a_recent_glyphs_menu_and_alternates_name_its_own_font() {
     let named = |target: &craft_ui::testing::Target| fx.tree().name_of(target.node) == Some(label.as_str());
     let cell = fx.by_role(role).into_iter().rfind(named).expect("the grid's cell");
 
-    fx.frame(vec![Event::PointerMoved(cell.center())]).settle();
+    fx.click(&cell).key(Key::Home, Modifiers::NONE).settle();
     let action = fx.by_label("Show Alternates").expect("the corner action");
     fx.click(&action).settle();
     let second = fx.by_label(&name('Ⓑ')).expect("the second alternate");

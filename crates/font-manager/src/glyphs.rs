@@ -827,8 +827,8 @@ fn held_cell(ctx: &Context, shown: &CollectionResponse<usize, TilePartEvent>, he
 /// - A cell is drawn from [`GlyphSource::glyph`] at the zoom size, cached per face and cell. The grid shows
 ///   only the current category; a cell the source returns no image for stays empty.
 /// - A cell the source says has alternates carries a small mark in its lower right corner. Press and hold on it, or
-///   its corner action, opens a popup of them; letting go outside the popup picks nothing. A pick is reported
-///   as [`GlyphsPanelOutput::alternate`].
+///   the corner action it shows with keyboard focus, opens a popup of them; letting go outside the popup picks nothing.
+///   A pick is reported as [`GlyphsPanelOutput::alternate`].
 /// - Where the app cannot insert, the cells still show, Enter and double-click only make a character recent (an
 ///   unencoded glyph does nothing) and the panel says so.
 /// - While the source is not [ready](GlyphSource::ready) the panel shows a spinner and "Loading fonts…" only.
@@ -1146,7 +1146,7 @@ impl<'a> GlyphsPanel<'a> {
                             tile = tile.dimmed();
                         }
                         if info.has_alternates {
-                            tile = tile.action(IconId::new(ALTERNATES_ICON), GlyphsCommand::Alternates);
+                            tile = tile.action(IconId::new(ALTERNATES_ICON), GlyphsCommand::Alternates).keyboard_actions();
                         }
                         tile
                     });

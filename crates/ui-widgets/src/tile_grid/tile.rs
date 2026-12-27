@@ -721,6 +721,10 @@ pub struct Tile<'a> {
     #[style_key]
     #[prop]
     action_place: TileActionPlace,
+    /// The [`action`](Self::action)s show with visible keyboard focus only, not under the pointer or while selected:
+    /// for a tile so small that they would take the clicks meant for it. The pointer needs another way to what they do.
+    #[prop(flag)]
+    keyboard_actions: bool,
     /// The icon face reads in this colour from data in place of the face colour.
     #[prop]
     hue: Option<DataColor>,
@@ -801,6 +805,7 @@ impl<'a> Tile<'a> {
             renaming: false,
             check: None,
             action_place: TileActionPlace::Corner,
+            keyboard_actions: false,
             hue: None,
             aspect: ThumbAspect::SQUARE,
             first: None,
@@ -1432,7 +1437,8 @@ impl Component for Tile<'_> {
         for (at, (mark, rect)) in self.marks.iter().zip(&placed.marks).enumerate() {
             let _ = cx.part(MARK.at(at as u64), *rect).tooltip(mark.tip.clone());
         }
-        if !placed.actions.is_empty() && (cx.hovered() || cx.focus_visible() || cx.resolved.selected == Some(true)) {
+        let revealed = cx.focus_visible() || (!self.keyboard_actions && (cx.hovered() || cx.resolved.selected == Some(true)));
+        if !placed.actions.is_empty() && revealed {
             for (at, rect) in placed.actions.iter().enumerate() {
                 cx.part(ACTION.at(at as u64), *rect).sense(Sense::CLICK | Sense::FOCUS).focusable();
             }
