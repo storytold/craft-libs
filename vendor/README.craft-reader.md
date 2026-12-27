@@ -302,6 +302,21 @@ ported.
   `filter::jpx::tests::a_tile_size_that_cannot_be_read_is_not_measured`,
   `filter::jpx::tests::a_tile_that_ends_past_the_reference_grid_is_refused` and
   `filter::jpx::tests::the_last_codestream_of_a_jp2_file_is_the_one_checked` in hayro-syntax.
+- A JPEG 2000 image is refused before decoding when the decoder would need far more memory than its
+  samples to keep track of its tiles, precincts, code blocks and layers. The estimate
+  (`Bookkeeping`) is read from the marker segments of the main header and of every tile-part header.
+  The most it may be is 16 bytes for each sample of all components, or 64 MiB when that is more.
+  With 32-bit pointers the budget is also at most half of `isize::MAX` bytes.
+  An image with more than 255 components is refused, and so is one whose components, or the
+  channels its palette's component mapping box gives, have more samples than the output limit. Tests:
+  `filter::jpx::tests::an_image_with_far_more_tiles_layers_or_precincts_than_samples_is_refused`,
+  `filter::jpx::tests::a_small_image_of_one_sample_tiles_is_decoded`,
+  `filter::jpx::tests::coding_parameters_are_read_wherever_the_decoder_reads_them`,
+  `filter::jpx::tests::tile_part_coding_counts_at_the_size_of_its_tile`,
+  `filter::jpx::tests::long_quantization_segments_count_for_every_tile`,
+  `filter::jpx::tests::more_components_than_the_decoder_can_count_are_refused`,
+  `filter::jpx::tests::a_truncated_palette_does_not_hide_an_earlier_palette` and
+  `filter::jpx::tests::planes_past_the_output_limit_are_refused` in hayro-syntax.
 
 Paint fixes from the [PdfCraft revision 0b670caf4a090e9d83a7f41a84b4cb2144a2d33e ledger](https://github.com/storytold/pdfcraft/blob/0b670caf4a090e9d83a7f41a84b4cb2144a2d33e/vendor/README.md),
 each marked `PdfCraft patch` in the source: hayro-interpret (46) with its hayro counterpart
