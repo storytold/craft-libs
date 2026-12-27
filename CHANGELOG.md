@@ -4,20 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-raster3d: a ray-traced render of a prepared scene
+### craft-cdr: fonts by script in text of versions 7 to 15
 
-- With the new `ray-trace` feature (`raster3d-ray-trace` in `craft`), `try_ray_trace` renders a `Scene` with rays into
-  the `Target` that `try_render` gives. Shadows of every light come from rays, so `try_shadow_maps` is not needed.
-  `RayTraceOptions` sets the samples per pixel, the size of the lights for soft shadows, how far casters darken ambient
-  light, and the seed. A callback reports progress and can cancel the render.
-- `RenderError` has the new variants `BadRayTraceOption` and `Canceled`, and `Limits` the new field `max_ray_work`.
-- The rasterizer's output is unchanged.
-
-### craft-mesh-ops: a tree over loose triangles
-
-- `Bvh::try_from_triangles` builds a tree without a `Mesh` and returns `GeomError::OutOfMemory` when memory for it cannot
-  be reserved. `Bvh::closest_where` and `Bvh::occluded_where` pass a `WideHit` with a double-precision ray parameter
-  and barycentric weights to the caller for acceptance, and let the caller count or stop the search.
+- In text of versions 7 to 15, Hebrew and Arabic letters take the font, size, weight and italic that the paragraph's style
+  names for right-to-left text, and Chinese, Japanese and Korean ones those it names for East Asian text. They took the
+  Latin ones, without a warning. What is set on the characters themselves applies as before. A letter stored as one byte
+  keeps the Latin font when the other font is of another character set.
+- New `synth::stlt_scripts` writes a test drawing's style table with a font for each script.
 
 ### craft-image-codecs: a PNG is written when no worker thread can start
 
@@ -38,6 +31,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A linked group that holds a bitmap with a curved crop is placed by where the curve crosses the bitmap's sides and turns
   back. Narrow parts of the crop between 16 even samples were missed.
 - The outline around a whole bitmap, which crops nothing, no longer takes points from `Limits::coordinates`.
+
+### craft-raster3d: a ray-traced render of a prepared scene
+
+- With the new `ray-trace` feature (`raster3d-ray-trace` in `craft`), `try_ray_trace` renders a `Scene` with rays into
+  the `Target` that `try_render` gives. Shadows of every light come from rays, so `try_shadow_maps` is not needed.
+  `RayTraceOptions` sets the samples per pixel, the size of the lights for soft shadows, how far casters darken ambient
+  light, and the seed. A callback reports progress and can cancel the render.
+- `RenderError` has the new variants `BadRayTraceOption` and `Canceled`, and `Limits` the new field `max_ray_work`.
+- The rasterizer's output is unchanged.
+
+### craft-mesh-ops: a tree over loose triangles
+
+- `Bvh::try_from_triangles` builds a tree without a `Mesh` and returns `GeomError::OutOfMemory` when memory for it cannot
+  be reserved. `Bvh::closest_where` and `Bvh::occluded_where` pass a `WideHit` with a double-precision ray parameter
+  and barycentric weights to the caller for acceptance, and let the caller count or stop the search.
 
 ### craft-cdr: opt-in reading of drop shadows
 
