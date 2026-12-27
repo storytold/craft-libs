@@ -432,8 +432,8 @@ pub struct RawDevelopWorkspace {
     selected: Selection<usize>,
     /// The other filmstrip raws' settings, which an edit changes on the selected ones; the current raw's slot is unused.
     items: Arc<Vec<Option<RawDevelopSettings>>>,
-    /// How many raws were selected when the count was last announced.
-    announced: usize,
+    /// How many raws were selected, and how many there were, when the counts were last announced.
+    announced: (usize, usize),
     /// The settings the workspace opened with, which Reset to Open gives it without a filmstrip.
     opened: RawDevelopSettings,
     /// The defaults Reset to Default gives it without a filmstrip.
@@ -509,7 +509,7 @@ impl RawDevelopWorkspace {
             history: EditHistory::new(&Develop { settings: open.settings.clone(), items: items.clone() }),
             selected: Selection::single(open.current),
             items,
-            announced: 1,
+            announced: (1, open.filmstrip.len()),
             opened: open.settings.clone(),
             defaults: open.defaults,
             picking: None,
@@ -810,9 +810,10 @@ impl RawDevelopWorkspace {
 
     /// Gives the other raws the settings a history step holds, reporting each that changed.
     fn restore_items(&mut self, mut items: Arc<Vec<Option<RawDevelopSettings>>>) -> Vec<RawDevelopEvent> {
-        // A step from before a raw joined the filmstrip (`push_item`) holds nothing for it: that raw keeps its settings.
-        if let Some(joined) = self.items.get(items.len()..).filter(|joined| !joined.is_empty()) {
-            Arc::make_mut(&mut items).extend_from_slice(joined);
+        // A step from before a raw joined the filmstrip (`push_item`) holds nothing for it: that raw had the settings it
+        // came with then.
+        if let Some(joined) = self.filmstrip.get(items.len()..).filter(|joined| !joined.is_empty()) {
+            Arc::make_mut(&mut items).extend(joined.iter().map(|item| item.settings.clone()));
         }
         let changed: Vec<usize> =
             (0..items.len().max(self.items.len())).filter(|index| *index != self.current && items.get(*index) != self.items.get(*index)).collect();
@@ -837,13 +838,14 @@ impl RawDevelopWorkspace {
         }
     }
 
-    /// Announces how many raws are selected when that changed.
+    /// Announces how many raws are selected, of how many, when either changed.
     fn announce_selection(&mut self, ctx: &Context, words: &RawDevelopWords) {
         let selected = self.selected().len();
-        if selected == self.announced || self.filmstrip.len() < 2 {
+        let counts = (selected, self.filmstrip.len());
+        if counts == self.announced || self.filmstrip.len() < 2 {
             return;
         }
-        self.announced = selected;
+        self.announced = counts;
         let env = Env::of_root(ctx);
         let format = env.format();
         let text = words

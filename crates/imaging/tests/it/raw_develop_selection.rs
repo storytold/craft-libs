@@ -255,12 +255,14 @@ fn an_edit_with_several_selected_changes_each_and_one_undo_restores_each() {
 }
 
 #[trial]
-fn a_raw_that_joins_later_keeps_its_settings_through_undo() {
+fn a_raw_that_joins_later_steps_through_undo_with_the_others() {
     let mut harness = Harness::new(open());
     harness.set("exposure", json!(1.0)).expect("exposure");
     let late = RawFilmItem::new("IMG_0005.CR3").settings(settings(0.7, 5.0)).demosaic(Demosaic::Ahd);
     harness.with(|hosted| hosted.workspace_mut().push_item(late, NameInput::new("IMG_0005.CR3")));
     harness.fixture.idle(4);
+    let announced = craft_ui::runtime::frame::take_output(harness.fixture.ctx()).announcements;
+    assert!(announced.iter().any(|text| text.contains("1 of 5 selected")), "the new count is announced: {announced:?}");
     assert!(harness.shows("IMG_0001.CR3 (1 of 5)"), "the title counts it, the raw shown stays");
     assert_eq!(harness.selected(), vec![0], "it is not selected");
 
@@ -272,6 +274,13 @@ fn a_raw_that_joins_later_keeps_its_settings_through_undo() {
         assert_eq!(held(&harness), Some(settings(0.7, 5.0)), "and leaves its settings alone");
         assert!(reported(&harness.events(), 4).is_none());
     }
+
+    harness.fixture.key(Key::A, Modifiers::COMMAND).idle(4);
+    harness.set("exposure", json!(2.0)).expect("exposure");
+    assert_eq!(held(&harness).map(|s| s.exposure), Some(2.0), "selected, it takes the edit");
+    harness.focus_canvas();
+    harness.fixture.key(Key::Z, Modifiers::COMMAND).idle(4);
+    assert_eq!(held(&harness), Some(settings(0.7, 5.0)), "and undo gives it back what it came with");
 }
 
 #[trial]
