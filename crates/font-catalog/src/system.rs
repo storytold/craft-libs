@@ -18,6 +18,7 @@ mod imp {
 
     use fontique::{Collection, CollectionOptions, GenericFamily, SourceKind};
 
+    use crate::env::is_store_working_folder;
     use crate::{FontEnv, font_store_dir};
 
     struct Shared {
@@ -26,6 +27,10 @@ mod imp {
         /// The font files listed when `collection` was built.
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         files: Vec<PathBuf>,
+        /// What [`loaded_files`] gave right before `collection` was built. A font loaded meanwhile is then in the
+        /// collection and not in here, so the next change check sees it as new instead of missing it.
+        #[cfg(target_os = "macos")]
+        loaded: Vec<PathBuf>,
     }
 
     static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
@@ -70,7 +75,8 @@ mod imp {
     /// The regular files under the font store `dir` that fontique may import, in the order
     /// fontique walks a folder: at most [`MAX_STORE_FILES`] of the first [`MAX_STORE_ENTRIES`]
     /// entries, no deeper than [`MAX_STORE_DEPTH`], without collections of more than
-    /// [`MAX_COLLECTION_FACES`] faces and without pipes, devices or other special files. Links
+    /// [`MAX_COLLECTION_FACES`] faces, without the store's working folders
+    /// ([`is_store_working_folder`]) and without pipes, devices or other special files. Links
     /// are followed, as fontique and the catalog's scan follow them; a folder reached again
     /// through a link is walked once.
     fn store_files(dir: &Path) -> Vec<PathBuf> {
@@ -95,6 +101,9 @@ mod imp {
                 self.entries += 1;
                 if self.entries > MAX_STORE_ENTRIES || self.files.len() >= MAX_STORE_FILES {
                     return;
+                }
+                if depth == 0 && is_store_working_folder(&entry.file_name()) {
+                    continue;
                 }
                 let path = entry.path();
                 let Ok(meta) = std::fs::metadata(&path) else { continue };
@@ -125,6 +134,8 @@ mod imp {
         let shared = match &mut *guard {
             Some(shared) if !refresh => shared,
             slot => {
+                #[cfg(target_os = "macos")]
+                let loaded = loaded_files();
                 let (collection, _store_files) =
                     build().unwrap_or_else(|| (Collection::new(CollectionOptions { shared: false, system_fonts: false }), Vec::new()));
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -136,6 +147,8 @@ mod imp {
                     collection,
                     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                     files,
+                    #[cfg(target_os = "macos")]
+                    loaded,
                 })
             }
         };
@@ -154,19 +167,39 @@ mod imp {
         with(true, |_| ());
     }
 
-    pub fn font_files(refresh: bool) -> Vec<PathBuf> {
-        let mut files = service_files(refresh);
+    pub fn list_fonts(refresh: bool) -> super::Listed {
+        // Both from one build of the collection, which can be older than this call.
+        #[cfg(target_os = "macos")]
+        let (mut files, loaded) = with(refresh, |s| (family_files(&mut s.collection), s.loaded.clone()));
         // Fonts a font service loads with GDI from its own folders, which DirectWrite's collection
-        // doesn't always hold. Read after the shared collection's lock is released.
+        // doesn't always hold. Read before DirectWrite so a change between the two reads is seen next time.
         #[cfg(windows)]
-        files.extend(craft_font_os_windows::gdi_font_files(refresh));
+        let loaded = craft_font_os_windows::gdi_font_files(refresh);
+        #[cfg(not(target_os = "macos"))]
+        let mut files = service_files(refresh);
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let loaded = Vec::new();
+        #[cfg(windows)]
+        files.extend(loaded.iter().cloned());
+        files.sort();
+        files.dedup();
+        super::Listed { files, loaded }
+    }
+
+    pub fn loaded_files() -> Vec<PathBuf> {
+        #[cfg(target_os = "macos")]
+        let mut files = craft_appkit::fonts::available_font_files();
+        #[cfg(windows)]
+        let mut files = craft_font_os_windows::gdi_font_files(false);
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let mut files = Vec::new();
         files.sort();
         files.dedup();
         files
     }
 
     /// The files of the shared collection's fonts.
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "macos")))]
     fn service_files(refresh: bool) -> Vec<PathBuf> {
         with(refresh, |s| family_files(&mut s.collection))
     }
@@ -245,6 +278,11 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[cfg(any(windows, target_os = "linux", target_os = "freebsd"))]
+        fn font_files(refresh: bool) -> Vec<PathBuf> {
+            list_fonts(refresh).files
+        }
 
         /// DirectWrite lists the installed fonts, by their files' full paths.
         #[cfg(windows)]
@@ -420,6 +458,38 @@ mod imp {
             assert!(families.iter().any(|f| f == "GdiCat"), "GdiCat not in {} families", families.len());
         }
 
+        /// A font loaded and unloaded by a program that tells the windows, without an entry in the registry, is in the
+        /// catalog as long as it is loaded. The watch looks only when it hears something.
+        #[cfg(windows)]
+        #[test]
+        fn a_watch_hears_a_font_loaded_without_a_registry_entry() {
+            use std::sync::{Arc, mpsc};
+            use std::time::Duration;
+            let dir = std::env::temp_dir().join(format!("craft-font-catalog-gdi-watch-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("29459");
+            std::fs::write(&file, test_font("GdiWat")).unwrap();
+            let catalog = Arc::new(crate::Catalog::new(crate::FontEnv::from_process()).with_font_service(true));
+            catalog.rescan();
+            let (tx, changes) = mpsc::channel();
+            let _watch = catalog.watch(Duration::from_secs(60 * 60), move |_| {
+                let _ = tx.send(());
+            });
+            let wait_until = |listed: bool| {
+                while catalog.family("GdiWat").is_some() != listed {
+                    changes.recv_timeout(Duration::from_secs(60)).unwrap();
+                }
+            };
+            let font = craft_font_os_windows::PrivateFont::load(&file).unwrap();
+            craft_font_os_windows::broadcast_font_change();
+            wait_until(true);
+            drop(font);
+            craft_font_os_windows::broadcast_font_change();
+            wait_until(false);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
         #[test]
         fn store_files_leave_out_large_collections_and_deep_folders_and_follow_links() {
             let dir = std::env::temp_dir().join(format!("craft-font-catalog-store-files-{}", std::process::id()));
@@ -458,6 +528,20 @@ mod imp {
             let _ = std::fs::remove_dir_all(dir.with_extension("elsewhere"));
         }
 
+        /// The font service gets no font of a removal backup or an unfinished install.
+        #[test]
+        fn store_files_leave_out_the_stores_working_folders() {
+            let dir = std::env::temp_dir().join(format!("craft-font-catalog-working-folders-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let installed = dir.join("source/family/Face.ttf");
+            for file in [&installed, &dir.join(".removing/1-0/Removed.ttf"), &dir.join(".staging/1-1/removal/Removed.ttf")] {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, b"\0\x01\0\0 a font").unwrap();
+            }
+            assert_eq!(store_files(&dir), [installed]);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
         #[test]
         fn store_fonts_join_their_family_once() {
             use write_fonts::FontBuilder;
@@ -494,7 +578,11 @@ mod imp {
 mod imp {
     use std::path::PathBuf;
 
-    pub fn font_files(_refresh: bool) -> Vec<PathBuf> {
+    pub fn list_fonts(_refresh: bool) -> super::Listed {
+        super::Listed::default()
+    }
+
+    pub fn loaded_files() -> Vec<PathBuf> {
         Vec::new()
     }
 
@@ -525,9 +613,25 @@ pub fn refresh() {
     imp::refresh();
 }
 
+/// What the platform's font service lists ([`list_fonts`]), both lists sorted and without repeats.
+#[derive(Default)]
+pub(crate) struct Listed {
+    /// Every font file it knows.
+    pub(crate) files: Vec<std::path::PathBuf>,
+    /// What [`loaded_files`] gave when the service was asked for `files`.
+    pub(crate) loaded: Vec<std::path::PathBuf>,
+}
+
 /// The font files the platform's font service lists, enumerating again first with `refresh`.
-pub(crate) fn font_files(refresh: bool) -> Vec<std::path::PathBuf> {
-    imp::font_files(refresh)
+pub(crate) fn list_fonts(refresh: bool) -> Listed {
+    imp::list_fonts(refresh)
+}
+
+/// The files of the fonts the system has available now, from CoreText on macOS and GDI on Windows, the fonts a program
+/// loaded for the session without installing them included. Unlike [`list_fonts`] it builds no collection. Empty on
+/// other systems, where fontconfig finds every font in a folder, and without the `system` feature.
+pub(crate) fn loaded_files() -> Vec<std::path::PathBuf> {
+    imp::loaded_files()
 }
 
 /// The families the platform's font service lists for `generic`, most preferred first; none

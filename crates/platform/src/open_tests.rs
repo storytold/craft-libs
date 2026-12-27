@@ -237,6 +237,86 @@ fn a_launcher_that_refuses_is_reported_with_its_message() {
     });
 }
 
+/// When the system has no thread to give, the launch is an error and the launcher is not started, whichever of the two
+/// threads is the one that can't start. The one already started ends.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_launch_without_its_threads_is_an_error_and_starts_nothing() {
+    use crate::open::run_launcher_on;
+    use std::cell::Cell;
+    use std::process::Command;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    let temp = crate::temp::TempDir::new("craft-launch-threads-").unwrap();
+    for can_start in [0, 1] {
+        let (ended_tx, ended) = channel::<()>();
+        let left = Cell::new(can_start);
+        let start = |work: Box<dyn FnOnce() + Send>| {
+            if left.get() == 0 {
+                return Err(std::io::Error::other("no thread left"));
+            }
+            left.set(left.get() - 1);
+            let ended = ended_tx.clone();
+            std::thread::Builder::new()
+                .spawn(move || {
+                    work();
+                    let _ = ended.send(());
+                })
+                .map(drop)
+        };
+        // The launcher doesn't exist, so an attempt to start it would be reported as that instead.
+        let error = run_launcher_on(Command::new(temp.path().join("no-such-launcher")), Duration::from_secs(60), start).unwrap_err();
+        assert!(error.to_string().contains("no thread left"), "{can_start} started: {error}");
+        for _ in 0..can_start {
+            ended.recv_timeout(Duration::from_secs(20)).expect("the started thread ends");
+        }
+    }
+}
+
+/// A launcher still running after the wait counts as started: the call returns while it runs, and it is reaped once it
+/// ends. `kill -0` finds a process that runs, or that has ended and was not waited for, and doesn't find one that was.
+#[cfg(unix)]
+#[test]
+fn a_launcher_that_outlasts_the_wait_is_a_success_and_is_reaped() {
+    use crate::open::run_launcher_on;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc::channel;
+    use std::sync::{Arc, Barrier};
+    use std::time::Duration;
+
+    let (reader, writer) = std::io::pipe().unwrap();
+    let mut reader = BufReader::new(reader);
+    let found = |pid: &str| Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success();
+    // The threads wait until the test sees the launcher running.
+    let release = Arc::new(Barrier::new(3));
+    let mut launcher = Command::new("sh");
+    launcher.args(["-c", "echo $$; exec cat"]).stdin(Stdio::piped()).stdout(writer);
+    let (ended_tx, ended) = channel::<()>();
+    let start = |work: Box<dyn FnOnce() + Send>| {
+        let (ended, release) = (ended_tx.clone(), Arc::clone(&release));
+        std::thread::Builder::new()
+            .spawn(move || {
+                release.wait();
+                work();
+                let _ = ended.send(());
+            })
+            .map(drop)
+    };
+    run_launcher_on(launcher, Duration::ZERO, start).unwrap();
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let pid = line.trim();
+    assert!(!pid.is_empty(), "the launcher never ran");
+    assert!(found(pid), "the call returned only once the launcher had ended");
+    release.wait();
+    for _ in 0..2 {
+        ended.recv_timeout(Duration::from_secs(20)).expect("both threads end with the launcher");
+    }
+    assert!(!found(pid), "the launcher was left as a zombie process");
+}
+
 /// A launcher's standard error is read to its end but kept only from its start: a short refusal comes through whole,
 /// and a log far longer than the kept part is cut down.
 #[cfg(not(target_arch = "wasm32"))]

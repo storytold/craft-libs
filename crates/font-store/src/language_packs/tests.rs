@@ -586,6 +586,35 @@ fn recovery_cleanup_locks_all_windows_ancestors_until_removal_finishes() {
     std::fs::remove_dir_all(store.dir()).unwrap();
 }
 
+/// Windows finds a folder whose name ends with a dot only by a path that starts with `\\?\`, as
+/// it does a network share by the path a handle gives.
+#[cfg(windows)]
+#[test]
+fn a_pack_is_removed_from_a_store_that_needs_its_whole_path() {
+    let (first, server, pin, _) = setup("remove-whole-path");
+    let parent = std::fs::canonicalize(first.dir()).unwrap();
+    let dir = parent.join("store.");
+    std::fs::create_dir(&dir).unwrap();
+    assert!(!parent.join("store").exists(), "the dot is part of the name");
+    let store = FontStore::new(dir, Caller::User).with_client(server.client());
+    store.enable_network().unwrap();
+    let index = store.fetch_pack_index_from(&IndexSource::Pinned(pin), &Cancel::new()).unwrap();
+    store.install_pack_from(false, &index, index.pack("nl").unwrap(), &Cancel::new(), &mut |_| {}).unwrap();
+
+    // A removal that can't be recorded puts the pack back.
+    let injected = InjectFailure::new(IoFailure::RecordWrite);
+    let failed = store.remove_language_pack("nl");
+    drop(injected);
+    assert!(failed.unwrap_err().to_string().contains("injected RecordWrite failure"));
+    assert!(store.language_packs_dir().join("nl/spelling.dic").is_file());
+
+    store.remove_language_pack("nl").unwrap();
+    assert!(store.installed_language_packs().is_empty());
+    assert!(!store.language_packs_dir().join("nl").exists());
+    assert_eq!(std::fs::read_dir(store.language_packs_dir().join(".removing")).unwrap().count(), 0);
+    std::fs::remove_dir_all(&parent).unwrap();
+}
+
 /// A malformed optional receipt must not discard valid receipts or installed-pack metadata.
 #[test]
 fn one_bad_receipt_preserves_valid_metadata_and_cleanup() {
@@ -650,6 +679,48 @@ fn network_off_pins_and_checksums_are_enforced() {
     }
     store.disable_network().unwrap();
     assert!(matches!(store.install_pack_from(false, &index, &nl, &Cancel::new(), &mut |_| {}), Err(Error::NetworkOff)));
+
+    store.enable_network().unwrap();
+    let commits = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&commits);
+    let cancel = Cancel::with_commit_notification(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    assert!(store.install_pack_from(false, &index, &bad_sha, &cancel, &mut |_| {}).is_err());
+    assert_eq!(commits.load(Ordering::SeqCst), 0);
+    store.install_pack_from(false, &index, &nl, &cancel, &mut |_| assert!(cancel.can_cancel())).unwrap();
+    assert_eq!(commits.load(Ordering::SeqCst), 1);
+    assert!(!cancel.can_cancel());
+}
+
+#[test]
+fn canceling_a_pack_install_stops_waiting_for_the_store_lock() {
+    const HANG: Duration = Duration::from_secs(10);
+
+    let (mut store, _server, pin, _) = setup("cancel-lock");
+    let index = store.fetch_pack_index_from(&IndexSource::Pinned(pin), &Cancel::new()).unwrap();
+    let dir = store.dir().to_path_buf();
+    let lock = store.lock().unwrap();
+    let cancel = Cancel::new();
+    let flag = cancel.clone();
+    let (contended, waiting) = std::sync::mpsc::channel();
+    let (done, finished) = std::sync::mpsc::channel();
+    store.lock_contended = Some(contended);
+    let installer = std::thread::spawn(move || {
+        let result = store.install_pack_from(false, &index, index.pack("nl").unwrap(), &flag, &mut |_| {});
+        done.send(result).unwrap();
+    });
+
+    let reached_lock = waiting.recv_timeout(HANG);
+    cancel.cancel();
+    let result = finished.recv_timeout(HANG);
+    drop(lock);
+    let result = result.expect("the installer stopped while the lock was held");
+    installer.join().unwrap();
+    reached_lock.expect("the installer reached the held lock");
+    assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+    assert!(!dir.join(LANGUAGE_PACKS).join("nl").exists());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

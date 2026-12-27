@@ -111,7 +111,11 @@ pub struct Wheel {
     pub touch_pan: Vec2,
     /// The number of fingers of a touch; 0 without a touch. Summed shares keep the larger count.
     pub touch_fingers: u8,
-    /// The running gesture's scroll gathered so far, this share included, in its owner's points.
+    /// The middle of a touch's fingers, after `touch_pan`: a twist turns about this point. `None` without a touch. In
+    /// the same space as `at`.
+    pub touch_center: Option<Pos2>,
+    /// The running gesture's scroll gathered so far, this share included, in its owner's points. The zero-scroll `End`
+    /// share the service hands a value control when its gesture closes carries the closed gesture's total.
     pub gathered: Vec2,
     /// Whether the owner marked the running gesture moved (`Pointer::mark_wheel_moved`).
     pub moved: bool,
@@ -283,6 +287,7 @@ impl Wheel {
             touch_rotation: 0.0,
             touch_pan: Vec2::ZERO,
             touch_fingers: 0,
+            touch_center: None,
             gathered: Vec2::ZERO,
             moved: false,
             held: mods,
@@ -298,6 +303,13 @@ impl Wheel {
     #[must_use]
     pub const fn touch_fingers(mut self, n: u8) -> Self {
         self.touch_fingers = n;
+        self
+    }
+
+    /// The same gesture with the middle of its touch fingers at `center` (`Wheel::touch_center`).
+    #[must_use]
+    pub const fn touch_center(mut self, center: Option<Pos2>) -> Self {
+        self.touch_center = center;
         self
     }
 
@@ -467,8 +479,17 @@ pub struct WheelTaker<O> {
     /// A value control (a slider, a field, a closed select), in any wheel scope: when a gesture it owns ends by the
     /// gap or a press, the wheel service hands it one zero-scroll share with `WheelPhase::End`.
     pub value: bool,
+    /// A modifier-gated taker: with `Some`, it takes only the wheel shares whose modifiers are exactly these; every
+    /// other share goes on to the next taker as if this one were absent.
+    pub mods: Option<Mods>,
+    /// The wheel shares `mods` gates (`Sense::WHEEL_Y`, `Sense::WHEEL_ZOOM`, ...); empty gates every share the taker
+    /// senses. A share outside it is taken as if no gate were set.
+    pub gated_shares: Sense,
     /// It takes the wheel only while its press is captured (`WheelFocus::captured`), never by position.
     pub held_only: bool,
+    /// It lies over what registered before it on its layer (a dock over a canvas): inside its rect those takers get no
+    /// wheel by position, whatever their size and also where nothing over it takes the share. It takes no axis for that.
+    pub covers: bool,
 }
 
 /// The vertical wheel a sideways zone (`WheelTaker::sideways`) takes ahead of the scroll regions inside it.
@@ -548,7 +569,10 @@ impl<O> WheelTaker<O> {
             field: false,
             field_area: None,
             value: false,
+            mods: None,
+            gated_shares: Sense::empty(),
             held_only: false,
+            covers: false,
         }
     }
 
@@ -612,6 +636,59 @@ impl<O> WheelTaker<O> {
     pub const fn field_area(mut self, area: Option<Rect>) -> Self {
         self.field_area = area;
         self
+    }
+
+    /// Whether it covers the takers registered before it (`WheelTaker::covers`).
+    #[must_use]
+    pub const fn covers(mut self, covers: bool) -> Self {
+        self.covers = covers;
+        self
+    }
+
+    /// Gates the taker on modifiers (`WheelTaker::mods`): it takes only the wheel shares whose modifiers are exactly
+    /// `mods` ([`for_mods`](Self::for_mods) says how Shift counts).
+    #[must_use]
+    pub fn only_with(mut self, mods: Mods) -> Self {
+        self.mods = Some(mods);
+        self.gated_shares = Sense::empty();
+        self
+    }
+
+    /// Gates only the `shares` of the taker on modifiers: those shares are taken only with exactly `mods` held, every
+    /// other share it senses as before (L-95; the piano roll's zoom share with Alt beside its plain vertical scroll).
+    /// Empty `shares` gate the whole taker, as [`only_with`](Self::only_with).
+    #[must_use]
+    pub fn only_with_on(mut self, mods: Mods, shares: Sense) -> Self {
+        self.mods = Some(mods);
+        self.gated_shares = shares;
+        self
+    }
+
+    /// The taker as the split sees it for a wheel turned with `held`: unchanged without a gate; `None` when its gate
+    /// covers every share and `held` is not its modifiers, so the wheel goes on as if it were absent; without the gated
+    /// axes when only some shares are gated and `held` is not its modifiers (`None` when no axis is left). A taker
+    /// gated as a whole whose modifiers are held opens without focus or arming: holding them is the user's choice of
+    /// it, as focus is a value control's. The modifiers match exactly, except that Shift, unless the gate names it,
+    /// stays the taker's own modifier (a row's Alt+Shift turn applies to every row), as Shift stays a value control's.
+    pub fn for_mods(self, held: Mods) -> Option<Self> {
+        let Some(gate) = self.mods else { return Some(self) };
+        let held = if gate.shift { held } else { Mods { shift: false, ..held } };
+        let whole = self.gated_shares.is_empty();
+        if held == gate {
+            return Some(if whole { self.gated(false) } else { self });
+        }
+        if whole {
+            return None;
+        }
+        let shares = self.gated_shares;
+        let all = shares.contains(Sense::WHEEL);
+        let horizontal = self.horizontal && !(all || shares.contains(Sense::WHEEL_X));
+        let vertical = self.vertical && !(all || shares.intersects(Sense::WHEEL_Y | Sense::WHEEL_Y_FOCUSED));
+        let zoom = self.zoom && !(all || shares.contains(Sense::WHEEL_ZOOM));
+        let zooms_view = self.zooms_view && !shares.contains(Sense::WHEEL_ZOOMS_VIEW);
+        let sideways = self.sideways.filter(|_| !shares.intersects(Sense::WHEEL_SIDEWAYS | Sense::WHEEL_SIDEWAYS_CMD));
+        let open = horizontal || vertical || zoom || zooms_view || sideways.is_some();
+        open.then(|| self.horizontal(horizontal).vertical(vertical).zoom(zoom).zooms_view(zooms_view).sideways(sideways))
     }
 
     /// Whether it is a value control (`WheelTaker::value`).
@@ -772,6 +849,7 @@ const fn scroll_only(wheel: Wheel) -> Wheel {
         touch_rotation: 0.0,
         touch_pan: Vec2::ZERO,
         touch_fingers: 0,
+        touch_center: None,
         zooms: false,
         ..wheel
     }
@@ -878,6 +956,17 @@ pub fn split<O: Copy + PartialEq>(
     shares
 }
 
+/// The takers under the pointer `at`, the last registered first. What a covering taker ([`WheelTaker::covers`]) lies over
+/// is out of its reach, but for `running`, the owner of a gesture that began beside the cover and goes on.
+pub fn under_pointer<O: Copy + PartialEq>(takers: &[WheelTaker<O>], at: Pos2, running: Option<O>) -> Vec<&WheelTaker<O>> {
+    let mut under: Vec<&WheelTaker<O>> = takers.iter().rev().filter(|taker| taker.rect.contains(at)).collect();
+    if let Some(cover) = under.iter().position(|taker| taker.covers) {
+        let covered = under.split_off(cover + 1);
+        under.extend(covered.into_iter().filter(|taker| running == Some(taker.owner)));
+    }
+    under
+}
+
 /// The split of the scroll and zoom shares. `latch` is `None` for a new gesture, which splits by position, and the
 /// running gesture's owner otherwise.
 fn split_at<O: Copy + PartialEq>(
@@ -889,7 +978,7 @@ fn split_at<O: Copy + PartialEq>(
     latch: Option<Option<O>>,
 ) -> Vec<(O, Wheel)> {
     // Takers register outer first, so among equal areas the later one is the deeper (or the upper) and goes first.
-    let mut under: Vec<&WheelTaker<O>> = takers.iter().rev().filter(|taker| taker.rect.contains(at)).collect();
+    let mut under = under_pointer(takers, at, latch.flatten());
     under.sort_by(|a, b| a.rect.area().total_cmp(&b.rect.area()));
     // Read intent without changing anyone's input: a running panel gesture can cross a
     // directional control without that control becoming an eligible recipient.
@@ -995,6 +1084,7 @@ fn split_at<O: Copy + PartialEq>(
                 share.touch_rotation += part.touch_rotation;
                 share.touch_pan += part.touch_pan;
                 share.touch_fingers = share.touch_fingers.max(part.touch_fingers);
+                share.touch_center = share.touch_center.or(part.touch_center);
                 share.zooms |= part.zooms;
             }
             None => shares.push((owner, part)),
@@ -1045,6 +1135,32 @@ mod tests {
         assert_eq!(combined.len(), 1);
         assert!(combined[0].1.pinch_zoom);
         assert_eq!(combined[0].1.scroll, mixed.scroll);
+    }
+
+    /// photocraft#32065: a dock over a canvas keeps the wheel from it, from a smaller canvas too, while what shows in
+    /// the dock scrolls and a gesture the canvas began goes on.
+    #[test]
+    fn a_covering_taker_keeps_the_wheel_from_what_lies_under_it() {
+        let canvas = WheelTaker::new(1u8, rect(100.0)).horizontal(true).vertical(true).zoom(true);
+        let dock = WheelTaker::new(2u8, rect(200.0)).covers(true);
+        let list = WheelTaker::new(3u8, rect(50.0)).vertical(true).scrolls(true);
+        let takers = [canvas, dock, list];
+        let owners = |at: Pos2, gesture: &mut WheelGesture<u8>| -> Vec<u8> {
+            let turn = wheel(0.0, 3.0).zoom(1.25);
+            split(&takers, at, turn, WheelFocus::new(None), None, gesture, 0.0).into_iter().map(|(owner, _)| owner).collect()
+        };
+        assert!(owners(pos2(80.0, 80.0), &mut WheelGesture::default()).is_empty(), "the dock's empty body");
+        assert_eq!(owners(pos2(10.0, 10.0), &mut WheelGesture::default()), [3], "the list in the dock scrolls and nothing zooms");
+        let mut begun = WheelGesture::default();
+        split(&[canvas], pos2(80.0, 80.0), wheel(0.0, 3.0), WheelFocus::new(None), None, &mut begun, 0.0);
+        assert_eq!(owners(pos2(80.0, 80.0), &mut begun), [1], "the canvas keeps the gesture it began");
+        let pinch = wheel(0.0, 0.0).zoom(1.25);
+        let mut pinched = WheelGesture::default();
+        split(&[canvas], pos2(80.0, 80.0), pinch, WheelFocus::new(None), None, &mut pinched, 0.0);
+        // A smaller view under the dock does not take the pinch over.
+        let covered = WheelTaker::new(4u8, rect(90.0)).zoom(true);
+        let goes_on = split(&[canvas, covered, dock], pos2(80.0, 80.0), pinch, WheelFocus::new(None), None, &mut pinched, 0.0);
+        assert!(matches!(goes_on[..], [(1, share)] if share.zoom > 1.0), "its pinch too: {goes_on:?}");
     }
 
     #[test]
