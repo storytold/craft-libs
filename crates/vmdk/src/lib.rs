@@ -879,7 +879,8 @@ mod tests {
             encoder.finish().unwrap()
         };
         let desc = format!("# Disk DescriptorFile\nversion=1\nCID=12345678\n{parent}\ncreateType=\"streamOptimized\"\n{extents}\n");
-        let mut data = vec![0; 8 * SECTOR as usize];
+        let grain_sectors = (12 + compressed.len()).div_ceil(SECTOR as usize);
+        let mut data = vec![0; (7 + grain_sectors) * SECTOR as usize];
         let h = &mut data[..SECTOR as usize];
         h[..4].copy_from_slice(b"KDMV");
         h[offsets::VERSION..][..4].copy_from_slice(&3_u32.to_le_bytes());
