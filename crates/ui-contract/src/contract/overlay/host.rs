@@ -183,19 +183,19 @@ fn area_id(id: Id) -> Id {
 /// window shows in a popup window of its own ([`host_in_popup`]); a full-window layer covers its own window. A popup a
 /// palette window would cover is also painted above the palettes ([`windows::lift_layer`]).
 pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut Ui)) -> LayerOut {
-    if !layer.overlay.is_full_window()
-        && let Some(popup) = windows::popup_room(ctx)
-    {
-        return host_in_popup(ctx, layer, popup, body);
-    }
-    // A blocking modal must keep its controls visible until its own exit motion starts.
+    // A blocking modal must keep its controls visible and let its own exit motion fade them.
     let visible;
-    let layer = if layer.overlay.rank.is_modal() && !layer.exiting && layer.overlay.opacity <= 0.0 {
+    let layer = if layer.overlay.rank.is_modal() && layer.overlay.opacity <= 0.0 {
         visible = layer.overlay.clone().opacity(1.0);
         &Layer { overlay: &visible, ..*layer }
     } else {
         layer
     };
+    if !layer.overlay.is_full_window()
+        && let Some(popup) = windows::popup_room(ctx)
+    {
+        return host_in_popup(ctx, layer, popup, body);
+    }
     let appears = overlay::appears(ctx, layer.id, layer.exiting);
     let mut memory = recall_shown(layer, ctx, appears);
     let opened = opened_overlay(ctx, layer.overlay, memory.opening);

@@ -1534,9 +1534,47 @@ fn a_popup_window_that_fades_in_takes_the_focus_once_it_shows() {
 }
 
 #[trial]
+fn a_zero_opacity_modal_in_a_palette_keeps_its_controls_and_exit_fade() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    windows.child_info(focus(true));
+    let closed = RefCell::new(Vec::new());
+    let visible = Cell::new(None);
+    let frame = |open| {
+        visible.set(None);
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                let overlay = Overlay::modal().opacity(0.0).motion(craft_ui::runtime::motion::spec::OPEN_FADE);
+                let props = ContainerProps::new().mount(Mount::Layer(overlay));
+                Sheet { common: Common::new(), props, open: Some(Bind::given(open)), closed: &closed }.id_salt("modal").show(ui, |ui, _| {
+                    if !ui.is_sizing_pass() {
+                        visible.set(Some((ui.opacity(), ui.is_enabled())));
+                    }
+                    ui.label("Cancel");
+                });
+            });
+        })
+    };
+    let palette = builder_titled(&frame(false), "tool").0;
+    for _ in 0..12 {
+        frame(true);
+    }
+    let out = frame(true);
+    let popup = popup_window(&out, palette).expect("a native popup");
+    let builder = &out.builders.iter().find(|(id, _)| *id == popup).unwrap().1;
+    assert_ne!(builder.mouse_passthrough, Some(true));
+    assert!(visible.get().is_some_and(|(alpha, enabled)| alpha > 0.0 && enabled));
+    assert!((0..4).any(|_| {
+        frame(false);
+        visible.get().is_some_and(|(alpha, _)| 0.0 < alpha && alpha < 1.0)
+    }));
+}
+
+#[trial]
 fn a_focused_popup_returns_focus_once_as_it_fades_out() {
-    for focused in [false, true] {
-        let windows = on_x11();
+    for (focused, active) in [(false, true), (true, true), (true, false)] {
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(Backend::X11), system.clone()));
         windows.root_info(focus(false));
         windows.child_info(focus(true));
         let closed = RefCell::new(Vec::new());
@@ -1544,7 +1582,9 @@ fn a_focused_popup_returns_focus_once_as_it_fades_out() {
             windows.frame(vec![], vec![], |ui| {
                 Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
                     if let Some(opacity) = opacity {
-                        let props = menu_layer_with(|overlay| overlay.opacity(opacity));
+                        let props = menu_layer_with(|overlay| {
+                            overlay.opacity(opacity).dismiss(Dismiss::new().outside(craft_ui::contract::overlay::Outside::Keep))
+                        });
                         Capture { common: Common::new(), props, closed: &closed }.id_salt("popup").show(ui, |_, _| {});
                     }
                 });
@@ -1555,12 +1595,12 @@ fn a_focused_popup_returns_focus_once_as_it_fades_out() {
         let popup = popup_window(&frame(Some(1.0)), palette).unwrap();
         windows.focus(if focused { popup } else { palette });
         frame(Some(1.0));
+        system.set_app_active(Some(active));
         let out = frame(Some(0.0));
         assert_eq!(popup_window(&out, palette), Some(popup));
-        assert_eq!(focus_requests(&out, palette), usize::from(focused), "popup focused: {focused}");
-        assert_eq!(focus_requests(&frame(Some(0.0)), palette), 0);
+        let sent = [focus_requests(&out, palette), focus_requests(&frame(Some(0.0)), palette), focus_requests(&frame(Some(1.0)), popup)];
+        assert_eq!(sent, [usize::from(focused && active), 0, usize::from(active)], "focused: {focused}, active: {active}");
         assert!(closed.borrow().is_empty());
-        assert_eq!(focus_requests(&frame(Some(1.0)), popup), 1, "the menu can take focus again");
     }
 }
 

@@ -693,8 +693,8 @@ impl Overlay {
         self
     }
 
-    /// Sets the layer's opacity, from 0 (invisible) to 1. An in-window modal that still blocks its
-    /// window stays visible at zero so its controls can dismiss it. Close it to start its exit motion.
+    /// Sets the layer's opacity, from 0 (invisible) to 1. A blocking modal stays visible at zero
+    /// so its controls can dismiss it. Close it to start its exit motion.
     pub fn opacity(mut self, opacity: f32) -> Overlay {
         self.opacity = opacity;
         self

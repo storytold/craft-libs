@@ -540,6 +540,9 @@ pub(crate) fn popup_focus(ctx: &Context, viewport: ViewportId, opening: bool, ta
         return_popup_focus(ctx, viewport, false);
         return;
     }
+    if shared(ctx, |shared| shared.system_active == Some(false)) {
+        return;
+    }
     if !opening {
         act(ctx, viewport, WindowAction::Focus);
     }
@@ -583,7 +586,9 @@ fn return_popup_focus(ctx: &Context, viewport: ViewportId, closing: bool) {
         }
         opener
     });
-    if let Some(opener) = back.flatten() {
+    if let Some(opener) = back.flatten()
+        && shared(ctx, |shared| shared.system_active != Some(false))
+    {
         act(ctx, opener, WindowAction::Focus);
         let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
         shared(ctx, |shared| shared.focus_handoff = Some(due));
