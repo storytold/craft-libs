@@ -189,6 +189,9 @@ pub struct TilingPattern<'a> {
     /// PdfCraft patch (89): the forms being drawn where the pattern was set; its cell is drawn
     /// nested in them, not in the forms that paint with it.
     forms_drawing: Vec<ObjectIdentifier>,
+    /// Craft patch (alpha is shape): the `AIS` its cell starts with, that at the start of the
+    /// content that set the pattern.
+    alpha_is_shape: bool,
 }
 
 impl TilingPattern<'_> {
@@ -287,6 +290,7 @@ impl<'a> TilingPattern<'a> {
             nesting_depth,
             opacity: 1.0,
             forms_drawing: forms_drawing(),
+            alpha_is_shape: ctx.stream_alpha_is_shape,
         })
     }
 
@@ -318,7 +322,9 @@ impl<'a> TilingPattern<'a> {
             warn!("tiling pattern nesting depth or paint budget exceeded");
             return None;
         }
-        let state = State::new(initial_transform);
+        let mut state = State::new(initial_transform);
+        // Craft patch (alpha is shape)
+        state.graphics_state.alpha_is_shape = self.alpha_is_shape;
 
         let mut context = Context::new_with(
             state.ctm,

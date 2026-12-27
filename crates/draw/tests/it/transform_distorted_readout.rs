@@ -52,7 +52,7 @@ fn edit_fields(s: &mut TransformSession, typed: bool, set: impl Fn(&mut Parts)) 
     set(&mut to);
     let mut row = TransformRow::new(s.state().with_parts(FRAME, s.skew_v(), to), to.skew_v);
     row.typed = typed;
-    s.apply(TransformEdit::Fields(EditEvent::set(Mixed::Mixed, row, Arc::from(""), None)), 0.0);
+    s.apply(TransformEdit::Fields(Box::new(EditEvent::set(Mixed::Mixed, row, Arc::from(""), None))), 0.0);
     s.settle(0.0, false);
 }
 

@@ -759,6 +759,8 @@ pub(crate) struct RowOptions {
     enabled_when_differs: Option<(String, String)>,
     /// The value the row shows while it is disabled ([`Param::disabled_value`]).
     disabled_value: Option<FieldValue>,
+    /// A range row shows no value while it is disabled ([`Param::blank_when_disabled`]).
+    pub(crate) blank_when_disabled: bool,
     /// How a section head draws ([`Param::group`], [`Param::section_check`]).
     head: Head,
     /// The row's label shows a reset dot ([`Param::resettable`]).
@@ -778,7 +780,11 @@ pub(crate) struct RowOptions {
     /// A plain number row, a shared-unit number row or a popup slider row takes whole numbers only
     /// ([`Param::whole_only`]).
     whole_only: bool,
-    /// A number row takes no typed decimal separator ([`Param::refuse_typed_decimal`]).
+    /// An inline range row takes whole numbers only too ([`Param::whole_only_inline_range`]).
+    whole_only_inline_range: bool,
+    /// A range row writes a positive value with its plus sign ([`Param::explicit_plus`]).
+    explicit_plus: bool,
+    /// A number or range row takes no typed decimal separator ([`Param::refuse_typed_decimal`]).
     refuse_typed_decimal: bool,
     numeric_only: bool,
     refuse_letters: bool,
@@ -788,12 +794,16 @@ pub(crate) struct RowOptions {
     alert_decimals: Option<usize>,
     /// A plain number row's range alert names its bounds without the unit ([`Param::alert_without_unit`]).
     alert_without_unit: bool,
+    /// OK over the row's emptied text raises the invalid-entry alert ([`Param::alert_when_empty`]).
+    alert_when_empty: bool,
     /// A number row writes every decimal of its step, zeros included ([`Param::keep_decimals`]).
     keep_decimals: bool,
     /// An uncaptioned read-only row is the dialog's content, not a note ([`Param::content_line`]).
     content_line: bool,
     /// The labelled marks of a range row's slider.
     marks: Vec<(f64, Label)>,
+    /// A plain number row's arrow steps go from the value as it is ([`Param::step_keeps_decimals`]).
+    step_keeps_decimals: bool,
     /// The link the row's help button reports ([`Param::help_link`]).
     help_link: Option<String>,
     /// The row's access key and the character of its label it sits on ([`Param::access_key`]).
@@ -916,7 +926,17 @@ impl RowOptions {
         self.whole_only
     }
 
-    /// Whether a number row ignores a typed decimal separator.
+    /// Whether an inline range row takes whole numbers only.
+    pub(crate) fn whole_only_inline_range(&self) -> bool {
+        self.whole_only_inline_range
+    }
+
+    /// Whether a range row writes a positive value with its plus sign.
+    pub(crate) fn explicit_plus(&self) -> bool {
+        self.explicit_plus
+    }
+
+    /// Whether a number or range row ignores a typed decimal separator.
     pub(crate) fn refuses_typed_decimal(&self) -> bool {
         self.refuse_typed_decimal
     }
@@ -1138,9 +1158,13 @@ impl Param {
         self
     }
 
-    /// Drops reset keys and runs the rule when the row's value changed.
+    /// Drops reset keys and runs the rule when the row's value changed; a whole number held as an int or a number is the same.
     pub(crate) fn changed(&self, before: Option<&FieldValue>, fields: &mut DialogFields) {
-        if fields.get(&self.key) == before {
+        let unchanged = match (fields.get(&self.key), before) {
+            (Some(now), Some(before)) => now.same_as(before),
+            (now, before) => now == before,
+        };
+        if unchanged {
             return;
         }
         if let Some(options) = self.options.as_deref() {
@@ -1365,6 +1389,14 @@ impl Param {
     #[must_use]
     pub fn disabled_value(mut self, value: impl Into<FieldValue>) -> Self {
         self.options.get_or_insert_default().disabled_value = Some(value.into());
+        self
+    }
+
+    /// A [`ParamKind::Range`] row with its slider in the form shows an empty number field and no slider thumb while it
+    /// is disabled. It keeps its value, which it shows once enabled. Other rows are unchanged.
+    #[must_use]
+    pub fn blank_when_disabled(mut self) -> Self {
+        self.options.get_or_insert_default().blank_when_disabled = true;
         self
     }
 
@@ -1624,6 +1656,20 @@ impl Param {
         self
     }
 
+    /// OK over this row's emptied text keeps the dialog open: the row has its value from before the edit back, and the
+    /// host gets the "Invalid numeric entry" alert
+    /// ([`HostedParamDialog::take_range_alert`](super::HostedParamDialog::take_range_alert)). It applies to OK clicked
+    /// or pressed with Enter, and to an extra button that accepts the values (one that closes the dialog without being
+    /// a Cancel), which gets no answer then either; a field left in another way (Tab, a press elsewhere, Cancel) puts
+    /// its value back silently, as every row does without this. Range rows take it, with or without a popup slider. A
+    /// close guard set through [`ParamDialog::shaped`](super::ParamDialog::shaped) replaces the one this uses: when it
+    /// lets the pick close the dialog, the dialog answers with the restored values and raises no alert.
+    #[must_use]
+    pub fn alert_when_empty(mut self) -> Self {
+        self.options.get_or_insert_default().alert_when_empty = true;
+        self
+    }
+
     /// The row takes whole numbers only (`NumberField::whole_only`): a typed number with a fraction commits rounded to
     /// the nearest whole number with the range alert
     /// ([`HostedParamDialog::take_range_alert`](super::HostedParamDialog::take_range_alert)), and the Enter that
@@ -1633,21 +1679,44 @@ impl Param {
     /// range row with a popup slider. A popup slider row also steps and snaps by whole shown units: a step of its own
     /// is kept only when it is whole in the shown unit, otherwise the row steps by one. A range row without a popup
     /// slider (an inline `SliderField`) and a row with a unit menu of its own ([`Param::number_with_units`]) do not
-    /// take it.
+    /// take it; [`Param::whole_only_inline_range`] is the option an inline range row takes.
     #[must_use]
     pub fn whole_only(mut self) -> Self {
         self.options.get_or_insert_default().whole_only = true;
         self
     }
 
-    /// A number row (and a range row with a popup slider) ignores a typed ".", "," or the Arabic decimal separator
-    /// (`NumberField::refuse_typed_decimal`).
+    /// [`Param::whole_only`] for an inline range row (a `SliderField`) as well, which `whole_only` alone leaves as it
+    /// is: a typed number with a fraction commits rounded to the nearest whole number with the range alert, and the
+    /// Enter that commits it leaves the dialog open. The slider and the steps are unchanged
+    /// (`SliderField::whole_only`). Other rows take it as `whole_only`. The whole numbers are the shown unit's, and the
+    /// row still stores at its step and decimals: on a length row shown in another unit than it stores, give the row
+    /// decimals that hold a whole shown value, or use a popup slider row, which keeps one by itself.
+    #[must_use]
+    pub fn whole_only_inline_range(mut self) -> Self {
+        let options = self.options.get_or_insert_default();
+        options.whole_only = true;
+        options.whole_only_inline_range = true;
+        self
+    }
+
+    /// A range row writes a positive value with its plus sign ("+12"), and zero and negative values as usual: a signed
+    /// shift such as a hue, saturation or lightness change. An inline range row's field and its popup slider row's
+    /// field show it alike (`SliderField::explicit_plus`, `NumberField::explicit_plus`); other rows do not take it.
+    #[must_use]
+    pub fn explicit_plus(mut self) -> Self {
+        self.options.get_or_insert_default().explicit_plus = true;
+        self
+    }
+
+    /// A number or range row ignores a typed ".", "," or the Arabic decimal separator
+    /// (`NumberField::refuse_typed_decimal`), so typing 1.5 leaves 15.
     /// A pasted fraction keeps its separator, so with [`Param::whole_only`] it still rounds on commit with the range
     /// alert. Not implied by `whole_only`: a whole-only row without this takes the typed separator and rounds it. It
     /// applies to a plain number row, one shown in a shared unit ([`Param::number_in_units`]), a row with a unit
-    /// menu of its own ([`Param::number_with_units`], through `UnitSelect::refuse_typed_decimal`) and a range row with a
-    /// popup slider; a range row without a popup slider (a `SliderField`) does not take it. A unit-menu row refuses the
-    /// typed separator but still ignores [`Param::whole_only`], so a pasted fraction there is not rounded.
+    /// menu of its own ([`Param::number_with_units`], through `UnitSelect::refuse_typed_decimal`) and a range row, with
+    /// or without a popup slider. A unit-menu row refuses the typed separator but still ignores [`Param::whole_only`],
+    /// so a pasted fraction there is not rounded.
     #[must_use]
     pub fn refuse_typed_decimal(mut self) -> Self {
         self.options.get_or_insert_default().refuse_typed_decimal = true;
@@ -2022,6 +2091,17 @@ impl Param {
         self
     }
 
+    /// An arrow key on a plain [`number`](Param::number) row adds or takes away its step from the value as it is
+    /// (`NumberField::step_keeps_decimals`): with a step of 100, 101 goes up to 201 and 12.5 to 112.5, where the row
+    /// otherwise goes to the next multiple of the step first. A Page key, or Shift with an arrow, does so by ten steps. The
+    /// row's bounds still hold. The sum is rounded as the field's is, to nine decimals or to the step's own where it has
+    /// more. Other row kinds are unchanged.
+    #[must_use]
+    pub fn step_keeps_decimals(mut self) -> Self {
+        self.options.get_or_insert_default().step_keeps_decimals = true;
+        self
+    }
+
     /// A Random button after the field of a [`ParamKind::Int`] row (a seed): it sets a random value within the row's
     /// bounds (an open side is `0` or `i32::MAX`); other kinds are unchanged.
     #[must_use]
@@ -2280,6 +2360,33 @@ impl Param {
         self.range_value_at(value, self.options.as_deref().and_then(RowOptions::range_places))
     }
 
+    /// `value` stored at the decimals an edit of the row stores, so it opens and is sent as its field shows it. Only a
+    /// number with more digits changes; a value the row refuses, or whose rounding it refuses, stays as it is, and so
+    /// does any value of a truncated readout.
+    pub(crate) fn stored_as_edited(&self, value: FieldValue) -> FieldValue {
+        let FieldValue::Number(number) = value else { return value };
+        let Some(places) = self.places_to_store(&value) else { return value };
+        if decimals_of(number) <= places {
+            return value;
+        }
+        let rounded = self.range_value_at(number, Some(places));
+        let has_more_digits = super::rows::number_of(rounded.clone()) != Some(number);
+        if has_more_digits && self.accepts(&self.key, &rounded) { rounded } else { value }
+    }
+
+    /// The decimals [`stored_as_edited`](Self::stored_as_edited) rounds an accepted range value to. Without the
+    /// interface's units it takes a length row as converting, which keeps more digits rather than fewer.
+    fn places_to_store(&self, value: &FieldValue) -> Option<u32> {
+        let options = self.options.as_deref()?;
+        let is_range = matches!(self.kind, ParamKind::Range { .. });
+        // A truncated readout shows fewer digits than the row keeps, so its exact values are deliberate (HDR Toning).
+        let keeps_exact_values = options.truncated_range_display.is_some();
+        if !is_range || keeps_exact_values || !self.accepts(&self.key, value) {
+            return None;
+        }
+        options.edit_places(true)
+    }
+
     /// [`range_value`](Self::range_value) at `places` instead of the row's decimals (`None` keeps every digit).
     pub(crate) fn range_value_at(&self, value: f64, places: Option<u32>) -> FieldValue {
         let track_bounds = match self.kind {
@@ -2481,6 +2588,14 @@ impl RowOptions {
         self.range_decimals
     }
 
+    /// The decimals an edit of a range row stores. A whole-only popup length row that converts to another shown unit
+    /// keeps every digit instead, so a whole shown value survives (one point is 1/72 inch).
+    pub(crate) fn edit_places(&self, converts_length: bool) -> Option<u32> {
+        let shows_another_unit = self.length.is_some_and(|lengths| lengths.stored != lengths.shown);
+        let keeps_shown_whole = self.popup_slider && self.whole_only && converts_length && shows_another_unit;
+        if keeps_shown_whole { None } else { self.range_places() }
+    }
+
     /// The step a range row's slider and field use: the one [`Param::step`] or [`Param::arrow_step`] set (an arrow step
     /// as [`stored_step`] gives it, or no finer than the last decimal on a length row), else the one its decimals
     /// imply, or `None` for the controls' own.
@@ -2521,9 +2636,17 @@ impl RowOptions {
         self.alert_without_unit
     }
 
+    pub(crate) fn alert_when_empty(&self) -> bool {
+        self.alert_when_empty
+    }
+
     /// Whether an int row has a Random button.
     pub(crate) fn randomize(&self) -> bool {
         self.randomize
+    }
+
+    pub(crate) fn step_keeps_decimals(&self) -> bool {
+        self.step_keeps_decimals
     }
 
     /// The value an int row takes when its text is emptied ([`Param::empty_value`]).
@@ -2691,7 +2814,10 @@ pub fn set_color_field(params: &[Param], fields: &mut DialogFields, key: &str, c
 /// The keys of the rows of `params` whose values differ between `before` and `after`: a row's own key, its unit key, a
 /// custom row's companions or a Files row's folder and mode. Every record of the rows an edit changed reads this rule.
 pub(crate) fn edited_rows(params: &[Param], before: &DialogFields, after: &DialogFields) -> Vec<String> {
-    let differs = |key: &str| before.get(key) != after.get(key);
+    let differs = |key: &str| match (before.get(key), after.get(key)) {
+        (Some(before), Some(after)) => !before.same_as(after),
+        (before, after) => before != after,
+    };
     params
         .iter()
         .filter(|param| {
@@ -2702,6 +2828,12 @@ pub(crate) fn edited_rows(params: &[Param], before: &DialogFields, after: &Dialo
         })
         .map(|param| param.key.clone())
         .collect()
+}
+
+/// How many decimals `number` has as written, so a number that already fits a row's decimals is never rescaled.
+fn decimals_of(number: f64) -> u32 {
+    let written = number.to_string();
+    written.split_once('.').map_or(0, |(_, decimals)| decimals.len() as u32)
 }
 
 /// An arrow step of `step` on a row that stores `places` decimals: the nearest whole number of its last decimal, at

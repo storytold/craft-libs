@@ -117,8 +117,9 @@ pub(crate) enum RowMode {
     /// apply as they move. The host decides what the entry changes.
     StrictPanel,
     /// An options bar's field: only its side label scrubs, the value changes when the text commits, and it reads the
-    /// locale's decimal mark only. Enter over text that is no number puts the value back
-    /// ([`NumberField::cancel_rejected_submit`]) and is reported in [`RowAlerts::invalid_entry`].
+    /// locale's decimal mark only. In points (also where another unit falls back to points for want of a usable
+    /// resolution), Enter over text that is no number puts the value back ([`NumberField::cancel_rejected_submit`])
+    /// and is reported in [`RowAlerts::invalid_entry`]; in another unit the text stays, marked invalid.
     Bar,
 }
 
@@ -137,6 +138,12 @@ pub(super) struct RowLook {
 }
 
 impl Lengths<'_> {
+    /// Whether the fields show points: the unit is points, or its conversion from points is unusable (a pixel unit
+    /// whose resolution is zero or not finite) and the field shows the stored points as they are.
+    fn shows_points(&self) -> bool {
+        self.unit.kind == UnitKind::Points || self.units.length_scale(self.unit.lengths()).is_none()
+    }
+
     /// `field` with the rows' edit target, when one is set.
     fn targeted<'a, V: NumberValue + 'static>(&self, field: NumberField<'a, V>) -> NumberField<'a, V> {
         match self.target {
@@ -156,8 +163,8 @@ impl Lengths<'_> {
     /// field: only its side label scrubs, and a drag on the field selects its text (photocraft#16814); typing and the
     /// step keys change only its text until the text commits ([`NumberField::applies_on_commit`], photocraft#19757).
     /// It reads the locale's decimal mark only ([`NumberField::strict_decimal`]): text with the other mark commits the
-    /// number in front of it and is reported in the [`RowAlerts::invalid_entry`]. So is Enter over text that is no
-    /// number ([`NumberField::cancel_rejected_submit`]), which keeps the value (photocraft#28396).
+    /// number in front of it and is reported in the [`RowAlerts::invalid_entry`]. In points (or the fallback to them) so is Enter over
+    /// text that is no number ([`NumberField::cancel_rejected_submit`]), which keeps the value (photocraft#28396).
     pub(crate) fn row_with_alert(
         &self,
         ui: &mut Ui,
@@ -266,7 +273,10 @@ impl Lengths<'_> {
             let field = match mode {
                 RowMode::Panel => field,
                 RowMode::StrictPanel => field.strict_decimal().cancel_rejected_submit().commit_typed(true),
-                RowMode::Bar => field.label_scrub_only().applies_on_commit().strict_decimal().cancel_rejected_submit(),
+                RowMode::Bar => {
+                    let field = field.label_scrub_only().applies_on_commit().strict_decimal();
+                    if self.shows_points() { field.cancel_rejected_submit() } else { field }
+                }
             };
             let field = match key {
                 Some(key) => field.doc_key(key),
@@ -285,6 +295,14 @@ impl Lengths<'_> {
     /// stays silent about a clamped typed value, for the fields that have no measured alert.
     pub(crate) fn row(&self, ui: &mut Ui, spec: LengthRow<'_>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
         self.row_keyed(ui, spec, None)
+    }
+
+    /// As [`row`](Self::row) with `look`, keeping the first report of a pass in `alerts`.
+    pub(super) fn reported_row(&self, ui: &mut Ui, spec: LengthRow<'_>, look: RowLook, alerts: &mut RowAlerts) -> EditEvents<Option<f64>> {
+        let Some(out) = self.row_output(ui, spec, None, None, RowMode::Panel, look) else { return EditEvents::default() };
+        alerts.out_of_range = alerts.out_of_range.take().or(out.out_of_range);
+        alerts.invalid_entry = alerts.invalid_entry.take().or(out.invalid_entry);
+        out.edit.events
     }
 
     /// The kerning field: a number or the name of a presets row (Metrics, Optical). The field fills its grid cell. With

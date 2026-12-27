@@ -10,7 +10,7 @@ use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use crate::runtime::keys::{self, Intents};
 use crate::runtime::text_budget::{first_line, utf16_insert};
 use crate::runtime::{commands, ime, wheel};
-use craft_behavior::{EditCommand, EditorInput, EscapeRule, Intent, NavMove, PartKey, TextPos};
+use craft_behavior::{EditCommand, EditorInput, EscapeRule, Intent, MoveMods, NavMove, PartKey, TextPos};
 use craft_keymap::Mods;
 use egui::{Context, Id, Pos2, Rect, Ui};
 use std::any::Any;
@@ -194,6 +194,9 @@ pub(crate) struct TextState {
     /// Focus arrived on a `select_on_focus` part with a pointer press that is still down: the press keeps the caret or
     /// range the pointer makes, and its release as a plain click selects the whole text, as an address bar does.
     pub select_on_click: bool,
+    /// Where the last primary press went down, when it was on the part (`AdapterIn::press`): the focus it brings can
+    /// arrive a pass later, with the pointer elsewhere by then.
+    pub pressed_at: Option<Pos2>,
     /// The running `AdapterIn::drag_select`, if any.
     drag: Option<SelectingDrag>,
     /// The selection, `(caret, anchor)`, the text part had when its edit menu, or a menu bar or menu the keyboard goes
@@ -315,7 +318,7 @@ pub(crate) struct AdapterIn<'a> {
     /// This pass's primary press on the component, on its text or the room around it, while the text takes the pointer.
     pub press: Option<Pos2>,
     /// Where a click that brought the focus in this pass was, for a part that puts its caret there
-    /// (`TextOptions::pointer_caret_on_focus`) while the press itself went to the component.
+    /// (`TextOptions::pointer_caret_on_focus`) while the press itself went to the component or the room around the text.
     pub caret_at: Option<Pos2>,
     /// Where a press that can select text by a drag went down, and where the pointer is once it drags, while the press
     /// belongs to the component: the press brought the focus, so the widget did not see it.
@@ -1026,16 +1029,11 @@ fn arrows_from_end(ctx: &Context, widget: Id, len: usize) {
     }
 }
 
-/// `PageUp`/`PageDown` on a multiline field move its caret to the start or the end, as the framework's own text
-/// editor does. `takes` holds only for a focused multiline field with no list, completion, step value or live
-/// composition; every other part keeps its own Page behavior. A Page is rewritten only when its own event carries
-/// no modifier, so a modified Page stays with the app or the framework. A plain Page is rewritten as Command+Up /
-/// Command+Down before the widget runs, so it keeps its place among the pass's other caret keys and the last Page
-/// in a pass wins.
-fn page_keys(ctx: &Context, takes: bool) {
-    if takes {
-        egui_input::translate_plain_pages_to_text_bounds(ctx);
-    }
+/// Rewrites plain Page keys as Command+Up / Command+Down before the widget runs, preserving their order among the
+/// pass's other caret keys. Takes the matching moves so they do not also scroll the body around the field.
+fn page_keys(ctx: &Context, intents: &mut Intents) {
+    egui_input::translate_plain_pages_to_text_bounds(ctx);
+    while intents.take_move_where(|mv, mods| mods == MoveMods::PLAIN && matches!(mv, NavMove::PageUp | NavMove::PageDown)).is_some() {}
 }
 
 /// Whether a Page on this part moves its caret: a focused multiline field with no list, completion, step value or
@@ -1084,7 +1082,7 @@ fn keep_focus_and_place_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, 
 }
 
 /// Puts the caret of a focused part at `input.caret_at`, the click that brought the focus to a part that keeps a clicked
-/// caret (`TextOptions::pointer_caret_on_focus`) while the press itself went to its component.
+/// caret (`TextOptions::pointer_caret_on_focus`) while the press itself went to its component or the room around the text.
 fn place_clicked_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, shown: &text_edit::Shown) {
     if let Some(at) = input.caret_at.filter(|_| shown.focused) {
         let near = at.clamp(input.rect.min, input.rect.max);
@@ -1412,7 +1410,9 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     // egui's TextEdit has no Page handler, so a plain Page is rewritten as Command+Up / Command+Down before the
     // widget runs; the widget's own caret handling then applies it in event order with the pass's other keys. A
     // list, a step field, a live composition, or a modified Page (which belongs to the app/framework) keeps its behavior.
-    page_keys(ctx, pages_move_caret(&input, state, multiline));
+    if pages_move_caret(&input, state, multiline) {
+        page_keys(ctx, input.intents);
+    }
     let shown = text_edit::show(input.ui, &env, edit);
     record_access_edits(ctx, input.id, state, &before_widget, &display, &shown.edits);
     crate::runtime::pointer::record_text_widget(ctx, widget, input.id);

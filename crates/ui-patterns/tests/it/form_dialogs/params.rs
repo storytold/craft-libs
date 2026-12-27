@@ -2229,6 +2229,26 @@ fn a_disabled_row_shows_its_disabled_value_and_keeps_its_own() {
     assert_eq!(ink(&fixture), Some(craft_behavior::Mixed::Same(false)), "enabled, it shows its own value again");
 }
 
+// A `blank_when_disabled` range row shows an empty field while it is disabled, and its kept value once enabled.
+#[trial]
+fn a_blank_when_disabled_range_row_is_empty_until_it_is_enabled() {
+    let params = vec![
+        Param::new("on", "On", ParamKind::bool(false)),
+        Param::new("bend", "Bend", ParamKind::range(-100.0, 100.0, 50.0, SliderScale::Linear)).enabled_when("on", true).blank_when_disabled(),
+    ];
+    let values = Rc::new(RefCell::new(DialogFields::from_pairs([("on", FieldValue::Bool(false)), ("bend", FieldValue::Number(50.0))])));
+    let mut fixture = rows(params, &values);
+    let shown = |fixture: &Fixture| {
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
+        fixture.tree().numeric_of(field.node).expect("a number field").value
+    };
+    assert_eq!(shown(&fixture), None, "disabled, the field is empty");
+    assert_eq!(values.borrow().number("bend"), Some(50.0), "the row keeps its value");
+    let on = fixture.by_label("On").expect("the switch");
+    fixture.click(&on).settle();
+    assert_eq!(shown(&fixture), Some(50.0), "enabled, it shows its value");
+}
+
 #[trial]
 fn whole_popup_arrow_steps_stay_inside_whole_bounds_and_recover_from_fractional_values() {
     for (whole, start, key, expected) in
@@ -2243,6 +2263,25 @@ fn whole_popup_arrow_steps_stay_inside_whole_bounds_and_recover_from_fractional_
         fixture.click(&field).settle();
         fixture.key(key, Modifiers::NONE).settle();
         assert_eq!(values.borrow().number("depth"), Some(expected), "{key:?} from {start}, whole={whole}");
+    }
+}
+
+/// A number row steps from the value as it is only when it opts in, and still stops at its bounds (photocraft#29457).
+#[trial]
+fn a_number_row_steps_from_the_value_as_it_is_when_it_opts_in() {
+    for (opted_in, start, key, expected) in [
+        (true, 101.0, Key::ArrowUp, 201.0),
+        (true, 12.5, Key::ArrowUp, 112.5),
+        (true, 50.0, Key::ArrowDown, 0.0),
+        (false, 101.0, Key::ArrowUp, 200.0),
+    ] {
+        let row = Param::number("width", "Width", start, 100.0, 1).bounds(Some(0.0), None);
+        let row = if opted_in { row.step_keeps_decimals() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(vec![row], &values);
+        let field = fixture.by_label("Width").expect("the number row");
+        fixture.click(&field).key(key, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("width"), Some(expected), "{key:?} from {start}, opted in: {opted_in}");
     }
 }
 
@@ -2569,6 +2608,34 @@ fn a_whole_only_length_popup_step_survives_coarse_stored_decimals() {
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
     let shown = values.borrow().number("depth").expect("the stepped length") * 72.0;
     assert!((shown - 1.0).abs() < 1e-9, "the step stored one point: {shown}");
+}
+
+/// Remembering a whole-only length popup row, or setting it by automation, keeps the digits its edit stored: a
+/// whole number of points in an inch row reopens as that many points.
+#[trial]
+fn a_whole_only_length_popup_keeps_its_edits_digits_when_remembered_or_set() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Inches, UnitKind::Points, 72.0);
+    for (decimals, step, presses) in [(1, None, 1), (0, Some(1.0 / 72.0), 36)] {
+        let depth =
+            Param::new("depth", "Depth", ParamKind::range(0.0, 10.0, 0.0, SliderScale::Linear)).length(lengths).popup_slider().decimals(decimals);
+        let depth = step.map_or(depth.clone(), |step| depth.step(step)).whole_only();
+        let params = vec![depth];
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("depth", FieldValue::Number(0.0));
+        let mut fixture = rows(params.clone(), &values);
+        fixture.room(Vec2::new(1280.0, 800.0)).settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+        fixture.click(&field).settle();
+        for _ in 0..presses {
+            fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        }
+        let edited = values.borrow().number("depth").expect("the stepped length");
+        assert!((edited * 72.0 - f64::from(presses)).abs() < 1e-9, "decimals({decimals}): the edit stored {presses} pt: {edited}");
+        assert_eq!(ParamDialog::remembered(&params, &values.borrow()).number("depth"), Some(edited), "decimals({decimals}): remembered");
+        let mut set = DialogFields::new();
+        set_param_field(&params, &mut set, "depth", json!(edited)).expect("automation takes the edited length");
+        assert_eq!(set.number("depth"), Some(edited), "decimals({decimals}): automation");
+    }
 }
 
 #[trial]

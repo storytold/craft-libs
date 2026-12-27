@@ -43,6 +43,8 @@ pub(super) struct LabelStyle {
     /// The width (`stroke.thin`) of a one-line link's underline where the label draws it inside its rect
     /// ([`LinkLabelUnderline::Inside`]); `None` where egui draws it with the text.
     underline: Option<f32>,
+    /// The width (`stroke.thin`) of the line under an access key's letter.
+    key_line: f32,
     /// A disabled link label drops its underline: at high contrast.
     drops_underline: bool,
 }
@@ -259,6 +261,7 @@ impl Component for LabelLeaf {
                 Stateful::new(None).off(States::new(None, None, None, off))
             },
             underline: (cx.env::<LinkLabelUnderline>() == LinkLabelUnderline::Inside).then_some(cx.tokens.stroke.thin),
+            key_line: cx.tokens.stroke.thin,
             drops_underline: cx.contrast() == craft_theme::Contrast::High,
         }
     }
@@ -459,18 +462,43 @@ impl Component for LabelLeaf {
             // enabled one's.
             let underlined = self.link && (cx.core.resolved.enabled || !cx.style.drops_underline);
             let underline = cx.style.underline.filter(|_| underlined && !wrapped);
+            let key = self.shown_access_key(cx);
             let named = if underlined && underline.is_none() {
                 TextRun::spans(vec![Span::new(cx.core.resolved.label).underline()])
             } else {
-                TextRun::mnemonic(cx.core.resolved.label, self.shown_access_key(cx))
+                TextRun::mnemonic(cx.core.resolved.label, key)
             };
             let run = named.role(cx.style.name.role).color(name_ink);
-            let run = if wrapped { run.wrap(Wrap::Wrap) } else { run.elide() };
-            let name = draw.layout(&run, (rest.rect().width() - colon_width).max(0.0)).size();
+            let mut run = if wrapped { run.wrap(Wrap::Wrap) } else { run.elide() };
+            let room = (rest.rect().width() - colon_width).max(0.0);
+            let mut name = draw.layout(&run, room).size();
+            if key.is_some() && !wrapped {
+                // The underlined letter is laid out on its own, without the kerning to its neighbours, so the name can
+                // be a hair wider than the plain name its cell was measured for. Only the plain name's width decides
+                // whether it elides and where the colon sits, so holding Alt moves and cuts nothing of a name that fits.
+                let plain = draw.layout(&TextRun::new(cx.core.resolved.label).role(cx.style.name.role).elide(), room);
+                if !plain.elided {
+                    run = run.wrap(Wrap::Line);
+                    name.x = plain.size().x;
+                }
+            }
             let (name_rect, after) = rest.take_start(name.x);
             let name_at =
                 if wrapped { Rect::from_min_size(egui::pos2(name_rect.min.x, middle - line / 2.0), name) } else { centred(name_rect, name.y) };
-            draw.text(name_at, &run);
+            let painted = draw.text(name_at, &run);
+            // As a link's below: where the label's rect cuts the text box's bottom edge, the label underlines the letter
+            // itself, inside the rect.
+            let thin = cx.style.key_line;
+            if let Some(at) = key.filter(|_| !wrapped && !underlined)
+                && name_at.bottom() + thin / 2.0 > cx.rect.bottom()
+                && let Some(row) = painted.galley.rows.first()
+                && let Some(glyph) = row.row.glyphs.get(at)
+                && cx.core.resolved.label.chars().nth(at) == Some(glyph.chr)
+            {
+                let left = name_at.left() + row.pos.x + glyph.pos.x;
+                let y = cx.rect.bottom() - thin / 2.0;
+                draw.stroke(&PaintShape::Path(vec![egui::pos2(left, y), egui::pos2(left + glyph.advance_width, y)]), StrokeWidth::Thin, name_ink);
+            }
             if let Some(width) = underline {
                 // egui's underline lies on the text box's bottom edge, which a rect shorter than the box would clip.
                 let y = name_at.bottom().min(cx.rect.bottom()) - width / 2.0;

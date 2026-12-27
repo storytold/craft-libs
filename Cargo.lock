@@ -1821,6 +1821,7 @@ dependencies = [
  "craft-color-ui",
  "craft-control",
  "craft-control-protocol",
+ "craft-cpio",
  "craft-crop-geom",
  "craft-crs",
  "craft-crw",
@@ -1897,6 +1898,7 @@ dependencies = [
  "craft-heif",
  "craft-host",
  "craft-html",
+ "craft-http-server",
  "craft-http-url",
  "craft-i18n",
  "craft-i18n-build",
@@ -1908,6 +1910,7 @@ dependencies = [
  "craft-insv",
  "craft-ipc",
  "craft-ipp",
+ "craft-iso9660",
  "craft-java-class",
  "craft-jmap",
  "craft-jpeg",
@@ -1919,6 +1922,7 @@ dependencies = [
  "craft-kra",
  "craft-latex",
  "craft-layers",
+ "craft-libvirt-xml",
  "craft-lottie",
  "craft-machine",
  "craft-macho",
@@ -1950,6 +1954,8 @@ dependencies = [
  "craft-opc",
  "craft-openpgp",
  "craft-ora",
+ "craft-osinfo",
+ "craft-ovf",
  "craft-pages",
  "craft-palette",
  "craft-pathops",
@@ -1980,11 +1986,14 @@ dependencies = [
  "craft-psd",
  "craft-pst",
  "craft-publish",
+ "craft-qcow2",
+ "craft-qmp",
  "craft-quit",
  "craft-raster-codecs",
  "craft-raster3d",
  "craft-raw",
  "craft-review",
+ "craft-rfb",
  "craft-rtf",
  "craft-sbs",
  "craft-scopes",
@@ -2027,10 +2036,16 @@ dependencies = [
  "craft-ui",
  "craft-update",
  "craft-usd",
+ "craft-vbox",
  "craft-vcard",
+ "craft-vdi",
  "craft-vectorcraft-format",
  "craft-vectordrawable",
+ "craft-vhd",
  "craft-video",
+ "craft-vmdk",
+ "craft-vmx",
+ "craft-vt100",
  "craft-wasm",
  "craft-wayland",
  "craft-web-api",
@@ -2502,6 +2517,13 @@ dependencies = [
  "getrandom 0.3.4",
  "serde_json",
  "subtle",
+]
+
+[[package]]
+name = "craft-cpio"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3164,6 +3186,7 @@ dependencies = [
  "flate2",
  "log",
  "pkcs8",
+ "rustix 1.1.6",
  "ruzstd",
  "serde",
  "serde_json",
@@ -3174,6 +3197,7 @@ dependencies = [
  "thiserror 2.0.21",
  "toml",
  "ureq",
+ "winapi-util",
  "write-fonts 0.54.1",
  "wuff",
 ]
@@ -3345,6 +3369,7 @@ name = "craft-gzip"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3409,6 +3434,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-http-server"
+version = "0.1.0"
+dependencies = [
+ "craft-platform",
+ "getrandom 0.4.3",
+ "httparse",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "craft-http-url"
 version = "0.1.0"
 
@@ -3465,7 +3503,7 @@ dependencies = [
 name = "craft-ical"
 version = "0.1.0"
 dependencies = [
- "chrono",
+ "jiff",
  "proptest",
 ]
 
@@ -3574,6 +3612,10 @@ dependencies = [
 
 [[package]]
 name = "craft-ipp"
+version = "0.1.0"
+
+[[package]]
+name = "craft-iso9660"
 version = "0.1.0"
 
 [[package]]
@@ -3690,6 +3732,14 @@ dependencies = [
  "egui",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "craft-libvirt-xml"
+version = "0.1.0"
+dependencies = [
+ "craft-xml",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3812,8 +3862,8 @@ dependencies = [
 name = "craft-media"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "craft-media-testkit",
+ "jiff",
  "libc",
  "proptest",
  "rustix 1.1.6",
@@ -3951,10 +4001,10 @@ name = "craft-mime"
 version = "0.1.0"
 dependencies = [
  "chardetng",
- "chrono",
  "craft-codepage",
  "craft-testkit",
  "encoding_rs",
+ "jiff",
  "proptest",
 ]
 
@@ -4085,6 +4135,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-osinfo"
+version = "0.1.0"
+dependencies = [
+ "craft-http-url",
+ "craft-xml",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-ovf"
+version = "0.1.0"
+dependencies = [
+ "craft-tar",
+ "craft-xml",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-pages"
 version = "0.1.0"
 dependencies = [
@@ -4169,7 +4238,6 @@ version = "0.1.0"
 dependencies = [
  "aes 0.9.4",
  "bytemuck",
- "chrono",
  "craft-stream-codecs",
  "craft-svg",
  "craft-testkit",
@@ -4178,6 +4246,7 @@ dependencies = [
  "hayro-cmap",
  "hayro-interpret",
  "hayro-syntax",
+ "jiff",
  "js-sys",
  "krilla",
  "krilla-svg",
@@ -4247,13 +4316,13 @@ dependencies = [
  "bp256",
  "bp384",
  "cbc",
- "chrono",
  "crypto-bigint",
  "des",
  "ecdsa",
  "ed25519-dalek",
  "getrandom 0.4.3",
  "hmac 0.13.0",
+ "jiff",
  "p256",
  "p384",
  "p521",
@@ -4551,6 +4620,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-qcow2"
+version = "0.1.0"
+dependencies = [
+ "craft-gzip",
+ "craft-testkit",
+ "proptest",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-qmp"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "craft-quit"
 version = "0.1.0"
 dependencies = [
@@ -4631,6 +4717,13 @@ dependencies = [
  "kurbo",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "craft-rfb"
+version = "0.1.0"
+dependencies = [
+ "craft-gzip",
 ]
 
 [[package]]
@@ -5482,12 +5575,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-vbox"
+version = "0.1.0"
+dependencies = [
+ "craft-xml",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-vcard"
 version = "0.1.0"
 dependencies = [
  "craft-mime",
  "jiff",
  "proptest",
+]
+
+[[package]]
+name = "craft-vdi"
+version = "0.1.0"
+dependencies = [
+ "craft-testkit",
+ "proptest",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -5510,6 +5621,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-vhd"
+version = "0.1.0"
+dependencies = [
+ "craft-testkit",
+ "proptest",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-video"
 version = "0.1.0"
 dependencies = [
@@ -5522,6 +5643,31 @@ dependencies = [
  "rayon",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "craft-vmdk"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "proptest",
+ "rust-fs-core",
+ "rust-img-vmdk",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-vmx"
+version = "0.1.0"
+dependencies = [
+ "craft-testkit",
+ "proptest",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-vt100"
+version = "0.1.0"
 
 [[package]]
 name = "craft-wasm"
@@ -12075,6 +12221,27 @@ dependencies = [
  "libsqlite3-sys",
  "smallvec",
  "sqlite-wasm-rs",
+]
+
+[[package]]
+name = "rust-fs-core"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0d24900983564472f0aa60cebc90523f75e25c6386aa4404d0c135a090bfc8a"
+dependencies = [
+ "serde",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "rust-img-vmdk"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "56f28c54d9be04f8aa1518a5c12f861c99f232437de895d20777c360e7ced228"
+dependencies = [
+ "flate2",
+ "rust-fs-core",
+ "serde",
 ]
 
 [[package]]

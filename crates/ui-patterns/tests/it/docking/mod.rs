@@ -8,6 +8,7 @@ pub(crate) mod render;
 
 pub(crate) mod body_drag;
 pub(crate) mod current_outline;
+pub(crate) mod delete_workspace_focus;
 pub(crate) mod flyout_content;
 pub(crate) mod flyout_float;
 pub(crate) mod flyout_focus;
@@ -40,12 +41,16 @@ pub(crate) mod undocked_rail;
 
 pub(crate) mod app_modal;
 pub(crate) mod columns;
+pub(crate) mod delete_workspace_access_keys;
+pub(crate) mod delete_workspace_button;
+pub(crate) mod delete_workspace_f4;
 pub(crate) mod dock_back;
 pub(crate) mod documents;
 pub(crate) mod group_view;
 pub(crate) mod host_body;
 pub(crate) mod host_keys;
 pub(crate) mod host_runs;
+pub(crate) mod new_workspace_tab_select;
 pub(crate) mod panel_scope;
 pub(crate) mod tab_focus;
 pub(crate) mod workspace_dialogs;

@@ -279,6 +279,13 @@ pub(super) fn in_f32_range(value: f64, range: Option<&RangeInclusive<f64>>) -> O
     (rounded.is_finite() && (low..=high).contains(&rounded)).then_some(rounded)
 }
 
+/// Whether `step` is a whole number of at least one, up to the rounding error of a unit conversion (25.4 cm is
+/// 9.999999999999998 in).
+fn is_whole_grid(step: f64) -> bool {
+    let whole = step.round();
+    whole.is_finite() && whole >= 1.0 && (step - whole).abs() <= 1e-12 * step.abs()
+}
+
 /// `value` rounded to `decimals` decimal places.
 pub(crate) fn round_to(value: f64, decimals: usize) -> f64 {
     let Ok(decimals) = i32::try_from(decimals) else { return value };
@@ -431,10 +438,10 @@ impl<V> Clone for Ruled<V> {
 
 impl<V: NumberValue> Ruled<V> {
     /// The texts the field is sized for: both ends of the range and the number one place of the last decimal just
-    /// inside each, at most four, each written with its unit; for a name or an open range, the value alone. These are
-    /// the candidates [`NumberCodec::widest`] weighs by character count, kept apart so a field can weigh them by the
-    /// width they take in the face it paints. A field fitted to its value ([`super::NumberFit::Value`]) is sized for
-    /// the value alone. With a caller's `format` each sample is that format's text of the number, the whole text the
+    /// inside each, with a longer one for an end too large to hold that place, at most six, each written with its unit;
+    /// for a name or an open range, the value alone. These are the candidates [`NumberCodec::widest`] weighs by
+    /// character count, kept apart so a field can weigh them by the width they take in the face it paints. A field
+    /// fitted to its value ([`super::NumberFit::Value`]) is sized for the value alone. With a caller's `format` each sample is that format's text of the number, the whole text the
     /// field shows at rest.
     pub(super) fn samples(&self, current: &V, fit: super::NumberFit, format: Option<&NumberFormat<'_>>) -> impl Iterator<Item = String> {
         let ranged = fit == super::NumberFit::Range && self.rule.low.is_finite() && self.rule.high.is_finite();
@@ -455,11 +462,14 @@ impl<V: NumberValue> Ruled<V> {
     }
 
     fn held(&self, number: f64) -> f64 {
+        // A whole-only field does not snap to a fractional step: the snap would round a typed fraction a first time, so
+        // 12.49 by 0.25 would commit 13.
+        let snaps = self.snap && (!self.whole_only || is_whole_grid(self.rule.step));
         // A whole-only field stops at the last whole number inside a fractional end. A range with no whole number in it
         // keeps its own ends.
         let whole = self.whole_only.then(|| whole_bounds(self.rule.low, self.rule.high, self.scale)).filter(|(low, high)| low <= high);
         // With exact ends, an unsnapped typed value at or past a range end keeps that exact end instead of rounding first.
-        if let Some(range) = self.stored_range.as_ref().filter(|_| self.exact_ends && !self.snap && whole.is_none()) {
+        if let Some(range) = self.stored_range.as_ref().filter(|_| self.exact_ends && !snaps && whole.is_none()) {
             if number <= self.rule.low || number >= self.rule.high {
                 return self.rule.settle(number);
             }
@@ -472,7 +482,7 @@ impl<V: NumberValue> Ruled<V> {
             Some(decimals) if self.truncate => truncate_to(number, decimals),
             _ => number,
         };
-        let snapped = if self.snap { self.rule.snap(number) } else { number };
+        let snapped = if snaps { self.rule.snap(number) } else { number };
         let rounded = self.decimals.map_or(snapped, |decimals| round_to(snapped, decimals));
         whole.map_or_else(|| self.rule.settle(rounded), |(low, high)| rounded.clamp(low, high))
     }

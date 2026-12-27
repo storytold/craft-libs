@@ -237,6 +237,7 @@ struct State {
     body_drag: bool,
     pressed_empty: bool,
     constrain: bool,
+    hidden_anchor_move: bool,
     rotation: f64,
     flip: bool,
     /// The canvas shows a document and keeps the view it reports, so page keys move it.
@@ -334,6 +335,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         body_drag: false,
         pressed_empty: false,
         constrain: false,
+        hidden_anchor_move: false,
         rotation: 0.0,
         flip: false,
         pans,
@@ -422,6 +424,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
                 .path_options(&st.options)
                 .body_drag(st.body_drag)
                 .constrain_path_dragging(st.constrain)
+                .hidden_anchor_move(st.hidden_anchor_move)
                 .alt_takes_subpath(st.alt_takes_subpath);
             let output = match st.anchor_reach_px {
                 Some(px) => overlay.anchor_reach_px(px),
@@ -1553,10 +1556,10 @@ fn a_delete_anchor_drag_on_a_segment_bends_it() {
     assert!(st.deletes.is_empty(), "{:?}", st.deletes);
 }
 
-// ⌥ with Delete Anchor on an anchor: a click picks the anchor's whole subpath and edits nothing; a drag selects
-// nothing.
+// ⌥ with Delete Anchor on an anchor: a click picks the anchor's whole subpath and edits nothing; a drag
+// moves a copy of it, which ends up selected, the source staying (PhotoCraft #33470); with ⇧ held too a drag does nothing.
 #[trial]
-fn alt_under_delete_anchor_picks_the_subpath_on_a_click_and_nothing_on_a_drag() {
+fn alt_under_delete_anchor_picks_the_subpath_on_a_click_and_copies_it_on_a_drag() {
     let mut h = two_paths();
     h.update(|st| st.tool = BezierTool::DeleteAnchor);
     let anchor = h.screen(p(160.0, 60.0));
@@ -1570,10 +1573,38 @@ fn alt_under_delete_anchor_picks_the_subpath_on_a_click_and_nothing_on_a_drag() 
     }
 
     h.update(|st| st.selection = PathSelection::default());
+    h.fixture.hold(egui::Modifiers { alt: true, shift: true, ..egui::Modifiers::NONE });
     h.drag(anchor, vec2(FAR, FAR));
+    {
+        let st = h.state.borrow();
+        assert_eq!(st.selection, PathSelection::default());
+        assert!(st.deletes.is_empty() && st.changes.is_empty() && st.seen.is_empty());
+    }
+
+    // Escape during the drag: no copy, so none is selected.
+    h.fixture.hold(egui::Modifiers::ALT);
+    h.press_at(anchor);
+    h.move_to(anchor + vec2(0.0, 25.0));
+    h.move_to(anchor + vec2(0.0, 50.0));
+    h.fixture.key(egui::Key::Escape, egui::Modifiers::ALT).settle();
+    h.release_at(anchor + vec2(0.0, 50.0));
+    {
+        let st = h.state.borrow();
+        assert_eq!((&st.selection, &st.paths[0]), (&PathSelection::default(), &path_a()));
+    }
+
+    h.drag(anchor, vec2(0.0, 50.0));
     let st = h.state.borrow();
-    assert_eq!(st.selection, PathSelection::default());
-    assert!(st.deletes.is_empty() && st.changes.is_empty() && st.seen.is_empty());
+    assert!(
+        matches!(st.changes.last(), Some(PathEdit::DuplicateSubpath { path: 1, subpath: 0, by, grabbed: Some(knot), .. }) if *knot == kr(1) && near(Point::ZERO + *by, p(0.0, 50.0))),
+        "{:?}",
+        st.changes
+    );
+    let subs = &st.paths[0].subpaths;
+    assert_eq!((subs.len(), &subs[0]), (2, &path_a().subpaths[0]), "the source stays");
+    assert!(near(subs[1].knots[1].anchor, p(160.0, 110.0)), "the copy moved: {:?}", subs[1]);
+    assert_eq!(st.selection, sel(1, &[(1, 0), (1, 1), (1, 2), (1, 3)]), "the copy is selected");
+    assert!(st.deletes.is_empty(), "{:?}", st.deletes);
 }
 
 #[trial]
@@ -2581,6 +2612,14 @@ fn arrow_keys_nudge_the_selected_anchors_and_shift_nudges_farther() {
     let Some(PathEdit::MoveAnchors { by: far, .. }) = h.last_change() else { panic!("{:?}", h.last_change()) };
     assert!(far.x > small.x, "{small:?} {far:?}");
     assert_eq!(h.state.borrow().changes.len(), 2, "one edit per press");
+    // The arrows of Add Anchor and Delete Anchor move the selected anchor too (PhotoCraft #33092, #33474).
+    for (tool, edits) in [(BezierTool::AddAnchor, 3), (BezierTool::DeleteAnchor, 4)] {
+        h.update(|st| (st.tool, st.selection) = (tool, sel(1, &[(0, 1)])));
+        h.fixture.key(egui::Key::ArrowRight, egui::Modifiers::NONE).settle();
+        let st = h.state.borrow();
+        assert!(matches!(st.changes.last(), Some(PathEdit::MoveAnchors { anchors, .. }) if *anchors == [kr(1)]), "{tool:?}: {:?}", st.changes);
+        assert_eq!(st.changes.len(), edits, "{tool:?}");
+    }
 }
 
 // Escape on a focused anchor leaves the anchor selection and the targeted path under Direct, Convert and Curvature; it
@@ -2761,30 +2800,40 @@ fn constrained_bend_matches_the_measured_curve_and_circle_handle_lengths() {
     assert_facing_handles_only(&before, &after, 3);
 }
 
+/// Handles measured in the reference application (storytold/photocraft#13214), from anchors (400,450) and (700,450).
 #[trial]
-fn constrained_bend_fallbacks_are_exactly_the_existing_operation() {
-    let line = ops_path(EditSubpath::new(vec![Knot::corner(p(20.0, 20.0)), Knot::corner(p(120.0, 20.0))], false));
-    let mut one_retracted = constraint_curve();
-    one_retracted.subpaths[0].knots[0].out_ctrl = one_retracted.subpaths[0].knots[0].anchor;
-    let mut other_retracted = constraint_curve();
-    other_retracted.subpaths[0].knots[1].in_ctrl = other_retracted.subpaths[0].knots[1].anchor;
-    for (before, t) in [
-        (line, 0.5),
-        (one_retracted, 0.5),
-        (other_retracted, 0.5),
-        (constraint_curve(), 0.01),
-        (constraint_curve(), 0.99),
-        (constraint_curve(), f64::NAN),
+fn constrained_bend_matches_the_reference_at_every_handle_angle() {
+    let curve = |out: Point, into: Point| {
+        let (a, b) = (p(400.0, 450.0), p(700.0, 450.0));
+        let knots = vec![Knot::new(a, a, out, true), Knot::new(b, into, b, true)];
+        ops_path(EditSubpath::new(knots, false))
+    };
+    for (what, from, by, to) in [
+        ("almost parallel", [p(500.0, 350.0), p(600.0, 551.0)], Vec2::new(0.0, -50.0), [p(527.5, 322.5), p(621.0, 529.8)]),
+        ("19.8 degrees", [p(499.0, 351.0), p(640.4, 576.7)], Vec2::new(0.0, -50.0), [p(526.5, 323.5), p(658.6, 537.9)]),
+        ("21 degrees", [p(499.0, 351.0), p(643.1, 577.9)], Vec2::new(0.0, -50.0), [p(392.0, 458.0), p(750.1, 337.6)]),
+        ("an arch", [p(480.0, 370.0), p(620.0, 370.0)], Vec2::new(0.0, -50.0), [p(546.7, 303.3), p(553.3, 303.3)]),
+        ("parallel, through the anchor", [p(500.0, 350.0), p(600.0, 550.0)], Vec2::new(-150.0, 60.0), [p(354.7, 495.3), p(490.1, 659.9)]),
+        ("at an angle, through the anchor", [p(420.0, 350.0), p(680.0, 350.0)], Vec2::new(30.0, 0.0), [p(460.0, 150.0), p(720.0, 550.0)]),
+        ("one retracted", [p(400.0, 450.0), p(620.0, 370.0)], Vec2::new(0.0, -50.0), [p(400.0, 450.0), p(592.1, 342.1)]),
     ] {
-        let mut free = before.clone();
-        let mut constrained = before;
-        let by = Vec2::new(20.0, -50.0);
-        assert_eq!(
-            PathEdit::bend_segment(7, kr(0), t, by).apply(&mut free),
-            PathEdit::bend_segment_constrained(7, kr(0), t, by).apply(&mut constrained)
-        );
-        assert_eq!(constrained, free, "t={t}");
+        for t in [0.02, 0.5] {
+            let mut after = curve(from[0], from[1]);
+            assert!(PathEdit::bend_segment_constrained(7, kr(0), t, by).apply(&mut after));
+            let knots = &after.subpaths[0].knots;
+            assert!(knots[0].out_ctrl.distance(to[0]) <= 1.0 && knots[1].in_ctrl.distance(to[1]) <= 1.0, "{what}, t={t}: {knots:?}");
+        }
     }
+}
+
+#[trial]
+fn a_constrained_drag_of_a_straight_segment_is_the_existing_operation() {
+    let line = ops_path(EditSubpath::new(vec![Knot::corner(p(20.0, 20.0)), Knot::corner(p(120.0, 20.0))], false));
+    let (mut free, mut constrained) = (line.clone(), line);
+    let by = Vec2::new(20.0, -50.0);
+    assert!(PathEdit::bend_segment(7, kr(0), 0.5, by).apply(&mut free));
+    assert!(PathEdit::bend_segment_constrained(7, kr(0), 0.5, by).apply(&mut constrained));
+    assert_eq!(constrained, free);
     assert!(matches!(PathEdit::bend_segment(7, kr(0), 0.5, Vec2::ZERO), PathEdit::BendSegment { constrain: false, .. }));
 }
 
@@ -3222,6 +3271,27 @@ fn direct_handle_drag_still_snaps_to_a_layer_edge() {
     h.drag(h.screen(p(290.0, 100.0)), vec2(FAR, 0.0));
     let out = h.state.borrow().paths[0].subpaths[0].knots[2].out_ctrl;
     assert!((out.x - 313.0).abs() < 1e-9, "the handle lands on the layer edge, past where the pointer let go: {out:?}");
+}
+
+// photocraft#33382: the handles Convert Point pulls out of an anchor, and a shown handle it drags, end where the pointer
+// is beside a layer's edge, and on a guide at the same place.
+#[trial]
+fn convert_point_handles_snap_to_a_guide_but_not_a_layer_edge() {
+    let out_beside = |tool, kind, line: f64, press: Point, knot: usize| {
+        let mut h = two_paths();
+        h.update(|st| (st.tool, st.selection, st.snap) = (tool, sel(1, &[(0, 2)]), Some(snap_to_x(line, kind))));
+        h.drag(h.screen(press), vec2(FAR, 0.0));
+        h.state.borrow().paths[0].subpaths[0].knots[knot].out_ctrl
+    };
+    // The anchor (160, 60), then the out handle (290, 100) of the selected anchor.
+    let presses = [(p(160.0, 60.0), 1), (p(290.0, 100.0), 2)];
+    for (tool, (press, knot)) in [BezierTool::Convert, BezierTool::DirectConvert].into_iter().flat_map(|tool| presses.map(|at| (tool, at))) {
+        let raw = press.x + f64::from(FAR);
+        let by_edge = out_beside(tool, SnapKind::LayerEdge, raw + 3.0, press, knot);
+        assert!(near(by_edge, p(raw, press.y)), "a layer edge does not pull the handle: {by_edge:?}");
+        let by_guide = out_beside(tool, SnapKind::Guide, raw + 3.0, press, knot);
+        assert!((by_guide.x - raw - 3.0).abs() < 1e-9, "the guide pulls the handle onto it: {by_guide:?}");
+    }
 }
 
 fn space_release_applies_only_an_alt_modifier_still_held(space_key: fn(bool) -> egui::Event) {
@@ -3778,4 +3848,77 @@ fn a_press_on_an_anchor_takes_it_over_a_shown_handle_end_within_reach() {
     h.drag(at, vec2(-FAR, 0.0));
     assert!(matches!(h.last_change(), Some(PathEdit::MoveHandle { knot, side: HandleSide::In, .. }) if knot == kr(2)), "{:?}", h.last_change());
     assert_eq!(h.state.borrow().selection, sel(1, &[(0, 1)]), "a handle drag keeps the selection");
+}
+
+/// [`two_paths`] under a Convert Point that moves hidden anchors, with the second path's anchors hidden.
+fn hidden_convert() -> Harness {
+    let mut h = two_paths();
+    h.update(|st| {
+        st.tool = BezierTool::Convert;
+        st.hidden_anchor_move = true;
+        st.selection = sel(2, &[]).shown(Some(Vec::new()));
+    });
+    h
+}
+
+// photocraft#12743: the first drag from a hidden anchor moves it in one step and draws the anchors, so the next drag
+// converts. The press chooses: Shift pressed during the drag constrains the move and does not pull handles out.
+#[trial]
+fn convert_moves_a_hidden_anchor_and_converts_it_once_it_is_drawn() {
+    let mut h = hidden_convert();
+    let at = h.screen(p(140.0, 200.0));
+    h.press_at(at);
+    h.move_to(at + vec2(60.0, 25.0));
+    h.fixture.hold(egui::Modifiers::SHIFT);
+    h.move_to(at + vec2(60.0, 5.0));
+    assert_eq!(h.state.borrow().paths[1].subpaths[0].knots[1], Knot::corner(p(200.0, 200.0)));
+    h.fixture.hold(egui::Modifiers::NONE);
+    h.move_to(at + vec2(60.0, 25.0));
+    h.release_at(at + vec2(60.0, 25.0));
+    {
+        let st = h.state.borrow();
+        assert_eq!(st.paths[1].subpaths[0].knots[1], Knot::corner(p(200.0, 225.0)));
+        assert_eq!(st.selection, sel(2, &[(0, 1)]), "every anchor of the path is drawn");
+        assert_eq!(st.seen.iter().filter(|s| **s == Seen::Commit).count(), 1);
+    }
+    let at = h.screen(p(200.0, 225.0));
+    h.drag(at, vec2(40.0, -30.0));
+    assert!(matches!(h.last_change(), Some(PathEdit::Convert { out: Some(_), .. })));
+}
+
+// A click on empty canvas hides the anchors without an edit; a click on a hidden anchor still converts it.
+#[trial]
+fn convert_hides_the_anchors_on_an_empty_click_and_a_click_on_a_hidden_one_converts() {
+    let mut h = hidden_convert();
+    h.update(|st| st.selection = sel(2, &[(0, 1)]));
+    let empty = h.screen(p(350.0, 280.0));
+    h.press_at(empty);
+    h.release_at(empty);
+    assert_eq!(h.state.borrow().selection, sel(2, &[]).shown(Some(Vec::new())));
+    assert!(h.state.borrow().changes.is_empty());
+    let at = h.screen(p(140.0, 200.0));
+    h.press_at(at);
+    h.release_at(at);
+    assert!(matches!(h.last_change(), Some(PathEdit::Convert { out: None, .. })));
+}
+
+// Without the host's opt-in, with a modifier at the press and from the end of an open subpath the drag converts.
+#[trial]
+fn other_drags_from_a_hidden_anchor_still_convert() {
+    for (enabled, path, at, mods) in [
+        (false, 2, p(140.0, 200.0), egui::Modifiers::NONE),
+        (true, 1, p(60.0, 60.0), egui::Modifiers::NONE),
+        (true, 2, p(140.0, 200.0), egui::Modifiers::ALT),
+        (true, 2, p(140.0, 200.0), egui::Modifiers::SHIFT),
+    ] {
+        let mut h = hidden_convert();
+        h.update(|st| {
+            st.hidden_anchor_move = enabled;
+            st.selection = sel(path, &[]).shown(Some(Vec::new()));
+        });
+        h.fixture.hold(mods);
+        let at = h.screen(at);
+        h.drag(at, vec2(60.0, 25.0));
+        assert!(matches!(h.last_change(), Some(PathEdit::Convert { out: Some(_), .. })), "{enabled} {path} {mods:?}");
+    }
 }
