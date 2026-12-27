@@ -491,7 +491,7 @@ fn main() -> ExitCode {
     std::thread::scope(|scope| {
         for started in 0..options.threads.max(1).min(jobs.len()) {
             // The threads that did start render every story, or this one does when none did.
-            if std::thread::Builder::new().spawn_scoped(scope, &render).is_err() {
+            if std::thread::Builder::new().spawn_scoped(scope, render).is_err() {
                 if started == 0 {
                     render();
                 }
