@@ -334,7 +334,7 @@ fn a_quad_stays_triangles_when_mikk_corner_order_loses_the_uv_area() {
     m.uvs = vec![Vec2::ONE, Vec2::ZERO, Vec2::new(2f32.powi(-26), 0.0), Vec2::new(3.0, 1.0)];
     m.indices = vec![1, 2, 0, 0, 2, 3];
     m.diagonals = vec![0b010, 0b001];
-    assert!(m.indices.chunks_exact(3).all(|half| mikk_uvs_safe(&m.positions, &m.uvs, half)));
+    assert!(m.indices.as_chunks::<3>().0.iter().all(|half| mikk_uvs_safe(&m.positions, &m.uvs, half)));
     assert_eq!(joined_faces(&m), None);
 }
 
