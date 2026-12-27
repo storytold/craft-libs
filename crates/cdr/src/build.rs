@@ -16,13 +16,13 @@ use crate::limits::Budget;
 use crate::linked::{Bounds, Linked};
 use crate::model::{
     Align, Arrowhead, Arrowheads, Blend, Color, Drawing, Flags, FountainKind, Geometry, Guideline, Image, Layer, LayerKind, LeftOut, Matrix, Mono,
-    Object, OpacityMask, Outline, Page, Paragraph, Path, Pixels, Pt, Raster, Run, Segment, Shape, SubPath, Text, Tiles, VectorTiles,
+    Object, OpacityMask, Outline, Page, Paragraph, Path, Pixels, Pt, Raster, Run, Segment, Shape, Text, Tiles, VectorTiles,
 };
 use crate::records::{self, Fill, Loda, TileFill, TileSize, TileSource, VectorFill};
 use crate::riff::{Chunk, Index, push};
 use crate::styles::{FontEntry, Styles};
 use crate::{Error, Warning};
-use crate::{cmx, text, tiles};
+use crate::{cmx, crop, text, tiles};
 
 /// Object types (R6).
 const RECTANGLE: u32 = 1;
@@ -2159,8 +2159,8 @@ fn recorded_ends(bytes: &[u8], p: &Profile) -> Option<[Pt; 2]> {
 
 /// The outline that the coordinates of a bitmap object crop its bitmap to (R100), in the space of its
 /// `w` by `h` pixels, which the object lays from (`x1`, `y1`) to (`x2`, `y2`). `None` without one,
-/// for one around the whole bitmap, and, with a warning, for one that can't be read or whose box
-/// has no width or height.
+/// for one around the whole bitmap, and, with a warning, for one that can't be read, is open or
+/// encloses no area.
 fn bitmap_clip(
     coords: &[u8],
     [x1, y1, x2, y2]: [f64; 4],
@@ -2185,8 +2185,7 @@ fn bitmap_clip(
     // Points refused here are not those of the next shape.
     budget.coordinates_refused();
     let mut clip = clip?;
-    let flat = |s: &SubPath| s.segments.len() < 2 && !matches!(s.segments[..], [Segment::Cubic(..)]);
-    if clip.subpaths.iter().any(|s| !s.closed || flat(s)) || tiles::path_box(&clip).is_none_or(|[l, b, r, t]| l >= r || b >= t) {
+    if clip.subpaths.iter().any(|s| !s.closed) || !crop::encloses(&clip) {
         push(warn, Warning::Damaged);
         return None;
     }

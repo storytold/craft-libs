@@ -4,7 +4,7 @@
 
 use crate::Warning;
 use crate::geometry::{corner_radii, turns};
-use crate::model::{Geometry, Matrix, Object, Path, Pt, Raster, Segment, SubPath};
+use crate::model::{Geometry, Matrix, Object, Path, Pt, Raster, Segment};
 use crate::records::{Part, TileSize};
 use crate::riff::push;
 
@@ -123,7 +123,7 @@ pub(crate) fn reach(g: &Geometry, m: &Matrix) -> Option<[f64; 4]> {
 fn measure(g: &Geometry, m: &Matrix) -> Bounds {
     let mut b = Bounds::default();
     match g {
-        Geometry::Path(p) => path_bounds(&p.subpaths, m, &mut b),
+        Geometry::Path(p) => path_bounds(p, m, &mut b),
         Geometry::Rect { w, h, radii } => {
             // Away from the rectangle, along x and along y, at the sides with x = w and y = h.
             let (right, top) = (1f64.copysign(*w), 1f64.copysign(*h));
@@ -194,25 +194,13 @@ impl Bounds {
 /// The box of `p` in its own space, whose coordinates are finite: left, bottom, right and top.
 /// `None` for an empty path.
 pub(crate) fn path_box(p: &Path) -> Option<[f64; 4]> {
-    path_reach(p, &Matrix::IDENTITY)
-}
-
-/// The box of `sub` in its own space.
-pub(crate) fn subpath_box(sub: &SubPath) -> Option<[f64; 4]> {
     let mut b = Bounds::default();
-    path_bounds(std::slice::from_ref(sub), &Matrix::IDENTITY, &mut b);
+    path_bounds(p, &Matrix::IDENTITY, &mut b);
     b.sides
 }
 
-/// [`reach`] for a path.
-pub(crate) fn path_reach(p: &Path, m: &Matrix) -> Option<[f64; 4]> {
-    let mut b = Bounds::default();
-    path_bounds(&p.subpaths, m, &mut b);
-    b.sides
-}
-
-fn path_bounds(subpaths: &[SubPath], m: &Matrix, b: &mut Bounds) {
-    for sp in subpaths {
+fn path_bounds(p: &Path, m: &Matrix, b: &mut Bounds) {
+    for sp in &p.subpaths {
         let mut at = m.apply(sp.start);
         b.add(at);
         for s in &sp.segments {
@@ -241,7 +229,7 @@ fn path_bounds(subpaths: &[SubPath], m: &Matrix, b: &mut Bounds) {
 }
 
 /// The coordinate of a cubic at `t`.
-pub(crate) fn cubic(p0: f64, p1: f64, p2: f64, p3: f64, t: f64) -> f64 {
+fn cubic(p0: f64, p1: f64, p2: f64, p3: f64, t: f64) -> f64 {
     let u = 1.0 - t;
     u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3
 }
@@ -249,7 +237,7 @@ pub(crate) fn cubic(p0: f64, p1: f64, p2: f64, p3: f64, t: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Pixels;
+    use crate::model::{Pixels, SubPath};
 
     fn pt(x: f64, y: f64) -> Pt {
         Pt { x, y }

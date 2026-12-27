@@ -1,10 +1,13 @@
 //! Placing the objects of linked groups: contours, brush strokes and the like (R95).
 
+use kurbo::{Affine, ParamCurveExtrema};
+
 use crate::Warning;
+use crate::crop::each_shown;
 use crate::limits::Budget;
-use crate::model::{Geometry, Guideline, Matrix, Object, Path, Pt, Segment};
+use crate::model::{Geometry, Guideline, Matrix, Object, Path, Pt};
 use crate::riff::push;
-use crate::tiles::{cubic, path_box, path_reach, reach, subpath_box};
+use crate::tiles::reach;
 
 /// A linked group.
 pub(crate) struct Linked {
@@ -141,20 +144,13 @@ fn boxes(objects: &[Object], then: &[Matrix; 4], budget: &mut Budget) -> Result<
                 let matrices = then.map(|m| m.after(&i.matrix));
                 if let Some(clip) = &i.clip {
                     take_path(clip, budget)?;
-                    let Some([x0, y0, x1, y1]) = path_box(clip).filter(|&b| overlaps_pixels(b, w, h)) else { continue };
-                    if x0 >= 0.0 && y0 >= 0.0 && x1 <= w && y1 <= h {
+                    each_shown(clip, w, h, |seg| {
                         for (b, m) in out.iter_mut().zip(&matrices) {
-                            b.add_box(path_reach(clip, m));
+                            let r = (Affine::new(m.0) * seg).bounding_box();
+                            b.add_box(Some([r.x0, r.y0, r.x1, r.y1]));
                         }
                         any = true;
-                    } else {
-                        for p in cropped_points(clip, w, h) {
-                            for (b, m) in out.iter_mut().zip(&matrices) {
-                                b.add(m.apply(p));
-                            }
-                            any = true;
-                        }
-                    }
+                    });
                 } else if w > 0.0 && h > 0.0 {
                     for (b, m) in out.iter_mut().zip(&matrices) {
                         b.add_rect(m, [0.0, 0.0, w, h]);
@@ -182,54 +178,6 @@ fn boxes(objects: &[Object], then: &[Matrix; 4], budget: &mut Budget) -> Result<
 fn take_path(path: &Path, budget: &mut Budget) -> Result<(), PastLimit> {
     let within = path.subpaths.iter().all(|sub| budget.take_measured(sub.segments.len().saturating_add(1)));
     if within { Ok(()) } else { Err(PastLimit) }
-}
-
-/// Whether a box shares area with the pixel rectangle.
-fn overlaps_pixels([x0, y0, x1, y1]: [f64; 4], w: f64, h: f64) -> bool {
-    x0.max(0.0) < x1.min(w) && y0.max(0.0) < y1.min(h)
-}
-
-/// Flattens subpaths whose boxes share area with the pixel rectangle and clips them to it. Each
-/// cubic contributes 16 lines.
-fn cropped_points(path: &Path, w: f64, h: f64) -> impl Iterator<Item = Pt> + '_ {
-    path.subpaths.iter().filter(move |sub| subpath_box(sub).is_some_and(|b| overlaps_pixels(b, w, h))).flat_map(move |sub| {
-        let mut from = sub.start;
-        let ends = sub.segments.iter().flat_map(move |&seg| {
-            let at = from;
-            let (to, steps) = match seg {
-                Segment::Line(to) => (to, 1),
-                Segment::Cubic(_, _, to) => (to, 16),
-            };
-            from = to;
-            (1..=steps).map(move |step| match seg {
-                Segment::Line(to) => to,
-                Segment::Cubic(a, b, to) => {
-                    let t = f64::from(step) / f64::from(steps);
-                    Pt { x: cubic(at.x, a.x, b.x, to.x, t), y: cubic(at.y, a.y, b.y, to.y, t) }
-                }
-            })
-        });
-        let points = std::iter::once(sub.start).chain(ends);
-        let points = clip_side(points, |p| p.x);
-        let points = clip_side(points, move |p| w - p.x);
-        let points = clip_side(points, |p| p.y);
-        clip_side(points, move |p| h - p.y)
-    })
-}
-
-/// Clips a closed polygon to the side where `distance` is nonnegative.
-fn clip_side(mut points: impl Iterator<Item = Pt>, distance: impl Fn(Pt) -> f64) -> impl Iterator<Item = Pt> {
-    let first = points.next();
-    let mut last = first;
-    points.chain(first).flat_map(move |to| {
-        let from = last.replace(to).unwrap_or(to);
-        let (a, b) = (distance(from), distance(to));
-        let cross = ((a >= 0.0) != (b >= 0.0)).then(|| {
-            let t = a / (a - b);
-            Pt { x: (1.0 - t) * from.x + t * to.x, y: (1.0 - t) * from.y + t * to.y }
-        });
-        cross.into_iter().chain((b >= 0.0).then_some(to))
-    })
 }
 
 /// A box on the page, in points.
@@ -302,22 +250,10 @@ impl Bounds {
 mod tests {
     use super::*;
     use crate::Limits;
-    use crate::model::{Flags, Paragraph, Shape, SubPath, Text};
+    use crate::model::{Flags, Paragraph, Segment, Shape, SubPath, Text};
 
     fn by(x: f64) -> Matrix {
         Matrix([1.0, 0.0, 0.0, 1.0, x, 0.0])
-    }
-
-    #[test]
-    fn a_crop_subpath_that_only_touches_the_pixel_rectangle_contributes_no_points() {
-        let rect = |left, right| SubPath {
-            start: Pt { x: left, y: 1.0 },
-            segments: vec![Segment::Line(Pt { x: right, y: 1.0 }), Segment::Line(Pt { x: right, y: 2.0 }), Segment::Line(Pt { x: left, y: 2.0 })],
-            closed: true,
-        };
-        let path = Path { subpaths: vec![rect(-1.0, 0.0), rect(2.0, 4.0)] };
-        let points: Vec<_> = cropped_points(&path, 3.0, 3.0).collect();
-        assert!(!points.is_empty() && points.iter().all(|p| (2.0..=3.0).contains(&p.x)), "{points:?}");
     }
 
     fn shape(geometry: Geometry, matrix: Matrix) -> Object {
