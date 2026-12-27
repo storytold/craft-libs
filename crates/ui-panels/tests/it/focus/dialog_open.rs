@@ -335,3 +335,39 @@ fn typing_beside_a_held_over_key_reaches_the_field() {
         }
     }
 }
+
+/// A Tab pressed as soon as a dialog has closed over the app's own editor, which keeps Tab for itself (`lock_focus`),
+/// types a tab there: giving the focus back leaves the editor its key filter.
+#[trial]
+fn tab_after_a_closed_dialog_types_in_an_editor_that_keeps_it() {
+    for idle in 0..4 {
+        let typed = Rc::new(RefCell::new(String::new()));
+        let open = Rc::new(Cell::new(false));
+        let (text, shown) = (Rc::clone(&typed), Rc::clone(&open));
+        let mut fixture = Fixture::new(move |ui| {
+            ui.add(egui::TextEdit::multiline(&mut *text.borrow_mut()).lock_focus(true));
+            let _ = ui.button("Next");
+            let mut now = shown.get();
+            if now {
+                Dialog::new("Options").opened(Bind::bound(&mut now)).show(ui, |ui, _| {
+                    TextField::new("Name", Bind::bound(&mut String::new())).show(ui);
+                });
+            }
+            shown.set(now);
+        });
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let editor = egui_focused(fixture.ctx());
+        open.set(true);
+        fixture.idle(2).settle();
+        assert_ne!(egui_focused(fixture.ctx()), editor, "the dialog has the focus");
+        fixture.frame(vec![key_press(Key::Escape, Modifiers::NONE)]);
+        assert!(!open.get(), "Escape closes the dialog");
+        fixture.frame(vec![key_release(Key::Escape, Modifiers::NONE)]);
+        fixture.idle(idle);
+        assert_eq!(egui_focused(fixture.ctx()), editor, "the focus is back, {idle} frames later");
+        fixture.frame(vec![key_press(Key::Tab, Modifiers::NONE)]).idle(2);
+        assert_eq!(typed.borrow().as_str(), "\t", "the first Tab, {idle} frames later");
+        assert_eq!(egui_focused(fixture.ctx()), editor);
+    }
+}

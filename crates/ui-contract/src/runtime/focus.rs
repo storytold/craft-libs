@@ -379,6 +379,9 @@ pub(crate) struct State {
     /// The widget the runtime gave egui's focus, under its own press rule, until the end hook settles it
     /// (`settle_given`): the focus of an app's own widget is left to egui's rule there.
     given: Option<Id>,
+    /// The keys that the app's own widgets keep from moving the focus: of the one focused, and of each that a scope
+    /// gives the focus back to. egui forgets them when the focus moves.
+    app_filters: Vec<(Id, egui_focus::KeyFilter)>,
     /// The app's document canvas whose focus is off egui's press rule (`hold_canvas_focus`).
     held_canvas: Option<Id>,
     /// The canvases the running pass declared with `host_canvas`, which the end hook looks up among egui's widgets.
@@ -2040,6 +2043,17 @@ fn app_opener(ctx: &Context, focused: Option<Id>) -> Option<StopRec> {
     Some(StopRec { stop, scope: None, group_position: false })
 }
 
+/// Keeps `State::app_filters`: the filter of `widget`, the app's own widget that has the focus, and those of the openers.
+fn note_app_filter(ctx: &Context, widget: Option<Id>) {
+    let filter = widget.and_then(|id| egui_focus::focused_filter(ctx).map(|filter| (id, filter)));
+    with(ctx, |state| {
+        let mut filters = std::mem::take(&mut state.app_filters);
+        filters.retain(|(id, _)| widget != Some(*id) && state.scopes.values().any(|scope| scope.opener == Some((*id, None))));
+        filters.extend(filter);
+        state.app_filters = filters;
+    });
+}
+
 /// The end hook: applies the press's focus move, returns focus to the opener of a scope that went away,
 /// moves it off a stop that was not registered, and records what the next input hook reads.
 pub(crate) fn end(ctx: &Context) {
@@ -2094,9 +2108,15 @@ pub(crate) fn end(ctx: &Context) {
     let frame = crate::runtime::egui::pass::frame_nr(ctx, viewport);
     let app_opener = app_opener(ctx, focused);
     let given_back = app_opener.as_ref().map(|rec| rec.stop.id);
+    let kept = given_back.and_then(|id| with(ctx, |state| state.app_filters.iter().find(|(of, _)| *of == id).map(|(_, filter)| *filter)));
+    note_app_filter(ctx, focused.filter(|_| on_app_widget));
     let acts = with(ctx, |state| nav::end(state, focused, on_app_widget, app_opener, frame));
     apply(ctx, acts);
-    if given_back.is_some_and(|id| egui_focus::focused(ctx) == Some(id)) {
+    if let Some(id) = given_back.filter(|id| egui_focus::focused(ctx) == Some(*id)) {
+        // The widget sets its filter again when it is drawn, which is after egui has read the next pass's keys.
+        if let Some(filter) = kept {
+            egui_focus::focus_with_filter(ctx, id, filter);
+        }
         // egui hands the next pass's keys to the widget before `keys::begin` sees that the layer is gone.
         crate::runtime::keys::hold_over(ctx);
     }
