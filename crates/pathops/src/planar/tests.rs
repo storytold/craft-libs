@@ -2893,6 +2893,70 @@ fn cut_areas(cutters: &[Shape], turn: Affine) -> [Vec<f64>; 3] {
     })
 }
 
+fn turn_edge(points: &[Point], ends: [usize; 2], source: usize) -> graph::Edge {
+    graph::Edge { segs: vec![Seg::line(points[ends[0]], points[ends[1]])], ends, sources: vec![source], pinned: [kurbo::Vec2::ZERO; 2] }
+}
+
+#[test]
+fn joining_turns_keeps_input_anchors() {
+    let points = [Point::ZERO, Point::new(1.0, 0.0), Point::new(2.0, 1.0)];
+    let mut edges = vec![turn_edge(&points, [0, 1], 0), turn_edge(&points, [1, 2], 0)];
+    let mut input = BezPath::new();
+    input.move_to(points[0]);
+    input.line_to(points[1]);
+    input.line_to(points[2]);
+    map::join_turns(&mut edges, &points, &[(input, 0)], 0.1, 0.1);
+    assert_eq!(edges.iter().map(|e| e.ends).collect::<Vec<_>>(), [[0, 1], [1, 2]]);
+}
+
+#[test]
+fn joining_turns_keeps_a_junction() {
+    let points = [Point::ZERO, Point::new(1.0, 0.0), Point::new(2.0, 1.0), Point::new(2.0, -1.0)];
+    let ends = [[0, 1], [1, 2], [1, 3]];
+    let mut edges = Vec::from(ends.map(|pair| turn_edge(&points, pair, 0)));
+    map::join_turns(&mut edges, &points, &[], 0.1, 0.1);
+    assert_eq!(edges.iter().map(|e| e.ends).collect::<Vec<_>>(), ends);
+}
+
+#[test]
+fn joining_turns_keeps_different_sources_apart() {
+    let points = [Point::ZERO, Point::new(1.0, 0.0), Point::new(2.0, 1.0)];
+    let mut edges = vec![turn_edge(&points, [0, 1], 0), turn_edge(&points, [1, 2], 1)];
+    map::join_turns(&mut edges, &points, &[], 0.1, 0.1);
+    assert_eq!(edges.iter().map(|e| (e.ends, e.sources.as_slice())).collect::<Vec<_>>(), [([0, 1], &[0][..]), ([1, 2], &[1][..])]);
+}
+
+#[test]
+fn joining_turns_clears_both_cuts_of_a_level_piece() {
+    let points = [Point::ZERO, Point::new(1.0, 0.2), Point::new(2.0, 0.2), Point::new(3.0, 0.4)];
+    // Only B-C is nearly level. D-A follows the chain within the copy tolerance.
+    let mut edges = vec![turn_edge(&points, [0, 1], 0), turn_edge(&points, [1, 2], 0), turn_edge(&points, [2, 3], 0), turn_edge(&points, [3, 0], 1)];
+    map::join_turns(&mut edges, &points, &[], 0.1, 0.1);
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].ends, [3, 0]);
+    assert_eq!(edges[0].sources, [0, 1]);
+}
+
+#[test]
+fn joining_turns_keeps_pins_at_the_far_ends() {
+    let points = [Point::ZERO, Point::new(1.0, 0.0), Point::new(2.0, 1.0)];
+    let pins = points.map(|p| p.to_vec2());
+    for a in [[0, 1], [1, 0]] {
+        for b in [[1, 2], [2, 1]] {
+            let mut edges = vec![turn_edge(&points, a, 0), turn_edge(&points, b, 0)];
+            for e in &mut edges {
+                e.pinned = e.ends.map(|v| pins[v]);
+            }
+            map::join_turns(&mut edges, &points, &[], 0.1, 0.1);
+            assert_eq!(edges.len(), 1);
+            let e = &edges[0];
+            assert_eq!(e.ends, [0, 2]);
+            assert_eq!(e.pinned, [pins[0], pins[2]]);
+            assert_eq!(e.segs.iter().map(|s| (s.c.p0, s.c.p3)).collect::<Vec<_>>(), [(points[0], points[1]), (points[1], points[2])]);
+        }
+    }
+}
+
 #[test]
 fn an_open_curve_that_turns_around_inside_a_shape_cuts_it() {
     let curves = [

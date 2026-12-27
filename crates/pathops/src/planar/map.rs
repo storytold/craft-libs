@@ -408,28 +408,37 @@ fn sweep_graph(
         between.entry(key).or_default().push(edges.len());
         edges.push(Edge { segs, ends, sources, pinned });
     }
-    // Pinning moved the ends of a copy by no more than a stub.
-    join_turns(&mut edges, &points, inputs, stub_y, stub_x);
+    // Pinning can move a copy by up to a stub. Honor finer precision down to the sweep tolerance.
+    join_turns(&mut edges, &points, inputs, stub_y, stub_x.min(precision).max(tol));
     Some((points, edges))
 }
 
 /// Joins the edges that the sweep cut where a path turns around in height, and then merges the
 /// copies of one edge.
 ///
-/// Within the sweep's tolerance of such a turn, the ways up and down of a path's copies (such as an
-/// open path's two passes) are too close to tell apart, and the sweep can cut each copy at a place
-/// of its own. The nearly level pieces between these cuts can be longer than a stub, and they grow
-/// with the curve's radius. A cut that is no input's anchor and that only two edges meet at divides
-/// nothing, so the edges become one. The copies then have the same ends.
+/// Near such a turn, a path's copies (such as an open path's two passes) are too close to tell
+/// apart, and the sweep can cut each copy at a place of its own along the nearly level curve. At
+/// each end of a nearly level edge that is no input's anchor, the two edges become one when no other
+/// edge ends there and both lie on the same inputs. Two edges that make a loop stay two. The copies
+/// then have the same ends, and one of them goes.
 ///
-/// `level` is the height up to which an edge is nearly level, and copies lie within `apart` of each
-/// other.
-fn join_turns(edges: &mut Vec<Edge>, points: &[Point], inputs: &[(BezPath, usize)], level: f64, apart: f64) {
+/// `level` is the height up to which an edge is nearly level, and the distance within which an
+/// anchor holds a cut. Copies lie within `apart` of each other.
+pub(super) fn join_turns(edges: &mut Vec<Edge>, points: &[Point], inputs: &[(BezPath, usize)], level: f64, apart: f64) {
     let is_level = |e: &Edge| {
         let start = e.segs.first().map_or(Point::ZERO, |s| s.c.p0);
         e.segs.iter().flat_map(|s| [s.c.p1, s.c.p2, s.c.p3]).all(|p| (p.y - start.y).abs() <= level)
     };
-    let mut queue: Vec<usize> = (0..edges.len()).filter(|&e| edges.get(e).is_some_and(is_level)).collect();
+    let mut marked = vec![false; points.len()];
+    let mut queue = Vec::new();
+    for e in edges.iter().filter(|e| is_level(e)) {
+        for v in e.ends {
+            if let Some(mark @ false) = marked.get_mut(v) {
+                *mark = true;
+                queue.push(v);
+            }
+        }
+    }
     if queue.is_empty() {
         return;
     }
@@ -444,69 +453,55 @@ fn join_turns(edges: &mut Vec<Edge>, points: &[Point], inputs: &[(BezPath, usize
         }
     }
     let mut gone = vec![false; edges.len()];
-    while let Some(e) = queue.pop() {
-        if gone.get(e) != Some(&false) {
+    while let Some(v) = queue.pop() {
+        let Some(&[e, f]) = at.get(v).map(Vec::as_slice) else { continue };
+        if e == f || points.get(v).is_none_or(|&p| anchors.near(p).is_some()) {
             continue;
         }
-        // The side of `e` with a cut that divides nothing, and the other edge there.
-        let cut = [0, 1].into_iter().find_map(|side| {
-            let v = edges.get(e)?.ends[side];
-            let &[a, b] = at.get(v)?.as_slice() else { return None };
-            let f = if a == e { b } else { a };
-            let (short, long) = (edges.get(e)?, edges.get(f)?);
-            let far = if long.ends[0] == v { long.ends[1] } else { long.ends[0] };
-            // Edges that make a loop keep both their vertices.
-            let one = short.sources == long.sources && short.ends[1 - side] != far;
-            (one && points.get(v).is_some_and(|&p| anchors.near(p).is_none())).then_some((side, v, f, far))
-        });
-        let Some((side, v, f, far)) = cut else { continue };
-        let Some(short) = edges.get_mut(e) else { continue };
-        let near = short.ends[1 - side];
-        let mut segs = std::mem::take(&mut short.segs);
-        let start = short.pinned[1 - side];
-        if side == 0 {
-            segs = segs.iter().rev().map(Seg::reversed).collect();
+        // Grow the longer segment list when several cuts lie along one chain.
+        let (e, f) = if edges[e].segs.len() >= edges[f].segs.len() { (e, f) } else { (f, e) };
+        let Ok([a, b]) = edges.get_disjoint_mut([e, f]) else { continue };
+        let start = usize::from(a.ends[0] == v);
+        let end = usize::from(b.ends[0] == v);
+        let (near, far) = (a.ends[start], b.ends[end]);
+        if near == far || a.sources != b.sources {
+            continue;
         }
-        let Some(long) = edges.get_mut(f) else { continue };
-        let backward = long.ends[0] != v;
-        let end = long.pinned[usize::from(!backward)];
-        if backward {
-            segs.extend(long.segs.iter().rev().map(Seg::reversed));
+        let pinned = [a.pinned[start], b.pinned[end]];
+        let mut segs = std::mem::take(&mut a.segs);
+        if start == 1 {
+            segs.reverse();
+            segs.iter_mut().for_each(|s| *s = s.reversed());
+        }
+        if end == 1 {
+            segs.append(&mut b.segs);
         } else {
-            segs.append(&mut long.segs);
+            segs.extend(b.segs.drain(..).rev().map(|s| s.reversed()));
         }
-        *long = Edge { segs, ends: [near, far], sources: std::mem::take(&mut long.sources), pinned: [start, end] };
-        if let Some(g) = gone.get_mut(e) {
-            *g = true;
-        }
-        if let Some(list) = at.get_mut(v) {
-            list.clear();
-        }
-        for k in at.get_mut(near).into_iter().flatten().filter(|k| **k == e) {
+        b.segs = segs;
+        b.ends = [near, far];
+        b.pinned = pinned;
+        gone[e] = true;
+        at[v].clear();
+        if let Some(k) = at.get_mut(near).into_iter().flatten().find(|k| **k == e) {
             *k = f;
         }
         let copy = at.get(near).into_iter().flatten().copied().find(|&g| {
             g != f && matches!((edges.get(g), edges.get(f)), (Some(a), Some(b)) if (a.ends == b.ends || a.ends == [far, near]) && same_course(&a.segs, &b.segs, apart))
         });
         if let Some(copy) = copy {
-            let sources = edges.get_mut(f).map(|f| std::mem::take(&mut f.sources)).unwrap_or_default();
-            if let Some(c) = edges.get_mut(copy) {
-                c.sources.extend(sources);
-                c.sources.sort_unstable();
-                c.sources.dedup();
-            }
-            if let Some(g) = gone.get_mut(f) {
-                *g = true;
-            }
+            let sources = std::mem::take(&mut edges[f].sources);
+            let sources_of_copy = &mut edges[copy].sources;
+            sources_of_copy.extend(sources);
+            sources_of_copy.sort_unstable();
+            sources_of_copy.dedup();
+            gone[f] = true;
             for v in [near, far] {
                 if let Some(list) = at.get_mut(v) {
                     list.retain(|&k| k != f);
-                    // A cut that two copies shared can divide nothing now.
-                    queue.extend(list.iter().copied().filter(|&k| list.len() == 2 && edges.get(k).is_some_and(is_level)));
                 }
             }
-        } else if edges.get(f).is_some_and(is_level) {
-            queue.push(f);
+            queue.extend([near, far].into_iter().filter(|&v| marked.get(v) == Some(&true)));
         }
     }
     let mut gone = gone.into_iter();
@@ -519,7 +514,7 @@ fn same_course(a: &[Seg], b: &[Seg], apart: f64) -> bool {
     follows(a, b, apart) && follows(b, a, apart)
 }
 
-/// Do points along every segment of the chain `a` lie within `apart` of the chain `b`?
+/// Are the interior samples and end of each segment in `a` within `apart` of `b`?
 fn follows(a: &[Seg], b: &[Seg], apart: f64) -> bool {
     /// How many stretches the measured points divide a segment into.
     const STRETCHES: u32 = 8;
@@ -529,7 +524,7 @@ fn follows(a: &[Seg], b: &[Seg], apart: f64) -> bool {
             hull.inflate(apart, apart).contains(p) && kurbo::ParamCurveNearest::nearest(&s.c, p, 1e-9).distance_sq <= apart * apart
         })
     };
-    a.iter().all(|s| (1..STRETCHES).all(|k| near(s.c.eval(f64::from(k) / f64::from(STRETCHES)))))
+    a.iter().all(|s| (1..=STRETCHES).all(|k| near(s.c.eval(f64::from(k) / f64::from(STRETCHES)))))
 }
 
 impl Map {
