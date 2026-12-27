@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-midi: polyphonic aftertouch is no longer read as a bank select
+
+- `source_timed::read` leaves out polyphonic aftertouch and says how many messages in a warning, as `read_legacy` does.
+  Each message came in as a Bank Select to bank 0 on the first channel at tick 0, which `write` then put in the file.
+
 ### craft-font-catalog: a font whose read failed is read again by the next scan
 
 - A font file that opens but that the system then fails to read, as a network drive can for a moment, is read again by

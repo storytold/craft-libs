@@ -239,20 +239,20 @@ fn map_midi_error(e: craft_midi::MidiError) -> Error {
 // Adapter: source-timed types ↔ normalized craft-midi types
 // ---------------------------------------------------------------------------
 
-fn change_from_craft(c: &CraftCtrlEvent, ppq: u16) -> Change {
+/// `None` for polyphonic aftertouch, which [`What`] does not represent.
+fn change_from_craft(c: &CraftCtrlEvent, ppq: u16) -> Option<Change> {
     let what = match c.kind {
         craft_midi::CtrlKind::Cc(n) => What::Control(n),
         craft_midi::CtrlKind::Program => What::Program,
         craft_midi::CtrlKind::PitchBend => What::Bend,
         craft_midi::CtrlKind::ChannelPressure => What::Pressure,
-        // Polyphonic aftertouch is not represented in the compatibility reader's Change; skip it.
-        craft_midi::CtrlKind::PolyPressure(_) => return Change { tick: 0, channel: 0, what: What::Control(0), value: 0 },
+        craft_midi::CtrlKind::PolyPressure(_) => return None,
     };
     // craft-midi converts to 960 PPQ; scale back to source ppq.
     let tick = ((i128::from(c.tick) * i128::from(ppq.max(1)) + i128::from(craft_midi::PPQ) / 2) / i128::from(craft_midi::PPQ))
         .try_into()
         .unwrap_or(u32::MAX);
-    Change { tick, channel: c.channel, what, value: c.value as i16 }
+    Some(Change { tick, channel: c.channel, what, value: c.value as i16 })
 }
 
 fn smf_to_craft(craft_smf: &CraftSmf, ppq: u16) -> Smf {
@@ -310,9 +310,7 @@ fn smf_to_craft(craft_smf: &CraftSmf, ppq: u16) -> Smf {
             track.notes.push(Note { start, len, key: n.pitch, vel: n.velocity, channel: n.channel });
         }
 
-        for c in &ct.sequence.ctrls {
-            track.changes.push(change_from_craft(c, ppq));
-        }
+        track.changes.extend(ct.sequence.ctrls.iter().filter_map(|c| change_from_craft(c, ppq)));
 
         smf.tracks.push(track);
     }
@@ -450,6 +448,11 @@ pub fn read(data: &[u8]) -> Result<Smf, Error> {
     let mut smf = smf_to_craft(craft_smf, ppq);
     // Copy warnings and instrument names from craft-midi's result.
     smf.warnings = lr.warnings.clone();
+    let is_aftertouch = |c: &&CraftCtrlEvent| matches!(c.kind, craft_midi::CtrlKind::PolyPressure(_));
+    let aftertouch = craft_smf.tracks.iter().flat_map(|t| &t.sequence.ctrls).filter(is_aftertouch).count();
+    if aftertouch > 0 && smf.warnings.len() < MAX_WARNINGS {
+        smf.warnings.push(format!("{aftertouch} polyphonic aftertouch messages were left out"));
+    }
     for (i, inst) in lr.instruments.iter().enumerate() {
         if i < smf.tracks.len() && !inst.is_empty() {
             smf.tracks[i].instrument = inst.clone();
