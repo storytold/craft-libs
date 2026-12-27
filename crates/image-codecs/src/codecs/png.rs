@@ -1731,12 +1731,13 @@ fn band_rows(stride: usize) -> usize {
     (BAND_BYTES / stride.saturating_add(1)).max(1)
 }
 
-/// Worker threads for the banded encoders: one on wasm (no threads), else the machine's cores.
+/// Threads for the banded encoders, the calling one included: one on wasm, else the machine's cores
+/// up to 32.
 fn encode_threads() -> usize {
     if cfg!(target_arch = "wasm32") { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 32) }
 }
 
-/// [`parallel_idat`] on `threads` worker threads.
+/// [`parallel_idat`] on up to `threads` threads, the calling thread included.
 fn banded_idat(data: &[u8], w: usize, h: usize, bpp: usize, level: PngCompression, threads: usize) -> Option<Vec<u8>> {
     let stride = w * bpp;
     let parts = deflate_rows(data.get(..h * stride)?, None, stride, bpp, band_rows(stride), deflate_level(level), true, threads)?;
@@ -1761,9 +1762,11 @@ struct Deflated {
 }
 
 /// `rows` (whole rows of `stride` bytes; `prev` is the row above the first, if any) filtered and
-/// deflated in independent bands of `band_rows` rows on up to `threads` workers (inline for one).
+/// deflated in independent bands of `band_rows` rows on up to `threads` threads. The calling thread
+/// is one of them, and it deflates every band when no other can be started.
 /// The last band finishes the deflate stream when `finish`; every other band ends on a sync flush.
-/// `None` when a band did not deflate in one call ([`deflate_band`]).
+/// `None` when there is no memory for a band, a worker panicked, or a band did not deflate in one
+/// call ([`deflate_band`]).
 #[allow(clippy::too_many_arguments)]
 fn deflate_rows(
     rows: &[u8],
@@ -1796,28 +1799,78 @@ fn deflate_rows(
         return bands.iter().map(band).collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut out = Vec::new();
+        loop {
+            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(b) = bands.get(i) else { break };
+            let Some(d) = band(b) else { return Vec::new() };
+            out.push((i, d));
+        }
+        out
+    };
     let mut parts: Vec<(usize, Deflated)> = std::thread::scope(|sc| {
-        let workers: Vec<_> = (0..threads.min(bands.len()))
-            .map(|_| {
-                sc.spawn(|| {
-                    let mut out = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(b) = bands.get(i) else { break };
-                        let Some(d) = band(b) else { return Vec::new() };
-                        out.push((i, d));
-                    }
-                    out
-                })
-            })
-            .collect();
-        workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
+        let others: Vec<_> = (1..threads.min(bands.len())).map_while(|_| start_worker(sc, work).ok()).collect();
+        let mut parts = work();
+        parts.extend(others.into_iter().flat_map(|w| w.join().unwrap_or_default()));
+        parts
     });
     if parts.len() != bands.len() {
         return None;
     }
     parts.sort_by_key(|p| p.0);
     Some(parts.into_iter().map(|p| p.1).collect())
+}
+
+/// Starts a thread of `scope` that runs `work`, or gives the error of a system that has no thread
+/// to spare, where `Scope::spawn` panics.
+fn start_worker<'scope, T: Send + 'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+    work: impl FnOnce() -> T + Send + 'scope,
+) -> std::io::Result<std::thread::ScopedJoinHandle<'scope, T>> {
+    #[cfg(test)]
+    worker_refusal::check()?;
+    let started = std::thread::Builder::new().name("png-deflate".into()).spawn_scoped(scope, work);
+    #[cfg(test)]
+    let started = started.inspect_err(|_| worker_refusal::count());
+    started
+}
+
+/// Lets a test refuse the threads that [`start_worker`] starts for this thread after the first few.
+#[cfg(test)]
+mod worker_refusal {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many more workers this thread may start; `None` refuses none.
+        static ALLOWED: Cell<Option<usize>> = const { Cell::new(None) };
+        /// How many workers were refused, here or by the system.
+        static REFUSED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn check() -> std::io::Result<()> {
+        let Some(left) = ALLOWED.get() else { return Ok(()) };
+        if left == 0 {
+            count();
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        ALLOWED.set(Some(left - 1));
+        Ok(())
+    }
+
+    pub(super) fn count() {
+        REFUSED.set(REFUSED.get() + 1);
+    }
+
+    /// Runs `f` with this thread's workers refused after the first `allowed`, and gives its result
+    /// and how many were refused.
+    pub(super) fn after<R>(allowed: usize, f: impl FnOnce() -> R) -> (R, usize) {
+        REFUSED.set(0);
+        ALLOWED.set(Some(allowed));
+        let result = f();
+        ALLOWED.set(None);
+        (result, REFUSED.get())
+    }
 }
 
 /// Raw deflate of one band: ends on a sync flush, or finishes the stream for the `last` band.
@@ -2470,6 +2523,32 @@ mod parallel_tests {
             assert!(png.windows(one.len()).any(|c| c == one.as_slice()), "{level:?}: the file carries the stream");
             assert_eq!(decode(&png, &Limits::default()).unwrap().data(), img.data());
         }
+    }
+
+    /// A system without a thread to spare gives the bytes that all the workers give, whether it
+    /// refuses the first worker or a later one.
+    #[test]
+    fn a_refused_worker_leaves_its_bands_to_the_other_threads() {
+        let (w, h, bpp) = (1024usize, 1025usize, 4usize);
+        let px: Vec<u8> = (0..w * h * bpp).map(|i| ((i / 5) as u32).wrapping_mul(2_654_435_761).rotate_left(i as u32 % 11) as u8).collect();
+        let level = PngCompression::Fast;
+        let whole = banded_idat(&px, w, h, bpp, level, 4).unwrap();
+        for allowed in [0, 1] {
+            let (idat, refused) = worker_refusal::after(allowed, || banded_idat(&px, w, h, bpp, level, 4));
+            assert!(refused > 0, "{allowed} workers allowed: none was refused");
+            assert!(idat.unwrap() == whole, "{allowed} workers allowed: the stream differs");
+        }
+
+        let img = Image::from_raw(w as u32, h as u32, ChannelLayout::Rgba, SampleType::U8, px).unwrap();
+        let opts = EncodeOptions { png_compression: level, ..Default::default() };
+        let (png, _) = worker_refusal::after(0, || crate::encode(&img, Format::Png, &opts));
+        let png = png.unwrap();
+        assert!(png.windows(whole.len()).any(|c| c == whole.as_slice()), "the file carries another stream");
+        assert_eq!(decode(&png, &Limits::default()).unwrap().data(), img.data());
+        let mut streamed = Vec::new();
+        let (written, _) = worker_refusal::after(0, || crate::encode_to(&mut streamed, &img, Format::Png, &opts));
+        written.unwrap();
+        assert_eq!(decode(&streamed, &Limits::default()).unwrap().data(), img.data());
     }
 
     #[test]

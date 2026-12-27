@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-image-codecs: a PNG is written when no worker thread can start
+
+- `encode` and `encode_to` to PNG, `encode_rgba8` and `PngRows` compress a large image on the calling thread, and on the
+  workers that did start, when the system can't start another thread. They panicked.
+
 ### craft-plotter: a long HP-GL path is written as several short instructions
 
 - `hpgl::encode`, `hpgl::encode_with` and `hpgl::write::write_hpgl` write a path as `PD` instructions of at most 255
