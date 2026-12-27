@@ -670,26 +670,34 @@ impl PreferencesDraft for Refusing {
 #[trial]
 fn the_buttons_take_clicks_beside_the_message_of_a_refused_apply() {
     let long = "Alt+Shift+LMB is already the shortcut of Zoom at the pointer";
-    let mut lost = Vec::new();
+    let words = CommonWords::default();
+    let (ok, cancel) = (words.ok.as_str().to_owned(), words.cancel.as_str().to_owned());
+    let apply = PreferencesWords::default().apply.as_str().to_owned();
     for message in [REFUSED, long] {
-        let applies = Rc::new(Cell::new(0));
+        let (applies, closed) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
         let mut model = Refusing { applies: Rc::clone(&applies), message };
+        let ended = Rc::clone(&closed);
         let mut state = PreferencesState::default();
         let mut fixture = Fixture::new(move |ui| {
-            PreferencesWindow::new(Bind::bound(&mut state)).embedded().show(ui, &mut model);
+            if ended.get() {
+                return;
+            }
+            let out = PreferencesWindow::new(Bind::bound(&mut state)).embedded().show(ui, &mut model);
+            ended.set(out.closed.is_some());
         });
         fixture.room(Vec2::new(1600.0, 960.0)).settle();
-        let ok = CommonWords::default().ok.as_str().to_owned();
-        for click in 1..=2 {
-            let button = fixture.by_label(&ok).expect("the OK button");
+        for (at, label) in [&apply, &apply, &ok, &ok].into_iter().enumerate() {
+            let button = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} button"));
             fixture.click(&button).settle();
-            assert!(fixture.texts().iter().any(|run| run.text == message), "the refused Apply shows its message: {message}");
-            if applies.get() != click {
-                lost.push((message, click));
-            }
+            assert_eq!(applies.get(), at + 1, "click {} on {label} applies beside {message:?}", at + 1);
+            assert!(!closed.get(), "a refused {label} keeps the window open");
+            assert!(fixture.texts().iter().any(|run| run.text == message), "the refused {label} shows its message: {message}");
         }
+        let button = fixture.by_label(&cancel).expect("the Cancel button");
+        fixture.click(&button).settle();
+        assert!(closed.get(), "Cancel closes the window beside {message:?}");
+        assert_eq!(applies.get(), 4, "Cancel does not apply");
     }
-    assert!(lost.is_empty(), "clicks on OK that did not reach it: {lost:?}");
 }
 
 /// Why the trial's one disabled language can't be picked.

@@ -3784,43 +3784,59 @@ fn a_dialog_that_gains_a_footer_button_beside_its_footer_content_keeps_its_butto
     }
 }
 
-/// A message that appears in the footer beside the buttons, on one line or wrapped onto more, leaves each button the
-/// size it had, inside the dialog and clear of the message.
+/// A message that appears in the footer, on one line or wrapped onto more, leaves each button the size it had, inside
+/// the dialog and clear of the message, in a dialog sized from its content and in one of a set size.
 #[trial]
 fn a_message_in_a_dialogs_footer_leaves_its_buttons_their_size() {
     let short = "The name can't be applied.";
     let long = "This shortcut is already the shortcut of Zoom at the pointer. ".repeat(5);
-    for (direction, message) in [(Direction::Ltr, short), (Direction::Rtl, short), (Direction::Ltr, &long), (Direction::Rtl, &long)] {
-        let refused = Rc::new(Cell::new(false));
-        let (shown, words) = (Rc::clone(&refused), message.to_owned());
+    for (size, direction) in [None, Some(vec2(800.0, 300.0))].into_iter().flat_map(|size| [(size, Direction::Ltr), (size, Direction::Rtl)]) {
+        let message = Rc::new(RefCell::new(String::new()));
+        let shown = Rc::clone(&message);
         let mut fixture = Fixture::new(move |ui| {
             let mut open = true;
-            Dialog::new("Preset Manager")
+            let dialog = Dialog::new("Preset Manager")
                 .opened(Bind::bound(&mut open))
                 .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
                 .footer(|ui, _| {
-                    if shown.get() {
-                        Notice::new(Tone::Bad, words.clone()).layout(NoticeLayout::Inline).show(ui);
+                    let message = shown.borrow().clone();
+                    if !message.is_empty() {
+                        Notice::new(Tone::Bad, message).layout(NoticeLayout::Inline).show(ui);
                     }
-                })
-                .show(ui, |ui, _| {
-                    Text::new("Presets").show(ui);
                 });
+            let dialog = match size {
+                Some(size) => dialog.collection_body().resizable(true).overlay(|overlay| overlay.size(size)),
+                None => dialog,
+            };
+            dialog.show(ui, |ui, _| {
+                Text::new("Presets").show(ui);
+            });
         });
         fixture.os(Os::Linux).direction(direction).room(vec2(900.0, 700.0)).settle();
         let buttons = |fixture: &Fixture| ["OK", "Cancel"].map(|label| fixture.by_label(label).unwrap_or_else(|| panic!("{label} button")).rect);
         let before = buttons(&fixture);
-        refused.set(true);
-        fixture.settle();
-        let dialog = fixture.by_role(Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
-        let start = message.split_whitespace().take(3).collect::<Vec<_>>().join(" ");
-        let text = fixture.texts().iter().find(|run| run.text.starts_with(&start)).expect("the message is painted").rect;
-        for (button, before) in buttons(&fixture).into_iter().zip(before) {
-            let sized = (button.size() - before.size()).length() < 1.0;
-            assert!(sized, "{direction:?}, {message}: a button went from {before:?} to {button:?}");
-            assert!(dialog.contains_rect(button), "{direction:?}, {message}: {button:?} lies outside the dialog {dialog:?}");
-            assert!(!text.intersects(button), "{direction:?}, {message}: {button:?} stands over the message {text:?}");
+        let mut heights = Vec::new();
+        for words in [short, &long] {
+            let case = format!("dialog of {size:?}, {direction:?}, {words}");
+            words.clone_into(&mut message.borrow_mut());
+            fixture.settle();
+            let dialog = fixture.by_role(Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+            let text = fixture.texts().iter().find(|run| run.text == words).expect("the message is painted").rect;
+            for (button, before) in buttons(&fixture).into_iter().zip(before) {
+                let sized = (button.size() - before.size()).length() < 1.0;
+                assert!(sized, "{case}: a button went from {before:?} to {button:?}");
+                assert!(dialog.contains_rect(button), "{case}: {button:?} lies outside the dialog {dialog:?}");
+                assert!(!text.intersects(button), "{case}: {button:?} stands over the message {text:?}");
+                let label = fixture.texts().iter().find(|run| button.contains_rect(run.rect)).expect("the button's label is painted");
+                assert!(label.clip.contains_rect(label.rect), "{case}: the label at {:?} is cut to {:?}", label.rect, label.clip);
+                // In a dialog of a set size the buttons go below a message that leaves them no room on its line.
+                let beside = text.top() < button.bottom() && button.top() < text.bottom();
+                let below = size.is_some() && words == long && button.top() >= text.bottom();
+                assert!(beside || below, "{case}: {button:?} does not stand beside the message {text:?}");
+            }
+            heights.push(text.height());
         }
+        assert!(heights[1] > 1.5 * heights[0], "dialog of {size:?}, {direction:?}: the long message takes more lines: {heights:?}");
     }
 }
 

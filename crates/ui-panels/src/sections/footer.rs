@@ -1418,11 +1418,12 @@ fn run_leading<R>(ui: &mut Ui, bar: &mut BodyCx<'_>, end: EndGroup<'_>, leading:
 /// at its end edge, as `end` lays it out. The probe takes the group's place on one line instead: as long as the group
 /// is on one line, measured, with nothing shown.
 ///
-/// With `held_apart`, a group on one line stands in a place of its one-line size, and keeps the room between itself and
-/// the leading controls in the bar's flow in the real run, as wide as the line leaves past the group's one-line width:
-/// a bar its dialog sizes from its content gives a filling row no more than its own width, so without it the group and
-/// the leading controls would stand together at one edge. The width is the probe's, not the one the group was last shown at: the room held before the
-/// group limits that one, so a group that grew would keep its old width and run past the bar's end.
+/// With `held_apart`, a group on one line does not fill: it stands in a place of the size the probe measured, and keeps
+/// the room between itself and the leading controls in the bar's flow in the real run, as wide as the line leaves past
+/// the group's one-line width. A bar its dialog sizes from its content gives a filling row no more than its own width,
+/// so without that room the group and the leading controls would stand together at one edge. The width is the probe's,
+/// not the one the group was last shown at: the room held before the group limits that one, so a group that grew would
+/// keep its old width and run past the bar's end.
 fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: bool, mut body: impl FnMut(&mut Ui)) {
     let align = if held_apart { RowAlign::End } else { RowAlign::EndEachLine };
     match end {
