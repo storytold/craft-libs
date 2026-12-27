@@ -11,7 +11,7 @@
 //! animations become ODF animation nodes. What can't be kept is reported. Not written yet: shadows
 //! and other shape effects.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::resolve::{self, Ctx};
@@ -1009,6 +1009,9 @@ fn single_shape(o: &mut Out, ctx: &Ctx, sh: &Shape, xf: Xfrm, w: &mut String) {
             };
             let mut a = vec![("draw:fill", "none".to_string())];
             a.extend(line_props(o, ctx, sh));
+            if fill.crop.iter().any(|c| *c < -1e-6) {
+                o.lose("space added around cropped pictures");
+            }
             if let Some(clip) = clip(o.pres, fill) {
                 a.push(("fo:clip", clip));
             }
@@ -1114,6 +1117,9 @@ fn single_shape(o: &mut Out, ctx: &Ctx, sh: &Shape, xf: Xfrm, w: &mut String) {
         ShapeKind::Chart(c) if crate::chart::writable(c) => {
             let colors = |i: usize| chart_color(ctx, c, i);
             let color_of = |r: &craft_pptx::style::ColorRef| ctx.color(r, None);
+            if crate::chart::loses_stacking(c) {
+                o.lose("the stacking of some series in charts of several kinds");
+            }
             let Some(xml) = crate::chart::write(c, &colors, &color_of, xf.w, xf.h) else { return };
             let dir = format!("Object {}", o.objects.len() + 1);
             o.objects.push((dir.clone(), xml));
@@ -1234,7 +1240,6 @@ fn table(o: &mut Out, ctx: &Ctx, sh: &Shape, t: &Table, xf: Xfrm, name: &str, w:
         let st = o.styles.get("co", "table-column", format!("<style:table-column-properties style:column-width=\"{}\"/>", cm(*cw)));
         let _ = write!(w, "<table:table-column table:style-name=\"{st}\"/>");
     }
-    let slide = ctx.pres.slides.iter().find(|s| s.shapes.iter().any(|x| x.id == sh.id) || craft_pptx::find_shape(&s.shapes, sh.id).is_some());
     for (r, row) in t.rows.iter().enumerate() {
         let rs = o.styles.get("ro", "table-row", format!("<style:table-row-properties style:row-height=\"{}\"/>", cm(row.height)));
         let _ = write!(w, "<table:table-row table:style-name=\"{rs}\">");
@@ -1243,7 +1248,7 @@ fn table(o: &mut Out, ctx: &Ctx, sh: &Shape, t: &Table, xf: Xfrm, name: &str, w:
                 w.push_str("<table:covered-table-cell/>");
                 continue;
             }
-            let look = match (o.cell_look, slide) {
+            let look = match (o.cell_look, o.slide) {
                 (Some(f), Some(sl)) => f(ctx.pres, sl, sh, r, c).unwrap_or_default(),
                 _ => CellLook::default(),
             };
@@ -1288,19 +1293,12 @@ fn table(o: &mut Out, ctx: &Ctx, sh: &Shape, t: &Table, xf: Xfrm, name: &str, w:
                 String::new()
             };
             let _ = write!(w, "<table:table-cell table:style-name=\"{cs}\"{span}>");
-            // The table style's text colour and boldness apply where the runs don't say.
+            // The table style's text colour and boldness apply where the text doesn't say.
             let mut body = cell.text.clone();
             for para in &mut body.paragraphs {
-                for run in &mut para.runs {
-                    if run.props.fill.is_none()
-                        && let Some(c) = look.text
-                    {
-                        run.props.fill = Some(Fill::solid(craft_pptx::style::ColorRef::rgb(c)));
-                    }
-                    if run.props.bold.is_none() && look.bold {
-                        run.props.bold = Some(true);
-                    }
-                }
+                let own = &mut para.def_props;
+                own.fill = own.fill.take().or(look.text.map(|c| Fill::solid(craft_pptx::style::ColorRef::rgb(c))));
+                own.bold = own.bold.or(look.bold.then_some(true));
             }
             if body.paragraphs.is_empty() {
                 w.push_str("<text:p/>");
@@ -1344,8 +1342,7 @@ fn expanded(sl: &Slide) -> Vec<craft_pptx::anim::Animation> {
                 BuildRole::Member(_) if !first && text.paragraphs.get(i).is_some_and(build_filled) => AnimStart::WithPrevious,
                 _ => continue,
             };
-            let delay = if first { a.delay_ms } else { 0 };
-            out.push(Animation { start: s, delay_ms: delay, paragraph: u32::try_from(i).ok(), text_build: TextBuild::AsOne, ..a.clone() });
+            out.push(Animation { start: s, paragraph: u32::try_from(i).ok(), text_build: TextBuild::AsOne, ..a.clone() });
         }
         if out.len() == start {
             out.push(a.clone());
@@ -1680,14 +1677,17 @@ fn effect(ctx: &Ctx, a: &craft_pptx::anim::Animation, w: &mut String) {
     let _ = write!(w, "</{tag}>");
 }
 
-/// Unique page names: a slide's own name when no other slide uses it, else `pageN`.
+/// Unique page names: a slide's own name when no other slide uses it, else `pageN`. A custom show
+/// lists its pages between commas, so a slide of one has none in its name.
 fn page_names(p: &Presentation) -> Vec<(craft_pptx::SlideId, String)> {
+    let shown: HashSet<_> = p.custom_shows.iter().flat_map(|c| &c.slides).collect();
     p.slides
         .iter()
         .enumerate()
         .map(|(i, sl)| {
             let own = sl.name.trim();
-            let unique = !own.is_empty() && p.slides.iter().filter(|s| s.name.trim() == own).count() == 1 && !own.starts_with("page");
+            let listed = own.contains(',') && shown.contains(&sl.id);
+            let unique = !own.is_empty() && p.slides.iter().filter(|s| s.name.trim() == own).count() == 1 && !own.starts_with("page") && !listed;
             (sl.id, if unique { own.to_string() } else { format!("page{}", i + 1) })
         })
         .collect()
@@ -2065,11 +2065,16 @@ pub fn export(p: &Presentation, options: &Options) -> Result<Export, Error> {
     if o.skipped > 0 {
         o.lose("shapes with missing pictures or media");
     }
-    let lost = std::mem::take(&mut o.lost);
+    let mut lost = std::mem::take(&mut o.lost);
+    let stored: HashSet<String> = o.media.iter().map(|(_, name)| name.clone()).collect();
     let pkg = package(files, &folders, kind)?;
     if kind == Kind::Flat {
         let limits = craft_odf::Limits { max_entries: 1 << 20, max_entry: u64::MAX, max_total: u64::MAX };
-        return craft_odf::flat::from_package(&pkg, &limits).map(|bytes| Export { bytes, lost }).map_err(|e| Error::Write(e.to_string()));
+        let flat = craft_odf::flat::from_package(&pkg, &limits).map_err(|e| Error::Write(e.to_string()))?;
+        if String::from_utf8_lossy(&flat).split("xlink:href=\"").skip(1).any(|h| h.split('"').next().is_some_and(|h| stored.contains(h))) {
+            lost.push("pictures used as fills, sounds and videos (a flat document cannot hold them)".into());
+        }
+        return Ok(Export { bytes: flat, lost });
     }
     Ok(Export { bytes: pkg, lost })
 }
@@ -2089,6 +2094,8 @@ fn lost_on_slide(o: &mut Out, sl: &Slide, own_transition: bool) {
     for a in &sl.animations {
         if !writable(a) {
             o.lose("animation effects this format has no form for");
+        } else if a.sound.is_some() || a.rewind {
+            o.lose("sounds and rewinding of animations");
         }
     }
 }

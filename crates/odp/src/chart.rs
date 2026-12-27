@@ -42,6 +42,30 @@ pub fn writable(c: &Chart) -> bool {
     }
 }
 
+/// Are a kind's series stacked, and to 100%?
+fn stacking(k: ChartType) -> (bool, bool) {
+    use ChartType::*;
+    (matches!(k, StackedColumn | StackedBar | StackedLine | StackedArea), matches!(k, PercentColumn | PercentBar))
+}
+
+/// The stacking a whole plot area is given (ODF has none for single series), or `None` when the
+/// series differ. Beside columns or areas, lines are never stacked.
+fn plot_stacking(c: &Chart) -> Option<(bool, bool)> {
+    if c.kind != ChartType::Combo {
+        return Some(stacking(c.kind));
+    }
+    let (lines, others): (Vec<_>, Vec<_>) = c.series.iter().map(|s| c.series_kind(s)).partition(|k| class(*k) == Some("line"));
+    let (all, unstacked) = if others.is_empty() { (lines, vec![]) } else { (others, lines) };
+    let first = all.first().map_or((false, false), |k| stacking(*k));
+    let same = all.iter().all(|k| stacking(*k) == first) && unstacked.iter().all(|k| stacking(*k) == (false, false));
+    same.then_some(first)
+}
+
+/// Does writing `c` lose how some of its series are stacked?
+pub fn loses_stacking(c: &Chart) -> bool {
+    plot_stacking(c).is_none()
+}
+
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
@@ -170,10 +194,11 @@ impl Writer<'_> {
     fn plot_style(&mut self) -> String {
         let c = self.c;
         let mut plot = String::new();
-        if matches!(c.kind, ChartType::StackedColumn | ChartType::StackedBar | ChartType::StackedLine | ChartType::StackedArea) {
+        let (stacked, percent) = plot_stacking(c).unwrap_or_default();
+        if stacked {
             plot.push_str(" chart:stacked=\"true\"");
         }
-        if matches!(c.kind, ChartType::PercentColumn | ChartType::PercentBar) {
+        if percent {
             plot.push_str(" chart:percentage=\"true\"");
         }
         if matches!(self.main, ChartType::Bar | ChartType::StackedBar | ChartType::PercentBar) {
@@ -670,6 +695,9 @@ pub fn read(doc: &El, budget: &Budget) -> Option<Chart> {
     let stacked = pprop("stacked").as_deref() == Some("true");
     let percent = pprop("percentage").as_deref() == Some("true");
     let vertical = pprop("vertical").as_deref() == Some("true");
+    let own_class = |s: &El| s.attr_local("class").map_or(class, |k| k.rsplit(':').next().unwrap_or(k)).to_string();
+    // Beside columns or areas, lines are not stacked.
+    let lines_stack = stacked && !plot.iter().flat_map(|p| p.children(Local("series"))).any(|s| matches!(own_class(s).as_str(), "bar" | "area"));
     let kind_of = |class: &str, series: Option<&El>| -> ChartType {
         let symbols = series.and_then(|s| prop(s, "symbol-type")).or_else(|| pprop("symbol-type"));
         match class {
@@ -681,7 +709,7 @@ pub fn read(doc: &El, budget: &Budget) -> Option<Chart> {
                 (false, true, _) => ChartType::StackedColumn,
                 _ => ChartType::Column,
             },
-            "line" if stacked => ChartType::StackedLine,
+            "line" if lines_stack => ChartType::StackedLine,
             "line" if symbols.as_deref().is_some_and(|s| s != "none") => ChartType::LineMarkers,
             "line" => ChartType::Line,
             "area" if stacked => ChartType::StackedArea,
@@ -748,7 +776,7 @@ pub fn read(doc: &El, budget: &Budget) -> Option<Chart> {
         budget.cut.set(true);
     }
     for s in plot.iter().flat_map(|p| p.children(Local("series"))).take(255) {
-        let own = s.attr_local("class").map(|k| k.rsplit(':').next().unwrap_or(k).to_string()).unwrap_or_else(|| class.to_string());
+        let own = own_class(s);
         let own = if class == "ring" && own == "circle" { "ring".to_string() } else { own };
         let vals = s.attr_local("values-cell-range-address").map(values).unwrap_or_default();
         let domains: Vec<Vec<Option<f64>>> = s
@@ -809,14 +837,17 @@ pub fn read(doc: &El, budget: &Budget) -> Option<Chart> {
         }
         series = back.into_iter().flatten().collect();
     }
-    if let Some(first) = kinds.first().filter(|f| kinds.iter().all(|k| k == *f) && class_family(**f) == class_family(kind)) {
-        // Series markers tell lines with markers from plain ones.
-        c.kind = *first;
-    } else if kinds.iter().any(|k| class_family(*k) != class_family(kind)) {
+    // Only a combo has a second value axis, and it holds columns, lines and areas.
+    let second =
+        series.iter().any(|s| s.secondary_axis) && !vertical && kinds.iter().all(|k| matches!(class_family(*k), Some("bar" | "line" | "area")));
+    if second || kinds.iter().any(|k| class_family(*k) != class_family(kind)) {
         c.kind = ChartType::Combo;
         for (s, k) in series.iter_mut().zip(&kinds) {
             s.kind = Some(*k);
         }
+    } else if let Some(first) = kinds.first().filter(|f| kinds.iter().all(|k| k == *f)) {
+        // Series markers tell lines with markers from plain ones.
+        c.kind = *first;
     }
     c.data_labels = !series.is_empty() && series.iter().all(|s| s.data_labels == Some(true));
     if c.data_labels {
@@ -845,6 +876,7 @@ fn class_family(k: ChartType) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+    use craft_drawingml::chart::ChartType;
     use craft_xml::{El, Local};
 
     #[test]
@@ -896,6 +928,36 @@ mod tests {
         c.series.pop();
         c.y2_hidden = true;
         assert!(!reread(&c).y2_hidden, "no secondary axis without a series on it");
+    }
+
+    fn combo(series: &[(ChartType, bool)]) -> super::Chart {
+        let series = series.iter().map(|(kind, secondary_axis)| super::Series {
+            values: vec![Some(1.0), Some(2.0)],
+            kind: Some(*kind),
+            secondary_axis: *secondary_axis,
+            ..Default::default()
+        });
+        super::Chart { kind: ChartType::Combo, categories: vec!["a".into(), "b".into()], series: series.collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_second_axis_survives_beside_series_of_one_kind() {
+        let back = reread(&combo(&[(ChartType::Column, false), (ChartType::Column, true)]));
+        assert_eq!(back.series.iter().map(|s| back.on_secondary(s)).collect::<Vec<_>>(), [false, true]);
+    }
+
+    #[test]
+    fn stacking_in_a_combo_survives_or_is_reported() {
+        use ChartType::*;
+        for kinds in [[StackedColumn, StackedColumn, LineMarkers], [PercentColumn, PercentColumn, Line], [Line, StackedArea, StackedColumn]] {
+            let c = combo(&kinds.map(|k| (k, false)));
+            let back = reread(&c);
+            assert_eq!(back.series.iter().map(|s| back.series_kind(s)).collect::<Vec<_>>(), kinds);
+            assert!(!super::loses_stacking(&c), "{kinds:?}");
+        }
+        for kinds in [[StackedColumn, Column, Line], [StackedColumn, PercentColumn, Line], [Column, StackedLine, StackedLine]] {
+            assert!(super::loses_stacking(&combo(&kinds.map(|k| (k, false)))), "{kinds:?}");
+        }
     }
 
     /// A small file whose repeats ask for far more points and text than it holds.

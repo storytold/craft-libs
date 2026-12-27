@@ -60,8 +60,11 @@ Dropped when read, without a note in `Import::cut` (which names only what a limi
 
 Dropped when written and named in `Export::lost`: shadows, glows and other effects, mouse-over
 actions on text, transitions and animations ODF lacks, and chart types ODF lacks, 3-D models and
-embedded objects, which become pictures when the caller supplies them. Dropped without being
-named: comments, layouts no slide uses, text columns, vertical and warped text, and picture
+embedded objects, which become pictures: the caller's, else the preview stored with a model or
+object (a shape with neither is left out). Also named: stacking in a chart of several kinds whose
+columns or areas are not all stacked alike, space added around a cropped picture, sounds and
+rewinding of animations, and, in a flat document, pictures used as fills, sounds and videos.
+Dropped without being named: comments, layouts no slide uses, text columns, vertical and warped text, and picture
 recolouring.
 
 A chart in a flat file saved by LibreOffice comes in as its picture, if it has one: LibreOffice
@@ -71,7 +74,7 @@ writes a paragraph before the chart, which `craft_odf::flat` doesn't look past.
 
 The package is read within `craft-odf`'s limits (20,000 entries, 1 GiB in all) and the XML within
 `craft-drawingml`'s. Bounded over the whole file: 5,000 slides, 20,000 shapes, 200 masters,
-200,000 table cells, 32 MiB added by repeats, 32 MiB of font names and links, and chart data; and
+200,000 table cells, 32 MiB added by repeats and by a master's footers on its slides, 32 MiB of font names and links, and chart data; and
 in one place: 64 nested groups, 2,000 effects on a slide, 200,000 cells in a chart's table.
 Repeats are held to what is left of these before anything is expanded.
 

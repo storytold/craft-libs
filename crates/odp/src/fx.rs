@@ -312,15 +312,16 @@ pub(crate) fn filter(effect: &str, option: &str) -> (&'static str, &'static str,
 /// Kind, option, `smil:type`, `smil:subtype`, reversed, `smil:fadeColor`.
 type SmilTransition = (&'static str, &'static str, &'static str, &'static str, bool, Option<&'static str>);
 
-/// Slide transitions and what each is written as.
+/// Slide transitions and what each is written as. A push, cover or uncover to the left (`l`) is one
+/// from the right: the model names where the slide goes, SMIL where it comes from.
 const TRANSITIONS: &[SmilTransition] = &[
     ("fade", "smoothly", "fade", "crossfade", false, None),
     ("fade", "throughBlack", "fade", "fadeOverColor", false, Some("#000000")),
     ("flash", "", "fade", "fadeOverColor", false, Some("#ffffff")),
     ("push", "u", "pushWipe", "fromBottom", false, None),
     ("push", "d", "pushWipe", "fromTop", false, None),
-    ("push", "l", "pushWipe", "fromLeft", false, None),
-    ("push", "r", "pushWipe", "fromRight", false, None),
+    ("push", "l", "pushWipe", "fromRight", false, None),
+    ("push", "r", "pushWipe", "fromLeft", false, None),
     ("wipe", "r", "barWipe", "leftToRight", false, None),
     ("wipe", "l", "barWipe", "leftToRight", true, None),
     ("wipe", "u", "barWipe", "topToBottom", true, None),
@@ -341,16 +342,16 @@ const TRANSITIONS: &[SmilTransition] = &[
     ("shape", "plus", "fourBoxWipe", "cornersOut", false, None),
     ("shape", "in", "irisWipe", "rectangle", true, None),
     ("shape", "out", "irisWipe", "rectangle", false, None),
-    ("uncover", "l", "slideWipe", "fromLeft", true, None),
-    ("uncover", "r", "slideWipe", "fromRight", true, None),
+    ("uncover", "l", "slideWipe", "fromRight", true, None),
+    ("uncover", "r", "slideWipe", "fromLeft", true, None),
     ("uncover", "u", "slideWipe", "fromBottom", true, None),
     ("uncover", "d", "slideWipe", "fromTop", true, None),
     ("uncover", "lu", "slideWipe", "fromBottomRight", true, None),
     ("uncover", "ru", "slideWipe", "fromBottomLeft", true, None),
     ("uncover", "ld", "slideWipe", "fromTopRight", true, None),
     ("uncover", "rd", "slideWipe", "fromTopLeft", true, None),
-    ("cover", "l", "slideWipe", "fromLeft", false, None),
-    ("cover", "r", "slideWipe", "fromRight", false, None),
+    ("cover", "l", "slideWipe", "fromRight", false, None),
+    ("cover", "r", "slideWipe", "fromLeft", false, None),
     ("cover", "u", "slideWipe", "fromBottom", false, None),
     ("cover", "d", "slideWipe", "fromTop", false, None),
     ("cover", "lu", "slideWipe", "fromBottomRight", false, None),

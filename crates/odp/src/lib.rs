@@ -130,8 +130,9 @@ pub struct Options<'a> {
     pub kind: Kind,
     /// The look a table style gives a cell. Without it only the cells' own formatting is written.
     pub cell_look: Option<CellLookFn<'a>>,
-    /// Pictures of the charts, 3-D models and kept objects ODF has no form for. Without it they
-    /// are left out.
+    /// Pictures of the charts, 3-D models and kept objects ODF has no form for. Without one, a
+    /// model or kept object is saved as the preview picture stored with it, and left out only when
+    /// it has none.
     pub picture: Option<PictureFn<'a>>,
     /// Transitions to write as they were read ([`Import::transitions`]). Leave out those the
     /// user has changed.
@@ -164,7 +165,7 @@ pub const LOW_LIMIT: usize = 1 << 20;
 /// [`import`] with low limits on repeated content, so tests reach them with a small file.
 #[doc(hidden)]
 pub fn import_with_low_limits(bytes: &[u8], defaults: &dyn Defaults) -> Result<Import, Error> {
-    read::import(bytes, defaults, read::Caps { repeated_text: LOW_LIMIT, run_strings: LOW_LIMIT, cells: 10_000 })
+    read::import(bytes, defaults, read::Caps { repeated_text: LOW_LIMIT, run_strings: LOW_LIMIT, cells: 10_000, xml: LOW_LIMIT as u64 * 8 })
 }
 
 /// Writes a presentation.

@@ -33,7 +33,7 @@ const MAX_ANIMATIONS: usize = 2_000;
 const MAX_EFFECT_NODES: usize = 64;
 const MAX_PARAGRAPHS: usize = 100_000;
 const MAX_RUNS: usize = 100_000;
-/// Most bytes that repeats (`text:s`, repeated table cells) may add to a file's own content.
+/// Most bytes that repeats (`text:s`, table cells, a master's footer on each slide) may add to a file's own content.
 const MAX_REPEATED_TEXT: usize = 32 << 20;
 /// What an element in a repeated cell counts for: about a run or paragraph with its properties.
 const ELEMENT_COST: usize = 512;
@@ -76,12 +76,17 @@ fn flat_mime(bytes: &[u8]) -> Option<&str> {
     }
 }
 
-fn entry(z: &mut Package, name: &str, max: u64) -> Option<Vec<u8>> {
-    if z.declared_size(name)? > max {
+/// What the limits cut, each thing once.
+type Cuts = std::cell::RefCell<std::collections::BTreeSet<&'static str>>;
+
+/// File `name` of the package; one refused for its size is noted in `cuts`.
+fn entry(z: &mut Package, name: &str, max: u64, cuts: &Cuts) -> Option<Vec<u8>> {
+    let read = if z.declared_size(name)? > max { None } else { z.read(name).ok() };
+    if read.is_none() {
         log::warn!("odp: {name} is too large");
-        return None;
+        cuts.borrow_mut().insert("some files in the package past the size limit were left out");
     }
-    z.read(name).ok().flatten()
+    read.flatten()
 }
 
 /// A media type for a picture or media file, from its extension.
@@ -248,7 +253,9 @@ struct Ctx<'a> {
     /// What chart data may still be added.
     charts: crate::chart::Budget,
     /// What was cut to fit a limit.
-    cuts: std::cell::RefCell<std::collections::BTreeSet<&'static str>>,
+    cuts: Cuts,
+    /// Most bytes of one XML file.
+    max_xml: u64,
 }
 
 impl Ctx<'_> {
@@ -265,9 +272,7 @@ impl Ctx<'_> {
     /// A copy of `props` for a run to keep, without its font and link when the file's runs hold
     /// too many of those already.
     fn run_look(&self, props: &RunProps) -> RunProps {
-        let link = props.link.as_ref().map_or(0, |l| if let craft_pptx::text::Action::Url { url } = &l.action { url.len() } else { 0 });
-        let bytes = props.font.as_ref().map_or(0, String::len).saturating_add(link);
-        if let Some(left) = self.strings_left.get().checked_sub(bytes) {
+        if let Some(left) = self.strings_left.get().checked_sub(run_strings(props)) {
             self.strings_left.set(left);
             return props.clone();
         }
@@ -286,11 +291,12 @@ pub struct Caps {
     pub repeated_text: usize,
     pub run_strings: usize,
     pub cells: usize,
+    pub xml: u64,
 }
 
 impl Default for Caps {
     fn default() -> Self {
-        Caps { repeated_text: MAX_REPEATED_TEXT, run_strings: MAX_RUN_STRINGS, cells: MAX_FILE_CELLS }
+        Caps { repeated_text: MAX_REPEATED_TEXT, run_strings: MAX_RUN_STRINGS, cells: MAX_FILE_CELLS, xml: MAX_XML }
     }
 }
 
@@ -334,9 +340,10 @@ fn import_package(bytes: &[u8], defaults: &dyn Defaults, caps: Caps) -> Result<I
     if zip.is_encrypted() {
         return Err(Error::Encrypted);
     }
-    let content = entry(&mut zip, "content.xml", MAX_XML).ok_or_else(|| Error::NotOdp("no content.xml".into()))?;
+    let cuts = Cuts::default();
+    let content = entry(&mut zip, "content.xml", caps.xml, &cuts).ok_or_else(|| Error::NotOdp("no content.xml".into()))?;
     let content = xmlx::parse(&content).map_err(|e| Error::Xml(e.to_string()))?;
-    let styles_doc = entry(&mut zip, "styles.xml", MAX_XML).and_then(|b| xmlx::parse(&b).ok());
+    let styles_doc = entry(&mut zip, "styles.xml", caps.xml, &cuts).and_then(|b| xmlx::parse(&b).ok());
     let mut styles = Styles::default();
     let mut size = Presentation::default().slide_size;
     if let Some(sd) = &styles_doc {
@@ -374,7 +381,8 @@ fn import_package(bytes: &[u8], defaults: &dyn Defaults, caps: Caps) -> Result<I
         strings_left: std::cell::Cell::new(caps.run_strings),
         cells_left: std::cell::Cell::new(caps.cells),
         charts: crate::chart::Budget::default(),
-        cuts: Default::default(),
+        cuts,
+        max_xml: caps.xml,
     };
     fill_images(&mut cx, &mut p);
     // Master pages use styles.xml's automatic styles, whose names content.xml may reuse: read
@@ -521,7 +529,7 @@ fn fill_images(cx: &mut Ctx, p: &mut Presentation) {
     }
     for (name, path) in named.into_iter().take(MAX_MASTERS) {
         if !path.contains("://")
-            && let Some(data) = entry(&mut cx.zip, &path, MAX_MEDIA)
+            && let Some(data) = entry(&mut cx.zip, &path, MAX_MEDIA, &cx.cuts)
         {
             let file = path.rsplit('/').next().unwrap_or(&path).to_string();
             if let Some(media) = p.add_media(&file, mime_for(&file), data) {
@@ -1120,6 +1128,10 @@ fn slide_fields(cx: &Ctx, p: &mut Presentation, pres: &El, page: &El, fields: &[
         if cx.styles.get("drawing-page", page.attr_local("style-name"), key).as_deref() == Some("false") {
             continue;
         }
+        let Some(own) = f.text.as_ref().filter(|t| text.is_some() || !t.text().trim().is_empty()) else { continue };
+        if !cx.take_text(|| shape_cost(f, own).saturating_add(text.as_ref().map_or(0, String::len))) {
+            return;
+        }
         let Some(id) = p.alloc_id().map(ShapeId) else { return };
         let mut sh = Shape { id, ..f.clone() };
         if let (Some(t), Some(body)) = (text, sh.text.as_mut()) {
@@ -1128,10 +1140,27 @@ fn slide_fields(cx: &Ctx, p: &mut Presentation, pres: &El, page: &El, fields: &[
             para.runs = vec![Run { text: t, props, kind: RunKind::Text }];
             body.paragraphs = vec![para];
         }
-        if sh.text.as_ref().is_some_and(|t| !t.text().trim().is_empty()) {
-            out.push(sh);
-        }
+        out.push(sh);
     }
+}
+
+/// What a copy of a text shape counts for: its text, its looks and its outline.
+fn shape_cost(sh: &Shape, body: &TextBody) -> usize {
+    let look = |r: &RunProps| ELEMENT_COST.saturating_add(run_strings(r));
+    let paragraph =
+        |q: &Paragraph| q.runs.iter().map(|r| look(&r.props).saturating_add(r.text.len())).fold(look(&q.end_props), usize::saturating_add);
+    let outline = match &sh.geom {
+        Geom::Custom { paths } => paths.iter().map(|c| c.d.len()).fold(0, usize::saturating_add),
+        Geom::Preset { .. } => 0,
+    };
+    let names = sh.name.len().saturating_add(sh.descr.len()).saturating_add(sh.title.len());
+    body.paragraphs.iter().map(paragraph).fold(outline.saturating_add(names), usize::saturating_add)
+}
+
+/// The bytes of a run's font name and link address.
+fn run_strings(r: &RunProps) -> usize {
+    let link = r.link.as_ref().map_or(0, |l| if let craft_pptx::text::Action::Url { url } = &l.action { url.len() } else { 0 });
+    r.font.as_ref().map_or(0, String::len).saturating_add(link)
 }
 
 /// A plain hyperlink for `action`.
@@ -1208,7 +1237,7 @@ fn resolve_jumps(p: &mut Presentation) {
 /// A package file as presentation media (`vnd.sun.star.Package:` and `./` prefixes allowed).
 fn load_media(cx: &mut Ctx, p: &mut Presentation, href: &str) -> Option<craft_pptx::MediaId> {
     let path = href.trim().trim_start_matches("vnd.sun.star.Package:").trim_start_matches("./");
-    let data = entry(&mut cx.zip, path, MAX_MEDIA)?;
+    let data = entry(&mut cx.zip, path, MAX_MEDIA, &cx.cuts)?;
     let file = path.rsplit('/').next().unwrap_or(path);
     p.add_media(file, mime_for(file), data)
 }
@@ -1322,7 +1351,7 @@ fn single_shape(cx: &mut Ctx, p: &mut Presentation, el: &El, out: &mut Vec<Shape
             if let Some(plugin) = el.child(Local("plugin"))
                 && let Some(href) = plugin.attr_local("href")
                 && !href.contains("://")
-                && let Some(data) = entry(&mut cx.zip, href.trim_start_matches("./"), MAX_MEDIA)
+                && let Some(data) = entry(&mut cx.zip, href.trim_start_matches("./"), MAX_MEDIA, &cx.cuts)
             {
                 let file = href.rsplit('/').next().unwrap_or(href);
                 let mime = plugin.attr_local("mime-type").filter(|m| m.contains('/')).unwrap_or_else(|| mime_for(file)).to_string();
@@ -1343,7 +1372,8 @@ fn single_shape(cx: &mut Ctx, p: &mut Presentation, el: &El, out: &mut Vec<Shape
             // A chart object, read from its own content.xml.
             if let Some(href) = el.child(Local("object")).and_then(|o| o.attr_local("href"))
                 && !href.contains("://")
-                && let Some(xml) = entry(&mut cx.zip, &format!("{}/content.xml", href.trim_start_matches("./").trim_end_matches('/')), MAX_XML)
+                && let Some(xml) =
+                    entry(&mut cx.zip, &format!("{}/content.xml", href.trim_start_matches("./").trim_end_matches('/')), cx.max_xml, &cx.cuts)
                 && let Ok(doc) = xmlx::parse(&xml)
                 && let Some(chart) = crate::chart::read(&doc, &cx.charts)
             {
@@ -1368,7 +1398,7 @@ fn single_shape(cx: &mut Ctx, p: &mut Presentation, el: &El, out: &mut Vec<Shape
             if let Some(img) = pick
                 && let Some(href) = img.attr_local("href")
                 && !href.contains("://")
-                && let Some(data) = entry(&mut cx.zip, href.trim_start_matches("./"), MAX_MEDIA)
+                && let Some(data) = entry(&mut cx.zip, href.trim_start_matches("./"), MAX_MEDIA, &cx.cuts)
             {
                 let file = href.rsplit('/').next().unwrap_or(href);
                 let Some(media) = p.add_media(file, mime_for(file), data) else { return };
@@ -2185,13 +2215,46 @@ fn paragraph(cx: &Ctx, el: &El, level: Option<u8>, header: bool, list: ListCtx) 
         para.props.margin_left = g("margin-left").and_then(|v| length(&v));
         para.props.indent = g("text-indent").and_then(|v| length(&v));
     }
-    spans(cx, el, &base, &mut para.runs, 0);
+    spans(cx, el, &base, &mut para.runs, &mut false, 0);
     para.end_props = cx.run_look(&base);
     para.runs.retain(|r| !r.text.is_empty() || !matches!(r.kind, RunKind::Text));
     para
 }
 
-fn spans(cx: &Ctx, el: &El, props: &RunProps, runs: &mut Vec<Run>, depth: usize) {
+/// `t` with each stretch of XML white space as one space (more are written `text:s`); other spaces,
+/// such as non-breaking ones, stay.
+fn collapsed(t: &str, spaced: &mut bool) -> String {
+    let mut out = String::with_capacity(t.len());
+    for c in t.chars() {
+        let space = matches!(c, ' ' | '\t' | '\r' | '\n');
+        if !(space && *spaced) {
+            out.push(if space { ' ' } else { c });
+        }
+        *spaced = space;
+    }
+    out
+}
+
+/// Adds a space, tab, line break or page number element to `runs`; `push` adds text.
+fn special(cx: &Ctx, c: &El, props: &RunProps, runs: &mut Vec<Run>, push: &dyn Fn(&mut Vec<Run>, &str, &RunProps)) {
+    match c.local() {
+        "s" => {
+            let wanted = c.attr_local("c").and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1);
+            let n = wanted.clamp(1, 1000);
+            if n < wanted {
+                cx.cut(CUT_TEXT);
+            }
+            push(runs, &" ".repeat(if cx.take_text(|| n - 1) { n } else { 1 }), props);
+        }
+        "tab" => push(runs, "\t", props),
+        "line-break" => runs.push(Run { text: String::new(), props: cx.run_look(props), kind: RunKind::Break }),
+        _ => runs.push(Run { text: c.deep_text(), props: cx.run_look(props), kind: RunKind::Field { field: "slidenum".into() } }),
+    }
+}
+
+/// Adds the runs in `el` to `runs`. `spaced`: the text so far ends in white space of the XML, with
+/// which more of it is one space, also across elements.
+fn spans(cx: &Ctx, el: &El, props: &RunProps, runs: &mut Vec<Run>, spaced: &mut bool, depth: usize) {
     if depth > 24 {
         cx.cut(CUT_TEXT);
         return;
@@ -2215,51 +2278,30 @@ fn spans(cx: &Ctx, el: &El, props: &RunProps, runs: &mut Vec<Run>, depth: usize)
         }
         match n {
             Node::Text(t) | Node::CData(t) => {
-                // ODF collapses white space in text (spaces are `text:s`).
-                let words: String = t.split_whitespace().collect::<Vec<_>>().join(" ");
-                let lead = t.starts_with(char::is_whitespace);
-                let trail = t.ends_with(char::is_whitespace);
-                let mut s = String::new();
-                if lead && !words.is_empty() {
-                    s.push(' ');
-                }
-                s.push_str(&words);
-                if trail && !words.is_empty() {
-                    s.push(' ');
-                }
-                if words.is_empty() && (lead || trail) {
-                    s.push(' ');
-                }
+                let s = collapsed(t, spaced);
                 if !s.is_empty() {
                     push(runs, &s, props);
                 }
             }
             Node::El(c) => match c.local() {
+                "s" | "tab" | "line-break" | "page-number" => {
+                    *spaced = false;
+                    special(cx, c, props, runs, &push);
+                }
                 "span" => {
                     let p2 = run_props(cx, "text", c.attr_local("style-name"), props);
-                    spans(cx, c, &p2, runs, depth + 1);
+                    spans(cx, c, &p2, runs, spaced, depth + 1);
                 }
                 "a" => {
                     let mut p2 = run_props(cx, "text", c.attr_local("style-name"), props);
                     if let Some(h) = c.attr_local("href").filter(|h| !h.trim().is_empty()) {
                         p2.link = Some(link(craft_pptx::text::Action::Url { url: h.trim().to_string() }));
                     }
-                    spans(cx, c, &p2, runs, depth + 1);
+                    spans(cx, c, &p2, runs, spaced, depth + 1);
                 }
-                "s" => {
-                    let wanted = c.attr_local("c").and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1);
-                    let n = wanted.clamp(1, 1000);
-                    if n < wanted {
-                        cx.cut(CUT_TEXT);
-                    }
-                    push(runs, &" ".repeat(if cx.take_text(|| n - 1) { n } else { 1 }), props);
-                }
-                "tab" => push(runs, "\t", props),
-                "line-break" => runs.push(Run { text: String::new(), props: cx.run_look(props), kind: RunKind::Break }),
-                "page-number" => runs.push(Run { text: c.deep_text(), props: cx.run_look(props), kind: RunKind::Field { field: "slidenum".into() } }),
                 // Notes, annotations and change marks hold text that isn't the paragraph's.
                 "note" | "annotation" | "tracked-changes" | "bookmark-start" | "bookmark-end" | "soft-page-break" => {}
-                _ => spans(cx, c, props, runs, depth + 1),
+                _ => spans(cx, c, props, runs, spaced, depth + 1),
             },
             _ => {}
         }

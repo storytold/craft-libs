@@ -138,7 +138,7 @@ fn imports_transitions() {
     let p = imported();
     // Transitions: push from the right, slow, advancing after 3 s; a crossfade.
     let t = p.slides[1].transition.as_ref().expect("transition");
-    assert_eq!((t.kind.as_str(), t.option.as_str(), t.duration_ms, t.advance_after_ms), ("push", "r", 1000, Some(3000)));
+    assert_eq!((t.kind.as_str(), t.option.as_str(), t.duration_ms, t.advance_after_ms), ("push", "l", 1000, Some(3000)));
     assert_eq!(p.slides[2].transition.as_ref().map(|t| t.kind.as_str()), Some("fade"));
     assert!(p.slides[0].transition.is_none());
 }
@@ -1022,4 +1022,64 @@ fn runs_join_when_their_links_are_left_out() {
     let runs = &p.slides[0].shapes[0].text.as_ref().expect("text").paragraphs[0].runs;
     assert_eq!(runs.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["ababab"]);
     assert!(!cut.is_empty());
+}
+
+/// Each direction as LibreOffice names it when it saves the same transition for PowerPoint.
+#[test]
+fn slides_move_the_way_libreoffice_moves_them() {
+    for (kind, smil, reverse) in [("push", "pushWipe", ""), ("cover", "slideWipe", ""), ("uncover", "slideWipe", r#" smil:direction="reverse""#)] {
+        for (from, to) in [("fromLeft", "r"), ("fromRight", "l"), ("fromTop", "d"), ("fromBottom", "u")] {
+            let style = format!(
+                r#"<style:style style:name="t" style:family="drawing-page"><style:drawing-page-properties smil:type="{smil}" smil:subtype="{from}"{reverse}/></style:style>"#
+            );
+            let xml = page(&style, "").replacen("<draw:page", r#"<draw:page draw:style-name="t""#, 1);
+            let p = import(&package("<x/>", &xml)).expect("import");
+            let t = p.slides[0].transition.as_ref().expect("transition");
+            assert_eq!((t.kind.as_str(), t.option.as_str()), (kind, to), "{from}");
+        }
+    }
+}
+
+#[test]
+fn white_space_collapses_across_elements_and_other_spaces_stay() {
+    let text = |xml: &str| {
+        let p = import_page("", &format!("<draw:frame {FRAME}><draw:text-box><text:p>{xml}</text:p></draw:text-box></draw:frame>"));
+        p.slides[0].shapes[0].text.as_ref().expect("text").text()
+    };
+    assert_eq!(text("a <text:span> b</text:span>\n <text:a xlink:href=\"x:y\">\tc</text:a>"), "a b c");
+    assert_eq!(text("a <text:s/> b"), "a   b", "a written space is one of its own");
+    assert_eq!(text("10&#160;km\u{2003}\u{a0} wide"), "10\u{a0}km\u{2003}\u{a0} wide");
+}
+
+/// A master's footer is copied onto every slide that shows it.
+#[test]
+fn footers_cannot_outgrow_their_budget() {
+    let deck = |footer: &str, decl: &str, slides: usize| {
+        let styles = format!(
+            r#"<office:document-styles {NS}><office:master-styles><style:master-page style:name="M"><draw:frame presentation:class="footer" {FRAME}><draw:text-box><text:p>{footer}</text:p></draw:text-box></draw:frame></style:master-page></office:master-styles></office:document-styles>"#
+        );
+        let slide = r#"<draw:page draw:master-page-name="M" presentation:use-footer-name="f"/>"#.repeat(slides);
+        let content = format!(
+            r#"<office:document-content {NS}><office:body><office:presentation><presentation:footer-decl presentation:name="f">{decl}</presentation:footer-decl>{slide}</office:presentation></office:body></office:document-content>"#
+        );
+        let (p, cut) = import_low(&package(&styles, &content));
+        assert_eq!(p.slides.len(), slides);
+        let texts: Vec<usize> = p.slides.iter().flat_map(|s| &s.shapes).filter_map(|s| s.text.as_ref()).map(|t| t.text().len()).collect();
+        (texts.len(), texts.iter().sum::<usize>(), cut)
+    };
+    let long = "f".repeat(20_000);
+    for (footer, decl) in [(long.as_str(), ""), ("short", long.as_str())] {
+        let (_, bytes, cut) = deck(footer, decl, 500);
+        assert!((1..=LOW_LIMIT).contains(&bytes) && !cut.is_empty(), "{bytes} bytes: {cut:?}");
+    }
+    let (shown, _, cut) = deck("short", "", 100);
+    assert!(shown == 100 && cut.is_empty(), "{shown} footers: {cut:?}");
+}
+
+#[test]
+fn files_past_the_size_limit_are_reported() {
+    let styles = |pad: usize| format!("<office:document-styles {NS}><!--{}--></office:document-styles>", "x".repeat(pad));
+    let cut = |pad: usize| import_low(&package(&styles(pad), &page("", ""))).1;
+    assert!(cut(10).is_empty());
+    assert!(!cut(16 * LOW_LIMIT).is_empty());
 }
