@@ -152,6 +152,78 @@ fn a_flush_makes_the_removal_a_discard_left_to_a_write() {
     assert!(removed_by_the_flush, "the write finished and the record was removed before the flush returned");
 }
 
+/// A flush as the app quits waits for a removal that a write job has started for a discard, though nothing asks for that
+/// removal any more and the discarded draft's session is closed.
+#[trial]
+fn a_flush_waits_for_a_removal_that_has_started() {
+    let (probe, events) = Probe::new();
+    let mut drafts = Drafts::probed(Arc::clone(&probe));
+    let mut sessions = Sessions::default();
+    let session = sessions.open(library_session());
+    let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::SurfacePanel, color: Rgba::rgb(70, 70, 70) };
+    session.edit(SessionEdit::set(pin, "Panel color")).unwrap();
+    let key = session.key();
+    let (write, removal) = (probe.hold_next_write(), probe.hold_next_discard());
+    let jobs = ManualJobs::new();
+    let start = Instant::now();
+    drafts.tick(start, &sessions, &jobs);
+    drafts.tick(start + INTERVAL, &sessions, &jobs);
+    assert_eq!(jobs.waiting(), 1, "the dirty draft's write is queued");
+    // The events are closed when the job or the flush ends, also in a panic, so no receive waits for a step that cannot
+    // come, and what is held is let go whatever the discard and the flush did.
+    let (steps, ran, left) = std::thread::scope(|scope| {
+        let write = write;
+        let writer = scope.spawn(|| {
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| jobs.run_all()));
+            probe.close();
+            ran
+        });
+        let (started, held) = std::sync::mpsc::channel::<()>();
+        let let_go = write.clone();
+        let releaser = scope.spawn(move || {
+            let (mut steps, mut removal) = (Vec::new(), Some(removal));
+            while let Ok(step) = events.recv() {
+                match step {
+                    ProbeEvent::Writing { .. } | ProbeEvent::Discarding { .. } => {
+                        let _ = started.send(());
+                    }
+                    // The discard's step lets the write go.
+                    ProbeEvent::Deferred { .. } => {
+                        let _ = let_go.send(());
+                    }
+                    // The flush's step lets the removal go, and a discard that waits gets both.
+                    _ => {
+                        let _ = let_go.send(());
+                        drop(removal.take());
+                    }
+                }
+                steps.push(step);
+            }
+            steps
+        });
+        let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = held.recv();
+            drafts.discard(key);
+            let _ = write.send(());
+            let _ = held.recv();
+            drafts.flush(&Sessions::default());
+            probe.records()
+        }));
+        probe.close();
+        drop(write);
+        (releaser.join(), writer.join(), left)
+    });
+    let left = left.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    assert!(matches!(ran, Ok(Ok(1))), "the one write job ran");
+    let steps = steps.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    assert!(
+        matches!(steps[..], [ProbeEvent::Writing { .. }, ProbeEvent::Deferred { .. }, ProbeEvent::Discarding { .. }, ..]),
+        "the write job makes the removal the discard left to it: {steps:?}"
+    );
+    assert!(matches!(steps.get(3), Some(ProbeEvent::Waiting { .. })), "the flush waits for the removal: {steps:?}");
+    assert_eq!(left, Vec::new(), "the record is removed before the flush returns");
+}
+
 /// A flush as the app quits removes the record of a draft that turned clean after its last write, before the timer's
 /// next tick would.
 #[trial]
@@ -270,7 +342,7 @@ fn file_key(id: &str, path: &Path) -> String {
 }
 
 /// A copy of the library theme at `path`, as a session of that file.
-fn file_session(path: &Path) -> ThemeSession {
+pub(crate) fn file_session(path: &Path) -> ThemeSession {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).unwrap();
     }
@@ -281,13 +353,13 @@ fn file_session(path: &Path) -> ThemeSession {
 }
 
 /// The edit that sets the dark panel color to gray `level`.
-fn panel(level: u8) -> SessionEdit {
+pub(crate) fn panel(level: u8) -> SessionEdit {
     let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::SurfacePanel, color: Rgba::rgb(level, level, level) };
     SessionEdit::set(pin, "Panel colour")
 }
 
 /// Writes the drafts of `sessions` on the timer, the way a run does.
-fn write_on_the_timer(drafts: &mut Drafts, sessions: &Sessions) -> usize {
+pub(crate) fn write_on_the_timer(drafts: &mut Drafts, sessions: &Sessions) -> usize {
     let jobs = ManualJobs::new();
     let start = Instant::now();
     drafts.tick(start, sessions, &jobs);
@@ -1010,8 +1082,8 @@ fn a_window_restoring_late_keeps_the_newer_draft_another_window_moved() {
     assert!(***again[0].draft() == newer, "the newer draft is kept");
 }
 
-/// Another window's change of the settings item.
-type OtherWindow = Box<dyn FnOnce() + Send>;
+/// Another window's change of the records.
+pub(crate) type OtherWindow = Box<dyn FnOnce() + Send>;
 
 /// Settings files in memory that run another window's change of the item once, right after a read of it: in the gap
 /// between a window's read of the item and its write. One read of the item, or every backup, can fail.

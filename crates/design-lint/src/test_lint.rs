@@ -23,6 +23,12 @@
 //!   call compiles and panics when it runs. This rule also reads code outside tests. A key from a constant or a
 //!   `format!` is not read, and neither are the calls under `#[should_panic]` and in a closure that `catch_unwind(..)` or a
 //!   helper named for a panic runs. A closure in a local that the code also calls by its name elsewhere is read;
+//! - `test/held-folder`: in the code of `craft-font-store`'s store outside tests, `std::fs` or a method of `Path` on a file
+//!   of a folder that the function holds open: `std::fs::read(folder.join(name))` after `Folder::hold(&folder)`. The path
+//!   can lead to another folder by then, while the methods of `Folder` and `Dir` use the one that was opened. A folder is held
+//!   from the call that opens it, by a parameter or a field of these types, up to a `drop(..)`. Paths are followed through
+//!   locals and `.join(..)`, and into the functions of the file, not into those of other files. A look at the folder's own
+//!   path passes. The module that implements the two types is not read;
 //! - `test/name-count`: an assertion that the nodes of an access tree with a name are a number other than zero, when the
 //!   count looks at the name alone: `tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some("Save")).count()`.
 //!   One row or button can put its name on several nodes. A count is followed through a local that is not `mut`, a
@@ -49,19 +55,36 @@
 //!   types a number into it or reads it with `number(..)`. Each fixture has its own focus. A test that reads the focused
 //!   field after the wheel passes, also when a function of the file reads it or turned the wheel. So does one that presses
 //!   Tab or Escape, clicks, or calls a function of another file that can move the focus. A wheel with Alt, Control or Command
-//!   passes, also while `Fixture::hold` holds one, and so do an event kept in a local and a file that sets
-//!   `pointer_scoped_field_wheel(..)` to anything but `false`. The rule follows one fixture at a time, and takes any later
-//!   mention of the focused field, on any branch, as a read.
+//!   passes, also while `Fixture::hold` holds one, and so do an event kept in a local and a test that sets
+//!   `pointer_scoped_field_wheel(..)` to anything but `false`, itself or in a function of the file that it calls. In a file
+//!   with such a function, a wheel on a fixture that a function takes passes too. The rule follows the focus of one fixture
+//!   at a time. While the field has the focus, any mention of it other than as a place to click, point or type is a read.
+//!   So is its name in the arguments of a function of the file, unless the function only clicks, points or types there.
+//!   A function that hands the name to another lookup function of the file or to a closure counts as a reader of the field.
+//!   After a click on another control, only `number(..)` and an assertion read it, until the test types into it again. A
+//!   read on one branch counts for a wheel before the branches, and not for a wheel on another one. A read of another
+//!   fixture does not count when the function built both fixtures in locals and drove both;
+//! - `atomic/unflushed`: a call of an atomic write of `craft_atomic` outside test code, in a function that names neither
+//!   `written_but_not_flushed` nor a helper with `unflushed` or `not_flushed` in its name. Such a write also fails when the
+//!   file is in place and only its folder could not be flushed, so its caller reports a failed save. `let _ = ..` passes,
+//!   and so do a write that is passed on as a value and the code of `craft_atomic` itself. A method named `write_new`
+//!   counts only when its receiver names `WriteOptions`, since other types have one too. A function that considers the
+//!   flush for one of its writes passes for all of them, and an import outside test code counts in the whole
+//!   file.
 //!
-//! The last five rules go by names, so a helper, a closure or a rect can hide a finding on another one of the same name.
+//! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
+//! finding on another one of the same name.
 //!
 //! Test code is what [`check_time_bounds`](crate::check_time_bounds) takes as test code.
 //!
 //! The marker `// <rule>: allow(<reason>)`, such as `// test/sleep: allow(the pause is what the test measures)`, covers
 //! the findings of that rule on its line, or on the next code line when it stands alone. Alone above a function in test
-//! code, it covers the whole function. `test/marker` reports a marker that has no reason or covers nothing.
+//! code, or above one with an `atomic/unflushed` finding, it covers the whole function. `test/marker` reports a marker
+//! that has no reason or covers nothing.
 
+mod held_folder;
 mod ui_rules;
+mod unflushed;
 mod wheel_focus;
 mod window_os;
 
@@ -81,6 +104,7 @@ use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 use syn::{Attribute, BinOp, Block, Expr, ExprCall, ExprMethodCall, Item, Lit, Macro, Member, Pat, Signature, Token, Type, UseTree, Visibility};
 
+use self::unflushed::AtomicWrites;
 use self::wheel_focus::WheelFocus;
 use crate::report::{Finding, Report};
 use crate::rules::{PARSE, is_test_attr};
@@ -104,6 +128,8 @@ pub const NO_ASSERTION: &str = "test/no-assertion";
 pub const SLEEP: &str = "test/sleep";
 /// Rule id of a saved slot's key that panics when the code runs.
 pub const SAVE_KEY: &str = "test/save-key";
+/// Rule id of a file that the font store uses by path while it holds the file's folder open.
+pub const HELD_FOLDER: &str = "test/held-folder";
 /// Rule id of a count of access tree nodes by name, whatever their role.
 pub const NAME_COUNT: &str = "test/name-count";
 /// Rule id of a rect whose center alone is asserted to be in view.
@@ -112,13 +138,15 @@ pub const VISIBLE_CENTER: &str = "test/visible-center";
 pub const WINDOW_OS: &str = "test/window-os";
 /// Rule id of a wheel over a number field while another one has the focus and takes it.
 pub const WHEEL_FOCUS: &str = "test/wheel-focus";
-/// Rule id of a `// test/..: allow(<reason>)` marker that has no reason, is malformed, or covers nothing.
+/// Rule id of an atomic write whose caller takes a failed folder flush for a failed write.
+pub const UNFLUSHED: &str = "atomic/unflushed";
+/// Rule id of a `// <rule>: allow(<reason>)` marker that has no reason, is malformed, or covers nothing.
 pub const TEST_MARKER: &str = "test/marker";
 
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 11] = [
+const FORMS: [MarkerForm; 13] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -126,20 +154,37 @@ const FORMS: [MarkerForm; 11] = [
     MarkerForm { prefix: "test/no-assertion: allow", rule: TEST_MARKER, covers: "test/no-assertion finding" },
     MarkerForm { prefix: "test/sleep: allow", rule: TEST_MARKER, covers: "test/sleep finding" },
     MarkerForm { prefix: "test/save-key: allow", rule: TEST_MARKER, covers: "test/save-key finding" },
+    MarkerForm { prefix: "test/held-folder: allow", rule: TEST_MARKER, covers: "test/held-folder finding" },
     MarkerForm { prefix: "test/name-count: allow", rule: TEST_MARKER, covers: "test/name-count finding" },
     MarkerForm { prefix: "test/visible-center: allow", rule: TEST_MARKER, covers: "test/visible-center finding" },
     MarkerForm { prefix: "test/window-os: allow", rule: TEST_MARKER, covers: "test/window-os finding" },
     MarkerForm { prefix: "test/wheel-focus: allow", rule: TEST_MARKER, covers: "test/wheel-focus finding" },
+    MarkerForm { prefix: "atomic/unflushed: allow", rule: TEST_MARKER, covers: "atomic/unflushed finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 11] =
-    [TEMP_PATH_TEXT, COMMITTED_TEXT, THREAD_JOBS, CONTROL_CLICK, NO_ASSERTION, SLEEP, SAVE_KEY, NAME_COUNT, VISIBLE_CENTER, WINDOW_OS, WHEEL_FOCUS];
+const RULES: [&str; 13] = [
+    TEMP_PATH_TEXT,
+    COMMITTED_TEXT,
+    THREAD_JOBS,
+    CONTROL_CLICK,
+    NO_ASSERTION,
+    SLEEP,
+    SAVE_KEY,
+    HELD_FOLDER,
+    NAME_COUNT,
+    VISIBLE_CENTER,
+    WINDOW_OS,
+    WHEEL_FOCUS,
+    UNFLUSHED,
+];
 
 const USAGE: &str = "usage:
   craft-design-lint test-lint [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
-      tests under <root>/crates that pass on one system or by luck of timing, or check nothing. Fails when a file has
-      more findings of a rule than its entry in the baseline (default <root>/design/test-lint.toml; none when that
-      file is missing). --write-baseline records the current counts; --all lists every site and does not fail.";
+      tests under <root>/crates that pass on one system or by luck of timing, or check nothing, atomic writes that
+      report a file in place as a failed save, and font store files used by path in a folder that is held open.
+      Fails when a file has more findings of a rule than its entry in the baseline (default
+      <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
+      --all lists every site and does not fail.";
 
 const HEADER: &str = "# craft-design-lint test-lint baseline: findings in test code, counted per file and rule.\n\
 # `craft-design-lint test-lint` fails when a file's count of a rule rises above its entry here.\n\
@@ -316,7 +361,7 @@ struct FileScan {
     /// The `test/no-assertion` finding of each test that asserts nothing itself, with the names it uses.
     silent: Vec<(Finding, HashSet<String>)>,
     /// The markers of each of [`FORMS`].
-    markers: [Vec<Marker>; 11],
+    markers: [Vec<Marker>; 13],
     functions: Vec<FunctionLines>,
     /// The functions and macros of test code, by name.
     bodies: Vec<(String, Body)>,
@@ -329,15 +374,21 @@ impl FileScan {
         let mut facts = FileFacts::of(tree, src.contains("texture_id"));
         // Both rules follow locals, so they read only the files that can hold a finding.
         facts.ui_rules = ["name_of", "label", "center"].iter().any(|name| src.contains(name)).then(|| ui_rules::name_counters(tree));
-        let save_keys = if src.contains("SaveKey") { ui_rules::save_keys(tree) } else { Vec::new() };
+        let own = crate_of(path) == Path::new("crates/atomic");
+        facts.atomic_writes = (!own && src.contains("craft_atomic")).then(|| AtomicWrites::of(src, tree));
+        let mut outside_tests = if src.contains("SaveKey") { ui_rules::save_keys(tree) } else { Vec::new() };
+        if test == 0 && held_folder::applies(path) {
+            outside_tests.extend(held_folder::check(tree));
+        }
         let cx = Cx { path, converts };
         let mut walk = Walk {
             cx: &cx,
             facts: &facts,
             test,
+            test_trait: false,
             system: usize::from(tree.attrs.iter().any(cfg_names_a_system)),
             owner: None,
-            findings: save_keys,
+            findings: outside_tests,
             silent: Vec::new(),
             functions: Vec::new(),
             bodies: Vec::new(),
@@ -391,6 +442,8 @@ struct FileFacts {
     /// The functions that count an access tree's nodes by name; `None` when the file can break neither
     /// `test/name-count` nor `test/visible-center`.
     ui_rules: Option<HashSet<String>>,
+    /// `None` when the file cannot break `atomic/unflushed`.
+    atomic_writes: Option<AtomicWrites>,
 }
 
 impl FileFacts {
@@ -460,6 +513,7 @@ impl FileFacts {
             with_jobs,
             sets_jobs,
             ui_rules: None,
+            atomic_writes: None,
         }
     }
 }
@@ -940,6 +994,8 @@ struct Walk<'a> {
     facts: &'a FileFacts,
     /// Test contexts around the current node; 0 outside test code.
     test: usize,
+    /// Whether the trait around the current node is only for tests.
+    test_trait: bool,
     /// Items around the current node that a `cfg` limits to some systems.
     system: usize,
     /// The type whose `impl` block the current node is directly in.
@@ -960,9 +1016,11 @@ impl<'ast> Visit<'ast> for Walk<'_> {
             Item::Mod(i) => i.attrs.as_slice(),
             Item::Impl(i) => &i.attrs,
             Item::Macro(i) => &i.attrs,
+            Item::Const(i) => &i.attrs,
+            Item::Static(i) => &i.attrs,
             _ => &[],
         };
-        let (test, system) = (usize::from(attrs.iter().any(is_test_attr)), usize::from(attrs.iter().any(cfg_names_a_system)));
+        let (test, system) = (usize::from(is_test_code(attrs)), usize::from(attrs.iter().any(cfg_names_a_system)));
         self.test += test;
         self.system += system;
         let owner = match item {
@@ -978,7 +1036,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
 
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
         self.function(&f.attrs, &f.vis, &f.sig, f.span(), &f.block);
-        let test = usize::from(f.attrs.iter().any(is_test_attr));
+        let test = usize::from(is_test_code(&f.attrs));
         self.test += test;
         visit::visit_item_fn(self, f);
         self.test -= test;
@@ -986,7 +1044,28 @@ impl<'ast> Visit<'ast> for Walk<'_> {
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
         self.function(&f.attrs, &f.vis, &f.sig, f.span(), &f.block);
+        let test = usize::from(is_test_code(&f.attrs));
+        self.test += test;
         visit::visit_impl_item_fn(self, f);
+        self.test -= test;
+    }
+
+    fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
+        let outer = self.test_trait;
+        self.test_trait |= is_test_code(&item.attrs);
+        visit::visit_item_trait(self, item);
+        self.test_trait = outer;
+    }
+
+    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
+        // The rules for tests do not read the default methods of a trait.
+        if let Some(block) = f.default.as_ref().filter(|_| self.test == 0 && !self.test_trait) {
+            self.function(&f.attrs, &Visibility::Inherited, &f.sig, f.span(), block);
+        }
+        let test = usize::from(is_test_code(&f.attrs));
+        self.test += test;
+        visit::visit_trait_item_fn(self, f);
+        self.test -= test;
     }
 
     fn visit_item_macro(&mut self, m: &'ast syn::ItemMacro) {
@@ -1017,10 +1096,24 @@ fn is_test_fn(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|a| is_test_harness(a) || a.path().segments.last().is_some_and(|s| s.ident == "trial"))
 }
 
+/// Whether the attributes of an item or a function make it, and what is inside it, test code.
+fn is_test_code(attrs: &[Attribute]) -> bool {
+    is_test_fn(attrs) || attrs.iter().any(is_test_attr)
+}
+
 impl Walk<'_> {
     fn function(&mut self, attrs: &[Attribute], vis: &Visibility, sig: &Signature, span: Span, block: &Block) {
         let is_test = is_test_fn(attrs);
-        if self.test == 0 && !is_test && !attrs.iter().any(is_test_attr) {
+        if self.test == 0 && !is_test_code(attrs) {
+            // A function inside a method of a test trait is no more read than the method.
+            if self.test_trait {
+                return;
+            }
+            let unflushed = self.facts.atomic_writes.as_ref().map(|writes| writes.check(block)).unwrap_or_default();
+            if !unflushed.is_empty() {
+                self.functions.push(function_lines(attrs, vis, sig, span));
+                self.findings.extend(unflushed);
+            }
             return;
         }
         self.functions.push(function_lines(attrs, vis, sig, span));

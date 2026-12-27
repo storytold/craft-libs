@@ -15,7 +15,8 @@
 //! language-packs/      installed Language packs, one folder per locale (`crate::language_packs`)
 //! language-packs.json  which Language packs are installed, from which index entry
 //! .staging/            downloads being installed; nothing a font scan picks up
-//! .removing/           staged font removals, and what a failed one couldn't put back; never swept
+//! .removing/           staged font removals, and what a failed one or a failed install couldn't put
+//!                      back; never swept
 //! .lock                held while the store changes
 //! ```
 
@@ -45,7 +46,8 @@ use crate::{Conflict, UserSource};
 pub(crate) mod archive;
 use archive::{Archives, Wanted};
 mod folder;
-use folder::{BeforeMove, Folder, go_on, put_back};
+pub(crate) use folder::Dir;
+use folder::{BeforeMove, Folder, find_staged, go_on, put_back, remove_staged};
 mod follow;
 mod os_fonts;
 mod own;
@@ -65,8 +67,8 @@ pub(crate) const INDEX_CACHE: &str = "indexes";
 const PREVIEWS: &str = "previews";
 const SOURCES_CACHE: &str = "sources.json";
 const STAGING: &str = ".staging";
-/// Where a removal moves files, or a link in the place of an app family's folder. Unlike
-/// [`STAGING`], nothing sweeps it.
+/// Where a removal moves files, or a link in the place of an app family's folder, and where a failed
+/// install leaves a file it can't put back. Unlike [`STAGING`], nothing sweeps it.
 const REMOVING: &str = ".removing";
 const LOCK: &str = ".lock";
 const MAX_MANIFEST_BYTES: u64 = 16 << 20;
@@ -519,14 +521,14 @@ impl FontStore {
 
         let total: u64 = wanted.iter().map(|f| f.size).sum();
         let mut done_before = 0u64;
-        let mut staged: Vec<(String, PathBuf)> = Vec::new();
+        let mut staged = Vec::new();
         let mut archives = Archives::new();
         for (i, file) in wanted.iter().enumerate() {
             let mut on_bytes = |n: u64| progress(Progress { file: i, files: wanted.len(), done: done_before + n, total });
             let bytes =
                 self.fetch_or_unpack(&self.font_wanted(index, family, file), &mut archives, cancel, &mut on_bytes, &|b| verify_font(file, b))?;
             done_before += file.size;
-            staged.push((file.file_name().to_string(), stage.write(file.file_name(), &bytes)?));
+            staged.push(stage.write(file.file_name(), &bytes)?);
         }
         if license_missing && let Some(name) = family.license_file_name() {
             // A format 1.0 index has no size or sha256 for the licence: the size cap is the only
@@ -540,7 +542,7 @@ impl FontStore {
             let archive = family.license_file.as_ref().and_then(|f| f.archive.as_ref());
             let want = Wanted { urls, mirrors, max, what: name, archive };
             let bytes = self.fetch_or_unpack(&want, &mut archives, cancel, &mut |_| {}, &check)?;
-            staged.push((name.to_string(), stage.write(name, &bytes)?));
+            staged.push(stage.write(name, &bytes)?);
         }
         let result = {
             let _lock = self.lock_with_cancel(Some(cancel))?;
@@ -548,17 +550,14 @@ impl FontStore {
                 return Err(Error::Cancelled);
             }
             let mut manifest = self.read_manifest();
-            let commit = Commit::apply(Folder::ByPath(folder), &stage.dir, &staged, &go_on)?;
+            let commit = Commit::apply(Folder::ByPath(folder), &stage, &staged, &go_on)?;
             let entry = merge_entry(&mut manifest, index, family, &wanted, self.initial_choice());
             match self.write_manifest(&manifest) {
                 Ok(()) => {
                     commit.keep();
                     Ok(entry)
                 }
-                Err(e) => {
-                    commit.undo();
-                    Err(e)
-                }
+                Err(e) => Err(commit.undo(e)),
             }
         };
         drop(stage);
@@ -783,24 +782,31 @@ impl FontStore {
         let dir = stage.dir.clone();
         let moved = dir.join("removed");
         let store = Folder::ByPath(self.dir.clone());
-        let mut taken = TakenOut::new(&store);
+        let mut taken = TakenOut::new(&store, &stage)?;
         let result = taken.take(&[(link.clone(), moved.clone())], before).and_then(|()| {
-            let gone = store.find(&moved).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-            if gone || own::is_link(&moved) {
+            let gone_or_link = match find_staged(&taken.stage, &moved) {
+                Ok(there) => there.is_symlink(),
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            };
+            if gone_or_link {
                 return self.record_removal(&stage, &mut taken, removal);
             }
             taken.kept = true;
-            Err(match before(&moved, &link).and_then(|()| put_back(&moved, &link)) {
+            Err(match before(&moved, &link).and_then(|()| put_back(&taken.stage, &moved, &link)) {
                 Ok(()) => io(format!("removing {name}"))(std::io::Error::other("its folder changed meanwhile")),
-                Err(e) => io(format!("removing {name}: its folder changed meanwhile, and what took its place is now at {}", moved.display()))(e),
+                Err(e) => {
+                    let stage = taken.stage.place();
+                    io(format!("removing {name}: its folder changed meanwhile, and what took its place is now \"removed\" in {stage}"))(e)
+                }
             })
         });
         let result = if taken.kept {
-            if result.is_ok() && own::is_link(&moved) {
-                // On Windows a link to a folder is deleted as a folder is.
-                let _ = std::fs::remove_file(&moved).or_else(|_| std::fs::remove_dir(&moved));
+            if result.is_ok() && find_staged(&taken.stage, &moved).is_ok_and(|there| there.is_symlink()) {
+                let _ = remove_staged(&taken.stage, &moved);
             }
-            let _ = std::fs::remove_file(dir.join(LEDGER_BACKUP));
+            let _ = remove_staged(&taken.stage, &dir.join(LEDGER_BACKUP));
+            // Closes the stage, which is deleted below.
+            drop(taken);
             result
         } else {
             result.map_err(|error| self.put_removal_back(stage, taken, error))
@@ -840,7 +846,7 @@ impl FontStore {
             manifest.families.remove(pos);
             return self.take_link_out(&Removal { manifest: &manifest, source, name, copies: None }, folder, before);
         }
-        // Files move through the folder held here, also when a link takes its place later.
+        // Files are read and move through the folder held here, also when a link takes its place later.
         let own = own::is_own_source(source);
         let held = if own { Folder::hold(&folder).map_err(io(format!("removing {name}")))? } else { Folder::ByPath(folder.clone()) };
         let stage = Stage::in_dir(&self.dir.join(REMOVING))?;
@@ -849,7 +855,7 @@ impl FontStore {
         if own {
             // Earlier builds of an app's styles go too, whose files have other names.
             let earlier = |n: &str| last || removing.iter().any(|r| own::same_face(r, n));
-            for old in own::old_files(&folder, &listed, &[]).map_err(io(format!("removing {name}")))? {
+            for old in own::old_files(&held, &listed, &[]).map_err(io(format!("removing {name}")))? {
                 if old.name.to_str().is_some_and(earlier) {
                     // One that can't be read, and so not checked, would stay behind.
                     old.checked.map_err(io(format!("removing {}", folder.join(&old.name).display())))?;

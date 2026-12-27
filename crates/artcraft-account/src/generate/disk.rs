@@ -6,7 +6,7 @@ use crate::error::{Error, ErrorKind};
 use craft_atomic::{AtomicFs, NewFilePermissions, RealFs, RenameRetry, WriteOptions};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fs::{self, DirBuilder, File, OpenOptions, TryLockError},
+    fs::{self, DirBuilder, File, TryLockError},
     io::{self, Read},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -28,7 +28,7 @@ const READ_TRIES: u32 = 50;
 const ALL_TRIES: u32 = 2 * READ_TRIES;
 /// A larger file is not read, and a larger record is not written.
 const MAX_RECORD: u64 = 256 * 1024;
-/// How long the record of a removed row is kept after its last change.
+/// How long the record of a removed row is kept after its last change. One with work left stays longer.
 const REMOVED_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 pub(super) type FileSystem = Arc<dyn AtomicFs + Send + Sync>;
@@ -211,7 +211,7 @@ impl Disk {
 
     fn open_lock(&self, file: &Path) -> io::Result<File> {
         create_private_folder(self.fs(), &self.dir)?;
-        OpenOptions::new().read(true).write(true).create(true).truncate(false).open(file)
+        craft_atomic::open_lock_file(file)
     }
 
     fn try_lock(&self, file: &Path) -> Result<Held, NoLock> {
@@ -436,6 +436,7 @@ impl Disk {
     pub fn create(&self, record: &Record) -> Result<(), Error> {
         let file = self.record_file(&record.id);
         let text = text_of(record).map_err(|error| storage("write", &error))?;
+        // atomic/unflushed: allow(the job starts only once its record lasts)
         let error = match private().write_new_custom(self.fs(), &file, text.as_bytes()) {
             Ok(()) => return Ok(()),
             Err(error) => error,
@@ -500,6 +501,7 @@ impl Disk {
     }
 
     fn write(&self, record: &Record) -> io::Result<()> {
+        // atomic/unflushed: allow(a change that may not last stays in memory and is written again)
         private().atomic_write_custom(self.fs(), RenameRetry::platform(), &self.record_file(&record.id), text_of(record)?.as_bytes())
     }
 
@@ -755,12 +757,12 @@ impl Disk {
         self.fs.remove(file).or_else(|error| if error.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(error) })
     }
 
-    /// Deletes the records of rows that were removed long ago. The pictures stay.
+    /// Deletes the records of rows that were removed long ago and have no work left. The pictures stay.
     pub fn delete_old(&self) {
         let is_old = |record: &Record| {
             let changed = fs::metadata(self.record_file(&record.id)).and_then(|file| file.modified());
             record.removed
-                && !record.may_be_seen()
+                && !record.has_work()
                 && changed.is_ok_and(|changed| SystemTime::now().duration_since(changed).is_ok_and(|age| age > REMOVED_KEPT))
         };
         let Ok(listed) = self.records() else {
@@ -825,6 +827,7 @@ impl Disk {
         let _lock = self.lock_change(&mut LockTime::new()).map_err(change_refused)?;
         let text = change(self.small_file(name)?)?;
         let file = self.dir.join(name);
+        // atomic/unflushed: allow(a permission that was taken back must outlast a power loss)
         private().atomic_write_custom(self.fs(), RenameRetry::platform(), &file, text.as_bytes()).map_err(|error| storage("write", &error))
     }
 

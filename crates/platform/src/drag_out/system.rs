@@ -58,7 +58,8 @@ mod macos {
         if items.is_empty() {
             return Err(DragError::NoFormat);
         }
-        // Check the button again after making the picture and file list.
+        // Check the button again after making the picture and file list. `begin` checks it once more, after AppKit has
+        // read the picture.
         if !is_down() {
             return Err(DragError::NoPress);
         }
@@ -68,6 +69,7 @@ mod macos {
             picture.as_ref(),
             Box::new(move |dropped| {
                 end(on_end, if dropped { DragEnd::Dropped } else { DragEnd::Canceled });
+                offer.release_pixels();
                 drop(offer);
             }),
         )
@@ -106,6 +108,7 @@ mod macos {
         match error {
             appkit::DragError::NotMainThread | appkit::DragError::NoWindow => DragError::NoWindow,
             appkit::DragError::Busy => DragError::Busy,
+            appkit::DragError::NoPress => DragError::NoPress,
             appkit::DragError::NoType => DragError::NoFormat,
             appkit::DragError::BadPicture => DragError::BadPicture,
             other => DragError::Other(other.to_string()),
@@ -209,6 +212,7 @@ mod macos {
             for (native, expected) in [
                 (appkit::DragError::NotMainThread, DragError::NoWindow),
                 (appkit::DragError::Busy, DragError::Busy),
+                (appkit::DragError::NoPress, DragError::NoPress),
                 (appkit::DragError::NoWindow, DragError::NoWindow),
                 (appkit::DragError::NoType, DragError::NoFormat),
                 (appkit::DragError::BadPicture, DragError::BadPicture),
