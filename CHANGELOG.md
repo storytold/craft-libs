@@ -127,9 +127,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Ray casts are faster and find the same hits. A triangle that `f32` arithmetic shows to be missed skips the `f64` test.
   A box whose interval ends behind the origin skips the subnormal retry in `f64`.
 - `Bvh::nearest` is faster. Certified `f32` bounds leave out most triangles before the `f64`
-  test. Boxes are now ordered by an `f32` distance, so when several triangles are exactly as near, the index and weights
-  can come from another one of them than before. The same holds for a query that finds more than
-  `MAX_NEAREST_CONTENDERS` triangles too close to tell apart in `f64`, where the distance can change within that rounding.
+  test. Boxes are now ordered by a distance computed in `f32`, or in `f64` when that overflows. When several triangles
+  are exactly as near, the index and weights can come from another one of them than before. The same holds for a query
+  that finds more than `MAX_NEAREST_CONTENDERS` triangles too close to tell apart in `f64`, where the distance can change
+  within that rounding.
 
 ### craft-mesh-ops: a tree over loose triangles
 

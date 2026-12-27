@@ -66,6 +66,8 @@ pub(super) struct NearestSearch<'a> {
 }
 
 impl<'a> NearestSearch<'a> {
+    /// `tris` is in tree order. [`super::Bvh::nearest`] checks that `p` is finite and `max_dist`
+    /// is positive and not NaN.
     #[inline(always)]
     pub(super) fn new(tris: &'a [[Vec3; 3]], p: Vec3, max_dist: f32) -> Self {
         // The square of an f32 is exact in f64.

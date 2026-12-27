@@ -49,8 +49,9 @@ impl Bvh {
     /// `indices`. `len` is the number of bytes the tree takes in `input`, and must be exact.
     ///
     /// The corners come from `positions`, and the stream does not name its mesh. A tree written for
-    /// another mesh is an error unless its boxes also hold this mesh's triangles; the queries then
-    /// still give this mesh's hits, but may open more boxes than in a tree built for it.
+    /// another mesh is an error unless its boxes also hold this mesh's triangles. The queries then
+    /// give this mesh's hits, but they can open more boxes than in a tree built for it, and find
+    /// another one of several equal hits.
     ///
     /// The tree has to hold every triangle that [`Bvh::new`] keeps for the mesh exactly once, inside
     /// the bounds of its nodes, with at most as many triangles in a leaf as [`Bvh::new`] puts there,
@@ -71,8 +72,14 @@ impl Bvh {
             .and_then(|nodes| nodes.checked_add(triangle_count.checked_mul(TRIANGLE_BYTES)?))
             .and_then(|body| body.checked_add(HEADER_BYTES));
 
-        // A binary tree whose leaves all hold triangles has fewer than twice as many nodes as triangles.
-        if node_count == 0 || node_count >= triangle_count.saturating_mul(2) || expected != Some(len) {
+        // Each inner node has two children, so a nonempty tree has an odd number of nodes and half
+        // as many leaves rounded up. Each leaf holds between one and LEAF triangles.
+        if node_count == 0
+            || node_count.is_multiple_of(2)
+            || node_count >= triangle_count.saturating_mul(2)
+            || triangle_count > node_count.div_ceil(2).saturating_mul(LEAF as u64)
+            || expected != Some(len)
+        {
             return Err(invalid("the stored tree's size does not match its counts"));
         }
 
@@ -280,7 +287,13 @@ mod tests {
     fn a_stored_tree_reads_back_as_it_was_built() {
         let mesh = primitives::material_ball().unwrap();
         let built = Bvh::new(&mesh);
-        assert_same_tree(&read(&stored(&built), &mesh).unwrap(), &built);
+        let mut bytes = stored(&built);
+        let tail = b"after the tree";
+        bytes.extend_from_slice(tail);
+        let mut input = bytes.as_slice();
+        let read = Bvh::read_for(&mesh.positions, &mesh.indices, &mut input, built.stored_len()).unwrap();
+        assert_same_tree(&read, &built);
+        assert_eq!(input, tail);
     }
 
     #[test]
@@ -315,11 +328,13 @@ mod tests {
         }
 
         let (bvh, _) = two_leaf_tree();
-        let mut writer = LimitedWriter(node_offset(0) + 1);
-        let error = bvh.write_to(&mut writer).unwrap_err();
-        assert_eq!(writer.0, 0);
-        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
-        assert_eq!(error.to_string(), "test stream closed");
+        for limit in [1, node_offset(0) - 1, node_offset(0) + 1, node_offset(bvh.nodes.len()) + 1] {
+            let mut writer = LimitedWriter(limit);
+            let error = bvh.write_to(&mut writer).unwrap_err();
+            assert_eq!(writer.0, 0);
+            assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+            assert_eq!(error.to_string(), "test stream closed");
+        }
     }
 
     #[test]
@@ -370,7 +385,7 @@ mod tests {
     fn a_node_count_past_the_triangles_is_refused_before_anything_is_reserved() {
         let mesh = primitives::plane(2.0, 4);
         let bytes = stored(&Bvh::new(&mesh));
-        for count in [0, 2 * mesh.triangle_count() as u64, 1 << 40, u64::MAX] {
+        for count in [0, 2 * mesh.triangle_count() as u64 + 1, (1 << 40) + 1, u64::MAX] {
             let mut damaged = bytes.clone();
             damaged[..8].copy_from_slice(&count.to_le_bytes());
             let len = count.wrapping_mul(NODE_BYTES).wrapping_add(HEADER_BYTES + mesh.triangle_count() as u64 * TRIANGLE_BYTES);
@@ -380,11 +395,33 @@ mod tests {
     }
 
     #[test]
+    fn counts_that_cannot_form_a_tree_are_refused_at_the_header() {
+        for (nodes, triangles) in [(2_u64, 2_u64), (1, LEAF as u64 + 1)] {
+            let counts = [nodes, triangles].map(u64::to_le_bytes);
+            let len = HEADER_BYTES + nodes * NODE_BYTES + triangles * TRIANGLE_BYTES;
+            let error = Bvh::read_for(&[], &[], &mut counts.as_flattened(), len).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(error.to_string(), "the stored tree's size does not match its counts");
+        }
+    }
+
+    #[test]
     fn counts_whose_size_wraps_to_the_length_are_refused() {
         let mesh = primitives::plane(2.0, 4);
-        // 2^62 triangle indices take 2^64 bytes, so a wrapping sum would give the length of one node.
-        let bytes = [[1_u64, 1 << 62].map(u64::to_le_bytes).as_flattened(), &[0; NODE]].concat();
+        // The node bytes wrap to one node and the triangle bytes wrap to zero.
+        let bytes = [[(1_u64 << 61) + 1, 1 << 62].map(u64::to_le_bytes).as_flattened(), &[0; NODE]].concat();
         assert!(refusal(&bytes, &mesh).contains("size"));
+    }
+
+    #[test]
+    fn counts_whose_byte_sizes_overflow_when_added_are_refused() {
+        let nodes = u64::MAX / NODE_BYTES;
+        let triangles = nodes;
+        let counts = [nodes, triangles].map(u64::to_le_bytes);
+        let len = (nodes * NODE_BYTES).wrapping_add(triangles * TRIANGLE_BYTES).wrapping_add(HEADER_BYTES);
+        let error = Bvh::read_for(&[], &[], &mut counts.as_flattened(), len).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "the stored tree's size does not match its counts");
     }
 
     #[test]
@@ -393,9 +430,15 @@ mod tests {
         let built = Bvh::new(&mesh);
         let triangle = built.tris[0];
         for count in [LEAF, LEAF + 1] {
-            let mesh = Mesh { positions: triangle.to_vec(), indices: [0, 1, 2].repeat(count), ..Mesh::default() };
-            let nodes = vec![Node { count: count as u32, ..built.nodes[0] }];
-            let bvh = Bvh { nodes, tris: vec![triangle; count], order: (0..count as u32).collect() };
+            let total = count + 1;
+            let mesh = Mesh { positions: triangle.to_vec(), indices: [0, 1, 2].repeat(total), ..Mesh::default() };
+            let bounds = built.nodes[0];
+            let nodes = vec![
+                Node { first: 1, count: 0, ..bounds },
+                Node { first: 0, count: count as u32, ..bounds },
+                Node { first: count as u32, count: 1, ..bounds },
+            ];
+            let bvh = Bvh { nodes, tris: vec![triangle; total], order: (0..total as u32).collect() };
             if count == LEAF {
                 assert_same_tree(&read(&stored(&bvh), &mesh).unwrap(), &bvh);
             } else {
@@ -414,6 +457,20 @@ mod tests {
         let mut moved = mesh.clone();
         moved.positions[0] += Vec3::splat(50.0);
         assert!(refusal(&bytes, &moved).contains("miss its triangles"));
+    }
+
+    #[test]
+    fn a_corner_moved_inside_its_leaf_changes_where_the_tree_hits() {
+        let mut mesh = Mesh { positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y], indices: vec![0, 1, 2], ..Mesh::default() };
+        let built = Bvh::new(&mesh);
+        let bytes = stored(&built);
+        let origin = Vec3::new(0.625, 0.5625, 1.0);
+        assert!(built.closest(origin, Vec3::NEG_Z, 2.0).is_none());
+
+        mesh.positions[2] = Vec3::new(0.75, 0.75, 0.0);
+        let read = read(&bytes, &mesh).unwrap();
+        let hit = read.closest(origin, Vec3::NEG_Z, 2.0).unwrap();
+        assert_eq!(Bvh::new(&mesh).closest(origin, Vec3::NEG_Z, 2.0), Some(hit));
     }
 
     #[test]
@@ -444,9 +501,9 @@ mod tests {
         let mesh = primitives::plane(2.0, 4);
         let mut bytes = stored(&Bvh::new(&mesh));
         let nodes = u64::from_le_bytes(bytes[..8].try_into().unwrap());
-        bytes[..8].copy_from_slice(&(nodes + 1).to_le_bytes());
+        bytes[..8].copy_from_slice(&(nodes + 2).to_le_bytes());
         let order = node_offset(nodes as usize);
-        bytes.splice(order..order, [0; NODE]);
+        bytes.splice(order..order, [0; 2 * NODE]);
         assert!(refusal(&bytes, &mesh).contains("nothing points to"));
     }
 
@@ -484,6 +541,10 @@ mod tests {
         let order = node_offset(nodes);
         repeated.copy_within(order..order + WORD_BYTES, order + WORD_BYTES);
         assert!(refusal(&repeated, &mesh).contains("repeats a triangle"));
+
+        let mut missing = bytes.clone();
+        set_word(&mut missing, order, mesh.triangle_count() as u32);
+        assert!(refusal(&missing, &mesh).contains("names one the mesh lacks"));
 
         for bound in [f32::NAN, f32::NEG_INFINITY] {
             // The root's box, so that no box around it refuses the bound first.
