@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-cdr: opt-in reading of drop shadows
+
+- `read_with_effects` returns the drawing, its blend chains and its live drop shadows from version 13: the object that
+  casts each one, its offset, opacity, feather, color and blend mode, and how it falls away from the object. It also gives
+  the grayscale picture that grades the transparency of a shape, in the new field `Shape::opacity_picture`. A drop shadow
+  turned into art is a shape with such a picture.
+- `read` and `read_with_blends` still leave the shadows out and return such a shape opaque, both with a warning. A caller
+  that writes out every field of a `Shape` adds `opacity_picture: None`.
+- A color bitmap fill whose record holds its tile directly is read as tiles. It was reported as damage, and the shape had
+  no fill. A bitmap of 8-bit grays stored as a mask is read too.
+
 ### craft-xfl: a fill outline with a gap is traced from beside the gap
 
 - `fill_region_loops` starts chains at a vertex more segments leave than arrive at before other starts, so a loop

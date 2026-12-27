@@ -1,5 +1,5 @@
 //! The link table, `lnkt`, which names the objects that blends run between and along (R113) and
-//! the path of each text set along one (R115).
+//! the path of each text set along one (R115), and the objects of drop shadows (R116).
 
 use std::collections::HashMap;
 
@@ -7,10 +7,12 @@ use crate::Error;
 use crate::bytes::u32_at;
 use crate::limits::Budget;
 
-/// The kinds of link read: a blend, a blend along a path, and a text along a path.
+/// The kinds of link read: a blend, a blend along a path, a text along a path, and a shadow.
 const BLEND: u32 = 0x10;
 const BLEND_ALONG: u32 = 0x20;
 const TEXT_ALONG: u32 = 0x40;
+/// A drop shadow and the object that casts it.
+const SHADOW: u32 = 0xe0;
 /// The bytes before the earliest place of the table of offsets: a length, the link count and that
 /// place.
 const HEADER: usize = 12;
@@ -33,7 +35,11 @@ pub(crate) struct Links {
     pub(crate) blends: HashMap<u32, BlendLink>,
     /// The number of the path of each text set along one, by the number of the text.
     pub(crate) text_paths: HashMap<u32, u32>,
-    /// Whether the header, the offsets and the objects of every blend were there.
+    /// The number of the object that casts each drop shadow, by the number of the shadow's linked
+    /// group; `None` when the entry ends before it.
+    pub(crate) shadows: HashMap<u32, Option<u32>>,
+    /// Whether the header, the offsets, the objects of every blend and the number of every shadow
+    /// were there.
     pub(crate) whole: bool,
 }
 
@@ -87,7 +93,8 @@ pub(crate) fn read(b: &[u8], budget: &mut Budget) -> Result<Links, Error> {
     Ok(out)
 }
 
-/// Adds the link that `entry` holds. `None` when it may be a blend whose objects it ends before.
+/// Adds the link that `entry` holds. `None` when it ends before its kind, the objects of a blend or the
+/// number of a shadow, so that the table does not say what it links.
 fn link(entry: &[u8], out: &mut Links) -> Option<()> {
     let word = |i: usize| u32_at(entry, 4 * i);
     match word(0)? {
@@ -100,6 +107,9 @@ fn link(entry: &[u8], out: &mut Links) -> Option<()> {
             if let (Some(text), Some(path)) = (word(1), word(2)) {
                 out.text_paths.entry(text).or_insert(path);
             }
+        }
+        SHADOW => {
+            out.shadows.entry(word(1)?).or_insert(word(2));
         }
         _ => {}
     }
@@ -170,6 +180,14 @@ mod tests {
         assert_eq!(text_paths(&whole[..10]), (HashMap::new(), false));
         // A text's link that ends before its path hides no blend.
         assert_eq!(text_paths(&words(&[28, 1, 12, 20, 28, 0x40, 1])), (HashMap::new(), true));
+    }
+
+    /// A shadow's link that ends before its object keeps the shadow's number, without an object.
+    #[test]
+    fn a_shadow_link_cut_short_names_no_object() {
+        let b = words(&[44, 2, 12, 24, 36, 44, 0xe0, 7, 1, 0xe0, 8]);
+        assert_eq!(links(&b).shadows, HashMap::from([(7, Some(1)), (8, None)]));
+        assert!(links(&b).whole && !links(&words(&[24, 1, 12, 20, 24, 0xe0])).whole);
     }
 
     /// The words of a link are not taken for more offsets, even when they name a place in the chunk.

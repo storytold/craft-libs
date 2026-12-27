@@ -224,6 +224,24 @@ pub struct OpacityMask {
     pub ends: [Pt; 2],
 }
 
+/// A transparency of a whole shape, its outline included, that a grayscale picture grades (R117). A
+/// pixel's opacity runs in a straight line from `black` for a pixel of 0 to `white` for one of 255.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct OpacityPicture {
+    /// The picture, whose pixels are [`Pixels::Gray`].
+    pub raster: Arc<Raster>,
+    /// Places the picture from pixel space, as [`Image::matrix`], to the shape's own space, where
+    /// [`Shape::matrix`] then applies to it as it does to the shape. Its bottom left corner is the
+    /// one of the shape's box. The picture repeats from there in rows and columns without gaps. It
+    /// may be far smaller than the shape: a caller that draws each one bounds their number.
+    pub matrix: Matrix,
+    /// The opacity where the picture is black, 1 opaque and 0 clear.
+    pub black: f32,
+    /// The opacity where it is white.
+    pub white: f32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shape {
     pub geometry: Geometry,
@@ -239,6 +257,9 @@ pub struct Shape {
     pub fountain_ends: Option<[Pt; 2]>,
     /// A graded transparency of the shape. `opacity` is 1 then.
     pub opacity_mask: Option<Arc<OpacityMask>>,
+    /// A transparency that a picture grades, which only [`crate::read_with_effects`] gives.
+    /// `opacity` is 1 then.
+    pub opacity_picture: Option<Box<OpacityPicture>>,
     /// A two-color pattern, a color bitmap or a texture that fills the shape.
     pub tiles: Option<Tiles>,
     /// A vector pattern that fills the shape.
@@ -265,6 +286,7 @@ impl Shape {
             fountain: None,
             fountain_ends: None,
             opacity_mask: None,
+            opacity_picture: None,
             tiles: None,
             vector_tiles: None,
             outline,
@@ -534,15 +556,87 @@ impl BlendSteps {
     }
 }
 
-/// A drawing and the blend chains found in its object lists.
+/// A drawing and the blend chains and drop shadows found in its object lists.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Blended {
     pub drawing: Drawing,
     pub blends: Vec<BlendChain>,
+    /// The live drop shadows, which only [`crate::read_with_effects`] gives.
+    pub shadows: Vec<DropShadow>,
 }
 
-/// The layer that holds a blend chain.
+/// A live drop shadow of one object (R116). The file stores no picture of it, only these settings.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct DropShadow {
+    pub layer: BlendLayer,
+    /// The indexes of the groups or clips that contain the object's list, starting at the layer.
+    pub parents: Vec<usize>,
+    /// The index of the object that casts the shadow, in its list. The shadow lies just behind it.
+    pub object: usize,
+    /// How far the shadow lies from the object in the drawing, in points, y up.
+    pub offset: Pt,
+    /// 1 opaque, 0 clear.
+    pub opacity: f32,
+    /// How soft the shadow's edge is, as the file stores it: 0 is sharp. The file does not say its
+    /// unit. The public notes this reader follows take it as tenths of a millimeter.
+    pub feather: u32,
+    pub color: Color,
+    pub blend: Blend,
+    /// How the shadow falls away from the object; `None` for one that has the object's own shape.
+    pub perspective: Option<ShadowPerspective>,
+    /// Whether the shadow is hidden or locked.
+    pub flags: Flags,
+}
+
+impl DropShadow {
+    /// The object that casts the shadow, or `None` if the layer, a parent or the object is
+    /// missing.
+    pub fn caster<'a>(&self, drawing: &'a Drawing) -> Option<&'a Object> {
+        objects_in(drawing, self.layer, &self.parents)?.get(self.object)
+    }
+}
+
+/// How a shadow falls away from its object, as the file stores it: in the object's own space, before
+/// the transform the file gives the object. For a shape that is the space before its matrix. For a
+/// bitmap or text it is not: an [`Image`]'s matrix also fits the pixels into their rectangle, and a
+/// text's can leave out the scale of its frame. [`DropShadow::offset`] is in the drawing's space.
+/// The reader leaves out the fade.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadowPerspective {
+    /// The edge of the object that the shadow starts from.
+    pub edge: ShadowEdge,
+    /// The turn of the shadow in degrees counterclockwise, 0 for one that points straight up.
+    pub angle: f64,
+    /// How far the shadow moves along the edge, as a share of the object's size across the edge.
+    pub reach: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShadowEdge {
+    Bottom,
+    Left,
+    Right,
+}
+
+/// The object list in `layer` that `parents` lead to.
+fn objects_in<'a>(drawing: &'a Drawing, layer: BlendLayer, parents: &[usize]) -> Option<&'a [Object]> {
+    let layer = match layer {
+        BlendLayer::Page { page, layer } => drawing.pages.get(page)?.layers.get(layer)?,
+        BlendLayer::Master(layer) => drawing.master.get(layer)?,
+    };
+    let mut objects = layer.objects.as_slice();
+    for &parent in parents {
+        objects = match objects.get(parent)? {
+            Object::Group { objects, .. } | Object::Clip { objects, .. } => objects,
+            _ => return None,
+        };
+    }
+    Some(objects)
+}
+
+/// The layer that holds a blend chain or the object of a drop shadow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlendLayer {
     /// A layer on a drawing page, by index within that page.
@@ -568,19 +662,8 @@ impl BlendChain {
     /// The objects of the chain in front to back order, one more than its steps, or `None`
     /// if the layer, a parent, or the object range is missing.
     pub fn objects<'a>(&self, drawing: &'a Drawing) -> Option<&'a [Object]> {
-        let layer = match self.layer {
-            BlendLayer::Page { page, layer } => drawing.pages.get(page)?.layers.get(layer)?,
-            BlendLayer::Master(layer) => drawing.master.get(layer)?,
-        };
-        let mut objects = layer.objects.as_slice();
-        for &parent in &self.parents {
-            objects = match objects.get(parent)? {
-                Object::Group { objects, .. } | Object::Clip { objects, .. } => objects,
-                _ => return None,
-            };
-        }
         let last = self.first.checked_add(self.steps.len())?;
-        objects.get(self.first..=last)
+        objects_in(drawing, self.layer, &self.parents)?.get(self.first..=last)
     }
 }
 
