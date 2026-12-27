@@ -3958,6 +3958,33 @@ fn a_triangle_is_named_after_the_rows_accessible_name() {
     assert!(fixture.by_label("Expand April").is_some(), "a row without an accessible name names its triangle after its label");
 }
 
+/// The position a row's content reads is the row's in the source the app gave, whichever rows the filter leaves out.
+#[trial]
+fn a_filtered_row_reads_its_position_in_the_source() {
+    use craft_ui::runtime::env::Label;
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [10_usize, 11, 12];
+        let source = keyed(&keys, |key: &usize| *key);
+        let mut built = Vec::new();
+        let list = List::new("Artboards").filter("keep", |key: &usize| vec![Label::from(if *key == 11 { "drop" } else { "keep" })]);
+        let _ = list.show_items(ui, &source, &mut |key, cx| {
+            built.push((*key, cx.at, cx.row_index));
+            ListRow::new(format!("Row {key}"))
+        });
+        *held.borrow_mut() = built;
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    let mut seen = seen.borrow().clone();
+    // A pass may measure a row before it shows it, so a row can be built more than once.
+    seen.dedup();
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen, [(10, 0, 0), (12, 2, 1)], "the key, the position in the source and the row shown");
+}
+
 /// A row that a rename request names stays listed while its rename runs, though the query excludes it, and goes when
 /// the rename ends.
 #[trial]
