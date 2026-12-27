@@ -424,6 +424,11 @@ impl AsciiScan {
         (self.utf8, self.ascii) = (false, false);
     }
 
+    /// Whether no later line can name the file's code page.
+    pub(crate) fn code_page_settled(&self) -> bool {
+        !self.header || matches!(self.code_page, HeaderLines::Read(_))
+    }
+
     /// Decodes a group code or section word during the scan.
     pub(crate) fn word<'a>(&mut self, bytes: &'a [u8]) -> Cow<'a, str> {
         decode_word(bytes, || self.legacy_decoder())

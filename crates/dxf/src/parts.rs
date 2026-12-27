@@ -773,12 +773,16 @@ fn scan_ascii<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>>(
         let pair = match lines.next(input, |bytes, _| scan.word(bytes)) {
             // The line can be after the end of the drawing. If not, the next search returns the error.
             // Its bytes and those after it still count for how the file is encoded.
-            Err(PartError::TooLarge { .. }) if !certain => {
+            Err(error @ PartError::TooLarge { .. }) if !certain => {
                 if scan.is_utf8() {
                     input.seek_to(start)?;
                     if !input.rest_is_utf8()? {
                         scan.leave_utf8();
                     }
+                }
+                // The line can be the one that names the code page, which the text now depends on.
+                if !scan.is_utf8() && !scan.code_page_settled() {
+                    return Err(error);
                 }
                 break;
             }

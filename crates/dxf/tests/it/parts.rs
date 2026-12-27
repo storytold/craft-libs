@@ -286,6 +286,13 @@ fn a_line_over_the_limit_counts_for_the_encoding() {
     for chinese in [file(&[b"\xb1\xda", &long[..]].concat(), b""), file(&long, b"0\nLINE\n8\n\xb1\xda\n")] {
         assert!(matches!(parts(&chinese, options), Err(PartError::TooLarge { limit: 128 })));
     }
+    // The line over the limit names the code page.
+    let header = &b"0\nSECTION\n2\nHEADER\n0\nEOF\xc2\xa0\n9\n$DWGCODEPAGE\n3\nANSI_936"[..];
+    for other in [&b"\xb1\xda"[..], "壁".as_bytes()] {
+        let line = &b"\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n"[..];
+        let file = [header, &b" ".repeat(129), line, other, b"\n0\nENDSEC\n0\nEOF\n"].concat();
+        assert_eq!(parts(&file, options).is_ok(), std::str::from_utf8(other).is_ok());
+    }
     // In UTF-8 the record ends the drawing. The line is longer than the reader's buffer, which cuts
     // one of its characters for some of these starts.
     for start in ["", "y", "yy"] {
