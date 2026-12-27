@@ -35,7 +35,7 @@ const MAX_IFDS: usize = 1024;
 const MAX_ENTRIES: u64 = 8192;
 #[cfg(feature = "cr3")]
 const MAX_BOXES: usize = 4096;
-/// Child IFDs listed by one `SubIFDs` entry.
+/// Child IFDs listed by one `SubIFDs` entry: the plan reports the whole file for more, as the reader may follow them.
 const MAX_CHILDREN: u64 = 4096;
 /// Pending child-IFD offsets the walker may queue at once: no more than it can ever visit
 /// (the same [`MAX_IFDS`] the seen set is held to, deduplicated as they are popped), so an alley
@@ -105,14 +105,20 @@ impl Ranges {
 
     /// Whether all of `[start, end)` is covered (an empty range always is).
     pub fn contains(&self, start: u64, end: u64) -> bool {
-        count_span_reads(self.0.len());
-        start >= end || self.0.iter().any(|&(a, b)| a <= start && end <= b)
+        start >= end || self.0.get(self.first_ending_after(start)).is_some_and(|&(a, b)| a <= start && end <= b)
     }
 
     /// Whether some of `[start, end)` is covered.
     pub fn overlaps(&self, start: u64, end: u64) -> bool {
-        count_span_reads(self.0.len());
-        start < end && self.0.iter().any(|&(a, b)| a < end && start < b)
+        start < end && self.0.get(self.first_ending_after(start)).is_some_and(|&(a, _)| a < end)
+    }
+
+    /// Index of the first range that ends after `at` (they are sorted and disjoint, so by their ends too).
+    fn first_ending_after(&self, at: u64) -> usize {
+        self.0.partition_point(|&(_, b)| {
+            count_span_reads(1);
+            b <= at
+        })
     }
 
     pub fn spans(&self) -> &[(u64, u64)] {
@@ -134,11 +140,8 @@ impl Ranges {
         let mut out = Vec::new();
         let mut at = start;
         let mut read = 0;
-        for &(a, b) in &self.0 {
+        for &(a, b) in self.0.iter().skip(self.first_ending_after(start)) {
             read += 1;
-            if b <= at {
-                continue;
-            }
             if a >= end {
                 break;
             }
@@ -408,8 +411,11 @@ fn walk_tiff(w: &mut Want, origin: u64, data: &[u8], extra: &[u16]) -> Result<Ra
     // this walker collects.
     let mut spans: Vec<(u64, u64)> = Vec::new();
     while let Some(off) = stack.pop() {
-        if off == 0 || off >= len || seen.len() >= MAX_IFDS || !seen.insert(off) {
+        if off == 0 || off >= len || !seen.insert(off) {
             continue;
+        }
+        if seen.len() > MAX_IFDS {
+            return Err("too many IFDs");
         }
         if !w.want(at(off), at(off.saturating_add(head))) {
             continue;
@@ -455,7 +461,10 @@ fn walk_tiff(w: &mut Want, origin: u64, data: &[u8], extra: &[u16]) -> Result<Ra
                 continue;
             }
             // the reader follows every `SubIFDs` value and the first value of the other pointers
-            let take = if tag == t::SUB_IFDS { count.min(MAX_CHILDREN) } else { count.min(1) };
+            if tag == t::SUB_IFDS && count > MAX_CHILDREN {
+                return Err("too many child IFDs in one entry");
+            }
+            let take = if tag == t::SUB_IFDS { count } else { count.min(1) };
             for k in 0..take {
                 if let Some(v) = unsigned(data, order, typ, start + k * typ.size() as u64) {
                     if v == 0 || v >= len || !queued.insert(v) {
@@ -668,6 +677,22 @@ mod tests {
         assert_eq!(need.spans().len(), 20_000);
         assert_eq!(need.total(), 20_000);
         assert_eq!(loaded.gaps(0, 12).spans(), &[(3, 4), (7, 8), (11, 12)]);
+    }
+
+    /// Fragmented ranges are compared without a pass over all of one side for each range of the other.
+    #[test]
+    fn fragmented_ranges_are_compared_in_few_steps() {
+        let n = 20_000u64;
+        let (mut strips, mut loaded) = (Ranges::new(), Ranges::new());
+        strips.extend((0..n).map(|i| (i * 4, i * 4 + 2)));
+        loaded.extend((0..n).map(|i| (i * 4 + 1, i * 4 + 3)));
+        SPAN_READS.with(|reads| reads.set(0));
+        SPAN_READ_LIMIT.with(|limit| limit.set(100 * n as usize));
+        let missing = strips.minus(&loaded);
+        let met = strips.spans().iter().filter(|&&(a, b)| loaded.overlaps(a, b) && !loaded.contains(a, b)).count();
+        SPAN_READ_LIMIT.with(|limit| limit.set(usize::MAX));
+        assert_eq!((missing.spans().len() as u64, missing.total(), met as u64), (n, n, n));
+        assert_eq!(missing.spans().get(..2), Some(&[(0, 1), (4, 5)][..]));
     }
 
     #[test]
@@ -989,6 +1014,31 @@ mod tests {
                 let (plan, _, _) = run_plan(preview_plan, &raw.file, 4096, fill);
                 assert_eq!(plan, HeaderPlan::Whole("preview inside sample data"), "{what}");
             }
+        }
+    }
+
+    /// A directory inside the samples that only a `SubIFDs` value past the plan's limit points to is one the reader
+    /// still follows: such a file is read whole.
+    #[cfg(feature = "nef")]
+    #[test]
+    fn a_nef_with_more_child_directories_than_the_plan_follows_is_read_whole() {
+        let mut raw = preview_raw("NIKON CORPORATION");
+        let tiff = Tiff::parse(&raw.file).unwrap();
+        let first = &tiff.ifds[0];
+        let [preview, samples] = [0, 1].map(|i| first.sub_ifds[i].offset as usize);
+        let entries = craft_tiff::directory_entries(&raw.file, first.offset, ByteOrder::Big, false, 100).unwrap();
+        let children = entries.positions().find(|&at| raw.file[at..at + 2] == t::SUB_IFDS.to_be_bytes()).unwrap();
+        // the raw image, then the first directory again and again, then the preview's in the samples
+        let hidden = raw.copy_to_strip(preview..preview + 2 + 2 * 12 + 4);
+        let list = raw.file.len();
+        let values = std::iter::once(samples).chain(std::iter::repeat_n(first.offset as usize, MAX_CHILDREN as usize - 1)).chain([hidden]);
+        raw.file.extend(values.flat_map(|at| (at as u32).to_be_bytes()));
+        raw.point(children + 4, MAX_CHILDREN as usize + 1);
+        raw.point(children + 8, list);
+        assert_eq!(crate::embedded_preview(&raw.file).as_deref(), Some(&raw.file[raw.full.0.clone()]), "the reader follows it");
+        for fill in [0, 0xff] {
+            let (plan, _, _) = run_plan(preview_plan, &raw.file, 4096, fill);
+            assert!(matches!(plan, HeaderPlan::Whole(_)), "{plan:?}");
         }
     }
 }

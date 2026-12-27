@@ -8,7 +8,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `sparse::preview_plan` names the byte ranges the embedded previews of these files need, everything but the samples of
   the raw image, in place of `HeaderPlan::Whole`. A file with a preview among its samples, or with a maker note of an
-  unknown layout, is still read whole, and so are ORF, ERF and MEF files. `sparse::header_plan` is the same as before.
+  unknown layout, is still read whole, and so are ORF, ERF and MEF files.
+- Both plans give `Whole` for a file with more directories than they follow (1,024, or 4,096 in one `SubIFDs` entry). They
+  left the rest out without saying so. Planning a file with many fragments takes fewer steps.
 - When the plan of one of these files is ready, the buffer gives its previews, their colour space and its TIFF tags.
   `probe_info` still needs the whole file.
 
