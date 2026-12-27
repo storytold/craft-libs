@@ -9,15 +9,16 @@ use super::{CatalogText, Cow, IcuLocale, Locale, OnceLock, PluralCategory, Plura
 /// script, so Latin Serbian never picks Cyrillic `sr`, while `sr-Cyrl-RS` does. A region that
 /// implies a script (CLDR likely subtags) counts as that script after the tag as written:
 /// `pa-PK` → `pa-pk`, `pa-arab-pk`, `pa-arab`. A withdrawn language code is tried as written,
-/// then as its replacement: `iw_IL` → `iw-il`, `iw`, `he-il`, `he`.
+/// then as its replacement: `iw_IL` → `iw-il`, `iw`, `he-il`, `he` (and modern tags fall back
+/// to their withdrawn alias for catalogs keyed by legacy codes).
 pub(super) fn candidates(tag: &str) -> Vec<String> {
     let tag = tag.trim();
     if tag.len() > MAX_TAG_LEN {
         return Vec::new();
     }
     let mut out = candidates_unchecked(tag);
-    if let Some(current) = with_current_language(tag) {
-        for c in candidates_unchecked(&current) {
+    if let Some(alias) = with_language_alias(tag) {
+        for c in candidates_unchecked(&alias) {
             if !out.contains(&c) {
                 out.push(c);
             }
@@ -26,13 +27,15 @@ pub(super) fn candidates(tag: &str) -> Vec<String> {
     out
 }
 
-/// `tag` with a withdrawn language code replaced by the current one (`iw_IL` → `he_IL`); `None`
-/// when its language code is current.
-fn with_current_language(tag: &str) -> Option<String> {
+/// `tag` with a withdrawn language code replaced by its current ISO 639-1 code (`iw_IL` → `he_IL`),
+/// or a current code paired with its withdrawn alias (`he_IL` → `iw_IL`) so modern tags also match
+/// catalogs keyed by legacy codes; `None` when the language has no alias.
+fn with_language_alias(tag: &str) -> Option<String> {
     let len = tag.find(['-', '_', '.', '@']).unwrap_or(tag.len());
     let language = tag.get(..len)?.to_ascii_lowercase();
     let current = current_language(&language);
-    (current != language.as_str()).then(|| format!("{current}{}", tag.get(len..).unwrap_or_default()))
+    let alias = if current != language.as_str() { current } else { legacy_language(&language)? };
+    Some(format!("{alias}{}", tag.get(len..).unwrap_or_default()))
 }
 
 /// A locale tag is no longer than this: a language, script, region and a few variants or a
@@ -84,6 +87,17 @@ fn candidates_unchecked(tag: &str) -> Vec<String> {
     out
 }
 
+/// Legacy ISO 639-1 primary language aliases (`he` → `iw`, `yi` → `ji`, `id` → `in`) so
+/// modern tags can also match catalogs keyed by deprecated codes.
+fn legacy_language(language: &str) -> Option<&'static str> {
+    match language {
+        "he" => Some("iw"),
+        "yi" => Some("ji"),
+        "id" => Some("in"),
+        _ => None,
+    }
+}
+
 /// The locale variables sys-locale reads on Unix, in its order (`LANGUAGE`'s `:` list, then
 /// `LC_ALL`, `LC_MESSAGES`, `LANG`), but unconverted, so `@latin` survives.
 #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
@@ -101,7 +115,7 @@ pub(super) fn marked(text: &str) -> String {
 
 /// The current ISO 639-1 code for one that was withdrawn in 1989 (`iw` → `he`, `ji` → `yi`,
 /// `in` → `id`). Older Java and Android locales still report the withdrawn codes.
-fn current_language(language: &str) -> &str {
+pub(crate) fn current_language(language: &str) -> &str {
     match language {
         "iw" => "he",
         "ji" => "yi",
