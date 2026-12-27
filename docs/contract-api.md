@@ -5042,7 +5042,7 @@ The IME engine (18.4): who owns the IME this frame, the composing flag, preedit 
   - `pub const fn text(text: &'a str, cursor: usize, anchor: usize) -> Self`. The text around the caret, with byte offsets of the cursor and the selection anchor into `text`.
   - `pub const fn unavailable(revision: Option<u64>) -> Self`. No text to report, at `revision` if the editor keeps one.
 - `craft_ui::runtime::ime::adopt_composition`: `pub fn adopt_composition(ctx: &Context, id: Id, key: PartKey, marked: &str)`. Declares the existing marked text of component `id`'s editor part `key` before it reads this pass's input.
-- `craft_ui::runtime::ime::is_composing`: `pub fn is_composing(ctx: &Context) -> bool`. Whether the editor that owns the input method in this viewport is composing.
+- `craft_ui::runtime::ime::is_composing`: `pub fn is_composing(ctx: &Context) -> bool`. Whether the editor that owns the input method in this viewport is composing. Call it after the owning editor has run in the pass.
 
 ## `craft_ui::runtime::inspect`
 

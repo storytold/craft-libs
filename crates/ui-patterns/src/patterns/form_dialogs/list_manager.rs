@@ -722,7 +722,8 @@ fn is_enabled(
 ///   [`ListManagerAction::rename`] action, its press (or F2) does so for the entries the action accepts. A commit puts
 ///   the name in the name box, reports a choice whose action is [`ListManagerChoice::RENAME`] and leaves the dialog
 ///   open; Escape reports nothing. A commit to a name another entry has (by the name box's rule: case and accents
-///   ignored) reports nothing and shows [`ListManagerWords::name_taken`] until the next edit of a name.
+///   ignored) reports nothing and shows [`ListManagerWords::name_taken`] until the next edit of a name. With
+///   `exact_names`, an entry that does not rename in place also keeps its name against the spaces around a new one.
 /// - Independent selection: with `independent_selection` the list's selection is its own: a click or the arrow keys
 ///   set it, typing in the name box does not. Selecting an entry puts its edit name in the box; the entry actions act
 ///   on the selected entry, whose description shows under the list.
@@ -1113,7 +1114,14 @@ impl<'a> ListManager<'a> {
                             CollectionEvent::Rename(EditEvent::Commit { after: rename, .. }) => {
                                 let name = naming.committed(&rename.name);
                                 // The entry's own name, in other letters, is no clash.
-                                let clash = entries.iter().enumerate().any(|(at, entry)| at != rename.key && is_named(entry, &naming, name));
+                                // An entry that does not rename in place keeps its name against the spaces around a new one.
+                                let clash = entries.iter().enumerate().any(|(at, entry)| {
+                                    at != rename.key
+                                        && (is_named(entry, &naming, name)
+                                            || (naming.exact
+                                                && !renames_in_place(entry, renames, rename_action)
+                                                && naming.key(entry.box_name().trim()) == naming.key(name.trim())))
+                                });
                                 if clash {
                                     taken.set(true);
                                 } else if !name.trim().is_empty() {

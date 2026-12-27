@@ -348,6 +348,33 @@ fn edit_workspaces_tells_apart_the_names_the_set_does() {
     }
 }
 
+// A rename to a built-in's name with spaces around it is refused in the dialog, as the set refuses it, and not handed to
+// the app; a rename to another saved workspace's name with spaces around it is.
+#[trial]
+fn edit_workspaces_refuses_a_rename_to_a_built_ins_name_with_spaces() {
+    let set = workspaces();
+    let actions: Rc<RefCell<Vec<EditWorkspacesAction>>> = Rc::default();
+    let seen = Rc::clone(&actions);
+    let mut value = EditWorkspaces::new("Mine");
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = EditWorkspacesDialog::new(&set).opened(Bind::given(true)).value(Bind::bound(&mut value)).show(ui);
+        seen.borrow_mut().extend(shown.action);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let rename_to = |fixture: &mut Fixture, name: &str| {
+        let target = fixture.by_label("Rename").expect("Rename is shown");
+        fixture.click(&target).idle(6);
+        fixture.key(Key::A, Modifiers::COMMAND).idle(2);
+        fixture.type_text(name).idle(2);
+        fixture.key(Key::Enter, Modifiers::NONE).idle(6);
+    };
+    rename_to(&mut fixture, " Essentials ");
+    assert!(actions.borrow().is_empty(), "the built-in's name is taken whatever spaces are around it");
+    assert!(shows(&fixture, "Another entry already has this name"), "the dialog says so");
+    rename_to(&mut fixture, " Review ");
+    assert_eq!(*actions.borrow(), [EditWorkspacesAction::rename("mine", " Review ")], "a saved workspace's name with spaces is another name");
+}
+
 // Automation's `name` of the hosted dialogs takes the workspace with exactly that name before the one with that id: " Mine "
 // holds the id "mine" beside a workspace named "mine".
 #[trial]

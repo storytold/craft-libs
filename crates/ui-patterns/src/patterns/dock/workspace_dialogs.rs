@@ -150,10 +150,11 @@ impl<'a, P: Clone + Eq + Hash> NewWorkspaceDialog<'a, P> {
                     None => name,
                 };
                 let selecting = select.as_deref().is_some_and(|on| *on);
-                // The field drops a select-all asked for during a composition: ask again once it ended.
-                let composing = crate::runtime::ime::is_composing(ui.ctx());
                 let name = name.select_all(selecting).show(ui);
                 if selecting {
+                    // The field drops a select-all asked for during a composition: ask again once it ended. Read after
+                    // the field ran, which is when the pass's input method events reach it.
+                    let composing = crate::runtime::ime::is_composing(ui.ctx());
                     let focused = focus::is_focused(ui.ctx(), name.response.id);
                     if !(focused && composing) {
                         focus::request(ui.ctx(), FocusTarget::Id(name.response.id));
