@@ -209,15 +209,32 @@ mod tests {
         let legacy = session.to_json().unwrap();
         assert!(!legacy.contains("\"originals\""));
         assert!(Session::from_json(&legacy).unwrap().originals.is_empty());
+        let id = crate::SourceId(session.alloc());
+        session.sources.push(crate::Source {
+            id,
+            name: "Take".into(),
+            path: "Audio Files/take.wav".into(),
+            channels: 1,
+            frames: 16,
+            sample_rate: 48_000,
+            format: crate::FileFormat::Wav,
+            media_identity: None,
+            original_media_identity: None,
+            reference: Default::default(),
+            time_reference: 0,
+            unsaved: false,
+        });
+        session.pool.insert(id, std::sync::Arc::new(crate::SourceAudio::new(craft_audio::AudioBuffer::new(48_000, 1, 16))));
         let original = crate::OriginalAudio { file_name: "take.flac".into(), bytes: 42, blake3: [7; 32] };
-        session.originals.insert(crate::SourceId(3), original);
+        session.originals.insert(id, original);
         let saved = Session::from_json(&session.to_json().unwrap()).unwrap();
         assert_eq!(saved.originals, session.originals);
         assert_eq!(saved.format_version, Session::from_json(&legacy).unwrap().format_version);
         let (bytes, fresh) = write_bundle(&session, DEFAULT_BUNDLE_LIMITS).unwrap();
         assert!(fresh.originals.is_empty());
         let (text, files) = read_bundle(&bytes, DEFAULT_BUNDLE_LIMITS).unwrap();
-        assert!(files.is_empty());
+        assert_eq!(files.len(), 1);
+        assert!(files.contains_key(&fresh.sources[0].path));
         assert!(Session::from_json(&text).unwrap().originals.is_empty());
         assert_eq!(session.originals, saved.originals);
     }

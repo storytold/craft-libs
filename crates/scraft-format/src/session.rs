@@ -984,13 +984,18 @@ impl Session {
 
     /// Repair invariants after loading untrusted data.
     pub fn sanitize(&mut self) {
+        // An archival reference is not an allocation. Drop detached keys before
+        // a later import can reuse them, even if the key is at the ID limit.
+        if !self.originals.is_empty() {
+            let sources: std::collections::BTreeSet<_> = self.sources.iter().map(|s| s.id).collect();
+            self.originals.retain(|id, _| sources.contains(id));
+        }
         let max_id = self
             .tracks
             .iter()
             .map(|t| t.id.0)
             .chain(self.tracks.iter().flat_map(|t| t.playlists.iter().flat_map(|p| p.clips.iter().map(|c| c.id.0))))
             .chain(self.sources.iter().map(|s| s.id.0))
-            .chain(self.originals.keys().map(|id| id.0))
             .chain(self.auto_names.keys().copied())
             .chain(self.videos.iter().map(|v| v.id.0))
             .chain(self.busses.iter().map(|b| b.id.0))
@@ -1148,12 +1153,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn detached_originals_cannot_exhaust_the_session_allocator() {
+        let mut session = Session::default();
+        let legacy = Session::from_json(&session.to_json().unwrap()).unwrap();
+        for id in [u64::MAX - 2, u64::MAX - 1, u64::MAX] {
+            session.originals.insert(SourceId(id), crate::OriginalAudio { file_name: "orphan.wav".into(), bytes: 72, blake3: [2; 32] });
+        }
+        let loaded = Session::from_json(&session.to_json().unwrap()).unwrap();
+        assert_eq!(loaded, legacy);
+    }
+
+    #[test]
     fn new_sources_cannot_inherit_a_detached_original_after_load() {
         let mut session = Session::default();
         let key = SourceId(session.next_id);
         session.originals.insert(key, crate::OriginalAudio { file_name: "prior.wav".into(), bytes: 72, blake3: [1; 32] });
         let mut loaded = Session::from_json(&session.to_json().unwrap()).unwrap();
-        assert_ne!(SourceId(loaded.alloc()), key);
+        let allocated = SourceId(loaded.alloc());
+        assert_eq!(allocated, key, "the reference must not reserve an ID");
+        assert!(!loaded.originals.contains_key(&allocated));
     }
 
     #[test]
