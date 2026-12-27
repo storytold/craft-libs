@@ -32,9 +32,10 @@ use crate::buttons::{Button, IconButton, Link};
 use crate::choice::{Checkbox, Switch};
 use crate::contract::{Bind, CommandSet, Gap, LeastWidth, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
 use crate::dialog::Dialog;
-use crate::display::{Badge, Picture, PictureSize, Shade, Text};
+use crate::display::{Badge, Picture, PictureSize, Text};
 use crate::layout_components::{Row, Stack};
 use crate::list::{ThumbAspect, ThumbSize};
+use crate::primitives::{ContentPainterCx, PaintShape, StrokeWidth};
 use crate::runtime::commands::CommandState;
 use crate::runtime::env::Env;
 use crate::runtime::memory::{SaveKey, key_salt, saved_value, set_saved_value};
@@ -46,7 +47,7 @@ use crate::style::TypeRole;
 use craft_behavior::IconId;
 use craft_theme::Mode;
 use craft_theme::variant::{Emphasis, Tone, Variant};
-use egui::{ColorImage, Context, Ui, ViewportId};
+use egui::{Color32, ColorImage, Context, CornerRadius, Ui, ViewportId};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::fmt;
@@ -153,10 +154,61 @@ impl WhatsNewPicture {
         };
         let picture = match art {
             Art::Svg(svg) => Picture::svg("", svg),
-            Art::Image(image) => Picture::new("", key_salt(&("craft_ui.whats_new", id, in_dark)), || ColorImage::clone(image)),
+            Art::Image(image) => Picture::sized("", key_salt(&("craft_ui.whats_new", id, in_dark)), |side| reduced(image, side)),
         };
-        picture.extent(PictureSize::Thumb(ThumbSize::Large)).aspect(ThumbAspect::new(3, 2)).show(ui);
+        // A picture of the interface can have the dialog's own background: the frame shows where it ends.
+        let frame = |cx: &ContentPainterCx, rect| {
+            cx.with_draw(|draw| {
+                let line = draw.role(|colors| colors.line.frame);
+                draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Thin, line);
+            });
+        };
+        picture.extent(PictureSize::Sample(ThumbSize::Large)).aspect(ThumbAspect::new(3, 2)).over(frame).show(ui);
     }
+}
+
+/// `image` reduced to the size it is drawn at in a 3:2 slot `side` pixels wide, each pixel the average of the area it
+/// covers: a texture has no mipmaps, so one drawn much smaller than it is would lose thin lines. An image that is not
+/// larger stays as it is.
+fn reduced(image: &ColorImage, side: usize) -> ColorImage {
+    let [width, height] = image.size;
+    let scale = (side as f32 / width as f32).min(side as f32 / 1.5 / height as f32);
+    if !(scale > 0.0 && scale < 1.0) || image.pixels.len() != width * height {
+        return image.clone();
+    }
+    let to = |length: usize| ((length as f32 * scale).round() as usize).max(1);
+    let (across, down) = (spans(width, to(width)), spans(height, to(height)));
+    let mut pixels = Vec::with_capacity(across.len() * down.len());
+    for rows in &down {
+        for columns in &across {
+            let (mut sum, mut area) = ([0.0_f32; 4], 0.0_f32);
+            for &(y, tall) in rows {
+                for &(x, wide) in columns {
+                    let part = tall * wide;
+                    for (total, channel) in sum.iter_mut().zip(image.pixels[y * width + x].to_array()) {
+                        *total += f32::from(channel) * part;
+                    }
+                    area += part;
+                }
+            }
+            // The channels are premultiplied, so a transparent pixel adds nothing to the color.
+            let [r, g, b, a] = sum.map(|total| (total / area).round() as u8);
+            pixels.push(Color32::from_rgba_premultiplied(r, g, b, a));
+        }
+    }
+    ColorImage::new([across.len(), down.len()], pixels)
+}
+
+/// For each of `to` equal parts of a line of `from` pixels, the pixels it covers and how much of each.
+fn spans(from: usize, to: usize) -> Vec<Vec<(usize, f32)>> {
+    let step = from as f32 / to as f32;
+    (0..to)
+        .map(|part| {
+            let (start, end) = (part as f32 * step, (part + 1) as f32 * step);
+            let covered = |at: &usize| end.min((at + 1) as f32) - start.max(*at as f32);
+            (start as usize..from.min(end.ceil() as usize)).map(|at| (at, covered(&at))).filter(|(_, share)| *share > 0.0).collect()
+        })
+        .collect()
 }
 
 impl fmt::Debug for WhatsNewPicture {
@@ -374,8 +426,9 @@ pub struct WhatsNewOutput {
 type SettingFn<'a> = Box<dyn Fn(&str) -> Option<bool> + 'a>;
 
 /// The What's New list: for each entry its picture, its name (with a New badge the first time it is shown), its line
-/// and Show Me, and a Turn On switch for an entry with a setting. The list scrolls when it is taller than its room; the
-/// check box for the dot and the link to the release notes stay in the footer.
+/// and Show Me. An entry with a setting also has a badge that says whether the setting is on and a Turn On switch. The
+/// pictures have the shape 3:2 and the height of the theme's large sample (`size.thumb.sample.lg`). The list scrolls
+/// when it is taller than its room; the check box for the dot and the link to the release notes stay in the footer.
 ///
 /// It leaves the app usable behind it. Showing it marks every entry seen; the badges stay until it closes. Without
 /// entries it does not show.
@@ -416,11 +469,12 @@ impl<'a> WhatsNewDialog<'a> {
         let mut dialog = Dialog::new(words.title.clone())
             .automation_key("whatsNew")
             .modeless()
-            .least_width(LeastWidth::ListDialog)
+            // The width a page of two columns needs: a picture, and a line of text of a comfortable length beside it.
+            .least_width(LeastWidth::Points(env.tokens.size.dialog.columns.round() as u16))
             .close_on_enter(true)
             .buttons([close])
             .footer(|ui, _| {
-                Row::new().fill_width().gap(Gap::Item).center_line().wrap(true).show(ui, |ui, _| {
+                Row::new().fill_width().gap(Gap::Section).center_line().wrap(true).show(ui, |ui, _| {
                     let before = dot_enabled(ui.ctx());
                     let mut dot = before;
                     Checkbox::new(Bind::bound(&mut dot)).label(words.show_dot.clone()).show(ui);
@@ -472,9 +526,9 @@ impl<'a> WhatsNewDialog<'a> {
     }
 }
 
-/// One entry: the picture at the start edge, and beside it the name, the line and the controls.
+/// One entry: the picture at the start edge, and beside it the name with its badges, the line and the controls.
 fn show_entry(ui: &mut Ui, entry: &WhatsNewEntry, fresh: bool, setting: Option<bool>, words: &WhatsNewWords, out: &RefCell<WhatsNewOutput>) {
-    Row::new().gap(Gap::Item).fill_width().id_salt(&entry.id).label(entry.name.clone()).show(ui, |ui, _| {
+    Row::new().gap(Gap::Section).fill_width().id_salt(&entry.id).label(entry.name.clone()).show(ui, |ui, _| {
         entry.picture.show(ui, &entry.id);
         Stack::new().fill_width().show(ui, |ui, _| {
             Row::new().fill_width().wrap(true).show(ui, |ui, _| {
@@ -482,9 +536,13 @@ fn show_entry(ui: &mut Ui, entry: &WhatsNewEntry, fresh: bool, setting: Option<b
                 if fresh {
                     new_badge(words.new.clone()).show(ui);
                 }
+                if let Some(on) = setting {
+                    let state = if on { words.on.clone() } else { words.off.clone() };
+                    Badge::new(state).variant(Variant::look(Emphasis::Soft, Tone::Neutral)).show(ui);
+                }
             });
             Text::new(entry.line.clone()).show(ui);
-            Row::new().fill_width().wrap(true).show(ui, |ui, _| {
+            Row::new().gap(Gap::Item).fill_width().wrap(true).show(ui, |ui, _| {
                 let name = words.show_me_name.fill(&[("name", &entry.name)]);
                 if clicked(&Button::new(name).painted(words.show_me.clone()).show(ui)) {
                     out.borrow_mut().show_me = Some(Arc::clone(&entry.id));
@@ -495,7 +553,6 @@ fn show_entry(ui: &mut Ui, entry: &WhatsNewEntry, fresh: bool, setting: Option<b
                     if on != before {
                         out.borrow_mut().set = Some((Arc::clone(&entry.id), on));
                     }
-                    Text::new(if before { words.on.clone() } else { words.off.clone() }).shade(Shade::Muted).show(ui);
                 }
             });
         });

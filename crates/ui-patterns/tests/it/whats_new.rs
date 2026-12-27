@@ -15,8 +15,9 @@ use craft_ui::runtime::commands::{CommandState, resolve};
 use craft_ui::runtime::env::{Direction, Scale, Words, WordsOverride, with_env};
 use craft_ui::runtime::memory::{SaveKey, saved_value};
 use craft_ui::runtime::open::OpenRequest;
+use craft_ui::style::StyleCx;
 use craft_ui::testing::{Fixture, Target, trial};
-use egui::{Context, Key, Modifiers, Ui, vec2};
+use egui::{Color32, ColorImage, Context, ImageData, Key, Modifiers, Ui, vec2};
 
 const NOTES: &str = "https://example.org/notes";
 const PICTURE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3 2"><rect width="3" height="2" fill="#3b6fd8"/></svg>"##;
@@ -288,6 +289,64 @@ fn turn_on_says_the_setting_is_off_and_sets_it() {
     assert!(rig.setting.get(), "the app was told to turn it on");
     assert!(rig.fixture.by_label("On").is_some() && rig.fixture.by_label("Off").is_none());
     assert!(rig.open.get() && rig.shown.borrow().is_empty(), "the list stays open and shows nothing else");
+}
+
+/// The badge stands beside the name, so Show Me and Turn On keep their places when the setting changes.
+#[trial]
+fn turning_a_setting_on_moves_no_control() {
+    let mut rig = rig(list(&["a", "b"]));
+    let places = |rig: &Rig| ["Show Me: Feature a", "Show Me: Feature b", "Turn On"].map(|label| rig.labelled(label).rect);
+    let before = places(&rig);
+    let switch = rig.labelled("Turn On");
+    rig.fixture.click(&switch);
+    rig.settle();
+    assert!(rig.setting.get());
+    assert_eq!(places(&rig), before);
+    let (state, controls) = (rig.labelled("On").rect, before[2]);
+    assert!(state.max.y <= controls.min.y, "the state at {state:?} is above the controls at {controls:?}, on the name's line");
+}
+
+/// A texture has no mipmaps: a picture drawn from its full size would skip most of its pixels, and lines one pixel wide
+/// would come and go. The picture is averaged down to the pixels it covers, at each scale.
+#[trial]
+fn a_picture_is_reduced_to_the_size_it_is_drawn_at() {
+    let striped = |size: [usize; 2]| {
+        let pixels = (0..size[0] * size[1]).map(|at| if at % 2 == 0 { Color32::WHITE } else { Color32::BLACK }).collect();
+        WhatsNewPicture::image(Arc::new(ColorImage::new(size, pixels)))
+    };
+    let widths = [1.0, 1.5, 2.0].map(|scale| uploaded(striped([720, 480]), scale, [3, 2])[0]);
+    assert!(widths[0] < widths[1] && widths[1] < widths[2], "more pixels on a denser screen: {widths:?}");
+    // The slot is as high as a 3:2 picture, so an upright one is no higher than that.
+    let (wide, upright) = (uploaded(striped([720, 480]), 1.0, [3, 2]), uploaded(striped([480, 960]), 1.0, [1, 2]));
+    assert_eq!(wide[1], upright[1]);
+}
+
+/// The size `picture`, whose sides are as `shape`, is uploaded at for a screen of `scale`; each of its pixels must hold
+/// both a black and a white stripe.
+fn uploaded(picture: WhatsNewPicture, scale: f32, shape: [usize; 2]) -> [usize; 2] {
+    let whats_new = WhatsNew::new([WhatsNewEntry::new("a", "Feature a", "What a does.", picture)]).expect("one id");
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        WhatsNewDialog::new(&whats_new).opened(Bind::bound(&mut open)).show(ui);
+    });
+    fixture.window(vec2(900.0, 800.0)).pixels_per_point(scale).record_paint().idle(6);
+    let textures = std::mem::take(&mut fixture.take_paint().expect("the frames were recorded").textures_delta.set);
+    let images = textures.values().flatten().map(|delta| match &delta.image {
+        ImageData::Color(image) => image,
+    });
+    // The font atlas has another shape.
+    let image = images.filter(|image| image.size[0] * shape[1] == image.size[1] * shape[0]).last();
+    let image = image.unwrap_or_else(|| panic!("the picture is uploaded at {scale}x"));
+    // As large as its shape fits in the 3:2 slot, in device pixels.
+    let height = StyleCx::with_root(fixture.ctx(), |cx| cx.tokens.size.thumb.sample.lg) * scale;
+    let fit = (height * 1.5 / shape[0] as f32).min(height / shape[1] as f32);
+    let drawn = shape.map(|side| side as f32 * fit);
+    let near = |axis: usize| (image.size[axis] as f32 - drawn[axis]).abs() <= 1.0;
+    assert!(near(0) && near(1), "uploaded at {:?} and drawn at {drawn:?} at {scale}x", image.size);
+    for pixel in &image.pixels {
+        assert!((100..=155).contains(&pixel.r()), "a pixel holds both stripes, not one of them: {pixel:?} at {scale}x");
+    }
+    image.size
 }
 
 #[trial]
