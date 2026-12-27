@@ -280,7 +280,14 @@ fn a_damaged_packed_face_is_passed_over() {
         PackedFace::new("Noto Sans Arabic", "Regular", &["Arab"], pack(ARABIC)),
     ]));
     let frames = installed(&fonts("en").packed_faces(faces));
+    assert_eq!(unpacked(faces), Vec::<&str>::new());
     assert!(drawn(&frames.ctx, "عربي") > 0);
+    assert_eq!(unpacked(faces), ["Damaged Arabic", "Noto Sans Arabic"], "the damaged face is tried, then the intact one");
+    // The box for a missing glyph has ink too, so the text is compared with the intact face's own.
+    let intact = Box::leak(embedded(&faces[1..]).into_boxed_slice());
+    let intact = installed(&fonts("en").craft_faces(intact));
+    let row = |frames: &Frames| row_and_ink_in(&frames.ctx, "عربي", FontFamily::Proportional);
+    assert_eq!(row(&frames), row(&intact), "the intact face supplies the glyphs");
     // A face found damaged no longer counts as covering its language.
     assert!(!covers_language(&installed(&fonts("en").packed_faces(&faces[..1])).ctx, "ar", false));
     // As the face that leads an Arabic interface.
