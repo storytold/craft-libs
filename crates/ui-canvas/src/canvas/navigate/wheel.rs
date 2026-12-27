@@ -340,7 +340,11 @@ impl WheelNavigation {
         }
         self.fine_zoom |= input.fingers || !(lines.is_finite() && lines.fract() == 0.0);
         let fine_zoom = self.fine_zoom;
-        let scheme = matches!(options.wheel, WheelScheme::Scroll | WheelScheme::Zoom) && !options.modifier_wheel_zooms;
+        let scheme = match options.wheel {
+            WheelScheme::Scroll => true,
+            WheelScheme::Zoom => !options.modifier_wheel_zooms,
+            _ => false,
+        };
         if !options.ctrl_wheel_sideways || !scheme || fine_zoom || input.mods.alt || !(input.mods.cmd || input.mods.ctrl) {
             return None;
         }

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use craft_behavior::{ColumnKey, EditEvent, IconId, SelectionChange};
 use craft_timeline::ui::{
-    ClipFace, ContextTarget, DropPreview, TimeAxis, Timeline, TimelineDrop, TimelineEdit, TimelineRow, TimelineTool, TrackSwitch,
+    ClipFace, ContextTarget, DropPreview, TimeAxis, Timeline, TimelineDrop, TimelineEdit, TimelineRow, TimelineTool, TrackSwitch, WheelScroll,
 };
 use craft_timeline::ui::{HeaderLayout, SwitchFaces, stack};
 use craft_timeline::{
@@ -125,6 +125,8 @@ struct Sequence {
     snap: bool,
     /// Whether the playhead snaps too.
     snap_playhead: bool,
+    /// The plain wheel scrolls time and Cmd/Ctrl+wheel zooms.
+    ctrl_wheel_zooms: bool,
 }
 
 impl TimelineModel for Sequence {
@@ -241,6 +243,7 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
     }
     let (tool, no_modifier_trims, drops, faces) = (sequence.tool, sequence.no_modifier_trims, sequence.drops, sequence.faces.clone());
     let (switch_parts, places) = (sequence.switch_parts.clone(), sequence.places.clone());
+    let ctrl_wheel_zooms = sequence.ctrl_wheel_zooms;
     let (lead, span_drops, snap, snap_playhead) = (sequence.lead, sequence.span_drops, sequence.snap, sequence.snap_playhead);
     // Keyed as a host keys it, so each track row carries its track key.
     let mut timeline = Timeline::new("Timeline", &mut *sequence)
@@ -250,6 +253,9 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
         .tool(tool)
         .no_modifier_trims(no_modifier_trims)
         .switch_parts(switch_parts);
+    if ctrl_wheel_zooms {
+        timeline = timeline.wheel_scroll(WheelScroll::Time).modifier_zooms(true);
+    }
     if let Some(faces) = faces {
         timeline = timeline.content(move |_, face, _, clip| faces.borrow_mut().push((clip.id, face.clone())));
     }
@@ -358,6 +364,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         detail: None,
         snap: false,
         snap_playhead: true,
+        ctrl_wheel_zooms: false,
     }));
     let shown = sequence.clone();
     let mut fixture = Fixture::new(move |ui| show(&shown, ui));
@@ -1882,6 +1889,31 @@ fn stayed(before: &[(TrackId, Rect)], after: &[(TrackId, Rect)]) -> bool {
 /// A row shown before and after stands elsewhere.
 fn shifted(before: &[(TrackId, Rect)], after: &[(TrackId, Rect)]) -> bool {
     common_tops(before, after).iter().any(|(was, now)| (was - now).abs() >= SLACK)
+}
+
+/// The panel hands `modifier_zooms` to its time area: with a plain wheel that scrolls time, Ctrl+wheel over tracks
+/// that overflow their pane zooms and leaves the pane where it is.
+#[trial]
+fn ctrl_wheel_over_the_panels_tracks_zooms_with_modifier_zooms() {
+    let mut panel = panel_with(many(SCROLLED_TRACKS, SCROLLED_TRACKS), None);
+    panel.set(|sequence| sequence.ctrl_wheel_zooms = true);
+    let rows = shown_of(&panel, TrackKind::Audio);
+    let over = panel.at(rows[0].0, 10.0);
+    let before = panel.sequence.borrow().view.points_per_second;
+    let turn = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: Vec2::new(0.0, -1.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::CTRL,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    panel.fixture.hold(Modifiers::CTRL);
+    panel.fixture.frame(vec![moved(over)]);
+    panel.fixture.frame(vec![turn]);
+    panel.fixture.hold(Modifiers::NONE);
+    panel.fixture.settle();
+    assert!(panel.sequence.borrow().view.points_per_second < before, "Ctrl+wheel zooms");
+    assert!(stayed(&rows, &shown_of(&panel, TrackKind::Audio)), "Ctrl+wheel scrolls no pane");
 }
 
 /// The saved per-sequence scroll of each pane restores into that pane, a user scroll is written back to the pane it

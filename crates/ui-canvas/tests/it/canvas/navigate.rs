@@ -476,18 +476,28 @@ fn with_modifier_wheel_zooms_the_zoom_scheme_zooms_with_alt_cmd_or_ctrl_held() {
         if os.is_mac() {
             held.push(Mods::CTRL.to_egui(os));
         }
-        for modifiers in held {
+        // With egui's zoom modifier a Cmd/Ctrl wheel reaches the canvas as a zoom factor, without one as scroll.
+        for (modifiers, zoom_modifier) in held.iter().flat_map(|&held| [(held, Modifiers::COMMAND), (held, Modifiers::NONE)]) {
             let mut options = NavigationOptions::default();
             options.wheel = WheelScheme::Zoom;
             options.ctrl_wheel_sideways = true;
             options.modifier_wheel_zooms = true;
             let (mut fixture, view, _, _) = wheel_rig(os, options);
-            // egui's own zoom modifier, under which a Cmd/Ctrl wheel reaches the canvas as a zoom factor.
-            fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = Modifiers::COMMAND);
+            fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = zoom_modifier);
             let before = view.get();
             wheel_line(&mut fixture, &view, 1.0, modifiers);
-            assert!(view.get().zoom > before.zoom, "{os:?} {modifiers:?}: {before:?} -> {:?}", view.get());
+            assert!(view.get().zoom > before.zoom, "{os:?} {modifiers:?} {zoom_modifier:?}: {before:?} -> {:?}", view.get());
         }
+        // The option is the Zoom scheme's: under the Scroll scheme a sideways Cmd/Ctrl wheel stays one.
+        let mut options = NavigationOptions::default();
+        options.ctrl_wheel_sideways = true;
+        options.modifier_wheel_zooms = true;
+        let (mut fixture, view, _, _) = wheel_rig(os, options);
+        fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = Modifiers::COMMAND);
+        let before = view.get();
+        wheel_line(&mut fixture, &view, 1.0, Mods::CMD.to_egui(os));
+        let after = view.get();
+        assert!(after.zoom == before.zoom && after.center.x != before.center.x, "{os:?}: {before:?} -> {after:?}");
     }
 }
 

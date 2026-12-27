@@ -398,18 +398,22 @@ fn a_modified_wheel_scrolls_time_or_zooms_and_the_wheel_option_swaps_plain_and_c
 
 #[trial]
 fn with_modifier_zooms_a_ctrl_wheel_zooms_unless_alt_belongs_to_the_pane() {
+    const ROW: usize = 2;
     const DOWN: f32 = -12.0;
     for option in [WheelScroll::Tracks, WheelScroll::Time] {
         for alt_wheel in [AltWheel::Zoom, AltWheel::Pane] {
-            let pane = option == WheelScroll::Tracks;
-            let setup = Setup { wheel: option, modifier_zooms: true, alt_wheel, pane, room: vec2(600.0, 300.0), ..Setup::new(600.0, 40.0) };
+            let setup = Setup { wheel: option, modifier_zooms: true, alt_wheel, pane: true, room: vec2(600.0, 300.0), ..Setup::new(600.0, 40.0) };
             let mut rig = rig(setup);
             let area = rig.area();
-            // Under Tracks a pane that scrolls lies under this point, and the view still takes the wheel.
+            // A pane that scrolls lies under this point, at its top: room for a turn down, none for a turn up.
             let at = pos2(area.center().x, area.top() + area.height() / 4.0);
-            let before = rig.shown().points_per_second;
-            rig.turn(at, DOWN, Modifiers::CTRL);
-            assert!(rig.shown().points_per_second < before, "{option:?} {alt_wheel:?}: Ctrl+wheel zooms");
+            for turn in [-DOWN, DOWN] {
+                let (before, row) = (rig.shown().points_per_second, rig.row_top(ROW));
+                rig.turn(at, turn, Modifiers::CTRL);
+                let after = rig.shown().points_per_second;
+                assert!(if turn == DOWN { after < before } else { after > before }, "{option:?} {alt_wheel:?} {turn}: Ctrl+wheel zooms");
+                assert_eq!(rig.row_top(ROW), row, "{option:?} {alt_wheel:?} {turn}: Ctrl+wheel scrolls no pane");
+            }
             let before = rig.shown().points_per_second;
             rig.turn(at, DOWN, Modifiers { alt: true, ..Modifiers::CTRL });
             let zoomed = rig.shown().points_per_second < before;

@@ -4,12 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-timeline, craft-ui-canvas: opt in to zooming with Alt, Cmd or Ctrl and the wheel
+### craft-timeline, craft-ui-canvas, craft-behavior: opt in to zooming with Alt, Cmd or Ctrl and the wheel
 
-- `TimelineView::modifier_zooms` makes a vertical wheel with Cmd or Ctrl zoom time instead of scrolling it.
+- `TimelineView::modifier_zooms`, forwarded by the `Timeline` panel, makes a vertical wheel with Cmd or Ctrl zoom time,
+  over the tracks too. With `WheelScroll::Time`, no wheel then scrolls the panes.
 - `NavigationOptions::modifier_wheel_zooms` makes a wheel with Alt, Cmd or Ctrl zoom under the Zoom wheel scheme too. It
   overrides `ctrl_wheel_sideways`.
 - Both are off by default.
+- A shape with both `Sense::WHEEL_SIDEWAYS` and `Sense::WHEEL_SIDEWAYS_CMD` takes either wheel
+  (`SidewaysWheel::Either`).
 
 ### craft-suite-account, craft-atomic: a lock file is not opened through a link
 

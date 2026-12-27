@@ -513,9 +513,9 @@ pub struct TimelineView<'a> {
     /// What a plain wheel scrolls.
     #[prop]
     wheel_scroll: WheelScroll,
-    /// A vertical wheel with Cmd or Ctrl zooms time about the pointer instead of scrolling. Under [`AltWheel::Pane`]
-    /// it does not zoom with Alt held too. Under [`WheelScroll::Time`] a pane that scrolls keeps its Cmd/Ctrl wheel.
-    /// Off.
+    /// A vertical wheel with Cmd or Ctrl zooms time about the pointer instead of scrolling, over the panes too. Under
+    /// [`WheelScroll::Time`] no wheel then scrolls the panes. Under [`AltWheel::Pane`] it does not zoom with Alt held
+    /// too. Off.
     #[prop]
     modifier_zooms: bool,
     /// Allow zooming closer than [`TimeView::MAX_ZOOM`] in points per second. A sample editor
@@ -777,7 +777,8 @@ pub enum WheelScroll {
     /// The plain wheel scrolls the pane; Cmd/Ctrl or Shift scrolls time.
     #[default]
     Tracks,
-    /// The plain wheel scrolls time; Cmd/Ctrl scrolls the pane.
+    /// The plain wheel scrolls time; Cmd/Ctrl scrolls the pane, or zooms with
+    /// [`modifier_zooms`](TimelineView::modifier_zooms).
     Time,
 }
 
@@ -1087,7 +1088,8 @@ impl<'a> TimelineView<'a> {
             return;
         }
         // `Time` swaps the plain and the Cmd/Ctrl wheel. The vertical wheel that scrolls time reaches the view over the
-        // panes through its sideways zone (`sense`), and the other one goes to the pane under the pointer.
+        // panes through its sideways zone (`sense`), and the other one goes to the pane under the pointer, unless
+        // `modifier_zooms` has the view take that one too.
         let cmd = wheel.mods.cmd || wheel.mods.ctrl;
         let time_first = self.wheel_scroll == WheelScroll::Time;
         let sideways = if wheel.scroll.x.abs() > wheel.scroll.y.abs() {
@@ -1284,8 +1286,10 @@ impl Component for TimelineView<'_> {
 
     fn sense(&self) -> Sense {
         // The vertical wheel that scrolls time (plain under `Time`, Cmd/Ctrl under `Tracks`) takes it over the panes
-        // ahead of the panes' own scrolling.
+        // ahead of the panes' own scrolling. With `modifier_zooms` the Cmd/Ctrl wheel zooms under `Time` too: left to a
+        // pane it would scroll there and zoom only at the pane's ends.
         let sideways = match self.wheel_scroll {
+            WheelScroll::Time if self.modifier_zooms => Sense::WHEEL_SIDEWAYS | Sense::WHEEL_SIDEWAYS_CMD,
             WheelScroll::Time => Sense::WHEEL_SIDEWAYS,
             WheelScroll::Tracks => Sense::WHEEL_SIDEWAYS_CMD,
         };
