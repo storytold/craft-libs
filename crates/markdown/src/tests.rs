@@ -1123,6 +1123,44 @@ fn a_quoted_sublist_stays_in_its_item() {
     }
 }
 
+/// An empty sublist item right under its parent's text was read back as part of it: a lone `-` made
+/// the text a heading, and a lone `1.` was more of its text. An empty line keeps them apart.
+/// <https://spec.commonmark.org/0.31.2/#setext-headings>
+#[test]
+fn an_empty_sublist_item_stays_an_item() {
+    // Each paragraph's text, whether it is quoted, whether it is numbered, and its level.
+    type Item = (&'static str, bool, bool, u8);
+    let cases: [(&[Item], &str); 7] = [
+        (&[("X", false, false, 0), ("", false, false, 1), ("Y", false, false, 1), ("Z", false, false, 0)], "- X\n\n    -\n    - Y\n- Z\n"),
+        (&[("X", false, false, 0), ("", false, true, 1), ("Z", false, false, 0)], "- X\n\n    1.\n- Z\n"),
+        (&[("X", false, true, 0), ("", false, false, 1), ("Z", false, true, 0)], "1. X\n\n    -\n2. Z\n"),
+        (&[("X", true, false, 0), ("", true, false, 1), ("Z", true, false, 0)], "> - X\n>\n>     -\n> - Z\n"),
+        (&[("X", false, false, 0), ("Y", true, false, 1), ("", true, false, 2), ("Z", false, false, 0)], "- X\n\n  > - Y\n  >\n  >     -\n\n- Z\n"),
+        // Nothing to keep apart: the parent has no text, or the sublist has some.
+        (&[("", false, false, 0), ("", false, false, 1), ("Z", false, false, 0)], "-\n    -\n- Z\n"),
+        (&[("X", false, false, 0), ("Y", false, false, 1), ("Z", false, false, 0)], "- X\n    - Y\n- Z\n"),
+    ];
+    for (items, want) in cases {
+        let blocks = items.iter().map(|(text, quoted, ordered, level)| {
+            let mut p = Para::new(if *quoted { Kind::Quote } else { Kind::Normal });
+            p.push_text(text, &Fmt::default());
+            p.list = Some(ListInfo { ordered: *ordered, level: *level, ..Default::default() });
+            FBlock::Para(p)
+        });
+        let written = export(&model::to_doc(&model::Flow { blocks: blocks.collect(), ..Default::default() }));
+        let back = model::from_doc(&import(&written));
+        let read = back.blocks.iter().map(|b| match b {
+            FBlock::Para(p) => Some((p.text(), p.kind, p.list.map(|li| (li.ordered, li.level)))),
+            FBlock::Table(_) => None,
+        });
+        let sent = items.iter().map(|(text, quoted, ordered, level)| {
+            Some((text.to_string(), if *quoted { Kind::Quote } else { Kind::Normal }, Some((*ordered, *level))))
+        });
+        assert_eq!(read.collect::<Vec<_>>(), sent.collect::<Vec<_>>(), "{written}");
+        assert_eq!(written, want);
+    }
+}
+
 /// An item whose parent item is not written around it (it is missing, or in a quote the item is
 /// not in) was indented for its level, as code. It is a list item at the edge of what is around it.
 #[test]

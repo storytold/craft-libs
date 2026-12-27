@@ -355,6 +355,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   quote's edge.
 - An item whose parent item is missing, or is in a quote that has ended, was indented for its level and read back as code
   too. It is now a list item at the edge of what it is in.
+- An empty sublist item right under its parent's text was read back as part of that text, and a bullet made the text a
+  heading. An empty line now keeps them apart.
 
 ### craft-markdown, craft-flow, craft-html, craft-odf: a quoted list item keeps its further paragraphs
 

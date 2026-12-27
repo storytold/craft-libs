@@ -426,17 +426,25 @@ fn further_paragraph_lines(blocks: &[FBlock], i: usize, p: &Para, lv: usize, ope
     (lead, after)
 }
 
+/// A list item's text, before what starts its lines is escaped.
+fn item_text(p: &Para) -> String {
+    if p.kind == Kind::Code { code_span(&p.text()) } else { inlines_md(&p.inlines) }
+}
+
 /// The line between the list item at `i`, just written as `item` at level `lv`, and the next
 /// block, if they need one. `empty`: the item has no text.
 fn line_after_item(blocks: &[FBlock], i: usize, lv: usize, item: OpenItem, empty: bool, open: &OpenItems) -> Option<String> {
     let next = match blocks.get(i + 1) {
-        Some(FBlock::Para(q)) => q.list.map(|li| (li, usize::from(li.level.min(8)), q.kind == Kind::Quote)),
+        Some(FBlock::Para(q)) => q.list.map(|li| (q, li)),
         _ => None,
     };
-    if let Some((li, level, quoted)) = next {
+    if let Some((q, li)) = next {
+        let (level, quoted) = (usize::from(li.level.min(8)), q.kind == Kind::Quote);
         if quoted == item.quote.is_some() && open.quote_of(level, quoted) == item.quote {
-            // Only a list starting at 1 can interrupt its parent's paragraph.
-            let needs_break = level > lv && li.ordered && li.start > 1 && !empty;
+            // Only an item with text, in a list starting at 1 if it is numbered, can interrupt its
+            // parent's paragraph. A lone `-` under that would even make it a heading.
+            let interrupts = || !(li.ordered && li.start > 1) && !item_text(q).trim().is_empty();
+            let needs_break = level > lv && !empty && !interrupts();
             return needs_break.then(|| quote_lead(item.quote).trim_end().to_string());
         }
         // An item with no text ends at an empty line, so its quoted sublist comes right after it.
