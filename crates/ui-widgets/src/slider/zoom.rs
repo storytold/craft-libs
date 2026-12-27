@@ -174,6 +174,10 @@ impl<'a> ZoomBar<'a> {
             }
             ui.add_space(2.0 * GAP);
             let (rect, resp) = ui.allocate_exact_size(vec2(label_w, size.y), Sense::click());
+            // Hovered or focused by the keyboard, the percentage button fills like the glyph buttons.
+            if resp.hovered() || resp.has_focus() {
+                ui.painter().rect_filled(rect, CornerRadius::same(3), style.hover);
+            }
             // Faded like the glyphs when the bar is disabled.
             let text = if ui.is_enabled() { style.text } else { style.text.gamma_multiply(0.45) };
             ui.painter().text(rect.right_center(), Align2::RIGHT_CENTER, format!("{:.0}%", *percent), FontId::proportional(style.font), text);

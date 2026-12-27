@@ -208,7 +208,7 @@ impl<'a> FontBox<'a> {
                 // The lists are only built while a popup is open, not every frame.
                 let families = self.families;
                 let family_list = || families.to_vec();
-                if let Some(v) =
+                if let Some((v, _)) =
                     field(ui, id.with("family"), &style, self.family_width, &shown, self.labels.font, &family_list, Some(&shown), self.preview)
                     && !v.trim().is_empty()
                     && v.trim() != self.family.as_str()
@@ -219,8 +219,12 @@ impl<'a> FontBox<'a> {
                 let shown = self.size.or(hint.map(|(_, size)| size)).map(format_size).unwrap_or_default();
                 let sizes = self.sizes;
                 let size_list = || sizes.iter().map(|s| format_size(*s)).collect();
-                if let Some(v) = field(ui, id.with("size"), &style, self.size_width, &shown, self.labels.size, &size_list, Some(&shown), None)
-                    && let Some(s) = parse_size(&v)
+                if let Some((v, picked)) =
+                    field(ui, id.with("size"), &style, self.size_width, &shown, self.labels.size, &size_list, Some(&shown), None)
+                    // A picked preset keeps its own numeric value, even off a half point; only typed
+                    // text rounds to the nearest half point and Word's limits.
+                    && let Some(s) =
+                        picked.then(|| sizes.iter().copied().find(|s| format_size(*s) == v.trim())).flatten().or_else(|| parse_size(&v))
                     && Some(s) != *self.size
                 {
                     *self.size = Some(s);
@@ -293,9 +297,13 @@ fn clear_pending(ui: &mut Ui, buf_id: Id, edited_id: Id) {
     });
 }
 
-/// One rounded field with the chevron inside. Returns the committed text (Enter, a list pick or
+/// One rounded field with the chevron inside. Returns the committed text and whether it was picked
+/// from the list (Enter, a list pick or
 /// leaving the field after typing).
 #[allow(clippy::too_many_arguments)]
+/// A committed field value: the text, and whether it was picked from the list.
+type Committed = (String, bool);
+
 fn field(
     ui: &mut Ui,
     id: Id,
@@ -306,7 +314,7 @@ fn field(
     list: &dyn Fn() -> Vec<String>,
     current: Option<&str>,
     preview: Option<Preview<'_>>,
-) -> Option<String> {
+) -> Option<Committed> {
     let (rect, _) = ui.allocate_exact_size(vec2(width, style.height), Sense::hover());
     let open_id = id.with("open");
     let buf_id = id.with("buf");
@@ -379,7 +387,7 @@ fn field(
         } else if (edited || edit.changed()) && buf != shown {
             // `edit.changed()` covers Enter (or any focus surrender) in the same frame as the edit:
             // the buffer is already the new text, but the saved `edited` flag is a frame behind.
-            committed = Some(buf.clone());
+            committed = Some((buf.clone(), false));
             open = false;
         }
         clear_pending(ui, buf_id, edited_id);
@@ -401,7 +409,7 @@ fn field(
                         let font = preview.and_then(|p| p(value)).unwrap_or(FontId::proportional(style.font));
                         let rt = egui::RichText::new(value).font(font);
                         if ui.add(egui::Button::selectable(current == Some(value.as_str()), rt).min_size(vec2(ui.available_width(), 0.0))).clicked() {
-                            committed = Some(value.clone());
+                            committed = Some((value.clone(), true));
                         }
                     }
                 });

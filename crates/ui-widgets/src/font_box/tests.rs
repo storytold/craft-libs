@@ -92,6 +92,41 @@ fn grow_and_shrink_at_the_limits_report_no_change() {
     assert_eq!(size, Some(MIN_SIZE), "the size stays where it is");
 }
 
+/// A picked preset keeps its own numeric value, even a size off the half-point grid that typed
+/// text would round; only typed sizes round to the nearest half point.
+#[test]
+fn a_picked_size_preset_keeps_its_value() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = FontBoxStyle::from_visuals(&egui::Visuals::light());
+    let families = vec!["Inter".to_string()];
+    let labels =
+        FontBoxLabels { font: "Font", size: "Font Size", grow: "Increase Font Size", shrink: "Decrease Font Size", clear: "Clear Formatting" };
+    // A mixed selection shows the size field blank, so typing replaces it instead of appending.
+    let (mut family, mut size) = ("Inter".to_string(), None);
+    let sizes = [10.3_f32, 11.0, 12.0];
+    let mut frame = |events: Vec<egui::Event>| {
+        let input =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(500.0, 400.0))), events, ..Default::default() };
+        let mut out = FontBoxResponse::default();
+        let mut full = ctx.run_ui(input, |ui| out = FontBox::new(&mut family, &mut size, &families, &style, labels).sizes(&sizes).show(ui));
+        full.textures_delta.clear();
+        (out, full)
+    };
+    let (_, full) = frame(vec![]);
+    let chevron = centre(&full, "Font Size");
+    let field = egui::pos2(chevron.x - 20.0, chevron.y);
+    frame(vec![egui::Event::PointerMoved(field), click(field, true)]);
+    frame(vec![click(field, false)]);
+    frame(vec![egui::Event::Text("10.3".into())]);
+    let (_, full) = frame(vec![]);
+    let row = centre(&full, "10.3");
+    frame(vec![egui::Event::PointerMoved(row), click(row, true)]);
+    let (r, _) = frame(vec![click(row, false)]);
+    assert!(r.size_changed, "the pick is a change");
+    assert_eq!(size, Some(10.3), "the picked preset keeps its own value, not 10.5");
+}
+
 #[test]
 fn a_mixed_selection_shows_blank_fields_and_changes_nothing_by_itself() {
     let ctx = egui::Context::default();

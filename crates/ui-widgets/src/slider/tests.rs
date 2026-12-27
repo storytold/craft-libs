@@ -168,6 +168,44 @@ fn non_finite_values_and_empty_ranges_are_harmless() {
     assert_eq!(v, 5.0, "showing never changes a value nobody touched");
 }
 
+/// The percentage button is focusable like the glyph buttons, and shows the same focus fill when
+/// the keyboard has left focus on it.
+#[test]
+fn the_percentage_button_shows_keyboard_focus() {
+    let ctx = Context::default();
+    let style = ZoomBarStyle {
+        slider: SliderStyle::from_visuals(&egui::Visuals::light()),
+        icon: Color32::GRAY,
+        hover: Color32::LIGHT_GRAY,
+        text: Color32::GRAY,
+        font: 12.0,
+    };
+    let labels = ZoomBarLabels { zoom: "Zoom", zoom_in: "Zoom In", zoom_out: "Zoom Out" };
+    let mut p = 100.0;
+    let mut frame = |events: Vec<Event>| {
+        let mut out = None;
+        let mut full =
+            ctx.run_ui(RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 100.0))), events, ..Default::default() }, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    out = Some(
+                        ZoomBar::new(&mut p, 10.0..=500.0, labels, &style).stops(&[10.0, 25.0, 50.0, 75.0, 100.0, 150.0, 200.0, 500.0]).show(ui),
+                    );
+                });
+            });
+        full.textures_delta.clear();
+        (out.expect("the bar is shown"), full)
+    };
+    let (r, _) = frame(vec![]);
+    let b = r.response.rect;
+    let at = pos2(b.right() - 8.0, b.center().y);
+    frame(vec![Event::PointerMoved(at), pointer(at, true)]);
+    let (clicked, _) = frame(vec![pointer(at, false)]);
+    assert!(clicked.percent_clicked, "the percentage button was clicked");
+    let (_, full) = frame(vec![]);
+    let filled = full.shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Rect(r) if r.fill == style.hover));
+    assert!(filled, "the focused percentage button shows its focus fill");
+}
+
 /// A range whose span overflows still maps the track midpoint to its finite middle instead of
 /// clamping a `hi - lo = ∞` result to an end.
 #[test]
