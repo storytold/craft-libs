@@ -80,6 +80,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
   back. Narrow parts of the crop between 16 even samples were missed.
 - The outline around a whole bitmap, which crops nothing, no longer takes points from `Limits::coordinates`.
 
+### craft-raster3d: a ray-traced render of a prepared scene
+
+- With the new `ray-trace` feature (`raster3d-ray-trace` in `craft`), `try_ray_trace` renders a `Scene` with rays into
+  the `Target` that `try_render` gives. Shadows of every light come from rays, so `try_shadow_maps` is not needed.
+  `RayTraceOptions` sets the samples per pixel, the size of the lights for soft shadows, how far casters darken ambient
+  light, and the seed. A callback reports progress and can cancel the render.
+- `RenderError` has the new variants `BadRayTraceOption` and `Canceled`, and `Limits` the new field `max_ray_work`.
+- The rasterizer's output is unchanged.
+
+### craft-mesh-ops: a tree over loose triangles
+
+- `Bvh::try_from_triangles` builds a tree without a `Mesh` and returns `GeomError::OutOfMemory` when memory for it cannot
+  be reserved. `Bvh::closest_where` and `Bvh::occluded_where` pass a `WideHit` with a double-precision ray parameter
+  and barycentric weights to the caller for acceptance, and let the caller count or stop the search.
+- `signed_volume` tells on which side of a triangle's plane a point lies, with an exact sign. `plane_order` tells which
+  of two triangles' planes a line meets first, exactly.
+
 ### craft-cdr: opt-in reading of drop shadows
 
 - `read_with_effects` returns the drawing, its blend chains and its live drop shadows from version 13: the object that
