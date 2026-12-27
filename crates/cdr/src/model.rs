@@ -193,7 +193,8 @@ pub struct FountainStop {
 pub struct FountainFill {
     pub kind: FountainKind,
     /// Degrees counterclockwise from the shape's x axis, as the file stores it. The line of a linear
-    /// fill is [`Shape::fountain_ends`].
+    /// fill is [`Shape::fountain_ends`]. A radial fill whose placement record turns its ellipse to
+    /// another angle has that one (R99).
     pub angle: f64,
     /// How far the fill's center lies from the center of the shape's box, as shares of the box's
     /// width and height, y up.
@@ -205,7 +206,9 @@ pub struct FountainFill {
     /// units of the box's width and height (R101).
     pub(crate) frame: Option<Matrix>,
     /// Where between two stops their colors mix half and half, in percent from the first one. It is
-    /// not applied to the stops.
+    /// not applied to the stops. A stop's own midpoint other than this one, 50 and 0 is
+    /// left out with [`Warning::UnsupportedFills`], and so are midpoints that differ between stops
+    /// (R102).
     pub midpoint: u8,
     /// The share of the fill, in percent, that keeps the end color at each end.
     /// [`Shape::fountain_ends`] applies it only when the ends come from the angle.
@@ -734,7 +737,8 @@ pub enum Warning {
     /// nor are bytes of a multibyte character set, which read as Windows-1252. In text of version
     /// 16 and later the spacing between characters and words, indents, bullets, drop caps,
     /// hyphenation, tab characters, dashed text outlines and text colors with a palette or tint are
-    /// not read either. The case (all capitals, small capitals) and paragraph spacing in versions
+    /// not read either, and East Asian letters in a style that gives them a size of their own, in
+    /// another language than theirs, read in the size of the Latin ones (R110). The case (all capitals, small capitals) and paragraph spacing in versions
     /// 7 to 15 are not read, and give no warning.
     /// [`Drawing::left_out`] counts the objects left out by kind, including text from version 16
     /// on in more than one frame or with a nonzero value after its paragraphs.
@@ -743,7 +747,8 @@ pub enum Warning {
     /// version 13, two-color pattern, color bitmap and texture fills as [`Shape::tiles`] from version
     /// 6, and vector patterns as [`Shape::vector_tiles`]. They give this warning for what is not
     /// read: conical and square fountain fills, those that sweep the hue and radial ones that are
-    /// slanted, all left out; tiles that start away from the corner of the shape's box,
+    /// slanted, all left out; midpoints of single stops that [`FountainFill::midpoint`] does not
+    /// give; tiles that start away from the corner of the shape's box,
     /// whose next row or column is moved along, that are mirrored or that turned or scaled with the
     /// shape, and a vector pattern that the shape moves, turns or scales on its own, which read as
     /// plain tiles; a texture, bitmap or pattern drawing the file does not hold, a bitmap in a color

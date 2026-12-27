@@ -23,6 +23,7 @@ use crate::model::{
 use crate::package::Reads;
 use crate::records::{self, Fill, Loda, TileFill, TileSize, TileSource, VectorFill};
 use crate::riff::{Chunk, Index, push};
+use crate::script::{self, Script};
 use crate::styles::{FontEntry, Styles};
 use crate::{Error, Warning};
 use crate::{blends, cmx, crop, links, shadows, text, text16, tiles};
@@ -2516,8 +2517,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
         Paragraph { align, line_spacing: None, runs }
     }
 
-    /// A paragraph of version 16 or later text (R108 to R112): each character takes the look of its
-    /// style entry. What a style asks for and is not read gives the unsupported-objects warning.
+    /// Reads a paragraph of version 16 or later text (R108 to R112). Each character uses its script's
+    /// face from its style entry. An invalid entry uses entry 0 and gives a damage warning.
+    /// Unsupported style settings give the unsupported-objects warning.
     fn styled_paragraph(&mut self, p: &text16::Para, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> Paragraph {
         let mut eq = std::mem::take(&mut self.outline_eq);
         if p.unread {
@@ -2531,9 +2533,15 @@ impl<'a, 'b> Ctx<'a, 'b> {
             Some(5) => Align::ForceJustify,
             _ => Align::None,
         };
-        let runs = self.runs(&p.chars, p.looks.len(), &mut |a: &Look, b: &Look| same_look(a, b, &mut eq), |cx, at| match p.looks.get(at) {
-            Some(l) => cx.styled_look(l, fill, outline),
-            None => (cx.styled_look(&p.looks[0], fill, outline).0, 0),
+        if p.chars.iter().any(|&(at, _)| at >= p.looks.len()) {
+            push(self.warn, Warning::Damaged);
+        }
+        // Each entry gives a look for each script.
+        let faces = Script::ALL.len();
+        let chars = script::by_face(&p.chars, &p.looks);
+        let runs = self.runs(&chars, p.looks.len().saturating_mul(faces), &mut |a: &Look, b: &Look| same_look(a, b, &mut eq), |cx, at| {
+            let look = &p.looks[at / faces];
+            cx.styled_look(look, &look.faces[at % faces], fill, outline)
         });
         self.outline_eq = eq;
         if p.chars.iter().any(|(_, u)| matches!(u, text::Unit::Byte(b'\t') | text::Unit::Wide(9))) {
@@ -2542,16 +2550,16 @@ impl<'a, 'b> Ctx<'a, 'b> {
         Paragraph { align, line_spacing: p.line_spacing, runs }
     }
 
-    /// The look a style entry of version 16 or later text gives (R110, R111).
-    fn styled_look(&mut self, l: &text16::Look, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> (Look, u16) {
+    /// The look for one script in a style entry of version 16 or later (R110, R111).
+    fn styled_look(&mut self, l: &text16::Look, face: &text16::Face, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> (Look, u16) {
         use text16::Paint;
-        if l.moved || l.decorated || l.inexact_color {
+        if l.moved || l.dashed || l.inexact_color || face.decorated || face.unsure {
             push(self.warn, Warning::UnsupportedObjects);
         }
         if l.unknown_color {
             push(self.warn, Warning::UnknownColors);
         }
-        let font = l.font.as_ref().map(|name| match self.json_fonts.get(name.as_str()) {
+        let font = face.font.as_ref().map(|name| match self.json_fonts.get(name.as_str()) {
             Some(shared) => shared.clone(),
             None => {
                 let shared: Arc<str> = name.as_str().into();
@@ -2573,7 +2581,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
             Paint::Clear | Paint::Unread => None,
             Paint::Set(o) => Some(Rc::new(o.clone())),
         };
-        (Look { font, size: l.size, weight: l.weight, italic: l.italic, fill, outline }, l.charset)
+        (Look { font, size: face.size, weight: face.weight, italic: face.italic, fill, outline }, l.charset)
     }
 
     /// The runs of `chars`, each with the number of its style among `count` styles: `resolve` gives
@@ -3040,6 +3048,12 @@ fn bitmap_clip(
     }
     if u64::from(count) * (2 * p.word() + 1) as u64 + 4 > bytes.len() as u64 {
         push(warn, Warning::Damaged);
+        return None;
+    }
+    // An outline that crops nothing leaves the limit to those that do. A box has a point for each
+    // corner, and may have one more back at the first.
+    let whole = |path: &Path| path.subpaths.iter().all(|s| s.closed) && is_box(path, [x1, y1, x2, y2]);
+    if geometry::short_point_list(bytes, p, 5).is_some_and(|path| whole(&path)) {
         return None;
     }
     budget.swap_crops();

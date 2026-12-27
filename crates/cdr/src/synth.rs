@@ -1186,6 +1186,13 @@ pub struct Tx16Look {
     pub italic: Option<bool>,
     pub charset: Option<u16>,
     pub underline: bool,
+    /// The members of the East Asian and the right-to-left font, as `"name":"value"` text separated
+    /// by commas; empty writes none.
+    pub far_east: String,
+    pub rtl: String,
+    /// The language of the entry's characters, such as `JPN`. Without one the first entry of a
+    /// paragraph is written with `ENU` and the others with none.
+    pub locale: Option<String>,
     /// A horizontal shift, which the reader does not read.
     pub shift: bool,
     /// The fill's `primaryColor` text, such as `RGB255,USER,255,0,0,100,id`; `Some("")` writes a
@@ -1231,6 +1238,11 @@ impl Tx16Look {
         let mut character = Vec::new();
         if !latin.is_empty() {
             character.push(format!("\"latin\":{{{}}}", latin.join(",")));
+        }
+        for (script, members) in [("farEast", &self.far_east), ("RTL", &self.rtl)] {
+            if !members.is_empty() {
+                character.push(format!("\"{script}\":{{{members}}}"));
+            }
         }
         match self.fill.as_deref() {
             Some("") => character.push("\"fill\":{\"type\":\"0\"}".to_string()),
@@ -1340,12 +1352,13 @@ pub fn txsm16(v: V, t: &Tx16Text) -> Vec<u8> {
         for (i, e) in p.entries.iter().enumerate() {
             let chars = p.chars.iter().filter(|c| usize::from(c.0) == i).count() + usize::from(i == 0);
             b.extend((chars as u16).to_le_bytes());
-            if i == 0 {
-                b.extend([0, 0, 4, 0]);
-                b.extend(u32s(&[3]));
-                b.extend("ENU".encode_utf16().flat_map(u16::to_le_bytes));
-            } else {
-                b.extend([0xff, 0x3f, 0x10, 0]);
+            let locale = e.locale.as_deref().or((i == 0).then_some("ENU"));
+            let members = if i == 0 { [0, 0] } else { [0xff, 0x3f] };
+            b.extend(members);
+            b.extend([if i == 0 { 0 } else { 0x10 } | if locale.is_some() { 4 } else { 0 }, 0]);
+            if let Some(locale) = locale {
+                b.extend(u32s(&[locale.encode_utf16().count() as u32]));
+                b.extend(locale.encode_utf16().flat_map(u16::to_le_bytes));
             }
             b.extend(doc(&e.json("")));
         }

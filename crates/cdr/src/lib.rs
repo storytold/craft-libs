@@ -40,6 +40,7 @@ mod package;
 mod preview;
 mod records;
 mod riff;
+mod script;
 mod shadows;
 mod styles;
 #[cfg(any(test, feature = "synth"))]
