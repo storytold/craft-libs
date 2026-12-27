@@ -7,7 +7,8 @@
 //! [`crate::model::Document::read`] reads, and the caller can free it before it asks for the next.
 //!
 //! The source is read twice: once to find where the sections are and how the text is encoded, and
-//! once for the tags.
+//! once for the tags. When the words that name or end its sections are not plain ASCII, or a binary
+//! file must be decoded again from its code page, the sections are looked for a second time.
 //!
 //! ```
 //! use std::io::Cursor;
@@ -66,7 +67,8 @@ impl Default for PartOptions {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PartProgress {
-    /// The bytes read so far, over both readings of the file. It never goes down.
+    /// The bytes read so far, over both readings of the file. It never goes down. It stays at half
+    /// of `total` while the sections are looked for a second time.
     pub done: u64,
     /// Twice the length of the file. `done` can end below it, because the reading stops at the
     /// `EOF` record.
@@ -136,6 +138,8 @@ struct Input<R, W> {
     passed: u64,
     from: u64,
     total: u64,
+    /// The most that is reported as done: half of `total` until the sections are known.
+    most: u64,
     /// The most bytes one line or string may take.
     longest: u64,
 }
@@ -144,7 +148,8 @@ impl<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>> Input<R, W> {
     fn new(mut source: R, watch: W, longest: u64) -> Result<Self> {
         let length = source.seek(SeekFrom::End(0))?;
         source.seek(SeekFrom::Start(0))?;
-        Ok(Self { source, watch, buf: vec![0; CHUNK], at: 0, len: 0, pos: 0, passed: 0, from: 0, total: length.saturating_mul(2), longest })
+        let total = length.saturating_mul(2);
+        Ok(Self { source, watch, buf: vec![0; CHUNK], at: 0, len: 0, pos: 0, passed: 0, from: 0, total, most: total / 2, longest })
     }
 
     /// The bytes in the buffer, read from the source when there are none. Empty at the end of the file.
@@ -157,7 +162,7 @@ impl<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>> Input<R, W> {
     }
 
     fn check_progress(&mut self) -> Result<()> {
-        let done = self.passed.saturating_add(self.pos.saturating_sub(self.from)).min(self.total);
+        let done = self.passed.saturating_add(self.pos.saturating_sub(self.from)).min(self.most);
         if (self.watch)(PartProgress { done, total: self.total }).is_break() {
             return Err(PartError::Canceled);
         }
@@ -206,7 +211,7 @@ impl<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>> Input<R, W> {
         Ok(())
     }
 
-    /// Starts the second reading at `offset`: the first one counts as done to the end of the file.
+    /// Starts another reading at `offset`: the first one counts as done to the end of the file.
     fn read_again(&mut self, offset: u64) -> Result<()> {
         self.seek_to(offset)?;
         self.passed = self.total / 2;
@@ -272,6 +277,9 @@ impl<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>> Input<R, W> {
 /// What the next group of an ASCII file is.
 enum Pair {
     Group(i32),
+    /// A blank line before a group code. It is skipped, but its bytes, in [`Lines::code`], count for
+    /// how the file is encoded.
+    Blank,
     /// No group code is left.
     End,
     /// The file is damaged at this line.
@@ -287,32 +295,30 @@ struct Lines {
 }
 
 impl Lines {
-    /// Reads the next group code and its value; blank lines before the code are skipped.
+    /// Reads the next group code and its value, or one blank line before the code.
     fn next<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>>(
         &mut self,
         input: &mut Input<R, W>,
         mut decode: impl for<'a> FnMut(&'a [u8], u64) -> Cow<'a, str>,
     ) -> Result<Pair> {
-        loop {
-            let start = input.pos;
-            if !input.line(&mut self.code)? {
-                return Ok(Pair::End);
-            }
-            self.read += 1;
-            let text = decode(&self.code, start);
-            let text = text.trim();
-            if text.is_empty() {
-                continue;
-            }
-            let Ok(code) = text.parse::<i32>() else {
-                return Ok(Pair::Damaged(DxfError::BadCode { line: self.read, text: text.chars().take(40).collect() }, self.read));
-            };
-            if !input.line(&mut self.value)? {
-                return Ok(Pair::Damaged(DxfError::Eof, self.read));
-            }
-            self.read += 1;
-            return Ok(Pair::Group(code));
+        let start = input.pos;
+        if !input.line(&mut self.code)? {
+            return Ok(Pair::End);
         }
+        self.read += 1;
+        let text = decode(&self.code, start);
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(Pair::Blank);
+        }
+        let Ok(code) = text.parse::<i32>() else {
+            return Ok(Pair::Damaged(DxfError::BadCode { line: self.read, text: text.chars().take(40).collect() }, self.read));
+        };
+        if !input.line(&mut self.value)? {
+            return Ok(Pair::Damaged(DxfError::Eof, self.read));
+        }
+        self.read += 1;
+        Ok(Pair::Group(code))
     }
 }
 
@@ -436,6 +442,11 @@ impl Sections {
         Self { place: Place::Outside, spans: Vec::new(), text: BinaryText::default(), drawing: Size::new(options) }
     }
 
+    /// Forgets the tags so far, to take the file from its start again.
+    fn restart(&mut self) {
+        *self = Self::new(self.drawing.options);
+    }
+
     /// Whether the value of a group of this code matters here.
     fn reads(&self, code: i32) -> bool {
         code == 0 || matches!(self.place, Place::Naming)
@@ -506,7 +517,8 @@ pub struct PartReader<R, W> {
 }
 
 impl<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>> PartReader<R, W> {
-    /// Reads `source` once, from its start, to find its sections. No tags are kept.
+    /// Reads `source` from its start to find its sections, and once more when they depend on a text
+    /// encoding that only the whole file tells. No tags are kept.
     /// The source must stay unchanged until the last part is read. Only some changes are detected
     /// and returned as errors.
     ///
@@ -515,7 +527,8 @@ impl<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>> PartReader<R, W>
     /// [`PartError::Canceled`].
     ///
     /// A damaged ASCII file is read up to the damage ([`Self::damaged`]). Text decoding is based
-    /// on the groups read up to that point or through the `EOF` record.
+    /// on the lines read up to that point or through the `EOF` record. The reading for it goes on
+    /// after an `EOF` record that is not plain ASCII, since another encoding can read it differently.
     /// A group code padded with a space that needs a code page the header has yet to declare
     /// counts as damage or returns [`DxfError::BadCode`].
     ///
@@ -551,6 +564,7 @@ impl<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>> PartReader<R, W>
         };
         sections.close(end);
         input.read_again(start)?;
+        input.most = input.total;
         Ok(Self { input, options, form, raw, start, end, spans: sections.spans, next: Next::Drawing, held: None, damaged })
     }
 
@@ -650,10 +664,13 @@ impl<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>> PartReader<R, W>
     fn tag(&mut self) -> Result<(Tag, u64)> {
         let start = self.input.pos;
         let tag = match &mut self.form {
-            Form::Ascii { text, lines } => match lines.next(&mut self.input, |bytes, start| text.word(bytes, start))? {
-                Pair::Group(code) => Tag { code, value: ascii_value(code, &text.line(&lines.value)) },
-                Pair::End => return Err(DxfError::Eof.into()),
-                Pair::Damaged(error, _) => return Err(error.into()),
+            Form::Ascii { text, lines } => loop {
+                match lines.next(&mut self.input, |bytes, start| text.word(bytes, start))? {
+                    Pair::Group(code) => break Tag { code, value: ascii_value(code, &text.line(&lines.value)) },
+                    Pair::Blank => {}
+                    Pair::End => return Err(DxfError::Eof.into()),
+                    Pair::Damaged(error, _) => return Err(error.into()),
+                }
             },
             Form::Binary { legacy, text } => {
                 let code = binary_group(&mut self.input, *legacy, &mut self.raw)?.ok_or(DxfError::Eof)?;
@@ -721,12 +738,24 @@ fn scan_ascii<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>>(
     input: &mut Input<R, W>,
     sections: &mut Sections,
 ) -> Result<(AsciiText, u64, Option<usize>)> {
+    let begin = input.pos;
     let mut scan = AsciiScan::default();
     let mut lines = Lines::default();
-    let (mut end, mut any, mut damaged) = (input.pos, false, None);
+    let (mut end, mut any, mut damaged) = (begin, false, None);
+    // Until a word that is not plain ASCII: what it says depends on the encoding of the whole file.
+    let mut certain = true;
     loop {
-        let code = match lines.next(input, |bytes, _| scan.word(bytes))? {
+        let pair = match lines.next(input, |bytes, _| scan.word(bytes)) {
+            // The line can be after the end of the drawing. If not, the next search returns the error.
+            Err(PartError::TooLarge { .. }) if !certain => break,
+            next => next?,
+        };
+        let code = match pair {
             Pair::Group(code) => code,
+            Pair::Blank => {
+                scan.line(&lines.code, input.pos);
+                continue;
+            }
             Pair::End => break,
             Pair::Damaged(_, line) if any => {
                 damaged = Some(line);
@@ -738,17 +767,51 @@ fn scan_ascii<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>>(
         scan.line(&lines.code, input.pos);
         scan.line(&lines.value, input.pos);
         let start = std::mem::replace(&mut end, input.pos);
-        if sections.reads(code) {
-            let value = ascii_value(code, &scan.word(&lines.value));
-            sections.tag(code, value_text(&value), start, end)?;
-            if is_eof(code, &value) {
-                break;
-            }
-        } else {
-            sections.tag(code, None, start, end)?;
+        let (reads, plain) = (sections.reads(code), lines.value.is_ascii());
+        certain = certain && (plain || !reads);
+        let value = (reads && plain).then(|| ascii_value(code, &scan.word(&lines.value)));
+        if certain {
+            sections.tag(code, value.as_ref().and_then(value_text), start, end)?;
+        }
+        if value.is_some_and(|value| is_eof(code, &value)) {
+            break;
         }
     }
-    if any { Ok((scan.text(), end, damaged)) } else { Err(DxfError::NotDxf.into()) }
+    if !any {
+        return Err(DxfError::NotDxf.into());
+    }
+    let text = scan.text();
+    if !certain {
+        input.read_again(begin)?;
+        sections.restart();
+        (end, damaged) = place_ascii(input, &text, sections)?;
+    }
+    Ok((text, end, damaged))
+}
+
+/// Finds the sections of an ASCII file whose encoding is known: where its tags end, and the line at
+/// which it is damaged.
+fn place_ascii<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>>(
+    input: &mut Input<R, W>,
+    text: &AsciiText,
+    sections: &mut Sections,
+) -> Result<(u64, Option<usize>)> {
+    let mut lines = Lines::default();
+    let mut end = input.pos;
+    loop {
+        let code = match lines.next(input, |bytes, start| text.word(bytes, start))? {
+            Pair::Group(code) => code,
+            Pair::Blank => continue,
+            Pair::End => return Ok((end, None)),
+            Pair::Damaged(_, line) => return Ok((end, Some(line))),
+        };
+        let start = std::mem::replace(&mut end, input.pos);
+        let value = sections.reads(code).then(|| ascii_value(code, &text.line(&lines.value)));
+        sections.tag(code, value.as_ref().and_then(value_text), start, end)?;
+        if value.is_some_and(|value| is_eof(code, &value)) {
+            return Ok((end, None));
+        }
+    }
 }
 
 /// The first reading of a binary file: how its text is decoded, and where its tags end.
@@ -758,25 +821,48 @@ fn scan_binary<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>>(
     sections: &mut Sections,
     raw: &mut Vec<u8>,
 ) -> Result<(BinaryText, u64)> {
-    let mut text = BinaryText::default();
-    let (mut end, mut any) = (input.pos, false);
+    let begin = input.pos;
+    let mut learned = BinaryText::default();
+    let (mut end, certain) = place_binary(input, legacy, &mut learned, false, sections, raw)?;
+    let again = learned.needs_code_page_pass();
+    let text = if again { BinaryText::code_page_pass() } else { BinaryText::default() };
+    // The code page can read an `EOF` record or a section's name differently.
+    if again || !certain {
+        input.read_again(begin)?;
+        sections.restart();
+        let mut pass = text;
+        (end, _) = place_binary(input, legacy, &mut pass, true, sections, raw)?;
+    }
+    Ok((text, end))
+}
+
+/// Finds the sections of a binary file and where its tags end. `settled` tells that `text` is known
+/// to decode the whole file right. Without it, `sections` takes no tag from the first word on that
+/// is not plain ASCII, only `text` learns from the rest, and the second answer is false.
+fn place_binary<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>>(
+    input: &mut Input<R, W>,
+    legacy: bool,
+    text: &mut BinaryText,
+    settled: bool,
+    sections: &mut Sections,
+    raw: &mut Vec<u8>,
+) -> Result<(u64, bool)> {
+    let (mut end, mut any, mut certain) = (input.pos, false, true);
     while let Some(code) = binary_group(input, legacy, raw)? {
         any = true;
         let start = std::mem::replace(&mut end, input.pos);
+        certain = certain && (settled || raw.is_ascii() || !sections.reads(code));
         // Every string is decoded: together they tell which code page the file really uses.
-        if kind_of(code) == Kind::Str {
-            let value = binary_value(code, &mut Cur { b: raw, p: 0 }, &mut text)?;
-            sections.text = text;
-            sections.tag(code, value_text(&value), start, end)?;
-            if is_eof(code, &value) {
-                break;
-            }
-        } else {
-            sections.tag(code, None, start, end)?;
+        let value = if kind_of(code) == Kind::Str { Some(binary_value(code, &mut Cur { b: raw, p: 0 }, text)?) } else { None };
+        sections.text = *text;
+        if certain {
+            sections.tag(code, value.as_ref().and_then(value_text), start, end)?;
+        }
+        if value.is_some_and(|value| is_eof(code, &value)) {
+            break;
         }
     }
-    let text = if text.needs_code_page_pass() { BinaryText::code_page_pass() } else { BinaryText::default() };
-    if any { Ok((text, end)) } else { Err(DxfError::NotDxf.into()) }
+    if any { Ok((end, certain)) } else { Err(DxfError::NotDxf.into()) }
 }
 
 fn value_text(value: &Value) -> Option<&str> {

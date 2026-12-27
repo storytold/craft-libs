@@ -190,6 +190,88 @@ fn ascii_group_codes_keep_their_scan_decoding_on_the_second_read() {
     }
 }
 
+/// An R13 binary file with the groups of an ASCII file whose values are all strings.
+fn binary_of(ascii: &[u8]) -> Vec<u8> {
+    let mut file = b"AutoCAD Binary DXF\r\n\x1a\0".to_vec();
+    let lines: Vec<&[u8]> = ascii.split(|b| *b == b'\n').collect();
+    for [code, value] in lines.as_chunks::<2>().0 {
+        let code: i16 = std::str::from_utf8(code).unwrap().parse().unwrap();
+        file.extend(code.to_le_bytes());
+        file.extend(*value);
+        file.push(0);
+    }
+    file
+}
+
+/// A header that names the simplified Chinese code page.
+const CHINESE: &[u8] = b"0\nSECTION\n2\nHEADER\n9\n$DWGCODEPAGE\n3\nANSI_936\n0\nENDSEC\n";
+
+/// The layers in the parts, sorted.
+fn layers(file: &[u8]) -> Vec<String> {
+    let (parts, _) = parts(file, smallest()).unwrap();
+    let mut layers: Vec<String> =
+        parts.iter().flat_map(Part::tags).filter(|tag| tag.code == 8).filter_map(Tag::str_ref).map(str::to_string).collect();
+    layers.sort();
+    layers
+}
+
+/// A Shift-JIS space on a line of its own is the only text that is not valid UTF-8.
+#[test]
+fn a_blank_line_counts_for_the_encoding() {
+    let file = b"0\nSECTION\n2\nHEADER\n9\n$DWGCODEPAGE\n3\nANSI_932\n0\nENDSEC\n\x81\x40\n\
+                 0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n\xc2\xb1\n0\nENDSEC\n0\nEOF\n";
+    same_as_whole(file, "a wide space between groups");
+    assert_eq!(layers(file), ["ﾂｱ"]);
+}
+
+/// The bytes of a no-break space in UTF-8 are a Chinese character in the code page, so the words
+/// before them are only known once the encoding is.
+#[test]
+fn section_words_are_read_in_the_encoding_of_the_file() {
+    let start = &b"0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n"[..];
+    let other = &b"\xb1\xda"[..];
+    for word in [&b"0\nEOF"[..], b"0\nENDSEC", b"0\nENDSEC\n0\nSECTION\n2\nENTITIES"] {
+        let first = [CHINESE, start, other, b"\n", word, b"\xc2\xa0\n0\nLINE\n8\nafter\n0\nENDSEC\n0\nEOF\n"].concat();
+        same_as_whole(&first, "ASCII in the code page");
+        same_as_whole(&binary_of(&first), "binary in the code page");
+        assert_eq!(layers(&first), ["after", "壁"]);
+        assert_eq!(layers(&binary_of(&first)), ["after", "壁"]);
+        let utf8 = [CHINESE, start, "壁".as_bytes(), b"\n", word, b"\xc2\xa0\n0\nLINE\n8\nafter\n0\nENDSEC\n0\nEOF\n"].concat();
+        same_as_whole(&utf8, "ASCII in UTF-8");
+        same_as_whole(&binary_of(&utf8), "binary in UTF-8");
+    }
+    // The text that is not UTF-8 comes after the word.
+    let later = [CHINESE, start, b"x\n0\nEOF\xc2\xa0\n0\nLINE\n8\n", other, b"\n0\nENDSEC\n0\nEOF\n"].concat();
+    same_as_whole(&later, "text of the code page after the word");
+    assert_eq!(layers(&later), ["x", "壁"]);
+    // In UTF-8 the record ends the file, and what follows it is not damage.
+    let ended = [start, b"x\n0\nEOF\xc2\xa0\n0\nLINE\n8\nafter\ngarbage\n"].concat();
+    same_as_whole(&ended, "the record in UTF-8");
+    assert_eq!(layers(&ended), ["x"]);
+}
+
+/// The entities are not counted as part of the drawing while the words around them are uncertain.
+#[test]
+fn uncertain_section_words_do_not_exceed_the_limits() {
+    let lines = b"0\nLINE\n8\na\n".repeat(40);
+    let utf8 = ["0\nSECTION\u{a0}\n2\nENTITIES\n".as_bytes(), &lines, b"0\nENDSEC\n0\nEOF\n"].concat();
+    let chinese = [CHINESE, b"0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n\xb1\xda\n0\nENDSEC\xc2\xa0\n", &lines, b"0\nENDSEC\n0\nEOF\n"].concat();
+    let mut options = smallest();
+    options.max_tags = 12;
+    for file in [utf8.clone(), binary_of(&utf8), chinese.clone(), binary_of(&chinese)] {
+        let (parts, damaged) = parts(&file, options).unwrap();
+        let count = parts.iter().flat_map(Part::tags).filter(|tag| tag.str_ref() == Some("LINE")).count();
+        assert_eq!((count, damaged), (40, None));
+    }
+    // A line over the limit is an error in the drawing and not after its end.
+    options.max_bytes = 64;
+    let text = |layer: &[u8]| [b"0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n", layer, b"\n0\nEOF\xc2\xa0\n", &b"y".repeat(200)].concat();
+    assert_eq!(parts(&text(b"x"), options).unwrap().1, None);
+    let chinese = [CHINESE, &text(b"\xb1\xda")].concat();
+    options.max_bytes = 128;
+    assert!(matches!(parts(&chinese, options), Err(PartError::TooLarge { limit: 128 })));
+}
+
 #[test]
 fn the_limits_are_for_one_part_and_not_for_the_file() {
     let mut text = "0\nSECTION\n2\nENTITIES\n".to_string();
@@ -238,7 +320,10 @@ impl Seek for Trickle {
 #[test]
 fn a_reading_reports_progress_and_stops_when_it_is_canceled() {
     let tags = drawing("ANSI_1252", "walls");
-    for file in [write_ascii(&tags).into_bytes(), write_binary(&tags, false).unwrap()] {
+    // The third file's sections are looked for twice.
+    let twice = write_ascii(&tags).replacen("OBJECTS", "OBJECTS\u{a0}", 1);
+    assert!(!twice.is_ascii() && twice.contains("OBJECTS\u{a0}"));
+    for file in [write_ascii(&tags).into_bytes(), write_binary(&tags, false).unwrap(), twice.into_bytes()] {
         let mut seen: Vec<PartProgress> = Vec::new();
         let mut reader = PartReader::open(Trickle(Cursor::new(file.clone())), smallest(), |p| {
             seen.push(p);
