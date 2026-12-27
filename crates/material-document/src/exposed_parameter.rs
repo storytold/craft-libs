@@ -101,13 +101,16 @@ impl ExposedParameter {
         }
     }
 
+    /// Whether the input is an integer chosen from labeled options, whose values are 0, 1, 2, … unless they are stored.
     pub fn has_integer_list(&self) -> bool {
-        matches!(self.default, Value::Int(_)) && !self.option_values.is_empty() && self.option_values.len() == self.options.len()
+        matches!(self.default, Value::Int(_))
+            && !self.options.is_empty()
+            && (self.option_values.is_empty() || self.option_values.len() == self.options.len())
     }
 
     pub fn editor_choices(&self) -> &'static [ParameterEditor] {
         if self.has_integer_list() {
-            &[ParameterEditor::Dropdown, ParameterEditor::Slider, ParameterEditor::Input]
+            &[ParameterEditor::Dropdown, ParameterEditor::Slider, ParameterEditor::Input, ParameterEditor::Function]
         } else {
             ParameterEditor::choices(&self.default)
         }
@@ -123,5 +126,31 @@ impl ExposedParameter {
             Value::Int(_) | Value::Int2(_) | Value::Int3(_) | Value::Int4(_) | Value::Enum(_) => 1.0,
             _ => 0.01,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_integer_list_with_sequential_values_is_a_dropdown() {
+        let mut input = ExposedParameter::new("mode", Value::Int(2));
+        input.clamp = true;
+        assert!(!input.has_integer_list());
+        input.options = ["Low", "Medium", "High"].map(String::from).to_vec();
+        assert_eq!(input.editor(), ParameterEditor::Dropdown);
+        input.clamp_default();
+        assert_eq!(input.default, Value::Int(2));
+
+        // Every editor of an integer without a list stays selectable
+        for editor in ParameterEditor::choices(&input.default) {
+            input.editor = Some(*editor);
+            assert_eq!(input.editor(), *editor);
+        }
+
+        input.editor = None;
+        input.option_values = vec![0, 1];
+        assert_eq!(input.editor(), ParameterEditor::Slider);
     }
 }

@@ -24,7 +24,8 @@ impl Gradient {
         }
         for w in k.windows(2) {
             if t <= w[1].pos {
-                let span = (w[1].pos - w[0].pos).max(1e-6);
+                // Positive, because `t` lies after the first key and at or before the second
+                let span = w[1].pos - w[0].pos;
                 let midpoint = w[0].midpoint.clamp(0.001, 0.999);
                 let f = ((t - w[0].pos) / span).clamp(0.0, 1.0).powf(0.5_f32.ln() / midpoint.ln());
                 let (a, b) = (w[0].color, w[1].color);

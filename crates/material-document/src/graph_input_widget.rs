@@ -184,10 +184,37 @@ impl GraphInputWidget {
             _ => return,
         };
 
-        input.editor = (input.editor_choices().contains(&editor) && ParameterEditor::for_value(&input.default) != editor).then_some(editor);
+        // An integer list opens as a dropdown, so there even the value type's usual editor has to be stored
+        let choices = input.editor_choices();
+        let implied = choices.first() == Some(&editor) && ParameterEditor::for_value(&input.default) == editor;
+        input.editor = (choices.contains(&editor) && !implied).then_some(editor);
     }
 }
 
 fn numeric_option(raw: &str) -> Option<f32> {
     raw.trim_start().split(|ch: char| ch == ';' || ch.is_whitespace()).next()?.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slider_selected_for_an_integer_list_stays_a_slider() {
+        let mut widget = GraphInputWidget::for_type(ValueType::Integer);
+        let mut input = ExposedParameter::new("mode", Value::Int(0));
+        widget.configure(&mut input);
+        assert_eq!(input.editor, None);
+
+        widget.select("dropdownlist".into());
+        widget.set_option("parameters", "0;3;Low;7;High".into());
+        widget.configure(&mut input);
+        assert_eq!(input.option_values, [3, 7]);
+        assert_eq!(input.editor(), ParameterEditor::Dropdown);
+
+        widget.select("slider".into());
+        widget.configure(&mut input);
+        assert!(input.has_integer_list());
+        assert_eq!(input.editor(), ParameterEditor::Slider);
+    }
 }

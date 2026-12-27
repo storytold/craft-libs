@@ -44,6 +44,53 @@ fn coerce_json_int_vectors_accept_floats() {
 }
 
 #[test]
+fn an_invalid_color_component_rejects_the_color() {
+    use serde_json::json;
+    assert_eq!(parse_color(&json!([1, 0.5, 0])), Some([1.0, 0.5, 0.0, 1.0]));
+    assert_eq!(parse_color(&json!([1, 0.5, 0, 0.25])), Some([1.0, 0.5, 0.0, 0.25]));
+    assert_eq!(parse_color(&json!([1, "bad", 0, 0.5])), None);
+    assert_eq!(parse_color(&json!([1, 0, 0, null])), None);
+    assert_eq!(parse_color(&json!([1, 1e300, 0, 0.5])), None);
+    assert_eq!(Value::Color([0.0; 4]).coerce_json(&json!([1, "bad", 0, 0.5])), None);
+}
+
+#[test]
+fn coerce_rejects_numbers_beyond_f32() {
+    use serde_json::json;
+    let gradient = Value::Gradient(Gradient::default());
+    let curve = Value::Curve(Curve::default());
+    let function = |value: f64| json!({"t": "function", "v": {"nodes": [{"id": 1, "op": "const_float1", "value": {"t": "float", "v": value}}]}});
+    let any_function = Value::Function(Box::default());
+    for (target, json) in [
+        (&Value::Float(0.0), json!({"t": "float", "v": 1e300})),
+        (&Value::Float2([0.0; 2]), json!({"t": "float2", "v": [0.0, -1e300]})),
+        (&Value::Color([0.0; 4]), json!({"t": "color", "v": [0.0, 0.0, 1e300, 1.0]})),
+        (&curve, json!({"t": "curve", "v": {"points": [{"x": 0.0, "y": 1e300}]}})),
+        (&curve, json!([[0.0, 0.0], [1.0, 1e300]])),
+        (&gradient, json!({"t": "gradient", "v": {"keys": [{"pos": 1e300, "color": [0.0, 0.0, 0.0, 1.0]}]}})),
+        (&gradient, json!([[1e300, "#ffffff"]])),
+        (&gradient, json!([[0.0, "#000000"], [1.0, "bad"]])),
+        (&any_function, function(1e300)),
+    ] {
+        assert_eq!(target.coerce_json(&json), None, "{json}");
+    }
+
+    let typed = serde_json::to_value(&gradient).unwrap();
+    assert_eq!(gradient.coerce_json(&typed), Some(gradient));
+    assert!(any_function.coerce_json(&function(0.5)).is_some());
+}
+
+#[test]
+fn gradient_reaches_a_stop_right_after_another() {
+    let stops = [GradientKey::new(0.0, [0.0, 0.0, 0.0, 1.0]), GradientKey::new(1e-7, [1.0; 4])];
+    assert_eq!(Gradient { keys: stops.to_vec() }.eval(1e-7), [1.0; 4]);
+
+    let coincident = [GradientKey::new(0.5, [0.0; 4]), GradientKey::new(0.5, [1.0; 4])];
+    assert_eq!(Gradient { keys: coincident.to_vec() }.eval(0.5), [0.0; 4]);
+    assert_eq!(Gradient { keys: coincident.to_vec() }.eval(0.6), [1.0; 4]);
+}
+
+#[test]
 fn gradient_interpolates() {
     let g = Gradient::default();
     assert_eq!(g.eval(0.5), [0.5, 0.5, 0.5, 1.0]);
