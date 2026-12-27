@@ -1,7 +1,7 @@
 //! [`ColorWheel`]: a hue ring round a fixed saturation and brightness triangle, as PhotoCraft's Color Wheel.
 
 use super::area::{AreaShape, ColorArea};
-use super::channels::{channel_step, finite, primary, settled, spoken};
+use super::channels::{channel_step, finite, primary, settled, spoken, unset_values};
 use super::disc::nearest_within;
 use super::ramp::Gamut;
 use crate::AreaMode;
@@ -341,7 +341,8 @@ pub struct ColorWheel<'a> {
 }
 
 impl<'a> ColorWheel<'a> {
-    /// A wheel named `label` ("Color wheel") showing `values`, HSB values.
+    /// A wheel named `label` ("Color wheel") showing `values`, HSB values. While they are mixed, the ring sets a hue at
+    /// full saturation and brightness, and the triangle or the square shows and sets shades of red.
     pub fn new(label: impl Into<Label>, values: Bind<'a, ModelValues>) -> Self {
         ColorWheel {
             common: Common::new(),
@@ -374,9 +375,9 @@ struct Held {
     marker: Option<usize>,
 }
 
-/// The HSB values the wheel shows when the host gives none.
+/// The HSB values the wheel shows and edits when the host gives none: a hue picked on the ring is that pure hue.
 fn blank() -> ModelValues {
-    ModelValues::new(HsbModel.id(), &[])
+    unset_values(&HsbModel)
 }
 
 /// The square's area over `values`: the one point-to-value mapping of the square, for the child and for a press

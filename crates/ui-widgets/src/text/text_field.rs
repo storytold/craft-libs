@@ -227,6 +227,14 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
         self
     }
 
+    /// A click that brings the focus places the caret where it lands, also with
+    /// [`select_on_focus`](Self::select_on_focus), which then selects the text only for focus by key or request.
+    #[must_use]
+    pub fn pointer_caret_on_focus(mut self) -> Self {
+        self.options.pointer_caret_on_focus = true;
+        self
+    }
+
     /// Only the name is selected whenever the field takes focus, the text before its last dot, so typing replaces the
     /// name and keeps a file name's extension. A text with no dot, or with only a leading one, is selected whole.
     #[must_use]
@@ -439,7 +447,7 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
 
     /// Who splits and joins lines at the field's edges ([`LineBreaks`]): under `Host` the single-line field edits one
     /// line of the host's document, and Enter, Backspace at the start and a pasted line break come back as
-    /// `EditResponse::line_break` instead of editing the text.
+    /// `EditResponse::line_break` instead of editing the text. Under `FirstLine` entered text of several lines keeps its first.
     #[must_use]
     pub fn line_breaks(mut self, breaks: LineBreaks) -> Self {
         self.options.breaks = breaks;

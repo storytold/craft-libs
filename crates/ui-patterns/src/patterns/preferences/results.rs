@@ -6,18 +6,24 @@ use super::window::PreferencesState;
 use super::words::PreferencesWords;
 use crate::contract::overlay::{OverlayFit, ViewportShare};
 use crate::contract::{ActivateOn, Animate as _, Bind, BodyCx, CollectionEvent, Lazy, LeadOnOpen, LeastWidth, Politeness, SelectMode};
-use crate::contract::{Props as _, Show as _, ShowCollection as _, ShowContainer as _, announce};
+use crate::contract::{Props as _, Show as _, ShowCollection as _, ShowContainer as _, announce, scrolled_down_around};
 use crate::display::{TargetMark, Text};
 use crate::list::{List, ListRow};
 use crate::popover::Popover;
 use crate::runtime::env::{Env, EnvValue, Label, with_env};
+use crate::runtime::measure;
+use crate::runtime::memory::{sub, unique, with_session};
 use crate::style::TypeRole;
 use craft_behavior::{DisplayOrder, ItemSource};
 use craft_i18n::matcher::Matcher;
-use egui::{Rect, Response, Ui};
+use egui::{Rect, Response, Ui, Vec2};
 
 /// How long the picked setting's row stays highlighted, in seconds.
 const HIGHLIGHT_SECONDS: f64 = 2.0;
+
+/// The passes the scroll to the picked setting's row takes when each is longer than the scroll: one asks for it, one
+/// finds the row, one starts the motion and one ends it.
+const REVEAL_PASSES: u8 = 4;
 
 /// The most of the window the panel covers; more results scroll in it.
 const PANEL_SHARE: ViewportShare = ViewportShare::new(0.5, 0.6);
@@ -32,6 +38,9 @@ pub(super) struct Located {
     key: String,
     /// When the highlight ends, in pass time; `None` until its page first shows.
     until: Option<f64>,
+    /// The passes left before the time of the highlight runs, so that the scroll to the row ends in a window whose first
+    /// passes are slower than the highlight.
+    passes: u8,
     /// Whether the results panel made the pick, in the window's session. A pick the host queues from code, before
     /// the window shows or while it is hidden, is not.
     in_session: bool,
@@ -39,7 +48,7 @@ pub(super) struct Located {
 
 impl Located {
     pub(super) fn new(page: &str, key: &str) -> Self {
-        Located { page: page.to_owned(), key: key.to_owned(), until: None, in_session: false }
+        Located { page: page.to_owned(), key: key.to_owned(), until: None, passes: REVEAL_PASSES, in_session: false }
     }
 
     /// Ties the pick to the session that made it: `forget_session` drops it when the window appears again.
@@ -49,10 +58,11 @@ impl Located {
     }
 }
 
-/// Drops the pick the results panel made in an earlier session of the window, which the host stopped showing before
-/// the pick's reveal began. A pick the host queued from code stays.
-pub(super) fn forget_session(state: &mut PreferencesState) {
-    state.located.take_if(|located| located.in_session);
+/// Drops a pick of the results panel, and a pick of the host whose highlight time passed while the window was hidden.
+/// A pick the host queued and a highlight in progress stay: the opening frame can run again.
+pub(super) fn forget_session(cx: &BodyCx<'_>, state: &mut PreferencesState) {
+    let now = cx.now();
+    state.located.take_if(|located| located.in_session || located.until.is_some_and(|until| now >= until));
 }
 
 /// The row to highlight in this pass.
@@ -66,14 +76,17 @@ pub(super) struct Mark {
 /// Ends a highlight whose time is over, and gives the pass time.
 pub(super) fn expire(cx: &BodyCx<'_>, state: &mut PreferencesState) -> f64 {
     let now = cx.now();
-    state.located.take_if(|located| located.until.is_some_and(|until| now >= until));
+    state.located.take_if(|located| located.passes == 0 && located.until.is_some_and(|until| now >= until));
     now
 }
 
 /// Asks for the pass that ends a running highlight.
 pub(super) fn wake(cx: &BodyCx<'_>, state: &PreferencesState) {
-    if let Some(until) = state.located.as_ref().and_then(|located| located.until) {
-        cx.wake_at(until);
+    if let Some(located) = &state.located
+        && let Some(until) = located.until
+    {
+        // The passes of the scroll follow at once, so a page with nothing to scroll does not wait for them.
+        cx.wake_at(if located.passes > 0 { cx.now() } else { until });
     }
 }
 
@@ -103,8 +116,11 @@ pub(super) fn mark<H: PreferencesModel + ?Sized>(
             state.located = None;
             return None;
         };
-        located.until = Some(now + HIGHLIGHT_SECONDS);
         announce(ui.ctx(), words.page_shown.fill(&[("setting", label), ("page", title)]), Politeness::Polite);
+    }
+    if located.passes > 0 && !ui.is_sizing_pass() {
+        located.passes -= 1;
+        located.until = Some(now + HIGHLIGHT_SECONDS);
     }
     Some(Mark { key: located.key.clone(), reveal })
 }
@@ -138,18 +154,92 @@ pub fn setting_row<R>(ui: &mut Ui, key: &str, draw: impl FnOnce(&mut Ui) -> R) -
     show_marked(ui, mark.0.as_ref(), key, draw)
 }
 
+/// How far the content around the highlighted row is scrolled. Each top is below the top of its view, so it is negative
+/// once the content is scrolled.
+#[derive(Clone, Copy, Debug, Default)]
+struct Scrolled {
+    /// The top of the page.
+    page: f32,
+    /// The top of the content of the innermost scroll area around the row: the page's own, or one a custom page has.
+    area: f32,
+}
+
+impl Scrolled {
+    /// Whether the content moved from here to `now` toward the edge the row left its view through: the bottom edge when
+    /// the row is `below` the view, else the top one. The scroll to the row moves the content the other way.
+    fn left_row(self, now: Scrolled, below: bool) -> bool {
+        [now.page - self.page, now.area - self.area].iter().any(|moved| if below { *moved > 0.5 } else { *moved < -0.5 })
+    }
+}
+
+/// Where the highlighted row was in the window's last pass, to tell a resize that hides it from a scroll.
+#[derive(Clone, Debug, Default)]
+struct RowSeen {
+    /// The window's size and the scroll in that pass, when it showed the row.
+    shown: Option<(Vec2, Scrolled)>,
+    /// How far the page's top is below the top of its view in this pass.
+    page_top: f32,
+    /// A resize hid the row at this scroll, below its view or above it: the next pass scrolls to the row again, unless
+    /// the user scrolls away in it.
+    hidden: Option<(Scrolled, bool)>,
+}
+
+impl RowSeen {
+    fn slot(ui: &Ui) -> egui::Id {
+        sub(unique("preferences result row"), ui.ctx().viewport_id())
+    }
+}
+
+/// Whether `ui` runs to be shown, not to be measured.
+fn is_real(ui: &Ui) -> bool {
+    !ui.is_sizing_pass() && ui.is_visible() && !measure::active(ui.ctx())
+}
+
+/// Notes where the page with the highlighted row starts in its view. Called at the page's top.
+pub(super) fn note_page_top(ui: &Ui) {
+    if is_real(ui) {
+        let page_top = ui.cursor().min.y - ui.clip_rect().top();
+        with_session(ui.ctx(), RowSeen::slot(ui), |seen: &mut RowSeen| seen.page_top = page_top);
+    }
+}
+
 /// Draws the row `key` through `draw`, with the highlight around all of it when `mark` names it.
 pub(super) fn show_marked<R>(ui: &mut Ui, mark: Option<&Mark>, key: &str, draw: impl FnOnce(&mut Ui) -> R) -> R {
     let Some(mark) = mark.filter(|mark| mark.key == key) else { return draw(ui) };
+    let real = is_real(ui);
+    let window = ui.ctx().content_rect().size();
+    let slot = RowSeen::slot(ui);
+    let area = -scrolled_down_around(ui).unwrap_or(0.0);
+    let (scrolled, again) = if real {
+        with_session(ui.ctx(), slot, |seen: &mut RowSeen| {
+            let now = Scrolled { page: seen.page_top, area };
+            (now, seen.hidden.take().is_some_and(|(was, below)| !was.left_row(now, below)))
+        })
+    } else {
+        (Scrolled::default(), false)
+    };
     // A contract scroll body ignores `scroll_to_rect`; a reveal mark at the row's top makes it glide there.
-    Lazy::new(("result", key), 0.0).reveal(mark.reveal).mark(ui);
+    Lazy::new(("result", key), 0.0).reveal(mark.reveal || again).mark(ui);
     let top = ui.cursor().min.y;
     let drawn = draw(ui);
-    if ui.is_sizing_pass() || !ui.is_visible() {
+    if !real {
         return drawn;
     }
     let bottom = ui.min_rect().bottom().max(top);
     let rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=bottom).intersect(ui.clip_rect());
+    // A new system window can be larger in its first passes than the size it then takes. The scroll of those passes ends
+    // where the larger window shows the row, so the next pass asks for it again when a resize hides the row. A row the
+    // user scrolled away stays there, also when the window changes its size in the same pass or in the one before.
+    let below = top >= ui.clip_rect().bottom();
+    let hides = with_session(ui.ctx(), slot, |seen: &mut RowSeen| {
+        let before = std::mem::replace(&mut seen.shown, rect.is_positive().then_some((window, scrolled)));
+        let hides = !mark.reveal && !rect.is_positive() && before.is_some_and(|(size, was)| size != window && !was.left_row(scrolled, below));
+        seen.hidden = hides.then_some((scrolled, below));
+        hides
+    });
+    if hides {
+        crate::runtime::frame::request_repaint(ui.ctx());
+    }
     if rect.is_positive() {
         let to_global = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
         TargetMark::new(to_global * rect).id_salt("result mark").show_mark(ui);

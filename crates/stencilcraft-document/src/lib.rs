@@ -901,9 +901,23 @@ fn structure_err(path: &str, e: &serde_json::Error) -> DocError {
 }
 
 /// File helpers: errors keep the path so the message names the file.
+///
+/// The document is saved once its file is in place. When only the folder could not be flushed, the log says that the
+/// save may not survive a power loss.
 pub fn save_to(doc: &Document, path: &str) -> Result<(), DocError> {
     let json = doc.save_json()?;
-    craft_atomic::atomic_write(std::path::Path::new(path), json.as_bytes()).map_err(|source| DocError::Io { path: path.to_string(), source })
+    write_file(&craft_atomic::RealFs, std::path::Path::new(path), json.as_bytes()).map_err(|source| DocError::Io { path: path.to_string(), source })
+}
+
+/// Replaces `path` atomically. A file that is in place counts as written; a folder that could not be flushed is logged.
+pub(crate) fn write_file(fs: &dyn craft_atomic::AtomicFs, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    match craft_atomic::atomic_write_custom(fs, craft_atomic::RenameRetry::platform(), path, bytes) {
+        Err(e) if craft_atomic::written_but_not_flushed(&e) => {
+            log::warn!("{e}");
+            Ok(())
+        }
+        written => written,
+    }
 }
 
 pub fn load_from(path: &str) -> Result<Document, DocError> {
@@ -914,6 +928,49 @@ pub fn load_from(path: &str) -> Result<Document, DocError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use craft_atomic::{AtomicFs, NewFilePermissions, RealFs};
+    use std::fs::{File, Permissions};
+    use std::io;
+    use std::path::Path;
+
+    /// The real file system with every folder flush failing.
+    struct NoDirSync;
+
+    impl AtomicFs for NoDirSync {
+        fn create_new(&self, path: &Path, permissions: NewFilePermissions) -> io::Result<File> {
+            RealFs.create_new(path, permissions)
+        }
+        fn sync(&self, file: &File) -> io::Result<()> {
+            RealFs.sync(file)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            RealFs.rename(from, to)
+        }
+        fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+            RealFs.hard_link(from, to)
+        }
+        fn remove(&self, path: &Path) -> io::Result<()> {
+            RealFs.remove(path)
+        }
+        fn sync_dir(&self, _: &Path) -> io::Result<()> {
+            Err(io::Error::other("folder flush failed"))
+        }
+        fn set_permissions(&self, file: &File, perms: Permissions) -> io::Result<()> {
+            RealFs.set_permissions(file, perms)
+        }
+        #[cfg(unix)]
+        fn set_group(&self, file: &File, gid: u32) -> io::Result<()> {
+            RealFs.set_group(file, gid)
+        }
+    }
+
+    #[test]
+    fn a_file_in_a_folder_that_cannot_be_flushed_is_written() {
+        let path = std::env::temp_dir().join(format!("craft-stencilcraft-unflushed-{}.json", std::process::id()));
+        write_file(&NoDirSync, &path, b"{}").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+        std::fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn pattern_fills_round_trip_and_bad_ones_are_refused() {
