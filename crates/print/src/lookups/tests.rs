@@ -79,6 +79,20 @@ fn a_refresh_keeps_the_answer_until_the_new_one_comes() {
     assert_eq!(lookups.cached("Office"), Some(false));
 }
 
+#[trial]
+fn a_refresh_without_an_answer_clears_the_cached_answer() {
+    let lookups = lookups(LONG, LONG);
+    assert_eq!(lookups.get("Office", LONG, || Some(true)), Some(true));
+    assert_eq!(lookups.cached("Office"), Some(true));
+    lookups.refresh("Office", || None);
+    let mut entries = lookups.entries();
+    while entries["Office"].settled < 2 {
+        entries = lookups.settled.wait(entries).expect("no lookup panics");
+    }
+    drop(entries);
+    assert_eq!(lookups.cached("Office"), None);
+}
+
 /// Those who wait for a slow lookup get its answer although a newer lookup has started.
 #[trial]
 fn a_replaced_lookup_still_answers_first() {

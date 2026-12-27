@@ -8,8 +8,11 @@ pub(crate) const CHUNK: usize = 1 << 20;
 /// `ERROR_INSUFFICIENT_BUFFER`.
 const INSUFFICIENT_BUFFER: i32 = 122;
 
-/// How often a read is repeated with a larger buffer when the answer grows between the calls.
+/// The most calls to read an answer.
 const READS: usize = 4;
+
+/// The largest answer in bytes.
+const MAX_ANSWER: u32 = 16 * 1024 * 1024;
 
 /// An open document of the spooler.
 pub(crate) trait Document {
@@ -59,15 +62,21 @@ fn write_all(document: &mut impl Document, mut data: &[u8]) -> io::Result<()> {
 /// structures the spooler writes at its start. An answer that needs no buffer comes back empty.
 pub(crate) fn read_sized(mut read: impl FnMut(&mut [u64], &mut u32) -> io::Result<()>) -> io::Result<Vec<u64>> {
     let mut buffer = Vec::new();
-    for _ in 0..READS {
+    for attempt in 1..=READS {
         let mut needed = 0;
         match read(&mut buffer, &mut needed) {
             Ok(()) => return Ok(buffer),
             Err(error) if error.raw_os_error() != Some(INSUFFICIENT_BUFFER) => return Err(error),
             Err(error) => {
+                if needed > MAX_ANSWER {
+                    return Err(io::Error::other("the spooler's answer exceeds 16 MiB"));
+                }
                 let words = (needed as usize).div_ceil(size_of::<u64>());
                 if words <= buffer.len() {
                     return Err(error);
+                }
+                if attempt == READS {
+                    break;
                 }
                 buffer = vec![0; words];
             }

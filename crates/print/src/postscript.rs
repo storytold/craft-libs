@@ -31,6 +31,12 @@ const WAIT: Duration = Duration::from_secs(15);
 #[cfg(windows)]
 static PRINTERS: LazyLock<Arc<Lookups<bool>>> = LazyLock::new(|| Arc::new(Lookups::new(FRESH, WAIT)));
 
+/// Windows compares printer names without regard to case.
+#[cfg(windows)]
+fn printer_key(printer: &str) -> String {
+    printer.to_lowercase()
+}
+
 /// The name of the default printer, under an empty key. It is asked for each time, since the user can change it.
 #[cfg(windows)]
 static DEFAULT: LazyLock<Arc<Lookups<String>>> = LazyLock::new(|| Arc::new(Lookups::new(Duration::ZERO, WAIT)));
@@ -63,8 +69,7 @@ pub fn is_postscript(printer: Option<&str>) -> Option<bool> {
     #[cfg(windows)]
     {
         let printer = resolve(printer)?;
-        let name = printer.clone();
-        PRINTERS.get(&printer, WAIT, move || ask(&name))
+        PRINTERS.get(&printer_key(&printer), WAIT, move || ask(&printer))
     }
     #[cfg(not(windows))]
     {
@@ -81,7 +86,7 @@ pub fn prefetch(printers: &[String]) {
     #[cfg(windows)]
     for printer in printers {
         let name = printer.clone();
-        PRINTERS.refresh(printer, move || ask(&name));
+        PRINTERS.refresh(&printer_key(printer), move || ask(&name));
     }
     #[cfg(not(windows))]
     let _ = printers;
@@ -93,7 +98,7 @@ pub fn prefetch(printers: &[String]) {
 pub fn cached(printer: Option<&str>) -> Option<bool> {
     #[cfg(windows)]
     {
-        PRINTERS.cached(printer?)
+        PRINTERS.cached(&printer_key(printer?))
     }
     #[cfg(not(windows))]
     {
@@ -105,12 +110,13 @@ pub fn cached(printer: Option<&str>) -> Option<bool> {
 /// Sends the PostScript program `ps` to `printer`, or to the default printer for `None`, as one job called `title`, and
 /// returns a message with the spooler's number for the job. A blank title becomes "Print".
 ///
-/// The bytes are not checked or changed, so ask [`is_postscript`] first: a printer that does not read PostScript prints
-/// the program as text. Copies, paper, tray and duplex come from the program, and settings chosen for the driver do not
-/// apply. The call returns once the spooler has the whole job, so make it on a worker thread.
+/// The bytes are not checked or changed. Ask [`is_postscript`] first to find out whether the printer takes the job.
+/// Copies, paper, tray and duplex come from the program, and settings chosen for the driver do not apply.
+/// The call returns once the spooler has the whole job, so make it on a worker thread.
 ///
-/// Fails when `ps` is empty, when there is no default printer, when the printer's driver is not installed on this
-/// computer, and when the spooler refuses the job. If a job fails after it starts, the spooler is asked to delete it.
+/// Fails when `ps` is empty, when there is no default printer, when the printer's driver does not take PostScript or is
+/// not installed on this computer, and when the spooler refuses the job. If a job fails after it starts, the spooler
+/// is asked to delete it.
 /// The error tells when deletion failed. A printer set to print directly may already have printed part of the job.
 /// Always fails on systems other than Windows.
 pub fn submit(printer: Option<&str>, title: &str, ps: &[u8]) -> Result<String, Error> {
@@ -123,6 +129,9 @@ pub fn submit(printer: Option<&str>, title: &str, ps: &[u8]) -> Result<String, E
         let Some(printer) = printer.map(str::to_owned).or_else(crate::windows::default_printer) else {
             return Err(Error::Spool("PostScript print: there is no default printer".into()));
         };
+        if ask(&printer) == Some(false) {
+            return Err(Error::Spool(format!("PostScript print: the job was not sent: the driver of {printer} does not take PostScript")));
+        }
         let title = if title.trim().is_empty() { "Print" } else { title };
         match print_raw(&printer, title, ps) {
             Ok(job) => Ok(format!("PostScript job {job}")),
@@ -163,4 +172,4 @@ fn takes_postscript(driver_file: &str, data_file: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

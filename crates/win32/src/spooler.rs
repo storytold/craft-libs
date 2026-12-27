@@ -35,7 +35,8 @@ pub enum RawPrintError {
         job: u32,
         /// The first failure.
         error: io::Error,
-        /// Whether the spooler deleted the job. If false, part of the job may still be in the queue.
+        /// Whether the spooler accepted the request to delete the job (`AbortPrinter`).
+        /// The request has no effect on a printer that prints directly. If false, part of the job may still be in the queue.
         deleted: bool,
     },
 }

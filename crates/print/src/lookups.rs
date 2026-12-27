@@ -109,4 +109,4 @@ impl<T: Clone + Send + 'static> Lookups<T> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -129,6 +129,19 @@ fn an_answer_that_grows_while_it_is_read_is_read_again() {
 }
 
 #[test]
+fn an_answer_larger_than_16_mib_is_refused() {
+    let mut calls = 0;
+    let result = protocol::read_sized(|buffer, needed| {
+        calls += 1;
+        assert!(buffer.is_empty());
+        *needed = 16 * 1024 * 1024 + 1;
+        Err(too_small())
+    });
+    assert!(result.is_err());
+    assert_eq!(calls, 1);
+}
+
+#[test]
 fn a_read_that_cannot_succeed_ends() {
     let mut calls = 0;
     let grows = protocol::read_sized(|buffer, needed| {
