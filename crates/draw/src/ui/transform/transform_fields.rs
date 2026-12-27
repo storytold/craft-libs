@@ -10,7 +10,7 @@ pub use self::units::SizeUnit;
 pub(crate) use self::units::size_unit_of;
 use super::session::Interpolation;
 use super::session_bar::TransformBarWords;
-use craft_behavior::geometry::quad::BoxState;
+use craft_behavior::geometry::quad::{BoxState, Parts};
 use craft_behavior::kurbo::Rect;
 use craft_behavior::{ColumnWidth, EditEvent, EditEvents, GestureId, IconId, Mixed};
 use craft_ui::buttons::ToggleButton;
@@ -192,6 +192,12 @@ impl TransformRow {
     /// box before the transform.
     pub(super) fn carried_flat_box(&self, start: Rect) -> Option<FlatBox> {
         OpenRow::carried(self, start)?.row().flat
+    }
+
+    /// What the W, H, angle and skew fields show for the row, with W and H as factors. `start` is the box before the
+    /// transform.
+    pub(super) fn parts(&self, start: Rect) -> Parts {
+        OpenRow::carried(self, start).unwrap_or_else(|| OpenRow::new(*self)).parts(start)
     }
 
     /// The row with the box `state`, which the app moved, turned or scaled this one to. A mirrored W or H stays the

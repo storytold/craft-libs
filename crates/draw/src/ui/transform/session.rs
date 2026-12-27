@@ -427,9 +427,10 @@ impl<W: TransformWarp> TransformSession<W> {
     }
 
     /// What the W, H, angle and skew fields read: factors and degrees. A leaned or distorted box reads from its corners
-    /// after a drag ([`BoxState::reading_after`]), else as the fields were typed.
+    /// after a drag ([`BoxState::reading_after`]), else as the fields were typed. A box left at a W or H of 0 keeps the
+    /// signs and the angle of the open box behind it, also after a move, a turn or a scale.
     pub fn parts(&self) -> Parts {
-        self.draft.state.parts_read(self.draft.frame, self.shown_reading())
+        self.row().parts(self.draft.frame)
     }
 
     /// The current mode.
