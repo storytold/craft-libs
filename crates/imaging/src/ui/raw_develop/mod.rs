@@ -428,6 +428,8 @@ pub struct RawDevelopWorkspace {
     history: EditHistory<Develop>,
     filmstrip: Vec<RawFilmItem>,
     current: usize,
+    /// The orientation the filmstrip was drawn in on the last pass; `None` while it is not drawn.
+    strip_drawn: Option<StripOrientation>,
     /// The filmstrip raws selected beside the current one, which always stays among them.
     selected: Selection<usize>,
     /// The other filmstrip raws' settings, which an edit changes on the selected ones; the current raw's slot is unused.
@@ -507,6 +509,7 @@ impl RawDevelopWorkspace {
             size: open.size,
             target: open.target,
             history: EditHistory::new(&Develop { settings: open.settings.clone(), items: items.clone() }),
+            strip_drawn: None,
             selected: Selection::single(open.current),
             items,
             announced: 1,
@@ -1409,6 +1412,15 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let star_mark = Cell::new(None::<Mark>);
                 let mut hover = None;
                 let mut canvas_id = None;
+                // A strip drawn in the other orientation than on the last pass scrolls to the photograph shown: it may
+                // still have the place it was scrolled to before it was turned. A run that measures the workspace
+                // scrolls nothing, so it leaves this to the run that shows it.
+                let orientation = browse.borrow().orientation;
+                let turned = show_strip && w.strip_drawn.is_some_and(|before| before != orientation);
+                let reveal = Some(w.current).filter(|shown| turned && order.contains(shown));
+                if !craft_ui::runtime::measure::active(ui.ctx()) {
+                    w.strip_drawn = show_strip.then_some(orientation);
+                }
                 // The filmstrip and the bar under it: its tiles in the sort's order, the filter's ones only.
                 let strip = |ui: &mut Ui| {
                     let browse_now = browse.borrow().clone();
@@ -1420,6 +1432,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         .orientation(browse_now.orientation)
                         .shows(browse_now.show_names, browse_now.show_marks)
                         .save_rows(offers_save)
+                        .reveal(reveal)
                         .show(ui);
                     current.set(at);
                     if let Some(found) = out.rated {

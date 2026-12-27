@@ -205,13 +205,15 @@ pub struct RawFilmstrip<'a> {
     show_names: bool,
     show_marks: bool,
     save_rows: bool,
+    reveal: Option<usize>,
 }
 
 /// The filmstrip's memory: whether the right-click menu is open.
 #[derive(Clone, Copy, Default)]
 struct MenuOpen(bool);
 
-/// The raw the row under the preview last brought into view; `None` while the strip is a column.
+/// The raw the row under the preview last brought into view; `None` while the strip is a column or the filter hides the
+/// raw shown.
 #[derive(Clone, Copy, Default)]
 struct InView(Option<usize>);
 
@@ -227,7 +229,14 @@ impl<'a> RawFilmstrip<'a> {
             show_names: true,
             show_marks: true,
             save_rows: false,
+            reveal: None,
         }
+    }
+
+    /// Scrolls the tile key into view on this pass (the raw just shown, or the one the workspace opened on).
+    pub(crate) fn reveal(mut self, key: Option<usize>) -> Self {
+        self.reveal = key;
+        self
     }
 
     /// The raws selected beside the current one, which the tiles' modified clicks change.
@@ -263,7 +272,7 @@ impl<'a> RawFilmstrip<'a> {
 
     /// Draws the tiles.
     pub fn show(self, ui: &mut Ui) -> RawFilmstripOutput {
-        let Self { items, mut current, mut selected, order, orientation, show_names, show_marks, save_rows } = self;
+        let Self { items, mut current, mut selected, order, orientation, show_names, show_marks, save_rows, reveal } = self;
         let all: Vec<usize> = (0..items.len()).collect();
         let order = order.unwrap_or(&all);
         let words = Env::of(ui).words::<RawDevelopWords>();
@@ -314,13 +323,12 @@ impl<'a> RawFilmstrip<'a> {
             }
             let kept = run_value::<Option<Selection<usize>>>(&ctx, &RIGHT_KEY);
             // Under the preview the raw shown comes into the row's view when it is another than in the last pass: the
-            // strip opens on it or turns, the caller shows another, a pick in Grid View. A raw the row was scrolled away
-            // from by the wheel or its bar stays away.
-            let seen = cx.memory::<InView>().0;
-            let reveal = (horizontal && seen != Some(at) && order.contains(&at)).then_some(at);
-            if reveal.is_some() || !horizontal {
-                cx.memory::<InView>().0 = reveal;
-            }
+            // strip opens on it, the caller shows another, a pick in Grid View, the filter shows it again. A raw the row
+            // was scrolled away from by the wheel or its bar stays away.
+            let row_shows = (horizontal && order.contains(&at)).then_some(at);
+            let seen = std::mem::replace(&mut cx.memory::<InView>().0, row_shows);
+            let entered = row_shows.filter(|_| seen != row_shows);
+            let reveal = reveal.or(entered);
             let grid = TileGrid::<usize>::new(words.filmstrip.clone())
                 .thumb_size(ThumbSize::Large)
                 .card_columns(1)

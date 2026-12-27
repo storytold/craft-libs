@@ -63,6 +63,15 @@ fn tiles(fixture: &Fixture, name: &str) -> Vec<(usize, Rect)> {
     all
 }
 
+/// How many photos' tiles the workspace built, in view or not. With Grid View on, those of the grid count too.
+fn built_count(fixture: &Fixture) -> usize {
+    let tree = fixture.tree();
+    let tile = |role| role == Role::LIST_ITEM || role == Role::LIST_BOX_OPTION;
+    let tiles = tree.keys().into_iter().filter(|key| tree.role_of(*key).is_some_and(tile));
+    let places = tiles.filter_map(|key| tree.name_of(key)?.get(1..5)?.parse::<usize>().ok());
+    places.collect::<std::collections::HashSet<_>>().len()
+}
+
 /// The tiles whole inside the view of the list named `name`.
 fn in_view(fixture: &Fixture, name: &str) -> Vec<(usize, Rect)> {
     let view = list(fixture, name);
@@ -119,7 +128,8 @@ fn assert_one_row(fixture: &Fixture, case: &str) {
     for (at, rect) in &built {
         assert!((rect.top() - first.top()).abs() < 0.5, "photo {at} is on the row of the others, not under it ({case}): {rect:?}");
     }
-    assert!(built.len() * 10 < 500, "few of the tiles are built ({case}): {}", built.len());
+    let built = built_count(fixture);
+    assert!(built * 10 < 500, "few of the tiles are built, in view or not ({case}): {built}");
 }
 
 #[trial]
@@ -155,6 +165,56 @@ fn a_filmstrip_under_the_preview_opened_on_or_turned_at_photo_300_of_500_and_of_
         assert!(strip_shows(&fixture).contains(&300), "and in the row a column was turned into ({case}): {:?}", strip_shows(&fixture));
         assert_one_row(&fixture, &case);
     }
+}
+
+/// Sets the workspace's field `field` to `value`.
+fn set_field(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture, field: &str, value: Value) {
+    let ctx = fixture.ctx().clone();
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, dialog_id(RawDevelopWorkspace::KEY), field, value), Ok(()), "{field}");
+    fixture.idle(4);
+}
+
+/// Turns the wheel over the strip until its tiles have moved far along it.
+fn wheel_away(fixture: &mut Fixture) {
+    let over = list(fixture, STRIP).center();
+    for _ in 0..8 {
+        fixture.frame(vec![pointer::moved(over)]).frame(vec![pointer::wheel(-600.0)]).idle(4);
+    }
+}
+
+#[trial]
+fn a_filmstrip_turned_to_the_side_and_back_at_once_scrolls_to_the_photo_shown() {
+    let (host, mut fixture) = photos(500, 0, true);
+    wheel_away(&mut fixture);
+    assert!(!strip_shows(&fixture).contains(&0), "the wheel scrolled away from the photo shown: {:?}", strip_shows(&fixture));
+    // Both turns inside a fraction of a second.
+    let ctx = fixture.ctx().clone();
+    for orientation in ["vertical", "horizontal"] {
+        let browse = json!({"orientation": orientation});
+        assert_eq!(host.borrow_mut().set_json_field(&ctx, dialog_id(RawDevelopWorkspace::KEY), "browse", browse), Ok(()));
+        fixture.idle(2);
+    }
+    fixture.idle(4);
+    assert!(strip_shows(&fixture).contains(&0), "the photo shown is in view again: {:?}", strip_shows(&fixture));
+}
+
+#[trial]
+fn a_photo_shown_again_after_one_the_filter_hides_scrolls_into_view() {
+    let (host, mut fixture) = photos(500, 120, true);
+    // Photo 120 gets a label, and a filter for photos without one hides it.
+    set_field(&host, &mut fixture, "label", json!("select"));
+    show(&host, 300);
+    fixture.idle(10);
+    assert!(strip_shows(&fixture).contains(&300), "photo 300 is in view: {:?}", strip_shows(&fixture));
+    set(&host, &mut fixture, json!({"filter": {"labels": [null]}}));
+    show(&host, 120);
+    fixture.idle(10);
+    assert!(!tiles(&fixture, STRIP).iter().any(|(at, _)| *at == 120), "the filter hides photo 120, which the preview shows");
+    wheel_away(&mut fixture);
+    assert!(!strip_shows(&fixture).contains(&300), "the wheel scrolled away from photo 300: {:?}", strip_shows(&fixture));
+    show(&host, 300);
+    fixture.idle(10);
+    assert!(strip_shows(&fixture).contains(&300), "photo 300, shown again, is in view: {:?}", strip_shows(&fixture));
 }
 
 #[trial]
