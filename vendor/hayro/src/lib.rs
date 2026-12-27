@@ -1473,6 +1473,58 @@ mod skipped_image_tests {
         }
     }
 
+    /// One image is drawn twice in one place, in the left half by a form or a Type 3 glyph and in the
+    /// right half by the group itself. The glyph after them spends the page's budget for nested
+    /// content, so the group's next pass, or its draw after the clear, skips the left drawing. The
+    /// right one keeps its own outcome.
+    #[test]
+    fn a_drawing_skipped_past_the_nesting_budget_keeps_the_outcomes_apart() {
+        let place = placed(40);
+        let form = |resources: &str, content: &str| {
+            let dict = format!("/Type /XObject /Subtype /Form /BBox [0 0 40 20] /Resources << /XObject << {resources} >> >>");
+            stream(&dict, content.as_bytes())
+        };
+        let font = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 40 20] /FontMatrix [1 0 0 1 0 0] \
+            /FirstChar 65 /LastChar 66 /Widths [40 40] /Encoding << /Differences [65 /a /b] >> \
+            /CharProcs << /a 12 0 R /b 13 0 R >> /Resources << /XObject << /Im0 5 0 R /Fm3 10 0 R >> >> >>";
+        let glyph = format!("40 0 d0 {place} /Im0 Do");
+        // The renderer tells the interpreter to skip forms outside the clip, but not in a glyph.
+        let spend = format!("40 0 d0 {}", "/Fm3 Do ".repeat(50));
+        let page = |nested: &str, images: &str, (attributes, element): (&str, &str), refused: Option<usize>| {
+            REFUSED_IMAGE_BUFFER.set(refused);
+            let more = vec![
+                font.to_vec(),
+                form("/Im0 5 0 R", &format!("{place} /Im0 Do")),
+                // Outside the clip the forms take from the budget and draw nothing.
+                form("/Fm4 11 0 R", &format!("100 100 1 1 re W n {}", "/Fm4 Do ".repeat(999))),
+                form("", ""),
+                stream("", glyph.as_bytes()),
+                stream("", spend.as_bytes()),
+            ];
+            let (pixmap, warnings) =
+                render_knockout(gray(1, BLACK, ""), (nested, images), (attributes, element), more);
+            assert_eq!(REFUSED_IMAGE_BUFFER.replace(None), None, "{element}, {refused:?}");
+            assert_eq!(warnings.len(), usize::from(refused.is_some()), "{element}, {refused:?}");
+            (color(&pixmap, 5, 15), color(&pixmap, 35, 15))
+        };
+        for left in ["/Fm2 Do", "BT /F0 1 Tf (A) Tj ET"] {
+            let images = format!(
+                "q 0 0 20 20 re W n {left} Q q 20 0 20 20 re W n {place} /Im0 Do Q BT /F0 1 Tf (B) Tj ET"
+            );
+            let passes = format!("/GS1 gs {images}");
+            for (what, images, knockout) in [
+                ("the passes of a knockout group", "", ("/K true", passes.as_str())),
+                ("a group in a knockout group", images.as_str(), ("/K true /I true", "/Fm1 Do")),
+            ] {
+                let (skipped, right) = page("/I true", images, knockout, None);
+                assert_eq!(skipped, [255; 3], "{what}, {left}: cleared, then past the budget");
+                assert!(right[0] == right[1] && right[1] == right[2], "{what}, {left}: {right:?}");
+                assert!(right[0] > 0 && right[0] < 255, "{what}, {left}: {right:?}");
+                assert_eq!(page("/I true", images, knockout, Some(0)), (RED, right), "{what}, {left}");
+            }
+        }
+    }
+
     /// The draw takes the pixels of the clear, so no buffer is left to refuse between them. Past the
     /// limit for kept pixels the image is prepared again.
     #[test]

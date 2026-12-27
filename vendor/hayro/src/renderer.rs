@@ -1244,9 +1244,20 @@ struct ErasedImages {
     count: usize,
     /// The number of the first drawing that the draw has not come to.
     next: usize,
-    /// `next` at the start of a nested knockout group drawn in blend-mode passes, by the length of
-    /// `Renderer::knockout` in it. Every pass meets the images of the group again.
-    pass_starts: HashMap<usize, usize>,
+    /// `count` and `nested_count` at the end of each form and Type 3 glyph in which the pass met an
+    /// image, form or Type 3 glyph, by its number in the pass. The others are not kept: content can
+    /// name any number of forms that the page's budget refuses.
+    nested_ends: HashMap<usize, (usize, usize)>,
+    /// How many forms and Type 3 glyphs the pass came to.
+    nested_count: usize,
+    /// The number of the first form or Type 3 glyph that the draw has not come to.
+    next_nested: usize,
+    /// The numbers of the forms and Type 3 glyphs that are being drawn, innermost last, and `count`
+    /// at their start.
+    open_nested: Vec<(usize, usize)>,
+    /// `next` and `next_nested` at the start of a nested knockout group drawn in blend-mode passes,
+    /// by the length of `Renderer::knockout` in it. Every pass meets the images of the group again.
+    pass_starts: HashMap<usize, (usize, usize)>,
     /// The size of the pixels kept for this group.
     kept_bytes: usize,
 }
@@ -1258,8 +1269,35 @@ impl ErasedImages {
             drawings: HashMap::new(),
             count: 0,
             next: 0,
+            nested_ends: HashMap::new(),
+            nested_count: 0,
+            next_nested: 0,
+            open_nested: Vec::new(),
             pass_starts: HashMap::new(),
             kept_bytes: 0,
+        }
+    }
+
+    /// A form or a Type 3 glyph begins, in the pass (`recording`) or in the draw.
+    fn begin_nested(&mut self, recording: bool) {
+        let next = if recording { &mut self.nested_count } else { &mut self.next_nested };
+        self.open_nested.push((*next, self.count));
+        *next += 1;
+    }
+
+    /// The innermost form or Type 3 glyph ended. The draw goes on behind the images the pass met in
+    /// it: the page's budget for nested content can run out between the two, and the draw then
+    /// doesn't come to them.
+    fn end_nested(&mut self, recording: bool) {
+        let Some((number, count)) = self.open_nested.pop() else {
+            return;
+        };
+        if recording {
+            if (count, number + 1) != (self.count, self.nested_count) {
+                self.nested_ends.insert(number, (self.count, self.nested_count));
+            }
+        } else if let Some(end) = self.nested_ends.get(&number) {
+            (self.next, self.next_nested) = *end;
         }
     }
 
@@ -1281,9 +1319,9 @@ impl ErasedImages {
     /// first one.
     fn start_pass(&mut self, depth: usize, mode: BlendMode) {
         if mode == BlendMode::Normal {
-            self.pass_starts.insert(depth, self.next);
+            self.pass_starts.insert(depth, (self.next, self.next_nested));
         } else if let Some(start) = self.pass_starts.get(&depth) {
-            self.next = *start;
+            (self.next, self.next_nested) = *start;
         }
     }
 }
@@ -1830,6 +1868,23 @@ impl Renderer {
         }
     }
 
+    /// Craft patch (skipped images): calls `f` for the images of each group that a form or a Type 3
+    /// glyph drawn now belongs to, and whether they are being recorded. These are the entries that
+    /// `prepare_drawn_raster` and `record_erased_image` use.
+    fn for_nested_images(&mut self, f: impl Fn(&mut ErasedImages, bool)) {
+        let finished = self.erased_images.len().saturating_sub(usize::from(self.erasing));
+        let (drawn, running) = self.erased_images.split_at_mut(finished);
+        if let Some(erased) = drawn.last_mut() {
+            f(erased, false);
+        }
+        if let Some(erased) = running.last_mut() {
+            f(erased, true);
+        }
+        if let Some(passes) = &mut self.pass_images {
+            f(&mut passes.images, passes.left.is_none());
+        }
+    }
+
     /// Craft patch (skipped images): the pass of blend mode `mode` over the innermost group starts.
     fn start_image_pass(&mut self, mode: BlendMode) {
         let depth = self.knockout.len();
@@ -1838,6 +1893,7 @@ impl Renderer {
         } else if let Some(passes) = &mut self.pass_images {
             if passes.images.depth == depth {
                 passes.images.next = 0;
+                passes.images.next_nested = 0;
             }
         } else if mode == BlendMode::Normal {
             self.pass_images = Some(PassImages { images: ErasedImages::new(depth), left: None });
@@ -3187,6 +3243,14 @@ impl<'a> Device<'a> for Renderer {
         self.ctx.set_blend_mode(knockout_blend_mode());
     }
 
+    fn begin_nested_content(&mut self) {
+        self.for_nested_images(ErasedImages::begin_nested);
+    }
+
+    fn end_nested_content(&mut self) {
+        self.for_nested_images(ErasedImages::end_nested);
+    }
+
     fn begin_knockout_pass(&mut self, mode: BlendMode) {
         if self.in_knockout() && !self.erasing {
             self.start_image_pass(mode);
@@ -3359,6 +3423,11 @@ impl<'a> Device<'a> for Renderer {
         paint: &Paint<'a>,
         draw_mode: &GlyphDrawMode,
     ) {
+        // Craft patch (skipped images): the page's budget can refuse a Type 3 glyph, as it can a form.
+        let nested = matches!(glyph, Glyph::Type3(_));
+        if nested {
+            self.begin_nested_content();
+        }
         match draw_mode {
             GlyphDrawMode::Fill => {
                 Self::fill_glyph(self, glyph, transform, glyph_transform, paint);
@@ -3369,6 +3438,9 @@ impl<'a> Device<'a> for Renderer {
             GlyphDrawMode::Invisible | GlyphDrawMode::Clip => {
                 // PdfCraft patch: neither mode paints; clipping was installed by the interpreter.
             }
+        }
+        if nested {
+            self.end_nested_content();
         }
     }
 
