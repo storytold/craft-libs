@@ -121,6 +121,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+      # The same property test cases on every run (docs/development.md, "Property tests").
+      PROPTEST_RNG_SEED: "1592629887"
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@v2.24.0

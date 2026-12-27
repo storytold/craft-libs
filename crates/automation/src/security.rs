@@ -519,6 +519,11 @@ impl ConnectionLimiter {
         Self { live: std::sync::Arc::new(AtomicUsize::new(0)), max }
     }
 
+    /// Whether every permit is taken now.
+    pub(crate) fn is_full(&self) -> bool {
+        self.live.load(Ordering::Acquire) >= self.max
+    }
+
     /// A permit, or `None` at the limit.
     pub fn try_acquire(&self) -> Option<ConnectionPermit> {
         let mut current = self.live.load(Ordering::Acquire);

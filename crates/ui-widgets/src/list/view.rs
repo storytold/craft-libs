@@ -530,8 +530,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {
-        let field = crate::text::rename_field(draft, name);
-        let field = if self.items.rename_selects_name { field.select_name_on_focus() } else { field };
+        let field = crate::text::collection_rename_field(draft, name, &self.items);
         Some(field.show_at(ui, label))
     }
 }
@@ -643,6 +642,10 @@ impl<K> DisplayOrder<K> for Filtered<'_, K> {
 }
 
 impl<K> ItemSource<K> for Filtered<'_, K> {
+    fn given_at(&self, at: usize) -> Option<usize> {
+        Some(self.at[at])
+    }
+
     fn size_hint(&self, at: usize) -> SizeHint {
         self.source.size_hint(self.at[at])
     }

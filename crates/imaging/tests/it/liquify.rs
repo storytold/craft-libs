@@ -10,7 +10,7 @@ use craft_imaging::ui::liquify::{
     BackdropLayering, BackdropMode, LayeredImage, LiquifyBrush, LiquifyEvent, LiquifyMesh, LiquifyOpen, LiquifyPanel, LiquifySettings, LiquifySource,
     LiquifyTool, LiquifyWorkspace, MeshSize, StrokeEvent, StrokeRecorder,
 };
-use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource};
+use craft_ui::canvas::{PixelRect, RasterSource};
 use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, HostedWorkspace, StackDialog as _};
 use craft_ui::primitives::Revision;
@@ -19,6 +19,8 @@ use craft_ui::runtime::memory::{SaveKey, saved_value};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Color32, ColorImage, Event, Key, Modifiers, Pos2, Vec2};
+
+use super::momentary_zoom::{self, has_marquee};
 
 /// The document's size in pixels.
 const DOCUMENT: [u32; 2] = [800, 600];
@@ -301,32 +303,40 @@ fn a_refused_list_that_ends_a_resize_puts_back_the_brush_from_before_it() {
 
 #[trial]
 fn a_refused_list_that_ends_a_zoom_drag_removes_its_marquee() {
-    let mut navigation = NavigationOptions::default();
-    navigation.animated_zoom = false;
-    navigation.scrubby_zoom = false;
-    let (mut fixture, app) = open_workspace(LiquifyWorkspace::new(LiquifyOpen::new(DOCUMENT, "Photo").navigation(navigation)));
+    let open = LiquifyOpen::new(DOCUMENT, "Photo").navigation(momentary_zoom::navigation());
+    let (mut fixture, app) = open_workspace(LiquifyWorkspace::new(open));
     assert_eq!(set_list(&fixture, &app, &[("tool", serde_json::json!("zoom"))]), Ok(()));
     fixture.settle();
 
     let at = canvas_point(&fixture, by(-40.0, -25.0));
     let to = at + by(80.0, 50.0);
     let rect = egui::Rect::from_two_pos(at, to);
-    let has_marquee = |shapes: Vec<egui::Shape>| {
-        shapes.iter().any(|shape| {
-            let egui::Shape::Mesh(mesh) = shape else { return false };
-            let bounds = mesh.calc_bounds();
-            rect.expand(2.0).contains_rect(bounds) && bounds.contains_rect(rect.shrink(2.0))
-        })
-    };
     fixture.frame(vec![pointer::moved(at)]);
     fixture.frame(vec![pointer::press(at)]);
-    assert!(has_marquee(fixture.frame_shapes_with(vec![pointer::moved(to)])), "the drag draws a zoom marquee");
+    assert!(has_marquee(&fixture.frame_shapes_with(vec![pointer::moved(to)]), rect), "the drag draws a zoom marquee");
 
     let list = [("tool", serde_json::json!("hand")), ("noSuchField", serde_json::json!(1))];
     assert!(set_list(&fixture, &app, &list).is_err());
     assert_eq!(app.borrow().hosted().workspace().settings().tool, LiquifyTool::Zoom);
-    assert!(!has_marquee(fixture.frame_shapes()), "the ended drag no longer draws a marquee");
+    assert!(!has_marquee(&fixture.frame_shapes(), rect), "the ended drag no longer draws a marquee");
     fixture.frame(vec![pointer::release(to)]);
+}
+
+/// A tool set while Cmd+Space drags a zoom rectangle ends that drag too, though the canvas keeps the momentary Zoom.
+#[trial]
+fn a_tool_set_during_a_momentary_zoom_drag_removes_its_marquee() {
+    let open = LiquifyOpen::new(DOCUMENT, "Photo").navigation(momentary_zoom::navigation());
+    let (mut fixture, app) = open_workspace(LiquifyWorkspace::new(open));
+    assert_eq!(set_list(&fixture, &app, &[("tool", serde_json::json!("hand"))]), Ok(()));
+    fixture.settle();
+    // A click focuses the canvas, and the Hand records nothing for it.
+    let at = canvas_point(&fixture, by(-40.0, -25.0));
+    fixture.click_at(at).settle();
+
+    let rect = momentary_zoom::drag(&mut fixture, at);
+    assert_eq!(set_list(&fixture, &app, &[("tool", serde_json::json!("zoom"))]), Ok(()));
+    assert_eq!(app.borrow().hosted().workspace().settings().tool, LiquifyTool::Zoom);
+    assert!(!has_marquee(&fixture.frame_shapes(), rect), "the ended drag draws no marquee while its key is held");
 }
 
 // A press, two drags and a release report Begin, Update, Update, Commit; each Update carries only its new point and

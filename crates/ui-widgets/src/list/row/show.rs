@@ -748,7 +748,9 @@ impl Component for ListRow<'_> {
         {
             let draw = ui.draw();
             if let Some(slot) = placed.marker {
-                draw_clip_arrow(&draw, slot, rtl, ink);
+                // `leading_first` puts the thumbnail or icon before the mark, so its arm turns round to reach it.
+                let leading_before = self.leading_first && (placed.first.is_some() || placed.icon.is_some());
+                draw_clip_arrow(&draw, slot, rtl != leading_before, ink);
             }
             if let (Some(slot), Some(on)) = (placed.check, self.check) {
                 let square = Rect::from_center_size(slot.center(), Vec2::splat(sizes.icon));
