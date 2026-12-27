@@ -52,14 +52,16 @@ only come from the gate named here.
 | Version `0x100`, four Bayer planes, encoding 0, wavelet levels 0 (lossless) or 3 (C-RAW, horizontal tiles) | Supported | `supports()` in `vendor/crx.rs` | none |
 | Version `0x200`: single-tile 14-bit three-level C-RAW with adaptive quantization, QP map of any height (an odd height leaves the last QP row without a partner and it is used on its own), QP values 131–175 (169–175: EOS R6 Mark II) | Supported | `supports()`, `qp_map()` | none |
 | Extracted single-frame encoding 3, version `0x200`, unextended descriptor, one 14-bit RGGB tile and three wavelet levels | Supported | `decode()`, `supports()` | none |
-| Encoding 3 track with multiple samples | Rejected | `decode()` | `Canon CR3 encoding 3 requires a single raw sample` |
+| Encoding 3 track with multiple samples or ambiguous sample tables | Rejected | `decode()` | `Canon CR3 encoding 3 requires a single raw sample` |
 | Encoding 3 with an extended descriptor | Rejected | `decode()` | `Canon CRX extended encoding 3 descriptor` |
+| Encoding 3 with version `0x100`, a non-RGGB pattern or nonzero tile flags | Rejected | `supports()` | `Canon CRX encoding 3 requires version 0x200 and a single RGGB tile` |
 | Version other than `0x100`/`0x200`, or wavelet levels other than 0 and 3 | Rejected | `supports()` | `Canon CRX version {version:#x}, encoding {encoding}, {planes} planes, {levels} wavelet levels` |
 | Bit depth outside 8–16 (the `CMP1` parser only accepts 1–16, so 1–7 is what can arrive) | Rejected | `supports()` | `Canon CRX {bits}-bit samples` |
 | C-RAW with vertical tiles (tile height below the image height, three levels) | Rejected | `supports()` | `Canon CRX C-RAW with vertical tiles` |
 | Version `0x200` that is not a single-tile 14-bit C-RAW | Rejected | `supports()` | `Canon CRX version 0x200 requires a single-tile 14-bit Bayer C-RAW image` |
 | Extended `CMP1` header with a median bit depth for encoding 0 | Rejected | `supports()` | `Canon CRX extended median-bit-depth header` |
-| Rounded-plane coding or unexpected plane flags | Rejected | `validate_planes()` | `Canon CRX plane coding flags` |
+| Rounded-plane coding or unexpected low-frequency prediction | Rejected | `validate_planes()` | `Canon CRX plane coding flags` |
+| Encoding 3 with any of the low 25 plane flag bits set | Rejected | `layout()` | `Canon CRX plane coding flags` |
 | Partial-subband coding | Rejected | `validate_planes()` | `Canon CRX partial subband coding` |
 | Encoding 0 with adaptive quantization gain on a low-frequency band (bands 0–3) | Rejected | `validate_planes()` | `Canon CRX adaptive quantization subband parameters` |
 | Uniform quantization value outside 4–44 | Rejected | `quant_step()`, called from `validate_planes()` | `Canon CRX quantization value {value}` |

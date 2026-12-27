@@ -736,8 +736,7 @@ mod tests {
         (box_bytes(b"CRAW", &entry), sample)
     }
 
-    #[test]
-    fn extracted_burst_frame_reconstructs_sensor_colors() {
+    fn burst_frame() -> (Vec<u8>, Vec<u8>) {
         // Synthetic 16x16 frame with constant transformed components: Y=-2, Cb=5,
         // green difference=3 after quantization, Cr=-3. No captured bytes are used.
         let mut entropy = vec![0, 0, 1, 0x2c, 0x94, 0, 0, 0];
@@ -776,30 +775,91 @@ mod tests {
         }
         coding[24..27].copy_from_slice(&[14, 0x40, 0x33]);
         sample.extend(entropy);
+        (coding, sample)
+    }
+
+    fn burst_file(coding: &[u8], sample: &[u8], count: u32) -> Vec<u8> {
         let mut entry = vec![0u8; 82];
         entry[24..28].copy_from_slice(&[0, 16, 0, 16]);
-        entry.extend(box_bytes(b"CMP1", &coding));
+        entry.extend(box_bytes(b"CMP1", coding));
+        raw_file_with_samples(&box_bytes(b"CRAW", &entry), sample, count)
+    }
 
-        let file = |count: u32| {
-            let sizes = [0, sample.len() as u32, count].into_iter().flat_map(u32::to_be_bytes).collect::<Vec<_>>();
-            let track = track_with_table(&box_bytes(b"CRAW", &entry), 4096, sample.len() as u32, b"stsz", &sizes);
-            let mut bytes = box_bytes(b"ftyp", b"crx \0\0\0\x01crx isom");
-            bytes.extend(box_bytes(b"moov", &track));
-            bytes.resize(4096, 0);
-            bytes.extend(&sample);
-            bytes
-        };
-        let bytes = file(1);
+    fn raw_file_with_samples(entry: &[u8], sample: &[u8], count: u32) -> Vec<u8> {
+        let mut track = track(entry, 4096, sample.len() as u32);
+        let stsc = track.windows(4).position(|tag| tag == b"stsc").unwrap();
+        let stsz = track.windows(4).position(|tag| tag == b"stsz").unwrap();
+        track[stsc + 16..stsc + 20].copy_from_slice(&count.to_be_bytes());
+        track[stsz + 12..stsz + 16].copy_from_slice(&count.to_be_bytes());
+        let mut bytes = box_bytes(b"ftyp", b"crx \0\0\0\x01crx isom");
+        bytes.extend(box_bytes(b"moov", &track));
+        bytes.resize(4096, 0);
+        bytes.extend(sample.repeat(count as usize));
+        bytes
+    }
+
+    fn assert_burst_rejected(bytes: &[u8], reason: &str) {
+        for mode in [Mode::Header, Mode::Full] {
+            assert_eq!(decode(bytes, mode, &Limits::default()).unwrap_err(), RawError::Unsupported(reason.into()));
+        }
+    }
+
+    #[test]
+    fn extracted_burst_frame_reconstructs_sensor_colors() {
+        let (coding, sample) = burst_frame();
+        let bytes = burst_file(&coding, &sample, 1);
         let limits = Limits::default();
         let info = decode(&bytes, Mode::Header, &limits).unwrap();
         assert_eq!((info.width, info.height, info.bits), (16, 16, 14));
         let image = decode(&bytes, Mode::Full, &limits).unwrap();
         let expected = [[8186, 8193].repeat(8), [8190, 8199].repeat(8)].concat().repeat(8);
         assert_eq!(image.data, RawData::U16(expected));
+    }
 
-        let roll = file(2);
-        for mode in [Mode::Header, Mode::Full] {
-            assert_eq!(decode(&roll, mode, &limits).unwrap_err(), RawError::Unsupported("Canon CR3 encoding 3 requires a single raw sample".into()));
+    #[test]
+    fn encoding_three_requires_one_unambiguous_sample() {
+        let (coding, sample) = burst_frame();
+        let reason = "Canon CR3 encoding 3 requires a single raw sample";
+        assert_burst_rejected(&burst_file(&coding, &sample, 2), reason);
+        let mut ambiguous = burst_file(&coding, &sample, 1);
+        let sizes = ambiguous.windows(4).position(|tag| tag == b"stsz").unwrap();
+        ambiguous[sizes + 4] = 1;
+        assert_burst_rejected(&ambiguous, reason);
+    }
+
+    #[test]
+    fn encoding_zero_still_decodes_the_first_sample_of_a_multi_sample_track() {
+        let (entry, sample) = flat_raw_track(1);
+        let mut file = raw_file_with_samples(&entry, &sample, 2);
+        file[4096 + sample.len()..].fill(0);
+        let image = decode(&file, Mode::Full, &Limits::default()).unwrap();
+        assert_eq!(image.data, RawData::U16(vec![8193; 16]));
+    }
+
+    #[test]
+    fn encoding_three_rejects_unsupported_descriptors() {
+        let (coding, sample) = burst_frame();
+        let mut extended = coding.clone();
+        extended.resize(84, 0);
+        extended[32] = 0x80;
+        extended[52..56].copy_from_slice(&32u32.to_be_bytes());
+        assert_burst_rejected(&burst_file(&extended, &sample, 1), "Canon CRX extended encoding 3 descriptor");
+
+        for (field, value) in [(25, 0x41), (4, 1), (27, 0x80)] {
+            let mut variant = coding.clone();
+            variant[field] = value;
+            assert_burst_rejected(&burst_file(&variant, &sample, 1), "Canon CRX encoding 3 requires version 0x200 and a single RGGB tile");
+        }
+    }
+
+    #[test]
+    fn encoding_three_checks_plane_flags() {
+        let (coding, sample) = burst_frame();
+        let plane_two = sample.windows(4).enumerate().filter(|(_, marker)| *marker == [0xff, 0x12, 0, 8]).nth(2).unwrap().0;
+        for flag in [0x0800_0000u32, 1] {
+            let mut variant = sample.clone();
+            variant[plane_two + 8..plane_two + 12].copy_from_slice(&(0x2000_0000 | flag).to_be_bytes());
+            assert_burst_rejected(&burst_file(&coding, &variant, 1), "Canon CRX plane coding flags");
         }
     }
 
