@@ -93,6 +93,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   dropped the rest of a long one, so the drawing lost part of the path and got a stray line to a coordinate cut short. The
   output of a path that fits one instruction is unchanged.
 
+### craft-pdf: a PDF with many parts takes less memory to write
+
+- `write::Writer::finish` frees each part of the document, such as an image or a page, once it has been copied to the
+  output. Before, all parts stayed in memory until the file was finished, and a placed PDF stayed there twice. The order
+  and the numbering of the parts in the file stay the same.
+
 ### craft-font-catalog: a font whose read failed is read again by the next scan
 
 - A font file that opens but that the system then fails to read, as a network drive can for a moment, is read again by
