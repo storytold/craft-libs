@@ -36,13 +36,17 @@ pub struct Hit {
     pub v: f32,
 }
 
-/// A ray hit with its parameter `t` and the weights of vertices 1 and 2 in double precision.
+/// A ray hit with its parameter `t` and the weights of vertices 1 and 2 (`u` and `v`) and of
+/// vertex 0 (`w`) in double precision. Each is 0 when the ray's line meets the line through
+/// the other two vertices, where `1 - u - v` can be off by rounding. A small weight keeps its
+/// precision, so the three can sum to a little less or more than 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WideHit {
     pub tri: u32,
     pub t: f64,
     pub u: f64,
     pub v: f64,
+    pub w: f64,
 }
 
 impl WideHit {
@@ -52,7 +56,9 @@ impl WideHit {
     }
 
     fn narrow(self) -> Hit {
-        Hit { tri: self.tri, t: self.t as f32, u: self.u as f32, v: self.v as f32 }
+        // The weights of vertices 1 and 2 can sum to just over 1.
+        let u = self.u.clamp(0.0, 1.0);
+        Hit { tri: self.tri, t: self.t as f32, u: u as f32, v: self.v.clamp(0.0, 1.0 - u) as f32 }
     }
 }
 
@@ -408,12 +414,13 @@ impl Bvh {
     /// when its rounding error bound is below 2^-26 of its size, and otherwise summed exactly from
     /// its products of `f32` coordinates. The ray parameter is that numerator over the sum of the
     /// edge functions, and the barycentrics are the edge functions over their sum.
-    fn hit_tri(t: &[Vec3; 3], o: Vec3, d: Vec3) -> Option<(f64, f64, f64)> {
+    /// Gives the ray parameter and the weights of vertices 1, 2 and 0.
+    fn hit_tri(t: &[Vec3; 3], o: Vec3, d: Vec3) -> Option<(f64, [f64; 3])> {
         let [a, b, c] = t.map(|p| p.as_dvec3());
         let (o, d) = (o.as_dvec3(), d.as_dvec3());
         let [pa, pb, pc] = [a, b, c].map(|p| p - o);
         // With m the largest coordinate of a corner less the origin, an edge function's sum of
-        // absolute products is at most 2·m²·|d|₁, and the numerator's at most 6·m³.
+        // absolute products is at most 2·m²·|d|₁.
         let m = pa.abs().max(pb.abs()).max(pc.abs()).max_element();
         let edge_permanent = 2.0 * m * m * d.abs().element_sum();
         let edge = |p: DVec3, q: DVec3, p0: DVec3, p1: DVec3| {
@@ -435,10 +442,7 @@ impl Bvh {
         if total == 0.0 || !total.is_finite() {
             return None;
         }
-        let u = (wb / total).clamp(0.0, 1.0);
-        let v = (wc / total).clamp(0.0, 1.0 - u);
-        let volume = certain(pa.dot(pb.cross(pc)), 6.0 * m * m * m).unwrap_or_else(|| exact_sum(&volume_terms(a, b, c, o)));
-        Some((volume / total, u, v))
+        Some((volume([a, b, c], o) / total, [wb / total, wc / total, wa / total]))
     }
 
     fn traverse(&self, o: Vec3, d: Vec3, tmax: f32, any: bool, accept: &dyn Fn(&WideHit) -> bool, visit: &dyn Fn(u32) -> bool) -> Option<WideHit> {
@@ -464,11 +468,11 @@ impl Bvh {
                 let (f, c) = (n.first as usize, n.count as usize);
                 for i in f..(f + c).min(self.tris.len()) {
                     let (Some(tri), Some(&orig)) = (self.tris.get(i), self.order.get(i)) else { continue };
-                    if let Some((t, u, v)) = Self::hit_tri(tri, o, d)
+                    if let Some((t, [u, v, w])) = Self::hit_tri(tri, o, d)
                         && t < tmax_wide
                         && t > 0.0
                         && t.is_finite()
-                        && let hit = (WideHit { tri: orig, t, u, v })
+                        && let hit = (WideHit { tri: orig, t, u, v, w })
                         && accept(&hit)
                     {
                         tmax_wide = t;
@@ -793,6 +797,22 @@ fn certain(value: f64, permanent: f64) -> Option<f64> {
     // 8 ε × 2^26.
     const BOUND: f64 = 8.0 * f64::EPSILON * 67_108_864.0;
     (value.abs() > BOUND * permanent).then_some(value)
+}
+
+/// The triple product `(a - p) · ((b - p) × (c - p))` of a triangle `[a, b, c]` and a point: six
+/// times the signed volume of the tetrahedron they span. Its sign tells on which side of the
+/// triangle's plane the point lies, and it is 0 when the plane holds the point. The sign is exact
+/// for finite coordinates, and the size is within a factor of 1 ± 2^-26.
+pub fn signed_volume(triangle: [Vec3; 3], p: Vec3) -> f64 {
+    volume(triangle.map(|v| v.as_dvec3()), p.as_dvec3())
+}
+
+/// [`signed_volume`] for coordinates that are `f32` values.
+fn volume([a, b, c]: [DVec3; 3], o: DVec3) -> f64 {
+    let (pa, pb, pc) = (a - o, b - o, c - o);
+    // With m the largest coordinate of a difference, the sum of absolute products is at most 6·m³.
+    let m = pa.abs().max(pb.abs()).max(pc.abs()).max_element();
+    certain(pa.dot(pb.cross(pc)), 6.0 * m * m * m).unwrap_or_else(|| exact_sum(&volume_terms(a, b, c, o)))
 }
 
 /// The exact sum of `terms`, rounded to one double with its exact sign.
@@ -1948,7 +1968,7 @@ mod tests {
             let fast = bvh.closest(o, d, 1e9).map(|h| h.t);
             let mut slow: Option<f32> = None;
             for triangle in &triangles {
-                if let Some((tt, _, _)) = Bvh::hit_tri(triangle, o, d)
+                if let Some((tt, _)) = Bvh::hit_tri(triangle, o, d)
                     && let tt = tt as f32
                     && tt > 0.0
                     && tt.is_finite()
@@ -2250,6 +2270,24 @@ mod tests {
             assert_eq!(weight * 3.0, 1.0);
             assert_ne!(weight, f64::from(narrow));
             assert_eq!(weight as f32, narrow);
+        }
+    }
+
+    #[test]
+    fn a_signed_volume_is_zero_only_on_the_plane() {
+        // The plane z = x + y / 2 with corners that are far apart.
+        let far = 2.0_f32.powi(30);
+        let mut corners = [Vec3::new(-1.0, -1.0, -1.5), Vec3::new(far, 0.0, far), Vec3::new(-1.0, 1.0, -0.5)];
+        for _ in 0..3 {
+            corners.rotate_left(1);
+            for point in [Vec3::ZERO, Vec3::new(1.0, 0.5, 1.25), Vec3::new(-far, far, -far / 2.0)] {
+                assert_eq!(signed_volume(corners, point), 0.0, "{corners:?} {point:?}");
+            }
+            // The smallest steps off the plane at the origin.
+            let step = f32::from_bits(1);
+            let (above, below) = (signed_volume(corners, Vec3::Z * step), signed_volume(corners, Vec3::NEG_Z * step));
+            assert!(above * below < 0.0, "{corners:?}: {above} {below}");
+            assert_eq!(above.signum(), signed_volume(corners, Vec3::Z).signum());
         }
     }
 

@@ -15,7 +15,7 @@ use std::f64::consts::TAU;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use craft_mesh_ops::glam::{DVec3, Vec3};
-use craft_mesh_ops::{Bvh, MAX_BVH_TRIANGLES, WideHit};
+use craft_mesh_ops::{Bvh, MAX_BVH_TRIANGLES, WideHit, signed_volume};
 
 use crate::raster::{Target, bad_pixel, camera_depth, clip_positions, fragment};
 use crate::scene::{EnvInfo, Light, Material, Scene, sum_of_products, validate, validate_passes};
@@ -85,7 +85,7 @@ const NEAR_EDGE: f64 = 1e-6;
 /// coordinates there: more than the rounding of its start to `f32`.
 const PAST: f64 = 8.0 * f32::EPSILON as f64;
 
-/// Relative tolerance for testing a point against a triangle's plane.
+/// Relative tolerance for testing a hit against a triangle's plane.
 const ON_FLOOR: f64 = 1.0 / (1u64 << 48) as f64;
 
 /// Render the scene at its raster size with rays.
@@ -349,11 +349,21 @@ fn hit_point([a, b, c]: [DVec3; 3], hit: &WideHit) -> DVec3 {
     a + (b - a) * hit.u + (c - a) * hit.v
 }
 
-/// Whether the triangle's plane contains the point within rounding error.
-fn on_plane([a, b, c]: [DVec3; 3], point: DVec3) -> bool {
-    let normal = (b - a).cross(c - a);
-    let size = point.abs().max(a.abs()).max(b.abs()).max(c.abs());
-    normal.dot(point - a).abs() <= ON_FLOOR * normal.abs().dot(size)
+/// Whether the triangle's plane contains a hit on the floor triangle within rounding error. The
+/// corners are `f32` values.
+///
+/// The hit's signed distance from the plane is the weighted sum of the floor corners' distances.
+/// Those are exactly 0 for a floor in the plane, and a corner far from the hit has a small weight,
+/// so the tolerance does not grow with the size of either triangle.
+fn on_plane(triangle: [DVec3; 3], floor: [DVec3; 3], hit: &WideHit) -> bool {
+    let triangle = triangle.map(|p| p.as_vec3());
+    let (mut sum, mut size) = (0.0f64, 0.0f64);
+    for (corner, weight) in floor.into_iter().zip([hit.w, hit.u, hit.v]) {
+        let part = weight * signed_volume(triangle, corner.as_vec3());
+        sum += part;
+        size += part.abs();
+    }
+    sum.abs() <= ON_FLOOR * size
 }
 
 /// Fails when a scene has more triangles than the tree holds and can number.
@@ -499,9 +509,8 @@ impl<'a> Tracer<'a> {
         };
         let mut open = true;
         let reach = floor.map_or(f64::from(ray.reach), |hit| hit.t);
-        let floor_point = floor.map(|hit| hit_point(self.corners(hit.tri), &hit));
         passed.clear();
-        while open && let Some(hit) = self.next_hit(ray, reach, opaque..triangles, meter, passed, floor_point)? {
+        while open && let Some(hit) = self.next_hit(ray, reach, opaque..triangles, meter, passed, floor.as_ref())? {
             pass(passed, &hit)?;
             if let Some(c) = self.shade(&self.surface(&hit, ray), sample, meter) {
                 open = blend(c);
@@ -527,7 +536,7 @@ impl<'a> Tracer<'a> {
         range: std::ops::Range<u32>,
         meter: &Meter<'_>,
         passed: &mut Vec<Passed>,
-        floor_point: Option<DVec3>,
+        floor: Option<&WideHit>,
     ) -> Result<Option<WideHit>, RenderError> {
         let last = passed.last().map_or(f64::NEG_INFINITY, |p| p.t);
         let accept = |hit: &WideHit| {
@@ -539,7 +548,10 @@ impl<'a> Tracer<'a> {
                     return false;
                 }
             }
-            t >= last && self.in_view(hit) && self.covers(hit, ray) && floor_point.is_none_or(|point| !on_plane(self.corners(hit.tri), point))
+            t >= last
+                && self.in_view(hit)
+                && self.covers(hit, ray)
+                && floor.is_none_or(|floor| !on_plane(self.corners(hit.tri), self.corners(floor.tri), floor))
         };
         let hit = self.closest_hit(ray, reach, range, meter, &accept);
         if let Some(hit) = hit {
@@ -589,8 +601,7 @@ impl<'a> Tracer<'a> {
     /// coordinates are the rasterizer's, so a surface on a plane counts for both or for neither.
     fn in_view(&self, hit: &WideHit) -> bool {
         let clip = self.clip(hit.tri);
-        let (u, v) = (hit.u, hit.v);
-        let at = |f: &dyn Fn(&[f64; 4]) -> f64| (1.0 - u - v) * f(&clip[0]) + u * f(&clip[1]) + v * f(&clip[2]);
+        let at = |f: &dyn Fn(&[f64; 4]) -> f64| hit.w * f(&clip[0]) + hit.u * f(&clip[1]) + hit.v * f(&clip[2]);
         at(&|c| c[3]) > 0.0 && at(&|c| c[2]) >= 0.0 && at(&|c| c[3] - c[2]) >= 0.0
     }
 
@@ -606,7 +617,7 @@ impl<'a> Tracer<'a> {
     /// triangle for which the edge is a top or left edge, as a pixel center does in the rasterizer,
     /// so one of the two triangles at a shared edge holds it, and one of those around a corner.
     fn covers(&self, hit: &WideHit, ray: &Ray) -> bool {
-        let weights = [1.0 - hit.u - hit.v, hit.u, hit.v];
+        let weights = [hit.w, hit.u, hit.v];
         if weights.iter().all(|&w| w > NEAR_EDGE) {
             return true;
         }
@@ -658,7 +669,7 @@ impl<'a> Tracer<'a> {
             let v = [0, 1, 2].map(|k| &s.vertices[s.indices[hit.tri as usize * 3 + k] as usize]);
             let m = v[0].material as usize;
             // In f64, where the sum of large coordinates stays finite.
-            let w = [1.0 - hit.u - hit.v, hit.u, hit.v];
+            let w = [hit.w, hit.u, hit.v];
             let uv = |i: usize| (0..3).map(|k| w[k] * f64::from(v[k].uv[i])).sum::<f64>().clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32;
             self.casts[m] && blocks_light(s, &s.materials[m], || [uv(0), uv(1)])
         };
@@ -799,6 +810,30 @@ mod tests {
             check_bvh_triangle_count(MAX_BVH_TRIANGLES + 1),
             Err(RenderError::TooManyTriangles { count, limit }) if count > limit && limit == MAX_BVH_TRIANGLES as u64
         ));
+    }
+
+    #[test]
+    fn a_hit_on_an_edge_that_a_plane_holds_is_on_that_plane() {
+        // The ray meets the edge from vertex 1 to vertex 2, and the plane z = x holds that edge.
+        let floor = [Vec3::new(0.1, 0.0, 0.0), Vec3::new(0.0, -0.1, 0.0), Vec3::new(0.0, 0.6, 0.0)];
+        let plane = [DVec3::new(-1.0, -1.0, -1.0), DVec3::new(1.0, -1.0, 1.0), DVec3::new(0.0, 2.0, 0.0)];
+        let bvh = Bvh::try_from_triangles([(0, floor)]).unwrap();
+        let hit = bvh.closest_where(Vec3::new(0.0, 0.0, -3.7), Vec3::Z, 10.0, &|_| true, &|_| true).unwrap();
+        assert_ne!(1.0 - hit.u - hit.v, 0.0);
+        assert_eq!(hit.w, 0.0);
+        assert!(on_plane(plane, floor.map(|p| p.as_dvec3()), &hit));
+    }
+
+    #[test]
+    fn a_small_weight_of_a_far_corner_moves_a_hit_off_a_plane() {
+        // The edge from vertex 1 to vertex 2 rises from depth 1 to about depth 2 at x = 1.
+        let far = (1u64 << 60) as f32;
+        let floor = [Vec3::new(0.0, 1.0, 1.0), Vec3::Z, Vec3::new(far, 0.0, far)];
+        let plane = [DVec3::new(-4.0, -4.0, 1.0), DVec3::new(8.0, -4.0, 1.0), DVec3::new(-4.0, 8.0, 1.0)];
+        let bvh = Bvh::try_from_triangles([(0, floor)]).unwrap();
+        let hit = bvh.closest_where(Vec3::X, Vec3::Z, 10.0, &|_| true, &|_| true).unwrap();
+        assert_eq!((hit.t, hit.u), (2.0, 1.0));
+        assert!(!on_plane(plane, floor.map(|p| p.as_dvec3()), &hit));
     }
 
     #[test]

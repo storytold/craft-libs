@@ -46,6 +46,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Bvh::try_from_triangles` builds a tree without a `Mesh` and returns `GeomError::OutOfMemory` when memory for it cannot
   be reserved. `Bvh::closest_where` and `Bvh::occluded_where` pass a `WideHit` with a double-precision ray parameter
   and barycentric weights to the caller for acceptance, and let the caller count or stop the search.
+- `signed_volume` tells on which side of a triangle's plane a point lies, with an exact sign.
 
 ### craft-cdr: opt-in reading of drop shadows
 
