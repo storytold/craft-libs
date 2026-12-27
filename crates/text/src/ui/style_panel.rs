@@ -555,8 +555,9 @@ pub struct TextStylesPanel<'a> {
     /// stay in the panel menu and the row menu.
     #[prop]
     four_button_footer: bool,
-    /// There is no document to hold styles: every command is disabled, in the footer and in the menus, whatever
-    /// selection the app still holds.
+    /// There is no document to hold styles: every command is disabled, in the footer and in the menus, and the rows the
+    /// app still lists report nothing for a click, a key, a rename or a drop on the footer, whatever selection the app
+    /// still holds.
     #[prop]
     no_document: bool,
     /// The clicks for a type target that is a whole layer: Shift-click applies the style and keeps the overrides, as a
@@ -707,11 +708,11 @@ impl<'a> TextStylesPanel<'a> {
                 let button = FooterAction::new(IconId::new(icon), text.clone()).enabled(facts.button_action(command).is_some());
                 match command {
                     TextStyleCommand::New => button.takes_drops_disabled(true).accepts_drops::<ListDrag<u64>>(move |drag| {
-                        drag.list == list_id && drag.keys.iter().any(|id| *id != 0 || base || duplicate_none)
+                        !no_document && drag.list == list_id && drag.keys.iter().any(|id| *id != 0 || base || duplicate_none)
                     }),
                     TextStyleCommand::Delete => button
                         .takes_drops_disabled(true)
-                        .accepts_drops::<ListDrag<u64>>(move |drag| drag.list == list_id && drag.keys.iter().any(|id| *id != 0)),
+                        .accepts_drops::<ListDrag<u64>>(move |drag| !no_document && drag.list == list_id && drag.keys.iter().any(|id| *id != 0)),
                     _ => button,
                 }
             });
@@ -976,11 +977,13 @@ impl<'a> TextStylesPanel<'a> {
                     }
                 }
             });
+        // The list's keys and clicks, a rename field opened before and a command taken on the last pass's facts ask no
+        // `Facts` of this pass, so without a document what they found is dropped here.
         TextStylesPanelOutput {
             response: shown.output.response,
-            action: action.get(),
-            renamed: renamed.into_inner(),
-            status: hint.get().then(|| StatusMessage::new(words.select_text.clone()).tone(Tone::Warn)),
+            action: action.get().filter(|_| !no_document),
+            renamed: renamed.into_inner().filter(|_| !no_document),
+            status: (hint.get() && !no_document).then(|| StatusMessage::new(words.select_text.clone()).tone(Tone::Warn)),
         }
     }
 }

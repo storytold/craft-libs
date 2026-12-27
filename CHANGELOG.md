@@ -3390,7 +3390,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `TextStylesPanel::four_button_footer` gives a styles panel a footer of Clear Override, Redefine, New and Delete. Clear
   Override has a circular arrow and New a square plus, and the last three name the panel's kind of style, character or
   paragraph. Style Options and Duplicate stay in the panel menu and the row menu. It is off by default.
-- `TextStylesPanel::no_document` disables every command of a styles panel, for an app with no document open.
+- `TextStylesPanel::no_document` disables every command of a styles panel, for an app with no document open. Rows it
+  still lists report no action, and the footer takes none of them.
 - `TextStylesPanel::layer_clicks` makes Shift-click on a row apply the style and keep the overrides, as a click does
   (with `highlighting` it still selects a range), and Alt-click do nothing, for a type target that is a whole layer.
   `alt_click_tip(false)` leaves Alt-click out of the rows' descriptions. Both keep the panel as it was unless an app

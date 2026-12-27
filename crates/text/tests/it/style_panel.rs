@@ -885,6 +885,11 @@ fn turning_renaming_off_closes_the_open_field_without_a_name() {
 /// A panel of `kind` with the four-button footer over style 0, "Emphasis" (current and overridden) and "Strong", whose
 /// rows can be dragged.
 fn four_button_panel(kind: TextStyleKind) -> (Fixture, Actions) {
+    four_button_panel_with(kind, false)
+}
+
+/// [`four_button_panel`] in an app with no document open when `no_document`.
+fn four_button_panel_with(kind: TextStyleKind, no_document: bool) -> (Fixture, Actions) {
     let state = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::<TextStyleAction>::new())));
     let shared = state.clone();
     let mut fixture = Fixture::new(move |ui| {
@@ -896,6 +901,7 @@ fn four_button_panel(kind: TextStyleKind) -> (Fixture, Actions) {
             .target(true)
             .highlighting(true)
             .four_button_footer(true)
+            .no_document(no_document)
             .show(ui);
         actions.extend(out.action);
     });
@@ -950,6 +956,37 @@ fn the_four_button_footer_of_a_paragraph_panel_names_the_paragraph_style() {
     let names = button_names(&fixture);
     assert_eq!(names.len(), 4, "{names:?}");
     assert!(names[1..].iter().all(|name| name.contains("paragraph style")), "{names:?}");
+}
+
+/// With `no_document` rows the app still lists report nothing: not for a click, a double click, the Delete key, a drop on
+/// a footer button or a row menu entry, each of which reports an action with a document open.
+#[trial]
+fn no_document_silences_the_rows_the_app_still_lists() {
+    for no_document in [false, true] {
+        let (mut fixture, state) = four_button_panel_with(TextStyleKind::Paragraph, no_document);
+        let check = |what: &str, fixture: &mut Fixture| {
+            fixture.idle(4);
+            let ran = std::mem::take(&mut state.borrow_mut().1);
+            assert_eq!(ran.is_empty(), no_document, "{what}: {ran:?}");
+        };
+        let row = fixture.by_label("Strong").expect("the Strong row is shown");
+        fixture.advance(1.0).click(&row);
+        check("a click", &mut fixture);
+        fixture.advance(1.0).click(&row).click(&row);
+        check("a double click", &mut fixture);
+        fixture.advance(1.0).key(Key::Delete, Modifiers::NONE);
+        check("the Delete key", &mut fixture);
+        for at in [2, 3] {
+            let name = button_names(&fixture)[at].clone();
+            let to = fixture.by_label(&name).expect("the footer button").center();
+            fixture.advance(1.0).drag_at(row.center(), to - row.center());
+            check(&name, &mut fixture);
+        }
+        for item in ["Clear Override", "Delete Style"] {
+            let ran = menu_ran(&mut fixture, &state, "Strong", item);
+            assert_eq!(ran.is_empty(), no_document, "{item}: {ran:?}");
+        }
+    }
 }
 
 /// With `no_document` every footer button is disabled, also while the app still holds the selection of a closed document.
