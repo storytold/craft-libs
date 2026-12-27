@@ -638,7 +638,7 @@ impl RawDevelopWorkspace {
 
     /// Runs a browse command: the grid view, the filmstrip's orientation and what its tiles show.
     fn run_browse(&mut self, command: RawDevelopCommands) {
-        let browse = self.browse.get_or_insert_with(RawBrowse::default);
+        let mut browse = self.browse.clone().unwrap_or_default();
         match command {
             RawDevelopCommands::GridView => browse.grid = !browse.grid,
             RawDevelopCommands::FilmstripHorizontal => browse.orientation = StripOrientation::Horizontal,
@@ -652,6 +652,19 @@ impl RawDevelopWorkspace {
             RawDevelopCommands::ShowFilenames => browse.show_names = !browse.show_names,
             RawDevelopCommands::ShowRatings => browse.show_marks = !browse.show_marks,
             _ => {}
+        }
+        self.set_browse(browse);
+    }
+
+    /// Takes the browse state `next`. Leaving Grid View selects the shown raw again that a drag left out, also when no
+    /// pass draws the preview before Grid View is back.
+    fn set_browse(&mut self, next: RawBrowse) {
+        let was_out = self.left_out();
+        self.browse = Some(next);
+        if was_out && !self.left_out() {
+            self.apart = false;
+            self.swept = false;
+            filmstrip::keep_shown(&mut self.selected, self.current, &mut self.apart);
         }
     }
 
@@ -1935,15 +1948,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     next.filter.stars = next.filter.stars.min(5);
                 }
                 next.filter_bar = next.filter_bar || next.filter.is_set();
-                // Leaving Grid View selects the shown raw again that a drag left out, also when no pass draws the preview
-                // before Grid View is back.
-                let was_out = self.left_out();
-                self.browse = Some(next);
-                if was_out && !self.left_out() {
-                    self.apart = false;
-                    self.swept = false;
-                    filmstrip::keep_shown(&mut self.selected, self.current, &mut self.apart);
-                }
+                self.set_browse(next);
                 self.save_browse(ctx);
                 Ok(())
             }

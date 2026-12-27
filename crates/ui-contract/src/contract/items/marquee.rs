@@ -2,7 +2,7 @@
 //! it touches become the selection the drag started from, changed the way the held modifiers say.
 
 use super::ItemsHooks;
-use crate::contract::collection::{CollectionProps, SelectMode};
+use crate::contract::collection::{CollectionEvent, CollectionProps, SelectMode};
 use crate::contract::{Collection, Cx};
 use crate::runtime::env::Env;
 use craft_behavior::{ItemLayout, MarqueeSelect, PointerButton, PressPhase, ScrollPos, SelectionChange};
@@ -26,7 +26,7 @@ fn content_point(at: Pos2, offset: ScrollPos) -> Pos2 {
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// Step 9: starts a marquee on a primary press on empty space of a collection with `marquee` and a multiple
     /// selection, follows the drag, selects through `MarqueeSelect` over the items it sweeps and scrolls at the edges.
-    /// It ends with the release, and a cancel restores the selection the press found.
+    /// It ends with the release, and a cancel restores the selection the press found; either end is reported.
     pub(super) fn marquee_step(
         &mut self,
         comp: &C,
@@ -63,12 +63,17 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     self.drags.marquee = Some(marquee);
                 }
             }
-            PressPhase::Release { .. } => self.drags.marquee = None,
+            PressPhase::Release { .. } => {
+                if self.drags.marquee.take().is_some_and(|marquee| marquee.live) {
+                    self.events.push(CollectionEvent::MarqueeEnded { cancelled: false });
+                }
+            }
             PressPhase::Cancel { .. } => {
                 if let Some(marquee) = self.drags.marquee.take()
                     && marquee.live
                 {
                     self.report_selection(marquee.select.cancel());
+                    self.events.push(CollectionEvent::MarqueeEnded { cancelled: true });
                 }
             }
             _ => {}

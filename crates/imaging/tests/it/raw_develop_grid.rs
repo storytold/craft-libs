@@ -254,6 +254,22 @@ fn a_modified_drag_does_not_leave_the_shown_raw_out() {
     assert_eq!(marks_of(&host, "selected"), [json!(true), json!(true), json!(false)]);
 }
 
+/// A Cmd/Ctrl-drag that sweeps the shown raw's tile and leaves it again changes nothing: an unanswered pick stays alone.
+#[trial]
+fn a_modified_drag_that_goes_back_keeps_an_unanswered_pick_alone() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    let third = tile_rect(&fixture, "c.CR3").center();
+    fixture.click_at(third).idle(4);
+    let first = tile_rect(&fixture, "b.CR3");
+    let from = first.left_top() - egui::Vec2::splat(2.0);
+    fixture.hold(Modifiers::COMMAND).drag_hold_at(from, first.center() - from);
+    assert_eq!(marks_of(&host, "selected"), [json!(true), json!(false), json!(true)], "the drag adds the shown raw");
+    fixture.frame(vec![egui::Event::PointerMoved(from)]);
+    fixture.release_at(from).hold(Modifiers::NONE).idle(4);
+    assert_eq!(marks_of(&host, "selected"), [json!(false), json!(false), json!(true)]);
+}
+
 /// Grid View turned off and on again before a pass draws the preview: the raw a drag left out is selected again, as it is
 /// when the preview was drawn between.
 #[trial]
@@ -315,6 +331,63 @@ fn a_plain_drag_cancelled_gives_back_a_selection_the_filter_hides_whole() {
         set(&host, &mut fixture, "browse", json!({"grid": false}));
         assert_eq!(marks_of(&host, "selected"), before, "{case}: out of Grid View");
     }
+}
+
+/// A plain drag selects the tiles it sweeps and no other photo, also when it ends on the tiles that were selected at its
+/// start: a selected photo the filter hides is then out of the selection, so a later mark does not reach it.
+#[trial]
+fn a_plain_drag_over_the_tiles_already_selected_drops_the_photos_the_filter_hides() {
+    // The first tile is swept once, or left out again and swept a second time.
+    for back in [false, true] {
+        let (host, mut fixture) = opened();
+        set(&host, &mut fixture, "browse", json!({"grid": true}));
+        set(&host, &mut fixture, "selectAll", json!(true));
+        set(&host, &mut fixture, "browse", json!({"filter": {"fileType": "cr3"}}));
+        assert_eq!(order(&host), json!([0, 2]));
+        assert_eq!(marks_of(&host, "selected"), [json!(true), json!(true), json!(true)]);
+        let third = tile_rect(&fixture, "c.CR3");
+        let from = third.right_top() + egui::Vec2::new(2.0, -2.0);
+        let to = tile_rect(&fixture, "b.CR3").center();
+        fixture.drag_hold_at(from, to - from);
+        if back {
+            for at in [third.center(), to] {
+                fixture.frame(vec![egui::Event::PointerMoved(at)]);
+            }
+        }
+        fixture.release_at(to).idle(4);
+        assert_eq!(marks_of(&host, "selected"), [json!(true), json!(false), json!(true)], "back: {back}");
+        set(&host, &mut fixture, "browse", json!({"filter": {}}));
+        fixture.key(Key::Delete, Modifiers::ALT).idle(4);
+        assert_eq!(marks_of(&host, "rejected"), [json!(true), json!(false), json!(true)], "back: {back}");
+    }
+}
+
+/// A plain drag that sweeps no tile, with none of the tiles selected, leaves no hidden photo selected but the raw shown.
+#[trial]
+fn a_plain_drag_over_no_tile_drops_the_photos_the_filter_hides() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    let third = tile_rect(&fixture, "c.CR3").center();
+    fixture.hold(Modifiers::COMMAND).click_at(third).hold(Modifiers::NONE).idle(4);
+    set(&host, &mut fixture, "browse", json!({"filter": {"fileType": "nef"}}));
+    assert_eq!(marks_of(&host, "selected"), [json!(true), json!(false), json!(true)]);
+    let from = tile_rect(&fixture, "a.NEF").right_top() + egui::Vec2::new(2.0, -2.0);
+    fixture.drag_at(from, egui::Vec2::new(40.0, 0.0)).idle(4);
+    assert_eq!(marks_of(&host, "selected"), [json!(true), json!(false), json!(false)]);
+}
+
+/// Grid View's key pressed twice before a pass draws the preview turns it off and on again: the raw a drag left out is
+/// selected again, as when the `browse` field does it.
+#[trial]
+fn grid_view_pressed_twice_in_one_update_selects_the_shown_raw() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    sweep_past_the_shown_raw(&mut fixture);
+    assert_eq!(marks_of(&host, "selected"), [json!(false), json!(true), json!(true)]);
+    let key = |pressed| egui::Event::Key { key: Key::G, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    fixture.frame(vec![key(true), key(false), key(true), key(false)]).idle(4);
+    assert_eq!(fields(&host)["browse"]["grid"], json!(true), "off and on again");
+    assert_eq!(marks_of(&host, "selected"), [json!(true), json!(true), json!(true)]);
 }
 
 #[trial]
