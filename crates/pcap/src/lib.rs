@@ -530,6 +530,7 @@ pub struct TlsHello {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Decoded {
     /// Protocol stack, outermost first: eth, vlan, sll, ipv4, ipv6, arp, tcp, udp, icmp, dns, http, tls…
+    /// `dns?` and `mdns?` mark a port-53 or 5353 payload that failed the DNS checks and did not decode.
     pub protocols: Vec<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ip: Option<IpInfo>,
@@ -1101,10 +1102,14 @@ fn dns(msg: &[u8], d: &mut Decoded, label: &'static str, mdns_wire_format: bool)
     }
     let opcode = (flags >> 11) & 0xf;
     // Sanity: opcode 0–6 and no absurd counts, so random payload on port 53 isn't misread.
-    // Report (rather than silently drop) when a port-53 payload fails these checks, so the
-    // frame stays distinguishable from unrelated traffic and the limit is visible.
+    // A payload that fails is reported under `dns?` (or `mdns?`) rather than dropped silently,
+    // so the frame stays distinguishable from unrelated traffic and the limit is visible, while
+    // a payload that is not DNS is left out of the `dns` protocol, stack and flow inventories.
     if opcode > 6 || qd > 64 || qd == 0 && an == 0 {
-        d.protocols.push(label);
+        d.protocols.push(match label {
+            "mdns" => "mdns?",
+            _ => "dns?",
+        });
         if opcode > 6 {
             d.note = Some(format!("DNS opcode {opcode} is not a recognised request type"));
         } else if qd > 64 {
