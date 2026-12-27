@@ -510,7 +510,7 @@ fn guided_change(small: &Plane, d: &[f32], frame_size: [usize; 2]) -> GuidedChan
     let ud: Vec<f32> = small.v.iter().zip(d).map(|(a, b)| a * b).collect();
     let uu: Vec<f32> = small.v.iter().map(|a| a * a).collect();
     let (mu, md, mud, muu) = (mean(&small.v), mean(d), mean(&ud), mean(&uu));
-    let a: Vec<f32> = (0..sw * sh).map(|i| (mud[i] - mu[i] * md[i]) / (muu[i] - mu[i] * mu[i] + eps)).collect();
+    let a: Vec<f32> = (0..sw * sh).map(|i| super::guided_slope(muu[i] - mu[i] * mu[i], mud[i] - mu[i] * md[i], eps)).collect();
     let b: Vec<f32> = (0..sw * sh).map(|i| md[i] - a[i] * mu[i]).collect();
     GuidedChange { size: [sw, sh], scale: [sw as f32 / frame_size[0] as f32, sh as f32 / frame_size[1] as f32], slope: mean(&a), offset: mean(&b) }
 }
