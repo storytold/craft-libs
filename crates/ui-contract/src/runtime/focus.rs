@@ -1865,10 +1865,10 @@ pub(crate) fn ring_shown(ctx: &Context, viewport: ViewportId) -> bool {
     with_viewport(ctx, viewport, |state| state.visible)
 }
 
-/// Shows or hides the ring of the running viewport as it was before a key press that ran a command. The keyboard stays
-/// what was used last, so a focus move the command makes shows the ring where it goes.
-pub(crate) fn put_ring_back(ctx: &Context, shown: bool) {
-    with(ctx, |state| state.visible = shown);
+/// Hides the ring of the running viewport that only key presses which ran commands brought up. The keyboard stays what
+/// was used last, so a focus move the command makes shows the ring where it goes.
+pub(crate) fn take_ring_back(ctx: &Context) {
+    with(ctx, |state| state.visible = false);
 }
 
 /// What the input hook may read: the viewport's focus record from its last end hook.

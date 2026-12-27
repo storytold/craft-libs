@@ -282,6 +282,55 @@ fn a_space_that_runs_a_command_leaves_the_focus_ring_as_it_was() {
     }
 }
 
+/// Presses that reach one pass together: the ring stays away when a command runs for each, an auto-repeat counts with
+/// its press, and a key that runs nothing, or an arrow that runs a command, shows it.
+#[trial]
+fn one_pass_of_keys_shows_the_ring_only_for_a_key_that_is_more_than_a_command() {
+    use craft_behavior::{Input, Sense};
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+    use craft_ui::runtime::focus::KeyUse;
+    use craft_ui::runtime::frame::take_output;
+    use craft_ui::testing::focus::{Stop, focus_visible, is_focused, key_release, named_id, press_shape, register_stop, widget};
+    use craft_ui::testing::input::{key_press, text};
+    use craft_ui::testing::pointer::click;
+    use egui::{Key, Modifiers};
+
+    let command = |id, chord| CommandDef::new(id, id, Scope::app()).with_default(Binding::parse(chord).expect("the trial's chord parses"));
+    let commands = vec![command("ringPass.play", "Space"), command("ringPass.start", "Home"), command("ringPass.next", "Right")];
+    let control = named_id("one_pass_ring_control");
+    let rect = Cell::new(Rect::NOTHING);
+    let mut show = |ui: &mut Ui| {
+        let bounds = widget(ui, control);
+        // A stop that reads none of these keys itself.
+        register_stop(ui.ctx(), Stop::new(control, KeyUse::of(Input::Display)));
+        press_shape(ui, bounds, Sense::CLICK | Sense::TAKE_FOCUS, control);
+        rect.set(bounds);
+    };
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(AppCatalog::new(commands, 1).expect("the trial's catalog is taken")));
+    frames.idle(2, &mut show);
+
+    let press = |key| key_press(key, Modifiers::NONE);
+    let release = |key| key_release(key, Modifiers::NONE);
+    let cases = [
+        ("two commands", vec![press(Key::Space), text(" "), release(Key::Space), press(Key::Home)], 2, false),
+        ("a press and its auto-repeat", vec![press(Key::Space), text(" "), press(Key::Space), text(" ")], 1, false),
+        ("a command and a key that runs nothing", vec![press(Key::Home), press(Key::F8)], 1, true),
+        ("a key that runs nothing and a command", vec![press(Key::F8), press(Key::Home)], 1, true),
+        ("an arrow that runs a command", vec![press(Key::ArrowRight)], 1, true),
+    ];
+    for (name, events, fired, shown) in cases {
+        click(&mut frames, rect.get().center(), &mut show);
+        assert!(is_focused(&frames.ctx, control), "{name}: the pointer focuses the control");
+        assert!(!focus_visible(&frames.ctx, control), "{name}: the pointer hides the ring");
+        take_output(&frames.ctx);
+        frames.frame(events, &mut show);
+        assert_eq!(take_output(&frames.ctx).fired.len(), fired, "{name}: the commands that ran");
+        assert_eq!(focus_visible(&frames.ctx, control), shown, "{name}");
+        frames.frame([Key::Space, Key::Home, Key::F8, Key::ArrowRight].map(release).to_vec(), &mut show);
+    }
+}
+
 #[trial]
 fn an_ime_commit_shows_focus_after_a_modified_press() {
     use craft_behavior::{Input, Sense};

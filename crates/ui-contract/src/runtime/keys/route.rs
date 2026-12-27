@@ -894,21 +894,22 @@ fn bare_tab(input: &KeyInput) -> bool {
 /// the dispatcher left (the viewport's `CommandInput::shortcut_repeats` list, else `RootEnv::shortcuts_repeat`): that repeat alone is the command's, and the press's release goes
 /// the way of the press.
 ///
-/// A press the focused component left to a command is no use of that component: the focus ring it alone brought up
-/// (`Stage::ring_press`: a Space that plays, say) goes back to how it was.
+/// A press the focused component left to a command is no use of that component: the focus ring that such presses alone
+/// brought up (`Stage::ring_presses`: a Space that plays, say) goes again.
 pub(crate) fn note_fired(ctx: &Context, input: &KeyInput, repeat: bool) {
     let held = input.physical.or(input.typed).filter(|_| !repeat);
-    let ring = current(ctx, |stage| {
+    let ring_goes = current(ctx, |stage| {
         stage.fired.push((*input, repeat));
         if let Some(key) = held.filter(|key| !stage.fired_down.contains(key)) {
             stage.fired_down.push(key);
         }
-        let (_, shown) = stage.ring_press.take_if(|(press, _)| !repeat && *press == *input)?;
+        let Some(at) = stage.ring_presses.iter().position(|press| !repeat && *press == *input) else { return false };
+        stage.ring_presses.remove(at);
         stage.ring_held = held;
-        Some(shown)
+        stage.ring_presses.is_empty()
     });
-    if let Some(shown) = ring {
-        focus::put_ring_back(ctx, shown);
+    if ring_goes {
+        focus::take_ring_back(ctx);
     }
 }
 

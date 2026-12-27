@@ -565,10 +565,10 @@ pub(crate) struct Stage {
     /// the command's. A press is fresh as the platform sends it, even where egui reads it as a repeat because the key's
     /// release went to another window.
     hold_ends: Vec<(Key, usize)>,
-    /// The one press of this pass that brought up the focus ring, and whether the ring showed before it. When a command
-    /// fires for the press, the ring goes back (`note_fired`): the press was no use of the focused component.
-    ring_press: Option<(KeyInput, bool)>,
-    /// The key whose press ran a command and brought up no ring (`ring_press`): its auto-repeats bring up none either.
+    /// The presses of this pass that alone brought up the focus ring, empty when something else shows it too. A press a
+    /// command fires for is no use of the focused component: when one has fired for each, the ring goes (`note_fired`).
+    ring_presses: Vec<KeyInput>,
+    /// The key whose press ran a command and brought up no ring (`ring_presses`): its auto-repeats bring up none either.
     ring_held: Option<Key>,
     /// The paste the focused component reads through its clipboard handle.
     pasted: Option<(Id, ClipContent)>,
