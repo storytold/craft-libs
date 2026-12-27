@@ -1117,6 +1117,10 @@ impl<'a> GlyphsPanel<'a> {
                     let Some(shown_grid) = shown.inner else {
                         return;
                     };
+                    // The grid scrolls only its own rows to a glyph: a short panel scrolls to the grid as well.
+                    if reveal_at.is_some() || shown_grid.response.response.gained_focus() {
+                        cx.reveal_widget(&shown_grid.response.response);
+                    }
                     // The click names the glyph. Later passes keep that glyph: the grid remembers the row, so a
                     // same-length list must not move the open menu onto whatever glyph is there now.
                     let clicked = shown_grid.response.events.iter().find_map(|event| match event {

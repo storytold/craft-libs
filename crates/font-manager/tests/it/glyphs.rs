@@ -442,6 +442,45 @@ fn a_short_panel_keeps_its_controls_apart_and_scrolls_to_the_glyphs() {
     }
 }
 
+/// The grid scrolls its own rows, so a short panel has to scroll to the grid as well: for the glyph a host reveals, and
+/// for the one Tab reaches.
+#[trial]
+fn a_short_panel_scrolls_to_the_glyph_that_is_revealed_or_takes_the_focus() {
+    let short = |reveal: Rc<Cell<Option<char>>>| {
+        let families = ["Plain".to_owned()];
+        let styles = ["Regular".to_owned()];
+        let (mut family, mut style, mut settings) = ("Plain".to_owned(), "Regular".to_owned(), GlyphsPanelSettings::default());
+        let mut fx = Fixture::new(move |ui| {
+            let mut panel = GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings))
+                .families(&families)
+                .styles(&styles);
+            if let Some(c) = reveal.get() {
+                panel = panel.reveal(GlyphCell::Char(c));
+            }
+            panel.show(ui);
+        });
+        fx.room(egui::vec2(274.0, 110.0)).settle();
+        fx
+    };
+    let any_glyph = |fx: &Fixture| (0x100..0x22C).filter_map(char::from_u32).any(|c| in_view(fx, &name(c)).is_some());
+
+    let (reveal, far) = (Rc::new(Cell::new(None)), char::from_u32(0x100 + 200).expect("a character"));
+    let mut fx = short(Rc::clone(&reveal));
+    assert!(!any_glyph(&fx), "the controls fill the view at first");
+    reveal.set(Some(far));
+    fx.frame(Vec::new());
+    reveal.set(None);
+    fx.settle();
+    assert!(in_view(&fx, &name(far)).is_some(), "the revealed glyph shows");
+
+    let mut fx = short(Rc::default());
+    let reached = (0..8).any(|_| {
+        fx.key(Key::Tab, Modifiers::NONE).settle();
+        any_glyph(&fx)
+    });
+    assert!(reached, "Tab into the grid shows a glyph");
+}
+
 /// storytold/photocraft#30284: one click on a recent glyph inserted it, and a double-click inserted it twice.
 #[trial]
 fn a_recent_glyph_is_selected_by_a_click_and_inserted_once_by_a_double_click() {
