@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-docx, craft-math: an equation's automatic colour is read
+
+- An equation whose runs all have `w:color w:val="auto"` gives its object `TextColor::Auto`. It had no colour, so in a
+  paragraph whose style has one (a blue caption) it took that. An equation with `TextColor::Auto` is saved with
+  automatic runs.
+- New `omml::is_auto_color` and `omml::write_equation_auto`.
+
 ### craft-material-nodes: function graphs of procedural materials
 
 - New crate that compiles and evaluates the function graphs of a `craft-material-document` material on the CPU, and

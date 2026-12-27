@@ -12,6 +12,13 @@ pub fn write_equation(w: &mut W, linear: &str, display: bool, math: &Math, color
     w.raw(&craft_math::omml::write_str(linear, display, math, color));
 }
 
+/// [`write_equation`] for an equation whose colour is automatic, whatever the paragraph's style says.
+pub fn write_equation_auto(w: &mut W, linear: &str, display: bool, math: &Math) {
+    let mut o = craft_math::omml::W::default();
+    craft_math::omml::write_equation_auto(&mut o, linear, display, math);
+    w.raw(&o.s);
+}
+
 /// `math` with its `#(n)` equation numbers resolved from `counter`, when it has any.
 pub fn resolve_numbers(math: &Math, display: bool, counter: &mut u32) -> Option<Math> {
     craft_math::omml::resolve_numbers(math, display, counter)

@@ -28,6 +28,18 @@ pub fn lift_color(math: &mut Math) -> Option<Rgb> {
     Some(c)
 }
 
+/// Whether every run of an `m:oMath` element that holds text says its colour is automatic
+/// (`w:color w:val="auto"`). [`MRun::color`] can't say that, only that a run has no colour, and then
+/// the equation takes the colour of the paragraph's style.
+pub fn is_auto_color(e: &El) -> bool {
+    let mut any = false;
+    e.descendants().filter(|r| matches!(r.name.as_str(), "m:r" | "w:r") && !run_text(r).is_empty()).all(|r| {
+        any = true;
+        let color = r.child("w:rPr").and_then(|p| p.child("w:color"));
+        color.is_some_and(|c| c.attr_or_plain("w:themeColor").is_none() && c.attr_or_plain("w:val").is_some_and(|v| v.trim() == "auto"))
+    }) && any
+}
+
 /// `m:oMathParaPr/m:jc`.
 pub fn para_jc(para: &El) -> MathJc {
     match para.child("m:oMathParaPr").and_then(|p| p.child("m:jc")).and_then(|j| j.attr_or_plain("m:val")) {

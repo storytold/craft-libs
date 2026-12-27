@@ -30,6 +30,11 @@ pub fn lift_color(math: &mut Math) -> Option<Rgb> {
     craft_math::omml::lift_color(math)
 }
 
+/// Whether every run of an `m:oMath` element says its colour is automatic.
+pub fn is_auto_color(e: &El) -> bool {
+    craft_math::omml::is_auto_color(&to_craft(e))
+}
+
 /// The justification an `m:oMathPara` gives its equations.
 pub fn para_jc(para: &El) -> MathJc {
     craft_math::omml::para_jc(&to_craft(para))

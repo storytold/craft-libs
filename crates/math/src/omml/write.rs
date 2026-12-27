@@ -1,6 +1,8 @@
 //! The tree as OMML.
 
-use super::read::{lift_color, read_omath};
+use craft_xml::El;
+
+use super::read::{is_auto_color, lift_color, read_omath};
 use super::{Runs, W, hundredths, is_well_formed, parse_kept, twips};
 use crate::math::{
     Arg, BrkBin, BrkBinSub, ColJc, FracKind, LimLoc, MAX_DEPTH, MAX_MATRIX_COLS, MAX_MATRIX_ROWS, MNode, MRun, MScr, MSty, Math, MathJc, MathProps,
@@ -110,12 +112,32 @@ pub fn resolve_numbers(math: &Math, display: bool, counter: &mut u32) -> Option<
 
 /// The equation colour the kept source OMML carries, as the reader lifts it.
 fn omml_color(omml: &str) -> Option<Rgb> {
+    kept_omath(omml, |e| lift_color(&mut read_omath(e, MathJc::default())))
+}
+
+/// `f` of the `m:oMath` element in kept source OMML.
+fn kept_omath<T>(omml: &str, f: impl FnOnce(&El) -> Option<T>) -> Option<T> {
     if omml.is_empty() {
         return None;
     }
     let root = parse_kept(omml)?;
-    let e = if root.name == "m:oMath" { &root } else { root.find("m:oMath")? };
-    lift_color(&mut read_omath(e, MathJc::default()))
+    f(if root.name == "m:oMath" { &root } else { root.find("m:oMath")? })
+}
+
+/// [`write_equation`] for an equation whose colour is automatic: its runs without a colour of their
+/// own say so (`w:color w:val="auto"`), or Word would give them the colour of the paragraph's
+/// style. Source OMML that already says it ([`is_auto_color`]) is written back unchanged.
+pub fn write_equation_auto(w: &mut W, linear: &str, display: bool, math: &Math) {
+    let rewritten;
+    let math = if math.omml.is_empty() || kept_omath(&math.omml, |e| Some(is_auto_color(e))) == Some(true) {
+        math
+    } else {
+        rewritten = Math { omml: String::new(), ..math.clone() };
+        &rewritten
+    };
+    let runs = std::mem::replace(&mut w.runs, Runs::WordAuto);
+    write_equation(w, linear, display, math, omml_color(&math.omml));
+    w.runs = runs;
 }
 
 /// The settings part's `m:mathPr` (CT_MathPr order; `m:wrapIndent` and `m:wrapRight` are a choice).
@@ -168,7 +190,7 @@ fn arg_inner(w: &mut W, a: &[MNode], depth: usize) {
 fn ctrl(w: &mut W) {
     w.open("m:ctrlPr", &[]);
     match w.runs {
-        Runs::Word => {
+        Runs::Word | Runs::WordAuto => {
             w.open("w:rPr", &[]);
             w.empty("w:rFonts", &[("w:ascii", "Cambria Math"), ("w:hAnsi", "Cambria Math")]);
             w.empty("w:i", &[]);
@@ -522,6 +544,8 @@ fn run(w: &mut W, r: &MRun) {
     }
     if let Some(c) = r.color {
         w.val("w:color", &c.hex());
+    } else if matches!(w.runs, Runs::WordAuto) {
+        w.val("w:color", "auto");
     }
     if let Some(sz) = r.size {
         let hp = (sz * 2.0).round().clamp(2.0, 3276.0) as i64;

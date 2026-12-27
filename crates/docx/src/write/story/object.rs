@@ -62,14 +62,13 @@ impl Writer<'_> {
             }
             InlineObject::Equation { linear, display, math } => {
                 // Automatic equation numbers become text: Word numbers nothing by itself.
-                let color = match props.color {
-                    Some(TextColor::Rgb(c)) => Some(c),
-                    _ => None,
-                };
                 self.rev_open(w, props);
-                match crate::write::math::resolve_numbers(math, *display, &mut self.eq_number) {
-                    Some(m) => crate::write::math::write_equation(w, linear, *display, &m, color),
-                    None => crate::write::math::write_equation(w, linear, *display, math, color),
+                let numbered = crate::write::math::resolve_numbers(math, *display, &mut self.eq_number);
+                let math = numbered.as_ref().unwrap_or(math);
+                match props.color {
+                    Some(TextColor::Auto) => crate::write::math::write_equation_auto(w, linear, *display, math),
+                    Some(TextColor::Rgb(c)) => crate::write::math::write_equation(w, linear, *display, math, Some(c)),
+                    None => crate::write::math::write_equation(w, linear, *display, math, None),
                 }
                 self.rev_close(w, props);
             }

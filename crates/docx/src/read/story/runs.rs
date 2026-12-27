@@ -442,6 +442,8 @@ impl Reader<'_> {
         let mut props = props.clone();
         if let Some(color) = crate::read::math::lift_color(&mut math) {
             props.color = Some(TextColor::Rgb(color));
+        } else if crate::read::math::is_auto_color(m) {
+            props.color = Some(TextColor::Auto);
         }
         let linear = craft_wordmodel::math::to_linear(&math.nodes);
         self.emit_obj(sc, pb, InlineObject::Equation { linear, display, math }, &props);

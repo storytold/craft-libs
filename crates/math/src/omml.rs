@@ -19,8 +19,8 @@ use crate::rgb::Rgb;
 mod read;
 mod write;
 
-pub use read::{lift_color, para_jc, read_math_pr, read_omath};
-pub use write::{math_pr, resolve_numbers, write_equation};
+pub use read::{is_auto_color, lift_color, para_jc, read_math_pr, read_omath};
+pub use write::{math_pr, resolve_numbers, write_equation, write_equation_auto};
 
 /// The OMML namespace (transitional), and the strict one.
 pub const MATH_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
@@ -136,6 +136,8 @@ enum Runs {
     /// WordprocessingML `w:rPr`.
     #[default]
     Word,
+    /// `w:rPr` with an automatic colour (`w:color w:val="auto"`) on runs without their own.
+    WordAuto,
     /// DrawingML `a:rPr`, with the size of runs without their own (hundredths of a point).
     DrawingMl { size: Option<u32> },
 }
