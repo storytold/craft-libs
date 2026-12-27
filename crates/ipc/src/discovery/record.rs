@@ -252,7 +252,7 @@ impl Discovery {
     /// [`LinkError::Busy`].
     ///
     /// A scan deletes a socket whose lock nobody holds, so a socket bound before
-    /// this call can be deleted. [`crate::Server`] takes the lock before it binds.
+    /// this call can be deleted. [`crate::server::Server`] takes the lock before it binds.
     pub fn publish(dir: &RuntimeDir, record: InstanceRecord) -> Result<Self, LinkError> {
         record.validate()?;
         Self::claim(dir, &record.app, record.pid)?.publish(record)
