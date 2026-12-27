@@ -1523,6 +1523,12 @@ impl<'p> Pass<'p> {
             .numeric_only(option.numeric_only())
             .refuse_letters(option.refuse_letters())
             .clamp_display(option.clamp_display());
+            if let Some(value) = option.unreadable_value() {
+                field = field.unreadable_as(value);
+            }
+            if option.clamps_quietly() {
+                field = field.clamp_quietly(true);
+            }
             if let Some(places) = option.length_decimals().filter(|_| option.length().is_some()) {
                 field = field.max_decimals(places);
             }
@@ -1551,7 +1557,8 @@ impl<'p> Pass<'p> {
                 field = field.step_keeps_decimals();
             }
             let shown = number_after_undo(ui, field).show(ui);
-            let alert = shown.out_of_range.map(|mut alert| {
+            // Only a number past the bounds is quiet: a fraction a whole-only row rounds is still reported.
+            let alert = shown.out_of_range.filter(|alert| !option.clamps_quietly() || alert.range.contains(&alert.typed)).map(|mut alert| {
                 if let Some(places) = option.alert_decimals() {
                     alert.decimals = places..=places;
                 }

@@ -674,6 +674,28 @@ fn a_linked_group_places_a_cropped_bitmap_by_what_shows_of_it() {
     assert_eq!(placed_crop(&kept)[0], (-5.0, 0.0));
 }
 
+/// The corners of a box, each a point of a crop's outline.
+fn box_outline([x0, y0, x1, y1]: [f64; 4]) -> [(f64, f64, u8); 4] {
+    [(x0, y0, 0x00), (x1, y0, 0x40), (x1, y1, 0x40), (x0, y1, 0x48)]
+}
+
+/// Two outlines around the same box show nothing by the even-odd rule, so only the box beside them
+/// counts, and without one the crop is damage.
+#[test]
+fn outlines_that_cancel_do_not_count_as_what_shows_of_a_bitmap() {
+    let (twice, beside) = (box_outline([1.0, 1.0, 9.0, 9.0]), box_outline([20.0, 1.0, 28.0, 9.0]));
+    let (image, warnings) = cropped(&[twice, twice].concat(), None);
+    assert!(image.clip.is_none(), "{:?}", image.clip);
+    assert_eq!(warnings, vec![Warning::Damaged]);
+    let move_by_5 = [1.0, 0.0, 0.0, 1.0, 5.0, 0.0];
+    let (kept, warnings) = cropped(&[twice, twice, beside].concat(), Some((move_by_5, [20.0, 9.0, 28.0, 1.0])));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let mut corners = placed_crop(&kept);
+    corners.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    corners.dedup();
+    assert_eq!(corners, [(20.0, 1.0), (20.0, 9.0), (28.0, 1.0), (28.0, 9.0)]);
+}
+
 #[test]
 fn a_linked_group_measures_a_triangle_crop_at_the_bitmap_edge() {
     // The sloping edge meets the top of the bitmap at x = 5.

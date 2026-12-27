@@ -1093,8 +1093,10 @@ fn decode_context<'a>(
 ) -> Option<DecodeContext<'a>> {
     // PdfCraft patch: images and masks over `MAX_IMAGE_PIXELS` are not decoded at all (the
     // renderer skips them anyway): a fuzzed `/W 4294967295` stencil mask allocated gigabytes here.
-    // The document's decode limits may set another pixel count.
-    if !image_size_within(obj.width, obj.height, obj.stream.decode_limits().max_image_pixels()) {
+    // The document's decode limits may set another pixel count, which may follow the length of the
+    // image's own data.
+    let max_pixels = obj.stream.image_limits().max_image_pixels();
+    if !image_size_within(obj.width, obj.height, max_pixels) {
         // PdfCraft patch (73): a picture's JBIG2 mask of a size this bound refuses is one a limit
         // refused, as when the decoder refuses it (below), and its size is the stream's own.
         // `ImageXObject::new` refuses a size of 0, so this is past the bound.
@@ -1163,7 +1165,7 @@ fn decode_context<'a>(
         })
         .unwrap_or((obj.width, obj.height));
     // Craft patch: the size an image codec decoded to is held to the same limit.
-    if !image_size_within(width, height, obj.stream.decode_limits().max_image_pixels()) {
+    if !image_size_within(width, height, max_pixels) {
         (obj.warning_sink)(InterpreterWarning::ImageDecodeFailure);
         return None;
     }
