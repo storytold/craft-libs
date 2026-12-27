@@ -223,8 +223,10 @@ impl<'a> FontBox<'a> {
                     field(ui, id.with("size"), &style, self.size_width, &shown, self.labels.size, &size_list, Some(&shown), None)
                     // A picked preset keeps its own numeric value, even off a half point; only typed
                     // text rounds to the nearest half point and Word's limits.
-                    && let Some(s) =
-                        picked.then(|| sizes.iter().copied().find(|s| format_size(*s) == v.trim())).flatten().or_else(|| parse_size(&v))
+                    // A picked row keeps that row's own numeric value, even off the half-point grid
+                    // and even when two presets format the same; only typed text goes through
+                    // `parse_size`.
+                    && let Some(s) = picked.and_then(|i| sizes.get(i).copied()).or_else(|| parse_size(&v))
                     && Some(s) != *self.size
                 {
                     *self.size = Some(s);
@@ -297,8 +299,9 @@ fn clear_pending(ui: &mut Ui, buf_id: Id, edited_id: Id) {
     });
 }
 
-/// A committed field value: the text, and whether it was picked from the list.
-type Committed = (String, bool);
+/// A committed field value: the text, and the index of the list row it was picked from (none for
+/// typed text).
+type Committed = (String, Option<usize>);
 
 /// One rounded field with the chevron inside. Returns the committed text and whether it was picked
 /// from the list (Enter, a list pick or leaving the field after typing).
@@ -386,7 +389,7 @@ fn field(
         } else if (edited || edit.changed()) && buf != shown {
             // `edit.changed()` covers Enter (or any focus surrender) in the same frame as the edit:
             // the buffer is already the new text, but the saved `edited` flag is a frame behind.
-            committed = Some((buf.clone(), false));
+            committed = Some((buf.clone(), None));
             open = false;
         }
         clear_pending(ui, buf_id, edited_id);
@@ -404,11 +407,11 @@ fn field(
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_min_width(rect.width().max(120.0));
                 egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                    for value in list.iter().filter(|t| filter.is_empty() || t.to_lowercase().contains(&filter)) {
+                    for (index, value) in list.iter().enumerate().filter(|(_, t)| filter.is_empty() || t.to_lowercase().contains(&filter)) {
                         let font = preview.and_then(|p| p(value)).unwrap_or(FontId::proportional(style.font));
                         let rt = egui::RichText::new(value).font(font);
                         if ui.add(egui::Button::selectable(current == Some(value.as_str()), rt).min_size(vec2(ui.available_width(), 0.0))).clicked() {
-                            committed = Some((value.clone(), true));
+                            committed = Some((value.clone(), Some(index)));
                         }
                     }
                 });
