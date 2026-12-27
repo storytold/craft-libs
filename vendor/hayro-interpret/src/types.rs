@@ -66,7 +66,10 @@ impl CacheKey for StencilImage<'_, '_> {
 }
 
 /// A raster image.
-pub struct RasterImage<'a>(pub(crate) ImageXObject<'a>);
+///
+/// Craft patch (alpha is shape): the second field is the `AIS` of this draw (see
+/// [`RasterImage::alpha_is_shape`]).
+pub struct RasterImage<'a>(pub(crate) ImageXObject<'a>, pub(crate) bool);
 
 impl RasterImage<'_> {
     /// Perform some operation with the RGB and alpha channel of the image.
@@ -126,6 +129,15 @@ impl RasterImage<'_> {
     /// default is in scope and where none is answers each draw by its own scope.
     pub fn default_color_space(&self) -> Option<(&crate::color::ColorSpace, u128)> {
         self.0.default_color_space()
+    }
+
+    /// Craft patch (alpha is shape): the alpha source parameter (`AIS`, ISO 32000-2 §11.6.4.3) of
+    /// the graphics state that this draw of the image has. When it is `true`, the image's soft
+    /// mask (`/SMask`, or the alpha that `/SMaskInData` selects) is a shape, and an opacity
+    /// otherwise. The parameter does not change what an explicit mask or a color key means, which
+    /// always bound the shape.
+    pub fn alpha_is_shape(&self) -> bool {
+        self.1
     }
 }
 

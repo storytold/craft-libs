@@ -5,7 +5,7 @@ use craft_behavior::{CancelReason, CanvasView, EditEvent};
 use craft_draw::ui::{ArtboardEvent, ArtboardTool};
 use craft_ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::primitives::Draw;
-use craft_ui::testing::{ToolFixture, trial};
+use craft_ui::testing::{ToolFixture, pointer, trial};
 use egui::Vec2;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -28,6 +28,10 @@ impl Driven {
 }
 
 impl CanvasTool for Driven {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        self.with_tool(|tool| tool.each_pass(cx));
+    }
+
     fn cursor(&self, cx: &ToolContext<'_>) -> craft_behavior::Cursor {
         self.tool.cursor(cx)
     }
@@ -101,9 +105,59 @@ fn placing_puts_a_board_at_a_click_and_a_drag_still_draws() {
     assert!(matches!(events.first(), Some(ArtboardEvent::Draw(EditEvent::Begin { .. }))), "{events:?}");
     assert!(matches!(events.last(), Some(ArtboardEvent::Draw(EditEvent::Commit { .. }))), "{events:?}");
 
+    fixture.press_at(at).move_to(at + Vec2::new(60.0, 40.0)).move_to(at).release_at(at);
+    let events: Vec<ArtboardEvent> = log.borrow_mut().drain(..).collect();
+    assert!(matches!(events.last(), Some(ArtboardEvent::Draw(EditEvent::Cancel { .. }))), "a drag back to its start draws nothing: {events:?}");
+
     placing.set(None);
     fixture.press_at(at).release_at(at);
     assert!(log.borrow().is_empty(), "a click with no placing size reports nothing: {:?}", log.borrow());
+}
+
+/// With Alt the press point is the centre of a drawn board, while it is dragged and once it is released; without Alt it
+/// is a corner. Alt counts as it is held now, not as it was at the press (photocraft#33114).
+#[trial]
+fn alt_draws_a_board_from_its_centre() {
+    let (mut fixture, _, log) = shown(None);
+    let room = fixture.canvas();
+    let press = Point::new((f64::from(room.rect.width()) / 2.0).round(), (f64::from(room.rect.height()) / 2.0).round());
+    let by = Vec2::new(60.0, -40.0);
+    let mut drawn = |at_press: egui::Modifiers, then: egui::Modifiers| {
+        fixture.fixture().hold(at_press);
+        fixture.press_at(room.center()).move_to(room.center() + by * 0.5);
+        fixture.fixture().hold(then);
+        fixture.move_to(room.center() + by).release_at(room.center() + by);
+        let events: Vec<ArtboardEvent> = log.borrow_mut().drain(..).collect();
+        match events.as_slice() {
+            [.., ArtboardEvent::Draw(EditEvent::Update { value: shown, .. }), ArtboardEvent::Draw(EditEvent::Commit { after, .. })] => {
+                assert_eq!(shown, after, "the release keeps the board the drag showed");
+                *after
+            }
+            other => panic!("a drag must end in an Update and a Commit, got {other:?}"),
+        }
+    };
+    let board = drawn(egui::Modifiers::NONE, egui::Modifiers::ALT);
+    assert_eq!(board.center(), press);
+    let plain = drawn(egui::Modifiers::ALT, egui::Modifiers::NONE);
+    assert_eq!((plain.x0, plain.y1), (press.x, press.y));
+    assert_eq!(board.size(), plain.size() * 2.0);
+}
+
+/// A pointer that moves on after the release, in the release's own pass, does not move the board the drag reports.
+#[trial]
+fn a_move_after_the_release_in_its_pass_draws_nothing() {
+    let (mut fixture, _, log) = shown(None);
+    let from = fixture.canvas().center();
+    let to = from + Vec2::new(60.0, 40.0);
+    fixture.press_at(from).move_to(to);
+    fixture.fixture().frame(vec![pointer::release(to), pointer::moved(to + Vec2::new(50.0, 20.0))]);
+    let events = log.borrow();
+    match events.as_slice() {
+        [.., ArtboardEvent::Draw(EditEvent::Update { value: shown, .. }), ArtboardEvent::Draw(EditEvent::Commit { after, .. })] => {
+            assert_eq!(shown, after, "the last board of the drag is the committed one");
+        }
+        other => panic!("a drag must end in an Update and a Commit, got {other:?}"),
+    }
 }
 
 /// Over the pasteboard the cursor is the crosshair with the tool's board icon, the hotspot on the crosshair's centre;
@@ -347,4 +401,33 @@ fn shift_pressed_during_a_label_drag_keeps_the_board_on_one_axis() {
     let content = rig.screen(CONTENT.center());
     let by = drag_with_shift(&mut rig, content, false, &[(wide * 0.5, false), (wide, true)]);
     assert_eq!(by, free, "a drag of the content is not the label's");
+}
+
+/// Shift while drawing makes the board a square of the drag's shorter side, from the press towards the pointer, also
+/// from a press between pixels. Pressed or released while the pointer rests, it changes the board at once
+/// (photocraft#33115).
+#[trial]
+fn shift_draws_a_square_board_of_the_shorter_side() {
+    let (mut fixture, _, log) = shown(None);
+    let from = fixture.canvas().center() + Vec2::new(0.4, 0.0);
+    let to = from + Vec2::new(-60.3, 40.7);
+    let last = || match log.borrow().last() {
+        Some(ArtboardEvent::Draw(EditEvent::Update { value, .. })) => *value,
+        other => panic!("the drag draws a board, got {other:?}"),
+    };
+    fixture.press_at(from).move_to(to);
+    let free = last();
+    assert!(free.width() > free.height(), "without Shift the board follows the pointer: {free:?}");
+
+    fixture.fixture().hold(egui::Modifiers::SHIFT).frame(Vec::new());
+    let square = last();
+    assert_eq!(square.width(), square.height(), "{square:?}");
+    assert_eq!((square.x1, square.y0, square.y1), (free.x1, free.y0, free.y1), "the shorter side, from the press");
+    fixture.fixture().hold(egui::Modifiers::NONE).frame(Vec::new());
+    assert_eq!(last(), free, "Shift released at rest frees the board again");
+
+    fixture.fixture().hold(egui::Modifiers::SHIFT);
+    fixture.release_at(to);
+    let events = log.borrow();
+    assert!(matches!(events.last(), Some(ArtboardEvent::Draw(EditEvent::Commit { after, .. })) if *after == square), "{events:?}");
 }

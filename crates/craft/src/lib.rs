@@ -73,6 +73,8 @@ pub use craft_color_ui as color_ui;
 pub use craft_control as control;
 #[cfg(feature = "control-protocol")]
 pub use craft_control_protocol as control_protocol;
+#[cfg(feature = "cpio")]
+pub use craft_cpio as cpio;
 #[cfg(feature = "crop-geom")]
 pub use craft_crop_geom as crop_geom;
 #[cfg(feature = "crs")]
@@ -245,6 +247,8 @@ pub use craft_insv as insv;
 pub use craft_ipc as ipc;
 #[cfg(feature = "ipp")]
 pub use craft_ipp as ipp;
+#[cfg(feature = "iso9660")]
+pub use craft_iso9660 as iso9660;
 #[cfg(feature = "java-class")]
 pub use craft_java_class as java_class;
 #[cfg(feature = "jmap")]

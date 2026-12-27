@@ -3311,6 +3311,288 @@ fn a_popover_ends_above_its_palette_when_the_focus_is_back_at_once() {
     assert!(bed.windows.in_front(bed.popup, bed.palette), "the popover ends above its palette");
 }
 
+/// A list or a popover opened from a palette before the palette's window got the focus is in front of the palette again
+/// once the focus arrives and brings the palette forward. The window system keeps no order between the two there.
+#[trial]
+fn a_layer_comes_in_front_of_a_palette_that_takes_the_focus_after_it_opened() {
+    for os in [Os::Linux, Os::Mac] {
+        for overlay in [Overlay::dropdown().dismiss(Dismiss::new()), Overlay::popover().dismiss(Dismiss::new())] {
+            let keys = overlay.keys;
+            let mut bed = PaletteLayer::with_the_layer_closed(os, WindowSpec::tool(), overlay);
+            bed.focus(ViewportId::ROOT);
+            bed.frames(3);
+            bed.open.set(true);
+            bed.popup = popup_window(&bed.frames(2), bed.palette).expect("the layer opened in the palette shows in a popup window");
+            bed.focus(bed.palette);
+            assert!(bed.windows.in_front(bed.palette, bed.popup), "{os:?} {keys:?}: the focus brings the palette forward");
+            let sent = bed.levels_sent(PAST_THE_WAIT);
+            assert_eq!(*bed.closed.borrow(), [], "{os:?} {keys:?}: the layer stays open");
+            assert!(bed.windows.in_front(bed.popup, bed.palette), "{os:?} {keys:?}: the layer is in front again");
+            assert!(sent.iter().all(|(_, window, _)| *window == bed.popup), "{os:?} {keys:?}: only the layer's window moves: {sent:?}");
+            assert_eq!(sent.len(), 2, "{os:?} {keys:?}: it leaves its level and comes back to it once: {sent:?}");
+        }
+    }
+}
+
+/// A press on a palette that has the focus already brings the palette forward too: a popover that a press outside keeps
+/// open comes in front of it again, and so does a menu opened from the popover, above the popover.
+#[trial]
+fn the_layers_of_a_palette_come_in_front_of_it_again_after_a_press_or_the_focus() {
+    let keep = Dismiss::new().outside(Outside::Keep);
+    let bed = PaletteLayer::open(Os::Mac, Overlay::popover().dismiss(keep));
+    bed.focus(bed.palette);
+    bed.frames(PAST_THE_WAIT);
+    bed.focus(bed.palette);
+    assert!(bed.windows.in_front(bed.palette, bed.popup), "the press brings the palette forward");
+    bed.windows.send(bed.palette, vec![press(Pos2::new(5.0, 5.0)), release(Pos2::new(5.0, 5.0))]);
+    bed.frames(PAST_THE_WAIT);
+    assert_eq!(*bed.closed.borrow(), [], "a press outside keeps the popover open");
+    assert!(bed.windows.in_front(bed.popup, bed.palette), "the popover is in front after the press");
+
+    let mut bed = PaletteLayer::open(Os::Mac, Overlay::popover().dismiss(keep));
+    bed.inner = layer_at_the_menu(Overlay::menu());
+    let inner = bed.open_inner();
+    bed.focus(bed.palette);
+    bed.frames(PAST_THE_WAIT);
+    assert_eq!((bed.closed.borrow().len(), bed.inner_closed.borrow().len()), (0, 0), "both layers stay open");
+    assert!(bed.windows.in_front(bed.popup, bed.palette), "the popover is in front of the palette");
+    assert!(bed.windows.in_front(inner, bed.popup), "the menu is in front of the popover");
+}
+
+/// A tool window shown from inside a palette's popover stays above the popover when both come in front of the palette
+/// again.
+#[trial]
+fn a_tool_window_in_a_palettes_popover_stays_above_it_after_the_palette_takes_the_focus() {
+    let bed = PaletteLayer::open(Os::Linux, Overlay::popover().dismiss(Dismiss::new()));
+    bed.inner_tool.set(true);
+    let tool = builder_titled(&bed.frames(PAST_THE_WAIT), "inner tool").0;
+    bed.focus(bed.palette);
+    bed.frames(PAST_THE_WAIT);
+    assert_eq!(*bed.closed.borrow(), [], "the popover is open");
+    assert!(bed.windows.in_front(bed.popup, bed.palette), "the popover is in front of the palette");
+    assert!(bed.windows.in_front(tool, bed.popup), "the tool window is in front of the popover");
+}
+
+/// Shows a popover that stays open on a press outside.
+fn show_kept_popover(ui: &mut egui::Ui, name: &'static str, mut open: bool, closed: &RefCell<Vec<CloseReason>>) {
+    let overlay = layer_at_the_menu(Overlay::popover().dismiss(Dismiss::new().outside(Outside::Keep)));
+    let props = ContainerProps::new().mount(Mount::Layer(overlay));
+    let layer = Sheet { common: Common::new(), props, open: Some(Bind::bound(&mut open)), closed };
+    layer.id_salt(name).show(ui, |_, _| {});
+}
+
+/// Two popovers of one palette keep their order when they come in front of the palette again: the one that opened last is
+/// above the other after the press that opened it, and after a later press on the palette.
+#[trial]
+fn the_popovers_of_a_palette_keep_their_order_after_a_press_on_the_palette() {
+    let windows = on_x11();
+    windows.child_info(focus(false));
+    windows.root_info(focus(false));
+    let closed = RefCell::default();
+    let frame = |second: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                show_kept_popover(ui, "first", true, &closed);
+                show_kept_popover(ui, "second", second, &closed);
+            });
+        })
+    };
+    let press_on = |palette| {
+        windows.focus(palette);
+        windows.send(palette, vec![press(Pos2::new(5.0, 5.0)), release(Pos2::new(5.0, 5.0))]);
+    };
+    let palette = builder_titled(&frame(false), "tool").0;
+    windows.focus(palette);
+    let first = popup_window(&after_frames(PAST_THE_WAIT, || frame(false)), palette).expect("the first popover shows in a window");
+    press_on(palette);
+    let out = after_frames(PAST_THE_WAIT, || frame(true));
+    let second = out.builders.iter().map(|(id, _)| *id).find(|id| ![ViewportId::ROOT, palette, first].contains(id));
+    let second = second.expect("the second popover shows in a window");
+    let in_order = || windows.in_front(first, palette) && windows.in_front(second, first);
+    assert!(in_order(), "the second popover is above the first after the press that opened it");
+    press_on(palette);
+    after_frames(PAST_THE_WAIT, || frame(true));
+    assert!(in_order(), "both are in front of the palette in the same order after another press");
+    windows.focus(first);
+    after_frames(PAST_THE_WAIT, || frame(true));
+    assert!(windows.in_front(first, second), "a click on the first popover brings it above the second");
+    press_on(palette);
+    after_frames(PAST_THE_WAIT, || frame(true));
+    assert!(windows.in_front(second, palette) && windows.in_front(first, second), "a press on the palette keeps that order");
+}
+
+/// Both palettes' popovers keep their order above their own palette when the app regains focus and they take their
+/// topmost level again.
+#[trial]
+fn each_palettes_popovers_keep_their_order_when_the_app_regains_focus() {
+    let windows = on_x11();
+    windows.child_info(focus(false));
+    windows.root_info(focus(true));
+    let closed = RefCell::default();
+    let titles = ["tool", "other"];
+    let frame = |open: usize| {
+        windows.frame(vec![], vec![], |ui| {
+            for (index, title) in titles.into_iter().enumerate() {
+                Palette::new(title, Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    show_kept_popover(ui, "first", open > 2 * index, &closed);
+                    show_kept_popover(ui, "second", open > 2 * index + 1, &closed);
+                });
+            }
+        })
+    };
+    let out = after_frames(PAST_THE_WAIT, || frame(0));
+    let palettes = titles.map(|title| builder_titled(&out, title).0);
+    let mut popovers = Vec::new();
+    for open in 1..=4 {
+        let out = after_frames(PAST_THE_WAIT, || frame(open));
+        let popup = out.builders.iter().map(|(id, _)| *id).find(|id| *id != ViewportId::ROOT && !palettes.contains(id) && !popovers.contains(id));
+        popovers.push(popup.expect("the next popover shows in a window"));
+    }
+    let check_order = |when| {
+        for (palette, pair) in palettes.into_iter().zip(popovers.as_chunks::<2>().0) {
+            assert!(windows.in_front(pair[0], palette) && windows.in_front(pair[1], pair[0]), "{when}: both popovers are in order above {palette:?}");
+        }
+    };
+    check_order("before leaving the app");
+    windows.root_info(focus(false));
+    windows.focus(ViewportId::from_hash_of("another app"));
+    after_frames(PAST_THE_WAIT, || frame(4));
+    windows.root_info(focus(true));
+    windows.focus(ViewportId::ROOT);
+    after_frames(PAST_THE_WAIT, || frame(4));
+    assert!(closed.borrow().is_empty(), "the popovers stay open");
+    check_order("after returning to the app");
+}
+
+/// The popover of a palette the user leaves for another topmost window stays behind that window. It comes forward when
+/// the user returns to its palette. The change of focus can reach the app in the same root frame as the palette press.
+#[trial]
+fn a_covered_popover_stays_behind_the_window_the_user_turned_to() {
+    for direct in [false, true] {
+        for same_frame in [false, true] {
+            check_covered_popover(direct, same_frame);
+        }
+    }
+}
+
+fn check_covered_popover(direct: bool, same_frame: bool) {
+    let windows = on_x11();
+    windows.child_info(focus(false));
+    windows.root_info(focus(false));
+    let closed = RefCell::default();
+    let egui_window = ViewportId::from_hash_of("other topmost window");
+    let frame = |open: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                show_kept_popover(ui, "layer", open, &closed);
+            });
+            if direct {
+                let builder = ViewportBuilder::default().with_window_level(egui::WindowLevel::AlwaysOnTop);
+                ui.ctx().show_viewport_immediate(egui_window, builder, |_, _| {});
+            } else {
+                Palette::new("other", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            }
+        })
+    };
+    let out = frame(false);
+    let tool = builder_titled(&out, "tool").0;
+    let other = if direct { egui_window } else { builder_titled(&out, "other").0 };
+    windows.focus(tool);
+    let out = after_frames(PAST_THE_WAIT, || frame(true));
+    let popover = out.builders.iter().map(|(id, _)| *id).find(|id| ![ViewportId::ROOT, tool, other].contains(id));
+    let popover = popover.expect("the popover shows in a window");
+    windows.focus(popover);
+    after_frames(PAST_THE_WAIT, || frame(true));
+    windows.focus(tool);
+    assert!(windows.in_front(tool, popover), "direct {direct}, same frame {same_frame}: the palette covers the popover");
+    if same_frame {
+        windows.send(tool, vec![press(Pos2::new(5.0, 5.0)), release(Pos2::new(5.0, 5.0))]);
+    } else {
+        frame(true);
+    }
+    windows.focus(other);
+    after_frames(PAST_THE_WAIT, || frame(true));
+    assert!(windows.in_front(other, popover), "direct {direct}, same frame {same_frame}: the window the user turned to is in front");
+    windows.focus(tool);
+    after_frames(PAST_THE_WAIT, || frame(true));
+    assert!(windows.in_front(popover, tool), "direct {direct}, same frame {same_frame}: the popover is in front of its palette on return");
+}
+
+/// A window that opens with the focus while a palette's popover waits to come forward stays in front of the popover.
+#[trial]
+fn a_covered_popover_stays_behind_a_window_that_opens_with_the_focus() {
+    let windows = on_x11();
+    windows.child_info(focus(false));
+    windows.root_info(focus(false));
+    let closed = RefCell::default();
+    let opened = ViewportId::from_hash_of("opened topmost window");
+    let frame = |other: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| show_kept_popover(ui, "layer", true, &closed));
+            if other {
+                let builder = ViewportBuilder::default().with_window_level(egui::WindowLevel::AlwaysOnTop);
+                ui.ctx().show_viewport_immediate(opened, builder, |_, _| {});
+            }
+        })
+    };
+    let out = after_frames(PAST_THE_WAIT, || frame(false));
+    let tool = builder_titled(&out, "tool").0;
+    let popover = popup_window(&out, tool).expect("the popover shows in a window");
+    windows.focus(tool);
+    frame(false);
+    windows.focus(opened);
+    after_frames(PAST_THE_WAIT, || frame(true));
+    assert!(windows.in_front(opened, popover), "the window that opened is in front");
+}
+
+/// A press on a palette that only closes a menu still puts the palette over a popover that stays open, and the popover
+/// comes in front again.
+#[trial]
+fn a_popover_comes_in_front_of_its_palette_after_a_press_that_closes_a_menu() {
+    let windows = on_x11();
+    windows.child_info(focus(false));
+    windows.root_info(focus(false));
+    let (closed, menu_closed) = (RefCell::default(), RefCell::<Vec<CloseReason>>::default());
+    let frame = |menu: bool| {
+        let mut menu = menu && menu_closed.borrow().is_empty();
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                show_kept_popover(ui, "popover", true, &closed);
+                let layer = Sheet { common: Common::new(), props: menu_layer(), open: Some(Bind::bound(&mut menu)), closed: &menu_closed };
+                layer.id_salt("menu").show(ui, |_, _| {});
+            });
+        })
+    };
+    let palette = builder_titled(&frame(false), "tool").0;
+    windows.focus(palette);
+    let popover = popup_window(&after_frames(PAST_THE_WAIT, || frame(false)), palette).expect("the popover shows in a window");
+    after_frames(PAST_THE_WAIT, || frame(true));
+    windows.focus(palette);
+    assert!(windows.in_front(palette, popover), "the press brings the palette forward");
+    windows.send(palette, vec![press(Pos2::new(5.0, 5.0)), release(Pos2::new(5.0, 5.0))]);
+    after_frames(PAST_THE_WAIT, || frame(true));
+    assert_eq!(menu_closed.borrow().len(), 1, "the press closes the menu");
+    assert_eq!(*closed.borrow(), [], "the popover stays open");
+    assert!(windows.in_front(popover, palette), "the popover is in front after the press");
+}
+
+/// No window of a palette's layer is raised where it stays above the palette: on Windows a popover is owned by the
+/// palette, and a list stands at a higher level. While another app is in front, none is raised either.
+#[trial]
+fn a_layer_that_stays_above_its_palette_or_behind_another_app_is_not_raised() {
+    for overlay in [Overlay::dropdown().dismiss(Dismiss::new()), Overlay::popover().dismiss(Dismiss::new())] {
+        let bed = PaletteLayer::open(Os::Windows, overlay);
+        bed.focus(bed.palette);
+        assert_eq!(bed.levels_sent(PAST_THE_WAIT), [], "the window system keeps the layer above its palette");
+    }
+
+    let bed = PaletteLayer::open(Os::Linux, Overlay::popover().dismiss(Dismiss::new().outside(Outside::Keep)));
+    bed.leave_the_app();
+    bed.frames(PAST_THE_WAIT);
+    bed.windows.send(bed.palette, vec![press(Pos2::new(5.0, 5.0)), release(Pos2::new(5.0, 5.0))]);
+    assert_eq!(bed.levels_sent(PAST_THE_WAIT), [], "no window comes in front of the other app");
+}
+
 /// Where no window system keeps a popover above its palette, the popover's window takes each new level in a later frame
 /// than the palette's: commands of one frame reach the windows in no set order, and the last to take a level is in front.
 /// A frame that runs its pass twice is still one frame: the popover doesn't follow in the second pass.
@@ -3737,6 +4019,14 @@ impl Palette {
     fn at_least(title: &'static str, least: Vec2) -> Self {
         let mount = Mount::viewport_with(Overlay::floating().min_size(least), WindowSpec::tool());
         Palette { common: Common::new(), props: ContainerProps::new().mount(mount) }.label(title).id_salt(title)
+    }
+
+    /// A dialog window the user resizes, opened at its content's size; a resize leaves it at least `least`.
+    fn resizable(title: &'static str, least: Vec2) -> Self {
+        let overlay = Overlay::dialog().resizable(true).min_size(least);
+        let mount = Mount::viewport_with(overlay, WindowSpec::dialog());
+        let props = ContainerProps::new().mount(mount).sizing(craft_ui::contract::Sizing::Content);
+        Palette { common: Common::new(), props }.label(title).id_salt(title)
     }
 
     /// A full-window container in a dialog window of its own, as a workspace that opens its own window mounts.
@@ -7791,6 +8081,178 @@ fn a_content_sized_window_takes_its_content_size_once_it_reported_its_place() {
         taken.x >= CONTENT.x && taken.y >= CONTENT.y && taken.x < GIVEN.x && taken.y < GIVEN.y,
         "the window takes its content's size, not the room the OS gave it: {taken:?}"
     );
+}
+
+/// The resizable dialog window of `least` over a body of `content`, and what it asks the OS for.
+struct SizedDialog {
+    windows: Windows,
+    content: Cell<Vec2>,
+    least: Vec2,
+}
+
+impl SizedDialog {
+    fn new(content: Vec2, least: Vec2) -> Self {
+        Self { windows: Windows::new(), content: Cell::new(content), least }
+    }
+
+    fn frame(&self) -> Out {
+        self.windows.frame(vec![], vec![], |ui| {
+            Palette::resizable("sized", self.least).show(ui, |ui, _| {
+                ui.allocate_exact_size(self.content.get(), egui::Sense::hover());
+            });
+        })
+    }
+
+    /// The window reports that it stands at `size`.
+    fn report(&self, size: Vec2) {
+        self.report_as(size, 1.0, false);
+    }
+
+    /// The window reports that it stands at `size` on a display of `scale`, and whether it is maximized.
+    fn report_as(&self, size: Vec2, scale: f32, maximized: bool) {
+        let rect = Some(Rect::from_min_size(Pos2::new(100.0, 100.0), size));
+        let (scale, maximized) = (Some(scale), Some(maximized));
+        let info = ViewportInfo { inner_rect: rect, outer_rect: rect, native_pixels_per_point: scale, maximized, ..ViewportInfo::default() };
+        self.windows.child_info(info);
+    }
+
+    /// The window reports that, and runs a few frames.
+    fn seen_at(&self, size: Vec2, scale: f32, maximized: bool) {
+        self.report_as(size, scale, maximized);
+        self.sent();
+    }
+
+    /// The last size the window is sent in a few frames.
+    fn sent(&self) -> Option<Vec2> {
+        (0..4).fold(None, |last, _| self.sent_in_a_frame().or(last))
+    }
+
+    /// The size the window is sent in one frame.
+    fn sent_in_a_frame(&self) -> Option<Vec2> {
+        let mut sizes = self.frame().commands.into_iter().filter_map(|(id, command)| match command {
+            ViewportCommand::InnerSize(size) if id != ViewportId::ROOT => Some(size),
+            _ => None,
+        });
+        sizes.next_back()
+    }
+}
+
+/// A dialog window the user can resize follows its content's size until the user resizes it, and then keeps the size
+/// the user gave it, also when its content changes.
+#[trial]
+fn a_resizable_dialog_window_keeps_the_size_the_user_gives_it() {
+    let dialog = SizedDialog::new(Vec2::new(300.0, 200.0), Vec2::new(240.0, 120.0));
+    dialog.frame();
+    dialog.report(Vec2::new(800.0, 600.0));
+    let opened = dialog.sent().expect("the window takes its content's size");
+    dialog.report(opened);
+    assert_eq!(dialog.sent(), None, "the window stands at its content's size");
+    dialog.content.set(Vec2::new(320.0, 200.0));
+    let grown = dialog.sent().expect("the window follows its content");
+    assert!(grown.x > opened.x, "it grows with its content: {opened:?} to {grown:?}");
+    dialog.report(grown);
+    dialog.sent();
+    dialog.report(grown + Vec2::splat(150.0));
+    assert_eq!(dialog.sent(), None, "the window keeps the user's size");
+    dialog.content.set(Vec2::new(340.0, 260.0));
+    assert_eq!(dialog.sent(), None, "it keeps it when its content changes");
+    dialog.report(grown);
+    assert_eq!(dialog.sent(), None, "it stays the user's back at the size it was given");
+}
+
+/// Content that changes while nothing may be sent to a resizable dialog window sizes the window afterwards.
+#[trial]
+fn a_resizable_dialog_window_takes_a_content_size_that_had_to_wait() {
+    let dialog = SizedDialog::new(Vec2::new(300.0, 200.0), Vec2::new(240.0, 120.0));
+    dialog.frame();
+    dialog.report(Vec2::new(800.0, 600.0));
+    let opened = dialog.sent().expect("the window takes its content's size");
+    dialog.report(opened);
+    dialog.sent();
+    dialog.report_as(opened, 1.0, true);
+    dialog.content.set(Vec2::new(340.0, 240.0));
+    assert_eq!(dialog.sent(), None, "nothing is sent to a maximized window");
+    dialog.report(opened);
+    let grown = dialog.sent().expect("the waiting size goes out");
+    assert!(grown.x > opened.x, "it is the new content's size: {opened:?} to {grown:?}");
+}
+
+/// A size that is not the user's does not make a resizable dialog window the user's: the one the OS gives in place of
+/// the size sent, the old one of a window that moves to a display of another scale, and the maximized one a restored
+/// window still reports.
+#[trial]
+fn a_resizable_dialog_window_still_follows_its_content_after_a_size_not_the_users() {
+    let follows_after = |reports: fn(&SizedDialog, Vec2), what: &str| {
+        let dialog = SizedDialog::new(Vec2::new(300.0, 200.0), Vec2::new(240.0, 120.0));
+        dialog.frame();
+        dialog.report(Vec2::new(800.0, 600.0));
+        let opened = (0..4).find_map(|_| dialog.sent_in_a_frame()).expect("the window takes its content's size");
+        reports(&dialog, opened);
+        dialog.report(opened);
+        dialog.sent();
+        dialog.content.set(Vec2::new(340.0, 240.0));
+        assert!(dialog.sent().is_some_and(|grown| grown.x > opened.x), "{what}");
+    };
+    follows_after(|dialog, opened| dialog.seen_at(opened * 1.5, 1.0, false), "a size the OS gives in place of the one sent");
+    follows_after(
+        |dialog, opened| {
+            dialog.seen_at(opened, 1.0, false);
+            dialog.seen_at(opened * 2.0, 2.0, false);
+        },
+        "the old size on a display of another scale",
+    );
+    follows_after(
+        |dialog, opened| {
+            dialog.seen_at(opened, 1.0, false);
+            dialog.seen_at(opened * 3.0, 1.0, true);
+            dialog.seen_at(opened * 3.0, 1.0, false);
+        },
+        "the maximized size of a restored window",
+    );
+}
+
+/// A change of the interface zoom is no resize by the user: the OS window keeps its pixels, so it reports fewer points
+/// at the same native scale, and a resizable dialog window not yet resized by the user is sent its content's size again.
+/// One the user resized stays the user's.
+#[trial]
+fn a_resizable_dialog_window_follows_its_content_through_a_change_of_the_interface_scale() {
+    const ZOOM: f32 = 1.25;
+    let after_zoom = |user_resizes: bool| {
+        let dialog = SizedDialog::new(Vec2::new(300.0, 200.0), Vec2::new(240.0, 120.0));
+        dialog.frame();
+        dialog.report(Vec2::new(800.0, 600.0));
+        let opened = (0..4).find_map(|_| dialog.sent_in_a_frame()).expect("the window takes its content's size");
+        dialog.report(opened);
+        assert_eq!(dialog.sent(), None, "the window stands at its content's size");
+        if user_resizes {
+            dialog.report(opened + Vec2::splat(100.0));
+            assert_eq!(dialog.sent(), None, "the window keeps the user's size");
+        }
+        let stands = if user_resizes { opened + Vec2::splat(100.0) } else { opened };
+        dialog.windows.root_env(RootEnv::default().scale(Scale::new(ZOOM)));
+        // The OS window keeps its pixels, so it stands at fewer points.
+        let shrunk = stands / ZOOM;
+        dialog.report(shrunk);
+        (shrunk, dialog.sent())
+    };
+    let (shrunk, sent) = after_zoom(false);
+    let sent = sent.expect("the window is sent its content's size again");
+    assert!(sent.x > shrunk.x, "the window is not left cut off at {shrunk:?}: it is sent {sent:?}");
+    assert_eq!(after_zoom(true).1, None, "the size of a window the user resized is kept through a change of the scale");
+}
+
+/// A resizable dialog window with less content than the least size a resize leaves opens at its content's size: the
+/// OS is never told a least size above it.
+#[trial]
+fn a_resizable_dialog_window_opens_at_a_content_size_below_its_least_size() {
+    let dialog = SizedDialog::new(Vec2::new(150.0, 80.0), Vec2::new(500.0, 400.0));
+    let least = || builder_titled(&dialog.frame(), "sized").1.min_inner_size;
+    assert_eq!(least(), None, "no least size goes out before the content's size is known");
+    dialog.report(Vec2::new(800.0, 600.0));
+    let opened = dialog.sent().expect("the window takes its content's size");
+    assert!(opened.x < dialog.least.x && opened.y < dialog.least.y, "the content is smaller than the least size: {opened:?}");
+    let least = least().expect("a least size goes out");
+    assert!(least.x <= opened.x && least.y <= opened.y, "the least size {least:?} leaves the window at {opened:?}");
 }
 
 /// photocraft#16595: a full-window container in a window of its own keeps the size the window has. Its body takes

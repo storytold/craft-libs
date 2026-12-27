@@ -81,7 +81,12 @@ impl Dir {
     }
 
     /// Gives `name` the second name `new` in `to`. An error when something is there.
-    pub(super) fn hard_link(&self, name: &Path, to: &Self, new: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    fn hard_link(&self, name: &Path, to: &Self, new: &Path) -> io::Result<()> {
+        #[cfg(test)]
+        if super::tests::NO_HARD_LINKS.get() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         cap_primitives::fs::hard_link(&self.file, name, &to.file, new)
     }
 
@@ -98,11 +103,24 @@ impl Dir {
         cap_primitives::fs::remove_dir_all(&self.file, name)
     }
 
-    /// Moves the folder or the link `name` to `new` in `to`, where nothing may be. A new name for a
-    /// link and a new folder replace nothing, and a folder moves only onto an empty one.
+    /// Moves `name` to `new` in `to`, where nothing may be. A new name for a file or a link and a new
+    /// folder replace nothing, and a folder moves only onto an empty one.
     #[cfg(unix)]
     pub(super) fn rename_new(&self, name: &Path, to: &Self, new: &Path) -> io::Result<()> {
-        if self.find(name)?.is_symlink() {
+        let there = self.find(name)?;
+        if !there.is_dir() && !there.is_symlink() {
+            return match self.hard_link(name, to, new) {
+                Ok(()) => {
+                    // The file is in its place. At worst its second name stays in the temporary folder.
+                    let _ = self.remove_file(name);
+                    Ok(())
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+                // A file system that has no hard links.
+                Err(_) => self.rename_no_replace(name, to, new),
+            };
+        }
+        if there.is_symlink() {
             // A file system that has no hard links to links gets a new link with the same target.
             self.hard_link(name, to, new).or_else(|_| {
                 let target = cap_primitives::fs::read_link_contents(&self.file, name)?;
@@ -117,6 +135,17 @@ impl Dir {
         self.rename(name, to, new).inspect_err(|_| {
             let _ = to.remove_dir(new);
         })
+    }
+
+    /// The system's rename that never replaces. Some file systems don't have it, and `name` stays.
+    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+    fn rename_no_replace(&self, name: &Path, to: &Self, new: &Path) -> io::Result<()> {
+        Ok(rustix::fs::renameat_with(&self.file, name, &to.file, new, rustix::fs::RenameFlags::NOREPLACE)?)
+    }
+
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "android", target_vendor = "apple"))))]
+    fn rename_no_replace(&self, _name: &Path, _to: &Self, _new: &Path) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 
     /// This system has no move that never replaces, so `name` stays.
@@ -190,11 +219,6 @@ impl Dir {
         std::fs::rename(self.real.join(name), to.real.join(new))
     }
 
-    /// Gives `name` the second name `new` in `to`. An error when something is there.
-    pub(super) fn hard_link(&self, name: &Path, to: &Self, new: &Path) -> io::Result<()> {
-        std::fs::hard_link(self.real.join(name), to.real.join(new))
-    }
-
     pub(super) fn remove_file(&self, name: &Path) -> io::Result<()> {
         std::fs::remove_file(self.real.join(name))
     }
@@ -208,7 +232,7 @@ impl Dir {
         std::fs::remove_dir_all(self.real.join(name))
     }
 
-    /// Moves the folder or the link `name` to `new` in `to`, where nothing may be.
+    /// Moves `name` to `new` in `to`, where nothing may be.
     pub(super) fn rename_new(&self, name: &Path, to: &Self, new: &Path) -> io::Result<()> {
         // A path without links starts with `\\?\`, and can be longer than `MAX_PATH`.
         craft_win32::security::rename_new(&self.real.join(name), &to.real.join(new))

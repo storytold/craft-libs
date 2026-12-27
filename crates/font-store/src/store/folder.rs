@@ -9,6 +9,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use cap_primitives::fs::Metadata;
 
@@ -109,19 +110,37 @@ impl Folder {
         if !there.is_file() || there.len() > most {
             return Ok(None);
         }
-        let file = match self {
-            Self::ByPath(_) => File::open(path)?,
-            Self::Held(dir) => dir.open_file(split(path)?.1)?,
-            Self::Missing(_) => return Err(io::ErrorKind::NotFound.into()),
-        };
-        // Something else can have the name since the first look.
-        if !file.metadata()?.is_file() {
-            return Ok(None);
+        read_regular(self.open_file(path)?, most)
+    }
+
+    fn open_file(&self, path: &Path) -> io::Result<File> {
+        match self {
+            Self::ByPath(_) => File::open(path),
+            Self::Held(dir) => dir.open_file(split(path)?.1),
+            Self::Missing(_) => Err(io::ErrorKind::NotFound.into()),
         }
-        let mut bytes = Vec::new();
-        // The file can grow after its size was read.
-        file.take(most.saturating_add(1)).read_to_end(&mut bytes)?;
-        Ok((bytes.len() as u64 <= most).then_some(bytes))
+    }
+
+    /// What tells the file at `path`, one of the folder's files, from another one put there later, also
+    /// from a copy: its volume, its number there and when it was written. `None` when that can't be read.
+    pub(super) fn file_stamp(&self, path: &Path) -> Option<(u64, u64, SystemTime)> {
+        #[cfg(unix)]
+        {
+            use cap_primitives::fs::MetadataExt;
+            let there = self.find(path).ok()?;
+            Some((there.dev(), there.ino(), there.modified().ok()?.into_std()))
+        }
+        #[cfg(windows)]
+        {
+            let file = self.open_file(path).ok()?;
+            let there = winapi_util::file::information(&file).ok()?;
+            Some((there.volume_serial_number(), there.file_index(), file.metadata().ok()?.modified().ok()?))
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = path;
+            None
+        }
     }
 
     /// Whether `a` and `b`, two of the folder's files, are one file, as names that differ only in
@@ -165,6 +184,17 @@ impl Folder {
         }
     }
 
+    /// Moves `from`, in the temporary folder open as `stage`, back to the folder's file `to`, as
+    /// [`put_back`] does.
+    pub(super) fn put_in(&self, stage: &Dir, from: &Path, to: &Path) -> io::Result<()> {
+        let ((_, staged), (folder, name)) = (split(from)?, split(to)?);
+        match self {
+            Self::ByPath(_) => stage.rename_new(staged, &Dir::open(folder)?, name),
+            Self::Held(dir) => stage.rename_new(staged, dir, name),
+            Self::Missing(_) => Err(io::ErrorKind::NotFound.into()),
+        }
+    }
+
     /// Deletes the folder's file at `path`.
     pub(super) fn remove_file(&self, path: &Path) -> io::Result<()> {
         match self {
@@ -183,6 +213,18 @@ impl Folder {
             let _ = std::fs::remove_dir(path);
         }
     }
+}
+
+/// The bytes of `file`; `None` when it isn't a regular file, or has more than `most` bytes.
+fn read_regular(file: File, most: u64) -> io::Result<Option<Vec<u8>>> {
+    // Something else can have the name since the caller looked.
+    if !file.metadata()?.is_file() {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    // The file can grow after its size was read.
+    file.take(most.saturating_add(1)).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= most).then_some(bytes))
 }
 
 /// The folder and the name of `path`.
@@ -223,6 +265,23 @@ pub(super) fn open_stage(path: &Path) -> io::Result<Dir> {
 /// What is at `path` in the temporary folder open as `stage`. A link there isn't followed.
 pub(super) fn find_staged(stage: &Dir, path: &Path) -> io::Result<Metadata> {
     stage.find(split(path)?.1)
+}
+
+/// The bytes of the regular file at `path` in the temporary folder open as `stage`; `None` for a link,
+/// a folder, or a file of more than `most` bytes.
+pub(super) fn read_staged(stage: &Dir, path: &Path, most: u64) -> io::Result<Option<Vec<u8>>> {
+    let name = split(path)?.1;
+    let there = stage.find(name)?;
+    if !there.is_file() || there.len() > most {
+        return Ok(None);
+    }
+    read_regular(stage.open_file(name)?, most)
+}
+
+/// Moves `path`, in the temporary folder open as `stage`, to the same name in the one open as `to`.
+pub(super) fn move_between(stage: &Dir, path: &Path, to: &Dir) -> io::Result<()> {
+    let name = split(path)?.1;
+    stage.rename(name, to, name)
 }
 
 /// Makes the file at `path` in the temporary folder open as `stage`, for writing. An error when
@@ -270,19 +329,12 @@ pub(super) fn put_back(stage: &Dir, from: &Path, to: &Path) -> io::Result<()> {
     put_back_with(stage, from, to, &|| {})
 }
 
-/// [`put_back`], running `before` once it is known what is at `from`.
+/// [`put_back`], running `before` once the folder of `to` is open.
 fn put_back_with(stage: &Dir, from: &Path, to: &Path, before: &dyn Fn()) -> io::Result<()> {
     let ((_, staged), (folder, name)) = (split(from)?, split(to)?);
-    let there = stage.find(staged)?;
     let folder = Dir::open(folder)?;
     before();
-    if there.is_dir() || there.is_symlink() {
-        return stage.rename_new(staged, &folder, name);
-    }
-    // Unlike a rename, a hard link never replaces a file.
-    stage.hard_link(staged, &folder, name)?;
-    let _ = stage.remove_file(staged);
-    Ok(())
+    stage.rename_new(staged, &folder, name)
 }
 
 #[cfg(test)]

@@ -852,6 +852,30 @@ fn a_scale_drag_reads_its_size_in_the_ruler_unit_and_percent_only_in_percent_rul
     assert!(width.contains("150.0") && width.contains('%'), "the scale in percent: {width:?} in {texts:?}");
 }
 
+/// A skew, distort or perspective drag has one row, the skew angle behind an icon, and follows the pointer.
+#[trial]
+fn a_drag_that_leans_the_box_reads_its_skew_angle() {
+    let cases = [
+        (TransformMode::Skew, Point::new(200.0, 80.0), (28.0, 0.0), "-11.3°"),
+        (TransformMode::Distort, Point::new(100.0, 80.0), (28.0, 14.0), "0.0°"),
+        (TransformMode::Perspective, Point::new(100.0, 80.0), (28.0, 0.0), "11.3°"),
+    ];
+    for (mode, from, (dx, dy), want) in cases {
+        let mut h = harness(BoxState::from_rect(RECT), |config| config.rules.mode = mode);
+        let start = h.screen(from);
+        frame(&mut h, vec![pointer::moved(start)]);
+        frame(&mut h, vec![pointer::press(start)]);
+        // The decimal mark is the system's.
+        let texts = |h: &Harness| h.fixture.texts().iter().map(|run| run.text.replace(',', ".")).collect::<Vec<_>>();
+        frame(&mut h, vec![pointer::moved(start + by(dx / 2.0, dy / 2.0))]);
+        let halfway = texts(&h);
+        frame(&mut h, vec![pointer::moved(start + by(dx, dy))]);
+        let shown = texts(&h);
+        assert_eq!(shown, [want], "{mode:?}");
+        assert_eq!(halfway != shown, want != "0.0°", "{mode:?} is live: {halfway:?}");
+    }
+}
+
 /// Under `BoxReadout::Compact` a move reads as arrows with whole pixels, or with the digits of another ruler unit, and
 /// the box keeps its fractions.
 #[trial]
@@ -1015,6 +1039,58 @@ fn a_move_only_overlay_takes_a_press_only_in_its_reach_and_moves_the_box() {
     let corner = session.borrow().quad()[2];
     let (at_press, _) = drag(Point::new(corner.x + 20.0, corner.y + 20.0), Point::new(corner.x + 40.0, corner.y + 30.0));
     assert_eq!(at_press, Some(BoxPart::Inside), "a press within the reach of a corner moves the box");
+}
+
+/// A box that offers only its rotate reach (storytold/photocraft#33075): a drag from beside a side or off a corner turns
+/// it about its centre and keeps its size, the pointer there says so, and a press inside, on a handle or past the reach
+/// is not the box's.
+#[trial]
+fn a_rotate_only_reach_turns_the_box_from_beside_it() {
+    let centre = RECT.center();
+    let turned = |from: Point| {
+        let mut h = harness(BoxState::from_rect(RECT), |config| config.reach = TransformReach::rotate_only(38.0));
+        // A quarter turn about the centre.
+        let to = Point::new(centre.x - (from.y - centre.y), centre.y + (from.x - centre.x));
+        drag(&mut h, from, to);
+        h.state().quad
+    };
+    let start = BoxState::from_rect(RECT).quad;
+    for from in [Point::new(RECT.x1 + 20.0, centre.y), Point::new(centre.x, RECT.y1 + 20.0), Point::new(RECT.x1 + 15.0, RECT.y1 + 15.0)] {
+        for (now, was) in turned(from).iter().zip(start) {
+            let want = Point::new(centre.x - (was.y - centre.y), centre.y + (was.x - centre.x));
+            assert!((*now - want).hypot() < 0.5, "from {from:?}: {now:?}, a quarter turn is {want:?}");
+        }
+    }
+    for from in [Point::new(centre.x + 20.0, centre.y), Point::new(RECT.x1 - 3.0, RECT.y1 - 3.0), Point::new(RECT.x1 + 60.0, centre.y)] {
+        assert_eq!(turned(from), start, "from {from:?}: not the box's");
+    }
+    // A rotate zone narrower than the strips does not cut them short: the strips are the reach.
+    let mut h = harness(BoxState::from_rect(RECT), |config| {
+        config.reach = TransformReach::rotate_only(38.0);
+        config.zone = RotateZone::border(5.0);
+    });
+    let from = Point::new(RECT.x1 + 20.0, centre.y);
+    let (_, pointer) = hovered_cursor(&mut h, from);
+    assert!(turns(&pointer), "the pointer beyond a narrow rotate zone says the strip turns the box: {pointer:?}");
+    drag(&mut h, from, Point::new(centre.x - (from.y - centre.y), centre.y + (from.x - centre.x)));
+    assert_ne!(h.state().quad, start, "a press beyond a narrow rotate zone still turns the box");
+    // Strips narrower than the pointer's hit target keep to their reach: a press just outside the frame turns the box,
+    // while one just inside it (the text under the strip) and one just past the reach are not the box's.
+    let narrow = |from: Point| {
+        let mut h = harness(BoxState::from_rect(RECT), |config| config.reach = TransformReach::rotate_only(4.0));
+        drag(&mut h, from, Point::new(centre.x - (from.y - centre.y), centre.y + (from.x - centre.x)));
+        h.state().quad
+    };
+    assert_ne!(narrow(Point::new(RECT.x1 + 2.0, centre.y)), start, "a press within a narrow strip turns the box");
+    for from in [Point::new(RECT.x1 - 3.0, centre.y), Point::new(RECT.x1 + 10.0, centre.y)] {
+        assert_eq!(narrow(from), start, "from {from:?}: inside the frame or past a narrow reach is not the box's");
+    }
+    let (mut fixture, view) = overlay(TransformSession::new(RECT), TransformReach::rotate_only(38.0), true);
+    assert!(turns(&overlay_cursor(&mut fixture, &view, NEAR, egui::Modifiers::NONE)));
+    // Far from a corner the rotate zone's policy shows, as over the plain outside: Outside offers Alias there, though
+    // a drag on the strip still turns the box.
+    let mid = overlay_cursor(&mut fixture, &view, Point::new(RECT.x1 + 20.0, centre.y), egui::Modifiers::NONE);
+    assert_eq!(mid, Some(Cursor::System(CursorIcon::Alias)), "mid-strip under RotateZone::Outside");
 }
 
 /// The snap lines of a session box drag reach the tool host through `TransformTool`, as the crop frame's do: the host
@@ -2123,6 +2199,32 @@ fn overlay(session: TransformSession<()>, reach: TransformReach, reference_point
     });
     fixture.settle();
     (fixture, view)
+}
+
+/// The first update of a turn already shows the angle the fields take from the turned corners: the slope of a slid edge,
+/// a V skew until then, is part of it (storytold/photocraft#28330).
+#[trial]
+fn the_overlays_first_turn_reading_counts_the_slope_of_a_slid_edge() {
+    let shown = |state: BoxState| {
+        let (mut fixture, view) = overlay(TransformSession::with_state(RECT, state), TransformReach::Box, false);
+        let at = view.borrow().to_screen(Point::new(RECT.x0 - 10.0, RECT.y0 - 10.0));
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![pointer::press(at)]);
+        fixture.frame(vec![pointer::moved(at + by(40.0, 0.0))]);
+        fixture.frame(Vec::new());
+        let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+        let label = texts.iter().position(|text| text == "Angle:").unwrap_or_else(|| panic!("no angle row: {texts:?}"));
+        let number: String = texts[label + 1].replace(',', ".").chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | '-')).collect();
+        number.parse::<f64>().expect("a number")
+    };
+    let plain = BoxState::from_rect(RECT);
+    let mut quad = plain.quad;
+    quad[1].y += 40.0;
+    quad[2].y += 40.0;
+    let slope = (40.0 / RECT.width()).atan().to_degrees();
+    let (turned, slid) = (shown(plain), shown(BoxState::new(quad, plain.pivot)));
+    assert!(turned > 1.0, "the drag turns the box: {turned}");
+    assert!((slid - turned - slope).abs() < 0.11, "the bubble shows {slid}, not {turned} and the slope {slope}");
 }
 
 /// The cursor after hovering the document point `at` with `held` down in the frames.
