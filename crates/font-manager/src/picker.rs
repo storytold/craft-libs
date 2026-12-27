@@ -1042,6 +1042,8 @@ struct Typing {
     current_shown: bool,
     /// How high the list was in the last pass that brought the current row into view.
     list_height: f32,
+    /// The stamp of the search results whose first row was brought into view. None without a query.
+    search_shown: Option<u64>,
     /// The `Chips` layout's Appearance chip is on, so the property dropdowns show.
     properties_open: bool,
     expanded: Arc<Vec<String>>,
