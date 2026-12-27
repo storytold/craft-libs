@@ -383,27 +383,33 @@ fn a_blend_without_its_objects_is_left_out() {
 /// no objects in the list that lost it.
 #[test]
 fn a_lost_object_breaks_blend_adjacency() {
-    let v = V(1600);
-    let b = || blend(v, 7, BlendSettings::even(4));
     // A list too short to say what it holds.
     let lost = || chunk(b"LIST", vec![0; 2]);
-    let (one, two) = (|| square(v, 1, 10.0), || square(v, 2, 30.0));
-    let cases = [
-        vec![one(), lost(), b(), two()],
-        vec![one(), b(), lost(), two()],
-        vec![one(), list(b"gobj", vec![lost()]), b(), two()],
-        vec![list(b"gobj", vec![lost(), one(), b(), two()])],
-        vec![lost(), one(), list(b"gobj", vec![b(), two()])],
-        vec![lost(), list(b"gobj", vec![one(), b()]), two()],
-    ];
-    for (i, objects) in cases.into_iter().enumerate() {
-        let d = read_file(1600, &[], objects.clone());
-        assert!(d.blends.is_empty(), "{i}");
-        assert_eq!(d.drawing.left_out.linked_groups, 1, "{i}");
-        assert!(d.drawing.warnings.contains(&Warning::Damaged), "{i}: {:?}", d.drawing.warnings);
-        let d = read_file(1600, &[[0x10, 7, 1, 2, 0]], objects);
-        assert_eq!(blended(&d, 0).0, [10, 30], "{i}");
+    // A file whose chunks are in place, and one whose chunks are in data streams.
+    for version in [1500, 1600] {
+        let v = V(version);
+        let b = || blend(v, 7, BlendSettings::even(4));
+        let (one, two) = (|| square(v, 1, 10.0), || square(v, 2, 30.0));
+        let cases = [
+            vec![one(), lost(), b(), two()],
+            vec![one(), b(), lost(), two()],
+            vec![one(), list(b"gobj", vec![lost()]), b(), two()],
+            vec![list(b"gobj", vec![lost(), one(), b(), two()])],
+            vec![lost(), one(), list(b"gobj", vec![b(), two()])],
+            vec![lost(), list(b"gobj", vec![one(), b()]), two()],
+        ];
+        for (i, objects) in cases.into_iter().enumerate() {
+            let d = read_file(version, &[], objects.clone());
+            assert!(d.blends.is_empty(), "{version} {i}");
+            assert_eq!(d.drawing.left_out.linked_groups, 1, "{version} {i}");
+            assert!(d.drawing.warnings.contains(&Warning::Damaged), "{version} {i}: {:?}", d.drawing.warnings);
+            let d = read_file(version, &[[0x10, 7, 1, 2, 0]], objects);
+            assert_eq!(blended(&d, 0).0, [10, 30], "{version} {i}");
+        }
     }
+    let v = V(1600);
+    let b = || blend(v, 7, BlendSettings::even(4));
+    let (one, two) = (|| square(v, 1, 10.0), || square(v, 2, 30.0));
     // A list that lost nothing says which of its objects are next to each other.
     let d = read_file(1600, &[], vec![lost(), list(b"gobj", vec![one(), b(), two()])]);
     assert_eq!(blended(&d, 0).0, [10, 30]);
@@ -510,8 +516,8 @@ fn a_blend_path_without_its_transform_is_left_out() {
     let v = V(1600);
     let objects = vec![square(v, 1, 10.0), blend(v, 7, BlendSettings::even(4)), square(v, 2, 30.0), square(v, 5, 200.0)];
     let bytes = file(1600, &[[0x20, 7, 1, 2, 5]], Vec::new(), objects);
-    // A page, a layer, an object, its `lgob` list and the `trfl` list in it.
-    for (depth, has_path) in [(5, true), (4, false)] {
+    // A page, its `gobj` list, a layer, an object, its `lgob` list and the `trfl` list in it.
+    for (depth, has_path) in [(6, true), (5, false)] {
         let d = read_with_blends(&bytes, Limits { depth, ..Limits::default() }).unwrap();
         assert_eq!(blended(&d, 0).0, [10, 30], "{depth}");
         assert_eq!(only_steps(&d).path.is_some(), has_path, "{depth}");
@@ -651,9 +657,12 @@ fn chains_follow_retained_master_layers() {
             synth::layer(v, [0, 0, 0, 0x98], "Master", kids()),
         ],
     );
-    for (pages, location) in
-        [(vec![master.clone(), synth::page(false, vec![])], BlendLayer::Master(0)), (vec![master], BlendLayer::Page { page: 0, layer: 0 })]
-    {
+    // The fill that the squares name.
+    let doc = list(b"doc ", vec![list(b"filt", vec![chunk(b"fild", v.fill(1, &synth::color(5, [0, 0, 255, 0])))])]);
+    for (pages, location) in [
+        (vec![doc.clone(), master.clone(), synth::page(false, vec![])], BlendLayer::Master(0)),
+        (vec![doc, master], BlendLayer::Page { page: 0, layer: 0 }),
+    ] {
         let bytes = synth::file_of(v.0, pages);
         let d = read_with_blends(&bytes, Limits::default()).unwrap();
         let [chain] = d.blends.as_slice() else { panic!("{:?}", d.blends) };
