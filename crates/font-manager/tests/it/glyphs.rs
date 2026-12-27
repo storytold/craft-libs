@@ -1023,34 +1023,37 @@ fn the_scale_buttons_step_by_the_same_points_at_every_zoom_and_a_zoom_change_res
         let button = fx.by_label(label).unwrap_or_else(|| panic!("no button {label}"));
         fx.click(&button).settle();
     };
-    // The widths of the first glyph from the usual one to the one after which the button does nothing more.
-    let to_the_end = |fx: &mut Fixture, label: &str| {
-        let mut widths = vec![cell_and_picture(fx, FIRST).1];
-        loop {
-            press(fx, label);
-            let width = cell_and_picture(fx, FIRST).1;
-            if (width - widths[widths.len() - 1]).abs() < 0.01 {
-                return widths;
-            }
-            assert!(widths.len() < 40, "{label} reaches its end: {widths:?}");
-            widths.push(width);
-        }
+    let width = |fx: &mut Fixture| cell_and_picture(fx, FIRST).1;
+    // The width of the glyph at the end a saved scale far past it stops at, where the button does nothing more.
+    let end = |fx: &mut Fixture, saved: f32, label: &str| {
+        settings.borrow_mut().glyph_scale = saved;
+        fx.settle();
+        let at_end = width(fx);
+        press(fx, label);
+        assert_eq!(width(fx), at_end, "{label} is off at its end");
+        at_end
     };
-    let near = |a: f32, b: f32| (a - b).abs() < 0.1;
-
-    let small = to_the_end(&mut fx, "Scale down glyphs");
+    // The usual width, what one press takes from it, and both ends.
+    let measure = |fx: &mut Fixture| {
+        let usual = width(fx);
+        press(fx, "Scale down glyphs");
+        let step = usual - width(fx);
+        (usual, step, end(fx, 0.001, "Scale down glyphs"), end(fx, 1000.0, "Scale up glyphs"))
+    };
+    let (usual, step, smallest, largest) = measure(&mut fx);
+    assert!(smallest < usual && largest > cell_and_picture(&mut fx, FIRST).0.width(), "{smallest} to {largest}");
     press(&mut fx, "Larger Thumbnails");
-    let usual = cell_and_picture(&mut fx, FIRST).1;
-    assert!(usual > small[0], "a zoom change brings the usual size back, larger in the larger cell: {small:?} then {usual}");
-    let up = to_the_end(&mut fx, "Scale up glyphs");
-    assert!(up[up.len() - 1] > cell_and_picture(&mut fx, FIRST).0.width(), "the largest glyph is larger than its cell: {up:?}");
-    assert!(near(up[1] - up[0], small[0] - small[1]), "a press is as many points at both zooms: {small:?}, {up:?}");
-    press(&mut fx, "Smaller Thumbnails");
-    assert!(near(cell_and_picture(&mut fx, FIRST).1, small[0]), "the usual size of the first zoom is back");
-    let up_small = to_the_end(&mut fx, "Scale up glyphs");
-    assert!(near(up_small[up_small.len() - 1], up[up.len() - 1]), "the largest size is the same at both zooms: {up_small:?}, {up:?}");
-    let down = to_the_end(&mut fx, "Scale down glyphs");
-    assert!(near(down[down.len() - 1], small[small.len() - 1]), "the smallest size is there again: {down:?}, {small:?}");
+    let zoomed = width(&mut fx);
+    assert!(zoomed > usual && zoomed < usual + step, "a zoom change brings the usual size back: {usual} then {zoomed}");
+
+    settings.borrow_mut().zoom = 2.5;
+    fx.settle();
+    let large = measure(&mut fx);
+    assert!(large.0 > 1.5 * usual, "the usual size follows the zoom: {usual} then {}", large.0);
+    // A picture is painted on whole pixels.
+    for (a, b) in [(step, large.1), (smallest, large.2), (largest, large.3)] {
+        assert!((a - b).abs() < 1.5, "the same points at both zooms: {a} and {b}");
+    }
 }
 
 #[trial]

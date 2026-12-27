@@ -410,7 +410,8 @@ pub fn glyph_painter<'s>(
     scaled_glyph_painter(ctx, source, (family, style), cell, 1.0)
 }
 
-/// [`glyph_painter`] with the glyph `scale` times its usual size, about the middle of the cell and cut off at its edge.
+/// [`glyph_painter`] with the glyph `scale` times its usual size, about the middle of the cell. A tile cuts a larger one
+/// off at the cell.
 fn scaled_glyph_painter<'s>(
     ctx: &Context,
     source: &'s dyn GlyphSource,
@@ -422,14 +423,12 @@ fn scaled_glyph_painter<'s>(
     let thumbs = Thumbnails::<GlyphKey>::in_context(ctx, "craft-font-manager-glyphs", ThumbnailOptions::new());
     let ctx = ctx.clone();
     let key = GlyphKey { family: family.to_owned(), style: style.to_owned(), cell };
-    move |cx: &ContentPainterCx<'_>, area: Rect| {
-        let rect = area.shrink(area.width().min(area.height()) * inset);
+    move |cx: &ContentPainterCx<'_>, rect: Rect| {
+        let rect = rect.shrink(rect.width().min(rect.height()) * inset);
         let request = ThumbRequest::for_cell(rect.width().max(rect.height()), ctx.pixels_per_point());
         let picture = thumbs.state(&ctx, &GlyphPictures(source), &key, &request, Priority::VISIBLE);
         let ink = DataColor::new(cx.ink());
-        cx.clipped(area, |cx| {
-            thumbs.paint(cx, rect, &picture, &ThumbPaint::default().checker(false).tint(ink));
-        });
+        thumbs.paint(cx, rect, &picture, &ThumbPaint::default().checker(false).tint(ink));
     }
 }
 
