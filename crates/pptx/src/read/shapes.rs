@@ -26,6 +26,11 @@ pub struct IdCtx {
     pub used: HashSet<u32>,
     /// File id → model id.
     pub map: HashMap<u32, ShapeId>,
+    /// File ids that more than one shape of this part carries. `map` keeps the first of them, so
+    /// a lookup by one of these ids names no single shape.
+    pub duplicated: HashSet<u32>,
+    /// Every file id assigned so far, to find `duplicated`.
+    seen: HashSet<u32>,
     /// Always allocate new ids (shapes pulled in from other parts).
     pub fresh: bool,
     pub count: usize,
@@ -33,6 +38,11 @@ pub struct IdCtx {
 
 impl IdCtx {
     fn assign(&mut self, imp: &mut Imp, file_id: Option<u32>) -> ShapeId {
+        if let Some(i) = file_id
+            && !self.seen.insert(i)
+        {
+            self.duplicated.insert(i);
+        }
         if !self.fresh
             && let Some(i) = file_id
             && (2..MAX_KEPT_ID).contains(&i)

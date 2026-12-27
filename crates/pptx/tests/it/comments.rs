@@ -438,6 +438,63 @@ fn a_duplicated_slide_id_leaves_the_anchor_unattached() {
     assert_eq!(q.slides[1].comments[0].shape, None);
 }
 
+/// Two shapes on the slide carry the box's file id: the title is renumbered to it. The reader
+/// cannot tell which shape the anchor means, so the comment on the box stays unattached. The
+/// unchanged package is the positive control.
+#[test]
+fn a_shape_id_two_shapes_share_leaves_the_anchor_unattached() {
+    let bytes = export(&titled_and_boxed());
+    assert_eq!(import(&bytes).slides[0].comments[0].shape, Some(ShapeId(9)));
+
+    let boxed = file_id(&bytes, "Box");
+    let title = file_id(&bytes, "Title");
+    let from = format!(r#"<p:cNvPr id="{title}" name="Title""#);
+    let to = format!(r#"<p:cNvPr id="{boxed}" name="Title""#);
+    let dup = rewrite(
+        &bytes,
+        |name, data| {
+            if name != "ppt/slides/slide1.xml" {
+                return Some(data.to_vec());
+            }
+            let text = String::from_utf8_lossy(data);
+            assert!(text.contains(&from), "the title's cNvPr is found");
+            Some(text.replace(&from, &to).into_bytes())
+        },
+        &[],
+    );
+    let q = import(&dup);
+    assert_eq!(q.slides[0].comments.len(), 1);
+    assert_eq!(q.slides[0].comments[0].shape, None);
+}
+
+/// The slide's `p:sldId` has no `id`, so the reader reads its file id as 0. An anchor naming
+/// `sldId="0"` must not attach to that slide. The unchanged package (file id 256) is the positive
+/// control.
+#[test]
+fn a_slide_without_a_file_id_owns_no_anchor() {
+    let bytes = export(&titled_and_boxed());
+    assert_eq!(import(&bytes).slides[0].comments[0].shape, Some(ShapeId(9)));
+
+    let no_id = rewrite(
+        &bytes,
+        |name, data| {
+            let text = String::from_utf8_lossy(data);
+            Some(match name {
+                "ppt/presentation.xml" => {
+                    assert!(text.contains(r#"<p:sldId id="256""#), "the slide id is found");
+                    text.replace(r#"<p:sldId id="256""#, "<p:sldId").into_bytes()
+                }
+                _ if text.contains("ac:deMkLst") => text.replace(r#"sldId="256""#, r#"sldId="0""#).into_bytes(),
+                _ => data.to_vec(),
+            })
+        },
+        &[],
+    );
+    let q = import(&no_id);
+    assert_eq!(q.slides[0].comments.len(), 1);
+    assert_eq!(q.slides[0].comments[0].shape, None);
+}
+
 /// A drawing-element moniker needs its slide moniker right before it. Without one, or with the
 /// slide moniker further back, the anchor names no shape of this slide.
 #[test]

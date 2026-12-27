@@ -657,7 +657,9 @@ fn read_slides(
             slide.has_notes_slide = true;
         }
         // A file id that two sldIds share names no single slide, so no comment anchor on it attaches.
-        let owner = (!ambiguous_slide_ids.contains(file_id)).then_some(*file_id);
+        // Id 0 is what a missing or unparsable `p:sldId/@id` reads as (see `duplicate_slide_ids`):
+        // that slide has no file id, so no anchor can name it.
+        let owner = (*file_id != 0 && !ambiguous_slide_ids.contains(file_id)).then_some(*file_id);
         read_slide_comments(pkg, pres_part, &part, &mut slide, &mut owned_parts, owner, &shape_ids);
         file_slide_ids.insert(*file_id, *id);
         p.slides.push(Arc::new(slide));
@@ -1251,7 +1253,10 @@ fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: Layout
         s.raw_ext = Some(ext.elements().map(|e| part.keep(e)).collect());
     }
     imp.slide_shape_ids = ctx.used;
-    (s, ctx.map)
+    // A file id two shapes of this slide carry names no one shape, so a comment anchor on it does
+    // not attach (the map alone would pick the first of them).
+    let shape_ids = ctx.map.into_iter().filter(|(file, _)| !ctx.duplicated.contains(file)).collect();
+    (s, shape_ids)
 }
 
 fn read_notes(imp: &mut Imp, part: &Part, root: &El) -> TextBody {
