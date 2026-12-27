@@ -84,6 +84,7 @@ struct Config {
     placement: HandlePlacement,
     snapshot: u64,
     enabled: bool,
+    read_only: bool,
 }
 
 /// What the host keeps of the box and what the passes reported.
@@ -153,6 +154,7 @@ fn defaults() -> Config {
         placement: HandlePlacement::Document,
         snapshot: 1,
         enabled: true,
+        read_only: false,
     }
 }
 
@@ -267,7 +269,8 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
                 .handle_placement(config.placement)
                 .press_data(config.snapshot)
                 .automation_key("transform")
-                .enabled(config.enabled);
+                .enabled(config.enabled)
+                .read_only(config.read_only);
             if config.hover_frame {
                 control = control.id(frame_id);
             }
@@ -2057,6 +2060,32 @@ fn a_lines_side_handle_reports_its_drag_for_the_host_to_commit() {
         assert!(last.phase == GesturePhase::Commit && last.at.distance(dragged_to) < 1e-3, "{last:?}, expected {dragged_to:?}");
         assert!(host.line_ends.is_empty() && host.events.is_empty(), "only the side is dragged");
     }
+}
+
+/// A line-grip drag that began ends with a cancel, never a commit, when the box turns read-only before the release.
+#[trial]
+fn a_line_drag_cancels_when_the_box_turns_read_only() {
+    let (from, to) = (Point::new(RECT.x0, RECT.y1), Point::new(RECT.x1, RECT.y0));
+    let middle = from.midpoint(to);
+    let across = kurbo_vec(12.0, 18.0);
+    let sides = [middle - across, middle + across];
+    let mut h = harness(BoxState::from_rect(RECT), |config| {
+        config.reference_point = false;
+        config.zone = RotateZone::Band;
+        config.line = Some(LineLook::new(from, to).ends(LineEnds::Free).with_sides(Some(sides)));
+    });
+    let (start, end) = (h.screen(sides[0]), h.screen(sides[0] + kurbo_vec(5.0, 9.0)));
+    frame(&mut h, vec![pointer::moved(start)]);
+    frame(&mut h, vec![pointer::press(start)]);
+    frame(&mut h, vec![pointer::moved(start + (end - start) * 0.5)]);
+    frame(&mut h, vec![pointer::moved(end)]);
+    h.config.borrow_mut().read_only = true;
+    frame(&mut h, vec![pointer::release(end)]);
+    frame(&mut h, Vec::new());
+    let phases: Vec<GesturePhase> = h.host.borrow().line_sides.iter().map(|drag| drag.phase).collect();
+    assert_eq!(phases.first(), Some(&GesturePhase::Begin), "{phases:?}");
+    assert_eq!(phases.last(), Some(&GesturePhase::Cancel), "a read-only box cancels the drag: {phases:?}");
+    assert!(!phases.contains(&GesturePhase::Commit), "nothing is committed: {phases:?}");
 }
 
 /// A side drag that began still reports its release when the host takes the side handles away mid-drag.

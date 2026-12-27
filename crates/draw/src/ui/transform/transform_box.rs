@@ -1624,8 +1624,8 @@ impl<'a> TransformBox<'a> {
     /// alone: the host changes the line. A click moves nothing.
     ///
     /// A press that already began runs to its release or cancel when the line no longer has its control (the host
-    /// took the side handles away, or the line) or the box has become `read_only`; `read_only` only refuses a new
-    /// press and the cursor.
+    /// took the side handles away, or the line). A box that has become `read_only` refuses a new press and the cursor,
+    /// and ends a drag that began with a `Cancel` at once, never a `Commit`.
     fn run_line_grips(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, line: Option<&LineLook>, read_only: bool) {
         let snap = canvas_snap(&cx.env);
         let mut held: Option<EndGrip> = *cx.press_slot::<EndGrip>();
@@ -1644,6 +1644,14 @@ impl<'a> TransformBox<'a> {
                 cx.cursor(Cursor::System(CursorIcon::Move), CursorPriority::Part);
             }
             let ours = held.filter(|grip| grip.grip == control);
+            if let Some(grip) = ours.filter(|_| read_only) {
+                // A read-only box commits nothing: the drag that began ends as a cancel, so the host can drop it.
+                held = None;
+                if grip.began {
+                    self.report.line_grip(control, GesturePhase::Cancel, grip.at, mods);
+                }
+                continue;
+            }
             let (phase, pos, grip) = match (press.phase, ours) {
                 (PressPhase::Down { start, .. }, _) if start.button == PointerButton::Primary => {
                     if !read_only {
@@ -2351,7 +2359,7 @@ impl Component for TransformBox<'_> {
             self.report.at_press = cx.press_slot::<AtPress>().clone();
         }
         // These drags go to the host, past the box's value, so a read-only box takes no new one; one already begun
-        // still reports its release or cancel.
+        // ends with a cancel report.
         if self.line.is_some() || cx.press_slot::<EndGrip>().is_some() {
             let read_only = cx.resolved.read_only;
             let line = self.line;
@@ -2504,9 +2512,10 @@ pub struct TransformBoxOutput {
     pub held: Option<BoxPart>,
     /// The snap lines of the point being dragged, for the host's one drawing site.
     pub snapped: Vec<craft_behavior::geometry::SnapLine>,
-    /// The drag of a line end, in [`LineEnds::Free`].
+    /// The drag of a line end, in [`LineEnds::Free`]. A box that becomes read-only mid-drag ends it with `Cancel`.
     pub line_end: Option<LineEndDrag>,
-    /// The drag of a line's side handle ([`LineLook::with_sides`]).
+    /// The drag of a line's side handle ([`LineLook::with_sides`]). A box that becomes read-only mid-drag ends it with
+    /// `Cancel`.
     pub line_side: Option<LineSideDrag>,
     /// The rotation summed since the drag's `Begin`, in degrees and unwrapped: `Some` from `Begin` to `Commit` of a
     /// rotate drag, `None` otherwise.
