@@ -116,7 +116,8 @@ The file stores only the settings for the steps, which an app can use to generat
 
 With `read_with_blends`, a blend is left out with the unsupported-objects warning if either end
 object was left out, the link table names a different pair, or the step count falls outside 1 to
-999. The same warning covers unsupported settings, including settings outside the defaults in
+999. It is also left out when the link table does not name it and part of the table, or of the list
+that holds it, can't be read, since its end objects are then not known. The same warning covers unsupported settings, including settings outside the defaults in
 versions 9 to 22, unknown flags, and spacing or turning along a path. A missing path or one used by
 a blend inside a linked group also gives this warning. A blend whose steps are read is excluded
 from the linked group count. Both writers take the drawing and write its objects.
@@ -127,9 +128,9 @@ The other two functions count each shadow in `left_out.linked_groups` with the u
 warning, and return a shape whose transparency a picture grades opaque with the lenses warning.
 Use `DropShadow::caster` to find the object of a shadow in the drawing. A shadow is still left out,
 counted and with the warning when its kind, layout or opacity is not one the reader knows, when its
-object was left out, when the link table names another object than the one before it, and in a
-linked group with a matrix. How a shadow that falls away
-fades, and a merge mode without a blend mode, give the same warning. The feather is the number the file
+object was left out or its matrix can't be read, when the link table names another object than the
+one before it, and in a linked group with a matrix. So is one that the table does not name when part
+of the table, or an object of the list, can't be read. How a shadow that falls away fades, and a merge mode without a blend mode, give the same warning. The feather is the number the file
 stores, whose unit the file does not name.
 
 Text before version 7, bitmaps before version 6 and in other color models,
@@ -144,7 +145,7 @@ left out, and the clipping containers, bitmaps and text objects that lost what t
 or text object counts there when it names a group to clip that holds objects, whether the object
 itself is read or left out. A group to clip that lost lists to damage or a limit counts as one that
 held objects. A container that lost objects counts even when it keeps text without characters or
-1-bit bitmaps whose pixels are all clear. The objects left out of a vector pattern's drawing count
+1-bit bitmaps whose pixels are all clear and bitmaps cropped to nothing. The objects left out of a vector pattern's drawing count
 once, however many shapes it fills. Drawings of versions after 27 are refused, and so are packages
 that are encrypted, ZIP64 archives or split across files.
 

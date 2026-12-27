@@ -7,7 +7,9 @@ use crate::Error;
 pub struct Limits {
     /// Bytes of input.
     pub input: usize,
-    /// Bytes inflated from compressed lists and package members, all of one file together.
+    /// Bytes inflated from compressed lists and package members, all of one file together. Members
+    /// that only the blends of a drawing need are counted apart, up to `member` bytes and no more
+    /// than this. Past those a blend is left out, with a warning.
     pub inflated: usize,
     /// Bytes of one package member.
     pub member: usize,
@@ -30,7 +32,9 @@ pub struct Limits {
     /// counted apart, up to the same number; past it a linked group's matrix is not applied, with a
     /// warning. So are the points of the paths text is set along, each path once; past them the text
     /// is straight, with a warning. The points of the paths blends follow have a count of their own
-    /// too; past it a blend has no path, with a warning.
+    /// too; past it a blend has no path, with a warning. The points of a bitmap's crop count toward
+    /// the curves only when the crop is kept, and toward a count of their own when it is read; past
+    /// either the bitmap shows whole, with a warning.
     ///
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub coordinates: usize,
@@ -151,6 +155,8 @@ pub(crate) struct Budget {
     measured: usize,
     /// The points of the paths text is set along, which `coordinates` doesn't count.
     text_paths: usize,
+    /// The points of the bitmap crops read, kept or not.
+    crops: usize,
     /// A request for coordinates was refused since [`Budget::coordinates_refused`] last asked.
     refused: bool,
 }
@@ -171,6 +177,7 @@ impl Budget {
             text: 0,
             measured: 0,
             text_paths: 0,
+            crops: 0,
             refused: false,
         }
     }
@@ -272,6 +279,12 @@ impl Budget {
     /// among those, so reading it for its text leaves the shapes as many as before.
     pub(crate) fn swap_text_paths(&mut self) {
         std::mem::swap(&mut self.coordinates, &mut self.text_paths);
+    }
+
+    /// Makes [`Budget::take_coordinates`] count the points of a bitmap's crop apart, until the next
+    /// call makes it count the drawing's shapes again. A crop that is not kept takes none of theirs.
+    pub(crate) fn swap_crops(&mut self) {
+        std::mem::swap(&mut self.coordinates, &mut self.crops);
     }
 
     /// `n` more objects or curve segments measured to place linked groups, or `false` past the

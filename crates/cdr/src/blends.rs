@@ -1,7 +1,7 @@
 //! The settings of a blend (R113). The link table that names its two objects and its path is in
 //! `links.rs`.
 
-use crate::bytes::Rd;
+use crate::bytes::{Rd, u32_at};
 use crate::model::{BlendColors, BlendSteps};
 
 /// The first version whose blends are read.
@@ -77,9 +77,12 @@ fn acceleration(factor: f64) -> Option<f64> {
 }
 
 /// Whether the style string of argument 201 sets nothing: `{}`, or sections that are all empty,
-/// such as `{"halo":{}}`. It is a u32, the length in characters, then 8-bit or UTF-16 characters.
+/// such as `{"halo":{}}`. It is a u32, the length in characters, then that many 8-bit or UTF-16
+/// characters, a NUL at their end among them. One cut short may set something that is lost.
 pub(crate) fn style_is_empty(b: &[u8]) -> bool {
-    let Some(text) = b.get(8..) else { return false };
+    let (Some(count), Some(text)) = (u32_at(b, 4), b.get(8..)) else { return false };
+    let width = if text.get(1) == Some(&0) { 2 } else { 1 };
+    let Some(text) = (count as usize).checked_mul(width).and_then(|len| text.get(..len)) else { return false };
     // A character that is no brace, name or colon is passed over; a value follows its colon.
     let mut after_colon = false;
     let (mut opened, mut depth) = (false, 0usize);
@@ -106,7 +109,11 @@ mod tests {
     #[test]
     fn a_style_string_is_empty_without_a_value() {
         let bytes = |text: &str| [[1u32.to_le_bytes(), (text.len() as u32).to_le_bytes()].concat(), text.bytes().collect()].concat();
-        let wide = |text: &str| [vec![1, 0, 0, 0, 3, 0, 0, 0], text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()].concat();
+        let wide = |text: &str| {
+            let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
+            let head = [1u32.to_le_bytes(), (units.len() as u32).to_le_bytes()].concat();
+            [head, units.into_iter().flat_map(u16::to_le_bytes).collect()].concat()
+        };
         for text in ["{}", r#"{"halo":{}}"#, r#"{ "halo" : { }, "fill" : {} }"#] {
             assert!(style_is_empty(&bytes(text)) && style_is_empty(&wide(text)), "{text}");
         }
@@ -114,5 +121,15 @@ mod tests {
             assert!(!style_is_empty(&bytes(text)) && !style_is_empty(&wide(text)), "{text}");
         }
         assert!(!style_is_empty(&[1, 0, 0]));
+        // One character more than the string holds, or far more, is a string cut short. What
+        // follows the string is not part of it.
+        for whole in [bytes("{}"), wide("{}")] {
+            for count in [whole[4] + 1, 20] {
+                let mut cut = whole.clone();
+                cut[4] = count;
+                assert!(!style_is_empty(&cut), "{cut:?}");
+            }
+            assert!(style_is_empty(&[&whole[..], b":1"].concat()));
+        }
     }
 }
