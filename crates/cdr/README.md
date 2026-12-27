@@ -41,12 +41,12 @@ In text, a byte reads in the code page of its font's character set, and a carria
 a line break. The symbol set (2) reads its bytes from 0x80 as the private-use characters U+F080 to
 U+F0FF. The multibyte sets (Japanese, Korean and Chinese) are not decoded: their bytes from 0x80
 read as Windows-1252, with the unsupported-objects warning, also in a font name before version 12.
-A size that is not above 0, in a character style or a paragraph style, is damage. Paragraph spacing
-and the case (all capitals, small capitals) are not read and not reported. Tabs, bullets,
-hyphenation, drop caps, indents, underlines, overlines, strikethrough, superscript and subscript
-are not read and are reported with the unsupported-objects warning. Characters that their style
-turns or shifts are read in place, with that warning; a text object whose list holds no `txsm` chunk
-is left out with it.
+In versions 7 to 15, a size that is not above 0 in a character or paragraph style is damage.
+Paragraph spacing and the case (all capitals, small capitals) are not read or reported in those
+versions. Tabs, bullets, hyphenation, drop caps, indents, underlines, overlines, strikethrough,
+superscript and subscript are not read and give the unsupported-objects warning. Characters that
+their style turns or shifts are read in place with that warning. A text object whose list holds
+no `txsm` chunk is left out with the same warning.
 
 Text set along a path keeps the matrix it has without the path, and an application that does not use
 `Text::on_path` draws it straight. The reader leaves `on_path` empty, with the unsupported-objects
@@ -54,16 +54,17 @@ warning, when it does not find or cannot read the path. The same warning comes w
 place is not certain: on a rectangle, a polygon, an arc or a path of several parts, for text that is
 centered, aligned right or justified, and for fields that hold values no sample file shows.
 
-The scale of a paragraph text's transform is in its frame's width and height, not in its matrix: it
-does not stretch the letters.
+The scale of a paragraph text's transform sizes its frame without stretching the letters. A scale
+that flattens a side stays in the matrix.
 
 In text of version 16 and later, spacing between characters and words, indents, bullets, drop caps,
 hyphenation, tab characters, dashed text outlines, underlines, shifted or turned characters and colors
-with a palette or a tint are not read and are reported with the unsupported-objects warning; a color
-in a model that is not read shows black with the unknown-colors warning. Text in more than one frame
-is left out and counted, because no sample shows its layout. The line spacing is the file's percentage
-as a fraction (1.0 is 100 %): this crate has no font metrics, so the application applies it to the
-line height of the run's font. The fonts named for East Asian and right-to-left text are not read.
+with a palette or a tint are not read and give the unsupported-objects warning. A color in a model
+that is not read shows black with the unknown-colors warning. Text in more than one frame
+or with a nonzero value after its paragraphs is left out and counted. A size that is not above 0 is
+passed over. The reader returns percentage line spacing as a fraction (1.0 is 100 %). The
+application applies it to the line height of the run's font. The fonts named for East Asian and
+right-to-left text are not read.
 
 Tiles keep their size and stay upright on a shape that is turned or scaled. A fill whose tiles
 start elsewhere, whose next row or column is moved along, that is mirrored, or that is set to

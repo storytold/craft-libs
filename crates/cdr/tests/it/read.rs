@@ -3369,6 +3369,7 @@ fn json_styled_text_tells_what_it_does_not_read() {
     check("indent", &|t| t.paras[0].extra = "\"leftMargin\":\"5\"".into(), vec![Warning::UnsupportedObjects]);
     check("default word spacing", &|t| t.paras[0].extra = "\"interWordSpacing\":\"1000000\"".into(), vec![]);
     check("no fill", &|t| t.paras[0].base.fill = Some(String::new()), vec![]);
+    check("unread fill", &|t| t.paras[0].base.fill = Some("type:2".into()), vec![Warning::UnsupportedFills]);
 }
 
 /// `object` with byte `at` of its `txsm` chunk set to `value`; `at` counts back from the end when

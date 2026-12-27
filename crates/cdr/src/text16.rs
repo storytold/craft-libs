@@ -130,8 +130,8 @@ fn points(units: f64) -> f64 {
     units * (72.0 / UNITS_PER_INCH)
 }
 
-/// A JSON text: a u32 length, in bytes, or in UTF-16 units when the text starts with `{` and a zero
-/// byte (version 16), then the text up to a NUL (R110).
+/// A JSON object: a u32 length, in bytes or in UTF-16 units (version 16), then the text up to a
+/// NUL (R110).
 fn document(r: &mut Rd, count: &mut Count) -> Result<Value, Refused> {
     let n = r.u32().ok_or(Refused::Damaged)? as usize;
     if !(2..=MAX_JSON).contains(&n) {
@@ -149,7 +149,7 @@ fn document(r: &mut Rd, count: &mut Count) -> Result<Value, Refused> {
         let end = raw.iter().position(|b| *b == 0).unwrap_or(raw.len());
         std::str::from_utf8(raw.get(..end).ok_or(Refused::Damaged)?).map_err(|_| Refused::Damaged)?.to_string()
     };
-    json::parse(&text, MAX_NODES).ok_or(Refused::Damaged)
+    json::parse(&text, MAX_NODES).filter(|value| matches!(value, Value::Obj(_))).ok_or(Refused::Damaged)
 }
 
 /// The `chars` bytes of a paragraph (R109): a byte for each character, two for one whose flags have
@@ -291,7 +291,7 @@ fn pick<'a>(entry: &'a Value, base: &'a Value, path: &[&str]) -> Option<&'a Valu
     find(entry).or_else(|| find(base))
 }
 
-/// CorelDRAW's weight (powers of four, 64 regular) as 100 to 900.
+/// The file's weight (powers of four, 64 regular) as 100 to 900.
 fn css_weight(w: f64) -> u16 {
     if !(w.is_finite() && w >= 1.0) {
         return 400;
@@ -396,6 +396,12 @@ fn look(base: &Value, entry: &Value) -> Look {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn a_style_document_must_be_an_object() {
+        let mut count = Count { left: 1, over: false };
+        assert_eq!(document(&mut Rd::new(b"\x02\0\0\0[]"), &mut count).err(), Some(Refused::Damaged));
+    }
 
     #[test]
     fn weights_are_powers_of_four() {

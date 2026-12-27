@@ -226,7 +226,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   so it warns on its own when `on_path` is `Some`. VectorCraft does that when it takes this version. Breaking for code
   that builds a `Text` with a struct literal, which adds `on_path: None`, as VectorCraft's import tests do.
 - A paragraph text whose frame was resized keeps the size of its letters: `Text::frame` holds the resized width and
-  height, and `Text::matrix` no longer scales. An application that multiplied the frame by the matrix's scale drops
+  height, and `Text::matrix` no longer scales, except by a scale that flattens a side. An application that multiplied the frame by the matrix's scale drops
   that step or multiplies by 1.
 - `Paragraph` gains `line_spacing: Option<f64>`, the file's line spacing as a fraction of the font's own line height;
   the crate has no font metrics, so the application applies it. Breaking only for code that builds a `Paragraph` with

@@ -318,8 +318,8 @@ pub struct Text {
     /// text, the frame's width and height: the frame spans from the origin, its top left corner,
     /// to (`w`, -`h`).
     pub frame: Option<(f64, f64)>,
-    /// Places the text, as [`Shape::matrix`] places a shape. Paragraph text's holds no scale: the
-    /// file's scales the frame and not the letters, and is in `frame` (R114).
+    /// Places the text, as [`Shape::matrix`] places a shape. For paragraph text, the scale sizes
+    /// the frame (R114). A scale that flattens a side stays in the matrix.
     pub matrix: Matrix,
     /// The path the text is set along. `matrix` places the text as it is without the path. The read
     /// gives no warning for a path it is sure of, so an application that draws the text straight
@@ -450,18 +450,19 @@ pub struct Page {
 pub enum Warning {
     /// Text before version 7, bitmaps before version 6 or in color models not
     /// read, blends and the other linked groups that hold no objects, splines and other objects not
-    /// read yet; text set along a path, which is read as straight text; and characters turned or
-    /// shifted by their style, which are read in place.
+    /// read yet, and characters turned or shifted by their style, which are read in place.
+    /// This warning also covers text along a path. Text reads straight when its path is missing
+    /// or cannot be read. When its place on the path is uncertain, it reads straight or keeps
+    /// [`Text::on_path`].
     /// Underlines, overlines, strikethrough, superscript, subscript, nonzero paragraph indents and
     /// the tab, bullet, hyphenation and drop cap entries of paragraph styles in text are not read,
     /// nor are bytes of a multibyte character set, which read as Windows-1252. In text of version
     /// 16 and later the spacing between characters and words, indents, bullets, drop caps,
     /// hyphenation, tab characters, dashed text outlines and text colors with a palette or tint are
-    /// not read either, and text set along a path leaves the text out. The case (all capitals,
-    /// small capitals) and paragraph spacing before version 16 are not read, and give no warning.
-    /// [`Drawing::left_out`] counts the objects left out by kind, text set along a path from version
-    /// 16 on among them. Text set along a path before version 16, turned or shifted characters and
-    /// the text formatting not read belong to objects that are read, and it does not count them.
+    /// not read either. The case (all capitals, small capitals) and paragraph spacing in versions
+    /// 7 to 15 are not read, and give no warning.
+    /// [`Drawing::left_out`] counts the objects left out by kind, including text from version 16
+    /// on in more than one frame or with a nonzero value after its paragraphs.
     UnsupportedObjects,
     /// Fountain and PostScript fills. Two-color pattern, color bitmap and texture fills are read as
     /// [`Shape::tiles`] from version 6, and vector patterns as [`Shape::vector_tiles`]. They give
@@ -505,8 +506,9 @@ pub enum Warning {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LeftOut {
     /// Text objects the reader leaves out: those before version 7, those without a `txsm` chunk,
-    /// with a damaged one or one in a layout not read (from version 16, text set along a path), and
-    /// those past the text limits.
+    /// with a damaged one or one in a layout not read, and those past the text limits. From
+    /// version 16, text in more than one frame or with a nonzero value after its paragraphs is
+    /// left out.
     pub text: usize,
     /// Bitmap objects the reader leaves out: those before version 6, and those whose bitmap is
     /// damaged, of a color model or bit depth not read, or past the bitmap limits.

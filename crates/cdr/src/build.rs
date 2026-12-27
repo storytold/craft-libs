@@ -177,6 +177,8 @@ struct TextPaths<'b> {
     /// The object lists of those texts and paths by `spnd` id, each with the innermost linked or
     /// clipped group it is in.
     lists: HashMap<u32, (&'b Chunk, Option<*const Chunk>)>,
+    /// Linked text lists by chunk identity, using the first list with each id.
+    texts: HashMap<*const Chunk, u32>,
     /// The paths read, by `spnd` id; `None` for one that can't be read.
     read: HashMap<u32, Option<TextLine>>,
 }
@@ -1628,12 +1630,11 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// The path the link table pairs with text object `list` (R115). Each path is read once.
     fn linked_line(&mut self, list: &'b Chunk) -> Option<TextLine> {
         self.find_text_paths();
-        let text = spnd(self.ix, &self.p, list)?;
+        let text = *self.text_paths.texts.get(&std::ptr::from_ref(list))?;
         let path = *self.text_paths.links.get(&text)?;
-        let &(text_list, text_group) = self.text_paths.lists.get(&text)?;
+        let &(_, text_group) = self.text_paths.lists.get(&text)?;
         let &(path_list, path_group) = self.text_paths.lists.get(&path)?;
-        // A later object with the text's id is not the one linked.
-        if !std::ptr::eq(text_list, list) || text_group != path_group {
+        if text_group != path_group {
             return None;
         }
         if let Some(line) = self.text_paths.read.get(&path) {
@@ -1658,8 +1659,13 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let mut stack: Vec<(&'b Chunk, Option<*const Chunk>)> = ix.root().map(|c| (c, None)).into_iter().collect();
         while let Some((c, around)) = stack.pop() {
             if c.is_list(b"obj ") {
-                if let Some(id) = spnd(ix, &self.p, c).filter(|id| wanted.contains(id)) {
-                    self.text_paths.lists.entry(id).or_insert((c, around));
+                if let Some(id) = spnd(ix, &self.p, c).filter(|id| wanted.contains(id))
+                    && let std::collections::hash_map::Entry::Vacant(slot) = self.text_paths.lists.entry(id)
+                {
+                    slot.insert((c, around));
+                    if self.text_paths.links.contains_key(&id) {
+                        self.text_paths.texts.insert(std::ptr::from_ref(c), id);
+                    }
                 }
                 continue;
             }
@@ -1674,13 +1680,18 @@ impl<'a, 'b> Ctx<'a, 'b> {
     fn text_line(&mut self, list: &'b Chunk) -> Option<TextLine> {
         let ix = self.ix;
         let loda = own_loda(ix, list).and_then(|c| records::loda(ix.data(c), &self.p, &self.budget.limits, self.warn))?;
-        if !matches!(loda.kind, RECTANGLE | ELLIPSE | CURVE | POLYGON) && !(loda.kind == PATH && self.p.paths) {
+        let is_shape = matches!(loda.kind, RECTANGLE | ELLIPSE | CURVE | POLYGON) || (loda.kind == PATH && self.p.paths);
+        if !is_shape {
             return None;
         }
         let matrix = match own_chunk(ix, list, Own::Trfd.ids()) {
             Some(c) => records::trfd(ix.data(c), &self.p)?,
             None => Matrix::IDENTITY,
         };
+        let [a, b, c, d, ..] = matrix.0;
+        if [a, b, c, d] == [0.0; 4] || !matrix.0.into_iter().all(f64::is_finite) {
+            return None;
+        }
         self.budget.swap_text_paths();
         // An ellipse, arc, or rounded rectangle is at most a few curves.
         let fits = !matches!(loda.kind, ELLIPSE | RECTANGLE) || self.budget.take_coordinates(13);

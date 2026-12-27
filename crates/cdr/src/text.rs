@@ -97,9 +97,19 @@ pub(crate) fn path_links(b: &[u8], most: usize) -> HashMap<u32, u32> {
     let mut head = Rd::at(b, 4);
     let (Some(count), Some(table)) = (head.u32(), head.u32()) else { return out };
     let mut offsets = Rd::at(b, table as usize);
+    let mut first_link = b.len();
     for _ in 0..(count as usize).min(most) {
+        // The offset table ends where the link records begin.
+        if first_link.saturating_sub(offsets.pos()) < 4 {
+            break;
+        }
         let Some(at) = offsets.u32() else { break };
-        let mut entry = Rd::at(b, at as usize);
+        let at = at as usize;
+        if at < offsets.pos() {
+            continue;
+        }
+        first_link = first_link.min(at);
+        let mut entry = Rd::at(b, at);
         if entry.u32() == Some(ON_PATH)
             && let (Some(text), Some(path)) = (entry.u32(), entry.u32())
         {
@@ -536,6 +546,9 @@ mod tests {
         b[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
         // The last entry's place lies past the chunk.
         b[12 + 12..12 + 16].copy_from_slice(&u32::MAX.to_le_bytes());
+        // The second link's text id points to the last link's record.
+        let last = u32::from_le_bytes(whole[24..28].try_into().unwrap());
+        b[48..52].copy_from_slice(&last.to_le_bytes());
         assert_eq!(path_links(&b, usize::MAX), HashMap::from([(1, 2)]));
         assert_eq!(path_links(&whole[..10], usize::MAX), HashMap::new());
     }

@@ -1035,7 +1035,7 @@ pub struct Tx16Look {
     pub font: Option<String>,
     /// Points.
     pub size: Option<f64>,
-    /// In CorelDRAW's own weights: 64 regular, 4096 bold.
+    /// In the file's own weights: 64 regular, 4096 bold.
     pub weight: Option<u32>,
     pub italic: Option<bool>,
     pub charset: Option<u16>,
@@ -1043,7 +1043,7 @@ pub struct Tx16Look {
     /// A horizontal shift, which the reader does not read.
     pub shift: bool,
     /// The fill's `primaryColor` text, such as `RGB255,USER,255,0,0,100,id`; `Some("")` writes a
-    /// fill of type 0 (none).
+    /// fill of type 0 (none). A `type:` prefix writes just the fill type, such as `type:2`.
     pub fill: Option<String>,
     /// The outline's width in points and its `color` text.
     pub outline: Option<(f64, String)>,
@@ -1088,7 +1088,10 @@ impl Tx16Look {
         }
         match self.fill.as_deref() {
             Some("") => character.push("\"fill\":{\"type\":\"0\"}".to_string()),
-            Some(c) => character.push(format!("\"fill\":{{\"type\":\"1\",\"primaryColor\":{}}}", q(c))),
+            Some(c) => match c.strip_prefix("type:") {
+                Some(kind) => character.push(format!("\"fill\":{{\"type\":{}}}", q(kind))),
+                None => character.push(format!("\"fill\":{{\"type\":\"1\",\"primaryColor\":{}}}", q(c))),
+            },
             None => {}
         }
         if let Some((w, c)) = &self.outline {

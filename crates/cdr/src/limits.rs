@@ -65,6 +65,8 @@ pub struct Limits {
     pub tile_bytes: usize,
     /// Paragraphs, characters and character styles of all text together, counted before they are
     /// read, a text's counted again for every container that names the clipped group holding it.
+    /// From version 16, each JSON text counts one plus one for each KiB, and a text left out
+    /// counts what was read of it.
     /// A record that is parsed again instead of reused is also charged its frames, from the second
     /// time on. Past them a text object is left out, with a warning.
     pub text: usize,
