@@ -69,7 +69,7 @@ use import::{Pictures, apply_page_layout, read_entry, read_meta};
 pub use import::{import, import_on, parse};
 #[cfg(test)]
 use limits::{MAX_EXTRA_SPACES, MAX_XML_DEPTH};
-pub use package::{TEMPLATE_MIME, TEXT_MIME, export, export_template};
+pub use package::{TEMPLATE_MIME, TEXT_MIME, export, export_template, export_with_generator};
 use styles::Styles;
 #[cfg(test)]
 use writer::x;

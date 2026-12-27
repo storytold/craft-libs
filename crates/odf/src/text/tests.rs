@@ -2,6 +2,23 @@ use super::*;
 use std::io::{Cursor, Write};
 
 #[test]
+fn odt_generator_is_per_export_and_defaults_to_wordcraft() {
+    let doc = Document::new();
+    let named = export_with_generator(&doc, "A & <B>").unwrap();
+    let ordinary = export(&doc).unwrap();
+    let template = export_template(&doc).unwrap();
+    let default = entry(&ordinary, "meta.xml");
+    assert!(default.contains("<meta:generator>WordCraft</meta:generator>"));
+    assert_eq!(entry(&template, "meta.xml"), default);
+    let flat = String::from_utf8(export_flat(&doc).unwrap()).unwrap();
+    assert!(flat.contains("<meta:generator>WordCraft</meta:generator>"));
+    assert_eq!(entry(&named, "meta.xml"), default.replace(">WordCraft<", ">A &amp; &lt;B&gt;<"));
+    for part in ["styles.xml", "content.xml"] {
+        assert_eq!(entry(&ordinary, part), entry(&named, part));
+    }
+}
+
+#[test]
 fn escaper_drops_noncharacters() {
     assert_eq!(x("a\u{FFFF}b\u{FFFE}c\u{1}d\te"), "abcd\te");
 }
