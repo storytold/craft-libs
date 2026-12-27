@@ -935,6 +935,28 @@ fn the_icons_an_app_sets_show_at_the_pointers_lower_left_while_the_drag_runs() {
     assert!(none.is_empty(), "the next drag starts without them: {none:?}");
 }
 
+/// Once a target took the release, the drag is over for the user though its drop is still on its way: the icons no
+/// longer read back, and a set does nothing.
+#[trial]
+fn the_pointer_icons_end_at_a_release_whose_drop_waits_for_delivery() {
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        Slot { common: Common::new(), seen: &seen, mark: DropMark::region(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+    };
+    let mut frames = Frames::new();
+    drag_chip_to(&mut frames, SLOT.center(), &mut show);
+    frames.idle(1, &mut show);
+    drag::set_pointer_icons(&frames.ctx, vec![IconId::new("target")]);
+    frames.frame(vec![release(SLOT.center())], &mut show);
+    assert!(drag::active::<Payload>(&frames.ctx).is_some(), "the drop is still to be delivered");
+    assert_eq!(drag::pointer_icons(&frames.ctx), [], "the icons went with the release");
+    drag::set_pointer_icons(&frames.ctx, vec![IconId::new("ban")]);
+    assert_eq!(drag::pointer_icons(&frames.ctx), [], "there is nothing left to set");
+    frames.idle(2, &mut show);
+    assert_eq!(seen.borrow().dropped.len(), 1, "the drop arrives");
+}
+
 thread_local! {
     static ICONS_READ: Cell<usize> = const { Cell::new(0) };
 }
