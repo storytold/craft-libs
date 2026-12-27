@@ -4,11 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ole-object: the file inside an embedded OLE object
+### craft-update: a named pipe in place of one of its files is not waited for
 
-- New crate, also `craft::ole_object` behind the `ole-object` feature. `read` takes the storage a
-  document keeps for an embedded object and gives the file in it: an older Word, Excel or PowerPoint
-  document, or a file of any kind that the Windows packager wrapped, with its label and source path.
+- `Manifest::load`, `Pins::load` and `GitHubSource::new` read only a regular file, on Unix without waiting for a named
+  pipe, and up to a size: 64 MiB for the manifest and the saved release answers, 1 MiB for the version choices. Anything
+  else reads as a missing file does, with a warning in the log. `Manifest::save` and `Pins::save` return an error for
+  more than that and keep the file that is there.
+- The record of the last self-update (4 KiB) and the menu entries on Linux and FreeBSD (1 MiB) are read the same way.
+- `sha256_file` returns an error for anything but a regular file.
 
 ### craft-mesh-ops: the check before MikkTSpace takes less exact arithmetic
 
@@ -77,6 +80,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Paragraph text of version 16 and later whose frame has several columns or a vertical alignment gives
   `Warning::UnsupportedObjects`. It opened as one column from the top without a warning, and still opens that way.
 - New `synth::txsm16_framed` writes a test drawing's text with the members of the frame's own style.
+
+### craft-ole-object: the file inside an embedded OLE object
+
+- New crate, also `craft::ole_object` behind the `ole-object` feature. `read` takes the storage a
+  document keeps for an embedded object and gives the file in it: an older Word, Excel or PowerPoint
+  document, or a file of any kind that the Windows packager wrapped, with its label and source path.
 
 ### craft-material-document: a shared model for procedural materials
 

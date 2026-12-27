@@ -5,6 +5,23 @@ use craft_ui::testing::trial;
 
 #[cfg(target_os = "linux")]
 #[trial]
+fn a_named_pipe_in_place_of_the_menu_entry_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = &crate::suite::PHOTOCRAFT;
+    let applications = dir.path().join("applications");
+    std::fs::create_dir(&applications).unwrap();
+    let entry = applications.join(format!("{}.desktop", app.bundle_id()));
+    let text = format!("[Desktop Entry]\n{}\n", crate::desktop_entry::MARKER);
+    let remove = || linux::unintegrate_from(dir.path(), app, &dir.path().join("gone.AppImage"), None);
+    std::fs::write(&entry, &text).unwrap();
+    remove();
+    assert!(!entry.exists(), "the launcher's own entry goes");
+    crate::paths::tests::with_pipe(&entry, &text, remove);
+    assert!(entry.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
 fn appimage_staging_left_by_an_install_that_ended_partway_is_removed() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path();
