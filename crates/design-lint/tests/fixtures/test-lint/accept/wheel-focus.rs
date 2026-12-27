@@ -441,3 +441,117 @@ fn shows_after_a_click(h: &mut Harness, label: &str) -> bool {
     h.fixture.click(&h.target(label));
     h.fixture.by_label(&format!("{label}: 131")).is_some()
 }
+
+/// A local names the X of the fixture with the wheel.
+#[trial]
+fn a_target_of_the_same_fixture() {
+    let mut left = harness();
+    let mut right = harness();
+    right.type_into("X position", "130");
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    let field = left.target("X position");
+    assert_eq!(field.value, "131");
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    let field = left.target("X position");
+    let shown = field.value;
+    assert_eq!(shown, "131");
+}
+
+/// The functions take both fixtures, and read the X of the one with the wheel.
+#[trial]
+fn functions_that_take_two_fixtures() {
+    let mut left = harness();
+    let mut right = harness();
+    right.type_into("X position", "130");
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    check_second(&right, &left);
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    check_second_label(&right, &left, "X position");
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    check_both(&left, &right, "X position");
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center())]);
+    step_second(&mut left, &mut right);
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center())]);
+    step_second(&mut right, &mut left);
+    check_x(&left);
+}
+
+fn check_second(left: &Harness, right: &Harness) {
+    assert!(close(left.number("Width"), 100.0));
+    assert!(close(right.number("X position"), 131.0));
+}
+
+fn check_second_label(left: &Harness, right: &Harness, label: &str) {
+    assert!(close(left.number("Width"), 100.0));
+    assert!(close(right.number(label), 131.0));
+}
+
+fn check_both(left: &Harness, right: &Harness, label: &str) {
+    assert!(close(left.number(label), right.number(label) + 1.0));
+}
+
+fn step_second(left: &mut Harness, right: &mut Harness) {
+    right.fixture.frame(vec![wheel_lines(1.0)]).idle(1);
+    assert!(close(left.number("Width"), 100.0));
+}
+
+/// What the test reads is not the fixture with the wheel by its name, but can show the same field.
+#[trial]
+fn values_that_share_a_fixture() {
+    let app = open_app();
+    let mut rig = mount(app.clone());
+    rig.type_into("X position", "130");
+    rig.fixture.frame(vec![moved(rig.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(close(app.number("X position"), 131.0));
+    let mut log = Log::new();
+    rig.type_into("X position", "130");
+    rig.fixture.frame(vec![moved(rig.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    log.record(&rig);
+    assert!(close(log.number("X position"), 131.0));
+    let mut copy = Log::new();
+    rig.type_into("X position", "130");
+    rig.fixture.frame(vec![moved(rig.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    record_into(&mut copy, &rig);
+    assert!(close(copy.number("X position"), 131.0));
+    let mut last = Log::new();
+    rig.type_into("X position", "130");
+    rig.fixture.frame(vec![moved(rig.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    last.tree = rig.fixture.tree();
+    assert!(close(last.number("X position"), 131.0));
+    let shared = open_app();
+    let mut other = harness();
+    attach(&mut other, &shared);
+    other.type_into("X position", "130");
+    other.fixture.frame(vec![moved(other.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(close(shared.number("X position"), 131.0));
+    let shown = open_app();
+    let handle = shown.clone();
+    let mut third = mount(handle);
+    third.type_into("X position", "130");
+    third.fixture.frame(vec![moved(third.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(close(shown.number("X position"), 131.0));
+    let drawn = open_app();
+    let draw = || drawn.show();
+    let mut fourth = mount(draw);
+    fourth.type_into("X position", "130");
+    fourth.fixture.frame(vec![moved(fourth.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(close(drawn.number("X position"), 131.0));
+}
+
+fn record_into(copy: &mut Log, h: &Harness) {
+    copy.tree = h.fixture.tree();
+}
+
+/// The function reads X in the document that the fixture shows.
+fn a_parameter_that_shares_a_fixture(h: &mut Harness, document: &Document) {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(close(document.number("X position"), 131.0));
+}

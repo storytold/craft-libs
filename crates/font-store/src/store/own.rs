@@ -117,7 +117,8 @@ pub enum OwnInstallError {
     /// The family can't be installed; nothing changed.
     #[error(transparent)]
     Refused(#[from] OwnFontError),
-    /// Reading or writing the store failed; the build installed before stays.
+    /// Reading or writing the store failed; the build installed before stays. A file of it that
+    /// couldn't go back, because another program put its own there, is at the path the error names.
     #[error(transparent)]
     Store(#[from] Error),
     /// The store has the new build, but the family's copies in the OS user font folder couldn't be
@@ -227,7 +228,7 @@ fn is_own_file(folder: &Folder, path: &Path) -> std::io::Result<bool> {
 
 /// The sha256 of the regular file at `path` in `folder`; `None` for a link, or a file larger than
 /// an install allows.
-fn regular_file_sha256(folder: &Folder, path: &Path) -> std::io::Result<Option<String>> {
+pub(super) fn regular_file_sha256(folder: &Folder, path: &Path) -> std::io::Result<Option<String>> {
     Ok(folder.read_file(path, MAX_FILE_BYTES)?.map(|bytes| sha256_hex(&bytes)))
 }
 
@@ -456,19 +457,17 @@ impl FontStore {
                 let mut staged = Vec::with_capacity(wanted.len());
                 for f in wanted {
                     self.before_own_file(cancel)?;
-                    staged.push((f.entry.name.clone(), stage.write(&f.entry.name, f.bytes)?));
+                    staged.push(stage.write(&f.entry.name, f.bytes)?);
                 }
                 begin_commit(cancel)?;
                 manifest.families.push(entry.clone());
                 manifest.families.sort_by_key(|f| (f.family.to_lowercase(), f.source.clone()));
-                let commit = Commit::apply(held, &stage.dir, &staged, before_move)?;
+                let commit = Commit::apply(held, &stage, &staged, before_move)?;
                 if !commit.in_place() {
-                    commit.undo();
-                    return Err(OwnFontError::InTheWay(folder).into());
+                    return Err(commit.undo(OwnFontError::InTheWay(folder).into()));
                 }
                 if let Err(e) = self.write_manifest(&manifest) {
-                    commit.undo();
-                    return Err(e.into());
+                    return Err(commit.undo(e.into()));
                 }
                 held = commit.keep();
             } else {

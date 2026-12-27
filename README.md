@@ -226,7 +226,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   pass, behind a safe API.
 - [`craft-font-os-windows`](crates/font-os-windows/src/lib.rs): the Win32 calls `craft-font-store`
   needs on Windows to make a font available to every app of the user (the per-user font
-  registry, `AddFontResourceW`, `WM_FONTCHANGE`), behind a safe API.
+  registry, `AddFontResourceW`, `WM_FONTCHANGE`), and the ones `craft-font-catalog` needs to hear
+  that the session's fonts changed, behind a safe API.
 - [`craft-font-store`](crates/font-store/README.md): the suite's font store: the pinned Google
   Fonts and Noto indexes plus indexes the user adds (never curated), exact lookup by family and
   style or PostScript name, and installs from each source's URLs (jsDelivr, then raw GitHub)
@@ -405,6 +406,13 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   annotations: container, bit-level primitives, schema, tessellations and the product tree as
   placed, coloured triangle meshes and a model tree. Bounded on hostile input. From PdfCraft;
   rendering stays in the app.
+- [`craft-material-document`](crates/material-document/README.md): the document model of a procedural
+  material: packages, graphs, nodes, connections, exposed inputs and typed parameters, with
+  cycle-checked editing, output size rules and serde support. It reads no files and evaluates no
+  graphs. From MaterialCraft.
+- [`craft-material-nodes`](crates/material-nodes/README.md): the function graphs of a procedural material,
+  compiled and evaluated on the CPU with limits on repeated calls and steps, and the image sampling
+  and resizing they use. It has no image or pattern nodes. From MaterialCraft.
 - [`craft-material-source`](crates/material-source/src/lib.rs): a read-only client for the ambientCG
   catalog of CC0 materials: bounded search, exact-ID lookup, previews and texture archive downloads,
   with each request and redirect limited to the provider's HTTPS endpoints. The HTTPS client is behind
@@ -466,7 +474,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   (`CloseGuard`). The prompt and the saving stay in each app.
 - [`craft-raster3d`](crates/raster3d/README.md): a CPU renderer for a prepared 3D scene, from
   EffectCraft: clipping, rasterization with a top-left fill rule, physically based shading,
-  shadow maps, a box resolve of supersampled output and sRGB encoding. Scenes and sizes are
+  shadow maps, a box resolve of supersampled output and sRGB encoding. The `ray-trace` feature adds
+  a ray-traced render of the same scene with soft shadows. Scenes and sizes are
   checked before the target is allocated. `Limits` bounds sizes and coverage work. Preparation can
   allocate clipping and triangle buffers before a work-limit error. Building the scene stays in each app.
 - [`craft-rtf`](crates/rtf/README.md): Rich Text Format: a tokenizer, text decoding in the file's code pages
