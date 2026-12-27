@@ -684,13 +684,15 @@ mod tests {
         let app = "effectcraft";
         let pid = std::process::id();
         std::fs::write(runtime.path().join("child.pid"), pid.to_string()).unwrap();
+        // The parent scans meanwhile, and deletes a socket whose lock nobody holds.
+        let claim = Discovery::claim(&runtime, app, pid).unwrap();
         let sock = runtime.socket_file(app, pid);
         let _ = std::fs::remove_file(&sock);
         let listener = UnixListener::bind(&sock).unwrap();
         crate::discovery::enforce_mode(&sock, 0o600).unwrap();
         let endpoint = runtime.unix_endpoint(app, pid).unwrap();
         let record = InstanceRecord::new(app, "0.8.3", pid, endpoint).unwrap();
-        let published = Discovery::publish(&runtime, record.clone()).unwrap();
+        let published = claim.publish(record.clone()).unwrap();
         std::fs::write(runtime.path().join("ready"), pid.to_string()).unwrap();
         let (stream, _) = listener.accept().unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();

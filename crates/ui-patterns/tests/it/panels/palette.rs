@@ -926,6 +926,119 @@ fn the_docked_face_takes_no_focus_lists_only_matches_and_keeps_its_query() {
     assert!(rows(&fixture)[0].0.starts_with("Flip"), "the query came back with its match");
 }
 
+/// With the caret in the docked search field, an edit command the user picks reaches the window, not the field: it comes
+/// out as the app's command, and the rows follow the app's states rather than the field's selection. Guards against the
+/// docked face firing while the field still holds the focus, which gave the command to the search text.
+#[trial]
+fn the_docked_face_sends_a_picked_edit_command_to_the_window_not_its_search_field() {
+    let entries = vec![
+        HelpEntry::new(EditCommands::Undo, "Undo").with_path(["Edit"]),
+        HelpEntry::new(EditCommands::SelectAll, "Select All").with_path(["Edit"]),
+        HelpEntry::new(EditCommands::Copy, "Copy").with_path(["Edit"]),
+    ];
+    let (mut fixture, open, picked, _) = faced(PaletteFace::Docked, entries, None, None, true);
+    for command in [EditCommands::SelectAll, EditCommands::Copy] {
+        fixture.command_state(command, CommandState::new());
+    }
+    fixture.command_state(EditCommands::Undo, CommandState::new().enabled(false));
+    fixture.settle();
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+
+    // The field holds the caret and no selection: Copy is the app's to enable. Once the user has typed, the field has an
+    // undo step of its own, so an Undo the app disabled lists disabled only when the rows follow the app, not the field.
+    fixture.click_at(field).settle();
+    fixture.type_text("copy").settle();
+    assert!(!disabled(&fixture, "Copy"), "an app-enabled Copy lists enabled while the field has no selection");
+    fixture.key(Key::A, Modifiers::COMMAND).settle();
+    fixture.type_text("undo").settle();
+    assert!(disabled(&fixture, "Undo"), "an app-disabled Undo lists disabled after typing");
+    fixture.command_state(EditCommands::Undo, CommandState::new());
+    fixture.settle();
+
+    for (query, label, command) in [("undo", "Undo", EditCommands::Undo), ("select all", "Select All", EditCommands::SelectAll)] {
+        open.set(true);
+        fixture.settle();
+        fixture.click_at(field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).settle();
+        fixture.type_text(query).settle();
+        assert!(rows(&fixture)[0].0.starts_with(label), "the query lists {label} first: {:?}", rows(&fixture));
+        let _ = take_output(fixture.ctx());
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*picked.borrow(), Some(CommandRef::from(command)));
+        assert!(!open.get(), "the pick closed the panel");
+        let fired = take_output(fixture.ctx()).fired;
+        assert_eq!(fired.iter().filter(|fired| fired.command == CommandRef::from(command)).count(), 1, "{label} reached the window once: {fired:?}");
+    }
+}
+
+/// A click on a docked result keeps the focus where it was. With another editor holding it, the pick leaves it there:
+/// the palette gives up only its own search field's focus. Guards against the pick surrendering whichever widget has it.
+#[trial]
+fn a_docked_pick_leaves_the_focus_with_another_editor() {
+    let open = Rc::new(Cell::new(true));
+    let note = Rc::new(RefCell::new(String::new()));
+    let (shown_open, shown_note) = (open.clone(), note.clone());
+    let entries = trial_entries();
+    let mut fixture = Fixture::new(move |ui| {
+        craft_ui::text::TextField::new("Note", Bind::bound(&mut *shown_note.borrow_mut())).show(ui);
+        let mut is_open = shown_open.get();
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let view = env.view();
+        let index = SearchIndex::new(&view, &entries, &Synonyms::of(&view.words::<SearchWords>()));
+        let _ = CommandPalette::new("Commands", &entries, &index, Bind::bound(&mut is_open)).face(PaletteFace::Docked).show(ui);
+        shown_open.set(is_open);
+    });
+    fixture.settle();
+    let fields = fixture.by_role(Role::TEXT_INPUT);
+    let (editor, search) = (fields[0].rect.center(), fields[1].rect.center());
+    fixture.click_at(search).settle();
+    fixture.type_text("Flip").settle();
+    fixture.click_at(editor).settle();
+    let editing = egui_focused(fixture.ctx());
+    assert!(editing.is_some(), "the click put the focus in the editor");
+    let _ = take_output(fixture.ctx());
+
+    let row = fixture.by_role(Role::LIST_BOX_OPTION)[0].rect.center();
+    fixture.click_at(row).settle();
+    assert!(!open.get(), "the click picked the result");
+    assert_eq!(egui_focused(fixture.ctx()), editing, "the editor kept the focus");
+    let fired = take_output(fixture.ctx()).fired;
+    assert_eq!(fired.iter().filter(|fired| fired.command == CommandRef::from(TrialCommand::Flip)).count(), 1, "it ran once: {fired:?}");
+}
+
+/// A docked palette whose suggestions name no entry lists nothing for an empty query, and an empty query forgets the
+/// row the user was on, so the same query typed again starts at its first result. Guards against the usual first-entries
+/// list under an empty query, and against Enter picking the previous query's row.
+#[trial]
+fn the_docked_face_lists_no_unrelated_commands_and_starts_a_repeated_query_at_its_first_result() {
+    let unknown = (Label::from("Suggested"), vec![CommandRef::from(EditCommands::Paste)]);
+    let (mut fixture, ..) = faced(PaletteFace::Docked, trial_entries(), Some(unknown), None, true);
+    fixture.settle();
+    assert!(rows(&fixture).is_empty(), "suggestions that name no entry list nothing: {:?}", rows(&fixture));
+
+    let (mut fixture, open, picked, _) = faced(PaletteFace::Docked, trial_entries(), None, None, true);
+    fixture.settle();
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+    fixture.click_at(field).settle();
+    fixture.type_text("r").settle();
+    let first = rows(&fixture)[0].0.clone();
+    assert!(rows(&fixture).len() >= 2, "the query lists more than one result: {:?}", rows(&fixture));
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    // The first Escape hides the results, the second clears the query.
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(rows(&fixture).is_empty(), "the cleared query lists nothing: {:?}", rows(&fixture));
+    fixture.type_text("r").settle();
+    assert_eq!(rows(&fixture)[0].0, first);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!open.get(), "the pick closed the panel");
+    let picked = picked.borrow().clone().expect("Enter picked a command");
+    assert!(
+        first.starts_with(if picked == CommandRef::from(TrialCommand::Rotate) { "Rotate" } else { "Crop" }),
+        "the first result {first} was picked, not {picked:?}"
+    );
+}
+
 /// Escape in the docked face's field hides the results, then clears the query, then does nothing; the field keeps the
 /// focus and each step is announced. Hidden results cannot be run, and Down shows them again (storytold/photocraft#26539).
 #[trial]

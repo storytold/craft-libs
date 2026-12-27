@@ -114,7 +114,7 @@ pub(crate) fn opener_open(stage: &mut MemoryStage, container: Id, first: &Opener
             overlay::forget_closes_before(&ctx, container, frame);
         }
     }
-    for opener in first.all().filter(|opener| opener.clicked) {
+    for opener in first.all().filter(|opener| opener.clicked || opener.repeated) {
         overlay::claim_activation(&ctx, opener.id);
     }
     let (open, by) = (slot.open, slot.by);
