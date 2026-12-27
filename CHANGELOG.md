@@ -3805,7 +3805,7 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   `tone_base_detail` are unchanged, so existing edits render as before until a consumer takes it under a new rendering
   process.
 
-### craft-behavior, craft-ui-patterns: characters a workspace name cannot have
+### craft-behavior, craft-ui-patterns, craft-ui-contract: characters a workspace name cannot have
 
 - `WorkspaceSet::check_name` refuses a name with `&`, `/`, `:` or `\` (`WorkspaceError::SpecialCharacters`) or a period
   (`WorkspaceError::Period`), so `save` and `rename` do too. New Workspace says why under the name.
@@ -3815,6 +3815,10 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   as in accents or the spaces around them, and keep those spaces in a rename. Edit Workspaces uses it.
 - The `name` field of the hosted Delete Workspace and Edit Workspaces takes the workspace with exactly that name before
   one with that id (Edit Workspaces: then a title, then an id), since a name with spaces around it can hold another's id.
+- New `craft_ui::runtime::ime::is_composing(ctx)` says whether the editor that owns the input method in the viewport is
+  composing. A text field drops a select-all asked for during a composition.
+- New Workspace, when the app judges the name, waits for a composition in the name field to end before it selects a
+  refused name, so typing replaces the name.
 
 ### craft-ui-shell: a docked options bar's grip stands on the controls' line
 
