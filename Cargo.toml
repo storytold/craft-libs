@@ -210,6 +210,7 @@ craft-media = { path = "crates/media", default-features = false }
 craft-media-catalog = { path = "crates/media-catalog" }
 craft-media-source = { path = "crates/media-source" }
 craft-materialx = { path = "crates/materialx" }
+craft-material-document = { path = "crates/material-document" }
 craft-material-graph = { path = "crates/material-graph" }
 craft-material-source = { path = "crates/material-source" }
 craft-media-testkit = { path = "crates/media-testkit" }

@@ -1928,6 +1928,7 @@ dependencies = [
  "craft-machine",
  "craft-macho",
  "craft-markdown",
+ "craft-material-document",
  "craft-material-graph",
  "craft-material-source",
  "craft-materialx",
@@ -3804,6 +3805,15 @@ dependencies = [
  "craft-flow",
  "craft-html",
  "craft-wordmodel",
+]
+
+[[package]]
+name = "craft-material-document"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
