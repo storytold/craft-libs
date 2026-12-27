@@ -83,6 +83,13 @@ rational, so a 30-tick offset at 30 times 1000/1001 fps is exactly 1.001 seconds
 `tickRate` takes precedence; without `frameRate`, the default is one tick per second.
 This follows [W3C TTML1, third edition (2018), §6.2.10](https://www.w3.org/TR/2018/REC-ttml1-20181108/#parameter-attribute-tickRate).
 
+### TTML SMPTE time codes
+
+With `ttp:timeBase="smpte"`, `HH:MM:SS` and `HH:MM:SS:FF` are time code labels that count frames, so
+at 23.976 or 29.97 fps non-drop the label `01:00:00:00` is 3603.6 seconds in. `ttp:dropMode="dropNTSC"`
+skips labels as SMPTE drop-frame does; `dropPAL` is read as non-drop with a warning. Under the other time
+bases these expressions are real time. This follows W3C TTML1, third edition (2018), §§6.2.3 and 6.2.11.
+
 ### TTML speaker metadata
 
 TTML and DFXP exports define each distinct speaker label once in the document head and refer to

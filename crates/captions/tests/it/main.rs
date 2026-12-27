@@ -16,6 +16,7 @@ mod ttml_cue_ids;
 mod ttml_language;
 mod ttml_literal_angle;
 mod ttml_literal_entities;
+mod ttml_smpte_time_base;
 mod ttml_speakers;
 mod ttml_style_namespaces;
 mod ttml_timed_span_styles;

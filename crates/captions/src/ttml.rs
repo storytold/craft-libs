@@ -9,8 +9,9 @@
 //! one, and always for DFXP (for older players), times are clock times with milliseconds.
 //!
 //! **Reading** accepts TTML1 2010, the 2006 `ttaf1` drafts and TTML2:
-//! clock times (`HH:MM:SS`, `.fraction`, `:FF` frames and `.subframes`), offset times (`h`, `m`,
-//! `s`, `ms`, `f`, `t` with `ttp:tickRate`), `begin` / `end` / `dur`, nested `par` time
+//! clock times (`HH:MM:SS`, `.fraction`, `:FF` frames and `.subframes`; with
+//! `ttp:timeBase="smpte"`, time code labels that count frames, drop-frame or not by
+//! `ttp:dropMode`), offset times (`h`, `m`, `s`, `ms`, `f`, `t` with `ttp:tickRate`), `begin` / `end` / `dur`, nested `par` time
 //! containers (`body` / `div` begins add up and their ends clip what is inside), timed `<span>`s inside an untimed `<p>`, `<br/>`, whitespace
 //! collapsing, styles referenced by id (italic / bold / underline) and `ttm:agent` / `xml:id`.
 
@@ -411,6 +412,10 @@ struct Timing {
     sub_frame_rate: i64,
     /// Ticks per second, rational when derived from the effective frame rate.
     tick_rate: FrameRate,
+    /// With `ttp:timeBase="smpte"`, clock times are time code labels (TTML1 §6.2.11): the frame
+    /// labels skipped each minute but every tenth, 0 for non-drop (the default `ttp:dropMode`).
+    /// `None` for the other time bases, whose clock times are real time.
+    smpte_drop: Option<i64>,
 }
 
 fn positive_integer(s: &str) -> Option<i64> {
@@ -525,6 +530,11 @@ fn speaker(n: &El, names: &HashMap<String, String>) -> Option<String> {
     })
 }
 
+/// `ttp:dropMode` on `tt`.
+fn drop_mode(root: &El) -> Option<&str> {
+    attr(root, "dropMode").map(str::trim)
+}
+
 fn timing(root: &El, line: usize) -> Result<Timing> {
     let invalid = |name: &str| Error::Syntax { line, msg: format!("invalid TTML timing parameter {name}") };
     let integer = |name: &str, default| match attr(root, name) {
@@ -544,7 +554,10 @@ fn timing(root: &El, line: usize) -> Result<Timing> {
         None if attr(root, "frameRate").is_some() => FrameRate::new(rate.num.checked_mul(sub).ok_or_else(|| invalid("subFrameRate"))?, rate.den),
         None => FrameRate::new(1, 1),
     };
-    Ok(Timing { rate, base, sub_frame_rate: sub, tick_rate })
+    // dropNTSC skips two labels at 30 frames a second, four at 60
+    let drop = if drop_mode(root) == Some("dropNTSC") { base / 30 * 2 } else { 0 };
+    let smpte_drop = (attr(root, "timeBase").map(str::trim) == Some("smpte")).then_some(drop);
+    Ok(Timing { rate, base, sub_frame_rate: sub, tick_rate, smpte_drop })
 }
 
 /// Seconds as an exact decimal string → ticks.
@@ -579,7 +592,19 @@ fn parse_time(s: &str, tm: Timing) -> Option<Tick> {
         if m >= 60 || seconds >= 60 {
             return None;
         }
-        let mut t = (h * 3600 + m * 60) * tps + decimal_ticks(si, sf, tps)?;
+        let mut t = match tm.smpte_drop {
+            // a label counts frames, so at 23.976 or 29.97 non-drop an hour of labels lasts 3603.6 s;
+            // TTML gives a fraction of a second no meaning here, so it stays real time
+            Some(drop) if sf.is_empty() => {
+                let minutes = h * 60 + m;
+                let labels = (minutes * 60 + seconds) * i128::from(tm.base);
+                let skipped = (minutes - minutes / 10) * i128::from(drop);
+                let at = tm.rate.tick_of(i64::try_from(labels - skipped).ok()?);
+                // tick_of saturates, as for `f` below
+                i128::from(Some(at).filter(|at| at.0 != i64::MAX)?.0)
+            }
+            _ => (h * 3600 + m * 60) * tps + decimal_ticks(si, sf, tps)?,
+        };
         if let Some(fp) = parts.get(3) {
             if parts.len() > 4 {
                 return None;
@@ -862,6 +887,9 @@ pub fn parse(text: &str) -> Result<Document> {
     if std::iter::once(root).chain(root.descendants()).any(|n| attr(n, "timeContainer").is_some_and(|v| v.trim() == "seq")) {
         doc.warnings.push("timeContainer=\"seq\" is not supported; its children are timed as in a par container".into());
     }
+    if tm.smpte_drop.is_some() && drop_mode(root) == Some("dropPAL") {
+        doc.warnings.push("dropMode=\"dropPAL\" is not supported; its time codes are read as non-drop".into());
+    }
     // the body is a time container like a div: its begin offsets, and its end clips, everything inside
     let t = times(body, Scope { begin: Tick::ZERO, end: None }, tm, &mut doc);
     walk(
@@ -999,7 +1027,7 @@ mod tests {
     use super::*;
 
     fn tm(rate: FrameRate) -> Timing {
-        Timing { rate, base: rate.timecode_base(), sub_frame_rate: 1, tick_rate: FrameRate::new(1, 1) }
+        Timing { rate, base: rate.timecode_base(), sub_frame_rate: 1, tick_rate: FrameRate::new(1, 1), smpte_drop: None }
     }
 
     #[test]
