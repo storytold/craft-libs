@@ -33,6 +33,8 @@ impl Bvh {
     /// refuses it. Reading requires every triangle that [`Bvh::new`] keeps for the mesh, and takes
     /// each index as a triangle of that mesh. A tree from [`Bvh::try_from_triangles`] reads back only
     /// when its indices are those of the mesh's triangles.
+    ///
+    /// An error of `out` is returned and can leave part of the tree in the stream.
     pub fn write_to(&self, out: &mut impl Write) -> io::Result<()> {
         out.write_all(&(self.nodes.len() as u64).to_le_bytes())?;
         out.write_all(&(self.order.len() as u64).to_le_bytes())?;
@@ -371,7 +373,7 @@ mod tests {
     fn an_early_end_with_the_right_length_is_unexpected_eof() {
         let (bvh, mesh) = two_leaf_tree();
         let bytes = stored(&bvh);
-        for end in [node_offset(0) - 1, node_offset(1) - 1, bytes.len() - WORD_BYTES] {
+        for end in [4, node_offset(0) - 1, node_offset(1) - 1, bytes.len() - WORD_BYTES] {
             let error = Bvh::read_for(&mesh.positions, &mesh.indices, &mut &bytes[..end], bvh.stored_len()).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof, "stream ends at byte {end}");
         }

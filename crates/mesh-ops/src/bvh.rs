@@ -986,6 +986,7 @@ fn estimate_bounds(p: DVec3, t: [DVec3; 3], weights: (f64, f64), limit: f64) -> 
 }
 
 /// `p - q` for the point `q` of [`estimate_bounds`] with the weights clamped onto the triangle.
+/// A NaN weight counts as 0: any point of the triangle gives a valid bound.
 fn offset_at(p: DVec3, [a, b, c]: [DVec3; 3], (s, w): (f64, f64)) -> DVec3 {
     let (mut s, mut w) = (if s >= 0.0 { s.min(1.0) } else { 0.0 }, if w >= 0.0 { w.min(1.0) } else { 0.0 });
     // `(1 - x).next_down()` is at most the exact `1 - x` for `x` in [0, 1].
