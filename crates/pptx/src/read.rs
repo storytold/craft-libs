@@ -447,6 +447,7 @@ fn import_report_with_chart_points(
     let pres_part = Part::new(&pkg, &pres_path, &pres_doc);
 
     let (master_paths, slide_entries) = master_and_slide_paths(pres_el, &pres_part);
+    let ambiguous_slide_ids = duplicate_slide_ids(pres_el);
     let (docs, max_id) = load_part_docs(&pkg, &master_paths, &slide_entries);
 
     let mut imp = Imp::new(&pkg, defaults, max_id.max(1), chart_points_cap);
@@ -458,7 +459,7 @@ fn import_report_with_chart_points(
 
     read_presentation_settings(&mut imp, &mut p, &pres_part, pres_el);
     let layout_by_part = read_masters(&mut imp, &mut p, &master_paths, &docs);
-    let file_slide_ids = read_slides(&mut imp, &mut p, &pres_part, &docs, &slide_ids, &layout_by_part);
+    let file_slide_ids = read_slides(&mut imp, &mut p, &pres_part, &docs, &slide_ids, &layout_by_part, &ambiguous_slide_ids);
     read_sections(&mut p, &pres_part, pres_el, &file_slide_ids);
     p.tags = tags(&mut imp, &pres_part, pres_el);
     read_custom_shows(&mut p, &imp, &pres_part, pres_el);
@@ -509,6 +510,17 @@ fn master_and_slide_paths(pres_el: &El, pres_part: &Part) -> (Vec<String>, Vec<(
     let mut seen_slides = HashSet::new();
     slide_entries.retain(|(_, p)| seen_slides.insert(craft_opc::normalize(p)));
     (master_paths, slide_entries)
+}
+
+/// The file slide ids that more than one `p:sldId` names. A comment anchor names its slide by that
+/// id, so an id held by two entries has no single owner.
+fn duplicate_slide_ids(pres_el: &El) -> HashSet<u32> {
+    let ids: Vec<u32> = pres_el
+        .child(Local("sldIdLst"))
+        .map(|l| l.children(Local("sldId")).take(10_000).map(|s| s.attr_local("id").and_then(value::to_u32_lossy).unwrap_or(0)).collect())
+        .unwrap_or_default();
+    let mut seen = HashSet::new();
+    ids.into_iter().filter(|id| !seen.insert(*id)).collect()
 }
 
 /// Loads every master, layout and slide part once. Returns them by normalized path and the
@@ -626,6 +638,7 @@ fn read_slides(
     docs: &HashMap<String, Doc>,
     slide_ids: &[(u32, String, SlideId)],
     layout_by_part: &HashMap<String, LayoutId>,
+    ambiguous_slide_ids: &HashSet<u32>,
 ) -> HashMap<u32, SlideId> {
     let pkg = imp.pkg;
     let fallback_layout = p.masters.first().and_then(|m| m.layouts.first()).map(|l| l.id).unwrap_or_default();
@@ -643,7 +656,9 @@ fn read_slides(
             slide.notes = notes;
             slide.has_notes_slide = true;
         }
-        read_slide_comments(pkg, pres_part, &part, &mut slide, &mut owned_parts, *file_id, &shape_ids);
+        // A file id that two sldIds share names no single slide, so no comment anchor on it attaches.
+        let owner = (!ambiguous_slide_ids.contains(file_id)).then_some(*file_id);
+        read_slide_comments(pkg, pres_part, &part, &mut slide, &mut owned_parts, owner, &shape_ids);
         file_slide_ids.insert(*file_id, *id);
         p.slides.push(Arc::new(slide));
     }
@@ -672,7 +687,7 @@ fn read_slide_comments(
     part: &Part,
     slide: &mut Slide,
     owned: &mut HashSet<String>,
-    file_id: u32,
+    file_id: Option<u32>,
     shape_ids: &HashMap<u32, ShapeId>,
 ) {
     let mut parts: Vec<(Doc, bool, bool)> = vec![];
@@ -1277,12 +1292,14 @@ fn bound_to<'a>(prefix: &str, uri: &str, scopes: impl IntoIterator<Item = &'a El
 /// - the target is the exact last direct child: a drawing-element moniker in the `ac` namespace.
 ///   A malformed, unrecognised or foreign last child is not replaced by an earlier valid one;
 /// - the child just before the target is a `pc:sldMk` whose `sldId` is `file_id`, the file id of
-///   the slide that holds the comment, so an anchor naming another slide's shape does not attach;
+///   the slide that holds the comment, so an anchor naming another slide's shape does not attach.
+///   No `file_id` (the id is held by more than one sldId) attaches nothing;
 /// - the target's `id` is an unqualified unsigned integer naming a shape of this slide.
 ///
 /// `ancestors` are the comment's ancestors, innermost first, where prefixes may be declared. The
 /// file shape id is mapped to the model's with the slide's ids.
-fn anchored_shape(e: &El, ancestors: &[&El], file_id: u32, shapes: &HashMap<u32, ShapeId>) -> Option<ShapeId> {
+fn anchored_shape(e: &El, ancestors: &[&El], file_id: Option<u32>, shapes: &HashMap<u32, ShapeId>) -> Option<ShapeId> {
+    let file_id = file_id?;
     let list = e.child(Local("deMkLst"))?;
     let resolves = |m: &El, uri: &str| bound_to(m.prefix(), uri, [m, list, e].into_iter().chain(ancestors.iter().copied()));
     if !bound_to(list.prefix(), crate::write::NS_AC, [list, e].into_iter().chain(ancestors.iter().copied())) {
@@ -1302,7 +1319,7 @@ fn anchored_shape(e: &El, ancestors: &[&El], file_id: u32, shapes: &HashMap<u32,
     target.attr("id").and_then(|id| id.parse::<u32>().ok()).and_then(|i| shapes.get(&i).copied())
 }
 
-fn read_comments(pkg: &Package, pres: &Part, root: &El, modern: bool, file_id: u32, shape_ids: &HashMap<u32, ShapeId>) -> Vec<Comment> {
+fn read_comments(pkg: &Package, pres: &Part, root: &El, modern: bool, file_id: Option<u32>, shape_ids: &HashMap<u32, ShapeId>) -> Vec<Comment> {
     // Authors: legacy commentAuthors.xml (numeric ids) and modern authors.xml (GUIDs).
     let mut authors: HashMap<String, (String, String)> = HashMap::new();
     for kind in ["commentAuthors", "authors"] {
@@ -1326,7 +1343,7 @@ fn read_comments(pkg: &Package, pres: &Part, root: &El, modern: bool, file_id: u
         authors: &HashMap<String, (String, String)>,
         depth: usize,
         scale: f64,
-        file_id: u32,
+        file_id: Option<u32>,
         shapes: &HashMap<u32, ShapeId>,
     ) -> Comment {
         let (author, initials) = e.attr_local("authorId").and_then(|a| authors.get(a).cloned()).unwrap_or_default();

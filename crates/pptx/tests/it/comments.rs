@@ -387,13 +387,55 @@ fn a_malformed_last_moniker_is_not_replaced_by_an_earlier_one() {
     let trailing = [
         format!(r#"<ac:unknownMk id="{boxed}"/>"#),
         format!(r#"<x:spMk xmlns:x="urn:not-office" id="{boxed}"/>"#),
-        format!(r#"<ac:spMk ac:id="{boxed}"/>"#),
         format!(r#"<pc:sldMk sldId="256" id="{boxed}"/>"#),
     ];
     for last in trailing {
         let q = import(&with_hand_anchor(&bytes, &format!("{chain}{last}")));
         assert_eq!(q.slides[0].comments[0].shape, None, "{last}");
     }
+}
+
+/// The target's shape id is the unqualified `id` attribute. Directly after the slide moniker, a
+/// terminal `ac:spMk` whose id is `ac:id` names no shape, while the same chain with an
+/// unqualified `id` attaches (the positive control).
+#[test]
+fn a_qualified_id_does_not_name_a_shape() {
+    let bytes = export(&titled_and_boxed());
+    let boxed = file_id(&bytes, "Box");
+    let chain = r#"<pc:docMk/><pc:sldMk sldId="256"/>"#;
+    let control = import(&with_hand_anchor(&bytes, &format!(r#"{chain}<ac:spMk id="{boxed}"/>"#)));
+    assert_eq!(control.slides[0].comments[0].shape, Some(ShapeId(9)));
+    let q = import(&with_hand_anchor(&bytes, &format!(r#"{chain}<ac:spMk ac:id="{boxed}"/>"#)));
+    let b = &q.slides[0].comments;
+    assert_eq!(b.len(), 1, "{b:?}");
+    assert_eq!(b[0].text, "Hand written");
+    assert_eq!(b[0].shape, None);
+}
+
+/// Two slides whose `p:sldId`s both hold 256, and a comment on the second slide anchored to 256.
+/// No single slide owns 256, so the anchor names no slide and the comment stays unattached. The
+/// unchanged package is the positive control: the same comment attaches to the second box.
+#[test]
+fn a_duplicated_slide_id_leaves_the_anchor_unattached() {
+    let bytes = export(&two_boxed_slides());
+    assert!(import(&bytes).slides[1].comments[0].shape.is_some());
+
+    let dup = rewrite(
+        &bytes,
+        |name, data| {
+            let text = String::from_utf8_lossy(data);
+            Some(match name {
+                "ppt/presentation.xml" => text.replace(r#"<p:sldId id="257""#, r#"<p:sldId id="256""#).into_bytes(),
+                _ if text.contains("ac:deMkLst") => text.replace(r#"sldId="257""#, r#"sldId="256""#).into_bytes(),
+                _ => data.to_vec(),
+            })
+        },
+        &[],
+    );
+    let q = import(&dup);
+    assert_eq!(q.slides[1].comments.len(), 1);
+    assert_eq!(q.slides[1].comments[0].text, "On the second box");
+    assert_eq!(q.slides[1].comments[0].shape, None);
 }
 
 /// A drawing-element moniker needs its slide moniker right before it. Without one, or with the
