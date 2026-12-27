@@ -120,6 +120,26 @@ pub(crate) fn reach(g: &Geometry, m: &Matrix) -> Option<[f64; 4]> {
     measure(g, m).sides
 }
 
+/// Whether text can lie along `g` as `m` places it: all of it is within what an f64 holds, and it
+/// is not flattened to one point, up to the rounding of its coordinates. A flat path has room for
+/// text. Its length is measured without the move of `m`, as in [`without_extent`].
+pub(crate) fn carries_text(g: &Geometry, m: &Matrix) -> bool {
+    let [a, b, c, d, _, _] = m.0;
+    let still = Matrix([a, b, c, d, 0.0, 0.0]);
+    let (Ok(Some([x0, y0, x1, y1])), Ok(Some(own)), Ok(_)) = (bounds(g, &still), bounds(g, &Matrix::IDENTITY), bounds(g, m)) else {
+        return false;
+    };
+    let (x, y) = (own[0].abs().max(own[2].abs()), own[1].abs().max(own[3].abs()));
+    // An extent as a multiple of the rounding on its own axis, which goes by the larger of the two
+    // numbers whose sum is a placed coordinate there.
+    let long = |extent: f64, by_x: f64, by_y: f64| {
+        let rounding = (by_x.abs() * x).max(by_y.abs() * y) * 1e-12;
+        if extent > 0.0 { extent / rounding } else { 0.0 }
+    };
+    let (w, h) = (x1 - x0, y1 - y0);
+    w.hypot(h).is_finite() && long(w, a, c).hypot(long(h, b, d)) > 1.0
+}
+
 fn measure(g: &Geometry, m: &Matrix) -> Bounds {
     let mut b = Bounds::default();
     match g {
@@ -210,9 +230,14 @@ fn path_bounds(p: &Path, m: &Matrix, b: &mut Bounds) {
                     let (c1, c2, to) = (m.apply(c1), m.apply(c2), m.apply(to));
                     // Without its control points there is no telling where the curve turns back.
                     b.too_far |= [c1.x, c1.y, c2.x, c2.y].iter().any(|v| !v.is_finite());
-                    for t in turns([at.x, c1.x, c2.x, to.x]).into_iter().chain(turns([at.y, c1.y, c2.y, to.y])) {
+                    for t in turns([at.x, c1.x, c2.x, to.x]) {
                         if t > 0.0 && t < 1.0 {
-                            b.add(Pt { x: cubic(at.x, c1.x, c2.x, to.x, t), y: cubic(at.y, c1.y, c2.y, to.y, t) });
+                            b.add(Pt { x: cubic(at.x, c1.x, c2.x, to.x, t), y: at.y });
+                        }
+                    }
+                    for t in turns([at.y, c1.y, c2.y, to.y]) {
+                        if t > 0.0 && t < 1.0 {
+                            b.add(Pt { x: at.x, y: cubic(at.y, c1.y, c2.y, to.y, t) });
                         }
                     }
                     to
@@ -223,6 +248,7 @@ fn path_bounds(p: &Path, m: &Matrix, b: &mut Bounds) {
     }
 }
 
+/// The coordinate of a cubic at `t`.
 fn cubic(p0: f64, p1: f64, p2: f64, p3: f64, t: f64) -> f64 {
     let u = 1.0 - t;
     u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3
@@ -303,6 +329,37 @@ mod tests {
         // neighbor's arc is 40 from (60, 60), which lies at x = 120 k.
         let held = Geometry::Rect { w: 100.0, h: 100.0, radii: [80.0, 40.0, 0.0, 0.0] };
         near(sides(&held, &turned), [0.0, 20.0 * k - 60.0, 120.0 * k + 40.0, 100.0 * k]);
+    }
+
+    /// A path that its matrix flattens to a point, or places past what an f64 holds, carries no
+    /// text; one that runs along a single axis does, whichever matrix flattens it to that.
+    #[test]
+    fn a_path_carries_text_unless_it_is_placed_as_a_point() {
+        let line =
+            |x, y| Geometry::Path(Path { subpaths: vec![SubPath { start: pt(3.0, 7.0), segments: vec![Segment::Line(pt(x, y))], closed: false }] });
+        let (across, up, slanted) = (line(53.0, 7.0), line(3.0, 57.0), line(53.0, 57.0));
+        let (flat, thin) = (Matrix([1.0, 0.0, 0.0, 0.0, 5.0, 5.0]), Matrix([0.0, 0.0, 0.0, 1.0, 5.0, 5.0]));
+        for (g, m) in [(&across, &Matrix::IDENTITY), (&up, &Matrix::IDENTITY), (&across, &flat), (&up, &thin), (&slanted, &flat), (&slanted, &thin)] {
+            assert!(carries_text(g, m), "{g:?} {m:?}");
+        }
+        // The last one's two ends differ by the rounding of their coordinates.
+        let (s, c) = 0.3f64.sin_cos();
+        let slope = line(3.0 + 50.0 * s, 7.0 - 50.0 * c);
+        let along = Matrix([c * 0.7, c * 0.1, s * 0.7, s * 0.1, 0.0, 0.0]);
+        for (g, m) in [(&across, &thin), (&up, &flat), (&line(3.0, 7.0), &Matrix::IDENTITY), (&slope, &along)] {
+            assert!(!carries_text(g, m), "{g:?} {m:?}");
+        }
+        assert!(!carries_text(&slanted, &Matrix([1e307, 0.0, 0.0, 1e307, 0.0, 0.0])));
+        assert!(!carries_text(&slanted, &Matrix([1.0, 0.0, 0.0, 1.0, f64::INFINITY, 0.0])));
+        assert!(!carries_text(&Geometry::Path(Path::default()), &Matrix::IDENTITY));
+        assert!(carries_text(&slanted, &Matrix([1.0, 0.0, 0.0, 1.0, 1e20, 1e20])));
+        // The rounding of one axis, here about 504, does not hide the 72 points along the other.
+        let line = |from, to| Geometry::Path(Path { subpaths: vec![SubPath { start: from, segments: vec![Segment::Line(to)], closed: false }] });
+        assert!(carries_text(&line(pt(504_000.0, 0.0), pt(504_000.0, 72.0)), &Matrix([1e9, 0.0, 0.0, 1.0, -5.04e14, 0.0])));
+        assert!(carries_text(&line(pt(0.0, 504_000.0), pt(72.0, 504_000.0)), &Matrix([1.0, 0.0, 0.0, 1e9, 0.0, -5.04e14])));
+        // Two extents of about 396 and 432 that each are less than the rounding, and together more.
+        let nearly_flat = Matrix([1e9, 1e9, -999_999_994.5, -999_999_994.0, 0.0, 0.0]);
+        assert!(carries_text(&line(pt(500_000.0, 500_000.0), pt(500_072.0, 500_072.0)), &nearly_flat));
     }
 
     #[test]

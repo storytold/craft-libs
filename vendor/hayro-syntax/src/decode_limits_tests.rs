@@ -1,10 +1,13 @@
 //! Small synthetic cases for document-local ordinary stream expansion limits.
 use super::*;
 use crate::Pdf;
+use crate::content::UntypedIter;
+use crate::content::ops::TypedInstruction;
 use crate::filter::MAX_DECODED_STREAM;
 use crate::object::stream::ImageDecodeParams;
 use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::string::String;
 
 fn run_length(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -204,6 +207,61 @@ fn image_limits_default_and_caller_figures() {
     }
     let small = ImageDecodeParams { width: 64, height: 1, bpc: Some(8), num_components: Some(1), ..Default::default() };
     assert_eq!(crate::filter::decode_limit(&small, true, limits.with_max_decoded_image(100)), 100);
+}
+
+/// The page's operators give an inline image the limits of the document, and an iterator over bytes
+/// gives it the default limits until others are set. No `endstream` marks the end of its data, so
+/// a raise for the data's length does not apply.
+#[test]
+fn inline_images_have_the_limits_of_their_document() {
+    fn inline_image<'a>(mut ops: UntypedIter<'a>) -> Stream<'a> {
+        while let Some(op) = ops.next() {
+            if op.operator.as_ref() == b"BI" {
+                return op.operands().next().cloned().and_then(Object::into_stream).expect("an inline image");
+            }
+        }
+        panic!("no inline image")
+    }
+    let samples: Vec<u8> = (0..24).collect();
+    let hex: String = run_length(&samples).iter().map(|b| format!("{b:02X}")).collect();
+    // The second image has no filter, so its parameters give the length of its data.
+    let content = format!("q BI /W 4 /H 2 /CS /RGB /BPC 8 /F [/AHx /RL] ID {hex}> EI BI /W 1 /H 1 /CS /G /BPC 8 ID x EI Q");
+    let (mut out, mut offsets) = base();
+    object(&mut out, &mut offsets, 3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>");
+    object(&mut out, &mut offsets, 4, format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).as_bytes());
+    table(&mut out, &offsets, "");
+    let params = ImageDecodeParams { width: 4, height: 2, bpc: Some(8), num_components: Some(3), ..Default::default() };
+    let decoded = |image: &Stream<'_>| image.decoded_image(&params).unwrap().data.to_vec();
+
+    let low = DecodeLimits::default()
+        .with_max_decoded_stream(1000)
+        .with_max_decoded_image(10)
+        .with_max_image_pixels(7);
+    for limits in [DecodeLimits::default(), low, low.with_decoded_image_raise(8, 1000).with_image_pixels_raise(8, 1000)] {
+        let pdf = Pdf::new_with_limits(out.clone(), limits).unwrap();
+        let page = &pdf.pages()[0];
+        let image = inline_image(page.operations());
+        assert_eq!(image.decode_limits(), limits);
+        assert_eq!(image.image_limits(), limits.for_image_data(0));
+        let kept = if limits == DecodeLimits::default() { 24 } else { 10 };
+        assert_eq!(decoded(&image), samples[..kept]);
+
+        let mut typed = page.typed_operations();
+        let mut images = Vec::new();
+        while let Some(op) = typed.next() {
+            if let TypedInstruction::InlineImage(image) = op {
+                images.push((image.0.raw_data().len(), image.0.decode_limits()));
+            }
+        }
+        assert_eq!(images, [(hex.len() + 2, limits), (1, limits)]);
+    }
+
+    let mut ops = UntypedIter::new(content.as_bytes());
+    assert_eq!(ops.decode_limits(), None);
+    assert_eq!(inline_image(ops.clone()).decode_limits(), DecodeLimits::default());
+    ops.set_decode_limits(low);
+    assert_eq!(ops.decode_limits(), Some(low));
+    assert_eq!(decoded(&inline_image(ops)), samples[..10]);
 }
 
 #[test]
