@@ -1315,6 +1315,61 @@ mod skipped_image_tests {
         }
     }
 
+    /// A half-opaque black image over a red rectangle, both in a knockout group on a white page:
+    /// gray where the image replaces the red, red where it is skipped. The image is an element of the knockout group, or
+    /// is in a group that is one.
+    #[test]
+    fn an_image_skipped_in_a_knockout_group_keeps_what_is_under_it() {
+        const RED: [u8; 3] = [255, 0, 0];
+        let group = |attributes: &str, content: &str| {
+            stream(
+                &format!(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 40 20] /Group << /S /Transparency {attributes} >> \
+                     /Resources << /XObject << /Im0 5 0 R /Fm1 6 0 R >> /ExtGState << /GS0 << /ca 0.5 >> >> >>"
+                ),
+                content.as_bytes(),
+            )
+        };
+        let render = |knockout: &str, element: &str, images: &str| {
+            let objects = vec![
+                gray(WIDE, BLACK, ""),
+                group("/I true", images),
+                group(knockout, &format!("1 0 0 rg 0 0 40 20 re f /GS0 gs {element}")),
+            ];
+            let (pixmap, warnings) = render_page("/Fm0 Do", "/XObject << /Fm0 7 0 R >>", objects);
+            let colors = [(15, 15), (35, 15)].map(|(x, y)| {
+                let p = pixmap.sample(x, y);
+                [p.r, p.g, p.b]
+            });
+            (colors, warnings)
+        };
+        let image = |width: usize| format!("q {} /Im0 Do Q ", placed(width));
+        let (skipped, drawn) = (image(WIDE + 64), image(30));
+        for knockout in ["/K true /I true", "/K true"] {
+            for nested in [false, true] {
+                let page = |images: &str| render(knockout, if nested { "/Fm1 Do" } else { images }, images);
+                let what = format!("{knockout}, nested: {nested}");
+
+                let ([color, _], warnings) = page(&skipped);
+                assert_eq!(color, RED, "{what}: a skipped image clears nothing");
+                assert!(!warnings.is_empty(), "{what}: the skipped image is reported");
+
+                let ([replaced, _], warnings) = page(&drawn);
+                assert!(replaced[0] == replaced[1] && replaced[1] == replaced[2], "{what}: {replaced:?}");
+                assert!(replaced[0] > 0 && replaced[0] < 255, "{what}: {replaced:?}");
+                assert!(warnings.is_empty(), "{what}: {warnings:?}");
+
+                // Neither image is taken for the other.
+                let ([color, skipped_color], _) = page(&format!("{skipped}{drawn}"));
+                assert_eq!(color, replaced, "{what}: an image drawn after a skipped one");
+                assert_eq!(skipped_color, RED, "{what}: red outside the image drawn second");
+                let ([color, skipped_color], _) = page(&format!("{drawn}{skipped}"));
+                assert_eq!(color, replaced, "{what}: an image skipped after a drawn one");
+                assert_eq!(skipped_color, RED, "{what}: red outside the image drawn first");
+            }
+        }
+    }
+
     /// A stencil's ink has its fill color, as a path painted with the same color has.
     #[test]
     fn a_stencil_is_drawn_in_its_fill_color() {

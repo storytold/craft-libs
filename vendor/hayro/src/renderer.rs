@@ -854,6 +854,10 @@ pub(crate) struct Renderer {
     /// PdfCraft patch (26): the knockout groups drawn in blend-mode passes
     /// (`Device::begin_knockout_pass`), innermost last.
     knockout_passes: Vec<KnockoutPass>,
+    /// Craft patch (skipped images): what `Device::knockout_image` prepared for the `draw_image`
+    /// call that follows it, `Some(None)` for an image that is left out. The draw takes it, so the
+    /// clear and the draw agree on whether the image could be prepared.
+    prepared_image: Option<Option<PreparedImage>>,
     pub(crate) inside_pattern: bool,
     /// Soft masks drawn during this render. PdfCraft note: it belongs to one `Renderer` (one
     /// render, every nested renderer starting empty) and so to one `preview` setting: a mask
@@ -1018,6 +1022,20 @@ impl InkState {
     }
 }
 
+/// Craft patch (skipped images): an image within the renderer's limits, with every buffer it needs
+/// allocated, ready to be drawn (see [`Renderer::prepare_image`]).
+struct PreparedImage {
+    pixels: Vec<PremulRgba8>,
+    width: u16,
+    height: u16,
+    may_have_transparency: bool,
+    quality: ImageQuality,
+    /// From the pixels to the device.
+    transform: Affine,
+    /// The image's alpha when it is drawn as a layer over the image, not in its pixels.
+    mask: Option<Mask>,
+}
+
 #[derive(Clone, Copy)]
 enum ImagePixelFormat {
     Luma,
@@ -1077,6 +1095,7 @@ impl Renderer {
             erasing: false,
             knockout_passes: Vec::new(),
             erase_groups: 0,
+            prepared_image: None,
             inside_pattern: false,
             soft_mask_cache: HashMap::default(),
             tiling_cells: TilingCells::default(),
@@ -1171,21 +1190,29 @@ impl Renderer {
         Some(ink)
     }
 
-    fn draw_image_with_alpha_mask(&mut self, image_data: ImageData, mut alpha_data: LumaData) {
+    /// `image_data` drawn with `image_transform` under a mask layer made from `alpha_data`, or
+    /// `None` with a warning if either exceeds a renderer limit or if a sample buffer for
+    /// either can't be allocated.
+    fn prepare_image_with_alpha_mask(
+        &self,
+        image_data: ImageData,
+        mut alpha_data: LumaData,
+        image_transform: Affine,
+    ) -> Option<PreparedImage> {
         // PdfCraft patch: mismatched masks need a dummy RGB staging image. Validate and
         // reserve it before creating/pushing any mask, so failure skips the whole image.
         let Some(len) = source_byte_len(alpha_data.width, alpha_data.height, 3, MAX_IMAGE_PIXELS)
         else {
             self.skip_image("Image alpha-mask staging dimensions exceeded the buffer limit");
-            return;
+            return None;
         };
         let Some(mut dummy_rgb) = image_buffer(len) else {
             self.skip_image("Image alpha-mask staging buffer could not be allocated");
-            return;
+            return None;
         };
         dummy_rgb.resize(len, 0);
         let mask = {
-            let transform = *self.ctx.transform()
+            let transform = image_transform
                 * Affine::scale_non_uniform(
                     image_data.width() as f64 / alpha_data.width as f64,
                     image_data.height() as f64 / alpha_data.height as f64,
@@ -1213,6 +1240,7 @@ impl Renderer {
                 erasing: false,
                 knockout_passes: Vec::new(),
                 erase_groups: 0,
+                prepared_image: None,
                 inside_pattern: false,
                 soft_mask_cache: HashMap::default(),
                 tiling_cells: TilingCells::default(),
@@ -1238,22 +1266,19 @@ impl Renderer {
                 one_bit: alpha_data.one_bit,
                 scale_factors: alpha_data.scale_factors,
             });
-            renderer.ctx.set_transform(transform);
-            // Note that there is a circle between `draw_image` and `draw_image_with_alpha_mask`,
-            // but `draw_image_with_alpha_mask` is only called if the dimensions or interpolate
-            // values between alpha_data and rgb_data don't match, which they do here.
-            renderer.draw_image(rgb_data, Some(alpha_data));
+            // Note that there is a circle between `prepare_image` and
+            // `prepare_image_with_alpha_mask`, but the latter is only called if the dimensions or
+            // interpolate values between alpha_data and rgb_data don't match, which they do here.
+            let staged = renderer.prepare_image(rgb_data, Some(alpha_data), transform)?;
+            renderer.draw_prepared_image(staged);
             renderer.ctx.flush();
             let mut resources = vello_cpu::Resources::default();
             renderer.ctx.render_to_pixmap(&mut resources, &mut mask_pix);
             Mask::new_alpha(&mask_pix)
         };
 
-        self.ctx.push_mask_layer(mask);
-        self.image_transparency_stack.push(true);
-        self.draw_image(image_data, None);
-        self.image_transparency_stack.pop();
-        self.ctx.pop_layer();
+        let image = self.prepare_image(image_data, None, image_transform)?;
+        Some(PreparedImage { mask: Some(mask), ..image })
     }
 
     fn resize_image_data(
@@ -1418,7 +1443,60 @@ impl Renderer {
     }
 
     fn draw_image(&mut self, image_data: ImageData, alpha_data: Option<LumaData>) {
-        let cur_transform = *self.ctx.transform();
+        if let Some(image) = self.prepare_image(image_data, alpha_data, *self.ctx.transform()) {
+            self.draw_prepared_image(image);
+        }
+    }
+
+    /// Craft patch (skipped images): the pixels `image` is drawn with, decoded at `size` and placed
+    /// by `transform`, or `None` when it doesn't decode or is left out (see `prepare_image`).
+    fn prepare_raster(
+        &self,
+        image: &hayro_interpret::RasterImage<'_>,
+        transform: Affine,
+        size: (u32, u32),
+    ) -> Option<PreparedImage> {
+        let mut prepared = None;
+        image.with_rgba(
+            |image, alpha| {
+                let (sx, sy) = image.scale_factors();
+                let transform = transform * Affine::scale_non_uniform(sx as f64, sy as f64);
+                prepared = self.prepare_image(image, alpha, transform);
+            },
+            Some(size),
+        );
+        prepared
+    }
+
+    /// Craft patch (skipped images): draws what `prepare_image` made. The limits and buffers are
+    /// checked there; only the canvas's `max_coverage` can still leave the image out.
+    fn draw_prepared_image(&mut self, image: PreparedImage) {
+        let masked = image.mask.is_some();
+        let pixmap = Pixmap::from_parts_with_opacity(
+            image.pixels,
+            image.width,
+            image.height,
+            image.may_have_transparency || masked || self.force_images_may_have_transparency(),
+        );
+        if let Some(mask) = image.mask {
+            self.ctx.push_mask_layer(mask);
+        }
+        self.draw_pixmap(Arc::new(pixmap), image.quality, image.transform);
+        if masked {
+            self.ctx.pop_layer();
+        }
+    }
+
+    /// Craft patch (skipped images): the pixels an image is drawn with, for `cur_transform`, or
+    /// `None` when the image is left out. The limits are checked and the image's sample buffers
+    /// are allocated here, before anything is drawn or cleared. An image past a limit, or whose
+    /// sample buffers can't be allocated, is reported.
+    fn prepare_image(
+        &self,
+        image_data: ImageData,
+        alpha_data: Option<LumaData>,
+        cur_transform: Affine,
+    ) -> Option<PreparedImage> {
         let (x_scale, y_scale) = {
             let (x, y) = x_y_advances(&cur_transform);
             (x.length() as f32, y.length() as f32)
@@ -1431,7 +1509,7 @@ impl Renderer {
             || y_scale <= 0.0
         {
             log::warn!("Image has an invalid transform and was skipped");
-            return;
+            return None;
         }
         let (source_width, source_height) = (image_data.width(), image_data.height());
         let channels = match &image_data {
@@ -1446,7 +1524,7 @@ impl Renderer {
             != Some(data_len)
         {
             self.skip_image("Image has invalid or over-limit source dimensions/data");
-            return;
+            return None;
         }
         let interpolate = image_data.interpolate();
         let requested_resize = x_scale < 1.0 || y_scale < 1.0;
@@ -1469,7 +1547,7 @@ impl Renderer {
         if let Some(a) = alpha_data.take() {
             if source_byte_len(a.width, a.height, 1, MAX_IMAGE_PIXELS) != Some(a.data.len()) {
                 self.skip_image("Image has invalid or over-limit alpha dimensions/data");
-                return;
+                return None;
             }
             if a.width != source_width || a.height != source_height || a.interpolate != interpolate
             {
@@ -1493,8 +1571,7 @@ impl Renderer {
                         });
                     }
                     None => {
-                        self.draw_image_with_alpha_mask(image_data, a);
-                        return;
+                        return self.prepare_image_with_alpha_mask(image_data, a, cur_transform);
                     }
                 }
             } else {
@@ -1507,7 +1584,7 @@ impl Renderer {
             ImageQuality::Low
         };
         let has_alpha = alpha_data.is_some();
-        let mut may_have_transparency = has_alpha || self.force_images_may_have_transparency();
+        let mut may_have_transparency = has_alpha;
         let (new_width, new_height) = match image_resampling_size(
             source_width,
             source_height,
@@ -1524,7 +1601,7 @@ impl Renderer {
                     self.skip_image(
                         "Image resampling exceeded its buffer limit and the original resolution cannot fit the backend",
                     );
-                    return;
+                    return None;
                 }
                 log::warn!(
                     "Image resampling exceeded its buffer limit; retaining the original resolution"
@@ -1619,11 +1696,11 @@ impl Renderer {
                 let Some(len) = source_byte_len(source_width, source_height, 4, MAX_IMAGE_PIXELS)
                 else {
                     self.skip_image("Image RGBA dimensions exceeded the buffer limit");
-                    return;
+                    return None;
                 };
                 let Some(mut rgba) = image_buffer(len) else {
                     self.skip_image("Image RGBA buffer could not be allocated");
-                    return;
+                    return None;
                 };
                 match image {
                     ImageData::Luma(luma) => {
@@ -1676,7 +1753,7 @@ impl Renderer {
             self.skip_image(
                 "Image resampling failed and the original resolution cannot fit the backend",
             );
-            return;
+            return None;
         }
         let mut additional_transform = Affine::scale_non_uniform(
             source_width as f64 / img_width as f64,
@@ -1687,11 +1764,11 @@ impl Renderer {
         } else {
             let Some(len) = image_byte_len(img_width, img_height, 4, MAX_IMAGE_PIXELS) else {
                 self.skip_image("Image RGBA dimensions exceeded the buffer limit");
-                return;
+                return None;
             };
             let Some(mut rgba) = image_buffer(len) else {
                 self.skip_image("Image RGBA buffer could not be allocated");
-                return;
+                return None;
             };
             match format {
                 ImagePixelFormat::Luma => rgba.extend(data.iter().flat_map(|g| [*g, *g, *g, 255])),
@@ -1714,15 +1791,15 @@ impl Renderer {
             let (Some(width), Some(height)) = (img_width.checked_add(4), img_height.checked_add(4))
             else {
                 self.skip_image("Image glyph padding overflowed its dimensions");
-                return;
+                return None;
             };
             let Some(len) = image_byte_len(width, height, 4, MAX_IMAGE_PIXELS) else {
                 self.skip_image("Image glyph padding exceeded its buffer limit");
-                return;
+                return None;
             };
             let Some(mut padded) = image_buffer(len) else {
                 self.skip_image("Image glyph padding could not be allocated");
-                return;
+                return None;
             };
             let row_len = width as usize * 4; // Checked RGBA length above bounds every row.
             padded.resize(row_len * 2, 0);
@@ -1737,12 +1814,6 @@ impl Renderer {
             may_have_transparency = true;
             rgba_data = padded;
         }
-        let pixmap = Pixmap::from_parts_with_opacity(
-            bytemuck::cast_vec(rgba_data),
-            img_width as u16,
-            img_height as u16,
-            may_have_transparency,
-        );
         // The snapped transform draws the raster 1:1, so it holds only if the shrink produced the
         // snapped size. A failed resize hands back the source raster: drawn 1:1 it would come out
         // at its source size, so it keeps the full transform instead.
@@ -1750,7 +1821,15 @@ impl Renderer {
             Some((w, h, draw)) if (img_width, img_height) == (w, h) => draw,
             _ => cur_transform * additional_transform,
         };
-        self.draw_pixmap(Arc::new(pixmap), quality, draw_transform);
+        Some(PreparedImage {
+            pixels: bytemuck::cast_vec(rgba_data),
+            width: img_width as u16,
+            height: img_height as u16,
+            may_have_transparency,
+            quality,
+            transform: draw_transform,
+            mask: None,
+        })
     }
 
     /// PdfCraft patch (30): the cell pixmap of tiling pattern `t`, `size` pixels drawn at
@@ -1776,6 +1855,7 @@ impl Renderer {
             erasing: false,
             knockout_passes: Vec::new(),
             erase_groups: 0,
+            prepared_image: None,
             cur_mask: None,
             inside_pattern: true,
             soft_mask_cache: HashMap::default(),
@@ -1869,6 +1949,7 @@ impl Renderer {
             erasing: false,
             erase_groups: 0,
             knockout_passes: Vec::new(),
+            prepared_image: None,
         };
         renderer.ctx.set_aliasing_threshold(self.edges.threshold);
         // The pass draws inside a layer of its own. On the bare canvas, vello_cpu fills a tile
@@ -2411,6 +2492,8 @@ impl<'a> Device<'a> for Renderer {
     }
 
     fn draw_image(&mut self, image: hayro_interpret::Image<'a, '_>, mut transform: Affine) {
+        // Taken before anything returns, so no later image is drawn with it.
+        let knockout_prepared = self.prepared_image.take();
         // PdfCraft patch (27): an image's pixels are converted to RGB before they reach the
         // device, so an ink pass has no tints for them; the group is drawn as before.
         if self.ink.pass.is_some() {
@@ -2578,15 +2661,11 @@ impl<'a> Device<'a> for Renderer {
                 );
             }
             hayro_interpret::Image::Raster(r) => {
-                r.with_rgba(
-                    |image, alpha| {
-                        let (sx, sy) = image.scale_factors();
-                        transform *= Affine::scale_non_uniform(sx as f64, sy as f64);
-                        self.ctx.set_transform(transform);
-                        self.draw_image(image, alpha);
-                    },
-                    Some((target_width, target_height)),
-                );
+                let prepared = knockout_prepared
+                    .unwrap_or_else(|| self.prepare_raster(&r, transform, (target_width, target_height)));
+                if let Some(prepared) = prepared {
+                    self.draw_prepared_image(prepared);
+                }
             }
         }
 
@@ -2793,20 +2872,22 @@ impl<'a> Device<'a> for Renderer {
     }
 
     fn knockout_image(&mut self, image: &hayro_interpret::RasterImage<'_>, transform: Affine) {
-        if !self.in_knockout() {
+        // An ink pass draws no image: `draw_image` ends it, and its group is drawn without passes.
+        if !self.in_knockout() || self.ink.pass.is_some() {
             return;
         }
-        // Only an image `draw_image` will draw, decoded at the size it draws it (the same
-        // decode, so a cached decode serves both).
+        // Only an image `draw_image` will draw. Craft patch (skipped images): it is prepared here
+        // and `draw_image` draws what was prepared, so an image past the renderer's limits, or
+        // whose buffers can't be allocated, clears nothing.
         let Some(size) = self.image_draw_size(image.width(), image.height(), transform) else {
             return;
         };
-        let mut decodes = false;
-        image.with_rgba(|_, _| decodes = true, Some(size));
-        if decodes {
+        let prepared = self.prepare_raster(image, transform, size);
+        if prepared.is_some() {
             let rect = Rect::new(0.0, 0.0, f64::from(image.width()), f64::from(image.height()));
             self.knockout_shape(&(transform * rect.to_path(0.1)));
         }
+        self.prepared_image = Some(prepared);
     }
 
     fn knockout_shape(&mut self, shape: &BezPath) {
@@ -3036,6 +3117,7 @@ fn soft_mask_renderer(
         erasing: false,
         knockout_passes: Vec::new(),
         erase_groups: 0,
+        prepared_image: None,
         inside_pattern: false,
         cur_mask: None,
         soft_mask_cache: HashMap::default(),
@@ -3596,7 +3678,7 @@ mod area_shrink_tests {
 /// Craft patch (skipped images): an image past `MAX_IMAGE_PIXELS` is left out and reported.
 #[cfg(test)]
 mod skipped_image_tests {
-    use super::{Edges, ImageData, InterpreterWarning, LumaData, MAX_IMAGE_PIXELS, Renderer};
+    use super::{Affine, Edges, ImageData, InterpreterWarning, LumaData, MAX_IMAGE_PIXELS, Renderer};
     use crate::RenderCache;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3650,8 +3732,18 @@ mod skipped_image_tests {
         let small = || ImageData::Luma(luma(vec![0], 1, 1));
         let alpha = image_warnings(|r| r.draw_image(small(), Some(over_the_limit())));
         assert_eq!(alpha, 1, "its alpha");
-        let staging = image_warnings(|r| r.draw_image_with_alpha_mask(small(), over_the_limit()));
+        let staging = image_warnings(|r| {
+            assert!(r.prepare_image_with_alpha_mask(small(), over_the_limit(), Affine::IDENTITY).is_none());
+        });
         assert_eq!(staging, 1, "the staging image of its alpha mask");
+        // Within the pixel limit, but wider than a pixmap when it is drawn above its resolution.
+        let wide = u32::from(u16::MAX) + 1;
+        let enlarged = Affine::scale_non_uniform(f64::from(wide) * 1.5, 1.0);
+        let staging = image_warnings(|r| {
+            let alpha = luma(vec![255; wide as usize], wide, 1);
+            assert!(r.prepare_image_with_alpha_mask(small(), alpha, enlarged).is_none());
+        });
+        assert_eq!(staging, 1, "an alpha mask that does not fit a pixmap");
 
         let stencil = image_warnings(|r| assert_eq!(r.stencil_ink(&over_the_limit(), [1, 2, 3]), None));
         assert_eq!(stencil, 1, "a stencil's ink");
