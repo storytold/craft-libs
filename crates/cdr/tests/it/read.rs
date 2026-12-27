@@ -3151,97 +3151,107 @@ fn artistic_text_opens_with_its_fonts_sizes_and_colors() {
     }
 }
 
-/// The runs of one paragraph of a drawing of `version`, and what the read warned of. Its style gives
-/// Latin letters "Latin Face" at 18 points, and the other scripts `asian` and `right`; records 20
-/// and 30 are "Asian Face" and "Right Face" in sets 134 and 178, and 5 is "Sans B".
+/// The text, font, size, weight and italic of a run.
+type TableRun = (String, String, f64, u16, bool);
+
+/// The runs of one paragraph of a drawing of `version`, whose style gives the scripts `rows`, and what
+/// the read warned of. Records 10, 20 and 30 are "Latin Face", "Asian Face" and "Right Face" in sets
+/// 0, 134 and 178, and 5 is "Sans B".
 fn runs_of_scripts(
     version: u16,
-    [asian, right]: [synth::FontRow; 2],
+    rows: [synth::FontRow; 3],
     styles: Vec<synth::CharStyle>,
     chars: Vec<(u8, synth::TxChar)>,
-) -> (Vec<ScriptRun>, Vec<Warning>) {
+) -> (Vec<TableRun>, Vec<Warning>) {
     let v = V(version);
     let fonts = [(10, 0, "Latin Face"), (20, 134, "Asian Face"), (30, 178, "Right Face")];
     let fonts = fonts.map(|(id, charset, name)| synth::font_record(v, id, charset, name)).to_vec();
-    let table = synth::stlt_scripts(
-        v,
-        &[],
-        &[[synth::FontRow { id: 0x10, font: 10, charset: 0, size: 18.0, style: 0x40 }, asian, right]],
-        &[],
-        &[synth::TextStyle { id: 0x30, parent: 0, fill: 0, font: 0x10, align: 0 }],
-    );
+    let table = synth::stlt_scripts(v, &[], &[rows], &[], &[synth::TextStyle { id: 0x30, parent: 0, fill: 0, font: 0x10, align: 0 }]);
     let paras = vec![synth::TxPara { style: 0x30, styles, chars }];
     let t = synth::TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras };
     let object = synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t);
     let d = read(&text_drawing_with(version, vec![list(b"fntt", fonts), table], vec![object]), Limits::default()).unwrap();
     let runs = texts(&d)[0].paragraphs[0].runs.iter();
-    let runs = runs.map(|r| (r.text.clone(), r.font.as_deref().unwrap().to_string(), r.size.unwrap().round(), r.weight));
+    let runs = runs.map(|r| (r.text.clone(), r.font.as_deref().unwrap().to_string(), r.size.unwrap().round(), r.weight, r.italic));
     (runs.collect(), d.warnings)
 }
 
+/// Regular Latin, bold East Asian and thin italic right-to-left letters.
+const LATIN: synth::FontRow = synth::FontRow { id: 0x10, font: 10, charset: 0, size: 18.0, style: 0x40 };
 const ASIAN: synth::FontRow = synth::FontRow { id: 0x10, font: 20, charset: 134, size: 54.0, style: 0x1000 };
-const RIGHT: synth::FontRow = synth::FontRow { id: 0x10, font: 30, charset: 178, size: 36.0, style: 0x1 };
+const RIGHT: synth::FontRow = synth::FontRow { id: 0x10, font: 30, charset: 178, size: 36.0, style: 0x2 };
 
 /// Each UTF-16 unit of `text`, in character style `style`.
 fn wide(text: &str, style: u8) -> Vec<(u8, synth::TxChar)> {
     text.encode_utf16().map(|u| (style, synth::TxChar::Wide(u))).collect()
 }
 
-fn script_run(text: &str, font: &str, size: f64, weight: u16) -> ScriptRun {
-    (text.to_string(), font.to_string(), size, weight)
+fn table_run(text: &str, font: &str, size: f64, weight: u16, italic: bool) -> TableRun {
+    (text.to_string(), font.to_string(), size, weight, italic)
 }
 
-/// In versions 12 to 15 East Asian and right-to-left letters take the font, size and weight that
-/// their paragraph's style gives their script, and a character style sets what it holds over them
-/// in every script (R84).
+/// In versions 12 to 15 East Asian and right-to-left letters take the font, size, weight and italic
+/// that their paragraph's style gives their script, and a character style sets what it holds over
+/// them in every script (R84).
 #[test]
 fn letters_take_the_font_their_style_table_names_for_their_script() {
     use synth::CharStyle;
     for version in [1200, 1500] {
-        let styles = vec![CharStyle::default(), CharStyle { font: Some((5, 0)), size: Some(24.0), ..CharStyle::default() }];
+        let styles = vec![
+            CharStyle::default(),
+            CharStyle { font: Some((5, 0)), size: Some(24.0), ..CharStyle::default() },
+            CharStyle { style: Some(0x80), ..CharStyle::default() },
+        ];
         let mut chars = wide("a \u{4e2d}\u{6587}\u{645} \u{645}", 0);
         chars.extend(wide("b\u{4e2d}", 1));
-        let (runs, warnings) = runs_of_scripts(version, [ASIAN, RIGHT], styles, chars);
+        chars.extend(wide("\u{4e2d}", 2));
+        let (runs, warnings) = runs_of_scripts(version, [LATIN, ASIAN, RIGHT], styles, chars);
         let expected = [
-            script_run("a ", "Latin Face", 18.0, 400),
-            script_run("\u{4e2d}\u{6587}", "Asian Face", 54.0, 700),
-            script_run("\u{645} \u{645}", "Right Face", 36.0, 100),
-            script_run("b", "Sans B", 24.0, 400),
-            script_run("\u{4e2d}", "Sans B", 24.0, 700),
+            table_run("a ", "Latin Face", 18.0, 400, false),
+            table_run("\u{4e2d}\u{6587}", "Asian Face", 54.0, 700, false),
+            table_run("\u{645} \u{645}", "Right Face", 36.0, 100, true),
+            table_run("b", "Sans B", 24.0, 400, false),
+            table_run("\u{4e2d}", "Sans B", 24.0, 700, false),
+            table_run("\u{4e2d}", "Asian Face", 54.0, 400, true),
         ];
         assert_eq!((runs, warnings), (expected.to_vec(), vec![]), "{version}");
     }
 }
 
-/// Before version 12 letters are bytes. Arabic ones take the size and weight of the font the style
-/// names for right-to-left text, when it is of the set they are stored in. The scripts share one
-/// size before version 10.
+/// Before version 12 letters are bytes. Arabic ones take the font, size, weight and italic the style
+/// names for right-to-left text, when that font is of the set they are stored in. The scripts share
+/// one size before version 10.
 #[test]
 fn letters_stored_as_bytes_take_the_font_of_their_script() {
     use synth::{CharStyle, TxChar};
     let styles = vec![CharStyle::default(), CharStyle { font: Some((30, 178)), ..CharStyle::default() }];
     let chars = vec![(0, TxChar::Byte(b'a')), (1, TxChar::Byte(0xe3))];
-    let runs = |version, right| runs_of_scripts(version, [ASIAN, right], styles.clone(), chars.clone());
-    let latin = script_run("a", "Latin Face", 18.0, 400);
-    let arabic = |size, weight| script_run("\u{645}", "Right Face", size, weight);
+    let runs = |version, right| runs_of_scripts(version, [LATIN, ASIAN, right], styles.clone(), chars.clone());
+    let latin = table_run("a", "Latin Face", 18.0, 400, false);
+    let arabic = |size| table_run("\u{645}", "Right Face", size, 100, true);
     for (version, size) in [(700, 18.0), (900, 18.0), (1000, 36.0), (1100, 36.0)] {
-        assert_eq!(runs(version, RIGHT), (vec![latin.clone(), arabic(size, 100)], vec![]), "{version}");
+        assert_eq!(runs(version, RIGHT), (vec![latin.clone(), arabic(size)], vec![]), "{version}");
     }
     let hebrew = synth::FontRow { charset: 177, ..RIGHT };
-    assert_eq!(runs(1100, hebrew), (vec![latin, arabic(18.0, 400)], vec![]));
+    assert_eq!(runs(1100, hebrew), (vec![latin.clone(), table_run("\u{645}", "Right Face", 18.0, 400, false)], vec![]));
+    // Without a character style of its own a letter takes the paragraph's font for its script.
+    let rows = [synth::FontRow { charset: 178, ..LATIN }, ASIAN, RIGHT];
+    let own = vec![(0, TxChar::Byte(b'a')), (0, TxChar::Byte(0xe3))];
+    assert_eq!(runs_of_scripts(1100, rows, vec![CharStyle::default()], own), (vec![latin, arabic(36.0)], vec![]));
 }
 
 /// A script whose font has no record takes the Latin font whole. A size that is not above 0 is
 /// damage when a letter takes it, and gives the Latin size.
 #[test]
 fn a_script_without_a_font_of_its_own_takes_the_latin_one() {
-    let read = |asian, text| runs_of_scripts(1400, [asian, RIGHT], vec![synth::CharStyle::default()], wide(text, 0));
-    let missing = synth::FontRow { font: 99, ..ASIAN };
-    assert_eq!(read(missing, "a\u{4e2d}"), (vec![script_run("a\u{4e2d}", "Latin Face", 18.0, 400)], vec![]));
+    let read = |asian, text| runs_of_scripts(1400, [LATIN, asian, RIGHT], vec![synth::CharStyle::default()], wide(text, 0));
+    // The size of a script whose font has no record is not looked at.
+    let missing = synth::FontRow { font: 99, size: 0.0, ..ASIAN };
+    assert_eq!(read(missing, "a\u{4e2d}"), (vec![table_run("a\u{4e2d}", "Latin Face", 18.0, 400, false)], vec![]));
     let flat = synth::FontRow { size: 0.0, ..ASIAN };
-    let latin = script_run("a", "Latin Face", 18.0, 400);
+    let latin = table_run("a", "Latin Face", 18.0, 400, false);
     assert_eq!(read(flat, "a"), (vec![latin.clone()], vec![]));
-    let asian = script_run("\u{4e2d}", "Asian Face", 18.0, 700);
+    let asian = table_run("\u{4e2d}", "Asian Face", 18.0, 700, false);
     assert_eq!(read(flat, "a\u{4e2d}"), (vec![latin, asian], vec![Warning::Damaged]));
 }
 
@@ -3249,9 +3259,10 @@ fn a_script_without_a_font_of_its_own_takes_the_latin_one() {
 /// font of its script, and is damage; so does one of a paragraph without character styles.
 #[test]
 fn a_letter_of_a_missing_character_style_keeps_the_font_of_its_script() {
-    let asian = vec![script_run("\u{4e2d}", "Asian Face", 54.0, 700)];
-    for styles in [vec![], vec![synth::CharStyle::default()]] {
-        assert_eq!(runs_of_scripts(1400, [ASIAN, RIGHT], styles, wide("\u{4e2d}", 9)), (asian.clone(), vec![Warning::Damaged]));
+    let first = synth::CharStyle { size: Some(24.0), ..synth::CharStyle::default() };
+    for (styles, size) in [(vec![], 54.0), (vec![first], 24.0)] {
+        let asian = vec![table_run("\u{4e2d}", "Asian Face", size, 700, false)];
+        assert_eq!(runs_of_scripts(1400, [LATIN, ASIAN, RIGHT], styles, wide("\u{4e2d}", 9)), (asian, vec![Warning::Damaged]));
     }
 }
 

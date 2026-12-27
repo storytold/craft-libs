@@ -79,8 +79,8 @@ when the two sizes differ and the language is another one.
 In text of versions 7 to 15, the same letters take the font, size, weight and italic that the
 paragraph's style names for their script, whatever the language. A script whose font has no record in
 the drawing takes the Latin one. A font, size or style flags set on characters apply to every script.
-Before version 12 a Hebrew or Arabic letter takes the font for right-to-left text only when the two
-share a character set.
+A Hebrew or Arabic letter stored as one byte, as every letter is before version 12, takes the font for
+right-to-left text only when that font is of the character set that reads the byte.
 
 The midpoint of a fountain fill is given and not applied to its stops. When a stop
 holds a midpoint other than the fill's, 50 and 0, or the stops hold different ones, those are left out

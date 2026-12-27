@@ -8,7 +8,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - In text of versions 7 to 15, Hebrew and Arabic letters take the font, size, weight and italic that the paragraph's style
   names for right-to-left text, and Chinese, Japanese and Korean ones those it names for East Asian text. They took the
-  Latin ones, without a warning. What is set on the characters themselves applies as before.
+  Latin ones, without a warning. What is set on the characters themselves applies as before. A letter stored as one byte
+  keeps the Latin font when the other font is of another character set.
 - New `synth::stlt_scripts` writes a test drawing's style table with a font for each script.
 
 ### craft-cdr: fonts by script, gradient midpoints and bitmap crops
