@@ -1807,7 +1807,7 @@ impl<'a> ClipLane<'a> {
                     let short = self.clips.iter().any(|info| info.id == clip && geometry.moves_whole(info));
                     let picks = key != CLIP && self.tool.picks() && !result.press.mods.shift && !short;
                     events.open_edit_point = if picks { geometry.edit_point(&result.press) } else { None };
-                    events.open = events.open_edit_point.is_none().then_some(clip);
+                    events.open = events.open_edit_point.is_none().then(|| geometry.under_click(clip, &result.press));
                 }
             }
         }
@@ -2332,29 +2332,31 @@ impl<'a> ClipLane<'a> {
             .filter_map(|(clip, part)| cx.part_if_declared(part).map(|result| (clip, result.press)))
             .find(|(_, press)| primary_click(press));
         if let Some((clip, press)) = edge_click.filter(|_| picks) {
-            // On a clip whose edges only a held key gives, the click picks the clip, as it does anywhere on it.
-            if geometry.moves_whole(clip) {
-                (events.select, events.unlinked) = geometry.pick(clip.id, press.mods);
+            // On a clip whose edges only a held key gives, the click picks the clip, as it does anywhere on it; so does
+            // one where a short clip lies over the edge.
+            let picked = geometry.under_click(clip.id, &press);
+            if picked != clip.id || geometry.moves_whole(clip) {
+                (events.select, events.unlinked) = geometry.pick(picked, press.mods);
                 return;
             }
             events.edit_point = geometry.edit_point(&press).map(|point| (point, press.mods.shift));
             return;
         }
         for clip in &self.clips {
-            let mods = cx
+            let click = cx
                 .part_if_declared(CLIP.at(clip.id.0))
                 .map(|result| result.press)
                 .filter(|press| picks && primary_click(press))
-                .map(|press| press.mods);
+                .map(|press| (geometry.under_click(clip.id, &press), press.mods));
             let activated = cx.part_activated(CLIP.at(clip.id.0));
-            let mods = match (mods, activated) {
-                (Some(mods), _) => mods,
+            let (picked, mods) = match (click, activated) {
+                (Some(click), _) => click,
                 (None, Some(craft_ui::runtime::commands::FireSource::Key | craft_ui::runtime::commands::FireSource::Access)) => {
-                    craft_keymap::Mods::NONE
+                    (clip.id, craft_keymap::Mods::NONE)
                 }
                 _ => continue,
             };
-            let (change, unlinked) = geometry.pick(clip.id, mods);
+            let (change, unlinked) = geometry.pick(picked, mods);
             events.select = change;
             events.unlinked = unlinked;
             return;
@@ -2875,22 +2877,21 @@ pub(crate) fn context_menu<C: Component>(cx: &mut Cx<'_, C>, part: impl Into<Par
     cx.part_context_menu(part)
 }
 
-/// The zone of an edge at `at`, `before` and `after` it, kept out of the clips that move whole (`whole`, left to right):
-/// past the edge it reaches into a gap only, and an edge under one of them has no zone.
+/// The zone of an edge at `at`, `before` and `after` it, kept out of the clips that move whole (`whole`): past the edge it
+/// reaches into a gap only, and an edge under one of them has no zone.
 fn clear_of_whole(whole: &[Rect], edge: ClipEdge, at: f32, (before, after): (f32, f32)) -> (f32, f32) {
     if whole.iter().any(|other| other.left() < at && at < other.right()) {
         return (0.0, 0.0);
     }
     match edge {
         ClipEdge::In => {
-            let left = whole.partition_point(|other| other.left() < at);
-            let room = left.checked_sub(1).and_then(|i| whole.get(i)).map_or(before, |other| (at - other.right()).max(0.0));
-            (before.min(room), after)
+            // where clips overlap, the last to start need not be the last to end
+            let room = whole.iter().filter(|other| other.left() < at).map(|other| (at - other.right()).max(0.0));
+            (room.fold(before, f32::min), after)
         }
         ClipEdge::Out => {
-            let right = whole.partition_point(|other| other.right() <= at);
-            let room = whole.get(right).map_or(after, |other| (other.left() - at).max(0.0));
-            (before, after.min(room))
+            let room = whole.iter().filter(|other| other.right() > at).map(|other| (other.left() - at).max(0.0));
+            (before, room.fold(after, f32::min))
         }
     }
 }
@@ -3143,14 +3144,12 @@ impl Lane<'_> {
             && self.whole(clip).width() < self.zones.edge * SHORT_CLIP_ZONES
     }
 
-    /// Where the clips that [move whole](Self::moves_whole) lie, left to right.
+    /// Where the clips that [move whole](Self::moves_whole) lie.
     fn moving_whole(&self) -> Vec<Rect> {
         if !self.move_short_clips {
             return Vec::new();
         }
-        let mut whole: Vec<Rect> = self.clips.iter().filter(|clip| self.moves_whole(clip)).map(|clip| self.whole(clip)).collect();
-        whole.sort_by(|a, b| a.left().total_cmp(&b.left()));
-        whole
+        self.clips.iter().filter(|clip| self.moves_whole(clip)).map(|clip| self.whole(clip)).collect()
     }
 
     /// The clip painted over the others at `x`, the last of them, when it is one that [moves whole](Self::moves_whole).
@@ -3160,6 +3159,11 @@ impl Lane<'_> {
             (whole.left()..whole.right()).contains(&x)
         };
         self.clips.iter().rev().find(over).filter(|clip| self.moves_whole(clip))
+    }
+
+    /// The clip a click on the part of `clip` is about: the [short clip painted over it](Self::short_at) there, if one is.
+    fn under_click(&self, clip: ClipId, press: &PressState) -> ClipId {
+        press.phase.start().and_then(|start| self.short_at(start.origin.x)).map_or(clip, |short| short.id)
     }
 
     /// The clip a press at `x` picks up, clear of every edge.
@@ -3172,18 +3176,22 @@ impl Lane<'_> {
     fn edge_hit(&self, x: f32, mods: craft_keymap::Mods) -> Option<EdgeHit> {
         let given = mods.cmd;
         let edge = |ranges: &[(ClipId, TimeRange)]| edge_at(ranges, &self.axis.view, self.lane.left(), x, &self.zones);
-        if let Some(clip) = self.short_at(x) {
-            return if given { edge(&[(clip.id, clip.range)]) } else { None };
-        }
         let whole = self.moving_whole();
+        let reached = |hit: &EdgeHit, range: TimeRange| {
+            let at = self.axis.x_of(if hit.edge == ClipEdge::In { range.start } else { range.end() }, self.lane.left());
+            // a pointer right on the edge needs room there too
+            let reach = hit.distance.max(1.0);
+            let (before, after) = clear_of_whole(&whole, hit.edge, at, (reach, reach));
+            let room = if (hit.edge == ClipEdge::In) == hit.inside { after } else { before };
+            room > 0.0 && room >= hit.distance
+        };
+        if let Some(clip) = self.short_at(x) {
+            return if given { edge(&[(clip.id, clip.range)]).filter(|hit| reached(hit, clip.range)) } else { None };
+        }
         let mut ranges: Vec<_> = self.clips.iter().filter(|clip| given || !self.moves_whole(clip)).map(|clip| (clip.id, clip.range)).collect();
         loop {
             let hit = edge(&ranges)?;
-            let range = self.info(hit.clip)?.range;
-            let at = self.axis.x_of(if hit.edge == ClipEdge::In { range.start } else { range.end() }, self.lane.left());
-            let (before, after) = clear_of_whole(&whole, hit.edge, at, (hit.distance, hit.distance));
-            let room = if (hit.edge == ClipEdge::In) == hit.inside { after } else { before };
-            if room >= hit.distance {
+            if reached(&hit, self.info(hit.clip)?.range) {
                 return Some(hit);
             }
             ranges.retain(|(clip, _)| *clip != hit.clip);

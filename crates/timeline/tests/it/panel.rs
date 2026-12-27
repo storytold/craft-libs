@@ -1305,6 +1305,70 @@ fn an_edge_reaches_neither_under_nor_past_a_clip_picked_up_whole() {
     assert!(matches!(first, Some(ClipEdit::Trim { clip, edge: ClipEdge::In, .. }) if clip == later), "{first:?}");
 }
 
+/// Where two short clips overlap, the one painted over the other is picked up, clicked and opened, also nearer the other
+/// one's middle; with Cmd held its edge that lies under the other takes no press, as it shows no pointer.
+#[trial]
+fn the_upper_of_two_overlapping_short_clips_takes_the_pointer() {
+    let (under, over) = (ClipId(1), ClipId(3));
+    for by in [0.0, 1.0] {
+        let mut panel = panel();
+        panel.set(|sequence| {
+            sequence.clips = vec![(under, V1, span(11.0, 11.6)), (over, V1, span(11.4, 12.0))];
+            sequence.move_short_clips = true;
+        });
+        let at = panel.at(V1, 11.4) + Vec2::new(by, 0.0);
+        panel.fixture.click_at(at);
+        assert_eq!(panel.selection(), [over], "a click picks it");
+        panel.fixture.click_at(at);
+        let opened: Vec<ClipId> =
+            panel.edits().into_iter().filter_map(|edit| if let TimelineEdit::OpenClip(clip) = edit { Some(clip) } else { None }).collect();
+        assert_eq!(opened, [over], "a double click opens it");
+
+        panel.clear();
+        panel.fixture.hold(Modifiers::COMMAND);
+        panel.fixture.frame(vec![moved(at)]);
+        panel.fixture.frame(Vec::new());
+        assert_ne!(panel.fixture.cursor_icon(), CursorIcon::ResizeHorizontal);
+        panel.fixture.drag_at(at, Vec2::new(TRIM_TRAVEL, 0.0));
+        panel.fixture.hold(Modifiers::NONE);
+        assert_eq!(panel.committed_move(), Some(vec![over]), "the press moves the clip");
+    }
+}
+
+/// A short clip painted over the edge of another clip is picked by a click there, as a drag from there moves it.
+#[trial]
+fn a_click_on_an_edge_under_a_short_clip_picks_the_short_clip() {
+    let (under, over) = (ClipId(1), ClipId(3));
+    for (end, by, held) in [(20.0, 4.0, Modifiers::NONE), (11.5, 3.0, Modifiers::COMMAND)] {
+        let mut panel = panel();
+        panel.set(|sequence| {
+            sequence.clips = vec![(under, V1, span(11.0, end)), (over, V1, span(11.1, 11.7))];
+            sequence.move_short_clips = true;
+        });
+        panel.fixture.hold(held);
+        panel.fixture.click_at(panel.at(V1, 11.0) + Vec2::new(by, 0.0));
+        panel.fixture.hold(Modifiers::NONE);
+        assert_eq!(panel.selection(), [over], "over a clip that ends at {end}");
+    }
+}
+
+/// The zone of an edge ends where the nearest short clip before it does, which need not be the one that starts last.
+#[trial]
+fn an_edges_zone_ends_at_the_nearest_of_overlapping_short_clips() {
+    let (wide, narrow, long) = (ClipId(1), ClipId(3), ClipId(5));
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.clips = vec![(wide, V1, span(11.0, 11.8)), (narrow, V1, span(11.4, 11.5)), (long, V1, span(11.9, 22.0))];
+        sequence.move_short_clips = true;
+    });
+    let at = panel.at(V1, 11.75);
+    panel.fixture.frame(vec![moved(at)]);
+    panel.fixture.frame(Vec::new());
+    assert_ne!(panel.fixture.cursor_icon(), CursorIcon::ResizeHorizontal);
+    panel.fixture.click_at(at);
+    assert_eq!(panel.selection(), [wide]);
+}
+
 /// A clip of one frame is short, not zoomed out: it keeps its edge handles, also at a rate whose frame is no whole
 /// number of ticks.
 #[trial]
