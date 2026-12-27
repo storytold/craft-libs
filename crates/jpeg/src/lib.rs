@@ -443,6 +443,9 @@ pub use encode::{ChromaSubsampling, EncodeError, encode_baseline, encode_baselin
 mod app14;
 pub use app14::adobe_transform;
 
+mod plain;
+pub use plain::plain_jpeg;
+
 mod rgba;
 pub use rgba::{UnsupportedComponents, to_rgba8};
 
