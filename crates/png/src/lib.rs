@@ -235,6 +235,7 @@ fn decode_static_8bit(input: impl BufRead + Seek, limits: ReadLimits, expected_l
     if frame.buffer_size() != expected_bytes {
         return Err(DecodeError::FrameSizeMismatch);
     }
+    reader.finish()?;
     Ok(DecodedImage { width, height, layout, samples })
 }
 
@@ -458,6 +459,13 @@ mod tests {
         assert!(matches!(read_8bit(Cursor::new(&png16), ReadLimits::new(32, 32, 64 * 1024)), Err(DecodeError::UnsupportedFormat)));
 
         assert!(matches!(read_8bit_rgba(Cursor::new(b"not a png"), ReadLimits::new(32, 32, 64 * 1024)), Err(DecodeError::Png(_))));
+
+        // Corrupt trailing IEND CRC must be rejected by reader.finish().
+        let mut corrupt_iend = rgba_png.clone();
+        if let Some(last) = corrupt_iend.last_mut() {
+            *last ^= 0xff;
+        }
+        assert!(matches!(read_8bit_rgba(Cursor::new(&corrupt_iend), ReadLimits::new(32, 32, 64 * 1024)), Err(DecodeError::Png(_))));
         Ok(())
     }
 
