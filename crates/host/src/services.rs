@@ -107,6 +107,19 @@ pub trait SectionStore: Send + Sync {
     fn read(&self, key: &str) -> Option<toml::Table>;
     /// Stores `table` under `key`, replacing the previous one.
     fn write(&self, key: &str, table: toml::Table);
+
+    /// Like [`read`](Self::read), but lets a read-modify-write distinguish a storage error from a
+    /// missing table. Stores that cannot report read errors keep the default.
+    fn try_read(&self, key: &str) -> std::io::Result<Option<toml::Table>> {
+        Ok(self.read(key))
+    }
+
+    /// Reports a refusal at the time of the write. The default hands the table to [`write`](Self::write);
+    /// a store that saves later still reports any save error then, not here.
+    fn try_write(&self, key: &str, table: toml::Table) -> std::io::Result<()> {
+        self.write(key, table);
+        Ok(())
+    }
 }
 
 /// A library feature's settings: one serde struct, saved under `KEY`. Not craft-settings'

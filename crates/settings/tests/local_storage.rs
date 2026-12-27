@@ -2,9 +2,12 @@
 
 #![cfg(target_arch = "wasm32")]
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use craft_settings::presets::{PresetFolder, PresetFolderError};
+use craft_settings::{Items, LocalStorage, LocalStorageSections};
 use craft_settings::{LegacyFile, LocalStorageFiles, Location, OpenOptions, SectionError, Settings, SettingsFiles, SettingsStore, Source};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
@@ -69,4 +72,35 @@ fn a_store_over_local_storage_round_trips_refuses_over_the_cap_and_imports_the_l
     assert!(fresh.get().dark, "{report:?}");
     assert!(matches!(report.source, Source::Legacy(_)), "{report:?}");
     fresh.flush().unwrap();
+}
+
+#[wasm_bindgen_test]
+fn a_browser_quota_refusal_reaches_the_preset_caller() {
+    // Only on the test runner's disposable origin. Do not clear the site or reuse existing keys.
+    const PREFIX: &str = "craft-settings-test:sections";
+    const FILL: &str = "craft-settings-test:sections:fill:";
+    assert!(LocalStorage.keys(PREFIX).unwrap().is_empty());
+    let open = || PresetFolder::in_settings(Arc::new(LocalStorageSections::new(PREFIX)), "page");
+    let a = Web::default();
+    open().save("Draft", &a).unwrap();
+
+    // Leave less than one block free. Bound the trial at 16 MiB even on a browser without a quota.
+    let block = "x".repeat(128 * 1024);
+    let full = (0..128).find_map(|n| LocalStorage.set(&format!("{FILL}{n}"), &block).err());
+    let b = Web { dark: true, note: block.repeat(2) };
+    let refused = open().save("Draft", &b);
+    let after_refusal = open().load("Draft");
+    for key in LocalStorage.keys(FILL).unwrap() {
+        LocalStorage.remove(&key).unwrap();
+    }
+    let retry = open().save("Draft", &b);
+    let after_retry = open().load("Draft");
+    for key in LocalStorage.keys(PREFIX).unwrap() {
+        LocalStorage.remove(&key).unwrap();
+    }
+    assert_eq!(full.map(|e| e.kind()), Some(ErrorKind::QuotaExceeded));
+    assert_eq!(after_refusal.unwrap(), a);
+    retry.unwrap();
+    assert_eq!(after_retry.unwrap(), b);
+    assert!(matches!(&refused, Err(PresetFolderError::Io(e)) if e.kind() == ErrorKind::QuotaExceeded), "{refused:?}");
 }

@@ -58,11 +58,11 @@ pub enum PresetFolderError {
     /// The file is larger than [`MAX_FILE_BYTES`].
     TooLarge,
     /// The bytes are not a preset of this kind (unparsable JSON, a missing field, a newer
-    /// `version`).
+    /// `version`), or the settings table or entry has the wrong type.
     Unreadable(String),
     /// The folder can't be read or written; `io::ErrorKind::Unsupported` when the folder has no
-    /// place on disk (`PresetFolder::new(None, ..)`). Presets kept in settings never give it: a
-    /// section write can't fail, and the settings store reports its own save errors.
+    /// place on disk (`PresetFolder::new(None, ..)`). Includes errors a settings section store
+    /// reports while reading or writing the section.
     Io(io::Error),
 }
 
@@ -95,9 +95,9 @@ impl From<io::Error> for PresetFolderError {
 ///   (`<config>/profiles`) and PhotoCraft's brush store (`<config dir>/Presets`), so portable mode
 ///   carries them and users can copy the files. [`in_settings`](Self::in_settings) (every target):
 ///   one entry per preset in the [`PRESETS_SECTION`] settings section, through the same
-///   `SectionStore` the app gives its `Host` (`SharedSettings` on desktop; on the web the app's
-///   store over browser storage). The web build has no file system, so a web app keeps its
-///   presets there. A `Host` whose sections are a `MemorySections` keeps them until the page
+///   `SectionStore` the app gives its `Host` (`SharedSettings` on desktop, for example, or
+///   [`LocalStorageSections`](crate::LocalStorageSections) on the web). The web build has no file
+///   system. A `Host` using `MemorySections` keeps presets only until the page
 ///   closes. On desktop, prefer files: settings put every preset inside the settings file.
 /// - **File format.** `{"format": "<kind>", "version": 1, ...fields of T}`: `T` serializes as a
 ///   map whose fields sit beside the two envelope keys (SoundCraft's plugin preset shape).
@@ -111,8 +111,9 @@ impl From<io::Error> for PresetFolderError {
 ///   `<name>.json`.
 /// - **Writes.** A file is written atomically (`craft_atomic::atomic_write`). A settings write
 ///   reads the section, changes this kind's table and writes the section back
-///   (`SectionStore::write`); the settings store saves it with its next save. Reads skip a
-///   corrupt or oversized file or entry and leave it where it is.
+///   ([`SectionStore::try_write`]). A refusal fails the edit. Success need not mean a durable
+///   save: `SharedSettings` still saves later. Reads skip a corrupt or oversized file or entry
+///   and leave it where it is.
 /// - **No folder** (`new(None, ..)`): an empty list, and every write is
 ///   `Io(ErrorKind::Unsupported)`.
 /// - **Threads.** One save, load or delete the user asked for may run in the pass (one small
@@ -164,50 +165,55 @@ impl<T: Serialize + DeserializeOwned> PresetFolder<T> {
     }
 
     /// The names of the readable presets, sorted ignoring case. A missing folder or table is an
-    /// empty list; corrupt and oversized files or entries are left out (and left where they are).
+    /// empty list, as is an inaccessible section. Corrupt and oversized entries are left out, not removed.
     pub fn list(&self) -> Vec<String> {
+        let Ok(entries) = self.entries() else { return Vec::new() };
         let mut names: Vec<String> =
-            self.entry_names().into_iter().filter(|name| self.read_entry(name).and_then(|bytes| self.from_bytes(&bytes)).is_ok()).collect();
+            entries.entry_names().into_iter().filter(|name| entries.read_entry(name).and_then(|bytes| self.from_bytes(&bytes)).is_ok()).collect();
         names.sort_by_cached_key(|n| n.to_lowercase());
         names
     }
 
     /// Reads preset `name` (matched ignoring case).
     pub fn load(&self, name: &str) -> Result<T, PresetFolderError> {
-        let stored = self.find(name)?;
-        self.from_bytes(&self.read_entry(&stored)?)
+        let entries = self.entries()?;
+        let stored = entries.find(name)?;
+        self.from_bytes(&entries.read_entry(&stored)?)
     }
 
     /// Writes `value` as preset `name`, replacing a preset whose name matches ignoring case (the
     /// file or entry takes the new spelling). Creates the folder or the kind's table when needed.
     pub fn save(&self, name: &str, value: &T) -> Result<(), PresetFolderError> {
         let bytes = self.to_bytes(value)?;
-        self.put(name, &bytes)
+        self.entries()?.put(name, &bytes)
     }
 
     /// Deletes preset `name` (matched ignoring case).
     pub fn delete(&self, name: &str) -> Result<(), PresetFolderError> {
-        let stored = self.find(name)?;
-        self.remove_entry(&stored)
+        let entries = self.entries()?;
+        let stored = entries.find(name)?;
+        entries.remove_entry(&stored)
     }
 
     /// Renames preset `from` to `to`; `BadName` when `to` is not valid or another preset has it
     /// ignoring case (a change of case alone is allowed).
     pub fn rename(&self, from: &str, to: &str) -> Result<(), PresetFolderError> {
         let to = checked_entry_name(to)?;
-        let stored = self.find(from)?;
-        if self.entry_names().iter().any(|n| *n != stored && n.to_lowercase() == to.to_lowercase()) {
+        let entries = self.entries()?;
+        let stored = entries.find(from)?;
+        if entries.entry_names().iter().any(|n| *n != stored && n.to_lowercase() == to.to_lowercase()) {
             return Err(PresetFolderError::BadName);
         }
-        let bytes = self.read_entry(&stored)?;
-        self.put_replacing(&stored, &to, &bytes)
+        let bytes = entries.read_entry(&stored)?;
+        entries.put_replacing(&stored, &to, &bytes)
     }
 
     /// The file of preset `name` as bytes (a settings entry's text), for an export the user saves
     /// with `Files`.
     pub fn export(&self, name: &str) -> Result<Vec<u8>, PresetFolderError> {
-        let stored = self.find(name)?;
-        self.read_entry(&stored)
+        let entries = self.entries()?;
+        let stored = entries.find(name)?;
+        entries.read_entry(&stored)
     }
 
     /// Imports the bytes of a file the user picked: checks the size and the envelope's `format`,
@@ -216,12 +222,13 @@ impl<T: Serialize + DeserializeOwned> PresetFolder<T> {
         self.from_bytes(bytes)?;
         let stem = Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or_default();
         let base = checked_entry_name(stem)?;
-        let taken: Vec<String> = self.entry_names().iter().map(|n| n.to_lowercase()).collect();
+        let entries = self.entries()?;
+        let taken: Vec<String> = entries.entry_names().iter().map(|n| n.to_lowercase()).collect();
         let name = std::iter::once(base.clone())
             .chain((2..).map(|n| format!("{base} {n}")))
             .find(|candidate| !taken.contains(&candidate.to_lowercase()))
             .unwrap_or(base);
-        self.put(&name, bytes)?;
+        entries.put(&name, bytes)?;
         Ok(name)
     }
 
@@ -271,11 +278,42 @@ impl<T: Serialize + DeserializeOwned> PresetFolder<T> {
         serde_json::from_value(serde_json::Value::Object(fields)).map_err(unreadable)
     }
 
-    /// The names of every entry as stored, readable or not.
-    fn entry_names(&self) -> Vec<String> {
+    /// Use one section for the name checks, the entry and the edit. A second read might fail
+    /// or return a different table, losing another kind or a sibling preset on write-back.
+    fn entries(&self) -> Result<Entries<'_>, PresetFolderError> {
         match &self.place {
             #[cfg(not(target_arch = "wasm32"))]
-            PresetPlace::Folder(dir) => {
+            PresetPlace::Folder(dir) => Ok(Entries::Folder(dir.as_deref())),
+            PresetPlace::Settings(store) => {
+                let mut section = store.try_read(PRESETS_SECTION).map_err(PresetFolderError::Io)?.unwrap_or_default();
+                let table = match section.remove(&self.kind) {
+                    None => toml::Table::new(),
+                    Some(toml::Value::Table(table)) => table,
+                    Some(_) => return Err(PresetFolderError::Unreadable("the preset kind is not a table".into())),
+                };
+                Ok(Entries::Settings { store: store.as_ref(), section, kind: &self.kind, table })
+            }
+        }
+    }
+}
+
+enum Entries<'a> {
+    #[cfg(not(target_arch = "wasm32"))]
+    Folder(Option<&'a Path>),
+    Settings {
+        store: &'a dyn SectionStore,
+        section: toml::Table,
+        kind: &'a str,
+        table: toml::Table,
+    },
+}
+
+impl Entries<'_> {
+    /// The names of every entry as stored, readable or not.
+    fn entry_names(&self) -> Vec<String> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Folder(dir) => {
                 let Some(dir) = dir else { return Vec::new() };
                 let Ok(read) = std::fs::read_dir(dir) else { return Vec::new() };
                 read.filter_map(Result::ok)
@@ -288,9 +326,7 @@ impl<T: Serialize + DeserializeOwned> PresetFolder<T> {
                     })
                     .collect()
             }
-            PresetPlace::Settings(store) => {
-                self.kind_table(store.as_ref()).map(|t| t.into_iter().filter(|(_, v)| v.is_str()).map(|(k, _)| k).collect()).unwrap_or_default()
-            }
+            Self::Settings { table, .. } => table.iter().filter(|(_, v)| v.is_str()).map(|(k, _)| k.clone()).collect(),
         }
     }
 
@@ -302,10 +338,10 @@ impl<T: Serialize + DeserializeOwned> PresetFolder<T> {
 
     /// The text of the entry stored as `stored`; `TooLarge` over [`MAX_FILE_BYTES`].
     fn read_entry(&self, stored: &str) -> Result<Vec<u8>, PresetFolderError> {
-        match &self.place {
+        match self {
             #[cfg(not(target_arch = "wasm32"))]
-            PresetPlace::Folder(dir) => {
-                let dir = dir.as_deref().ok_or(PresetFolderError::NotFound)?;
+            Self::Folder(dir) => {
+                let dir = dir.ok_or(PresetFolderError::NotFound)?;
                 let mut bytes = Vec::new();
                 std::fs::File::open(entry_path(dir, stored))?.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
                 if bytes.len() as u64 > MAX_FILE_BYTES {
@@ -313,22 +349,18 @@ impl<T: Serialize + DeserializeOwned> PresetFolder<T> {
                 }
                 Ok(bytes)
             }
-            PresetPlace::Settings(store) => {
-                let text = self
-                    .kind_table(store.as_ref())
-                    .and_then(|mut t| t.remove(stored))
-                    .and_then(|v| v.as_str().map(str::to_owned))
-                    .ok_or(PresetFolderError::NotFound)?;
+            Self::Settings { table, .. } => {
+                let text = table.get(stored).and_then(toml::Value::as_str).ok_or(PresetFolderError::NotFound)?;
                 if text.len() as u64 > MAX_FILE_BYTES {
                     return Err(PresetFolderError::TooLarge);
                 }
-                Ok(text.into_bytes())
+                Ok(text.as_bytes().to_vec())
             }
         }
     }
 
     /// Writes `bytes` as `name`, replacing a preset whose name matches ignoring case.
-    fn put(&self, name: &str, bytes: &[u8]) -> Result<(), PresetFolderError> {
+    fn put(self, name: &str, bytes: &[u8]) -> Result<(), PresetFolderError> {
         let name = checked_entry_name(name)?;
         let wanted = name.to_lowercase();
         let old = self.entry_names().into_iter().find(|n| n.to_lowercase() == wanted);
@@ -336,11 +368,11 @@ impl<T: Serialize + DeserializeOwned> PresetFolder<T> {
     }
 
     /// Writes `bytes` as `to`, dropping the entry stored as `old` when its spelling differs.
-    fn put_replacing(&self, old: &str, to: &str, bytes: &[u8]) -> Result<(), PresetFolderError> {
-        match &self.place {
+    fn put_replacing(self, old: &str, to: &str, bytes: &[u8]) -> Result<(), PresetFolderError> {
+        match self {
             #[cfg(not(target_arch = "wasm32"))]
-            PresetPlace::Folder(dir) => {
-                let dir = dir.as_deref().ok_or_else(unsupported)?;
+            Self::Folder(dir) => {
+                let dir = dir.ok_or_else(unsupported)?;
                 std::fs::create_dir_all(dir)?;
                 // `rename` also works for a change of case on a case-insensitive file system, where
                 // removing the old spelling after the write would remove the new file.
@@ -351,47 +383,36 @@ impl<T: Serialize + DeserializeOwned> PresetFolder<T> {
                     .or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
                 Ok(())
             }
-            PresetPlace::Settings(store) => {
+            Self::Settings { store, mut section, kind, mut table } => {
                 let text = String::from_utf8(bytes.to_vec()).map_err(|_| PresetFolderError::Unreadable("the preset is not text".into()))?;
-                let mut section = store.read(PRESETS_SECTION).unwrap_or_default();
-                let mut table = self.kind_table(store.as_ref()).unwrap_or_default();
+                if table.get(to).is_some_and(|value| !value.is_str()) {
+                    return Err(PresetFolderError::Unreadable("the preset entry is not text".into()));
+                }
                 if old != to {
                     table.remove(old);
                 }
                 table.insert(to.to_owned(), toml::Value::String(text));
-                section.insert(self.kind.clone(), toml::Value::Table(table));
-                store.write(PRESETS_SECTION, section);
-                Ok(())
+                section.insert(kind.to_owned(), toml::Value::Table(table));
+                store.try_write(PRESETS_SECTION, section).map_err(PresetFolderError::Io)
             }
         }
     }
 
-    fn remove_entry(&self, stored: &str) -> Result<(), PresetFolderError> {
-        match &self.place {
+    fn remove_entry(self, stored: &str) -> Result<(), PresetFolderError> {
+        match self {
             #[cfg(not(target_arch = "wasm32"))]
-            PresetPlace::Folder(dir) => {
-                let dir = dir.as_deref().ok_or(PresetFolderError::NotFound)?;
+            Self::Folder(dir) => {
+                let dir = dir.ok_or(PresetFolderError::NotFound)?;
                 std::fs::remove_file(entry_path(dir, stored))?;
                 Ok(())
             }
-            PresetPlace::Settings(store) => {
-                let mut section = store.read(PRESETS_SECTION).unwrap_or_default();
-                let mut table = self.kind_table(store.as_ref()).unwrap_or_default();
+            Self::Settings { store, mut section, kind, mut table } => {
                 if table.remove(stored).is_none() {
                     return Err(PresetFolderError::NotFound);
                 }
-                section.insert(self.kind.clone(), toml::Value::Table(table));
-                store.write(PRESETS_SECTION, section);
-                Ok(())
+                section.insert(kind.to_owned(), toml::Value::Table(table));
+                store.try_write(PRESETS_SECTION, section).map_err(PresetFolderError::Io)
             }
-        }
-    }
-
-    /// This kind's table in the section, if there is one.
-    fn kind_table(&self, store: &dyn SectionStore) -> Option<toml::Table> {
-        match store.read(PRESETS_SECTION)?.remove(&self.kind)? {
-            toml::Value::Table(t) => Some(t),
-            _ => None,
         }
     }
 }

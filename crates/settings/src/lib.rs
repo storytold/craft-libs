@@ -58,7 +58,7 @@ pub use error::{LoadReport, MigrateError, ReadOnlyReason, SaveStatus, SectionErr
 pub use files::DiskFiles;
 #[cfg(target_arch = "wasm32")]
 pub use files::LocalStorage;
-pub use files::{Items, LocalStorageFiles};
+pub use files::{Items, LocalStorageFiles, LocalStorageSections};
 /// The browser's settings storage under its former name.
 #[cfg(target_arch = "wasm32")]
 #[deprecated(note = "use `LocalStorageFiles::new(cap)`")]

@@ -1,12 +1,14 @@
-//! Browser settings storage: [`LocalStorageFiles`].
+//! Browser settings storage: [`LocalStorageFiles`] and [`LocalStorageSections`].
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use craft_host::SectionStore;
+
 use super::{Items, SettingsFiles};
 
-/// How many `.aside-<n>` names `move_aside` tries before giving up.
+/// How many names to try when keeping a damaged file or section.
 const MAX_ASIDE: u32 = 1000;
 
 /// Settings files kept as browser storage [`Items`] under a byte cap. A stored value over the cap reads as absent,
@@ -95,5 +97,75 @@ impl SettingsFiles for LocalStorageFiles {
     /// Whether the items answer at all: the browser may block its storage.
     fn check_writable(&self, dir: &Path) -> io::Result<()> {
         self.items.get(&key(dir)).map(|_| ())
+    }
+}
+
+/// A [`SectionStore`] over browser storage. Give each app its own prefix: each section is a TOML
+/// document under `<prefix>:section:<key>`. Reads go back to storage, not a copy in this tab.
+/// Unparseable text reads as absent and is copied to `<prefix>:aside-<n>:<key>` before replacement.
+/// If the copy fails the original stays in place. There is no lock between tabs.
+#[derive(Clone)]
+pub struct LocalStorageSections {
+    items: Arc<dyn Items>,
+    prefix: String,
+}
+
+impl LocalStorageSections {
+    /// Sections in the page's localStorage.
+    #[cfg(target_arch = "wasm32")]
+    pub fn new(prefix: &str) -> Self {
+        Self::over(Arc::new(super::LocalStorage), prefix)
+    }
+
+    /// Sections over the browser's items or in-memory items in tests.
+    pub fn over(items: Arc<dyn Items>, prefix: &str) -> Self {
+        Self { items, prefix: prefix.to_owned() }
+    }
+
+    fn item(&self, key: &str) -> String {
+        format!("{}:section:{key}", self.prefix)
+    }
+
+    fn keep_damaged(&self, key: &str, text: &str) -> io::Result<()> {
+        for n in 1..=MAX_ASIDE {
+            let backup = format!("{}:aside-{n}:{key}", self.prefix);
+            match self.items.get(&backup)? {
+                None => return self.items.set(&backup, text),
+                // A previous attempt may have saved the copy but not the replacement.
+                Some(saved) if saved == text => return Ok(()),
+                Some(_) => continue,
+            }
+        }
+        Err(io::Error::new(io::ErrorKind::AlreadyExists, "too many damaged copies"))
+    }
+}
+
+impl SectionStore for LocalStorageSections {
+    fn read(&self, key: &str) -> Option<toml::Table> {
+        self.try_read(key).unwrap_or_else(|e| {
+            log::warn!("settings: cannot read section {key}: {e}");
+            None
+        })
+    }
+
+    fn write(&self, key: &str, table: toml::Table) {
+        if let Err(e) = self.try_write(key, table) {
+            log::warn!("settings: cannot write section {key}: {e}");
+        }
+    }
+
+    fn try_read(&self, key: &str) -> io::Result<Option<toml::Table>> {
+        Ok(self.items.get(&self.item(key))?.and_then(|text| toml::from_str(&text).ok()))
+    }
+
+    fn try_write(&self, key: &str, table: toml::Table) -> io::Result<()> {
+        let text = toml_edit::ser::to_document(&table).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?.to_string();
+        let item = self.item(key);
+        if let Some(old) = self.items.get(&item)?
+            && toml::from_str::<toml::Table>(&old).is_err()
+        {
+            self.keep_damaged(key, &old)?;
+        }
+        self.items.set(&item, &text)
     }
 }

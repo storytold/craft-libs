@@ -228,6 +228,12 @@ document helpers, the error types, `Remembered`, `presets` (`PresetFolder`, with
 the app's settings sections) and `recovery::backup_path`. Native only: `DiskFiles`, `profiles`,
 the rest of `recovery` and `testing`.
 
+For presets without a settings file, pass `Arc::new(LocalStorageSections::new(prefix))` to
+`PresetFolder::in_settings` in a browser. Use a prefix reserved for this app. Each section is
+one localStorage item. A blocked read, a failed backup of damaged text or a refused write fails
+that edit. `SectionStore::try_write` reports immediate errors only: `SharedSettings` still defers
+saving to `tick` or `flush`. Browser storage does not lock out other tabs.
+
 In a browser `OpenOptions::default()` stores files in localStorage through
 `LocalStorageFiles::new(4 << 20)`, which keeps settings files as `Items`, the browser storage layer the suite
 themes (`craft-theme-store`) use too; tests use `testing::MemoryItems`. Each file is one item keyed by its path, so
