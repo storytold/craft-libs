@@ -28,7 +28,7 @@ let files = vec![
 ];
 let mut options = WriteOptions::new("MY MOVIE");
 options.unix_time = 1_700_000_000;
-let mut out = std::io::BufWriter::new(std::fs::File::create("movie.iso")?);
+let mut out = std::io::BufWriter::new(std::fs::File::create_new("movie.iso")?);
 let report = craft_udf::write_udf250(&mut out, &files, &["BDMV/AUXDATA".into()], &options)?;
 ```
 
