@@ -158,7 +158,8 @@ impl Stack {
         let packed_changed = replaced.1.as_ref().is_some_and(|old| {
             let same_faces = old.packed.len() == self.packed.len()
                 && self.packed.iter().all(|(name, face)| old.packed.get(name).is_some_and(|before| before.same_font(face)));
-            !same_faces || (!self.packed.is_empty() && old.definitions.families != self.definitions.families)
+            let same_places = old.definitions.families == self.definitions.families && old.cjk_rows == self.cjk_rows;
+            !same_faces || (!self.packed.is_empty() && !same_places)
         });
         drop(replaced);
         load_with(ctx, self.checked_definitions(), self.providers(false));

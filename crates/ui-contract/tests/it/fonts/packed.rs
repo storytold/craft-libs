@@ -153,6 +153,25 @@ fn a_reinstalled_stack_draws_with_its_own_packed_faces() {
     assert!(has_arabic(fonts("en").packed_faces(&packed()[..1])));
 }
 
+/// A Chinese face already drawn takes the row setting of a stack installed later with the same faces.
+#[trial]
+fn a_reinstalled_stack_draws_its_packed_faces_with_its_own_rows() {
+    let faces = packed();
+    let mut reused = Frames::new();
+    let drawn_with = |frames: &mut Frames, rows: CjkRows| {
+        fonts("en").system_fonts(SystemFonts::AfterCraft).cjk_rows(rows).packed_faces(faces).stack().install(&frames.ctx);
+        let mut drawn = (0.0, 0.0);
+        for _ in 0..3 {
+            frames.frame(vec![], |ui| drawn = row_and_ink(ui.ctx(), "中"));
+        }
+        drawn
+    };
+    let fit = drawn_with(&mut reused, CjkRows::Fit);
+    let grown = drawn_with(&mut reused, CjkRows::Grow);
+    assert_ne!(fit, grown);
+    assert_eq!(grown, drawn_with(&mut Frames::new(), CjkRows::Grow));
+}
+
 /// A stack installed after one that replaced the context's providers doesn't draw with that one's packed faces.
 #[trial]
 fn a_stack_leaves_no_packed_faces_behind() {
