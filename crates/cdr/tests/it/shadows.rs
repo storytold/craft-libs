@@ -164,6 +164,25 @@ fn a_shadow_beside_lost_chunks_needs_its_link_and_the_matrix_of_its_object() {
     }
 }
 
+/// A number that is cut short may be one that the link table gives another object.
+#[test]
+fn a_shadow_or_a_blend_with_a_number_cut_short_is_left_out() {
+    let v = V(1500);
+    let shadow = synth::drop_shadow(v, 7, ShadowSettings::flat(1300, [6.0, 3.0]).record());
+    let blend = synth::blend(v, 7, &[(3000, BlendSettings::even(4).record())]);
+    for (effect, links, what) in [(shadow, [[0xe0, 7, 2, 0]], "a shadow"), (blend, [[0x10, 7, 1, 3]], "a blend")] {
+        let Node::List(form, mut kids) = effect else { panic!("not a list") };
+        for kid in &mut kids {
+            if matches!(&*kid, Node::Chunk(id, _) if id == b"spnd") {
+                *kid = chunk(b"spnd", vec![7, 0]);
+            }
+        }
+        let objects = vec![square(v, 1, 10.0, PLAIN), list(&form, kids), square(v, 2, 20.0, PLAIN)];
+        let d = read_with_effects(&file(1500, vec![], vec![], &links, objects), Limits::default()).unwrap();
+        assert_eq!((d.shadows.len(), d.blends.len(), d.drawing.left_out.linked_groups), (0, 0, 1), "{what}");
+    }
+}
+
 /// The part of the link table that was not read may name another object as the one that casts it.
 #[test]
 fn a_shadow_that_a_damaged_link_table_does_not_name_is_left_out() {
