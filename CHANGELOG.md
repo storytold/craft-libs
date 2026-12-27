@@ -9,6 +9,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `source_timed::read` leaves out polyphonic aftertouch and says how many messages in a warning, as `read_legacy` does.
   Each message came in as a Bank Select to bank 0 on the first channel at tick 0, which `write` then put in the file.
 
+### craft-image-codecs: a small JPEG 2000 file can no longer take memory past `max_alloc`
+
+- The memory for the tiles, precincts, code blocks, layers and step sizes that a JPEG 2000 header asks for counts
+  against `Limits::max_alloc`, and `decode` returns `CodecError::LimitExceeded` when it does not fit. A file of about a
+  hundred bytes could make the decoder allocate gigabytes.
+- A file with more than 255 components returns `CodecError::Unsupported`. One with a palette used to panic.
+- A file with a tile or precinct that ends past the 32-bit reference grid returns `CodecError::Malformed`.
+- `decode_as_with(Format::Jp2, ..)` checks for several codestreams or header boxes in a file with a damaged signature
+  box too.
+
+### craft-font-catalog: `app::start` hears font store changes from the system
+
+- `app::start` waits for notices of changes in the font store's folders, as `Catalog::watch` does. Where the system
+  sends notices, it no longer compares the folders' times every second. A family that the launcher installs or removes
+  shows about as fast as before.
+- `AppFonts::store_poll` is how often it compares the times when no notices come: while a folder can't be watched, on
+  systems with kqueue and without the `system` feature. Otherwise it compares them without a notice every 30 seconds, or
+  every `store_poll` when that is longer. On macOS it checks every `store_poll` for a font store that was missing.
+- A font installed in the store while an activation's rescan runs is read when that rescan ends.
+- `Catalog::watch` and `app::start` also notice a folder that is made on the way to a missing font folder while its
+  watch is being set up. Before, a font installed there could take 30 seconds or longer to show.
+
 ### craft-cdr: opt-in reading of blend chains
 
 - `read` is unchanged. It returns the end objects in their usual lists and counts each blend
@@ -4894,6 +4916,22 @@ Breaking (migrate as shown):
 - `TextField::enter_ends_edit` gives a text field the same Enter; number fields have it as `NumberEnter::EndsEdit`.
 - Under both, an Enter on typed text the field refuses stays in the field too. It used to go on to the dialog's OK, which
   could close the dialog with the value from before the edit.
+
+### craft-color-ui: the color picker dialog keeps its size
+
+- `ColorPickerDialog` has no resize grips, so a drag in the padding beside its title moves it again. The grips every
+  `Dialog::new` got took that strip.
+- A `Dialog::new` that is `resizable(false)` no longer restores a size saved while it had grips, so the picker opens at
+  its content's size; the saved position is still restored.
+
+### craft-text: the checked style options cover the rows of a paragraph style
+
+- `TextStyleOptions::checked_entries()` reports a clamped number in the three indents and the two spaces too, and
+  `TextStyleOptionsOutput::invalid_indent` text that is no number in an indent. Over a paragraph style, Up and Down add
+  0.05 pt to a start indent in points as it is (0.5 pt with Shift), and the size keeps its usual steps and is silent
+  about text that is no number.
+- `NumberField::arrow_step(step)`: Up and Down add `step` to the value as it is, ten times that with Shift; every other
+  way to step keeps the field's own step, a Shift arrow that `shift_fine_arrows` makes fine among them.
 
 ### craft-text: the style options can check typed values as a character style's options do
 
