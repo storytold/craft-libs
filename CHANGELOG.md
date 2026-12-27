@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-behavior, craft-draw: a Crop ratio field takes a number with a length unit
+
+- A ratio field of the Crop bar takes text such as `400 px` or `10 cm` and keeps the number as typed. Before, the entry
+  was refused. Relative input with a unit (`+5 px`) applies to the value the edit started from.
+- `NumberCodec::or_parse_from` is `or_parse` for a second reader that also gets that value.
+
 ### craft-font-catalog: a font whose read failed is read again by the next scan
 
 - A font file that opens but that the system then fails to read, as a network drive can for a moment, is read again by

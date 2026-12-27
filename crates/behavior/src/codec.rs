@@ -209,6 +209,9 @@ impl Codec for PlainText {
 /// A caller's text-to-number reader.
 type Custom = Arc<dyn Fn(&str) -> Option<f64> + Send + Sync>;
 
+/// A caller's second reader, which also gets the value relative input applies to ([`NumberCodec::or_parse_from`]).
+type Fallback = Arc<dyn Fn(&str, Option<f64>) -> Option<f64> + Send + Sync>;
+
 /// An optional number: empty text is `None` (or the value set with [`NumberCodec::empty_as`]); anything else reads
 /// through a [`Reader`] unless overridden with [`NumberCodec::parse_with`].
 #[derive(Clone)]
@@ -220,7 +223,7 @@ pub struct NumberCodec {
     truncate_display: Option<usize>,
     /// The fewest decimal places written, trailing zeros included up to them ([`NumberCodec::at_least`]).
     least: Option<usize>,
-    custom: Option<Custom>,
+    custom: Option<Fallback>,
     /// An authoritative reader for the complete, trimmed, non-empty input.
     primary: Option<Custom>,
     /// Typing rules of a zoom field ([`NumberCodec::zoom_typing`]).
@@ -586,7 +589,16 @@ impl NumberCodec {
 
     /// The same codec with `parse` as a second reader: it runs when the reader rejects the text, so words of the
     /// field's context ("Auto") can stand for numbers.
-    pub fn or_parse(mut self, parse: impl Fn(&str) -> Option<f64> + Send + Sync + 'static) -> Self {
+    pub fn or_parse(self, parse: impl Fn(&str) -> Option<f64> + Send + Sync + 'static) -> Self {
+        self.or_parse_from(move |text, _| parse(text))
+    }
+
+    /// [`or_parse`](Self::or_parse) for a second reader that reads relative input: `parse` also gets the value the
+    /// edit started from, as the reader got it. That is `None` where there is no such value, and for a leading `+` that
+    /// the codec reads as a sign ([`explicit_plus`](Self::explicit_plus), [`absolute_plus`](Self::absolute_plus),
+    /// [`leading_plus_absolute`](Self::leading_plus_absolute), set on the codec or on its reader). A codec holds one
+    /// second reader: this one replaces an `or_parse` reader, and the other way round.
+    pub fn or_parse_from(mut self, parse: impl Fn(&str, Option<f64>) -> Option<f64> + Send + Sync + 'static) -> Self {
         self.custom = Some(Arc::new(parse));
         self
     }
@@ -619,9 +631,9 @@ impl NumberCodec {
     }
 
     /// The same codec with an authoritative reader for the complete, trimmed, non-empty input. It replaces the
-    /// reader's expressions/relative input, zoom parsing and `or_parse`: `None` or a non-finite result rejects the
-    /// input without fallback. Empty text still means `None` (or the [`NumberCodec::empty_as`] value). Formatting and
-    /// the character filter are unchanged.
+    /// reader's expressions/relative input, zoom parsing, `or_parse` and `or_parse_from`: `None` or a non-finite result
+    /// rejects the input without fallback. Empty text still means `None` (or the [`NumberCodec::empty_as`] value).
+    /// Formatting and the character filter are unchanged.
     ///
     /// Use this when a domain's existing grammar must own the whole value, rather than adding a word with `or_parse`.
     pub fn parse_with(mut self, parse: impl Fn(&str) -> Option<f64> + Send + Sync + 'static) -> Self {
@@ -657,7 +669,9 @@ impl NumberCodec {
         {
             return start.map(|start| (Some(start * share_of_start), ParseNote::default())).ok_or(NotAValue);
         }
-        let start = if absolute_plus { None } else { start };
+        // The reader's own `leading_plus_absolute` makes the plus a sign too, which a second reader cannot see.
+        let signed = absolute_plus || (self.reader.leading_plus_is_absolute() && trimmed.starts_with('+'));
+        let start = if signed { None } else { start };
         let read = if self.strict {
             match self.reader.read_tagged_strict(trimmed, start) {
                 Ok(read) => Ok(read),
@@ -682,7 +696,7 @@ impl NumberCodec {
                     _ => None,
                 };
                 let malformed = self.strict && alternate_mark.is_some_and(|mark| trimmed.contains(mark)) && numeric_start;
-                let custom = self.custom.as_ref().filter(|_| !malformed).and_then(|parse| parse(trimmed));
+                let custom = self.custom.as_ref().filter(|_| !malformed).and_then(|parse| parse(trimmed, start));
                 if let Some(number) = custom {
                     return Ok((Some(number), ParseNote::default()));
                 }
