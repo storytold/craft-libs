@@ -224,6 +224,22 @@ impl PressKeepsFocus {
     }
 }
 
+/// Set for a region whose Enter belongs to the dialog around it: Enter after a click on one of its controls presses the
+/// dialog's default button. A pointer press on a control that leaves Enter alone (a checkbox) moves key focus to it, so
+/// a text field that takes Enter for itself (a search field that drives a list) does not keep the keys. A closed
+/// dropdown leaves Enter to the dialog; Space and Alt+Down still open it, and Enter in its open list still picks. A
+/// button keeps its own Enter. A layer opened from the region starts without it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub struct EnterConfirms(pub bool);
+
+impl EnterConfirms {
+    /// The region leaves Enter to its dialog when `confirms` is true.
+    pub const fn new(confirms: bool) -> Self {
+        EnterConfirms(confirms)
+    }
+}
+
 /// The component set: an app sets it on its root (`RootEnv::set`) and a container may set another for its subtree
 /// (`Overrides::values`); every window, layer and popup opened inside takes the scope's. A component with variants
 /// reads it in `style` (`StyleCx::set`) and maps it to one of them. It is in the style key, so a change restyles as a

@@ -122,6 +122,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   black and white levels and as-shot white balance. The complete derivation record (plan, sources
   log, scripts, verification) is in `crates/crw/clean-room/`. Colour stays in each app.
 - [`craft-csv`](crates/csv/README.md): delimited text (CSV, TSV) and SYLK: encoding detection (UTF-8, UTF-16, Windows-1252 or Windows-1256), delimiter sniffing, a record parser with a cap on fields per record, field quoting for writers, and a SYLK (`.slk`) reader with R1C1 formulas rewritten to A1.
+- [`craft-cutout`](crates/cutout/README.md): an image as flat sheets of cut paper: tone bands traced
+  into regions with shared, simplified, anti-aliased outlines. From PhotoCraft.
 - [`craft-dds`](crates/dds/README.md): DirectDraw Surface (DDS) textures, read and written: the
   top mip level of uncompressed, BC1 to BC3 (DXT1/3/5) and BC4/BC5 (grayscale data and normal
   maps) textures, legacy and DX10 headers, and our own block encoder with optional mip chains. No dependencies (rayon behind `parallel`), so an
@@ -224,7 +226,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   pass, behind a safe API.
 - [`craft-font-os-windows`](crates/font-os-windows/src/lib.rs): the Win32 calls `craft-font-store`
   needs on Windows to make a font available to every app of the user (the per-user font
-  registry, `AddFontResourceW`, `WM_FONTCHANGE`), behind a safe API.
+  registry, `AddFontResourceW`, `WM_FONTCHANGE`), and the ones `craft-font-catalog` needs to hear
+  that the session's fonts changed, behind a safe API.
 - [`craft-font-store`](crates/font-store/README.md): the suite's font store: the pinned Google
   Fonts and Noto indexes plus indexes the user adds (never curated), exact lookup by family and
   style or PostScript name, and installs from each source's URLs (jsDelivr, then raw GitHub)
@@ -403,6 +406,13 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   annotations: container, bit-level primitives, schema, tessellations and the product tree as
   placed, coloured triangle meshes and a model tree. Bounded on hostile input. From PdfCraft;
   rendering stays in the app.
+- [`craft-material-document`](crates/material-document/README.md): the document model of a procedural
+  material: packages, graphs, nodes, connections, exposed inputs and typed parameters, with
+  cycle-checked editing, output size rules and serde support. It reads no files and evaluates no
+  graphs. From MaterialCraft.
+- [`craft-material-nodes`](crates/material-nodes/README.md): the function graphs of a procedural material,
+  compiled and evaluated on the CPU with limits on repeated calls and steps, and the image sampling
+  and resizing they use. It has no image or pattern nodes. From MaterialCraft.
 - [`craft-material-source`](crates/material-source/src/lib.rs): a read-only client for the ambientCG
   catalog of CC0 materials: bounded search, exact-ID lookup, previews and texture archive downloads,
   with each request and redirect limited to the provider's HTTPS endpoints. The HTTPS client is behind
@@ -464,7 +474,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   (`CloseGuard`). The prompt and the saving stay in each app.
 - [`craft-raster3d`](crates/raster3d/README.md): a CPU renderer for a prepared 3D scene, from
   EffectCraft: clipping, rasterization with a top-left fill rule, physically based shading,
-  shadow maps, a box resolve of supersampled output and sRGB encoding. Scenes and sizes are
+  shadow maps, a box resolve of supersampled output and sRGB encoding. The `ray-trace` feature adds
+  a ray-traced render of the same scene with soft shadows. Scenes and sizes are
   checked before the target is allocated. `Limits` bounds sizes and coverage work. Preparation can
   allocate clipping and triangle buffers before a work-limit error. Building the scene stays in each app.
 - [`craft-rtf`](crates/rtf/README.md): Rich Text Format: a tokenizer, text decoding in the file's code pages
@@ -476,8 +487,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   revisions panel, presence, voting, cursor chat and join over the app's own transport (`ui`
   feature).
 - [`craft-artcraft-ui`](crates/artcraft-ui/README.md): the ArtCraft account screens: the sign-in dialog with its code,
-  "Is this you?", the account page and row with the credits and their notices, and signing out. They take plain data
-  and report the button pressed, and build for the web.
+  "Is this you?", the account page and row with the credits and their notices, and signing out. Also a panel with the
+  person's own pictures and folders, and the Generate Image panel with its dialogs. They take plain data and report the
+  button pressed, and build for the web.
 - [`craft-settings`](crates/settings/README.md): `config.toml` settings storage for every app: platform folders, portable mode and overrides, atomic saves while running, backup, damaged-file recovery and schema migrations, plus remembered dialog options and preset folders (also on wasm32). Policy in [docs/settings-storage.md](docs/settings-storage.md).
 - [`craft-shared-vec`](crates/shared-vec/README.md): an ordered, indexed list whose clones share storage, for document trees kept in an undo history: an edit copies the blocks on its path instead of the whole list, and `bytes_not_in` counts what keeping two versions costs. Reads and writes as a plain sequence with `serde`.
 - [`craft-sheet`](crates/sheet/README.md): spreadsheet vocabulary shared by `craft-xls`, `craft-xlsx` and `craft-ods`: cell positions and A1 text, cell values and error values, sheet-name quoting, Excel's built-in number formats and indexed colour palette. Not a file format; no dependencies.
@@ -518,7 +530,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   tests and reads their version under a byte limit and a timeout. Its `fixtures` module (native targets
   only) generates test fixtures under `target/fixtures` and publishes each one under a lock. Its `temp`
   module makes a new test folder, private to the user on Unix, that is removed with its contents when
-  dropped (best effort). Behind its `geom` feature (RFC-0030) sit the vector kernel's proptest
+  dropped (best effort). Its `port` module (native targets only) holds a loopback port number for one
+  test, which can close it and listen on it again. Behind its `geom` feature (RFC-0030) sit the vector kernel's proptest
   strategies and geometry assertions (Hausdorff closeness); that feature alone pulls in `craft-geom`,
   `kurbo` and `proptest`, and the kernel crates take it from integration tests only. Not published.
 - [`craft-text`](crates/text/README.md): text processing below the composer: line breaking, bidi and

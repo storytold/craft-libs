@@ -161,7 +161,13 @@ pub trait Jobs: Send + Sync {
     }
 }
 
-/// Spawns a thread per job.
+/// The stack of each [`ThreadJobs`] thread, in bytes, in place of std's smaller default (and of `RUST_MIN_STACK`). Jobs
+/// read documents, and a thread that runs out of stack ends the whole process. The size is address space: the system
+/// gives the thread memory only for the part it uses.
+#[cfg(not(target_arch = "wasm32"))]
+const JOB_STACK_SIZE: usize = 16 << 20;
+
+/// Spawns a thread per job, with a larger stack than std's default so that a job can read a document.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct ThreadJobs;
 
@@ -169,7 +175,7 @@ pub struct ThreadJobs;
 impl Jobs for ThreadJobs {
     fn spawn(&self, name: &str, job: Box<dyn FnOnce() + Send>) {
         // A failed spawn drops the job: background work is never required for correctness.
-        let _ = std::thread::Builder::new().name(name.to_owned()).spawn(job);
+        let _ = std::thread::Builder::new().name(name.to_owned()).stack_size(JOB_STACK_SIZE).spawn(job);
     }
 }
 

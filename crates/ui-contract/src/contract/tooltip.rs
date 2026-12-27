@@ -5,6 +5,11 @@
 //! component opened and a running drag hide it. A press on the component, or on one of its parts for the component's
 //! own tooltip, keeps its tooltip hidden until the pointer leaves it, so what the press opens (a popover under a
 //! swatch, a select's list) is not covered.
+//! Typing into a control hides its tooltip too, also with the pointer elsewhere, so the card covers nothing beside the
+//! field while a value is typed. It stays hidden until neither the pointer nor the keyboard is on the control, or the
+//! pointer comes back to it once the typing has ended. A validity message still shows: it is about what is typed. So
+//! does the tooltip of a part the pointer rests on, such as a clear button, without lifting the hiding of the control's
+//! own.
 //! When the pointer goes from a part whose tooltip shows to another part of the component, that part's tooltip shows at
 //! once. A part that a scroll brings under a resting pointer waits for the whole delay. The tooltip of a part goes
 //! without a fade when the pointer leaves the part: the component then has only the text and the place of what the
@@ -51,7 +56,8 @@ use craft_behavior::{Metrics, OwnerClass};
 use craft_theme::Stateful;
 use egui::{Rect, Ui, Vec2};
 
-/// Seconds the pointer rests on a component before its tooltip shows.
+/// Seconds the pointer rests on a component before its tooltip shows, unless the tooltip sets its own
+/// ([`TooltipSpec::delay`]).
 pub const DELAY: f64 = 0.6;
 /// Seconds after a tooltip hides during which the next one shows at once.
 pub const GRACE: f64 = 0.3;
@@ -66,6 +72,12 @@ struct TipState {
     subject: Option<PartRef>,
     /// A press on the subject hid the tooltip; it stays hidden until neither the pointer nor the keyboard is on it.
     dismissed: bool,
+    /// Typing hid the tooltip; it stays hidden until neither the pointer nor the keyboard is on the component, or the
+    /// pointer comes to it with no typing open. It outlasts a change of subject, and does not hide the tooltip of a part
+    /// the pointer is on.
+    typed: bool,
+    /// The pointer was on the component, its subject or the subject before, in the last pass.
+    pointer_on: bool,
     /// Where the pointer was, on the screen, when it opened the tooltip; `None` for one the keyboard opened. Kept while
     /// the tooltip shows and fades, so the card does not follow the pointer.
     opened_at: Option<egui::Pos2>,
@@ -310,6 +322,8 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
             .unwrap_or_else(|| core.press.phase.is_press()),
         None => core.press.phase.is_press() || core.results.values().any(|result| result.press.phase.is_press()),
     };
+    // The validity message of the text shows while text is typed.
+    let typing = hovered && input.message.is_none() && super::text::run_open(core.memory, core.id);
     let call = TipCall {
         ctx: &core.ctx,
         owner: core.memory.owner(),
@@ -325,6 +339,8 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
         wants_input: hovered,
         pointer_on,
         pressed,
+        typing,
+        validity: subject.is_none() && message.is_some(),
         // A list, menu or panel the component opened hangs where its tooltip would, so none of its tooltips shows over it,
         // however it was opened.
         opened: core.state.flags.contains(Flags::OPEN),
@@ -357,6 +373,8 @@ pub fn attach(response: &egui::Response, tooltip: &Tooltip) {
         wants_input: response.hovered() || response.has_focus(),
         pointer_on: response.hovered(),
         pressed: crate::runtime::egui::response::is_pressed(response),
+        typing: false,
+        validity: false,
         opened: false,
         subject: None,
         describes: Some(response.id),
@@ -390,6 +408,8 @@ pub fn at_pointer(ui: &Ui, owner: egui::Id, tip: Option<&Tooltip>, at: Option<eg
         wants_input: at.is_some(),
         pointer_on: at.is_some(),
         pressed,
+        typing: false,
+        validity: false,
         opened: false,
         subject: None,
         describes: Some(owner),
@@ -425,6 +445,10 @@ struct TipCall<'a> {
     /// writes none.
     pointer_on: bool,
     pressed: bool,
+    /// Text typed into the component is not committed yet. The tooltip of a part the pointer is on shows regardless.
+    typing: bool,
+    /// The text is the component's validity message, which typing does not hide.
+    validity: bool,
     /// A popup or container the owner opened shows: the tooltip hides while it does.
     opened: bool,
     subject: Option<PartRef>,
@@ -448,6 +472,8 @@ fn show_tip(call: TipCall<'_>) {
         wants_input,
         pointer_on,
         pressed,
+        typing,
+        validity,
         opened,
         subject,
         describes,
@@ -486,7 +512,7 @@ fn show_tip(call: TipCall<'_>) {
             motion::end_layer(ctx, left);
             overlay::forget_layer(ctx, left, owner);
         }
-        state = TipState { subject, scrolled_in: pointer_on && !moved, ..TipState::default() };
+        state = TipState { subject, scrolled_in: pointer_on && !moved, typed: state.typed, pointer_on: state.pointer_on, ..TipState::default() };
     }
     let when_now = spec.is_some_and(|spec| spec.when == TooltipWhen::Now);
     let to_screen = areas::layer_to_screen(ctx, rect_layer);
@@ -496,14 +522,27 @@ fn show_tip(call: TipCall<'_>) {
     } else if pressed && !at_pointer {
         state.dismissed = true;
     }
-    let suppressed =
-        pressed || opened || state.dismissed || overlay_blocks(ctx, screen.center()) || pointer::press_captured(ctx) || drag::running(ctx);
+    if typing {
+        state.typed = true;
+    } else if state.typed && (!wants_input || validity || (pointer_on && !state.pointer_on)) {
+        state.typed = false;
+        state.since = None;
+    }
+    state.pointer_on = pointer_on;
+    let suppressed = pressed
+        || opened
+        || state.dismissed
+        || (state.typed && !(subject.is_some() && pointer_on))
+        || overlay_blocks(ctx, screen.center())
+        || pointer::press_captured(ctx)
+        || drag::running(ctx);
     if wants {
         state.since.get_or_insert(now);
     } else {
         state.since = None;
     }
-    let due = state.since.map(|since| since + if when_now { 0.0 } else { DELAY });
+    let delay = spec.and_then(|spec| spec.delay).unwrap_or(DELAY);
+    let due = state.since.map(|since| since + if when_now { 0.0 } else { delay });
     let in_grace = !state.scrolled_in && pass_state::with::<Grace, _>(ctx, |grace| grace.0.is_some_and(|hid| now - hid < GRACE));
     // A tooltip the grace showed early stays when the grace ends before its own delay does.
     let show = wants && !suppressed && due.is_some_and(|due| state.shown || now >= due || in_grace);
@@ -523,7 +562,7 @@ fn show_tip(call: TipCall<'_>) {
     let tip_id = tip_layer(id, subject);
     let policy = overlay::layer_motion(ctx, &Overlay::tooltip(), env.motion);
     let presence = motion::layer_presence(ctx, tip_id, owner, policy, show, overlay_motion());
-    if state.shown || state.since.is_some() || state.dismissed || presence.visible {
+    if state.shown || state.since.is_some() || state.dismissed || state.typed || presence.visible {
         store::put(ctx, state_id, state);
     }
     if !presence.visible {

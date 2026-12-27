@@ -7,13 +7,14 @@ use craft_artcraft_ui::{
 };
 use craft_ui::contract::Role;
 use craft_ui::dialog::DialogResult;
+use craft_ui::runtime::env::Direction;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::trial;
 use egui::{Key, vec2};
 
 use crate::support::{
     APP, DialogRig, OPENER, click, find, focused, has, inject_click, key, name, names, press_by_keyboard, press_by_screen_reader,
-    quiet_look_has_plain_text, said,
+    quiet_look_has_plain_text, reads_left_to_right, said,
 };
 
 const SPELLED: &str = "B, C, D, F, G, H, J, K";
@@ -210,12 +211,14 @@ fn a_double_click_on_copy_link_does_not_cancel() {
     assert!(matches!(rig.answer::<SignInDialog>(), Some(DialogResult::Cancel)));
 }
 
-/// When the browser did not open, copying the link is the step that goes on, so it ends the footer.
+/// When the browser did not open, copying the link is the step that goes on, so it has the main button's place: the
+/// last of the footer, and right before Cancel on Windows.
 #[trial]
-fn copy_link_is_the_last_button_of_the_footer() {
+fn copy_link_has_the_main_buttons_place_in_the_footer() {
     let rig = at(waiting(1182, Some(WaitTrouble::BrowserDidNotOpen)));
     let [again, cancel, copy] = ["Try Again", "Cancel", "Copy Link"].map(|label| find(&rig.fixture, label).rect);
-    assert!(again.right() <= cancel.left() && cancel.right() <= copy.left(), "{again:?}, {cancel:?}, {copy:?}");
+    let (first, last) = if cfg!(windows) { (copy, cancel) } else { (cancel, copy) };
+    assert!(again.right() <= first.left() && first.right() <= last.left(), "{again:?}, {cancel:?}, {copy:?}");
     assert!(again.height() == cancel.height() && cancel.height() == copy.height(), "{again:?}, {cancel:?}, {copy:?}");
 }
 
@@ -328,6 +331,13 @@ fn a_new_account_and_another_page_name_are_explained() {
     let all = names(&rig.fixture);
     assert!(all.contains("This copy of Sample App will use the new account."), "{all}");
     assert!(all.contains("The page calls this app Sample Page."), "{all}");
+}
+
+#[trial]
+fn is_this_you_keeps_the_sign_in_front_of_the_name_on_a_right_to_left_screen() {
+    let mut rig = DialogRig::open(IdentityDialog::new(name("mira")));
+    rig.fixture.direction(Direction::Rtl).settle();
+    reads_left_to_right(&mut rig.fixture, &["@mira"]);
 }
 
 #[trial]
