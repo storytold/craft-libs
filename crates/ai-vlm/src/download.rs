@@ -262,12 +262,9 @@ fn open_existing_lock(path: &Path) -> Result<std::fs::File, DownloadError> {
     }
     #[cfg(not(any(unix, windows)))]
     {
-        match std::fs::symlink_metadata(path) {
-            Ok(meta) if meta.is_file() => {}
-            Ok(_) => return Err(DownloadError::UnsafeDestination(format!("{} (not a regular file)", path.display()))),
-            Err(_) => {}
-        }
-        Ok(std::fs::OpenOptions::new().read(true).write(true).create(false).open(path)?)
+        // No atomic no-follow open exists on this platform, so an existing lock file is refused
+        // rather than opened through a path a substitution could have changed after a check.
+        Err(DownloadError::UnsafeDestination(format!("{} (this platform cannot open a lock file without following links)", path.display())))
     }
 }
 
@@ -341,12 +338,8 @@ fn open_lock_read_only(dir: &Path) -> Result<std::fs::File, DownloadError> {
     }
     #[cfg(not(any(unix, windows)))]
     {
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_file() => {}
-            Ok(_) => return Err(DownloadError::UnsafeDestination(format!("{} (not a regular file)", path.display()))),
-            Err(_) => {}
-        }
-        Ok(std::fs::OpenOptions::new().read(true).create(false).open(&path)?)
+        // Fail closed: without an atomic no-follow open this branch would race a substitution.
+        Err(DownloadError::UnsafeDestination(format!("{} (this platform cannot open a lock file without following links)", path.display())))
     }
 }
 
@@ -762,6 +755,13 @@ mod tests {
         let lock = target.join(LOCK);
         std::fs::write(&lock, b"").expect("lock file");
         std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).expect("read-only lock");
+        // Root (or a filesystem that ignores modes) opens a 0400 file for writing, so the test
+        // would exercise the ordinary path and never the read-only fallback: skip there rather
+        // than report coverage it does not have. Unprivileged runs (the CI runners) exercise it.
+        if std::fs::OpenOptions::new().read(true).write(true).open(&lock).is_ok() {
+            eprintln!("skipping: this account can open a read-only lock file for writing");
+            return;
+        }
         let held = DirectoryLock::acquire(&target).expect("a read-only lock file still coordinates an install");
         assert!(matches!(DirectoryLock::acquire(&target), Err(DownloadError::Busy(_))), "the exclusive lock is held");
         drop(held);
