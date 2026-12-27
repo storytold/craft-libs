@@ -4,6 +4,52 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-cdr: opt-in reading of blend chains
+
+- `read` is unchanged. It returns the end objects in their usual lists and counts each blend
+  in `left_out.linked_groups` with the unsupported-objects warning.
+- Call `read_with_blends` to get the drawing and its blend chains. Each chain locates consecutive
+  objects in the drawing and gives the step count, rotation, accelerations, color settings and
+  path when available. Blends that are read are excluded from the linked group count.
+
+### craft-cdr: a bitmap whose crop outlines cancel shows nothing
+
+- `Image::clip` is a path without subpaths when the crop's outlines cancel each other by the even-odd rule. The whole
+  bitmap was shown, with the damaged warning.
+- A crop that is not kept, such as one around the whole bitmap, takes no points from the curves of the drawing.
+- Text along a path in linked groups keeps the path when the groups bring it to a size that can be used. The path was
+  checked where its own object places it.
+- Text whose path lost its transform to damage or a limit is straight, with the unsupported-objects warning. The path
+  was used without its transform.
+- A list too short for its form type is lost alone, with the damaged warning. In files other than packages of versions
+  16 and later, the objects after it in the same list were lost too.
+
+### craft-design-lint: `test/random-seed` reports test input that differs on every run
+
+- `test-lint` reports a generator of `rand` that the system seeds in test code, and a `TestRunner` whose seed
+  `PROPTEST_RNG_SEED` does not replace. `// test/random-seed: allow(<reason>)` exempts a test that needs one.
+
+### craft-font-catalog: fonts a font manager turns on or off are noticed while an app runs
+
+- `Catalog::watch` hears from the system when fonts change, so a font that a font manager turns on or off without
+  installing it shows or goes at once. On macOS it listens for the notice that the fonts registered for the login
+  session changed, which macOS gives to an app whose main thread runs its run loop. On Windows it listens for
+  `WM_FONTCHANGE` and for changes of the registry's font lists. On every system it listens for changes in the font
+  folders, on Linux and FreeBSD also in the folders of the files that fontconfig names. A burst of notices is one rescan.
+- `Catalog::watch` no longer looks at every font folder and file each `interval`. It looks without a notice every 30
+  seconds, or every `interval` when that is longer. A change on a network drive that sends no notice shows by then. It
+  keeps to `interval` while a font folder can't be watched, on systems with kqueue and without the `system` feature.
+  Every `interval` it checks for newly made font folders on macOS and for font folders on drives that were missing on
+  Windows.
+- `Catalog::font_services_changed` tells whether a lister, or the font service of macOS or Windows, names other files
+  than at the last scan. `app::on_activated` rescans when it does.
+- A file in a font folder that is not a font, such as a README, no longer makes each rescan count as a change.
+  `Catalog::generation` stays, and loaded families stay loaded.
+- A file in a font folder that was read only because a lister named it leaves the catalog at the first scan after the
+  lister leaves it out. It stayed until the file changed.
+- The `system` feature depends on `notify`, and on macOS on `craft-appkit`, whose new `fonts` module has
+  `available_font_files` and `observe_font_changes`. `craft-font-os-windows` has `watch_font_changes`.
+
 ### craft-dwg: a conversion reports an error when the worker's pipe threads can't start
 
 - `decode`, `encode_as` and the other calls that use the worker stop it and return the "could not start" error when the
@@ -53,6 +99,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `PanelMenu::follows_rows`: a separator at the start of a menu's rows shows where the caller's own rows stand
   above them, as between the bar's rows and the host's.
 
+### craft-ui-panels: a right click on an icon group's grip opens the column menu
+
+- In a docked column collapsed to icons, a right click on the grip above a group opens the menu of the column's bar. A
+  row picked there acts on the whole column and comes back in `IconicColumnOutput` as from the bar.
+
 ### craft-behavior, craft-draw: a Crop ratio field takes a number with a length unit
 
 - A ratio field of the Crop bar takes text such as `400 px` or `10 cm` and keeps the number as typed. Before, the entry
@@ -71,6 +122,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   bytes. A path was one instruction of any length. Plotter software that reads an instruction into a buffer of fixed size
   dropped the rest of a long one, so the drawing lost part of the path and got a stray line to a coordinate cut short. The
   output of a path that fits one instruction is unchanged.
+
+### craft-pdf: a PDF with many parts takes less memory to write
+
+- `write::Writer::finish` frees each part of the document, such as an image or a page, once it has been copied to the
+  output. Before, all parts stayed in memory until the file was finished, and a placed PDF stayed there twice. The order
+  and the numbering of the parts in the file stay the same.
 
 ### craft-font-catalog: a font whose read failed is read again by the next scan
 
@@ -739,6 +796,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - Code that formats a time calls `strftime` in place of `format`. A year is an `i16`, and a month, a day, an hour, a
   minute and a second are `i8`. The weekdays are `Weekday::Monday` to `Weekday::Sunday`.
 - Every text is read as before and written the same. A jiff date ends at 9999-12-31, the last day iCalendar can write.
+
+### craft-pdf: an image cut at a decode limit is reported
+
+- An image or mask that lacks samples because a filter stopped at one of the `DecodeLimits` is reported as
+  `InterpreterWarning::ContentTruncated` each time it is drawn, so `Diagnostics::content_truncated` is set. It gave no
+  warning. What was decoded is still drawn.
+- An image that cannot be decoded because a limit cut its data is reported as `ContentTruncated` instead of
+  `ImageDecodeFailure`.
 
 ### craft-pdf: the text of a PDF date is worked out with jiff instead of chrono
 
@@ -1467,6 +1532,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   after Save is pressed in the chooser, and before the app takes the answer, is asked about too.
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
+
+### craft-draw: the shape gear serves the Ellipse tool
+
+- `BoxConstraintsPopover::kind` words the gear for its tool: for `ShapeKind::Ellipse` the Square radio reads "Circle
+  (draw diameter or radius)" and stores the same constraint.
+- `BoxConstraintsPopover::path_options` leads the popover with the path Thickness and Color;
+  `BoxConstraintsOutput::path_options` and `pick_color` report their edits. Without it the popover is unchanged.
 
 ### craft-ui-contract: a painted pointer keeps the white parts of its icon
 

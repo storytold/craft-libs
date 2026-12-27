@@ -16,6 +16,7 @@ concurrency:
 
 jobs:
   sonarcloud:
+    # property-seed: allow(the shared workflow has no input for variables; the seed has to be set there)
     # Track shared CI improvements on main.
     uses: storytold/craft-common-actions/.github/workflows/sonarcloud.yml@main
     with:
