@@ -250,8 +250,12 @@ fn validate_response_headers(response: &Response) -> io::Result<()> {
         return Err(io::Error::new(ErrorKind::InvalidInput, "HTTP response header contains forbidden characters"));
     }
     for (name, value) in &response.extra_headers {
-        if !is_valid_header_name(name) || !is_valid_header_value(value) {
-            return Err(io::Error::new(ErrorKind::InvalidInput, "HTTP response header contains forbidden characters"));
+        if !is_valid_header_name(name)
+            || !is_valid_header_value(value)
+            || name.eq_ignore_ascii_case("content-length")
+            || name.eq_ignore_ascii_case("transfer-encoding")
+        {
+            return Err(io::Error::new(ErrorKind::InvalidInput, "HTTP response header contains forbidden characters or conflicts with framing"));
         }
     }
     Ok(())
@@ -509,6 +513,10 @@ mod tests {
         assert!(matches!(head.content_length(10), Err(RequestError::BodyTooLarge { limit: 10 })));
         let injected = Response::json(200, b"{}").with_header("X-Bad", "ok\r\nX-Injected: yes");
         assert!(write_response(&mut stream, &injected, Duration::from_secs(1), false).is_err());
+        let conflicting_cl = Response::json(200, b"{}").with_header("Content-Length", "0");
+        assert!(write_response(&mut stream, &conflicting_cl, Duration::from_secs(1), false).is_err());
+        let conflicting_te = Response::json(200, b"{}").with_header("Transfer-Encoding", "chunked");
+        assert!(write_response(&mut stream, &conflicting_te, Duration::from_secs(1), false).is_err());
         drop(stream);
         client.join().unwrap();
 

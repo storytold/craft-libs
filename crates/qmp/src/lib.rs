@@ -31,9 +31,12 @@ pub enum Message {
 pub fn parse_message(line: &str) -> Option<Message> {
     let mut v: Value = serde_json::from_str(line).ok()?;
     let id = v.get_mut("id").map(Value::take);
-    if let Some(desc) = v.get("error").and_then(|e| e.get("desc")).and_then(Value::as_str) {
-        let class = v.get("error").and_then(|e| e.get("class")).and_then(Value::as_str).map(str::to_owned);
-        return Some(Message::Error { id, class, desc: desc.to_owned() });
+    if let Some(err) = v.get("error").filter(|e| e.is_object()) {
+        let class = err.get("class").and_then(Value::as_str).map(str::to_owned);
+        let desc = err.get("desc").and_then(Value::as_str).unwrap_or_default().to_owned();
+        if class.is_some() || !desc.is_empty() {
+            return Some(Message::Error { id, class, desc });
+        }
     }
     if let Some(ret) = v.get_mut("return") {
         return Some(Message::Return { id, value: ret.take() });
@@ -51,6 +54,10 @@ pub fn parse_message(line: &str) -> Option<Message> {
 
 /// Read a single newline-delimited JSON object from `reader`, failing if the line exceeds `limit`
 /// bytes or ends without `\n`.
+///
+/// An error (including an over-limit line) leaves the stream at an unspecified byte boundary; the
+/// caller must close and discard the underlying transport rather than reusing it for further QMP
+/// exchanges.
 pub fn read_message_limited(reader: &mut impl BufRead, limit: u64) -> io::Result<Value> {
     let mut bytes = Vec::new();
     reader.take(limit).read_until(b'\n', &mut bytes)?;
@@ -58,7 +65,7 @@ pub fn read_message_limited(reader: &mut impl BufRead, limit: u64) -> io::Result
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
     if !bytes.ends_with(b"\n") {
-        return Err(io::Error::other("incomplete QMP response"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "QMP response incomplete or exceeded byte limit"));
     }
     serde_json::from_slice(&bytes).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
 }
@@ -70,13 +77,22 @@ pub fn read_message(reader: &mut impl BufRead) -> io::Result<Value> {
 
 /// Write a QMP command JSON object to `stream` and read replies until a `return` or `error`
 /// message arrives, skipping intervening asynchronous events.
+///
+/// If an I/O or framing error occurs, the caller must close the connection rather than issuing
+/// further commands on the same stream.
 pub fn execute_limited<S: Read + Write>(stream: &mut BufReader<S>, body: &Value, limit: u64) -> io::Result<Value> {
     writeln!(stream.get_mut(), "{body}")?;
     stream.get_mut().flush()?;
     loop {
         let mut msg = read_message_limited(stream, limit)?;
-        if let Some(err) = msg["error"]["desc"].as_str() {
-            return Err(io::Error::other(err.to_owned()));
+        if let Some(err) = msg.get("error") {
+            let desc = err
+                .get("desc")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .or_else(|| err.get("class").and_then(Value::as_str).filter(|s| !s.is_empty()))
+                .unwrap_or("QMP command failed");
+            return Err(io::Error::other(desc.to_owned()));
         }
         if let Some(value) = msg.get_mut("return") {
             return Ok(value.take());
@@ -211,6 +227,12 @@ mod tests {
 
         let mut short = Cursor::new(b"{\"return\":{}}\n");
         assert!(read_message_limited(&mut short, 4).is_err());
+
+        // An error reply without a desc field must still return Err instead of waiting forever.
+        let err_pipe = MockPipe { incoming: Cursor::new(b"{\"error\":{\"class\":\"GenericError\"}}\n".to_vec()), outgoing: Vec::new(), flushes: 0 };
+        let mut err_reader = BufReader::new(err_pipe);
+        let err = execute(&mut err_reader, &capabilities()).unwrap_err();
+        assert_eq!(err.to_string(), "GenericError");
     }
 
     #[test]
