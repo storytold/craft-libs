@@ -454,7 +454,7 @@ enum HeaderLines {
 impl HeaderLines {
     fn line(&mut self, line: &[u8]) {
         *self = match self {
-            HeaderLines::Name(name, code) if line.eq_ignore_ascii_case(name) => HeaderLines::Code(*code),
+            HeaderLines::Name(name, code) if line.eq_ignore_ascii_case(name) => HeaderLines::Code(code),
             HeaderLines::Code(code) if line == *code => HeaderLines::Value,
             HeaderLines::Code(_) => HeaderLines::Read(None),
             HeaderLines::Value => HeaderLines::Read(Some(line.to_vec())),
