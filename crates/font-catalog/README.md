@@ -46,7 +46,7 @@ The font service covers fonts outside those folders:
 
 ## Scanning
 
-The scan reads each file's table directory and its `name`, `OS/2` and `fvar` tables, at most 1 MiB per table, never the whole file. Faces without outline tables (`glyf`, `CFF `, `CFF2`, `VARC`) are left out. Files in folders count when they have a font extension (`.ttf`, `.otf`, `.ttc`, `.otc`); files a font service or lister names count whatever their name. Mac suitcase fonts are read from their resource fork. Damaged files give no faces, never a panic.
+The scan reads each file's table directory and its `name`, `OS/2` and `fvar` tables, at most 1 MiB per table, never the whole file. Faces without outline tables (`glyf`, `CFF `, `CFF2`, `VARC`) are left out. Files in folders count when they have a font extension (`.ttf`, `.otf`, `.ttc`, `.otc`); files a font service or lister names count whatever their name. Mac suitcase fonts are read from their resource fork. Damaged files give no faces, never a panic. A file that can't be opened, or that the system fails to read a needed part of, is read again by each rescan until a read is whole; until then it keeps the faces the reads gave.
 
 Each face (`FaceInfo`) has its family and style, legacy family and style, family names in other languages, full name, PostScript name, weight, width, italic, a named instance's axis settings, `fsType`, the OS/2 code page bits, its file and index, and its source. Each named instance of a variable font is a face of its own.
 
@@ -74,7 +74,7 @@ Each face (`FaceInfo`) has its family and style, legacy family and style, family
 - The first scan runs on first use, or on a background thread after `scan_in_background`. Lookups wait for it.
 - Lookups read an immutable snapshot, so a rescan never blocks them.
 - `load_family` reads a family's files once. Other threads asking for the same family wait and share the result; other families load at the same time. Faces of one file share its bytes (`Arc<[u8]>`).
-- `load_faces_within(faces, max)` loads several faces, each file within a byte limit. It reads the resource fork of a Mac suitcase font once for all its faces, where `load` and `load_within` read the whole fork for each face. `load_family` loads its faces this way.
+- `load_faces_within(faces, max)` loads several faces, each file within a byte limit. It opens the resource fork of a Mac suitcase font once for all its faces, where `load`, `load_within` and `load_single` open it for each face. All of them read the fork's list of fonts and only the fonts asked for. `load_family` loads its faces this way.
 - If `load` cannot read a regular font file, it can reuse bytes still held for the requested face's indexed file version. The cache stores a new read only when the file metadata matches before and after the read.
 - `set_confined_dirs` names folders whose fonts are read only from inside them. The scan and the loads check each font file of such a folder again once it is open, so a file or folder replaced by a link after it was listed gives no font from outside. The `manifest.json` of a font store in such a folder is read the same way. A caller that reads a face's file itself calls `FaceInfo::open_file` in place of opening `FaceInfo::path`.
 - `add_bytes` and `add_file` add fonts from documents, downloads or the app's bundle, within `Limits`. Added faces win over installed faces of the same family and style. `remove_added` removes a source's faces, for example when a document closes.

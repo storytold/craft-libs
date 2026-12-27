@@ -95,12 +95,26 @@ impl AtomicFs for Disk {
     }
 }
 
-/// Waits for nothing.
-struct Still;
+/// What a clock runs once, after its time was asked for so many times.
+type Later = (usize, Box<dyn FnOnce() + Send>);
+
+/// Waits for nothing, and moves only when a test moves it.
+#[derive(Default)]
+struct Still {
+    now: Mutex<Duration>,
+    later: Mutex<Option<Later>>,
+}
 
 impl Clock for Still {
     fn now(&self) -> Duration {
-        Duration::ZERO
+        let mut later = self.later.lock().unwrap();
+        if let Some((left, _)) = later.as_mut().filter(|(left, _)| *left > 0) {
+            *left -= 1;
+        } else if let Some((_, during)) = later.take() {
+            drop(later);
+            during();
+        }
+        *self.now.lock().unwrap()
     }
 
     fn pause(&self, _: Duration, _: Option<&CancelToken>) {}
@@ -108,6 +122,7 @@ impl Clock for Still {
 
 struct Desk {
     server: Server,
+    clock: Arc<Still>,
     trouble: Arc<Trouble>,
     folder: tempfile::TempDir,
     generator: Generator,
@@ -163,10 +178,11 @@ impl Desk {
         let disk: FileSystem = Arc::new(Disk(Arc::clone(&trouble)));
         let records = Records::open_on(&folders(folder.path()), &mira(), Some(disk)).unwrap();
         let mut config = AccountConfig::new(server.url.as_str());
-        config.clock = Arc::new(Still);
+        let clock = Arc::new(Still::default());
+        config.clock = clock.clone();
         let session = Session::read("session").unwrap();
         let generator = ArtCraftAccount::new(config).unwrap().generator(&session, &records);
-        Self { server, trouble, folder, generator, records }
+        Self { server, clock, trouble, folder, generator, records }
     }
 
     fn quote(&self) -> Quote {
@@ -305,6 +321,35 @@ fn a_press_that_is_taken_back_while_the_record_is_written_sends_nothing() {
         assert!(desk.after_a_restart().is_empty(), "no record asks a question later");
         desk.started();
         assert_eq!(desk.paid(), 1);
+    }
+}
+
+#[test]
+fn a_press_that_is_no_longer_good_when_the_connection_is_open_sends_nothing() {
+    type Change = fn(&CancelToken, &Records, &Still);
+    let changes: [(NotSent, Change); 3] = [
+        (NotSent::Cancelled, |cancel, _, _| cancel.cancel()),
+        (NotSent::NoPermission, |_, records, _| records.forbid().unwrap()),
+        (NotSent::ApprovalTooOld, |_, _, clock| *clock.now.lock().unwrap() = Duration::from_secs(61)),
+    ];
+    for (expected, change) in changes {
+        let desk = Desk::new(|_| {});
+        desk.records.allow(Permission::Always, std::time::SystemTime::now(), Actor::Person).unwrap();
+        let approval = desk.quote().approve("A red fox", None, Actor::Person).unwrap();
+        let cancel = CancelToken::new();
+        let (stop, records, clock) = (cancel.clone(), desk.records.clone(), Arc::clone(&desk.clock));
+        *desk.trouble.during.lock().unwrap() = Some(Box::new(move || {
+            let theirs = Arc::clone(&clock);
+            // Once the record is written, the first look at the clock comes before the connection is opened.
+            *clock.later.lock().unwrap() = Some((1, Box::new(move || change(&stop, &records, &theirs))));
+        }));
+        assert_eq!(desk.generator.submit(approval, &cancel).unwrap_err(), expected);
+        assert!(desk.clock.later.lock().unwrap().is_none(), "{expected:?}: the clock was asked again");
+        let list = desk.records.jobs().unwrap();
+        assert_eq!((desk.paid(), list.jobs.len(), list.unreadable), (0, 0, 0), "{expected:?}");
+        assert!(desk.after_a_restart().is_empty(), "{expected:?}: no record asks a question later");
+        desk.started();
+        assert_eq!(desk.paid(), 1, "{expected:?}");
     }
 }
 
@@ -602,6 +647,100 @@ fn a_record_that_waits_to_be_deleted_is_kept_when_another_window_found_its_pictu
     desk.records.disk.write_newer();
     let kept = desk.records.disk.known(&theirs.id).unwrap();
     assert_eq!((kept.record.stage, kept.unsaved), (Stage::Started, false));
+}
+
+#[test]
+fn a_change_that_could_not_be_written_does_not_bring_back_a_request_that_another_window_deleted() {
+    // With a job, the paid picture may be known only here. Without the file alone, no window deleted it, so
+    // the question stays open.
+    for (has_job, by_a_window, stop_again) in [(false, true, false), (true, true, false), (false, false, false), (false, true, true)] {
+        let stays = has_job || !by_a_window;
+        let desk = Desk::new(|_| {});
+        let disk = &desk.records.disk;
+        let started = disk.known(&desk.started().id).unwrap().record;
+        let file = desk.files("json").remove(0);
+        if !has_job {
+            fs::write(&file, Record { stage: Stage::Sending, job: None, ..started.clone() }.to_json()).unwrap();
+        }
+        desk.trouble.full.store(true, Ordering::SeqCst);
+        desk.records.stop_waiting(&started.id).unwrap();
+        assert!(disk.known(&started.id).unwrap().unsaved, "the change is only in memory");
+
+        fs::remove_file(&file).unwrap();
+        if stop_again {
+            desk.records.stop_waiting(&started.id).unwrap();
+        }
+        if by_a_window {
+            fs::remove_file(file.with_extension("lock")).unwrap();
+        }
+        assert_eq!(desk.records.job(&started.id).unwrap().is_some(), stays);
+        assert_eq!(desk.records.jobs().unwrap().jobs.len(), usize::from(stays));
+        assert_eq!(desk.records.stop_waiting(&started.id).is_ok(), stays);
+
+        desk.trouble.full.store(false, Ordering::SeqCst);
+        disk.write_newer();
+        assert_eq!(file.exists(), stays, "has a job: {has_job}, deleted by a window: {by_a_window}");
+        assert_eq!(desk.records.jobs().unwrap().jobs.len(), usize::from(stays));
+        match desk.press() {
+            Err(NotSent::Unanswered(open)) => assert!(!has_job && !by_a_window && open == started.id),
+            next => assert!(by_a_window && matches!(next, Ok(Submitted::Started(_)))),
+        }
+    }
+}
+
+#[test]
+fn a_paid_picture_whose_record_file_was_lost_stays_known_when_it_is_done() {
+    let desk = Desk::new(|_| {});
+    let disk = &desk.records.disk;
+    let started = disk.known(&desk.started().id).unwrap().record;
+    let file = desk.files("json").remove(0);
+    desk.trouble.full.store(true, Ordering::SeqCst);
+    desk.records.stop_waiting(&started.id).unwrap();
+    fs::remove_file(&file).unwrap();
+    // The first change finds no file, and the second one ends the job.
+    desk.records.stop_waiting(&started.id).unwrap();
+    let failed = disk.change(&started.id, |record| {
+        record.stage = Stage::Failed;
+        Ok(())
+    });
+    assert!(failed.unwrap().unsaved);
+    assert!(desk.records.job(&started.id).unwrap().is_some());
+
+    desk.trouble.full.store(false, Ordering::SeqCst);
+    disk.write_newer();
+    assert!(file.exists() && !disk.known(&started.id).unwrap().unsaved);
+}
+
+#[test]
+fn a_lock_on_a_job_does_not_bring_back_a_request_that_another_window_deleted() {
+    for soon in [false, true] {
+        let desk = Desk::new(|_| {});
+        let disk = &desk.records.disk;
+        let started = disk.known(&desk.started().id).unwrap().record;
+        let file = desk.files("json").remove(0);
+        fs::write(&file, Record { stage: Stage::Sending, job: None, ..started.clone() }.to_json()).unwrap();
+        desk.trouble.full.store(true, Ordering::SeqCst);
+        desk.records.stop_waiting(&started.id).unwrap();
+        desk.trouble.full.store(false, Ordering::SeqCst);
+        fs::remove_file(&file).unwrap();
+        fs::remove_file(file.with_extension("lock")).unwrap();
+
+        if soon {
+            let refused = desk.records.allow_new_try(&started.id, Actor::Person).unwrap_err();
+            assert_eq!(refused.kind, ErrorKind::Gone);
+            assert!(!file.with_extension("lock").exists());
+
+            let refused = desk.records.allow_new_try(&started.id, Actor::Person).unwrap_err();
+            assert_eq!(refused.kind, ErrorKind::Gone);
+            assert!(!file.with_extension("lock").exists());
+        } else {
+            assert!(disk.lock_job(&started.id).is_ok());
+            assert!(file.with_extension("lock").exists(), "the lock creates its file");
+        }
+        disk.write_newer();
+        assert!(!file.exists(), "waits for the lock: {soon}");
+        assert!(desk.records.jobs().unwrap().jobs.is_empty());
+    }
 }
 
 #[test]

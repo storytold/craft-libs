@@ -173,6 +173,8 @@ pub struct FormOutput<V> {
     /// The value after the pass when it differs from the bind's at the start of the pass or the dialog opened in this
     /// pass: a bind that does not write through applies it.
     pub value: Option<V>,
+    /// OK or an accepting extra button was picked in this pass and [`FormDialog::refuses_ok`] left the dialog open.
+    pub(super) ok_refused: bool,
     /// What the body asked of the host in this pass.
     pub requests: HostRequests,
     /// Whether the [`preview`](FormDialog::preview) check box is on after the pass; false without one. Holding the
@@ -219,6 +221,7 @@ pub struct FormDialog<'a, V: Value + Default> {
     /// The start places of OK and Cancel (`button_places`).
     button_places: Option<(u8, u8)>,
     ok_key: &'static str,
+    ok_access_key: Option<char>,
     cancel_label: Option<Label>,
     ok_hint: Option<Label>,
     cancel_hint: Option<Label>,
@@ -240,6 +243,8 @@ pub struct FormDialog<'a, V: Value + Default> {
     /// The Preview check box when shown, over its owner's bind or (`None`) the footer's memory.
     preview: Option<Option<Bind<'a, bool>>>,
     extra_buttons: Vec<FooterButton>,
+    /// Set by the body while OK has to leave the dialog open ([`FormDialog::refuses_ok`]).
+    refuses_ok: Option<Rc<Cell<bool>>>,
     shaped: Option<Box<dyn FnOnce(Dialog<'a>) -> Dialog<'a> + 'a>>,
     answers: Vec<HostAnswer>,
     reset_with: Option<ResetWithFn<'a, V>>,
@@ -265,6 +270,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             accent_ok: false,
             button_places: None,
             ok_key: "ok",
+            ok_access_key: None,
             cancel_label: None,
             ok_hint: None,
             cancel_hint: None,
@@ -285,6 +291,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             footer_extra: None,
             preview: None,
             extra_buttons: Vec::new(),
+            refuses_ok: None,
             shaped: None,
             answers: Vec::new(),
             reset_with: None,
@@ -349,6 +356,15 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         self
     }
 
+    /// The letter that presses the accepting button with Alt on Windows and Linux, underlined while Alt is held where the
+    /// shown label has it (`FooterButton::access_key`). The bare letter does nothing. Without it the button has no letter.
+    /// Holding Alt still turns Cancel into Reset unless [`alt_resets(false)`](FormDialog::alt_resets) is set too.
+    /// Under [`FormButtons::Close`], which has no such button, it does nothing.
+    pub fn ok_access_key(mut self, letter: char) -> Self {
+        self.ok_access_key = Some(letter);
+        self
+    }
+
     /// The second button's label when it is not Cancel (Close under [`FormButtons::Close`]).
     pub fn cancel_label(mut self, label: impl Into<Label>) -> Self {
         self.cancel_label = Some(label.into());
@@ -409,6 +425,15 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
     /// one step. Off by default.
     pub fn history(mut self, on: bool) -> Self {
         self.history = on;
+        self
+    }
+
+    /// While the body has `refuses` set, a pick of OK or of an accepting extra button leaves the dialog open and files
+    /// no answer; [`FormOutput::ok_refused`] says so. The buttons stay enabled, so the pick is still reported. A close
+    /// guard the caller sets through `shaped` replaces this one: when it lets the pick close the dialog, the pick
+    /// answers with the values and nothing is refused.
+    pub(super) fn refuses_ok(mut self, refuses: Rc<Cell<bool>>) -> Self {
+        self.refuses_ok = Some(refuses);
         self
     }
 
@@ -535,6 +560,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             accent_ok,
             button_places,
             ok_key,
+            ok_access_key,
             cancel_label,
             ok_hint,
             cancel_hint,
@@ -555,6 +581,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             footer_extra,
             preview,
             extra_buttons,
+            refuses_ok,
             shaped,
             mut answers,
             reset_with,
@@ -605,6 +632,9 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             .enabled(ok_enabled)
             .accented(accent_ok)
             .stays_open(accept_stays_open_button);
+        if let Some(letter) = ok_access_key {
+            accept = accept.access_key(letter);
+        }
         accept = hinted(accept, ok_hint.as_ref());
         if let (false, Some(reason)) = (ok_enabled, &ok_reason) {
             accept = accept.disabled_reason(reason.clone());
@@ -681,6 +711,9 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                     extra(ui);
                 }
             });
+        }
+        if let Some(refuses) = refuses_ok.clone() {
+            dialog = dialog.close_guard(move |button, _| !(refuses.get() && accepts_button(button)));
         }
         if let Some(shape) = shaped {
             dialog = shape(dialog);
@@ -791,6 +824,12 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             _ => false,
         };
         let accepting_pick = picked == Some(0) || accepting_extra;
+        // A replacing close guard (`shaped`) that lets the pick close the dialog decides: the pick answers with the
+        // values, and no refusal is reported for a dialog that is gone.
+        let ok_refused = accepting_pick && closed.is_none() && refuses_ok.is_some_and(|refuses| refuses.get());
+        if ok_refused {
+            accepts.set(false);
+        }
         let mut accepted = match closed {
             Some(CloseReason::Enter | CloseReason::Activated) if accepts.get() && hold.is_none() && (!no_ok || accepting_extra) => {
                 work.borrow().clone()
@@ -820,6 +859,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             response,
             closed,
             picked,
+            ok_refused,
             accepted,
             value: changed.take(),
             requests: requests.into_inner(),
