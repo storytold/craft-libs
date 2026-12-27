@@ -161,8 +161,9 @@ pub struct DockConfig {
     /// A tab group in a row under the canvas gets the same menu without Collapse to Icons.
     /// A right click on the empty room of the group's tab row, right of the last tab, opens the shown tab's menu.
     /// The menu of a collapsed column's icon, docked or in a floating window, gets the host's `tab_rows` rows after its
-    /// own too. The panel menu button keeps the full menu either way; accordion sections and iconic flyouts keep the
-    /// panel menu on a right click.
+    /// own too, and so does the menu of a docked column's bar where the column collapses, its first row then named as
+    /// in the tab menu. The panel menu button keeps the full menu either way; accordion sections and iconic flyouts keep
+    /// the panel menu on a right click.
     ///
     /// [`tab_rows`]: crate::docking::DockPanels::tab_rows
     pub tab_context_menu: bool,
@@ -192,6 +193,12 @@ pub struct DockConfig {
     /// ([`DockPanels::dock_command_enabled`](super::DockPanels::dock_command_enabled)); a press floats the panel in a
     /// window where the flyout stood and closes the flyout. Off: the flyout's header has no Float button.
     pub flyout_float_button: bool,
+    /// The header of a docked iconic column's flyout shows a double arrow before the panel menu button, pointing to the
+    /// column; a press closes the flyout and focuses the icon of the panel it showed. The layout does not change, so it
+    /// works while the dock is locked. With the panel menu at the header's start, the arrow stands at its end. Off: the
+    /// flyout's header has no such button. A floating window's flyouts and a group the host draws
+    /// ([`DockPanels::group_view`](super::DockPanels::group_view)) never show it.
+    pub flyout_collapse_button: bool,
     /// Where a panel menu lists the dock's own rows: after the host's rows ([`DockMenuOrder::HostFirst`]), or before
     /// them, closing first ([`DockMenuOrder::DockFirst`]).
     pub menu_order: DockMenuOrder,
@@ -251,6 +258,7 @@ impl Default for DockConfig {
             current_outline: false,
             flyout_pointer_keeps_focus: false,
             flyout_float_button: false,
+            flyout_collapse_button: false,
             menu_order: DockMenuOrder::HostFirst,
             rail_active_look: None,
         }
@@ -494,6 +502,14 @@ impl DockConfig {
     #[must_use]
     pub fn flyout_float_button(mut self, on: bool) -> Self {
         self.flyout_float_button = on;
+        self
+    }
+
+    /// The double arrow in docked iconic flyouts' headers on or off
+    /// ([`flyout_collapse_button`](Self::flyout_collapse_button)).
+    #[must_use]
+    pub fn flyout_collapse_button(mut self, on: bool) -> Self {
+        self.flyout_collapse_button = on;
         self
     }
 

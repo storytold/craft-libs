@@ -4,6 +4,34 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels, craft-ui-patterns: the menu of a dock column's bar holds the host's tab rows
+
+- With `DockConfig::tab_context_menu`, a right click on the bar of a docked column opens a menu that ends with the host's
+  `DockPanels::tab_rows`, asked for the column's first panel, and whose first row reads Collapse to Icons or Expand
+  Panels, as in the tab and icon menus. The double arrow keeps its name. A column that does not collapse, as a
+  toolbar's, keeps its menu, and so does every column with the option off.
+- `DockColumn::column_menu_after` and `IconicColumn::column_menu_after` give the rows to a column shown without a
+  `DockArea`. A dock row picked among them comes back in the new `after_picked` of `DockColumnOutput` and
+  `IconicColumnOutput`, apart from the bar's own rows in `picked`, and a dock command (`DockCommands`) in their new
+  `after_commands`. The new `column_menu_command_states` of both columns enables, checks and titles those command rows.
+  `DockArea` gives them the first panel's states and runs both kinds on that panel, under the host's hold on it,
+  whichever group has the focus.
+- New `PanelMenu::follows_rows`: a separator at the start of a menu's rows shows where the caller's own rows stand
+  above them, as between the bar's rows and the host's.
+
+### craft-behavior, craft-draw: a Crop ratio field takes a number with a length unit
+
+- A ratio field of the Crop bar takes text such as `400 px` or `10 cm` and keeps the number as typed. Before, the entry
+  was refused. Relative input with a unit (`+5 px`) applies to the value the edit started from.
+- `NumberCodec::or_parse_from` is `or_parse` for a second reader that also gets that value.
+
+### craft-plotter: a long HP-GL path is written as several short instructions
+
+- `hpgl::encode`, `hpgl::encode_with` and `hpgl::write::write_hpgl` write a path as `PD` instructions of at most 255
+  bytes. A path was one instruction of any length. Plotter software that reads an instruction into a buffer of fixed size
+  dropped the rest of a long one, so the drawing lost part of the path and got a stray line to a coordinate cut short. The
+  output of a path that fits one instruction is unchanged.
+
 ### craft-font-catalog: a font whose read failed is read again by the next scan
 
 - A font file that opens but that the system then fails to read, as a network drive can for a moment, is read again by
@@ -53,6 +81,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   long list until the user pressed Tab into it. A control that uses the keys itself keeps them. Apps change nothing.
 - Home and End in a text field, and Page Up and Page Down in one of several lines, move its caret only. They no longer
   scroll the body around the field.
+
+### craft-ui-patterns: a preferences window that takes its size late scrolls to the setting it opens at
+
+- `PreferencesState::pick_result` scrolls to the setting's row also when a new window is larger in its first passes than
+  the size it then takes. The whole page fitted at first, and it stayed at its top. Apps change nothing.
+- `craft_ui::contract::scrolled_down_around` gives how far down the innermost scrolling body around a `Ui` is scrolled.
 
 ### craft-ui-patterns: a slow preferences window still scrolls to the setting it opens at
 
@@ -152,6 +186,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   past the pointer, also in a palette's own tooltip window. It stayed at the control, partly covered. A body that would
   get less than half of its room there stays at the control, as before, and so does one whose own height is more than the
   room past the pointer. No call changes.
+
+### craft-pathops: small pieces far apart have an interior point
+
+- `interior_point` finds a point in a path whose pieces are so small and so far apart that none of the nine lines it looks
+  along across the whole path meets one. It returned `None`, as for a path that encloses nothing. It now looks across the
+  pieces themselves then, the largest first, at up to 16 of different heights. A path that had a point keeps the same one.
 
 ### craft-pathops: gap bridges do not count toward a merge's segment limit
 
@@ -546,6 +586,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   is longer than 0.000001 and 1/10,000 of the gap length searched for, as they did before outlines that touch got a
   shared anchor. They left out every such gap up to 0.000014 long.
 
+### craft-ui-panels, craft-ui-patterns: a docked flyout can show a button that collapses it to its icon
+
+- `DockConfig::flyout_collapse_button` (off by default) puts a double arrow before the panel menu button of a collapsed
+  dock column's flyout. It points to the column; a press closes the flyout and focuses the icon of the panel it showed.
+
 ### craft-docx: the dates of a chart are worked out with jiff instead of chrono
 
 - `read` turns the serial days of a chart's categories and axes into dates with jiff, because chrono is unmaintained
@@ -571,6 +616,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A crop that leaves less than 1 % of a side counts as it stands in `read` and `write`.
 - A cropped picture in a `.doc` file that an earlier `write` saved now opens at its uncropped size, which is the size
   that file gives.
+
+### craft-font-manager: a Glyphs panel source can offer its own category list in groups
+
+- `GlyphSource::category_groups` returns the category list in groups; the panel draws a separator between them. Without
+  it the list stays as it was: `CATEGORIES`, then the source's `categories`.
+- A category the face lacks shows the entire font and is kept for a face that offers it. The settings change only when a
+  category is picked, not while the keys or the wheel preview one.
 
 ### craft-ai-core: the days and times of the history are worked out with jiff instead of chrono
 
@@ -798,6 +850,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
   `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
 
+### craft-text: style options without include checks
+
+- `TextStyleOptions::unchecked` shows the rows without include checks: every field shows its value and takes input, and
+  an edit alone includes its attribute (photocraft#29166).
+  Emptying the kerning there sets Metrics, and a missing language is a dash.
+
 ### craft-draw: Tab goes from Width to Height in Create Shape
 
 - In the Create Shape dialogs Tab goes from Width to the next field, and reaches the two unit lists after From Center.
@@ -937,6 +995,15 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   a conjunct (क्ष), a half form, a reph or a consonant with a nukta. An app that writes new text in such a font can use
   that glyph instead of drawing the letters apart. The app supplies the font's ToUnicode entries and ranges.
 - Moved from PdfCraft's text editing (pdfcraft#2509, pdfcraft#10910).
+
+### craft-ui: a right click on a dock tab behind the shown one keeps the shown panel
+
+- With `DockConfig::tab_context_menu`, a right click on a docked tab that is not the shown one opens that panel's menu,
+  without Minimize, and no longer brings the panel to the front or expands a minimized group. The dock's rows act
+  on the clicked panel. The Menu key, Shift+F10 and a locked workspace keep the menu they had.
+- `DockGroup::behind_menu` gives the rows, and `DockGroupOutput::item_panel` names the panel a picked row acts on.
+- With these rows a dock group's strip shows a tab on a primary press only, as document tabs do, so a middle click there
+  closes a tab without showing it first.
 
 ### craft-ui-patterns: a preset browser can forget the row its keys were on
 
@@ -1168,6 +1235,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   bevel join leaves at an inward corner. The same goes for a miter join past its limit, for holes when a shape grows,
   and for the space past the butt end of an open path that runs into its own loop.
 
+### craft-ui-patterns: a form's range row can be empty while it is disabled
+
+- `Param::blank_when_disabled` leaves the number field of a disabled range row empty and hides its slider thumb. The row
+  keeps its value and shows it once it is enabled. A row whose slider opens in a popup (`popup_slider`) is unchanged.
+
 ### craft-ui: a floating window's tabs and icons open the docked menus
 
 - With `DockConfig::tab_context_menu`, a right click on a tab of a floating group opens the short tab menu a docked tab
@@ -1256,6 +1328,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   the account handle for them. A portable folder that is a link to the platform's suite folder is that folder.
 - An account list or a session file that grows past its size limit while it is read is refused.
 
+### craft-imaging: the Magnetic Lasso drags the selection it is pressed in
+
+- With no outline open, a plain New press inside the selection drags it as the Lasso's does, and a click there is a zero
+  move, which the app takes as Deselect (photocraft#33368). Before, it started an outline.
+- A double-click on the outline's start closes it with the first press; the second press neither starts a selection
+  drag nor clicks inside the new selection.
+- `MagneticLassoTool::snapping` sets what the dragged selection snaps to, as the other selection tools' does.
+
 ### craft-artcraft-ui: a panel with the person's own pictures
 
 - `LibraryPanel` lists the pictures and folders of the signed-in ArtCraft account as tiles, with Load More and a menu of
@@ -1287,6 +1367,15 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   still on screen.
 - The arrow keys go on from the shown category, and not from its old place, when entries or `fixed` rows come, go or
   change places.
+
+### craft-ui-patterns: a number row that never holds its dialog back
+
+- `Param::clamp_quietly()` holds a typed number to a plain number row's bounds without the range alert, so the same
+  Enter answers the dialog.
+- `Param::unreadable_as(value)` gives text that is no number, empty text included, a value: the field shows invalid while
+  it is typed, and OK and Enter stay available (`NumberField::unreadable_as`, `NumberCodec::unreadable_as`). Both options
+  are off by default (photocraft#27906).
+- `Codec::misreads` tells a text part to show such a draft invalid. The default never does, so other codecs are unchanged.
 
 ### craft-ui-shell: the screen mode follows the window out of full screen on Wayland
 
@@ -3097,6 +3186,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   (storytold/photocraft#28400). Only the units of the units menu are reported; a length typed in another one, such as
   feet, converts and leaves the shown unit. The value stays in pixels. Without it the Weight shows pixels as before.
 
+### craft-ui-panels: "Apply to All" for the last unsaved document
+
+- `UnsavedChangesDialog::closes_several(true)` shows the "Apply to All" box also when `remaining` is one, for a command
+  that closes several documents of which only the last asked about is modified. The default keeps the box to several
+  modified documents, and a revert never shows it.
+
 ### craft-behavior, craft-ui-panels, craft-ui-patterns: a drop on the boundary under the canvas adds a row above the bottom row
 
 - A panel, group or window released on the boundary between the canvas and the row of panels under it becomes a new row
@@ -3387,6 +3482,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   straight edges. 3:2, 4:3 and square sources get `base_detail_radius` unchanged. It is opt-in: `plane_sigmas` and
   `tone_base_detail` are unchanged, so existing edits render as before until a consumer takes it under a new rendering
   process.
+
+### craft-ui-shell: a docked options bar's grip stands on the controls' line
+
+- The grip that leads a docked options bar is as tall as the bar, so its icon stands on the line of the bar's controls. It
+  stood at the top of the bar. A drag starts anywhere from the bar's start edge to the control after the grip, over the
+  bar's full height, and not only on the icon. A bar as tall as its content and a floating bar are unchanged.
 
 ### craft-ui-contract, craft-behavior, craft-table, craft-text: text composed through an input method replaces the selection
 
