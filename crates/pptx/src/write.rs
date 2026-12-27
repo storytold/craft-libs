@@ -982,11 +982,11 @@ fn shape_anchors(shapes: &[Shape]) -> HashMap<ShapeId, Moniker> {
 /// frame. Other kinds have no moniker of their own in MS-ODRAWXML and use the shape moniker.
 fn moniker_names(kind: &ShapeKind) -> (&'static str, &'static str) {
     match kind {
-        ShapeKind::Picture { .. } | ShapeKind::Media(_) => ("picMkLst", "picMk"),
-        ShapeKind::Group { .. } | ShapeKind::Ink { .. } => ("grpSpMkLst", "grpSpMk"),
-        ShapeKind::Connector { .. } => ("cxnSpMkLst", "cxnSpMk"),
-        ShapeKind::Table(_) | ShapeKind::Chart(_) => ("graphicFrameMkLst", "graphicFrameMk"),
-        ShapeKind::Shape | ShapeKind::Model3d { .. } | ShapeKind::Opaque { .. } => ("spMkLst", "spMk"),
+        ShapeKind::Picture { .. } | ShapeKind::Media(_) => ("ac:picMkLst", "ac:picMk"),
+        ShapeKind::Group { .. } | ShapeKind::Ink { .. } => ("ac:grpSpMkLst", "ac:grpSpMk"),
+        ShapeKind::Connector { .. } => ("ac:cxnSpMkLst", "ac:cxnSpMk"),
+        ShapeKind::Table(_) | ShapeKind::Chart(_) => ("ac:graphicFrameMkLst", "ac:graphicFrameMk"),
+        ShapeKind::Shape | ShapeKind::Model3d { .. } | ShapeKind::Opaque { .. } => ("ac:spMkLst", "ac:spMk"),
     }
 }
 

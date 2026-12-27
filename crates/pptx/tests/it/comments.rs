@@ -255,7 +255,9 @@ fn comment_on_a_shape_round_trips_to_that_shape() {
     assert_eq!(b[0].shape, Some(ShapeId(9)));
     assert_eq!(b[1].shape, None);
     // Only the unattached comment still carries the unknown anchor.
-    assert_eq!(part(&bytes, "ppt/comments/modernComment1.xml").matches("p188:unknownAnchor").count(), 1);
+    let xml = part(&bytes, "ppt/comments/modernComment1.xml");
+    assert_eq!(xml.matches("p188:unknownAnchor").count(), 1);
+    assert!(xml.contains("<ac:deMkLst><ac:spMkLst><ac:spMk id="), "{xml}");
 }
 
 /// An anchor to a shape the slide does not have stays unattached rather than naming a dangling
