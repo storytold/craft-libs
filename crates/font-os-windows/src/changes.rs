@@ -18,13 +18,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
-use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME, RegCloseKey,
     RegNotifyChangeKeyValue, RegOpenKeyExW,
 };
-use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent};
+use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
     RegisterClassExW, UnregisterClassW, WM_FONTCHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
@@ -122,13 +122,23 @@ fn listen(stop: &Event, keys: &mut [WatchedKey], on_change: impl Fn(Heard)) {
             // A key that was missing can be there now.
             keys.iter_mut().filter(|key| key.key.is_none()).for_each(WatchedKey::listen_again);
         }
-        if registry {
-            on_change(Heard::Registry);
-        }
-        if broadcast {
-            on_change(Heard::Broadcast);
+        let heard = [registry.then_some(Heard::Registry), broadcast.then_some(Heard::Broadcast)];
+        if !tell(stop, heard.into_iter().flatten(), &on_change) {
+            return;
         }
     }
+}
+
+/// Calls `on_change` for each notice until `stop` is set, which `on_change` can do by dropping the watch. Whether it is
+/// not set.
+fn tell(stop: &Event, heard: impl IntoIterator<Item = Heard>, on_change: impl Fn(Heard)) -> bool {
+    for notice in heard {
+        if stop.take() {
+            return false;
+        }
+        on_change(notice);
+    }
+    true
 }
 
 /// Waits until one of `handles` is signaled or a message arrives: the position of the handle, or the number of handles
@@ -244,6 +254,13 @@ impl Event {
     fn set(&self) {
         // SAFETY: the event is open while `self` is.
         unsafe { SetEvent(self.raw()) };
+    }
+
+    /// Whether it was set, which this resets.
+    #[allow(unsafe_code)]
+    fn take(&self) -> bool {
+        // SAFETY: the event is open while `self` is, and a timeout of 0 returns at once.
+        unsafe { WaitForSingleObject(self.raw(), 0) == WAIT_OBJECT_0 }
     }
 }
 
@@ -381,6 +398,22 @@ mod tests {
         wait_for(&rx, Heard::Registry);
         drop(changes);
         CURRENT_USER.remove_tree(&path).unwrap();
+    }
+
+    /// One wake can bring both notices.
+    #[test]
+    fn a_watch_stopped_by_the_first_notice_does_not_tell_the_second() {
+        let stop = Event::new().unwrap();
+        let calls = Cell::new(0);
+        let both = [Heard::Registry, Heard::Broadcast];
+        assert!(tell(&stop, both, |_| calls.set(calls.get() + 1)));
+        assert_eq!(calls.replace(0), 2);
+        let stopped = |_| {
+            calls.set(calls.get() + 1);
+            stop.set();
+        };
+        assert!(!tell(&stop, both, stopped));
+        assert_eq!(calls.get(), 1);
     }
 
     /// Dropping it there doesn't wait for the thread that is dropping it.

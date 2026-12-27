@@ -16,8 +16,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   keeps to `interval` while a font folder can't be watched, on systems with kqueue and without the `system` feature.
   Every `interval` it checks for newly made font folders on macOS and for font folders on drives that were missing on
   Windows.
-- `Catalog::font_services_changed` tells whether the font service or a lister names other files than at the last scan.
-  `app::on_activated` rescans when it does.
+- `Catalog::font_services_changed` tells whether a lister, or the font service of macOS or Windows, names other files
+  than at the last scan. `app::on_activated` rescans when it does.
 - A file in a font folder that is not a font, such as a README, no longer makes each rescan count as a change.
   `Catalog::generation` stays, and loaded families stay loaded.
 - A file in a font folder that was read only because a lister named it leaves the catalog at the first scan after the
