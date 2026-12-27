@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-design-lint: `test/wheel-focus` knows which fixture a test reads, and `test/system-unwrap` is new
+
+- `test/wheel-focus` no longer takes a read of another fixture for a check of the wheel when the read goes through a local
+  for a control, when a function takes both fixtures, or when the test or the function builds the other fixture and only
+  reads it.
+- `test-lint` reports an `unwrap`, `expect` or `panic!` under a `cfg` such as `#[cfg(all(test, unix))]`, which clippy
+  refuses on that system alone. Write `#[cfg(test)]` and `#[cfg(unix)]` as two attributes.
+
 ### craft-ipc: looking for running and installed apps never waits for a named pipe
 
 - On Unix, a named pipe in place of an instance record made `Discovery::scan` and `Discovery::publish` wait until another
