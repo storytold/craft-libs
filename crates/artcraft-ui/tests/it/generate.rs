@@ -18,7 +18,7 @@ use craft_ui::dialog::{DialogHost, DialogResult};
 use craft_ui::docking::{DockConfig, DockPanels, PanelSpec, PanelSpecs};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::popover::Popover;
-use craft_ui::runtime::env::{WordRows, WordSet as _, WordsOverride, with_env};
+use craft_ui::runtime::env::{Direction, WordRows, WordSet as _, WordsOverride, with_env};
 use craft_ui::runtime::overlay::open_popups;
 use craft_ui::runtime::windows::WindowHost;
 use craft_ui::testing::focus::AccessActionKind;
@@ -26,7 +26,8 @@ use craft_ui::testing::{Fixture, in_audit_run, pointer, trial};
 use egui::{Key, Modifiers, Pos2, ViewportId, vec2};
 
 use crate::support::{
-    APP, DialogRig, OPENER, click, find, focused, has, inject_click, key, mira, name, names, press_by_keyboard, press_by_screen_reader, said,
+    APP, DialogRig, OPENER, click, find, focused, has, inject_click, key, lines_read_left_to_right, mira, name, names, press_by_keyboard,
+    press_by_screen_reader, said,
 };
 
 const FOX: &str = "A red fox asleep in tall grass";
@@ -692,6 +693,17 @@ fn the_notices_come_one_at_a_time_in_order_and_are_said_once() {
     assert!(!has(&rig.fixture, ready));
     rig.change(|view| view.credit = Some(used(2, 1, 502, None)));
     assert!(has(&rig.fixture, "2 pictures are ready. They used 1 credit. You have 502 left."), "another picture is news: {}", names(&rig.fixture));
+}
+
+/// The account line, and the line about the website under the link and in the notice that sells credits.
+#[trial]
+fn the_name_keeps_its_sign_in_front_on_a_right_to_left_screen() {
+    let lines = ["@mira", "Check that the website is signed in as @mira."];
+    for credit in [None, Some(CreditNews::not_enough(5, 3, true))] {
+        let mut rig = PanelRig::new(known(3), with(|view| view.credit = credit));
+        rig.fixture.direction(Direction::Rtl).settle();
+        lines_read_left_to_right(&mut rig.fixture, &lines);
+    }
 }
 
 #[trial]

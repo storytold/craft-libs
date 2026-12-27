@@ -10,7 +10,7 @@ use craft_ui::patterns::preferences::{
 };
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers, Rect, Shape, Ui};
+use egui::{Key, Modifiers, Rect, Shape, Ui, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -196,6 +196,30 @@ fn a_highlighted_row_out_of_view_scrolls_into_view() {
     assert!(highlighted(&mut fixture, "Grid 30"));
 }
 
+/// An app opens its window at a setting. The first passes of a new window can each take longer than the highlight lasts.
+#[trial]
+fn a_slow_window_that_opens_at_a_setting_scrolls_to_its_row() {
+    for (embedded, slow_passes) in [(true, 1), (true, 8), (false, 1), (false, 8)] {
+        let model = Rc::new(RefCell::new(Model::default()));
+        let mut state = PreferencesState::default();
+        state.pick_result("guides", "Grid 30");
+        let mut fixture = Fixture::new(move |ui| {
+            let window = PreferencesWindow::new(Bind::bound(&mut state));
+            let window = if embedded { window.embedded() } else { window.size(vec2(600.0, 400.0)) };
+            let _ = window.show(ui, &mut *model.borrow_mut());
+        });
+        fixture.frame(Vec::new());
+        for _ in 0..slow_passes {
+            fixture.advance(3.0).frame(Vec::new());
+        }
+        fixture.idle(60);
+        let row = fixture.by_label("Grid 30").expect("the row");
+        assert!(!fixture.tree().clipped(row.node), "embedded={embedded}, {slow_passes} slow passes: the row is in view");
+        fixture.advance(3.0).idle(2);
+        assert!(!highlighted(&mut fixture, "Grid 30"), "embedded={embedded}, {slow_passes} slow passes: the highlight ends");
+    }
+}
+
 #[trial]
 fn another_page_ends_the_highlight() {
     let (mut fixture, state, _) = window();
@@ -281,6 +305,28 @@ fn a_pick_whose_window_closed_before_its_reveal_starts_no_highlight_when_it_reop
     fixture.idle(3);
     assert_eq!(state.borrow().selected, "tools");
     assert!(!highlighted(&mut fixture, "Snap to Pixel Grid"), "a pick of the earlier session starts nothing");
+}
+
+#[trial]
+fn a_host_pick_whose_highlight_started_is_dropped_when_the_window_reopens() {
+    let hidden = Rc::new(Cell::new(false));
+    let hide = hidden.clone();
+    let mut model = Model::default();
+    let mut state = PreferencesState::default();
+    state.pick_result("tools", "snap");
+    let mut fixture = Fixture::new(move |ui| {
+        if hide.get() {
+            return;
+        }
+        let _ = PreferencesWindow::new(Bind::bound(&mut state)).layout(PreferencesLayout::Classic).embedded().show(ui, &mut model);
+    });
+    fixture.idle(1);
+    assert!(highlighted(&mut fixture, "Snap to Pixel Grid"));
+    hidden.set(true);
+    fixture.advance(3.0).idle(1);
+    hidden.set(false);
+    fixture.idle(1);
+    assert!(!highlighted(&mut fixture, "Snap to Pixel Grid"), "the earlier highlight does not return");
 }
 
 #[trial]

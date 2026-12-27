@@ -165,16 +165,16 @@ class Jobs(unittest.TestCase):
                 self.assertTrue(reason.strip())
 
     def test_the_jobs_that_only_check_deny_their_warnings(self):
-        # Every `cargo check` and `cargo clippy` of these two workflows: the lint legs, the Rust 1.95
-        # jobs and the wasm jobs.
+        # Every `cargo check` and `cargo clippy` of these three workflows: the lint legs, the Rust 1.95
+        # jobs, the wasm jobs and the FreeBSD job.
         count = 0
-        for name in ("workspace.yml", "wasm-checks.yml"):
+        for name in ("workspace.yml", "wasm-checks.yml", "freebsd.yml"):
             for line in self.commands(name):
                 if re.search(r"\bcargo (?:check|clippy)\b", line):
                     count += 1
                     with self.subTest(line):
                         self.assertRegex(line, r"python scripts/ci-deny-warnings\.py (?:--allow \S+ )*cargo ")
-        self.assertEqual(count, 13)
+        self.assertEqual(count, 16)
 
 
 if __name__ == "__main__":

@@ -200,6 +200,7 @@ fn edge_of(edge: ResizeEdge) -> Edge {
 #[derive(Default)]
 pub(super) struct CaptionReplay {
     pub pointed: bool,
+    pub pressed: bool,
     pub numeric_cleanup: bool,
 }
 
@@ -285,9 +286,10 @@ pub(super) fn replay_caption_events(ctx: &Context, viewport: ViewportId, input: 
     }
     // Before the events winit delivered in the same frame: a pointer that moved on from the button to the client
     // area is the later fact.
+    let pressed = replay.iter().any(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
     input.events.splice(0..0, replay);
     ctx.request_repaint_of(viewport);
-    CaptionReplay { pointed, numeric_cleanup }
+    CaptionReplay { pointed, pressed, numeric_cleanup }
 }
 
 /// Whether the window procedure reported a double click inside `band`, a drag area of `viewport`'s window, for this
