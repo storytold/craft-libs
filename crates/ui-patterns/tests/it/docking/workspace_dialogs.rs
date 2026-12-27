@@ -3,15 +3,15 @@
 
 use craft_behavior::dock::{NamedWorkspace, Workspace, WorkspaceChrome, WorkspaceDeletes, WorkspaceKeeps, WorkspaceSet};
 use craft_host::{AppInfo, Host};
-use craft_ui::contract::Bind;
+use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::docking::WorkspaceCommands;
 use craft_ui::patterns::dock::{
-    DeleteWorkspaceDialog, EditWorkspacesAction, EditWorkspacesDialog, HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog, SwitcherActions,
-    SwitcherKind, WorkspaceSwitcher,
+    ALL_SAVED_WORKSPACES, DeleteWorkspaceDialog, EditWorkspacesAction, EditWorkspacesDialog, HostedDeleteWorkspace, HostedNewWorkspace, NewWorkspace,
+    NewWorkspaceDialog, SwitcherActions, SwitcherKind, WorkspaceSwitcher,
 };
 use craft_ui::runtime::commands::CommandRef;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Key, Modifiers, Vec2};
 use serde_json::json;
 use std::cell::RefCell;
@@ -101,6 +101,226 @@ fn delete_answers(pick: &str) -> Vec<String> {
 fn delete_workspace_answers_the_current_one_where_the_set_deletes_it() {
     assert_eq!(delete_answers("Review"), ["review"], "a saved workspace");
     assert_eq!(delete_answers("Mine"), ["mine"], "the current workspace");
+}
+
+/// Delete Workspace over a saved workspace named like the All Saved Workspaces entry, with its list open.
+fn delete_list(all_saved: Option<bool>, answers: &Rc<RefCell<Vec<String>>>) -> Fixture {
+    let mut set = workspaces();
+    set.save("All Saved Workspaces", Workspace::default(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    set.select("mine", &mut Workspace::default()).unwrap();
+    let seen = Rc::clone(answers);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut dialog = DeleteWorkspaceDialog::new(&set);
+        if let Some(enabled) = all_saved {
+            dialog = dialog.all_saved(enabled);
+        }
+        seen.borrow_mut().extend(dialog.show(ui).accepted);
+    });
+    fixture.idle(30);
+    let list = fixture.by_label("Workspace").expect("the dialog lists the saved workspaces");
+    fixture.click(&list).idle(10);
+    fixture
+}
+
+/// The list's rows with this label, from the top.
+fn rows(fixture: &Fixture, label: &str) -> Vec<Target> {
+    let tree = fixture.tree();
+    let mut rows = fixture.by_role(Role::LIST_BOX_OPTION);
+    rows.retain(|row| tree.name_of(row.node) == Some(label));
+    rows.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
+    rows
+}
+
+// All Saved Workspaces comes after the workspaces, and a workspace with the same name still answers its own id.
+#[trial]
+fn delete_workspace_offers_all_saved_workspaces_last_where_the_host_asks_for_it() {
+    let answers: Rc<RefCell<Vec<String>>> = Rc::default();
+    assert_eq!(rows(&delete_list(None, &answers), "All Saved Workspaces").len(), 1, "without it only the workspace is listed");
+    for (row, answer) in [(0, "all-saved-workspaces"), (1, ALL_SAVED_WORKSPACES)] {
+        let mut fixture = delete_list(Some(true), &answers);
+        let named = rows(&fixture, "All Saved Workspaces");
+        assert_eq!(named.len(), 2);
+        fixture.click(&named[row]).idle(10);
+        let ok = fixture.by_label("OK").unwrap();
+        fixture.click(&ok).idle(10);
+        assert_eq!(answers.take(), [answer]);
+    }
+    let fixture = delete_list(Some(false), &answers);
+    let named = rows(&fixture, "All Saved Workspaces");
+    assert!(!fixture.tree().is_disabled_key(named[0].node) && fixture.tree().is_disabled_key(named[1].node));
+}
+
+#[trial]
+fn the_hosted_delete_workspace_has_the_all_field_only_where_the_entry_is_offered() {
+    let ctx = egui::Context::default();
+    let mut plain = HostedDeleteWorkspace::new(&workspaces());
+    assert_eq!(plain.json_fields(), Some(json!({"name": "Review"})));
+    assert!(plain.set_json_field(&ctx, "all", json!(true)).is_err());
+    let mut greyed = HostedDeleteWorkspace::new(&workspaces()).all_saved(false);
+    assert!(greyed.set_json_field(&ctx, "all", json!(true)).is_err());
+    let mut dialog = HostedDeleteWorkspace::new(&workspaces()).all_saved(true);
+    dialog.set_json_field(&ctx, "all", json!(true)).unwrap();
+    assert_eq!(dialog.json_fields(), Some(json!({"name": "", "all": true})));
+    assert_eq!(dialog.confirm(&ctx).as_deref(), Some(ALL_SAVED_WORKSPACES));
+    dialog.set_json_field(&ctx, "all", json!(false)).unwrap();
+    assert_eq!(dialog.confirm(&ctx).as_deref(), Some("review"), "off again picks a workspace");
+}
+
+// storytold/photocraft#30181. The focus starts on OK, so Enter with Alt held presses the button too.
+#[trial]
+fn the_hosted_delete_workspace_tells_a_click_with_alt_from_enter() {
+    type Hosted = HostedDeleteWorkspace<u32>;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    for (held, click, alt_click) in [(Modifiers::ALT, true, true), (Modifiers::NONE, true, false), (Modifiers::ALT, false, false)] {
+        host.borrow_mut().open(HostedDeleteWorkspace::new(&workspaces()));
+        fixture.idle(10).hold(held);
+        if click {
+            let ok = fixture.by_label("OK").unwrap();
+            fixture.click(&ok);
+        } else {
+            fixture.key(Key::Enter, Modifiers::NONE);
+        }
+        fixture.hold(Modifiers::NONE).idle(10);
+        let mut closed = host.borrow_mut();
+        let answer = (Hosted::take_alt_click(&mut closed), closed.take::<Hosted>().and_then(DialogResult::ok));
+        drop(closed);
+        assert_eq!(answer, (alt_click, Some("review".to_owned())), "{held:?}, click: {click}");
+    }
+}
+
+/// A host with Delete Workspace open, and the fixture that shows it.
+fn hosted_delete() -> (Rc<RefCell<DialogHost>>, Fixture) {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    host.borrow_mut().open(HostedDeleteWorkspace::new(&workspaces()));
+    fixture.idle(10);
+    (host, fixture)
+}
+
+/// Whether OK was an Alt-click, and the answer, taken as an app takes them.
+fn taken(host: &RefCell<DialogHost>) -> (bool, Option<String>) {
+    type Hosted = HostedDeleteWorkspace<u32>;
+    let mut host = host.borrow_mut();
+    (Hosted::take_alt_click(&mut host), host.take::<Hosted>().and_then(DialogResult::ok))
+}
+
+// The first answer is never taken: opening the dialog again drops it, and its Alt-click with it.
+#[trial]
+fn an_alt_click_does_not_count_for_the_answer_of_the_next_delete_workspace() {
+    for confirmed in [false, true] {
+        let (host, mut fixture) = hosted_delete();
+        fixture.hold(Modifiers::ALT);
+        let ok = fixture.by_label("OK").unwrap();
+        fixture.click(&ok).hold(Modifiers::NONE).idle(10);
+        host.borrow_mut().open(HostedDeleteWorkspace::new(&workspaces()));
+        fixture.idle(10);
+        if confirmed {
+            let ctx = fixture.ctx().clone();
+            assert!(host.borrow_mut().confirm::<HostedDeleteWorkspace<u32>>(&ctx));
+        } else {
+            let ok = fixture.by_label("OK").unwrap();
+            fixture.click(&ok);
+        }
+        fixture.idle(10);
+        assert_eq!(taken(&host), (false, Some("review".to_owned())), "confirmed: {confirmed}");
+    }
+}
+
+// The untaken Alt-click of the first dialog does not reach the Cancel the host gives the next one.
+#[trial]
+fn an_alt_click_does_not_count_for_the_cancel_of_the_next_delete_workspace() {
+    let (host, mut fixture) = hosted_delete();
+    fixture.hold(Modifiers::ALT);
+    let ok = fixture.by_label("OK").unwrap();
+    fixture.click(&ok).hold(Modifiers::NONE).idle(10);
+    host.borrow_mut().open(HostedDeleteWorkspace::new(&workspaces()));
+    fixture.idle(10);
+    let ctx = fixture.ctx().clone();
+    assert!(host.borrow_mut().cancel::<HostedDeleteWorkspace<u32>>(&ctx));
+    fixture.idle(10);
+    let mut host = host.borrow_mut();
+    assert!(!HostedDeleteWorkspace::<u32>::take_alt_click(&mut host));
+    assert!(matches!(host.take::<HostedDeleteWorkspace<u32>>(), Some(DialogResult::Cancel)));
+}
+
+// The Cancel of a dialog another one replaced is stored before the replaced dialog's `cancelled` runs at the next pass.
+#[trial]
+fn an_alt_click_does_not_count_for_the_cancel_of_a_replaced_delete_workspace() {
+    let (host, mut fixture) = hosted_delete();
+    fixture.hold(Modifiers::ALT);
+    let ok = fixture.by_label("OK").unwrap();
+    fixture.click(&ok).hold(Modifiers::NONE).idle(10);
+    host.borrow_mut().open(HostedDeleteWorkspace::new(&workspaces()));
+    fixture.idle(10);
+    host.borrow_mut().open(HostedDeleteWorkspace::new(&workspaces()));
+    let mut host = host.borrow_mut();
+    assert!(!HostedDeleteWorkspace::<u32>::take_alt_click(&mut host));
+    assert!(matches!(host.take::<HostedDeleteWorkspace<u32>>(), Some(DialogResult::Cancel)));
+}
+
+// An app that never reads the Alt-click holds only the newest closing's action, however the dialogs close.
+#[trial]
+fn the_host_keeps_one_alt_click_action_of_the_delete_workspaces_nobody_read() {
+    type Hosted = HostedDeleteWorkspace<u32>;
+    let (host, mut fixture) = hosted_delete();
+    let ctx = fixture.ctx().clone();
+    for _ in 0..3 {
+        assert!(host.borrow_mut().confirm::<Hosted>(&ctx));
+        host.borrow_mut().open(Hosted::new(&workspaces()));
+        fixture.idle(10);
+        host.borrow_mut().open(Hosted::new(&workspaces()));
+        fixture.idle(10);
+        assert!(host.borrow_mut().cancel::<Hosted>(&ctx));
+        host.borrow_mut().open(Hosted::new(&workspaces()));
+        fixture.idle(10);
+    }
+    let id = craft_ui::dialog::dialog_id("workspace.delete");
+    let kept = host.borrow_mut().take_actions(id);
+    assert_eq!(kept.len(), 2, "the newest closing's action, and the open dialog's: {kept:?}");
+    assert!(host.borrow_mut().take_actions(id).len() <= 1, "each is delivered once");
+}
+
+// Two payload types share the dialog's id in one host, each with its own answer waiting.
+#[trial]
+fn an_alt_click_is_read_only_by_the_payload_type_of_its_delete_workspace() {
+    type Alt = HostedDeleteWorkspace<u32>;
+    type Plain = HostedDeleteWorkspace<u64>;
+    let (host, mut fixture) = hosted_delete();
+    fixture.hold(Modifiers::ALT);
+    let ok = fixture.by_label("OK").unwrap();
+    fixture.click(&ok).hold(Modifiers::NONE).idle(10);
+    let ctx = fixture.ctx().clone();
+    let mut other = WorkspaceSet::<u64>::new(vec![NamedWorkspace::new("essentials", "Essentials", Workspace::default())]);
+    for name in ["Review", "Mine"] {
+        other.save(name, Workspace::default(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    }
+    host.borrow_mut().open(Plain::new(&other));
+    fixture.idle(10);
+    assert!(host.borrow_mut().confirm::<Plain>(&ctx));
+    fixture.idle(10);
+    let mut host = host.borrow_mut();
+    assert!(!Plain::take_alt_click(&mut host), "the plain answer was not clicked with Alt");
+    assert_eq!(host.take::<Plain>().and_then(DialogResult::ok), Some("review".to_owned()));
+    assert!(Alt::take_alt_click(&mut host), "the other type keeps its own");
+    assert_eq!(host.take::<Alt>().and_then(DialogResult::ok), Some("review".to_owned()));
+}
+
+#[trial]
+fn enter_with_an_alt_release_elsewhere_in_the_same_pass_is_no_alt_click() {
+    let (host, mut fixture) = hosted_delete();
+    let away = egui::pos2(5.0, 5.0);
+    let modifiers = Modifiers::ALT;
+    let button = |pressed| egui::Event::PointerButton { pos: away, button: egui::PointerButton::Primary, pressed, modifiers };
+    let enter = egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers };
+    fixture.hold(modifiers).frame(vec![egui::Event::PointerMoved(away)]);
+    fixture.frame(vec![button(true)]).frame(vec![enter, button(false)]);
+    fixture.hold(Modifiers::NONE).idle(10);
+    assert_eq!(taken(&host), (false, Some("review".to_owned())));
 }
 
 #[trial]

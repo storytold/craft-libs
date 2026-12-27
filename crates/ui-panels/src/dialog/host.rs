@@ -161,6 +161,14 @@ pub trait StackDialog: Any + Send {
         Vec::new()
     }
 
+    /// Whether the actions of the dialog only state where its latest closing left it, so that a newer closing of the
+    /// same dialog id and type makes the undelivered actions of the earlier ones moot. The host then keeps the
+    /// newest closing's actions alone, and an app that never drains them holds no more than that. `false` by default:
+    /// the host keeps every action, oldest first.
+    fn latest_actions_only(&self) -> bool {
+        false
+    }
+
     /// Shows `color` live in the dialog's colour row `key` while a child picker edits it (`None` ends the preview).
     /// Hosted dialogs with colour rows override it; does nothing by default.
     fn preview_color(&mut self, key: &str, color: Option<craft_theme::Srgba>) {
@@ -316,6 +324,8 @@ trait AnyStackDialog: Send {
     fn release(&mut self, ctx: &Context);
     /// [`StackDialog::take_actions`].
     fn take_actions(&mut self) -> Vec<Value>;
+    /// [`StackDialog::latest_actions_only`].
+    fn latest_actions_only(&self) -> bool;
     fn preview_color(&mut self, key: &str, color: Option<craft_theme::Srgba>);
     /// [`StackDialog::drawn_colors`].
     fn drawn_colors(&mut self, drawn: Option<DrawnColors>);
@@ -395,6 +405,10 @@ impl<D: StackDialog> AnyStackDialog for D {
 
     fn take_actions(&mut self) -> Vec<Value> {
         StackDialog::take_actions(self)
+    }
+
+    fn latest_actions_only(&self) -> bool {
+        StackDialog::latest_actions_only(self)
     }
 
     fn cancelled(&self) -> Box<dyn Any + Send> {
@@ -490,8 +504,8 @@ pub struct DialogHost {
     /// Dialogs [`close_by_id`](DialogHost::close_by_id) asked to close, closed by the next `run`
     /// (which has the `Context` a close needs).
     closing: Vec<u64>,
-    /// Actions of dialogs that closed before the app took them, by dialog id, in the order raised.
-    kept_actions: Vec<(DialogId, Vec<Value>)>,
+    /// Actions of dialogs that closed before the app took them, by dialog id and result type, in the order raised.
+    kept_actions: Vec<(DialogId, TypeId, Vec<Value>)>,
     /// The layer the dialogs opened now are opened from ([`opened_from`](DialogHost::opened_from)).
     opening_from: Option<egui::Id>,
     /// App values the dialogs of a key show with over the app's ([`key_env`](DialogHost::key_env)).
@@ -1336,10 +1350,11 @@ impl DialogHost {
 
     /// The actions the app has not taken yet, of the open dialog `id` names and of earlier dialogs of that id that
     /// closed, oldest first, each once. A dialog's actions survive its close (finish, confirm, cancel, a replacing open
-    /// or its parent closing), so the app drains them before it settles the dialog's result.
+    /// or its parent closing), so the app drains them before it settles the dialog's result. A dialog that answers
+    /// [`StackDialog::latest_actions_only`] leaves only its newest closing's actions.
     pub fn take_actions(&mut self, id: DialogId) -> Vec<Value> {
         let mut actions = Vec::new();
-        self.kept_actions.retain_mut(|(kept, list)| {
+        self.kept_actions.retain_mut(|(kept, _, list)| {
             if *kept == id {
                 actions.append(list);
             }
@@ -1351,11 +1366,33 @@ impl DialogHost {
         actions
     }
 
+    /// [`take_actions`](DialogHost::take_actions) for the dialogs of type `D` only: the actions of other types that
+    /// share the id stay for their own app code, and each action stays with the type that raised it.
+    pub fn take_actions_of<D: StackDialog>(&mut self, id: DialogId) -> Vec<Value> {
+        let type_id = TypeId::of::<D>();
+        let mut actions = Vec::new();
+        self.kept_actions.retain_mut(|(kept, kept_type, list)| {
+            let own = *kept == id && *kept_type == type_id;
+            if own {
+                actions.append(list);
+            }
+            !own
+        });
+        if let Some(dialog) = self.open.iter_mut().find(|dialog| dialog.id() == id && dialog.result_type() == type_id) {
+            actions.extend(dialog.take_actions());
+        }
+        actions
+    }
+
     /// Moves what a dialog leaving the host still holds for the app into `kept_actions`.
     fn keep_actions(&mut self, dialog: &mut dyn AnyStackDialog) {
         let actions = dialog.take_actions();
         if !actions.is_empty() {
-            self.kept_actions.push((dialog.id(), actions));
+            let (id, type_id) = (dialog.id(), dialog.result_type());
+            if dialog.latest_actions_only() {
+                self.kept_actions.retain(|(kept, kept_type, _)| *kept != id || *kept_type != type_id);
+            }
+            self.kept_actions.push((id, type_id, actions));
         }
     }
 
