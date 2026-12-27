@@ -534,6 +534,41 @@ fn pruning_keeps_the_log_of_an_instance_whose_lock_cannot_be_read() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// A lock file that this process may not open can be held, so its log stays. Something that is no file
+// has the name of the other lock: nobody holds it, and its log goes.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pruning_keeps_the_log_of_an_instance_whose_lock_cannot_be_opened() {
+    let dir = temp_dir("prune-refused-lock");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let (denied, no_file) = (u32::MAX - 100, u32::MAX - 101);
+    let log = |pid: u32| dir.join(format!("photocraft-{pid}.log"));
+    let lock = |pid: u32| dir.join(format!("photocraft-{pid}.lock"));
+    let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    for pid in [denied, no_file] {
+        std::fs::write(log(pid), "old").expect("write");
+        File::options().write(true).open(log(pid)).expect("open").set_modified(old).expect("age");
+    }
+    std::fs::create_dir(lock(no_file)).expect("folder");
+    std::fs::write(lock(denied), "").expect("lock file");
+    let writable = std::fs::metadata(lock(denied)).expect("lock file").permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(lock(denied), read_only).expect("mode");
+    // A process that bypasses file modes (root) can open the file, so the refusal cannot be made here.
+    let refused = File::options().write(true).open(lock(denied)).is_err();
+    for n in 1..=KEEP + 1 {
+        std::fs::write(log(u32::MAX - u32::try_from(n).expect("n")), "done").expect("write");
+    }
+    prune_instance_logs(&dir, NAMES, None);
+    assert!(!refused || log(denied).exists(), "the log of an instance that may be running is not pruned");
+    assert!(!log(no_file).exists(), "the log of a finished instance is pruned");
+    if lock(denied).exists() {
+        std::fs::set_permissions(lock(denied), writable).expect("mode");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // A fresh start whose pid matches a finished instance's log (the operating system reused the pid)
 // starts that log over instead of appending to an unrelated run; so does a start after a
 // hand-over that was taken back.

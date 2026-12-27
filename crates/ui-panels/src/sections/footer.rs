@@ -1256,8 +1256,12 @@ impl FooterBar {
     }
 
     /// The probes measure the end group on one line and with wrapping after the leading controls narrow. Returns the
-    /// placement they find and the group's one-line width.
-    fn end_group_runs_past(&mut self, ui: &Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>, EndGroup<'_>) -> Shown) -> (EndPlacement, Option<f32>) {
+    /// placement they find and the group's size on one line.
+    fn end_group_runs_past(
+        &mut self,
+        ui: &Ui,
+        mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>, EndGroup<'_>) -> Shown,
+    ) -> (EndPlacement, Option<Vec2>) {
         let owner = self.next_id(ui);
         let mut room = crate::layout::room_in_flow(ui, owner, self.props.sizing);
         if !room.x.is_finite() {
@@ -1329,7 +1333,8 @@ impl FooterBar {
                 }
             }
         }
-        (placement, crate::runtime::layout_memory::width(ctx, line_id))
+        let line = crate::runtime::layout_memory::width(ctx, line_id).zip(crate::runtime::layout_memory::width(ctx, line_id.with("height")));
+        (placement, line.map(Vec2::from))
     }
 }
 
@@ -1339,18 +1344,19 @@ enum EndGroup<'a> {
     /// The bar's probe (`FooterBar::end_group_runs_past`): the group stays on one line, and whether it runs past the
     /// bar's line in the run is set here; a later run of the measure sets it again.
     /// `state` is the body id of the bar shown next, whose memory the leading controls read (`run_leading`). The
-    /// group's one-line width goes forward through layout memory under `line_id`.
+    /// group's size on one line goes forward through layout memory: its width under `line_id`, and its height under
+    /// `line_id.with("height")`.
     Probe {
         ran_past: &'a Cell<Option<bool>>,
         line_id: Id,
         state: Id,
     },
     WrappedProbe(&'a Cell<Option<bool>>, Id),
-    /// The bar shown: the group continues on a new line when `wraps`. `line` is the group's one-line width as the
+    /// The bar shown: the group continues on a new line when `wraps`. `line` is the group's size on one line as the
     /// probe of this pass measured it.
     Show {
         wraps: bool,
-        line: Option<f32>,
+        line: Option<Vec2>,
     },
 }
 
@@ -1412,11 +1418,12 @@ fn run_leading<R>(ui: &mut Ui, bar: &mut BodyCx<'_>, end: EndGroup<'_>, leading:
 /// at its end edge, as `end` lays it out. The probe takes the group's place on one line instead: as long as the group
 /// is on one line, measured, with nothing shown.
 ///
-/// With `held_apart`, a group on one line keeps the room between itself and the leading controls in the bar's flow in
-/// the real run, as wide as the line leaves past the group's one-line width: a bar its dialog sizes from its content
-/// gives a filling row no more than its own width, so without it the group and the leading controls would stand
-/// together at one edge. The width is the probe's, not the one the group was last shown at: the room held before the
-/// group limits that one, so a group that grew would keep its old width and run past the bar's end.
+/// With `held_apart`, a group on one line does not fill: it stands in a place of the size the probe measured, and keeps
+/// the room between itself and the leading controls in the bar's flow in the real run, as wide as the line leaves past
+/// the group's one-line width. A bar its dialog sizes from its content gives a filling row no more than its own width,
+/// so without that room the group and the leading controls would stand together at one edge. The width is the probe's,
+/// not the one the group was last shown at: the room held before the group limits that one, so a group that grew would
+/// keep its old width and run past the bar's end.
 fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: bool, mut body: impl FnMut(&mut Ui)) {
     let align = if held_apart { RowAlign::End } else { RowAlign::EndEachLine };
     match end {
@@ -1427,6 +1434,7 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: 
             let unbounded = Proposal::Width(crate::contract::MAX_EXTENT);
             let line = Row::new().id(bar.id.with("footer.end_line")).measure_in(ui, unbounded, |ui, _| body(ui));
             crate::runtime::layout_memory::emit_width(ui.ctx(), line_id, line.x);
+            crate::runtime::layout_memory::emit_width(ui.ctx(), line_id.with("height"), line.y);
             let rect = crate::layout::place_in_flow(ui, Vec2::new(line.x, 0.0));
             if room.width().is_finite() {
                 // Half a point: less than a pixel shows at any scale the box runs.
@@ -1447,22 +1455,27 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: 
             });
         }
         EndGroup::Show { wraps, line } => {
-            // A group held apart on one line stands at its own width, as the probe placed it: a filling row would take
+            let row = Row::new().align(align).wrap(wraps);
+            let Some(line) = line.filter(|_| held_apart && !wraps) else {
+                row.fill_width().show(ui, |ui, _| body(ui));
+                return;
+            };
+            // A group held apart on one line stands at its own size, as the probe placed it: a filling row would take
             // the held room again. Only the real run holds the room: a measuring run that held it would widen a dialog
             // sized from its content to the room it was offered, pass after pass.
-            let line = line.filter(|_| held_apart && !wraps);
-            if let Some(line) = line.filter(|_| !ui.is_sizing_pass() && !crate::runtime::measure::active(ui.ctx())) {
+            if !ui.is_sizing_pass() && !crate::runtime::measure::active(ui.ctx()) {
                 // The room left on the line, in either direction of the row.
                 let room = ui.available_rect_before_wrap().width();
                 let gap = ui.spacing().item_spacing.x;
-                let apart = room - line - gap;
-                if room.is_finite() && line > 0.0 && apart > 0.5 {
+                let apart = room - line.x - gap;
+                if room.is_finite() && line.x > 0.0 && apart > 0.5 {
                     let _ = crate::layout::place_in_flow(ui, Vec2::new(apart, 0.0));
                 }
             }
-            let row = Row::new().align(align).wrap(wraps);
-            let row = if line.is_some() { row } else { row.fill_width() };
-            row.show(ui, |ui, _| body(ui));
+            // The group takes its place whatever the leading controls take: as a unit of the bar's row it would be
+            // counted in the room they leave, and a message that wraps leaves none while the row counts it.
+            let rect = crate::layout::place_in_flow(ui, line);
+            row.show_at(ui, rect, |ui, _| body(ui));
         }
     }
 }
