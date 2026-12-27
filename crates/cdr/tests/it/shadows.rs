@@ -4,6 +4,7 @@ use craft_cdr::model::{
     Blend, BlendLayer, Blended, Color, DropShadow, Flags, Geometry, LeftOut, Object, OpacityPicture, Pixels, Pt, ShadowEdge, ShadowPerspective, Shape,
 };
 use craft_cdr::synth::{self, Bitmap, BlendSettings, Node, ShadowSettings, Tile, V, chunk, list};
+use craft_cdr::synth_cmx as cmx;
 use craft_cdr::{Limits, Warning, WriteError, read, read_with_blends, read_with_effects, write, write_cmx};
 
 /// A file with the fills `fills`, the bitmaps `pictures`, the link table `links` and `objects` on
@@ -384,6 +385,61 @@ fn a_clipped_blend_and_shadow_of_one_object_read_at_the_same_chunk_limits() {
         let blends = read_with_blends(&bytes, limits).unwrap().blends;
         let effects = read_with_effects(&bytes, limits).unwrap();
         assert_eq!(effects.blends, blends, "{clipped_chunks}");
+        *(if blends.is_empty() { &mut without } else { &mut with }) += effects.shadows.len();
+    }
+    assert!(without > 0 && with > 0, "{without} {with}");
+}
+
+/// The link table that a shadow looked up first is checked again for the blend, once the drawing of
+/// a vector pattern between them has taken from the chunk limit. A shadow after a blend that is
+/// refused then is still read.
+#[test]
+fn a_blend_and_a_shadow_before_a_vector_pattern_read_at_the_same_chunk_limits() {
+    let v = V(1500);
+    let square_mark = cmx::square(&cmx::attrs(Some(1), None, false), 0, 0, 127_000);
+    let mut children = vec![
+        cmx::cont(b'4', 1e-7),
+        cmx::page(&[cmx::begin_page(Some((2_540_000, 2_540_000))), cmx::begin_layer("Art", None), square_mark, cmx::end_layer(), cmx::end_page()]),
+    ];
+    children.extend(cmx::tables());
+    let fills = vec![
+        chunk(b"fild", v.fill(1, &synth::color(5, [0, 0, 255, 0]))),
+        chunk(b"fild", v.vector_pattern(2, TILE, [-127_000, 127_000, 127_000, -127_000], false)),
+    ];
+    // Links of a kind that is not read make the table cost more than the drawing does.
+    let mut links = vec![[0xe0, 8, 3, 0], [0x10, 9, 1, 2], [0xe0, 10, 5, 0]];
+    links.extend([[0xd0, 20, 21, 0]; 61]);
+    let shadow = |number| synth::drop_shadow(v, number, ShadowSettings::flat(1300, [6.0, 3.0]).record());
+    let doc = vec![
+        synth::mcfg(v, 612.0, 792.0),
+        list(b"filt", fills),
+        list(b"vect", vec![synth::vpat(9, &cmx::riff(&children))]),
+        synth::link_table(&links),
+    ];
+    let patterned = synth::object(v, 1, &[(20, 2u32.to_le_bytes().to_vec()), (30, v.rect(30.0, 30.0, 0.0))], Some(PLAIN));
+    let objects = vec![
+        square(v, 3, 10.0, PLAIN),
+        shadow(8),
+        synth::numbered(patterned, 4),
+        square(v, 1, 10.0, PLAIN),
+        synth::blend(v, 9, &[(3000, BlendSettings::even(4).record())]),
+        square(v, 2, 20.0, PLAIN),
+        square(v, 5, 10.0, PLAIN),
+        shadow(10),
+    ];
+    let bytes = synth::file_of(1500, vec![list(b"doc ", doc), synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", objects)])]);
+    let (mut without, mut with) = (0, 0);
+    for chunks in 0..=400 {
+        let limits = Limits { chunks, ..Limits::default() };
+        let (blends, effects) = match (read_with_blends(&bytes, limits), read_with_effects(&bytes, limits)) {
+            (Ok(blends), Ok(effects)) => (blends.blends, effects),
+            (blends, effects) => {
+                assert_eq!(blends.err(), effects.err(), "{chunks}");
+                continue;
+            }
+        };
+        assert_eq!(effects.blends, blends, "{chunks}");
+        assert!(matches!(effects.shadows.len(), 0 | 2), "{chunks}: {:?}", effects.shadows);
         *(if blends.is_empty() { &mut without } else { &mut with }) += effects.shadows.len();
     }
     assert!(without > 0 && with > 0, "{without} {with}");

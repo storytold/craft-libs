@@ -246,6 +246,9 @@ struct LinkTable<'b> {
     /// inside when it has more than the chunk limit left at that time. A blend that read them
     /// earlier does not give a text links that a read without blends would refuse.
     links: [Option<Option<Links>>; 2],
+    /// Whether the links fit in the chunk limit left when a blend first asked for them, which is
+    /// checked apart from an earlier read for a shadow. `None` before that.
+    fit_blends: Option<bool>,
     /// The texts and paths of the links, by number, the first object with each, as the drawing and
     /// as the blends find them ([`Reads`]): each may read numbers that the other has no bytes for.
     /// They are looked for the first time a path is read.
@@ -262,7 +265,15 @@ impl<'b> LinkTable<'b> {
     fn new(chunk: Option<&'b Chunk>) -> Self {
         // A drawing without a table has no links that were not read.
         let links = [(); 2].map(|()| chunk.is_none().then(|| Some(Links { whole: true, ..Links::default() })));
-        LinkTable { chunk, links, objects: [None, None], texts: HashMap::new(), text_lines: HashMap::new(), own_places: HashMap::new() }
+        LinkTable {
+            chunk,
+            links,
+            fit_blends: None,
+            objects: [None, None],
+            texts: HashMap::new(),
+            text_lines: HashMap::new(),
+            own_places: HashMap::new(),
+        }
     }
 }
 
@@ -1241,7 +1252,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let (mut steps, whole) = self.blend_settings(list)?;
         self.drop_blend(frame);
         steps.flags = flags;
-        let links = self.links(Reads::Blends)?;
+        let links = self.blend_links()?;
         let (table_whole, empty) = (links.whole, links.blends.is_empty());
         // A number that is there and can't be read leaves the blend out, whatever the table holds.
         let number = self.number(list)?;
@@ -1366,6 +1377,28 @@ impl<'a, 'b> Ctx<'a, 'b> {
             }
         }
         self.links.links[slot].as_ref()?.as_ref()
+    }
+
+    /// The links for a blend. Those that only a shadow has read are checked again the first time,
+    /// against what is left of the chunk limit then, so that the blend is read as without shadows.
+    /// The shadows keep the links when the blend can't have them.
+    fn blend_links(&mut self) -> Option<&Links> {
+        if self.links.fit_blends.is_none() {
+            let fit = match (self.links.chunk, &self.links.links) {
+                (Some(chunk), [None | Some(None), Some(Some(_))]) => {
+                    links::read(self.ix.data_for(Reads::Blends, chunk), &mut self.budget.clone()).is_ok()
+                }
+                _ => true,
+            };
+            if !fit {
+                push(self.warn, Warning::TooDeep);
+            }
+            self.links.fit_blends = Some(fit);
+        }
+        if self.links.fit_blends == Some(false) {
+            return None;
+        }
+        self.links(Reads::Blends)
     }
 
     /// The first object with `number`, for the texts and paths that the link table names.
