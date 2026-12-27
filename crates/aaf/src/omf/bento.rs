@@ -78,6 +78,10 @@ enum Seg {
 /// references cannot amplify a small OMF into an enormous allocation.
 const MAX_VALUE_BYTES: usize = 16 << 20;
 
+/// Most bytes of one embedded audio payload (`OMFI:WAVE:Data`, `OMFI:AIFC:Data`). Callers already cap the whole
+/// file; this bounds what one source may reassemble from repeated segments.
+pub(crate) const MAX_ESSENCE_BYTES: usize = 1 << 30;
+
 /// Most bytes of global names (property and type names) kept for one container. Real files name a
 /// few hundred short strings; without a cap, many objects naming one large shared range would each
 /// retain their own copy.
@@ -344,6 +348,11 @@ impl<'a> Container<'a> {
 
     /// The bytes of a value.
     pub(crate) fn value(&self, p: &Prop) -> Result<Vec<u8>, String> {
+        self.value_within(p, MAX_VALUE_BYTES)
+    }
+
+    /// The bytes of a value, refused above `limit` bytes.
+    fn value_within(&self, p: &Prop, limit: usize) -> Result<Vec<u8>, String> {
         let total = p.segs.iter().try_fold(0usize, |total, s| {
             let len = match s {
                 Seg::Imm(b) => b.len(),
@@ -351,23 +360,32 @@ impl<'a> Container<'a> {
             };
             total.checked_add(len).ok_or_else(|| "Bento value length overflows".to_string())
         })?;
-        if total > MAX_VALUE_BYTES {
+        if total > limit {
             return Err("Bento value exceeds the decoded-value budget".into());
+        }
+        // Every range is checked before anything is copied: a refused value spends none of the caller's
+        // budget, so one bad range after large valid ones must not cost their copy each time it is read.
+        for s in &p.segs {
+            self.seg_bytes(s)?;
         }
         let mut out = Vec::new();
         out.try_reserve_exact(total).map_err(|_| "cannot allocate Bento value")?;
         for s in &p.segs {
-            match s {
-                Seg::Imm(b) => out.extend_from_slice(b),
-                Seg::At(off, len) => {
-                    let start = usize::try_from(*off).map_err(|_| "value offset too large")?;
-                    let b =
-                        self.data.get(start..start.checked_add(*len as usize).ok_or("bad value length")?).ok_or("a value lies outside the file")?;
-                    out.extend_from_slice(b);
-                }
-            }
+            out.extend_from_slice(self.seg_bytes(s)?);
         }
         Ok(out)
+    }
+
+    /// The bytes of one segment, refused when its range is not in the file.
+    fn seg_bytes<'s>(&'s self, seg: &'s Seg) -> Result<&'s [u8], String> {
+        match seg {
+            Seg::Imm(b) => Ok(b),
+            Seg::At(off, len) => {
+                let start = usize::try_from(*off).map_err(|_| "value offset too large")?;
+                let end = start.checked_add(*len as usize).ok_or("bad value length")?;
+                Ok(self.data.get(start..end).ok_or("a value lies outside the file")?)
+            }
+        }
     }
 
     /// The id registered for `name`, if any.
@@ -386,6 +404,14 @@ impl<'a> Container<'a> {
         let pid = self.id_of(name)?;
         let p = self.objects.get(&obj)?.iter().find(|p| p.prop == pid)?;
         self.value(p).ok()
+    }
+
+    /// The first value of property `name` of `obj`, read as an essence payload: it may be larger than a
+    /// metadata value, up to `limit`. `None` when the property is absent; `Some(Err)` when it is refused.
+    pub(crate) fn essence(&self, obj: u32, name: &str, limit: usize) -> Option<Result<Vec<u8>, String>> {
+        let pid = self.id_of(name)?;
+        let p = self.objects.get(&obj)?.iter().find(|p| p.prop == pid)?;
+        Some(self.value_within(p, limit))
     }
 
     /// Resolve an object reference key of `obj` through its reference list.
@@ -417,6 +443,20 @@ mod tests {
         }
         let file = w.finish();
         assert!(Container::open(&file).err().is_some_and(|e| e.contains("name budget")));
+    }
+
+    #[test]
+    fn an_essence_may_exceed_the_metadata_limit_but_not_its_own() {
+        let mut w = Writer::new();
+        let o = w.new_object();
+        w.set(o, "test:audio", "test:type", &vec![7u8; MAX_VALUE_BYTES + 1]);
+        let file = w.finish();
+        let c = Container::open(&file).unwrap();
+        assert!(c.get(o, "test:audio").is_none(), "a metadata value stays capped");
+        let all = c.essence(o, "test:audio", MAX_ESSENCE_BYTES).unwrap().unwrap();
+        assert_eq!(all.len(), MAX_VALUE_BYTES + 1);
+        assert!(c.essence(o, "test:audio", MAX_VALUE_BYTES).unwrap().is_err());
+        assert!(c.essence(o, "test:missing", MAX_ESSENCE_BYTES).is_none());
     }
 
     #[test]
