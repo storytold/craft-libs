@@ -52,8 +52,8 @@ pub use handle::{Handle, HandleShape};
 pub use host::HostStyle;
 #[cfg(feature = "suite")]
 pub(crate) use icon::LayerInks;
-pub(crate) use icon::SvgIcon;
 pub use icon::{Glyph, IconMark, IconSet, IconSource, IconSpec, Mirror, has_icon, icon_names, is_directional, paint_icon};
+pub(crate) use icon::{SvgIcon, draws_icon};
 pub use ime_surface::ImeSurface;
 pub use kit::{
     Checker, CheckerArea, GridAxis, GridCrowding, GridInk, GridLines, GridLook, GridStroke, MAX_LINES, RulerFace, Tick, TickEdge, TickRank, dashed,

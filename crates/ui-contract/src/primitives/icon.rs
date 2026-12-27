@@ -4,7 +4,7 @@ use super::Draw;
 use super::svg_set;
 use super::textures::TextureCache;
 use crate::contract::{MemoKey, MemoProps};
-use crate::style::{DataColor, Ink, StyleColor, UiTokens, ink_color, log_once};
+use crate::style::{AddedDrawing, DataColor, Ink, StyleColor, UiTokens, ink_color, log_once};
 use craft_behavior::IconId;
 use craft_i18n::Direction;
 use craft_theme::{IconPackId, Srgba};
@@ -322,6 +322,11 @@ pub fn has_icon(id: &IconId) -> bool {
     svg_set::lookup(id.name(), &crate::style::Icons::default()).is_some()
 }
 
+/// Whether the catalog, a registered app set, or the runtime icons in `tokens` supply `id` for a column header.
+pub(crate) fn draws_icon(tokens: &UiTokens, id: &IconId) -> bool {
+    has_icon(id) || tokens.icons().added_drawing(id.name()).is_some()
+}
+
 /// The names of the built-in catalog's icons, sorted; app icon sets registered with [`register_app_icons`](super::register_app_icons) are not
 /// listed.
 pub fn icon_names() -> &'static [&'static str] {
@@ -357,7 +362,10 @@ pub(crate) fn paint(painter: &Painter, tokens: &UiTokens, direction: Direction, 
         IconSource::Glyph(glyph) => glyph.paint(painter, tokens, square, color, glyph_mirrored(*glyph, spec, direction)),
         IconSource::Svg(id) => {
             if let Some(icon) = SvgIcon::of(tokens, direction, side, id, spec.mirror) {
-                icon.paint_layers(painter, square, LayerInks::of(tokens, color, single_ink, on_dark || spec.ink.on_fill()));
+                let on_fill = on_dark || spec.ink.on_fill();
+                // Draw added icons in one ink on an accent fill or scrim.
+                let single_ink = single_ink || (on_fill && icon.added.is_some());
+                icon.paint_layers(painter, square, LayerInks::of(tokens, color, single_ink, on_fill));
             }
         }
         IconSource::Mark(badge) => super::pointer_art::paint_badge(painter, tokens, direction, square, *badge, color),
@@ -379,14 +387,16 @@ impl IconSet {
     }
 }
 
-/// A catalog, app or pack icon as it is drawn: its entry and set, the pack a pack entry comes from, whether it is
-/// mirrored, and its stroke width in points.
+/// A catalog, app, pack or added icon as it is drawn: its entry and set, the pack a pack entry comes from, the drawing of
+/// an added icon, whether it is mirrored, and its stroke width in points.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SvgIcon {
     entry: svg_set::Entry,
     set: IconSet,
     /// The pack of a pack entry; `None` for every other entry.
     pack: Option<Arc<crate::style::IconPack>>,
+    /// The drawing of an added icon; `None` for every other entry.
+    added: Option<Arc<AddedDrawing>>,
     mirrored: bool,
     stroke: f32,
     /// What a one-ink drawing of the icon shows: its silhouette, or the marks [`marks`](SvgIcon::marks) leaves.
@@ -397,8 +407,8 @@ pub(crate) struct SvgIcon {
 
 impl SvgIcon {
     /// The icon `id` as `tokens`' theme draws it (its library pack, then its set), at `side` points under `direction`
-    /// and `mirror`; `None`, with a log line the first time, for a name the pack, the catalog and the registered app
-    /// sets lack.
+    /// and `mirror`; `None`, with a log line the first time, for a name the pack, the catalog, the registered app sets and
+    /// the added icons lack.
     pub(crate) fn of(tokens: &UiTokens, direction: Direction, side: f32, id: &IconId, mirror: Mirror) -> Option<SvgIcon> {
         let icons = tokens.icons();
         let Some(entry) = svg_set::lookup(id.name(), icons) else {
@@ -408,8 +418,25 @@ impl SvgIcon {
         };
         let mirrored = direction == Direction::Rtl && svg_set::directional(entry, icons) && mirror == Mirror::Auto;
         let pack = matches!(entry, svg_set::Entry::Pack { .. }).then(|| icons.pack.clone()).flatten();
+        let added = matches!(entry, svg_set::Entry::Added { .. }).then(|| icons.added_drawing(id.name()).cloned()).flatten();
         let stroke = stroke(tokens, side);
-        Some(SvgIcon { entry, set: icons.set, pack, mirrored, stroke, one_ink: svg_set::Layer::Silhouette, filled: true })
+        Some(SvgIcon { entry, set: icons.set, pack, added, mirrored, stroke, one_ink: svg_set::Layer::Silhouette, filled: true })
+    }
+
+    /// The icon's `layer` at `px` x `px` physical pixels, its strokes `stroke_px` 64ths of a pixel wide.
+    fn rasterised(&self, px: u32, stroke_px: u32, layer: svg_set::Layer) -> egui::ColorImage {
+        match &self.added {
+            Some(drawing) => svg_set::rasterise_added(drawing, px, layer),
+            None => svg_set::rasterise_entry(self.entry, self.set, self.pack.as_deref(), px, stroke_px as f32 / 64.0, self.mirrored, layer),
+        }
+    }
+
+    /// The paint order of the icon's color runs.
+    fn runs(&self) -> Arc<[(u16, svg_set::Class)]> {
+        match &self.added {
+            Some(drawing) => svg_set::runs_of_added(drawing),
+            None => svg_set::runs_of(self.entry),
+        }
     }
 
     /// The icon without its white parts or its fill, to draw in one ink over the whole icon in a second one; `None` for an
@@ -466,7 +493,7 @@ impl SvgIcon {
     /// The icon's `layer` for a square of `side` points at `ppp`.
     pub(crate) fn layer(&self, side: f32, ppp: f32, layer: svg_set::Layer) -> egui::ColorImage {
         let (px, stroke_px) = self.pixels(side, ppp);
-        svg_set::rasterise_entry(self.entry, self.set, self.pack.as_deref(), px, stroke_px as f32 / 64.0, self.mirrored, layer)
+        self.rasterised(px, stroke_px, layer)
     }
 
     /// Paints every layer of the icon in `color` centred in `square`, on whole pixels: a one-ink silhouette (a
@@ -476,10 +503,9 @@ impl SvgIcon {
         self.paint_in(painter, square, LayerInks::Single(color), false);
     }
 
-    /// Paints the icon centred in `square`, on whole pixels inside it. Layered app icons paint consecutive colour runs
-    /// in document order; single-ink, catalog and pack icons paint one silhouette. Empty runs paint no quad.
-    /// An app icon's fill (`AppIcons::with_fills`) paints underneath in its own colour whatever the inks, except under the
-    /// icon of `marks` or `unfilled`.
+    /// Paints the icon centered in `square`, on whole pixels inside it. Layered app and added icons paint consecutive
+    /// color runs in document order. Single-ink, catalog, and pack icons paint one silhouette. Empty runs paint no quad.
+    /// An app icon's fill (`AppIcons::with_fills`) paints underneath in its own color when the fill is enabled.
     pub(crate) fn paint_layers(&self, painter: &Painter, square: Rect, inks: LayerInks) {
         self.paint_in(painter, square, inks, true);
     }
@@ -505,7 +531,7 @@ impl SvgIcon {
         let paint = |layer, color| {
             let key = (self.entry, self.set, px, stroke_px, self.mirrored, layer);
             let drawn = || {
-                let image = svg_set::rasterise_entry(self.entry, self.set, self.pack.as_deref(), px, stroke_px as f32 / 64.0, self.mirrored, layer);
+                let image = self.rasterised(px, stroke_px, layer);
                 (!image.pixels.iter().all(|pixel| pixel.a() == 0)).then_some(image)
             };
             let Some(tex) = TextureCache::packed_if(ctx, key, drawn) else {
@@ -519,7 +545,7 @@ impl SvgIcon {
                 paint(svg_set::Layer::Silhouette, ink)
             }
             LayerInks::Layered { ink, accent } => {
-                for &(run, class) in svg_set::runs_of(self.entry).iter() {
+                for &(run, class) in self.runs().iter() {
                     let color = match class {
                         svg_set::Class::Ink => ink,
                         svg_set::Class::Accent => accent,
