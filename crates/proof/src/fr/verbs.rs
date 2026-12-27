@@ -63,6 +63,8 @@ const IRREGULAR: &[[&str; 4]] = &[
     ["connais", "connais", "connait", "connaissent"],
     ["reçois", "reçois", "reçoit", "reçoivent"],
     ["bois", "bois", "boit", "boivent"],
+    ["viens", "viens", "vient", "viennent"],
+    ["tiens", "tiens", "tient", "tiennent"],
     ["cours", "cours", "court", "courent"],
     ["ouvre", "ouvres", "ouvre", "ouvrent"],
     ["offre", "offres", "offre", "offrent"],
@@ -89,6 +91,10 @@ pub(super) fn agree(word: &str, person: Person, lexicon: Option<&Lexicon>) -> Op
     }
     // A form of an irregular verb is not read as a regular one (`sent`, `vit`).
     let Some(lexicon) = lexicon.filter(|_| fix.is_none()) else { return fix };
+    // `il pressent`, from `pressentir`, not `presser`.
+    if word == "pressent" {
+        return None;
+    }
     for p in PARADIGMS {
         let right = p.endings.get(person as usize)?;
         for ending in p.endings {

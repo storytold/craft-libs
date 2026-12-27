@@ -13,6 +13,7 @@
 //! nouns are in [`super::gender`].
 
 mod phrases;
+mod usual;
 
 use super::ELISIONS;
 use super::gender::{self, Gender};
@@ -655,6 +656,8 @@ impl<'a> Checker<'a> {
             "ce" if (subject || self.before_is(i, &["on", "ça", "sa", "qui", "de", "pour", "à", "va", "vont", "peut", "doit", "nous", "ils"]))
                 && self.reflexive_verb(i + 1, lex)
                 && !self.next_is(i, &["baiser", "dîner", "souper", "déjeuner", "goûter", "papier", "métier", "premier", "dernier"])
+                // `pour ce faire`, `on utilise pour ce faire`.
+                && !(self.before_is(i, &["pour"]) && self.next_is(i, &["faire"]))
                 && (!self.before_is(i, &["de", "pour", "à", "va", "vont", "peut", "doit"])
                     || self.next(i).is_some_and(|v| v.lower.ends_with("er") || v.lower.ends_with("re") || v.lower.ends_with("ir"))) =>
             {
@@ -732,14 +735,21 @@ impl<'a> Checker<'a> {
                             .next(i + 1)
                             .is_some_and(|n| n.is(&["la", "chez", "l", "là", "ici", "nous", "vous", "moi", "toi", "lui", "elle", "eux"]))
                         || self.next_is(i, &["des"]))
-                    && !self.before_is(i, &["un", "le", "ce", "du", "au", "mon", "son", "les", "des", "nos", "ses", "ton"]) =>
+                    && !self.before_is(i, &["un", "le", "ce", "du", "au", "mon", "son", "les", "des", "nos", "ses", "ton", "de"]) =>
             {
                 self.mark(i, i, "Homophones « prêt » et « près »", &["près"]);
             }
             // `il va a la plage`, `je suis a Paris`, `et a bientôt`.
             "a" if !t.joined => {
-                let farewell = self
-                    .next_is(i, &["bientôt", "demain", "dîner", "côté", "peine", "nouveau", "force", "moins", "part", "pied", "droite", "gauche"])
+                // `Google a moins de 2 % du marché`, `la moitié a moins de 20 ans`.
+                let holds = self.next_is(i, &["moins"])
+                    && self.next_is(i + 1, &["de", "d"])
+                    && self.before(i).is_some_and(|b| t.follows && !b.is(&["et", "mais", "ou", "vendu", "vendus", "acheté"]));
+                let farewell = !holds
+                    && self.next_is(
+                        i,
+                        &["bientôt", "demain", "dîner", "côté", "peine", "nouveau", "force", "moins", "part", "pied", "droite", "gauche"],
+                    )
                     && !self.before(i).is_some_and(|b| b.is(SUBJECTS) || b.is(&["qui", "y", "n", "en", "ça"]));
                 let place = self.before_is(
                     i,
@@ -751,7 +761,9 @@ impl<'a> Checker<'a> {
                     ],
                 );
                 // `Lundi a été une mauvaise journée`.
-                let verb = self.next(i).is_some_and(|n| n.is(&["été", "eu", "fait", "lieu"]) || lex.root(&n.lower, &["é"]).is_some());
+                let verb = self.next(i).is_some_and(|n| {
+                    n.is(&["été", "eu", "fait", "lieu", "besoin", "toujours", "déjà", "un", "une", "l", "d"]) || phrases::participle(&n.lower, lex)
+                });
                 if farewell || (place && !verb) {
                     self.mark(i, i, "Préposition", &["à"]);
                 }
@@ -769,7 +781,9 @@ impl<'a> Checker<'a> {
             }
             // `du premier étages`.
             "premier" | "deuxième" | "troisième" | "dernier" | "première" | "dernière" | "prochain" | "prochaine"
-                if self.before_is(i, &["le", "la", "du", "au", "un", "une", "ce", "cette", "mon", "ma", "notre", "votre"]) =>
+                if self.before_is(i, &["le", "la", "du", "au", "un", "une", "ce", "cette", "mon", "ma", "notre", "votre"]) 
+                // `la première et la troisième conditions`.
+                && !self.before_is(i - 1, &["et", "ou"]) =>
             {
                 if let Some(n) = self.next(i).filter(|n| n.plain())
                     && let Some(one) = lex.singular(&n.lower).map(str::to_string)
@@ -791,7 +805,8 @@ impl<'a> Checker<'a> {
                 self.mark(i, i, "Participe passé après « avoir »", &[&fix]);
             }
             // `voulu mangé`.
-            "voulu" | "pu" | "dû" | "su" | "fallu" | "préféré" | "osé" => {
+            // `Voulu épuré et sobre` is about a thing that was wanted so.
+            "voulu" | "pu" | "dû" | "su" | "fallu" | "préféré" | "osé" if t.follows && !self.starts_sentence(i) => {
                 if let Some(v) = self.next(i).filter(|v| v.plain())
                     && let Some(root) = lex.root(&v.lower, &["é", "ez"])
                 {
@@ -855,7 +870,7 @@ impl<'a> Checker<'a> {
                 self.mark(i, i, "Homophones « ses », « ces » et « c’est »", &["c’est"]);
             }
             // `, peut être une bouteille`.
-            "peut" if self.next_is(i, &["être"]) && !t.follows && i > 0 => self.mark(i, i + 1, "Adverbe", &["peut-être"]),
+            "peut" if self.next_is(i, &["être"]) && !t.follows && i > 0 && self.set_apart(i) => self.mark(i, i + 1, "Adverbe", &["peut-être"]),
             // `je pari qu'il vient`.
             _ if self.before_is(i, &["je"])
                 && subject
@@ -909,6 +924,10 @@ impl<'a> Checker<'a> {
             return;
         }
         // Only what the dictionary has as an adjective: it takes a feminine.
+        // `bon marché` never changes.
+        if a == "bon" && self.next_is(k, &["marché"]) {
+            return;
+        }
         let adjective = lex.0.is_entry(&a) && ADJECTIVES.contains(&a.as_str()) || lex.root(&a, &["é"]).is_some();
         if adjective && !self.next(k).is_some_and(|n| n.is(&["que", "qu"])) {
             let many = lex.plural(&a).unwrap_or_default();
@@ -919,6 +938,25 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+    }
+
+    /// Whether `peut être` at `i` may be the adverb: what is before is a whole clause, and what is
+    /// after stands alone (`c'était une tasse, peut être un verre`, not `le conte, lui, peut être long`).
+    fn set_apart(&self, i: usize) -> bool {
+        const AFTER: &[&str] = &[
+            "un", "une", "des", "le", "la", "les", "l", "du", "de", "que", "qu", "à", "au", "aux", "je", "j", "tu", "il", "elle", "on", "nous",
+            "vous", "ils", "elles", "mon", "ma", "mes", "ton", "ta", "tes", "son", "sa", "ses", "même", "pas", "dans", "pour", "parce", "demain",
+            "ce", "c",
+        ];
+        const VERBS: &[&str] = &[
+            "est", "sont", "suis", "es", "a", "ont", "ai", "as", "avons", "avez", "était", "étaient", "avait", "avaient", "sera", "va", "vais",
+            "vont", "fait", "faut", "viens", "vient", "peux", "veux", "sais", "vois", "crois", "pense", "prends",
+        ];
+        let quoted = self.at(i).and_then(|t| self.text.get(..t.start)).is_some_and(|b| b.trim_end().ends_with(['»', '”', '"', ')']));
+        !quoted
+            && self.next(i + 1).is_none_or(|n| n.is(AFTER))
+            && self.back(i).any(|(k, t)| t.is(VERBS) || (t.is(SUBJECTS) && self.subject(k)))
+            && !self.back(i).any(|(_, t)| t.is(&["qui", "que", "qu", "dont", "si", "comme"]))
     }
 
     fn homophones(&mut self, i: usize) {
@@ -1068,7 +1106,9 @@ impl<'a> Checker<'a> {
             {
                 self.mark(i, i, "Lieu ou moment", &["où"]);
             }
-            "tout" if self.next_is(i, &["les"]) && !self.before_is(i, &["le", "du", "au", "un"]) => self.mark(i, i, "Accord", &["tous"]),
+            "tout" if self.next_is(i, &["les"]) && !self.before_is(i, &["le", "du", "au", "un", "avant", "malgré", "après", "surtout", "comme"]) => {
+                self.mark(i, i, "Accord", &["tous"])
+            }
             "toute" if self.next_is(i, &["les"]) => self.mark(i, i, "Accord", &["toutes"]),
             "tous" if self.next_is(i, &["le"]) && self.next_is(i + 1, &["monde"]) => self.mark(i, i, "Accord", &["tout"]),
             "quelque" if self.next_is(i, &["soit", "soient"]) => {
@@ -1149,6 +1189,16 @@ impl<'a> Checker<'a> {
             {
                 Some("ai".to_string())
             }
+            // `je lui est dit`, not `je lui est destiné`.
+            "est" if person == Person::First && matches!(last, "lui" | "leur" | "les" | "en" | "vous") => Some("ai".to_string()),
+            // `il a dit qu'il viendrai`: it sounds like `viendrait`, unless the time says otherwise.
+            _ if person == Person::Third
+                && verb.ends_with("rai")
+                && lex.is_some_and(|l| l.0.check(&format!("{verb}t")))
+                && !self.back(i).any(|(_, t)| t.is(&["demain", "bientôt", "quand", "prochain", "prochaine"])) =>
+            {
+                Some(format!("{verb}t"))
+            }
             _ => agree(&verb, person, lex),
         };
         if let Some(fix) = fix {
@@ -1179,6 +1229,21 @@ impl<'a> Checker<'a> {
             return;
         }
         if !self.opens_clause(i) {
+            return;
+        }
+        // `12 % des inscrits est`, `la « charte » des dessinateurs a`: the subject is before `des`.
+        if t.lower == "des"
+            && self
+                .text
+                .get(..t.start)
+                .is_some_and(|b| b.trim_end().ends_with(['%', '»', '"', '”', ')']) || b.trim_end().ends_with(|c: char| c.is_ascii_digit()))
+        {
+            return;
+        }
+        // `Chaque année sont organisés des concerts`.
+        if t.is(&["chaque", "cette", "cet", "ce"])
+            && self.next_is(i, &["année", "jour", "mois", "semaine", "été", "hiver", "matin", "soir", "fois", "nuit"])
+        {
             return;
         }
         let elided = t.lower == "l";
@@ -1275,6 +1340,21 @@ impl<'a> Checker<'a> {
             return;
         }
         let Some(n) = self.next(i).filter(|n| n.plain()) else { return };
+        // `la numéro 1 mondiale`, `une côté couloir`, `finir par la baiser`, `le porte parole`.
+        if (n.lower == "numéro" && self.text.get(n.end..).is_some_and(|r| r.trim_start().starts_with(|c: char| c.is_ascii_digit() || c == 'u')))
+            || (n.lower == "côté" && t.is(&["une", "la"]))
+            || (n.lower == "baiser" && t.is(&["la"]))
+            || (n.lower == "porte" && self.next_is(i + 1, &["parole", "monnaie", "avions", "bonheur"]))
+        {
+            return;
+        }
+        // `la cours de l'école`: the noun without `s` is the one that is feminine.
+        if n.lower == "cours" && t.is(&["la", "une", "cette", "ma", "ta", "sa"]) {
+            if self.before(i).is_none_or(|b| !b.is(SUBJECTS)) {
+                self.mark(i + 1, i + 1, "Homophones « cours » et « cour »", &["cour"]);
+            }
+            return;
+        }
         // A word that takes an elision: `mon amie`, `cet homme`.
         let vowel = super::grammar::takes_elision(&n.lower);
         let article = matches!(t.lower.as_str(), "le" | "la");
@@ -1371,6 +1451,8 @@ impl<'a> Checker<'a> {
             if let Some(ending) = ending {
                 if let Some(k) = self.past_adverbs(i)
                     && let Some(v) = self.at(k)
+                    // `il est officier`.
+                    && !v.is(&["officier", "reporter", "conseiller", "banquier", "pâtissier"])
                 {
                     let wrong: &[&str] = if ending.is_empty() { &["er"] } else { &["er", "é"] };
                     if !ending.is_empty() && v.is(BARE_PARTICIPLES) {
@@ -1448,16 +1530,28 @@ impl<'a> Checker<'a> {
             ]);
         let article = !t.follows && !participle && !n.is(&["lui", "leur", "avoir"])
             || self.before_is(i, PREPOSITIONS)
-            || self.before(i).is_some_and(|b| b.is(&["et", "que", "de", "pour", "toutes", "sont"]) || lex.root(&b.lower, &["er", "é"]).is_some())
-                && lex.root(&n.lower, &["e"]).is_none()
+            || self.before(i).is_some_and(|b| {
+                b.is(&["et", "que", "de", "pour", "toutes", "sont"])
+                    || lex.root(&b.lower, &["er", "é"]).is_some()
+                    || phrases::participle(&b.lower, lex)
+            }) && lex.root(&n.lower, &["e"]).is_none()
                 && !participle
                 && !n.lower.ends_with('r')
                 && !n.is(&["lui", "leur", "a", "y", "en"]);
-        let singular = (t.is(SINGULAR) && !pronoun) || (article && t.is(&["le", "la"]));
+        // `trente et une victimes`.
+        let counts = t.is(&["un", "une"])
+            && self.before_is(i, &["et"])
+            && i >= 2
+            && self.before(i - 1).is_some_and(|b| b.is(NUMBERS) || b.is(&["cent", "cents", "mille"]) || b.lower.contains("vingt"));
+        // `le langage et le ton employés`.
+        if t.lower == "ton" && self.before_is(i, &["le", "un", "ce", "du", "au"]) {
+            return;
+        }
+        let singular = (t.is(SINGULAR) && !pronoun && !counts) || (article && t.is(&["le", "la"]));
         let plural = t.is(PLURAL) || (article && t.is(&["les"]));
         // `son` and `leur` are read apart: `ils son` is a slip, `leur` also a pronoun.
         if singular || (t.lower == "son" && !self.before_is(i, &["ils", "elles"])) {
-            if let Some(one) = lex.singular(&noun) {
+            if let Some(one) = lex.singular(&noun).filter(|_| noun != "topos") {
                 self.mark(i + 1, i + 1, "Singulier attendu", &[one]);
             }
         } else if plural {

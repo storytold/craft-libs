@@ -48,11 +48,12 @@ French remains a `ProofLang::Pack` locale: use its full `tag()` for settings and
 The shared pack loader keeps regional dictionary overrides, fallback to `fr`, reloads and its
 memory budget; no separate French dictionary slot or embedded French patterns are added.
 Only French packs receive the French spelling tuning and typography; other pack languages
-keep their existing behavior. French contextual checks (`src/fr/context.rs` and `src/fr/context/phrases.rs`)
+keep their existing behavior. French contextual checks (`src/fr/context.rs` and the files in `src/fr/context/`)
 mark homophones (`il à`, `ils on`, `sa va`), a verb after its pronoun or noun (`ils mange`,
 `la voisine l'avais`), infinitive or participle (`j'ai manger`, `avant de mangé`), a participle after its
 object (`les fleurs que tu as acheté`), the number and gender of a noun after its determiner (`les enfant`,
-`un maison`), the moods after `il faut que` and `si`, missing hyphens (`peut tu`) and a missing `ne`. The rules
+`un maison`), the moods after `il faut que` and `si`, missing hyphens (`peut tu`, `ci joint`), a missing `ne`
+and common misspellings that the dictionary corrects to another word (`malgrès`). The rules
 on regular verbs and nouns read the installed dictionary and are silent without one; genders come from the lists
 in `src/fr/gender.rs`. A noun subject away from its verb and irregular verbs outside the closed lists are not
 checked.

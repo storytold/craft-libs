@@ -87,7 +87,7 @@ const OUR_FUTURE: &[&str] =
     &["aurons", "devrons", "ferons", "irons", "pourrons", "prendrons", "recevrons", "saurons", "serons", "viendrons", "verrons", "voudrons"];
 
 /// Indicative after `que`, and the subjunctive of `je`, `tu`, `il`, `ils`.
-const SUBJUNCTIVE: &[(&[&str], [&str; 4])] = &[
+pub(super) const SUBJUNCTIVE: &[(&[&str], [&str; 4])] = &[
     (&["ai", "as", "a", "ont"], ["aie", "aies", "ait", "aient"]),
     (&["suis", "es", "est", "sont", "soi", "soie"], ["sois", "sois", "soit", "soient"]),
     (&["vais", "vas", "va", "vont"], ["aille", "ailles", "aille", "aillent"]),
@@ -149,6 +149,7 @@ const BEFORE_VOUS: &[&str] = &["pouvez", "voulez", "avez", "êtes", "savez", "al
 
 /// Things that are counted: after `beaucoup de` they are several.
 const COUNTED: &[&str] = &[
+    "chaise",
     "ami",
     "amie",
     "année",
@@ -299,6 +300,7 @@ impl Checker<'_> {
         }
         self.inversion(i, word);
         self.hyphens(i, word, lex);
+        self.usual(i, word, lex, dictionary);
         if !plain {
             return;
         }
@@ -385,7 +387,9 @@ impl Checker<'_> {
             }
             // `il adore sa`: a possessive has its noun after it.
             "sa" if self.before(i).is_some()
-                && self.at(i + 1).is_none_or(|n| !n.follows && !self.text.get(..n.start).is_some_and(|t| t.ends_with(['«', '“', '"', '(', '-']))) =>
+                && self.at(i + 1).is_none_or(|n| {
+                    !n.follows && !self.text.get(..n.start).is_some_and(|t| t.trim_end().ends_with(['«', '“', '"', '(', '-', '\'']))
+                }) =>
             {
                 self.mark(i, i, "Homophones « sa » et « ça »", &["ça"]);
             }
@@ -592,11 +596,18 @@ impl Checker<'_> {
         match word {
             // `quatre marches à monté`: no noun or participle follows a bare `à`.
             _ if self.before_is(i, &["à"]) && !lex.0.is_entry(word) && lex.root(word, &["é"]).is_some() && self.before(i - 1).is_some() => {
+                // `le parti à dénoncé la loi`: the clause has no verb yet, so `à` stands for `a`.
+                if self.before_is(i - 1, &["qui"]) || self.lacks_a_verb(i - 1, lex) {
+                    self.mark(i - 1, i - 1, "Verbe « avoir »", &["a"]);
+                    return;
+                }
                 let fix = format!("{}er", word.strip_suffix('é').unwrap_or(word));
                 self.mark(i, i, "Infinitif attendu", &[&fix]);
             }
             // `ils vont baissées`.
             _ if self.before(i).is_some_and(|m| m.is(MODALS))
+                // `il les veut engagées`.
+                && !self.before_is(i - 1, &["la", "les", "l"])
                 && !lex.0.is_entry(word)
                 && lex.root(word, &["ée", "és", "ées"]).is_some_and(|r| gender::of(&format!("{r}ée"), lex).is_none()) =>
             {
@@ -607,6 +618,7 @@ impl Checker<'_> {
             _ if !self.at(i).is_some_and(|t| t.follows)
                 && i > 0
                 && lex.root(word, &["é"]).is_some()
+                && self.at(i).and_then(|t| self.text.get(..t.start)).is_some_and(|b| b.trim_end().ends_with(','))
                 && self.next(i).is_some_and(|n| n.is(&["à", "le", "la", "les", "l", "un", "une", "des", "votre", "vos", "bien", "en", "nous"]))
                 && self.back(i).take(24).any(|(n, t)| t.is(&["si", "quand", "lorsque"]) && self.next_is(n, &["vous"]))
                 && !self.back(i).take(12).any(|(_, t)| t.is(&["pour", "devez", "pouvez", "voulez", "de"])) =>
@@ -657,6 +669,63 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether the sentence up to the `à` at `i` is only a noun phrase that a verb must follow.
+    fn lacks_a_verb(&self, i: usize, lex: &Lexicon) -> bool {
+        let mut first = i;
+        for (k, t) in self.back(i).take(14) {
+            first = k;
+            // `le parti`, `la commande`: a noun, for its article.
+            if self.before_is(k, &["le", "la", "l", "un", "une", "ce", "cette", "cet", "mon", "ma", "son", "sa", "notre", "votre", "du", "au"]) {
+                continue;
+            }
+            // A verb, a pronoun or a clause word: the infinitive may be right (`j'ai une lettre à posté`).
+            let verb = t.is(SUBJECTS)
+                || t.is(MODALS)
+                || t.is(ADVERBS)
+                || t.is(&[
+                    "est",
+                    "sont",
+                    "a",
+                    "ont",
+                    "ai",
+                    "as",
+                    "était",
+                    "avait",
+                    "il",
+                    "y",
+                    "que",
+                    "qu",
+                    "qui",
+                    "voici",
+                    "voilà",
+                    "avec",
+                    "pour",
+                    "sans",
+                    "fait",
+                    "reste",
+                    "prêt",
+                    "prête",
+                    "facile",
+                    "difficile",
+                    "bon",
+                    "bonne",
+                    "machine",
+                    "salle",
+                    "fer",
+                    "encore",
+                    "et",
+                ])
+                || ["er", "ez", "ait", "aient", "ons"].iter().any(|e| lex.root(&t.lower, &[e]).is_some())
+                || participle(&t.lower, lex);
+            if verb {
+                return false;
+            }
+        }
+        i - first >= 2
+            && self.at(first).is_some_and(|t| t.is(&["le", "la", "l", "un", "une", "ce", "cette", "cet", "mon", "ma", "son", "sa", "notre", "votre"]))
+            && self.next(i + 1).is_some_and(|n| n.follows)
+    }
+
     /// Verbs whose subject is far, and what is left.
     fn clauses(&mut self, i: usize, word: &str, lex: &Lexicon) {
         match word {
@@ -677,11 +746,22 @@ impl Checker<'_> {
                 self.mark(i, i, "Homophones « ce » et « se »", &["se"]);
             }
             // `en attendant, prend soin de toi`.
-            "prend" if !self.at(i).is_some_and(|t| t.follows) && i > 0 && self.next_is(i, &["soin", "le", "ton", "ta", "tes"]) => {
+            "prend"
+                if !self.at(i).is_some_and(|t| t.follows)
+                    && i > 0
+                    && (self.next_is(i, &["soin", "ton", "ta", "tes"])
+                        // `En 1485, prend le titre de duc` has lost its subject.
+                        || self.next_is(i, &["le"]) && self.back(i).any(|(_, t)| t.is(&["tu", "te", "t", "toi", "ton", "ta", "tes"]))) =>
+            {
                 self.mark(i, i, "Impératif", &["prends"]);
             }
             // `de plus en plus polluer`.
-            _ if self.before_is(i, &["plus", "moins"]) && self.before_is(i - 1, &["en"]) && lex.root(word, &["er"]).is_some() => {
+            _ if self.before_is(i, &["plus", "moins"])
+                && self.before_is(i - 1, &["en"])
+                && lex.root(word, &["er"]).is_some()
+                // `il semble de plus en plus voter à gauche`.
+                && !self.back(i).any(|(_, t)| t.is(MODALS) || t.is(&["semble", "semblent", "vient", "viennent", "à", "pour", "de"])) =>
+            {
                 let fix = format!("{}é", word.strip_suffix("er").unwrap_or(word));
                 self.mark(i, i, "Participe passé attendu", &[&fix]);
             }
@@ -716,7 +796,7 @@ impl Checker<'_> {
     }
 
     /// The tokens before `i` in its sentence, the nearest first.
-    fn back(&self, i: usize) -> impl Iterator<Item = (usize, &super::Token<'_>)> {
+    pub(super) fn back(&self, i: usize) -> impl Iterator<Item = (usize, &super::Token<'_>)> {
         let mut open = true;
         (0..i).rev().map_while(move |k| {
             let next = self.at(k + 1)?;
@@ -762,7 +842,7 @@ impl Checker<'_> {
         }
         if noun
             && !heard(&["nous"])
-            && (OUR_FUTURE.contains(&word) || lex.root(word, &["erons"]).is_some())
+            && (OUR_FUTURE.contains(&word) || lex.root(word, &["erons"]).is_some() && lex.singular(word).is_none())
             && subject.is_some_and(|s| self.at(s).is_some_and(|n| lex.singular(&n.lower).is_some() || n.lower == "gens"))
             && let Some(stem) = word.strip_suffix("ons")
         {
@@ -858,7 +938,7 @@ impl Checker<'_> {
         if let Some(root) = lex.root(word, &["er"]).filter(|_| gender::of(word, lex).is_none() && !lex.0.check(&format!("{word}s")))
             && let Some(noun) = self.before(i)
             && noun.plain()
-            && !noun.is(&["fois", "pouvoir"])
+            && !noun.is(&["fois", "pouvoir", "bouton"])
             && !noun.is(NOT_A_NOUN)
             && !noun.is(ADVERBS)
             && i >= 2
@@ -871,7 +951,9 @@ impl Checker<'_> {
             let Some(gender) = one.and_then(|n| gender::of(n, lex)) else { return };
             // `faire une personne attendre`, `voir les enfants jouer`, `pour les faire manger`.
             let wanted = |t: &super::Token| {
-                PERCEPTION.iter().any(|p| t.lower.starts_with(p)) || t.is(MODALS) || t.is(&["que", "qu", "comment", "où", "quoi", "puis"])
+                PERCEPTION.iter().any(|p| t.lower.starts_with(p))
+                    || t.is(MODALS)
+                    || t.is(&["sens", "sent", "que", "qu", "comment", "où", "quoi", "puis"])
             };
             if self.back(i - 1).take(9).any(|(_, t)| wanted(t)) {
                 return;
@@ -960,7 +1042,9 @@ impl Checker<'_> {
                 || (self.at(p).is_some_and(|t| t.is(&["tu", "il", "elle", "vous", "on"])) && self.before(p).is_some_and(|m| m.is(MODALS)))
                 // `peux-tu m'envoyé`.
                 || self.at(p).is_some_and(|t| t.lower.split_once('-').is_some_and(|(m, _)| MODALS.contains(&m)));
-            if asks && !article {
+            // `le toit est quant à lui orné de tuiles`.
+            let as_for = self.at(p).is_some_and(|t| t.lower == "à") && self.before_is(p, &["quant"]);
+            if asks && !article && !as_for {
                 let fix = format!("{root}er");
                 self.mark(i, i, "Infinitif attendu", &[&fix]);
             }
@@ -1070,6 +1154,8 @@ impl Checker<'_> {
         if (i + 1..=k).any(|n| self.at(n).is_some_and(|t| t.is(NE)))
             || !self.next_is(k, &["pas", "rien", "jamais"])
             || self.next_is(k + 1, &["mal", "que", "qu"])
+            // `on y compte pas moins de dix villages`.
+            || (self.next_is(k + 1, &["moins"]) && self.next_is(k + 2, &["de", "d"]))
             // `il va pas à pas`.
             || (self.next_is(k + 1, &["à"]) && self.next_is(k + 2, &["pas"]))
             // `il a rien d'autre`, but `je suis pas d'accord`.
@@ -1244,7 +1330,7 @@ impl Checker<'_> {
 }
 
 /// Is `word` a past participle in the masculine singular?
-fn participle(word: &str, lex: &Lexicon) -> bool {
+pub(super) fn participle(word: &str, lex: &Lexicon) -> bool {
     lex.root(word, &["é"]).is_some()
         || BARE_PARTICIPLES.contains(&word)
         || matches!(

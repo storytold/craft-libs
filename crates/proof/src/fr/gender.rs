@@ -1,5 +1,5 @@
 //! The gender of common French nouns: lists and endings written for this crate, since the
-//! dictionary has none. A noun of two genders (`tour`, `livre`, `mode`) is left out.
+//! dictionary has none. A noun of two genders (`tour`, `livre`, `mode`, `ministre`) is left out.
 
 use super::context::Lexicon;
 
@@ -36,9 +36,9 @@ texte mot nom prénom numéro chiffre problème système programme projet plan r
 lycée collège musée théâtre cinéma film jeu jouet ballon sport match stade restaurant café thé vin lait jus pain fromage \
 beurre sucre sel poivre riz œuf gâteau chocolat repas déjeuner dîner plat verre couteau bol lit canapé fauteuil mur toit sol \
 plafond jardin arbre bois lac fleuve océan ciel soleil vent nuage orage feu bruit silence corps bras pied doigt nez œil cou \
-dos ventre cœur sang médecin docteur hôpital médicament pantalon chapeau manteau sac bateau avion train bus métro vélo \
+dos ventre cœur sang docteur hôpital médicament pantalon chapeau manteau sac bateau avion train bus métro vélo \
 camion billet voyage hôtel château pont chemin quartier village département magasin marché prix argent euro compte contrat \
-client service salaire patron chef employé président ministre gouvernement parti vote droit devoir choix but espoir rêve \
+client service salaire patron employé président gouvernement parti vote droit devoir choix but espoir rêve \
 amour bonheur malheur plaisir désir besoin effort danger risque secret mensonge sentiment caractère esprit courage talent \
 défaut avantage groupe nombre niveau point angle cercle tableau dessin crayon stylo papier cahier livret journal magazine \
 article titre chapitre paragraphe tiroir balcon ascenseur escalier couloir bouton câble logiciel navigateur serveur réseau \
@@ -49,11 +49,11 @@ conflit congé conseil conte contenu contrôle corbeau costume côté coup courr
 délai départ détail diable dieu discours disque divorce domaine don doute drapeau écart échec éclair effet élan emploi \
 endroit enfer ennemi ennui entretien étage état été événement excès exploit facteur festival feutre fond format \
 four frigo front fruit fusil gant garage gaz genou genre geste goût grain hasard hiver horaire horizon humour impôt incendie \
-incident instant institut instrument intérêt jambon jeudi joueur juge jugement lapin légume lieu lundi luxe maire maïs mardi \
+incident instant institut instrument intérêt jambon jeudi joueur jugement lapin légume lieu lundi luxe maïs mardi \
 mariage membre menu mercredi métal mètre meuble micro miel milieu miroir modèle montant moteur moustique mouton mouvement \
 muscle noyau objet orteil os outil ouvrage panier paquet parapluie parc parcours parent parfum parking pas passé passeport \
 peigne peuple piano piège plancher pneu poids poème poignet policier port porc portefeuille pouce poulet pouvoir principe \
-printemps procès produit professeur profit progrès propos public quai quart radis raisin rapport rayon record refus regard \
+printemps procès produit profit progrès propos public quai quart radis raisin rapport rayon record refus regard \
 regret rendez-vous reste retard retour réveil rideau roman rythme sable salon samedi savon schéma secteur séjour sens signal \
 signe singe slogan soin sommeil sommet son souci souffle souhait soupçon sourire souvenir spectacle squelette style succès \
 sud sujet symbole symptôme tabac tapis tarif taux téléviseur témoin terrain thème tigre timbre tissu trafic traitement trajet \
@@ -67,8 +67,13 @@ const EXCEPTIONS: &[&str] = &[
     "cation",
     "anion",
     "comité",
-    "squelette",
     "quartette",
+    "quintette",
+    "sextette",
+    "septette",
+    "chouette",
+    "musette",
+    "karité",
     "silence",
     "jument",
     "page",
@@ -99,7 +104,7 @@ pub(super) fn of(word: &str, lexicon: &Lexicon) -> Option<Gender> {
     }
     let ends = |list: &[&str]| list.iter().any(|e| word.len() > e.len() + 1 && word.ends_with(e));
     // `limité`, `avance`, `partage`: a participle or a verb form is left alone.
-    if EXCEPTIONS.contains(&word) || !lexicon.0.is_entry(word) || lexicon.root(word, &["é", "e"]).is_some() {
+    if EXCEPTIONS.contains(&word) || word.ends_with("squelette") || !lexicon.0.is_entry(word) || lexicon.root(word, &["é", "e"]).is_some() {
         return None;
     }
     // An adverb (`une vraiment bonne idée`) has no plural.
