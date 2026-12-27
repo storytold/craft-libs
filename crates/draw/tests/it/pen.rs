@@ -1042,6 +1042,17 @@ fn a_curvature_resume_keeps_the_carried_knots_and_replace_updates_the_draft() {
     pen.release(at, Modifiers::NONE);
 }
 
+/// The carried knots stay as they were, but the last, a corner, gets the out handle of the run that starts there
+/// (storytold/photocraft#12699).
+#[track_caller]
+fn assert_carried(draft: &EditSubpath, carried: &EditSubpath) {
+    let last = carried.knots.len() - 1;
+    assert_eq!(draft.knots[..last], carried.knots[..last], "the carried anchors keep their handles and places");
+    let (now, was) = (&draft.knots[last], &carried.knots[last]);
+    assert_eq!((now.anchor, now.in_ctrl, now.smooth), (was.anchor, was.in_ctrl, was.smooth), "the last one keeps its side of the path");
+    assert_ne!(now.out_ctrl, now.anchor, "the new run starts at the corner");
+}
+
 // The carried anchors of a resumed path keep their handles: a double click on one that is not the carried end changes
 // nothing, and a press on one adds an anchor instead of moving it.
 #[trial]
@@ -1062,7 +1073,7 @@ fn carried_anchors_are_neither_toggled_nor_grabbed() {
     pen.click_doc(160.0, 60.0);
     pen.click_doc(160.0, 60.0);
     let draft = pen.draft();
-    assert_eq!(draft.knots[..3], carried.knots[..], "the carried anchors keep their handles and places");
+    assert_carried(&draft, &carried);
     assert!(draft.knots.len() > 3, "a press on a carried anchor adds an anchor");
 }
 
@@ -1579,7 +1590,7 @@ fn a_two_anchor_curvature_path_continued_from_an_existing_path_stays_open() {
     pen.click_doc(60.0, 220.0);
     assert!(pen.filed().is_none());
     assert!(!pen.draft().closed);
-    assert_eq!(&pen.draft().knots[..2], &carried.knots[..]);
+    assert_carried(&pen.draft(), &carried);
 }
 
 // A press on the first anchor of the draft closes it at once, as it did before the segment hit test.
@@ -1612,7 +1623,7 @@ fn a_curvature_press_on_a_segment_of_a_carried_on_draft_appends_as_today() {
     let anchors = anchors_of(&draft);
     assert_eq!(anchors.len(), 4, "one anchor added: {anchors:?}");
     assert!(near(doc(85.0, 150.0), anchors[3], 1e-6), "it went last, after the carried anchors: {anchors:?}");
-    assert_eq!(&draft.knots[..3], carried.knots[..].as_ref(), "the carried anchors keep their places and handles");
+    assert_carried(&draft, &carried);
 }
 
 // A closed draft, a plain press on a short draft, and Shift or Alt+Shift presses still append.
