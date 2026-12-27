@@ -43,6 +43,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   objects in the drawing and gives the step count, rotation, accelerations, color settings and
   path when available. Blends that are read are excluded from the linked group count.
 
+### craft-behavior, craft-draw: a Crop ratio field takes a number with a length unit
+
+- A ratio field of the Crop bar takes text such as `400 px` or `10 cm` and keeps the number as typed. Before, the entry
+  was refused. Relative input with a unit (`+5 px`) applies to the value the edit started from.
+- `NumberCodec::or_parse_from` is `or_parse` for a second reader that also gets that value.
+
 ### craft-plotter: a long HP-GL path is written as several short instructions
 
 - `hpgl::encode`, `hpgl::encode_with` and `hpgl::write::write_hpgl` write a path as `PD` instructions of at most 255
@@ -598,6 +604,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   is longer than 0.000001 and 1/10,000 of the gap length searched for, as they did before outlines that touch got a
   shared anchor. They left out every such gap up to 0.000014 long.
 
+### craft-ui-panels, craft-ui-patterns: a docked flyout can show a button that collapses it to its icon
+
+- `DockConfig::flyout_collapse_button` (off by default) puts a double arrow before the panel menu button of a collapsed
+  dock column's flyout. It points to the column; a press closes the flyout and focuses the icon of the panel it showed.
+
 ### craft-docx: the dates of a chart are worked out with jiff instead of chrono
 
 - `read` turns the serial days of a chart's categories and axes into dates with jiff, because chrono is unmaintained
@@ -857,6 +868,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
   `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
 
+### craft-text: style options without include checks
+
+- `TextStyleOptions::unchecked` shows the rows without include checks: every field shows its value and takes input, and
+  an edit alone includes its attribute (photocraft#29166).
+  Emptying the kerning there sets Metrics, and a missing language is a dash.
+
 ### craft-draw: Tab goes from Width to Height in Create Shape
 
 - In the Create Shape dialogs Tab goes from Width to the next field, and reaches the two unit lists after From Center.
@@ -996,6 +1013,15 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   a conjunct (क्ष), a half form, a reph or a consonant with a nukta. An app that writes new text in such a font can use
   that glyph instead of drawing the letters apart. The app supplies the font's ToUnicode entries and ranges.
 - Moved from PdfCraft's text editing (pdfcraft#2509, pdfcraft#10910).
+
+### craft-ui: a right click on a dock tab behind the shown one keeps the shown panel
+
+- With `DockConfig::tab_context_menu`, a right click on a docked tab that is not the shown one opens that panel's menu,
+  without Minimize, and no longer brings the panel to the front or expands a minimized group. The dock's rows act
+  on the clicked panel. The Menu key, Shift+F10 and a locked workspace keep the menu they had.
+- `DockGroup::behind_menu` gives the rows, and `DockGroupOutput::item_panel` names the panel a picked row acts on.
+- With these rows a dock group's strip shows a tab on a primary press only, as document tabs do, so a middle click there
+  closes a tab without showing it first.
 
 ### craft-ui-patterns: a preset browser can forget the row its keys were on
 
@@ -1359,6 +1385,15 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   still on screen.
 - The arrow keys go on from the shown category, and not from its old place, when entries or `fixed` rows come, go or
   change places.
+
+### craft-ui-patterns: a number row that never holds its dialog back
+
+- `Param::clamp_quietly()` holds a typed number to a plain number row's bounds without the range alert, so the same
+  Enter answers the dialog.
+- `Param::unreadable_as(value)` gives text that is no number, empty text included, a value: the field shows invalid while
+  it is typed, and OK and Enter stay available (`NumberField::unreadable_as`, `NumberCodec::unreadable_as`). Both options
+  are off by default (photocraft#27906).
+- `Codec::misreads` tells a text part to show such a draft invalid. The default never does, so other codecs are unchanged.
 
 ### craft-ui-shell: the screen mode follows the window out of full screen on Wayland
 
@@ -3166,6 +3201,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   length named, for the host to keep: `1 cm` stays 1 cm and the next bare number is in centimetres
   (storytold/photocraft#28400). Only the units of the units menu are reported; a length typed in another one, such as
   feet, converts and leaves the shown unit. The value stays in pixels. Without it the Weight shows pixels as before.
+
+### craft-ui-panels: "Apply to All" for the last unsaved document
+
+- `UnsavedChangesDialog::closes_several(true)` shows the "Apply to All" box also when `remaining` is one, for a command
+  that closes several documents of which only the last asked about is modified. The default keeps the box to several
+  modified documents, and a revert never shows it.
 
 ### craft-behavior, craft-ui-panels, craft-ui-patterns: a drop on the boundary under the canvas adds a row above the bottom row
 
