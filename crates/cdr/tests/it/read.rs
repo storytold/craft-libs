@@ -3349,6 +3349,66 @@ fn json_styled_paragraph_text_has_its_frame() {
     }
 }
 
+type ScriptRun = (String, String, f64, u16);
+
+/// The runs of a paragraph of one style entry whose letters are Latin at 24 points, East Asian at 36
+/// and right-to-left at 48, each in a font of its own, and what the read warned of.
+fn runs_by_script(text: &str, locale: Option<&str>) -> (Vec<ScriptRun>, Vec<Warning>) {
+    let mut t = synth::Tx16Text::plain("", true);
+    let para = &mut t.paras[0];
+    para.base = look16("Latin Face", 24.0, 64);
+    para.base.far_east = "\"font\":\"Asian Face\",\"size\":\"127000\",\"weight\":\"4096\"".into();
+    para.base.rtl = "\"font\":\"Right Face\",\"size\":\"169333\"".into();
+    para.entries[0].locale = locale.map(String::from);
+    para.chars = text.encode_utf16().map(|u| (0, synth::TxChar::Wide(u))).collect();
+    let d = read(&text16_drawing(2200, 4, &t), Limits::default()).unwrap();
+    let [text] = texts(&d)[..] else { panic!("{:?}", d.pages[0].layers[0].objects) };
+    let runs = text.paragraphs[0].runs.iter().map(|r| (r.text.clone(), r.font.as_deref().unwrap().to_string(), r.size.unwrap().round(), r.weight));
+    (runs.collect(), d.warnings)
+}
+
+/// Each letter takes the font its style names for the letter's script (R110).
+#[test]
+fn json_styled_letters_take_the_font_of_their_script() {
+    let run = |text: &str, font: &str, size, weight| (text.to_string(), font.to_string(), size, weight);
+    let (runs, warnings) = runs_by_script("ab \u{633}\u{644} \u{633} c", None);
+    let right = run("\u{633}\u{644} \u{633}", "Right Face", 48.0, 400);
+    assert_eq!(runs, [run("ab ", "Latin Face", 24.0, 400), right, run(" c", "Latin Face", 24.0, 400)]);
+    assert_eq!(warnings, []);
+    // In an East Asian language Latin letters are as large as the East Asian ones.
+    let (runs, warnings) = runs_by_script("a\u{4e2d}\u{6587}", Some("JPN"));
+    assert_eq!(runs, [run("a", "Latin Face", 36.0, 400), run("\u{4e2d}\u{6587}", "Asian Face", 36.0, 700)]);
+    assert_eq!(warnings, []);
+    // In another one the size of East Asian letters is not certain.
+    let (runs, warnings) = runs_by_script("a\u{4e2d}", None);
+    assert_eq!(runs, [run("a", "Latin Face", 24.0, 400), run("\u{4e2d}", "Asian Face", 24.0, 700)]);
+    assert_eq!(warnings, [Warning::UnsupportedObjects]);
+    // Fonts for scripts the text does not hold say nothing.
+    assert_eq!(runs_by_script("ab", None), (vec![run("ab", "Latin Face", 24.0, 400)], vec![]));
+}
+
+/// An entry without a locale uses the paragraph's locale. An invalid entry uses entry 0's face
+/// for the character's script and gives a damage warning.
+#[test]
+fn json_styled_entries_share_the_locale_of_their_paragraph() {
+    let mut t = synth::Tx16Text::plain("a", true);
+    let para = &mut t.paras[0];
+    para.base = look16("Face", 24.0, 64);
+    para.base.far_east = "\"size\":\"127000\"".into();
+    para.base.rtl = "\"font\":\"Right Face\"".into();
+    para.entries[0].locale = Some("KOR".into());
+    para.entries.push(synth::Tx16Look { italic: Some(true), ..synth::Tx16Look::default() });
+    para.entries.push(synth::Tx16Look { locale: Some("ENU".into()), ..synth::Tx16Look::default() });
+    para.chars = [0, 1, 2].map(|entry| (entry, synth::TxChar::Byte(b'a'))).to_vec();
+    let d = read(&text16_drawing(2200, 4, &t), Limits::default()).unwrap();
+    let sizes: Vec<f64> = texts(&d)[0].paragraphs[0].runs.iter().map(|r| r.size.unwrap().round()).collect();
+    assert_eq!((sizes, d.warnings), (vec![36.0, 36.0, 24.0], vec![]));
+    t.paras[0].chars = vec![(9, synth::TxChar::Wide(0x05d0))];
+    let d = read(&text16_drawing(2200, 4, &t), Limits::default()).unwrap();
+    assert_eq!(texts(&d)[0].paragraphs[0].runs[0].font.as_deref(), Some("Right Face"));
+    assert_eq!(d.warnings, [Warning::Damaged]);
+}
+
 /// What a style asks for and is not read is told, not dropped: an underline, a shift, another
 /// spacing, a palette color, an unknown color model, a tab, and an unread fill.
 #[test]

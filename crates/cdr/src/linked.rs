@@ -1,10 +1,15 @@
 //! Placing the objects of linked groups: contours, brush strokes and the like (R95).
 
 use crate::Warning;
+use crate::geometry::turns;
 use crate::limits::Budget;
 use crate::model::{Geometry, Guideline, Matrix, Object, Path, Pt, Segment, Text, TextPath};
 use crate::riff::push;
 use crate::tiles::{cubic, path_box, path_reach, reach, subpath_box};
+
+/// How often the stretch of a curve that crosses a line is halved to find the crossing, to one part
+/// in four billion of the curve.
+const HALVINGS: usize = 32;
 
 /// A linked group.
 pub(crate) struct Linked {
@@ -194,7 +199,7 @@ fn boxes(objects: &[Object], then: &[Matrix; 4], budget: &mut Budget) -> Result<
                         }
                         any = true;
                     } else {
-                        for p in cropped_points(clip, w, h) {
+                        for p in cropped_points(clip, w, h, &matrices) {
                             for (b, m) in out.iter_mut().zip(&matrices) {
                                 b.add(m.apply(p));
                             }
@@ -235,25 +240,20 @@ fn overlaps_pixels([x0, y0, x1, y1]: [f64; 4], w: f64, h: f64) -> bool {
     x0.max(0.0) < x1.min(w) && y0.max(0.0) < y1.min(h)
 }
 
-/// Flattens subpaths whose boxes share area with the pixel rectangle and clips them to it. Each
-/// cubic contributes 16 lines.
-fn cropped_points(path: &Path, w: f64, h: f64) -> impl Iterator<Item = Pt> + '_ {
+/// Points whose boxes, as each of `placed` places them, are those of the part of `path` in the pixel
+/// rectangle. Subpaths whose boxes share no area with it are passed over. A cubic becomes the lines
+/// between the points [`cuts`] gives.
+fn cropped_points<'a>(path: &'a Path, w: f64, h: f64, placed: &'a [Matrix; 4]) -> impl Iterator<Item = Pt> + 'a {
     path.subpaths.iter().filter(move |sub| subpath_box(sub).is_some_and(|b| overlaps_pixels(b, w, h))).flat_map(move |sub| {
         let mut from = sub.start;
         let ends = sub.segments.iter().flat_map(move |&seg| {
             let at = from;
-            let (to, steps) = match seg {
-                Segment::Line(to) => (to, 1),
-                Segment::Cubic(_, _, to) => (to, 16),
+            let (inner, to) = match seg {
+                Segment::Line(to) => (Vec::new(), to),
+                Segment::Cubic(a, b, to) => (cuts([at, a, b, to], w, h, placed), to),
             };
             from = to;
-            (1..=steps).map(move |step| match seg {
-                Segment::Line(to) => to,
-                Segment::Cubic(a, b, to) => {
-                    let t = f64::from(step) / f64::from(steps);
-                    Pt { x: cubic(at.x, a.x, b.x, to.x, t), y: cubic(at.y, a.y, b.y, to.y, t) }
-                }
-            })
+            inner.into_iter().chain(std::iter::once(to))
         });
         let points = std::iter::once(sub.start).chain(ends);
         let points = clip_side(points, |p| p.x);
@@ -263,18 +263,63 @@ fn cropped_points(path: &Path, w: f64, h: f64) -> impl Iterator<Item = Pt> + '_ 
     })
 }
 
-/// Clips a closed polygon to the side where `distance` is nonnegative.
+/// The points between its ends where a cubic crosses the lines through the sides of the pixel
+/// rectangle, and where it turns back along the axes that each of `placed` places it on, in order.
+/// Between two of them it stays on one side of each line, as the line from one to the other does.
+fn cuts(points: [Pt; 4], w: f64, h: f64, placed: &[Matrix; 4]) -> Vec<Pt> {
+    let [p0, p1, p2, p3] = points;
+    let at = |t| Pt { x: cubic(p0.x, p1.x, p2.x, p3.x, t), y: cubic(p0.y, p1.y, p2.y, p3.y, t) };
+    let mut out = Vec::new();
+    // A crossing lies on its line exactly, so that rounding puts it on neither side.
+    for side in [0.0, w] {
+        out.extend(crossings(points.map(|p| p.x - side)).into_iter().map(|t| (t, Pt { x: side, ..at(t) })));
+    }
+    for side in [0.0, h] {
+        out.extend(crossings(points.map(|p| p.y - side)).into_iter().map(|t| (t, Pt { y: side, ..at(t) })));
+    }
+    // Keep turns along the bitmap axes even when every placement is rotated.
+    for m in std::iter::once(&Matrix::IDENTITY).chain(placed) {
+        let [a, b, c, d, ..] = m.0;
+        let [across, up] = [points.map(|p| a * p.x + c * p.y), points.map(|p| b * p.x + d * p.y)].map(turns);
+        out.extend(across.into_iter().chain(up).filter(|&t| t > 0.0 && t < 1.0).map(|t| (t, at(t))));
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out.into_iter().map(|(_, p)| p).collect()
+}
+
+/// Where the cubic with these coordinates changes its sign between its ends.
+fn crossings(points: [f64; 4]) -> Vec<f64> {
+    let mut out = Vec::new();
+    let [p0, p1, p2, p3] = points;
+    let below = |t| cubic(p0, p1, p2, p3, t) < 0.0;
+    // Between two turns the coordinate only rises or only falls, and crosses 0 once at most.
+    let [a, b] = turns(points).map(|t| if t > 0.0 && t < 1.0 { t } else { 0.0 });
+    for (mut from, mut to) in [(0.0, a.min(b)), (a.min(b), a.max(b)), (a.max(b), 1.0)] {
+        let side = below(from);
+        if side == below(to) {
+            continue;
+        }
+        for _ in 0..HALVINGS {
+            let middle = (from + to) / 2.0;
+            if below(middle) == side { from = middle } else { to = middle }
+        }
+        out.push(to);
+    }
+    out
+}
+
+/// Keeps points inside the side and adds boundary points where an edge enters or leaves it.
 fn clip_side(mut points: impl Iterator<Item = Pt>, distance: impl Fn(Pt) -> f64) -> impl Iterator<Item = Pt> {
     let first = points.next();
     let mut last = first;
     points.chain(first).flat_map(move |to| {
         let from = last.replace(to).unwrap_or(to);
         let (a, b) = (distance(from), distance(to));
-        let cross = ((a >= 0.0) != (b >= 0.0)).then(|| {
+        let cross = ((a > 0.0) != (b > 0.0)).then(|| {
             let t = a / (a - b);
             Pt { x: (1.0 - t) * from.x + t * to.x, y: (1.0 - t) * from.y + t * to.y }
         });
-        cross.into_iter().chain((b >= 0.0).then_some(to))
+        cross.into_iter().chain((b > 0.0).then_some(to))
     })
 }
 
@@ -362,8 +407,86 @@ mod tests {
             closed: true,
         };
         let path = Path { subpaths: vec![rect(-1.0, 0.0), rect(2.0, 4.0)] };
-        let points: Vec<_> = cropped_points(&path, 3.0, 3.0).collect();
+        let points: Vec<_> = cropped_points(&path, 3.0, 3.0, &[Matrix::IDENTITY; 4]).collect();
         assert!(!points.is_empty() && points.iter().all(|p| (2.0..=3.0).contains(&p.x)), "{points:?}");
+    }
+
+    #[test]
+    fn an_outside_cubic_touch_does_not_extend_the_visible_crop() {
+        let pt = |x, y| Pt { x, y };
+        let path = Path {
+            subpaths: vec![SubPath {
+                start: pt(1.0, 0.0),
+                segments: vec![
+                    Segment::Line(pt(1.0, 2.0)),
+                    Segment::Line(pt(3.0, 2.0)),
+                    Segment::Line(pt(3.0, -3.0)),
+                    Segment::Line(pt(5.0, -3.0)),
+                    Segment::Cubic(pt(6.0, 1.0), pt(8.0, 1.0), pt(9.0, -3.0)),
+                    Segment::Line(pt(1.0, -4.0)),
+                ],
+                closed: true,
+            }],
+        };
+        let points: Vec<_> = cropped_points(&path, 10.0, 10.0, &[Matrix::IDENTITY; 4]).collect();
+        assert!(points.contains(&pt(1.0, 0.0)), "{points:?}");
+        assert!(points.iter().all(|p| p.x <= 3.0), "{points:?}");
+    }
+
+    #[test]
+    fn a_crop_along_the_pixel_rectangle_keeps_all_four_corners() {
+        let corners = [Pt { x: 0.0, y: 0.0 }, Pt { x: 10.0, y: 0.0 }, Pt { x: 10.0, y: 10.0 }, Pt { x: 0.0, y: 10.0 }];
+        let [start, rest @ ..] = corners;
+        let path = Path { subpaths: vec![SubPath { start, segments: rest.into_iter().map(Segment::Line).collect(), closed: true }] };
+        let points: Vec<_> = cropped_points(&path, 10.0, 10.0, &[Matrix::IDENTITY; 4]).collect();
+        assert!(corners.iter().all(|p| points.contains(p)), "{points:?}");
+    }
+
+    /// The box, as `m` places it, of what a cubic crop from `start` leaves of a `size` by `size`
+    /// bitmap.
+    fn crop_box(start: (f64, f64), cubic: [(f64, f64); 3], size: f64, m: Matrix) -> Bounds {
+        let [start, a, b, to] = [start, cubic[0], cubic[1], cubic[2]].map(|(x, y)| Pt { x, y });
+        let path = Path { subpaths: vec![SubPath { start, segments: vec![Segment::Cubic(a, b, to)], closed: true }] };
+        let mut out = Bounds::NOTHING;
+        cropped_points(&path, size, size, &[m; 4]).for_each(|p| out.add(m.apply(p)));
+        out
+    }
+
+    /// The arch y = 0.002 - 4 (t - 0.47)², over x = 100 t, lies above 0 for less than a twentieth of
+    /// the curve, away from its middle.
+    #[test]
+    fn a_crop_that_shows_a_sliver_of_the_bitmap_is_measured() {
+        let (a, b, c) = (-4.0, 3.76, 0.002 - 4.0 * 0.47 * 0.47);
+        let third = 100.0 / 3.0;
+        let arch = [(third, c + b / 3.0), (2.0 * third, c + (2.0 * b + a) / 3.0), (100.0, a + b + c)];
+        let got = crop_box((0.0, c), arch, 200.0, Matrix::IDENTITY);
+        let half = 100.0 * (0.002f64 / 4.0).sqrt();
+        let want = Bounds { left: 47.0 - half, bottom: 0.0, right: 47.0 + half, top: 0.002 };
+        assert!(got.apart(&want) < 1e-6, "{got:?} is not {want:?}");
+        // Turned, the sliver turns back on neither axis of the page: it reaches from where the arch
+        // comes into the bitmap to where it leaves.
+        let k = std::f64::consts::FRAC_1_SQRT_2;
+        let got = crop_box((0.0, c), arch, 200.0, Matrix([k, k, -k, k, 0.0, 0.0]));
+        let (from, to) = (k * (47.0 - half), k * (47.0 + half));
+        let want = Bounds { left: from, bottom: from, right: to, top: to };
+        assert!(got.apart(&want) < 1e-6, "{got:?} is not {want:?}");
+    }
+
+    /// Turned, the crop reaches farthest where the curve turns back along the page's axes.
+    #[test]
+    fn a_turned_crop_is_measured_to_where_it_turns_back_on_the_page() {
+        let k = std::f64::consts::FRAC_1_SQRT_2;
+        let turned = Matrix([k, k, -k, k, 0.0, 0.0]);
+        let got = crop_box((-10.0, 0.0), [(-10.0, 80.0), (90.0, 80.0), (90.0, 0.0)], 200.0, turned);
+        let even: Vec<Pt> = (0..=100_000)
+            .map(|step| f64::from(step) / 100_000.0)
+            .map(|t| Pt { x: cubic(-10.0, -10.0, 90.0, 90.0, t), y: cubic(0.0, 80.0, 80.0, 0.0, t) })
+            .filter(|p| p.x >= 0.0)
+            .map(|p| turned.apply(p))
+            .collect();
+        let far = |of: fn(&Pt) -> f64| even.iter().map(of).fold(f64::NEG_INFINITY, f64::max);
+        assert!((got.left + far(|p| -p.x)).abs() < 1e-6, "{got:?}");
+        assert!((got.top - far(|p| p.y)).abs() < 1e-6, "{got:?}");
     }
 
     fn shape(geometry: Geometry, matrix: Matrix) -> Object {

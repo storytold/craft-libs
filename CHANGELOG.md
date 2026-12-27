@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-cdr: fonts by script, gradient midpoints and bitmap crops
+
+- In text of version 16 and later, Hebrew and Arabic letters take the font and size that the style names for
+  right-to-left text, and Chinese, Japanese and Korean ones the font it names for East Asian text. They took the Latin
+  font and size, without a warning. In a Chinese, Japanese or Korean language Latin letters take the East Asian size too.
+- A fountain fill gives `Warning::UnsupportedFills` when a stop holds a midpoint other than `FountainFill::midpoint`, 50
+  and 0, or when its stops hold different ones. They were left out without a warning.
+- `FountainFill::angle` of a radial fill is that of its placement record when the two differ by more than 0.001 degrees,
+  half turns aside.
+- A linked group that holds a bitmap with a curved crop is placed by where the curve crosses the bitmap's sides and turns
+  back. Narrow parts of the crop between 16 even samples were missed.
+- The outline around a whole bitmap, which crops nothing, no longer takes points from `Limits::coordinates`.
+
 ### craft-cdr: opt-in reading of drop shadows
 
 - `read_with_effects` returns the drawing, its blend chains and its live drop shadows from version 13: the object that

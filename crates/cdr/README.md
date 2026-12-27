@@ -68,10 +68,18 @@ with a palette or a tint are not read and give the unsupported-objects warning. 
 that is not read shows black with the unknown-colors warning. Text in more than one frame
 or with a nonzero value after its paragraphs is left out and counted. A size that is not above 0 is
 passed over. The reader returns percentage line spacing as a fraction (1.0 is 100 %). The
-application applies it to the line height of the run's font. The fonts named for East Asian and
-right-to-left text are not read.
+application applies it to the line height of the run's font.
 
-The midpoint of a fountain fill is given and not applied to its stops. Conical and square fountain
+In that text, Hebrew and Arabic letters take the font, size, weight and italic that the style names
+for right-to-left text, and Chinese, Japanese and Korean ones the font, weight and italic it names for
+East Asian text. In a Chinese, Japanese or Korean language Latin and East Asian letters take the East
+Asian size, in any other the Latin one. An East Asian letter gives the unsupported-objects warning
+when the two sizes differ and the language is another one. Versions 7 to 15 name such fonts too, which
+are not read.
+
+The midpoint of a fountain fill is given and not applied to its stops. When a stop
+holds a midpoint other than the fill's, 50 and 0, or the stops hold different ones, those are left out
+with the unsupported-fills warning. Conical and square fountain
 fills, fills that sweep the hue, radial fills whose axes are not square to each other, and fountain
 fills on text and bitmaps are left out with the unsupported-fills warning. Graded transparency of
 other kinds and versions, and on text and bitmaps, is not applied, with the lenses warning, apart from
