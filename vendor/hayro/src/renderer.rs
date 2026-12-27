@@ -254,17 +254,18 @@ impl RasterSource {
 /// Craft patch (skipped images): the size `Renderer::draw_image` resamples `image` to when it draws
 /// it with `transform`, whose [`image_scales`] are `scales`, and the snapped size and transform if
 /// it lands on whole device pixels. `None` if the image is skipped, because neither that size nor
-/// the source's, which is kept when the image can't be resampled, fits a pixmap. Allocates
-/// nothing, so callers can ask before they allocate the image.
+/// the source's, which is kept when the image can't be resampled, fits a pixmap. The last value is
+/// whether the source's size is kept for that reason. Allocates nothing, so callers can ask before
+/// they allocate the image.
 fn raster_plan(
     image: &RasterSource,
     transform: &Affine,
     scales: (f32, f32),
-) -> Option<((u32, u32), Option<(u32, u32, Affine)>)> {
+) -> Option<((u32, u32), Option<(u32, u32, Affine)>, bool)> {
     let source = image.size;
     let (x_scale, y_scale) = scales;
     let area = image.shrinks_by_area(scales);
-    let planned = image_resampling_size(
+    let shrunk = image_resampling_size(
         source.0,
         source.1,
         image.channels,
@@ -273,11 +274,8 @@ fn raster_plan(
         y_scale,
         MAX_IMAGE_PIXELS,
         image.interpolate,
-    )
-    .unwrap_or_else(|| {
-        log::warn!("Image resampling exceeded its buffer limit; retaining the original resolution");
-        source
-    });
+    );
+    let planned = shrunk.unwrap_or(source);
     // PdfCraft patch: an image that is shrunk (filtered or area-averaged), with its axes along
     // the device's (upright, mirrored or a quarter turn), lands on whole device pixels. It is
     // shrunk once to exactly its snapped device rectangle and drawn 1:1 from the snapped
@@ -304,7 +302,7 @@ fn raster_plan(
     let raster = if resampled.is_some() { size } else { source };
     let frame = if image.in_type3_glyph { 2 * GLYPH_IMAGE_FRAME } else { 0 };
     image_byte_len(raster.0.checked_add(frame)?, raster.1.checked_add(frame)?, 4, MAX_IMAGE_PIXELS)?;
-    Some((size, snapped))
+    Some((size, snapped, shrunk.is_none()))
 }
 
 /// Craft patch (skipped images): whether `transform` collapses an image to a line or a point. The
@@ -1767,11 +1765,15 @@ impl Renderer {
         };
         let has_alpha = alpha_data.is_some();
         let mut may_have_transparency = has_alpha;
-        let Some(((new_width, new_height), snapped)) = raster_plan(&raster_source, &cur_transform, (x_scale, y_scale))
+        let Some(((new_width, new_height), snapped, kept)) =
+            raster_plan(&raster_source, &cur_transform, (x_scale, y_scale))
         else {
             self.skip_image("Image does not fit the backend at the size it is drawn");
             return None;
         };
+        if kept {
+            log::warn!("Image resampling exceeded its buffer limit; retaining the original resolution");
+        }
         // PdfCraft patch (#624): High is bicubic and would blend the nearest pre-resize of an image
         // that did not request interpolation, so only interpolated glyph images are promoted.
         if requested_resize && self.in_type3_glyph && interpolate {
@@ -3959,7 +3961,7 @@ mod skipped_image_tests {
     fn the_raster_plan_counts_alpha_snapping_and_the_glyph_frame() {
         let size = |image: RasterSource, x: f64, y: f64| {
             let transform = Affine::scale_non_uniform(x, y);
-            raster_plan(&image, &transform, image_scales(&transform)?).map(|(size, _)| size)
+            raster_plan(&image, &transform, image_scales(&transform)?).map(|(size, ..)| size)
         };
         let smooth = RasterSource {
             size: (1 << 16, 1 << 12),
