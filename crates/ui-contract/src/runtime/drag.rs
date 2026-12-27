@@ -747,9 +747,9 @@ pub fn amend<P: Clone + Send + Sync + 'static>(ctx: &Context, change: impl FnOnc
 
 /// Shows `icons` in a row on a chip at the lower left of the pointer for the rest of the running drag, or nothing for an
 /// empty list. An app tells there what a drop would take of the payload where held keys change that during the drag: a
-/// clip's picture and its sound, or one of them alone. The preview keeps its place at the lower right. The icons stay
-/// until the next call or the end of the drag; with no drag running nothing happens. Like the preview, they paint only
-/// where the window reports a pointer.
+/// clip's picture and its sound, or one of them alone. The preview keeps its place; where the two meet, the icons paint
+/// over it. The icons stay until the next call or the end of the drag; with no drag running nothing happens. They paint
+/// only where the window reports a pointer.
 pub fn set_pointer_icons(ctx: &Context, icons: Vec<IconId>) {
     let changed = board(ctx, |board| {
         let Some(session) = board.session.as_mut().filter(|session| session.pointer_icons != icons) else { return false };
