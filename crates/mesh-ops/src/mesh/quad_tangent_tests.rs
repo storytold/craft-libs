@@ -318,6 +318,19 @@ fn joined_faces(m: &Mesh) -> Option<Vec<usize>> {
 }
 
 #[test]
+fn quads_checked_on_all_threads_join_like_those_checked_on_one() {
+    for (subdivisions, parallel) in [(16, false), (128, true)] {
+        let mut m = crate::primitives::plane(2.0, subdivisions);
+        // The second quad has no marks, so it stays two triangles.
+        m.diagonals[2..4].fill(0);
+        let count = m.indices.len() / 3;
+        assert_eq!(count >= PARALLEL_FACES, parallel);
+        let expected: Vec<usize> = [QUAD, 2, 3].into_iter().chain((4..count).step_by(2).map(|first| first | QUAD)).collect();
+        assert_eq!(joined_faces(&m), Some(expected), "{subdivisions} subdivisions");
+    }
+}
+
+#[test]
 fn a_quad_stays_triangles_where_its_other_diagonal_has_unsafe_uvs() {
     let mut m = quad();
     assert_eq!(joined_faces(&m), None, "no marks");

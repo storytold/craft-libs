@@ -380,6 +380,9 @@ pub const MAX_MIKKTSPACE_VALENCE: usize = 2_048;
 /// a sphere with 2,048 segments take about 3.8e7.
 pub const MAX_MIKKTSPACE_WELD_WORK: u64 = 1 << 27;
 
+/// The UV gradients and quads of fewer faces than this are checked on the calling thread.
+const PARALLEL_FACES: usize = 1 << 14;
+
 impl Mesh {
     /// The number of UV layouts: `uvs`, unless it is empty, and every additional one.
     pub fn uv_set_count(&self) -> usize {
@@ -1262,7 +1265,7 @@ impl Mesh {
         if let Some(cost) = affordable {
             g.join_quads(cost, source_triangles);
         }
-        if affordable.is_none() || !mikktspace::generate_tangents(&mut g) {
+        if affordable.is_none() || !mikktspace::generate_tangents(&mut MikkFaces::new(&mut g)) {
             fill_simple_tangents(&self.positions, &normals, &uvs, &self.indices, g.corners);
             g.fill_collapsed_corners();
         } else {
@@ -2631,8 +2634,6 @@ impl Mikk<'_> {
     /// The triangles, among those MikkTSpace would get, whose UV gradients its f32 arithmetic
     /// does not keep, ascending.
     fn unsafe_faces(&self) -> Vec<usize> {
-        /// Fewer triangles than this are checked on the calling thread.
-        const PARALLEL_FACES: usize = 1 << 14;
         let (positions, uvs, indices, faces) = (self.positions, self.uvs, self.indices, self.faces.as_deref());
         let original = |face: usize| faces.map_or(face, |faces| faces.get(face).copied().unwrap_or(0));
         let is_unsafe = |&face: &usize| !mikk_uvs_safe(positions, uvs, &indices[face * 3..face * 3 + 3]);
@@ -2664,15 +2665,20 @@ impl Mikk<'_> {
             return None;
         }
         let count = self.face_count();
+        // Whether the triangle that is face `face` and the next face are the halves of a quad.
+        let starts_quad = |face: usize| {
+            let first = self.original_face(face);
+            face + 1 < count
+                && self.original_face(face + 1) == first + 1
+                && source_triangles.is_none_or(|source| source[first + 1] == source[first] + 1)
+                && self.is_split_quad(first)
+        };
+        let checked: Option<Vec<bool>> = (count >= PARALLEL_FACES).then(|| (0..count).into_par_iter().map(starts_quad).collect());
         let mut joined: Option<Vec<usize>> = None;
         let mut face = 0;
         while face < count {
             let first = self.original_face(face);
-            if face + 1 < count
-                && self.original_face(face + 1) == first + 1
-                && source_triangles.is_none_or(|source| source[first + 1] == source[first] + 1)
-                && self.is_split_quad(first)
-            {
+            if checked.as_ref().map_or_else(|| starts_quad(face), |checked| checked[face]) {
                 joined.get_or_insert_with(|| (0..face).map(|face| self.original_face(face)).collect()).push(first | QUAD);
                 face += 2;
             } else {
@@ -2879,30 +2885,54 @@ impl Mikk<'_> {
     }
 }
 
-impl mikktspace::Geometry for Mikk<'_> {
+/// The faces of a [`Mikk`] with the vertices of each one looked up once: MikkTSpace reads every
+/// corner many times.
+struct MikkFaces<'m, 'a> {
+    mikk: &'m mut Mikk<'a>,
+    /// The vertices of each face, four per face. The fourth is not used for a triangle.
+    vertices: Vec<[u32; 4]>,
+}
+
+impl<'m, 'a> MikkFaces<'m, 'a> {
+    fn new(mikk: &'m mut Mikk<'a>) -> Self {
+        let vertices = (0..mikk.face_count())
+            .map(|face| {
+                let count = if mikk.is_quad(face) { 4 } else { 3 };
+                std::array::from_fn(|vert| if vert < count { mikk.vi(face, vert) as u32 } else { 0 })
+            })
+            .collect();
+        MikkFaces { mikk, vertices }
+    }
+
+    fn vertex(&self, face: usize, vert: usize) -> usize {
+        self.vertices.get(face).and_then(|vertices| vertices.get(vert)).copied().unwrap_or(0) as usize
+    }
+}
+
+impl mikktspace::Geometry for MikkFaces<'_, '_> {
     fn num_faces(&self) -> usize {
-        self.face_count()
+        self.vertices.len()
     }
     fn num_vertices_of_face(&self, face: usize) -> usize {
-        if self.is_quad(face) { 4 } else { 3 }
+        if self.mikk.is_quad(face) { 4 } else { 3 }
     }
     fn position(&self, face: usize, vert: usize) -> [f32; 3] {
-        (self.positions.get(self.vi(face, vert)).copied().unwrap_or_default()).to_array()
+        self.mikk.positions.get(self.vertex(face, vert)).copied().unwrap_or_default().to_array()
     }
     fn normal(&self, face: usize, vert: usize) -> [f32; 3] {
-        self.normals.get(self.vi(face, vert)).copied().unwrap_or(Vec3::Y).to_array()
+        self.mikk.normals.get(self.vertex(face, vert)).copied().unwrap_or(Vec3::Y).to_array()
     }
     fn tex_coord(&self, face: usize, vert: usize) -> [f32; 2] {
-        let uv = self.uvs.get(self.vi(face, vert)).copied().unwrap_or_default();
-        [uv.x, uv.y]
+        self.mikk.uvs.get(self.vertex(face, vert)).copied().unwrap_or_default().to_array()
     }
     fn set_tangent_encoded(&mut self, tangent: [f32; 4], face: usize, vert: usize) {
         // One tangent per corner: corners of a vertex can get different frames. Both triangles of
         // a quad have its first and third corner.
-        let first = self.original_face(face);
-        let slots = if self.is_quad(face) { self.quad_slots(first).map_or([0; 2], |slots| slots[vert]) } else { [first * 3 + vert; 2] };
+        let mikk = &mut *self.mikk;
+        let first = mikk.original_face(face);
+        let slots = if mikk.is_quad(face) { mikk.quad_slots(first).map_or([0; 2], |slots| slots[vert]) } else { [first * 3 + vert; 2] };
         for slot in slots {
-            if let Some(t) = self.corners.get_mut(slot) {
+            if let Some(t) = mikk.corners.get_mut(slot) {
                 *t = Vec4::from_array(tangent);
             }
         }
