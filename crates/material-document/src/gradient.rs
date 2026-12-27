@@ -35,8 +35,9 @@ impl Gradient {
         k.last().map_or([t, t, t, 1.0], |l| l.color)
     }
 
-    /// Keys sorted by position (call after editing)
+    /// Keys sorted by position (call after editing). Keys at the same position keep their order.
     pub fn sort(&mut self) {
-        self.keys.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+        // Adding 0.0 turns -0.0 into 0.0, which `total_cmp` puts after it
+        self.keys.sort_by(|a, b| (a.pos + 0.0).total_cmp(&(b.pos + 0.0)));
     }
 }
