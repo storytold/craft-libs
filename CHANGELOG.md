@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-plotter: a long HP-GL path is written as several short instructions
+
+- `hpgl::encode`, `hpgl::encode_with` and `hpgl::write::write_hpgl` write a path as `PD` instructions of at most 255
+  bytes. A path was one instruction of any length. Plotter software that reads an instruction into a buffer of fixed size
+  dropped the rest of a long one, so the drawing lost part of the path and got a stray line to a coordinate cut short. The
+  output of a path that fits one instruction is unchanged.
+
 ### craft-font-catalog: a font whose read failed is read again by the next scan
 
 - A font file that opens but that the system then fails to read, as a network drive can for a moment, is read again by
