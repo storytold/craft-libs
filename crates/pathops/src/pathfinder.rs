@@ -99,7 +99,12 @@ impl Region {
 
 /// The arrangement of `shapes`, its faces refit to `precision` and its slivers thinner than it dropped.
 fn arrangement(shapes: &[Shape], precision: f64) -> Option<Arrangement> {
-    arrangement_of(shapes.iter().map(|s| (fill_bezpath(&s.path), s.rule)).collect(), precision)
+    arrangement_of(outlines(shapes), precision)
+}
+
+/// The closed outlines of `shapes`, each with its fill rule.
+fn outlines(shapes: &[Shape]) -> Vec<(BezPath, FillRule)> {
+    shapes.iter().map(|s| (fill_bezpath(&s.path), s.rule)).collect()
 }
 
 /// [`arrangement`] of closed outlines.
@@ -107,6 +112,15 @@ fn arrangement_of(outlines: Vec<(BezPath, FillRule)>, precision: f64) -> Option<
     let mut arr = Arrangement::new(outlines).ok()?;
     arr.refit_to(precision);
     Some(arr)
+}
+
+/// [`arrangement_of`], or [`TooManyPieces`](crate::TooManyPieces) when the sweep cuts the outlines
+/// into more than `max_edges` pieces, found before anything is built from them.
+fn arrangement_within(outlines: Vec<(BezPath, FillRule)>, precision: f64, max_edges: usize) -> Result<Option<Arrangement>, crate::TooManyPieces> {
+    let Ok(within) = Arrangement::new_within(outlines, max_edges) else { return Ok(None) };
+    let mut arr = within.ok_or(crate::TooManyPieces)?;
+    arr.refit_to(precision);
+    Ok(Some(arr))
 }
 
 /// The one item of `it`, if it has exactly one.
@@ -606,21 +620,15 @@ pub fn regions_with(shapes: &[Shape], precision: f64) -> Vec<Region> {
 /// [`regions_with`], or `None` when the sweep cuts the shapes into more than `max_edges` pieces
 /// (the faces are then not built).
 pub(crate) fn regions_capped(shapes: &[Shape], precision: f64, max_edges: usize) -> Option<Vec<Region>> {
-    let Some(a) = arrangement(shapes, precision) else { return Some(Vec::new()) };
-    if a.top.segment_indices().nth(max_edges).is_some() {
-        return None;
-    }
-    Some(regions_of(&a))
+    let a = arrangement_within(outlines(shapes), precision, max_edges).ok()?;
+    Some(a.map(|a| regions_of(&a)).unwrap_or_default())
 }
 
 /// [`regions_capped`], or `None` as well when an outline runs through one of the areas
 /// ([`own_edges_inside`]): the areas are then not all bounded by edges.
 pub(crate) fn undivided_regions(shapes: &[Shape], precision: f64, max_edges: usize) -> Option<Vec<Region>> {
-    let Some(a) = arrangement(shapes, precision) else { return Some(Vec::new()) };
-    if a.top.segment_indices().nth(max_edges).is_some() || own_edges_inside(&a) {
-        return None;
-    }
-    Some(regions_of(&a))
+    let Some(a) = arrangement_within(outlines(shapes), precision, max_edges).ok()? else { return Some(Vec::new()) };
+    if own_edges_inside(&a) { None } else { Some(regions_of(&a)) }
 }
 
 /// Does an edge of `arr` have the same shapes filling both its sides and a different winding of a

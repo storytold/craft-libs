@@ -741,7 +741,8 @@ pub enum Warning {
     /// another language than theirs, read in the size of the Latin ones (R110). A frame's columns
     /// and vertical alignment there are not read, and its text is one column from the top (R118).
     /// The case (all capitals, small capitals) and paragraph spacing in versions
-    /// 7 to 15 are not read, and give no warning.
+    /// 7 to 15 are not read, and give no warning. Paragraph text of those versions in several
+    /// columns reads as one column (R81).
     /// [`Drawing::left_out`] counts the objects left out by kind, including text from version 16
     /// on in more than one frame or with a nonzero value after its paragraphs.
     UnsupportedObjects,
