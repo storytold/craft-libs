@@ -232,6 +232,23 @@ fn the_filmstrip_button_hides_the_strip_gives_the_preview_its_room_and_is_rememb
     assert!(fixture.by_label("b.CR3").is_none(), "still hidden at the next opening");
 }
 
+/// With every photo filtered out no tile shows the selection, though the strip or Grid View is on: the bar says how many
+/// photos are selected, since an edit still reaches each of them.
+#[trial]
+fn the_bar_counts_the_selection_when_the_filter_leaves_no_tile() {
+    for grid in [false, true] {
+        let (host, mut fixture) = opened();
+        set(&host, &mut fixture, "browse", json!({"grid": grid}));
+        set(&host, &mut fixture, "selectAll", json!(true));
+        assert!(fixture.by_label("3 of 3 selected").is_none(), "the tiles show the selection themselves (grid: {grid})");
+        set(&host, &mut fixture, "browse", json!({"filter": {"stars": 5}}));
+        assert_eq!(order(&host), json!([]));
+        assert!(fixture.by_label("3 of 3 selected").is_some(), "no tile is left to show it (grid: {grid})");
+        set(&host, &mut fixture, "browse", json!({"filter": {"stars": 3}}));
+        assert!(fixture.by_label("3 of 3 selected").is_none(), "a tile shows again (grid: {grid})");
+    }
+}
+
 #[trial]
 fn the_photo_menu_hides_the_filmstrip_and_the_bar_then_counts_a_selection_no_tile_shows() {
     let (host, mut fixture) = opened();

@@ -1625,7 +1625,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                 .then(|| if vertical { (StripOrientation::Vertical, width.min(room)) } else { (StripOrientation::Horizontal, 0.0) }),
                         );
                         reveal.set(due_reveal(pending(drawn.get()), strip_shows, &order));
-                        let tiles_show = grid_on || strip_shows;
+                        let tiles_show = (grid_on || strip_shows) && !order.is_empty();
                         unseen.set(Some(selected_count).filter(|count| *count > 1 && show_strip && !tiles_show));
                         if strip_on && vertical && beside_room {
                             let asked = strip_split(ui, &words, width, |ui, pane| match pane {
