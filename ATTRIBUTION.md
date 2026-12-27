@@ -337,3 +337,10 @@ their provenance in their headers.
 The media catalog tests generate their OP-Atom files and Broadcast Wave recordings at runtime with Craft-Libs writers and synthetic samples, under MIT OR Apache-2.0. The catalog uses [rusqlite](https://github.com/rusqlite/rusqlite) and libsqlite3-sys (MIT), which bundles [SQLite](https://sqlite.org/copyright.html) (public domain). File digests use the existing [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) dependency. Versions are pinned in Cargo.lock and the SQLite dependency notices are in NOTICE.
 
 The OP-Atom rename regression in `crates/aaf/src/aaf/tests.rs` generates its AAF edits and both mono MXFs at runtime from literal identifiers and synthetic PCM samples. The fixture generator and inputs are original Craft-Libs test material under MIT OR Apache-2.0.
+
+## Shared VBA community extension
+
+`crates/vba` is moved from https://github.com/Matheus-TestUser1/craft-vba/tree/63c4e1364f56d7f627840e9d9e9c5f3b2d48f71f . Original contributors retain credit; MIT OR Apache-2.0. Its original licence files, NOTICE, attribution, synthetic examples and tests remain in the crate.
+`crates/vba-bridge` is moved from https://github.com/Matheus-TestUser1/gridcraft/tree/b899b21c158dba6420b4c164132f9d2d5f307ba2/crates/vba-bridge ; MIT OR Apache-2.0.
+`crates/win32/src/vba.rs`: original community wrappers, MIT OR Apache-2.0, implementing the public Win32/Automation contracts linked in the module. WinSafe 0.0.29 remains an unmodified MIT dependency, Rodrigo Cesar de Freitas Dias, https://crates.io/crates/winsafe/0.0.29 . Original notice: crates/vba/vendor/winsafe-LICENSE.md.
+`crates/vba/examples/date_random_v37.bas`: original synthetic regression macro moved from GridCraft b899b21c, examples/vba/date_random_v37/LanguageDemo.bas; MIT OR Apache-2.0.

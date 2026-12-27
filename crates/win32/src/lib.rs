@@ -21,6 +21,7 @@ pub mod display;
 pub mod keyboard;
 pub mod pointer_hooks;
 pub mod security;
+pub mod vba;
 
 /// Tells this crate's subclass from another one on the same window.
 const SUBCLASS_ID: usize = 0x4352_5733;

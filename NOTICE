@@ -844,3 +844,31 @@ ef8864bb42bf244f0295d1c5a403b27e3d139695 (colors/gruvbox.vim), under the MIT Lic
 Pavel Pertsev. The upstream repository ships no LICENSE file; its README ("MIT/X11") and package.json
 ("license": "MIT") declare the licence, and licenses/gruvbox/LICENSE.txt holds the standard MIT text
 with that author's name and no year, since upstream gives none.
+
+## Shared VBA community extension
+
+`crates/vba` is moved from https://github.com/Matheus-TestUser1/craft-vba/tree/63c4e1364f56d7f627840e9d9e9c5f3b2d48f71f . Original contributors retain credit; MIT OR Apache-2.0. Its original licence files, NOTICE, attribution, synthetic examples and tests remain in the crate.
+`crates/vba-bridge` is moved from https://github.com/Matheus-TestUser1/gridcraft/tree/b899b21c158dba6420b4c164132f9d2d5f307ba2/crates/vba-bridge ; MIT OR Apache-2.0.
+`crates/win32/src/vba.rs`: original community wrappers, MIT OR Apache-2.0, implementing the public Win32/Automation contracts linked in the module. WinSafe 0.0.29 remains an unmodified MIT dependency, Rodrigo Cesar de Freitas Dias, https://crates.io/crates/winsafe/0.0.29 . Original notice: crates/vba/vendor/winsafe-LICENSE.md.
+`crates/vba/examples/date_random_v37.bas`: original synthetic regression macro moved from GridCraft b899b21c, examples/vba/date_random_v37/LanguageDemo.bas; MIT OR Apache-2.0.
+
+WinSafe upstream MIT notice:
+Copyright (c) 2019-present, Rodrigo Cesar de Freitas Dias
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
