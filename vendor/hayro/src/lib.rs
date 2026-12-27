@@ -275,6 +275,7 @@ pub fn render_into<'a>(
         render_settings.color_replacement,
         interpreter_settings.preview,
         Edges::new(render_settings.hard_edges, render_settings.output_pixel),
+        interpreter_settings.warning_sink.clone(),
     );
 
     if let Some(max) = render_settings.max_coverage {
@@ -1094,5 +1095,242 @@ mod type3_one_bit_minification_tests {
         );
         let p = render_type3_glyph(&img);
         assert!(!has_ink_in_glyph_box(&p), "non-1-bit Type 3 glyph should keep Low sampling");
+    }
+}
+
+/// Craft patch (skipped images): an image the interpreter decodes but the renderer leaves out is
+/// reported through the page's warning sink, wherever on the page it is drawn.
+#[cfg(test)]
+mod skipped_image_tests {
+    use super::{InterpreterSettings, Pdf, Pixmap, RenderCache, RenderSettings, render};
+    use hayro_interpret::InterpreterWarning;
+    use std::sync::{Arc, Mutex};
+    use vello_cpu::color::palette::css::WHITE;
+
+    fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
+        let mut out = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        out.extend_from_slice(data);
+        out.extend_from_slice(b"\nendstream");
+        out
+    }
+
+    const BLACK: u8 = 0;
+    /// As a mask, this shows what it masks.
+    const OPAQUE: u8 = 255;
+
+    /// A one-row 8-bit `/DeviceGray` image with every sample `value`; `extra` adds dictionary
+    /// entries.
+    fn gray(width: usize, value: u8, extra: &str) -> Vec<u8> {
+        let dict = format!(
+            "/Type /XObject /Subtype /Image /Width {width} /Height 1 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8 {extra}"
+        );
+        stream(&dict, &vec![value; width])
+    }
+
+    /// An all-painted, one-row stencil mask.
+    fn stencil(width: usize) -> Vec<u8> {
+        let dict = format!(
+            "/Type /XObject /Subtype /Image /Width {width} /Height 1 /ImageMask true /BitsPerComponent 1"
+        );
+        stream(&dict, &vec![0; width.div_ceil(8)])
+    }
+
+    /// Renders a 40 × 20 pt page that draws `content` with `resources`, on white. `objects` are
+    /// numbered from 5. Also returns the warnings the render gave.
+    fn render_page(content: &str, resources: &str, objects: Vec<Vec<u8>>) -> (Pixmap, Vec<InterpreterWarning>) {
+        let mut objs: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 40 20] >>".to_vec(),
+            format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << {resources} >> >>").into_bytes(),
+            stream("", content.as_bytes()),
+        ];
+        objs.extend(objects);
+
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(o);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes(),
+        );
+
+        let pdf = Pdf::new(out).expect("the fixture parses");
+        let warnings = Arc::new(Mutex::new(Vec::new()));
+        let sink = warnings.clone();
+        let settings = InterpreterSettings {
+            warning_sink: Arc::new(move |warning| sink.lock().expect("warnings").push(warning)),
+            ..InterpreterSettings::default()
+        };
+        let pixmap = render(
+            pdf.pages().first().expect("the fixture has one page"),
+            &RenderCache::new(),
+            &settings,
+            &RenderSettings { bg_color: WHITE, ..RenderSettings::default() },
+        );
+        let warnings = std::mem::take(&mut *warnings.lock().expect("warnings"));
+        (pixmap, warnings)
+    }
+
+    /// More samples than the 65,535 a pixmap's side holds: drawn at one device pixel or more to
+    /// the sample the image is skipped, shrunk it is drawn.
+    const WIDE: usize = 1 << 16;
+
+    /// The matrix that draws an image `width` pt wide over the page's lower left corner.
+    fn placed(width: usize) -> String {
+        format!("{width} 0 0 10 0 0 cm")
+    }
+
+    /// Renders the page `page` gives for an image drawn wide enough to be skipped, which must be
+    /// reported, and for the same image shrunk to the page, which must not be.
+    fn assert_only_the_skipped_image_is_reported(
+        what: &str,
+        page: impl Fn(&str) -> (Pixmap, Vec<InterpreterWarning>),
+    ) {
+        // Inside the shrunk image, and inside the part of the wide one the page shows.
+        let painted = |pixmap: &Pixmap| {
+            let p = pixmap.sample(15, 15);
+            [p.r, p.g, p.b] != [255; 3]
+        };
+        // A little over one device pixel to the sample.
+        let (pixmap, warnings) = page(&placed(WIDE + 64));
+        assert!(!painted(&pixmap), "{what}: the wide image is skipped");
+        assert!(!warnings.is_empty(), "{what}: the skipped image is reported");
+        assert!(
+            warnings.iter().all(|w| matches!(w, InterpreterWarning::ImageDecodeFailure)),
+            "{what}: {warnings:?}"
+        );
+        let (pixmap, warnings) = page(&placed(30));
+        assert!(painted(&pixmap), "{what}: the shrunk image is drawn");
+        assert!(warnings.is_empty(), "{what}: the shrunk image is not reported, {warnings:?}");
+    }
+
+    #[test]
+    fn a_skipped_image_is_reported() {
+        assert_only_the_skipped_image_is_reported("raster", |cm| {
+            render_page(&format!("{cm} /Im0 Do"), "/XObject << /Im0 5 0 R >>", vec![gray(WIDE, BLACK, "")])
+        });
+        // The renderer of the alpha mask is the one that skips.
+        assert_only_the_skipped_image_is_reported("alpha mask", |cm| {
+            let image = gray(1, BLACK, "/SMask 6 0 R");
+            render_page(&format!("{cm} /Im0 Do"), "/XObject << /Im0 5 0 R >>", vec![image, gray(WIDE, OPAQUE, "")])
+        });
+    }
+
+    #[test]
+    fn a_skipped_stencil_is_reported() {
+        assert_only_the_skipped_image_is_reported("stencil", |cm| {
+            render_page(&format!("1 0 0 rg {cm} /Im0 Do"), "/XObject << /Im0 5 0 R >>", vec![stencil(WIDE)])
+        });
+        assert_only_the_skipped_image_is_reported("patterned stencil", |cm| {
+            let cell = stream(
+                "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 4 4] /XStep 4 /YStep 4 \
+                 /Resources << >>",
+                b"1 0 0 rg 0 0 4 4 re f",
+            );
+            render_page(
+                &format!("/Pattern cs /P0 scn {cm} /Im0 Do"),
+                "/XObject << /Im0 5 0 R >> /Pattern << /P0 6 0 R >>",
+                vec![stencil(WIDE), cell],
+            )
+        });
+    }
+
+    /// Soft masks, pattern cells and Type 3 glyphs are drawn by renderers or rules of their own.
+    #[test]
+    fn an_image_skipped_in_nested_content_is_reported() {
+        for space in ["DeviceGray", "DeviceCMYK"] {
+            assert_only_the_skipped_image_is_reported(&format!("{space} soft mask"), |cm| {
+                let group = stream(
+                    &format!(
+                        "/Type /XObject /Subtype /Form /BBox [0 0 40 20] /Group << /S /Transparency /CS /{space} >> \
+                         /Resources << /XObject << /Im0 5 0 R >> >>"
+                    ),
+                    format!("{cm} /Im0 Do").as_bytes(),
+                );
+                render_page(
+                    "/GS0 gs 0 0 40 20 re f",
+                    "/ExtGState << /GS0 << /SMask << /S /Luminosity /G 6 0 R >> >> >>",
+                    vec![gray(WIDE, OPAQUE, ""), group],
+                )
+            });
+        }
+        // The mask of a transparency group is drawn when the group is pushed.
+        assert_only_the_skipped_image_is_reported("masked group", |cm| {
+            let form = |content: &str| {
+                stream(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 40 20] /Group << /S /Transparency /CS /DeviceGray >> \
+                     /Resources << /XObject << /Im0 5 0 R >> >>",
+                    content.as_bytes(),
+                )
+            };
+            render_page(
+                "/GS0 gs /Fm0 Do",
+                "/ExtGState << /GS0 << /SMask << /S /Luminosity /G 6 0 R >> >> >> /XObject << /Fm0 7 0 R >>",
+                vec![gray(WIDE, OPAQUE, ""), form(&format!("{cm} /Im0 Do")), form("0 0 40 20 re f")],
+            )
+        });
+        assert_only_the_skipped_image_is_reported("tiling cell", |cm| {
+            let cell = stream(
+                "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 \
+                 /Resources << /XObject << /Im0 5 0 R >> >>",
+                format!("{cm} /Im0 Do").as_bytes(),
+            );
+            render_page(
+                "/Pattern cs /P0 scn 0 0 40 20 re f",
+                "/Pattern << /P0 6 0 R >>",
+                vec![gray(WIDE, BLACK, ""), cell],
+            )
+        });
+        assert_only_the_skipped_image_is_reported("Type 3 glyph", |cm| {
+            let font = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 40 20] /FontMatrix [1 0 0 1 0 0] \
+                /FirstChar 65 /LastChar 65 /Widths [40] /Encoding << /Differences [65 /a] >> \
+                /CharProcs << /a 7 0 R >> /Resources << /XObject << /Im0 5 0 R >> >> >>";
+            // Fits a pixmap by itself, but not with the frame a glyph's image gets.
+            let image = gray(usize::from(u16::MAX) - 2, BLACK, "");
+            let glyph = stream("", format!("40 0 d0 {cm} /Im0 Do").as_bytes());
+            render_page("BT /F0 1 Tf (A) Tj ET", "/Font << /F0 6 0 R >>", vec![image, font.to_vec(), glyph])
+        });
+    }
+
+    /// Nothing of an image off the canvas, or collapsed to a line across it, is missing from the
+    /// render.
+    #[test]
+    fn a_wide_image_that_covers_nothing_is_not_reported() {
+        let off_canvas = format!("1 0 0 1 0 100 cm {}", placed(WIDE + 64));
+        let line = format!("{} 0 10 0 0 5 cm", WIDE + 64);
+        for cm in [off_canvas, line] {
+            let content = format!("{cm} /Im0 Do");
+            let (_, warnings) = render_page(&content, "/XObject << /Im0 5 0 R >>", vec![gray(WIDE, BLACK, "")]);
+            assert!(warnings.is_empty(), "{cm}: {warnings:?}");
+        }
+        // A slanted line across the page. Dividing its matrix by three rows rounds, which leaves
+        // the axes not quite parallel.
+        let dict = format!(
+            "/Type /XObject /Subtype /Image /Width {WIDE} /Height 3 /ColorSpace /DeviceGray /BitsPerComponent 8"
+        );
+        let image = stream(&dict, &vec![BLACK; WIDE * 3]);
+        let content = "655360 458752 1310720 917504 0 0 cm /Im0 Do";
+        let (_, warnings) = render_page(content, "/XObject << /Im0 5 0 R >>", vec![image]);
+        assert!(warnings.is_empty(), "slanted line: {warnings:?}");
+    }
+
+    /// A stencil's ink has its fill color, as a path painted with the same color has.
+    #[test]
+    fn a_stencil_is_drawn_in_its_fill_color() {
+        let content = format!("1 0.5 0 rg q {} /Im0 Do Q 0 10 30 10 re f", placed(30));
+        let (pixmap, _) = render_page(&content, "/XObject << /Im0 5 0 R >>", vec![stencil(8)]);
+        let (path, ink) = (pixmap.sample(15, 5), pixmap.sample(15, 15));
+        assert_eq!([ink.r, ink.g, ink.b, ink.a], [path.r, path.g, path.b, path.a]);
+        assert!(ink.r > ink.g && ink.g > ink.b, "{ink:?}");
     }
 }

@@ -51,7 +51,8 @@ use craft_behavior::{Metrics, OwnerClass};
 use craft_theme::Stateful;
 use egui::{Rect, Ui, Vec2};
 
-/// Seconds the pointer rests on a component before its tooltip shows.
+/// Seconds the pointer rests on a component before its tooltip shows, unless the tooltip sets its own
+/// ([`TooltipSpec::delay`]).
 pub const DELAY: f64 = 0.6;
 /// Seconds after a tooltip hides during which the next one shows at once.
 pub const GRACE: f64 = 0.3;
@@ -503,7 +504,8 @@ fn show_tip(call: TipCall<'_>) {
     } else {
         state.since = None;
     }
-    let due = state.since.map(|since| since + if when_now { 0.0 } else { DELAY });
+    let delay = spec.and_then(|spec| spec.delay).unwrap_or(DELAY);
+    let due = state.since.map(|since| since + if when_now { 0.0 } else { delay });
     let in_grace = !state.scrolled_in && pass_state::with::<Grace, _>(ctx, |grace| grace.0.is_some_and(|hid| now - hid < GRACE));
     // A tooltip the grace showed early stays when the grace ends before its own delay does.
     let show = wants && !suppressed && due.is_some_and(|due| state.shown || now >= due || in_grace);

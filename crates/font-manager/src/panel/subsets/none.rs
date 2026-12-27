@@ -42,6 +42,8 @@ impl Subsets {
         None
     }
 
+    pub(crate) fn forget_failures(&mut self) {}
+
     pub(crate) fn retry(&mut self) {}
 
     pub(crate) fn begin(&mut self, _: f64, _: &Wake) {}

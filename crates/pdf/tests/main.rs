@@ -11,6 +11,7 @@ mod filters;
 mod font_tables;
 mod font_text;
 mod hard_edges;
+mod image_alpha_is_shape;
 mod image_default_spaces;
 mod interpretation;
 mod knockout;

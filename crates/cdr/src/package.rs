@@ -56,7 +56,7 @@ pub(crate) fn open<'a>(bytes: &'a [u8], budget: &mut Budget) -> Result<(Cow<'a, 
             members.push(found);
         }
     }
-    let loaded = (0..zip.count()).map(|_| OnceCell::new()).collect();
+    let loaded = (0..zip.count()).map(|_| Loaded::default()).collect();
     let streams = Streams { zip, members, loaded, member_limit: budget.limits.member, damaged: Cell::new(false) };
     Ok((root, Some(streams)))
 }
@@ -75,7 +75,36 @@ fn member<'a>(zip: &Archive<'a>, i: usize, budget: &mut Budget) -> Result<Cow<'a
 enum Slot<'a> {
     Read(Cow<'a, [u8]>),
     Damaged,
-    PastLimit,
+}
+
+/// What a data stream is read for. Each has bytes of its own to inflate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reads {
+    /// The drawing that every read returns.
+    Drawing,
+    /// What only a read of the blends needs.
+    Blends,
+}
+
+/// One package member and what was asked of it.
+#[derive(Debug, Default)]
+struct Loaded<'a> {
+    /// Its bytes, once read.
+    slot: OnceCell<Slot<'a>>,
+    /// Whether the drawing has paid for the bytes. It has not when only the blends read them.
+    paid: Cell<bool>,
+    /// Whether the member was past a limit when the drawing asked for it, and when the blends did.
+    past_drawing: Cell<bool>,
+    past_blends: Cell<bool>,
+}
+
+impl Loaded<'_> {
+    fn past(&self, reads: Reads) -> &Cell<bool> {
+        match reads {
+            Reads::Drawing => &self.past_drawing,
+            Reads::Blends => &self.past_blends,
+        }
+    }
 }
 
 /// The data streams of a version 16+ package, in `dataFileList.dat` order (R26).
@@ -84,8 +113,8 @@ pub(crate) struct Streams<'a> {
     zip: Archive<'a>,
     /// The member holding each stream; `None` when the archive lacks it.
     members: Vec<Option<usize>>,
-    /// Each member's bytes once read, so that streams naming one member read it once.
-    loaded: Vec<OnceCell<Slot<'a>>>,
+    /// Each member, so that streams naming one member read it once.
+    loaded: Vec<Loaded<'a>>,
     member_limit: usize,
     /// A stream, or a chunk's bytes in one, could not be found.
     damaged: Cell<bool>,
@@ -103,36 +132,54 @@ impl<'a> Streams<'a> {
     }
 
     /// Stream `s`, its member read on first use within the member limit and, when deflated,
-    /// within `left` more inflated bytes (which it takes from).
-    pub(crate) fn get(&self, s: usize, left: &Cell<usize>) -> Option<&[u8]> {
+    /// within `left` more inflated bytes (which it takes from), those of `reads`. The drawing pays
+    /// for a member that the blends read first, so it gets the same streams with them as without.
+    pub(crate) fn get(&self, s: usize, reads: Reads, left: &Cell<usize>) -> Option<&[u8]> {
         let Some(i) = self.member_of(s) else {
             self.damaged.set(true);
             return None;
         };
-        let slot = self.loaded.get(i)?.get_or_init(|| {
-            let read = self.zip.read(i, self.member_limit, left.get());
-            if !matches!(read, Err(Error::Limit(_))) {
-                left.set(left.get().saturating_sub(self.zip.inflate_cost(i)));
-            }
-            match read {
+        let member = self.loaded.get(i)?;
+        let cost = self.zip.inflate_cost(i);
+        let read = member.slot.get().is_some();
+        // The blends read what is there for nothing.
+        let free = read && (reads == Reads::Blends || member.paid.get());
+        if !free && member.past(reads).get() {
+            return None;
+        }
+        if !read {
+            let slot = match self.zip.read(i, self.member_limit, left.get()) {
                 Ok(b) => Slot::Read(b),
-                Err(Error::Limit(_)) => Slot::PastLimit,
+                Err(Error::Limit(_)) => {
+                    member.past(reads).set(true);
+                    return None;
+                }
                 Err(_) => {
                     self.damaged.set(true);
                     Slot::Damaged
                 }
-            }
-        });
-        match slot {
+            };
+            left.set(left.get().saturating_sub(cost));
+            member.paid.set(reads == Reads::Drawing);
+            member.slot.get_or_init(|| slot);
+        } else if !free {
+            let Some(rest) = left.get().checked_sub(cost) else {
+                member.past(reads).set(true);
+                return None;
+            };
+            left.set(rest);
+            member.paid.set(true);
+        }
+        match member.slot.get()? {
             Slot::Read(b) => Some(b.as_ref()),
-            Slot::Damaged | Slot::PastLimit => None,
+            Slot::Damaged => None,
         }
     }
 
-    /// Was stream `s` left out because it is past a limit? Chunks in it are then not damage.
-    pub(crate) fn past_limit(&self, s: usize) -> bool {
-        let slot = self.member_of(s).and_then(|i| self.loaded.get(i)).and_then(OnceCell::get);
-        matches!(slot, Some(Slot::PastLimit))
+    /// Was stream `s` left out for `reads` because it is past a limit? Chunks in it are then not
+    /// damage.
+    pub(crate) fn past_limit(&self, s: usize, reads: Reads) -> bool {
+        self.member_of(s).and_then(|i| self.loaded.get(i)).is_some_and(|member| member.past(reads).get())
     }
 
     /// Mark a chunk whose stream bytes could not be found.
@@ -145,8 +192,53 @@ impl<'a> Streams<'a> {
         if self.damaged.get() {
             push(warn, Warning::Damaged);
         }
-        if self.loaded.iter().any(|s| matches!(s.get(), Some(Slot::PastLimit))) {
+        if self.loaded.iter().any(|member| member.past_drawing.get() || member.past_blends.get()) {
             push(warn, Warning::TooDeep);
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::synth::{Member, zip};
+
+    /// The drawing pays for a stream that the blends read first, once, and does without it when it
+    /// could not have read the stream itself.
+    #[test]
+    fn a_stream_the_blends_read_costs_the_drawing_as_much_as_without_them() {
+        let member = |name: &str, data: Vec<u8>, deflate| Member { name: name.into(), data, deflate };
+        let bytes = zip(
+            &[
+                member("content/root.dat", vec![0; 4], false),
+                member(LIST, b"a.dat\n".to_vec(), false),
+                member("content/data/a.dat", vec![7; 100], true),
+            ],
+            b"",
+        );
+        let open = || open(&bytes, &mut Budget::new(Limits::default())).unwrap().1.unwrap();
+        for (allowed, rest) in [(100, Some(0)), (99, None)] {
+            let (streams, drawing, blends) = (open(), Cell::new(allowed), Cell::new(150));
+            assert_eq!(streams.get(0, Reads::Blends, &blends), Some(&[7; 100][..]));
+            assert_eq!((drawing.get(), blends.get()), (allowed, 50));
+            for _ in 0..2 {
+                assert_eq!(streams.get(0, Reads::Drawing, &drawing).is_some(), rest.is_some());
+                assert_eq!((drawing.get(), blends.get()), (rest.unwrap_or(allowed), 50));
+            }
+            assert_eq!(streams.past_limit(0, Reads::Drawing), rest.is_none());
+            assert!(!streams.past_limit(0, Reads::Blends));
+        }
+        // A stream past the bytes of the blends is still the drawing's to read, and then theirs.
+        let (streams, drawing, blends) = (open(), Cell::new(100), Cell::new(99));
+        assert_eq!(streams.get(0, Reads::Blends, &blends), None);
+        assert!(streams.past_limit(0, Reads::Blends) && !streams.past_limit(0, Reads::Drawing));
+        assert!(streams.get(0, Reads::Drawing, &drawing).is_some());
+        assert!(streams.get(0, Reads::Blends, &blends).is_some());
+        assert_eq!((drawing.get(), blends.get()), (0, 99));
+        let mut warn = Vec::new();
+        streams.warnings(&mut warn);
+        assert_eq!(warn, [Warning::TooDeep]);
+    }
+
+    const LIST: &str = "content/dataFileList.dat";
 }

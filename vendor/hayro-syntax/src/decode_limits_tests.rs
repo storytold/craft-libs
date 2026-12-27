@@ -1,10 +1,13 @@
 //! Small synthetic cases for document-local ordinary stream expansion limits.
 use super::*;
 use crate::Pdf;
+use crate::content::UntypedIter;
+use crate::content::ops::TypedInstruction;
 use crate::filter::MAX_DECODED_STREAM;
 use crate::object::stream::ImageDecodeParams;
 use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::string::String;
 
 fn run_length(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -179,6 +182,46 @@ fn final_known_size_images_keep_their_distinct_pixel_budget() {
     assert_eq!(crate::filter::decode_limit(&ImageDecodeParams::default(), true, limits), 32);
 }
 
+/// `/Crypt` decodes nothing, so the filter that produces an image's samples has the image limit and
+/// the image's rows wherever `/Crypt` stands in the chain.
+#[test]
+fn a_crypt_filter_does_not_change_which_filter_is_the_last() {
+    let (mut out, mut offsets) = base();
+    let mut image = |id, entries: &str, data: &[u8]| {
+        let mut image = format!("<< /Length {} {entries} >>\nstream\n", data.len()).into_bytes();
+        image.extend_from_slice(data);
+        image.extend_from_slice(b"\nendstream");
+        object(&mut out, &mut offsets, id, &image);
+    };
+    let samples: Vec<u8> = (0..16).collect();
+    let run = run_length(&samples);
+    // One stored Flate block of two rows without the tags that the predictor asks for.
+    let mut stored = Vec::from([1, 16, 0, !16, !0]);
+    stored.extend_from_slice(&samples);
+    let predictor = "<< /Predictor 15 /Columns 8 >>";
+    image(4, "/Filter /RunLengthDecode", &run);
+    image(5, "/Filter [/RunLengthDecode /Crypt]", &run);
+    image(6, "/Filter [/Crypt /RunLengthDecode]", &run);
+    image(7, "/Filter [/Crypt /RunLengthDecode /Crypt /Crypt]", &run);
+    image(8, &format!("/Filter /FlateDecode /DecodeParms {predictor}"), &stored);
+    image(9, &format!("/Filter [/FlateDecode /Crypt] /DecodeParms [{predictor} null]"), &stored);
+    image(10, &format!("/Filter [/Crypt /FlateDecode] /DecodeParms [null {predictor}]"), &stored);
+    image(11, "/Filter [/Crypt]", &samples);
+    table(&mut out, &offsets, "");
+    let params = ImageDecodeParams { width: 8, height: 2, bpc: Some(8), num_components: Some(1), ..Default::default() };
+    let decoded = |id, limits: DecodeLimits| {
+        let pdf = Pdf::new_with_limits(out.clone(), limits).unwrap();
+        let stream = pdf.xref().get::<Stream<'_>>(ObjectIdentifier::new(id, 0)).unwrap();
+        stream.decoded_image(&params).unwrap().data.into_owned()
+    };
+    for id in 4..=11 {
+        assert_eq!(decoded(id, DecodeLimits::default()), samples, "object {id}");
+    }
+    for id in 4..=7 {
+        assert_eq!(decoded(id, DecodeLimits::default().with_max_decoded_image(10)), samples[..10], "object {id}");
+    }
+}
+
 #[test]
 fn image_limits_default_and_caller_figures() {
     let limits = DecodeLimits::default();
@@ -199,11 +242,138 @@ fn image_limits_default_and_caller_figures() {
     assert_eq!(raised.max_decoded_stream(), MAX_DECODED_STREAM, "the stream limit is kept");
     assert_eq!(raised.with_max_decoded_image(64).max_decoded_stream(), MAX_DECODED_STREAM);
     // A context made without a document keeps every limit it is given.
-    for given in [limits, limits.with_max_decoded_stream(32), raised, limits.with_max_image_pixels(5)] {
+    for given in [limits, limits.with_max_decoded_stream(32), raised, limits.with_max_image_pixels(5), limits.with_image_pixels_raise(2, 1 << 20)] {
         assert_eq!(ReaderContext::dummy_with_limits(given).decode_limits(), given);
     }
     let small = ImageDecodeParams { width: 64, height: 1, bpc: Some(8), num_components: Some(1), ..Default::default() };
     assert_eq!(crate::filter::decode_limit(&small, true, limits.with_max_decoded_image(100)), 100);
+}
+
+/// The page's operators give an inline image the limits of the document, and an iterator over bytes
+/// gives it the default limits until others are set. No `endstream` marks the end of its data, so
+/// a raise for the data's length does not apply.
+#[test]
+fn inline_images_have_the_limits_of_their_document() {
+    fn inline_image<'a>(mut ops: UntypedIter<'a>) -> Stream<'a> {
+        while let Some(op) = ops.next() {
+            if op.operator.as_ref() == b"BI" {
+                return op.operands().next().cloned().and_then(Object::into_stream).expect("an inline image");
+            }
+        }
+        panic!("no inline image")
+    }
+    let samples: Vec<u8> = (0..24).collect();
+    let hex: String = run_length(&samples).iter().map(|b| format!("{b:02X}")).collect();
+    // The second image has no filter, so its parameters give the length of its data.
+    let content = format!("q BI /W 4 /H 2 /CS /RGB /BPC 8 /F [/AHx /RL] ID {hex}> EI BI /W 1 /H 1 /CS /G /BPC 8 ID x EI Q");
+    let (mut out, mut offsets) = base();
+    object(&mut out, &mut offsets, 3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>");
+    object(&mut out, &mut offsets, 4, format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).as_bytes());
+    table(&mut out, &offsets, "");
+    let params = ImageDecodeParams { width: 4, height: 2, bpc: Some(8), num_components: Some(3), ..Default::default() };
+    let decoded = |image: &Stream<'_>| image.decoded_image(&params).unwrap().data.to_vec();
+
+    let low = DecodeLimits::default()
+        .with_max_decoded_stream(1000)
+        .with_max_decoded_image(10)
+        .with_max_image_pixels(7);
+    for limits in [DecodeLimits::default(), low, low.with_decoded_image_raise(8, 1000).with_image_pixels_raise(8, 1000)] {
+        let pdf = Pdf::new_with_limits(out.clone(), limits).unwrap();
+        let page = &pdf.pages()[0];
+        let image = inline_image(page.operations());
+        assert_eq!(image.decode_limits(), limits);
+        assert_eq!(image.image_limits(), limits.for_image_data(0));
+        let kept = if limits == DecodeLimits::default() { 24 } else { 10 };
+        assert_eq!(decoded(&image), samples[..kept]);
+
+        let mut typed = page.typed_operations();
+        let mut images = Vec::new();
+        while let Some(op) = typed.next() {
+            if let TypedInstruction::InlineImage(image) = op {
+                images.push((image.0.raw_data().len(), image.0.decode_limits()));
+            }
+        }
+        assert_eq!(images, [(hex.len() + 2, limits), (1, limits)]);
+    }
+
+    let mut ops = UntypedIter::new(content.as_bytes());
+    assert_eq!(ops.decode_limits(), None);
+    assert_eq!(inline_image(ops.clone()).decode_limits(), DecodeLimits::default());
+    ops.set_decode_limits(low);
+    assert_eq!(ops.decode_limits(), Some(low));
+    assert_eq!(decoded(&inline_image(ops)), samples[..10]);
+}
+
+#[test]
+fn encoded_data_raises_the_image_limits_by_its_length() {
+    let base = DecodeLimits::default().with_max_decoded_image(100).with_max_image_pixels(50);
+    let figures = |limits: DecodeLimits, len| {
+        let image = limits.for_image_data(len);
+        (image.max_decoded_image(), image.max_image_pixels())
+    };
+    assert_eq!(figures(base, usize::MAX), (100, 50), "without a raise the length changes nothing");
+    let raised = base.with_decoded_image_raise(8, 1000).with_image_pixels_raise(2, 300);
+    assert_eq!((raised.max_decoded_image(), raised.max_image_pixels()), (100, 50), "the raise is for one image's data");
+    assert_eq!(figures(raised, 0), (100, 50));
+    assert_eq!(figures(raised, 12), (100, 50), "short data keeps the lower limits");
+    assert_eq!(figures(raised, 40), (320, 80));
+    assert_eq!(figures(raised, usize::MAX), (1000, 300), "long data stops at the highest limits");
+    assert_eq!(raised.for_image_data(40).for_image_data(1 << 20), raised.for_image_data(40), "one image's limits are final");
+    // A highest limit below the document's own does not lower it.
+    assert_eq!(figures(base.with_decoded_image_raise(8, 10).with_image_pixels_raise(2, 10), 1 << 20), (100, 50));
+    // The order the limits are set in does not matter.
+    let other_order = DecodeLimits::default().with_image_pixels_raise(2, 300).with_decoded_image_raise(8, 1000);
+    assert_eq!(other_order.with_max_image_pixels(50).with_max_decoded_image(100), raised);
+    // A raise is clamped as the limits themselves are.
+    let most = DecodeLimits::default().with_decoded_image_raise(u64::MAX, u64::MAX).with_image_pixels_raise(u64::MAX, u64::MAX);
+    let highest = DecodeLimits::default().with_max_decoded_image(u64::MAX).with_max_image_pixels(u64::MAX);
+    assert_eq!(figures(most, 2), (highest.max_decoded_image(), highest.max_image_pixels()));
+}
+
+/// One horizontal-mode row, three V0 rows, then EOFB: an all-black 8 × 4 Group 4 image.
+#[cfg(feature = "images")]
+const ALL_BLACK_8X4: [u8; 6] = [0x26, 0xa2, 0xfe, 0x00, 0x20, 0x02];
+
+/// In one document, an image goes past the pixel limit only when its own data is long enough: the
+/// other images, and the file's length, do not raise it. Data whose end had to be searched for may
+/// hold a later object's bytes, and an ordinary read is not an image's: neither is raised.
+#[cfg(feature = "images")]
+#[test]
+fn a_long_file_does_not_raise_the_pixel_limit_of_a_short_image() {
+    let (mut out, mut offsets) = base();
+    // The bytes after the end-of-block code are not decoded.
+    let long = [ALL_BLACK_8X4.as_slice(), &[0xFF; 10]].concat();
+    for (id, data, length) in [(4, ALL_BLACK_8X4.as_slice(), 6), (5, long.as_slice(), long.len()), (6, long.as_slice(), 1 << 20)] {
+        let mut image = format!("<< /Length {length} /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 8 >> >>\nstream\n").into_bytes();
+        image.extend_from_slice(data);
+        image.extend_from_slice(b"\nendstream");
+        object(&mut out, &mut offsets, id, &image);
+    }
+    table(&mut out, &offsets, "");
+    assert!(out.len() > long.len() * 2, "the file is longer than any one image");
+    let params = ImageDecodeParams { width: 8, height: 4, ..Default::default() };
+    let decoded = |limits: DecodeLimits| {
+        let pdf = Pdf::new_with_limits(out.clone(), limits).unwrap();
+        [4, 5, 6].map(|id| {
+            let stream = pdf.xref().get::<Stream<'_>>(ObjectIdentifier::new(id, 0)).unwrap();
+            stream.decoded_image(&params).map(|r| r.data.len()).ok()
+        })
+    };
+    assert_eq!(decoded(DecodeLimits::default()), [Some(32); 3]);
+    let low = DecodeLimits::default().with_max_image_pixels(31);
+    assert_eq!(decoded(low), [None; 3]);
+    let raised = low.with_image_pixels_raise(2, 32);
+    assert_eq!(decoded(raised), [None, Some(32), None]);
+    assert_eq!(decoded(low.with_image_pixels_raise(6, 32)), [Some(32), Some(32), None]);
+
+    // Without an image's size, the rows that fit the document's own limit are read.
+    let ordinary = |limits: DecodeLimits| {
+        let pdf = Pdf::new_with_limits(out.clone(), limits).unwrap();
+        let stream = pdf.xref().get::<Stream<'_>>(ObjectIdentifier::new(5, 0)).unwrap();
+        stream.decoded().unwrap().len()
+    };
+    assert!(ordinary(low) < 32);
+    assert_eq!(ordinary(raised), ordinary(low));
 }
 
 /// A document's pixel limit reaches the CCITT decoder: an 8 × 4 Group 4 image decodes with the
@@ -211,8 +381,6 @@ fn image_limits_default_and_caller_figures() {
 #[cfg(feature = "images")]
 #[test]
 fn a_documents_pixel_limit_reaches_the_ccitt_decoder() {
-    // One horizontal-mode row, three V0 rows, then EOFB: all black.
-    const ALL_BLACK_8X4: [u8; 6] = [0x26, 0xa2, 0xfe, 0x00, 0x20, 0x02];
     let (mut out, mut offsets) = base();
     let mut image = format!("<< /Length {} /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 8 >> >>\nstream\n", ALL_BLACK_8X4.len()).into_bytes();
     image.extend_from_slice(&ALL_BLACK_8X4);
@@ -253,6 +421,96 @@ fn a_documents_pixel_limit_reaches_the_jbig2_decoder() {
     assert_eq!(decoded(DecodeLimits::default()), Some(32));
     assert_eq!(decoded(DecodeLimits::default().with_max_image_pixels(32)), Some(32));
     assert_eq!(decoded(DecodeLimits::default().with_max_image_pixels(31)), None);
+}
+
+/// Craft patch (cut images): a limit that cuts the data of an earlier filter, or a JBIG2 image's
+/// globals, cuts the image, whether or not it decodes then.
+#[cfg(feature = "images")]
+#[test]
+fn a_cut_before_the_last_filter_is_told() {
+    use crate::object::stream::DecodeCut;
+    // A page information segment of 8 × 4, a blank page, then its end segment.
+    let mut page = Vec::from([0, 0, 0, 0, 48, 0, 1, 0, 0, 0, 19, 0, 0, 0, 8, 0, 0, 0, 4]);
+    page.extend_from_slice(&[0; 11]);
+    page.extend_from_slice(&[0, 0, 0, 1, 49, 0, 1, 0, 0, 0, 0]);
+    let (mut out, mut offsets) = base();
+    let jbig2 = |params: &str| {
+        let encoded = run_length(&page);
+        let mut image = format!("<< /Length {} /Filter [/RunLengthDecode /JBIG2Decode] {params} >>\nstream\n", encoded.len()).into_bytes();
+        image.extend_from_slice(&encoded);
+        image.extend_from_slice(b"\nendstream");
+        image
+    };
+    object(&mut out, &mut offsets, 4, &jbig2(""));
+    object(&mut out, &mut offsets, 5, &jbig2("/DecodeParms [null << /JBIG2Globals 6 0 R >>]"));
+    object(&mut out, &mut offsets, 6, &stream(&[0; 64], ""));
+    // The PNG predictor's tags, then samples; the rows of an 8 × 2 image without tags are 16 bytes.
+    let tagged = [[2; 9]; 2].concat();
+    let mut stored = Vec::from([1, 18, 0, !18, !0]);
+    stored.extend_from_slice(&tagged);
+    let filtered = |data: &[u8], filter: &str, params: &str| {
+        let encoded = run_length(data);
+        let mut image = format!("<< /Length {} /Filter [/RunLengthDecode /{filter}] {params} >>\nstream\n", encoded.len()).into_bytes();
+        image.extend_from_slice(&encoded);
+        image.extend_from_slice(b"\nendstream");
+        image
+    };
+    let png = |data: &[u8]| filtered(data, "FlateDecode", "/DecodeParms [null << /Predictor 15 /Columns 8 >>]");
+    object(&mut out, &mut offsets, 7, &png(&stored));
+    // Craft patch (cut images): the RunLength limit can cut trailing bytes after a complete Flate
+    // stream. The length of its output still identifies the untagged rows.
+    let untagged: Vec<u8> = (0..16).collect();
+    let mut stored_untagged = Vec::from([1, 16, 0, !16, !0]);
+    stored_untagged.extend_from_slice(&untagged);
+    let flate_len = stored_untagged.len();
+    stored_untagged.extend_from_slice(&[0; 4]);
+    object(&mut out, &mut offsets, 8, &png(&stored_untagged));
+    // Craft patch (cut images): a final fixed block with 'A' and its end code; LZW codes 256, 65,
+    // and 257; one literal RunLength byte; four ASCII85 zero bytes followed by '~'; and two
+    // ASCIIHex bytes, the second padded.
+    let cases = [
+        (9, "FlateDecode", b"\x73\x04\x00".as_slice(), 1),
+        (10, "LZWDecode", b"\x80\x10\x60\x20", 1),
+        (11, "RunLengthDecode", b"\x00A\x80", 1),
+        (12, "ASCII85Decode", b"z~", 4),
+        (13, "ASCIIHexDecode", b"414>", 2),
+    ];
+    for (id, filter, data, _) in cases {
+        let mut padded = data.to_vec();
+        padded.extend_from_slice(&[0; 2]);
+        object(&mut out, &mut offsets, id, &filtered(&padded, filter, ""));
+    }
+    table(&mut out, &offsets, "");
+    let decoded = |id, height, max| {
+        let pdf = Pdf::new_with_limits(out.clone(), DecodeLimits::default().with_max_decoded_stream(max)).unwrap();
+        let stream = pdf.xref().get::<Stream<'_>>(ObjectIdentifier::new(id, 0)).unwrap();
+        let params = ImageDecodeParams { width: 8, height, bpc: Some(8), num_components: Some(1), ..Default::default() };
+        let (image, cut) = stream.decoded_image_and_cut(&params);
+        (image.ok().map(|image| image.data.into_owned()), cut)
+    };
+    let decoded_len = |id, height, max| {
+        let (samples, cut) = decoded(id, height, max);
+        (samples.map(|samples| samples.len()), cut)
+    };
+    assert_eq!(decoded_len(4, 4, page.len()), (Some(32), DecodeCut::None));
+    assert_eq!(decoded_len(4, 4, 30), (Some(32), DecodeCut::CodecInput));
+    assert_eq!(decoded_len(4, 4, 10), (None, DecodeCut::CodecInput));
+    // The page fits either limit, and its globals only the higher one.
+    assert_eq!(decoded_len(5, 4, 64).1, DecodeCut::None);
+    assert_eq!(decoded_len(5, 4, 63).1, DecodeCut::CodecInput);
+    // Cut to the 16 bytes of the image without tags, the data still has them.
+    assert_eq!(decoded_len(7, 2, stored.len()), (Some(16), DecodeCut::None));
+    assert_eq!(decoded(7, 2, stored.len() - 2), (Some(vec![2; 8]), DecodeCut::End));
+    assert_eq!(decoded(8, 2, flate_len), (Some(untagged), DecodeCut::None));
+    // Craft patch (cut images): cut after the end marker, then cut its last byte as well.
+    for (id, filter, data, samples) in cases {
+        let id = i32::try_from(id).unwrap();
+        assert_eq!(decoded_len(id, 1, data.len()), (Some(samples), DecodeCut::None), "{filter}");
+        assert_eq!(decoded_len(id, 1, data.len() - 1).1, DecodeCut::End, "{filter}");
+    }
+    // Craft patch (cut images): without the marker, the last digit could have had a partner.
+    assert_eq!(decoded(13, 1, 4), (Some(vec![0x41, 0x40]), DecodeCut::None));
+    assert_eq!(decoded(13, 1, 3), (Some(vec![0x41]), DecodeCut::End));
 }
 
 #[test]
