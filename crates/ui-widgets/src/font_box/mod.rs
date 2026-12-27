@@ -386,6 +386,8 @@ fn field(
     if edit.lost_focus() && !press_in_popup {
         if ui.input(|i| i.key_pressed(Key::Escape)) {
             open = false;
+            // egui clears keyboard focus on Escape; the chevron that opened the list takes it back.
+            ui.memory_mut(|m| m.request_focus(chev.id));
         } else if (edited || edit.changed()) && buf != shown {
             // `edit.changed()` covers Enter (or any focus surrender) in the same frame as the edit:
             // the buffer is already the new text, but the saved `edited` flag is a frame behind.
@@ -419,16 +421,20 @@ fn field(
         });
         let clicked_outside = ui.input(|i| i.pointer.any_pressed())
             && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !area.response.rect.contains(p) && !rect.contains(p));
-        if committed.is_some() || clicked_outside || ui.input(|i| i.key_pressed(Key::Escape)) {
+        let escape = ui.input(|i| i.key_pressed(Key::Escape));
+        if committed.is_some() || clicked_outside || escape {
             open = false;
             // A pick replaces the text and Escape cancels it, so neither leaves anything to commit.
             // A click elsewhere only closes the list: the field loses focus on the release, and the
             // pending text is committed then — clearing it here would discard the edit.
-            if committed.is_some() || ui.input(|i| i.key_pressed(Key::Escape)) {
+            if committed.is_some() || escape {
                 clear_pending(ui, buf_id, edited_id);
             }
             if committed.is_some() {
                 ui.memory_mut(|m| m.surrender_focus(id.with("edit")));
+            } else if escape {
+                // Escape cancels the list, not the focus: the opener gets keyboard focus back.
+                ui.memory_mut(|m| m.request_focus(chev.id));
             }
         }
     }

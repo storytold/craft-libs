@@ -171,6 +171,46 @@ fn a_picked_size_preset_with_a_shared_display_keeps_its_own_value() {
     assert_eq!(size, Some(10.34), "the clicked row's own value, not the first 10.3");
 }
 
+/// Escape closes the list and gives keyboard focus back to the chevron that opened it, instead of
+/// leaving nothing focused.
+#[test]
+fn escape_closes_the_list_and_returns_focus_to_the_opener() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = FontBoxStyle::from_visuals(&egui::Visuals::light());
+    let families = vec!["Inter".to_string(), "Georgia".to_string()];
+    let labels =
+        FontBoxLabels { font: "Font", size: "Font Size", grow: "Increase Font Size", shrink: "Decrease Font Size", clear: "Clear Formatting" };
+    let (mut family, mut size) = ("Inter".to_string(), Some(11.0));
+    let mut frame = |events: Vec<egui::Event>| {
+        let input =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(500.0, 400.0))), events, ..Default::default() };
+        let mut out = FontBoxResponse::default();
+        let mut full = ctx.run_ui(input, |ui| out = FontBox::new(&mut family, &mut size, &families, &style, labels).show(ui));
+        full.textures_delta.clear();
+        (out, full)
+    };
+    let (_, full) = frame(vec![]);
+    let chevron = centre(&full, "Font Size");
+    frame(vec![egui::Event::PointerMoved(chevron), click(chevron, true)]);
+    frame(vec![click(chevron, false)]);
+    let (_, full) = frame(vec![]);
+    assert!(
+        full.platform_output
+            .accesskit_update
+            .as_ref()
+            .is_some_and(|u| u.nodes.iter().any(|(_, n)| n.label() == Some("10.5") || n.label() == Some("Georgia"))),
+        "the list is open"
+    );
+    let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let (r, _) = frame(vec![esc]);
+    assert!(!r.family_changed && !r.size_changed, "Escape commits nothing");
+    let (_, full) = frame(vec![]);
+    assert!(ctx.memory(|m| m.focused()).is_some(), "focus returns to the chevron that opened the list");
+    let open = full.platform_output.accesskit_update.as_ref().is_some_and(|u| u.nodes.iter().any(|(_, n)| n.label() == Some("Georgia")));
+    assert!(!open, "the list is closed");
+}
+
 #[test]
 fn a_mixed_selection_shows_blank_fields_and_changes_nothing_by_itself() {
     let ctx = egui::Context::default();
