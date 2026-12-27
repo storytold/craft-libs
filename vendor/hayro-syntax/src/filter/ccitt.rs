@@ -1,6 +1,6 @@
 use crate::object::Dict;
 use crate::object::dict::keys::{
-    BLACK_IS_1, COLUMNS, ENCODED_BYTE_ALIGN, END_OF_BLOCK, END_OF_LINE, K, ROWS,
+    BLACK_IS_1, COLUMNS, ENCODED_BYTE_ALIGN, END_OF_BLOCK, K, ROWS,
 };
 use crate::object::stream::{FilterResult, ImageColorSpace, ImageData, ImageDecodeParams};
 use alloc::borrow::Cow;
@@ -44,16 +44,20 @@ pub(crate) fn decode(
         columns,
         rows,
         end_of_block,
-        end_of_line: params.get::<bool>(END_OF_LINE).unwrap_or(false),
-        rows_are_byte_aligned: params.get::<bool>(ENCODED_BYTE_ALIGN).unwrap_or(false),
-        encoding: if k < 0 {
+        // The codes in the data decide whether rows are read by end-of-line codes: 0.5 finds them
+        // when the data starts with one, and `/EndOfLine` alone makes it skip byte alignment and
+        // search for codes that byte-aligned rows without them don't hold (only the first row then
+        // decodes). 0.3 ignored the flag.
+        end_of_line: false,
+        rows_are_byte_aligned: params.get::<bool>(ENCODED_BYTE_ALIGN).unwrap_or(false),        encoding: if k < 0 {
             EncodingMode::Group4
         } else if k == 0 {
             EncodingMode::Group3_1D
         } else {
-            EncodingMode::Group3_2D { k: k as u32 }
+            EncodingMode::Group3_2D
         },
-        invert_black: params.get::<bool>(BLACK_IS_1).unwrap_or(false),
+        // This reads the rows before damaged data, as before: one bad row doesn't hide the rest.
+        strict: false,
     };
 
     // PdfCraft patch: refuse absurd sizes before the decoder allocates for them.
@@ -75,24 +79,34 @@ pub(crate) fn decode(
     // the data as 8-bit instead of 1-bit, so that it can be easier converted
     // into an RGBA8 image.
 
+    // `/BlackIs1` says a 1 bit is black, so a white sample is 0 then and 255 otherwise. hayro-ccitt
+    // 0.5 decodes each row as its black spans (`push_row`) and leaves the colour to the caller,
+    // where 0.3 took `invert_black`.
+    let black_is_1 = params.get::<bool>(BLACK_IS_1).unwrap_or(false);
+    let white_sample = if black_is_1 { 0x00 } else { 0xFF };
+
     let (decoded, bpc) = if image_params.is_indexed {
         struct BitPackDecoder {
             output: Vec<u8>,
+            columns: u32,
+            bit_for_white: u8,
             decoded_rows: u32,
             buffer: u8,
             bit_count: u8,
         }
 
         impl BitPackDecoder {
-            fn push_bit(&mut self, white: bool) {
-                let bit = if white { 1 } else { 0 };
-                self.buffer = (self.buffer << 1) | bit;
-                self.bit_count += 1;
+            fn push_run(&mut self, white: bool, count: u32) {
+                let bit = if white { self.bit_for_white } else { 1 - self.bit_for_white };
+                for _ in 0..count {
+                    self.buffer = (self.buffer << 1) | bit;
+                    self.bit_count += 1;
 
-                if self.bit_count == 8 {
-                    self.output.push(self.buffer);
-                    self.buffer = 0;
-                    self.bit_count = 0;
+                    if self.bit_count == 8 {
+                        self.output.push(self.buffer);
+                        self.buffer = 0;
+                        self.bit_count = 0;
+                    }
                 }
             }
 
@@ -107,17 +121,9 @@ pub(crate) fn decode(
         }
 
         impl Decoder for BitPackDecoder {
-            fn push_pixel(&mut self, white: bool) {
-                self.push_bit(white);
-            }
-
-            fn push_pixel_chunk(&mut self, white: bool, chunk_count: u32) {
-                let byte = if white { 0xFF } else { 0x00 };
-                self.output
-                    .extend(iter::repeat_n(byte, chunk_count as usize));
-            }
-
-            fn next_line(&mut self) {
+            fn push_row(&mut self, changes: &[u32]) {
+                let columns = self.columns;
+                each_run(changes, columns, |white, count| self.push_run(white, count));
                 self.decoded_rows += 1;
                 self.flush();
             }
@@ -125,6 +131,8 @@ pub(crate) fn decode(
 
         let mut decoder = BitPackDecoder {
             output: Vec::new(),
+            columns,
+            bit_for_white: 1 - u8::from(black_is_1),
             decoded_rows: 0,
             buffer: 0,
             bit_count: 0,
@@ -142,27 +150,27 @@ pub(crate) fn decode(
     } else {
         struct Luma8Decoder {
             output: Vec<u8>,
+            columns: u32,
+            white_sample: u8,
             decoded_rows: u32,
         }
 
         impl Decoder for Luma8Decoder {
-            fn push_pixel(&mut self, white: bool) {
-                self.output.push(if white { 0xFF } else { 0x00 });
-            }
-
-            fn push_pixel_chunk(&mut self, white: bool, chunk_count: u32) {
-                let byte = if white { 0xFF } else { 0x00 };
-                self.output
-                    .extend(iter::repeat_n(byte, chunk_count as usize * 8));
-            }
-
-            fn next_line(&mut self) {
+            fn push_row(&mut self, changes: &[u32]) {
+                let columns = self.columns;
+                let white_sample = self.white_sample;
+                each_run(changes, columns, |white, count| {
+                    let byte = if white { white_sample } else { !white_sample };
+                    self.output.extend(iter::repeat_n(byte, count as usize));
+                });
                 self.decoded_rows += 1;
             }
         }
 
         let mut decoder = Luma8Decoder {
             output: Vec::new(),
+            columns,
+            white_sample,
             decoded_rows: 0,
         };
         let mut context = DecoderContext::new(settings);
@@ -185,6 +193,26 @@ pub(crate) fn decode(
             height: image_params.height,
         }),
     })
+}
+
+/// Calls `run` for each of a decoded row's runs, `columns` pixels in all: a row starts white and
+/// each change (strictly ascending, below `columns`) swaps the colour. Changes out of order and
+/// past the row's end are clamped, and a row that comes up short continues its last colour to
+/// `columns` (an odd number of changes ends the row black, as the decoder's contract says).
+pub(crate) fn each_run(changes: &[u32], columns: u32, mut run: impl FnMut(bool, u32)) {
+    let mut x = 0;
+    let mut white = true;
+    for &change in changes {
+        let change = change.clamp(x, columns);
+        if change > x {
+            run(white, change - x);
+            x = change;
+        }
+        white = !white;
+    }
+    if x < columns {
+        run(white, columns - x);
+    }
 }
 
 #[cfg(test)]
@@ -213,5 +241,31 @@ mod tests {
         let decoded = |max_pixels| decode(&ALL_BLACK_8X4, &dict, &params, 1 << 20, max_pixels);
         assert_eq!(decoded(32).map(|r| r.data.len()), Some(32));
         assert!(decoded(31).is_none());
+    }
+
+    /// Two 8-pixel Group 3 rows, each four white samples and four black, with an end-of-line code
+    /// after 23 or more fill zeros (the second EOL ends 40 bits after the first). PdfCraft #8911's
+    /// fax writes rows this way; hayro-ccitt 0.3 stopped at the first row, so the page drew blank.
+    #[test]
+    fn fill_before_an_end_of_line_does_not_hide_the_next_row() {
+        const TWO_ROWS: [u8; 10] = [0x00, 0x1b, 0x60, 0x00, 0x00, 0x00, 0x1b, 0x60, 0x00, 0x00];
+        let params = ImageDecodeParams { width: 8, height: 2, ..Default::default() };
+        let dict = Dict::from_bytes(b"<< /K 0 /Columns 8 >>").unwrap();
+        let decoded = decode(&TWO_ROWS, &dict, &params, 1 << 20, 1 << 20).unwrap();
+        let row = [0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00];
+        assert_eq!(decoded.data.as_ref(), [row, row].concat());
+    }
+
+    /// `/EndOfLine true` on byte-aligned rows that carry no end-of-line codes must not turn off
+    /// byte alignment: hayro-ccitt 0.5 reads the flag as "look for these codes", and searching for
+    /// them skips the second row. Both rows decode.
+    #[test]
+    fn end_of_line_does_not_hide_aligned_rows_without_codes() {
+        const TWO_ROWS: [u8; 11] = [0xB6, 0xB6, 0x00, 0x10, 0x01, 0x00, 0x10, 0x01, 0x00, 0x10, 0x01];
+        let params = ImageDecodeParams { width: 8, height: 2, ..Default::default() };
+        let dict = Dict::from_bytes(b"<< /K 0 /Columns 8 /EndOfLine true /EncodedByteAlign true >>").unwrap();
+        let decoded = decode(&TWO_ROWS, &dict, &params, 1 << 20, 1 << 20).unwrap();
+        let row = [0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00];
+        assert_eq!(decoded.data.as_ref(), [row, row].concat());
     }
 }
