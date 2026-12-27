@@ -470,6 +470,19 @@ fn refused_opening<T>(error: &windows::core::Error) -> Attempt<T> {
     if busy_refusal(error) { Attempt::Busy(described) } else { Attempt::Final(described) }
 }
 
+/// How an open attempt that [`await_start`] stopped is classed. `stopped_by` is the kind of the reason it stopped
+/// with, or `None` when reading the operation's status failed, so the operation may still be running and no second
+/// attempt is made. A timeout that the budget imposed (the budget left was no more than one attempt's limit, give or
+/// take a status poll) is [`Attempt::Expired`], so the last busy refusal stands; a timeout at the attempt's own
+/// limit with budget still left, and a cancel, are final.
+fn stopped_attempt<T>(stopped_by: Option<ErrorKind>, budget: Option<Duration>, error: ScanError) -> Attempt<T> {
+    match stopped_by {
+        Some(ErrorKind::Offline) if budget.is_some_and(|left| left <= OPEN_LIMIT + Duration::from_millis(40)) => Attempt::Expired(error),
+        Some(_) => Attempt::Final(error),
+        None => Attempt::Final(error.at_stage(OPENING)),
+    }
+}
+
 impl OpenDevice {
     /// Open the device `id`, trying again for a busy or locked refusal within `wait`: see [`WindowsScanner::open_with_busy_wait`].
     fn open_within(id: &str, wait: Duration, cancelled: &dyn Fn() -> bool) -> Result<Self, ScanError> {
@@ -479,6 +492,8 @@ impl OpenDevice {
     /// One attempt at opening the device, given the budget left when there is one. Its operation is cancelled if it is
     /// still pending when the budget runs out, which makes the attempt [`Attempt::Expired`].
     fn open_attempt(id: &str, cancelled: &dyn Fn() -> bool, budget: Option<Duration>) -> Attempt<Self> {
+        // The attempt's deadline is taken first, so the calls that start the operation count against the budget too.
+        let deadline = Instant::now() + attempt_limit(budget);
         if let Err(error) = runtime() {
             return Attempt::Final(describe(&error).at_stage(OPENING));
         }
@@ -487,8 +502,6 @@ impl OpenDevice {
             Ok(op) => op,
             Err(error) => return refused_opening(&error),
         };
-        let limit = attempt_limit(budget);
-        let deadline = Instant::now() + limit;
         let stopped_by = Cell::new(None);
         let started = await_start(
             || op.Status(),
@@ -503,13 +516,7 @@ impl OpenDevice {
             Duration::from_millis(40),
         );
         if let Err(error) = started {
-            return match stopped_by.get() {
-                // The budget ran out while the operation was pending, and it was cancelled: the last busy refusal stands.
-                Some(ErrorKind::Offline) if budget.is_some_and(|left| left <= OPEN_LIMIT) => Attempt::Expired(error),
-                Some(_) => Attempt::Final(error),
-                // Windows failed while its status was read, so the operation may still be running: no second attempt.
-                None => Attempt::Final(error.at_stage(OPENING)),
-            };
+            return stopped_attempt(stopped_by.get(), budget, error);
         }
         // The operation has ended, so a busy refusal to get its result is final for this operation and may be tried again.
         match op.GetResults() {
@@ -4805,5 +4812,24 @@ mod tests {
         let short = Duration::from_millis(400);
         assert!(attempt_limit(Some(short)) <= short, "an attempt waited past the budget left");
         assert!(attempt_limit(Some(Duration::from_secs(3600))) <= OPEN_LIMIT);
+    }
+
+    #[test]
+    fn a_stopped_open_attempt_is_classed_by_why_it_stopped() {
+        use windows::Win32::Devices::ImageAcquisition::WIA_ERROR_BUSY;
+        let timeout = || ScanError::new(ErrorKind::Offline, "Windows timed out opening the selected scanner.");
+        // The budget imposed the timeout: the last busy refusal stands in for it.
+        let expired = stopped_attempt::<()>(Some(ErrorKind::Offline), Some(Duration::from_secs(3)), timeout());
+        assert!(matches!(expired, Attempt::Expired(_)), "a budget timeout replaced the busy refusal");
+        // The attempt's own limit fired with budget left: the operation may still run, so nothing is retried.
+        let limited = stopped_attempt::<()>(Some(ErrorKind::Offline), Some(Duration::from_secs(30)), timeout());
+        assert!(matches!(limited, Attempt::Final(_)), "an attempt-limit timeout was treated as budget expiry");
+        // A cancel is final, and a failed status read is final with its stage named when it is a busy refusal.
+        let cancelled = stopped_attempt::<()>(Some(ErrorKind::Cancelled), Some(Duration::from_secs(3)), ScanError::cancelled());
+        assert!(matches!(cancelled, Attempt::Final(_)));
+        let status = stopped_attempt::<()>(None, Some(Duration::from_secs(3)), describe(&windows::core::Error::from(WIA_ERROR_BUSY)));
+        let Attempt::Final(status) = status else { panic!("a failed status read was retried") };
+        assert_eq!(status.windows_code(), Some(WIA_ERROR_BUSY.0));
+        assert!(status.message().contains(OPENING), "{}", status.message());
     }
 }

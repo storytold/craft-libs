@@ -345,7 +345,14 @@ pub(crate) fn retry_busy<T>(
         if cancelled() {
             return Err(ScanError::cancelled());
         }
+        // The budget left is worked out once, here: an attempt never starts with none left. Only a later attempt can
+        // find it spent, and then the last busy refusal is the answer.
         let budget = (!wait.is_zero()).then(|| wait.saturating_sub(waited_so_far()));
+        if budget.is_some_and(|left| left.is_zero())
+            && let Some(busy) = last_busy.take()
+        {
+            return Err(waited(busy, waited_so_far()));
+        }
         let refusal = match attempt(budget) {
             Attempt::Done(value) => return if cancelled() { Err(ScanError::cancelled()) } else { Ok(value) },
             Attempt::Final(error) => return Err(error),
@@ -357,12 +364,8 @@ pub(crate) fn retry_busy<T>(
         }
         let pause = backoff(pauses, BUSY_PAUSE, BUSY_PAUSE_CAP).min(wait.saturating_sub(waited_so_far()));
         pauses = pauses.saturating_add(1);
-        pause_for(pause, cancelled, now, sleep)?;
-        // The budget may be spent by the pause: then no attempt starts, and the refusal is the answer.
-        if waited_so_far() >= wait {
-            return Err(waited(refusal, waited_so_far()));
-        }
         last_busy = Some(refusal);
+        pause_for(pause, cancelled, now, sleep)?;
     }
 }
 
