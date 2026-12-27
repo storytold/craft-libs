@@ -137,6 +137,9 @@ fn directories_first_holds_the_same_tree() {
             assert_eq!(t.ifds[0].offset, if big { 16 } else { 8 });
             for ifd in t.all_ifds() {
                 assert!(ifd.entries.iter().all(|e| e.offset > ifd.offset), "{order:?} big {big} IFD at {}", ifd.offset);
+                let (inline, unit) = if big { (8, 8) } else { (4, 2) };
+                let out_of_line = ifd.entries.iter().filter(|e| craft_tiff::writer::encode(order, &e.value).len() > inline).map(|e| e.offset);
+                assert!(out_of_line.chain([ifd.offset]).all(|at| at % unit == 0), "{order:?} big {big} IFD at {}", ifd.offset);
             }
             let chunks = t.ifds[0].sub_ifds[1].image().unwrap().chunks(bytes.len() as u64);
             assert_eq!(chunks.iter().map(|c| chunk_bytes(&bytes, c).unwrap()).collect::<Vec<_>>(), [&[1; 15], &[2; 15]]);

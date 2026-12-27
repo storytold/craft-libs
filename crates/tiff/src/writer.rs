@@ -3,7 +3,8 @@
 //! Layout: header, then for each IFD of the main chain its image chunks, child IFDs, out-of-line values
 //! and finally the IFD itself (all word-aligned). Children are written before their parent so every
 //! pointer is known when the parent's entries are emitted; only the chain's next-IFD pointers are patched.
-//! [`TiffWriter::write_directories_first`] puts each IFD before everything it points to instead.
+//! [`TiffWriter::write_directories_first`] puts each IFD before everything it points to instead, 8-byte-aligned in a
+//! BigTIFF.
 
 use crate::{ByteOrder, Result, TiffError, Value, tags};
 use std::collections::{BTreeMap, BTreeSet};
@@ -87,7 +88,7 @@ impl TiffWriter {
     /// [`TiffWriter::write`] with IFD0 right after the header and every IFD before its values and child IFDs, the
     /// way cameras write Exif. Both layouts are valid, but some Exif readers get a value wrong when it comes before
     /// the IFD that points to it: PHP's `exif_read_data` up to 5.6.20 and 7.0.0 at least reads it from elsewhere in the
-    /// JPEG file.
+    /// JPEG file. In a BigTIFF everything out of line starts at a multiple of 8 bytes.
     pub fn write_directories_first(&self, chain: &[IfdBuilder]) -> Result<Vec<u8>> {
         self.write_chain(chain, true)
     }
@@ -119,6 +120,10 @@ impl TiffWriter {
             let (off, next_pos) = self.write_ifd(&mut buf, ifd, 0, first)?;
             self.patch_offset(&mut buf, patch, off)?;
             patch = next_pos;
+        }
+        // (the values and chunks after the last directory: `write_ifd` checks only where each begins)
+        if first && !self.bigtiff && u32::try_from(buf.len()).is_err() {
+            return Err(TiffError::Limit("classic TIFF larger than 4 GiB"));
         }
         Ok(buf)
     }
@@ -157,9 +162,11 @@ impl TiffWriter {
         }
         let o = self.order;
         let mut entries = ifd.entries.clone();
+        // (BigTIFF asks for 8 bytes; `write` keeps its layout)
+        let unit = if first && self.bigtiff { 8 } else { 2 };
         // room for the directory, filled in once the positions of what it points to are known
         let room = first.then(|| {
-            align(buf);
+            align(buf, unit);
             let at = buf.len();
             buf.resize(at + self.directory_size(ifd.tags().len()), 0);
             at
@@ -179,7 +186,7 @@ impl TiffWriter {
             let mut offs = Vec::with_capacity(chunks.len());
             let mut counts = Vec::with_capacity(chunks.len());
             for c in chunks {
-                align(buf);
+                align(buf, unit);
                 offs.push(buf.len() as u64);
                 counts.push(c.len() as u64);
                 buf.extend_from_slice(c);
@@ -208,7 +215,7 @@ impl TiffWriter {
         for (&tag, v) in &entries {
             let bytes = encode(o, v);
             let pos = if bytes.len() > inline {
-                align(buf);
+                align(buf, unit);
                 let p = buf.len() as u64;
                 buf.extend_from_slice(&bytes);
                 Some(p)
@@ -218,7 +225,7 @@ impl TiffWriter {
             encoded.push((tag, v, bytes, pos));
         }
         let at = room.unwrap_or_else(|| {
-            align(buf);
+            align(buf, unit);
             buf.len()
         });
         if !self.bigtiff && at as u64 > u32::MAX as u64 {
@@ -267,10 +274,8 @@ impl TiffWriter {
     }
 }
 
-fn align(buf: &mut Vec<u8>) {
-    if buf.len() % 2 == 1 {
-        buf.push(0);
-    }
+fn align(buf: &mut Vec<u8>, unit: usize) {
+    buf.resize(buf.len().next_multiple_of(unit), 0);
 }
 
 /// Serialise a value's bytes in `o` order.
