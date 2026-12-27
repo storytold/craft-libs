@@ -238,14 +238,25 @@ impl HeaderVars {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{CappedWriter, doc_with_cadcraft_strings, mtext_contents};
+    use super::super::{CADCRAFT_APP, CappedWriter, mtext_contents};
     use super::*;
     use crate::{Limits, dwg_to_dxf_noted, dxf_to_dwg_as};
 
     /// A DWG whose DXF the bridge changes in each of its ways: contents acadrust's writer would
     /// change, strings on a table style, and header variables it leaves out.
     fn dwg(version: &str) -> Vec<u8> {
-        let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1032, &["a row of costs".to_string()]);
+        let mut doc = acadrust::CadDocument::new();
+        doc.version = acadrust::DxfVersion::AC1032;
+        // A DWG names the application of its xdata by the handle in the APPID table, so xdata of
+        // an application that is not registered is left out of every version.
+        let mut app = acadrust::tables::AppId::new(CADCRAFT_APP);
+        app.handle = doc.allocate_handle();
+        doc.app_ids.add(app).unwrap();
+        let style = doc.objects.values_mut().find_map(|o| match o {
+            acadrust::objects::ObjectType::TableStyle(style) => Some(style),
+            _ => None,
+        });
+        style.unwrap().raw_dxf_codes = Some(vec![(1001, CADCRAFT_APP.to_string()), (1000, "a row of costs".to_string())]);
         for value in ["one ^ two ", "plain "] {
             let text = acadrust::MText::with_value(value.repeat(90), acadrust::Vector3::ZERO);
             doc.add_entity(acadrust::EntityType::MText(Box::new(text))).unwrap();
