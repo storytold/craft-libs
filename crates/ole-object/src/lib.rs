@@ -9,9 +9,9 @@
 //! - [`Embedded::Packaged`]: any other file, wrapped by the Windows packager in the stream
 //!   `\1Ole10Native` with its name.
 //!
-//! The README says where each part of the layout comes from. The storage is untrusted: every
-//! length is checked against the bytes there are, and a file never comes out larger than its
-//! storage. The names are returned as stored. Making one safe to save under is up to the app.
+//! The README says where each part of the layout comes from. The storage is untrusted: a packaged
+//! file comes out whole or not at all, and never larger than its storage. The names are not made
+//! safe to save under. That is up to the app.
 
 use craft_cfb::CompoundFile;
 
@@ -19,7 +19,9 @@ use craft_cfb::CompoundFile;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Embedded {
-    /// The storage itself is a document of this program. Save the bytes given to [`read`].
+    /// The storage itself is a document of this program. Save the bytes given to [`read`]. This is
+    /// told by the name of the document's main stream, whose contents are not checked: a damaged
+    /// document is still the author's file, and its program may be able to repair it.
     Office(OfficeProgram),
     /// A file wrapped by the packager.
     Packaged(PackagedFile),
@@ -46,7 +48,7 @@ impl OfficeProgram {
 }
 
 /// A file wrapped by the packager. The two names come from the document's author, and either can be
-/// empty.
+/// empty. A part of a name that is not valid UTF-16 becomes U+FFFD.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PackagedFile {
@@ -107,7 +109,7 @@ fn unpack(mut stream: Vec<u8>) -> Result<PackagedFile, Error> {
     const NAMED: u16 = 2;
     const EMBEDDED: u16 = 3;
     let mut r = Reader { bytes: &stream, at: 0 };
-    // Not needed: each field below is checked against the bytes there are.
+    // Not checked: the file has a count of its own, which is.
     let _size = r.u32()?;
     if r.u16()? != NAMED {
         return Err(Error::Unknown);

@@ -17,8 +17,10 @@ def native_stream(b):
     fat = [n for i in range(109) if u32(76 + 4 * i) < 0xFFFFFFFA for n in words(sector(u32(76 + 4 * i)))]
 
     def chain(at, table, read):
-        out = b""
+        out, seen = b"", set()
         while at < 0xFFFFFFFA:
+            assert at not in seen, "a chain of sectors runs in a circle"
+            seen.add(at)
             out, at = out + read(at), table[at]
         return out
 

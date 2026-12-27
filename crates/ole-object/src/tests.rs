@@ -57,6 +57,17 @@ fn an_office_document_is_told_by_its_main_stream() {
     }
 }
 
+/// A document whose main stream can't be read is still given: its program may be able to repair it.
+#[test]
+fn a_damaged_office_document_is_still_told() {
+    let mut damaged = storage("Workbook", vec![9; 5000]);
+    let name: Vec<u8> = "Workbook".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let entry = damaged.windows(name.len()).position(|w| w == name).unwrap();
+    damaged[entry + 116..entry + 120].copy_from_slice(&0x00FF_FFFFu32.to_le_bytes());
+    assert!(CompoundFile::open(&damaged).unwrap().read_path("Workbook").is_err());
+    assert_eq!(read(&damaged), Ok(Embedded::Office(OfficeProgram::Excel)));
+}
+
 /// The UTF-16 copy is exact; the first names depend on the author's code page.
 #[test]
 fn names_come_from_the_utf16_copy_when_it_has_any() {
@@ -65,6 +76,7 @@ fn names_come_from_the_utf16_copy_when_it_has_any() {
     assert_eq!(names(lossy, Some(["имя.txt", "C:\\имя.txt", "C:\\t"])), file("имя.txt", "C:\\имя.txt", b"x"));
     assert_eq!(names(NOTES, Some(["", "", ""])), file("notes.txt", "C:\\Docs\\notes.txt", b"x"));
     assert_eq!(names([b"caf\xE9.txt", b"C:\\caf\xE9.txt", b""], None), file("café.txt", "C:\\café.txt", b"x"));
+    assert_eq!(utf16(&[0x00, 0xD8, 0x61, 0x00]), "\u{FFFD}a");
 }
 
 /// Another program's data is not taken for a file, wherever it stops looking like one.
