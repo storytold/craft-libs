@@ -533,7 +533,9 @@ impl XRef {
         &DUMMY_XREF
     }
 
-    pub(crate) fn decode_limits(&self) -> DecodeLimits {
+    /// Craft patch: the decode limits of this table's document, as
+    /// [`Pdf::decode_limits`](crate::Pdf::decode_limits) returns them.
+    pub fn decode_limits(&self) -> DecodeLimits {
         match &self.0 {
             Inner::Dummy => DecodeLimits::default(),
             Inner::Some(repr) => repr.limits,

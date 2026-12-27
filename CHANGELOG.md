@@ -22,6 +22,27 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Text whose path lost its transform to damage or a limit is straight, with the unsupported-objects warning. The path
   was used without its transform.
 
+### craft-font-catalog: fonts a font manager turns on or off are noticed while an app runs
+
+- `Catalog::watch` hears from the system when fonts change, so a font that a font manager turns on or off without
+  installing it shows or goes at once. On macOS it listens for the notice that the fonts registered for the login
+  session changed, which macOS gives to an app whose main thread runs its run loop. On Windows it listens for
+  `WM_FONTCHANGE` and for changes of the registry's font lists. On every system it listens for changes in the font
+  folders, on Linux and FreeBSD also in the folders of the files that fontconfig names. A burst of notices is one rescan.
+- `Catalog::watch` no longer looks at every font folder and file each `interval`. It looks without a notice every 30
+  seconds, or every `interval` when that is longer. A change on a network drive that sends no notice shows by then. It
+  keeps to `interval` while a font folder can't be watched, on systems with kqueue and without the `system` feature.
+  Every `interval` it checks for newly made font folders on macOS and for font folders on drives that were missing on
+  Windows.
+- `Catalog::font_services_changed` tells whether a lister, or the font service of macOS or Windows, names other files
+  than at the last scan. `app::on_activated` rescans when it does.
+- A file in a font folder that is not a font, such as a README, no longer makes each rescan count as a change.
+  `Catalog::generation` stays, and loaded families stay loaded.
+- A file in a font folder that was read only because a lister named it leaves the catalog at the first scan after the
+  lister leaves it out. It stayed until the file changed.
+- The `system` feature depends on `notify`, and on macOS on `craft-appkit`, whose new `fonts` module has
+  `available_font_files` and `observe_font_changes`. `craft-font-os-windows` has `watch_font_changes`.
+
 ### craft-dwg: a conversion reports an error when the worker's pipe threads can't start
 
 - `decode`, `encode_as` and the other calls that use the worker stop it and return the "could not start" error when the
@@ -39,6 +60,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Views returned by `Collection::filtered` can supply caller positions with `ItemSource::given_at`. When it returns
   `None` (the default), the collection looks up the item's key in the caller's source. A key absent from the source
   keeps its position in the view.
+
+### craft-platform, craft-control, craft-automation, craft-agent, craft-cloud-local: no panic when no thread can start
+
+- These crates started some threads with a call that panics when the system has no thread to give. Each now reports the
+  failure.
+- `open_with` and `open_url_with` return the error and start nothing, where they run a launcher (macOS, and a browser
+  opened from a Flatpak).
+- `Hub::listen` and `Hub::listen_stoppable` return the error and close the port. A connection to that server, or to one
+  started with `craft_automation::server::serve_with`, that gets no thread is refused with
+  `no thread can start for this connection`, and the server goes on accepting.
+- Both servers read up to 64 KiB of what a refused client has already sent before they close, so a client that sent its
+  first request gets the reason and not a reset connection. This also covers a client refused because too many are
+  connected.
+- `cli::run` puts the error in `Outcome::error` and does not start the program.
+- `LocalBackend` answers a listing, read or save with a `Fault`. The jobs with a fixed answer, such as `Job::Account`,
+  need no thread and are answered at once.
 
 ### craft-ui-panels, craft-ui-patterns: the menu of a dock column's bar holds the host's tab rows
 
@@ -61,12 +98,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
   was refused. Relative input with a unit (`+5 px`) applies to the value the edit started from.
 - `NumberCodec::or_parse_from` is `or_parse` for a second reader that also gets that value.
 
+### craft-exr: a file is written when no worker thread can start
+
+- The scan-line and tile writers compress large blocks on the workers that did start, or on the calling thread when none
+  did, when the system can't start another thread. The write failed with a "block writer panicked" error, and a program
+  built with `panic = "abort"` ended.
+
 ### craft-plotter: a long HP-GL path is written as several short instructions
 
 - `hpgl::encode`, `hpgl::encode_with` and `hpgl::write::write_hpgl` write a path as `PD` instructions of at most 255
   bytes. A path was one instruction of any length. Plotter software that reads an instruction into a buffer of fixed size
   dropped the rest of a long one, so the drawing lost part of the path and got a stray line to a coordinate cut short. The
   output of a path that fits one instruction is unchanged.
+
+### craft-pdf: a PDF with many parts takes less memory to write
+
+- `write::Writer::finish` frees each part of the document, such as an image or a page, once it has been copied to the
+  output. Before, all parts stayed in memory until the file was finished, and a placed PDF stayed there twice. The order
+  and the numbering of the parts in the file stay the same.
 
 ### craft-font-catalog: a font whose read failed is read again by the next scan
 
@@ -1463,6 +1512,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   after Save is pressed in the chooser, and before the app takes the answer, is asked about too.
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
+
+### craft-draw: the shape gear serves the Ellipse tool
+
+- `BoxConstraintsPopover::kind` words the gear for its tool: for `ShapeKind::Ellipse` the Square radio reads "Circle
+  (draw diameter or radius)" and stores the same constraint.
+- `BoxConstraintsPopover::path_options` leads the popover with the path Thickness and Color;
+  `BoxConstraintsOutput::path_options` and `pick_color` report their edits. Without it the popover is unchanged.
 
 ### craft-ui-contract: a painted pointer keeps the white parts of its icon
 
