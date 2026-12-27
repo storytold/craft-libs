@@ -1102,6 +1102,7 @@ mod type3_one_bit_minification_tests {
 /// reported through the page's warning sink, wherever on the page it is drawn.
 #[cfg(test)]
 mod skipped_image_tests {
+    use super::renderer::skipped_image_tests::with_kept_logs;
     use super::renderer::{KEPT_IMAGE_BYTES, REFUSED_IMAGE_BUFFER};
     use super::{InterpreterSettings, Pdf, Pixmap, RenderCache, RenderSettings, render};
     use hayro_interpret::InterpreterWarning;
@@ -1491,6 +1492,36 @@ mod skipped_image_tests {
             let again = page(nested, Some(2));
             KEPT_IMAGE_BYTES.set(kept);
             assert_eq!(again, (replaced, 0, Some(0)), "{nested}: two buffers");
+        }
+    }
+
+    /// The image is stretched across so far that its resampled size is past the pixel limit, so it
+    /// keeps its resolution. The nested knockout group is drawn once per blend mode.
+    #[test]
+    fn a_kept_resolution_is_logged_once_for_an_image_drawn_in_several_passes() {
+        const HEIGHT: usize = 16_400;
+        let dict = format!(
+            "/Type /XObject /Subtype /Image /Width 1 /Height {HEIGHT} /ColorSpace /DeviceGray /BitsPerComponent 8"
+        );
+        let image = stream(&dict, &[BLACK; HEIGHT]);
+        let place = "40000 0 0 8200 0 0 cm /Im0 Do";
+        let form = stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 40 20] /Group << /S /Transparency /K true >> \
+             /Resources << /XObject << /Im0 5 0 R >> /ExtGState << /GS1 << /BM /Multiply >> >> >>",
+            format!("q 0 0 20 20 re W n /GS1 gs {place} Q q 20 0 20 20 re W n {place} Q").as_bytes(),
+        );
+        for (what, images) in [("a group", place), ("a knockout group in the group", "/Fm2 Do")] {
+            for most in [KEPT_IMAGE_BYTES.get(), 0] {
+                let before = KEPT_IMAGE_BYTES.replace(most);
+                let ((pixmap, warnings), logs) = with_kept_logs(|| {
+                    let more = vec![b"null".to_vec(), form.clone()];
+                    render_knockout(image.clone(), ("/I true", images), ("/K true /I true", "/Fm1 Do"), more)
+                });
+                KEPT_IMAGE_BYTES.set(before);
+                assert!(warnings.is_empty(), "{what}, {most}: {warnings:?}");
+                assert_ne!(color(&pixmap, 15, 15), RED, "{what}, {most}");
+                assert_eq!(logs, 1, "{what}, {most}");
+            }
         }
     }
 

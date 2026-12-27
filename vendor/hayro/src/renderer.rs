@@ -11,7 +11,7 @@ use kurbo::{Affine, BezPath, Point, Rect, Shape, Vec2};
 use pic_scale::{
     ImageSize, ImageStore, ImageStoreMut, PicScaleError, Resampling, ResamplingFunction, Scaler,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1008,6 +1008,10 @@ pub(crate) struct Renderer {
     /// Craft patch (skipped images): one entry per group that is an element of a knockout group,
     /// from its erase pass until it is drawn, innermost last.
     erased_images: Vec<ErasedImages>,
+    /// Craft patch (skipped images): the raster images whose kept resolution was logged. The passes
+    /// of a knockout group draw an image several times, and it is logged once. A stencil is logged
+    /// each time it is drawn.
+    logged_kept_images: HashSet<ImagePlacement>,
     pub(crate) inside_pattern: bool,
     /// Soft masks drawn during this render. PdfCraft note: it belongs to one `Renderer` (one
     /// render, every nested renderer starting empty) and so to one `preview` setting: a mask
@@ -1182,6 +1186,9 @@ struct PreparedImage {
     transform: Affine,
     /// The image's alpha when it is drawn as a layer over the image, not in its pixels.
     mask: Option<Mask>,
+    /// Whether the image or its mask keeps its resolution because it could not be resampled within
+    /// the limits. The draw logs it.
+    kept: bool,
 }
 
 /// Craft patch (skipped images): an image and the bits of its transform's coefficients.
@@ -1338,6 +1345,7 @@ impl Renderer {
             erase_groups: 0,
             prepared_image: None,
             erased_images: Vec::new(),
+            logged_kept_images: HashSet::new(),
             inside_pattern: false,
             soft_mask_cache: HashMap::default(),
             tiling_cells: TilingCells::default(),
@@ -1481,7 +1489,7 @@ impl Renderer {
             return None;
         };
         dummy_rgb.resize(len, 0);
-        let mask = {
+        let (mask, mask_kept) = {
             let mut renderer = Self {
                 ctx: RenderContext::new_with(
                     self.ctx.width(),
@@ -1498,6 +1506,7 @@ impl Renderer {
                 erase_groups: 0,
                 prepared_image: None,
                 erased_images: Vec::new(),
+                logged_kept_images: HashSet::new(),
                 inside_pattern: false,
                 soft_mask_cache: HashMap::default(),
                 tiling_cells: TilingCells::default(),
@@ -1526,16 +1535,18 @@ impl Renderer {
             // Note that there is a circle between `prepare_image` and
             // `prepare_image_with_alpha_mask`, but the latter is only called if the dimensions or
             // interpolate values between alpha_data and rgb_data don't match, which they do here.
-            let staged = renderer.prepare_image(rgb_data, Some(alpha_data), transform)?;
+            let mut staged = renderer.prepare_image(rgb_data, Some(alpha_data), transform)?;
+            // Logged when the image is drawn under its mask.
+            let kept = std::mem::take(&mut staged.kept);
             renderer.draw_prepared_image(staged);
             renderer.ctx.flush();
             let mut resources = vello_cpu::Resources::default();
             renderer.ctx.render_to_pixmap(&mut resources, &mut mask_pix);
-            Mask::new_alpha(&mask_pix)
+            (Mask::new_alpha(&mask_pix), kept)
         };
 
         let image = self.prepare_image(image_data, None, image_transform)?;
-        Some(PreparedImage { mask: Some(mask), ..image })
+        Some(PreparedImage { mask: Some(mask), kept: image.kept || mask_kept, ..image })
     }
 
     fn resize_image_data(
@@ -1785,6 +1796,9 @@ impl Renderer {
             // Doesn't copy the pixels: shared ones have the mark (`record_erased_image`).
             Arc::make_mut(&mut image.pixels).set_may_have_transparency(true);
         }
+        if image.kept {
+            log::warn!("Image resampling exceeded its buffer limit; retaining the original resolution");
+        }
         if let Some(mask) = image.mask {
             self.ctx.push_mask_layer(mask);
         }
@@ -1879,9 +1893,6 @@ impl Renderer {
             self.skip_image("Image does not fit the backend at the size it is drawn");
             return None;
         };
-        if kept {
-            log::warn!("Image resampling exceeded its buffer limit; retaining the original resolution");
-        }
         // PdfCraft patch (#624): High is bicubic and would blend the nearest pre-resize of an image
         // that did not request interpolation, so only interpolated glyph images are promoted.
         if requested_resize && self.in_type3_glyph && interpolate {
@@ -2080,6 +2091,7 @@ impl Renderer {
             quality,
             transform: draw_transform,
             mask: None,
+            kept,
         })
     }
 
@@ -2108,6 +2120,7 @@ impl Renderer {
             erase_groups: 0,
             prepared_image: None,
             erased_images: Vec::new(),
+            logged_kept_images: HashSet::new(),
             cur_mask: None,
             inside_pattern: true,
             soft_mask_cache: HashMap::default(),
@@ -2203,6 +2216,7 @@ impl Renderer {
             knockout_passes: Vec::new(),
             prepared_image: None,
             erased_images: Vec::new(),
+            logged_kept_images: HashSet::new(),
         };
         renderer.ctx.set_aliasing_threshold(self.edges.threshold);
         // The pass draws inside a layer of its own. On the bare canvas, vello_cpu fills a tile
@@ -2919,7 +2933,8 @@ impl<'a> Device<'a> for Renderer {
                     Some(prepared) => prepared,
                     None => self.prepare_drawn_raster(&r, transform, (target_width, target_height)),
                 };
-                if let Some(prepared) = prepared {
+                if let Some(mut prepared) = prepared {
+                    prepared.kept = prepared.kept && self.logged_kept_images.insert(image_placement(&r, transform));
                     self.draw_prepared_image(prepared);
                 }
             }
@@ -3398,6 +3413,7 @@ fn soft_mask_renderer(
         erase_groups: 0,
         prepared_image: None,
         erased_images: Vec::new(),
+        logged_kept_images: HashSet::new(),
         inside_pattern: false,
         cur_mask: None,
         soft_mask_cache: HashMap::default(),
@@ -3957,14 +3973,15 @@ mod area_shrink_tests {
 
 /// Craft patch (skipped images): an image past `MAX_IMAGE_PIXELS` is left out and reported.
 #[cfg(test)]
-mod skipped_image_tests {
+pub(crate) mod skipped_image_tests {
     use super::{
-        Affine, Edges, ImageData, InterpreterWarning, LumaData, MAX_IMAGE_PIXELS, RasterSource, Renderer, image_scales,
-        is_flat, raster_plan,
+        Affine, Edges, ImageData, InterpreterWarning, LumaData, MAX_IMAGE_PIXELS, REFUSED_IMAGE_BUFFER, RasterSource,
+        Renderer, image_scales, is_flat, raster_plan,
     };
     use crate::RenderCache;
-    use std::sync::Arc;
+    use std::cell::Cell;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Once};
 
     fn luma(data: Vec<u8>, width: u32, height: u32) -> LumaData {
         LumaData {
@@ -4005,6 +4022,101 @@ mod skipped_image_tests {
         );
         draw(&mut renderer);
         count.load(Ordering::Relaxed)
+    }
+
+    std::thread_local! {
+        /// How many times this thread logged that an image keeps its resolution.
+        static KEPT_LOGS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    struct CountKeptLogs;
+
+    impl log::Log for CountKeptLogs {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn log(&self, record: &log::Record<'_>) {
+            if record.args().to_string().contains("retaining the original resolution") {
+                KEPT_LOGS.set(KEPT_LOGS.get() + 1);
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    /// What `run` gives, and how many times it logged that an image keeps its resolution.
+    pub(crate) fn with_kept_logs<T>(run: impl FnOnce() -> T) -> (T, usize) {
+        static LOGGER: Once = Once::new();
+        LOGGER.call_once(|| {
+            log::set_logger(&CountKeptLogs).unwrap();
+            log::set_max_level(log::LevelFilter::Warn);
+        });
+        KEPT_LOGS.set(0);
+        let result = run();
+        (result, KEPT_LOGS.get())
+    }
+
+    /// The image warnings of `draw`, and how many times it logged that an image keeps its
+    /// resolution.
+    fn warnings_and_kept_logs(draw: impl FnOnce(&mut Renderer)) -> (usize, usize) {
+        with_kept_logs(|| image_warnings(draw))
+    }
+
+    /// Where [`tall`] is stretched across so far that its resampled size is past the pixel limit.
+    const STRETCHED: Affine = Affine::new([40_000.0, 0.0, 0.0, 0.5, 0.0, 0.0]);
+
+    /// A one-column image that is drawn at its own size when it is placed by [`STRETCHED`].
+    fn tall() -> ImageData {
+        ImageData::Luma(luma(vec![0; 16_400], 1, 16_400))
+    }
+
+    #[test]
+    fn a_kept_resolution_is_logged_once_and_only_for_a_drawn_image() {
+        let kept = |refused| {
+            REFUSED_IMAGE_BUFFER.set(refused);
+            warnings_and_kept_logs(|r| {
+                r.ctx.set_transform(STRETCHED);
+                r.draw_image(tall(), None);
+            })
+        };
+        assert_eq!(kept(None), (0, 1));
+        assert_eq!(kept(Some(0)), (1, 0), "its buffer is refused");
+        assert_eq!(REFUSED_IMAGE_BUFFER.replace(None), None);
+        let shrunk = warnings_and_kept_logs(|r| {
+            r.ctx.set_transform(Affine::scale_non_uniform(1.0, 0.5));
+            r.draw_image(tall(), None);
+        });
+        assert_eq!(shrunk, (0, 0));
+
+        // An erase pass prepares an image too, and the draw prepares it again if its pixels were
+        // not kept.
+        let prepared_twice = warnings_and_kept_logs(|r| {
+            assert!(r.prepare_image(tall(), None, STRETCHED).is_some());
+            let image = r.prepare_image(tall(), None, STRETCHED).unwrap();
+            r.draw_prepared_image(image);
+        });
+        assert_eq!(prepared_twice, (0, 1));
+    }
+
+    /// The mask is drawn when the image is prepared, and logged when the image is drawn.
+    #[test]
+    fn a_kept_resolution_of_an_alpha_mask_is_logged_when_its_image_is_drawn() {
+        let masked = |refused| {
+            REFUSED_IMAGE_BUFFER.set(refused);
+            warnings_and_kept_logs(|r| {
+                let mask = luma(vec![255; 16_400], 1, 16_400);
+                let transform = Affine::scale_non_uniform(40_000.0, 8_200.0);
+                let image = r.prepare_image_with_alpha_mask(ImageData::Luma(luma(vec![0], 1, 1)), mask, transform);
+                assert_eq!(KEPT_LOGS.get(), 0, "not drawn yet");
+                if let Some(image) = image {
+                    r.draw_prepared_image(image);
+                }
+            })
+        };
+        assert_eq!(masked(None), (0, 1));
+        assert_eq!(masked(Some(2)), (1, 0), "the buffer of the image, after two for its mask");
+        assert_eq!(REFUSED_IMAGE_BUFFER.replace(None), None);
     }
 
     #[test]

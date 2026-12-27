@@ -204,6 +204,8 @@ pub enum InterpreterWarning {
     /// PdfCraft patch (18): a page content stream was skipped after exhausting its safety budget.
     /// Patch (73): or an image was left out for the page's JBIG2 allowance, or because its JBIG2
     /// mask is past the allowance or one of the decoder's limits.
+    /// Craft patch (cut images): or an image or mask lacks samples its stream holds, because a
+    /// filter stopped at one of the document's decode limits. What was decoded is drawn.
     ContentTruncated,
 }
 

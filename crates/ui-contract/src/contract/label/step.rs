@@ -585,6 +585,7 @@ fn named_directly(env: &Env, container: Id) -> bool {
 /// the scope is part of the field's arrangement, as the accessibility tree has it (`ScopeNode::arranged`): the label
 /// names the group, and the control shows its own label. An inert control that is not the collection item the scope
 /// shows takes no space, so its label is not shown either. Every other leaf shows as it is.
+#[inline(never)]
 pub(crate) fn show_leaf_in_flow<C: Show>(mut child: C, ui: &mut Ui) -> C::Output {
     let env = Env::of(ui);
     let named_by_scope = env.arena.is_none() && scope::label_container(ui.ctx()).is_some_and(|container| named_directly(&env, container));
