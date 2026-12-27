@@ -435,7 +435,8 @@ pub enum ImageColorSpace {
 
 /// Additional data that is extracted from some image streams.
 pub struct ImageData {
-    /// An optional alpha channel of the image.
+    /// An optional alpha channel of the image, with one 8-bit sample for each pixel whatever
+    /// `bits_per_component` is.
     pub alpha: Option<Vec<u8>>,
     /// The color space of the image.
     pub color_space: Option<ImageColorSpace>,

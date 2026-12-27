@@ -302,9 +302,12 @@ ported.
   Without a `/ColorSpace` or a `/BitsPerComponent` its output limit is the document's image limit
   (1 GiB by default), not the 256 MiB of an ordinary stream, and a `/BitsPerComponent` below 8
   counts as 8 for the limit (`Filter::output_limit`). With 32-bit pointers neither applies. The
-  size of the samples repacked to another depth is also checked before decoding. Tests:
+  size of the samples repacked to another depth is also checked before decoding. An alpha channel
+  keeps its 8-bit samples at every depth, as the interpreter reads them. Tests:
   `filter::output_limit_tests`,
-  `filter::jpx::tests::samples_repacked_past_the_limit_are_refused` and
+  `filter::jpx::tests::samples_repacked_past_the_limit_are_refused`,
+  `filter::jpx::tests::repacked_samples_are_counted_with_one_alpha_byte_per_pixel`,
+  `filter::jpx::tests::alpha_keeps_eight_bit_samples_at_every_depth` and
   `filter::jpx::tests::a_stream_without_a_color_space_follows_the_image_limit` in hayro-syntax.
 - A JPEG 2000 image is refused before decoding when the decoder's buffer for a tile, which holds
   all components at full resolution with 4 bytes for each sample, would take more than
