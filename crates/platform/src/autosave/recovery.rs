@@ -183,9 +183,15 @@ impl RecoveryStore {
     fn keep_lock(&self) {
         let mut lock = self.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let path = self.dir.join(&self.instance);
-        let gone = std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-        if gone && let Ok(again) = lock_instance(&path) {
-            *lock = again;
+        // Another store looking for leftovers takes a file that isn't locked yet for a crash's and
+        // removes it, so the new one is looked for again.
+        for _ in 0..3 {
+            if !std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                break;
+            }
+            if let Ok(again) = lock_instance(&path) {
+                *lock = again;
+            }
         }
     }
 
