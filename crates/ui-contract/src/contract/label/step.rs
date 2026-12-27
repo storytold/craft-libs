@@ -1,7 +1,7 @@
 //! Running the label step: for a container's row or a leaf child, with its label scope.
 
 use super::leaf::{LabelLeaf, colon, reset_cell, reset_slot};
-use super::place::{Placed, decide, hidden_control, label_gap};
+use super::place::{Placed, decide, hidden_control, label_gap, with_tolerance};
 use super::props::{FieldLayout, LabelKind, SideLabel};
 use crate::contract::Props;
 use crate::contract::Show;
@@ -482,6 +482,9 @@ fn flow_leaf_row<C: Show>(
     } else {
         decided_control.max.x.max(decided_label.max.x) - avail.min.x
     };
+    // A label or control the step let run past the room by a rounding still takes no more than the room: a wider slot
+    // would start a new line in a wrapping row.
+    let extent = if !egui_cell && extent <= with_tolerance(ui.ctx(), avail.width()) { extent.min(avail.width()) } else { extent };
     // The child's own height: a stacked label pushes the control down, and a label taller than the control reaches
     // below it.
     let height = (decided_control.bottom().max(decided_label.bottom()) - row.top()).max(ideal.y);
@@ -582,6 +585,7 @@ fn named_directly(env: &Env, container: Id) -> bool {
 /// the scope is part of the field's arrangement, as the accessibility tree has it (`ScopeNode::arranged`): the label
 /// names the group, and the control shows its own label. An inert control that is not the collection item the scope
 /// shows takes no space, so its label is not shown either. Every other leaf shows as it is.
+#[inline(never)]
 pub(crate) fn show_leaf_in_flow<C: Show>(mut child: C, ui: &mut Ui) -> C::Output {
     let env = Env::of(ui);
     let named_by_scope = env.arena.is_none() && scope::label_container(ui.ctx()).is_some_and(|container| named_directly(&env, container));

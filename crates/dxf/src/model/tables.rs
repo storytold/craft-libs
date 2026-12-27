@@ -1,7 +1,7 @@
 //! The symbol table records, typed.
 
 use super::document::Record;
-use super::{Color, Lineweight, Point, Transparency, xdata, xdata_list};
+use super::{Color, Lineweight, Point, Transparency, outside_app, xdata, xdata_list};
 use crate::Tag;
 
 /// A LAYER record.
@@ -97,7 +97,7 @@ impl Linetype {
     pub fn read(r: &Record<'_>) -> Option<Linetype> {
         let g = r.groups();
         let mut pattern: Vec<DashElement> = Vec::new();
-        for t in r.tags.iter().take_while(|t| t.code < 1000) {
+        for (_, t) in outside_app(r.tags).take_while(|(_, t)| t.code < 1000) {
             if t.code == 49 {
                 pattern.push(DashElement { length: t.f64(), scale: 1.0, ..DashElement::default() });
                 continue;
@@ -306,11 +306,8 @@ impl<'a> DimStyle<'a> {
     pub fn read(r: &Record<'a>) -> Option<DimStyle<'a>> {
         let g = r.groups();
         // The first 70 is the record's flags; a later one is DIMTFILLCLR.
-        let flags_at = r.tags.iter().position(|t| t.code == 70);
-        let vars = r
-            .tags
-            .iter()
-            .enumerate()
+        let flags_at = outside_app(r.tags).find(|(_, t)| t.code == 70).map(|(i, _)| i);
+        let vars = outside_app(r.tags)
             .take_while(|(_, t)| t.code < 1000)
             .filter(|(i, _)| Some(*i) != flags_at)
             .filter_map(|(_, t)| Some((dim_var_name(t.code)?, t)))

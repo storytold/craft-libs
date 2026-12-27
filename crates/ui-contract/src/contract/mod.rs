@@ -62,7 +62,7 @@ pub use body::keep_inside;
 pub(crate) use canvas_layer::CanvasUnderlay;
 pub use canvas_layer::{CanvasControl, CanvasLayer, publish_canvas_underlay};
 // PLAN: assumed body::scroll::scroll_position(ctx: &Context, owner: Id) -> ScrollPos (widgets-w2)
-pub use body::scroll::{reset_scroll, scroll_extent, scroll_position, scroll_revealing};
+pub use body::scroll::{reset_scroll, scroll_extent, scroll_position, scroll_revealing, scrolled_down_around};
 #[doc(hidden)]
 pub use body::{STRIP_BACK, STRIP_FORWARD};
 pub use body::{WindowKeys, pad_of};
@@ -589,6 +589,15 @@ pub trait Component: Meta + Sized {
         cx.activation().is_some()
     }
 
+    /// Whether an activation while `part` is the focused part (`None` for the component's own focus) flips something
+    /// back and forth, as a check, a disclosure or a popup does: a held Enter or Space then activates at its press, and
+    /// its auto-repeats activate nothing. The default is a component that shows a `bool`, with the focus on the
+    /// component itself. A bound toggle command and the popup of the focused part (`PartBuilder::toggles`) flip
+    /// whatever this returns.
+    fn flips_on_activation(&self, cx: &Cx<'_, Self>, part: Option<PartRef>) -> bool {
+        part.is_none() && steps::shows_two_states(cx)
+    }
+
     /// Content only; surface, state fill and focus ring are painted by the pipeline.
     fn paint(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>) {}
 
@@ -602,6 +611,14 @@ pub trait Component: Meta + Sized {
     /// is not used.
     fn tooltip_anchor(&self, _cx: &Cx<'_, Self>) -> Option<Rect> {
         None
+    }
+
+    /// Whether what a click on `part` opens and closes is open now, for a part whose node says
+    /// `SubNode::expands_by_click`; `None` when the click no longer opens and closes anything. The node said `shown`,
+    /// which the default gives back, and the app can have changed it since. An Expand of an open part, or a Collapse of
+    /// a closed one, then clicks nothing. The pipeline asks before `update`, for such a request only.
+    fn part_expanded(&self, _part: craft_behavior::PartRef, shown: bool) -> Option<bool> {
+        Some(shown)
     }
 
     /// Value, range, relations, sub-nodes and custom actions beyond role, label and flags.
@@ -770,9 +787,23 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         self.item_layout(source, room.x, cx)
     }
 
+    /// `layout` made `bar` narrower and no higher, for rows that lie beside the scroll bar while it shows: a grid whose
+    /// tiles fill the width answers it, so the bar covers no tile. `None`, the default, leaves the bar over the end of
+    /// the rows. The items step asks for it when the rows run past the view or the bar zooms them, at most twice a pass.
+    fn layout_beside_bar(&self, _layout: &Self::ItemLayout, _bar: f32) -> Option<Self::ItemLayout> {
+        None
+    }
+
+    /// Told which layout the rows use once `layout_beside_bar` gave one: that layout, also where its rows then fit and no
+    /// scroll bar shows, or the one across the full width where the rows fit at that width. Without this call the rows
+    /// use the layout `item_layout_in_room` gave. A collection that keeps its layout for `parts` keeps this one in its
+    /// place.
+    fn layout_settled(&self, _layout: &Self::ItemLayout) {}
+
     /// Whether the layout sizes its items from their own measure: the items step measures every item at its ideal
     /// size and hands the largest to `item_layout_in_room` and `ideal_width`. The measure is kept while the items' inputs
-    /// hold (the rows stamp or the source's revision, the item count, the room, the env and `dress_inputs`).
+    /// hold (the rows stamp or the source's revision, the item count, the room, the env, `dress_inputs` and, in a view
+    /// `filtered` made, the items' positions in the caller's source).
     fn measures_items(&self) -> bool {
         false
     }
@@ -799,7 +830,9 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     }
 
     /// A view of `source` for this pass, such as the rows a filter keeps; `None` shows `source` as it is. `kept` is the
-    /// item whose rename runs: the view keeps it whether or not it matches, so it is named in place.
+    /// item whose rename runs: the view keeps it whether or not it matches, so it is named in place. `ItemCx::at` uses
+    /// the position returned by `ItemSource::given_at`. When that returns `None`, it uses the first position of the
+    /// item's key in `source`, or the position in the view if the key is absent.
     fn filtered<'s>(
         &self,
         _source: &'s dyn ItemSource<Self::Key>,

@@ -2,6 +2,7 @@
 
 use super::BodyHooks;
 use super::reorder::REORDER_SCOPE;
+use super::scroll::scroll_of;
 use super::view::ContainerPass;
 use crate::contract::{ContainerProps, DragBand, Mount, QuietHeader, Scroll};
 use crate::runtime::commands::{self, CommandSet as _, WindowCommand};
@@ -72,6 +73,10 @@ impl BodyHooks<'_> {
         scoped.enabled &= core.resolved.enabled;
         if let Some(collection) = props.fallback_collection {
             scoped.fallback_collection = Some(collection);
+        }
+        // A layer opens with the focus on a button outside its body.
+        if layer && scroll_of(props).is_some() {
+            scoped.page_keys = Some(id);
         }
         if let Some(window) = window {
             scoped.inherited_mut().commands = scoped.commands.pushed(WindowCommand::SCOPE, window);

@@ -52,6 +52,18 @@ pub(crate) fn point_list(b: &[u8], p: &Profile, budget: &mut Budget, warn: &mut 
     points(b, r, count, p, budget, warn)
 }
 
+/// The path of a complete point list with 32-bit coordinates (R16) of at most `most` points, which
+/// takes nothing from the limit of curve points. `None` for a longer list or one cut short.
+pub(crate) fn short_point_list(b: &[u8], p: &Profile, most: usize) -> Option<Path> {
+    let mut r = Rd::new(b);
+    let n = r.u32()? as usize;
+    if n > most {
+        return None;
+    }
+    let points = (0..n).map(|_| Some(Pt { x: coord(&mut r, p)?, y: coord(&mut r, p)? })).collect::<Option<Vec<_>>>()?;
+    Some(path_of(&points, r.bytes(n)?))
+}
+
 /// A path record (object type 0x25, R30): 4 bytes, two u16 counts whose sum is the point count, 16
 /// bytes, then the points and their type bytes as in a point list.
 pub(crate) fn path_record(b: &[u8], p: &Profile, budget: &mut Budget, warn: &mut Vec<Warning>) -> Option<Path> {
@@ -214,6 +226,22 @@ pub(crate) fn ellipse(b: &[u8], p: &Profile) -> Option<Geometry> {
         return Some(Geometry::Ellipse { w, h });
     }
     Some(Geometry::Path(arc(w, h, a1, sweep, pie)))
+}
+
+/// A whole ellipse's record (R17) as a closed path that starts and ends at the record's angle,
+/// where text set along the ellipse starts to count (R114). `None` for an arc.
+pub(crate) fn whole_ellipse(b: &[u8], p: &Profile) -> Option<Path> {
+    let mut r = Rd::new(b);
+    let (w, h) = (coord(&mut r, p)?, coord(&mut r, p)?);
+    let (a1, a2) = (angle(&mut r, p)?, angle(&mut r, p)?);
+    if (a2 - a1).rem_euclid(360.0).abs() >= 1e-9 {
+        return None;
+    }
+    let mut path = arc(w, h, a1, 360.0, false);
+    for s in &mut path.subpaths {
+        s.closed = true;
+    }
+    Some(path)
 }
 
 /// The arc of the ellipse in the box from the origin to (`w`, `h`), from `start` degrees through

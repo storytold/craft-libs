@@ -173,6 +173,34 @@ pub(crate) fn two_sum(a: f64, b: f64) -> (f64, f64) {
     (sum, (a - a_part) + (b - b_part))
 }
 
+/// The cross product of the edges from corner `a` of the triangle `a, b, c` in `f64`, or
+/// [`face_cross`] when the triangle's smallest angle is so small that rounded edges may not give
+/// a direction: its sine is at most [`FAST_CROSS_MARGIN`], about `1e-9`. Edges to a far corner
+/// `a` can round to one direction, and their product is then zero although the triangle has area.
+/// The angle is measured, and [`face_cross`] is taken, on the corners sorted by position, because
+/// both depend on the corner order through rounding. The result of [`face_cross`] is negated for
+/// an odd reordering, so every corner order of a thin triangle gives the same bits up to the sign
+/// of the winding, and the triangle and its reverse cancel in a sum.
+pub(crate) fn corner_cross(a: Vec3, b: Vec3, c: Vec3) -> DVec3 {
+    let sorted = |p: Vec3, q: Vec3| if p.to_array() > q.to_array() { (q, p, true) } else { (p, q, false) };
+    let (p, q, first) = sorted(a, b);
+    let (q, r, second) = sorted(q, c);
+    let (p, q, third) = sorted(p, q);
+    let (p64, q64, r64) = (p.as_dvec3(), q.as_dvec3(), r.as_dvec3());
+    let (u, v) = (q64 - p64, r64 - p64);
+    let (u2, v2, w2) = (u.length_squared(), v.length_squared(), (r64 - q64).length_squared());
+    // The smallest angle lies between the two longest edges. The squares of `f32` edges and
+    // their products stay within the range of `f64`.
+    let longest_two = u2.max(v2) * u2.min(v2).max(w2);
+    let bound = FAST_CROSS_MARGIN * FAST_CROSS_MARGIN * longest_two;
+    if u.cross(v).length_squared() > bound {
+        let a64 = a.as_dvec3();
+        return (b.as_dvec3() - a64).cross(c.as_dvec3() - a64);
+    }
+    let cross = face_cross(p, q, r);
+    if first ^ second ^ third { -cross } else { cross }
+}
+
 /// The unit normal of the triangle `a, b, c`, on the side from which its corners run
 /// counterclockwise, or +Z when the triangle has no area. The cross product of its edges is
 /// taken in `f64` with [`face_cross`], where it neither overflows nor rounds to zero for finite
@@ -682,14 +710,15 @@ impl Mesh {
     }
 
     /// Area-weighted smooth normals over the index buffer. The face products are summed in `f64`,
-    /// where the cross product of any two `f32` edges neither overflows nor rounds to zero, so
-    /// very small and very large faces keep their normals.
+    /// where the cross product of two `f32` edges neither overflows nor underflows, so very small
+    /// and very large faces keep their normals. A face with one corner far from the other two
+    /// keeps its normal as well, whichever corner comes first.
     pub fn compute_normals(&mut self) {
         let mut normals = vec![DVec3::ZERO; self.positions.len()];
         for &[a, b, c] in self.indices.as_chunks::<3>().0 {
             let (a, b, c) = (a as usize, b as usize, c as usize);
             let (Some(pa), Some(pb), Some(pc)) = (self.positions.get(a), self.positions.get(b), self.positions.get(c)) else { continue };
-            let face = (pb.as_dvec3() - pa.as_dvec3()).cross(pc.as_dvec3() - pa.as_dvec3());
+            let face = corner_cross(*pa, *pb, *pc);
             for v in [a, b, c] {
                 if let Some(x) = normals.get_mut(v) {
                     *x += face;
@@ -1852,6 +1881,8 @@ fn simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indices: 
 }
 
 fn wide_cross_difference(x: [f32; 3], y: [f32; 3]) -> f64 {
+    #[cfg(test)]
+    tests::EXACT_SUMS.with(|count| count.set(count.get() + 1));
     let [ax, bx, cx] = x.map(f64::from);
     let [ay, by, cy] = y.map(f64::from);
     let products = [ax * by, -ay * bx, bx * cy, -by * cx, cx * ay, -cy * ax];
@@ -2014,6 +2045,8 @@ fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indi
     }
 }
 
+/// Whether MikkTSpace's f32 arithmetic keeps the UV orientation and the gradient directions of a
+/// triangle. The exact gradients are computed only where [`directions_certain`] cannot tell.
 fn mikk_uvs_safe(positions: &[Vec3], uvs: &[Vec2], indices: &[u32]) -> bool {
     let [a, b, c] = indices else { return false };
     let (a, b, c) = (*a as usize, *b as usize, *c as usize);
@@ -2033,12 +2066,41 @@ fn mikk_uvs_safe(positions: &[Vec3], uvs: &[Vec2], indices: &[u32]) -> bool {
     let (e1, e2) = (positions[b] - positions[a], positions[c] - positions[a]);
     let tangent = e1 * d2.y - e2 * d1.y;
     let bitangent = e2 * d1.x - e1 * d2.x;
-    let Some((wide_tangent, wide_bitangent, _, _)) = fallback_gradients(positions, uvs, indices) else { return false };
-    [tangent, bitangent, tangent / determinant, bitangent / determinant]
-        .into_iter()
-        .all(|v| v.length_squared().is_finite() && v.length_squared() > 0.0)
-        && (tangent / determinant).as_dvec3().dot(wide_tangent) > 0.0
-        && (bitangent / determinant).as_dvec3().dot(wide_bitangent) > 0.0
+    let rounded = [tangent / determinant, bitangent / determinant];
+    if ![tangent, bitangent, rounded[0], rounded[1]].into_iter().all(|v| v.length_squared().is_finite() && v.length_squared() > 0.0) {
+        return false;
+    }
+    let corners = [positions[a], positions[b], positions[c]];
+    if corners[0] == corners[1] || corners[0] == corners[2] || corners[1] == corners[2] {
+        return false;
+    }
+    if directions_certain(rounded, wide_determinant.is_sign_negative(), corners, [uvs[a], uvs[b], uvs[c]]) {
+        return true;
+    }
+    fallback_gradients(positions, uvs, indices)
+        .is_some_and(|(tangent, bitangent, ..)| rounded[0].as_dvec3().dot(tangent) > 0.0 && rounded[1].as_dvec3().dot(bitangent) > 0.0)
+}
+
+/// Whether f64 differences prove that the `rounded` tangent and bitangent of a triangle point to
+/// the side of the gradients [`fallback_gradients`] computes. `false` leaves the question open.
+/// `mirrored` says that the exact UV determinant is negative; it must not be zero.
+///
+/// With `u` = 2^-53, each component of a gradient numerator, a difference of two products of
+/// differences, is within `4u` of the exact one, relative to the sum of the magnitudes of the
+/// products. The dot product adds at most `3u`. [`fallback_gradients`] and its dot product are
+/// within `29u` and `3u` of the exact values. `64u` covers the total and the higher-order terms.
+/// Products of finite f32 values neither overflow nor underflow here.
+fn directions_certain(rounded: [Vec3; 2], mirrored: bool, corners: [Vec3; 3], uvs: [Vec2; 3]) -> bool {
+    const ERROR: f64 = 32.0 * f64::EPSILON;
+    let [pa, pb, pc] = corners.map(|p| p.as_dvec3());
+    let [ua, ub, uc] = uvs.map(|uv| uv.as_dvec2());
+    let (e1, e2, d1, d2) = (pb - pa, pc - pa, ub - ua, uc - ua);
+    let sign = if mirrored { -1.0 } else { 1.0 };
+    let certain = |rounded: Vec3, plus: DVec3, minus: DVec3| {
+        let direction = rounded.as_dvec3() * sign;
+        direction.dot(plus - minus) > ERROR * direction.abs().dot(plus.abs() + minus.abs())
+    };
+    certain(rounded[0], e1 * d2.y, e2 * d1.y) && certain(rounded[1], e2 * d1.x, e1 * d2.x)
 }
 
 /// Whether the values are finite and their largest magnitude is zero or lies between the
@@ -2999,6 +3061,129 @@ mod tests {
         pub(super) static APPEND_INDICES_SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// Endpoint alias lookups [`Mesh::wire_edges`] made on this thread.
         pub(super) static WIRE_ALIAS_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Exact six-product sums [`wide_cross_difference`] made on this thread.
+        pub(super) static EXACT_SUMS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// [`mikk_uvs_safe`] with the exact gradients computed for every face.
+    fn uvs_safe_by_exact_gradients(p: [Vec3; 3], uv: [Vec2; 3]) -> bool {
+        let (d1, d2) = (uv[1] - uv[0], uv[2] - uv[0]);
+        let (exact, determinant) = (wide_uv_origin(uv).1, d1.perp_dot(d2));
+        if exact == 0.0 {
+            return determinant == 0.0;
+        }
+        if determinant.abs() <= f32::MIN_POSITIVE
+            || !determinant.is_finite()
+            || !determinant.recip().is_finite()
+            || determinant.is_sign_negative() != exact.is_sign_negative()
+        {
+            return false;
+        }
+        let (e1, e2) = (p[1] - p[0], p[2] - p[0]);
+        let (t, b) = (e1 * d2.y - e2 * d1.y, e2 * d1.x - e1 * d2.x);
+        let Some((exact_t, exact_b, _, _)) = fallback_gradients(&p, &uv, &[0, 1, 2]) else { return false };
+        [t, b, t / determinant, b / determinant].into_iter().all(|v| v.length_squared().is_finite() && v.length_squared() > 0.0)
+            && (t / determinant).as_dvec3().dot(exact_t) > 0.0
+            && (b / determinant).as_dvec3().dot(exact_b) > 0.0
+    }
+
+    /// The answer of [`mikk_uvs_safe`], which must be that of the exact gradients, and whether it
+    /// computed them. The exact determinant takes one exact sum and the gradients seven.
+    fn checked_uv_safety(p: [Vec3; 3], uv: [Vec2; 3]) -> (bool, bool) {
+        EXACT_SUMS.with(|count| count.set(0));
+        let safe = mikk_uvs_safe(&p, &uv, &[0, 1, 2]);
+        let sums = EXACT_SUMS.with(|count| count.get());
+        assert!(sums == 1 || sums == 8, "{sums} exact sums for {p:?} {uv:?}");
+        assert_eq!(safe, uvs_safe_by_exact_gradients(p, uv), "{p:?} {uv:?}");
+        (safe, sums == 8)
+    }
+
+    #[test]
+    fn uv_safety_matches_the_exact_gradients_on_faces_of_every_size() {
+        const FACES: usize = 2000;
+        let families = [
+            ("ordinary", 1.0, 1.0, None),
+            ("tiny", 2.0f32.powi(-40), 2.0f32.powi(-20), None),
+            ("huge", 2.0f32.powi(40), 2.0f32.powi(20), None),
+            ("sliver", 1.0, 1.0, Some(2.0f32.powi(-24))),
+        ];
+        for (name, position_scale, uv_scale, sliver) in families {
+            let mut state = 0x9E37_79B9_u32;
+            let mut random = || {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+            };
+            let (mut safe, mut exact) = (0, 0);
+            for _ in 0..FACES {
+                let mut p: [Vec3; 3] = std::array::from_fn(|_| Vec3::new(random(), random(), random()) * position_scale);
+                let mut uv: [Vec2; 3] = std::array::from_fn(|_| Vec2::new(random(), random()) * uv_scale);
+                if let Some(width) = sliver {
+                    let along = random();
+                    p[2] = p[0] + (p[1] - p[0]) * along + p[2] * width;
+                    uv[2] = uv[0] + (uv[1] - uv[0]) * along + uv[2] * width;
+                }
+                let (is_safe, computed) = checked_uv_safety(p, uv);
+                safe += usize::from(is_safe);
+                exact += usize::from(computed);
+            }
+            if sliver.is_some() {
+                assert!(safe > 0 && safe < FACES, "{name}: {safe} safe faces");
+                assert!(exact > 0 && exact < FACES / 20, "{name}: {exact} faces needed the exact gradients");
+            } else {
+                assert_eq!((safe, exact), (FACES, 0), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn uv_safety_computes_the_exact_gradients_where_f64_cannot_decide() {
+        // x = factor * v before the step, so the exact tangent is zero, or the step alone. In the
+        // rows with factor 5, f64 differences without an error bound give the wrong side.
+        for (factor, first_v, step, expected) in [
+            (3.0, 5.0 * 2.0f32.powi(-23), 1, false),
+            (3.0, 5.0 * 2.0f32.powi(-23), 0, false),
+            (3.0, 5.0 * 2.0f32.powi(-23), -1, true),
+            (5.0, 5.0 * 2.0f32.powi(-22), 0, false),
+            (5.0, 5.0 * 2.0f32.powi(-22), -1, false),
+        ] {
+            let v = [first_v, 1.0, 2.0f32.powi(-73)];
+            let mut p = v.map(|v| Vec3::X * (factor * v));
+            p[2].x = f32::from_bits(p[2].x.to_bits().wrapping_add_signed(step));
+            let uv = [Vec2::new(0.0, v[0]), Vec2::new(1.0, v[1]), Vec2::new(0.0, v[2])];
+            assert_eq!(checked_uv_safety(p, uv), (expected, true), "factor {factor}, step {step}");
+        }
+    }
+
+    #[test]
+    fn uv_safety_rejects_coincident_corners_without_the_exact_gradients() {
+        let uv = [Vec2::ZERO, Vec2::new(1.0, 0.25), Vec2::new(0.25, 1.0)];
+        for p in [[Vec3::ZERO, Vec3::ZERO, Vec3::ONE], [Vec3::ZERO, Vec3::ONE, Vec3::ZERO], [Vec3::ZERO, Vec3::ONE, Vec3::ONE]] {
+            assert_eq!(checked_uv_safety(p, uv), (false, false), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn tangents_of_an_ordinary_mesh_take_one_exact_sum_per_face() {
+        const SIDE: u32 = 8;
+        let mut mesh = Mesh::default();
+        for y in 0..=SIDE {
+            for x in 0..=SIDE {
+                mesh.positions.push(Vec3::new(x as f32, y as f32, (x * y % 3) as f32 * 0.1));
+                mesh.uvs.push(Vec2::new(x as f32, y as f32) / SIDE as f32);
+            }
+        }
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                let at = y * (SIDE + 1) + x;
+                mesh.indices.extend([at, at + 1, at + SIDE + 2, at, at + SIDE + 2, at + SIDE + 1]);
+            }
+        }
+        EXACT_SUMS.with(|count| count.set(0));
+        mesh.corner_tangents();
+        // The sum is the UV determinant. The exact gradients would take seven more per face.
+        assert_eq!(EXACT_SUMS.with(|count| count.get()), 128);
     }
 
     /// Let `copies` name copies on this thread succeed and fail the next one, or none with `None`.
@@ -3046,6 +3231,76 @@ mod tests {
             )
             .unwrap();
             assert_eq!(m.normals, vec![Vec3::X; 3], "edge {edge:e}");
+        }
+    }
+
+    #[test]
+    fn smooth_normals_keep_a_face_with_a_far_corner() {
+        // Edges from the far corner round to one direction in f64. In the second triangle the
+        // edges from every corner do.
+        let far = 2.0f32.powi(80);
+        for near in [[Vec3::ZERO, Vec3::X], [Vec3::Z * far.recip(), Vec3::new(1.0, 0.0, 1.0)]] {
+            let positions = vec![Vec3::new(far, 0.0, far), near[0], near[1]];
+            let normal = face_normal(positions[0], positions[1], positions[2]);
+            assert_eq!(normal, Vec3::NEG_Y, "{near:?}");
+            for indices in [[0, 1, 2], [1, 2, 0], [2, 0, 1]] {
+                let mut m = Mesh { positions: positions.clone(), indices: indices.to_vec(), ..Mesh::default() };
+                m.compute_normals();
+                assert_eq!(m.normals, vec![normal; 3], "{near:?} {indices:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn opposite_windings_of_a_thin_face_cancel() {
+        // The edges from the far corner are nearly parallel, those from the others are not.
+        let p = [Vec3::new(-(2.0f32.powi(40)), -1.0, -1.0), Vec3::new(0.0, 2.0f32.powi(-55), 0.0), Vec3::new(0.0, 1.0, 1.0)];
+        let front = corner_cross(p[0], p[1], p[2]);
+        assert_ne!(front, DVec3::ZERO);
+        for [a, b, c] in [[1, 0, 2], [0, 2, 1], [2, 1, 0]] {
+            assert_eq!(corner_cross(p[a], p[b], p[c]), -front, "{a} {b} {c}");
+        }
+    }
+
+    #[test]
+    fn a_thin_face_cancels_its_reverse_in_every_corner_order() {
+        let power = |n: i32| 2.0f32.powi(n);
+        // The two long edges have the same rounded length, so the longest one is a tie.
+        let tie = [Vec3::new(power(53), power(54), 3.0 * power(53)), Vec3::ZERO, Vec3::new(0.0, 2.0, 2.0)];
+        // The sine of the smallest angle is the cutoff itself, and the product of the edges
+        // rounds above it from the first corner only.
+        let cutoff = [Vec3::new(power(-81), power(-83), 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(-power(-30), power(-30), 0.0)];
+        for positions in [tie, cutoff] {
+            let product = |[a, b, c]: [usize; 3]| corner_cross(positions[a], positions[b], positions[c]);
+            let front = product([0, 1, 2]);
+            assert_ne!(front, DVec3::ZERO);
+            for forward in [[0, 1, 2], [1, 2, 0], [2, 0, 1]] {
+                assert_eq!(product(forward), front, "{positions:?} {forward:?}");
+                for reverse in [[0, 2, 1], [2, 1, 0], [1, 0, 2]] {
+                    assert_eq!(product(reverse), -front, "{positions:?} {reverse:?}");
+                    let indices = [forward, reverse].concat().into_iter().map(|v| v as u32).collect();
+                    let mut m = Mesh { positions: positions.to_vec(), indices, ..Mesh::default() };
+                    m.compute_normals();
+                    assert_eq!(m.normals, vec![Vec3::Y; 3], "{positions:?} {forward:?} {reverse:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_faces_keep_the_product_of_their_first_corner_bit_for_bit() {
+        use crate::primitives::{ShapeKind, ShapeParams, try_shape};
+        for kind in ShapeKind::ALL {
+            let m = try_shape(kind, &ShapeParams::default()).unwrap();
+            assert!(m.triangle_count() > 0, "{kind:?}");
+            for offset in [Vec3::ZERO, Vec3::new(1000.3, -20.7, 0.1)] {
+                for t in 0..m.triangle_count() {
+                    let [a, b, c] = m.tri(t).unwrap().map(|v| m.positions[v] + offset);
+                    let first = (b.as_dvec3() - a.as_dvec3()).cross(c.as_dvec3() - a.as_dvec3());
+                    let bits = |v: DVec3| v.to_array().map(f64::to_bits);
+                    assert_eq!(bits(corner_cross(a, b, c)), bits(first), "{kind:?} face {t} at {offset}");
+                }
+            }
         }
     }
 
