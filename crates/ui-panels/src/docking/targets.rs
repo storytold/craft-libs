@@ -746,9 +746,24 @@ impl<P: Clone + Send + 'static> DockTargets<P> {
     /// The component id of the group that holds the panel keyed `panel`, in any dock: among the groups shown so far in
     /// this pass, else among the previous pass's. `None` outside a pass and where no group shows the panel.
     pub(crate) fn group_holding(ctx: &Context, panel: PanelKey) -> Option<Id> {
+        Self::group_among(ctx, panel, |_| true)
+    }
+
+    /// The panel behind the shown one whose tab menu is open in the group of the dock `dock` that holds the panel keyed
+    /// `panel` ([`DockGroup::behind_menu`](super::DockGroup::behind_menu)). The menu's rows read that panel, so a
+    /// memoized view over the group keys on its version too. `None` outside a pass, where no group of `dock` holds
+    /// `panel` and where no such menu is open.
+    #[doc(hidden)]
+    pub fn menu_behind(ctx: &Context, dock: Id, panel: PanelKey) -> Option<PanelKey> {
+        super::group::menu_behind(ctx, Self::group_among(ctx, panel, |id| id == dock)?)
+    }
+
+    /// [`Self::group_holding`], among the docks `of` accepts.
+    fn group_among(ctx: &Context, panel: PanelKey, of: impl Fn(Id) -> bool) -> Option<Id> {
         let holding = |registries: &[(Id, DockTargets<P>)]| {
             registries
                 .iter()
+                .filter(|(dock, _)| of(*dock))
                 .flat_map(|(_, targets)| targets.groups.iter())
                 .rev()
                 .find(|group| group.panels.members.contains(&panel))

@@ -406,6 +406,7 @@ Zoom rules as pure functions on a [`CanvasView`]: the zoom scheme's range and Zo
   - `fn parse_tagged(&self, text: &str, start: &Self::Value) -> Result<(Self::Value, ParseNote), NotAValue>`. The value of `text` and what the parse learned beside it (`Reader::read_tagged`); the default notes nothing.
   - `fn applies_as_typed(&self, _text: &str) -> bool`. Whether `text` applies as soon as it is typed rather than on commit.
   - `fn is_blank(&self, text: &str) -> bool`. Whether `text` holds nothing the user typed: a text part whose emptied draft does not apply as typed puts back the value from before the typing.
+  - `fn misreads(&self, _text: &str, _start: &Self::Value) -> bool`. Whether `text` holds no value of its own and [`parse`] gives a set one for it: a text part shows such a draft invalid, though it commits and holds nothing back. `start` is the value when editing began, which relative input reads against, as in `parse`.
   - `fn rewrites(&self, _text: &str) -> bool`. Whether a rewrite (`TypingRun::rewrite`: a Tab or a press that holds the draft) writes `text` in its normal form.
   - `fn filter(&self, _c: char) -> bool`. Whether the codec takes `c` as typed.
   - `fn filter_draft(&self, text: &str) -> String`. Filters a complete draft, dropping characters without reordering or adding them.
@@ -432,6 +433,7 @@ Zoom rules as pure functions on a [`CanvasView`]: the zoom scheme's range and Zo
   - `pub fn refuse_letters(mut self) -> Self`. Limits inserted text to supported decimal digits, the reader's decimal mark, minus and the arithmetic operators `+`, `*` and `/`, so letters are refused while typed arithmetic ("100/2", "10+5", "3*4") still reaches the parser.
   - `pub const fn refuses_letters(&self) -> bool`. Whether inserted characters use the letter-refusing alphabet of [`refuse_letters`].
   - `pub fn refuse_letters_but_units(mut self) -> Self`. [`refuse_letters`] for a field that reads unit text: the characters of the reader's unit spellings (`c`, `m` and `p`, `x` where `cm` and `px` are registered) and spaces are kept too, so "12 cm" still types, while a letter no unit spells (`q`) is refused.
+  - `pub fn refuse_letters_but_marks(mut self) -> Self`. [`refuse_letters`] for a field that answers text it cannot read: `.` and `,` are both kept, so the mark the reader does not write can still be typed ("4.6" under a decimal comma) and the reader decides what it is, a group mark or no number.
   - `pub fn at_least(mut self, decimals: usize) -> Self`. The same codec writing at least `decimals` decimal places (at most its own), trailing zeros up to them included, and the places past them only where the number has them: "100" and "23.98" at none to two, "0.0" at one to three.
   - `pub fn least(&self) -> Option<usize>`. The fewest decimal places the codec writes when it sets them ([`at_least`]).
   - `pub fn zoom_typing(mut self) -> Self`. The same codec with the typing rules of a zoom field: digits, `/` and the decimal separator, `a/b` as the percentage `a ÷ b × 100`, and a second separator cutting the text.
@@ -440,8 +442,10 @@ Zoom rules as pure functions on a [`CanvasView`]: the zoom scheme's range and Zo
   - `pub fn colon_ratio(mut self) -> Self`. Zoom typing that also takes `:` and reads the ratio `a:b` as `a/b` is read.
   - `pub fn share_of_start(mut self) -> Self`. The same codec reading a lone percentage (`50%`, [`Reader::share`]) as that share of the value the edit started from, as a size field does: every pass of the edit reads the same value.
   - `pub fn at_most(mut self, decimals: usize) -> Self`. The same codec writing at most `decimals` decimal places.
-  - `pub fn or_parse(mut self, parse: impl Fn(&str) -> Option<f64> + Send + Sync + 'static) -> Self`. The same codec with `parse` as a second reader: it runs when the reader rejects the text, so words of the field's context ("Auto") can stand for numbers.
+  - `pub fn or_parse(self, parse: impl Fn(&str) -> Option<f64> + Send + Sync + 'static) -> Self`. The same codec with `parse` as a second reader: it runs when the reader rejects the text, so words of the field's context ("Auto") can stand for numbers.
+  - `pub fn or_parse_from(mut self, parse: impl Fn(&str, Option<f64>) -> Option<f64> + Send + Sync + 'static) -> Self`. [`or_parse`] for a second reader that reads relative input: `parse` also gets the value the edit started from, as the reader got it.
   - `pub fn empty_as(mut self, value: f64) -> Self`. The same codec reading empty (or blank) text as `value` instead of as no value, as a field does whose cleared text means a number ("0").
+  - `pub fn unreadable_as(mut self, value: f64) -> Self`. The same codec reading text that is no number as `value`: a word, a lone sign, a decimal with a mark a strict codec refuses, and empty text unless [`empty_as`] gives it a value.
   - `pub fn parse_unrounded(&self, text: &str, start: Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue>`. Parse the input and its note before converting the result to `f32`.
   - `pub fn parse_with(mut self, parse: impl Fn(&str) -> Option<f64> + Send + Sync + 'static) -> Self`. The same codec with an authoritative reader for the complete, trimmed, non-empty input.
   - `pub fn filtered_decimal(self) -> Self`. Read only ASCII digits, minus signs and the reader's decimal separator.
@@ -737,12 +741,13 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
   - `pub const ALL: WorkspaceKeeps`. Captures shortcuts, menus and toolbar.
   - `pub const fn new(shortcuts: bool, menus: bool, toolbar: bool) -> Self`. The keeps with shortcuts, menus and toolbar as given.
 - `craft_behavior::dock::WorkspaceOrder`: `pub enum WorkspaceOrder { Defined, ByName }`. The order a set lists its workspaces in, wherever they are listed together (the Edit Workspaces list, a Workspaces menu).
-- `craft_behavior::dock::WorkspaceSet`: `pub struct WorkspaceSet<P> { pub builtin: Vec<NamedWorkspace<P>>, pub saved: Vec<NamedWorkspace<P>>, pub current: String, pub locked: bool, pub edited: BTreeMap<String, Workspace<P>>, pub edits: WorkspaceEdits, pub order: WorkspaceOrder, pub deletes: WorkspaceDeletes, pub overrides: BTreeMap<String, Workspace<P>> }`. The app's workspaces: built-ins first, saved ones after, one current.
+- `craft_behavior::dock::WorkspaceSet`: `pub struct WorkspaceSet<P> { pub builtin: Vec<NamedWorkspace<P>>, pub saved: Vec<NamedWorkspace<P>>, pub current: String, pub locked: bool, pub edited: BTreeMap<String, Workspace<P>>, pub edits: WorkspaceEdits, pub order: WorkspaceOrder, pub deletes: WorkspaceDeletes, pub reserved: Vec<String>, pub overrides: BTreeMap<String, Workspace<P>> }`. The app's workspaces: built-ins first, saved ones after, one current.
   - `pub fn listed(&self) -> Vec<&NamedWorkspace<P>>`. Every workspace, built-in and saved, in the set's [`order`].
   - `pub fn new(builtin: Vec<NamedWorkspace<P>>) -> Self`. A set of `builtin` workspaces with the first one current.
   - `pub fn edits(mut self, edits: WorkspaceEdits) -> Self`. The set with `edits` as its edit policy.
   - `pub fn order(mut self, order: WorkspaceOrder) -> Self`. The set listing its workspaces in `order`.
   - `pub fn deletes(mut self, deletes: WorkspaceDeletes) -> Self`. The set with `deletes` as its delete policy.
+  - `pub fn reserved(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self`. The set refusing `names` for a workspace, as it refuses a built-in's name.
   - `pub fn save_changes(&mut self, live: &Workspace<P>) -> Result<(), WorkspaceError>`. Save `live` as the current workspace's layout: a saved workspace takes it, a built-in gets an override (its code layout stays, for [`restore_original`]).
   - `pub fn restore_original(&mut self, id: &str, live: &mut Workspace<P>) -> Result<(), WorkspaceError>`. Drop the built-in workspace `id`'s override and its edit.
   - `pub fn rename(&mut self, id: &str, name: &str) -> Result<(), WorkspaceError>`. Rename the saved workspace `id` to `name`, keeping its id and whether it is current.
