@@ -14,7 +14,6 @@ mod gray;
 pub mod harmony;
 mod mode;
 pub mod palette;
-// The macOS Colors panel is platform code, so it stays out of `ui`, as `craft_window::color_panel` does.
 #[cfg(feature = "ui")]
 mod system_panel;
 #[cfg(feature = "ui")]

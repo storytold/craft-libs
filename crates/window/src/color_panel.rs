@@ -6,19 +6,22 @@ use std::fmt;
 use objc2::{MainThreadMarker, rc::Retained};
 #[cfg(all(feature = "appkit", target_os = "macos"))]
 use objc2_app_kit::{NSColor, NSColorPanel, NSColorSpace};
-#[cfg(all(feature = "appkit", target_os = "macos"))]
-use std::sync::atomic::{AtomicU64, Ordering};
 
-#[cfg(all(feature = "appkit", target_os = "macos"))]
-static OWNER: AtomicU64 = AtomicU64::new(0);
+mod dialog;
+pub use dialog::ColorDialog;
 
-/// A session on the shared panel. Only the newest session owns it.
+#[cfg(any(test, all(feature = "appkit", target_os = "macos")))]
+mod ownership;
+#[cfg(all(feature = "appkit", target_os = "macos"))]
+use ownership::Owner;
+
+/// A live session on the shared panel. Only the newest live session owns it.
 #[derive(Debug)]
 pub struct ColorPanel {
     #[cfg(all(feature = "appkit", target_os = "macos"))]
     panel: Retained<NSColorPanel>,
     #[cfg(all(feature = "appkit", target_os = "macos"))]
-    id: u64,
+    owner: Owner,
 }
 
 /// A reading from the panel.
@@ -37,7 +40,7 @@ pub enum SystemPanelError {
     Unsupported,
     /// AppKit requires the main thread.
     NotMainThread,
-    /// A newer session owns the panel.
+    /// Another session owns the panel.
     NotOwner,
     /// The colour cannot be converted.
     BadColor,
@@ -48,7 +51,7 @@ impl fmt::Display for SystemPanelError {
         f.write_str(match self {
             Self::Unsupported => "the system colour panel is not available here",
             Self::NotMainThread => "the system colour panel opens on the main thread only",
-            Self::NotOwner => "a newer session owns the system colour panel",
+            Self::NotOwner => "another session owns the system colour panel",
             Self::BadColor => "the colour cannot be shown in the system colour panel",
         })
     }
@@ -60,19 +63,17 @@ pub fn available() -> bool {
     cfg!(all(feature = "appkit", target_os = "macos"))
 }
 
-/// Opens the panel with an sRGB colour.
+/// Opens the live panel with an sRGB colour, replacing any previous live session.
+/// Returns [`SystemPanelError::NotOwner`] while a [`ColorDialog`] owns the panel.
 pub fn open(color: [u8; 3]) -> Result<ColorPanel, SystemPanelError> {
     #[cfg(all(feature = "appkit", target_os = "macos"))]
     {
         let mtm = MainThreadMarker::new().ok_or(SystemPanelError::NotMainThread)?;
-        let color = native_color(color);
-        let panel = NSColorPanel::sharedColorPanel(mtm);
-        panel.setShowsAlpha(false);
-        panel.setContinuous(true);
-        panel.setColor(&color);
-        let id = OWNER.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
-        panel.makeKeyAndOrderFront(None);
-        Ok(ColorPanel { panel, id })
+        let session = ColorPanel::acquire(mtm, Owner::live()?)?;
+        session.panel.setContinuous(true);
+        session.set(color)?;
+        session.panel.makeKeyAndOrderFront(None);
+        Ok(session)
     }
     #[cfg(not(all(feature = "appkit", target_os = "macos")))]
     {
@@ -82,17 +83,36 @@ pub fn open(color: [u8; 3]) -> Result<ColorPanel, SystemPanelError> {
 }
 
 #[cfg(all(feature = "appkit", target_os = "macos"))]
-fn native_color(rgb: [u8; 3]) -> Retained<NSColor> {
-    let [r, g, b] = rgb.map(|c| f64::from(c) / 255.0);
-    NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0)
-}
-
-#[cfg(all(feature = "appkit", target_os = "macos"))]
-fn channel(value: f64) -> Result<u8, SystemPanelError> {
-    if !value.is_finite() {
-        return Err(SystemPanelError::BadColor);
+impl ColorPanel {
+    fn acquire(mtm: MainThreadMarker, owner: Owner) -> Result<Self, SystemPanelError> {
+        let panel = NSColorPanel::sharedColorPanel(mtm);
+        // A font panel or another AppKit client can be using the panel outside our sessions.
+        if Owner::dialog_shown() && (panel.isVisible() || panel.accessoryView().is_some()) {
+            return Err(SystemPanelError::NotOwner);
+        }
+        panel.setShowsAlpha(false);
+        Ok(Self { panel, owner })
     }
-    Ok((value.clamp(0.0, 1.0) * 255.0).round() as u8)
+
+    fn set_rgb(&self, [r, g, b]: [f64; 3]) -> Result<(), SystemPanelError> {
+        if !self.owner.current() {
+            return Err(SystemPanelError::NotOwner);
+        }
+        if ![r, g, b].into_iter().all(f64::is_finite) {
+            return Err(SystemPanelError::BadColor);
+        }
+        self.panel.setColor(&NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0));
+        Ok(())
+    }
+
+    fn rgb(&self) -> Result<[f64; 3], SystemPanelError> {
+        let rgb = self.panel.color().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()).ok_or(SystemPanelError::BadColor)?;
+        let components = [rgb.redComponent(), rgb.greenComponent(), rgb.blueComponent()];
+        if !components.into_iter().all(f64::is_finite) {
+            return Err(SystemPanelError::BadColor);
+        }
+        Ok(components.map(|v| v.clamp(0.0, 1.0)))
+    }
 }
 
 impl ColorPanel {
@@ -100,14 +120,10 @@ impl ColorPanel {
     pub fn poll(&self) -> Result<SystemPanelState, SystemPanelError> {
         #[cfg(all(feature = "appkit", target_os = "macos"))]
         {
-            if OWNER.load(Ordering::SeqCst) != self.id {
+            if !self.owner.current() {
                 return Ok(SystemPanelState { color: None, open: false });
             }
-            let rgb = self.panel.color().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()).ok_or(SystemPanelError::BadColor)?;
-            Ok(SystemPanelState {
-                color: Some([channel(rgb.redComponent())?, channel(rgb.greenComponent())?, channel(rgb.blueComponent())?]),
-                open: self.panel.isVisible(),
-            })
+            Ok(SystemPanelState { color: Some(self.rgb()?.map(|c| (c * 255.0).round() as u8)), open: self.panel.isVisible() })
         }
         #[cfg(not(all(feature = "appkit", target_os = "macos")))]
         {
@@ -119,11 +135,7 @@ impl ColorPanel {
     pub fn set(&self, color: [u8; 3]) -> Result<(), SystemPanelError> {
         #[cfg(all(feature = "appkit", target_os = "macos"))]
         {
-            if OWNER.load(Ordering::SeqCst) != self.id {
-                return Err(SystemPanelError::NotOwner);
-            }
-            self.panel.setColor(&native_color(color));
-            Ok(())
+            self.set_rgb(color.map(|c| f64::from(c) / 255.0))
         }
         #[cfg(not(all(feature = "appkit", target_os = "macos")))]
         {
@@ -136,7 +148,7 @@ impl ColorPanel {
 impl Drop for ColorPanel {
     fn drop(&mut self) {
         #[cfg(all(feature = "appkit", target_os = "macos"))]
-        if OWNER.load(Ordering::SeqCst) == self.id {
+        if self.owner.current() {
             self.panel.orderOut(None);
         }
     }

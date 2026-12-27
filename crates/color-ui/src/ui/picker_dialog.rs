@@ -783,8 +783,12 @@ impl ColorPickerDialog {
             return;
         };
         self.current = Some(picked);
-        if let Some(system) = &self.system {
-            system.set(picked.color);
+        if let Some(system) = &self.system
+            && system.set(picked.color).is_err()
+        {
+            // Keep the edit in the window if the panel would still show the previous colour.
+            self.system = None;
+            self.in_window = true;
         }
         self.restored_swatch = false;
         self.color_set = true;
