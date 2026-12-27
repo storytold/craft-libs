@@ -236,6 +236,61 @@ fn case_position_and_roman_alignment_report_their_choice() {
     }
 }
 
+/// photocraft#29166: a paragraph style's options have no include checks.
+#[trial]
+fn unchecked_rows_take_input_without_an_include_check() {
+    let mut character = CharacterValues::default();
+    (character.size, character.underline, character.vertical_scale) = (Some(12.0), Some(false), Some(100.0));
+    character.kerning = Some(Kerning::Manual(50.0));
+    let values = StyleOptionValues::new("Heading", character);
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let rows = [StyleAttribute::Size, StyleAttribute::Underline, StyleAttribute::VerticalScale, StyleAttribute::Kerning];
+    let mut fixture = Fixture::new(move |ui| {
+        let out = TextStyleOptions::new("Style Options", &values, &rows, &[], &[]).unchecked().show(ui);
+        sink.borrow_mut().extend(out.edits.into_iter().filter(|edit| matches!(edit, EditEvent::Set { .. } | EditEvent::Commit { .. })));
+    });
+    fixture.idle(10);
+    assert!(fixture.by_label("Include Font size").is_none(), "no include check");
+    let size = fixture.by_label("Font size").expect("the Size field");
+    fixture.click(&size).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("20").key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(changes(&edits).last(), Some(&StyleOptionsChange::Character(CharacterChange::Size(20.0))));
+    let underline = fixture.by_label("Underline").expect("the Underline checkbox");
+    fixture.click(&underline).idle(4);
+    assert_eq!(changes(&edits).last(), Some(&StyleOptionsChange::Character(CharacterChange::Underline(true))));
+    let before = changes(&edits).len();
+    let scale = fixture.by_label("Vertical scale").expect("the scale");
+    fixture.click(&scale).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("150").key(Key::Enter, Modifiers::NONE).idle(4);
+    let scaled = StyleOptionsChange::Character(CharacterChange::VerticalScale(150.0));
+    assert_eq!(changes(&edits)[before..], [scaled], "the edit alone includes the scale");
+    let kerning = fixture.by_label("Kerning").expect("the Kerning field");
+    fixture.click(&kerning).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Delete, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).idle(4);
+    let emptied = StyleOptionsChange::Character(CharacterChange::Kerning(Kerning::Metrics));
+    assert_eq!(changes(&edits).last(), Some(&emptied), "an emptied kerning is Metrics");
+}
+
+/// photocraft#29170: without include checks a missing language is no mix of several, as in the Character controls.
+#[trial]
+fn an_unchecked_language_the_text_does_not_have_is_blank() {
+    let mut fixture = Fixture::new(|ui| {
+        let values = StyleOptionValues::new("Heading", CharacterValues::default());
+        let languages = [("en".to_owned(), "English".to_owned())];
+        TextStyleOptions::new("Style Options", &values, &[StyleAttribute::Language], &[], &[]).languages(&languages).unchecked().show(ui);
+    });
+    fixture.host(region_host("en-US"));
+    fixture.idle(10);
+    let language = fixture.by_label("Language").expect("the Language field is shown");
+    let mix = |fixture: &Fixture| fixture.texts().iter().any(|run| ["Mixed", "Multiple"].contains(&run.text.as_str()));
+    assert!(fixture.texts().iter().any(|run| run.text == "—"), "the closed field shows the dash");
+    assert!(!mix(&fixture), "a blank face");
+    fixture.click(&language).idle(10);
+    assert!(fixture.by_label("English").is_some(), "the list is open and offers the language");
+    assert!(!mix(&fixture), "the open list has no greyed row for a missing language");
+}
+
 /// The number fields under test.
 const NUMBERS: [StyleAttribute; 5] =
     [StyleAttribute::Size, StyleAttribute::Leading, StyleAttribute::Kerning, StyleAttribute::Tracking, StyleAttribute::BaselineShift];
