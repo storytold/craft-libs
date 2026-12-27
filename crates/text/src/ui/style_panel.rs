@@ -8,12 +8,13 @@ use craft_theme::variant::Tone;
 use craft_ui::bars::StatusMessage;
 use craft_ui::contract::{
     ActivateOn, Bind, BindMut, BodyCx, CollectionEvent, CommandSet, Commands as _, LeadSource, ListDrag, NoValue, Outcome, Pad, Props as _,
-    Remember as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Validity,
+    Remember as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Validity, cancel_rename, commit_rename, rename_pending,
+    request_rename,
 };
 use craft_ui::display::Divider;
 use craft_ui::list::{List, ListRow, RowInk};
 use craft_ui::menu::{Menu, MenuItem, PanelRow};
-use craft_ui::runtime::commands::CommandState;
+use craft_ui::runtime::commands::{CommandRef, CommandState};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::sections::{FooterAction, FooterBar, Panel};
 use egui::{Response, Ui};
@@ -121,6 +122,10 @@ pub enum TextStyleCommand {
     /// Delete the selected styles.
     #[command(label = "Delete Style")]
     Delete,
+    /// Edit the name of the selected style, or of the current one with nothing selected, in its row
+    /// ([`TextStylesPanel::renamable`]).
+    #[command(label = "Rename Style")]
+    Rename,
     /// Open the options of the selected style.
     #[command(label = "Style Options…")]
     Options,
@@ -186,6 +191,16 @@ impl TextStyleAction {
     }
 }
 
+/// A new name for a style, typed in its row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TextStyleRename {
+    /// The style's id, never 0.
+    pub id: u64,
+    /// The name as typed, without spaces at its ends: neither empty nor the style's present name.
+    pub name: String,
+}
+
 /// The panel's result.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -194,6 +209,9 @@ pub struct TextStylesPanelOutput {
     pub response: Response,
     /// What the user asked for this pass.
     pub action: Option<TextStyleAction>,
+    /// The name the user gave a style in its row this pass, with [`TextStylesPanel::renamable`]. It can come with an
+    /// `action`: a click on a footer button ends the rename. The app renames first.
+    pub renamed: Option<TextStyleRename>,
     /// A warning for the status bar ("Select text to apply a character style").
     pub status: Option<StatusMessage>,
 }
@@ -224,6 +242,8 @@ struct Facts {
     duplicate_none: bool,
     /// [`TextStylesPanel::pick_several`]: of the commands on a style, several selected rows leave only Delete.
     pick_several: bool,
+    /// The styles Rename can edit the name of: with [`TextStylesPanel::renamable`], every listed one but style 0.
+    renamable: Vec<u64>,
 }
 
 impl Facts {
@@ -271,7 +291,19 @@ impl Facts {
             TextStyleCommand::Delete => editable.filter(|id| *id != 0).map(TextStyleAction::Delete),
             TextStyleCommand::Options => editable.map(TextStyleAction::Options),
             TextStyleCommand::SelectUnused => Some(TextStyleAction::SelectUnused),
+            // It opens a field in the row; the panel reports the name typed there.
+            TextStyleCommand::Rename => None,
         }
+    }
+
+    /// The style Rename edits the name of: the picked one while at most one row is selected.
+    fn renames(&self) -> Option<u64> {
+        self.picked.filter(|id| self.selected.len() < 2 && self.renamable.contains(id))
+    }
+
+    /// Whether `command` is on offer.
+    fn offers(&self, command: TextStyleCommand) -> bool {
+        if command == TextStyleCommand::Rename { self.renames().is_some() } else { self.action(command).is_some() }
     }
 }
 
@@ -380,6 +412,33 @@ fn pick_after<E>(
     shifted.map(|after| (after, None))
 }
 
+/// The modifiers a pick of this pass reads: those of its click in a pass with a release, else the held ones.
+fn pass_mods(ctx: &egui::Context, released: bool) -> craft_keymap::Mods {
+    if released { craft_ui::runtime::pointer::frame(ctx).click_mods } else { craft_ui::runtime::pointer::mods(ctx) }
+}
+
+/// Asks the list `list` for the rename this pass wants of it: `asked` opens the field of the style Rename is on offer for.
+/// `before` are the facts of the last pass.
+fn ask_rename(ctx: &egui::Context, list: egui::Id, before: &Facts, now: &Facts, asked: bool) {
+    // A field left open would still report a name after the app turned renaming off.
+    if !before.renamable.is_empty() && now.renamable.is_empty() {
+        cancel_rename::<u64>(ctx, list);
+    }
+    if let Some(id) = now.renames().filter(|_| asked) {
+        // A field already open ends with its typed name before the new one opens.
+        commit_rename::<u64>(ctx, list);
+        request_rename(ctx, list, &id);
+    }
+}
+
+/// The rename to report for `typed` in the field of the style `id`: `None` for an empty name or the one it has. The field
+/// opens on the plain name, also where the row shows the name with its "+".
+fn new_name(rows: &[TextStyleRow], id: u64, typed: &str) -> Option<TextStyleRename> {
+    let name = typed.trim();
+    let same = rows.iter().any(|row| row.id == id && (row.name == typed || row.name == name));
+    (!name.is_empty() && !same).then(|| TextStyleRename { id, name: name.to_owned() })
+}
+
 /// The row whose menu the last context request opened.
 #[derive(Clone, Debug, Default)]
 struct RowMenu(Option<u64>);
@@ -434,6 +493,9 @@ const START_ACTIONS: usize = 2;
 /// - With [`duplicate_none`](Self::duplicate_none), Duplicate is enabled for character style 0 as well, in the footer,
 ///   the panel menu and the row's menu, and with [`highlighting`](Self::highlighting) its row dragged onto New
 ///   duplicates it.
+/// - With [`renamable`](Self::renamable), Rename Style in the panel menu ([`TextStylesPanel::renamable_panel_rows`])
+///   opens a field over the row's name: Enter or a click elsewhere reports [`TextStylesPanelOutput::renamed`], Escape
+///   leaves the name. A double click still opens the options.
 /// - With [`layer_clicks`](Self::layer_clicks), Shift-click applies the style and keeps the overrides, as a click
 ///   does (with [`highlighting`](Self::highlighting) it still selects a range), and Alt-click does nothing.
 /// - Footer: Clear Override and Redefine at the start edge; Style Options, Duplicate, New and Delete at the end edge,
@@ -470,6 +532,11 @@ pub struct TextStylesPanel<'a> {
     /// Duplicate and Redefine as paragraph style 0 does, is drawn like the other rows, and is still never deleted.
     #[prop]
     base_character_style: bool,
+    /// The Rename command edits the name of the selected style, or of the current one with nothing selected, in its
+    /// row; style 0 keeps its name. The app applies
+    /// [`TextStylesPanelOutput::renamed`] and offers the command with [`TextStylesPanel::renamable_panel_rows`].
+    #[prop]
+    renamable: bool,
     /// Duplicate also takes "No character style" (character style 0): the app makes a style that sets nothing. Nothing
     /// else changes for that row, unlike with [`base_character_style`](Self::base_character_style).
     #[prop]
@@ -517,6 +584,16 @@ impl TextStylesPanel<'_> {
             command(TextStyleCommand::SelectUnused),
         ]
     }
+
+    /// The rows of [`panel_rows`](Self::panel_rows) with Rename Style after Delete Style, for a panel that is
+    /// [`renamable`](Self::renamable).
+    pub fn renamable_panel_rows() -> Vec<PanelRow> {
+        let mut rows = Self::panel_rows();
+        let delete = CommandRef::from(TextStyleCommand::Delete);
+        let at = rows.iter().position(|row| matches!(row, PanelRow::Command(command) if *command == delete)).map_or(rows.len(), |at| at + 1);
+        rows.insert(at, PanelRow::Command(TextStyleCommand::Rename.into()));
+        rows
+    }
 }
 
 impl<'a> TextStylesPanel<'a> {
@@ -535,6 +612,7 @@ impl<'a> TextStylesPanel<'a> {
             highlighting: false,
             pick_several: false,
             base_character_style: false,
+            renamable: false,
             duplicate_none: false,
             four_button_footer: false,
             layer_clicks: false,
@@ -566,6 +644,7 @@ impl<'a> TextStylesPanel<'a> {
             highlighting,
             pick_several,
             base_character_style,
+            renamable,
             duplicate_none,
             four_button_footer,
             layer_clicks,
@@ -584,6 +663,7 @@ impl<'a> TextStylesPanel<'a> {
         let base = paragraph || base_character_style;
         let action = Cell::new(None::<TextStyleAction>);
         let hint = Cell::new(false);
+        let renamed = RefCell::new(None::<TextStyleRename>);
         let tip = if alt_click_tip { words.row_tip.fill(&[("key", words.alt_key.as_str())]) } else { words.row_tip_plain.as_str().to_owned() };
         // The footer bar is a container of its own, so the list's id comes from here, not from either body.
         let list_id = ui.scope_id().with(("styles", kind, label.as_str()));
@@ -648,9 +728,11 @@ impl<'a> TextStylesPanel<'a> {
         let shown =
             Panel::new(label.clone()).pad(Pad::None).collection_body().command_scope(TextStyleCommand::SCOPE).footer(footer).show(ui, |ui, cx| {
                 let before = cx.memory::<Facts>().clone();
+                let mut rename = false;
                 let mut taken = Vec::new();
                 while let Some((command, _)) = cx.take_command::<TextStyleCommand>() {
                     taken.push(command);
+                    rename |= command == TextStyleCommand::Rename;
                     if let Some(found) = before.action(command) {
                         action.set(Some(found));
                     }
@@ -666,8 +748,10 @@ impl<'a> TextStylesPanel<'a> {
                     picked,
                     selected: held.items.clone(),
                     pick_several,
+                    renamable: rows.iter().map(|row| row.id).filter(|id| renamable && *id != 0).collect(),
                     duplicate_none,
                 };
+                ask_rename(ui.ctx(), list_id, &before, &facts, rename);
                 for command in [
                     TextStyleCommand::ClearOverride,
                     TextStyleCommand::Redefine,
@@ -676,22 +760,20 @@ impl<'a> TextStylesPanel<'a> {
                     TextStyleCommand::Delete,
                     TextStyleCommand::Options,
                     TextStyleCommand::SelectUnused,
+                    TextStyleCommand::Rename,
                 ] {
-                    cx.publish(command, CommandState::new().enabled(facts.action(command).is_some()));
+                    cx.publish(command, CommandState::new().enabled(facts.offers(command)));
                 }
                 shown_facts.replace(facts.clone());
                 *cx.memory::<Facts>() = facts;
 
                 let source = keyed(rows, |row: &TextStyleRow| row.id);
+                let source = if renamable { source.with_text(|row| row.name.as_str().into()) } else { source };
                 // A quick click can let go of its keys in the pass of its release, so a pick reads the modifiers of its
                 // release, not those of another button's later one. The presses and releases are the panel's inputs, and the
                 // whole pointer only in a pass with a release: a pointer that moves over the window leaves the panel alone.
                 let pointer = craft_ui::runtime::pointer::press_state(ui.ctx());
-                let mods = if pointer.release.is_some() {
-                    craft_ui::runtime::pointer::frame(ui.ctx()).click_mods
-                } else {
-                    craft_ui::runtime::pointer::mods(ui.ctx())
-                };
+                let mods = pass_mods(ui.ctx(), pointer.release.is_some());
                 // `pick_several` toggles rows and selects no ranges. The list is a multiple selection only while Ctrl or Cmd
                 // is held or several rows are selected, so every other click and key does what it does in a single selection.
                 let toggles = pick_several && !mods.shift && (mods.cmd || mods.ctrl || held.items.len() > 1);
@@ -702,6 +784,9 @@ impl<'a> TextStylesPanel<'a> {
                     .activate(ActivateOn::Click)
                     .allow_empty(true)
                     .deletable(true)
+                    // The list renames only in the pass that takes the command's request: the field it opens stays, while
+                    // no key of the list's own, such as F2, starts a rename.
+                    .rename(renamable && rename_pending::<u64>(ui.ctx(), list_id))
                     .select_all(highlighting)
                     .max_rows(8)
                     .can_drag(move |_| highlighting)
@@ -826,6 +911,9 @@ impl<'a> TextStylesPanel<'a> {
                                 action.set(Some(found));
                             }
                         }
+                        CollectionEvent::Rename(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => {
+                            renamed.replace(new_name(rows, after.key, &after.name));
+                        }
                         CollectionEvent::Delete(keys) if keys.len() > 1 => action.set(Some(TextStyleAction::DeleteHighlighted)),
                         CollectionEvent::Delete(keys) => {
                             if let Some(id) = keys.first().copied().filter(|id| *id != 0) {
@@ -875,6 +963,7 @@ impl<'a> TextStylesPanel<'a> {
         TextStylesPanelOutput {
             response: shown.output.response,
             action: action.get(),
+            renamed: renamed.into_inner(),
             status: hint.get().then(|| StatusMessage::new(words.select_text.clone()).tone(Tone::Warn)),
         }
     }

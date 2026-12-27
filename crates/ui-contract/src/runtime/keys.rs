@@ -32,8 +32,6 @@ pub use claims::take_claimed;
 #[doc(hidden)]
 pub use claims::take_claimed_press;
 #[doc(hidden)]
-pub use claims::take_claimed_repeat;
-#[doc(hidden)]
 pub use claims::take_first_claimed;
 pub use claims::take_first_claimed_placed;
 #[doc(hidden)]
@@ -54,6 +52,8 @@ pub(crate) use input::{
     stirred, take_menu_keys, take_nav,
 };
 pub use intents::Intents;
+#[doc(hidden)]
+pub use intents::hand_over_activation;
 #[doc(hidden)]
 pub use intents::intents_of;
 #[cfg(feature = "suite")]
@@ -121,7 +121,8 @@ pub fn key_repeat_at(ctx: &Context, place: usize) -> Option<bool> {
 
 /// Whether what came at `place` among this pass's events, an intent or a claimed chord, came from an auto-repeat of a
 /// held key. One with no place (an access action, a fired command's claim) did not.
-pub(crate) fn is_repeat(ctx: &Context, place: Option<usize>) -> bool {
+#[doc(hidden)]
+pub fn is_repeat(ctx: &Context, place: Option<usize>) -> bool {
     place.is_some_and(|place| current(ctx, |stage| stage.repeats.contains(&place)))
 }
 
@@ -509,6 +510,8 @@ pub(crate) struct Stage {
     escape_places: Vec<usize>,
     releases: Vec<(Key, KeyRelease)>,
     routed: HashMap<Option<Id>, Routed>,
+    /// The text field whose focused stop the key router saw this pass.
+    routed_text_field: Option<Id>,
     /// Each claimed chord with its owner and its place among the frame's events; a fired command's claim has none.
     claimed: Vec<(Id, Chord, Option<usize>)>,
     claims: Vec<(Id, Chord)>,
@@ -619,6 +622,10 @@ fn with<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut Stage) -> R)
 
 fn current<R>(ctx: &Context, f: impl FnOnce(&mut Stage) -> R) -> R {
     with(ctx, crate::runtime::egui::pass::current_viewport(ctx), f)
+}
+
+pub(crate) fn routed_to_text_field(ctx: &Context, id: Id) -> bool {
+    current(ctx, |stage| stage.routed_text_field == Some(id))
 }
 
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]

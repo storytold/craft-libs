@@ -6,6 +6,7 @@ use super::options::{CropFill, CropRatio, CropSettings, CropSizeFields, CropUser
 use super::preset_list::CropPresetList;
 use super::session::CropDocument;
 use super::size_cells::{self, SizeLimits};
+use craft_behavior::quantity::is_unit_spelling;
 use craft_behavior::{EditEvent, EditEvents, IconId, NumberCodec};
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::Checkbox;
@@ -16,7 +17,7 @@ use craft_ui::display::Divider;
 use craft_ui::form::Field;
 use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
-use craft_ui::runtime::env::{Env, Label, Units};
+use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::text::NumberField;
 use egui::{Response, Ui};
@@ -31,6 +32,9 @@ pub struct CropRatioChange {
     /// True while a ratio field is scrubbed, so the frame refits from the frame the edit began with. A typed edit
     /// reports once, when the typing run ends, so typing never refits live.
     pub editing: bool,
+    /// The swap button between the two fields was pressed: the app calls `CropTool::swap_frame` in place of
+    /// `CropTool::refit`.
+    pub swapped: bool,
     /// Escape cancelled a scrub of a ratio field that began over the Selection entry: the stored ratio, ratio fields
     /// and size are back in the settings. The app calls `CropTool::cancel_refit` instead of `CropTool::refit`, so the
     /// list shows Selection again and the frame is not fitted to the restored ratio.
@@ -46,8 +50,9 @@ pub struct CropRatioChange {
 pub struct CropBarOutput {
     /// The strip's response.
     pub response: Response,
-    /// The ratio changed: the app calls `CropTool::refit` with [`CropRatioChange::editing`], or, when
-    /// [`CropRatioChange::cancelled`], `CropTool::cancel_refit`.
+    /// The ratio changed: the app calls `CropTool::refit` with [`CropRatioChange::editing`], `CropTool::swap_frame` when
+    /// it was [`swapped`](CropRatioChange::swapped), or `CropTool::cancel_refit` when it was
+    /// [`cancelled`](CropRatioChange::cancelled).
     pub ratio: Option<CropRatioChange>,
     /// The Straighten button was pressed: the app calls `CropTool::toggle_straighten`.
     pub straighten: bool,
@@ -211,7 +216,7 @@ impl<'a> CropBar<'a> {
             if settings.ratio == CropRatio::Size {
                 let cells = size_cells::show(ui, &mut settings.size, SizeLimits::CROP, document, &units, &words);
                 if cells.changed {
-                    report.ratio = Some(CropRatioChange { editing: false, cancelled: false });
+                    report.ratio = Some(CropRatioChange { editing: false, swapped: cells.swapped, cancelled: false });
                 }
                 // The body can run more than once in a pass: a later run does not drop an alert an earlier one raised.
                 if cells.out_of_range.is_some() {
@@ -234,7 +239,7 @@ impl<'a> CropBar<'a> {
             if clicked(&Button::new(words.clear.clone()).show(ui)) {
                 settings.clear();
                 clear_pressed = true;
-                report.ratio = Some(CropRatioChange { editing: false, cancelled: false });
+                report.ratio = Some(CropRatioChange { editing: false, swapped: false, cancelled: false });
             }
             let toggle = ToggleButton::new(words.straighten_name.clone(), Bind::given(straighten))
                 .enabled(!document.upright)
@@ -335,7 +340,8 @@ fn ratio_fields(
     let original = settings.ratio == CropRatio::Original;
     let swap = IconButton::new(IconId::new("swap_horizontal")).label(words.swap.clone()).enabled(has_document || !original).show(ui);
     ratio_field(ui, cx, 1, &words.height, shown, settings, start, units, (&mut changed, &mut editing, &mut cancelled), (&mut alert, &mut invalid));
-    if clicked(&swap) {
+    let swapped = clicked(&swap);
+    if swapped {
         if original {
             settings.swap(document);
         } else {
@@ -344,7 +350,7 @@ fn ratio_fields(
         changed = true;
     }
     if changed {
-        report.ratio = Some(CropRatioChange { editing, cancelled });
+        report.ratio = Some(CropRatioChange { editing, swapped, cancelled });
     }
     if alert.is_some() {
         report.out_of_range = alert;
@@ -377,7 +383,14 @@ fn ratio_field(
     let salt = if side == 0 { "ratio-width" } else { "ratio-height" };
     let mut events = EditEvents::new();
     Field::new(caption.clone()).side(SideLabel::new().kind(LabelKind::Hidden)).id_salt(salt).show(ui, |ui, _| {
-        let codec = NumberCodec::new(units.reader(None), RATIO_DECIMALS);
+        // A ratio has no unit: one typed as a length ("400 px", "10 cm") keeps its number, which is not converted.
+        let lengths = units.clone();
+        let codec = NumberCodec::new(units.reader(None), RATIO_DECIMALS).or_parse_from(move |text, start| {
+            lengths.document_reader(UnitKind::Pixels, 1.0, 72.0, 72.0).read(text, start).ok()?;
+            // The unit is what may spell one for the reader ("cm", "″"); a percent sign is no length, so it stays.
+            let number = text.trim_end_matches(|c: char| c != '%' && is_unit_spelling(c.encode_utf8(&mut [0; 4])));
+            lengths.reader(None).read(number, start).ok()
+        });
         let field = NumberField::new(caption.clone(), Bind::given((current > 0.0).then_some(current)))
             .codec(codec)
             .range(RATIO_MIN..=RATIO_MAX)
