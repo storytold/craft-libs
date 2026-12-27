@@ -1118,6 +1118,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   bevel join leaves at an inward corner. The same goes for a miter join past its limit, for holes when a shape grows,
   and for the space past the butt end of an open path that runs into its own loop.
 
+### craft-ui: a floating window's tabs and icons open the docked menus
+
+- With `DockConfig::tab_context_menu`, a right click on a tab of a floating group opens the short tab menu a docked tab
+  has, and the icon menu of a floating window collapsed to icons ends with the host's `DockPanels::tab_rows`. The panel
+  menu button keeps the full menu. An app with the option off sees no change in these menus.
+- Show All Menu Items in the icon menu of a collapsed column shows the rows the host hid. Until now it did nothing.
+
 ### craft-barcode: Code 128 and QR Code symbols from text
 
 - New crate, `craft`'s `barcode` feature. `code128` gives the dark bars of an ASCII text and `qr` the dark modules of a
@@ -1408,6 +1415,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 - A `Button` shown in the footer content of a dialog, at the start edge of the button row, has the height of the
   dialog's buttons. It used to be lower. Buttons of a footer in a column are unchanged.
+
+### craft-menu: rows with an exact letter, a shared letter or none
+
+- `MenuBarUi::fixed_mnemonics` names the exact letter of a row, or `None` for a row with no letter. Rows of one menu may
+  hold the same letter: typing it moves to the next of them, and Enter runs the row it is on.
+- `craft_keymap::mnemonic::assign_own` and `Own` assign such letters, and `MenuItem::mnemonic` takes an `Own` as well as
+  a `char`.
 
 ### craft-ui-widgets: notices with a dismiss button, and primary and loading notice actions
 
@@ -2484,6 +2498,28 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   other canvases of the set are left alone.
 - Breaking, `craft-ui-contract`: `runtime::commands::HeldDown` gains the public field `viewport` (the window its key
   went down in), so a struct literal or an exhaustive pattern of it outside the crate no longer compiles.
+
+### craft-font-manager: a recently used glyph keeps its font
+
+- The Glyphs panel draws a recently used glyph in the font it was picked from. The same character from two fonts is two
+  entries. Settings saved with plain characters still load; those entries show in the panel's font until they are used.
+- `GlyphsPanelOutput::font` and `GlyphCellMenu::font` name the font of the picked cell. A host inserts the glyph in that
+  font; one that reads only `activated` inserts a recent glyph in another font than its cell shows.
+- `GlyphsPanelOutput::recent` and `GlyphCellMenu::recent` say that the picked cell is a recent glyph with a font of its
+  own, which keeps it also where it is the panel's.
+- One click on a recent glyph selects it, a double-click or Enter inserts it once. Where the host cannot insert, a used
+  character still becomes recent.
+- One glyph is selected in the panel, in the row or in the grid, and the footer names it. The selection stays on its
+  character when the panel's font changes.
+- Breaking: `GlyphsPanelSettings::recent` holds `RecentGlyph` (character and font) instead of `String`.
+  `RecentGlyph::from("…")` is an entry without a font. An older version can't read the new list.
+
+### craft-font-manager, craft-ui-widgets: tooltips in the Glyphs panel
+
+- A glyph cell whose `GlyphSource::describe` gives a glyph id or a name has a tooltip of its glyph id, code point
+  and name; a recently used one also names its font. Any other cell keeps the character and its code point.
+- The font, style and category lists and the zoom controls have tooltips.
+- `ThumbnailSlider::tooltips` gives the slider's two buttons and its track tooltips; without it they have none, as before.
 
 ### craft-font-manager: host sets grouped in a dropdown
 
