@@ -2464,13 +2464,18 @@ fn under_canvas<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panel: &P) -> bool {
     under && matches!(node, Node::Tabs { .. })
 }
 
-/// Whether a right click on the tab of `panel`, its group's shown panel, opens the tab menu: in a dock column and in a
-/// row under the canvas.
-fn has_tab_menu<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panel: &P) -> bool {
-    matches!(scene.layout.place(panel), Some(PanelPlace::Dock { .. })) || under_canvas(scene, panel)
+/// Whether `panel` is in a column, docked or a floating window's: its tab menu has the Collapse to Icons row.
+fn in_column<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panel: &P) -> bool {
+    matches!(scene.layout.place(panel), Some(PanelPlace::Dock { .. } | PanelPlace::Floating { .. }))
 }
 
-/// The rows of the tab menu of a docked group's shown panel, with `DockConfig::tab_context_menu`: the Close rows the
+/// Whether a right click on the tab of `panel`, its group's shown panel, opens the tab menu: in a column, docked or a
+/// floating window's, and in a row under the canvas.
+fn has_tab_menu<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panel: &P) -> bool {
+    in_column(scene, panel) || under_canvas(scene, panel)
+}
+
+/// The rows of the tab menu of a column group's shown panel, with `DockConfig::tab_context_menu`: the Close rows the
 /// config shows first (each only where the host's `show_dock_menu_command` shows it, as in the group menu), then the
 /// Minimize row it shows, a separator, the column's Collapse to Icons row and the Auto-Collapse Iconic Panels row, and
 /// the host's `tab_rows` rows after them. A group in a row under the canvas is in no column, so its menu has no Collapse
@@ -2494,7 +2499,7 @@ fn panel_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut 
     if !rows.is_empty() {
         rows.push(PanelRow::Separator);
     }
-    if matches!(scene.layout.place(panel), Some(PanelPlace::Dock { .. })) {
+    if in_column(scene, panel) {
         rows.push(command(DockCommands::CollapseToIcons));
     }
     let runs = panels.dock_command_enabled(panel, DockCommands::AutoCollapse);
@@ -3039,8 +3044,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
             // In a locked workspace the click still shows the tab first: a docked group then opens the shown panel's
             // menu, and a flyout switches to the tab. A flyout's shown tab keeps the panel menu; only its tabs behind
-            // have a tab menu.
-            if (!tab.is_empty() || (look.flyout && scene.config.tab_context_menu)) && !scene.locked {
+            // have a tab menu. In a floating window too the click shows the tab first.
+            let behind = if look.flyout { scene.config.tab_context_menu } else { !tab.is_empty() && !look.in_window };
+            if behind && !scene.locked {
                 group = group.behind_menu(move |key| {
                     scene.panel(key).map_or_else(Vec::new, |panel| behind_tab_menu_rows(scene, &mut **panels.borrow_mut(), words, panel, look.flyout))
                 });
@@ -4202,7 +4208,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let panels = self.panels;
         let icon_rows = |panel: &P| icon_menu_rows(scene, &**panels.borrow(), &words, panel);
         let icon_runs = |panel: &P, command: DockCommands| panels.borrow().dock_command_enabled(panel, command);
-        // With the tab menu on, a docked icon's menu ends with the host's tab rows, as the docked tab's menu does.
+        // With the tab menu on, an icon's menu ends with the host's tab rows, as the tab's menu does.
         let icon_after = |panel: &P| panels.borrow_mut().tab_rows(panel);
         let mut icons = |cell: Rect, open: Option<P>, card: Option<CardInset>| {
             let footer = scene.rail_footer.filter(|panel| mode == IconicMode::Rail && column.panels().any(|item| item == *panel));
@@ -4228,7 +4234,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .pointer_keeps_focus(scene.config.flyout_pointer_keeps_focus)
                     .icon_menu(&icon_rows)
                     .icon_command_enabled(&icon_runs);
-                let shown = if scene.config.tab_context_menu && !in_window { shown.icon_menu_after(&icon_after) } else { shown };
+                let shown = if scene.config.tab_context_menu { shown.icon_menu_after(&icon_after) } else { shown };
                 // The rail look is a docked rail's, as `framed` and the rail mode are: a floating window's icons keep
                 // the look around the dock.
                 let shown = match scene.config.rail_active_look.filter(|_| !in_window) {

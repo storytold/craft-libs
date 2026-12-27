@@ -1,5 +1,5 @@
-//! The tab menu of `DockConfig::tab_context_menu`: a right click on a docked group's tab opens the panel's short
-//! menu; everything the option does not cover keeps the group's panel menu, and a docked collapsed column's icon keeps
+//! The tab menu of `DockConfig::tab_context_menu`: a right click on a docked or floating group's tab opens the panel's
+//! short menu; everything the option does not cover keeps the group's panel menu, and a collapsed column's icon keeps
 //! the dock's own icon menu with the host's tab rows after it.
 
 use craft_behavior::Axis;
@@ -19,6 +19,9 @@ use std::sync::Arc;
 /// The host's tab-menu rows carry this label, so the tests can see where the dock's rows end.
 const HOST_ROW: &str = "Host Tab Rows";
 
+/// The label of the host tab row the user hid.
+const HIDDEN_ROW: &str = "Hidden Tab Row";
+
 /// The panel that is the canvas, in the layouts that have one.
 const CANVAS: usize = 9;
 
@@ -29,6 +32,8 @@ struct Specs {
     uncloseable: Option<usize>,
     /// The host hides the dock's Close row, as a host that closes its own document in its place does.
     host_hides_close: bool,
+    /// The host's tab rows end with a row the user hid.
+    hidden_tab_row: bool,
 }
 
 impl PanelSpecs<usize> for Specs {
@@ -43,9 +48,11 @@ impl PanelSpecs<usize> for Specs {
 }
 
 /// The host's views: empty bodies, and the menu rows that give the group its panel menu button. With `hides_close`
-/// the host hides the dock's Close row through `show_dock_menu_command`.
+/// the host hides the dock's Close row through `show_dock_menu_command`; with `hidden_tab_row` its tab rows end with a
+/// hidden one.
 struct Panels {
     hides_close: bool,
+    hidden_tab_row: bool,
 }
 
 impl DockPanels<usize> for Panels {
@@ -60,7 +67,11 @@ impl DockPanels<usize> for Panels {
     }
 
     fn tab_rows(&mut self, _: &usize) -> Vec<PanelRow> {
-        vec![PanelRow::Submenu(Label::from(HOST_ROW), Vec::new())]
+        let mut rows = vec![PanelRow::Submenu(Label::from(HOST_ROW), Vec::new())];
+        if self.hidden_tab_row {
+            rows.push(PanelRow::hidden(PanelRow::Submenu(Label::from(HIDDEN_ROW), Vec::new())));
+        }
+        rows
     }
 }
 
@@ -103,12 +114,12 @@ fn bed_over(config: DockConfig, specs: Specs, layout: Layout<usize>, auto: bool)
     let flyout = Rc::new(RefCell::new(None));
     let events = Rc::new(RefCell::new(Vec::new()));
     let (held, open, taken) = (Rc::clone(&workspace), Rc::clone(&flyout), Rc::clone(&events));
-    let hides_close = specs.host_hides_close;
+    let (hides_close, hidden_tab_row) = (specs.host_hides_close, specs.hidden_tab_row);
     let specs = Tracked::new(specs);
     let mut fixture = Fixture::new(move |ui| {
         let mut shown = held.borrow().clone();
         let mut shown_flyout = *open.borrow();
-        let mut panels = Panels { hides_close };
+        let mut panels = Panels { hides_close, hidden_tab_row };
         let mut area = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut panels, config.clone()).flyout(Bind::bound(&mut shown_flyout));
         if auto {
             area = area.auto_collapse();
@@ -391,6 +402,32 @@ fn a_host_that_hides_close_hides_it_in_the_tab_menu() {
     assert_eq!(workspace.borrow().layout().panels().len(), 3, "and nothing closed");
 }
 
+/// Show All Menu Items in a collapsed column's icon menu, docked or a floating window's, shows the host's hidden tab
+/// row, and the menu's next opening hides it again.
+#[trial]
+fn show_all_menu_items_in_an_icon_menu_shows_the_hidden_tab_row() {
+    let mut window = Floating::single(1, vec![3], 0, Rect::from_min_size(Pos2::new(300.0, 120.0), Vec2::new(320.0, 220.0)));
+    window.column.iconic = true;
+    let floating = Layout::new(Some(Node::tabs(vec![2], 0)), vec![window]);
+    let specs = || Specs { hidden_tab_row: true, ..Specs::default() };
+    for (mut fixture, name) in [(bed(option_on(), specs(), true, false).0, "Panel 0"), (bed_over(option_on(), specs(), floating, false).0, "Panel 3")]
+    {
+        let icons = fixture.by_role(Role::BUTTON);
+        let at = icons.into_iter().find(|icon| fixture.tree().name_of(icon.node) == Some(name)).expect("the column's icon").center();
+        right_click(&mut fixture, at);
+        assert!(fixture.by_label(HIDDEN_ROW).is_none(), "the hidden row is left out of the menu of {name}");
+        let show_all = fixture.by_label("Show All Menu Items").expect("a menu with a hidden row ends with Show All Menu Items");
+        fixture.click(&show_all).idle(3);
+        assert!(fixture.by_label(HIDDEN_ROW).is_some(), "Show All Menu Items shows the hidden row of {name}");
+        assert!(fixture.by_label("Show All Menu Items").is_none(), "with every row shown, Show All Menu Items goes");
+        fixture.click_at(Pos2::new(900.0, 500.0)).idle(3);
+        assert!(fixture.by_label(HOST_ROW).is_none(), "a press outside closed the menu");
+        right_click(&mut fixture, at);
+        assert!(fixture.by_label(HOST_ROW).is_some(), "the menu opened again");
+        assert!(fixture.by_label(HIDDEN_ROW).is_none(), "and hides the row again");
+    }
+}
+
 /// A left click on an icon still opens its flyout with the option on.
 #[trial]
 fn a_left_click_on_an_icon_still_opens_its_flyout() {
@@ -457,11 +494,57 @@ fn a_right_click_on_a_flyout_s_tab_behind_keeps_the_shown_panel() {
     assert_eq!(*flyout.borrow(), Some(3), "a left click still switches the flyout");
 }
 
-/// The gate that gives a tab menu only to the tabs of a dock column leaves three places alone: the shown tab of a group
-/// in an iconic column's flyout, the tab of an accordion section, and the tab of a floating window's group all
-/// still open today's group menu — Float or Dock Panel there, and no host `tab_rows` row.
+/// A floating window's tab and icon open the menus a docked column's do, and the rows act on that window
+/// (storytold/photocraft#27828).
 #[trial]
-fn a_flyout_tab_an_accordion_section_and_a_window_tab_keep_the_group_menu() {
+fn a_floating_window_s_tab_and_icon_open_the_docked_menus() {
+    let window = Floating::single(1, vec![3], 0, Rect::from_min_size(Pos2::new(300.0, 120.0), Vec2::new(320.0, 220.0)));
+    let layout = Layout::new(Some(Node::tabs(vec![2], 0)), vec![window]);
+    let (mut fixture, workspace, _flyout, _events) = bed_over(option_on(), Specs::default(), layout, false);
+    let column = || workspace.borrow().layout().floating[0].column.clone();
+    let tab = |fixture: &Fixture| {
+        let tabs = fixture.by_role(Role::TAB);
+        tabs.into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some("Panel 3")).expect("the window shows its tab").center()
+    };
+    let at = tab(&fixture);
+    right_click(&mut fixture, at);
+    let names = ["Close", "Close Tab Group", "Minimize", "Collapse to Icons", "Auto-Collapse Iconic Panels", HOST_ROW];
+    assert_top_to_bottom(&menu_order(&fixture, &names), &names);
+    assert!(fixture.by_label("Dock Panel").is_none(), "the group menu's rows stay out of the tab menu");
+    let minimize = fixture.by_label("Minimize").expect("the Minimize row");
+    fixture.click(&minimize).idle(3);
+    assert!(column().groups[0].minimized, "Minimize minimizes the window's group");
+    let at = tab(&fixture);
+    right_click(&mut fixture, at);
+    let collapse = fixture.by_label("Collapse to Icons").expect("the Collapse to Icons row");
+    fixture.click(&collapse).idle(3);
+    assert!(column().iconic, "Collapse to Icons collapses the window's column");
+    let icons = fixture.by_role(Role::BUTTON);
+    let icon = icons.into_iter().find(|icon| fixture.tree().name_of(icon.node) == Some("Panel 3")).expect("the window's icon");
+    right_click(&mut fixture, icon.center());
+    let names = ["Close", "Close Tab Group", "Expand Panels", "Auto-Collapse Iconic Panels", HOST_ROW];
+    assert_top_to_bottom(&menu_order(&fixture, &names), &names);
+}
+
+/// A right click on a tab behind the shown one in a floating window shows that tab first and then opens its menu.
+#[trial]
+fn a_right_click_on_a_floating_window_s_tab_behind_shows_that_tab() {
+    let window = Floating::single(1, vec![3, 1], 0, Rect::from_min_size(Pos2::new(300.0, 120.0), Vec2::new(320.0, 220.0)));
+    let layout = Layout::new(Some(Node::tabs(vec![2], 0)), vec![window]);
+    let (mut fixture, workspace, _flyout, _events) = bed_over(option_on(), Specs::default(), layout, false);
+    let tabs = fixture.by_role(Role::TAB);
+    let behind = tabs.into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some("Panel 1")).expect("the window's second tab").center();
+    right_click(&mut fixture, behind);
+    assert_eq!(workspace.borrow().layout().floating[0].column.groups[0].active, 1, "the clicked tab is the shown one");
+    let names = ["Close", "Close Tab Group", "Minimize", "Collapse to Icons", "Auto-Collapse Iconic Panels", HOST_ROW];
+    assert_top_to_bottom(&menu_order(&fixture, &names), &names);
+}
+
+/// The gate that gives a tab menu only to the tabs of a column leaves two places alone: the shown tab of a group in
+/// an iconic column's flyout and the tab of an accordion section still open the group menu, with Float there and no
+/// host `tab_rows` row.
+#[trial]
+fn a_flyout_tab_and_an_accordion_section_keep_the_group_menu() {
     // The tab inside an iconic column's flyout: the panel is docked, so only the flyout itself keeps the group menu.
     let (mut fixture, _workspace, flyout, _events) = bed(option_on(), Specs::default(), true, false);
     let icon = fixture.by_label("Panel 0").expect("the collapsed column's icon");
@@ -491,16 +574,6 @@ fn a_flyout_tab_an_accordion_section_and_a_window_tab_keep_the_group_menu() {
         .expect("the second section shows its tab");
     right_click(&mut fixture, section.center());
     assert!(fixture.by_label("Float").is_some(), "an accordion section keeps today's group menu");
-    assert!(fixture.by_label(HOST_ROW).is_none(), "and no tab menu of its own");
-    drop(fixture);
-    // A floating window's group: `PanelPlace::Floating`, so its tabs keep the group menu too.
-    let window = Floating::single(1, vec![3], 0, Rect::from_min_size(Pos2::new(300.0, 120.0), Vec2::new(320.0, 220.0)));
-    let (mut fixture, _workspace, _flyout, _events) =
-        bed_over(option_on(), Specs::default(), Layout::new(Some(Node::tabs(vec![2], 0)), vec![window]), false);
-    let tab =
-        fixture.by_role(Role::TAB).into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some("Panel 3")).expect("the window shows its tab");
-    right_click(&mut fixture, tab.center());
-    assert!(fixture.by_label("Dock Panel").is_some(), "a window's tab keeps today's group menu, with its Dock Panel row");
     assert!(fixture.by_label(HOST_ROW).is_none(), "and no tab menu of its own");
 }
 
