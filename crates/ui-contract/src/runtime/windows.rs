@@ -231,10 +231,9 @@ pub(crate) struct Shared {
     /// window last took the focus, the last one raised at the end ([`note_raised`]). While there are any, `stacking` places
     /// the focused window too.
     raised: Vec<Raised>,
-    /// The windows sent behind the others at their level ([`note_sunk`]), the last one at the end, each with whether that
-    /// was in the root frame that runs, so after the frame's input. The focus alone does not bring one to the front; the
-    /// user does, and so does a raise. `stacking` holds none of them.
-    sunk: Vec<(ViewportId, bool)>,
+    /// The windows sent behind the others at their level ([`note_sunk`]), the last one at the end, each with when that was.
+    /// The focus alone does not bring one to the front; the user does, and so does a raise. `stacking` holds none of them.
+    sunk: Vec<(ViewportId, SentAt)>,
     /// The windows that had the focus in the last root pass, each with the count of its moves and its returns of the focus
     /// that are taken into account ([`Record::user_moves`]).
     had_focus: Vec<(ViewportId, u64)>,
@@ -289,8 +288,22 @@ struct Raised {
     window: ViewportId,
     /// The level it was raised at: once it takes another, the raise no longer tells its place.
     level: egui::WindowLevel,
-    /// Raised in the root frame that runs, so after the focus that the frame's input reports.
+    at: SentAt,
+}
+
+/// When a window was raised or sent back.
+#[derive(Clone, Copy)]
+struct SentAt {
+    /// In the root frame that runs, so after the focus that the frame's input reports.
     fresh: bool,
+    /// The count of frames, a deferred window's own included ([`frame::outermost_frames`](crate::runtime::frame)).
+    frame: u64,
+}
+
+impl SentAt {
+    fn now(ctx: &Context) -> Self {
+        Self { fresh: true, frame: crate::runtime::frame::outermost_frames(ctx) }
+    }
 }
 
 /// Where a window lies, in its own points.
@@ -343,9 +356,11 @@ impl FocusedAt {
         by * self.scale > 0.5
     }
 
-    /// Whether the corner and size stayed or reached a sent place, with at least one reaching a sent place.
-    /// Drops each reached place and those sent before it.
-    fn follows(self, before: Self, sent: &mut SentPlaces) -> bool {
+    /// Whether the corner and size stayed or reached a sent place, with at least one reaching a sent place. One that has not
+    /// changed reached none, also where it lies near one: it can still come there.
+    /// Drops each reached place and those sent before it. After any other move or resize, at `at` seconds, a corner or size
+    /// that stayed can still come to the places it was sent to, for [`SentPlaces::SETTLE_WAIT`].
+    fn follows(self, before: Self, sent: &mut SentPlaces, at: f64) -> bool {
         let near = |by: Vec2| by.abs().max_elem() <= Self::SLACK;
         let corner_by = match self.corner.zip(before.corner) {
             Some((now, then)) => now * self.scale - then * before.scale,
@@ -355,27 +370,36 @@ impl FocusedAt {
         let foot_stayed = near(self.inner.left_bottom() * self.scale - before.inner.left_bottom() * before.scale);
         // A window that comes to a display of another scale keeps its size in points.
         let size_stayed = (self.scale - before.scale).abs() > f32::EPSILON || self.has_size(before.inner.size() * before.scale, Self::SLACK);
-        let to_corner = self.corner.and_then(|at| Self::nearest_sent(&sent.corners, |corner| (at * self.scale - *corner).abs().max_elem()));
+        // On a display of another scale the title bar has another height, so the content can stay while the frame moves.
+        let content_by = self.inner.min * self.scale - before.inner.min * before.scale;
+        let corner_changed = corner_by.abs().max(content_by.abs()).max_elem() > Self::SAME;
+        let size_changed = !self.has_size(before.inner.size() * before.scale, Self::SAME);
+        let to_corner = self.corner.filter(|_| corner_changed);
+        let to_corner = to_corner.and_then(|at| Self::nearest_sent(&sent.corners, |corner| (at * self.scale - *corner).abs().max_elem()));
         // A sent size is reached for certain when both outcomes are in range. Otherwise use the oldest size with an outcome in range.
         let certain = Self::nearest_sent(&sent.sizes, |sizes| {
             let [first, second] = sizes.map(|size| (self.inner.size() * self.scale - size).abs().max_elem());
             first.max(second)
         });
-        let to_size = certain.or_else(|| sent.sizes.iter().position(|sent| sent.iter().any(|size| self.has_size(*size, Self::SLACK))));
-        let corner_follows = near(corner_by) || to_corner.is_some() || (to_size.is_some() && foot_stayed);
+        let to_size = certain.or_else(|| sent.sizes.iter().position(|sent| sent.to.iter().any(|size| self.has_size(*size, Self::SLACK))));
+        let to_size = to_size.filter(|_| size_changed);
+        let corner_stayed = near(corner_by);
+        let corner_follows = corner_stayed || to_corner.is_some() || (to_size.is_some() && foot_stayed);
         let follows = corner_follows && (size_stayed || to_size.is_some()) && (to_corner.is_some() || to_size.is_some());
         if follows {
             sent.corners.drain(..to_corner.map_or(0, |at| at + 1));
             sent.sizes.drain(..to_size.map_or(0, |at| at + 1));
         } else {
-            *sent = SentPlaces::default();
+            let until = at + SentPlaces::SETTLE_WAIT;
+            Sent::after_user(&mut sent.corners, corner_stayed, to_corner, until);
+            Sent::after_user(&mut sent.sizes, size_stayed, to_size, until);
         }
         follows
     }
 
     /// The last sent place within `SLACK` whose distance is within `SAME` of the nearest distance.
-    fn nearest_sent<T>(places: &[T], distance: impl Fn(&T) -> f32) -> Option<usize> {
-        let mut distances = places.iter().map(&distance);
+    fn nearest_sent<T>(places: &[Sent<T>], distance: impl Fn(&T) -> f32) -> Option<usize> {
+        let mut distances = places.iter().map(|sent| distance(&sent.to));
         let nearest = distances.clone().filter(|&distance| distance <= Self::SLACK).min_by(f32::total_cmp)?;
         let limit = (nearest + Self::SAME).min(Self::SLACK);
         distances.rposition(|distance| distance <= limit)
@@ -390,17 +414,112 @@ impl FocusedAt {
     fn has_size(self, size: Vec2, tolerance: f32) -> bool {
         (self.inner.size() * self.scale - size).abs().max_elem() <= tolerance
     }
+
+    /// Whether a step that changed how far a window is from a sent place, both in desktop units, from `before` to `now` can
+    /// be the app's: it ends within `SLACK` of the place and no farther from it.
+    fn nears(before: Vec2, now: Vec2) -> bool {
+        now.abs().max_elem() <= Self::SLACK && now.length() <= before.length()
+    }
+
+    /// Whether the step from `last` to this place can be the one to the sent `size` ([`FocusedAt::nears`]).
+    fn nears_size(self, last: Self, size: Vec2) -> bool {
+        Self::nears(last.inner.size() * last.scale - size, self.inner.size() * self.scale - size)
+    }
+
+    /// This place, from which the next move is measured, after a step from `last` to `now` that is too small to count as a
+    /// move. It takes over the part of the step that brought the window to a place in `sent`. The rest is the user's and adds
+    /// up with later steps. All three places have the same scale.
+    fn after_small_step(self, last: Self, now: Self, sent: &SentPlaces) -> Self {
+        let nears_corner = |(before, now): &(Pos2, Pos2)| {
+            let mut corners = sent.corners.iter().map(|sent| sent.to);
+            corners.any(|corner| Self::nears(*before * self.scale - corner, *now * self.scale - corner))
+        };
+        let app_moved = last.corner.zip(now.corner).filter(nears_corner);
+        let app_sized = sent.sizes.iter().flat_map(|sent| &sent.to).any(|size| now.nears_size(last, *size));
+        let size_by = if app_sized { now.inner.size() - last.inner.size() } else { Vec2::ZERO };
+        let mut corner_by = app_moved.map_or(Vec2::ZERO, |(before, now)| now - before);
+        // AppKit keeps the bottom-left corner of a window it gives a size, so the frame's top edge moves.
+        let foot_stayed = ((now.inner.max.y - last.inner.max.y) * self.scale).abs() <= Self::SAME;
+        if app_moved.is_none() && foot_stayed {
+            corner_by.y -= size_by.y;
+        }
+        let inner = Rect::from_min_size(self.inner.min + corner_by, self.inner.size() + size_by);
+        Self { inner, corner: self.corner.map(|corner| corner + corner_by), ..self }
+    }
+}
+
+/// The time until which a window can still come to a place the app sent it to.
+#[derive(Clone, Copy)]
+struct Deadline {
+    at: f64,
+    /// Whether it counts from a report of a size that a limit may not have changed yet. It starts over once the limit does or
+    /// the user moves or resizes the window.
+    early: bool,
+}
+
+/// A corner or size the app sent a window to.
+struct Sent<T> {
+    to: T,
+    /// Until when the window can still come there, once the user moved or resized it or it came to a size it has
+    /// `if_refused`: the window system may have refused the place.
+    until: Option<Deadline>,
+    /// Whether it is the size a limit gives a window that refused the last size sent ([`SentPlaces::add_if_refused`]).
+    if_refused: bool,
+    /// Which of the app's sendings it last came with ([`SentPlaces::sendings`]).
+    sent_in: u64,
+}
+
+impl<T> Sent<T> {
+    /// Keeps, until `until` at the latest, what the window can still come to after a move or resize by the user: every place
+    /// when that left the corner or size as it was (`stayed`), else those sent after the one it `reached`.
+    fn after_user(sent: &mut Vec<Self>, stayed: bool, reached: Option<usize>, until: f64) {
+        if !stayed {
+            sent.drain(..reached.map_or(sent.len(), |at| at + 1));
+        }
+        for sent in sent {
+            sent.wait_until(until);
+        }
+    }
+
+    /// Keeps the place until `until` at the latest. One that has its time already keeps it, unless that is an early one.
+    fn wait_until(&mut self, until: f64) {
+        self.until = self.until.filter(|until| !until.early).or(Some(Deadline { at: until, early: false }));
+    }
+
+    /// Whether the window can still come there at `now`.
+    fn is_awaited(&self, now: f64) -> bool {
+        self.until.is_none_or(|until| now < until.at)
+    }
+}
+
+impl Sent<[Vec2; 2]> {
+    /// Whether it is the size a limit gives a window that refused another, and a window at `place` has it.
+    fn is_limit_reached(&self, place: FocusedAt) -> bool {
+        self.if_refused && self.to.iter().any(|size| place.has_size(*size, FocusedAt::SLACK))
+    }
+
+    /// Whether the window came to that size between its last place `last` and `place`. One that still has the size it had can
+    /// lie as near before the limit reaches it.
+    fn came_to_limit(&self, last: Option<FocusedAt>, place: FocusedAt) -> bool {
+        let came = last.is_none_or(|last| {
+            let resized = !place.has_size(last.inner.size() * last.scale, FocusedAt::SAME);
+            resized && self.to.iter().any(|size| place.nears_size(last, *size))
+        });
+        self.is_limit_reached(place) && came
+    }
 }
 
 /// Where the app sent a window that has not come there yet, oldest first, in units of the desktop the app's windows share.
 #[derive(Default)]
 struct SentPlaces {
     /// The top-left corners of its frame.
-    corners: Vec<Pos2>,
+    corners: Vec<Sent<Pos2>>,
     /// The sizes of its content, each as the window system can give it ([`viewports::SentSize::of`]).
-    sizes: Vec<[Vec2; 2]>,
+    sizes: Vec<Sent<[Vec2; 2]>>,
     /// The time of the first of the window's own passes since the last place was added that found it at the last of them.
     at_last_since: Option<f64>,
+    /// How many times the app sent the window anything. What reaches the window together counts once.
+    sendings: u64,
 }
 
 impl SentPlaces {
@@ -411,36 +530,94 @@ impl SentPlaces {
     /// sent away and back lies there both before it leaves and, where the window system ran the two at once, for good.
     const SETTLE_WAIT: f64 = 0.5;
 
-    fn add(&mut self, corners: impl IntoIterator<Item = Pos2>, sizes: impl IntoIterator<Item = [Vec2; 2]>) {
-        let kept = self.corners.len() + self.sizes.len();
-        self.corners.extend(corners);
-        self.sizes.extend(sizes);
-        if self.corners.len() + self.sizes.len() > kept {
+    /// Adds a corner and a size. One that equals the last one sent is that one sent again: it starts no new wait
+    /// ([`SentPlaces::settle`]), so an app that sends the same place in every frame does not keep the ones before it.
+    fn add(&mut self, corner: Option<Pos2>, size: Option<[Vec2; 2]>) {
+        let same_corners = |last: &Pos2, corner: &Pos2| (*corner - *last).abs().max_elem() <= FocusedAt::SAME;
+        let new_corner = Self::add_to(&mut self.corners, corner, self.sendings, same_corners);
+        let new_size = Self::add_to(&mut self.sizes, size, self.sendings, Self::same_sizes);
+        if new_corner || new_size {
             self.at_last_since = None;
         }
-        self.corners.drain(..self.corners.len().saturating_sub(Self::MOST));
+    }
+
+    /// Adds the size a limit gives a window that refused the last size sent. It goes before that size, which the window can
+    /// still come to instead, or after it. One that is on its way already has its time again. Once the window came to it,
+    /// the sizes left that were not sent after the limit have [`SentPlaces::SETTLE_WAIT`] to come.
+    fn add_if_refused(&mut self, size: [Vec2; 2]) {
+        if let Some(sent) = self.sizes.iter_mut().find(|sent| Self::same_sizes(&sent.to, &size)) {
+            sent.until = None;
+            sent.if_refused = true;
+            sent.sent_in = self.sendings;
+            return;
+        }
+        let sent = Sent { to: size, until: None, if_refused: true, sent_in: self.sendings };
+        self.sizes.insert(self.sizes.len().saturating_sub(1), sent);
         self.sizes.drain(..self.sizes.len().saturating_sub(Self::MOST));
+        self.at_last_since = None;
+    }
+
+    /// When a window came from `last` to `place`, and so to the size a limit gives it if it refused another, gives that size
+    /// and those not sent after the limit [`SentPlaces::SETTLE_WAIT`] from `at` to come. The step to that size can be too
+    /// small to count as a resize. A window that lies near that size without a step may keep the size it has for good, as the
+    /// window system rounds the limit, or the limit has yet to reach it: the sizes sent before the limit have that time then
+    /// too, and again once the limit resizes the window.
+    fn wait_after_limit(&mut self, last: Option<FocusedAt>, place: FocusedAt, at: f64) {
+        let until = at + Self::SETTLE_WAIT;
+        let sent_in = |size: &Sent<[Vec2; 2]>| size.sent_in;
+        if let Some(limited_in) = self.sizes.iter().filter(|size| size.came_to_limit(last, place)).map(sent_in).max() {
+            for size in self.sizes.iter_mut().filter(|size| size.sent_in <= limited_in) {
+                size.wait_until(until);
+            }
+        } else if let Some(limited_in) = self.sizes.iter().filter(|size| size.is_limit_reached(place)).map(sent_in).max() {
+            for size in self.sizes.iter_mut().filter(|size| size.sent_in <= limited_in && !size.if_refused) {
+                size.until.get_or_insert(Deadline { at: until, early: true });
+            }
+        }
+    }
+
+    fn same_sizes(one: &[Vec2; 2], other: &[Vec2; 2]) -> bool {
+        one.iter().zip(other).all(|(one, other)| (*one - *other).abs().max_elem() <= FocusedAt::SAME)
+    }
+
+    /// Adds `to`, sent in `sent_in`, at the end of `places` unless it is the last one there, and returns whether it did.
+    fn add_to<T>(places: &mut Vec<Sent<T>>, to: Option<T>, sent_in: u64, same: impl Fn(&T, &T) -> bool) -> bool {
+        let Some(to) = to else { return false };
+        if let Some(last) = places.last_mut().filter(|last| same(&last.to, &to)) {
+            last.until = None;
+            last.sent_in = sent_in;
+            return false;
+        }
+        places.push(Sent { to, until: None, if_refused: false, sent_in });
+        places.drain(..places.len().saturating_sub(Self::MOST));
+        true
+    }
+
+    /// Drops the places the window did not come to in time ([`Sent::until`]).
+    fn expire(&mut self, now: f64) {
+        self.corners.retain(|corner| corner.is_awaited(now));
+        self.sizes.retain(|size| size.is_awaited(now));
     }
 
     /// Drops the sent places after the window stays near the last one for [`SentPlaces::SETTLE_WAIT`].
-    /// Returns the remaining wait while it is there and whether this pass dropped the places.
-    fn settle(&mut self, place: Option<FocusedAt>, now: f64) -> (Option<f64>, bool) {
+    /// Returns the remaining wait while it is there.
+    fn settle(&mut self, place: Option<FocusedAt>, now: f64) -> Option<f64> {
         if self.corners.is_empty() && self.sizes.is_empty() {
-            return (None, false);
+            return None;
         }
         let at_last = place.is_some_and(|place| {
-            let at_size = self.sizes.last().is_none_or(|sizes| sizes.iter().any(|size| place.has_size(*size, FocusedAt::SLACK)));
-            at_size && self.corners.last().is_none_or(|corner| place.lies_at(*corner, FocusedAt::SLACK))
+            let at_size = self.sizes.last().is_none_or(|sizes| sizes.to.iter().any(|size| place.has_size(*size, FocusedAt::SLACK)));
+            at_size && self.corners.last().is_none_or(|corner| place.lies_at(corner.to, FocusedAt::SLACK))
         });
         if !at_last {
             self.at_last_since = None;
-            return (None, false);
+            return None;
         }
         let left = *self.at_last_since.get_or_insert(now) + Self::SETTLE_WAIT - now;
         if left <= 0.0 {
             *self = Self::default();
         }
-        ((left > 0.0).then_some(left), left <= 0.0)
+        (left > 0.0).then_some(left)
     }
 }
 
@@ -729,13 +906,13 @@ impl Record {
     /// Takes over what `builder` says of a window no mount opened. What a command gave the window before holds until its
     /// builder changes that value or the backend replaces the window. On Windows it also replaces one whose owner's window
     /// it replaced: `owner_recreations` counts those of the window's owner. Returns whether the window was replaced.
-    fn follow_builder(&mut self, builder: &egui::ViewportBuilder, os: Os, owner_recreations: Option<u64>) -> bool {
+    fn follow_builder(&mut self, builder: &egui::ViewportBuilder, os: Os, owner_recreations: Option<u64>, now: f64) -> bool {
         let before = self.built;
         let built = before.unwrap_or_default().patched(viewports::Built::of(builder));
         let owner_before = std::mem::replace(&mut self.owner_recreations, owner_recreations);
         let owner_recreated = os == Os::Windows && owner_before.zip(owner_recreations).is_some_and(|(before, now)| before != now);
         // A window the backend replaces opens as its builder says, though as visible as the one before it.
-        let recreated = self.patch_builder(builder, os, owner_recreated);
+        let recreated = self.patch_builder(builder, os, owner_recreated, now);
         if recreated || before.is_some_and(|before| before.level != built.level) {
             // The builder's level reaches the window before that of a command still on its way.
             (self.level, self.sent_level, self.level_before_set) = (None, None, None);
@@ -752,8 +929,8 @@ impl Record {
 
     /// Patches the kept builder with `builder` and returns whether the backend replaces the window, for it or because it
     /// replaced the window's owner (`owner_recreated`). The backend sends a changed place or size to the window as a command
-    /// ([`Record::note_sent_places`]).
-    fn patch_builder(&mut self, builder: &egui::ViewportBuilder, os: Os, owner_recreated: bool) -> bool {
+    /// ([`Record::note_sent_places`]), at `now` seconds.
+    fn patch_builder(&mut self, builder: &egui::ViewportBuilder, os: Os, owner_recreated: bool, now: f64) -> bool {
         let placed = |builder: &Option<egui::ViewportBuilder>| {
             let builder = builder.as_ref()?;
             Some((builder.position, [builder.inner_size, builder.min_inner_size, builder.max_inner_size]))
@@ -768,7 +945,7 @@ impl Record {
         if let Some(((corner_before, sizes_before), (corner, sizes))) = placed_before.zip(placed(&self.builder)) {
             let as_sent = [viewports::SentSize::Exact, viewports::SentSize::AtLeast, viewports::SentSize::AtMost];
             let changed = sizes.into_iter().zip(sizes_before).zip(as_sent).filter(|((size, before), _)| size != before);
-            self.note_sent_places(corner.filter(|_| corner != corner_before), changed.filter_map(|((size, _), sent)| size.map(sent)));
+            self.note_sent_places(corner.filter(|_| corner != corner_before), changed.filter_map(|((size, _), sent)| size.map(sent)), now);
         }
         recreated
     }
@@ -776,53 +953,63 @@ impl Record {
     /// Records the window's latest place and counts user moves and resizes from the last measured place.
     /// Returns the remaining wait for a sent place to settle.
     fn follow_place(&mut self, now: Option<FocusedAt>, at: f64) -> Option<f64> {
-        self.own_place = now;
+        self.sent_places.expire(at);
+        let last = std::mem::replace(&mut self.own_place, now);
+        if let Some(place) = now {
+            self.sent_places.wait_after_limit(last, place, at);
+        }
         if let Some((before, current)) = self.counted_place.zip(now) {
             if current.moved(before) {
                 self.counted_place = now;
                 self.sent_places.at_last_since = None;
-                if !current.follows(before, &mut self.sent_places) {
+                if !current.follows(before, &mut self.sent_places, at) {
                     self.user_moves += 1;
                 }
             } else if (current.scale - before.scale).abs() > f32::EPSILON || (current.zoom - before.zoom).abs() > f32::EPSILON {
                 self.counted_place = now;
-            } else if before.corner.is_none() {
+            } else {
+                let before = last.map_or(before, |last| before.after_small_step(last, current, &self.sent_places));
                 // Across a change of the scale only the frame's corner tells a move, so it counts from when it is known.
-                self.counted_place = Some(FocusedAt { corner: current.corner, ..before });
+                self.counted_place = Some(FocusedAt { corner: before.corner.or(current.corner), ..before });
             }
         } else {
             self.counted_place = now;
         }
-        let (wait, settled) = self.sent_places.settle(now, at);
-        if settled {
-            self.counted_place = now;
-        }
-        wait
+        self.sent_places.settle(now, at)
     }
 
-    /// Keeps where the app sends the window, in the window's points: a window that comes to lie there was not moved by the
-    /// user.
-    fn note_sent_places(&mut self, corners: impl IntoIterator<Item = Pos2>, sizes: impl IntoIterator<Item = viewports::SentSize>) {
+    /// Keeps where the app sends the window at `now` seconds, in the window's points: a window that comes to lie there was
+    /// not moved by the user.
+    fn note_sent_places(&mut self, corners: impl IntoIterator<Item = Pos2>, sizes: impl IntoIterator<Item = viewports::SentSize>, now: f64) {
+        self.sent_places.expire(now);
+        self.sent_places.sendings += 1;
         // Commands that reach the window together leave it where the last of them puts it.
         let sizes_before = self.own_place.map(|place| {
             let last = self.sent_places.sizes.last();
-            last.map_or([place.inner.size(); 2], |sizes| sizes.map(|size| size / place.scale))
+            last.map_or([place.inner.size(); 2], |sizes| sizes.to.map(|size| size / place.scale))
         });
+        // The window system may have refused the sizes on their way: a limit then resizes the window from the size it has.
+        let own_before = self.own_place.map(|place| [place.inner.size(); 2]);
         let limits = &mut self.size_limits;
-        let sizes = sizes.into_iter().fold(sizes_before.unwrap_or_default(), |sizes, sent| sent.of(sizes, limits));
+        let mut exact = false;
+        let before = (sizes_before.unwrap_or_default(), own_before.unwrap_or_default());
+        let (sizes, own_sizes) = sizes.into_iter().fold(before, |(sizes, own_sizes), sent| {
+            exact |= matches!(sent, viewports::SentSize::Exact(_));
+            (sent.of(sizes, limits), sent.of(own_sizes, limits))
+        });
         // The place of a window that has run no pass is compared with none.
         let Some(place) = self.own_place else { return };
-        let sizes = (Some(sizes) != sizes_before).then(|| sizes.map(|size| size * place.scale));
-        let on_its_way = !(self.sent_places.corners.is_empty() && self.sent_places.sizes.is_empty());
+        if own_sizes != sizes && Some(own_sizes) != own_before {
+            self.sent_places.add_if_refused(own_sizes.map(|size| size * place.scale));
+        }
+        // The last size sent again is on its way again. A limit that allows it does not send it.
+        let sent_again = exact && !self.sent_places.sizes.is_empty();
+        let sizes = (sent_again || Some(sizes) != sizes_before).then(|| sizes.map(|size| size * place.scale));
         self.sent_places.add(corners.into_iter().last().map(|corner| corner * place.scale), sizes);
         // Drop the sent places immediately if the window already lies at all of them within floating-point tolerance.
-        let same_corner = self.sent_places.corners.iter().all(|corner| place.lies_at(*corner, FocusedAt::SAME));
-        if same_corner && self.sent_places.sizes.iter().flatten().all(|size| place.has_size(*size, FocusedAt::SAME)) {
+        let same_corner = self.sent_places.corners.iter().all(|corner| place.lies_at(corner.to, FocusedAt::SAME));
+        if same_corner && self.sent_places.sizes.iter().flat_map(|sizes| &sizes.to).all(|size| place.has_size(*size, FocusedAt::SAME)) {
             self.sent_places = SentPlaces::default();
-            // The step that brought it there was the app's, also one too small to count as a move.
-            if on_its_way {
-                self.counted_place = self.own_place;
-            }
         }
     }
 
@@ -1363,8 +1550,8 @@ pub(crate) fn begin(ctx: &Context) {
             record.queued_place = (None, None);
         });
         shared(ctx, |shared| {
-            shared.raised.iter_mut().for_each(|raised| raised.fresh = false);
-            shared.sunk.iter_mut().for_each(|(_, fresh)| *fresh = false);
+            shared.raised.iter_mut().for_each(|raised| raised.at.fresh = false);
+            shared.sunk.iter_mut().for_each(|(_, at)| at.fresh = false);
         });
     }
     root::flush(ctx);
@@ -1483,7 +1670,7 @@ fn note_raised(ctx: &Context, viewport: ViewportId, level: egui::WindowLevel) {
         return note_sunk(ctx, viewport);
     }
     stack_in_front(ctx, &[viewport]);
-    let raised = Raised { window: viewport, level, fresh: true };
+    let raised = Raised { window: viewport, level, at: SentAt::now(ctx) };
     shared(ctx, |shared| {
         shared.raised.retain(|raised| raised.window != viewport);
         shared.raised.push(raised);
@@ -1495,12 +1682,13 @@ fn note_raised(ctx: &Context, viewport: ViewportId, level: egui::WindowLevel) {
 fn note_sunk(ctx: &Context, viewport: ViewportId) {
     // A window the window system keeps above its owner stays over it.
     let owned = !viewport::owners_below(ctx, viewport).is_empty();
+    let at = SentAt::now(ctx);
     shared(ctx, |shared| {
         shared.stacking.retain(|window| *window != viewport);
         shared.raised.retain(|raised| raised.window != viewport);
         shared.sunk.retain(|(window, _)| *window != viewport);
         if !owned {
-            shared.sunk.push((viewport, true));
+            shared.sunk.push((viewport, at));
         }
     });
 }
@@ -1544,8 +1732,9 @@ fn follow_builder(ctx: &Context, viewport: ViewportId, builder: &egui::ViewportB
     let (opened, owner) = PerViewport::<Record>::with(ctx, viewport, |record| (record.built.is_some(), record.built.and_then(|built| built.owner)));
     let owner_recreations =
         builder.owner.or(owner).map(|owner| PerViewport::<Record>::with_existing(ctx, owner, |record| record.recreations).unwrap_or(0));
+    let now = pass::now(ctx);
     let recreated = PerViewport::<Record>::with(ctx, viewport, |record| {
-        let recreated = record.follow_builder(builder, os, owner_recreations);
+        let recreated = record.follow_builder(builder, os, owner_recreations, now);
         // The windows this one owns are replaced with it. The root's count stays zero.
         record.recreations += u64::from(recreated && viewport != ViewportId::ROOT);
         recreated
@@ -1574,8 +1763,8 @@ fn stack_in_front(ctx: &Context, fronts: &[ViewportId]) {
 /// Puts the running `viewport`, which has the focus, back in front of the windows raised over it, or that it was sent
 /// behind, when its input presses, moves or resizes it, so its own pass already reads that order; [`follow_activity`]
 /// decides the same for every window at the end of the root pass. A window raised or sent back in this root frame stays
-/// there: its command runs after the input, unless the window's own pass reports a move since. A window that just took
-/// the focus is left to [`WindowHost::viewports_at`].
+/// there: its command runs after the input, unless the window's own pass, or its pass nested in a later frame of a
+/// deferred window, reports a move since. A window that just took the focus is left to [`WindowHost::viewports_at`].
 fn end_raises_under(ctx: &Context, viewport: ViewportId) {
     let (frame, moves) = (pass::root_frame_nr(ctx), user_moves(ctx, viewport));
     // One move counts once: another window can be raised before the root's next pass.
@@ -1585,16 +1774,19 @@ fn end_raises_under(ctx: &Context, viewport: ViewportId) {
     });
     let Some(before) = before else { return };
     let moved = moves != before;
-    // A move that a pass of the window's own reports came after the commands of the passes before it.
+    // A move that a pass of the window's own reports came after the commands of the passes before it. One that a pass
+    // nested in a deferred window's reports came after the commands of the frames before that window's.
     let last = moved && crate::runtime::frame::in_outermost_pass(ctx);
+    let running = crate::runtime::frame::outermost_frames(ctx);
+    let stays = |at: SentAt| at.fresh && !last && !(moved && at.frame < running);
     let still_raised = shared(ctx, |shared| {
         let pressed = shared.presses.iter().any(|(window, _, (pressed_in, _))| *window == viewport && *pressed_in == frame);
-        let sunk = shared.sunk.iter().find(|(window, _)| *window == viewport).map(|(_, fresh)| *fresh && !last);
-        let behind = sunk == Some(false) || shared.raised.iter().any(|raised| last || !raised.fresh);
+        let sunk = shared.sunk.iter().find(|(window, _)| *window == viewport).map(|(_, at)| stays(*at));
+        let behind = sunk == Some(false) || shared.raised.iter().any(|raised| !stays(raised.at));
         if !(pressed || moved) || !behind || sunk == Some(true) {
             return None;
         }
-        shared.raised.retain(|raised| raised.fresh && !last);
+        shared.raised.retain(|raised| stays(raised.at));
         Some(shared.raised.iter().map(|raised| raised.window).collect::<Vec<_>>())
     });
     if let Some(still_raised) = still_raised {
@@ -1610,7 +1802,8 @@ pub(crate) fn note_commands<'a>(ctx: &Context, commanded: impl Iterator<Item = v
     for commanded in commanded {
         let nothing = commanded.is_empty();
         let viewports::Commanded { viewport, builder, levels, passes_pointer, visible, corners, sizes } = commanded;
-        let (mounted, os, due) = (mounted(ctx, viewport), os_of(ctx), pass::now(ctx) + HIDDEN_FOCUS_WAIT);
+        let (mounted, os, now) = (mounted(ctx, viewport), os_of(ctx), pass::now(ctx));
+        let due = now + HIDDEN_FOCUS_WAIT;
         // A window no command reaches is followed from its first pass on.
         let followed = PerViewport::<Record>::with_existing(ctx, viewport, |record| record.built.is_some()) == Some(true);
         if !mounted && (!nothing || followed) {
@@ -1621,7 +1814,7 @@ pub(crate) fn note_commands<'a>(ctx: &Context, commanded: impl Iterator<Item = v
         if nothing {
             continue;
         }
-        PerViewport::<Record>::with(ctx, viewport, |record| record.note_sent_places(corners, sizes));
+        PerViewport::<Record>::with(ctx, viewport, |record| record.note_sent_places(corners, sizes, now));
         let before_set = PerViewport::<Record>::with(ctx, viewport, |record| record.level_before_set.take_if(|_| !levels.is_empty()));
         let before = before_set.unwrap_or_else(|| viewport::applied_level(ctx, viewport));
         if !mounted {
@@ -2623,13 +2816,13 @@ fn follow_activity(ctx: &Context) -> bool {
         let pressed = shared.presses.iter().filter(|(window, _, (at, _))| *at == frame && in_front.contains(window)).map(|(window, ..)| *window);
         let coming: Vec<ViewportId> = took_or_moved.chain(pressed).collect();
         shared.had_focus = has_focus;
-        shared.raised.retain(|raised| raised.fresh || (coming.is_empty() && stacked.contains(&raised.window)));
+        shared.raised.retain(|raised| raised.at.fresh || (coming.is_empty() && stacked.contains(&raised.window)));
         // The focus a window kept does not bring it back in front of the ones it was sent behind.
-        shared.sunk.retain(|(window, fresh)| *fresh || (stacked.contains(window) && !coming.contains(window)));
+        shared.sunk.retain(|(window, at)| at.fresh || (stacked.contains(window) && !coming.contains(window)));
         (std::mem::take(&mut shared.raised), shared.sunk.clone(), !coming.is_empty())
     });
     let raised: Vec<Raised> =
-        raised.into_iter().filter(|raised| raised.fresh || viewport::applied_level(ctx, raised.window) == raised.level).collect();
+        raised.into_iter().filter(|raised| raised.at.fresh || viewport::applied_level(ctx, raised.window) == raised.level).collect();
     let in_front = in_front.into_iter().filter(|viewport| sunk.iter().all(|(window, _)| window != viewport));
     let fronts: Vec<ViewportId> = in_front.chain(raised.iter().map(|raised| raised.window)).collect();
     shared(ctx, |shared| shared.raised = raised);
