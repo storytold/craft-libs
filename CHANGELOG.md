@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-material-nodes: function graphs of procedural materials
+
+- New crate that compiles and evaluates the function graphs of a `craft-material-document` material on the CPU, and
+  samples and resizes the images they read. Moved from MaterialCraft with its tests.
+
 ### craft-material-document: a shared model for procedural materials
 
 - New crate with the packages, graphs, nodes, connections, exposed inputs and typed parameters of a procedural material,
