@@ -107,6 +107,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - With no outline open, a plain New press inside the selection drags it as the Lasso's does, and a click there is a zero
   move, which the app takes as Deselect (photocraft#33368). Before, it started an outline.
+- A double-click on the outline's start closes it with the first press; the second press neither starts a selection
+  drag nor clicks inside the new selection.
 - `MagneticLassoTool::snapping` sets what the dragged selection snaps to, as the other selection tools' does.
 
 ### craft-artcraft-ui: a panel with the person's own pictures

@@ -136,6 +136,12 @@ impl Selection {
                     self.offset = Vec2::ZERO;
                     last = Some(Last::Deselected);
                 }
+                // A click inside the selection is the zero move: the app deselects.
+                SelectEvent::DragSelection(EditEvent::Commit { after, .. }) if after.delta == [0, 0] => {
+                    self.parts.clear();
+                    self.offset = Vec2::ZERO;
+                    last = Some(Last::Deselected);
+                }
                 SelectEvent::DragSelection(EditEvent::Commit { after, .. }) => {
                     self.offset += Vec2::new(f64::from(after.delta[0]), f64::from(after.delta[1]));
                     last = Some(Last::Dragged);

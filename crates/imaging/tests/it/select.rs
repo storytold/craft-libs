@@ -1189,6 +1189,41 @@ fn a_magnetic_lasso_press_inside_the_selection_drags_its_outline() {
     assert!(tool.tool_mut().events().is_empty());
 }
 
+// A selection drag the pass finds on another document ends with a `Cancel`, so the app's open edit is closed; the
+// release after it adds nothing.
+#[trial]
+fn a_magnetic_lasso_selection_drag_cancels_when_the_document_changes() {
+    let circle = Circle { log: Rc::new(Log::default()) };
+    let mut tool = rig("Magnetic Lasso", MagneticLassoTool::new(circle), Fake::selected(Rect::new(100.0, 100.0, 200.0, 200.0)));
+    focus(&mut tool);
+    down(&mut tool, (120.0, 120.0), NONE);
+    tool.tool_mut().probe.document = 2;
+    drag_to(&mut tool, (170.0, 170.0), NONE);
+    assert_eq!(tool.tool().phase(), SelectPhase::Idle);
+    up(&mut tool, (170.0, 170.0), NONE);
+    assert_eq!(tags(&tool.tool_mut().events()), ["begin", "cancel"], "the drag on the old document is closed");
+}
+
+// A double click on the outline's start spends only its second press: a third press of the run, outside the new
+// selection, starts an outline.
+#[trial]
+fn a_third_press_after_a_closing_double_click_starts_an_outline() {
+    let (mut rig, _) = magnetic();
+    click(&mut rig, pt(on(0.0)), NONE);
+    glide_along(&mut rig, 0.0, std::f64::consts::TAU);
+    rig.fixture().advance(1.0);
+    rig.tool_mut().probe = Fake::selected(Rect::new(0.0, 0.0, 10.0, 10.0));
+    let here = at(pt(on(0.0)));
+    rig.fixture().frame(vec![pointer::moved(here)]);
+    for _ in 0..2 {
+        rig.fixture().frame(vec![pointer::press(here)]);
+        rig.fixture().frame(vec![pointer::release(here)]);
+    }
+    assert_eq!(rig.tool().phase(), SelectPhase::Idle, "the second press only closes");
+    rig.fixture().frame(vec![pointer::press(here)]);
+    assert_eq!(rig.tool().phase(), SelectPhase::Outline { points: 1 }, "the third press starts an outline");
+}
+
 /// A hover to `point`.
 fn glide(rig: &mut Rig<MagneticLassoTool<Circle>>, point: Point, mods: Mods) {
     inject(rig, ToolInput::moved(at(pt(point))).mods(mods));

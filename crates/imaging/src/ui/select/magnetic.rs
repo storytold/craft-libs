@@ -289,7 +289,8 @@ pub struct MagneticLassoTool<T> {
     outline: Option<MagneticOutline>,
     /// The selection drag in progress and the document it began on; never while an outline is open.
     inside: Option<(InsideDrag, u64)>,
-    /// The last press closed an outline: the second press of a double-click there does nothing more.
+    /// The last press closed an outline with a click on its start: the next press, if it is the second of a double-click,
+    /// does nothing more.
     closed: bool,
     /// What a dragged selection snaps to.
     snap: SelectSnap,
@@ -514,14 +515,18 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
 }
 
 impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
-    /// Drops an outline or a selection drag begun on another document; keeps the keys while an outline is open.
+    /// Drops an outline begun on another document, and ends a selection drag begun on another document with a `Cancel`
+    /// ([`CancelReason::HostChanged`]); keeps the keys while an outline is open.
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         let (tool, probe) = (&mut *self.tool, self.probe);
         if tool.outline.as_ref().is_some_and(|o| o.document != probe.document()) {
             tool.outline = None;
         }
-        if tool.inside.as_ref().is_some_and(|(_, document)| *document != probe.document()) {
-            tool.inside = None;
+        if tool.inside.as_ref().is_some_and(|(_, document)| *document != probe.document())
+            && let Some((inside, _)) = tool.inside.take()
+        {
+            // The app has the `Begin`: close it without a commit against the other document (its own edits stay).
+            tool.report.push(inside.cancel(CancelReason::HostChanged));
         }
         let before = std::mem::replace(&mut tool.mods, cx.mods);
         if let Some(o) = tool.outline.as_mut()
@@ -618,11 +623,11 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
         let search = tool.settings.search(pen_pressure(pointer));
         let p = place.doc(pointer.pos);
         // A double-click on the start closed the outline with its first press; its second must not take the new
-        // selection for a click inside it. A Cmd press stays the app's.
-        if tool.closed && pointer.clicks >= 2 && tool.outline.is_none() && !pointer.mods.cmd {
+        // selection for a click inside it. Only that one press: the flag is spent by the next press whatever it is, so
+        // a third press of the run starts its own outline. A Cmd press stays the app's.
+        if std::mem::take(&mut tool.closed) && pointer.clicks >= 2 && tool.outline.is_none() && !pointer.mods.cmd {
             return ToolAction::Done;
         }
-        tool.closed = false;
         let Some(o) = tool.outline.as_mut() else {
             // Cmd makes it the Move tool (the app's rule).
             if pointer.mods.cmd {
@@ -653,7 +658,8 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
         };
         if pointer.clicks >= 2 || o.near_start(pointer.pos, &place) {
             tool.close(pointer.mods.alt);
-            tool.closed = true;
+            // Only a first press of a run (a click on the start) leaves a second press to swallow.
+            tool.closed = pointer.clicks < 2;
             return ToolAction::Claimed;
         }
         o.down = true;
