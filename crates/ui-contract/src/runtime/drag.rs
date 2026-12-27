@@ -762,8 +762,9 @@ pub fn set_pointer_icons(ctx: &Context, icons: Vec<IconId>) {
 }
 
 /// The icons set for the running drag ([`set_pointer_icons`]), empty without one: for an app to check what its drag
-/// shows.
+/// shows. A tracked input (`Input::Drag`), as [`active`] is.
 pub fn pointer_icons(ctx: &Context) -> Vec<IconId> {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
     board(ctx, |board| board.session.as_ref().map(|session| session.pointer_icons.clone()).unwrap_or_default())
 }
 
@@ -799,10 +800,10 @@ pub fn started(ctx: &Context) -> u64 {
     board(ctx, |board| board.started)
 }
 
-type DragState = (u64, Option<(usize, Vec<usize>, Option<u64>, bool)>, Option<u64>, bool);
+type DragState = (u64, Option<(usize, Vec<usize>, Vec<IconId>, Option<u64>, bool)>, Option<u64>, bool);
 
 /// What a drag reader sees of the session, as the tracked input `Drag` compares it: the sessions started,
-/// the payloads of the running one, the state of any deferred delivery, the frame of the last end while
+/// the payloads and pointer icons of the running one, the state of any deferred delivery, the frame of the last end while
 /// [`ended_with`] still reads it, so a view that read the end runs again once it no longer does, and whether the
 /// session reaches the running viewport's window-wide targets.
 pub(crate) fn state(ctx: &Context) -> DragState {
@@ -814,6 +815,7 @@ pub(crate) fn state(ctx: &Context) -> DragState {
             (
                 Arc::as_ptr(&session.payload) as *const () as usize,
                 session.also.iter().map(|also| Arc::as_ptr(also) as *const () as usize).collect(),
+                session.pointer_icons.clone(),
                 session.released,
                 session.dropped == Some(frame),
             )

@@ -935,6 +935,36 @@ fn the_icons_an_app_sets_show_at_the_pointers_lower_left_while_the_drag_runs() {
     assert!(none.is_empty(), "the next drag starts without them: {none:?}");
 }
 
+thread_local! {
+    static ICONS_READ: Cell<usize> = const { Cell::new(0) };
+}
+
+#[derive(MemoProps)]
+struct IconsView {}
+
+fn icons_view(_: &mut IconsView, ui: &mut Ui) {
+    ICONS_READ.set(drag::pointer_icons(ui.ctx()).len());
+}
+
+/// A settled memoized view that read the icons runs again when an app changes them, with nothing else moving.
+#[trial]
+fn a_memoized_view_that_read_the_pointer_icons_follows_them() {
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        let _ = MemoView::new("icons view", IconsView {}, icons_view).show(ui);
+    };
+    let mut frames = Frames::new();
+    drag_chip_to(&mut frames, Pos2::new(250.0, 200.0), &mut show);
+    frames.idle(5, &mut show);
+    drag::set_pointer_icons(&frames.ctx, vec![IconId::new("target")]);
+    frames.idle(2, &mut show);
+    assert_eq!(ICONS_READ.get(), 1, "the view sees the icon set for the drag");
+    drag::set_pointer_icons(&frames.ctx, Vec::new());
+    frames.idle(2, &mut show);
+    assert_eq!(ICONS_READ.get(), 0, "the view sees the icon gone");
+}
+
 /// The typed payload of a drag from one window reads back in another window's pass with the session pointer, which
 /// follows the pointer the source window sees, while egui's own pointer in the other window stays where it was.
 #[trial]
