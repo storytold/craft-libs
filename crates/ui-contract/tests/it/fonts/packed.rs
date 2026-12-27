@@ -133,62 +133,84 @@ fn the_first_of_two_faces_with_one_name_is_used() {
     assert!(frames.ctx.fonts_mut(|fonts| fonts.has_glyph(&egui::FontId::default(), 'ع')));
 }
 
-/// A stack that keeps the context's providers and differs from the last one only in its packed faces takes effect.
+/// System fonts that have no character. The installed ones differ between computers, and a stack's lookup finds none of
+/// them until a background thread has indexed them, so a test that asks them can get two answers.
+struct NoSystemFonts;
+
+impl FontProvider for NoSystemFonts {
+    fn font_for(&self, _: &FallbackRequest<'_>) -> Option<FontInsert> {
+        None
+    }
+}
+
+/// English stacks with [`SystemFonts::AfterCraft`] that ask no installed font: one that replaces the context's
+/// providers, and one that keeps them, which only a build without the `system_fonts` feature has.
+fn stacks_after_craft() -> Vec<(&'static str, fn() -> UiFonts<'static>)> {
+    let replaces: fn() -> UiFonts<'static> = || fonts("en").system_fonts(SystemFonts::AfterCraft).system_provider(Arc::new(NoSystemFonts));
+    let keeps: fn() -> UiFonts<'static> = || fonts("en").system_fonts(SystemFonts::AfterCraft);
+    let mut stacks = vec![("replaces the providers", replaces)];
+    if cfg!(not(feature = "system_fonts")) {
+        stacks.push(("keeps the providers", keeps));
+    }
+    stacks
+}
+
+/// Whether the context draws an Arabic letter once `fonts` is installed in it.
+fn has_arabic(frames: &mut Frames, fonts: &UiFonts<'_>) -> bool {
+    fonts.stack().install(&frames.ctx);
+    for _ in 0..2 {
+        frames.frame(vec![], |_| {});
+    }
+    frames.ctx.fonts_mut(|fonts| fonts.has_glyph(&egui::FontId::default(), 'ع'))
+}
+
+/// A stack that differs from the last one only in its packed faces takes effect.
 #[trial]
 fn a_reinstalled_stack_draws_with_its_own_packed_faces() {
-    let mut frames = Frames::new();
-    let mut has_arabic = |fonts: UiFonts<'static>| {
-        fonts.system_fonts(SystemFonts::AfterCraft).stack().install(&frames.ctx);
-        for _ in 0..2 {
-            frames.frame(vec![], |_| {});
-        }
-        frames.ctx.fonts_mut(|fonts| fonts.has_glyph(&egui::FontId::default(), 'ع'))
-    };
-    let before = has_arabic(fonts("en"));
-    assert!(has_arabic(fonts("en").packed_faces(&packed()[..1])));
-    assert_eq!(has_arabic(fonts("en")), before);
     // Another font under the same name.
     let latin = Box::leak(Box::new([PackedFace::new("Noto Sans Arabic", "Regular", &["Arab"], pack(NOTO_SANS))]));
-    assert_eq!(has_arabic(fonts("en").packed_faces(latin)), before);
-    assert!(has_arabic(fonts("en").packed_faces(&packed()[..1])));
+    for (stack, fonts) in stacks_after_craft() {
+        let mut frames = Frames::new();
+        assert!(!has_arabic(&mut frames, &fonts()), "{stack}: no face has Arabic");
+        assert!(has_arabic(&mut frames, &fonts().packed_faces(&packed()[..1])), "{stack}: a packed face added");
+        assert!(!has_arabic(&mut frames, &fonts()), "{stack}: the packed face removed");
+        assert!(has_arabic(&mut frames, &fonts().packed_faces(&packed()[..1])), "{stack}: the packed face added again");
+        assert!(!has_arabic(&mut frames, &fonts().packed_faces(latin)), "{stack}: replaced by a font without Arabic");
+        assert!(has_arabic(&mut frames, &fonts().packed_faces(&packed()[..1])), "{stack}: replaced by one with Arabic");
+    }
 }
 
 /// A Chinese face already drawn takes the row setting of a stack installed later with the same faces.
 #[trial]
 fn a_reinstalled_stack_draws_its_packed_faces_with_its_own_rows() {
     let faces = packed();
-    let mut reused = Frames::new();
-    let drawn_with = |frames: &mut Frames, rows: CjkRows| {
-        fonts("en").system_fonts(SystemFonts::AfterCraft).cjk_rows(rows).packed_faces(faces).stack().install(&frames.ctx);
-        let mut drawn = (0.0, 0.0);
-        for _ in 0..3 {
-            frames.frame(vec![], |ui| drawn = row_and_ink(ui.ctx(), "中"));
-        }
-        drawn
-    };
-    let fit = drawn_with(&mut reused, CjkRows::Fit);
-    let grown = drawn_with(&mut reused, CjkRows::Grow);
-    assert_ne!(fit, grown);
-    assert_eq!(grown, drawn_with(&mut Frames::new(), CjkRows::Grow));
+    for (stack, fonts) in stacks_after_craft() {
+        let mut reused = Frames::new();
+        let drawn_with = |frames: &mut Frames, rows: CjkRows| {
+            fonts().cjk_rows(rows).packed_faces(faces).stack().install(&frames.ctx);
+            let mut drawn = (0.0, 0.0);
+            for _ in 0..3 {
+                frames.frame(vec![], |ui| drawn = row_and_ink(ui.ctx(), "中"));
+            }
+            drawn
+        };
+        let fit = drawn_with(&mut reused, CjkRows::Fit);
+        let grown = drawn_with(&mut reused, CjkRows::Grow);
+        assert_ne!(fit, grown, "{stack}");
+        assert_eq!(grown, drawn_with(&mut Frames::new(), CjkRows::Grow), "{stack}");
+    }
 }
 
 /// A stack installed after one that replaced the context's providers doesn't draw with that one's packed faces.
 #[trial]
 fn a_stack_leaves_no_packed_faces_behind() {
-    let mut frames = Frames::new();
-    let mut has_arabic = |fonts: UiFonts<'static>| {
-        fonts.stack().install(&frames.ctx);
-        for _ in 0..2 {
-            frames.frame(vec![], |_| {});
-        }
-        frames.ctx.fonts_mut(|fonts| fonts.has_glyph(&egui::FontId::default(), 'ع'))
-    };
-    assert!(has_arabic(fonts("en").packed_faces(&packed()[..1])));
-    assert!(!has_arabic(fonts("en")));
-    let kept = |faces: &'static [PackedFace]| fonts("en").system_fonts(SystemFonts::AfterCraft).packed_faces(faces);
-    let before = has_arabic(kept(&[]));
-    assert!(has_arabic(fonts("en").packed_faces(&packed()[..1])));
-    assert_eq!(has_arabic(kept(&[])), before);
+    for (stack, after_craft) in stacks_after_craft() {
+        let mut frames = Frames::new();
+        assert!(has_arabic(&mut frames, &fonts("en").packed_faces(&packed()[..1])), "{stack}");
+        assert!(!has_arabic(&mut frames, &fonts("en")), "{stack}: a stack without system fonts");
+        assert!(has_arabic(&mut frames, &fonts("en").packed_faces(&packed()[..1])), "{stack}");
+        assert!(!has_arabic(&mut frames, &after_craft()), "{stack}: a stack with them");
+    }
 }
 
 /// A served face that has not been fetched sets no rows, so the packed face after it is unpacked for them.
