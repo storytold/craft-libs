@@ -47,6 +47,9 @@ impl PenTool {
     /// - the second click of a double click on an anchor toggles it between smooth and corner and reflows; on empty
     ///   canvas the first click's anchor is under it, so a double click places a corner point.
     /// - Alt alone toggles an existing anchor or puts a corner at the new or inserted anchor.
+    ///
+    /// The anchor a press grabbed or added is the selected one ([`picked`](PenTool::picked)) past the release: it shows
+    /// filled, and Backspace and Delete remove it. An anchor of a carried path is never the selected one.
     pub(super) fn press_curve(&mut self, pointer: &ToolPointer, at: Point, view: &CanvasView, reach: f32) -> ToolAction {
         self.carry_on_selected(pointer.pos, view, reach);
         let mut draft = self.shown.clone();
@@ -73,9 +76,11 @@ impl PenTool {
             return ToolAction::Done;
         }
         let under = under.filter(|&i| i >= self.kept || (i + 1 == self.kept && pointer.clicks == 2));
+        // A press that only takes an anchor changes nothing until it drags: solving here would undo an arrow key's move.
+        let takes = under.is_some() && pointer.clicks != 2 && !alt_corner;
         let index = match under {
             Some(i) => {
-                if pointer.clicks == 2 || alt_corner {
+                if !takes {
                     toggle_corner(&mut draft.knots[i]);
                 }
                 i
@@ -88,9 +93,12 @@ impl PenTool {
                 }
             },
         };
-        draft.reflow_kept(self.kept);
+        if !takes {
+            draft.reflow_kept(self.kept);
+        }
         let in_ctrl = draft.knots[index].in_ctrl;
         self.change(draft);
+        self.picked = Some(index);
         self.drag = Some(Drag { origin: pointer.pos, kind: Kind::Move(index), last: pointer.pos, moved: false, in_ctrl, first: None });
         ToolAction::Claimed
     }
@@ -171,7 +179,7 @@ impl PenTool {
         }
     }
 
-    /// The draft line, the hover preview, the square anchors (the last filled) and the close cue.
+    /// The draft line, the hover preview, the square anchors (the selected one filled, else the last) and the close cue.
     pub(super) fn paint_curve(&self, draw: &Draw<'_>, cx: &ToolContext<'_>, look: &PenStyle, view: &CanvasView) {
         let draft = &self.shown;
         paint_path(draw, look, view, draft);
@@ -190,7 +198,7 @@ impl PenTool {
                 draw.dashed(&line, Dashes::new(look.dash, look.gap), StrokeWidth::Thin, look.line);
             }
         }
-        paint_anchors(draw, look, view, draft);
+        paint_anchors(draw, look, view, draft, self.selected_anchor());
         if !alt_corner
             && let Some(pointer) = pointer
             && self.closes_at(draft, pointer.pos, view, super::tool::reach(cx))
