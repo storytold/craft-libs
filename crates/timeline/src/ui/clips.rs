@@ -1581,10 +1581,12 @@ impl<'a> ClipLane<'a> {
         }
         let cuts = (trims && !self.locked && !self.edges_inside).then(|| CutOwners::new(&self.clips));
         let whole = geometry.moving_whole();
+        let stacking = geometry.stacking(&whole);
         let given = self.move_short_clips && craft_ui::runtime::pointer::mods(cx.ui.ctx()).cmd;
-        for clip in &self.clips {
+        for (index, clip) in self.clips.iter().enumerate() {
             let Some(body) = geometry.body(clip) else { continue };
-            let part = cx.part(CLIP.at(clip.id.0), body).sense(sense).priority(CLIP_PRIORITY).nudges().inactive(!clip.enabled);
+            let part =
+                cx.part(CLIP.at(clip.id.0), body).sense(sense).priority(CLIP_PRIORITY).stacking(stacking[index]).nudges().inactive(!clip.enabled);
             let part = if self.locked { part.pointer_only("locked clips cannot be edited") } else { part.focusable() };
             let part = match self.tool.body_cursor(self.locked) {
                 Some(cursor) => part.cursor(cursor),
@@ -1620,7 +1622,7 @@ impl<'a> ClipLane<'a> {
                     (ClipEdge::Out, true) => (zone, 0.0),
                     _ => (zone, zone),
                 };
-                let (before, after) = clear_of_whole(&whole, edge, at, (before, after));
+                let (before, after) = clear_of_whole(&whole, index, edge, at, (before, after));
                 let mut area = Rect::from_min_max(pos2(at - before, lane.top()), pos2(at + after, lane.bottom())).intersect(lane);
                 // The edge being dragged stays declared where the preview carries it out of the lane's view, so the
                 // press that holds it is not lost and the trim goes on to the media's end.
@@ -2877,23 +2879,18 @@ pub(crate) fn context_menu<C: Component>(cx: &mut Cx<'_, C>, part: impl Into<Par
     cx.part_context_menu(part)
 }
 
-/// The zone of an edge at `at`, `before` and `after` it, kept out of the clips that move whole (`whole`): past the edge it
-/// reaches into a gap only, and an edge under one of them has no zone.
-fn clear_of_whole(whole: &[Rect], edge: ClipEdge, at: f32, (before, after): (f32, f32)) -> (f32, f32) {
-    if whole.iter().any(|other| other.left() < at && at < other.right()) {
+/// The zone of an edge at `at` of the clip at `index`, `before` and `after` it, kept out of the clips that move whole
+/// (`whole`, each with its place among the lane's clips): past the edge it reaches into a gap only, over its own clip up
+/// to one painted on it, and an edge under one of them has no zone.
+fn clear_of_whole(whole: &[(usize, Rect)], index: usize, edge: ClipEdge, at: f32, (before, after): (f32, f32)) -> (f32, f32) {
+    if whole.iter().any(|(_, other)| other.left() < at && at < other.right()) {
         return (0.0, 0.0);
     }
-    match edge {
-        ClipEdge::In => {
-            // where clips overlap, the last to start need not be the last to end
-            let room = whole.iter().filter(|other| other.left() < at).map(|other| (at - other.right()).max(0.0));
-            (room.fold(before, f32::min), after)
-        }
-        ClipEdge::Out => {
-            let room = whole.iter().filter(|other| other.right() > at).map(|other| (other.left() - at).max(0.0));
-            (before, room.fold(after, f32::min))
-        }
-    }
+    // where clips overlap, the last to start need not be the last to end
+    let on = |i: usize, side: ClipEdge| side != edge || i > index;
+    let left = whole.iter().filter(|(i, other)| on(*i, ClipEdge::Out) && other.left() < at).map(|(_, other)| (at - other.right()).max(0.0));
+    let right = whole.iter().filter(|(i, other)| on(*i, ClipEdge::In) && other.right() > at).map(|(_, other)| (other.left() - at).max(0.0));
+    (left.fold(before, f32::min), right.fold(after, f32::min))
 }
 
 /// The lane's clips and the numbers its rules read.
@@ -3144,31 +3141,65 @@ impl Lane<'_> {
             && self.whole(clip).width() < self.zones.edge * SHORT_CLIP_ZONES
     }
 
-    /// Where the clips that [move whole](Self::moves_whole) lie.
-    fn moving_whole(&self) -> Vec<Rect> {
+    /// Where the clips that [move whole](Self::moves_whole) lie, each with its place among the clips.
+    fn moving_whole(&self) -> Vec<(usize, Rect)> {
         if !self.move_short_clips {
             return Vec::new();
         }
-        self.clips.iter().filter(|clip| self.moves_whole(clip)).map(|clip| self.whole(clip)).collect()
+        self.clips.iter().enumerate().filter(|(_, clip)| self.moves_whole(clip)).map(|(i, clip)| (i, self.whole(clip))).collect()
     }
 
-    /// The clip painted over the others at `x`, the last of them, when it is one that [moves whole](Self::moves_whole).
-    fn short_at(&self, x: f32) -> Option<&ClipInfo<'_>> {
-        let over = |clip: &&ClipInfo<'_>| {
+    /// The stacking order of every clip: where one that moves whole (`whole`) overlaps others, the one painted on top is
+    /// the higher. The rest stay at zero, for the areas of narrow clips side by side reach over each other, and there the
+    /// nearest counts.
+    fn stacking(&self, whole: &[(usize, Rect)]) -> Vec<u32> {
+        let mut order = vec![0; self.clips.len()];
+        if whole.is_empty() {
+            return order;
+        }
+        let mut areas: Vec<(usize, Rect, bool)> =
+            self.clips.iter().enumerate().map(|(i, clip)| (i, self.whole(clip), self.moves_whole(clip))).collect();
+        areas.sort_by(|(_, a, _), (_, b, _)| a.left().total_cmp(&b.left()));
+        // One sweep each way: a clip that moves whole counts over any other, any other over one that moves whole.
+        let (mut any, mut short) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for (i, area, moves) in &areas {
+            order[*i] = u32::from(area.left() < if *moves { any } else { short });
+            any = any.max(area.right());
+            short = if *moves { short.max(area.right()) } else { short };
+        }
+        let (mut any, mut short) = (f32::INFINITY, f32::INFINITY);
+        for (i, area, moves) in areas.iter().rev() {
+            order[*i] |= u32::from(area.right() > if *moves { any } else { short });
+            any = area.left();
+            short = if *moves { area.left() } else { short };
+        }
+        for (i, place) in (1..).zip(&mut order) {
+            *place *= i;
+        }
+        order
+    }
+
+    /// The clip painted over the others at `x`: the last of them.
+    fn top_at(&self, x: f32) -> Option<&ClipInfo<'_>> {
+        self.clips.iter().rev().find(|clip| {
             let whole = self.whole(clip);
             (whole.left()..whole.right()).contains(&x)
-        };
-        self.clips.iter().rev().find(over).filter(|clip| self.moves_whole(clip))
+        })
     }
 
-    /// The clip a click on the part of `clip` is about: the [short clip painted over it](Self::short_at) there, if one is.
+    /// The clip painted over the others at `x` when it is one that [moves whole](Self::moves_whole).
+    fn short_at(&self, x: f32) -> Option<&ClipInfo<'_>> {
+        self.top_at(x).filter(|clip| self.moves_whole(clip))
+    }
+
+    /// The clip a click on a part of `clip` is about: the [short clip painted over it](Self::short_at) there, if one is.
     fn under_click(&self, clip: ClipId, press: &PressState) -> ClipId {
         press.phase.start().and_then(|start| self.short_at(start.origin.x)).map_or(clip, |short| short.id)
     }
 
     /// The clip a press at `x` picks up, clear of every edge.
     fn body_at(&self, x: f32) -> Option<ClipId> {
-        self.short_at(x).map(|clip| clip.id).or_else(|| self.clip_at(x))
+        self.top_at(x).filter(|_| self.move_short_clips).map(|clip| clip.id).or_else(|| self.clip_at(x))
     }
 
     /// The clip edge a pointer at `x` with `mods` held reaches ([`edge_at`] over the lane's clips). Over a clip that
@@ -3178,10 +3209,11 @@ impl Lane<'_> {
         let edge = |ranges: &[(ClipId, TimeRange)]| edge_at(ranges, &self.axis.view, self.lane.left(), x, &self.zones);
         let whole = self.moving_whole();
         let reached = |hit: &EdgeHit, range: TimeRange| {
+            let Some(index) = self.clips.iter().position(|clip| clip.id == hit.clip) else { return false };
             let at = self.axis.x_of(if hit.edge == ClipEdge::In { range.start } else { range.end() }, self.lane.left());
             // a pointer right on the edge needs room there too
             let reach = hit.distance.max(1.0);
-            let (before, after) = clear_of_whole(&whole, hit.edge, at, (reach, reach));
+            let (before, after) = clear_of_whole(&whole, index, hit.edge, at, (reach, reach));
             let room = if (hit.edge == ClipEdge::In) == hit.inside { after } else { before };
             room > 0.0 && room >= hit.distance
         };

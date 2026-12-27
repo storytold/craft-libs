@@ -1323,6 +1323,9 @@ fn the_upper_of_two_overlapping_short_clips_takes_the_pointer() {
         let opened: Vec<ClipId> =
             panel.edits().into_iter().filter_map(|edit| if let TimelineEdit::OpenClip(clip) = edit { Some(clip) } else { None }).collect();
         assert_eq!(opened, [over], "a double click opens it");
+        panel.set(|sequence| sequence.selection.clear());
+        panel.fixture.key(Key::Space, Modifiers::NONE).settle();
+        assert_eq!(panel.selection(), [over], "the keyboard goes on from the clip that was clicked");
 
         panel.clear();
         panel.fixture.hold(Modifiers::COMMAND);
@@ -1335,18 +1338,84 @@ fn the_upper_of_two_overlapping_short_clips_takes_the_pointer() {
     }
 }
 
+/// Clips narrower than the least size of a target, side by side: a click picks the one under the pointer, the keyboard
+/// goes on from it, and a drag moves it, also beside two that overlap.
+#[trial]
+fn a_click_between_touching_narrow_clips_picks_the_one_under_the_pointer() {
+    let rows = [
+        vec![(ClipId(1), V1, span(11.0, 11.2)), (ClipId(3), V1, span(11.2, 11.4))],
+        vec![(ClipId(1), V1, span(11.0, 11.2)), (ClipId(3), V1, span(11.2, 11.4)), (ClipId(5), V1, span(11.3, 11.6))],
+    ];
+    for row in rows {
+        let overlap = row.len() > 2;
+        let mut panel = panel();
+        panel.set(|sequence| {
+            sequence.clips = row;
+            sequence.move_short_clips = true;
+        });
+        let at = panel.at(V1, 11.0) + Vec2::new(3.0, 0.0);
+        panel.fixture.click_at(at);
+        assert_eq!(panel.selection(), [ClipId(1)], "a click, overlap: {overlap}");
+        if !overlap {
+            panel.set(|sequence| sequence.selection.clear());
+            panel.fixture.key(Key::Space, Modifiers::NONE).settle();
+            assert_eq!(panel.selection(), [ClipId(1)], "the keyboard");
+        }
+        panel.clear();
+        panel.fixture.drag_at(at, Vec2::new(TRIM_TRAVEL, 0.0));
+        assert_eq!(panel.committed_move(), Some(vec![ClipId(1)]), "a drag, overlap: {overlap}");
+    }
+}
+
+/// A short clip that lies in the middle of a long one takes the click and the keyboard, also nearer the long one's middle.
+#[trial]
+fn a_short_clip_over_a_long_one_takes_the_keyboard_too() {
+    let (long, short) = (ClipId(1), ClipId(3));
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.clips = vec![(long, V1, span(10.0, 13.0)), (short, V1, span(11.45, 11.95))];
+        sequence.move_short_clips = true;
+    });
+    panel.fixture.click_at(panel.at(V1, 11.5));
+    assert_eq!(panel.selection(), [short]);
+    panel.set(|sequence| sequence.selection.clear());
+    panel.fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(panel.selection(), [short], "the keyboard goes on from the clip that was clicked");
+}
+
+/// A long clip painted over a short one hides it: a click and a drag there both take the long one.
+#[trial]
+fn a_long_clip_over_a_short_one_takes_the_pointer() {
+    let (short, long) = (ClipId(1), ClipId(3));
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.clips = vec![(short, V1, span(11.2, 11.7)), (long, V1, span(10.0, 20.0))];
+        sequence.move_short_clips = true;
+    });
+    let at = panel.at(V1, 11.4);
+    panel.fixture.click_at(at);
+    assert_eq!(panel.selection(), [long]);
+    panel.clear();
+    panel.fixture.drag_at(at, Vec2::new(TRIM_TRAVEL, 0.0));
+    assert_eq!(panel.committed_move(), Some(vec![long]));
+}
+
 /// A short clip painted over the edge of another clip is picked by a click there, as a drag from there moves it.
 #[trial]
 fn a_click_on_an_edge_under_a_short_clip_picks_the_short_clip() {
     let (under, over) = (ClipId(1), ClipId(3));
-    for (end, by, held) in [(20.0, 4.0, Modifiers::NONE), (11.5, 3.0, Modifiers::COMMAND)] {
+    for (end, by, held) in [(20.0, 4.0, Modifiers::NONE), (11.5, 4.0, Modifiers::COMMAND)] {
         let mut panel = panel();
         panel.set(|sequence| {
             sequence.clips = vec![(under, V1, span(11.0, end)), (over, V1, span(11.1, 11.7))];
             sequence.move_short_clips = true;
         });
         panel.fixture.hold(held);
-        panel.fixture.click_at(panel.at(V1, 11.0) + Vec2::new(by, 0.0));
+        let at = panel.at(V1, 11.0) + Vec2::new(by, 0.0);
+        panel.fixture.frame(vec![moved(at)]);
+        panel.fixture.frame(Vec::new());
+        assert_ne!(panel.fixture.cursor_icon(), CursorIcon::ResizeHorizontal, "over a clip that ends at {end}");
+        panel.fixture.click_at(at);
         panel.fixture.hold(Modifiers::NONE);
         assert_eq!(panel.selection(), [over], "over a clip that ends at {end}");
     }
