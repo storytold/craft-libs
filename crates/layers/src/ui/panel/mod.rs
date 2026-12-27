@@ -291,6 +291,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     eye_alt: EyeAlt,
     rename_on: RenameOn,
     rename_max_utf16_units: Option<usize>,
+    rename_first_line: bool,
     rename_tab_selects: bool,
     rename_ignores_down: bool,
     rename_plain_enter: bool,
@@ -400,6 +401,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             eye_alt: EyeAlt::default(),
             rename_on: RenameOn::default(),
             rename_max_utf16_units: None,
+            rename_first_line: false,
             rename_tab_selects: false,
             rename_ignores_down: false,
             rename_plain_enter: false,
@@ -648,6 +650,14 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// The name field keeps only the first line of typed, pasted or dictated text, and text that starts with a line break
+    /// gets spaces for its breaks. A name that holds a break already opens with it. Off, a pasted line break becomes a
+    /// space.
+    pub fn rename_first_line(mut self, on: bool) -> Self {
+        self.rename_first_line = on;
+        self
+    }
+
     /// Tab and Shift+Tab in a layer's name field commit, select the next layer below or above and open its field. They
     /// pass hidden layers. The Background is selected without a field, and Shift+Tab on the top layer goes to it. Off,
     /// the default, they open the field of the next renamable row and keep the selection.
@@ -767,6 +777,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             eye_alt,
             rename_on,
             rename_max_utf16_units,
+            rename_first_line,
             rename_tab_selects,
             rename_ignores_down,
             rename_plain_enter,
@@ -813,6 +824,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             eye_alt,
             rename_on,
             rename_max_utf16_units,
+            rename_first_line,
             rename_tab_selects,
             rename_ignores_down,
             rename_plain_enter,

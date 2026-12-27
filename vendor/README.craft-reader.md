@@ -376,6 +376,14 @@ resource that is a device space reports the default substituted for it too
 (`named_color_space_and_default` in hayro-interpret `interpret/mod.rs`). Tests:
 `crates/pdf/tests/image_default_spaces.rs`.
 
+Alpha is shape, marked `Craft patch (alpha is shape)` in hayro-interpret `types.rs`,
+`x_object.rs`, `context.rs`, `pattern.rs` and `interpret/state.rs`: `RasterImage::alpha_is_shape`
+returns the alpha source parameter (`AIS` of a graphics state parameter dictionary, ISO 32000-2
+§11.6.4.3) of one draw of an image. When it is `true`, the image's soft mask is a shape rather than
+an opacity. The cell of a tiling pattern starts with the value at the start of the content that set
+the pattern (§8.7.3.1). The renderers here do not read it. Tests:
+`crates/pdf/tests/image_alpha_is_shape.rs`.
+
 A rendering speedup from the [PdfCraft revision 0b670caf4a090e9d83a7f41a84b4cb2144a2d33e ledger](https://github.com/storytold/pdfcraft/blob/0b670caf4a090e9d83a7f41a84b4cb2144a2d33e/vendor/README.md),
 hayro-interpret (35) with hayro (19), PdfCraft #3296, marked `PdfCraft patch (#3296)` because
 the plate-mode code uses (35) for #2770's own numbers. `EncodedShadingPattern::extent` is the
@@ -497,6 +505,13 @@ comments label them `Craft patch (flatten)`.
 | hayro-interpret `color.rs` | `color::InkSpace`, `ColorSpace::ink_space` and `ColorSpace::ink_values`: how a space's colors are kept as inks (gray, CMYK, its colorants, `All`, `None`) and colors converted in batches, process color as `Color::ink_paint` converts it. `ColorSpace::components`; `ColorSpace::is_device_cmyk` and `ColorSpace::spot_alternate` public |
 | hayro-interpret `types.rs`, `x_object.rs` | `RasterImage::with_inks`: an image's samples in its own space's inks (`InkImage`), `/Decode` and `/Matte` applied, transfer functions left out, with its alpha at the alpha's own size |
 | hayro-interpret `interpret/mod.rs` | The `sh` operator drops the shading's `/Background`, which only a shading pattern paints (ISO 32000-2 §8.7.4.5.1) |
+
+Optional content of XObjects, marked `Craft patch (XObject groups)` in hayro-interpret `device.rs`
+and `x_object.rs`: `Device::begin_xobject_optional_content` and `end_xobject_optional_content` are
+called round a form, image XObject or inline image that is drawn and has an `/OC` entry of its own
+(ISO 32000-2 §8.11.3.3), with its dictionary. Both default to no-ops. Tests:
+`marked_content_tests::an_xobject_with_a_group_of_its_own_reaches_the_device` and
+`a_form_ends_after_its_clip_and_group`.
 
 Marked content language, marked `Craft patch (language)` in hayro-interpret `device.rs` and
 `interpret/mod.rs`: `Device::language` receives the `/Lang` text string of a `BDC` sequence's

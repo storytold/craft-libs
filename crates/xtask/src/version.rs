@@ -359,13 +359,7 @@ fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, String> {
 /// breaks every build in the workspace. A write that put the file in place and only failed to flush
 /// its folder counts as written and prints a warning, so the step after it still runs.
 fn write_with(write: &Writer, path: &Path, bytes: &[u8]) -> Result<(), String> {
-    match write(path, bytes) {
-        Err(e) if craft_atomic::written_but_not_flushed(&e) => {
-            crate::note(format_args!("warning: {e}"));
-            Ok(())
-        }
-        result => result.map_err(|e| format!("write {}: {e}", path.display())),
-    }
+    crate::accept_unflushed(write(path, bytes)).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
 /// An atomic file write: [`craft_atomic::atomic_write`] outside tests.
@@ -786,40 +780,10 @@ mod tests {
         assert!(!lock.exists());
     }
 
-    /// A file system whose folder flush fails, so every write is in place but reported as not flushed.
-    struct NoDirSync;
-
-    impl craft_atomic::AtomicFs for NoDirSync {
-        fn create_new(&self, path: &Path, permissions: craft_atomic::NewFilePermissions) -> io::Result<File> {
-            craft_atomic::RealFs.create_new(path, permissions)
-        }
-        fn sync(&self, file: &File) -> io::Result<()> {
-            craft_atomic::RealFs.sync(file)
-        }
-        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-            craft_atomic::RealFs.rename(from, to)
-        }
-        fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
-            craft_atomic::RealFs.hard_link(from, to)
-        }
-        fn remove(&self, path: &Path) -> io::Result<()> {
-            craft_atomic::RealFs.remove(path)
-        }
-        fn sync_dir(&self, _: &Path) -> io::Result<()> {
-            Err(io::Error::other("folder flush failed"))
-        }
-        fn set_permissions(&self, file: &File, perms: std::fs::Permissions) -> io::Result<()> {
-            craft_atomic::RealFs.set_permissions(file, perms)
-        }
-        #[cfg(unix)]
-        fn set_group(&self, file: &File, gid: u32) -> io::Result<()> {
-            craft_atomic::RealFs.set_group(file, gid)
-        }
-    }
-
     #[test]
     fn a_write_that_only_misses_the_folder_flush_still_updates_the_lock() {
-        let write = |path: &Path, bytes: &[u8]| craft_atomic::atomic_write_custom(&NoDirSync, craft_atomic::RenameRetry::platform(), path, bytes);
+        let write =
+            |path: &Path, bytes: &[u8]| craft_atomic::atomic_write_custom(&crate::NoDirSync, craft_atomic::RenameRetry::platform(), path, bytes);
         let dir = workspace(MANIFEST, Some("old lock\n"));
         let ran = Cell::new(false);
         let result = run_writing(
