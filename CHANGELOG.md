@@ -13,6 +13,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   before closed ones, so loop order changes where an outline is open. A chain that reaches a vertex where an open
   outline ends stops there, so a closed loop sharing that vertex stays a separate loop. Closed outlines are unchanged.
 
+### craft-image-codecs: a small JPEG 2000 file can no longer take memory past `max_alloc`
+
+- The memory for the tiles, precincts, code blocks, layers and step sizes that a JPEG 2000 header asks for counts
+  against `Limits::max_alloc`, and `decode` returns `CodecError::LimitExceeded` when it does not fit. A file of about a
+  hundred bytes could make the decoder allocate gigabytes.
+- A file with more than 255 components returns `CodecError::Unsupported`. One with a palette used to panic.
+- A file with a tile or precinct that ends past the 32-bit reference grid returns `CodecError::Malformed`.
+- `decode_as_with(Format::Jp2, ..)` checks for several codestreams or header boxes in a file with a damaged signature
+  box too.
+
 ### craft-font-catalog: `app::start` hears font store changes from the system
 
 - `app::start` waits for notices of changes in the font store's folders, as `Catalog::watch` does. Where the system

@@ -310,6 +310,64 @@ ported.
   `filter::jpx::tests::repacked_samples_are_counted_with_one_alpha_byte_per_pixel`,
   `filter::jpx::tests::alpha_keeps_eight_bit_samples_at_every_depth` and
   `filter::jpx::tests::a_stream_without_a_color_space_follows_the_image_limit` in hayro-syntax.
+- A JPEG 2000 image is refused before decoding when the decoder's buffer for a tile, which holds
+  all components at full resolution with 4 bytes for each sample, would take more than
+  `isize::MAX` bytes, because the decoder allocates it infallibly. Images reach that size only with
+  32-bit pointers. The check includes the capacity a `Vec` takes when it grows for a larger tile.
+  An image with a tile that ends past the 32-bit reference grid is refused on every platform. The
+  image area's offset and the tile sizes are read from the last codestream of a JP2 file, the one
+  the decoder reads. Tests:
+  `filter::jpx::tests::a_tile_larger_than_one_allocation_is_refused`,
+  `filter::jpx::tests::the_largest_tile_is_measured_inside_the_image_area`,
+  `filter::jpx::tests::a_buffer_that_grows_for_a_later_tile_is_counted_at_its_new_capacity`,
+  `filter::jpx::tests::a_tile_size_that_cannot_be_read_is_not_measured`,
+  `filter::jpx::tests::a_tile_that_ends_past_the_reference_grid_is_refused` and
+  `filter::jpx::tests::the_last_codestream_of_a_jp2_file_is_the_one_checked` in hayro-syntax.
+- A JPEG 2000 image is refused before decoding when the decoder would need far more memory than its
+  samples to keep track of its tiles, precincts, code blocks and layers. The estimate
+  (`Bookkeeping`) is read from the marker segments of the main header and of every tile-part header.
+  The most it may be is 16 bytes for each sample of all components, or 64 MiB when that is more.
+  With 32-bit pointers the budget is also at most half of `isize::MAX` bytes.
+  An image with more than 255 components is refused, and so is one whose components, or the
+  channels its palette's component mapping box gives, have more samples than the output limit. Tests:
+  `filter::jpx::tests::an_image_with_far_more_tiles_layers_or_precincts_than_samples_is_refused`,
+  `filter::jpx::tests::a_small_image_of_one_sample_tiles_is_decoded`,
+  `filter::jpx::tests::coding_parameters_are_read_wherever_the_decoder_reads_them`,
+  `filter::jpx::tests::tile_part_coding_counts_at_the_size_of_its_tile`,
+  `filter::jpx::tests::long_quantization_segments_count_for_every_tile`,
+  `filter::jpx::tests::more_components_than_the_decoder_can_count_are_refused`,
+  `filter::jpx::tests::a_truncated_palette_does_not_hide_an_earlier_palette` and
+  `filter::jpx::tests::planes_past_the_output_limit_are_refused` in hayro-syntax.
+- A JPEG 2000 image drawn at a smaller size skips no more resolutions than every tile has. The
+  decoder chooses how many to skip from the main header alone, and panicked when a tile-part header
+  gives fewer decomposition levels. Test:
+  `filter::jpx::tests::a_size_hint_skips_no_more_resolutions_than_every_tile_has` in hayro-syntax.
+- A JPEG 2000 image is refused before decoding when a precinct of the largest size in its headers
+  would end past the 32-bit reference grid. Only an image area that ends within one precinct of
+  2^32 can do that. The decoder computes those ends in 32 bits, and a wrapped one is a panic in
+  debug builds and can mean billions of code blocks in release builds. Test:
+  `filter::jpx::tests::an_image_whose_precincts_pass_the_end_of_the_reference_grid_is_refused` in
+  hayro-syntax.
+- A JPEG 2000 file with a palette no longer panics when it has more channels than its color space.
+  With a `/ColorSpace`, the full-size codestream supplies the indices alone or the matching color
+  components, with at most four components. Otherwise the palette output uses the channel count
+  when the header color space is unknown or does not fit. A channel definition box can mark the
+  last written channel as opacity. The decoder needs at least three channels for sYCC or CIELab
+  conversion. Unsupported channel layouts and palette columns of 31 bits or more used by written
+  channels are refused. Tests:
+  `filter::jpx::tests::indexed_palette_keeps_full_resolution_with_a_size_hint`,
+  `filter::jpx::tests::palette_indices_are_drawn_without_the_other_components`,
+  `filter::jpx::tests::palette_indices_are_not_converted_from_the_header_color_space`,
+  `filter::jpx::tests::a_color_space_of_several_components_takes_those_of_a_file_with_a_palette`,
+  `filter::jpx::tests::repacked_palette_indices_are_counted_without_the_other_components`,
+  `filter::jpx::tests::palette_channels_that_do_not_match_the_color_space_give_their_own`,
+  `filter::jpx::tests::palette_channels_without_a_color_space_are_refused`,
+  `filter::jpx::tests::palette_with_unknown_color_space_uses_the_channel_count`,
+  `filter::jpx::tests::a_palette_column_of_31_bits_is_refused_when_a_channel_uses_it`,
+  `filter::jpx::tests::a_fourth_color_channel_of_an_rgb_image_is_opacity`,
+  `filter::jpx::tests::components_past_the_channel_definition_box_are_left_out`,
+  `filter::jpx::tests::a_palette_box_the_decoder_ignores_gives_no_channels` and
+  `filter::jpx::tests::a_channel_definition_box_the_decoder_ignores_gives_no_count` in hayro-syntax.
 
 Paint fixes from the [PdfCraft revision 0b670caf4a090e9d83a7f41a84b4cb2144a2d33e ledger](https://github.com/storytold/pdfcraft/blob/0b670caf4a090e9d83a7f41a84b4cb2144a2d33e/vendor/README.md),
 each marked `PdfCraft patch` in the source: hayro-interpret (46) with its hayro counterpart
