@@ -97,7 +97,7 @@ Each face (`FaceInfo`) has its family and style, legacy family and style, family
   | Linux | Changes in the font folders, in folders made later, and in the folders of the files fontconfig names | A new fontconfig configuration |
   | FreeBSD | As on Linux, but not a font file written in place | A new fontconfig configuration |
 
-  Only Linux and FreeBSD watch the folders of files named by the font service outside the font folders. A network drive can send no notices on any system.
+  On every system, if a link in a font folder leads to a font file outside the watched folders, an edit in place is found by the look without a notice. Only Linux and FreeBSD watch the folders of files named by the font service outside the font folders. A network drive can send no notices on any system.
 - `generation` counts the catalog's changes; `changes_since(generation)` names the families added, removed and changed since then (`full` when the history of the last 64 changes no longer reaches back that far).
 
 ## In an app

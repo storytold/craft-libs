@@ -172,14 +172,13 @@ fn a_watch_started_before_the_first_scan_follows_its_fonts() {
 }
 
 /// A worker without a thread, whose folders report nothing to its inbox.
-fn worker<F: Fn(&Catalog)>(catalog: &Arc<Catalog>, timing: Timing, on_change: F) -> Worker<F> {
+fn worker<F: Fn(&Catalog)>(catalog: &Arc<Catalog>, alive: Weak<()>, timing: Timing, on_change: F) -> Worker<F> {
     let (nowhere, _) = mpsc::channel();
     let now = Instant::now();
-    Worker { catalog: Arc::downgrade(catalog), folders: Folders::new(nowhere), timing, looked: now, asked: now, probed: now, on_change }
+    Worker { catalog: Arc::downgrade(catalog), alive, folders: Folders::new(nowhere), timing, looked: now, asked: now, probed: now, on_change }
 }
 
-/// The thread drops what it hears while the first scan runs, and that scan can have asked the font service before the
-/// change.
+/// The first scan can have asked the font service before the change.
 #[test]
 fn a_font_turned_on_during_the_first_scan_is_found_after_it() {
     let root = temp("watch-during");
@@ -188,7 +187,8 @@ fn a_font_turned_on_during_the_first_scan_is_found_after_it() {
     let service = Service::default();
     let cat = catalog(&root, &service);
     let timing = Timing { interval: HOUR, backstop: HOUR, quiet: Duration::ZERO, burst: HOUR };
-    let mut worker = worker(&cat, timing, |_| {});
+    let alive = Arc::new(());
+    let mut worker = worker(&cat, Arc::downgrade(&alive), timing, |_| {});
     // Kept: the watch ends when nothing can tell it anything any more.
     let (tx, inbox) = mpsc::channel();
     look_when_ready(&cat, tx.clone());
@@ -210,7 +210,8 @@ fn a_burst_of_notices_is_one_rescan_and_an_unchanged_list_none() {
     cat.rescan();
     let calls = Cell::new(0);
     let timing = Timing { interval: HOUR, backstop: HOUR, quiet: Duration::ZERO, burst: HOUR };
-    let mut worker = worker(&cat, timing, |_| calls.set(calls.get() + 1));
+    let alive = Arc::new(());
+    let mut worker = worker(&cat, Arc::downgrade(&alive), timing, |_| calls.set(calls.get() + 1));
     let (tx, inbox) = mpsc::channel();
     let mut burst = || {
         for _ in 0..50 {
@@ -241,9 +242,10 @@ fn a_look_without_a_notice_asks_the_font_service_only_when_it_is_due() {
     let (_tx, inbox) = mpsc::channel();
     let timing = Timing { interval: Duration::ZERO, backstop: HOUR, quiet: Duration::ZERO, burst: Duration::ZERO };
     // Its folders are not watched, so it waits for `interval`.
-    let mut early = worker(&cat, timing, |_| {});
+    let alive = Arc::new(());
+    let mut early = worker(&cat, Arc::downgrade(&alive), timing, |_| {});
     assert_eq!(early.wait(&inbox), Some(Look { folders: true, service: false }));
-    let mut due = worker(&cat, Timing { backstop: Duration::ZERO, ..timing }, |_| {});
+    let mut due = worker(&cat, Arc::downgrade(&alive), Timing { backstop: Duration::ZERO, ..timing }, |_| {});
     assert_eq!(due.wait(&inbox), Some(Look { folders: true, service: true }));
 }
 
@@ -252,7 +254,8 @@ fn a_folder_notice_keeps_the_deadline_for_a_look_without_a_notice() {
     let root = temp("watch-notice-deadline");
     let cat = catalog(&root, &Service::default());
     let timing = Timing { interval: HOUR, backstop: HOUR, quiet: Duration::ZERO, burst: HOUR };
-    let mut worker = worker(&cat, timing, |_| {});
+    let alive = Arc::new(());
+    let mut worker = worker(&cat, Arc::downgrade(&alive), timing, |_| {});
     let looked = worker.looked;
     let (tx, inbox) = mpsc::channel();
     tx.send(Notice::Folders { paths: Vec::new(), lost: false }).unwrap();
@@ -268,7 +271,8 @@ fn notices_that_keep_coming_do_not_put_off_the_look_at_the_font_service() {
     let cat = catalog(&root, &Service::default());
     let (tx, inbox) = mpsc::channel();
     let timing = Timing { interval: Duration::ZERO, backstop: Duration::ZERO, quiet: Duration::ZERO, burst: Duration::ZERO };
-    let mut worker = worker(&cat, timing, |_| {});
+    let alive = Arc::new(());
+    let mut worker = worker(&cat, Arc::downgrade(&alive), timing, |_| {});
     tx.send(Notice::Scanned).unwrap();
     tx.send(Notice::Scanned).unwrap();
     assert_eq!(worker.wait(&inbox), Some(Look { folders: true, service: true }));
@@ -281,9 +285,10 @@ fn a_dropped_watch_ends_its_wait() {
     let cat = catalog(&root, &Service::default());
     let (tx, inbox) = mpsc::channel();
     let timing = Timing { interval: HOUR, backstop: HOUR, quiet: HOUR, burst: HOUR };
-    let mut worker = worker(&cat, timing, |_| {});
+    let alive = Arc::new(());
+    let mut worker = worker(&cat, Arc::downgrade(&alive), timing, |_| {});
     tx.send(Notice::Fonts).unwrap();
-    drop(Watch { inbox: tx, _alive: Arc::new(()) });
+    drop(Watch { inbox: tx, alive: Some(alive) });
     assert_eq!(worker.wait(&inbox), None);
 }
 
@@ -295,12 +300,65 @@ fn a_watch_dropped_before_its_thread_starts_looks_at_nothing() {
     write(&root.join("usr/share/fonts/New.ttf"), font(&spec("New", "Regular", 400)));
     let (tx, inbox) = mpsc::channel();
     let calls = Cell::new(0);
-    let worker = worker(&cat, TIMING, |_| calls.set(calls.get() + 1));
+    let alive = Arc::new(());
+    let worker = worker(&cat, Arc::downgrade(&alive), TIMING, |_| calls.set(calls.get() + 1));
     tx.send(Notice::Scanned).unwrap();
-    drop(Watch { inbox: tx, _alive: Arc::new(()) });
+    drop(Watch { inbox: tx, alive: Some(alive) });
     let scans = cat.completed_scans();
     worker.run(&inbox);
     assert_eq!((cat.completed_scans() - scans, calls.get()), (0, 0));
+}
+
+#[test]
+fn a_dropped_watch_skips_a_look_due_before_stop() {
+    let root = temp("watch-dropped-at-deadline");
+    let file = root.join("manager/On.ttf");
+    write(&file, font(&spec("Turned On", "Regular", 400)));
+    let service = Service::default();
+    let cat = catalog(&root, &service);
+    cat.rescan();
+    service.names(&[&file]);
+    let (tx, inbox) = mpsc::channel();
+    let calls = Cell::new(0);
+    let alive = Arc::new(());
+    let timing = Timing { interval: Duration::ZERO, backstop: Duration::ZERO, quiet: Duration::ZERO, burst: Duration::ZERO };
+    let mut worker = worker(&cat, Arc::downgrade(&alive), timing, |_| calls.set(calls.get() + 1));
+    tx.send(Notice::Fonts).unwrap();
+    tx.send(Notice::Scanned).unwrap();
+    drop(Watch { inbox: tx, alive: Some(alive) });
+
+    let scans = cat.completed_scans();
+    let look = worker.wait(&inbox).unwrap();
+    assert_eq!(look, Look { folders: true, service: true });
+    worker.look(&cat, look);
+    assert!(matches!(inbox.try_recv(), Ok(Notice::Scanned)));
+    assert!(matches!(inbox.try_recv(), Ok(Notice::Stop)));
+    assert_eq!((cat.completed_scans() - scans, calls.get()), (0, 0));
+}
+
+#[test]
+fn a_watch_dropped_during_a_rescan_makes_no_call() {
+    let root = temp("watch-dropped-in-rescan");
+    let watch = Arc::new(Mutex::new(None::<Watch>));
+    let held = Arc::clone(&watch);
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(Arc::new(move || {
+        drop(held.lock().unwrap().take());
+        Vec::new()
+    })));
+    cat.rescan();
+    let fonts = root.join("app/Fonts");
+    write(&fonts.join("New.ttf"), font(&spec("New", "Regular", 400)));
+    cat.set_app_dirs(vec![fonts]);
+    let (tx, _inbox) = mpsc::channel();
+    let calls = Cell::new(0);
+    let alive = Arc::new(());
+    let mut worker = worker(&cat, Arc::downgrade(&alive), TIMING, |_| calls.set(calls.get() + 1));
+    *watch.lock().unwrap() = Some(Watch { inbox: tx, alive: Some(alive) });
+
+    let scans = cat.completed_scans();
+    worker.look(&cat, Look { folders: true, service: false });
+    assert!(watch.lock().unwrap().is_none());
+    assert_eq!((cat.completed_scans() - scans, calls.get()), (1, 0));
 }
 
 #[test]
@@ -426,7 +484,8 @@ fn a_watch_checks_for_a_missing_font_folder() {
     cat.rescan();
     let (tx, changes) = mpsc::channel();
     let timing = Timing { interval: Duration::ZERO, backstop: HOUR, quiet: Duration::ZERO, burst: HOUR };
-    let mut worker = worker(&cat, timing, move |_| tx.send(()).unwrap());
+    let alive = Arc::new(());
+    let mut worker = worker(&cat, Arc::downgrade(&alive), timing, move |_| tx.send(()).unwrap());
     worker.look(&cat, Look { folders: true, service: false });
     assert!(worker.folders.cover_all());
     assert!(worker.folders.missing_roots().contains(&missing));

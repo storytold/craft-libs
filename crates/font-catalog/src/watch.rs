@@ -36,11 +36,12 @@ pub(crate) enum Notice {
 #[must_use = "dropping a Watch stops it"]
 pub struct Watch {
     inbox: Sender<Notice>,
-    _alive: Arc<()>,
+    alive: Option<Arc<()>>,
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
+        drop(self.alive.take());
         let _ = self.inbox.send(Notice::Stop);
     }
 }
@@ -66,17 +67,18 @@ const TIMING: Timing =
 /// [`Catalog::watch`].
 pub(crate) fn start(catalog: &Arc<Catalog>, interval: Duration, on_change: impl Fn(&Catalog) + Send + 'static) -> Watch {
     let (tx, inbox) = mpsc::channel();
-    let alive = Arc::new(());
-    catalog.add_watch(Arc::downgrade(&alive), tx.clone());
+    let held = Arc::new(());
+    let alive = Arc::downgrade(&held);
+    catalog.add_watch(alive.clone(), tx.clone());
     look_when_ready(catalog, tx.clone());
     let (me, own) = (Arc::downgrade(catalog), tx.clone());
     let _ = std::thread::Builder::new().name("font-catalog-watch".into()).spawn(move || {
         let _service = me.upgrade().filter(|catalog| catalog.asks_the_system()).and_then(|_| service_notices(own.clone()));
         let folders = Folders::new(own);
         let now = Instant::now();
-        Worker { catalog: me, folders, timing: Timing { interval, ..TIMING }, looked: now, asked: now, probed: now, on_change }.run(&inbox);
+        Worker { catalog: me, alive, folders, timing: Timing { interval, ..TIMING }, looked: now, asked: now, probed: now, on_change }.run(&inbox);
     });
-    Watch { inbox: tx, _alive: alive }
+    Watch { inbox: tx, alive: Some(held) }
 }
 
 /// Sends [`Notice::Fonts`] when the first scan is done. The thread looks at nothing before, so this stands for what it
@@ -121,6 +123,8 @@ struct Look {
 
 struct Worker<F> {
     catalog: Weak<Catalog>,
+    /// Held by the [`Watch`]; dropped before its [`Notice::Stop`], which other notices can come before.
+    alive: Weak<()>,
     folders: Folders,
     timing: Timing,
     /// When the thread last looked without waiting for a notice.
@@ -133,14 +137,14 @@ struct Worker<F> {
 }
 
 impl<F: Fn(&Catalog)> Worker<F> {
+    fn stopped(&self) -> bool {
+        self.alive.strong_count() == 0
+    }
+
     fn run(mut self, inbox: &Receiver<Notice>) {
-        // The first look answers these, unless the watch was already dropped.
-        if inbox.try_iter().any(|notice| matches!(notice, Notice::Stop)) {
-            return;
-        }
         // What changed since the last scan, before anything was listening.
         let mut look = Look { folders: true, service: true };
-        loop {
+        while !self.stopped() {
             let Some(catalog) = self.catalog.upgrade() else { return };
             self.look(&catalog, look);
             drop(catalog);
@@ -156,17 +160,21 @@ impl<F: Fn(&Catalog)> Worker<F> {
         if !catalog.is_ready() {
             return;
         }
-        loop {
+        while !self.stopped() {
             // A change made before a folder was watched gave no notice, so the folders are looked at once more after it.
             look.folders |= self.folders.follow(&catalog.watched_folders());
             if look.service {
                 self.asked = Instant::now();
             }
-            let changed = look.folders && catalog.installed_fonts_changed() || look.service && catalog.font_services_changed();
-            if !changed {
+            let changed = look.folders && !self.stopped() && catalog.installed_fonts_changed()
+                || look.service && !self.stopped() && catalog.font_services_changed();
+            if !changed || self.stopped() {
                 return;
             }
             catalog.rescan();
+            if self.stopped() {
+                return;
+            }
             (self.on_change)(catalog);
             look = Look::default();
         }
