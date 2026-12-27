@@ -599,19 +599,6 @@ mod tests {
         assert!(problem.contains("cannot be inspected"), "{problem}");
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_reader_created_lock_file_is_writable_by_other_identities() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let manifest = manifest();
-        let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(dir.path().join("model.gguf"), b"model bytes").expect("write");
-        assert_eq!(check_dir(&manifest, dir.path()).state, ModelState::Ready);
-        let mode = std::fs::metadata(dir.path().join(crate::download::LOCK)).expect("lock").permissions().mode() & 0o777;
-        assert_eq!(mode, 0o666, "a reader-created lock must not deny a separate installer write access");
-    }
-
     #[test]
     fn check_dir_distinguishes_absent_incomplete_ready_and_corrupt() {
         let manifest = manifest();

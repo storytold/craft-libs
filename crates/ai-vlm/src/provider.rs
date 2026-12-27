@@ -47,14 +47,15 @@ pub trait Recognizer: Send + Sync {
 /// out of scripted answers is an error rather than an invented answer.
 pub struct FakeRecognizer {
     answers: Mutex<VecDeque<String>>,
-    fallback: String,
+    fallback: Option<String>,
     local: bool,
 }
 
 impl FakeRecognizer {
-    /// Repeat one answer for every request.
+    /// Repeat one answer for every request. An empty answer is a present answer that the real
+    /// adapters refuse as [`VlmError::BadResponse`], never exhaustion.
     pub fn new(answer: impl Into<String>) -> Self {
-        Self { answers: Mutex::new(VecDeque::new()), fallback: answer.into(), local: true }
+        Self { answers: Mutex::new(VecDeque::new()), fallback: Some(answer.into()), local: true }
     }
 
     /// Answer the first request with the first string, the second with the second, and so on;
@@ -64,7 +65,7 @@ impl FakeRecognizer {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        Self { answers: Mutex::new(answers.into_iter().map(Into::into).collect()), fallback: String::new(), local: true }
+        Self { answers: Mutex::new(answers.into_iter().map(Into::into).collect()), fallback: None, local: true }
     }
 
     /// Mark the fake as a remote provider for UI and policy tests.
@@ -86,10 +87,12 @@ impl Recognizer for FakeRecognizer {
     fn recognize(&self, request: &VisionRequest<'_>) -> Result<String, VlmError> {
         request.validate()?;
         let mut answers = self.answers.lock().map_err(|_| VlmError::Unavailable("the fake recognizer's script was poisoned".into()))?;
-        let answer = answers.pop_front().unwrap_or_else(|| self.fallback.clone());
-        if answer.is_empty() {
+        // Only an absent answer is exhaustion: an empty string that was actually scripted or set
+        // as the fallback is model output and reaches the same empty-answer check as a real
+        // backend.
+        let Some(answer) = answers.pop_front().or_else(|| self.fallback.clone()) else {
             return Err(VlmError::Unavailable("the fake recognizer has no answer left".into()));
-        }
+        };
         // Same rule as the real adapter: an answer past the limit is refused, not truncated.
         if answer.chars().count() > MAX_ANSWER_CHARS {
             return Err(VlmError::BadResponse(format!("the answer is longer than {MAX_ANSWER_CHARS} characters")));
@@ -118,6 +121,16 @@ mod tests {
         assert!(matches!(fake.recognize(&request()), Err(VlmError::BadResponse(_))));
         let at_limit = FakeRecognizer::new("x".repeat(MAX_ANSWER_CHARS));
         assert_eq!(at_limit.recognize(&request()).expect("an answer at the limit is accepted").chars().count(), MAX_ANSWER_CHARS);
+    }
+
+    #[test]
+    fn an_empty_answer_is_a_bad_response_not_exhaustion() {
+        let preset = FakeRecognizer::new("");
+        assert!(matches!(preset.recognize(&request()), Err(VlmError::BadResponse(_))));
+        assert!(matches!(preset.recognize(&request()), Err(VlmError::BadResponse(_))), "a repeated empty preset never runs out");
+        let scripted = FakeRecognizer::scripted([""]);
+        assert!(matches!(scripted.recognize(&request()), Err(VlmError::BadResponse(_))), "a scripted empty string is model output");
+        assert!(matches!(scripted.recognize(&request()), Err(VlmError::Unavailable(_))), "past the script is exhaustion");
     }
 
     #[test]

@@ -203,19 +203,23 @@ fn open_lock(dir: &Path) -> Result<std::fs::File, DownloadError> {
     // `create_new` is exclusive, so a planted symlink (dangling or not) makes it fail instead
     // of being followed.
     match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
-        Ok(file) => {
-            // The lock file carries no state; a readiness check may be the first to create it,
-            // and an installer running as another identity still has to open it for writing. The
-            // create honours the umask, so relax the mode best effort.
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = file.set_permissions(std::fs::Permissions::from_mode(0o666));
-            }
-            Ok(file)
-        }
+        Ok(file) => Ok(file),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => open_existing_lock(&path),
         Err(error) => Err(error.into()),
+    }
+}
+
+/// The lock file is created with the process's umask, so an account the umask excludes cannot
+/// open or lock it; an account that can read it but not write it (for example an installer under
+/// another identity in a shared folder) opens it read-only instead — `flock` needs no write
+/// access — which [`open_lock_read_only`] provides.
+fn open_lock_for_lock(dir: &Path) -> Result<std::fs::File, DownloadError> {
+    match open_lock(dir) {
+        Ok(file) => Ok(file),
+        Err(error) => match open_lock_read_only(dir) {
+            Ok(file) => Ok(file),
+            Err(_) => Err(error),
+        },
     }
 }
 
@@ -270,7 +274,7 @@ fn open_existing_lock(path: &Path) -> Result<std::fs::File, DownloadError> {
 impl DirectoryLock {
     /// The exclusive lock an installer holds while it replaces files.
     pub(crate) fn acquire(dir: &Path) -> Result<Self, DownloadError> {
-        let file = open_lock(dir)?;
+        let file = open_lock_for_lock(dir)?;
         match file.try_lock() {
             Ok(()) => Ok(DirectoryLock { file }),
             Err(std::fs::TryLockError::WouldBlock) => Err(DownloadError::Busy(dir.to_path_buf())),
@@ -282,16 +286,7 @@ impl DirectoryLock {
     /// exclusive lock makes them report busy instead of hashing a half-replaced folder, and a
     /// check in progress makes a concurrent install busy rather than interleaved.
     pub(crate) fn acquire_shared(dir: &Path) -> Result<Self, DownloadError> {
-        // A lock file an installer created may not be writable by a reader; a shared lock only
-        // needs read access, so a failed read-write open falls back to a read-only one on the
-        // same path (still no-follow). If that fails too, the first error stands.
-        let file = match open_lock(dir) {
-            Ok(file) => file,
-            Err(error) => match open_lock_read_only(dir) {
-                Ok(file) => file,
-                Err(_) => return Err(error),
-            },
-        };
+        let file = open_lock_for_lock(dir)?;
         match file.try_lock_shared() {
             Ok(()) => Ok(DirectoryLock { file }),
             Err(std::fs::TryLockError::WouldBlock) => Err(DownloadError::Busy(dir.to_path_buf())),
@@ -754,6 +749,23 @@ mod tests {
         std::fs::write(target.join(LOCK), b"").expect("write");
         download_with(&consent, &manifest, &target, &transport, &mut |_, _| {}).expect("a leftover lock file does not block an install");
         assert_eq!(std::fs::read(target.join("m.gguf")).expect("installed"), b"weights");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_installer_takes_the_exclusive_lock_through_a_read_only_lock_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("model");
+        std::fs::create_dir_all(&target).expect("mkdir");
+        let lock = target.join(LOCK);
+        std::fs::write(&lock, b"").expect("lock file");
+        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).expect("read-only lock");
+        let held = DirectoryLock::acquire(&target).expect("a read-only lock file still coordinates an install");
+        assert!(matches!(DirectoryLock::acquire(&target), Err(DownloadError::Busy(_))), "the exclusive lock is held");
+        drop(held);
+        assert!(DirectoryLock::acquire(&target).is_ok(), "and released again");
     }
 
     #[cfg(unix)]
