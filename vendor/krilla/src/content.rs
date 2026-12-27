@@ -35,16 +35,24 @@ use crate::num::NormalizedF32;
 use crate::resource;
 use crate::resource::{Resource, ResourceDictionaryBuilder};
 use crate::serialize::{MaybeDeviceColorSpace, SerializeContext};
-use crate::stream::Stream;
+use crate::stream::{ContentDeflater, Stream};
 use crate::text::group::{use_text_spanner, GlyphGroup, GlyphGrouper, GlyphSpan, GlyphSpanner};
 use crate::text::type3::ColoredGlyph;
 use crate::text::{Font, FontContainer, FontIdentifier, PdfFont, PDF_UNITS_PER_EM};
 use crate::text::{Glyph, GlyphId};
 use crate::util::{calculate_stroke_bbox, NameExt};
 
+/// The length at which the operators written so far are compressed and dropped. A page can hold
+/// gigabytes of them, and would otherwise be compressed only once it is finished.
+const DEFLATE_CONTENT_AT: usize = 16 << 20;
+
 pub(crate) struct ContentBuilder {
     pub(crate) rd_builder: ResourceDictionaryBuilder,
     pub(crate) content: Content,
+    /// The content already compressed, which comes before `content`.
+    deflated: Option<ContentDeflater>,
+    /// The current `q` nesting depth. `content` counts only what it has itself.
+    q_depth: usize,
     validation_errors: HashSet<ValidationError>,
     root_transform: Transform,
     graphics_states: GraphicsStates,
@@ -79,6 +87,8 @@ impl ContentBuilder {
             rd_builder: ResourceDictionaryBuilder::new(),
             validation_errors: HashSet::new(),
             content: sc.new_content(),
+            deflated: None,
+            q_depth: 0,
             root_transform,
             uses_mask: false,
             bbox_important,
@@ -92,11 +102,34 @@ impl ContentBuilder {
 
     pub(crate) fn content_save_state(&mut self) {
         self.content.save_state();
+        self.q_depth += 1;
 
-        if self.content.state_nesting_depth() > 28 {
+        if self.q_depth > 28 {
             self.validation_errors
                 .insert(ValidationError::TooHighQNestingLevel);
         }
+    }
+
+    fn content_restore_state(&mut self) {
+        self.content.restore_state();
+        self.q_depth = self.q_depth.saturating_sub(1);
+    }
+
+    /// Compress the operators written so far once there are enough of them. Only call this
+    /// between operators.
+    fn deflate_content(&mut self, sc: &mut SerializeContext) {
+        if self.content.len() < DEFLATE_CONTENT_AT
+            || !sc.serialize_settings().compress_content_streams
+        {
+            return;
+        }
+        let content = std::mem::replace(&mut self.content, sc.new_content());
+        let deflater = self.deflated.get_or_insert_with(ContentDeflater::new);
+        // Without the line end that `finish` takes off, the next operator would run into the last.
+        let buf = content.finish();
+        deflater.write(buf.as_slice());
+        deflater.write(b"\n");
+        sc.register_limits(buf.limits());
     }
 
     pub(crate) fn finish(mut self, sc: &mut SerializeContext) -> Stream {
@@ -104,8 +137,17 @@ impl ContentBuilder {
         let buf = self.content.finish();
         sc.register_limits(buf.limits());
 
+        let (content, deflated) = match self.deflated {
+            Some(mut deflater) => {
+                deflater.write(buf.as_slice());
+                (deflater.finish(), true)
+            }
+            None => (buf.into_vec(), false),
+        };
+
         Stream::new(
-            buf.to_vec(),
+            content,
+            deflated,
             self.bbox
                 .unwrap_or(Rect::from_xywh(0.0, 0.0, 1.0, 1.0).unwrap()),
             self.validation_errors.into_iter().collect(),
@@ -388,7 +430,7 @@ impl ContentBuilder {
     }
 
     pub(crate) fn pop_clip_path(&mut self) {
-        self.content.restore_state();
+        self.content_restore_state();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1042,8 +1084,9 @@ impl ContentBuilder {
 
         op(self, sc, chunk_container);
 
-        self.content.restore_state();
+        self.content_restore_state();
         self.restore_graphics_state();
+        self.deflate_content(sc);
     }
 
     #[allow(clippy::too_many_arguments)]

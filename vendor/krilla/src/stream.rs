@@ -50,6 +50,8 @@ use crate::SerializeSettings;
 #[derive(Debug, Hash, Eq, PartialEq, Clone)]
 pub struct Stream {
     pub(crate) content: Vec<u8>,
+    /// Whether `content` is already compressed (see [`ContentDeflater`]).
+    pub(crate) deflated: bool,
     pub(crate) bbox: Rect,
     // Important: Each object that uses a stream must ensure to pass on the validation
     // errors to the `SerializeContext` at some point. Currently, only `Mask`,
@@ -62,6 +64,7 @@ pub struct Stream {
 impl Stream {
     pub(crate) fn new(
         content: Vec<u8>,
+        deflated: bool,
         bbox: Rect,
         validation_errors: Vec<ValidationError>,
         resource_dictionary: ResourceDictionary,
@@ -69,6 +72,7 @@ impl Stream {
     ) -> Self {
         Self {
             content,
+            deflated,
             bbox,
             validation_errors,
             resource_dictionary,
@@ -83,6 +87,7 @@ impl Stream {
     pub(crate) fn empty() -> Self {
         Self {
             content: vec![],
+            deflated: false,
             bbox: Rect::from_xywh(0.0, 0.0, 0.0, 0.0).unwrap(),
             validation_errors: vec![],
             resource_dictionary: ResourceDictionaryBuilder::new().finish(),
@@ -259,6 +264,18 @@ impl<'a> FilterStreamBuilder<'a> {
         Self {
             is_binary: true,
             ..Self::empty(content)
+        }
+    }
+
+    /// The content of `stream`, compressed as the settings ask unless it already is.
+    pub(crate) fn new_from_stream(
+        stream: &'a Stream,
+        serialize_settings: &SerializeSettings,
+    ) -> Self {
+        if stream.deflated {
+            Self::new_from_deflated(&stream.content)
+        } else {
+            Self::new_from_content_stream(&stream.content, serialize_settings)
         }
     }
 
@@ -443,12 +460,31 @@ fn deflate_encode_memoized(data: &[u8]) -> Vec<u8> {
 }
 
 pub(crate) fn deflate_encode(data: &[u8]) -> Vec<u8> {
-    use std::io::Write;
+    let mut deflater = ContentDeflater::new();
+    deflater.write(data);
+    deflater.finish()
+}
 
-    const COMPRESSION_LEVEL: u8 = 6;
-    let mut e = ZlibEncoder::new(Vec::new(), Compression::new(COMPRESSION_LEVEL as u32));
-    e.write_all(data).unwrap();
-    e.finish().unwrap()
+/// Compresses a content stream in pieces, so that it never has to be whole in memory.
+pub(crate) struct ContentDeflater(ZlibEncoder<Vec<u8>>);
+
+impl ContentDeflater {
+    pub(crate) fn new() -> Self {
+        const COMPRESSION_LEVEL: u8 = 6;
+        Self(ZlibEncoder::new(
+            Vec::new(),
+            Compression::new(COMPRESSION_LEVEL as u32),
+        ))
+    }
+
+    pub(crate) fn write(&mut self, data: &[u8]) {
+        use std::io::Write;
+        self.0.write_all(data).unwrap();
+    }
+
+    pub(crate) fn finish(self) -> Vec<u8> {
+        self.0.finish().unwrap()
+    }
 }
 
 fn hex_encode(data: &[u8]) -> Vec<u8> {
