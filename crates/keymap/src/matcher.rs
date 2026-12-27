@@ -112,7 +112,7 @@ impl Matcher {
     // PLAN: `Keymap::hold_of` ranks without the outer panels: `outer` counts only for what a pad key has bound.
     pub fn hold(layout: &Layout, keymap: &Keymap, input: &KeyInput, active: &Active<'_>, outer: &[&str]) -> Option<Hit> {
         let m = Match { keymap, active, outer, accept: &|_| true };
-        Chords::of(layout, keymap, input)?.of_the_key(&m).hold(keymap, active)
+        Chords::of(layout, keymap, input)?.of_the_key(&m).hold(&m)
     }
 }
 
@@ -186,10 +186,10 @@ impl Chords {
     }
 
     /// The first chord a hold is bound to.
-    fn hold(&self, keymap: &Keymap, active: &Active<'_>) -> Option<Hit> {
+    fn hold(&self, m: &Match<'_>) -> Option<Hit> {
         let first = self.first();
         self.0.iter().find_map(|&chord| {
-            let command = keymap.hold_of(&chord, active)?;
+            let command = m.keymap.hold_where(&chord, m.active, m.accept)?;
             Some(Hit { command, cycle: Vec::new(), trigger: Trigger::hold(chord), exact: chord == first, alt_variant: false })
         })
     }
@@ -204,7 +204,7 @@ impl Chords {
     /// for the pad's; else all of them.
     fn of_the_key(&self, m: &Match<'_>) -> Chords {
         self.pad()
-            .filter(|pad| pad.find(m, true).is_some() || pad.single_of_these(m).is_some() || pad.hold(m.keymap, m.active).is_some())
+            .filter(|pad| pad.find(m, true).is_some() || pad.single_of_these(m).is_some() || pad.hold(m).is_some())
             .unwrap_or_else(|| Chords(self.0.clone(), self.1))
     }
 

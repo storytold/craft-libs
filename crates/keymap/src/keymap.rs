@@ -474,7 +474,13 @@ impl Keymap {
 
     /// The command a hold of `chord` runs where it applies, ranked as the other lookups rank.
     pub fn hold_of(&self, chord: &Chord, active: &Active<'_>) -> Option<CommandRef> {
-        match self.winners(Trigger::hold(chord.effective(self.platform)), active, &[], &|_| true)?.0 {
+        self.hold_where(chord, active, &|_| true)
+    }
+
+    /// [`hold_of`](Self::hold_of) among the commands `accept` takes, as [`lookup_where`](Self::lookup_where) passes over
+    /// those it refuses.
+    pub(crate) fn hold_where(&self, chord: &Chord, active: &Active<'_>, accept: &dyn Fn(&CommandRef) -> bool) -> Option<CommandRef> {
+        match self.winners(Trigger::hold(chord.effective(self.platform)), active, &[], accept)?.0 {
             Winners::Run(i) => Some(self.catalog[i].command.clone()),
             Winners::Cycle(cycle) => cycle.first().map(|&i| self.catalog[i].command.clone()),
         }

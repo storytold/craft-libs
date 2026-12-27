@@ -666,6 +666,24 @@ fn a_bound_pad_key_never_takes_the_typed_keys_hold() {
     }
 }
 
+/// A hold the caller refuses (one disabled where it lands) does not make the pad key's double press its own: the typed
+/// key's runs, as where the pad has no binding.
+#[test]
+fn a_refused_pad_hold_leaves_the_double_press_to_the_typed_key() {
+    let mut km = Keymap::new(vec![app("pad.hold", &[]), app("row.double", &["2 2"])], scopes(), Platform::Windows);
+    km.set_holds(true);
+    km.assign(&cmd("pad.hold"), b("Hold Numpad2"), Policy::Steal).expect("a pad key can be held");
+    let mut layout = Layout::new();
+    layout.set_numpad_keys(NumpadKeys::OwnFirst);
+    let input = KeyInput::new(Mods::NONE).with_typed(Key::Num2).with_pad(Key::Numpad2);
+    let mut matcher = Matcher::new();
+    let twice = [0.0, 0.1].map(|now| {
+        let press = Press { input: &input, repeat: false, now, active: &Active::NONE, outer: &[] };
+        matcher.press_where(&layout, &km, &press, &|c| c.id != "pad.hold").map(|hit| hit.command)
+    });
+    assert_eq!(twice, [None, Some(cmd("row.double"))]);
+}
+
 /// The Alt variant of the pad's own binding wins over a binding of the typed key with Alt.
 #[test]
 fn a_pad_keys_alt_variant_wins_over_the_typed_keys_alt_binding() {
