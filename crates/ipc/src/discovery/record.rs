@@ -344,16 +344,18 @@ fn accept_stem(stem: &str) -> Option<String> {
 fn settle(dir: &Path, stem: &str) -> Result<Option<InstanceRecord>, LinkError> {
     let lock_path = dir.join(format!("{stem}.lock"));
     let json_path = dir.join(format!("{stem}.json"));
-    if lock_path.is_file() {
-        let lock = OpenOptions::new().read(true).write(true).open(&lock_path)?;
-        match lock.try_lock() {
+    match craft_atomic::open_existing_lock_file(OpenOptions::new().read(true).write(true), &lock_path) {
+        Ok(lock) => match lock.try_lock() {
             Err(TryLockError::WouldBlock) => return read_live(&json_path),
             Err(TryLockError::Error(err)) => return Err(err.into()),
             Ok(()) => {
                 reap_dead(dir, stem, &lock)?;
                 return Ok(None);
             }
-        }
+        },
+        Err(err) if lock_path.is_file() => return Err(err.into()),
+        // No lock file, or something that is none: nobody holds it.
+        Err(_) => {}
     }
     if json_path.exists() || dir.join(format!("{stem}.sock")).exists() {
         clear_payload(dir, stem, None)?;
@@ -592,6 +594,32 @@ mod tests {
         std::fs::remove_file(&lock).unwrap();
         std::fs::hard_link(&other, &lock).unwrap();
         refused_and_kept();
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_goes_on_past_a_named_pipe_or_a_broken_link_in_place_of_a_lock() {
+        // Forking `mkfifo` while another test holds a discovery lock would hand the child a copy of the lock fd.
+        let _spawning = crate::SPAWN_GUARD.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (path, dir) = scratch("lock-pipe");
+        let made = std::process::Command::new("mkfifo").arg(path.join("effectcraft-4344.lock")).status().is_ok_and(|s| s.success());
+        assert!(made, "mkfifo failed");
+        // A link to itself cannot be opened.
+        let link = path.join("effectcraft-4345.lock");
+        std::os::unix::fs::symlink(&link, &link).unwrap();
+        let records = [path.join("effectcraft-4344.json"), path.join("effectcraft-4345.json")];
+        for json in &records {
+            std::fs::write(json, b"{}").unwrap();
+        }
+        // The scan runs in a thread, so that an open that waits fails the test instead of holding up the run.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(Discovery::scan(&dir).map(|live| live.len()));
+        });
+        let live = rx.recv_timeout(std::time::Duration::from_secs(60)).expect("the scan waited for the named pipe");
+        assert_eq!(live.unwrap(), 0);
+        assert!(records.iter().all(|json| !json.exists()), "nobody holds the locks, so the records are removed");
         let _ = std::fs::remove_dir_all(&path);
     }
 

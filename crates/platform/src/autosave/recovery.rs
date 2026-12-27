@@ -267,12 +267,8 @@ impl RecoveryStore {
             return false;
         }
         let path = self.dir.join(instance);
-        // Opening a named pipe to write waits for a reader.
-        if !path.is_file() {
-            return false;
-        }
         // Opened only to write, as `open` does: a run can hold a lock file that can't be read.
-        let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) else { return false };
+        let Ok(file) = craft_atomic::open_existing_lock_file(std::fs::OpenOptions::new().write(true), &path) else { return false };
         match file.try_lock() {
             Err(std::fs::TryLockError::WouldBlock) => true,
             Ok(()) => {
