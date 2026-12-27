@@ -126,9 +126,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Bvh::depth` gives the number of levels of a tree, or `None` for a tree without triangles.
 - Ray casts are faster and find the same hits. A triangle that `f32` arithmetic shows to be missed skips the `f64` test.
   A box whose interval ends behind the origin skips the subnormal retry in `f64`.
-- `Bvh::nearest` is faster and finds the same distances. Certified `f32` bounds leave out most triangles before the `f64`
+- `Bvh::nearest` is faster. Certified `f32` bounds leave out most triangles before the `f64`
   test. Boxes are now ordered by an `f32` distance, so when several triangles are exactly as near, the index and weights
-  can come from another one of them than before.
+  can come from another one of them than before. The same holds for a query that finds more than
+  `MAX_NEAREST_CONTENDERS` triangles too close to tell apart in `f64`, where the distance can change within that rounding.
 
 ### craft-mesh-ops: a tree over loose triangles
 

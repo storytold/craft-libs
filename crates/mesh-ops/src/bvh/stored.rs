@@ -5,7 +5,7 @@ use std::io::{self, Read, Write};
 
 use glam::{Vec3, Vec3A};
 
-use super::{Bvh, MAX_BVH_TRIANGLES, Node};
+use super::{Bvh, LEAF, MAX_BVH_TRIANGLES, Node};
 
 /// Bytes of the header: the node count, then the triangle count (two `u64`).
 const HEADER_BYTES: u64 = 16;
@@ -30,7 +30,9 @@ impl Bvh {
     /// are little-endian. The corners are not written.
     ///
     /// A tree with no triangles or only part of a mesh can be written, but [`Bvh::read_for`]
-    /// refuses it. Reading requires every triangle that [`Bvh::new`] keeps for the mesh.
+    /// refuses it. Reading requires every triangle that [`Bvh::new`] keeps for the mesh, and takes
+    /// each index as a triangle of that mesh. A tree from [`Bvh::try_from_triangles`] reads back only
+    /// when its indices are those of the mesh's triangles.
     pub fn write_to(&self, out: &mut impl Write) -> io::Result<()> {
         out.write_all(&(self.nodes.len() as u64).to_le_bytes())?;
         out.write_all(&(self.order.len() as u64).to_le_bytes())?;
@@ -51,7 +53,8 @@ impl Bvh {
     /// still give this mesh's hits, but may open more boxes than in a tree built for it.
     ///
     /// The tree has to hold every triangle that [`Bvh::new`] keeps for the mesh exactly once, inside
-    /// the bounds of its nodes, and each node has to be reached once from the root. Anything else is
+    /// the bounds of its nodes, with at most as many triangles in a leaf as [`Bvh::new`] puts there,
+    /// and each node has to be reached once from the root. Anything else is
     /// an [`io::ErrorKind::InvalidData`] error, so a tree over some of a mesh's triangles, or over
     /// none, cannot be read back. The sizes are checked before memory is reserved for them, and a
     /// failed reservation is an [`io::ErrorKind::OutOfMemory`] error.
@@ -114,8 +117,8 @@ fn finite_corners(positions: &[Vec3], &[a, b, c]: &[u32; 3]) -> Option<[Vec3; 3]
     Some([corner(a)?, corner(b)?, corner(c)?])
 }
 
-/// Checks that each node is reached once from the root, that the leaves cover each triangle once,
-/// and that a node's bounds hold its children or its triangles.
+/// Checks that each node is reached once from the root, that the leaves cover each triangle once
+/// and hold no more triangles than a built leaf, and that a node's bounds hold its children or its triangles.
 fn check_tree(nodes: &[Node], tris: &[[Vec3; 3]]) -> io::Result<()> {
     let past_tree = || invalid("a stored node points past the tree");
     let past_triangles = || invalid("a stored leaf points past the triangles");
@@ -150,6 +153,10 @@ fn check_tree(nodes: &[Node], tris: &[[Vec3; 3]]) -> io::Result<()> {
             continue;
         }
 
+        // A larger leaf would make a search test all its triangles at once.
+        if node.count as usize > LEAF {
+            return Err(invalid("a stored leaf holds more triangles than a built one"));
+        }
         let start = node.first as usize;
         let range = start..start.checked_add(node.count as usize).ok_or_else(past_triangles)?;
         let leaf = tris.get(range.clone()).ok_or_else(past_triangles)?;
@@ -369,6 +376,31 @@ mod tests {
             let len = count.wrapping_mul(NODE_BYTES).wrapping_add(HEADER_BYTES + mesh.triangle_count() as u64 * TRIANGLE_BYTES);
             let error = Bvh::read_for(&mesh.positions, &mesh.indices, &mut &damaged[..], len).unwrap_err();
             assert!(error.to_string().contains("size"), "{count}: {error}");
+        }
+    }
+
+    #[test]
+    fn counts_whose_size_wraps_to_the_length_are_refused() {
+        let mesh = primitives::plane(2.0, 4);
+        // 2^62 triangle indices take 2^64 bytes, so a wrapping sum would give the length of one node.
+        let bytes = [[1_u64, 1 << 62].map(u64::to_le_bytes).as_flattened(), &[0; NODE]].concat();
+        assert!(refusal(&bytes, &mesh).contains("size"));
+    }
+
+    #[test]
+    fn a_leaf_larger_than_a_built_one_is_refused() {
+        let mesh = primitives::plane(2.0, 1);
+        let built = Bvh::new(&mesh);
+        let triangle = built.tris[0];
+        for count in [LEAF, LEAF + 1] {
+            let mesh = Mesh { positions: triangle.to_vec(), indices: [0, 1, 2].repeat(count), ..Mesh::default() };
+            let nodes = vec![Node { count: count as u32, ..built.nodes[0] }];
+            let bvh = Bvh { nodes, tris: vec![triangle; count], order: (0..count as u32).collect() };
+            if count == LEAF {
+                assert_same_tree(&read(&stored(&bvh), &mesh).unwrap(), &bvh);
+            } else {
+                assert!(refusal(&stored(&bvh), &mesh).contains("more triangles"));
+            }
         }
     }
 

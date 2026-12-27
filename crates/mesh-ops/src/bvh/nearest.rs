@@ -21,6 +21,7 @@ const NARROW_SUBNORMAL_SLACK: f32 = f32::from_bits(4);
 const MAX_PENDING: usize = 16;
 
 /// A triangle that can still be the nearest.
+#[derive(Clone, Copy, Default)]
 struct Contender {
     /// The storage index.
     index: usize,
@@ -47,9 +48,10 @@ pub(super) struct NearestSearch<'a> {
     /// bound. They wait here until the bound is tight, so that few need the `f64` test.
     pending: [(usize, u32, f64); MAX_PENDING],
     pending_count: usize,
-    /// The triangles whose certified lower bound was at most `bound`, in visiting order, at most
-    /// `MAX_NEAREST_CONTENDERS` of them.
-    contenders: Vec<Contender>,
+    /// The triangles whose certified lower bound was at most `bound`, in visiting order. The first
+    /// `count` are in use.
+    contenders: [Contender; MAX_NEAREST_CONTENDERS],
+    count: usize,
     /// How many triangles took the `f64` test and stayed in.
     visited: usize,
     /// The smallest lower bound of a contender left out for lack of room.
@@ -64,6 +66,7 @@ pub(super) struct NearestSearch<'a> {
 }
 
 impl<'a> NearestSearch<'a> {
+    #[inline(always)]
     pub(super) fn new(tris: &'a [[Vec3; 3]], p: Vec3, max_dist: f32) -> Self {
         // The square of an f32 is exact in f64.
         let cutoff = f64::from(max_dist) * f64::from(max_dist);
@@ -75,7 +78,8 @@ impl<'a> NearestSearch<'a> {
             bound: cutoff,
             pending: [(0, 0, 0.0); MAX_PENDING],
             pending_count: 0,
-            contenders: Vec::new(),
+            contenders: [Contender::default(); MAX_NEAREST_CONTENDERS],
+            count: 0,
             visited: 0,
             dropped: f64::INFINITY,
             fallback: None,
@@ -165,13 +169,13 @@ impl<'a> NearestSearch<'a> {
             }
         }
         self.bound = self.bound.min(hi);
-        if self.contenders.len() == MAX_NEAREST_CONTENDERS {
+        if self.count == MAX_NEAREST_CONTENDERS {
             if self.spare.is_none() {
                 self.spare = Some(self.first_spare(candidate));
             }
             self.keep_contenders_within_bound();
         }
-        if self.contenders.len() == MAX_NEAREST_CONTENDERS {
+        if self.count == MAX_NEAREST_CONTENDERS {
             // Drop the contender with the largest lower bound, keeping the visiting order of the
             // rest. The query falls back only if a dropped contender can still be nearest at the
             // end.
@@ -182,14 +186,25 @@ impl<'a> NearestSearch<'a> {
                 return;
             }
             self.dropped = self.dropped.min(far);
-            self.contenders.remove(k);
+            self.contenders.copy_within(k + 1.., k);
+            self.count -= 1;
         }
-        self.contenders.push(Contender { index: i, orig, lo, hi, ord });
+        if let Some(slot) = self.contenders.get_mut(self.count) {
+            *slot = Contender { index: i, orig, lo, hi, ord };
+            self.count += 1;
+        }
     }
 
+    /// Drops the contenders whose lower bound is above `bound`, keeping the order of the rest.
     fn keep_contenders_within_bound(&mut self) {
-        let bound = self.bound;
-        self.contenders.retain(|c| c.lo <= bound);
+        let mut kept = 0;
+        for k in 0..self.count {
+            if self.contenders[k].lo <= self.bound {
+                self.contenders[kept] = self.contenders[k];
+                kept += 1;
+            }
+        }
+        self.count = kept;
     }
 
     /// The fallback candidates at the first overflow: the contenders and the current triangle.
@@ -206,13 +221,14 @@ impl<'a> NearestSearch<'a> {
     }
 
     /// The nearest of the triangles visited.
-    pub(super) fn finish(mut self) -> Option<Hit> {
+    pub(super) fn finish(&mut self) -> Option<Hit> {
         self.test_pending();
         if self.dropped <= self.bound {
             return self.fall_back();
         }
         self.keep_contenders_within_bound();
-        let (first, others) = self.contenders.split_first()?;
+        let contenders = self.contenders.get(..self.count)?;
+        let (first, others) = contenders.split_first()?;
         let corners = |i: usize| self.tris.get(i).map(|tri| tri.map(|v| v.as_dvec3()));
         // Every other triangle is farther than the contenders. One contender, or contenders
         // whose nearest points are one shared vertex or edge and so are exactly tied, leave the
@@ -233,7 +249,7 @@ impl<'a> NearestSearch<'a> {
             return Some(Hit { t, tri: first.orig, u, v }).filter(|hit| hit.t.is_finite());
         }
         let mut best: Option<(u32, ExactNearest)> = None;
-        for &Contender { index, orig, .. } in &self.contenders {
+        for &Contender { index, orig, .. } in contenders {
             let exact = closest_on_triangle_exact(self.p, corners(index)?);
             let nearer = match &best {
                 Some((_, incumbent)) => TriangleExpansion::product_difference_sign(&exact.n, &incumbent.d, &incumbent.n, &exact.d) < 0.0,
@@ -249,14 +265,14 @@ impl<'a> NearestSearch<'a> {
 
     /// The nearest triangle by `f64` squared distance that lies within the cutoff, when more
     /// triangles than [`MAX_NEAREST_CONTENDERS`] can be the nearest.
-    fn fall_back(self) -> Option<Hit> {
+    fn fall_back(&mut self) -> Option<Hit> {
         #[cfg(test)]
         NEAREST_FALLBACKS.with(|n| n.set(n.get() + 1));
         // The f64 estimate can lie off the triangle, so an uncertain cutoff is checked exactly.
         // Candidates are tried in order of f64 squared distance, then of visiting order. At
         // most MAX_NEAREST_CONTENDERS distinct triangles are checked exactly; a copy of a
         // triangle already checked reuses its result.
-        let mut candidates = self.spare.unwrap_or_default();
+        let mut candidates = self.spare.take().unwrap_or_default();
         candidates.extend(self.fallback);
         candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         // Two entries for one stored triangle carry the same distance and ordinal, so they
