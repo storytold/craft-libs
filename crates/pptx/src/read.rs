@@ -30,6 +30,8 @@ pub struct Imp<'a> {
     pub defaults: &'a dyn Defaults,
     pub media: Vec<MediaItem>,
     pub media_by_part: HashMap<String, MediaId>,
+    /// Diagram data with its cached-drawing reference removed; never reused as raw part bytes.
+    pub diagram_data_by_part: HashMap<String, MediaId>,
     pub next: u32,
     pub slide_by_part: HashMap<String, SlideId>,
     pub custom_show_names: HashMap<String, String>,
@@ -78,6 +80,7 @@ impl<'a> Imp<'a> {
             defaults,
             media: vec![],
             media_by_part: HashMap::new(),
+            diagram_data_by_part: HashMap::new(),
             next,
             slide_by_part: HashMap::new(),
             custom_show_names: HashMap::new(),

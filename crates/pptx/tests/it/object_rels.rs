@@ -71,6 +71,13 @@ fn ole_frame(id: u32, name: &str, rid: &str, form: &str) -> String {
     )
 }
 
+fn diagram_frame() -> String {
+    let dgm = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
+    format!(
+        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="5" name="Diagram 5"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></p:xfrm><a:graphic><a:graphicData uri="{dgm}"><dgm:relIds xmlns:dgm="{dgm}" r:dm="rIdDm" r:lo="rIdLo" r:qs="rIdQs" r:cs="rIdCs"/></a:graphicData></a:graphic></p:graphicFrame>"#
+    )
+}
+
 /// A slide with an embedded object (`Package`, `Object 3`) whose part has `ole_rels`, and a
 /// linked one (`Linked`, `Object 4`). `extra` adds parts.
 fn ole_deck(ole_rels: &[String], extra: Vec<(String, Vec<u8>)>) -> Vec<u8> {
@@ -308,10 +315,7 @@ fn smartart_data_keeps_its_pictures_and_links() {
         types += &ct(&name, &format!("application/vnd.openxmlformats-officedocument.drawingml.diagram{kind}+xml"));
         slide_rels += &rel(rid, &format!("diagram{kind}"), &format!("../diagrams/{}1.xml", kind.to_ascii_lowercase()));
     }
-    let frame = format!(
-        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="5" name="Diagram 5"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></p:xfrm><a:graphic><a:graphicData uri="{dgm}"><dgm:relIds xmlns:dgm="{dgm}" r:dm="rIdDm" r:lo="rIdLo" r:qs="rIdQs" r:cs="rIdCs"/></a:graphicData></a:graphic></p:graphicFrame>"#
-    );
-    let src = deck(&parts, &frame, &slide_rels, &types);
+    let src = deck(&parts, &diagram_frame(), &slide_rels, &types);
 
     let first = round(&src);
     for bytes in [first.clone(), round(&first)] {
@@ -326,6 +330,94 @@ fn smartart_data_keeps_its_pictures_and_links() {
         assert_eq!(pkg.get(&node), png([30, 30, 200]).as_slice());
         assert_eq!(pkg.content_type(&node), "image/png");
         assert_eq!(pkg.rel(&data, "rId2"), (format!("{RT}/hyperlink"), "https://example.com/site".to_string(), true));
+    }
+}
+
+/// Raw nested data and a converted diagram retain different identities in either import order.
+#[test]
+fn raw_graph_and_converted_diagram_data_are_independent() {
+    let data = br#"<dgm:dataModel xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:ptLst/><dgm:extLst><dgm:ext uri="test"><dgm:dataModelExt relId="missingDrawing"/></dgm:ext></dgm:extLst></dgm:dataModel>"#;
+    let data_name = "ppt/diagrams/data1.xml";
+    let mut parts = vec![
+        ("ppt/embeddings/oleObject1.bin".to_string(), OLE.to_vec()),
+        ("ppt/embeddings/_rels/oleObject1.bin.rels".to_string(), rels(&[rel("rIdData", "diagramData", "../diagrams/data1.xml")])),
+        (data_name.to_string(), data.to_vec()),
+        ("ppt/diagrams/_rels/data1.xml.rels".to_string(), rels(&[external("rIdLink", "hyperlink", BUDGET)])),
+        ("ppt/media/icon.png".to_string(), png([10, 200, 30])),
+    ];
+    let mut types = ct(data_name, "application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml")
+        + &ct("ppt/embeddings/oleObject1.bin", OLE_CT)
+        + &ct("ppt/media/icon.png", "image/png");
+    let mut slide_rels = rel("rIdDm", "diagramData", "../diagrams/data1.xml")
+        + &rel("rIdOle", "oleObject", "../embeddings/oleObject1.bin")
+        + &rel("rIdIcon", "image", "../media/icon.png");
+    for (rid, kind, root) in [("rIdLo", "Layout", "layoutDef"), ("rIdQs", "QuickStyle", "styleDef"), ("rIdCs", "Colors", "colorsDef")] {
+        let name = format!("ppt/diagrams/{}1.xml", kind.to_ascii_lowercase());
+        parts.push((name.clone(), format!(r#"<dgm:{root} xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram"/>"#).into_bytes()));
+        types += &ct(&name, &format!("application/vnd.openxmlformats-officedocument.drawingml.diagram{kind}+xml"));
+        slide_rels += &rel(rid, &format!("diagram{kind}"), &format!("../diagrams/{}1.xml", kind.to_ascii_lowercase()));
+    }
+    let object = ole_frame(3, "Package", "rIdOle", "p:embed");
+    let diagram = diagram_frame();
+    // Also capture both representations in one object graph, not just separate frames.
+    let combined =
+        diagram.replace("</p:graphicFrame>", r#"<p:extLst><p:ext uri="test"><p:object r:id="rIdOle"/></p:ext></p:extLst></p:graphicFrame>"#);
+    for slide in [format!("{object}{diagram}{diagram}"), format!("{diagram}{diagram}{object}"), combined] {
+        let imported = common::import(&deck(&parts, &slide, &slide_rels, &types));
+        let raw = imported.media.iter().find(|m| m.data.as_slice() == data).expect("raw bytes retained");
+        let converted: Vec<_> = imported.slides[0]
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.kind {
+                ShapeKind::Opaque { parts, .. } => parts.iter().find(|(_, ty, _)| ty.ends_with("/diagramData")).map(|(_, _, m)| *m),
+                _ => None,
+            })
+            .collect();
+        let first_converted = *converted.first().expect("converted diagram");
+        assert!(converted.iter().all(|id| *id == first_converted), "converted consumers share their own cache");
+        assert_ne!(raw.id, first_converted);
+        let converted = imported.media.iter().find(|m| m.id == first_converted).unwrap();
+        let xml = craft_drawingml::xmlx::parse(&converted.data).unwrap();
+        assert!(xml.find(Local("dataModelExt")).is_none());
+        let first = common::export(&imported);
+        for bytes in [first.clone(), round(&first)] {
+            let pkg = Pkg::new(&bytes);
+            let doc = pkg.xml(SLIDE);
+            let ids = doc.find(Local("relIds")).expect("diagram retained");
+            let (_, converted, _) = pkg.rel(SLIDE, ids.attr_local("r:dm").unwrap());
+            assert!(pkg.xml(&converted).find(Local("dataModelExt")).is_none());
+            let object_rid = pkg.ole_rid("Package").or_else(|| doc.find(Local("object"))?.attr_local("r:id").map(str::to_string)).unwrap();
+            let (_, object, _) = pkg.rel(SLIDE, &object_rid);
+            let (_, raw, _) = pkg.rel(&object, "rIdData");
+            assert_eq!(pkg.get(&raw), data, "the raw graph consumer retains the original bytes");
+            assert_ne!(raw, converted);
+            for name in [raw.as_str(), converted.as_str()] {
+                assert_eq!(pkg.rel(name, "rIdLink"), (format!("{RT}/hyperlink"), BUDGET.to_string(), true));
+            }
+        }
+    }
+}
+
+/// Empty nested data must refuse capture before any direct part or slide relationship is kept.
+#[test]
+fn empty_nested_parts_fall_back_without_orphan_output() {
+    let src = ole_deck(&[rel("rIdChild", "package", "empty.bin")], vec![("ppt/embeddings/empty.bin".to_string(), vec![])]);
+    let imported = common::import(&src);
+    let object = imported.slides[0].shapes.iter().find(|s| s.name == "Object 3").unwrap();
+    let ShapeKind::Opaque { parts, part_rels, .. } = &object.kind else { panic!("opaque object") };
+    assert!(parts.is_empty() && part_rels.is_empty());
+    assert!(!imported.media.iter().any(|m| m.data.as_slice() == OLE), "capture copies no direct part");
+    let first = common::export(&imported);
+    for bytes in [first.clone(), round(&first)] {
+        let pkg = Pkg::new(&bytes);
+        assert!(pkg.ole_rid("Package").is_none());
+        assert_eq!(pkg.picture_bytes("Object 3"), Some(png([10, 200, 30])));
+        assert!(!pkg.0.values().any(|d| d == OLE || d.is_empty()), "no unused direct or empty parts");
+        let slide_rels = pkg.xml("ppt/slides/_rels/slide1.xml.rels");
+        let objects: Vec<_> =
+            slide_rels.children(Local("Relationship")).filter(|r| r.attr_local("Type").is_some_and(|ty| ty.ends_with("/oleObject"))).collect();
+        assert!(objects.iter().all(|r| r.attr_local("TargetMode") == Some("External")), "no orphan internal object relationship");
+        assert!(objects.iter().any(|r| r.attr_local("Target") == Some(LINKED)), "the valid linked object remains");
     }
 }
 

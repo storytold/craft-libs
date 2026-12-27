@@ -34,6 +34,7 @@ pub(super) fn capture(imp: &mut Imp, part: &Part, el: &El) -> Option<KeptParts> 
         imp.next = next;
         imp.media.truncate(count);
         imp.media_by_part.retain(|_, id| id.0 <= next);
+        imp.diagram_data_by_part.retain(|_, id| id.0 <= next);
         imp.kept_sidecar_bytes = retained;
     }
     result
@@ -75,8 +76,8 @@ struct Graph {
     cost: usize,
     /// The parts whose bytes are in `cost`, by normalized name.
     charged: HashSet<String>,
-    /// Newly retained diagram definitions, counted once across direct and nested references.
-    diagrams: HashSet<String>,
+    /// Newly retained diagram definitions, counted once per raw or converted representation.
+    diagrams: HashSet<(String, bool)>,
     diagram_cost: usize,
 }
 
@@ -88,8 +89,44 @@ fn keep_parts(imp: &mut Imp, planned: Vec<(String, String, String, Keep)>) -> Op
     let mut g = Graph::default();
     for (_, ty, target, keep) in &planned {
         if !matches!(keep, Keep::Link) {
-            diagram_part(imp, &mut g, target, ty)?;
+            diagram_part(imp, &mut g, target, ty, matches!(keep, Keep::Data))?;
             walk(imp, target, &mut g, 0)?;
+        }
+    }
+    let mut data_needed = vec![false; g.parts.len()];
+    let mut raw_needed = vec![false; g.parts.len()];
+    for (_, _, target, keep) in &planned {
+        if !matches!(keep, Keep::Link) {
+            let i = *g.seen.get(&craft_opc::normalize(target))?;
+            if matches!(keep, Keep::Data) {
+                data_needed[i] = true;
+            } else {
+                raw_needed[i] = true;
+            }
+        }
+    }
+    for (_, _, _, reach) in &g.rels {
+        if let Reach::Part(i) = reach {
+            raw_needed[*i] = true;
+        }
+    }
+    // Distinct representations are distinct output parts and must still fit the graph limits.
+    let extra_parts = data_needed.iter().zip(&raw_needed).filter(|(data, raw)| **data && **raw).count();
+    if g.parts.len() + extra_parts > MAX_KEPT_PARTS {
+        return None;
+    }
+    let mut rel_count = g.rels.len();
+    for (from, id, ty, reach) in &g.rels {
+        if data_needed[*from] && raw_needed[*from] {
+            rel_count += 1;
+            if rel_count > MAX_OBJECT_RELS {
+                return None;
+            }
+            let target = match reach {
+                Reach::Part(i) => &g.parts[*i],
+                Reach::External(url) => url,
+            };
+            g.cost = g.cost.saturating_add(id.len() + ty.len() + target.len());
         }
     }
     // An object with relationships beyond its own parts (#1993) is charged whole: its own
@@ -107,18 +144,17 @@ fn keep_parts(imp: &mut Imp, planned: Vec<(String, String, String, Keep)>) -> Op
         }
     }
     charge(imp, cost)?;
-    // Copy. A diagram's data part first, so a relationship reaching it gets the same item.
-    let mut media = vec![None; g.parts.len()];
-    for (_, _, target, keep) in &planned {
-        if matches!(keep, Keep::Data)
-            && let Some(&i) = g.seen.get(&craft_opc::normalize(target))
-            && let Some(slot) = media.get_mut(i)
-        {
-            *slot = Some(super::shapes::diagram_data(imp, target)?);
+    // Direct diagram data is converted, but nested graph references always retain raw bytes.
+    // Allocate a raw item only when a raw consumer exists, not for a converted-only root.
+    let mut converted = vec![None; g.parts.len()];
+    for ((slot, name), needed) in converted.iter_mut().zip(&g.parts).zip(data_needed) {
+        if needed {
+            *slot = Some(super::shapes::diagram_data(imp, name)?);
         }
     }
-    for (slot, name) in media.iter_mut().zip(&g.parts) {
-        if slot.is_none() {
+    let mut media = vec![None; g.parts.len()];
+    for ((slot, name), needed) in media.iter_mut().zip(&g.parts).zip(raw_needed) {
+        if needed {
             *slot = Some(imp.media_for(name)?);
         }
     }
@@ -127,24 +163,29 @@ fn keep_parts(imp: &mut Imp, planned: Vec<(String, String, String, Keep)>) -> Op
     for (id, ty, target, keep) in planned {
         let m = match keep {
             Keep::Link => imp.media_link(&target),
-            Keep::Data | Keep::Part => item(*g.seen.get(&craft_opc::normalize(&target))?)?,
+            Keep::Data => converted[*g.seen.get(&craft_opc::normalize(&target))?]?,
+            Keep::Part => item(*g.seen.get(&craft_opc::normalize(&target))?)?,
         };
         parts.push((id, ty, m));
     }
-    let mut rels = Vec::with_capacity(g.rels.len());
+    let mut rels = Vec::with_capacity(rel_count);
     for (from, id, rel_type, reach) in g.rels {
         let target = match reach {
             Reach::Part(i) => PartRelTarget::Part(item(i)?),
             Reach::External(url) => PartRelTarget::External(url),
         };
-        rels.push(PartRel { from: item(from)?, id, rel_type, target });
+        // Both representations keep their own relationships when both are consumed.
+        if let (Some(raw), Some(_)) = (item(from), converted[from]) {
+            rels.push(PartRel { from: raw, id: id.clone(), rel_type: rel_type.clone(), target: target.clone() });
+        }
+        rels.push(PartRel { from: converted[from].or_else(|| item(from))?, id, rel_type, target });
     }
     imp.diagram_xml_bytes += g.diagram_cost;
     Some((parts, rels))
 }
 
 /// Check every diagram definition before copying, including definitions reached from other parts.
-fn diagram_part(imp: &Imp, g: &mut Graph, target: &str, ty: &str) -> Option<()> {
+fn diagram_part(imp: &Imp, g: &mut Graph, target: &str, ty: &str, converted: bool) -> Option<()> {
     if !ty.rsplit('/').next()?.starts_with("diagram") {
         return Some(());
     }
@@ -153,7 +194,8 @@ fn diagram_part(imp: &Imp, g: &mut Graph, target: &str, ty: &str) -> Option<()> 
         return None;
     }
     let key = craft_opc::normalize(target);
-    if !imp.media_by_part.contains_key(&key) && g.diagrams.insert(key) {
+    let cached = if converted { &imp.diagram_data_by_part } else { &imp.media_by_part };
+    if !cached.contains_key(&key) && g.diagrams.insert((key, converted)) {
         g.diagram_cost = g.diagram_cost.checked_add(len)?;
         if imp.diagram_xml_bytes.checked_add(g.diagram_cost)? > 32 << 20 {
             return None;
@@ -167,10 +209,13 @@ fn diagram_part(imp: &Imp, g: &mut Graph, target: &str, ty: &str) -> Option<()> 
 /// them under new names); external ones stay links that are never fetched. `None`, so the object
 /// falls back to its preview, when any of it can't be kept safely: a target
 /// [`kept_target`] refuses, a relationship that can't be written back as it was, a
-/// missing part, a relationships part that is there but can't be read (its relationships would be
+/// missing or empty part, a relationships part that is there but can't be read (its relationships would be
 /// lost and the part's ids left dangling), or a graph past the depth, part, relationship or
 /// retained-byte limits the chart sidecars use too.
 fn walk(imp: &mut Imp, part: &str, g: &mut Graph, depth: usize) -> Option<usize> {
+    if imp.pkg.get(part)?.is_empty() {
+        return None;
+    }
     let key = craft_opc::normalize(part);
     if let Some(&i) = g.seen.get(&key) {
         return Some(i);
@@ -221,7 +266,7 @@ fn walk(imp: &mut Imp, part: &str, g: &mut Graph, depth: usize) -> Option<usize>
                 log::warn!("pptx: relationship {} of {part} points outside what an object may keep", r.id);
                 return None;
             };
-            diagram_part(imp, g, &name, &r.ty)?;
+            diagram_part(imp, g, &name, &r.ty, false)?;
             let to_key = craft_opc::normalize(&name);
             if !g.seen.contains_key(&to_key) {
                 let Some(bytes) = pkg.get(&name) else {
@@ -429,12 +474,22 @@ mod tests {
     #[test]
     fn failed_diagram_conversion_rolls_back_the_object_budget() {
         let pkg = package(&[
+            (
+                "[Content_Types].xml",
+                br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>"#.to_vec(),
+            ),
+            ("ppt/diagrams/valid.xml", b"<data/>".to_vec()),
             ("ppt/diagrams/data1.xml", b"not XML".to_vec()),
             ("ppt/diagrams/_rels/data1.xml.rels", rels(&[("rId1", "hyperlink", "https://example.com/", true)])),
-            ("ppt/slides/_rels/slide1.xml.rels", rels(&[("rIdDm", "diagramData", "../diagrams/data1.xml", false)])),
+            (
+                "ppt/slides/_rels/slide1.xml.rels",
+                rels(&[("rIdGood", "diagramData", "../diagrams/valid.xml", false), ("rIdDm", "diagramData", "../diagrams/data1.xml", false)]),
+            ),
         ]);
-        let doc =
-            crate::package::parse(br#"<frame xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:dm="rIdDm"/>"#).unwrap();
+        let doc = crate::package::parse(
+            br#"<frame xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:lo="rIdGood" r:dm="rIdDm"/>"#,
+        )
+        .unwrap();
         let part = Part::new(&pkg, "ppt/slides/slide1.xml", &doc);
         let mut imp = Imp::new(&pkg, &crate::Plain, 0, usize::MAX);
         assert!(capture(&mut imp, &part, &doc.root).is_none());
@@ -442,6 +497,8 @@ mod tests {
         assert_eq!(imp.next, 0);
         assert_eq!(imp.kept_sidecar_bytes, 0);
         assert_eq!(imp.diagram_xml_bytes, 0);
+        assert!(imp.media_by_part.is_empty());
+        assert!(imp.diagram_data_by_part.is_empty());
     }
 
     #[test]

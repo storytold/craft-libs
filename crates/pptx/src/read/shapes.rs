@@ -548,7 +548,7 @@ fn vml_index(pkg: &crate::package::Package, vml: &str) -> std::collections::Hash
 /// here, and those are drawn from their data.
 pub(super) fn diagram_data(imp: &mut Imp, target: &str) -> Option<crate::MediaId> {
     let norm_target = craft_opc::normalize(target);
-    if let Some(&id) = imp.media_by_part.get(&norm_target) {
+    if let Some(&id) = imp.diagram_data_by_part.get(&norm_target) {
         return Some(id);
     }
     fn strip(e: &mut El, depth: usize) {
@@ -572,7 +572,7 @@ pub(super) fn diagram_data(imp: &mut Imp, target: &str) -> Option<crate::MediaId
         data: std::sync::Arc::new(xml.into_bytes()),
         link: None,
     });
-    imp.media_by_part.insert(norm_target, id);
+    imp.diagram_data_by_part.insert(norm_target, id);
     Some(id)
 }
 
