@@ -1,5 +1,6 @@
 //! Bringing a row into view: a requested reveal and the scroll that does it.
 
+use super::hooks::anchor_place;
 use super::measure::{Known, RowMeasure};
 use super::{ItemsHooks, Revealing, rows};
 use crate::contract::Collection;
@@ -102,9 +103,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 // read, as the anchor rule takes the reveal's own move off it. The body below the rows names no row:
                 // the anchor rule names the first row in view.
                 if let Some(at) = last {
-                    let read = layout.rect(at, ScrollPos { x: self.offset_x, y: self.offset_at_read });
+                    let read = layout.rect(at, ScrollPos { x: self.offset_x_at_read, y: self.offset_at_read });
                     let child = super::members::item_id(&ctx, id, &self.source.key(at));
-                    self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, read.min.y), edge: false });
+                    self.anchor = Some(lazy::Anchor { child, at: anchor_place(read, self.along_row), edge: false });
                 }
                 return measured;
             }

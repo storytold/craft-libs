@@ -27,14 +27,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// Step 9: starts a marquee on a primary press on empty space of a collection with `marquee` and a multiple
     /// selection, follows the drag, selects through `MarqueeSelect` over the items it sweeps and scrolls at the edges.
     /// It ends with the release, and a cancel restores the selection the press found.
-    pub(super) fn marquee_step(
-        &mut self,
-        comp: &C,
-        cx: &mut Cx<'_, C>,
-        layout: &C::ItemLayout,
-        (rect, offset, rtl): (Rect, ScrollPos, bool),
-        props: &CollectionProps,
-    ) {
+    pub(super) fn marquee_step(&mut self, comp: &C, cx: &mut Cx<'_, C>, layout: &C::ItemLayout, (rect, rtl): (Rect, bool), props: &CollectionProps) {
         let xf = self.xf;
         let layer = |point: Pos2| xf.map_or(point, |map| map.to_layer(point));
         match cx.core.press.phase {
@@ -56,8 +49,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 if let Some(mut marquee) = self.drags.marquee.take() {
                     marquee.live = true;
                     let at = Self::logical(layout, rect, rtl, layer(pos));
-                    self.edge_scroll(cx, layout, rect.height(), at.y);
-                    let now = ScrollPos { x: offset.x, y: self.offset };
+                    self.edge_scroll(cx, layout, rect.size(), at);
+                    let now = ScrollPos { x: self.offset_x, y: self.offset };
                     marquee.select.update(content_point(at, now));
                     self.sweep_marquee(layout, &mut marquee);
                     self.drags.marquee = Some(marquee);
