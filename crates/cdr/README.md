@@ -20,6 +20,7 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 | Groups (`LIST grp `) | groups |
 | Linked groups that hold objects (`LIST lnkg`: the steps of a contour, the strokes of a brush), with the matrix that places them | groups of those objects; the link to the contoured object or the brushed path is not read |
 | Blends from version 9 (a `LIST lnkg` of type 7 without objects, and the link table `lnkt` that names what it links) | with `read_with_blends`, chains that identify neighboring objects in the drawing and give the step count, the path the steps follow, and from version 23 the rotation, accelerations and color settings. Blends that share an object form one chain |
+| Live drop shadows from version 13 (a `LIST lnkg` of type 23 without objects) | with `read_with_effects`, the object that casts each shadow, the shadow's offset, opacity, feather, color and blend mode, and from version 23 the edge, turn and reach of one that falls away from its object |
 | Clipping containers and the groups of `LIST clpt` they clip | the container with the objects it clips |
 | Curves (point lists of moves, lines and cubic curves) and paths (object type 0x25, version 10 on) | paths |
 | Rectangles (one corner radius, four from version 9) | rectangles with each corner's radius |
@@ -34,6 +35,7 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 | The arrowheads that outlines name, from version 3 | arrowheads at the ends of the shape's open subpaths: each head's shape in outline widths, with the end of the line at the origin, and how far from its end the line stops. A head that several shapes use is read once. Shapes without an open subpath, bitmaps and text take none |
 | Uniform transparency (version 7 on) and its merge mode | the shape's opacity and blend mode |
 | Linear graded transparency of shapes in versions 13 to 15 | an opacity mask: a grayscale fountain fill and the points of its opaque and its clear end on the shape |
+| Transparency of shapes from version 13 that a grayscale bitmap grades, as that of a drop shadow turned into art | with `read_with_effects`, the picture, its place on the shape, and the opacity of its black and of its white (`Shape::opacity_picture`) |
 | Styles (`LIST stlt`, versions 7 to 15) that objects name | the fill and outline of an object that has none of its own |
 | Bitmaps from version 6 (object type 5 and the `bmp ` chunk it names): RGB, CMYK, grayscale, 1-bit, indexed and L\*a\*b\* pixels, and the transparency mask | images: the pixels from the top row down (1-bit pixels as stored, one bit each), the mask as alpha, the box the object places them in, its transform, and the object's fill and outline; on a 1-bit bitmap the outline's color shows the black pixels and the fill the white ones. From version 9 the outline a bitmap is cropped to is a path in the space of its pixels, and the pixels outside it are kept. A bitmap that several objects show is read once |
 | Artistic and paragraph text of versions 7 to 15 (`txsm`), with the fonts (`font`) and the font, size and alignment each paragraph's style gives | text from a point, or in a frame of its width and height; paragraphs with their alignment; runs of characters with their font name, size, weight, italic, fill and outline |
@@ -72,7 +74,8 @@ right-to-left text are not read.
 The midpoint of a fountain fill is given and not applied to its stops. Conical and square fountain
 fills, fills that sweep the hue, radial fills whose axes are not square to each other, and fountain
 fills on text and bitmaps are left out with the unsupported-fills warning. Graded transparency of
-other kinds and versions, and on text and bitmaps, is not applied, with the lenses warning. The
+other kinds and versions, and on text and bitmaps, is not applied, with the lenses warning, apart from
+what `read_with_effects` reads. The
 `.cdr` writer refuses a drawing with a fountain fill or a graded transparency, and the `.cmx` writer
 leaves them out and reports it.
 
@@ -105,11 +108,21 @@ versions 9 to 22, unknown flags, and spacing or turning along a path. A missing 
 a blend inside a linked group also gives this warning. A blend whose steps are read is excluded
 from the linked group count. Both writers take the drawing and write its objects.
 
+`read_with_effects` gives what `read_with_blends` does, the live drop shadows, and the pictures that
+grade the transparency of shapes. The other two functions count each shadow in
+`left_out.linked_groups` with the unsupported-objects warning, and return a shape whose transparency a
+picture grades opaque with the lenses warning. Use `DropShadow::caster` to find the object of a shadow
+in the drawing. A shadow is still left out, counted and with the warning when its kind, layout or
+opacity is not one the reader knows, when its object was left out, when the link table names another
+object than the one before it, and in a linked group with a matrix. How a shadow that falls away
+fades, and a merge mode without a blend mode, give the same warning. The feather is the number the file
+stores, whose unit the file does not name.
+
 Text before version 7, bitmaps before version 6 and in other color models,
-linked groups that hold no objects (drop shadows, extrusions), B-spline curves, fountain
+linked groups that hold no objects (extrusions, and drop shadows before version 13), B-spline curves, fountain
 fills before version 13, PostScript fills, pattern and texture fills before version 6, lenses,
-transparency other than uniform transparency of version 7 and later and the linear graded
-transparency of versions 13 to 15, merge modes without a
+transparency other than uniform transparency of version 7 and later, the linear graded
+transparency of versions 13 to 15 and the pictures above, merge modes without a
 VectorCraft blend mode, and groups that a bitmap or a text object would clip are not read; the
 drawing's `warnings` name each kind it held.
 Its `left_out` counts the text, bitmaps, linked groups without objects and objects of other types

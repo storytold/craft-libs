@@ -39,6 +39,7 @@ mod package;
 mod preview;
 mod records;
 mod riff;
+mod shadows;
 mod styles;
 #[cfg(any(test, feature = "synth"))]
 pub mod synth;
@@ -51,6 +52,7 @@ mod wl;
 mod write;
 mod zip;
 
+use build::Extent;
 pub use cmx_write::{MAX_CURVE_POINTS, Written};
 pub use limits::Limits;
 pub use model::{Blended, Drawing, Warning};
@@ -107,7 +109,7 @@ impl std::error::Error for Error {}
 
 /// Read a drawing within `limits`.
 pub fn read(bytes: &[u8], limits: Limits) -> Result<Drawing, Error> {
-    read_drawing(bytes, limits, false).map(|read| read.drawing)
+    read_drawing(bytes, limits, Extent::Drawing).map(|read| read.drawing)
 }
 
 /// Read a drawing and its blend chains within `limits`. Each chain identifies objects in the
@@ -115,23 +117,33 @@ pub fn read(bytes: &[u8], limits: Limits) -> Result<Drawing, Error> {
 /// objects in their usual lists. Blends that are read are excluded from
 /// [`model::LeftOut::linked_groups`]. Versions 1 and 2 return an empty list of blends.
 pub fn read_with_blends(bytes: &[u8], limits: Limits) -> Result<Blended, Error> {
-    read_drawing(bytes, limits, true)
+    read_drawing(bytes, limits, Extent::Blends)
 }
 
-fn read_drawing(bytes: &[u8], limits: Limits, read_blends: bool) -> Result<Blended, Error> {
+/// Read a drawing, its blend chains and its live drop shadows within `limits`. A shape whose
+/// transparency a picture grades, as the picture of a drop shadow has, gives it as
+/// [`model::Shape::opacity_picture`]. [`read`] and [`read_with_blends`] count the shadows in
+/// [`model::LeftOut::linked_groups`] and return such a shape opaque, both with a warning. An app that
+/// calls this function shows the shadows and the pictures itself, or reports them. Versions 1 and 2
+/// return no blends and no shadows.
+pub fn read_with_effects(bytes: &[u8], limits: Limits) -> Result<Blended, Error> {
+    read_drawing(bytes, limits, Extent::Effects)
+}
+
+fn read_drawing(bytes: &[u8], limits: Limits, extent: Extent) -> Result<Blended, Error> {
     if bytes.len() > limits.input {
         return Err(Error::Limit("input size"));
     }
     let mut budget = limits::Budget::new(limits);
     // Versions 1 and 2 are not RIFF files (R40).
     if wl::is_wl(bytes) {
-        return wl::drawing(bytes, &mut budget).map(|drawing| Blended { drawing, blends: Vec::new() });
+        return wl::drawing(bytes, &mut budget).map(|drawing| Blended { drawing, blends: Vec::new(), shadows: Vec::new() });
     }
     let mut warnings = Vec::new();
     // Versions 14 on save a ZIP package around the RIFF stream (R24, R25, R26).
     let (stream, streams) = if zip::is_zip(bytes) { package::open(bytes, &mut budget)? } else { (std::borrow::Cow::Borrowed(bytes), None) };
     let ix = riff::Index::build(&stream, streams, &mut budget, &mut warnings)?;
-    let mut read = build::drawing(&ix, &mut budget, &mut warnings, read_blends)?;
+    let mut read = build::drawing(&ix, &mut budget, &mut warnings, extent)?;
     ix.stream_warnings(&mut read.drawing.warnings);
     Ok(read)
 }
