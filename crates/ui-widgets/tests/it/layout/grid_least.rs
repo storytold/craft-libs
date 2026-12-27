@@ -107,6 +107,73 @@ fn a_grid_whose_columns_do_not_fit_at_their_least_stacks_them() {
     assert!(first.right() <= room + SNAP && second.right() <= room + SNAP, "no cell runs past the room");
 }
 
+/// Two fill columns with a declared least stand beside each other where both leasts and the gap fit the room, and stack
+/// where they do not, though the fields in them would take less. Regression: the grid measured the fields alone, kept
+/// both columns at their declared least and ran the second field past the room.
+#[trial]
+fn fill_columns_whose_declared_leasts_do_not_fit_stack() {
+    const LEAST: f32 = 170.0;
+    const PAIR: &[ColumnWidth] = &[ColumnWidth::fill_at_least(1.0, LEAST), ColumnWidth::fill_at_least(1.0, LEAST)];
+    let fields = |room: f32, fill: bool| {
+        let seen = Cell::new((Rect::NOTHING, Rect::NOTHING));
+        let _ = in_room(room, |ui| {
+            let grid = Grid::new(PAIR);
+            let grid = if fill { grid.fill_width() } else { grid };
+            grid.show(ui, |ui, _| {
+                let number = NumberField::new("Size", Bind::given(Some(10.0))).sizing(Sizing::FillWidth).show(ui).response.rect;
+                let text = TextField::new("Name", Bind::given(String::new())).sizing(Sizing::FillWidth).show(ui).response.rect;
+                seen.set((number, text));
+            });
+        });
+        seen.get()
+    };
+    for fill in [false, true] {
+        // The two leasts alone fill this room but for a point, less than the gap between the columns.
+        let room = 2.0 * LEAST + 1.0;
+        let (number, text) = fields(room, fill);
+        assert!(text.top() >= number.bottom() - SNAP, "fill {fill}: the text field goes under the number field: {number:?} {text:?}");
+        assert!(number.right() <= room + SNAP && text.right() <= room + SNAP, "fill {fill}: no field runs past the room: {number:?} {text:?}");
+        let room = 2.5 * LEAST;
+        let (number, text) = fields(room, fill);
+        assert!(text.top() < number.bottom() && text.left() >= number.right() - SNAP, "fill {fill}: the fields share a line: {number:?} {text:?}");
+        assert!(text.right() <= room + SNAP, "fill {fill}: both fit the wider room: {text:?}");
+    }
+}
+
+/// A content-sized grid reserves its last column's declared width, a least or a fixed width, past a content column that
+/// a later row widened, in both directions. Regression: it reserved what the last column's cell took, so that column
+/// ran past the grid.
+#[trial]
+fn a_content_sized_grid_is_as_wide_as_its_last_columns_declared_width() {
+    const WIDTH: f32 = 170.0;
+    const LEAST: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill_at_least(1.0, WIDTH)];
+    const FIXED: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::Fixed(WIDTH)];
+    for columns in [LEAST, FIXED] {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let seen = Cell::new((Rect::NOTHING, Rect::NOTHING));
+            let _ = in_room(800.0, |ui| {
+                with_env(
+                    ui,
+                    |o| o.direction = Some(direction),
+                    |ui| {
+                        let mut field = Rect::NOTHING;
+                        let grid = Grid::new(columns).show(ui, |ui, _| {
+                            Text::new("X").show(ui);
+                            field = NumberField::new("X", Bind::given(Some(10.0))).sizing(Sizing::FillWidth).show(ui).response.rect;
+                            Text::new(WORD).show(ui);
+                        });
+                        seen.set((field, grid.output.rect));
+                    },
+                );
+            });
+            let (field, grid) = seen.get();
+            assert!(field.width() >= WIDTH - SNAP, "{columns:?}, {direction:?}: the field fills its column: {field:?}");
+            let inside = field.left() >= grid.left() - SNAP && field.right() <= grid.right() + SNAP;
+            assert!(inside, "{columns:?}, {direction:?}: the column ends inside the grid: {field:?} {grid:?}");
+        }
+    }
+}
+
 #[trial]
 fn a_picture_takes_the_width_it_is_given() {
     let width = |room: f32| {
