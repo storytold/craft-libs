@@ -940,13 +940,12 @@ impl<'a> ImageXObject<'a> {
         Some((self.color_space.as_ref()?, self.default_space?))
     }
 
-    /// PdfCraft patch (review on #3884): whether `resolve_alpha` takes this image's alpha from
-    /// a colour-key `/Mask` array: no `/SMaskInData 1` and no `/SMask` stream before it.
+    /// PdfCraft patch (review on #3884): whether `resolve_alpha` may take this image's alpha from
+    /// a colour-key `/Mask` array: no `/SMask` stream before it. With `/SMaskInData` it does when
+    /// the data has no opacity, which isn't known before the decode.
     fn has_colour_key_mask(&self) -> bool {
         let dict = self.stream.dict();
-        dict.get::<u8>(SMASK_IN_DATA) != Some(1)
-            && dict.get::<Stream<'_>>(SMASK).is_none()
-            && dict.get::<SmallVec<[u16; 4]>>(MASK).is_some()
+        dict.get::<Stream<'_>>(SMASK).is_none() && dict.get::<SmallVec<[u16; 4]>>(MASK).is_some()
     }
 
     fn has_mask(&self) -> bool {
@@ -1315,6 +1314,10 @@ fn decode_raster(
     };
     let obj = &obj.reporting_to(&sink);
 
+    // JPX opacity patch (pdfcraft #7292): the opacity in the data replaces an `/SMask`, so the
+    // `/Matte` of that one isn't removed from the image.
+    let opacity_in_data = uses_opacity_in_data(obj, &ctx.decoded);
+
     // Matte patch (pdfcraft #7291): a `/Matte` is removed from the image's own components, before they
     // are converted, when the conversion isn't the identity: "If a colour conversion is
     // required, inversion of the preblending shall precede the colour conversion" (ISO
@@ -1322,7 +1325,8 @@ fn decode_raster(
     // with it, so removing it from the converted RGB changed the colours (pdfcraft#7251).
     // DeviceGray and DeviceRGB convert to themselves, and an Indexed image's samples are not
     // colours, so those keep the removal from the RGB below.
-    let matte_in_source = !ctx.color_space.is_device_gray()
+    let matte_in_source = !opacity_in_data
+        && !ctx.color_space.is_device_gray()
         && !ctx.color_space.is_device_rgb()
         && !ctx.color_space.is_indexed()
         && matte_of(obj, &ctx.color_space).is_some();
@@ -1536,6 +1540,7 @@ fn decode_raster(
     let alpha = if let Some(alpha) = matte_alpha {
         Some(alpha)
     } else if !matte_in_source
+        && !opacity_in_data
         && let Some((alpha, matte)) = resolve_matte(obj, &ctx.color_space, target_dimension)
         && alpha.width == ctx.width
         && alpha.height == height
@@ -1643,12 +1648,14 @@ pub(crate) fn decode_inks(
     let identity = !cs.is_indexed()
         && space.len() == n
         && !matches!(space, InkSpace::Cmyk { converted: true });
+    // JPX opacity patch (pdfcraft #7292): as in `decode_raster`.
+    let opacity_in_data = uses_opacity_in_data(obj, &ctx.decoded);
     let matte = obj
         .stream
         .dict()
         .get::<Stream<'_>>(SMASK)
         .and_then(|s| s.dict().get::<ColorComponents>(MATTE))
-        .filter(|m| m.len() == n && !cs.is_indexed());
+        .filter(|m| m.len() == n && !cs.is_indexed() && !opacity_in_data);
 
     let mut alpha_height = height;
     let alpha = resolve_alpha(
@@ -1777,6 +1784,14 @@ fn decode_mask_bytes(
     Some(data)
 }
 
+/// JPX opacity patch (pdfcraft #7292): whether the opacity in an image's JPEG 2000 data is its soft
+/// mask: `/SMaskInData` is 1 or 2 (ISO 32000-2 Table 87) and the data has opacity. The filter
+/// recovers the colors that 2 says were multiplied by it. Without opacity in the data the image's
+/// `/SMask` or `/Mask` applies.
+fn uses_opacity_in_data(obj: &ImageXObject<'_>, decoded: &FilterResult<'_>) -> bool {
+    matches!(obj.stream.dict().get::<u8>(SMASK_IN_DATA), Some(1 | 2)) && decoded.image_data.as_ref().is_some_and(|image| image.alpha.is_some())
+}
+
 /// Craft patch: `rgb_moved` says that `image_data` holds the image's own 8-bit `DeviceRGB`
 /// samples, moved out of `decoded` (see `decode_raster`).
 #[allow(clippy::too_many_arguments)]
@@ -1794,7 +1809,7 @@ fn resolve_alpha(
 ) -> Option<Option<LumaData>> {
     let dict = obj.stream.dict();
 
-    let alpha = if let Some(1) = dict.get::<u8>(SMASK_IN_DATA) {
+    let alpha = if uses_opacity_in_data(obj, decoded) {
         let smask_data = decoded.image_data.as_mut().and_then(|i| i.alpha.take());
 
         if let Some(mut data) = smask_data {

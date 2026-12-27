@@ -1,6 +1,6 @@
 use crate::bit_reader::{BitWriter, bit_mask};
 use crate::byte_reader::Reader;
-use crate::filter::FilterResult;
+use crate::filter::{FilterResult, JpxOpacity};
 use crate::object::stream::{ImageColorSpace, ImageData, ImageDecodeParams};
 use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;
@@ -43,12 +43,23 @@ std::thread_local! {
 /// components have more samples than `limit`, and one whose tiles, precincts, code blocks and layers
 /// take far more memory than its samples ([`Bookkeeping`]), and one that ends so close to the end of
 /// the reference grid that its precincts pass it ([`precincts_end_on_grid`]).
-pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_pixels: u64) -> Option<FilterResult<'static>> {
-    decode_within(data, params, limit, max_pixels, isize::MAX as u64)
+///
+/// JPX opacity patch (pdfcraft #7292): `opacity` controls extraction of alpha for palette indices
+/// and division of color samples by their alpha. Images without palette indices still return
+/// their alpha for every setting.
+pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_pixels: u64, opacity: JpxOpacity) -> Option<FilterResult<'static>> {
+    decode_within(data, params, limit, max_pixels, opacity, isize::MAX as u64)
 }
 
 /// [`decode`], where `max_allocation` is the most bytes the decoder's coefficient buffer may take.
-fn decode_within(data: &[u8], params: &ImageDecodeParams, limit: usize, max_pixels: u64, max_allocation: u64) -> Option<FilterResult<'static>> {
+fn decode_within(
+    data: &[u8],
+    params: &ImageDecodeParams,
+    limit: usize,
+    max_pixels: u64,
+    opacity: JpxOpacity,
+    max_allocation: u64,
+) -> Option<FilterResult<'static>> {
     use crate::object::stream::ImageColorSpace;
 
     // Craft patch: with a /ColorSpace, only the codestream of a file with a palette is decoded.
@@ -96,6 +107,10 @@ fn decode_within(data: &[u8], params: &ImageDecodeParams, limit: usize, max_pixe
     // Craft patch: read before the decoder parses the header, because it copies the coding and
     // quantization parameters for each component as it does.
     let bookkeeping = Bookkeeping::read(data)?;
+    // The raw codestream has no channel definitions.
+    let premultiplied = if unmapped { Vec::new() } else { premultiplied_opacity_types(data) };
+    let retyped = if premultiplied.is_empty() { None } else { Some(with_opacity_at(data, premultiplied)?) };
+    let data = retyped.as_deref().unwrap_or(data);
     let repaired;
     let (source, full) = match hayro_jpeg2000::Image::new(data, &full_resolution) {
         Ok(image) => (data, image),
@@ -141,10 +156,10 @@ fn decode_within(data: &[u8], params: &ImageDecodeParams, limit: usize, max_pixe
         return None;
     }
     // Craft patch: a /ColorSpace of one component takes the palette indices alone, without the
-    // other components, such as opacity.
-    let index = index_boxes
-        .filter(|_| params.num_components == Some(1))
-        .map(|boxes| boxes.index_component(components));
+    // other components. The opacity is split off when requested (JPX opacity patch, pdfcraft #7292).
+    let index_boxes = index_boxes.filter(|_| params.num_components == Some(1));
+    let index = index_boxes.as_ref().map(|boxes| boxes.index_component(components));
+    let index_opacity = index_boxes.filter(|_| opacity != JpxOpacity::Ignore).and_then(|boxes| boxes.index_opacity(source, components));
     // A `/BitsPerComponent` the dictionary gives (JPXDecode ignores it) can't apply to
     // resolved colors either.
     let bpc = if mapped.is_some() {
@@ -152,7 +167,10 @@ fn decode_within(data: &[u8], params: &ImageDecodeParams, limit: usize, max_pixe
     } else if let Some(index) = index {
         params.bpc.or_else(|| component_depth(source, index))?
     } else {
-        params.bpc.unwrap_or_else(|| image.original_bit_depth())
+        // JPX opacity patch (pdfcraft #7292): the depth of the first color, which the opacity may
+        // come before.
+        let color_depth = || component_depth(source, channel_boxes.first_color()?);
+        params.bpc.or_else(color_depth).unwrap_or_else(|| image.original_bit_depth())
     };
     let mut cs = match image.color_space() {
         ColorSpace::Gray => ImageColorSpace::Gray,
@@ -184,19 +202,23 @@ fn decode_within(data: &[u8], params: &ImageDecodeParams, limit: usize, max_pixe
     } else {
         image.has_alpha()
     };
+    let defines_opacity = channel_boxes.definitions.is_some() && has_alpha;
     // Craft patch: the decoder writes `written` channels per pixel. The count determines the
     // output color space if the header's color space is unknown for a palette or does not fit.
     if index.is_some() {
-        (cs, has_alpha) = (ImageColorSpace::Gray, false);
-    } else if unmapped {
+        (cs, has_alpha) = (ImageColorSpace::Gray, index_opacity.is_some());
+    } else if let Some(count) = params.num_components.filter(|count| unmapped || (!defines_opacity && usize::from(*count) == written)) {
         // The caller keeps the dictionary's /ColorSpace. Every component must be a color
         // component because the codestream alone does not identify an opacity component.
-        let count = params.num_components?;
-        if usize::from(count) != components {
+        // JPX opacity patch (pdfcraft #7292): the same for a file without a palette that has a
+        // component for each of the /ColorSpace and defines no opacity. The decoder takes the
+        // fourth component of a raw CMYK codestream for opacity.
+        if usize::from(count) != written {
             return None;
         }
         has_alpha = false;
         cs = match count {
+            1 => ImageColorSpace::Gray,
             3 => ImageColorSpace::Rgb,
             4 => ImageColorSpace::Cmyk,
             _ => ImageColorSpace::Unknown(count),
@@ -232,9 +254,10 @@ fn decode_within(data: &[u8], params: &ImageDecodeParams, limit: usize, max_pixe
     if (width as usize).checked_mul(height as usize)?.checked_mul(planes)? > output_limit {
         return None;
     }
-    if bpc != 8 {
+    if bpc != 8 || index_opacity.is_some() {
         // PdfCraft patch: the rescaled buffer can be larger than the 8-bit bitmap (up to 32 bits
         // per component), so bound it, with alpha, by the same output limit, before decoding.
+        // JPX opacity patch (pdfcraft #7292): so can the palette indices with their opacity.
         if repacked_len(width, height, cs.num_components(), bpc, has_alpha)? > output_limit {
             return None;
         }
@@ -252,6 +275,8 @@ fn decode_within(data: &[u8], params: &ImageDecodeParams, limit: usize, max_pixe
     bitmap.resize(len, 0);
     let mut context = hayro_jpeg2000::DecoderContext::default();
     image.decode_into(&mut bitmap, &mut context).ok()?;
+    let index_alpha =
+        index_opacity.map(|(component, levels)| bitmap.chunks_exact(written).map(|pixel| levels[usize::from(pixel[component])]).collect::<Vec<_>>());
     if let Some(index) = index.filter(|_| written > 1) {
         let pixels = bitmap.len() / written;
         for pixel in 0..pixels {
@@ -261,8 +286,8 @@ fn decode_within(data: &[u8], params: &ImageDecodeParams, limit: usize, max_pixe
         bitmap.shrink_to_fit();
     }
 
-    let (mut data, alpha) = if !has_alpha {
-        (bitmap, None)
+    let (mut data, alpha) = if index.is_some() || !has_alpha {
+        (bitmap, index_alpha)
     } else {
         // Extract the alpha channel.
         let total_channels = usize::from(cs.num_components()) + 1;
@@ -279,6 +304,16 @@ fn decode_within(data: &[u8], params: &ImageDecodeParams, limit: usize, max_pixe
 
         (color_channels, Some(alpha_channel))
     };
+
+    // JPX opacity patch (pdfcraft #7292): undone on the samples themselves, before the `/Decode`
+    // array, the transfer function and the color conversion, which are not linear. The decoder has
+    // converted sYCC and CIELab to RGB before this. For sYCC that is linear, so dividing the RGB
+    // recovers colors multiplied before their conversion to sYCC; for CIELab it is approximate.
+    // Only samples in a PDF Indexed color space stay as they are. A non-Indexed one-component
+    // color space uses the raw samples as colors even when the JP2 file has a palette.
+    if let Some(alpha) = alpha.as_deref().filter(|_| opacity == JpxOpacity::Premultiplied && !params.is_indexed) {
+        unpremultiply(&mut data, alpha, cs.num_components());
+    }
 
     // The decoded image is always 8-bit, so if necessary we have to rescale
     // ourselves. Craft patch: the alpha channel keeps its 8-bit samples (see `ImageData::alpha`).
@@ -324,6 +359,8 @@ struct ChannelBoxes<'a> {
     /// The descriptor of each column of the palette (`pclr`, ISO 15444-1 I.5.3.4): the bit depth
     /// less one. When a palette box can't be read the decoder keeps an earlier one.
     palette: Option<&'a [u8]>,
+    /// The whole contents of the box that `palette` is from.
+    palette_box: Option<&'a [u8]>,
     /// The entries of the component mapping box (`cmap`, I.5.3.5), of four bytes each.
     mapping: Option<&'a [u8]>,
     /// The association sort key and opacity flag for each channel, in channel-number order, from
@@ -336,8 +373,10 @@ impl<'a> ChannelBoxes<'a> {
         let Some(header) = contents(data, *b"jp2h").last() else {
             return Self::default();
         };
+        let palette_box = contents(header, *b"pclr").filter(|palette| Self::palette_columns(palette).is_some()).last();
         Self {
-            palette: contents(header, *b"pclr").filter_map(Self::palette_columns).last(),
+            palette: palette_box.and_then(Self::palette_columns),
+            palette_box,
             mapping: contents(header, *b"cmap").last(),
             definitions: contents(header, *b"cdef").filter_map(Self::defined_channels).last(),
         }
@@ -356,25 +395,34 @@ impl<'a> ChannelBoxes<'a> {
     }
 
     /// The channel sort keys and opacity flags. The decoder requires consecutive channel numbers
-    /// starting at zero, color or opacity channel types, and a specified association.
+    /// starting at zero, color or opacity channel types, and a specified association. JPX opacity
+    /// patch (pdfcraft #7292): it is given premultiplied opacity as opacity
+    /// ([`premultiplied_opacity_types`]).
     fn defined_channels(definitions: &[u8]) -> Option<Vec<(u16, bool)>> {
         let count = usize::from(read_u16(definitions, 0)?);
         let entries = definitions.get(2..)?.get(..count.checked_mul(6)?)?;
         if count == 0 {
             return None;
         }
+        let last_kind = if premultiplied_opacity_type(definitions).is_some() { 2 } else { 1 };
         let mut channels = alloc::vec![None; count];
         for entry in entries.chunks_exact(6) {
             let (channel, kind, association) = (read_u16(entry, 0)?, read_u16(entry, 2)?, read_u16(entry, 4)?);
-            if kind > 1 || association == u16::MAX {
+            if kind > last_kind || association == u16::MAX {
                 return None;
             }
             let key = if association == 0 { u16::MAX } else { association };
-            if channels.get_mut(usize::from(channel))?.replace((key, kind == 1)).is_some() {
+            if channels.get_mut(usize::from(channel))?.replace((key, kind != 0)).is_some() {
                 return None;
             }
         }
         channels.into_iter().collect()
+    }
+
+    /// The number of the channel that gives the first color, when the file defines its channels.
+    fn first_color(&self) -> Option<usize> {
+        let colors = self.definitions.as_ref()?.iter().enumerate().filter(|(_, (_, is_opacity))| !is_opacity);
+        colors.min_by_key(|(_, (key, _))| *key).map(|(channel, _)| channel)
     }
 
     /// The number of channels that the palette gives, one for each entry of the component mapping
@@ -404,15 +452,135 @@ impl<'a> ChannelBoxes<'a> {
         self.definitions.as_ref().map_or(channels, |definitions| channels.min(definitions.len()))
     }
 
-    /// Which of `components` components holds the palette indices: the one that the first entry of
-    /// the component mapping box with a palette column names, or the first component.
+    /// Which of `components` components holds the palette indices: the one named by the first
+    /// palette mapping for a channel that is not marked as opacity, or the first component.
     fn index_component(&self, components: usize) -> usize {
+        let definitions = self.definitions.as_deref().unwrap_or_default();
         self.mapping
-            .and_then(|mapping| mapping.chunks_exact(4).find(|entry| entry[2] == 1))
+            .and_then(|mapping| {
+                mapping.chunks_exact(4).enumerate().find_map(|(channel, entry)| {
+                    let is_opacity = definitions.get(channel).is_some_and(|&(_, is_opacity)| is_opacity);
+                    (entry[2] == 1 && !is_opacity).then_some(entry)
+                })
+            })
             .and_then(|entry| read_u16(entry, 0))
             .map(usize::from)
             .filter(|&component| component < components)
             .unwrap_or(0)
+    }
+
+    /// The component of codestream `data` that gives the opacity of a file whose palette is not
+    /// applied, with the opacity for each value of its samples as the decoder writes them, in 8
+    /// bits. `None` unless the file has one opacity channel, from one of the `components`
+    /// components: as it is, or through a palette column of 32 bits or less from indices of 8 bits
+    /// or less.
+    fn index_opacity(&self, data: &[u8], components: usize) -> Option<(usize, [u8; 256])> {
+        let mut opacity = self.definitions.as_ref()?.iter().enumerate().filter(|(_, (_, is_opacity))| *is_opacity);
+        let (channel, _) = opacity.next()?;
+        if opacity.next().is_some() {
+            return None;
+        }
+        let (component, column) = match self.mapping {
+            Some(mapping) => {
+                let entry = mapping.get(channel * 4..channel * 4 + 4)?;
+                let column = match entry[2] {
+                    0 => None,
+                    1 => Some(usize::from(entry[3])),
+                    _ => return None,
+                };
+                (usize::from(read_u16(entry, 0)?), column)
+            }
+            None => (0, Some(channel)),
+        };
+        if component >= components {
+            return None;
+        }
+        let mut levels = [0; 256];
+        let Some(column) = column else {
+            for (sample, level) in (0..=u8::MAX).zip(&mut levels) {
+                *level = sample;
+            }
+            return Some((component, levels));
+        };
+        let palette = self.palette_levels(column)?;
+        let depth = component_depth(data, component).filter(|depth| *depth <= 8)?;
+        let last_index = (1_usize << depth) - 1;
+        for (sample, level) in levels.iter_mut().enumerate() {
+            // An index past the palette takes the last row, as in an Indexed color space.
+            *level = *palette.get((sample * last_index + 127) / 255).or(palette.last())?;
+        }
+        Some((component, levels))
+    }
+
+    /// The values of palette column `column`, one for each row, scaled to 8 bits.
+    fn palette_levels(&self, column: usize) -> Option<Vec<u8>> {
+        let (contents, columns) = (self.palette_box?, self.palette?);
+        let width = |descriptor: &u8| usize::from(descriptor / 8) + 1;
+        let bits = u32::from(*columns.get(column)?) + 1;
+        if bits > 32 {
+            return None;
+        }
+        let max = (1_u64 << bits) - 1;
+        let start = columns[..column].iter().map(width).sum::<usize>();
+        let end = start + width(&columns[column]);
+        let rows = contents.get(3 + columns.len()..)?.chunks_exact(columns.iter().map(width).sum());
+        let level = |row: &[u8]| {
+            let value = row[start..end].iter().fold(0_u64, |value, byte| (value << 8) | u64::from(*byte));
+            ((value.min(max) * 255 + max / 2) / max) as u8
+        };
+        Some(rows.take(usize::from(read_u16(contents, 0)?)).map(level).collect())
+    }
+}
+
+/// JPX opacity patch (pdfcraft #7292): where the channel definition boxes of JP2 file `data`
+/// (`cdef`, in the last `jp2h` header box, as in the decoder) name premultiplied opacity (type 2,
+/// ISO 15444-1 I.5.3.6). The decoder ignores such a box and takes the channels in the order they
+/// are stored in, so it is given the file with type 1, opacity ([`with_opacity_at`]). A box with
+/// several opacity channels, or with one that is not for the whole image, is left out.
+fn premultiplied_opacity_types(data: &[u8]) -> Vec<usize> {
+    let Some((_, start, end)) = boxes(data).filter(|&(kind, _, _)| kind == *b"jp2h").last() else {
+        return Vec::new();
+    };
+    let header = data.get(start..end).unwrap_or_default();
+    boxes(header)
+        .filter(|&(kind, _, _)| kind == *b"cdef")
+        .filter_map(|(_, body, body_end)| Some(start + body + premultiplied_opacity_type(header.get(body..body_end)?)?))
+        .collect()
+}
+
+/// A copy of `data` with the channel types at `types` changed to opacity. `None` when there is no
+/// memory for it.
+fn with_opacity_at(data: &[u8], types: Vec<usize>) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(data.len()).ok()?;
+    out.extend_from_slice(data);
+    for at in types {
+        out.get_mut(at..at + 2)?.copy_from_slice(&1_u16.to_be_bytes());
+    }
+    Some(out)
+}
+
+/// Where the channel type of the premultiplied opacity is in the contents of a `cdef` box, when it
+/// is the only opacity channel and is for the whole image (association 0).
+fn premultiplied_opacity_type(definitions: &[u8]) -> Option<usize> {
+    let count = usize::from(read_u16(definitions, 0)?);
+    let entries = definitions.get(2..)?.get(..count.checked_mul(6)?)?;
+    let mut opacity = entries.chunks_exact(6).enumerate().filter(|(_, entry)| entry[2..4] != [0, 0]);
+    let (index, entry) = opacity.next()?;
+    (opacity.next().is_none() && entry[2..] == [0, 2, 0, 0]).then_some(2 + index * 6 + 2)
+}
+
+/// JPX opacity patch (pdfcraft #7292): divides 8-bit color samples by the opacity that they were
+/// multiplied by (ISO 15444-1 I.5.3.6). A pixel of zero opacity stays as it is: it isn't drawn.
+fn unpremultiply(data: &mut [u8], alpha: &[u8], num_components: u8) {
+    for (pixel, &alpha) in data.chunks_exact_mut(usize::from(num_components).max(1)).zip(alpha) {
+        let alpha = u16::from(alpha);
+        if alpha == 0 {
+            continue;
+        }
+        for sample in pixel {
+            *sample = ((u16::from(*sample) * 255 + alpha / 2) / alpha).min(255) as u8;
+        }
     }
 }
 
@@ -1022,12 +1190,18 @@ fn scale(
 #[cfg(test)]
 mod tests {
     use super::{
-        Bookkeeping, ChannelBoxes, MIN_LIMIT, codestream, coefficients_fit, decode, decode_within, image_area_offset, repacked_len, scale,
+        Bookkeeping, ChannelBoxes, MIN_LIMIT, codestream, coefficients_fit, decode_within, image_area_offset, repacked_len, scale,
         without_refused_enumerated_colour,
     };
     use crate::bit_reader::{BitReader, bit_mask};
+    use crate::filter::{FilterResult, JpxOpacity};
     use crate::object::stream::{ImageColorSpace, ImageDecodeParams};
     use alloc::vec::Vec;
+
+    /// Decodes an image using its opacity as a soft mask (`/SMaskInData 1`).
+    fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_pixels: u64) -> Option<FilterResult<'static>> {
+        super::decode(data, params, limit, max_pixels, JpxOpacity::Use)
+    }
 
     #[test]
     fn jpx_scale_accepts_32_bit_samples() {
@@ -1328,7 +1502,7 @@ mod tests {
         let four_tiles = codestream_with([8, 8, 0, 0, 4, 4, 0, 0], &rgb, 4);
         let decoded = |image: &[u8], target_dimension, max_allocation| {
             let params = ImageDecodeParams { target_dimension, ..ImageDecodeParams::default() };
-            decode_within(image, &params, usize::MAX, 1 << 28, max_allocation).map(|r| r.data.into_owned())
+            decode_within(image, &params, usize::MAX, 1 << 28, JpxOpacity::Ignore, max_allocation).map(|r| r.data.into_owned())
         };
         assert_eq!(decoded(&one_tile, None, 768), Some(alloc::vec![128; 192]));
         assert_eq!(decoded(&one_tile, None, 767), None);
@@ -1702,8 +1876,11 @@ mod tests {
         assert_eq!(read(&[0, 2, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1]), expected);
         assert_eq!(read(&changed(9, 0)), None);
         assert_eq!(read(&changed(9, 2)), None);
-        // Premultiplied opacity and an unspecified association.
-        assert_eq!(read(&changed(11, 2)), None);
+        // Premultiplied opacity is read as opacity, but not beside another one. Then an unknown
+        // type and an unspecified association.
+        assert_eq!(read(&changed(11, 2)), expected);
+        assert_eq!(read(&definitions(&[[0, 1], [1, 0], [2, 0]])), None);
+        assert_eq!(read(&changed(11, 3)), None);
         assert_eq!(read(&[0, 1, 0, 0, 0, 0, 0xff, 0xff]), None);
         assert_eq!(read(&good[..good.len() - 1]), None);
         assert_eq!(read(&[0, 0]), None);
@@ -1774,26 +1951,206 @@ mod tests {
             let params = ImageDecodeParams { is_indexed: true, num_components: Some(1), ..ImageDecodeParams::default() };
             let result = decode(&channels_jp2(depths, SRGB, header_boxes), &params, usize::MAX, 1 << 28)?;
             let image = result.image_data?;
-            assert!(matches!(image.color_space, Some(ImageColorSpace::Gray)) && image.alpha.is_none());
-            Some((image.bits_per_component, result.data.into_owned()))
+            assert!(matches!(image.color_space, Some(ImageColorSpace::Gray)));
+            assert!(image.alpha.as_ref().is_none_or(|alpha| alpha.len() == 16));
+            Some((image.bits_per_component, result.data.into_owned(), image.alpha.map(|alpha| alpha[0])))
         };
-        let eight_bit = Some((8, alloc::vec![128; 16]));
+        let eight_bit = |opacity| Some((8, alloc::vec![128; 16], opacity));
         // Four samples of 16 in 5 bits each, in three bytes for each row.
-        let five_bit = Some((5, [0b1000_0100, 0b0010_0001, 0b0000_0000].repeat(4)));
+        let five_bit = |opacity| Some((5, [0b1000_0100, 0b0010_0001, 0b0000_0000].repeat(4), opacity));
 
-        assert_eq!(indices(&[8, 8], &[(b"pclr", &palette)]), eight_bit);
+        assert_eq!(indices(&[8, 8], &[(b"pclr", &palette)]), eight_bit(None));
         assert_eq!(indices(&[8; 5], &[(b"pclr", &palette)]), None);
         let index_first = mapping(0, 1);
         let index_last = mapping(1, 0);
         for definition_box in [None, Some((b"cdef", &blue_first[..]))] {
             let boxes = |mapping| [Some((b"pclr", &palette[..])), Some((b"cmap", mapping)), definition_box].into_iter().flatten().collect::<Vec<_>>();
-            assert_eq!(indices(&[8, 5], &boxes(&index_first[..])), eight_bit);
-            assert_eq!(indices(&[5, 8], &boxes(&index_first[..])), five_bit);
-            assert_eq!(indices(&[5, 8], &boxes(&index_last[..])), eight_bit);
-            assert_eq!(indices(&[8, 5], &boxes(&index_last[..])), five_bit);
+            // The other component is the opacity, in 8 bits: 16 of 31 is 132 of 255.
+            let opacity = |value| definition_box.map(|_| value);
+            assert_eq!(indices(&[8, 5], &boxes(&index_first[..])), eight_bit(opacity(132)));
+            assert_eq!(indices(&[5, 8], &boxes(&index_first[..])), five_bit(opacity(128)));
+            assert_eq!(indices(&[5, 8], &boxes(&index_last[..])), eight_bit(opacity(132)));
+            assert_eq!(indices(&[8, 5], &boxes(&index_last[..])), five_bit(opacity(128)));
         }
         // An entry for a component that isn't there.
-        assert_eq!(indices(&[8, 5], &[(b"pclr", &palette), (b"cmap", &mapping(2, 1))]), eight_bit);
+        assert_eq!(indices(&[8, 5], &[(b"pclr", &palette), (b"cmap", &mapping(2, 1))]), eight_bit(None));
+        assert_eq!(indices(&[8, 5], &[(b"pclr", &palette), (b"cmap", &mapping(0, 2)), (b"cdef", &blue_first)]), eight_bit(None));
+    }
+
+    #[test]
+    fn a_palette_mapped_opacity_channel_is_skipped_when_selecting_color_indices() {
+        let palette = palette_of(&[64, 200]);
+        let channels = definitions(&[[1, 0], [0, 1]]);
+        let params = ImageDecodeParams { is_indexed: true, num_components: Some(1), ..ImageDecodeParams::default() };
+
+        // The first mapping is opacity from the 5-bit component. The color indices are 8-bit.
+        let mapping = [0, 0, 1, 0, 0, 1, 1, 1];
+        let file = channels_jp2(&[5, 8], GRAY, &[(b"pclr", &palette), (b"cmap", &mapping), (b"cdef", &channels)]);
+        let result = decode(&file, &params, usize::MAX, 1 << 28).unwrap();
+        let image = result.image_data.unwrap();
+        assert_eq!(image.bits_per_component, 8);
+        assert_eq!(result.data.as_ref(), &[128; 16]);
+        assert_eq!(image.alpha.as_deref(), Some(&[64; 16][..]));
+
+        // When only opacity is palette-mapped, the first component is still the fallback.
+        let mapping = [0, 1, 1, 0, 0, 0, 0, 0];
+        let file = channels_jp2(&[5, 8], GRAY, &[(b"pclr", &palette), (b"cmap", &mapping), (b"cdef", &channels)]);
+        let result = decode(&file, &params, usize::MAX, 1 << 28).unwrap();
+        assert_eq!(result.image_data.unwrap().bits_per_component, 5);
+    }
+
+    /// The fourth column of the palette is the opacity: 255 less the index, in 8 or 16 bits. It is
+    /// kept beside the indices, with a component mapping box or without one.
+    #[test]
+    fn a_palette_column_gives_the_opacity_of_indices() {
+        let palette = |rows: u8, wide: bool| {
+            let mut out = alloc::vec![0, rows, 4, 7, 7, 7, if wide { 15 } else { 7 }];
+            for row in 0..rows {
+                out.extend([9, 8, 7]);
+                out.extend(core::iter::repeat_n(255 - row, if wide { 2 } else { 1 }));
+            }
+            out
+        };
+        let mapping = [[0, 0, 1, 0], [0, 0, 1, 1], [0, 0, 1, 2], [0, 0, 1, 3]].concat();
+        let opacity = |depth: u8, palette: &[u8], definitions: &[u8]| {
+            let mut boxes = alloc::vec![(b"pclr", palette), (b"cdef", definitions)];
+            let without_mapping = first_pixel_opacity(depth, &boxes);
+            boxes.push((b"cmap", &mapping));
+            assert_eq!(first_pixel_opacity(depth, &boxes), without_mapping);
+            without_mapping
+        };
+        // The index is the middle of its range: 128 for 8 bits and 16 for 5.
+        for kind in [1, 2] {
+            let last = definitions(&[[0, 1], [0, 2], [0, 3], [kind, 0]]);
+            for wide in [false, true] {
+                assert_eq!(opacity(8, &palette(200, wide), &last), Some(127));
+                assert_eq!(opacity(5, &palette(32, wide), &last), Some(239));
+            }
+            // The last row for an index past the palette.
+            assert_eq!(opacity(8, &palette(100, false), &last), Some(156));
+            // The decoder's 8 bits don't tell the indices of 9 bits apart.
+            assert_eq!(opacity(9, &palette(200, false), &last), None);
+        }
+        let two = definitions(&[[0, 1], [0, 2], [1, 0], [1, 0]]);
+        assert_eq!(opacity(8, &palette(200, false), &two), None);
+    }
+
+    /// The opacity of the first pixel of a one-component file with palette indices of `depth` bits,
+    /// drawn in an Indexed color space.
+    fn first_pixel_opacity(depth: u8, header_boxes: &[(&[u8; 4], &[u8])]) -> Option<u8> {
+        let params = ImageDecodeParams { is_indexed: true, num_components: Some(1), ..ImageDecodeParams::default() };
+        let result = decode(&channels_jp2(&[depth], SRGB, header_boxes), &params, usize::MAX, 1 << 28).unwrap();
+        result.image_data.unwrap().alpha.map(|alpha| alpha[0])
+    }
+
+    #[test]
+    fn resolved_palette_colors_are_divided_by_their_opacity() {
+        let palette = palette_of(&[64, 100]);
+        let channels = definitions(&[[0, 1], [2, 0]]);
+        let file = channels_jp2(&[8], GRAY, &[(b"pclr", &palette), (b"cdef", &channels)]);
+        let params = ImageDecodeParams { num_components: None, ..ImageDecodeParams::default() };
+        let result = super::decode(&file, &params, usize::MAX, 1 << 28, JpxOpacity::Premultiplied).unwrap();
+        assert_eq!(result.data.as_ref(), &[163; 16]);
+        assert_eq!(result.image_data.unwrap().alpha.as_deref(), Some(&[100; 16][..]));
+    }
+
+    #[test]
+    fn only_an_indexed_color_space_keeps_premultiplied_palette_samples() {
+        let palette = palette_of(&[200]);
+        let mapping = [0, 0, 1, 0, 0, 1, 0, 0];
+        let channels = definitions(&[[0, 1], [2, 0]]);
+        let file = channels_jp2(&[8, 8], GRAY, &[(b"pclr", &palette), (b"cmap", &mapping), (b"cdef", &channels)]);
+
+        for (is_indexed, sample) in [(true, 128), (false, 255)] {
+            let params = ImageDecodeParams { is_indexed, num_components: Some(1), ..ImageDecodeParams::default() };
+            let result = super::decode(&file, &params, usize::MAX, 1 << 28, JpxOpacity::Premultiplied).unwrap();
+            assert_eq!(result.data.as_ref(), &[sample; 16], "is_indexed = {is_indexed}");
+            assert_eq!(result.image_data.unwrap().alpha.as_deref(), Some(&[128; 16][..]));
+        }
+    }
+
+    /// Requested palette opacity counts toward the output limit beside 8-bit indices.
+    #[test]
+    fn indices_that_pass_the_output_limit_with_their_opacity_are_refused() {
+        let side = 6000_u32;
+        let pixels = side as usize * side as usize;
+        assert!(pixels <= MIN_LIMIT && pixels * 2 > MIN_LIMIT);
+        let opacity = definitions(&[[0, 1], [0, 2], [0, 3], [1, 0]]);
+        let mut file = channels_jp2(&[8], SRGB, &[(b"pclr", &palette_of(&[9, 8, 7, 6])), (b"cdef", &opacity)]);
+        let params = ImageDecodeParams { is_indexed: true, num_components: Some(1), ..ImageDecodeParams::default() };
+        let ignored = super::decode(&file, &params, 0, 1 << 28, JpxOpacity::Ignore).unwrap();
+        assert!(ignored.image_data.unwrap().alpha.is_none());
+        let premultiplied = super::decode(&file, &params, 0, 1 << 28, JpxOpacity::Premultiplied).unwrap();
+        assert_eq!(premultiplied.data, ignored.data);
+        assert!(premultiplied.image_data.unwrap().alpha.is_some());
+        // The sizes of the image and of its only tile in the SIZ marker segment.
+        let size = segment_at(&file, &[0xff, 0x4f, 0xff, 0x51], 0) + 8;
+        for at in [size, size + 4, size + 16, size + 20] {
+            file[at..at + 4].copy_from_slice(&side.to_be_bytes());
+        }
+        #[cfg(feature = "std")]
+        super::DECODES.set(0);
+        assert!(decode(&file, &params, 0, 1 << 28).is_none());
+        #[cfg(feature = "std")]
+        assert_eq!(super::DECODES.get(), 0, "the image is refused before it is decoded");
+    }
+
+    /// The box says that the first channel is the opacity that the second one was multiplied by.
+    /// The samples are 132 and 128 in 8 bits. Only `/SMaskInData 2` divides the color by the opacity,
+    /// and the color keeps its own 8 bits when the opacity has 5.
+    #[test]
+    fn premultiplied_opacity_is_split_off_in_the_order_of_its_box() {
+        let decoded = |kind: u8, num_components, opacity| {
+            let file = channels_jp2(&[5, 8], GRAY, &[(b"cdef", &definitions(&[[kind, 0], [0, 1]]))]);
+            let params = ImageDecodeParams { num_components, ..ImageDecodeParams::default() };
+            let result = super::decode(&file, &params, usize::MAX, 1 << 28, opacity).unwrap();
+            let image = result.image_data.unwrap();
+            assert_eq!(image.bits_per_component, 8);
+            (result.data[0], image.alpha.unwrap()[0])
+        };
+        for kind in [1, 2] {
+            for num_components in [None, Some(1)] {
+                assert_eq!(decoded(kind, num_components, JpxOpacity::Ignore), (128, 132));
+                assert_eq!(decoded(kind, num_components, JpxOpacity::Use), (128, 132));
+                assert_eq!(decoded(kind, num_components, JpxOpacity::Premultiplied), (247, 132));
+            }
+        }
+        // Not when there are two opacity channels, or one for a single color.
+        for channels in [&[[2, 0], [1, 0], [0, 1]][..], &[[2, 1], [0, 1]], &[[1, 0], [0, 1]], &[[0, 1]]] {
+            let file = channels_jp2(&alloc::vec![8; channels.len()], GRAY, &[(b"cdef", &definitions(channels))]);
+            assert!(super::premultiplied_opacity_types(&file).is_empty(), "{channels:?}");
+        }
+    }
+
+    #[test]
+    fn premultiplied_opacity_keeps_its_channel_order_when_the_color_space_is_refused() {
+        let channels = definitions(&[[2, 0], [0, 1], [0, 2], [0, 3]]);
+        let file = channels_jp2(&[5, 8, 8, 8], 19, &[(b"cdef", &channels)]);
+        assert!(matches!(first_pixel(&file, None), Some((ImageColorSpace::Rgb, pixel, Some(132))) if pixel == [128; 3]));
+    }
+
+    /// A file without channel definitions whose components are as many as the /ColorSpace has holds
+    /// colors only. With one more, the last is the opacity. The decoder itself takes the fourth
+    /// component of a raw codestream for the opacity of an RGB image.
+    #[test]
+    fn components_that_match_the_color_space_are_not_opacity() {
+        let raw = |components: usize| codestream_with([4, 4, 0, 0, 4, 4, 0, 0], &alloc::vec![[1, 1]; components], 1);
+        assert!(matches!(first_pixel(&raw(1), Some(1)), Some((ImageColorSpace::Gray, pixel, None)) if pixel == [128]));
+        assert!(matches!(first_pixel(&raw(4), Some(4)), Some((ImageColorSpace::Cmyk, pixel, None)) if pixel == [128; 4]));
+        assert!(matches!(first_pixel(&raw(2), Some(2)), Some((ImageColorSpace::Unknown(2), pixel, None)) if pixel == [128; 2]));
+        assert!(matches!(first_pixel(&raw(4), Some(3)), Some((ImageColorSpace::Rgb, pixel, Some(128))) if pixel == [128; 3]));
+        assert!(matches!(first_pixel(&raw(2), Some(1)), Some((ImageColorSpace::Gray, pixel, Some(128))) if pixel == [128]));
+        // The definitions are kept over the count.
+        let defined = channels_jp2(&[8; 4], SRGB, &[(b"cdef", &definitions(&[[0, 1], [0, 2], [0, 3], [1, 0]]))]);
+        assert!(matches!(first_pixel(&defined, Some(4)), Some((ImageColorSpace::Rgb, _, Some(128)))));
+    }
+
+    /// A color can't be more than its opacity, and one without opacity stays as it is.
+    #[test]
+    fn colors_are_divided_by_the_opacity_within_their_range() {
+        let mut data = [10, 20, 30, 40, 50, 60, 70, 80, 90];
+        super::unpremultiply(&mut data, &[0, 51, 255], 3);
+        assert_eq!(data, [10, 20, 30, 200, 250, 255, 70, 80, 90]);
     }
 
     #[test]
