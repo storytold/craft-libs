@@ -1452,6 +1452,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         .orientation(browse_now.orientation)
                         .shows(browse_now.show_names, browse_now.show_marks)
                         .save_rows(offers_save)
+                        .select_all(false)
                         .show(ui);
                     current.set(at);
                     if let Some(found) = out.rated {

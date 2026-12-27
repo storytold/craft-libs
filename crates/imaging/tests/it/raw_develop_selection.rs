@@ -311,6 +311,29 @@ fn a_plain_click_selects_the_incoming_raw_alone_in_a_standalone_filmstrip() {
     assert_eq!(selected.items, vec![1], "and selects it alone");
 }
 
+/// A filmstrip without the workspace has no Select All but its tiles' own, which selects every raw it holds.
+#[trial]
+fn select_all_selects_every_raw_in_a_standalone_filmstrip() {
+    let items: Vec<RawFilmItem> = NAMES.into_iter().map(RawFilmItem::new).collect();
+    let state = Rc::new(RefCell::new((0_usize, Selection::single(0_usize))));
+    let shown = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = shown.borrow_mut();
+        let (current, selected) = &mut *held;
+        let _ = RawFilmstrip::new(&items, Bind::bound(current)).selected(selected).show(ui);
+    });
+    fixture.room(Vec2::new(400.0, 1000.0));
+    fixture.idle(4);
+    let tree = fixture.tree();
+    let tiles = [Role::LIST_BOX_OPTION, Role::LIST_ITEM].into_iter().flat_map(|role| fixture.by_role(role));
+    let first = tiles.into_iter().find(|target| tree.name_of(target.node).is_some_and(|name| name.contains(NAMES[0]))).expect("tile 0");
+    fixture.click(&first).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).idle(4);
+    let mut selected = state.borrow().1.items.clone();
+    selected.sort_unstable();
+    assert_eq!(selected, vec![0, 1, 2, 3]);
+}
+
 #[trial]
 fn the_shown_tile_follows_a_demosaic_change() {
     let mut harness = Harness::new(open());
