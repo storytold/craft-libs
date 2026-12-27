@@ -7,16 +7,43 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-control: an app's CLI starts the closed app from inside a Flatpak
 
 - `agents::launcher` starts the app through `flatpak-spawn --host flatpak run` when the app file is beside the CLI in a
-  Flatpak's `/app`, using the CLI's architecture and branch when available. It uses the CLI's own installation when it
-  is the user's or the system's. For another installation, Flatpak looks for the app. If it finds a different copy, the
-  call returns an error asking the caller to open the app by hand. An agent's call used to fail with "this install can't
-  start it from here".
+  Flatpak's `/app`, using the CLI's architecture and branch when available. It names the user's or the system's
+  installation when the CLI's path looks like one of them. For another installation, Flatpak looks for the app. If it
+  finds a different copy than the CLI's in any of these cases, the call returns an error asking the caller to open the
+  app by hand. An agent's call used to fail with "this install can't start it from here".
 - The package needs `--talk-name=org.freedesktop.Flatpak`, which the shared updater needs too. Without it, without
   `flatpak-spawn`, or when the host doesn't have the app, the call's error gives the reason.
   The CLI and app run in separate sandboxes, so the package also needs `--share=network` for the CLI to reach the app's
   loopback port.
 - A CLI on the host that inherited `FLATPAK_ID` from the program that started it now starts the app beside it.
   It used to start nothing.
+
+### craft-update: a named pipe in place of one of its files is not waited for
+
+- `Manifest::load`, `Pins::load` and `GitHubSource::new` read only a regular file, on Unix without waiting for a named
+  pipe, and up to a size: 64 MiB for the manifest and the saved release answers, 1 MiB for the version choices. Anything
+  else reads as a missing file does, with a warning in the log. `Manifest::save` and `Pins::save` return an error for
+  more than that and keep the file that is there.
+- The record of the last self-update (4 KiB) and the menu entries on Linux and FreeBSD (1 MiB) are read the same way.
+- `sha256_file` returns an error for anything but a regular file.
+
+### craft-mesh-ops: the check before MikkTSpace takes less exact arithmetic
+
+- `Mesh::compute_tangents` and `compute_tangents_split` check each triangle before MikkTSpace gets it. That check computes
+  the exact UV gradients only where rounding could change a direction. An ordinary triangle takes one exact sum there
+  instead of eight. The tangents are the same.
+
+### craft-mesh-ops: best-effort extrusion, and shapes without tangents
+
+- `outline::extrude_best_effort` and `outline::extrude_surfaces_best_effort` build a mesh from outlines that
+  `outline::extrude` rejects: contours that cross, touch or repeat points, and bevels too wide for the outline, such as
+  those of small text. `triangulate::triangulate_best_effort` does the same for one polygon. Where the strict functions
+  succeed, the result is the same. The limits on points, contours and output size and the checks for finite values still
+  apply. Past the work limit, caps become fans of triangles instead of an error.
+- `outline::group_contours_best_effort` groups overlapping contours by the first point of each, and groups many
+  overlapping contours that take `outline::group_largest_contours` past the work limit.
+- `primitives::try_shape_with` takes `primitives::ShapeOptions`: `without_tangents` skips the tangents, which take most of
+  the time of a shape, and `allow_degenerate` accepts sizes of 0 and a torus tube as wide as its radius or wider.
 
 ### craft-atomic: opening a lock file never waits
 
