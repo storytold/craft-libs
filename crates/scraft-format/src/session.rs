@@ -990,6 +990,7 @@ impl Session {
             .map(|t| t.id.0)
             .chain(self.tracks.iter().flat_map(|t| t.playlists.iter().flat_map(|p| p.clips.iter().map(|c| c.id.0))))
             .chain(self.sources.iter().map(|s| s.id.0))
+            .chain(self.originals.keys().map(|id| id.0))
             .chain(self.auto_names.keys().copied())
             .chain(self.videos.iter().map(|v| v.id.0))
             .chain(self.busses.iter().map(|b| b.id.0))
@@ -1145,6 +1146,15 @@ fn distinct(kind: &str, ids: impl Iterator<Item = u64>) -> Result<(), SessionErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_sources_cannot_inherit_a_detached_original_after_load() {
+        let mut session = Session::default();
+        let key = SourceId(session.next_id);
+        session.originals.insert(key, crate::OriginalAudio { file_name: "prior.wav".into(), bytes: 72, blake3: [1; 32] });
+        let mut loaded = Session::from_json(&session.to_json().unwrap()).unwrap();
+        assert_ne!(SourceId(loaded.alloc()), key);
+    }
 
     #[test]
     fn add_tracks_names_and_order() {
