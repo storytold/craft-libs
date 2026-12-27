@@ -406,6 +406,7 @@ fn a_cut_before_the_last_filter_is_told() {
     assert_eq!(decoded(8, 2, flate_len), (Some(untagged), DecodeCut::None));
     // Craft patch (cut images): cut after the end marker, then cut its last byte as well.
     for (id, filter, data, samples) in cases {
+        let id = i32::try_from(id).unwrap();
         assert_eq!(decoded_len(id, 1, data.len()), (Some(samples), DecodeCut::None), "{filter}");
         assert_eq!(decoded_len(id, 1, data.len() - 1).1, DecodeCut::End, "{filter}");
     }

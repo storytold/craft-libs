@@ -344,7 +344,7 @@
       "path": "src/decode_limits_tests.rs",
       "source_sha256": null,
       "source_git_blob": null,
-      "sha256": "7c69cc35ed11d15a6a1d1973473cfa0241d68073bab887f6aced6df4c5bee073"
+      "sha256": "5d45dfe77b316551bcb8e847914619847f64101deb75ff9bb7f8d4819892802b"
     },
     {
       "path": "src/cancel.rs",
