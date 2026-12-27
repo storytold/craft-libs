@@ -1983,6 +1983,7 @@ dependencies = [
  "craft-platform",
  "craft-plist",
  "craft-plotter",
+ "craft-plugin",
  "craft-png",
  "craft-ppt-binary",
  "craft-pptx",
@@ -4468,6 +4469,15 @@ dependencies = [
  "kurbo",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-plugin"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
