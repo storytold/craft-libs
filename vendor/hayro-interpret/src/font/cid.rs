@@ -1385,14 +1385,19 @@ pub fn built_cid_font_numbers(
 
 /// PdfCraft patch (107), a verification hook: Type 0 font `dict` built as a page draws it, and
 /// the CIDs of its CID-keyed CFF program's charset in glyph order, as its facts give them
-/// ([`FontFacts::ids`]); `None` for a font that can't be built or isn't a CID-keyed CFF font
-/// ([`FontKind::CidCff`]). For a reader's report on fonts its document survey counts without
-/// building them ([`CidFontProbe`] reads no charset).
+/// ([`FontFacts::ids`]); `None` for a dictionary a page doesn't draw as a Type 0 font, or a font
+/// that can't be built or isn't a CID-keyed CFF font ([`FontKind::CidCff`]). For a reader's
+/// report on fonts its document survey counts without building them ([`CidFontProbe`] reads no
+/// charset).
 #[doc(hidden)]
 pub fn built_cid_font_charset(
     dict: &Dict<'_>,
     settings: &crate::InterpreterSettings,
 ) -> Option<Vec<u32>> {
+    // A page draws only a `/Type0` dictionary as a Type 0 font.
+    if !is_type0(dict) {
+        return None;
+    }
     let font = Type0Font::new(dict, &settings.font_resolver, &settings.cmap_resolver)?;
     let (_, cid_cff) = font.facts_program();
     cid_cff.map(|c| c.charset_cids())

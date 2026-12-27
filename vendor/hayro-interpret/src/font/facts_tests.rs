@@ -724,14 +724,15 @@ fn a_cid_cff_fonts_facts_give_its_charset() {
 }
 
 /// The charset hook builds a Type 0 font from its dictionary and gives the CIDs its facts give
-/// (`FontFacts::ids`); a Type 0 font over a TrueType program has no charset.
+/// (`FontFacts::ids`); a Type 0 font over a TrueType program has no charset, and neither has a
+/// Type 3 dictionary with `/DescendantFonts`.
 #[test]
 fn a_built_cid_fonts_charset_is_what_its_facts_give() {
     use crate::font::built_cid_font_charset;
     let program = cid_keyed_cff(&[34, 66, 7]);
     let truetype_program = truetype(3, &[]);
     let pdf = document(
-        "/F1 5 0 R /F2 9 0 R",
+        "/F1 5 0 R /F2 9 0 R /F3 13 0 R",
         "BT /F1 10 Tf <0022> Tj ET",
         &[
             b"<< /Type /Font /Subtype /Type0 /BaseFont /Synthetic /Encoding /Identity-H \
@@ -752,6 +753,10 @@ fn a_built_cid_fonts_charset_is_what_its_facts_give() {
                 .to_vec(),
             b"<< /Type /FontDescriptor /Flags 4 /FontFile2 12 0 R >>".to_vec(),
             stream(&truetype_program, ""),
+            // A Type 3 font left with the first font's `/Encoding` and `/DescendantFonts`.
+            b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
+               /CharProcs << >> /Encoding /Identity-H /DescendantFonts [6 0 R] >>"
+                .to_vec(),
         ],
     );
     let seen = glyphs(&pdf);
@@ -761,6 +766,8 @@ fn a_built_cid_fonts_charset_is_what_its_facts_give() {
     assert_eq!(charset, Some(vec![0, 34, 66, 7]));
     assert_eq!(charset, seen[0].facts.ids);
     assert_eq!(built_cid_font_charset(&fonts[1], &settings), None, "a TrueType program");
+    // A page draws a dictionary by its `/Subtype`, so this one as a Type 3 font.
+    assert_eq!(built_cid_font_charset(&fonts[2], &settings), None, "a Type 3 font");
 }
 
 /// A Type 0 font without a program draws with a substitute, whose glyph ids are its own: no
