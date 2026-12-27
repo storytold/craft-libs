@@ -49,6 +49,7 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   overlapping charts would fit. Padding uses the
   requested resolution, with a minimum resolution of 16. A layout that cannot fit returns an
   error without changing the mesh. Missing normals use area-weighted `f64` accumulation and normalization.
+  A triangle with one corner far from the other two is projected along its own normal, whichever corner comes first.
 - **UV G-buffer.** `UvGBuffer` records, for each texel of one material's UV space, the triangle
   and barycentrics under the texel center; `surface_at` turns them into a position, normal and
   tangent frame. `UvGBuffer::new` returns an error for a side of 0 or above `MAX_SIDE` (16,384),
