@@ -177,6 +177,7 @@ impl Outcome for DeleteWorkspaceDialogOutput {
 ///   workspace that is not current; under [`WorkspaceDeletes::Current`] it can be picked too, and the pick starts on
 ///   the first saved workspace.
 /// - OK is refused while nothing deletable is picked. Enter is OK and Escape cancels.
+/// - On Windows and Linux F4 opens the focused list, as Alt+Down does.
 /// - The host deletes the answer with `WorkspaceSet::delete_live`, passing its live workspace, which switches to the
 ///   first built-in when the answer is the current workspace (`WorkspaceSet::delete` where the current one is never
 ///   offered).
@@ -229,7 +230,7 @@ impl<'a, P: Clone + Eq + Hash> DeleteWorkspaceDialog<'a, P> {
                 value.clone_from(first);
             }
             Field::new(label.clone()).show(ui, |ui, _| {
-                if let Some(picked) = Select::new(label.clone(), Bind::given(value.clone()), &entries).show(ui).value() {
+                if let Some(picked) = Select::new(label.clone(), Bind::given(value.clone()), &entries).opens_on_f4().show(ui).value() {
                     value.clone_from(picked);
                 }
             });

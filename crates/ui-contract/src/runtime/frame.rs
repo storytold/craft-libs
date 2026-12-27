@@ -1118,10 +1118,12 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     }
     // H3b: a press outside the top menu family closes the menu; a primary one goes no further than its dismissal.
     // Keep provenance on the remaining events until egui receives them.
+    // The window system brings the window forward for an absorbed press too.
+    let physical_press = events.iter().any(Arrived::physical_press);
     let absorbed = overlay::absorb_presses(ctx, viewport, &mut events);
     Arrived::into_input(ctx, events, input);
     // H4: release after an OS resize.
-    let (released, caption_pointed) = windows::input_hook(ctx, input);
+    let (released, caption_pointed) = windows::input_hook(ctx, input, physical_press);
     if caption_pointed {
         crate::runtime::egui::input::note_physical_pointer(ctx, viewport);
     }
