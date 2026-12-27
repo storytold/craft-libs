@@ -1,4 +1,5 @@
 //! [`Catalog::watch`]: hears from the system that the fonts may have changed, and rescans when they did.
+//! [`crate::app::start`] follows the font store's folders alone in the same way ([`start_store`]).
 //!
 //! One thread waits for notices. The font folders' come from the system's folder notices ([`folders`]). A font that a
 //! font manager loads or unloads changes no font folder, and its notice comes from macOS or Windows
@@ -66,17 +67,47 @@ const TIMING: Timing =
 
 /// [`Catalog::watch`].
 pub(crate) fn start(catalog: &Arc<Catalog>, interval: Duration, on_change: impl Fn(&Catalog) + Send + 'static) -> Watch {
+    spawn(catalog, "font-catalog-watch", Scope::Fonts, interval, |alive| rescan_then(alive, on_change))
+}
+
+/// Calls `reload` on a background thread when the font store's folders changed since the last scan
+/// ([`Catalog::store_changed`]). `reload` does the rescan. The thread waits for notices as [`Catalog::watch`] does.
+pub(crate) fn start_store(catalog: &Arc<Catalog>, interval: Duration, reload: impl Fn(&Catalog) + Send + 'static) -> Watch {
+    spawn(catalog, "font-catalog-store", Scope::Store, interval, |_| reload)
+}
+
+/// Rescans, then calls `on_change` unless the watch was dropped meanwhile.
+fn rescan_then<F: Fn(&Catalog)>(alive: Weak<()>, on_change: F) -> impl Fn(&Catalog) + use<F> {
+    move |catalog| {
+        catalog.rescan();
+        if alive.strong_count() != 0 {
+            on_change(catalog);
+        }
+    }
+}
+
+/// Starts the thread of a watch. `reload` is given what tells whether the [`Watch`] is still held.
+fn spawn<F: Fn(&Catalog) + Send + 'static>(
+    catalog: &Arc<Catalog>,
+    name: &str,
+    scope: Scope,
+    interval: Duration,
+    reload: impl FnOnce(Weak<()>) -> F,
+) -> Watch {
     let (tx, inbox) = mpsc::channel();
     let held = Arc::new(());
     let alive = Arc::downgrade(&held);
+    let reload = reload(alive.clone());
     catalog.add_watch(alive.clone(), tx.clone());
     look_when_ready(catalog, tx.clone());
     let (me, own) = (Arc::downgrade(catalog), tx.clone());
-    let _ = std::thread::Builder::new().name("font-catalog-watch".into()).spawn(move || {
-        let _service = me.upgrade().filter(|catalog| catalog.asks_the_system()).and_then(|_| service_notices(own.clone()));
-        let folders = Folders::new(own);
+    let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
+        let asks = |catalog: &Arc<Catalog>| scope == Scope::Fonts && catalog.asks_the_system();
+        let _service = me.upgrade().filter(asks).and_then(|_| service_notices(own.clone()));
+        let folders = Folders::new(own, scope);
         let now = Instant::now();
-        Worker { catalog: me, alive, folders, timing: Timing { interval, ..TIMING }, looked: now, asked: now, probed: now, on_change }.run(&inbox);
+        let timing = Timing { interval, ..TIMING };
+        Worker { scope, catalog: me, alive, folders, timing, looked: now, asked: now, probed: now, reload }.run(&inbox);
     });
     Watch { inbox: tx, alive: Some(held) }
 }
@@ -121,7 +152,17 @@ struct Look {
     service: bool,
 }
 
+/// What a watch follows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    /// Every font folder, and the fonts the font service and the listers name.
+    Fonts,
+    /// The font store's folders only ([`Catalog::store_changed`]).
+    Store,
+}
+
 struct Worker<F> {
+    scope: Scope,
     catalog: Weak<Catalog>,
     /// Held by the [`Watch`]; dropped before its [`Notice::Stop`], which other notices can come before.
     alive: Weak<()>,
@@ -133,7 +174,8 @@ struct Worker<F> {
     asked: Instant,
     /// When the missing roots were last checked.
     probed: Instant,
-    on_change: F,
+    /// Rescans, and tells the app.
+    reload: F,
 }
 
 impl<F: Fn(&Catalog)> Worker<F> {
@@ -155,27 +197,41 @@ impl<F: Fn(&Catalog)> Worker<F> {
         }
     }
 
-    /// Watches the folders of the last scan, then rescans when what `look` names changed since.
+    /// Watches the folders of the last scan, then reloads when what `look` names changed since.
     fn look(&mut self, catalog: &Catalog, mut look: Look) {
+        /// Folders that keep being made and removed don't hold the look up for longer.
+        const FOLLOW_PASSES: usize = 8;
         if !catalog.is_ready() {
             return;
         }
         while !self.stopped() {
-            // A change made before a folder was watched gave no notice, so the folders are looked at once more after it.
-            look.folders |= self.folders.follow(&catalog.watched_folders());
+            let followed = match self.scope {
+                Scope::Fonts => catalog.watched_folders(),
+                Scope::Store => catalog.store_folders(),
+            };
+            // A change made before a folder was watched gave no notice. So the folders are looked at once more after it,
+            // and one made meanwhile on the way to a missing font folder is watched too.
+            for _ in 0..FOLLOW_PASSES {
+                if self.stopped() || !self.folders.follow(&followed) {
+                    break;
+                }
+                look.folders = true;
+                self.folders.look_again();
+            }
             if look.service {
                 self.asked = Instant::now();
             }
-            let changed = look.folders && !self.stopped() && catalog.installed_fonts_changed()
-                || look.service && !self.stopped() && catalog.font_services_changed();
+            let changed = match self.scope {
+                Scope::Fonts => {
+                    look.folders && !self.stopped() && catalog.installed_fonts_changed()
+                        || look.service && !self.stopped() && catalog.font_services_changed()
+                }
+                Scope::Store => look.folders && !self.stopped() && catalog.store_changed(),
+            };
             if !changed || self.stopped() {
                 return;
             }
-            catalog.rescan();
-            if self.stopped() {
-                return;
-            }
-            (self.on_change)(catalog);
+            (self.reload)(catalog);
             look = Look::default();
         }
     }
@@ -274,7 +330,7 @@ mod folders {
 
     use notify::{Config, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher as _, WatcherKind};
 
-    use super::{Notice, WatchedFolders};
+    use super::{Notice, Scope, WatchedFolders};
 
     /// Whether one watch covers a folder with all its subfolders. Elsewhere each folder takes a watch of its own.
     const RECURSIVE: bool = cfg!(any(target_os = "macos", windows));
@@ -301,7 +357,7 @@ mod folders {
     type Awaited = HashSet<(PathBuf, OsString)>;
 
     pub(super) struct Folders {
-        /// `None` when the system's watcher couldn't start.
+        /// `None` when the worker checks the folders without a watcher.
         watcher: Option<RecommendedWatcher>,
         watched: Covered,
         awaited: Awaited,
@@ -311,10 +367,13 @@ mod folders {
         incomplete: bool,
         /// What [`Folders::follow`] was last given, until a notice that can change what it finds.
         followed: Option<WatchedFolders>,
+        /// Called once, after [`Folders::follow`] chose the folders and before it watches the first.
+        #[cfg(test)]
+        pub(super) before_watch: Option<Box<dyn FnOnce() + Send>>,
     }
 
     impl Folders {
-        pub(super) fn new(inbox: Sender<Notice>) -> Self {
+        pub(super) fn new(inbox: Sender<Notice>, scope: Scope) -> Self {
             // Not the notices of files being opened and closed: the catalog's own scans open every font.
             let kinds = EventKindMask::CREATE | EventKindMask::REMOVE | EventKindMask::MODIFY_DATA | EventKindMask::MODIFY_NAME;
             let tell = move |event: notify::Result<notify::Event>| {
@@ -327,8 +386,19 @@ mod folders {
                 };
                 let _ = inbox.send(notice);
             };
-            let watcher = RecommendedWatcher::new(tell, Config::default().with_event_kinds(kinds)).ok();
-            Self { watcher, watched: BTreeMap::new(), awaited: HashSet::new(), missing_roots: Vec::new(), incomplete: true, followed: None }
+            // The store worker checks folder times each interval when notify uses polling.
+            let use_watcher = scope == Scope::Fonts || RecommendedWatcher::kind() != WatcherKind::PollWatcher;
+            let watcher = use_watcher.then(|| RecommendedWatcher::new(tell, Config::default().with_event_kinds(kinds)).ok()).flatten();
+            Self {
+                watcher,
+                watched: BTreeMap::new(),
+                awaited: HashSet::new(),
+                missing_roots: Vec::new(),
+                incomplete: true,
+                followed: None,
+                #[cfg(test)]
+                before_watch: None,
+            }
         }
 
         /// Watches these folders and no others. Whether it began to watch one.
@@ -354,6 +424,10 @@ mod folders {
             let mut added = false;
             for (folder, cover) in wanted.into_iter().take(room) {
                 let mode = if cover == Cover::Tree { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
+                #[cfg(test)]
+                if let Some(before_watch) = self.before_watch.take() {
+                    before_watch();
+                }
                 match watcher.watch(&folder, mode) {
                     Ok(()) => {
                         self.watched.insert(folder, cover);
@@ -501,12 +575,12 @@ mod folders {
     use std::path::PathBuf;
     use std::sync::mpsc::Sender;
 
-    use super::{Notice, WatchedFolders};
+    use super::{Notice, Scope, WatchedFolders};
 
     pub(super) struct Folders;
 
     impl Folders {
-        pub(super) fn new(_inbox: Sender<Notice>) -> Self {
+        pub(super) fn new(_inbox: Sender<Notice>, _scope: Scope) -> Self {
             Self
         }
 
