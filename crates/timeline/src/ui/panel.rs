@@ -17,7 +17,7 @@ use super::stack::{
 };
 use super::transition::{TransitionContent, TransitionEdit, TransitionInfo};
 use super::value_line::ValueLineEdit;
-use super::view::{MOVE_CAPTURE, Overlay, PaneSpans, TimeAxis, TimelineLook, TimelineView, TimelineWords, WheelScroll, time_axis};
+use super::view::{HeaderWheel, MOVE_CAPTURE, Overlay, PaneSpans, TimeAxis, TimelineLook, TimelineView, TimelineWords, WheelScroll, time_axis};
 use super::{DragEvent, LabelPalette, TimecodeField, label_palette, marked_edges, marked_range};
 use crate::clips::{ClipEdit, EdgeZones, SnapTargets};
 use crate::clock::FollowMode;
@@ -1563,20 +1563,13 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     show_bands(&gesture_bands, pointer, area, &shown_rows, &axis, targets, &overlay);
                 }
                 shown_axis = axis;
-                let mut rows_span = [None; 3];
-                let with_rows =
-                    pane_rects.iter().filter(|(side, pane)| pane.is_positive() && shown_rows.iter().any(|row| Side::of(row.kind) == *side));
-                for (span, (_, pane)) in rows_span.iter_mut().zip(with_rows) {
-                    *span = Some(pane.y_range());
-                }
-                overlay.rows_beside(PaneSpans(rows_span));
-                if let Some(wheel) = overlay.take_header_wheel() {
-                    if wheel.first {
-                        memory.wheeled = track_beside(&shown_rows, &pane_rects, wheel.at);
-                    }
-                    let track = tracks.iter().find(|track| Some(track.id) == memory.wheeled);
-                    edits.extend(track.and_then(|track| wheeled_height(track, &TrackSizes::of(&env.tokens), wheel.points)));
-                }
+                overlay.rows_beside(spans_with_rows(&shown_rows, &pane_rects));
+                let wheel = overlay.take_header_wheel();
+                edits.extend(wheel.and_then(|wheel| {
+                    let track = wheeled_track(&mut memory.wheeled, wheel, &shown_rows, &pane_rects);
+                    let track = tracks.iter().find(|info| Some(info.id) == track)?;
+                    wheeled_height(track, &TrackSizes::of(&env.tokens), wheel.points)
+                }));
                 zoom = reports.zoom;
                 pan = reports.pan;
                 scroll_panes(&mut scrolls, &reports.scroll, &mut memory.pane_scrolls, model_keeps);
@@ -1641,6 +1634,24 @@ impl<M: TimelineModel> Timeline<'_, M> {
             drop_parts: output.drop_parts,
         }
     }
+}
+
+/// The top and bottom of each pane that shows a track row.
+fn spans_with_rows(rows: &[TimelineRow], panes: &[(Side, Rect)]) -> PaneSpans {
+    let mut spans = [None; 3];
+    let with_rows = panes.iter().filter(|(side, pane)| pane.is_positive() && rows.iter().any(|row| Side::of(row.kind) == *side));
+    for (span, (_, pane)) in spans.iter_mut().zip(with_rows) {
+        *span = Some(pane.y_range());
+    }
+    PaneSpans(spans)
+}
+
+/// The track this step of an Alt wheel turn over the headers sizes, `held` over the turn: its first step picks it.
+fn wheeled_track(held: &mut Option<TrackId>, wheel: HeaderWheel, rows: &[TimelineRow], panes: &[(Side, Rect)]) -> Option<TrackId> {
+    if wheel.first {
+        *held = track_beside(rows, panes, wheel.at);
+    }
+    *held
 }
 
 /// The track an Alt wheel turn over the headers at `at` sizes: the one whose row is there, or in the empty part of a
