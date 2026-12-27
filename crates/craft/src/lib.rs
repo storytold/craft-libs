@@ -83,6 +83,8 @@ pub use craft_crs as crs;
 pub use craft_crw as crw;
 #[cfg(feature = "csv")]
 pub use craft_csv as csv;
+#[cfg(feature = "cutout")]
+pub use craft_cutout as cutout;
 #[cfg(feature = "dav")]
 pub use craft_dav as dav;
 #[cfg(feature = "dds")]
