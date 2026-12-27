@@ -2982,6 +2982,7 @@ version = "0.1.0"
 dependencies = [
  "craft-atomic",
  "dirs",
+ "log",
  "tempfile",
  "toml_edit",
 ]
@@ -3163,6 +3164,7 @@ dependencies = [
  "flate2",
  "log",
  "pkcs8",
+ "rustix 1.1.6",
  "ruzstd",
  "serde",
  "serde_json",
@@ -3173,6 +3175,7 @@ dependencies = [
  "thiserror 2.0.21",
  "toml",
  "ureq",
+ "winapi-util",
  "write-fonts 0.54.1",
  "wuff",
 ]
@@ -3811,8 +3814,8 @@ dependencies = [
 name = "craft-media"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "craft-media-testkit",
+ "jiff",
  "libc",
  "proptest",
  "rustix 1.1.6",
@@ -3950,10 +3953,10 @@ name = "craft-mime"
 version = "0.1.0"
 dependencies = [
  "chardetng",
- "chrono",
  "craft-codepage",
  "craft-testkit",
  "encoding_rs",
+ "jiff",
  "proptest",
 ]
 
@@ -4147,6 +4150,7 @@ dependencies = [
  "craft-atomic",
  "craft-pcraft-format",
  "craft-zip",
+ "log",
  "ruzstd",
  "thiserror 2.0.21",
 ]
@@ -4167,7 +4171,6 @@ version = "0.1.0"
 dependencies = [
  "aes 0.9.4",
  "bytemuck",
- "chrono",
  "craft-stream-codecs",
  "craft-svg",
  "craft-testkit",
@@ -4176,6 +4179,7 @@ dependencies = [
  "hayro-cmap",
  "hayro-interpret",
  "hayro-syntax",
+ "jiff",
  "js-sys",
  "krilla",
  "krilla-svg",
@@ -4245,13 +4249,13 @@ dependencies = [
  "bp256",
  "bp384",
  "cbc",
- "chrono",
  "crypto-bigint",
  "des",
  "ecdsa",
  "ed25519-dalek",
  "getrandom 0.4.3",
  "hmac 0.13.0",
+ "jiff",
  "p256",
  "p384",
  "p521",
@@ -4836,6 +4840,7 @@ dependencies = [
  "craft-stencilcraft-format",
  "craft-svg",
  "kurbo",
+ "log",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -5596,6 +5601,7 @@ dependencies = [
  "craft-wayland",
  "craft-win32",
  "egui",
+ "log",
  "muda",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

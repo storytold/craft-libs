@@ -38,7 +38,7 @@ pub(crate) use board::take as take_for_instance;
 pub use board::{
     FollowHeld, HeldDown, HeldRuns, bound_around, follow_held, held_down, keymap_generation, note_held_runs, publish_around, take_around,
 };
-pub(crate) use board::{app_runs_now, binds_now, hold_runs_now, runs_now, typing_keeps};
+pub(crate) use board::{app_runs_now, binds_now, binds_on_canvas, hold_runs_now, runs_now, typing_keeps};
 pub(crate) use board::{
     begin, edit_chords, end, install, note_focus, register_instance, set_input, take_declined, take_delivered, take_dimmed, take_fired,
     window_shortcuts,

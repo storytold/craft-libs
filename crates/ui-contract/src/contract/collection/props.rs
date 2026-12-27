@@ -330,6 +330,8 @@ pub struct CollectionProps {
     /// The most UTF-16 units the rename editor's text grows to by typing, pasting or dictation, cut at whole characters;
     /// `None` sets no limit. A name that is longer already opens and commits whole.
     pub rename_max_utf16_units: Option<usize>,
+    /// The rename editor keeps the first line of entered text that has several; off, a pasted line break becomes a space.
+    pub rename_first_line: bool,
     /// A double click on the label of a renamable item opens its rename editor instead of activating it; a double
     /// click elsewhere on the row activates it, on the release.
     pub label_double_click_rename: bool,
@@ -587,6 +589,7 @@ impl CollectionProps {
             slow_click_rename: false,
             rename_selects_name: false,
             rename_max_utf16_units: None,
+            rename_first_line: false,
             label_double_click_rename: false,
             rename_on_name_only: false,
             rename_ignores_down: false,
@@ -769,6 +772,13 @@ impl CollectionProps {
     #[must_use]
     pub const fn rename_max_utf16_units(mut self, units: usize) -> Self {
         self.rename_max_utf16_units = Some(units);
+        self
+    }
+
+    /// The rename editor keeps only the first line of typed, pasted or dictated text (`LineBreaks::FirstLine`).
+    #[must_use]
+    pub const fn rename_first_line(mut self, on: bool) -> Self {
+        self.rename_first_line = on;
         self
     }
 
