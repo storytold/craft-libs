@@ -2388,6 +2388,178 @@ fn a_dialog_takes_its_padding_and_footer_button_height_from_the_dialog_sizes() {
     );
 }
 
+/// A dialog of the default kind, with more options than its room shows.
+fn options_dialog() -> Fixture {
+    Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Watermark")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                for line in 1..=40 {
+                    Text::new(format!("Option {line}")).show(ui);
+                }
+            });
+    })
+}
+
+/// The dialog's rect and its body's room: from the top of the first option to the top of OK.
+fn dialog_and_body(fixture: &Fixture) -> (Rect, f32) {
+    let dialog = fixture.by_role(Role::DIALOG).into_iter().next().expect("the dialog").rect;
+    let first = fixture.by_label("Option 1").expect("the first option").rect;
+    let ok = fixture.by_label("OK").expect("OK").rect;
+    (dialog, ok.top() - first.top())
+}
+
+/// A dialog made with `Dialog::new` resizes by its corner grip: dragged out, the dialog and the room of its scrolling
+/// body grow; dragged past the window, it stops at the window's edge; dragged far in, it stops at its least size with
+/// its footer still inside it.
+#[trial]
+fn a_default_dialog_grows_by_its_corner_and_stops_at_its_least_size() {
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    let mut fixture = options_dialog();
+    fixture.room(room.size());
+    fixture.settle();
+    let (before, body_before) = dialog_and_body(&fixture);
+    assert!(before.bottom() + 80.0 < room.bottom(), "the dialog opens with room below it: {before:?}");
+    let corner = before.right_bottom() - Vec2::splat(2.0);
+    fixture.drag_at(corner, Vec2::new(120.0, 80.0)).settle();
+    let (grown, body_grown) = dialog_and_body(&fixture);
+    assert!(grown.width() > before.width() && grown.height() > before.height(), "{before:?} grew to {grown:?}");
+    assert!(body_grown > body_before, "the body's room grew from {body_before} to {body_grown}");
+
+    let corner = grown.right_bottom() - Vec2::splat(2.0);
+    fixture.drag_at(corner, Vec2::new(4000.0, 4000.0)).settle();
+    let (widest, _) = dialog_and_body(&fixture);
+    assert!(room.contains_rect(widest), "dragged past the window, the dialog {widest:?} stays inside it");
+
+    let corner = widest.right_bottom() - Vec2::splat(2.0);
+    fixture.drag_at(corner, Vec2::new(-4000.0, -4000.0)).settle();
+    let (least, _) = dialog_and_body(&fixture);
+    assert!(least.width() > 0.0 && least.height() > 0.0, "the dialog keeps a size: {least:?}");
+    assert!(least.width() < before.width() && least.height() < before.height(), "it shrank from {before:?} to {least:?}");
+    assert!(least.width() >= 240.0 - 0.5 && least.height() >= 120.0 - 0.5, "it stops at the default least size of 240x120: {least:?}");
+    let ok = fixture.by_label("OK").expect("OK at the least size").rect;
+    assert!(least.contains_rect(ok), "OK {ok:?} stays inside the dialog {least:?}");
+}
+
+/// A `Dialog::new` the user resized keeps its `DragBounds::TitleVisible` rule: dragged by its title past the window's
+/// corner it hangs past the edges, and still hangs once the drag ends, with its title strip inside the window.
+#[trial]
+fn a_resized_dialog_keeps_its_title_visible_hang_after_a_drag_ends() {
+    use craft_ui::contract::overlay::DragBounds;
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Watermark")
+            .drag_bounds(DragBounds::TitleVisible)
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                for line in 1..=40 {
+                    Text::new(format!("Option {line}")).show(ui);
+                }
+            });
+    });
+    fixture.room(room.size());
+    fixture.settle();
+    let (before, _) = dialog_and_body(&fixture);
+    fixture.drag_at(before.right_bottom() - Vec2::splat(2.0), Vec2::new(120.0, 80.0)).settle();
+    let (resized, _) = dialog_and_body(&fixture);
+    assert!(resized.width() > before.width() && resized.height() > before.height(), "the corner drag resized it: {before:?} to {resized:?}");
+
+    let title =
+        fixture.by_role(Role::HEADING).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Watermark")).expect("the title");
+    fixture.drag(&title, Vec2::new(4000.0, 4000.0)).settle();
+    let (moved, _) = dialog_and_body(&fixture);
+    assert!(moved.right() > room.right() + 1.0 && moved.bottom() > room.bottom() + 1.0, "the dialog hangs past the corner: {moved:?} in {room:?}");
+    assert!(moved.left() < room.right() && moved.top() < room.bottom(), "its title strip stays inside the window: {moved:?} in {room:?}");
+    fixture.settle();
+    let (rested, _) = dialog_and_body(&fixture);
+    assert_eq!(rested, moved, "the dialog stays where the drag left it, hanging past the window");
+}
+
+/// A dialog whose least size is larger than the room it is shown in still stops at the room's edges when a grip is
+/// dragged: the room wins over the least size, on both axes and from either side.
+#[trial]
+fn a_dialog_resize_stops_at_the_room_even_below_its_least_size() {
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Watermark")
+            .overlay(|overlay| overlay.min_size(Vec2::new(1000.0, 700.0)))
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                for line in 1..=40 {
+                    Text::new(format!("Option {line}")).show(ui);
+                }
+            });
+    });
+    fixture.room(room.size());
+    fixture.settle();
+    let (before, _) = dialog_and_body(&fixture);
+    assert!(room.contains_rect(before), "the dialog opens inside the room: {before:?}");
+    let right = Pos2::new(before.right() - 2.0, before.center().y);
+    fixture.drag_at(right, Vec2::new(40.0, 0.0)).settle();
+    let (wider, _) = dialog_and_body(&fixture);
+    assert!(wider.right() <= room.right() + 0.5, "dragged right, the dialog {wider:?} stays inside the room");
+    let bottom = Pos2::new(wider.center().x, wider.bottom() - 2.0);
+    fixture.drag_at(bottom, Vec2::new(0.0, 40.0)).settle();
+    let (taller, _) = dialog_and_body(&fixture);
+    assert!(taller.bottom() <= room.bottom() + 0.5, "dragged down, the dialog {taller:?} stays inside the room");
+    let left = Pos2::new(taller.left() + 2.0, taller.center().y);
+    fixture.drag_at(left, Vec2::new(-40.0, 0.0)).settle();
+    let (left_wider, _) = dialog_and_body(&fixture);
+    assert!(left_wider.left() >= room.left() - 0.5, "dragged left, the dialog {left_wider:?} stays inside the room");
+}
+
+/// A remembered `Dialog::new` the user enlarged in a big window opens inside a smaller one, with its footer on screen,
+/// and shows at the larger size again when the window grows back.
+#[trial]
+fn a_remembered_default_dialog_opens_inside_a_smaller_window() {
+    let open = Rc::new(Cell::new(true));
+    let mut fixture = Fixture::new({
+        let open = open.clone();
+        move |ui| {
+            let mut now = open.get();
+            Dialog::new("Watermark")
+                .remember(craft_ui::contract::SaveKey::new("craft_ui_panels_tests.remembered_default_dialog"))
+                .opened(Bind::bound(&mut now))
+                .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+                .show(ui, |ui, _| {
+                    for line in 1..=40 {
+                        Text::new(format!("Option {line}")).show(ui);
+                    }
+                });
+            open.set(now);
+        }
+    });
+    fixture.room(vec2(1920.0, 1080.0));
+    fixture.settle();
+    let (before, _) = dialog_and_body(&fixture);
+    fixture.drag_at(before.right_bottom() - Vec2::splat(2.0), Vec2::new(4000.0, 4000.0)).settle();
+    let (large, _) = dialog_and_body(&fixture);
+    assert!(large.height() > before.height() + 100.0, "the dialog grew: {before:?} to {large:?}");
+    open.set(false);
+    fixture.settle();
+    let small = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    fixture.room(small.size());
+    open.set(true);
+    fixture.settle();
+    let (reopened, _) = dialog_and_body(&fixture);
+    assert!(small.contains_rect(reopened), "reopened in a smaller window, the dialog {reopened:?} stays inside it");
+    let ok = fixture.by_label("OK").expect("OK").rect;
+    assert!(small.contains_rect(ok), "OK {ok:?} is on screen");
+    open.set(false);
+    fixture.settle();
+    fixture.room(large.size() + vec2(200.0, 200.0));
+    open.set(true);
+    fixture.settle();
+    let (again, _) = dialog_and_body(&fixture);
+    assert!((again.size() - large.size()).abs().max_elem() < 1.0, "the larger window shows the dialog at {large:?} again, not {again:?}");
+}
+
 /// A field with the options bar's keys (`NumberKeys::Bar`) in a dialog that Escape closes: the Escape is the dialog's,
 /// and the field's typing ends as a plain field's does (back to the value from before the typing), not with the value
 /// the field took the focus with; the dialog's Cancel discards the rest.

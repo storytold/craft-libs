@@ -67,6 +67,9 @@ pub(crate) struct View {
     pub(crate) rect: Rect,
     /// The content's rect in this run: offset zero is its start edge (the right edge in a right-to-left flow).
     pub(crate) content: Rect,
+    /// How far down this run lays the content out scrolled. It differs from the view's place in the content when the
+    /// area's range shrinks in the pass: the view is then where the pass began, and the content where it ends.
+    pub(crate) down: f32,
     /// The layer that owns the view and content rectangles.
     pub(crate) layer: Layer,
     /// The axes the area scrolls along (x, y).
@@ -1179,6 +1182,8 @@ pub(crate) fn settled(
         || pointer_reaches(ctx, &settled, shown, shift.offset, &holes)
         || crate::runtime::memory::ended_since(ctx, &settled.record.facts.owners, settled.lives)
         || (whole_members && views.is_some_and(|(before, after)| before != after))
+        // Also a record its clip did not cut: the content moves under it, and the offset it read is another.
+        || (settled.record.facts.reads_scroll_offset && place.is_some() && settled.view.map(|ran| ran.down) != view.map(|now| now.down))
         || moved(ctx, &settled, views)
     {
         if real {

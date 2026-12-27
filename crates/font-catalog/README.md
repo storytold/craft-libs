@@ -46,7 +46,7 @@ The font service covers fonts outside those folders:
 
 ## Scanning
 
-The scan reads each file's table directory and its `name`, `OS/2` and `fvar` tables, at most 1 MiB per table, never the whole file. Faces without outline tables (`glyf`, `CFF `, `CFF2`, `VARC`) are left out. Files in folders count when they have a font extension (`.ttf`, `.otf`, `.ttc`, `.otc`); files a font service or lister names count whatever their name. Mac suitcase fonts are read from their resource fork. Damaged files give no faces, never a panic.
+The scan reads each file's table directory and its `name`, `OS/2` and `fvar` tables, at most 1 MiB per table, never the whole file. Faces without outline tables (`glyf`, `CFF `, `CFF2`, `VARC`) are left out. Files in folders count when they have a font extension (`.ttf`, `.otf`, `.ttc`, `.otc`); files a font service or lister names count whatever their name. Mac suitcase fonts are read from their resource fork. Damaged files give no faces, never a panic. A file that can't be opened, or that the system fails to read a needed part of, is read again by each rescan until a read is whole; until then it keeps the faces the reads gave.
 
 Each face (`FaceInfo`) has its family and style, legacy family and style, family names in other languages, full name, PostScript name, weight, width, italic, a named instance's axis settings, `fsType`, the OS/2 code page bits, its file and index, and its source. Each named instance of a variable font is a face of its own.
 
@@ -85,14 +85,24 @@ Each face (`FaceInfo`) has its family and style, legacy family and style, family
 - `rescan` scans again, reading only new and changed files.
 - `installed_fonts_changed` compares the modification times of every folder the scan read (and the folders of files a font service named), the size and modification time of up to 8,192 font files the scan read (those in the app's folders and the font store first, so a font saved again in place under the same name is a change) and, on Windows, the registry's font list. It costs `stat` calls, not a scan.
 - When a save changes the file size or modification time, `changes_since` lists the family after the next scan and loading reads the file again. This includes files added with `add_file`. The change check detects saves to added files in folders that the scan reads. If the size and modification time stay the same, the scan can reuse cached faces and loading can reuse held bytes.
-- `rescan_if_changed` does both; apps call it when their window is activated.
+- `font_services_changed` asks the listers, and the font service of macOS or Windows, for their files and tells whether they name others than at the last scan. It doesn't ask fontconfig. A font manager that turns a font on or off without installing it changes no font folder, so `installed_fonts_changed` doesn't see it. Asking takes about 7 ms with 800 fonts and 70 ms with 3,800 on macOS.
+- `rescan_if_changed` rescans when `installed_fonts_changed`; apps call it when their window is activated.
 - `store_changed` compares the modification times of the font store's folders only, cheap enough to poll every second.
-- `watch(interval, on_change)` polls on a background thread.
+- `watch(interval, on_change)` waits on a background thread for the system to say that fonts may have changed, then rescans and calls `on_change` if they did. The table lists what it hears. It also looks without a notice every 30 seconds, or every `interval` when that is longer. While a font folder can't be watched, on systems with kqueue and without the `system` feature it looks every `interval`.
+
+  | System | Hears | Doesn't hear |
+  | --- | --- | --- |
+  | macOS | Changes in the font folders, and the notice that the fonts registered for the login session changed | That notice, in a process whose main thread runs no run loop. A font file edited in place outside the font folders is found by the look without a notice. A font folder made after the last scan is found within `interval`. |
+  | Windows | Changes in the font folders and the registry's font lists, and `WM_FONTCHANGE`, also in a process without a window | A font loaded by a program that neither broadcasts `WM_FONTCHANGE` nor registers it. A font file edited in place outside the font folders is found by the look without a notice. A font folder on a drive that was missing is found within `interval` after it becomes available. |
+  | Linux | Changes in the font folders, in folders made later, and in the folders of the files fontconfig names | A new fontconfig configuration |
+  | FreeBSD | As on Linux, but not a font file written in place | A new fontconfig configuration |
+
+  On every system, if a link in a font folder leads to a font file outside the watched folders, an edit in place is found by the look without a notice. Only Linux and FreeBSD watch the folders of files named by the font service outside the font folders. A network drive can send no notices on any system.
 - `generation` counts the catalog's changes; `changes_since(generation)` names the families added, removed and changed since then (`full` when the history of the last 64 changes no longer reaches back that far).
 
 ## In an app
 
-`app::start(AppFonts { .. })` at launch sets the app's folders, starts the first scan on a background thread and polls the font store's folders every second, so a family the launcher installs shows at once. `app::on_activated()` on window activation rescans on a worker thread when any folder or font file changed, with a full rescan at most every five minutes. `AppFonts::on_change` wakes the app after a change; the app then calls `app::changes_since` with the generation it last saw. A CLI calls `app::configure` instead, which neither scans in the background nor polls.
+`app::start(AppFonts { .. })` at launch sets the app's folders, starts the first scan on a background thread and polls the font store's folders every second, so a family the launcher installs shows at once. `app::on_activated()` on window activation rescans on a worker thread when any folder or font file changed or a font service turned a font on or off, with a full rescan at most every five minutes. `AppFonts::on_change` wakes the app after a change; the app then calls `app::changes_since` with the generation it last saw. A CLI calls `app::configure` instead, which neither scans in the background nor polls.
 
 ## Shared collection for the UI and documents
 

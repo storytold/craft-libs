@@ -32,6 +32,7 @@ use craft_behavior::{
     CancelReason, GesturePhase, HitLevel, HitPriority, IconId, Metrics, NavMove, PartKey, Preview, Selection, Sense, TypeAhead, Value, WheelPhase,
     wheel_step,
 };
+use craft_keymap::{Chord, Key};
 use craft_theme::{Flags, Stateful, States};
 use egui::{Rect, Ui, Vec2};
 use std::borrow::Cow;
@@ -41,6 +42,8 @@ pub(crate) mod stories;
 
 /// The part that shows the face over the whole field and opens the list on a click.
 const FACE: PartKey = PartKey::new("face");
+/// Opens the list on Windows and Linux where `opens_on_f4` says so.
+const OPEN_KEY: Chord = Chord::plain(Key::F4);
 
 /// The style of a select: the field well and focus edge, which the face is shown over, and the text and muted inks
 /// the face reads as its host.
@@ -203,10 +206,17 @@ pub struct Select<'a, T: Value + 'static> {
     /// opens the list. Space and Alt+Down still open it, and Enter in the open list still picks.
     #[prop]
     enter_submits: bool,
+    /// On Windows and Linux, F4 opens the list of the focused, closed field, as Alt+Down does. For a select in a dialog.
+    /// Off by default: F4 stays the app's shortcut while the field has focus.
+    #[prop(flag)]
+    opens_on_f4: bool,
     /// Tab moves the focus on from the closed field also after a press focused it, in an app whose Tab otherwise hides
     /// the panels then (`RootEnv::tab_toggles_chrome`). Off by default.
     #[prop(flag)]
     tab_moves_on: bool,
+    /// Tab reaches the closed field after the other fields of its dialog (`KeyUse::tab_last`). Off by default.
+    #[prop]
+    tab_last: bool,
     /// The search field's name; "{label} Search" without it.
     #[prop(into)]
     search_label: Option<Label>,
@@ -333,7 +343,9 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             entries,
             searchable: false,
             enter_submits: false,
+            opens_on_f4: false,
             tab_moves_on: false,
+            tab_last: false,
             search_label: None,
             no_matches: None,
             search_kept: None,
@@ -509,7 +521,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
 
     fn keys(&self) -> crate::runtime::focus::KeyUse {
         let keys = if self.enter_submits { Self::KEYS.with_activate(crate::runtime::focus::ActivateKeys::Space) } else { Self::KEYS };
-        if self.tab_moves_on { keys.with_tab_moves_on() } else { keys }
+        let keys = if self.tab_moves_on { keys.with_tab_moves_on() } else { keys };
+        if self.tab_last { keys.with_tab_last() } else { keys }
     }
     type Style = SelectStyle;
     type Output = EditResponse<T>;
@@ -584,9 +597,9 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             .sense(Sense::CLICK | Sense::HOVER | Sense::TAKE_FOCUS)
             .priority(HitPriority::new(HitLevel::Body, 0))
             .pointer_only(if self.enter_submits {
-                "Space and Alt+Down open the list; closed Enter belongs to the enclosing form"
+                "Space, Alt+Down and F4 where set open the list; closed Enter belongs to the enclosing form"
             } else {
-                "Enter, Space and Alt+Down open the list"
+                "Enter, Space, Alt+Down and F4 where set open the list"
             })
             .toggles("list");
     }
@@ -595,13 +608,21 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         part.is_none()
     }
 
-    /// Enter and Space toggle the listbox; a press on the face toggles it through the part. While it is closed, typed
-    /// letters open it on the first entry they begin, the arrow keys, Home and End step the pick through the stepped
-    /// entries, and AccessKit sets it; the wheel steps it open or closed. A proposal the list closed on without a pick
-    /// is cancelled.
+    /// Enter and Space toggle the listbox, and F4 opens it on Windows and Linux where `opens_on_f4` says so; a press
+    /// on the face toggles it through the part. While it is closed, typed letters open it on the first entry they begin,
+    /// the arrow keys, Home and End step the pick through the stepped entries, and AccessKit sets it; the wheel steps it
+    /// open or closed. A proposal the list closed on without a pick is cancelled.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let list = cx.popup("list");
         toggle_on_key(cx, list);
+        // Claimed only while the list is closed, so the key does nothing to an open one.
+        if self.opens_on_f4 && !cx.env.os().is_mac() && !list.is_open(cx) {
+            if cx.take_claimed(OPEN_KEY) {
+                list.open(cx);
+            } else {
+                cx.claim(OPEN_KEY);
+            }
+        }
         // A wheel run proposes while the list is closed; only a proposal the open list made is dropped here.
         if !list.is_open(cx) && !cx.in_wheel_run() && matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) {
             cx.cancel(CancelReason::Dismissed);
