@@ -1478,6 +1478,12 @@ impl Catalog {
         WatchedFolders { roots: stamp.roots.clone(), all: stamp.dirs.iter().map(|(dir, _)| dir.clone()).collect() }
     }
 
+    /// The font store's folders among [`Catalog::watched_folders`].
+    pub(crate) fn store_folders(&self) -> WatchedFolders {
+        let stamp = lock(&self.stamp);
+        WatchedFolders { roots: font_store_dir(&self.env).into_iter().collect(), all: stamp.store_dirs.iter().map(|(dir, _)| dir.clone()).collect() }
+    }
+
     /// Tells `inbox` of each scan and of new app folders until the watch is dropped.
     pub(crate) fn add_watch(&self, alive: Weak<()>, inbox: Sender<Notice>) {
         let mut watches = lock(&self.watches);

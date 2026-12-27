@@ -195,7 +195,8 @@ pub(crate) fn saved_layer_size(ctx: &Context, save: &SaveKey) -> Option<Vec2> {
 /// room (`Overlay::fit_saved_layer_size_to_room`) shows that size held between its size limits and the room, so a
 /// minimum raised after the size was saved widens it; the saved size stays as the user left it. A size with no
 /// position places an anchored layer from its anchor at that size; an anchored layer the user moved or resized in this
-/// opening stays where it was left.
+/// opening stays where it was left. A content-capped layer that opted into a saved size and has no grips takes the
+/// saved position only (`Overlay::leaves_saved_size`).
 ///
 /// While a drag of the layer's move band runs, `moving` is the rect it puts the layer at in this pass
 /// (`WindowMode::running_move`): the layer shows there, within its bounds, at the size the placement gives. Once the
@@ -229,6 +230,9 @@ fn resting_placement(
         return given;
     }
     let mut placement = placement_with_drop(ctx, id, save, overlay);
+    if overlay.leaves_saved_size() {
+        placement.size = None;
+    }
     // The layer centres, and is kept, inside the screen cut to `bounds`; bounds that miss the screen leave it whole.
     let region = overlay.bounds.map(|bounds| screen.intersect(bounds)).filter(|region| region.is_positive()).unwrap_or(screen);
     if let Some(size) = placement.size {

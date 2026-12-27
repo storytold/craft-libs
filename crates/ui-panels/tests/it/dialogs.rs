@@ -2560,6 +2560,39 @@ fn a_remembered_default_dialog_opens_inside_a_smaller_window() {
     assert!((again.size() - large.size()).abs().max_elem() < 1.0, "the larger window shows the dialog at {large:?} again, not {again:?}");
 }
 
+/// A dialog that lost its grips opens at its content's size where the user left it, not at a size saved while it had
+/// them, which no grip could change back.
+#[trial]
+fn a_dialog_without_grips_leaves_a_saved_size() {
+    let (open, grips) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(true)));
+    let mut fixture = Fixture::new({
+        let (open, grips) = (open.clone(), grips.clone());
+        move |ui| {
+            let mut now = open.get();
+            let dialog = Dialog::new("Picker").remember(craft_ui::contract::SaveKey::new("craft_ui_panels_tests.dialog_without_grips"));
+            let dialog = if grips.get() { dialog } else { dialog.resizable(false) };
+            dialog.opened(Bind::bound(&mut now)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+                Text::new("Option 1").show(ui);
+            });
+            open.set(now);
+        }
+    });
+    fixture.room(vec2(1280.0, 800.0));
+    fixture.settle();
+    let (before, _) = dialog_and_body(&fixture);
+    fixture.drag_at(before.right_bottom() - Vec2::splat(2.0), Vec2::new(200.0, 150.0)).settle();
+    let (large, _) = dialog_and_body(&fixture);
+    assert!(large.width() > before.width() + 100.0 && large.height() > before.height() + 100.0, "the dialog grew: {before:?} to {large:?}");
+    open.set(false);
+    fixture.settle();
+    grips.set(false);
+    open.set(true);
+    fixture.settle();
+    let (reopened, _) = dialog_and_body(&fixture);
+    assert!(reopened.width() < large.width() - 100.0 && reopened.height() < large.height() - 100.0, "{reopened:?} kept the size of {large:?}");
+    assert!((reopened.min - large.min).abs().max_elem() < 1.0, "the dialog {reopened:?} stays where {large:?} was");
+}
+
 /// A field with the options bar's keys (`NumberKeys::Bar`) in a dialog that Escape closes: the Escape is the dialog's,
 /// and the field's typing ends as a plain field's does (back to the value from before the typing), not with the value
 /// the field took the focus with; the dialog's Cancel discards the rest.
