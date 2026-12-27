@@ -107,6 +107,7 @@ craft-cpio = { path = "crates/cpio" }
 craft-crs = { path = "crates/crs" }
 craft-crw = { path = "crates/crw" }
 craft-csv = { path = "crates/csv" }
+craft-cutout = { path = "crates/cutout" }
 craft-dav = { path = "crates/dav" }
 craft-automation = { path = "crates/automation" }
 craft-browse = { path = "crates/browse" }
@@ -209,7 +210,9 @@ craft-media = { path = "crates/media", default-features = false }
 craft-media-catalog = { path = "crates/media-catalog" }
 craft-media-source = { path = "crates/media-source" }
 craft-materialx = { path = "crates/materialx" }
+craft-material-document = { path = "crates/material-document" }
 craft-material-graph = { path = "crates/material-graph" }
+craft-material-nodes = { path = "crates/material-nodes" }
 craft-material-source = { path = "crates/material-source" }
 craft-media-testkit = { path = "crates/media-testkit" }
 craft-midi = { path = "crates/midi" }

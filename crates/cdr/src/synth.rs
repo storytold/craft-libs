@@ -916,10 +916,8 @@ pub fn stlt(v: V, fills: &[(u32, u32)], outlines: &[(u32, u32)], styles: &[Style
     Node::Chunk(*b"LIST", [b"stlt".to_vec(), stlt_body(v, fills, outlines, styles, text)].concat())
 }
 
-/// A font entry of a [`stlt_text`] (R84), for the Latin script: its table id, `font` record id,
-/// character set, size in points and style flags. The East Asian and other scripts name record
-/// `font + 100`, character set 0 and heavy italic flags, and from version 10, where the table
-/// holds a size for each script, 1 point.
+/// A font entry of a [`stlt_text`] (R84), for the Latin script, or one script's part of an entry of a
+/// [`stlt_scripts`]: its table id, `font` record id, character set, size in points and style flags.
 #[derive(Clone, Copy, Debug)]
 pub struct FontRow {
     pub id: u32,
@@ -942,8 +940,23 @@ pub struct TextStyle {
 
 /// A `LIST stlt` of `v` (7 to 15) whose styles are `styles`, all of kind 2: the fill table
 /// (`(entry, fild id)`), the font table, the alignment table (`(entry, alignment)`) and empty other
-/// tables.
+/// tables. The East Asian and other scripts of a font entry name record `font + 100`, character set
+/// 0 and heavy italic flags, and from version 10, where the table holds a size for each script, 1
+/// point.
 pub fn stlt_text(v: V, fills: &[(u32, u32)], fonts: &[FontRow], aligns: &[(u32, u32)], styles: &[TextStyle]) -> Node {
+    let fonts: Vec<_> = fonts
+        .iter()
+        .map(|&latin| {
+            let other = FontRow { id: latin.id, font: latin.font.saturating_add(100), charset: 0, size: 1.0, style: 0x2_0000 };
+            [latin, other, other]
+        })
+        .collect();
+    stlt_scripts(v, fills, &fonts, aligns, styles)
+}
+
+/// A [`stlt_text`] whose font entries give the Latin, East Asian and other scripts in turn a font of
+/// their own. An entry takes the table id of its Latin row and, before version 10, its size.
+pub fn stlt_scripts(v: V, fills: &[(u32, u32)], fonts: &[[FontRow; 3]], aligns: &[(u32, u32)], styles: &[TextStyle]) -> Node {
     let version = v.0;
     let u32s = |vals: &[u32]| -> Vec<u8> { vals.iter().flat_map(|x| x.to_le_bytes()).collect() };
     // A table without styles is its style count alone.
@@ -957,21 +970,19 @@ pub fn stlt_text(v: V, fills: &[(u32, u32)], fonts: &[FontRow], aligns: &[(u32, 
         b.extend(e);
     }
     b.extend(u32s(&[0, fonts.len() as u32]));
-    for f in fonts {
-        let mut e = u32s(&[f.id, 0, 0xffff, 1]);
+    for scripts in fonts {
+        b.extend(u32s(&[scripts[0].id, 0, 0xffff, 1]));
         if version >= 1000 {
-            e.extend(u32s(&[0, 0]));
+            b.extend(u32s(&[0, 0]));
         }
-        for (font, charset) in [(f.font, f.charset), (f.font + 100, 0), (f.font + 100, 0)] {
-            e.extend(font.to_le_bytes());
-            e.extend(charset.to_le_bytes());
+        for f in scripts {
+            b.extend(f.font.to_le_bytes());
+            b.extend(f.charset.to_le_bytes());
         }
-        e.extend(v.coord(f.size));
-        if version >= 1000 {
-            e.extend([v.coord(1.0), v.coord(1.0)].concat());
+        for f in &scripts[..if version >= 1000 { 3 } else { 1 }] {
+            b.extend(v.coord(f.size));
         }
-        e.extend(u32s(&[f.style, 0x2_0000, 0x2_0000]));
-        b.extend(e);
+        b.extend(u32s(&scripts.map(|f| f.style)));
     }
     b.extend(u32s(&[aligns.len() as u32]));
     for (entry, align) in aligns {
@@ -1058,8 +1069,15 @@ impl TxPara {
     }
 }
 
-/// The body of a `txsm` chunk of `v` (7 to 15) holding `t` (R81, R82, R83).
+/// The body of a `txsm` chunk of `v` (7 to 15) holding `t` (R81, R82, R83). The frame of paragraph
+/// text holds zeros.
 pub fn txsm(v: V, t: &TxText) -> Vec<u8> {
+    txsm_columns(v, t, &[])
+}
+
+/// [`txsm`], with the frame of paragraph text counting `columns`, each a width and the gap after it
+/// in coordinate units (R5). Without any the frame is that of one column and holds zeros.
+pub fn txsm_columns(v: V, t: &TxText, columns: &[(i32, i32)]) -> Vec<u8> {
     let version = v.0;
     let u32s = |vals: &[u32]| -> Vec<u8> { vals.iter().flat_map(|x| x.to_le_bytes()).collect() };
     let mut b = u32s(&[if t.artistic { u32::MAX } else { 0 }]);
@@ -1079,17 +1097,25 @@ pub fn txsm(v: V, t: &TxText) -> Vec<u8> {
         }
     }
     if !t.artistic {
-        b.extend(vec![
-            0;
-            match version {
-                1500.. => 40,
-                1400.. => 36,
-                801.. => 34,
-                800 if t.frame_34 => 34,
-                800 => 32,
-                _ => 36,
+        let size = match version {
+            1500.. => 40,
+            1400.. => 36,
+            801.. => 34,
+            800 if t.frame_34 => 34,
+            800 => 32,
+            _ => 36,
+        };
+        let mut block = Vec::new();
+        if !columns.is_empty() {
+            block.extend(vec![0; if version >= 1500 { 8 } else { 4 }]);
+            block.extend(u32s(&[columns.len() as u32]));
+            if version >= 800 {
+                block.extend([0; 2]);
             }
-        ]);
+            block.extend(columns.iter().flat_map(|(width, gap)| [*width, *gap]).flat_map(i32::to_le_bytes));
+        }
+        block.resize(size + 8 * columns.len().saturating_sub(1), 0);
+        b.extend(block);
     } else if version >= 1500 {
         b.extend([0; 4]);
     }
@@ -1300,8 +1326,14 @@ impl Tx16Text {
 }
 
 /// The body of a `txsm` chunk of `v` (16 and later) holding `t` (R108, R109): JSON texts in UTF-16
-/// in version 16 and in UTF-8 after it.
+/// in version 16 and in UTF-8 after it. The frame of paragraph text has one column.
 pub fn txsm16(v: V, t: &Tx16Text) -> Vec<u8> {
+    txsm16_framed(v, t, "\"columns\":\"1000,0\"")
+}
+
+/// [`txsm16`], with `frame` as the members of the frame's own style in paragraph text (R118):
+/// `"name":"value"` text separated by commas.
+pub fn txsm16_framed(v: V, t: &Tx16Text, frame: &str) -> Vec<u8> {
     let u32s = |vals: &[u32]| -> Vec<u8> { vals.iter().flat_map(|x| x.to_le_bytes()).collect() };
     let format = match v.0 {
         ..1700 => 12,
@@ -1332,7 +1364,7 @@ pub fn txsm16(v: V, t: &Tx16Text) -> Vec<u8> {
         b.extend([0; 2]);
     } else {
         b.extend([0; 28]);
-        b.extend(doc("{\"frame\":{\"columns\":\"1000,0\"}}"));
+        b.extend(doc(&format!("{{\"frame\":{{{frame}}}}}")));
         b.extend(u32s(&[count, 1]));
         b.push(0);
     }

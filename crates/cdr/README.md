@@ -60,7 +60,8 @@ past what a number holds. The same warning comes with an `on_path` whose place i
 centered, aligned right or justified, and for fields that hold values no sample file shows.
 
 The scale of a paragraph text's transform sizes its frame without stretching the letters. A scale
-that flattens a side stays in the matrix.
+that flattens a side stays in the matrix. Paragraph text of versions 7 to 15 in several columns reads
+as one column from the top of its frame, with the unsupported-objects warning.
 
 In text of version 16 and later, spacing between characters and words, indents, bullets, drop caps,
 hyphenation, tab characters, dashed text outlines, underlines, shifted or turned characters and colors
@@ -68,14 +69,21 @@ with a palette or a tint are not read and give the unsupported-objects warning. 
 that is not read shows black with the unknown-colors warning. Text in more than one frame
 or with a nonzero value after its paragraphs is left out and counted. A size that is not above 0 is
 passed over. The reader returns percentage line spacing as a fraction (1.0 is 100 %). The
-application applies it to the line height of the run's font.
+application applies it to the line height of the run's font. A frame of several columns, or one that
+does not set its text from the top, reads as one column from the top with the unsupported-objects
+warning.
 
 In that text, Hebrew and Arabic letters take the font, size, weight and italic that the style names
 for right-to-left text, and Chinese, Japanese and Korean ones the font, weight and italic it names for
 East Asian text. In a Chinese, Japanese or Korean language Latin and East Asian letters take the East
 Asian size, in any other the Latin one. An East Asian letter gives the unsupported-objects warning
-when the two sizes differ and the language is another one. Versions 7 to 15 name such fonts too, which
-are not read.
+when the two sizes differ and the language is another one.
+
+In text of versions 7 to 15, the same letters take the font, size, weight and italic that the
+paragraph's style names for their script, whatever the language. A script whose font has no record in
+the drawing takes the Latin one. A font, size or style flags set on characters apply to every script.
+A Hebrew or Arabic letter stored as one byte, as every letter is before version 12, takes the font for
+right-to-left text only when that font is of the character set that reads the byte.
 
 The midpoint of a fountain fill is given and not applied to its stops. When a stop
 holds a midpoint other than the fill's, 50 and 0, or the stops hold different ones, those are left out
