@@ -111,18 +111,69 @@ fn dot2(a: [f64; 2], al: [f64; 2], b: [f64; 2], bl: [f64; 2]) -> f64 {
     sum + err
 }
 
-/// The largest power of two not above `m`, for a positive `m`: a subnormal magnitude has no
-/// exponent bits, so its power of two is taken from its highest set bit.
-fn pow2_below(m: f64) -> f64 {
+/// The largest power of two not above `m` and its exponent (`2^exp`), for a positive `m`: a
+/// subnormal magnitude has no exponent bits, so its power of two and exponent come from its
+/// highest set bit. Zero and non-finite magnitudes give `1` and exponent `0`.
+fn pow2_below_exp(m: f64) -> (f64, i32) {
     if m <= 0.0 || !m.is_finite() {
-        return 1.0;
+        return (1.0, 0);
     }
-    let exp = (m.to_bits() >> 52) & 0x7ff;
+    let bits = m.to_bits();
+    let exp = ((bits >> 52) & 0x7ff) as i32;
     if exp != 0 {
-        return f64::from_bits(exp << 52);
+        return (f64::from_bits(bits & 0xfff0_0000_0000_0000), exp - 1023);
     }
-    let frac = m.to_bits() & 0x000f_ffff_ffff_ffff;
-    f64::from_bits(1u64 << (63 - frac.leading_zeros()))
+    let frac = bits & 0x000f_ffff_ffff_ffff;
+    let top = 63 - frac.leading_zeros() as i32;
+    (f64::from_bits(1u64 << top), top - 1074)
+}
+
+/// A double-double: a high part and the low part the rounded high drops. The edge geometry is
+/// kept in `f64`, so the few places that would lose an offset to a long edge (the projection, the
+/// along ordering) carry the low part for the length of one computation.
+#[derive(Clone, Copy)]
+struct Dd(f64, f64);
+
+impl Dd {
+    /// The double-double holding a single `f64`.
+    fn of(a: f64) -> Self {
+        Dd(a, 0.0)
+    }
+
+    /// The exact difference `a - b` as a double-double.
+    fn diff(a: f64, b: f64) -> Self {
+        let (s, e) = two_diff(a, b);
+        Dd(s, e)
+    }
+
+    /// `self + other`, rounded to a high and a low part.
+    fn add(self, other: Self) -> Self {
+        let (s, e) = two_sum(self.0, other.0);
+        let (hi, lo) = two_sum(s, e + self.1 + other.1);
+        Dd(hi, lo)
+    }
+
+    /// `self * other`, rounded to a high and a low part.
+    fn mul(self, other: Self) -> Self {
+        let p = self.0 * other.0;
+        let e = self.0.mul_add(other.0, -p) + self.0 * other.1 + self.1 * other.0;
+        let (hi, lo) = two_sum(p, e);
+        Dd(hi, lo)
+    }
+
+    /// `self / other`, rounded to a high and a low part: one correction step on the rounded
+    /// quotient.
+    fn div(self, other: Self) -> Self {
+        let q = self.0 / other.0;
+        let r = self.add(other.mul(Self::of(-q)));
+        let (hi, lo) = two_sum(q, (r.0 + r.1) / other.0);
+        Dd(hi, lo)
+    }
+
+    /// The nearest `f64`.
+    fn get(self) -> f64 {
+        self.0 + self.1
+    }
 }
 
 /// Whether `a - b` is exact in `f64`: it is when the low part of the difference is zero.
@@ -290,9 +341,24 @@ impl EdgeLine {
             let to_to = f64::hypot(p.x - self.to.x, p.y - self.to.y);
             return if to_from <= to_to { self.from } else { self.to };
         }
-        // The offset along the edge, as a high and a low part: the difference keeps the low bits
-        // the rounded coordinates drop, so the reconstruction from the start stays on the line
-        // where `from + dir * along` alone would cancel the offset away.
+        // The orthogonal projection in double-double: the exact edge vector and the exact offset
+        // from the start give the along fraction, and the point is rebuilt as `from + edge * t`.
+        // Scaling a rounded unit direction by a long edge would move the result off the line, and
+        // subtracting a rounded perpendicular offset from the point would move it off by the
+        // offset's own rounding; the fraction carries neither error.
+        let ex = Dd::diff(self.to.x, self.from.x);
+        let ey = Dd::diff(self.to.y, self.from.y);
+        let dx = Dd::diff(p.x, self.from.x);
+        let dy = Dd::diff(p.y, self.from.y);
+        let len2 = ex.mul(ex).add(ey.mul(ey));
+        if len2.0 >= f64::MIN_POSITIVE && len2.0.is_finite() {
+            let t = ex.mul(dx).add(ey.mul(dy)).div(len2);
+            let qx = Dd::of(self.from.x).add(ex.mul(t));
+            let qy = Dd::of(self.from.y).add(ey.mul(t));
+            return Point::new(qx.get(), qy.get());
+        }
+        // A subnormal or tiny edge: its squared length underflows, so the edge's own unit
+        // direction carries the offset instead.
         let (px, px_low) = two_diff(p.x, self.from.x);
         let (py, py_low) = two_diff(p.y, self.from.y);
         let (along, along_low) = dot2_parts([self.dir.x, self.dir.y], [0.0, 0.0], [px, py], [px_low, py_low]);
@@ -395,18 +461,34 @@ fn along_order(e: &EdgeLine, p: (f64, f64), q: (f64, f64)) -> f64 {
     let (px, exx) = two_diff(p.0, q.0);
     let (py, eyy) = two_diff(p.1, q.1);
     let value = dot2([dx, dy], [ex, ey], [px, py], [exx, eyy]);
-    let scaled = || {
-        // The products overflowed or underflowed: scale both by a power of two, which keeps the
-        // order. A subnormal magnitude has no exponent bits to scale by, so its own power of two
-        // is used and the products no longer underflow to zero.
-        let m = dx.abs().max(dy.abs()).max(px.abs()).max(py.abs());
-        let s = if m > 0.0 && m < 1.0 { pow2_below(m) } else { scale_for(m) };
-        dot2([dx / s, dy / s], [ex / s, ey / s], [px / s, py / s], [exx / s, eyy / s])
-    };
     if value.is_finite() && (value != 0.0 || (dx == 0.0 && dy == 0.0)) {
         return value;
     }
-    scaled()
+    // The products overflowed or underflowed. Each axis is brought to its own power of two and
+    // the two products are then put on a common exponent: one shared scale would let a huge
+    // perpendicular component flush the small contributing one to zero.
+    let term = |a: f64, b: f64| -> Option<(f64, i32)> {
+        if a == 0.0 || b == 0.0 || !a.is_finite() || !b.is_finite() {
+            return None;
+        }
+        let (sa, ea) = pow2_below_exp(a.abs());
+        let (sb, eb) = pow2_below_exp(b.abs());
+        Some(((a / sa) * (b / sb), ea + eb))
+    };
+    let (tx, ex2) = term(dx, px).unwrap_or((0.0, i32::MIN));
+    let (ty, ey2) = term(dy, py).unwrap_or((0.0, i32::MIN));
+    if tx == 0.0 && ty == 0.0 {
+        return 0.0;
+    }
+    let top = ex2.max(ey2);
+    let shift = |e: i32| -> f64 {
+        let d = e - top;
+        if e == i32::MIN || d < -1074 {
+            return 0.0;
+        }
+        if d >= -1022 { f64::from_bits(((d + 1023) as u64) << 52) } else { f64::from_bits(1u64 << (d + 1074)) }
+    };
+    tx * shift(ex2) + ty * shift(ey2)
 }
 
 impl EdgeDistances {
@@ -1123,6 +1205,11 @@ mod tests {
         // keeping the coordinate the along offset cancels.
         let e = EdgeLine::new(Point::new(-1e16, 0.0), Point::new(0.0, 0.0)).expect("a 1e16 edge");
         assert_eq!(e.project(Point::new(-1.0, 1e20)), Point::new(-1.0, 0.0));
+        // A point on a long diagonal edge keeps its own coordinates: the projection does not
+        // multiply a rounded unit direction by the edge's length.
+        let e = EdgeLine::new(Point::new(-1e16, -1e16), Point::new(0.0, 0.0)).expect("a long diagonal edge");
+        assert_eq!(e.project(Point::new(-1.0, -1.0)), Point::new(-1.0, -1.0));
+        assert_eq!(e.project(Point::new(0.0, 0.0)), Point::new(0.0, 0.0));
     }
 
     /// A long difference, an exact difference of opposite signs, an overflowing perpendicular
@@ -1226,6 +1313,11 @@ mod tests {
         let measured = EdgeDistances::measure(&[(0.0, 0.0, 0.2), (1e-310, 0.0, 0.8)], &[tiny, tiny]);
         let ext = measured.extrema(0).expect("finite samples");
         assert_eq!((ext.start.0, ext.end.0), (0.0, 1e-310), "tiny samples keep their order: {ext:?}");
+        // Samples far off a subnormal edge, on opposite sides of it, do not hide the small along
+        // offset between them: each axis is scaled on its own.
+        let measured = EdgeDistances::measure(&[(0.0, 1e100, 0.2), (5e-324, -1e100, 0.8)], &[sub, sub]);
+        let ext = measured.extrema(0).expect("finite samples");
+        assert_eq!(ext.end.0, 5e-324, "the later sample stays the end: {ext:?}");
     }
 
     #[test]
