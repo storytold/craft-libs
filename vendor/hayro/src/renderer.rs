@@ -316,8 +316,21 @@ fn is_flat(transform: &Affine) -> bool {
     (ad - bc).abs() <= 16.0 * f64::EPSILON * (ad.abs() + bc.abs())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many buffers `image_buffer` makes on this thread before it refuses one, if it is to.
+    pub(crate) static REFUSED_IMAGE_BUFFER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 /// PdfCraft patch: allocation failures in image conversion/resampling keep the renderer alive.
 fn image_buffer(len: usize) -> Option<Vec<u8>> {
+    #[cfg(test)]
+    if let Some(before) = REFUSED_IMAGE_BUFFER.get() {
+        REFUSED_IMAGE_BUFFER.set(before.checked_sub(1));
+        if before == 0 {
+            return None;
+        }
+    }
     let mut out = Vec::new();
     out.try_reserve_exact(len).ok()?;
     Some(out)
@@ -1643,9 +1656,6 @@ impl Renderer {
             self.skip_image("Image does not fit the backend at the size it is drawn");
             return;
         };
-        if kept {
-            log::warn!("Image resampling exceeded its buffer limit; retaining the original resolution");
-        }
         // PdfCraft patch (#624): High is bicubic and would blend the nearest pre-resize of an image
         // that did not request interpolation, so only interpolated glyph images are promoted.
         if requested_resize && self.in_type3_glyph && interpolate {
@@ -1840,6 +1850,9 @@ impl Renderer {
             Some((w, h, draw)) if (img_width, img_height) == (w, h) => draw,
             _ => cur_transform * additional_transform,
         };
+        if kept {
+            log::warn!("Image resampling exceeded its buffer limit; retaining the original resolution");
+        }
         self.draw_pixmap(Arc::new(pixmap), quality, draw_transform);
     }
 
@@ -3688,12 +3701,13 @@ mod area_shrink_tests {
 #[cfg(test)]
 mod skipped_image_tests {
     use super::{
-        Affine, Edges, ImageData, InterpreterWarning, LumaData, MAX_IMAGE_PIXELS, RasterSource, Renderer, image_scales,
-        is_flat, raster_plan,
+        Affine, Edges, ImageData, InterpreterWarning, LumaData, MAX_IMAGE_PIXELS, REFUSED_IMAGE_BUFFER, RasterSource,
+        Renderer, image_scales, is_flat, raster_plan,
     };
     use crate::RenderCache;
-    use std::sync::Arc;
+    use std::cell::Cell;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Once};
 
     fn luma(data: Vec<u8>, width: u32, height: u32) -> LumaData {
         LumaData {
@@ -3734,6 +3748,67 @@ mod skipped_image_tests {
         );
         draw(&mut renderer);
         count.load(Ordering::Relaxed)
+    }
+
+    std::thread_local! {
+        /// How many times this thread logged that an image keeps its resolution.
+        static KEPT_LOGS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    struct CountKeptLogs;
+
+    impl log::Log for CountKeptLogs {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn log(&self, record: &log::Record<'_>) {
+            if record.args().to_string().contains("retaining the original resolution") {
+                KEPT_LOGS.set(KEPT_LOGS.get() + 1);
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    /// The image warnings of `draw`, and how many times it logged that an image keeps its
+    /// resolution.
+    fn warnings_and_kept_logs(draw: impl FnOnce(&mut Renderer)) -> (usize, usize) {
+        static LOGGER: Once = Once::new();
+        LOGGER.call_once(|| {
+            log::set_logger(&CountKeptLogs).unwrap();
+            log::set_max_level(log::LevelFilter::Warn);
+        });
+        KEPT_LOGS.set(0);
+        let warnings = image_warnings(draw);
+        (warnings, KEPT_LOGS.get())
+    }
+
+    /// Where [`tall`] is stretched across so far that its resampled size is past the pixel limit.
+    const STRETCHED: Affine = Affine::new([40_000.0, 0.0, 0.0, 0.5, 0.0, 0.0]);
+
+    /// A one-column image that is drawn at its own size when it is placed by [`STRETCHED`].
+    fn tall() -> ImageData {
+        ImageData::Luma(luma(vec![0; 16_400], 1, 16_400))
+    }
+
+    #[test]
+    fn a_kept_resolution_is_logged_once_and_only_for_a_drawn_image() {
+        let kept = |refused| {
+            REFUSED_IMAGE_BUFFER.set(refused);
+            warnings_and_kept_logs(|r| {
+                r.ctx.set_transform(STRETCHED);
+                r.draw_image(tall(), None);
+            })
+        };
+        assert_eq!(kept(None), (0, 1));
+        assert_eq!(kept(Some(0)), (1, 0), "its buffer is refused");
+        assert_eq!(REFUSED_IMAGE_BUFFER.replace(None), None);
+        let shrunk = warnings_and_kept_logs(|r| {
+            r.ctx.set_transform(Affine::scale_non_uniform(1.0, 0.5));
+            r.draw_image(tall(), None);
+        });
+        assert_eq!(shrunk, (0, 0));
     }
 
     #[test]
