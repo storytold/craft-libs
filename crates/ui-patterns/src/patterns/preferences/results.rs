@@ -154,13 +154,43 @@ pub fn setting_row<R>(ui: &mut Ui, key: &str, draw: impl FnOnce(&mut Ui) -> R) -
     show_marked(ui, mark.0.as_ref(), key, draw)
 }
 
+/// Where the highlighted row was in the window's last pass, to tell a resize that hides it from a scroll.
+#[derive(Clone, Debug, Default)]
+struct RowSeen {
+    /// The window's size and `page_top` in that pass, when it showed the row.
+    shown: Option<(Vec2, f32)>,
+    /// How far the page's top is below the top of its view: negative once the page is scrolled.
+    page_top: f32,
+    /// A resize hid the row, and the next pass scrolls to it again.
+    hidden: bool,
+}
+
+impl RowSeen {
+    fn slot(ui: &Ui) -> egui::Id {
+        sub(unique("preferences result row"), ui.ctx().viewport_id())
+    }
+}
+
+/// Whether `ui` runs to be shown, not to be measured.
+fn is_real(ui: &Ui) -> bool {
+    !ui.is_sizing_pass() && ui.is_visible() && !measure::active(ui.ctx())
+}
+
+/// Notes where the page with the highlighted row starts in its view. Called at the page's top.
+pub(super) fn note_page_top(ui: &Ui) {
+    if is_real(ui) {
+        let page_top = ui.cursor().min.y - ui.clip_rect().top();
+        with_session(ui.ctx(), RowSeen::slot(ui), |seen: &mut RowSeen| seen.page_top = page_top);
+    }
+}
+
 /// Draws the row `key` through `draw`, with the highlight around all of it when `mark` names it.
 pub(super) fn show_marked<R>(ui: &mut Ui, mark: Option<&Mark>, key: &str, draw: impl FnOnce(&mut Ui) -> R) -> R {
     let Some(mark) = mark.filter(|mark| mark.key == key) else { return draw(ui) };
-    let real = !ui.is_sizing_pass() && ui.is_visible() && !measure::active(ui.ctx());
+    let real = is_real(ui);
     let window = ui.ctx().content_rect().size();
-    let slot = sub(unique("preferences result row"), ui.ctx().viewport_id());
-    let hidden = real && with_session(ui.ctx(), slot, |(_, hidden): &mut (Option<Vec2>, bool)| std::mem::take(hidden)) && !mark.reveal;
+    let slot = RowSeen::slot(ui);
+    let hidden = real && with_session(ui.ctx(), slot, |seen: &mut RowSeen| std::mem::take(&mut seen.hidden)) && !mark.reveal;
     // A contract scroll body ignores `scroll_to_rect`; a reveal mark at the row's top makes it glide there.
     Lazy::new(("result", key), 0.0).reveal(mark.reveal || hidden).mark(ui);
     let top = ui.cursor().min.y;
@@ -172,11 +202,19 @@ pub(super) fn show_marked<R>(ui: &mut Ui, mark: Option<&Mark>, key: &str, draw: 
     let rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=bottom).intersect(ui.clip_rect());
     // A new system window can be larger in its first passes than the size it then takes. The scroll of those passes ends
     // where the larger window shows the row, so the next pass asks for it again when a resize hides the row. A row the
-    // user scrolled away stays there.
-    let hides = with_session(ui.ctx(), slot, |(shown_in, hidden): &mut (Option<Vec2>, bool)| {
-        let before = std::mem::replace(shown_in, rect.is_positive().then_some(window));
-        *hidden = !mark.reveal && !rect.is_positive() && before.is_some_and(|size| size != window);
-        *hidden
+    // user scrolled away stays there, also when the window changes its size in the same pass: the page then moved toward
+    // the edge the row left through. The scroll to the row moves the page the other way.
+    let below = top >= ui.clip_rect().bottom();
+    let hides = with_session(ui.ctx(), slot, |seen: &mut RowSeen| {
+        let before = std::mem::replace(&mut seen.shown, rect.is_positive().then_some((window, seen.page_top)));
+        seen.hidden = !mark.reveal
+            && !rect.is_positive()
+            && before.is_some_and(|(size, page_top)| {
+                let moved = seen.page_top - page_top;
+                let scrolled_away = if below { moved > 0.5 } else { moved < -0.5 };
+                size != window && !scrolled_away
+            });
+        seen.hidden
     });
     if hides {
         crate::runtime::frame::request_repaint(ui.ctx());

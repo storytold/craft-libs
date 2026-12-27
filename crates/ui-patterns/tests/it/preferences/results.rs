@@ -282,6 +282,38 @@ fn resizing_the_window_later_does_not_scroll_back_to_the_row() {
     assert!(!in_view, "the window's new size does not scroll back");
 }
 
+/// A resize alone that hides the highlighted row scrolls back to it. A scroll away from the row in the pass that
+/// resizes the window, smaller or larger, stays.
+#[trial]
+fn a_scroll_in_the_pass_that_resizes_the_window_stays() {
+    for (from, to, scrolls) in [(500.0, 300.0, false), (500.0, 300.0, true), (300.0, 320.0, true)] {
+        let windows = Windows::new();
+        let mut model = Model::default();
+        let mut state = PreferencesState::default();
+        state.pick_result("guides", "Grid 30");
+        let mut frame = |height: f32, events: Vec<egui::Event>| {
+            let room = Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, height));
+            windows.child_info(egui::ViewportInfo { inner_rect: Some(room), ..egui::ViewportInfo::default() });
+            let out = windows.frame(Vec::new(), events, |ui| {
+                let _ = PreferencesWindow::new(Bind::bound(&mut state)).size(vec2(600.0, 400.0)).show(ui, &mut model);
+            });
+            out.texts.iter().flat_map(|(_, texts)| texts).any(|text| text.text == "Grid 30" && text.visible_bounds.is_positive())
+        };
+        let mut in_view = false;
+        for _ in 0..40 {
+            in_view = frame(from, Vec::new());
+        }
+        assert!(in_view, "{from} to {to}: the window scrolled to the row");
+        frame(from, vec![egui::Event::PointerMoved(egui::pos2(300.0, 150.0))]);
+        let events = if scrolls { vec![pointer::trackpad(4000.0)] } else { Vec::new() };
+        assert!(!frame(to, events), "{from} to {to}, scrolls {scrolls}: the pass hides the row");
+        for _ in 0..20 {
+            in_view = frame(to, Vec::new());
+        }
+        assert_eq!(in_view, !scrolls, "{from} to {to}, scrolls {scrolls}: only a resize alone scrolls back");
+    }
+}
+
 #[trial]
 fn another_page_ends_the_highlight() {
     let (mut fixture, state, _) = window();
