@@ -1154,6 +1154,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   bevel join leaves at an inward corner. The same goes for a miter join past its limit, for holes when a shape grows,
   and for the space past the butt end of an open path that runs into its own loop.
 
+### craft-ui-patterns: a form's range row can be empty while it is disabled
+
+- `Param::blank_when_disabled` leaves the number field of a disabled range row empty and hides its slider thumb. The row
+  keeps its value and shows it once it is enabled. A row whose slider opens in a popup (`popup_slider`) is unchanged.
+
 ### craft-ui: a floating window's tabs and icons open the docked menus
 
 - With `DockConfig::tab_context_menu`, a right click on a tab of a floating group opens the short tab menu a docked tab
