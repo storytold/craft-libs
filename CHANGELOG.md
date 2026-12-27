@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-metafile: CGM text is drawn for orientation vectors of any length in any extent
+
+- `parse_cgm` draws text whose CHARACTER ORIENTATION vectors have a length in points that is too large or too small for
+  a number. The text was dropped and counted as damaged, though its width was in range.
+- Text whose characters have a width that rounds to 0 is dropped and counted in `damaged_elements`, as text wider than
+  the largest number is. It was kept with a transform that drew nothing.
+
 ### craft-material-nodes: function graphs of procedural materials
 
 - New crate that compiles and evaluates the function graphs of a `craft-material-document` material on the CPU, and
