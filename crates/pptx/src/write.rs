@@ -948,7 +948,7 @@ fn modern_comments_xml(
     let mut w = Writer::document();
     w.tag("p188:cmLst").attr("xmlns:p188", NS_P188).attr("xmlns:a", NS_A).attr("xmlns:r", NS_R).attr("xmlns:ac", NS_AC).open();
     for (ti, c) in list.iter().take(10_000).enumerate() {
-        modern_comment(&mut w, c, part, ti, anchors, authors, author_map, 0);
+        modern_comment(&mut w, c, part, ti, anchors, authors, author_map);
     }
     w.close();
     w.into_bytes()
@@ -998,7 +998,6 @@ fn modern_comment(
     anchors: &HashMap<ShapeId, Moniker>,
     authors: &mut Vec<(String, String, u32)>,
     author_map: &mut std::collections::HashMap<String, usize>,
-    depth: usize,
 ) {
     let ai = author_slot(c, authors, author_map);
     let author = authors.get(ai).map(|(n, _, _)| n.clone()).unwrap_or_default();
@@ -1025,7 +1024,7 @@ fn modern_comment(
     }
     let emu = |v: f64| if v.is_finite() { (v * 12_700.0).round().clamp(0.0, 1.0e9) as i64 } else { 0 };
     w.tag("p188:pos").attr("x", emu(c.x)).attr("y", emu(c.y)).empty();
-    if depth < 4 && !c.replies.is_empty() {
+    if !c.replies.is_empty() {
         w.open("p188:replyLst", &[]);
         for (ri, r) in c.replies.iter().take(1000).enumerate() {
             let ri_ai = author_slot(r, authors, author_map);
