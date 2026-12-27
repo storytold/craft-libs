@@ -422,9 +422,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             }
             self.drag_step(comp, cx, &layout, (rect, offset, rtl), &props);
             if let Some(point) = comp.drag_scroll_pointer(cx) {
-                self.edge_scroll(cx, &layout, rect.height(), Self::logical(&layout, rect, rtl, point).y);
+                self.edge_scroll(cx, &layout, rect.size(), Self::logical(&layout, rect, rtl, point));
             }
-            self.marquee_step(comp, cx, &layout, (rect, offset, rtl), &props);
+            self.marquee_step(comp, cx, &layout, (rect, rtl), &props);
         }
         if props.hover_lead != HoverLead::Off {
             self.hover_lead(comp, cx, &layout, props.hover_lead);
@@ -540,7 +540,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         });
         let known = self.known(comp, false);
         let known_at_read = self.known(comp, true);
-        let declared = self.offset;
+        let declared = (self.offset_x, self.offset);
         let tail_span = match self.revealing {
             Some(super::Revealing::Tail(top, bottom)) => Some((top, bottom)),
             _ => None,
@@ -555,7 +555,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         }
         // The parts (the scroll bar's thumb among them) stand at the offset before the reveal moved it: the next pass
         // declares them where the rows now are, and a memoized view around the rows runs it instead of replaying this.
-        if self.offset != declared {
+        if (self.offset_x, self.offset) != declared {
             crate::runtime::egui::repaint::request(&ctx);
         }
         let offset = ScrollPos { x: self.offset_x, y: self.offset };
@@ -1253,6 +1253,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// the row under `Collection::zoom_anchor`'s point, at its place in this pass's layout, the one the zoom changes
     /// from. `settle` keeps it with the offset and the next pass, laid out at the new zoom, puts that row back where it
     /// is now. While a zoom runs over several passes, the row that pass shifts back keeps its anchor.
+    ///
+    /// One row that the collection scrolls along (`Collection::scrolls_along_row`) keeps the item's place along x, by the
+    /// sideways offset; every other collection keeps the row's place along y.
     fn follow_anchor(&mut self, comp: &mut C, (ctx, id): (&Context, Id), layout: &C::ItemLayout, (rect, rtl): (Rect, bool)) {
         if comp.scroll().is_some() {
             self.anchor = None;
@@ -1262,7 +1265,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let offset = ScrollPos { x: self.offset_x, y: self.offset };
         let source = &*self.source;
         let named = self.anchor.map(|anchor| anchor.child);
-        let mut placed = lazy::Placed::named(named, None, (false, true));
+        let axes = (self.along_row, !self.along_row);
+        let place = |row: Rect| anchor_place(row, axes.0);
+        let mut placed = lazy::Placed::named(named, None, axes);
         // Frozen rows and section rows can stay put while the rows scroll: only a row that scrolls names the position.
         let first = layout.first_navigable();
         let scrolling = |at: usize| at >= first && layout.shown(at) && !source.section_stop(at);
@@ -1275,7 +1280,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         for at in self.visible.clone().filter(|&at| scrolling(at)) {
             let row = layout.rect(at, offset);
             let item = super::members::item_id(ctx, id, &self.source.key(at));
-            placed.note(item, Vec2::new(0.0, row.min.y), row.size());
+            placed.note(item, place(row), row.size());
         }
         // A zoom reflows the rows, so the anchor's row may lie outside the rows this pass built: the layout still
         // knows where it is.
@@ -1283,14 +1288,20 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let away = (0..source.len()).filter(|&at| scrolling(at)).find(|&at| super::members::item_id(ctx, id, &source.key(at)) == child);
             if let Some(at) = away {
                 let row = layout.rect(at, offset);
-                placed.note(child, Vec2::new(0.0, row.min.y), row.size());
+                placed.note(child, place(row), row.size());
             }
         }
-        let moved = Vec2::new(0.0, (self.offset - self.offset_at_read) as f32);
-        let room = (Vec2::new(0.0, (self.offset - self.min_offset(view.y)) as f32), Vec2::new(0.0, (self.max_offset(view.y) - self.offset) as f32));
+        let (moved, room) = if self.along_row {
+            let ahead = (self.max_offset_x(view.x) - self.offset_x) as f32;
+            (Vec2::X * (self.offset_x - self.offset_x_at_read) as f32, (Vec2::X * self.offset_x as f32, Vec2::X * ahead))
+        } else {
+            let (back, ahead) = (self.offset - self.min_offset(view.y), self.max_offset(view.y) - self.offset);
+            (Vec2::Y * (self.offset - self.offset_at_read) as f32, (Vec2::Y * back as f32, Vec2::Y * ahead as f32))
+        };
         // The anchor an earlier pass named is followed first: egui spreads one wheel notch's zoom over the passes of
         // several frames, and each of them lays the rows out at the zoom the pass before it stepped to.
-        if let Some(shift) = lazy::follow(&mut self.anchor, &placed, moved, view, room, (false, true)) {
+        if let Some(shift) = lazy::follow(&mut self.anchor, &placed, moved, view, room, axes) {
+            self.offset_x += f64::from(shift.x);
             self.offset += f64::from(shift.y);
             log::debug!(target: crate::runtime::egui::sizing::RERUN_LOG, "collection {id:?} keeps its anchor row in place by {shift:?}");
             crate::runtime::egui::sizing::request_discard(ctx, crate::runtime::egui::sizing::Rerun::Layout);
@@ -1303,10 +1314,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let under = self.visible.clone().filter(|&at| scrolling(at)).find(|&at| self.screen(layout, rect, at, offset, rtl).contains(point));
             if let Some(at) = under {
                 let child = super::members::item_id(ctx, id, &source.key(at));
-                self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, layout.rect(at, offset).min.y), edge: false });
+                self.anchor = Some(lazy::Anchor { child, at: place(layout.rect(at, offset)), edge: false });
             }
         }
     }
+}
+
+/// The place of `row` an anchor keeps: along x for one row scrolled along (`along_row`), else along y.
+pub(super) fn anchor_place(row: Rect, along_row: bool) -> Vec2 {
+    if along_row { Vec2::new(row.min.x, 0.0) } else { Vec2::new(0.0, row.min.y) }
 }
 
 /// The latch's mark over the rows in `rect`, at the place the middle press latched; nothing while no latch is held.

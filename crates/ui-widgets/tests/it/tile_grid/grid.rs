@@ -1169,3 +1169,136 @@ fn a_grid_of_one_row_keeps_its_height_in_a_room_too_short_for_it() {
     fixture.room(Vec2::new(600.0, 40.0)).settle();
     assert_eq!(view.get().height(), high, "and in a room shorter than the row");
 }
+
+/// A grid of one row of a thousand tiles in a 600 by 300 room, built with `with` applied and its zoom bound, and what it
+/// shows.
+fn one_row(with: impl Fn(TileGrid<'static, usize>) -> TileGrid<'static, usize> + 'static) -> (Fixture, Rc<RefCell<Shown>>, Rc<Cell<f64>>) {
+    let zoom = Rc::new(Cell::new(TileZoom::Ladder.default_value()));
+    let shown = Shown::shared();
+    let (held_zoom, held) = (zoom.clone(), shown.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..1000).collect();
+        let source = keyed(&keys, |key| *key);
+        held.borrow_mut().tiles.clear();
+        let mut value = held_zoom.get();
+        // The zoom's binding lives for the pass, which `with` does not name: the grid takes it last.
+        let grid: TileGrid<'_, usize> = with(TileGrid::new("Strip").one_row(true));
+        let out = grid.zoom(GridZoom::Bound(Bind::bound(&mut value), TileZoom::Ladder)).show_items(ui, &source, &mut |key, icx| {
+            held.borrow_mut().tiles.insert(*key, icx.rect);
+            Tile::new(format!("Tile {key}"))
+        });
+        held_zoom.set(value);
+        held.borrow_mut().view = out.response.response.rect;
+    });
+    fixture.room(Vec2::new(600.0, 300.0)).settle();
+    (fixture, shown, zoom)
+}
+
+/// The wheel zooms a grid of one row whatever its column rule, which has no effect on it, and the tile under the pointer
+/// keeps its left edge.
+#[craft_ui::testing::trial]
+fn a_wheel_zoom_of_one_row_keeps_the_tile_under_the_pointer_in_place() {
+    for fit in [false, true] {
+        let rule = if fit { ColumnRule::fit_to_view(4) } else { ColumnRule::Zoom };
+        let (mut fixture, shown, zoom) = one_row(move |grid| grid.column_rule(rule));
+        let view = shown.borrow().view;
+        // A scrolled row, so the tile has room to move either way.
+        fixture.frame(vec![pointer::moved(view.center())]);
+        fixture.frame(vec![pointer::wheel_lines(-6.0)]).settle();
+        let (key, before) = shown.borrow().nearest(view.center());
+        assert!(key > 0, "the row is scrolled");
+        fixture.frame(vec![pointer::moved(before.center())]);
+        let start = zoom.get();
+        fixture.frame(vec![pointer::zoom_wheel(120.0)]).settle();
+        assert!(zoom.get() != start, "the wheel zoom moved the bound value from {start} (fit: {fit})");
+        let after = shown.borrow().tile(key);
+        assert!((after.left() - before.left()).abs() <= 1.0, "the tile keeps its left edge (fit: {fit}): {before:?} to {after:?}");
+    }
+}
+
+/// A tile dragged to either end of the view of one row scrolls the row on past it, so a tile out of view can be the place
+/// it is dropped at.
+#[craft_ui::testing::trial]
+fn a_tile_dragged_to_the_end_of_one_row_scrolls_the_row() {
+    let (mut fixture, shown, _) = one_row(|grid| grid.reorder(ReorderRule::new()));
+    let view = shown.borrow().view;
+    fixture.frame(vec![pointer::moved(view.center())]);
+    fixture.frame(vec![pointer::wheel_lines(-9.0)]).settle();
+    let first_whole = |shown: &Shown| shown.tiles.iter().filter(|(_, rect)| rect.left() >= view.left()).map(|(key, _)| *key).min();
+    let start = first_whole(&shown.borrow());
+    let from = shown.borrow().nearest(view.center()).1.center();
+    fixture.drag_hold_at(from, egui::pos2(view.right() - 3.0, from.y) - from);
+    fixture.idle(90);
+    let on = first_whole(&shown.borrow());
+    assert!(on > start, "held at the end edge, the row scrolls on: from {start:?} to {on:?}");
+    for x in [view.center().x, view.left() + 3.0] {
+        fixture.frame(vec![pointer::moved(egui::pos2(x, from.y))]);
+    }
+    fixture.idle(90);
+    let back = first_whole(&shown.borrow());
+    assert!(back < on, "held at the start edge, it scrolls back: from {on:?} to {back:?}");
+    fixture.release_at(egui::pos2(view.left() + 3.0, from.y));
+}
+
+/// Tiles in groups, justified tiles and a grid with tail rows do not stand in one row: `one_row` leaves them wrapped, and
+/// the plain wheel scrolls them down.
+#[craft_ui::testing::trial]
+fn one_row_leaves_groups_tails_and_justified_tiles_wrapped() {
+    const KINDS: [&str; 3] = ["groups", "tail", "justified"];
+    for kind in KINDS {
+        for after in [false, true] {
+            let shown = Shown::shared();
+            let held = shown.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let keys: Vec<usize> = (0..200).collect();
+                let source = keyed(&keys, |key| *key);
+                let groups = [TileGroup::new(1000, 0, keys.len(), "Album")];
+                let tails = [TailRow::new(1001, "Add")];
+                held.borrow_mut().tiles.clear();
+                let grid = TileGrid::new("Library").one_row(!after);
+                let grid = match kind {
+                    "groups" => grid.groups(&groups),
+                    "tail" => grid.tail(&tails),
+                    _ => grid.justified(),
+                };
+                let grid = if after { grid.one_row(true) } else { grid };
+                let out = grid.show_items(ui, &source, &mut |key, icx| {
+                    held.borrow_mut().tiles.insert(*key, icx.rect);
+                    Tile::new(format!("Tile {key}"))
+                });
+                held.borrow_mut().view = out.response.response.rect;
+            });
+            fixture.room(Vec2::new(600.0, 300.0)).settle();
+            let view = shown.borrow().view;
+            let tops: std::collections::HashSet<i32> = shown.borrow().tiles.values().map(|rect| rect.top() as i32).collect();
+            assert!(tops.len() > 1, "the tiles wrap into rows ({kind}, one_row after: {after})");
+            let first = shown.borrow().tiles.keys().copied().min();
+            fixture.frame(vec![pointer::moved(view.center())]);
+            fixture.frame(vec![pointer::wheel_lines(-9.0)]).settle();
+            let scrolled = shown.borrow().tiles.keys().copied().min();
+            assert!(scrolled > first, "the wheel scrolls them ({kind}, one_row after: {after}): {first:?} to {scrolled:?}");
+        }
+    }
+}
+
+/// The bar under one row takes a press where it stands after a reveal, without a move of the pointer or another event
+/// between: the pass that scrolled the row asks for the one that places the bar.
+#[craft_ui::testing::trial]
+fn a_reveal_along_one_row_asks_for_the_pass_that_places_its_bar() {
+    let reveal = Rc::new(Cell::new(None));
+    let requested = reveal.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..1000).collect();
+        let source = keyed(&keys, |key| *key);
+        let grid = TileGrid::new("Strip").one_row(true);
+        let grid = if let Some(key) = requested.take() { grid.reveal(key) } else { grid };
+        let _ = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+    });
+    fixture.room(Vec2::new(600.0, 300.0)).settle();
+    fixture.idle(3);
+    assert!(!fixture.ctx().has_requested_repaint(), "the grid rests");
+    reveal.set(Some(500));
+    fixture.idle(1);
+    assert!(fixture.by_label("Tile 500").is_some(), "the tile is revealed in the pass that asks for it");
+    assert!(fixture.ctx().has_requested_repaint(), "and the bar's part follows in the next");
+}

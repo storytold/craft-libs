@@ -317,9 +317,9 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Scrolls the tile of `key` into view once.
     #[prop]
     reveal: Option<K>,
-    /// Tiles keep their own aspect and fill rows, instead of equal cards.
-    #[prop(flag)]
     justified: bool,
+    /// The app asked for one row (`one_row`); the overflow axis of `items` says whether the grid is one.
+    one_row: bool,
     /// How equal cards make their columns; justified tiles ignore this rule.
     #[prop]
     column_rule: ColumnRule,
@@ -389,8 +389,6 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Where a card shows that it is selected or current: a ring round its picture, or an outline round the card.
     #[prop]
     card_mark: CardMark,
-    /// The headers over runs of tiles, in display order.
-    #[prop]
     groups: &'a [TileGroup<K>],
     /// Group headers show a disclosure that opens and closes their group.
     #[prop(flag)]
@@ -398,9 +396,6 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Whether a titled header pins at the top while its group scrolls, or scrolls with its tiles.
     #[prop]
     header_scroll: HeaderScroll,
-    /// Full-width rows after the tiles, below a divider: actions such as "Create preset". A click or Enter on one
-    /// reports `CollectionEvent::Activate` with its key.
-    #[prop]
     tail: &'a [TailRow<K>],
     /// Which keys rate the selected tiles.
     rating_keys: RatingKeys,
@@ -547,6 +542,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             selection: None,
             reveal: None,
             justified: false,
+            one_row: false,
             column_rule: Default::default(),
             can_rename_groups: Default::default(),
             can_move_groups: Default::default(),
@@ -662,10 +658,43 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
     /// The cards stand in one row, however many there are, and the grid scrolls sideways along it: the row runs past
     /// the grid's width, the wheel, a bar under the row and the arrow, Home and End keys move along it, a tile brought
     /// into view (`reveal`, the lead) scrolls the row to it, and only the cards in view are built. For a grid of equal
-    /// cards with no groups and no tail rows; `column_rule` has no effect on it.
+    /// cards: `column_rule` has no effect on it, and tiles in `groups`, `justified` tiles and a grid with `tail` rows
+    /// wrap as they do without it.
     #[must_use]
     pub fn one_row(mut self, on: bool) -> Self {
-        self.items = self.items.overflow(if on { craft_behavior::Axis::X } else { craft_behavior::Axis::Y });
+        self.one_row = on;
+        self.items = self.items.overflow(craft_behavior::Axis::Y);
+        self.along()
+    }
+
+    /// Tiles keep their own aspect and fill rows, instead of equal cards.
+    #[must_use]
+    pub fn justified(mut self) -> Self {
+        self.justified = true;
+        self.along()
+    }
+
+    /// The headers over runs of tiles, in display order.
+    #[must_use]
+    pub fn groups(mut self, groups: &'a [TileGroup<K>]) -> Self {
+        self.groups = groups;
+        self.along()
+    }
+
+    /// Full-width rows after the tiles, below a divider: actions such as "Create preset". A click or Enter on one
+    /// reports `CollectionEvent::Activate` with its key.
+    #[must_use]
+    pub fn tail(mut self, tail: &'a [TailRow<K>]) -> Self {
+        self.tail = tail;
+        self.along()
+    }
+
+    /// A grid asked for one row overflows along x while it is one, else along y.
+    fn along(mut self) -> Self {
+        if self.one_row {
+            let row = !self.justified && self.groups.is_empty() && self.tail.is_empty();
+            self.items = self.items.overflow(if row { craft_behavior::Axis::X } else { craft_behavior::Axis::Y });
+        }
         self
     }
 
@@ -1368,9 +1397,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
         self.items.overflow == craft_behavior::Axis::X && !self.justified && self.groups.is_empty() && self.tail.is_empty()
     }
 
-    /// A bound zoom takes the wheel's zoom share; a fixed one is the host's.
+    /// A bound zoom takes the wheel's zoom share; a fixed one is the host's. Cards fitted to the view have no zoom, but
+    /// justified tiles and one row do not follow the column rule.
     fn zooms(&self) -> bool {
-        matches!(self.zoom, GridZoom::Bound(..)) && (self.justified || !matches!(self.column_rule, ColumnRule::FitToView { .. }))
+        let fitted = matches!(self.column_rule, ColumnRule::FitToView { .. }) && !self.justified && !self.scrolls_along_row();
+        matches!(self.zoom, GridZoom::Bound(..)) && !fitted
     }
 
     /// While the zoom is bound: the point of this pass's wheel or pinch zoom, else the pointer a zoom chord was taken

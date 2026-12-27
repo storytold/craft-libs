@@ -467,20 +467,17 @@ impl DropTarget<dyn Any + Send + Sync> for KindDrop {
 }
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
-    /// Scrolls the rows while the pointer, `y` below the rows' top edge, is within a row of an edge of the `view`,
-    /// faster the further past it, up to `EDGE_ROWS_PER_SECOND` a full band in or beyond the edge: the rate of a row
-    /// drag or a marquee near the edge of a scroll region. It asks for the next frame only while the pointer is in or
-    /// past a band, so a drag held over the middle rests.
+    /// Scrolls the rows while the pointer, at `at` from the start corner of the rows' `view`, is within a row of its top
+    /// or bottom edge, faster the further past it, up to `EDGE_ROWS_PER_SECOND` a full band in or beyond the edge: the
+    /// rate of a row drag or a marquee near the edge of a scroll region. One row that the collection scrolls along
+    /// (`Collection::scrolls_along_row`) scrolls so at its start and end edges, an item's width deep. It asks for the
+    /// next frame only while the pointer is in or past a band, so a drag held over the middle rests.
     ///
     /// The step is the frame's time, taken once: a pass that repeats a frame carries no input and scrolls nothing, as
     /// the body's scroll strips do (`body/scroll.rs`, `scroll_input`).
-    pub(super) fn edge_scroll(&mut self, cx: &Cx<'_, C>, layout: &C::ItemLayout, view: f32, y: f32) {
-        if !self.scrolls || self.source.is_empty() {
-            return;
-        }
-        let row = layout.rect(0, ScrollPos::default()).height();
+    pub(super) fn edge_scroll(&mut self, cx: &Cx<'_, C>, layout: &C::ItemLayout, view: Vec2, at: Pos2) {
         // The step is linear in the frame's time, so the rate for one second says whether the pointer is in a band.
-        let rate = reorder::edge_step(view, row, y, 1.0);
+        let rate = self.edge_rate(layout, view, at);
         if rate == 0.0 {
             return;
         }
@@ -488,18 +485,29 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         reorder::mark_edge_step(&cx.core.ctx);
         cx.core.ctx.request_repaint();
         let dt = crate::runtime::frame::facts(&cx.core.ctx).elapsed.clamp(0.0, 0.1) as f32;
-        self.follows_end = false;
-        self.offset = (self.offset + f64::from(rate * dt)).clamp(self.min_offset(view), self.max_offset(view));
+        let by = f64::from(rate * dt);
+        if self.along_row {
+            self.offset_x = (self.offset_x + by).clamp(0.0, self.max_offset_x(view.x));
+        } else {
+            self.follows_end = false;
+            self.offset = (self.offset + by).clamp(self.min_offset(view.y), self.max_offset(view.y));
+        }
     }
 
-    /// Takes the edge step without moving when `y` is in an edge band: a release keeps the gap it painted, and
-    /// the body around must not step in its place while the session ends.
-    fn edge_hold(&self, cx: &Cx<'_, C>, layout: &C::ItemLayout, view: f32, y: f32) {
+    /// How fast a drag at `at` in the rows' `view` scrolls them, in points a second along the axis they scroll; 0 away
+    /// from the edges.
+    fn edge_rate(&self, layout: &C::ItemLayout, view: Vec2, at: Pos2) -> f32 {
         if !self.scrolls || self.source.is_empty() {
-            return;
+            return 0.0;
         }
-        let row = layout.rect(0, ScrollPos::default()).height();
-        if reorder::edge_step(view, row, y, 1.0) != 0.0 {
+        let item = layout.rect(0, ScrollPos::default()).size();
+        if self.along_row { reorder::edge_step(view.x, item.x, at.x, 1.0) } else { reorder::edge_step(view.y, item.y, at.y, 1.0) }
+    }
+
+    /// Takes the edge step without moving when `at` is in an edge band: a release keeps the gap it painted, and
+    /// the body around must not step in its place while the session ends.
+    fn edge_hold(&self, cx: &Cx<'_, C>, layout: &C::ItemLayout, view: Vec2, at: Pos2) {
+        if self.edge_rate(layout, view, at) != 0.0 {
             reorder::mark_edge_step(&cx.core.ctx);
         }
     }
@@ -935,11 +943,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 continue;
             };
             if !own {
-                let y = Self::logical(layout, rect, rtl, point).y;
+                let over = Self::logical(layout, rect, rtl, point);
                 if phase.is_some_and(|(_, dropped)| dropped) {
-                    self.edge_hold(cx, layout, rect.height(), y);
+                    self.edge_hold(cx, layout, rect.size(), over);
                 } else {
-                    self.edge_scroll(cx, layout, rect.height(), y);
+                    self.edge_scroll(cx, layout, rect.size(), over);
                 }
             }
             let ordinal = drag::next_ordinal(&cx.core.ctx, cx.core.id);
@@ -1067,11 +1075,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if let Some((payload, at)) = own {
             let mut spot = None;
             if let Some(rule) = props.reorder {
-                // Above or below the rows too, while the pointer stays over their columns: `edge_scroll` scrolls at
-                // its full rate past an edge.
+                // Above or below the rows too, while the pointer stays over their columns (past either end of one row
+                // scrolled along, while it stays level with the row): `edge_scroll` scrolls at its full rate past an
+                // edge.
                 let point = layer(at);
-                if rect.x_range().contains(point.x) {
-                    self.edge_scroll(cx, layout, rect.height(), Self::logical(layout, rect, rtl, point).y);
+                let level = if self.along_row { rect.y_range().contains(point.y) } else { rect.x_range().contains(point.x) };
+                if level {
+                    self.edge_scroll(cx, layout, rect.size(), Self::logical(layout, rect, rtl, point));
                 }
                 let groups = (rule.into_groups || rule.siblings_only) && matches!(layout.nav(), NavShape::Tree);
                 let step = groups.then(|| cx.env.control(cx.core.resolved.size).icon);
