@@ -21,6 +21,7 @@ concurrency:
 # that read PROPTEST_CASES get a deeper run, and the kernel is built for wasm32.
 jobs:
   proptests:
+    # property-seed: allow(starts only when the kernel, its test kit or its build changes, and searches deeper there)
     name: Kernel proptests at depth
     timeout-minutes: 30
     runs-on: ubuntu-latest

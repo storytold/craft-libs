@@ -87,6 +87,7 @@ craft-cfb = { workspace = true, optional = true }
 craft-codepage = { workspace = true, optional = true }
 craft-crs = { workspace = true, optional = true }
 craft-csv = { workspace = true, optional = true }
+craft-cutout = { workspace = true, optional = true }
 craft-dav = { workspace = true, optional = true }
 craft-designcraft-format = { workspace = true, optional = true }
 craft-doc-binary = { workspace = true, optional = true }
@@ -122,7 +123,9 @@ craft-kra = { workspace = true, optional = true }
 craft-latex = { workspace = true, optional = true }
 craft-lottie = { workspace = true, optional = true }
 craft-markdown = { workspace = true, optional = true }
+craft-material-document = { workspace = true, optional = true }
 craft-material-graph = { workspace = true, optional = true }
+craft-material-nodes = { workspace = true, optional = true }
 craft-material-source = { workspace = true, optional = true }
 craft-materialx = { workspace = true, optional = true }
 craft-math = { workspace = true, optional = true }
@@ -498,6 +501,8 @@ crw = ["dep:craft-crw"]
 
 csv = ["dep:craft-csv"]
 
+cutout = ["dep:craft-cutout"]
+
 dav = ["dep:craft-dav"]
 
 dds = ["dep:craft-dds"]
@@ -789,7 +794,11 @@ macho-serde = ["macho", "craft-macho/serde"]
 
 markdown = ["dep:craft-markdown"]
 
+material-document = ["dep:craft-material-document"]
+
 material-graph = ["dep:craft-material-graph"]
+
+material-nodes = ["dep:craft-material-nodes"]
 
 material-source = ["dep:craft-material-source"]
 material-source-net = ["material-source", "craft-material-source/net"]
@@ -988,6 +997,7 @@ raster-codecs = ["dep:craft-raster-codecs"]
 
 raster3d = ["dep:craft-raster3d"]
 raster3d-parallel = ["raster3d", "craft-raster3d/parallel"]
+raster3d-ray-trace = ["raster3d", "craft-raster3d/ray-trace"]
 
 raw = ["dep:craft-raw"]
 raw-arw = ["raw", "craft-raw/arw"]

@@ -98,8 +98,8 @@ pub struct NewWorkspaceDialog<'a, P> {
 /// New Workspace's held OK: the app checks the name and says why it refuses one, so OK is enabled whatever the name is.
 struct HeldName<'a> {
     answer: &'a mut HeldAnswer<NewWorkspace>,
-    /// Focus the name and select it: set by a refusal, cleared once the name has the focus. `None` while another dialog
-    /// is over this one.
+    /// Focus the name and select it: set by a refusal, cleared once the name has the focus and is not composing. `None`
+    /// while another dialog is over this one.
     select: Option<&'a mut bool>,
 }
 
@@ -150,11 +150,17 @@ impl<'a, P: Clone + Eq + Hash> NewWorkspaceDialog<'a, P> {
                     None => name,
                 };
                 let selecting = select.as_deref().is_some_and(|on| *on);
+                // The field drops a select-all asked for during a composition: ask again once it ended.
+                let composing = crate::runtime::ime::is_composing(ui.ctx());
                 let name = name.select_all(selecting).show(ui);
                 if selecting {
-                    focus::request(ui.ctx(), FocusTarget::Id(name.response.id));
+                    let focused = focus::is_focused(ui.ctx(), name.response.id);
+                    if !(focused && composing) {
+                        focus::request(ui.ctx(), FocusTarget::Id(name.response.id));
+                    }
                     // A measuring run selects nothing: the real run that follows still has to.
-                    if focus::is_focused(ui.ctx(), name.response.id)
+                    if focused
+                        && !composing
                         && !crate::runtime::measure::active(ui.ctx())
                         && let Some(on) = select.as_deref_mut()
                     {
@@ -424,6 +430,10 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedNewWorkspace<P
             .automation_key(self.automation_key.clone());
         dialog.held = self.held.as_mut().map(|answer| HeldName { answer, select });
         let shown = dialog.show(ui);
+        // A refusal that ended while another dialog was over this one leaves no name to select.
+        if self.held.as_ref().and_then(HeldAnswer::refusal).is_none() {
+            self.select_name = false;
+        }
         match (shown.accepted, shown.closed) {
             (Some(value), _) => Some(DialogResult::Ok(value)),
             (None, Some(_)) => Some(DialogResult::Cancel),

@@ -9,6 +9,7 @@ use std::collections::{HashMap, VecDeque};
 
 use glam::{DVec2, DVec3, Vec2, Vec3};
 
+use crate::mesh::corner_cross;
 use crate::{GeomError, Mesh, Result};
 
 mod projection;
@@ -115,7 +116,7 @@ fn smooth_normals(mesh: &Mesh) -> Vec<Vec3> {
     for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
         let (a, b, c) = (a as usize, b as usize, c as usize);
         let (Some(pa), Some(pb), Some(pc)) = (mesh.positions.get(a), mesh.positions.get(b), mesh.positions.get(c)) else { continue };
-        let face = (pb.as_dvec3() - pa.as_dvec3()).cross(pc.as_dvec3() - pa.as_dvec3());
+        let face = corner_cross(*pa, *pb, *pc);
         for v in [a, b, c] {
             if let Some(x) = normals.get_mut(v) {
                 *x += face;
@@ -230,8 +231,8 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
     let mut normal: Vec<Option<Vec3>> = Vec::with_capacity(n);
     let mut area = Vec::with_capacity(n);
     for t in 0..n {
-        let [a, b, c] = mesh.tri(t).unwrap_or([0; 3]).map(|v| pos(v).as_dvec3());
-        let cr = (b - a).cross(c - a);
+        let [a, b, c] = mesh.tri(t).unwrap_or([0; 3]).map(pos);
+        let cr = corner_cross(a, b, c);
         area.push(cr.length() * 0.5);
         normal.push(cr.try_normalize().map(|n| n.as_vec3()));
     }
@@ -718,6 +719,36 @@ mod tests {
         for scale in [1e-25, 1e25] {
             let mesh = Mesh { positions: vec![Vec3::ZERO, Vec3::Y * scale, Vec3::Z * scale], indices: vec![0, 1, 2], ..Mesh::default() };
             assert_eq!(smooth_normals(&mesh), vec![Vec3::X; 3], "scale={scale}");
+        }
+    }
+
+    #[test]
+    fn a_face_with_a_far_corner_is_projected_along_its_own_normal() {
+        // Both triangles lie in the XZ plane. Edges from the far corner round to one direction in
+        // f64, and in the second triangle the edges from every corner do. Seen along Z, the long
+        // side would lose its length in Z and get fewer texels than the square beside it.
+        let far = 2.0f32.powi(80);
+        let square = [[4.0, 0.0], [5.0, 0.0], [5.0, 1.0], [4.0, 1.0]].map(|[x, y]| Vec3::new(x, y, 0.0) * far);
+        for near in [[Vec3::ZERO, Vec3::X], [Vec3::Z * far.recip(), Vec3::new(1.0, 0.0, 1.0)]] {
+            for face in [[0u32, 1, 2], [1, 2, 0], [2, 0, 1]] {
+                let mut positions = vec![Vec3::new(far, 0.0, far), near[0], near[1]];
+                positions.extend(square);
+                let indices = [&face[..], &[3, 4, 5, 3, 5, 6]].concat();
+                let mut mesh = Mesh::from_parts(positions, None, Vec::new(), indices, "far").unwrap();
+                mesh.normals.clear();
+                assert_eq!(auto_unwrap(&mut mesh, 4.0, 256).unwrap(), 2, "{near:?} {face:?}");
+                // Texels per unit along the edge between two index slots.
+                let density = |i: usize, j: usize| {
+                    let (a, b) = (mesh.indices[i] as usize, mesh.indices[j] as usize);
+                    mesh.uvs[a].as_dvec2().distance(mesh.uvs[b].as_dvec2()) / mesh.positions[a].as_dvec3().distance(mesh.positions[b].as_dvec3())
+                };
+                let slot = |corner: u32| face.iter().position(|v| *v == corner).unwrap();
+                let ratio = density(slot(0), slot(1)) / density(3, 4);
+                assert!((ratio - 1.0).abs() < 0.01, "{near:?} {face:?}: {ratio}");
+                for i in 0..3 {
+                    assert_eq!(mesh.normals[mesh.indices[i] as usize], Vec3::NEG_Y, "{near:?} {face:?}");
+                }
+            }
         }
     }
 

@@ -371,6 +371,26 @@ fn an_open_path_has_an_interior_point() {
     }
 }
 
+/// Pieces so small and so far apart that the lines across the whole path all pass between them: the
+/// point is in the largest that is filled.
+#[test]
+fn small_pieces_far_apart_have_an_interior_point() {
+    let piece = |y: f64, size: f64| rect(0.0, y, size, y + size, 0).path.subpaths;
+    let two = PathData::new([piece(0.0, 1.0), piece(100.0, 2.0)].concat());
+    let p = interior_point(&two).expect("a point in a piece");
+    assert!(0.0 < p.x && p.x < 2.0 && 100.0 < p.y && p.y < 102.0, "{p:?}");
+    // A larger square is there many times, as often in one direction as in the other, so nothing is
+    // filled in it.
+    let mut back = piece(0.0, 3.0);
+    for sp in &mut back {
+        sp.reverse();
+    }
+    let pair = [piece(0.0, 3.0), back].concat();
+    let hollow = PathData::new([vec![pair; 40].concat(), piece(100.0, 2.0)].concat());
+    let p = interior_point(&hollow).expect("a point in the filled piece");
+    assert!(0.0 < p.x && p.x < 2.0 && 100.0 < p.y && p.y < 102.0, "{p:?}");
+}
+
 /// A path that encloses nothing has no interior point.
 #[test]
 fn a_path_without_an_inside_has_no_interior_point() {
@@ -1545,6 +1565,25 @@ fn a_map_past_its_edge_cap_is_not_built() {
     let bars = bar_grid(20);
     assert!(crate::pathfinder::regions_capped(&bars, DEFAULT_PRECISION, 100_000).is_some_and(|r| r.len() > 400));
     assert!(crate::pathfinder::regions_capped(&bars, DEFAULT_PRECISION, 1000).is_none());
+}
+
+/// Filled areas cut into more pieces than the limit are given up before the points of the pieces
+/// are gathered, and those cut into as many as the limit are not given up.
+#[test]
+fn filled_areas_past_their_edge_cap_are_not_welded() {
+    use crate::pathfinder::{regions_capped, regions_with, undivided_regions};
+    let bars = bar_grid(20);
+    let welded = |run: &dyn Fn() -> Option<Vec<crate::Region>>| {
+        crate::weld::WELDED_PIECES.with(|n| n.set(0));
+        let regions = run();
+        (regions, crate::weld::WELDED_PIECES.with(std::cell::Cell::get))
+    };
+    let (all, pieces) = welded(&|| Some(regions_with(&bars, DEFAULT_PRECISION)));
+    assert!(pieces > 1000, "{pieces} pieces");
+    assert_eq!(welded(&|| regions_capped(&bars, DEFAULT_PRECISION, pieces)), (all.clone(), pieces));
+    assert_eq!(welded(&|| undivided_regions(&bars, DEFAULT_PRECISION, pieces)), (all, pieces));
+    assert_eq!(welded(&|| regions_capped(&bars, DEFAULT_PRECISION, pieces - 1)), (None, 0));
+    assert_eq!(welded(&|| undivided_regions(&bars, DEFAULT_PRECISION, pieces - 1)), (None, 0));
 }
 
 #[test]

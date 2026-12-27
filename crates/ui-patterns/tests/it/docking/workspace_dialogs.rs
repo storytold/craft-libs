@@ -12,7 +12,7 @@ use craft_ui::patterns::dock::{
 };
 use craft_ui::runtime::commands::CommandRef;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers, Vec2};
+use egui::{Event, ImeEvent, Key, Modifiers, Vec2};
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -164,6 +164,35 @@ fn a_held_new_workspace_takes_ok_for_any_name_and_selects_a_refused_one() {
     fixture.idle(4);
     let answer = host.borrow_mut().take::<Hosted>().and_then(DialogResult::ok).expect("the accepted answer closes the dialog");
     assert_eq!(answer.name, "Mine 2");
+}
+
+// A refusal that arrives while the name is composing selects the name once the composition ended.
+#[trial]
+fn a_refusal_during_a_composition_selects_the_name_after_it() {
+    type Hosted = HostedNewWorkspace<u32>;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    let ctx = fixture.ctx().clone();
+    host.borrow_mut().open(HostedNewWorkspace::new(&workspaces()).held_ok());
+    fixture.idle(30);
+    let name = fixture.by_label("Name").unwrap();
+    fixture.click(&name).idle(4);
+    fixture.type_text("essentials").idle(4);
+    // Automation's OK leaves the focus in the name.
+    host.borrow_mut().confirm::<Hosted>(&ctx);
+    assert!(host.borrow_mut().get_mut::<Hosted>().and_then(HoldsOk::take_ok).is_some(), "OK files the name");
+    fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: "k".to_owned(), active_range_chars: None })]);
+    host.borrow_mut().get_mut::<Hosted>().unwrap().answer_ok(Err("taken".into()));
+    fixture.idle(4);
+    fixture.frame(vec![Event::Ime(ImeEvent::Commit("か".to_owned()))]);
+    fixture.idle(6);
+    let typed = host.borrow().get::<Hosted>().and_then(|dialog| dialog.json_fields()).unwrap();
+    assert_eq!(typed["name"], "essentialsか", "the composition goes into the name");
+    fixture.type_text("Mine 2").idle(4);
+    let typed = host.borrow().get::<Hosted>().and_then(|dialog| dialog.json_fields()).unwrap();
+    assert_eq!(typed["name"], "Mine 2", "typing replaced the refused name");
 }
 
 /// Whether the switcher's header menu shows Reset Workspace and New Workspace…: the default workspace commands, or the

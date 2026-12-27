@@ -332,7 +332,11 @@ fn divide_counts_the_edges_that_areas_make() {
         let few = [weave(0, 2, (0..pieces).flat_map(|i| strips(x(i), 2)).collect())];
         assert!(pathfinder_woven(Op::Divide, &shapes, &few, 0.01).iter().any(|s| s.key == 1), "{pieces} pieces");
         let many = [weave(0, 2, (0..pieces).flat_map(|i| strips(x(i), n)).collect())];
+        crate::weld::WELDED_PIECES.with(|n| n.set(0));
         assert_eq!(pathfinder_woven(Op::Divide, &shapes, &many, 0.01), plain, "{pieces} pieces");
+        // The points of a sweep past the limit are not gathered.
+        let welded = crate::weld::WELDED_PIECES.with(std::cell::Cell::get);
+        assert!(welded <= crate::SHAPE_BUILDER_MAX_MAP_EDGES, "{pieces} pieces: {welded} edges");
     }
 }
 
@@ -398,6 +402,30 @@ fn a_piece_that_an_area_should_split_is_found() {
     for op in [Op::Divide, Op::Trim, Op::Merge] {
         assert_eq!(mislabeled(&keys(pathfinder_with(op, &shapes, 0.01)), &points), Some(Point::new(7.5, 2.5)), "{op:?}");
         assert_eq!(mislabeled(&keys(pathfinder_woven(op, &shapes, &weaves, 0.01)), &points), None, "{op:?}");
+    }
+}
+
+/// Trim leaves two small pieces of the first circle, above and below the others and 25 apart. The
+/// point that the property below looks for in every result is in one of them.
+#[test]
+fn a_result_of_two_small_pieces_far_apart_has_an_interior_point() {
+    let circle = |x: f64, y: f64, r: f64| shapes::ellipse(Rect::new(x - r, y - r, x + r, y + r));
+    let circles = [
+        (21.299887163445938, 10.397809542736665, 13.072586233904907),
+        (8.911728274625236, 11.654170685513735, 15.703356217298833),
+        (0.0, 0.0, 8.0),
+        (36.802885918804, 9.60928402113886, 22.069889720592133),
+        (0.0, 0.0, 8.0),
+    ];
+    let shapes: Vec<Shape> = circles.iter().zip(0..).map(|(&(x, y, r), key)| shape(circle(x, y, r), key)).collect();
+    let weaves = [weave(1, 3, vec![raised(0, circle(0.0, 0.0, 5.0))])];
+    for op in [Op::Divide, Op::Trim, Op::Merge] {
+        let results = pathfinder_woven(op, &shapes, &weaves, 0.01);
+        assert!(!results.is_empty(), "{op:?}");
+        for s in &results {
+            let p = crate::interior_point(&s.path).unwrap_or_else(|| panic!("{op:?}: no point in {}", s.path.to_bezpath().to_svg()));
+            assert_eq!(Some(s.key), painted(&shapes, &weaves[0], p).last().map(|&i| i as u64), "{op:?} at {p:?}");
+        }
     }
 }
 
