@@ -16,7 +16,7 @@ use craft_ui::graph::{
     Node, NodeEvent, NodeFooter, NodeGraph, NodeHeader, NodeId, NodeKind, NodeShape, NodeTextBounds, PortDirection, PortLabels, PortRef, PortSide,
     Wire, WireEvent, WireLook, WireRoute,
 };
-use craft_ui::primitives::IconSpec;
+use craft_ui::primitives::{Draw, IconSpec};
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandScope};
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::frame::take_output;
@@ -75,6 +75,8 @@ struct Kind {
     column: bool,
     /// It shows a disclosure control with no fill of its own, named "Details" (`NodeKind::controls`).
     folds: bool,
+    /// Lets a test tell a live paint of this card from playback of its recorded shapes.
+    painted: Option<Rc<Cell<bool>>>,
 }
 
 impl Kind {
@@ -95,6 +97,7 @@ impl Kind {
             icon: false,
             column: false,
             folds: false,
+            painted: None,
         }
     }
 }
@@ -144,6 +147,12 @@ impl NodeKind for Kind {
 
     fn shape(&self) -> NodeShape {
         self.shape
+    }
+
+    fn paint_body(&self, _: &Draw<'_>, _: Rect, _: &StyleCx<'_>) {
+        if let Some(painted) = &self.painted {
+            painted.set(true);
+        }
     }
 
     fn controls(&self, ui: &mut PaintUi<'_>, rect: Rect) -> Option<()> {
@@ -204,6 +213,8 @@ struct Setup {
     route: Option<WireRoute>,
     /// The nodes shown dimmed (`Node::dimmed`).
     dimmed: Vec<u32>,
+    /// The one node eligible for idle replay.
+    retain: Option<NodeId>,
     deletable: bool,
 }
 
@@ -223,6 +234,7 @@ impl Setup {
             kept_wires: false,
             route: None,
             dimmed: Vec::new(),
+            retain: None,
             deletable: false,
         }
     }
@@ -243,7 +255,8 @@ fn graph_rig(setup: Setup, batch: bool) -> Rig {
     let read_only_in = read_only.clone();
     let colors = Rc::new(RefCell::new(None));
     let (events_in, wires_in, nodes_in, wired_in, colors_in) = (events.clone(), wire_events.clone(), nodes.clone(), wired.clone(), colors.clone());
-    let Setup { mut kinds, places, sizes, wires, zoom, pan, labels, bounds, on_pull, kept_wires, route, dimmed, deletable } = setup;
+    let Setup { mut kinds, places, sizes, wires, zoom, pan, labels, bounds, on_pull, kept_wires, route, dimmed, retain, deletable } = setup;
+    let retained = retain.map(|id| (id, std::sync::Arc::new(())));
     let mut rects: Vec<Rect> = places.iter().zip(&sizes).map(|(place, size)| Rect::from_min_size(*place, *size)).collect();
     let mut fixture = Fixture::new(move |ui| {
         *colors_in.borrow_mut() = Some(Env::of(ui).tokens.tokens().color);
@@ -270,6 +283,12 @@ fn graph_rig(setup: Setup, batch: bool) -> Rig {
             };
             let out = graph.show_items(ui, &source, &mut |id, cx| {
                 let index = id.0 as usize;
+                if let Some((owner, token)) = &retained
+                    && owner == id
+                    && !cx.row.pointer_over
+                {
+                    cx.retain_idle_leaf(token);
+                }
                 if let Some(tip) = kinds[index].rich_tip {
                     cx.tip(move |ui| {
                         Text::new(tip).show(ui);
@@ -1647,6 +1666,36 @@ fn a_batched_graph_keeps_a_cards_rich_tip_and_inline_control() {
     }
 }
 
+/// A port extends past the row. Entering it must reveal the label, and leaving it must not replay a hovered card.
+#[trial]
+fn a_retained_card_tracks_hover_on_the_overhanging_part_of_a_port() {
+    for zoom in [1.0, 0.75] {
+        let check = |batch: bool, retain: Option<NodeId>| {
+            let kinds = vec![Kind::new("First", ["A in", "A out"]), Kind::new("Middle", ["B in", "B out"]), Kind::new("Last", ["C in", "C out"])];
+            let places = vec![Pos2::new(20., 40.), Pos2::new(140., 40.), Pos2::new(260., 40.)];
+            let setup = Setup { zoom, labels: PortLabels::OnHover, retain, ..Setup::cards(kinds, places) };
+            let mut graph = graph_rig(setup, batch);
+            let card = graph.fixture.by_label("Middle").unwrap().rect;
+            let port = graph.at("B out") + Vec2::new(2., 0.);
+            assert!(!card.contains(port));
+            let away = graph.fixture.by_label("Graph").unwrap().rect.left_bottom() + Vec2::new(20., -20.);
+            graph.fixture.frame(vec![pointer::moved(away)]).settle().idle(4);
+            let idle = craft_ui::testing::last_pass_access_builds(graph.fixture.ctx());
+            for (point, visible) in [(port, true), (card.center(), true), (port, true), (away, false)] {
+                graph.fixture.frame(vec![pointer::moved(point)]).settle();
+                let shown = graph.fixture.texts().iter().any(|run| run.text == "B out");
+                assert_eq!(shown, visible, "{zoom}× at {point:?}, batch {batch}, retain {retain:?}");
+            }
+            graph.fixture.idle(4);
+            assert_eq!(craft_ui::testing::last_pass_access_builds(graph.fixture.ctx()), idle);
+            idle
+        };
+        let live = check(false, None);
+        check(true, None);
+        assert!(check(false, Some(NodeId::new(1))) < live, "the middle card replays while idle at {zoom}×");
+    }
+}
+
 /// A cached node still offers its port to assistive technology, and a generation change replaces the
 /// accessible name even when the new card has exactly the old geometry.
 #[trial]
@@ -1659,13 +1708,14 @@ fn check_retained_port(transform: Option<CanvasTransform>) {
     use std::sync::Arc;
     let changed = Rc::new(Cell::new(false));
     let clicked = Rc::new(Cell::new(false));
-    let (edit, activation) = (changed.clone(), clicked.clone());
+    let painted = Rc::new(Cell::new(false));
+    let (edit, activation, middle) = (changed.clone(), clicked.clone(), painted.clone());
     let generation = [Arc::new(()), Arc::new(())];
     let mut fixture = Fixture::new(move |ui| {
         let revision = usize::from(edit.get());
         let kinds = [
             Kind::new("First", ["A in", "A out"]),
-            Kind::new("Middle", ["B in", ["Original", "Replaced"][revision]]),
+            Kind { painted: Some(middle.clone()), ..Kind::new("Middle", ["B in", ["Original", "Replaced"][revision]]) },
             Kind::new("Last", ["C in", "C out"]),
         ];
         let shown = kinds.each_ref().map(|kind| kind as &dyn NodeKind);
@@ -1675,7 +1725,8 @@ fn check_retained_port(transform: Option<CanvasTransform>) {
         let graph = NodeGraph::new(&rects, &shown, &[]).label("Graph");
         let graph = if let Some(transform) = transform { graph.zoom(transform) } else { graph };
         let out = graph.show_items(ui, &source, &mut |id, cx| {
-            cx.retain_idle_leaf(&generation[revision]);
+            // Only the middle card changes generation, so the extra accessibility build must be its own.
+            cx.retain_idle_leaf(&generation[if id.0 == 1 { revision } else { 0 }]);
             Node::new(*id, shown[id.0 as usize])
         });
         if out.collection.events.iter().any(|event| matches!(event, CollectionEvent::Item(id, NodeEvent::Clicked { port: Some(1), .. }) if id.0 == 1))
@@ -1684,11 +1735,15 @@ fn check_retained_port(transform: Option<CanvasTransform>) {
         }
     });
     fixture.room(Vec2::new(420., 260.)).settle().idle(3);
+    assert!(painted.take(), "the middle card was painted live");
+    fixture.idle(1);
+    assert!(!painted.take(), "the unchanged middle card replays");
     assert!(fixture.texts().iter().any(|run| run.text == "Middle"), "the visible pass retains the painted card");
     assert!(fixture.by_label("Original").is_some());
     let idle = craft_ui::testing::last_pass_access_builds(fixture.ctx());
     changed.set(true);
     fixture.idle(1);
+    assert!(painted.take(), "the new generation repaints the middle card");
     assert!(craft_ui::testing::last_pass_access_builds(fixture.ctx()) > idle);
     assert!(fixture.by_label("Original").is_none());
     fixture.idle(2);

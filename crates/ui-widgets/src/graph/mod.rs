@@ -325,7 +325,8 @@ pub struct NodeGraph<'a, E: 'static = ()> {
     /// For a graph with `zoom` set whose cards only draw, share the collection's run across visible nodes.
     /// A card with a rich tooltip keeps its own run. Leave batching off for cards with inline controls.
     /// Nodes have fixed rects, so auto-height detail bodies are unavailable in either mode.
-    /// Switching modes changes accessibility IDs, so keep the mode stable while assistive technology is active.
+    /// Switching modes or adding or removing a rich tooltip on a batched card changes its accessibility ID.
+    /// Keep both stable while assistive technology is active, or reacquire the target after a change.
     /// Node selection, port presses, drag and drop, plain tooltips and accessibility remain active.
     #[prop]
     batch_nodes: bool,

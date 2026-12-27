@@ -2,7 +2,7 @@
 //! withdraw its generation token on any change to the leaf, even when its placement is unchanged.
 
 use crate::runtime::egui::{LayerId, memory};
-use crate::runtime::{access::SetPosition, keys, replay};
+use crate::runtime::{access::SetPosition, keys, pointer, replay};
 use egui::{Context, Event, Id, RecordShift, Rect, Ui};
 use std::sync::Arc;
 
@@ -62,6 +62,11 @@ pub(super) enum Pass {
 
 impl Place {
     pub(super) fn begin(self, ctx: &Context, id: Id, generation: Arc<()>, routed: &[Id]) -> Pass {
+        // A port can extend beyond its row. Run its owner live both to show hover immediately
+        // and to avoid recording the hovered paint for the first frame after the pointer leaves.
+        if pointer::over(ctx, id) {
+            return Pass::Live;
+        }
         let record = memory::with_cache(ctx, |rows: &mut Rows| {
             let cached = rows.0.get_mut(&id)?;
             if !Arc::ptr_eq(&cached.generation, &generation) || cached.place != self {

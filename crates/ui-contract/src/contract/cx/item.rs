@@ -65,7 +65,9 @@ impl<'r, K> ItemCx<'_, 'r, K> {
     /// Reuse this fixed, passive leaf and its native registrations at the same place.
     /// Supply a new token after any change to its content, style, transform or context.
     /// Only use for a leaf without children, editors, actions or output on an idle pass.
-    /// On an input pass that could reach the leaf, omit the call to run it normally.
+    /// The runtime runs the leaf live while the pointer is over any of its registered shapes,
+    /// including parts outside the row where `row.pointer_over` can be false. For host-side hover
+    /// outside those shapes, omit this call on pointer movement and exit (`PointerMoved`, `PointerGone`).
     pub fn retain_idle_leaf(&mut self, generation: &std::sync::Arc<()>) {
         self.static_leaf = Some(generation.clone());
     }
