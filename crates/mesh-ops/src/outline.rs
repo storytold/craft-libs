@@ -171,7 +171,7 @@ fn cleaned<C: AsRef<[P]>>(contours: &[C], limits: &Limits) -> Result<Vec<Vec<P>>
         if !c.iter().flatten().all(|v| v.is_finite()) {
             return Err(GeomError::Invalid("a contour point is not finite".into()));
         }
-        let c = without_repeats(c)?;
+        let c = without_repeats(c, |a, b| a == b)?;
         if c.len() < 3 {
             continue;
         }
@@ -553,7 +553,8 @@ struct Contour {
     bevel: f64,
 }
 
-fn contour(src: &[P], outer: bool, bevel: f64) -> Result<Contour> {
+/// The points of `src` in the order of an outer contour or a hole, with their normals and offsets.
+fn contour(src: &[P], outer: bool, bevel: f64, best_effort: bool) -> Result<Contour> {
     let mut pts = try_collect(src.iter().copied(), "contour points")?;
     // Outer counterclockwise (in x/y), holes clockwise: the outward normal is (dy, -dx).
     let ccw = signed_area(&pts) > 0.0;
@@ -579,7 +580,10 @@ fn contour(src: &[P], outer: bool, bevel: f64) -> Result<Contour> {
         let k = 1.0 + d;
         miter[i] = if k < 0.25 {
             // Very sharp corner: limit the miter (offset along the bisector, length 2.8).
-            let l = s[0].hypot(s[1]).max(f64::MIN_POSITIVE);
+            // A best-effort call leaves the corner of a contour that folds straight back in place:
+            // its bisector is made of rounding errors.
+            let l = s[0].hypot(s[1]);
+            let l = if best_effort && l < 1e-12 { f64::INFINITY } else { l.max(f64::MIN_POSITIVE) };
             [s[0] / l * 2.8, s[1] / l * 2.8]
         } else {
             [s[0] / k, s[1] / k]
@@ -730,7 +734,8 @@ pub fn extrude_surfaces_stacked(outlines: &[Outline], p: &ExtrudeParams, level: 
 ///
 /// For outlines that [`extrude_stacked`] accepts, the mesh is the same.
 ///
-/// Repeated neighboring points are removed. A hole left with fewer than three points is left out,
+/// Of neighboring points that repeat or round to one `f32` position, the first is kept. A corner
+/// where the contour folds straight back is not moved by the bevel. A hole left with fewer than three points is left out,
 /// and so is an outline whose outer contour is. Past
 /// [`crate::triangulate::MAX_OUTLINE_WORK`] steps for the whole call, caps are built from fans of
 /// triangles.
@@ -784,27 +789,33 @@ impl Plan {
     }
 }
 
-/// `c` without neighboring points that repeat, the last and first point included.
-fn without_repeats(c: &[P]) -> Result<Vec<P>> {
+/// `c` without neighboring points that are the `same`, the last and first point included.
+fn without_repeats(c: &[P], same: fn(P, P) -> bool) -> Result<Vec<P>> {
     let mut c = try_collect(c.iter().copied(), "contour")?;
-    c.dedup();
-    while c.len() > 1 && c.first() == c.last() {
+    c.dedup_by(|b, a| same(*a, *b));
+    while c.len() > 1 && c.first().zip(c.last()).is_some_and(|(a, b)| same(*a, *b)) {
         c.pop();
     }
     Ok(c)
 }
 
-/// The contours of `o` that a best-effort call builds: finite, without repeated points and with
-/// three points or more. `None` when the outer contour is not one of them.
+/// Whether two points have the same `f32` position. Points outside the `f32` range have none.
+fn same_in_f32(a: P, b: P) -> bool {
+    a == b || a.iter().zip(&b).all(|(a, b)| *a as f32 == *b as f32 && (*a as f32).is_finite())
+}
+
+/// The contours of `o` that a best-effort call builds: finite, without neighboring points at one
+/// `f32` position, whose edge would have a direction made of rounding errors, and with three
+/// points or more. `None` when the outer contour is not one of them.
 fn usable(o: &Outline, limits: &Limits) -> Result<Option<Outline>> {
     check_limit("outline contour count", o.holes.len().saturating_add(1), limits.max_outline_contours)?;
     let mut refs = try_vec(o.holes.len(), "outline holes")?;
     refs.extend(o.holes.iter().map(Vec::as_slice));
     gather(&o.outer, &refs, limits)?;
-    let outer = without_repeats(&o.outer)?;
+    let outer = without_repeats(&o.outer, same_in_f32)?;
     let mut holes = try_vec(o.holes.len(), "outline holes")?;
     for h in &o.holes {
-        let h = without_repeats(h)?;
+        let h = without_repeats(h, same_in_f32)?;
         if h.len() >= 3 {
             holes.push(h);
         }
@@ -821,9 +832,9 @@ fn plan(o: &Outline, p: &ExtrudeParams, limits: &Limits, work: &mut Work) -> Res
         checked_polygon(&o.outer, &holes, limits, work)?;
     }
     let mut cs = try_vec(o.holes.len() + 1, "outline contours")?;
-    cs.push(contour(&o.outer, true, p.bevel_depth)?);
+    cs.push(contour(&o.outer, true, p.bevel_depth, limits.best_effort)?);
     for h in &o.holes {
-        cs.push(contour(h, false, p.bevel_depth * p.hole_bevel)?);
+        cs.push(contour(h, false, p.bevel_depth * p.hole_bevel, limits.best_effort)?);
     }
     let mut rings_of = try_vec(cs.len(), "contour rings")?;
     for c in &cs {
@@ -1480,6 +1491,30 @@ mod tests {
         let messy = Outline { outer: repeats, holes: vec![vec![[1.0, 1.0], [2.0, 2.0], [2.0, 2.0]]] };
         let flat = Outline { outer: vec![[1.0, 1.0], [1.0, 1.0], [2.0, 2.0]], holes: vec![rect(0.0, 0.0, 1.0, 1.0)] };
         assert_eq!(extrude_best_effort(&[flat, messy], &p, 0).unwrap(), super::extrude(&[sq], &p).unwrap());
+    }
+
+    #[test]
+    fn best_effort_takes_no_direction_from_rounding_errors() {
+        let p = ExtrudeParams { bevel: BevelStyle::Angular, bevel_depth: 2.0, hole_bevel: 1.0, depth: 50.0 };
+        // Two points a rounding error apart, in the middle of an edge and at the end of the list.
+        let sq = |extra: &[(usize, P)]| {
+            let mut outer = vec![[0.0, 0.0], [100.0, 0.0], [100.0, 50.0], [100.0, 100.0], [0.0, 100.0]];
+            extra.iter().for_each(|&(at, q)| outer.insert(at, q));
+            [Outline { outer, holes: vec![] }]
+        };
+        let doubled = sq(&[(3, [100.0 + 1e-9, 50.0]), (6, [-1e-60, 1e-60])]);
+        assert!(super::extrude(&doubled, &p).is_err());
+        assert_eq!(extrude_best_effort(&doubled, &p, 0).unwrap(), super::extrude(&sq(&[]), &p).unwrap());
+        // A spike whose sides are not quite parallel once rounded: its tip stays where it is.
+        let tip = [130.0, 77.0];
+        let spike = [Outline {
+            outer: vec![[0.0, 0.0], [100.0, 0.0], [100.0, 47.0], tip, [100.0, 47.0 + 3e-14], [100.0, 100.0], [0.0, 100.0]],
+            holes: vec![],
+        }];
+        let m = extrude_best_effort(&spike, &p, 0).unwrap();
+        let right = m.positions.iter().map(|q| q[0]).fold(f32::MIN, f32::max);
+        assert_eq!(right, tip[0] as f32);
+        assert!(m.positions.iter().filter(|q| q[0] > 110.0).all(|q| q[1] == tip[1] as f32));
     }
 
     #[test]
