@@ -1311,8 +1311,14 @@ impl Tx16Text {
 }
 
 /// The body of a `txsm` chunk of `v` (16 and later) holding `t` (R108, R109): JSON texts in UTF-16
-/// in version 16 and in UTF-8 after it.
+/// in version 16 and in UTF-8 after it. The frame of paragraph text has one column.
 pub fn txsm16(v: V, t: &Tx16Text) -> Vec<u8> {
+    txsm16_framed(v, t, "\"columns\":\"1000,0\"")
+}
+
+/// [`txsm16`], with `frame` as the members of the frame's own style in paragraph text (R118):
+/// `"name":"value"` text separated by commas.
+pub fn txsm16_framed(v: V, t: &Tx16Text, frame: &str) -> Vec<u8> {
     let u32s = |vals: &[u32]| -> Vec<u8> { vals.iter().flat_map(|x| x.to_le_bytes()).collect() };
     let format = match v.0 {
         ..1700 => 12,
@@ -1343,7 +1349,7 @@ pub fn txsm16(v: V, t: &Tx16Text) -> Vec<u8> {
         b.extend([0; 2]);
     } else {
         b.extend([0; 28]);
-        b.extend(doc("{\"frame\":{\"columns\":\"1000,0\"}}"));
+        b.extend(doc(&format!("{{\"frame\":{{{frame}}}}}")));
         b.extend(u32s(&[count, 1]));
         b.push(0);
     }

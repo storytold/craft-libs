@@ -68,7 +68,9 @@ with a palette or a tint are not read and give the unsupported-objects warning. 
 that is not read shows black with the unknown-colors warning. Text in more than one frame
 or with a nonzero value after its paragraphs is left out and counted. A size that is not above 0 is
 passed over. The reader returns percentage line spacing as a fraction (1.0 is 100 %). The
-application applies it to the line height of the run's font.
+application applies it to the line height of the run's font. A frame of several columns, or one that
+does not set its text from the top, reads as one column from the top with the unsupported-objects
+warning.
 
 In that text, Hebrew and Arabic letters take the font, size, weight and italic that the style names
 for right-to-left text, and Chinese, Japanese and Korean ones the font, weight and italic it names for
