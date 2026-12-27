@@ -145,7 +145,12 @@ fn stream_object(entries: &str, data: &[u8]) -> Vec<u8> {
 
 /// The first page of `bytes` on white, and the warnings the interpreter reported, in order.
 fn render(bytes: Arc<Vec<u8>>) -> (raster::Raster, Vec<String>) {
-    let doc = craft_pdf::open(bytes, None).unwrap();
+    render_with(bytes, &craft_pdf::OpenOptions::default())
+}
+
+/// [`render`], with the document opened with `options`.
+fn render_with(bytes: Arc<Vec<u8>>, options: &craft_pdf::OpenOptions) -> (raster::Raster, Vec<String>) {
+    let doc = craft_pdf::open_with_options(bytes, None, options).unwrap();
     let reported = Arc::new(Mutex::new(Vec::new()));
     let settings = InterpreterSettings {
         warning_sink: {
@@ -189,6 +194,24 @@ fn jbig2_images_past_the_full_size_bound_are_drawn_reduced() {
     }
 }
 
+/// PdfCraft patch 113: with a document pixel limit below 2^25, a JBIG2 image past it is reduced
+/// within that limit and drawn, with nothing reported. Reduced to 2^25 pixels, past the limit, the
+/// decoded image was refused as a failed image and the page came out white.
+#[test]
+fn a_jbig2_image_is_reduced_within_a_lower_document_pixel_limit() {
+    let options =
+        craft_pdf::OpenOptions { decode_limits: craft_pdf::syntax::DecodeLimits::default().with_max_image_pixels(1_000_000), ..Default::default() };
+    let (width, height) = (16385, 16384);
+    let stream = black_page(width, height);
+    for entries in [RASTER, STENCIL] {
+        let page = image_page(width, height, &format!("{entries} /Filter /JBIG2Decode"), &stream, DRAW_IN_THE_MIDDLE, &[]);
+        let (page, warnings) = render_with(page, &options);
+        assert!(warnings.is_empty(), "{entries}: {warnings:?}");
+        assert_eq!(pixel(&page, 50, 50), BLACK, "{entries}: drawn black in the middle");
+        assert_eq!(pixel(&page, 10, 10), WHITE, "{entries}: white outside it");
+    }
+}
+
 /// PdfCraft patch 113: a JBIG2 soft mask past 2^28 pixels is decoded reduced too, so the picture it
 /// masks is drawn through it. Before, the mask was refused, and the picture was left out with it.
 #[test]
@@ -204,6 +227,27 @@ fn a_jbig2_soft_mask_past_the_full_size_bound_is_drawn_reduced() {
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(pixel(&page, 50, 50), [255, 0, 0, 255], "the picture is drawn through its mask");
     assert_eq!(pixel(&page, 10, 10), WHITE, "white outside it");
+}
+
+/// PdfCraft patch 113: a JBIG2 soft mask no reduction brings within a document's pixel limit is
+/// content left out, and takes its picture with it, as a mask past the limit at full size does: the
+/// picture is not drawn without the mask that hides part of it.
+#[test]
+fn a_jbig2_soft_mask_no_reduction_brings_within_the_pixel_limit_takes_its_picture() {
+    let options = craft_pdf::OpenOptions {
+        // The 1 × 1 picture is within it; no factor up to 64 brings the mask there.
+        decode_limits: craft_pdf::syntax::DecodeLimits::default().with_max_image_pixels(1),
+        ..Default::default()
+    };
+    let (width, height) = (16385, 16384);
+    let mask = stream_object(
+        &format!("/Type /XObject /Subtype /Image /Width {width} /Height {height} {RASTER} /Decode [1 0] /Filter /JBIG2Decode"),
+        &black_page(width, height),
+    );
+    let pdf = image_page(1, 1, "/BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 6 0 R", &[255, 0, 0], DRAW_IN_THE_MIDDLE, &[mask]);
+    let (page, warnings) = render_with(pdf, &options);
+    assert_eq!(warnings, ["ContentTruncated"]);
+    assert_eq!(pixel(&page, 50, 50), WHITE, "the picture is left out with its mask");
 }
 
 /// A 16,385 × 16,384 JBIG2 page with an intermediate generic region as large as itself: past 2^28

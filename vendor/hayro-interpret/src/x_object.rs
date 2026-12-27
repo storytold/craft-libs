@@ -926,9 +926,10 @@ impl<'a> ImageXObject<'a> {
         // reduced is its reduced size: a mask between that and the full size is averaged down to
         // the drawn size too, and keyed without it, its alpha averaged for a small draw was
         // reused for a large one.
-        let full_size = image_size_within(self.width, self.height, self.stream.image_limits().max_image_pixels());
+        let max_pixels = self.stream.image_limits().max_image_pixels();
+        let full_size = image_size_within(self.width, self.height, max_pixels);
         let (width, height) = if !full_size && self.reduces_past_full_size() {
-            hayro_syntax::reduced_jbig2_size(self.width, self.height).unwrap_or((self.width, self.height))
+            hayro_syntax::reduced_jbig2_size(self.width, self.height, max_pixels).unwrap_or((self.width, self.height))
         } else {
             (self.width, self.height)
         };
@@ -1216,14 +1217,9 @@ fn decode_context<'a>(
             (d.width, d.height)
         })
         .unwrap_or((obj.width, obj.height));
-    // Craft patch: the size an image codec decoded to is held to the same limit.
-    // PdfCraft patch (113): an image decoded reduced may have up to the pixels of its reduced
-    // size (`hayro_syntax::reduced_jbig2_size`), which can be past a low document limit.
-    let within = image_size_within(width, height, max_pixels)
-        || (reduced
-            && hayro_syntax::reduced_jbig2_size(obj.width, obj.height)
-                .is_some_and(|(w, h)| image_size_within(width, height, u64::from(w) * u64::from(h))));
-    if !within {
+    // Craft patch: the size an image codec decoded to is held to the same limit. PdfCraft patch
+    // (113): a JBIG2 image decoded reduced is reduced within it (`hayro_syntax::reduced_jbig2_size`).
+    if !image_size_within(width, height, max_pixels) {
         (obj.warning_sink)(InterpreterWarning::ImageDecodeFailure);
         return None;
     }

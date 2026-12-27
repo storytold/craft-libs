@@ -222,7 +222,7 @@ pub(crate) fn decode_noting_cut(
         .inspect_err(|e| note_limited(Some(e)))
         .ok()?;
     if reduce && u64::from(image.width()) * u64::from(image.height()) > max_pixels {
-        return decode_reduced(&image, limit);
+        return decode_reduced(&image, limit, max_pixels);
     }
 
     if u64::from(image.width()) * u64::from(image.height()) > max_pixels {
@@ -333,9 +333,17 @@ pub(crate) fn decode_noting_cut(
 /// block of [`reduction_factor`] × that many pixels averaged into one 8-bit gray sample as it is
 /// read out, so the image never exists a byte a pixel. Only the decoder's page bitmap, a bit a
 /// pixel, is held at the full size (64 MiB at most). Craft patch: the reduced samples are held to
-/// `limit`, the most bytes the stream may decode to, as every other output of this filter is.
-fn decode_reduced(image: &hayro_jbig2::Image<'_>, limit: usize) -> Option<FilterResult<'static>> {
-    let factor = reduction_factor(image.width(), image.height())?;
+/// `limit`, the most bytes the stream may decode to, as every other output of this filter is,
+/// and to `max_pixels`, the document's pixel limit, below 2^25 (see [`reduction_factor`]).
+fn decode_reduced(image: &hayro_jbig2::Image<'_>, limit: usize, max_pixels: u64) -> Option<FilterResult<'static>> {
+    // Past every factor a document's low pixel limit allows: refused at a limit of the stream's
+    // own, as at full size, so a mask's picture is left out with it rather than drawn unmasked.
+    let Some(factor) = reduction_factor(image.width(), image.height(), max_pixels) else {
+        warn!("embedded JBIG2 page is too large to reduce within the pixel limit");
+        note_stream_limited();
+
+        return None;
+    };
     let mut reducer = Reducer::new(image.width(), image.height(), factor)?;
     if reducer.out_len > limit {
         warn!("embedded JBIG2 page decodes past the stream's limit, reduced");
@@ -360,18 +368,22 @@ fn decode_reduced(image: &hayro_jbig2::Image<'_>, limit: usize) -> Option<Filter
 /// PdfCraft patch (53): the size a JBIG2 image of `width` × `height` past the document's pixel
 /// limit is decoded at when its caller takes it reduced
 /// ([`Stream::decoded_image_reduced`](crate::object::Stream::decoded_image_reduced)): each side
-/// divided by [`reduction_factor`], rounded up, as the decode reports it. `None` past any factor.
-pub fn reduced_jbig2_size(width: u32, height: u32) -> Option<(u32, u32)> {
-    let factor = reduction_factor(width, height)?;
+/// divided by [`reduction_factor`] for the document's pixel limit `max_pixels`, rounded up, as the
+/// decode reports it. `None` past any factor.
+pub fn reduced_jbig2_size(width: u32, height: u32, max_pixels: u64) -> Option<(u32, u32)> {
+    let factor = reduction_factor(width, height, max_pixels)?;
     Some((width.div_ceil(factor), height.div_ceil(factor)))
 }
 
 /// PdfCraft patch (53): the smallest whole factor that reduces an image of `width` × `height`
 /// to [`MAX_REDUCED_OUTPUT_PIXELS`] or fewer, the same on both axes so the samples stay square.
 /// An image of 2^29 pixels takes 4, or a little more when a side doesn't divide evenly; 12 holds
-/// the largest page hayro-jbig2 allows at all, 65,535 a side, and 64 is past any.
-fn reduction_factor(width: u32, height: u32) -> Option<u32> {
-    (2..=64_u32).find(|&f| u64::from(width.div_ceil(f)) * u64::from(height.div_ceil(f)) <= MAX_REDUCED_OUTPUT_PIXELS)
+/// the largest page hayro-jbig2 allows at all, 65,535 a side, and 64 is past any. A document pixel
+/// limit `max_pixels` below 2^25 is the bound instead: the reduced image is an image the document
+/// decodes, held to that limit like any other.
+fn reduction_factor(width: u32, height: u32, max_pixels: u64) -> Option<u32> {
+    let most = max_pixels.min(MAX_REDUCED_OUTPUT_PIXELS);
+    (2..=64_u32).find(|&f| u64::from(width.div_ceil(f)) * u64::from(height.div_ceil(f)) <= most)
 }
 
 /// PdfCraft patch (53): a [`hayro_jbig2::Decoder`] that averages the pixels it is given, a band of
@@ -552,13 +564,34 @@ mod tests {
     /// same on both sides, and the size it reports.
     #[test]
     fn a_reduced_size_is_the_smallest_whole_factor_within_2_to_the_25_pixels() {
-        assert_eq!(reduction_factor(16_385, 16_384), Some(3));
-        assert_eq!(reduced_jbig2_size(16_385, 16_384), Some((5462, 5462)));
-        assert_eq!(reduced_jbig2_size(32_768, 16_384), Some((8192, 4096)), "2^29 pixels by 4, exactly 2^25");
-        assert_eq!(reduced_jbig2_size(19_467, 25_517), Some((4867, 6380)), "a 1,200 dpi newspaper page, by 4");
-        assert_eq!(reduced_jbig2_size(4100, 65_535), Some((1367, 21_845)));
-        assert_eq!(reduction_factor(65_535, 65_535), Some(12), "the largest page there is");
-        assert_eq!(reduction_factor(u32::MAX, u32::MAX), None);
+        assert_eq!(reduction_factor(16_385, 16_384, DEFAULT_PIXELS), Some(3));
+        assert_eq!(reduced_jbig2_size(16_385, 16_384, DEFAULT_PIXELS), Some((5462, 5462)));
+        assert_eq!(reduced_jbig2_size(32_768, 16_384, DEFAULT_PIXELS), Some((8192, 4096)), "2^29 pixels by 4, exactly 2^25");
+        assert_eq!(reduced_jbig2_size(19_467, 25_517, DEFAULT_PIXELS), Some((4867, 6380)), "a 1,200 dpi newspaper page, by 4");
+        assert_eq!(reduced_jbig2_size(4100, 65_535, DEFAULT_PIXELS), Some((1367, 21_845)));
+        assert_eq!(reduction_factor(65_535, 65_535, DEFAULT_PIXELS), Some(12), "the largest page there is");
+        assert_eq!(reduction_factor(u32::MAX, u32::MAX, DEFAULT_PIXELS), None);
+    }
+
+    /// PdfCraft patch (53): a document pixel limit below 2^25 bounds the reduced size instead, so
+    /// the reduced image is one the document decodes (hayro-interpret holds the decoded size to
+    /// that limit); a limit no factor up to 64 reaches leaves the image undecoded.
+    #[test]
+    fn a_reduced_size_keeps_a_lower_document_pixel_limit() {
+        assert_eq!(reduction_factor(20_000, 20_000, 1_000_000), Some(20));
+        assert_eq!(reduced_jbig2_size(20_000, 20_000, 1_000_000), Some((1000, 1000)));
+        assert_eq!(reduced_jbig2_size(16_385, 16_384, 1_000_000), Some((964, 964)), "by 17: 16 gives 1025 × 1024");
+        assert_eq!(reduction_factor(16_385, 16_384, 31), None);
+        let params = ImageDecodeParams { bpc: Some(1), num_components: Some(1), width: 16_385, height: 16_384, ..Default::default() };
+        let reduced = decode(&black_page_information(16_385, 16_384), &Dict::empty(), &params, true, usize::MAX, 1_000_000).expect("decodes reduced");
+        let data = reduced.image_data.as_ref().unwrap();
+        assert_eq!((data.width, data.height), (964, 964));
+        assert_eq!(reduced.data.len(), 964 * 964);
+        // Past every factor, refused at a limit of its own, which refuses it again each time.
+        clear_jbig2_limited();
+        assert!(decode(&black_page_information(16_385, 16_384), &Dict::empty(), &params, true, usize::MAX, 31).is_none());
+        #[cfg(feature = "std")]
+        assert!(jbig2_limited_by_stream(), "the refusal is recorded as the stream's limit");
     }
 
     /// PdfCraft patch (53): the reducer averages each block into the share of white in it, a block
