@@ -187,7 +187,7 @@ pub fn try_build(info: &CameraInfo) -> craft_tiff::Result<Vec<u8>> {
     }
     // Empty child IFDs are valid here; the reader yields absent fields.
     root.set_child(0x8769, exif);
-    TiffWriter::new(ByteOrder::Little, false).write(&[root])
+    TiffWriter::new(ByteOrder::Little, false).write_directories_first(&[root])
 }
 
 #[cfg(test)]

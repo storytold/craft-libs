@@ -3,9 +3,10 @@
 //! Layout: header, then for each IFD of the main chain its image chunks, child IFDs, out-of-line values
 //! and finally the IFD itself (all word-aligned). Children are written before their parent so every
 //! pointer is known when the parent's entries are emitted; only the chain's next-IFD pointers are patched.
+//! [`TiffWriter::write_directories_first`] puts each IFD before everything it points to instead.
 
 use crate::{ByteOrder, Result, TiffError, Value, tags};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Pixel data attached to an IFD. The writer fills in the offset / byte-count tags.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +53,18 @@ impl IfdBuilder {
         self.image = Some(image);
         self
     }
+
+    /// The tags the written directory holds: the entries, and those the writer sets for the image, the `SubIFDs`
+    /// and the pointer IFDs.
+    fn tags(&self) -> BTreeSet<u16> {
+        let image: &[u16] = match &self.image {
+            Some(ImageData::Strips { .. }) => &[tags::ROWS_PER_STRIP, tags::STRIP_OFFSETS, tags::STRIP_BYTE_COUNTS],
+            Some(ImageData::Tiles { .. }) => &[tags::TILE_WIDTH, tags::TILE_LENGTH, tags::TILE_OFFSETS, tags::TILE_BYTE_COUNTS],
+            None => &[],
+        };
+        let subs = (!self.sub_ifds.is_empty()).then_some(tags::SUB_IFDS);
+        self.entries.keys().chain(self.children.keys()).chain(image).copied().chain(subs).collect()
+    }
 }
 
 /// Serialises IFD chains.
@@ -68,6 +81,18 @@ impl TiffWriter {
 
     /// Write `chain` (IFD0, IFD1, …) as a complete TIFF stream.
     pub fn write(&self, chain: &[IfdBuilder]) -> Result<Vec<u8>> {
+        self.write_chain(chain, false)
+    }
+
+    /// [`TiffWriter::write`] with IFD0 right after the header and every IFD before its values and child IFDs, the
+    /// way cameras write Exif. Both layouts are valid, but some Exif readers get a value wrong when it comes before
+    /// the IFD that points to it: PHP's `exif_read_data` up to 5.6.20 and 7.0.0 at least reads it from elsewhere in the
+    /// JPEG file.
+    pub fn write_directories_first(&self, chain: &[IfdBuilder]) -> Result<Vec<u8>> {
+        self.write_chain(chain, true)
+    }
+
+    fn write_chain(&self, chain: &[IfdBuilder], first: bool) -> Result<Vec<u8>> {
         if chain.is_empty() {
             return Err(TiffError::Invalid("no IFDs to write".into()));
         }
@@ -91,7 +116,7 @@ impl TiffWriter {
             p
         };
         for ifd in chain {
-            let (off, next_pos) = self.write_ifd(&mut buf, ifd, 0)?;
+            let (off, next_pos) = self.write_ifd(&mut buf, ifd, 0, first)?;
             self.patch_offset(&mut buf, patch, off)?;
             patch = next_pos;
         }
@@ -119,13 +144,26 @@ impl TiffWriter {
         }
     }
 
-    /// Writes the IFD (and everything it references); returns (IFD offset, position of its next-IFD pointer).
-    fn write_ifd(&self, buf: &mut Vec<u8>, ifd: &IfdBuilder, depth: usize) -> Result<(u64, usize)> {
+    /// The size of a directory of `entries` entries, with its count and next-IFD pointer.
+    fn directory_size(&self, entries: usize) -> usize {
+        if self.bigtiff { 8 + 20 * entries + 8 } else { 2 + 12 * entries + 4 }
+    }
+
+    /// Writes the IFD (and everything it references), the directory before the rest when `first`; returns (IFD
+    /// offset, position of its next-IFD pointer).
+    fn write_ifd(&self, buf: &mut Vec<u8>, ifd: &IfdBuilder, depth: usize, first: bool) -> Result<(u64, usize)> {
         if depth > 16 {
             return Err(TiffError::Limit("IFD nesting depth"));
         }
         let o = self.order;
         let mut entries = ifd.entries.clone();
+        // room for the directory, filled in once the positions of what it points to are known
+        let room = first.then(|| {
+            align(buf);
+            let at = buf.len();
+            buf.resize(at + self.directory_size(ifd.tags().len()), 0);
+            at
+        });
         if let Some(img) = &ifd.image {
             let chunks = match img {
                 ImageData::Strips { rows_per_strip, strips } => {
@@ -156,12 +194,12 @@ impl TiffWriter {
         if !ifd.sub_ifds.is_empty() {
             let mut offs = Vec::new();
             for s in &ifd.sub_ifds {
-                offs.push(self.write_ifd(buf, s, depth + 1)?.0);
+                offs.push(self.write_ifd(buf, s, depth + 1, first)?.0);
             }
             entries.insert(tags::SUB_IFDS, self.offset_value(offs)?);
         }
         for (&tag, child) in &ifd.children {
-            let off = self.write_ifd(buf, child, depth + 1)?.0;
+            let off = self.write_ifd(buf, child, depth + 1, first)?.0;
             entries.insert(tag, self.offset_value(vec![off])?);
         }
         let inline = if self.bigtiff { 8 } else { 4 };
@@ -179,45 +217,53 @@ impl TiffWriter {
             };
             encoded.push((tag, v, bytes, pos));
         }
-        align(buf);
-        let ifd_off = buf.len() as u64;
-        if !self.bigtiff && ifd_off > u32::MAX as u64 {
+        let at = room.unwrap_or_else(|| {
+            align(buf);
+            buf.len()
+        });
+        if !self.bigtiff && at as u64 > u32::MAX as u64 {
             return Err(TiffError::Limit("classic TIFF larger than 4 GiB"));
         }
+        let mut dir = Vec::with_capacity(self.directory_size(encoded.len()));
         if self.bigtiff {
-            o.put_u64(buf, encoded.len() as u64);
+            o.put_u64(&mut dir, encoded.len() as u64);
         } else {
-            o.put_u16(buf, u16::try_from(encoded.len()).map_err(|_| TiffError::Limit("more than 65535 entries"))?);
+            o.put_u16(&mut dir, u16::try_from(encoded.len()).map_err(|_| TiffError::Limit("more than 65535 entries"))?);
         }
         for (tag, v, bytes, pos) in &encoded {
-            o.put_u16(buf, *tag);
-            o.put_u16(buf, v.field_type() as u16);
+            o.put_u16(&mut dir, *tag);
+            o.put_u16(&mut dir, v.field_type() as u16);
             if self.bigtiff {
-                o.put_u64(buf, v.count() as u64);
+                o.put_u64(&mut dir, v.count() as u64);
             } else {
-                o.put_u32(buf, u32::try_from(v.count()).map_err(|_| TiffError::Limit("value count"))?);
+                o.put_u32(&mut dir, u32::try_from(v.count()).map_err(|_| TiffError::Limit("value count"))?);
             }
             match pos {
                 Some(p) => {
                     if self.bigtiff {
-                        o.put_u64(buf, *p);
+                        o.put_u64(&mut dir, *p);
                     } else {
-                        o.put_u32(buf, u32::try_from(*p).map_err(|_| TiffError::Limit("classic TIFF larger than 4 GiB"))?);
+                        o.put_u32(&mut dir, u32::try_from(*p).map_err(|_| TiffError::Limit("classic TIFF larger than 4 GiB"))?);
                     }
                 }
                 None => {
-                    buf.extend_from_slice(bytes);
-                    buf.extend(std::iter::repeat_n(0u8, inline - bytes.len()));
+                    dir.extend_from_slice(bytes);
+                    dir.extend(std::iter::repeat_n(0u8, inline - bytes.len()));
                 }
             }
         }
-        let next_pos = buf.len();
+        let next_pos = at + dir.len();
         if self.bigtiff {
-            o.put_u64(buf, 0);
+            o.put_u64(&mut dir, 0);
         } else {
-            o.put_u32(buf, 0);
+            o.put_u32(&mut dir, 0);
         }
-        Ok((ifd_off, next_pos))
+        if room.is_some() {
+            buf[at..at + dir.len()].copy_from_slice(&dir);
+        } else {
+            buf.extend_from_slice(&dir);
+        }
+        Ok((at as u64, next_pos))
     }
 }
 

@@ -1039,7 +1039,7 @@ pub fn write_exif(meta: &Metadata) -> Vec<u8> {
         }
         ifd0.set_child(t::GPS_IFD, gps);
     }
-    TiffWriter::new(ByteOrder::Little, false).write(&[ifd0]).unwrap_or_default()
+    TiffWriter::new(ByteOrder::Little, false).write_directories_first(&[ifd0]).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -1051,6 +1051,24 @@ mod write_tests {
         for iso in ["2026-09-20T05:40:00.250+02:00", "2026-09-20T05:40:00.005-03:30", "2026-09-20T05:40:00"] {
             let m = Metadata { capture_time: DateTime::parse_iso(iso), ..Default::default() };
             assert_eq!(read_exif(&write_exif(&m)).capture_time, m.capture_time, "{iso}");
+        }
+    }
+
+    /// Older PHP versions read a value that comes before its directory from the wrong place (storytold/lightcraft#4855).
+    #[test]
+    fn every_value_comes_after_its_directory() {
+        let m = Metadata {
+            make: Some("Synthetic".into()),
+            capture_time: DateTime::parse_iso("2026-09-20T05:40:00"),
+            exposure_time: Some(0.004),
+            gps: Some(Gps { latitude: 43.79, longitude: -110.68, altitude: Some(2000.0) }),
+            ..Default::default()
+        };
+        let exif = write_exif(&m);
+        let t = craft_tiff::Tiff::parse(&exif).unwrap();
+        assert_eq!(t.all_ifds().len(), 3);
+        for ifd in t.all_ifds() {
+            assert!(ifd.entries.iter().all(|e| e.offset > ifd.offset), "the directory at {}", ifd.offset);
         }
     }
 
