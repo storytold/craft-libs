@@ -1248,6 +1248,34 @@ fn cmd_reaches_the_edges_of_a_clip_picked_up_whole() {
     assert!(!edits.iter().any(edge_picks), "no edit point is picked: {edits:?}");
 }
 
+/// Over a short clip only its own edges count: with Cmd held the middle of one beside a longer clip, touching it or a
+/// point from it, is still its own, where a click picks it and a drag moves it.
+#[trial]
+fn no_neighbours_edge_reaches_over_a_short_clip() {
+    let (long, short) = (ClipId(1), ClipId(3));
+    for gap in [0.0, 0.05] {
+        for length in [10.0, 1.2] {
+            let mut panel = panel();
+            let from = 2.0 + length + gap;
+            panel.set(|sequence| {
+                sequence.clips = vec![(long, V1, span(2.0, 2.0 + length)), (short, V1, span(from, from + 0.7))];
+                sequence.move_short_clips = true;
+            });
+            let middle = panel.at(V1, from + 0.35);
+            panel.fixture.hold(Modifiers::COMMAND);
+            panel.fixture.frame(vec![moved(middle)]);
+            panel.fixture.frame(Vec::new());
+            assert_ne!(panel.fixture.cursor_icon(), CursorIcon::ResizeHorizontal, "gap {gap}, after {length} s");
+            panel.fixture.click_at(middle);
+            assert_eq!(panel.selection(), [short], "gap {gap}, after {length} s");
+            panel.clear();
+            panel.fixture.drag_at(middle, Vec2::new(TRIM_TRAVEL, 0.0));
+            panel.fixture.hold(Modifiers::NONE);
+            assert_eq!(panel.committed_move(), Some(vec![short]), "gap {gap}, after {length} s");
+        }
+    }
+}
+
 /// A short clip that lies over the end of a longer one, as in a drag's preview, is picked up whole on both sides of that
 /// end, and an edge past a short clip is not reached: the clip beside the pointer trims.
 #[trial]
@@ -1263,6 +1291,11 @@ fn an_edge_reaches_neither_under_nor_past_a_clip_picked_up_whole() {
         let at = panel.at(V1, 12.0) + Vec2::new(by, 0.0);
         panel.fixture.click_at(at);
         assert_eq!(panel.selection(), [short], "{by} from the long clip's end");
+        panel.clear();
+        panel.fixture.drag_hold_at(at, Vec2::new(TRIM_TRAVEL, 0.0));
+        let first = panel.clip_events().iter().find_map(|event| event.value().cloned());
+        assert!(matches!(&first, Some(ClipEdit::Move { clips, .. }) if *clips == [short]), "{by} from the long clip's end: {first:?}");
+        panel.fixture.release_at(at);
     }
     // One point of gap, two of the short clip and five of gap: nearer the first clip's end, but past the short clip.
     panel.set(|sequence| sequence.clips = vec![(long, V1, span(2.0, 12.0)), (short, V1, span(12.05, 12.15)), (later, V1, span(12.4, 22.0))]);
