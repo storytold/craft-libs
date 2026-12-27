@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-heif: a HEIC writer
+
+- `craft_heif::encode::encode` (feature `encode`) writes 8- or 10-bit 4:2:0 HEIC stills from RGB samples, with an ICC
+  profile or H.273 colour code points, Exif and XMP. Pictures larger than 512 pixels are a grid of tiles that encode in
+  parallel. It uses `craft-video`'s HEVC encoder and brings no decoder.
+
 ### craft-design-lint: `test/wheel-focus` knows which fixture a test reads, and `test/system-unwrap` is new
 
 - `test/wheel-focus` no longer takes a read of another fixture for a check of the wheel when the read goes through a local
