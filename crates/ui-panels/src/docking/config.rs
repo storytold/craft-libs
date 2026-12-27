@@ -161,8 +161,9 @@ pub struct DockConfig {
     /// A tab group in a row under the canvas gets the same menu without Collapse to Icons.
     /// A right click on the empty room of the group's tab row, right of the last tab, opens the shown tab's menu.
     /// The menu of a collapsed column's icon, docked or in a floating window, gets the host's `tab_rows` rows after its
-    /// own too. The panel menu button keeps the full menu either way; accordion sections and iconic flyouts keep the
-    /// panel menu on a right click.
+    /// own too, and so does the menu of a docked column's bar where the column collapses, its first row then named as
+    /// in the tab menu. The panel menu button keeps the full menu either way; accordion sections and iconic flyouts keep
+    /// the panel menu on a right click.
     ///
     /// [`tab_rows`]: crate::docking::DockPanels::tab_rows
     pub tab_context_menu: bool,

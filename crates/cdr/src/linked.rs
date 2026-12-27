@@ -1,8 +1,11 @@
 //! Placing the objects of linked groups: contours, brush strokes and the like (R95).
 
+use kurbo::{Affine, ParamCurveExtrema};
+
 use crate::Warning;
+use crate::crop::each_shown;
 use crate::limits::Budget;
-use crate::model::{Geometry, Guideline, Matrix, Object, Pt};
+use crate::model::{Geometry, Guideline, Matrix, Object, Path, Pt};
 use crate::riff::push;
 use crate::tiles::reach;
 
@@ -138,20 +141,28 @@ fn boxes(objects: &[Object], then: &[Matrix; 4], budget: &mut Budget) -> Result<
             }
             Object::Image(i) => {
                 let (w, h) = (f64::from(i.raster.width), f64::from(i.raster.height));
-                for (b, m) in out.iter_mut().zip(then) {
-                    b.add_rect(&m.after(&i.matrix), w, h);
+                let matrices = then.map(|m| m.after(&i.matrix));
+                if let Some(clip) = &i.clip {
+                    take_path(clip, budget)?;
+                    each_shown(clip, w, h, |seg| {
+                        for (b, m) in out.iter_mut().zip(&matrices) {
+                            let r = (Affine::new(m.0) * seg).bounding_box();
+                            b.add_box(Some([r.x0, r.y0, r.x1, r.y1]));
+                        }
+                        any = true;
+                    });
+                } else if w > 0.0 && h > 0.0 {
+                    for (b, m) in out.iter_mut().zip(&matrices) {
+                        b.add_rect(m, [0.0, 0.0, w, h]);
+                    }
+                    any = true;
                 }
-                any = true;
                 continue;
             }
             Object::Text(_) => continue,
         };
         if let Geometry::Path(path) = &shape.geometry {
-            for sub in &path.subpaths {
-                if !budget.take_measured(sub.segments.len().saturating_add(1)) {
-                    return Err(PastLimit);
-                }
-            }
+            take_path(path, budget)?;
             any |= !path.subpaths.is_empty();
         } else {
             any = true;
@@ -161,6 +172,12 @@ fn boxes(objects: &[Object], then: &[Matrix; 4], budget: &mut Budget) -> Result<
         }
     }
     Ok(any.then_some(out))
+}
+
+/// Counts the subpaths and segments of `path` as measured.
+fn take_path(path: &Path, budget: &mut Budget) -> Result<(), PastLimit> {
+    let within = path.subpaths.iter().all(|sub| budget.take_measured(sub.segments.len().saturating_add(1)));
+    if within { Ok(()) } else { Err(PastLimit) }
 }
 
 /// A box on the page, in points.
@@ -208,16 +225,21 @@ impl Bounds {
         self.top = self.top.max(p.y);
     }
 
-    /// The rectangle from the origin to (`w`, `h`), placed by `m`.
-    fn add_rect(&mut self, m: &Matrix, w: f64, h: f64) {
-        for (x, y) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
+    /// The rectangle from (`x0`, `y0`) to (`x1`, `y1`), placed by `m`.
+    fn add_rect(&mut self, m: &Matrix, [x0, y0, x1, y1]: [f64; 4]) {
+        for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
             self.add(m.apply(Pt { x, y }));
         }
     }
 
     /// The box of `geometry` as `m` places it.
     fn add_geometry(&mut self, m: &Matrix, geometry: &Geometry) {
-        if let Some([left, bottom, right, top]) = reach(geometry, m) {
+        self.add_box(reach(geometry, m));
+    }
+
+    /// The box with these sides, when there is one: left, bottom, right and top.
+    fn add_box(&mut self, sides: Option<[f64; 4]>) {
+        if let Some([left, bottom, right, top]) = sides {
             self.add(Pt { x: left, y: bottom });
             self.add(Pt { x: right, y: top });
         }
@@ -228,7 +250,7 @@ impl Bounds {
 mod tests {
     use super::*;
     use crate::Limits;
-    use crate::model::{Flags, Paragraph, Path, Segment, Shape, SubPath, Text};
+    use crate::model::{Flags, Paragraph, Segment, Shape, SubPath, Text};
 
     fn by(x: f64) -> Matrix {
         Matrix([1.0, 0.0, 0.0, 1.0, x, 0.0])

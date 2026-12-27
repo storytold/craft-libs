@@ -2385,6 +2385,7 @@ dependencies = [
  "craft-codepage",
  "crc32fast",
  "flate2",
+ "kurbo",
  "proptest",
 ]
 
@@ -2919,6 +2920,8 @@ dependencies = [
 name = "craft-fcproj-format"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "image",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
