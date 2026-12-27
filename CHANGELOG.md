@@ -18,6 +18,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A CLI on the host that inherited `FLATPAK_ID` from the program that started it now starts the app beside it.
   It used to start nothing.
 
+### craft-ui-panels: dialog buttons keep their size when the footer shows a message
+
+- The buttons of a dialog keep their size when a message appears in the footer. After a refused Apply in the
+  preferences window, OK, Cancel and Apply were not painted and took no clicks.
+
+### craft-ui-contract: the window under a point after a user move that follows a raise or a sent size
+
+- A focused window shown inside a deferred window's pass is listed in front of a window raised over it as soon as the
+  user moves or resizes it. A move right after the raise left it listed behind.
+- A size that the app sent a window still counts as the app's when it arrives up to half a second after the user began to
+  move the window without resizing it. So does a corner after the user began to resize the window from an edge that
+  leaves its corner in place. A window raised in between stays in front.
+- A size limit sent while an earlier size is on its way also counts as the app's when it resizes the window from the size
+  it has. The earlier size then has half a second more to arrive, also when the limit resizes the window by less than
+  half a unit.
+- An app that sends a window the same place in every frame no longer keeps a size it sent before on its way, so a
+  resize by the user to that size puts the window in front.
+- A corner and a size sent together can arrive one after the other when one of them is a unit from the window's own. The
+  second no longer counts as the user's.
+- Small steps by which the user moves a window add up also while a size the app sent arrives or is given up. Apps change
+  nothing.
+
 ### craft-ipc: looking for running and installed apps never waits for a named pipe
 
 - On Unix, a named pipe in place of an instance record made `Discovery::scan` and `Discovery::publish` wait until another
@@ -3875,6 +3897,21 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   straight edges. 3:2, 4:3 and square sources get `base_detail_radius` unchanged. It is opt-in: `plane_sigmas` and
   `tone_base_detail` are unchanged, so existing edits render as before until a consumer takes it under a new rendering
   process.
+
+### craft-behavior, craft-ui-patterns, craft-ui-contract: characters a workspace name cannot have
+
+- `WorkspaceSet::check_name` refuses a name with `&`, `/`, `:` or `\` (`WorkspaceError::SpecialCharacters`) or a period
+  (`WorkspaceError::Period`), so `save` and `rename` do too. New Workspace says why under the name.
+- A name keeps the spaces around it. A name of only spaces is still refused.
+- `WorkspaceSet::save_stored` saves a workspace from old settings under a name `check_name` would refuse today.
+- `ListManager::exact_names` and `HostedListManager::exact_names` tell names apart that differ by more than case, such
+  as in accents or the spaces around them, and keep those spaces in a rename. Edit Workspaces uses it.
+- The `name` field of the hosted Delete Workspace and Edit Workspaces takes the workspace with exactly that name before
+  one with that id (Edit Workspaces: then a title, then an id), since a name with spaces around it can hold another's id.
+- New `craft_ui::runtime::ime::is_composing(ctx)` says whether the editor that owns the input method in the viewport is
+  composing. A text field drops a select-all asked for during a composition.
+- New Workspace, when the app judges the name, waits for a composition in the name field to end before it selects a
+  refused name, so typing replaces the name.
 
 ### craft-ui-shell: a docked options bar's grip stands on the controls' line
 
