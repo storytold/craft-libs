@@ -1,6 +1,12 @@
 //! The component's side of the pipeline. `Typed` and `TypedPass` give the pipeline in `run` what it needs of one
 //! component type through `Erased` and `ErasedPass`, and the entry points wrap a component in them. This is the code
 //! each component type instantiates; the pipeline itself is compiled once, in this crate.
+//!
+//! The functions here that start a run, and the methods behind the pipeline's vtables that reach the component, its hooks
+//! or its value type, are `#[inline(never)]`. A build at `opt-level` 2 or 3 compiles a generic function again in every
+//! crate that uses it, except one marked so: when a library it depends on exports the function for the same types, the
+//! crate links that copy, and does not compile what only that function calls. Two crates of which neither depends on
+//! the other still compile one copy each, unless a library both depend on exports one. Mark a new method of this kind the same way.
 
 use super::{Erased, ErasedPass, Host, HostCx, LeafHooks, Measuring, ShapeHooks, ShowAt, TypeFacts, blank_core, paint_ui};
 use crate::contract::PaintUi;
@@ -35,30 +41,43 @@ enum Held<'c, C> {
 
 /// The component in a show's slot. The caller of a show makes the slot from the component it shows, so the component
 /// is on the stack once while its children run; `finish` takes it out.
-#[expect(clippy::expect_used, reason = "a show's slot holds the component until `finish`")]
 fn held<C>(slot: &mut Option<C>) -> &mut C {
-    slot.as_mut().expect("the show's slot holds the component")
+    slot.as_mut().unwrap_or_else(|| emptied())
 }
 
 /// The style step 2 stored for the later steps of the run.
-#[expect(clippy::expect_used, reason = "step 2 stores the style before any step that reads it")]
 fn step_style<S>(style: &Option<Arc<S>>) -> &S {
-    style.as_deref().expect("step 2 ran")
+    style.as_deref().unwrap_or_else(|| unstyled())
+}
+
+/// The panic of a read of a show's component after `finish` took it. The reads of every component type hold this path,
+/// so it is a call to one function.
+#[cold]
+#[inline(never)]
+#[expect(clippy::panic, reason = "a show's slot holds the component until `finish`, the only call that empties it")]
+fn emptied() -> ! {
+    panic!("the component was read after `finish` took it")
+}
+
+/// The panic of a read of the style before step 2 stored it.
+#[cold]
+#[inline(never)]
+#[expect(clippy::panic, reason = "step 2 stores the style before any step that reads it")]
+fn unstyled() -> ! {
+    panic!("the style was read before step 2 stored it")
 }
 
 impl<C> Held<'_, C> {
-    #[expect(clippy::expect_used, reason = "`Owned` holds the component from `new` until `finish`, the only call that empties it")]
     fn get(&mut self) -> &mut C {
         match self {
-            Held::Owned(comp) => comp.as_mut().expect("the component is held until `finish`"),
+            Held::Owned(comp) => held(comp),
             Held::Lent(comp) => comp,
         }
     }
 
-    #[expect(clippy::expect_used, reason = "`Owned` holds the component from `new` until `finish`, the only call that empties it")]
     fn get_ref(&self) -> &C {
         match self {
-            Held::Owned(comp) => comp.as_ref().expect("the component is held until `finish`"),
+            Held::Owned(comp) => comp.as_ref().unwrap_or_else(|| emptied()),
             Held::Lent(comp) => comp,
         }
     }
@@ -133,18 +152,22 @@ impl<'c, 'h, C: Component> Typed<'c, 'h, C> {
 }
 
 impl<C: Component> Erased for Typed<'_, '_, C> {
+    #[inline(never)]
     fn inert(&self) -> bool {
         self.comp.get_ref().inert()
     }
 
+    #[inline(never)]
     fn facts(&self) -> TypeFacts {
         TypeFacts::of::<C>()
     }
 
+    #[inline(never)]
     fn common(&self) -> &Common {
         self.comp.get_ref().common(Internal::new())
     }
 
+    #[inline(never)]
     fn take_common(&mut self) -> Common {
         let common = std::mem::take(self.comp.get().common_mut(Internal::new()));
         // The sizing and the fill weight stay with the component: the layout hooks after step 1 read them
@@ -155,20 +178,24 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
         common
     }
 
+    #[inline(never)]
     fn variants(&self, asked: Option<Variant>, env: &Env) -> (Variant, Variant) {
         steps::variants::<C>(asked, env)
     }
 
+    #[inline(never)]
     fn command_enabled(&self, command: &ResolvedCommand) -> bool {
         self.comp.get_ref().command_enabled(command)
     }
 
+    #[inline(never)]
     fn style(&mut self, ctx: &Context, scx: &StyleCx<'_>) -> Arc<dyn StyleView> {
         let style = steps::style::<C>(ctx, scx, self.comp.get_ref().style_key());
         self.style = Some(Arc::clone(&style));
         style
     }
 
+    #[inline(never)]
     fn value(&mut self, stage: &mut MemoryStage, id: Id, command: Option<&ResolvedCommand>, sizing: bool) -> bool {
         let value = steps::value(self.comp.get(), stage, id, command);
         self.shown = value.value;
@@ -177,36 +204,44 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
         self.mixed
     }
 
+    #[inline(never)]
     fn peek_value(&mut self, ctx: &Context, id: Id, command: Option<&ResolvedCommand>) -> bool {
         (self.shown, self.mixed) = steps::peek_value(self.comp.get(), ctx, id, command);
         self.mixed
     }
 
+    #[inline(never)]
     fn bind_key(&mut self, id: Id) -> Option<BindKey> {
         self.comp.get().bind().and_then(|bind| bind.key(id))
     }
 
+    #[inline(never)]
     fn fills(&self) -> Option<craft_behavior::Axis> {
         self.comp.get_ref().fills()
     }
 
+    #[inline(never)]
     fn fill_most(&self) -> Option<f32> {
         self.comp.get_ref().fill_most(step_style(&self.style))
     }
 
+    #[inline(never)]
     fn height_follows_width(&self) -> bool {
         self.comp.get_ref().height_follows_width()
     }
 
+    #[inline(never)]
     fn cut_first(&self) -> bool {
         self.comp.get_ref().cut_first()
     }
 
+    #[inline(never)]
     fn measure_content(&mut self, input: &MeasureIn<'_>, resolved: &Resolved<'_>) -> (Vec2, Inputs) {
         let style = step_style(&self.style);
         steps::measure_content(self.comp.get(), input, style, resolved, self.shown.as_deref())
     }
 
+    #[inline(never)]
     fn measured_extent(&mut self, at: &Measuring<'_, '_>, stage: &mut MemoryStage) -> Vec2 {
         let style = step_style(&self.style);
         let (extent, shown) = measured_extent(self.comp.get(), &mut *self.hooks, at, stage, style, self.shown.take());
@@ -214,81 +249,100 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
         extent
     }
 
+    #[inline(never)]
     fn pass_extent(&mut self, at: &Measuring<'_, '_>) -> Vec2 {
         let style = step_style(&self.style);
         self.hooks.pass_extent(self.comp.get(), at, style, self.shown.clone())
     }
 
+    #[inline(never)]
     fn with_cx<'a>(&mut self, core: &'a mut CxCore<'a>, style: &'a dyn StyleView, rest: &mut dyn FnMut(&mut dyn ErasedPass<'a>) -> bool) {
         let mut cx = self.cx(core, style);
         let real = rest(&mut TypedPass { comp: self.comp.get(), hooks: &mut *self.hooks, cx: &mut cx, parts_value: None });
         self.finish(cx, real);
     }
 
+    #[inline(never)]
     fn shape(&self) -> ShapeKind {
         self.hooks.shape()
     }
 
+    #[inline(never)]
     fn declares_parts(&self) -> bool {
         self.hooks.declares_parts()
     }
 
+    #[inline(never)]
     fn read(&mut self, stage: &mut MemoryStage, id: Id, env: &Env) {
         self.hooks.read(self.comp.get(), stage, id, env);
     }
 
+    #[inline(never)]
     fn instance_scope(&self) -> Option<commands::CommandScope> {
         self.hooks.instance_scope(self.comp.get_ref())
     }
 
+    #[inline(never)]
     fn theme_scope(&self) -> Option<ThemeScope> {
         self.hooks.theme_scope(self.comp.get_ref())
     }
 
+    #[inline(never)]
     fn fit_rank(&self) -> Option<u8> {
         self.hooks.fit_rank(self.comp.get_ref())
     }
 
+    #[inline(never)]
     fn memory_owner(&self) -> Option<Id> {
         self.hooks.memory_owner(self.comp.get_ref())
     }
 
+    #[inline(never)]
     fn in_flow(&self) -> bool {
         self.hooks.in_flow(self.comp.get_ref())
     }
 
+    #[inline(never)]
     fn fills_width(&self) -> bool {
         self.hooks.fills_width(self.comp.get_ref())
     }
 
+    #[inline(never)]
     fn takes_given_width(&self, place: &Env) -> bool {
         self.hooks.takes_given_width(self.comp.get_ref(), place)
     }
 
+    #[inline(never)]
     fn overflow(&self) -> f32 {
         self.hooks.overflow()
     }
 
+    #[inline(never)]
     fn sized(&self, ui: &Ui, place: &Env, id: Id, size: Vec2) -> Vec2 {
         self.hooks.sized(self.comp.get_ref(), ui, place, id, size)
     }
 
+    #[inline(never)]
     fn arena(&self) -> bool {
         self.hooks.arena(self.comp.get_ref())
     }
 
+    #[inline(never)]
     fn extent(&mut self, ui: &Ui, place: &Env, at: ShowAt, id: Id, scx: &StyleCx<'_>) -> Vec2 {
         self.hooks.extent(self.comp.get_ref(), ui, place, at, id, scx)
     }
 
+    #[inline(never)]
     fn pad(&self, tokens: &UiTokens) -> f32 {
         self.hooks.pad(self.comp.get_ref(), tokens)
     }
 
+    #[inline(never)]
     fn host(&mut self, at: HostCx<'_>) -> Box<dyn Host> {
         self.hooks.host(self.comp.get_ref(), at)
     }
 
+    #[inline(never)]
     fn record(&mut self, stage: &mut MemoryStage, ctx: &Context, id: Id) {
         self.hooks.record(stage, ctx, id);
     }
@@ -311,51 +365,63 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         self.cx.core
     }
 
+    #[inline(never)]
     fn shown_state(&mut self) -> &mut steps::ShownState {
         let id = self.cx.core.id;
         &mut self.cx.core.memory.shown::<steps::Shown<ValueOf<C>>>(id).state
     }
 
+    #[inline(never)]
     fn value_text(&self) -> Option<String> {
         self.comp.value_text(self.cx)
     }
 
+    #[inline(never)]
     fn keys(&self) -> focus::KeyUse {
         self.hooks.keys(self.comp, self.comp.keys())
     }
 
+    #[inline(never)]
     fn sense(&self) -> Sense {
         self.hooks.sense(self.comp, self.comp.sense())
     }
 
+    #[inline(never)]
     fn comp_sense(&self) -> Sense {
         self.comp.sense()
     }
 
+    #[inline(never)]
     fn wheel_notch(&self) -> craft_behavior::WheelNotch {
         self.comp.wheel_notch()
     }
 
+    #[inline(never)]
     fn wheel_gate(&self) -> Option<(craft_keymap::Mods, craft_behavior::Sense)> {
         self.comp.wheel_gate()
     }
 
+    #[inline(never)]
     fn bound(&mut self) -> (bool, bool) {
         self.comp.bind().map_or((false, false), |bind| (true, bind.reset_value().is_some()))
     }
 
+    #[inline(never)]
     fn paint_outset(&self, tokens: &crate::style::UiTokens) -> f32 {
         C::paint_outset(tokens)
     }
 
+    #[inline(never)]
     fn fills(&self) -> Option<craft_behavior::Axis> {
         self.comp.fills()
     }
 
+    #[inline(never)]
     fn padding(&self, rect: Rect) -> craft_behavior::Insets {
         self.comp.padding(rect, self.cx.style)
     }
 
+    #[inline(never)]
     fn parts(&mut self, rect: Rect, flow: Flow, content_rect: Rect, parts: &mut PartsStep, input: &MeasureIn<'_>, rtl: bool) {
         self.parts_value = self.cx.shown.clone();
         let id = self.cx.core.id;
@@ -380,82 +446,106 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         self.hooks.parts(self.comp, rect, &mut pcx);
     }
 
+    #[inline(never)]
     fn parts_value_changed(&self) -> bool {
         self.parts_value.as_deref() != self.cx.shown.as_deref()
     }
 
+    #[inline(never)]
     fn refresh_text_target(&mut self, step: &crate::contract::text::TextStep) -> bool {
         crate::contract::text::refresh_target(self.comp, self.cx, step)
     }
 
+    #[inline(never)]
     fn block_edit_target_scrub(&mut self) {
         steps::block_edit_target_scrub(self.comp, self.cx);
     }
 
+    #[inline(never)]
     fn text(&mut self, ui: &mut Ui, step: &mut crate::contract::text::TextStep, keys: focus::KeyUse, rtl: bool, ink: egui::Color32, underline: f32) {
         crate::contract::text::run(self.cx, ui, step, keys, rtl, (ink, underline), self.comp.scrub());
     }
 
+    #[inline(never)]
     fn editor(&mut self, ui: &mut Ui, step: &mut crate::contract::text::TextStep, keys: focus::KeyUse) {
         crate::contract::editor::run(self.cx, ui, step, keys);
     }
 
+    #[inline(never)]
     fn gesture_gate(&mut self) {
         steps::gesture_gate(self.comp, self.cx);
     }
 
+    #[inline(never)]
     fn edit_intents(&mut self) {
         steps::edit_intents(self.comp, self.cx);
     }
 
+    #[inline(never)]
     fn scrub_by_label(&mut self) {
         steps::scrub_by_label(self.comp, self.cx);
     }
 
+    #[inline(never)]
+    fn expand_clicks(&mut self) {
+        steps::expand_clicks(self.comp, self.cx.core);
+    }
+
+    #[inline(never)]
     fn update(&mut self) {
         self.comp.update(self.cx);
     }
 
+    #[inline(never)]
     fn overlay(&mut self, overlays: &mut OverlayUi<'_>) {
         self.comp.overlay(overlays, self.cx);
     }
 
+    #[inline(never)]
     fn apply_values(&mut self) -> steps::ValueEdit {
         steps::apply_values(self.comp, self.cx)
     }
 
+    #[inline(never)]
     fn register_reset(&mut self) {
         steps::register_reset(self.comp, self.cx);
     }
 
+    #[inline(never)]
     fn value_flags(&self) -> Flags {
         steps::value_flags(self.comp, self.cx)
     }
 
+    #[inline(never)]
     fn shown_bool(&self) -> Option<bool> {
         steps::shown_bool(self.cx)
     }
 
+    #[inline(never)]
     fn content_env(&self, values: &mut AppValues) {
         self.comp.content_env(self.cx, values);
     }
 
+    #[inline(never)]
     fn paint(&mut self, ui: &mut Ui, env: &Env) {
         paint_in_axis_order(ui, env, self.cx.core.resolved.ltr_axis, |ui, env| {
             self.comp.paint(&mut paint_ui(ui, env, self.cx.core, self.cx.style), self.cx);
         });
     }
 
+    #[inline(never)]
     fn paint_over(&mut self, ui: &mut Ui, env: &Env) {
         paint_in_axis_order(ui, env, self.cx.core.resolved.ltr_axis, |ui, env| {
             self.comp.paint_over(&mut paint_ui(ui, env, self.cx.core, self.cx.style), self.cx);
         });
     }
 
+    #[inline(never)]
     fn settle_values(&mut self) -> steps::ValueEdit {
         steps::settle(self.comp, self.cx, self.hooks.in_flow(self.comp))
     }
 
+    #[inline(never)]
     fn access(&self) -> (Access, Option<String>) {
         #[cfg(feature = "testing")]
         crate::runtime::measure::count_access_build(&self.cx.core.ctx);
@@ -464,123 +554,158 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         (access, self.comp.value_text(self.cx))
     }
 
+    #[inline(never)]
     fn validity(&self) -> Option<(&Message, bool)> {
         steps::validity_of(&self.cx.validity).or_else(|| self.cx.core.text_unparsed.as_ref().map(|message| (message, false)))
     }
 
+    #[inline(never)]
     fn shows_label(&self) -> bool {
         self.comp.shows_label()
     }
 
+    #[inline(never)]
     fn tooltip_anchor(&self) -> Option<Rect> {
         self.comp.tooltip_anchor(self.cx)
     }
 
+    #[inline(never)]
+    fn flips_on_activation(&self) -> bool {
+        self.comp.flips_on_activation(self.cx, self.cx.core.active_now())
+    }
+
+    #[inline(never)]
     fn activated(&self) -> bool {
         self.comp.activated(self.cx)
     }
 
+    #[inline(never)]
     fn changed(&self) -> bool {
         steps::value_changed(&self.cx.events)
     }
 
+    #[inline(never)]
     fn measure_content(&mut self, input: &MeasureIn<'_>, resolved: &Resolved<'_>) -> (Vec2, Inputs) {
         steps::measure_content(self.comp, input, self.cx.style, resolved, self.cx.shown.as_deref())
     }
 
+    #[inline(never)]
     fn shape(&self) -> ShapeKind {
         self.hooks.shape()
     }
 
+    #[inline(never)]
     fn declares_parts(&self) -> bool {
         self.hooks.declares_parts()
     }
 
+    #[inline(never)]
     fn in_flow(&self) -> bool {
         self.hooks.in_flow(self.comp)
     }
 
+    #[inline(never)]
     fn regions(&self, id: Id) -> Vec<(Id, Vec2)> {
         self.hooks.regions(id)
     }
 
+    #[inline(never)]
     fn focus(&self) -> Option<focus::FocusPolicy> {
         self.hooks.focus(self.comp)
     }
 
+    #[inline(never)]
     fn sized(&self, ui: &Ui, place: &Env, id: Id, size: Vec2) -> Vec2 {
         self.hooks.sized(self.comp, ui, place, id, size)
     }
 
+    #[inline(never)]
     fn fills_width(&self) -> bool {
         self.hooks.fills_width(self.comp)
     }
 
+    #[inline(never)]
     fn first_line(&self, ctx: &Context, id: Id, height: f32) -> Option<f32> {
         self.hooks.first_line(self.comp, ctx, id, height)
     }
 
+    #[inline(never)]
     fn first_is_row_line(&self) -> bool {
         self.hooks.first_is_row_line(self.comp)
     }
 
+    #[inline(never)]
     fn member(&self) -> bool {
         self.hooks.member(self.comp)
     }
 
+    #[inline(never)]
     fn fills_width_only(&self) -> bool {
         self.hooks.fills_width_only(self.comp)
     }
 
+    #[inline(never)]
     fn arena(&self) -> bool {
         self.hooks.arena(self.comp)
     }
 
+    #[inline(never)]
     fn key_role(&self) -> KeyRole {
         self.hooks.key_role(self.comp)
     }
 
+    #[inline(never)]
     fn roving(&self) -> Option<Roving> {
         self.hooks.roving(self.comp)
     }
 
+    #[inline(never)]
     fn expanded(&self) -> Option<bool> {
         self.hooks.expanded(self.comp)
     }
 
+    #[inline(never)]
     fn live(&self) -> Option<Politeness> {
         self.hooks.live(self.comp)
     }
 
+    #[inline(never)]
     fn position(&self) -> Option<SetPosition> {
         self.hooks.position(self.comp)
     }
 
+    #[inline(never)]
     fn scrolls(&self) -> (bool, bool) {
         self.hooks.scrolls(self.comp)
     }
 
+    #[inline(never)]
     fn overflow(&self) -> f32 {
         self.hooks.overflow()
     }
 
+    #[inline(never)]
     fn sensed(&mut self) {
         self.hooks.sensed(self.comp, self.cx);
     }
 
+    #[inline(never)]
     fn updated(&mut self) {
         self.hooks.updated(self.comp, self.cx);
     }
 
+    #[inline(never)]
     fn apply(&mut self) {
         self.hooks.apply(self.comp, self.cx);
     }
 
+    #[inline(never)]
     fn content(&mut self, ui: &mut Ui, env: &Env, values: &AppValues) {
         self.hooks.content(self.comp, ui, env, self.cx, values);
     }
 
     /// Reports a selection part's activation before the pipeline checks whether to fire the command.
+    #[inline(never)]
     fn settle(&mut self) {
         if let Some(click) = C::SELECTION_ACTIVATION.and_then(|part| self.cx.selection_click(part)) {
             self.cx.core.activation = Some(crate::contract::Activation { by_key: false, mods: click.mods, repeat: false });
@@ -590,11 +715,13 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         self.hooks.settle(self.comp, self.cx);
     }
 
+    #[inline(never)]
     fn dismissed(&mut self, why: CloseReason) {
         self.hooks.dismissed(self.comp, self.cx, why);
     }
 }
 
+#[inline(never)]
 fn measure_shape<C: Component>(
     comp: &mut C,
     ui: &Ui,
@@ -608,6 +735,7 @@ fn measure_shape<C: Component>(
 }
 
 /// Shows a leaf in `ui`, whose children are placed under `place` (the env installed for it).
+#[inline(never)]
 pub(crate) fn show_leaf<C: Component + Meta<Shape = crate::contract::shape::Leaf>>(
     slot: &mut Option<C>,
     ui: &mut Ui,
@@ -631,6 +759,7 @@ pub(crate) fn container_slot<C: Container>(comp: C) -> Box<Option<C>> {
 /// Shows a container at `rect` and takes the rect's room in the flow of `ui`, through the one helper that moves a
 /// parent's flow past a rect, so a sibling shown after it lies past it. An inert container leaves the flow as it was,
 /// unless it is the collection item its scope shows.
+#[inline(never)]
 pub(crate) fn show_container_taking<C: Container, R>(
     slot: &mut Option<C>,
     ui: &mut Ui,
@@ -652,6 +781,7 @@ pub(crate) fn show_container_taking<C: Container, R>(
 }
 
 /// Shows a container in `ui`, whose children are placed under `place` (the env installed for it).
+#[inline(never)]
 pub(crate) fn show_container<C: Container, R>(
     slot: &mut Option<C>,
     ui: &mut Ui,
@@ -745,6 +875,7 @@ fn unshown<C: Container>(comp: &mut C, ui: &Ui) -> Option<C::Output> {
 
 /// The item step reads the collection's view of `source` (`Collection::filtered`) itself, so the view keeps the row
 /// whose rename runs.
+#[inline(never)]
 pub(crate) fn show_items<'r, C: Collection>(
     slot: &mut Option<C>,
     ui: &mut Ui,
@@ -779,6 +910,7 @@ pub(crate) fn measure_face<C: Component>(face: &mut C, ui: &Ui, id: Id, proposal
 
 /// Measures a container with `body` as `show` will show it: steps 1 to 5, with the body, header, footer and end
 /// regions run once in an invisible sizing pass under the container's layout.
+#[inline(never)]
 pub(crate) fn measure_container<C: Container, R>(
     comp: &mut C,
     ui: &Ui,
@@ -834,6 +966,7 @@ pub(crate) fn measured_extent<C: Component>(
 /// face's first text baseline, the full text of its first run the paint cut (a face with no node to read it leaves it to
 /// the host's node: `PaintUi::face_with`), and, for a reported face (`FaceSource::reported`), the record step 16 fills
 /// the part's sub-node from, with the facts the face's `access` declared.
+#[inline(never)]
 pub(crate) fn paint_face<C: Show>(
     ui: &mut Ui,
     env: &Env,
@@ -1094,6 +1227,7 @@ pub(crate) fn member_show<C: Show>(
     core.member_of = Some(node.owner);
     core.node = node.reported;
     core.intents = crate::runtime::keys::intents_of(&ctx, Some(id), rtl);
+    steps::expand_clicks(&item, &mut core);
     let mut cx = Cx::<C> {
         core: &mut core,
         style: &style,

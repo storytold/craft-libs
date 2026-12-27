@@ -228,12 +228,23 @@ pub(crate) fn attempt_json(mode: Mode, started: u64) -> String {
     serde_json::json!({ "mode": mode.name(), "started": started }).to_string()
 }
 
-/// Create the parent directory and write `text` atomically to `path`.
+/// Create the parent directory and write `text` atomically to `path`. A file that is in place
+/// counts as written, even when its folder could not be flushed.
 pub(crate) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    write_atomic_with(&craft_atomic::RealFs, path, text)
+}
+
+pub(crate) fn write_atomic_with(fs: &dyn craft_atomic::AtomicFs, path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    craft_atomic::atomic_write(path, text.as_bytes())
+    match craft_atomic::atomic_write_custom(fs, craft_atomic::RenameRetry::platform(), path, text.as_bytes()) {
+        Err(e) if craft_atomic::written_but_not_flushed(&e) => {
+            log::warn!("{e}");
+            Ok(())
+        }
+        written => written,
+    }
 }
 
 fn remove_quietly(path: &Path) {

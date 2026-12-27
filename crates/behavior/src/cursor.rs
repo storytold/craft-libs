@@ -337,6 +337,23 @@ pub enum PaintedCursor {
         /// A mark at the icon's lower right.
         badge: Option<CursorBadge>,
     },
+    /// An app's own pointer, drawn as its icon is drawn: the dark parts in the mark color and the white parts in the
+    /// halo's color, with no halo added round it. The white lies under the whole drawing, so draw a dark part on a white
+    /// one; an icon with a single ink takes the mark color. The icon brings its own outline and never flips with the reading
+    /// direction. With a `pointer`, the icon is only the marks beside that pointer, which goes on top.
+    /// A missing icon, an invalid side or a hotspot outside the box leaves the supplied pointer by itself, or shows a solid
+    /// arrow if no pointer was supplied.
+    #[non_exhaustive]
+    Drawn {
+        /// The icon.
+        icon: IconId,
+        /// The side of the icon's square box, in points. A valid side is at least 8 and at most 256.
+        side: f32,
+        /// The point of the box that sits on the pointer, in points from its top left. It lies in the box or on its edge.
+        hotspot: Vec2,
+        /// The pointer the icon's marks belong to, its own point on the hotspot.
+        pointer: Option<PointerGlyph>,
+    },
     /// No cursor at all.
     Hidden,
     /// A plain I-beam with a tick across its stem at the baseline, visible on light and dark.
@@ -484,6 +501,16 @@ impl PaintedCursor {
         PaintedCursor::PointerTool { pointer, icon, badge }
     }
 
+    /// The pointer `icon` draws whole in a box of `side` points, with the box's point `hotspot` on the pointer.
+    pub const fn drawn(icon: IconId, side: f32, hotspot: Vec2) -> Self {
+        PaintedCursor::Drawn { icon, side, hotspot, pointer: None }
+    }
+
+    /// `pointer` with the marks `icon` draws round it in a box of `side` points, whose point `hotspot` is the pointer's.
+    pub const fn drawn_beside(pointer: PointerGlyph, icon: IconId, side: f32, hotspot: Vec2) -> Self {
+        PaintedCursor::Drawn { icon, side, hotspot, pointer: Some(pointer) }
+    }
+
     /// A system cursor with a mark.
     pub const fn badged(base: CursorIcon, badge: CursorBadge) -> Self {
         PaintedCursor::Badged { base, badge }
@@ -495,7 +522,7 @@ impl PaintedCursor {
     }
 }
 
-/// The pointer of a [`PaintedCursor::PointerTool`].
+/// The pointer of a [`PaintedCursor::PointerTool`] or a [`PaintedCursor::Drawn`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PointerGlyph {
@@ -503,6 +530,8 @@ pub enum PointerGlyph {
     Crosshair,
     /// The solid arrow with its tip on the hotspot.
     Arrow,
+    /// The hollow arrow with its tip on the hotspot.
+    HollowArrow,
 }
 
 /// What a cursor request names.

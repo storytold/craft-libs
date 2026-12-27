@@ -7,7 +7,7 @@
 
 use super::divider::{self, Divider, EdgeReach};
 use super::group::strip_surface;
-use super::{CardInset, DividerKind, DockSizes, DockSpot, DockTargets, DockWords, DragUnit, PanelKey, PanelSpec, Splitter};
+use super::{CardInset, DividerKind, DockCommands, DockSizes, DockSpot, DockTargets, DockWords, DragUnit, PanelKey, PanelSpec, Splitter};
 use crate::contract::{
     Access, BodyCx, Common, Component, Container, ContainerProps, Cx, NoValue, Outcome, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role,
     ShowContainer as _, Sizing, WordSetCx as _,
@@ -34,7 +34,10 @@ mod sizing;
 
 use bar::panel_names;
 
-pub(super) use bar::{BarRecord, CHEVRON, ColumnGrip, bar_band, bar_name, bar_slots, describe_chevron, paint_chevron, show_bar};
+pub(super) use bar::{
+    BarRecord, CHEVRON, ColumnGrip, ColumnRowsFn, ColumnStatesFn, HostRows, MenuAsk, bar_band, bar_name, bar_slots, describe_chevron, paint_chevron,
+    points_right, show_bar,
+};
 pub use sizing::{
     GroupSize, column_cells, column_scrolls, fit_widths, group_heights, scale_widths, stacked, stacked_height, stacked_saved_height, width_bounds,
 };
@@ -142,8 +145,13 @@ pub struct DockColumnOutput<P> {
     pub placed: Rect,
     /// The user asked to collapse the column to icons (`true`); the host sets `Column::iconic`.
     pub iconic: Option<bool>,
-    /// The dock row the user picked in the column menu.
+    /// The dock row the user picked in the column menu from the bar's own rows.
     pub picked: Option<GroupItem>,
+    /// The dock row the user picked in the column menu from the host's rows ([`DockColumn::column_menu_after`]).
+    pub after_picked: Option<GroupItem>,
+    /// The dock commands the user ran from the host's rows of the column menu; the host runs them on the column's
+    /// first panel.
+    pub after_commands: Vec<DockCommands>,
     /// The groups whose height the user changed this pass, each named by its first panel, with the new height. Where the
     /// column scrolls ([`DockColumn::saved_height_floors`]) the last open group is not named: it fills the column.
     pub resized: Vec<(P, f32)>,
@@ -189,8 +197,9 @@ pub struct DockColumnStyle {
 /// [`show_groups`](DockColumn::show_groups); the closure shows one group in the rect it is given, through
 /// `DockPanels::group_view` or a `DockGroup`. A double click on the bar collapses the column to icons; the bar's
 /// drag starts the move of the column through the drag session; Enter on the bar's menu button, the Menu key and a right
-/// click open the column menu, whose dock rows come back in `picked`. A divider between two open groups resizes
-/// them by pointer or with the arrow keys.
+/// click open the column menu, whose own dock rows come back in `picked` (a host's rows,
+/// [`column_menu_after`](DockColumn::column_menu_after), in `after_picked` and `after_commands`). A divider between two
+/// open groups resizes them by pointer or with the arrow keys.
 ///
 /// The column registers the drop bands of its two edges (`DockSpot::column`) and of the seams between its groups
 /// (`DockSpot::seam`) with the dock `dock` every pass.
@@ -210,6 +219,18 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     /// Whether Auto-Collapse Iconic Panels is on, which the column menu shows as checked.
     #[prop]
     auto_collapse: bool,
+    /// The rows the host puts at the end of the menu of the column's own bar, whose first row then has the name it has
+    /// in the tab menu (Collapse to Icons, Expand Panels). A column that does not collapse shows none. A dock row comes
+    /// back in [`DockColumnOutput::after_picked`] and a dock command ([`DockCommands`]) in
+    /// [`DockColumnOutput::after_commands`], both for the column's first panel; other command rows run by themselves.
+    /// The rows are built only while the menu is open.
+    #[prop]
+    column_menu_after: Option<ColumnRowsFn<'a>>,
+    /// The states of the dock commands among the [`column_menu_after`](DockColumn::column_menu_after) rows, as they
+    /// apply to the column's first panel ([`dock_states`](super::dock_states)): they enable, check and title those
+    /// rows. A command with no state shows enabled. Read only while the menu is open.
+    #[prop]
+    column_menu_command_states: Option<ColumnStatesFn<'a>>,
     /// The window edge the column's dock sits on; the column's inner edge faces away from it.
     #[prop]
     edge: DockEdge,
@@ -264,6 +285,8 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             column,
             spec,
             auto_collapse: false,
+            column_menu_after: None,
+            column_menu_command_states: None,
             edge: DockEdge::Start,
             bar: ColumnBar::Own,
             arrow: ColumnArrow::Collapse,
@@ -302,7 +325,8 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
     ) -> DockColumnOutput<P> {
         let (column, spec, auto_collapse, edge, own, arrow, card) =
             (self.column, self.spec, self.auto_collapse, self.edge, self.bar, self.arrow, self.card);
-        let saved_height_floors = self.saved_height_floors;
+        let (saved_height_floors, states) = (self.saved_height_floors, self.column_menu_command_states);
+        let after = self.column_menu_after.map(|rows| HostRows { rows, states });
         let mut bar = BarRecord::default();
         let shown = &mut bar;
         let body = move |ui: &mut Ui, body: &mut BodyCx<'_>| {
@@ -319,7 +343,7 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             let plan = column_plan(column, spec, inner, own, &sizes, saved_height_floors, drags);
             if own == ColumnBar::Own {
                 let band = bar_band(ui, plan.bar, edge);
-                *shown = show_bar(ui, band, true, auto_collapse, arrow, false, column_grip(column, spec, body));
+                *shown = show_bar(ui, band, true, auto_collapse, arrow, false, after, None, column_grip(column, spec, body));
             }
             for (group, rect) in column.groups.iter().zip(&plan.groups) {
                 view(group, *rect, ui, body);
@@ -332,6 +356,8 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
         .output;
         output.iconic = bar.iconic.or(output.iconic);
         output.picked = bar.picked;
+        output.after_picked = bar.after_picked;
+        output.after_commands = bar.after_commands;
         output
     }
 
@@ -619,6 +645,11 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         values.set(EdgeReach(self.edge_reach(cx.style).unwrap_or(0.0)));
     }
 
+    /// The arrow collapses the column, and the collapsed column's arrow in its place expands it.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_some_and(|part| part.key == CHEVRON)
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let sizes = cx.style.sizes;
         let (rect, rtl, ctx) = (cx.rect, cx.flow.is_rtl(), cx.core.ctx.clone());
@@ -746,6 +777,8 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
             placed: cx.rect,
             iconic: self.collapse.then_some(true),
             picked: None,
+            after_picked: None,
+            after_commands: Vec::new(),
             resized: self.resized,
             width: self.width,
             dividing: self.dividing,
