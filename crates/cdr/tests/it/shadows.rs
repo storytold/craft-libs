@@ -155,6 +155,10 @@ fn a_shadow_that_a_linked_groups_matrix_moves_is_left_out() {
             assert_eq!((d.shadows.len(), d.drawing.left_out.linked_groups), (read, 1 - read), "{matrix:?}");
         }
     }
+    let inner = synth::linked_group(v, 28, Some([0.5, 0.0, 0.0, 0.5, 0.0, 0.0]), None, vec![square(v, 1, 10.0, PLAIN), shadow()]);
+    let outer = synth::linked_group(v, 28, Some([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]), None, vec![inner]);
+    let d = with_effects(1500, &[], vec![outer]);
+    assert_eq!((d.shadows.len(), d.drawing.left_out.linked_groups), (0, 1));
 }
 
 /// A shadow in a group is found through it, and a shadow between the objects of a blend leaves the
@@ -186,10 +190,15 @@ fn effects_read_a_clipped_blend_at_the_same_chunk_limit() {
     let v = V(1600);
     // Make the settings lookup cost more than the drawing walk.
     let mut own = vec![chunk(b"trfd", v.trfd(&[PLAIN]))];
-    own.extend(vec![chunk(b"junk", vec![]); 32]);
+    own.extend(vec![chunk(b"junk", vec![]); 96]);
     own.push(chunk(b"loda", v.loda(7, &[(3000, BlendSettings::even(4).record())])));
     let blend = list(b"lnkg", vec![list(b"lgob", own)]);
-    let clipped = vec![square(v, 1, 10.0, PLAIN), blend, square(v, 2, 20.0, PLAIN)];
+    let mut clipped = Vec::new();
+    for n in 3..7 {
+        clipped.push(square(v, n, 10.0, PLAIN));
+        clipped.push(synth::drop_shadow(v, n + 10, ShadowSettings::flat(1300, [6.0, 3.0]).record()));
+    }
+    clipped.extend([square(v, 1, 10.0, PLAIN), blend, square(v, 2, 20.0, PLAIN)]);
     let fill = chunk(b"fild", v.fill(1, &synth::color(5, [0, 0, 255, 0])));
     let doc = list(b"doc ", vec![synth::mcfg(v, 612.0, 792.0), list(b"filt", vec![fill]), synth::clpt(vec![(7, clipped)])]);
     let container = synth::object(v, 1, &[(30, v.rect(90.0, 90.0, 0.0)), synth::container(7)], None);
@@ -204,6 +213,7 @@ fn effects_read_a_clipped_blend_at_the_same_chunk_limit() {
         .expect("a blend in the clipped group");
     let d = read_with_effects(&bytes, limits).unwrap();
     assert_eq!(d.blends, blends, "{}", limits.clipped_chunks);
+    assert_eq!(d.shadows.len(), 4);
 }
 
 const TILE: Tile = Tile { picture: 9, size: [70_556, 35_278], start: [0, 0], stagger: 0, flags: 4 };

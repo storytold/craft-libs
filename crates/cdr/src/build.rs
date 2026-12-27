@@ -178,6 +178,8 @@ struct BlendRead {
     settings: HashMap<*const Chunk, Option<LinkedSettings>>,
     /// Path points and blend metadata lookups in clips, counted apart from the drawing.
     path_budget: Budget,
+    /// Shadow lookups in clips after reading the settings.
+    shadow_budget: Budget,
 }
 
 #[derive(Clone)]
@@ -188,7 +190,15 @@ enum LinkedSettings {
 
 impl BlendRead {
     fn new(limits: crate::Limits, enabled: bool) -> Self {
-        Self { enabled, effects: false, paths: HashMap::new(), numbers: HashMap::new(), settings: HashMap::new(), path_budget: Budget::new(limits) }
+        Self {
+            enabled,
+            effects: false,
+            paths: HashMap::new(),
+            numbers: HashMap::new(),
+            settings: HashMap::new(),
+            path_budget: Budget::new(limits),
+            shadow_budget: Budget::new(limits),
+        }
     }
 }
 
@@ -767,6 +777,8 @@ struct Around {
     /// Whether there are any.
     linked: bool,
     matrix: Matrix,
+    /// Whether any of those groups has a matrix other than the identity.
+    has_matrix: bool,
     /// Whether the matrix of each of those groups was read.
     read: bool,
 }
@@ -898,7 +910,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
         };
         let name = loda.and_then(|l| l.arg(ARG_NAME).map(|b| records::name(b, &self.p, self.warn))).unwrap_or_default();
         let mut guides = Vec::new();
-        let (objects, chains) = self.objects(ix.children(list), &mut guides, Around { linked: false, matrix: Matrix::IDENTITY, read: true });
+        let around = Around { linked: false, matrix: Matrix::IDENTITY, has_matrix: false, read: true };
+        let (objects, chains) = self.objects(ix.children(list), &mut guides, around);
         let flags = state(ix, list);
         hide_guides(&mut guides, 0, flags);
         (Layer { name, kind, flags, objects, guides }, chains)
@@ -978,8 +991,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 // matrix of its own, the group's box is not read: what was misplaced is its matrix.
                 let astray = self.misplaced > misplaced;
                 let partial = ix.is_lossy(c) || astray || !around.read;
-                let read = around.read && (linked.matrix != Matrix::IDENTITY || !(ix.lost_own(c) || astray));
-                let around = Around { linked: true, matrix: around.matrix.after(&linked.matrix), read };
+                let has_matrix = linked.matrix != Matrix::IDENTITY;
+                let read = around.read && (has_matrix || !(ix.lost_own(c) || astray));
+                let around = Around { linked: true, matrix: around.matrix.after(&linked.matrix), has_matrix: around.has_matrix || has_matrix, read };
                 let own = self.group_placement(c);
                 let flags = state(ix, c);
                 let guides_from = guides.len();
@@ -1090,25 +1104,13 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let caster = frame.last?;
         let object = frame.objects.len().checked_sub(1)?;
         let s = self.shadow_settings(list)?;
-        if frame.around.matrix != Matrix::IDENTITY || !frame.around.read {
+        if frame.around.has_matrix || !frame.around.read {
             return None;
         }
-        let number = self.number(list)?;
-        let links = self.links()?;
-        let whole = links.whole;
-        match number.and_then(|n| links.shadows.get(&n).copied()) {
-            Some(Some(n)) if self.number(caster)? == Some(n) => {}
-            Some(_) => return None,
-            // Without a link, the shadow's object is the one just before it. One that falls away
-            // needs the link, which tells it from an inner shadow, listed before its object.
-            None if frame.skipped || frame.blend.is_some() || s.perspective.is_some() => return None,
-            None if !whole => push(self.warn, Warning::UnsupportedObjects),
-            None => {}
-        }
-        let matrix = match self.blend_chunk(caster, Own::Trfd.ids(), true)? {
-            Some(c) => records::trfd(self.ix.data(c), &self.p)?,
-            None => Matrix::IDENTITY,
-        };
+        std::mem::swap(&mut self.blends.path_budget, &mut self.blends.shadow_budget);
+        let matrix = self.shadow_matrix(frame, list, caster, s.perspective.is_some());
+        std::mem::swap(&mut self.blends.path_budget, &mut self.blends.shadow_budget);
+        let matrix = matrix?;
         // Whether a linked group's matrix has placed its objects already is not known here (R95).
         if caster.is_list(b"lnkg") && matrix != Matrix::IDENTITY {
             return None;
@@ -1136,6 +1138,27 @@ impl<'a, 'b> Ctx<'a, 'b> {
         };
         frame.chains.push(LocalChain { parents: Vec::new(), first: object, steps: Vec::new(), paths: Vec::new(), shadow: Some(Box::new(shadow)) });
         Some(())
+    }
+
+    /// The matrix `caster` keeps for itself, once it is known to cast the shadow of linked group
+    /// `list`. `falls_away` is a shadow with a perspective.
+    fn shadow_matrix(&mut self, frame: &Frame<'b>, list: &'b Chunk, caster: &'b Chunk, falls_away: bool) -> Option<Matrix> {
+        let number = self.number(list)?;
+        let links = self.links()?;
+        let whole = links.whole;
+        match number.and_then(|n| links.shadows.get(&n).copied()) {
+            Some(Some(n)) if self.number(caster)? == Some(n) => {}
+            Some(_) => return None,
+            // Without a link, the shadow's object is the one just before it. One that falls away
+            // needs the link, which tells it from an inner shadow, listed before its object.
+            None if frame.skipped || frame.blend.is_some() || falls_away => return None,
+            None if !whole => push(self.warn, Warning::UnsupportedObjects),
+            None => {}
+        }
+        match self.blend_chunk(caster, Own::Trfd.ids(), true)? {
+            Some(c) => records::trfd(self.ix.data(c), &self.p),
+            None => Some(Matrix::IDENTITY),
+        }
     }
 
     fn shadow_settings(&mut self, list: &'b Chunk) -> Option<shadows::Settings> {
