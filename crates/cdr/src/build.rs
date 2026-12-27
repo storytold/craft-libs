@@ -181,8 +181,10 @@ struct BlendRead {
     caster_matrices: HashMap<*const Chunk, Option<Matrix>>,
     /// Path points and blend metadata lookups in clips, counted apart from the drawing.
     path_budget: Budget,
-    /// Shadow lookups in clips after reading the settings.
+    /// Shadow lookups in clips after reading the settings, and the numbers they found: a blend looks
+    /// up its own, so that it costs the same in a read without the shadows.
     shadow_budget: Budget,
+    shadow_numbers: HashMap<*const Chunk, Option<u32>>,
 }
 
 #[derive(Clone)]
@@ -202,7 +204,14 @@ impl BlendRead {
             caster_matrices: HashMap::new(),
             path_budget: Budget::new(limits),
             shadow_budget: Budget::new(limits),
+            shadow_numbers: HashMap::new(),
         }
+    }
+
+    /// Makes the lookups that follow count for the shadows, or for the blends again.
+    fn swap_shadow_lookups(&mut self) {
+        std::mem::swap(&mut self.path_budget, &mut self.shadow_budget);
+        std::mem::swap(&mut self.numbers, &mut self.shadow_numbers);
     }
 }
 
@@ -1070,13 +1079,14 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let mut known = false;
         if let Some(linked) = &done.linked {
             if done.objects.is_empty() && self.dropped == linked.dropped && guides.len() == done.guides_from {
-                // A read of the blends alone looks at the shadows too: one that is known to be a shadow
-                // hides no object, and the blends beside it join the same objects in every read.
                 let whole = self.blends.enabled && !done.lost;
-                let shadow = whole && self.shadow(parent, done.flags, linked.matrix).is_some();
-                known = shadow || whole && self.open_blend(parent, done.flags).is_some();
-                if !known || shadow && !self.blends.effects {
+                known = whole && self.blends.effects && self.shadow(parent, done.flags, linked.matrix).is_some();
+                known = known || whole && self.open_blend(parent, done.flags).is_some();
+                if !known {
                     self.leave_out_linked();
+                    // A shadow that is left out held no object, so the blends beside it join the
+                    // same objects in every read.
+                    known = whole && self.is_shadow(parent);
                 }
                 // The steps and other linked effects have no objects the placement can measure.
                 done.partial = true;
@@ -1134,9 +1144,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
     }
 
     /// Adds the drop shadow that the linked group just read describes to the last object in `frame`
-    /// (R116), when the read returns shadows. `None` for another group, for a shadow whose settings
-    /// are not read, and for one of an object that is not the last one or that linked groups with a
-    /// matrix place.
+    /// (R116). `None` for another group, for a shadow whose settings are not read, and for one of an
+    /// object that is not the last one or that linked groups with a matrix place.
     fn shadow(&mut self, frame: &mut Frame<'b>, flags: Flags, group_matrix: Matrix) -> Option<()> {
         let list = frame.chunks.get(frame.next.checked_sub(1)?)?;
         let caster = frame.last?;
@@ -1145,9 +1154,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
         if frame.around.has_matrix || !frame.around.read {
             return None;
         }
-        std::mem::swap(&mut self.blends.path_budget, &mut self.blends.shadow_budget);
+        self.blends.swap_shadow_lookups();
         let matrix = self.shadow_matrix(frame, list, caster, s.perspective.is_some());
-        std::mem::swap(&mut self.blends.path_budget, &mut self.blends.shadow_budget);
+        self.blends.swap_shadow_lookups();
         let matrix = matrix?;
         // Whether a linked group's matrix has placed its objects already is not known here (R95).
         if caster.is_list(b"lnkg") && matrix != Matrix::IDENTITY {
@@ -1157,9 +1166,6 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let offset = Matrix([a, b, c, d, 0.0, 0.0]).apply(s.offset);
         if !(offset.x.is_finite() && offset.y.is_finite()) {
             return None;
-        }
-        if !self.blends.effects {
-            return Some(());
         }
         let [a, b, c, d, _, _] = group_matrix.0;
         // The reader leaves out the perspective fade and changes to a flat shadow's shape.
@@ -1210,6 +1216,13 @@ impl<'a, 'b> Ctx<'a, 'b> {
         });
         self.blends.caster_matrices.insert(key, matrix);
         matrix
+    }
+
+    /// Whether the linked group just read in `frame` is a drop shadow after an object, whatever casts
+    /// it. Before the first object there is no blend to keep, and its settings are not looked up.
+    fn is_shadow(&mut self, frame: &Frame<'b>) -> bool {
+        let list = frame.last.and(frame.next.checked_sub(1)).and_then(|i| frame.chunks.get(i));
+        list.is_some_and(|list| self.shadow_settings(list).is_some())
     }
 
     fn shadow_settings(&mut self, list: &'b Chunk) -> Option<shadows::Settings> {

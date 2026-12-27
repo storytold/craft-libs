@@ -330,43 +330,76 @@ fn a_blend_beside_a_shadow_reads_the_same_without_the_shadow() {
     let link: &[[u32; 3]] = &[[0xe0, 7, 1]];
     let unknown = ShadowSettings { kind: 5, ..flat };
     let cases = [
-        ("a shadow after the blend", link, vec![one(), blend(), shadow(flat), two()], 1),
-        ("a shadow before the blend", link, vec![one(), shadow(flat), blend(), two()], 1),
-        ("a shadow without a link", &[], vec![one(), shadow(flat), blend(), two()], 1),
-        ("an unknown kind", link, vec![one(), blend(), shadow(unknown), two()], 0),
+        ("a shadow after the blend", link, vec![one(), blend(), shadow(flat), two()], (1, 1)),
+        ("a shadow before the blend", link, vec![one(), shadow(flat), blend(), two()], (1, 1)),
+        ("a shadow without a link", &[], vec![one(), shadow(flat), blend(), two()], (1, 1)),
+        ("a shadow whose object is not known", &[], vec![one(), blend(), shadow(flat), two()], (1, 0)),
+        ("an unknown kind", link, vec![one(), blend(), shadow(unknown), two()], (0, 0)),
     ];
-    for (what, links, objects, read) in cases {
+    for (what, links, objects, (joined, shadows)) in cases {
         let bytes = file(1500, vec![], vec![], links, objects);
         let effects = read_with_effects(&bytes, Limits::default()).unwrap();
         let blends = read_with_blends(&bytes, Limits::default()).unwrap();
-        assert_eq!((effects.blends.len(), effects.shadows.len()), (read, read), "{what}");
-        assert_eq!(effects.drawing.left_out.linked_groups, 2 - 2 * read, "{what}");
+        assert_eq!((effects.blends.len(), effects.shadows.len()), (joined, shadows), "{what}");
+        assert_eq!(effects.drawing.left_out.linked_groups, 2 - joined - shadows, "{what}");
         assert_eq!(blends.blends, effects.blends, "{what}");
         assert!(blends.shadows.is_empty(), "{what}");
-        assert_eq!(blends.drawing.left_out.linked_groups, 2 - read, "{what}");
+        assert_eq!(blends.drawing.left_out.linked_groups, 2 - joined, "{what}");
         assert_eq!(blends.drawing.warnings, [Warning::UnsupportedObjects], "{what}");
     }
+}
+
+/// The list of a blend whose settings cost more chunks to look up than the drawing walk.
+fn costly_blend(v: V) -> Node {
+    let mut own = vec![chunk(b"trfd", v.trfd(&[PLAIN]))];
+    own.extend(vec![chunk(b"junk", vec![]); 96]);
+    own.push(chunk(b"loda", v.loda(7, &[(3000, BlendSettings::even(4).record())])));
+    list(b"lnkg", vec![list(b"lgob", own)])
+}
+
+/// A file of version 16 with the link table `links`, and a container that clips `clipped`.
+fn clipped_file(links: &[[u32; 4]], clipped: Vec<Node>) -> Vec<u8> {
+    let v = V(1600);
+    let fill = chunk(b"fild", v.fill(1, &synth::color(5, [0, 0, 255, 0])));
+    let mut doc = vec![synth::mcfg(v, 612.0, 792.0), list(b"filt", vec![fill]), synth::clpt(vec![(7, clipped)])];
+    if !links.is_empty() {
+        doc.push(synth::link_table(links));
+    }
+    let container = synth::object(v, 1, &[(30, v.rect(90.0, 90.0, 0.0)), synth::container(7)], None);
+    let page = synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", vec![container])]);
+    synth::file_of(1600, vec![list(b"doc ", doc), page])
+}
+
+/// The number of an object that a shadow looked up first costs its blend as much as without the
+/// shadow.
+#[test]
+fn a_clipped_blend_and_shadow_of_one_object_read_at_the_same_chunk_limits() {
+    let v = V(1600);
+    let shadow = synth::drop_shadow(v, 8, ShadowSettings::flat(1300, [6.0, 3.0]).record());
+    let objects = vec![square(v, 1, 10.0, PLAIN), shadow, synth::numbered(costly_blend(v), 9), square(v, 2, 20.0, PLAIN)];
+    let bytes = clipped_file(&[[0xe0, 8, 1, 0], [0x10, 9, 1, 2]], objects);
+    let (mut without, mut with) = (0, 0);
+    for clipped_chunks in 0..=160 {
+        let limits = Limits { clipped_chunks, ..Limits::default() };
+        let blends = read_with_blends(&bytes, limits).unwrap().blends;
+        let effects = read_with_effects(&bytes, limits).unwrap();
+        assert_eq!(effects.blends, blends, "{clipped_chunks}");
+        *(if blends.is_empty() { &mut without } else { &mut with }) += effects.shadows.len();
+    }
+    assert!(without > 0 && with > 0, "{without} {with}");
 }
 
 #[test]
 fn effects_read_a_clipped_blend_at_the_same_chunk_limit() {
     let v = V(1600);
-    // Make the settings lookup cost more than the drawing walk.
-    let mut own = vec![chunk(b"trfd", v.trfd(&[PLAIN]))];
-    own.extend(vec![chunk(b"junk", vec![]); 96]);
-    own.push(chunk(b"loda", v.loda(7, &[(3000, BlendSettings::even(4).record())])));
-    let blend = list(b"lnkg", vec![list(b"lgob", own)]);
-    let mut clipped = Vec::new();
+    // Nothing is before the first one, so its settings are not looked up.
+    let mut clipped = vec![costly_blend(v)];
     for n in 3..7 {
         clipped.push(square(v, n, 10.0, PLAIN));
         clipped.push(synth::drop_shadow(v, n + 10, ShadowSettings::flat(1300, [6.0, 3.0]).record()));
     }
-    clipped.extend([square(v, 1, 10.0, PLAIN), blend, square(v, 2, 20.0, PLAIN)]);
-    let fill = chunk(b"fild", v.fill(1, &synth::color(5, [0, 0, 255, 0])));
-    let doc = list(b"doc ", vec![synth::mcfg(v, 612.0, 792.0), list(b"filt", vec![fill]), synth::clpt(vec![(7, clipped)])]);
-    let container = synth::object(v, 1, &[(30, v.rect(90.0, 90.0, 0.0)), synth::container(7)], None);
-    let page = synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", vec![container])]);
-    let bytes = synth::file_of(1600, vec![doc, page]);
+    clipped.extend([square(v, 1, 10.0, PLAIN), costly_blend(v), square(v, 2, 20.0, PLAIN)]);
+    let bytes = clipped_file(&[], clipped);
     let (limits, blends) = (0..=128)
         .find_map(|clipped_chunks| {
             let limits = Limits { clipped_chunks, ..Limits::default() };
