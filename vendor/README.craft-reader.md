@@ -183,14 +183,18 @@ bytes or pixels for each byte of that data, the latter at most `max`. A short st
 a huge size keeps the document's limit in a file of any length, and so does a stream without an
 `endstream` right after its `/Length` bytes (whitespace apart).
 `Stream::image_limits` gives the limits that apply to one image. Neither raise is set by default.
-An inline image has the default image limits, and the `hayro` renderer skips an image of more
-than 2^28 pixels, whatever a caller sets.
+An inline image has its document's limits without a raise, in page, form, pattern and Type 3
+content: the interpreter and `Page::operations` pass them to the content iterator with
+`set_decode_limits`, and the interpreter keeps limits a caller set on its iterator. An iterator
+made from bytes gives its images the default limits until limits are set.
+The `hayro` renderer skips an image of more than 2^28 pixels, whatever a caller sets.
 The CCITT, JBIG2 and JPEG 2000 decoders hold an image to its pixel limit.
 `image_size_ok` and `ccitt_size_ok` keep the 2^28 default. An 8-bit `DeviceRGB` image with the default or inverted `/Decode` and no transfer function keeps its decoded samples as its
 RGB data instead of copying them into a second buffer. Tests:
 `decode_limits_tests::image_limits_default_and_caller_figures`,
-`decode_limits_tests::encoded_data_raises_the_image_limits_by_its_length` and
-`decode_limits_tests::a_long_file_does_not_raise_the_pixel_limit_of_a_short_image` in
+`decode_limits_tests::encoded_data_raises_the_image_limits_by_its_length`,
+`decode_limits_tests::a_long_file_does_not_raise_the_pixel_limit_of_a_short_image` and
+`decode_limits_tests::inline_images_have_the_limits_of_their_document` in
 hayro-syntax and `image_limits` in `crates/pdf/tests/interpretation.rs`.
 
 An image or mask that lacks samples because a filter stopped at a decode limit is reported as

@@ -606,6 +606,11 @@ fn interpret_window<'a>(
     context: &mut Context<'a>,
     device: &mut impl Device<'a>,
 ) {
+    // Craft patch: page, form, pattern and glyph content all come through here, so their inline
+    // images have the document's decode limits. Limits that a caller of `interpret` set are kept.
+    if ops.decode_limits().is_none() {
+        ops.set_decode_limits(context.xref.decode_limits());
+    }
     // PdfCraft patch (38): the resources' DefaultGray, DefaultRGB and DefaultCMYK replace the
     // device spaces that colour operators and images select (ISO 32000-2 §8.6.5.6).
     let defaults = DefaultColorSpaces::new(
@@ -1227,6 +1232,9 @@ fn end_text_object<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) 
 }
 
 /// Interpret the instructions from `ops` and render them into the device.
+///
+/// Craft patch: the inline images in `ops` have the decode limits set on it
+/// ([`TypedIter::set_decode_limits`]), or those of the context's document when none were set.
 pub fn interpret<'a>(
     mut ops: TypedIter<'_>,
     resources: &Resources<'a>,
