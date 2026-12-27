@@ -4,14 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-contract: a Space that runs a command brings up no focus ring
-
-- After a click on a control, a Space that the control leaves to a command (Space to play) no longer shows the ring
-  around that control, also while the key is held, even if you click a control meanwhile. The same goes for Enter, Home,
-  End and the Page keys where they run a command: one of the panel around the control, and on a document canvas the app's
-  page key. A ring that shows already stays. Tab, the arrows and a key the control uses itself show the ring, as before.
-  Apps change nothing.
-
 ### craft-suite-account, craft-atomic: a lock file is not opened through a link
 
 - A symbolic link in place of a lock file is refused, so the file it names is neither opened nor created. The account
@@ -695,6 +687,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   units.
 - What the list asked of the app is dropped with it: a chosen printer, a preset to apply, a contour to edit, a new
   spelling search. A shown refusal of OK stays in Hyperlink and Paragraph.
+
+### craft-ui-contract: a Space that runs a command brings up no focus ring
+
+- After a click on a control, a Space that the control leaves to a command (Space to play) no longer shows the ring
+  around that control, also while the key is held, even if you click a control meanwhile. The same goes for Enter, Home,
+  End and the Page keys where they run a command: one of the panel around the control, and on a document canvas the app's
+  page key. A ring that shows already stays. Tab, the arrows and a key the control uses itself show the ring, as before.
+  Apps change nothing.
 
 ### craft-behavior: a copy of an `EditHistory` shares the values of its steps
 
