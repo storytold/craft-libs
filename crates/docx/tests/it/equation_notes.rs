@@ -188,3 +188,64 @@ fn an_equations_reference_keeps_its_own_mark() {
     assert_eq!(document_xml(&out).matches("w:customMarkFollows").count(), 1);
     assert_eq!(marks(&craft_docx::read(&out).unwrap()), ["", "*", "", ""]);
 }
+
+/// Drops the kept source of the equations, as editing them does.
+fn edit_equations(d: &mut Document) {
+    for b in &mut d.body {
+        let Block::Para(p) = std::sync::Arc::make_mut(b) else { continue };
+        for o in &mut p.objects {
+            if let InlineObject::Equation { math, .. } = o {
+                math.omml.clear();
+            }
+        }
+    }
+}
+
+/// The paragraph with the equation, and the place right after its first one.
+fn after_equation(d: &Document) -> Pos {
+    let equation = |o: &InlineObject| matches!(o, InlineObject::Equation { .. });
+    let at = d.body.iter().position(|b| b.as_para().is_some_and(|p| p.objects.iter().any(equation))).unwrap();
+    let off = d.body[at].as_para().unwrap().object_offsets()[0] + craft_wordmodel::para::OBJ.len_utf8();
+    Pos::new(StoryRef::Body, Path(vec![at as u32]), off)
+}
+
+/// Enter between an equation and the references that stand for its own: they show all the same
+/// once its source is gone.
+#[test]
+fn the_references_of_an_edited_equation_show_in_the_next_paragraph() {
+    let mut d = sample();
+    let at = after_equation(&d);
+    d.split_paragraph(&at).unwrap();
+    edit_equations(&mut d);
+    let xml = document_xml(&craft_docx::write(&d).unwrap());
+    assert!(!xml.contains("<w:vanish"), "{xml}");
+}
+
+/// A reference its author hid stays hidden in front of the equation's own, and they show.
+#[test]
+fn a_hidden_reference_before_an_edited_equations_own_does_not_hide_them() {
+    let mut d = sample();
+    let at = after_equation(&d);
+    let first = d.body[0].as_para().unwrap().objects[0].clone();
+    let hidden = craft_wordmodel::CharProps { hidden: Some(true), ..Default::default() };
+    d.para_mut(at.story, &at.path).unwrap().insert_object(at.off, first, &hidden).unwrap();
+    edit_equations(&mut d);
+    let xml = document_xml(&craft_docx::write(&d).unwrap());
+    assert_eq!(xml.matches("<w:vanish").count(), 1, "{xml}");
+    assert_eq!(xml.matches("<w:footnoteReference").count(), 4, "{xml}");
+}
+
+/// An equation copied without the references that stand for its own does not take one its author
+/// hid for them.
+#[test]
+fn a_hidden_reference_after_an_equation_without_its_own_is_kept() {
+    let hidden = r#"<w:r><w:rPr><w:vanish/></w:rPr><w:footnoteReference w:id="8"/></w:r>"#;
+    let mut d = with_reference(&format!(r#"<w:footnoteReference w:id="8"/></m:r></m:oMath>{hidden}<m:oMath><m:r><m:t>w</m:t>"#));
+    let a = after_equation(&d);
+    let b = Pos { off: a.off + craft_wordmodel::para::OBJ.len_utf8(), ..a.clone() };
+    d.delete_range(&a, &b).unwrap();
+    let xml = document_xml(&craft_docx::write(&d).unwrap());
+    // The first, the equation's, the hidden one and the last.
+    assert_eq!(xml.matches("<w:footnoteReference").count(), 4, "{xml}");
+    assert_eq!(xml.matches("<w:vanish").count(), 1, "{xml}");
+}

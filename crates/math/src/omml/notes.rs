@@ -33,15 +33,18 @@ pub fn note_ids(omml: &str) -> impl Iterator<Item = &str> {
 /// its id). A reference `to` has no answer for is left out.
 pub fn map_notes(omml: &str, to: &mut dyn FnMut(NoteCite) -> Option<(bool, String)>) -> String {
     let mut out = String::with_capacity(omml.len());
-    let mut rest = omml;
-    while let Some((at, foot)) = [(FOOT, true), (END, false)].into_iter().filter_map(|(tag, foot)| Some((rest.find(tag)?, foot))).min() {
-        let (before, tail) = rest.split_at(at);
+    // The next reference of each kind, looked for again only once it is behind: a kind that is not
+    // there would else be searched for to the end at every reference of the other.
+    let mut next = [(FOOT, true), (END, false)].map(|(tag, foot)| (omml.find(tag), tag, foot));
+    let mut done = 0;
+    while let Some((at, foot)) = next.iter().filter_map(|(at, _, foot)| Some(((*at)?, *foot))).min() {
+        let tail = omml.get(at..).unwrap_or_default();
         let Some(end) = tail.find('>') else { break };
         let (tag, after) = tail.split_at(end + 1);
-        out.push_str(before);
+        out.push_str(omml.get(done..at).unwrap_or_default());
         // Written with an end tag, a reference goes with it. (It has no content of its own.)
         let empty = tag.ends_with("/>");
-        rest = if empty { after } else { after.split_once(if foot { FOOT_END } else { END_END }).map_or(after, |(_, rest)| rest) };
+        let rest = if empty { after } else { after.split_once(if foot { FOOT_END } else { END_END }).map_or(after, |(_, rest)| rest) };
         let mark = attr(tag, "w:customMarkFollows").is_some_and(|v| !matches!(v.trim(), "0" | "false" | "off")).then(|| run_text(rest));
         if let Some(id) = attr(tag, "w:id")
             && let Some((new_foot, new_id)) = to(NoteCite { foot, id, mark })
@@ -52,8 +55,14 @@ pub fn map_notes(omml: &str, to: &mut dyn FnMut(NoteCite) -> Option<(bool, Strin
             out.push_str(format!(" {attrs}").replacen(&format!(" w:id=\"{id}\""), &format!(" w:id=\"{new_id}\""), 1).trim_start());
             out.push_str("/>");
         }
+        done = omml.len() - rest.len();
+        for (at, tag, _) in &mut next {
+            if at.is_some_and(|at| at < done) {
+                *at = rest.find(*tag).map(|at| at + done);
+            }
+        }
     }
-    out.push_str(rest);
+    out.push_str(omml.get(done..).unwrap_or_default());
     out
 }
 
@@ -62,12 +71,11 @@ fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// What the text elements say from `xml` on, to the end of the run it starts in. (The space
-/// between elements is no text.)
+/// between elements is no text. An equation can hold a `w:r` as well.)
 fn run_text(xml: &str) -> String {
-    let run = xml.split_once("</m:r>").map_or(xml, |(run, _)| run);
+    let run = xml.split('<').skip(1).take_while(|piece| !matches!(piece.split('>').next(), Some("/m:r" | "/w:r")));
     let is_text = |tag: &str| matches!(tag.split([' ', '/']).next(), Some("m:t" | "w:t"));
-    let text: String =
-        run.split('<').skip(1).filter_map(|piece| piece.split_once('>')).filter(|(tag, _)| is_text(tag)).map(|(_, text)| text).collect();
+    let text: String = run.filter_map(|piece| piece.split_once('>')).filter(|(tag, _)| is_text(tag)).map(|(_, text)| text).collect();
     craft_xml::unescape(&text)
 }
 
@@ -114,5 +122,28 @@ mod tests {
             None
         });
         assert_eq!(mark.as_deref(), Some("a b"));
+    }
+
+    #[test]
+    fn a_mark_ends_with_its_run_of_either_kind() {
+        let runs = r#"<w:r><w:footnoteReference w:id="8" w:customMarkFollows="1"/><w:t>*</w:t></w:r><m:r><m:t>x</m:t></m:r>"#;
+        let mut mark = None;
+        map_notes(runs, &mut |n| {
+            mark = n.mark;
+            None
+        });
+        assert_eq!(mark.as_deref(), Some("*"));
+    }
+
+    #[test]
+    fn references_of_both_kinds_keep_their_order() {
+        let source: String = (0..40).map(|i| if i % 7 == 3 { format!("a{END}w:id=\"{i}\"/>") } else { format!("b{FOOT}w:id=\"{i}\"/>") }).collect();
+        let mut seen = Vec::new();
+        let got = map_notes(&source, &mut |n| {
+            seen.push(n.id.parse::<usize>().unwrap());
+            Some((n.foot, n.id.to_string()))
+        });
+        assert_eq!(got, source);
+        assert_eq!(seen, (0..40).collect::<Vec<_>>());
     }
 }

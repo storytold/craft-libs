@@ -179,7 +179,6 @@ impl Writer<'_> {
 
         let mut open_link = None;
         let mut i = 0;
-        self.after_edited_equation = false;
         while i < pieces.len() {
             let Some((piece, props)) = pieces.get(i) else { break };
             let props: &CharProps = props;

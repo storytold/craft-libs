@@ -6,8 +6,10 @@ use super::{Anchor, CharProps, Fill, Float, InlineObject, MAX_DEPTH, NoteKind, P
 impl Writer<'_> {
     /// Write an inline object (`Bookmark`, `Comment`, `Equation`, `Field`, `Shape`, etc.).
     pub(super) fn object(&mut self, w: &mut W, o: &InlineObject, props: &CharProps, rels: &mut PartRels, depth: usize) {
-        let after_edited_equation =
-            std::mem::take(&mut self.after_edited_equation) && props.in_equation == Some(true) && matches!(o, InlineObject::NoteRef { .. });
+        let is_note = matches!(o, InlineObject::NoteRef { .. });
+        let after_edited_equation = self.after_edited_equation && is_note && props.in_equation == Some(true);
+        // A reference its author hid can stand among the equation's own.
+        self.after_edited_equation &= is_note && (props.in_equation == Some(true) || props.hidden == Some(true));
         match o {
             // Written by `para_content` (inline) or `blocks` (around paragraphs).
             InlineObject::ControlStart { .. } | InlineObject::ControlEnd => {}
@@ -102,6 +104,7 @@ impl Writer<'_> {
                 }
                 // The hidden reference that stands for one inside the equation just written.
                 if props.hidden == Some(true)
+                    && props.in_equation == Some(true)
                     && let Some(k) = self.equation_notes.iter().position(|n| *n == (foot, *id))
                 {
                     self.equation_notes.remove(k);
@@ -111,7 +114,6 @@ impl Writer<'_> {
                 let mut p = props.clone();
                 if after_edited_equation {
                     p.hidden = None;
-                    self.after_edited_equation = true;
                 }
                 if p.style.is_none() && p.vert_align.is_none() {
                     p.vert_align = Some(craft_wordmodel::props::VertAlign::Superscript);
