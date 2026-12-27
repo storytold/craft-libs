@@ -316,10 +316,9 @@ fn the_ellipse_gear_words_the_square_as_a_circle_and_edits_the_path_options() {
     assert!(fixture.by_label("Square").is_none(), "the Ellipse has no Square");
     let circle = fixture.by_label("Circle (draw diameter or radius)").expect("the Circle radio");
     fixture.click(&circle).settle();
-    for label in ["Thickness", "Fixed Size W", "Proportional H"] {
-        let field = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field")).rect;
-        assert!(field.width() < 200.0, "the popover fits its rows, not the window: {label} {field:?}");
-    }
+    let popover = fixture.by_role(Role::DIALOG).pop().expect("the popover").rect;
+    let last = fixture.by_label("Proportional H").expect("the last field of the widest row").rect;
+    assert!(popover.width() < 400.0 && popover.contains_rect(last), "the popover fits its rows, not the window: {popover:?}, {last:?}");
     type_into(&mut fixture, "Thickness", "3");
     let (constraints, paths) = *host.borrow();
     assert_eq!(constraints, BoxConstraints { constraint: BoxConstraint::Square, ..Default::default() });

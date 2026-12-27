@@ -10,7 +10,7 @@ use crate::ui::shape_drag::{BoxConstraint, BoxConstraints, ShapeKind};
 use craft_behavior::{EditEvent, EditEvents, IconId, Mixed};
 use craft_ui::buttons::IconButton;
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
-use craft_ui::contract::{Bind, PopupKind, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, LabelScheme, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::{Row, Stack};
@@ -113,9 +113,7 @@ impl<'a> BoxConstraintsPopover<'a> {
                 preview = preview_fields(ui, &paths, &words, &mut shown, Some(line), PATH_OPTIONS_COLOR_KEY);
                 edited = shown.filter(|_| preview.1);
             }
-            // A form's rows keep their fields' own width: an inspector's fill the row, which beside the Path Options is
-            // as wide as the window.
-            FieldGroup::new(words.shape_options.clone()).show(ui, |ui, _| body.show(ui));
+            FieldGroup::new(words.shape_options.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| body.show(ui));
         });
         let (pick_color, _, thickness_alert) = preview;
         BoxConstraintsOutput {
@@ -195,7 +193,9 @@ fn pair(ui: &mut Ui, words: &ShapeWords, cells: &[NumberCell; 2], on: bool) -> P
     let mut out = Pair::default();
     let glyphs: [&Label; 2] = [&words.width, &words.height];
     for (index, (cell, glyph)) in cells.iter().zip(glyphs).enumerate() {
-        let shown = Field::new(cell.caption.clone()).id_salt(cell.key).side(glyph_side(glyph)).enabled(on).show(ui, |ui, _| cell.show_optional(ui));
+        // As wide as its content: beside the Path Options a field that fills would stretch the popover to the window.
+        let field = Field::new(cell.caption.clone()).id_salt(cell.key).side(glyph_side(glyph)).enabled(on).sizing(Sizing::Content);
+        let shown = field.show(ui, |ui, _| cell.show_optional(ui));
         (out.edits[index], out.alerts[index]) = shown.inner.unwrap_or_default();
     }
     out
