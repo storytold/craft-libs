@@ -92,13 +92,17 @@ impl<'r, K> ItemCx<'_, 'r, K> {
         self.grid
     }
 
-    /// Rich tooltip content for the item; it may borrow app data.
+    /// Rich tooltip content for the item; it may borrow app data. In a batched collection, adding
+    /// or removing this registration can change the row's accessibility ID. See
+    /// [`Collection::batch_transformed_items`](crate::contract::Collection::batch_transformed_items).
     pub fn tip(&mut self, tip: impl FnOnce(&mut Ui) + 'r) {
         self.tip = Some(Box::new(tip));
     }
 
     /// Shows `body` under the item, across the content width, in a child `Ui` with id `sub(item_id, "detail")`. It adds
-    /// its height to the item's slot, which keeps its last shown height out of view.
+    /// its height to the item's slot, which keeps its last shown height out of view. In a batched
+    /// collection, opening or closing the detail can change the row's accessibility ID. See
+    /// [`Collection::batch_transformed_items`](crate::contract::Collection::batch_transformed_items).
     pub fn detail(&mut self, body: impl FnOnce(&mut Ui) + 'r) {
         self.detail = Some(Box::new(body));
     }
