@@ -471,6 +471,47 @@ fn a_pass_the_display_skipped_loses_no_damage() {
     assert!(!reads.is_empty() && reads.iter().all(|read| *read == (both, 1)), "the display reads both changes: {reads:?}");
 }
 
+/// Closing a hidden document releases its base and detail textures. Its successor can have the same
+/// size and revision, so the pixels kept for panning must go too.
+#[trial]
+fn releasing_a_hidden_display_drops_only_its_picture_and_rereads_detail_on_reuse() {
+    use craft_ui::contract::Props as _;
+
+    let document = || Document::new(MAX_TEXTURE * 3, 300);
+    let (first, peer, replacement) = (document(), document(), document());
+    let view = view_at(&first, 1.0, 1.0);
+    let active = Rc::new(Cell::new(0_usize));
+    let displayed = Rc::new(Cell::new(None));
+    let (tab, picture) = (Rc::clone(&active), Rc::clone(&displayed));
+    let tabs = [("main", first), ("peer", Rc::clone(&peer)), ("main", Rc::clone(&replacement))];
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(view).show(ui, |ui, body| {
+            let (key, source) = &tabs[tab.get()];
+            let output = RasterDisplay::new("Picture", source.as_ref()).id_salt(*key).show_at(ui, body.rect);
+            picture.set(output.detail.map(|plan| (output.response.id, plan)));
+        });
+    });
+    fixture.room(CANVAS).settle();
+    let textures = |fixture: &mut Fixture| textured(&fixture.frame_shapes()).into_iter().map(|mesh| mesh.texture_id).collect::<Vec<_>>();
+    let stale = textures(&mut fixture);
+    let (id, plan) = displayed.get().expect("the first picture has detail");
+    active.set(1);
+    let live = textures(&mut fixture);
+    let manager = fixture.ctx().tex_manager();
+    let allocated = |texture: &TextureId| manager.read().meta(*texture).is_some();
+    assert!(stale.len() > 1 && stale.iter().all(allocated), "hiding retains the base and detail");
+    RasterDisplay::release_cached(fixture.ctx(), id);
+    assert!(!stale.iter().any(allocated), "the closed display need not draw again to free its textures");
+    assert!(!live.is_empty() && live.iter().all(allocated), "the other display keeps its textures");
+    peer.reads.borrow_mut().clear();
+    fixture.frame(Vec::new());
+    assert!(peer.reads.borrow().is_empty(), "the other display stays warm");
+    active.set(2);
+    fixture.frame(Vec::new());
+    assert_eq!(displayed.get(), Some((id, plan)), "the replacement uses the same display and detail region");
+    assert!(replacement.reads.borrow().contains(&(plan.region, plan.factor)), "detail comes from the new source");
+}
+
 #[trial]
 fn the_checkerboard_paints_the_same_shapes_at_any_area() {
     let shapes = |document: Rc<Document>, zoom: f64| {
