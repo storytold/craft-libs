@@ -44,6 +44,63 @@ fn says(c: u32) -> Says {
         | 0x200c
         | 0x200d
         | 0x20d0..=0x20ff
+        // Tone and voicing marks beside ideographs and kana.
+        | 0x302a..=0x302f
+        | 0x3099
+        | 0x309a
+        | 0x16fe4
+        | 0x16ff0
+        | 0x16ff1
+        // Hebrew points and accents.
+        | 0x0591..=0x05bd
+        | 0x05bf
+        | 0x05c1
+        | 0x05c2
+        | 0x05c4
+        | 0x05c5
+        | 0x05c7
+        | 0xfb1e
+        // Arabic vowel marks and signs.
+        | 0x0610..=0x061a
+        | 0x064b..=0x065f
+        | 0x0670
+        | 0x06d6..=0x06dc
+        | 0x06df..=0x06e4
+        | 0x06e7
+        | 0x06e8
+        | 0x06ea..=0x06ed
+        | 0x0897..=0x089f
+        | 0x08ca..=0x08e1
+        | 0x08e3..=0x08ff
+        | 0x10efa..=0x10eff
+        // The marks of Syriac, Thaana, NKo, Samaritan and Mandaic.
+        | 0x0711
+        | 0x0730..=0x074a
+        | 0x07a6..=0x07b0
+        | 0x07eb..=0x07f3
+        | 0x07fd
+        | 0x0816..=0x0819
+        | 0x081b..=0x0823
+        | 0x0825..=0x0827
+        | 0x0829..=0x082d
+        | 0x0859..=0x085b
+        // Those of the right-to-left scripts past 0xffff.
+        | 0x10a01..=0x10a03
+        | 0x10a05
+        | 0x10a06
+        | 0x10a0c..=0x10a0f
+        | 0x10a38..=0x10a3a
+        | 0x10a3f
+        | 0x10ae5
+        | 0x10ae6
+        | 0x10d24..=0x10d27
+        | 0x10d69..=0x10d6d
+        | 0x10eab
+        | 0x10eac
+        | 0x10f46..=0x10f50
+        | 0x10f82..=0x10f85
+        | 0x1e8d0..=0x1e8d6
+        | 0x1e944..=0x1e94a
         | 0xdc00..=0xdfff
         | 0xfe00..=0xfe0f
         | 0xfe20..=0xfe2f
@@ -136,6 +193,13 @@ mod tests {
     fn marks_stay_with_the_character_before_them() {
         // A combining accent, a joiner and variation selectors of one unit and of two.
         assert_eq!(scripts("e\u{301}\u{645}\u{200d} \u{845b}\u{fe00}\u{845b}\u{e0100}z"), [0, 0, 2, 2, 0, 1, 1, 1, 1, 1, 0]);
+        // A Hebrew point, an Arabic vowel mark and a kana voicing mark, after a letter of their own
+        // script and after a Latin one.
+        assert_eq!(scripts("\u{5d1}\u{5bc}b\u{5bc} \u{628}\u{64e}b\u{64e}"), [2, 2, 0, 0, 0, 2, 2, 0, 0]);
+        assert_eq!(scripts("\u{304b}\u{3099}k\u{3099}\u{309a}"), [1, 1, 0, 0, 0]);
+        // A mark of two units, and marks after a space.
+        assert_eq!(scripts("\u{10a10}\u{10a01}a\u{10a01}"), [2, 2, 2, 2, 0, 0, 0]);
+        assert_eq!(scripts("\u{5d1} \u{5bc}\u{5d1}a \u{64e}b"), [2, 2, 2, 2, 0, 0, 0, 0]);
     }
 
     #[test]
