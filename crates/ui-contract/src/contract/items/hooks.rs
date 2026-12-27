@@ -55,15 +55,18 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     }
 
     /// A collection whose rows run along X is one line; one whose rows run along Y has no line of its own.
+    #[inline(never)]
     fn first_line(&self, comp: &C, _ctx: &Context, _id: Id, height: f32) -> Option<f32> {
         (comp.items().overflow == Axis::X).then_some(height / 2.0)
     }
 
     /// A collection that keeps focus on press senses the press without taking focus.
+    #[inline(never)]
     fn sense(&self, comp: &C, own: Sense) -> Sense {
         if comp.items().focus_on_press { own } else { own.difference(Sense::TAKE_FOCUS).union(Sense::KEEP_FOCUS) }
     }
 
+    #[inline(never)]
     fn key_role(&self, comp: &C) -> craft_behavior::KeyRole {
         let props = comp.items();
         craft_behavior::KeyRole::new()
@@ -86,6 +89,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     /// A collection whose Space is the app's (`SpaceAction::None`) does not activate on it either, so the press stays
     /// a shortcut candidate. A `copy_rows` collection takes Copy, inactive while nothing is selected, and a multi-select
     /// one takes Select All (`edit_commands`); other edit commands stay with the commands around it.
+    #[inline(never)]
     fn keys(&self, comp: &C, own: focus::KeyUse) -> focus::KeyUse {
         let props = comp.items();
         let mut edits = own.edits;
@@ -106,14 +110,17 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         own.with_activate(if own.activate.enter() { focus::ActivateKeys::Enter } else { focus::ActivateKeys::Neither })
     }
 
+    #[inline(never)]
     fn instance_scope(&self, comp: &C) -> Option<crate::runtime::commands::CommandScope> {
         comp.props(Internal::new()).command_scope
     }
 
+    #[inline(never)]
     fn theme_scope(&self, comp: &C) -> Option<ThemeScope> {
         comp.props(Internal::new()).theme.clone()
     }
 
+    #[inline(never)]
     fn read(&mut self, comp: &mut C, stage: &mut MemoryStage, id: Id, env: &Env) {
         let ctx = stage.ctx().clone();
         let overflow = comp.items().overflow;
@@ -222,22 +229,26 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         }
     }
 
+    #[inline(never)]
     fn measured_extent(&mut self, comp: &mut C, at: &Measuring<'_, '_>, cx: &mut Cx<'_, C>) -> Vec2 {
         let id = cx.core.id;
         self.record_largest(comp, at, id);
         self.items_extent(comp, at, id)
     }
 
+    #[inline(never)]
     fn pass_extent(&mut self, comp: &mut C, at: &Measuring<'_, '_>, _style: &C::Style, _shown: Option<Arc<ValueOf<C>>>) -> Vec2 {
         let id = at.resolved.id;
         self.record_largest(comp, at, id);
         self.items_extent(comp, at, id)
     }
 
+    #[inline(never)]
     fn pad(&self, comp: &C, tokens: &UiTokens) -> f32 {
         Self::props_pad(comp, tokens)
     }
 
+    #[inline(never)]
     fn sized(&self, comp: &C, ui: &Ui, place: &Env, id: Id, size: Vec2) -> Vec2 {
         let sizing = comp.props(Internal::new()).sizing;
         let weight = crate::layout::body::weight_of(comp.common(Internal::new()));
@@ -282,6 +293,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         Vec2::new(width, height)
     }
 
+    #[inline(never)]
     fn geometry(
         &mut self,
         comp: &C,
@@ -316,6 +328,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         Some(Rc::new(Rows { rects, offset, view: clear }))
     }
 
+    #[inline(never)]
     fn parts(&mut self, comp: &mut C, _: Rect, pcx: &mut PartsCx<'_, C>) {
         self.header.parts(pcx, self.offset_x as f32, self.horizontal_bar);
         self.edge_parts(comp, pcx);
@@ -347,6 +360,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         }
     }
 
+    #[inline(never)]
     fn sensed(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
         cx.core.collection_selection = Some(Box::new(self.selection.clone()));
         let sense = crate::contract::Component::sense(comp);
@@ -367,6 +381,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         register_wheel(cx.core, sense, &taker);
     }
 
+    #[inline(never)]
     fn updated(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
         let rect = self.rows_rect(cx);
         let view = rect.height();
@@ -495,6 +510,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         }
     }
 
+    #[inline(never)]
     fn apply(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
         if self.selection == self.selection_at_read {
             return;
@@ -517,6 +533,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         }
     }
 
+    #[inline(never)]
     fn content(&mut self, comp: &mut C, ui: &mut Ui, env: &Env, cx: &mut Cx<'_, C>, values: &AppValues) {
         let Some(mut layout) = self.layout.take() else { return };
         let (id, ctx) = (cx.core.id, cx.core.ctx.clone());
@@ -1021,6 +1038,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.layout = Some(layout);
     }
 
+    #[inline(never)]
     fn settle(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
         let id = cx.core.id;
         // A collection's focus move reveals through its lead (`page_reveal`), never the collection's whole rect. A

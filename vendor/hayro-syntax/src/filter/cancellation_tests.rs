@@ -30,7 +30,7 @@ fn ascii_decoders_stop_during_long_scans() {
     ascii85.extend_from_slice(b"z~>");
     assert_eq!(ascii_85::decode(&ascii85, usize::MAX), Some(vec![0; 4]));
     let (control, polls) = crate::cancel::stop_at(3);
-    assert!(ascii_85::decode_controlled(&ascii85, usize::MAX, Some(&control)).is_none());
+    assert!(ascii_85::decode_controlled(&ascii85, usize::MAX, Some(&control), &mut false).is_none());
     assert_eq!(polls.load(Ordering::Relaxed), 3);
 
     let asciihex = vec![b'0'; 2 << 20];
@@ -45,7 +45,7 @@ fn run_length_stops_before_finishing_its_expansion() {
     input.push(128);
     assert_eq!(run_length::decode(&input, usize::MAX).map(|v| v.len()), Some(128 * 30_000));
     let (control, polls) = crate::cancel::stop_at(4);
-    assert!(run_length::decode_controlled(&input, usize::MAX, Some(&control)).is_none());
+    assert!(run_length::decode_controlled(&input, usize::MAX, Some(&control), &mut false).is_none());
     assert_eq!(polls.load(Ordering::Relaxed), 4);
 }
 
@@ -61,7 +61,7 @@ fn flate_stops_inside_stream_decoding() {
     input.extend_from_slice(&(((length % 65521) as u32) << 16 | 1).to_be_bytes());
     assert_eq!(lzw_flate::flate::decode(&input, &Dict::empty(), usize::MAX, None).map(|v| v.len()), Some(length));
     let (control, polls) = crate::cancel::stop_at(3);
-    assert!(lzw_flate::flate::decode_controlled(&input, &Dict::empty(), usize::MAX, Some(&control), None).is_none());
+    assert!(lzw_flate::flate::decode_controlled(&input, &Dict::empty(), usize::MAX, Some(&control), None, &mut false).is_none());
     assert_eq!(polls.load(Ordering::Relaxed), 3);
 }
 
@@ -70,6 +70,6 @@ fn lzw_without_output_still_observes_cancellation() {
     // Eight consecutive nine-bit clear-table codes, repeated without producing a pixel.
     let input = [0x80, 0x40, 0x20, 0x10, 8, 4, 2, 1, 0].repeat(65536);
     let (control, polls) = crate::cancel::stop_at(4);
-    assert!(lzw_flate::lzw::decode_controlled(&input, &Dict::empty(), usize::MAX, Some(&control)).is_none());
+    assert!(lzw_flate::lzw::decode_controlled(&input, &Dict::empty(), usize::MAX, Some(&control), &mut false).is_none());
     assert_eq!(polls.load(Ordering::Relaxed), 4);
 }

@@ -1118,6 +1118,27 @@ fn unreadable_records_and_lists_are_damage() {
     assert!(d.warnings.contains(&Warning::Damaged), "guid: {:?}", d.warnings);
 }
 
+/// A list too short for its form type is damage, and the objects after it are read, in a plain file
+/// and in a package.
+#[test]
+fn a_list_too_short_for_its_form_type_is_lost_alone() {
+    for version in [1300, 1500, 1600] {
+        let v = V(version);
+        let rect = |w: f64| synth::object(v, 1, &[(30, v.rect(w, w, 0.0))], None);
+        for len in 0..4 {
+            let objects = vec![rect(10.0), chunk(b"LIST", vec![0; len]), rect(20.0), rect(30.0)];
+            let page = synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", objects)]);
+            let d = read(&synth::file_of(version, vec![page]), Limits::default()).unwrap();
+            let widths: Vec<_> = shapes(&d.pages[0].layers[0].objects)
+                .iter()
+                .map(|s| if let Geometry::Rect { w, .. } = s.geometry { w.round() as i64 } else { 0 })
+                .collect();
+            assert_eq!(widths, [10, 20, 30], "{version} {len}");
+            assert_eq!(d.warnings, [Warning::Damaged], "{version} {len}");
+        }
+    }
+}
+
 /// Pages keep their layers in a `gobj` list, and layers and objects their `loda` (and objects
 /// their transform) in a `lgob` list. The layout with those chunks directly in the page, layer and
 /// object lists reads the same.
@@ -3787,14 +3808,14 @@ fn text_along(version: u16, offset: f64, distance: f64) -> synth::Node {
         let t = TxText { frame: 1, artistic: true, on_path: true, frame_34: false, paras: vec![TxPara::plain(0x99, "along")] };
         synth::text_object(v, 4, &[], None, &t)
     };
-    synth::named(synth::on_path(v, text, offset, distance), 1)
+    synth::numbered(synth::on_path(v, text, offset, distance), 1)
 }
 
 /// An open curve of two lines, named 2, placed by `matrix`.
 fn guide_curve(version: u16, matrix: [f64; 6]) -> synth::Node {
     let v = V(version);
     let points = v.points(&[(0.0, 0.0, 0x00), (50.0, 0.0, 0x40), (50.0, 80.0, 0x40)]);
-    synth::named(synth::object(v, 3, &[(30, points)], Some(matrix)), 2)
+    synth::numbered(synth::object(v, 3, &[(30, points)], Some(matrix)), 2)
 }
 
 /// Whether `m` is `expected`, but for the rounding of stored numbers.
@@ -3808,7 +3829,7 @@ fn same_matrix(m: Matrix, expected: [f64; 6]) -> bool {
 fn text_on_a_curve_names_the_curve_and_its_place_there() {
     for version in PATH_VERSIONS {
         let objects = vec![text_along(version, 30.0, -6.0), guide_curve(version, [2.0, 0.0, 0.0, 2.0, 5.0, -5.0])];
-        let d = read(&text_drawing_with(version, vec![synth::link_table(&[(0x10, 1, 7), (0x40, 1, 2)])], objects), Limits::default()).unwrap();
+        let d = read(&text_drawing_with(version, vec![synth::link_table(&[[0x10, 1, 7], [0x40, 1, 2]])], objects), Limits::default()).unwrap();
         assert_eq!(d.warnings, [], "{version}");
         let text = texts(&d)[0];
         assert_eq!(text.paragraphs[0].runs[0].text, "along", "{version}");
@@ -3828,8 +3849,8 @@ fn text_on_an_ellipse_is_centered_and_starts_at_its_angle() {
     for version in [800, 2400] {
         let v = V(version);
         let ellipse = [v.coord(40.0), v.coord(-20.0), v.angle(270.0), v.angle(270.0), v.word(0)].concat();
-        let ellipse = synth::named(synth::object(v, 2, &[(30, ellipse)], None), 2);
-        let file = text_drawing_with(version, vec![synth::link_table(&[(0x40, 1, 2)])], vec![ellipse, text_along(version, 47.0, 3.0)]);
+        let ellipse = synth::numbered(synth::object(v, 2, &[(30, ellipse)], None), 2);
+        let file = text_drawing_with(version, vec![synth::link_table(&[[0x40, 1, 2]])], vec![ellipse, text_along(version, 47.0, 3.0)]);
         let d = read(&file, Limits::default()).unwrap();
         assert_eq!(d.warnings, [], "{version}");
         let on = texts(&d)[0].on_path.as_ref().unwrap();
@@ -3851,15 +3872,15 @@ fn text_whose_path_is_not_found_is_straight() {
     for version in [1300, 2400] {
         let v = V(version);
         let (text, curve) = (|| text_along(version, 30.0, 0.0), || guide_curve(version, still));
-        let empty = synth::named(synth::object(v, 3, &[(30, v.points(&[(0.0, 0.0, 0x00)]))], None), 2);
+        let empty = synth::numbered(synth::object(v, 3, &[(30, v.points(&[(0.0, 0.0, 0x00)]))], None), 2);
         let apart = synth::linked_group(v, 15, Some([1.0, 0.0, 0.0, 1.0, 9.0, 0.0]), None, vec![curve()]);
         let cases = [
             ("not linked", vec![], vec![text(), curve()]),
-            ("another link", vec![(0xd0, 1, 2)], vec![text(), curve()]),
-            ("missing", vec![(0x40, 1, 3)], vec![text(), curve()]),
-            ("text", vec![(0x40, 1, 1)], vec![text(), curve()]),
-            ("empty", vec![(0x40, 1, 2)], vec![text(), empty]),
-            ("apart", vec![(0x40, 1, 2)], vec![text(), apart]),
+            ("another link", vec![[0xd0, 1, 2]], vec![text(), curve()]),
+            ("missing", vec![[0x40, 1, 3]], vec![text(), curve()]),
+            ("text", vec![[0x40, 1, 1]], vec![text(), curve()]),
+            ("empty", vec![[0x40, 1, 2]], vec![text(), empty]),
+            ("apart", vec![[0x40, 1, 2]], vec![text(), apart]),
         ];
         for (name, links, objects) in cases {
             let d = read(&text_drawing_with(version, vec![synth::link_table(&links)], objects), Limits::default()).unwrap();
@@ -3878,9 +3899,9 @@ fn text_on_a_path_placed_as_a_point_is_straight() {
         let v = V(version);
         let on = |to: (f64, f64), matrix: [f64; 6]| {
             let points = v.points(&[(0.0, 0.0, 0x00), (to.0, to.1, 0x40)]);
-            let line = synth::named(synth::object(v, 3, &[(30, points)], Some(matrix)), 2);
+            let line = synth::numbered(synth::object(v, 3, &[(30, points)], Some(matrix)), 2);
             let objects = vec![text_along(version, 30.0, 0.0), line];
-            read(&text_drawing_with(version, vec![synth::link_table(&[(0x40, 1, 2)])], objects), Limits::default()).unwrap()
+            read(&text_drawing_with(version, vec![synth::link_table(&[[0x40, 1, 2]])], objects), Limits::default()).unwrap()
         };
         let (level, upright) = ([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
         for (to, matrix) in [((0.0, 50.0), level), ((50.0, 0.0), upright), ((50.0, 80.0), [1e308, 0.0, 0.0, 1e308, 0.0, 0.0])] {
@@ -3896,6 +3917,48 @@ fn text_on_a_path_placed_as_a_point_is_straight() {
     }
 }
 
+/// Text whose path lost its transform at the depth limit is straight, since the path has no place.
+#[test]
+fn text_on_a_path_without_its_transform_is_straight() {
+    let objects = vec![text_along(1300, 30.0, 0.0), guide_curve(1300, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0])];
+    let file = text_drawing_with(1300, vec![synth::link_table(&[[0x40, 1, 2]])], objects);
+    // A page, its `gobj` list, a layer, an object, its `lgob` list and the `trfl` list in it.
+    for (depth, on_path) in [(6, true), (5, false)] {
+        let d = read(&file, Limits { depth, ..Limits::default() }).unwrap();
+        assert_eq!(texts(&d)[0].on_path.is_some(), on_path, "{depth}");
+        assert_eq!(d.warnings.contains(&Warning::UnsupportedObjects), !on_path, "{depth}: {:?}", d.warnings);
+    }
+}
+
+/// The path of a text in a linked group is checked where the group places it, not where its own
+/// object does.
+#[test]
+fn a_linked_group_brings_a_path_to_a_size_that_can_be_used() {
+    let v = V(1300);
+    let drawn = |objects| read(&text_drawing_with(1300, vec![synth::link_table(&[[0x40, 1, 2]])], objects), Limits::default()).unwrap();
+    let inside = || vec![text_along(1300, 30.0, 0.0), guide_curve(1300, [1e307, 0.0, 0.0, 1e307, 0.0, 0.0])];
+    assert_eq!(texts(&drawn(inside()))[0].on_path, None);
+    let d = drawn(vec![synth::linked_group(v, 15, Some([1e-307, 0.0, 0.0, 1e-307, 0.0, 0.0]), None, inside())]);
+    let [Object::Group { objects, .. }] = d.pages[0].layers[0].objects.as_slice() else { panic!("{d:?}") };
+    let [Object::Text(text), Object::Shape(_)] = objects.as_slice() else { panic!("{objects:?}") };
+    assert!(same_matrix(text.on_path.as_ref().unwrap().matrix, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), "{:?}", text.on_path);
+}
+
+/// A linked group without a matrix leaves the path of its texts where it is, and checking it there
+/// again takes nothing from the limit of points.
+#[test]
+fn a_linked_group_without_a_matrix_does_not_measure_the_paths_of_its_texts() {
+    let texts = [text_along(1300, 30.0, 0.0), synth::numbered(text_along(1300, 40.0, 0.0), 3)];
+    let inside = texts.into_iter().chain([guide_curve(1300, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0])]).collect();
+    let file =
+        text_drawing_with(1300, vec![synth::link_table(&[[0x40, 1, 2], [0x40, 3, 2]])], vec![synth::linked_group(V(1300), 15, None, None, inside)]);
+    let d = read(&file, Limits { coordinates: 3, ..Limits::default() }).unwrap();
+    let [Object::Group { objects, .. }] = d.pages[0].layers[0].objects.as_slice() else { panic!("{d:?}") };
+    let [Object::Text(first), Object::Text(second), Object::Shape(_)] = objects.as_slice() else { panic!("{objects:?}") };
+    assert!(first.on_path.is_some() && second.on_path.is_some());
+    assert_eq!(d.warnings, []);
+}
+
 /// Fields of the path record whose meaning is not known give the warning when they hold what no
 /// sample file holds, and the text keeps its path.
 #[test]
@@ -3904,7 +3967,7 @@ fn an_unknown_path_field_gives_the_warning() {
         // The first field after the flag.
         let text = with_text_byte(text_along(version, 30.0, 0.0), flag + 4, 1);
         let objects = vec![text, guide_curve(version, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])];
-        let d = read(&text_drawing_with(version, vec![synth::link_table(&[(0x40, 1, 2)])], objects), Limits::default()).unwrap();
+        let d = read(&text_drawing_with(version, vec![synth::link_table(&[[0x40, 1, 2]])], objects), Limits::default()).unwrap();
         assert!(texts(&d)[0].on_path.is_some(), "{version}");
         assert_eq!(d.warnings, [Warning::UnsupportedObjects], "{version}");
     }
@@ -3917,7 +3980,7 @@ fn a_linked_group_places_the_path_of_its_text() {
     let v = V(1300);
     let inside = vec![text_along(1300, 30.0, 4.0), guide_curve(1300, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0])];
     let group = synth::linked_group(v, 15, Some([-2.0, 0.0, 0.0, 2.0, 0.0, 0.0]), None, inside);
-    let d = read(&text_drawing_with(1300, vec![synth::link_table(&[(0x40, 1, 2)])], vec![group]), Limits::default()).unwrap();
+    let d = read(&text_drawing_with(1300, vec![synth::link_table(&[[0x40, 1, 2]])], vec![group]), Limits::default()).unwrap();
     let [Object::Group { objects, .. }] = d.pages[0].layers[0].objects.as_slice() else { panic!("{d:?}") };
     let [Object::Text(text), Object::Shape(curve)] = objects.as_slice() else { panic!("{objects:?}") };
     let on = text.on_path.as_ref().unwrap();
@@ -3934,7 +3997,7 @@ fn a_linked_group_that_stretches_a_path_gives_the_warning() {
     let v = V(1300);
     let inside = vec![text_along(1300, 30.0, 4.0), guide_curve(1300, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])];
     let group = synth::linked_group(v, 15, Some([4.0, 0.0, 0.0, 1.0, 0.0, 0.0]), None, inside);
-    let d = read(&text_drawing_with(1300, vec![synth::link_table(&[(0x40, 1, 2)])], vec![group]), Limits::default()).unwrap();
+    let d = read(&text_drawing_with(1300, vec![synth::link_table(&[[0x40, 1, 2]])], vec![group]), Limits::default()).unwrap();
     assert_eq!(d.warnings, [Warning::UnsupportedObjects]);
 }
 
@@ -3942,7 +4005,7 @@ fn a_linked_group_that_stretches_a_path_gives_the_warning() {
 #[test]
 fn a_repeated_text_id_leaves_the_later_text_straight() {
     let objects = vec![text_along(1300, 30.0, 0.0), text_along(1300, 30.0, 0.0), guide_curve(1300, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])];
-    let d = read(&text_drawing_with(1300, vec![synth::link_table(&[(0x40, 1, 2)])], objects), Limits::default()).unwrap();
+    let d = read(&text_drawing_with(1300, vec![synth::link_table(&[[0x40, 1, 2]])], objects), Limits::default()).unwrap();
     let paths: Vec<bool> = texts(&d).iter().map(|t| t.on_path.is_some()).collect();
     assert_eq!(paths, [true, false]);
     assert_eq!(d.warnings, [Warning::UnsupportedObjects]);
@@ -3952,7 +4015,7 @@ fn a_repeated_text_id_leaves_the_later_text_straight() {
 #[test]
 fn the_path_of_a_text_does_not_take_from_the_points_of_shapes() {
     let objects = vec![text_along(1300, 30.0, 0.0), guide_curve(1300, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])];
-    let file = text_drawing_with(1300, vec![synth::link_table(&[(0x40, 1, 2)])], objects);
+    let file = text_drawing_with(1300, vec![synth::link_table(&[[0x40, 1, 2]])], objects);
     let d = read(&file, Limits { coordinates: 3, ..Limits::default() }).unwrap();
     assert_eq!(shapes(&d.pages[0].layers[0].objects).len(), 1);
     assert!(texts(&d)[0].on_path.is_some());
