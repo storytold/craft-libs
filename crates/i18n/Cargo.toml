@@ -12,16 +12,16 @@ repository.workspace = true
 # version, hence `~2.3`.
 fixed_decimal = { version = "0.7.2", default-features = false }
 icu_decimal = { version = "~2.3", default-features = false, features = ["serde"] }
-icu_locale_core = { version = "~2.3", default-features = false }
+icu_locale_core = { version = "~2.4", default-features = false }
 icu_locale_fallback = { version = "~2.3", default-features = false, features = ["compiled_data"] }
 icu_plurals = { version = "~2.3", default-features = false, features = ["serde"] }
 # Dates: Gregorian formatting and week data on CLDR data (data/dates.postcard), same minor version.
 icu_calendar = { version = "~2.3", default-features = false }
 icu_datetime = { version = "~2.3", default-features = false, features = ["serde"] }
 icu_time = { version = "~2.3", default-features = false }
-icu_provider = { version = "~2.3", default-features = false, features = ["sync"] }
+icu_provider = { version = "~2.4", default-features = false, features = ["sync"] }
 icu_provider_adapters = { version = "~2.3", default-features = false }
-icu_provider_blob = { version = "~2.3", default-features = false, features = ["alloc"] }
+icu_provider_blob = { version = "~2.4", default-features = false, features = ["alloc"] }
 writeable = "0.6"
 log = "0.4"
 sys-locale = "0.3"
@@ -65,7 +65,7 @@ jiff = { workspace = true, features = ["tzdb-concatenated"] }
 # would bundle a time zone database. Both MIT OR Apache-2.0.
 [target.'cfg(windows)'.dependencies]
 time = { version = "0.3.55", default-features = false, features = ["local-offset"] }
-windows-registry = "0.6"
+windows-registry = "0.101"
 
 # The current locale (Region::system); already in the apps' Cargo.lock through eframe.
 [target.'cfg(target_vendor = "apple")'.dependencies]

@@ -24,7 +24,7 @@ serde_json = { workspace = true }
 ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }
 
 # With `generate` only: the identifier of a request, and folder names.
-getrandom = { version = "0.3", optional = true }
+getrandom = { version = "0.4", optional = true }
 sha2 = { version = "0.10", optional = true }
 
 # The local time in the name of a picture, read from the system's time zone files with `generate`. Windows has its own
