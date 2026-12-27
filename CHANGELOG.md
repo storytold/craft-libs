@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-control: an app's CLI starts the closed app from inside a Flatpak
+
+- `agents::launcher` starts the app through `flatpak-spawn --host flatpak run` when the app file is beside the CLI in a
+  Flatpak's `/app`, using the CLI's architecture and branch when available. It uses the CLI's own installation when it
+  is the user's or the system's. For another installation, Flatpak looks for the app. If it finds a different copy, the
+  call returns an error asking the caller to open the app by hand. An agent's call used to fail with "this install can't
+  start it from here".
+- The package needs `--talk-name=org.freedesktop.Flatpak`, which the shared updater needs too. Without it, without
+  `flatpak-spawn`, or when the host doesn't have the app, the call's error gives the reason.
+  The CLI and app run in separate sandboxes, so the package also needs `--share=network` for the CLI to reach the app's
+  loopback port.
+- A CLI on the host that inherited `FLATPAK_ID` from the program that started it now starts the app beside it.
+  It used to start nothing.
+
 ### craft-atomic: opening a lock file never waits
 
 - On Unix, a named pipe in place of a lock file no longer holds up the app. craft-artcraft-account waited for one when it

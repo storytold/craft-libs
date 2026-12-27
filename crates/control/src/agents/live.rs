@@ -413,50 +413,258 @@ fn read_token(path: &Path) -> Result<String, String> {
 
 /// How to start the desktop app `exe` (its file name without `.exe`) that ships beside the CLI at
 /// `cli`: detached and with no standard streams, since the CLI's carry the MCP protocol and the
-/// app must outlive the MCP client. `None` where this install can't start it: inside a Flatpak,
-/// or with no app beside the CLI.
+/// app must outlive the MCP client. `None` where this install can't start it: with no app beside
+/// the CLI, inside a Flatpak but outside `/app`, or when `/.flatpak-info` can't identify the
+/// Flatpak app to start.
+///
+/// A CLI with an app file beside it in a Flatpak's `/app` starts that Flatpak through the host
+/// (`flatpak-spawn --host flatpak run`), using the CLI's architecture and branch when available.
+/// It uses the CLI's own installation when it is the user's or the system's. For another
+/// installation, Flatpak looks for the app. If it finds a different copy, the call returns an
+/// error asking the caller to open the app by hand.
+///
+/// The launcher gives the host up to 10 seconds to find the app. A missing `flatpak-spawn`, a
+/// package without `--talk-name=org.freedesktop.Flatpak`, and a removed app are errors that give
+/// the reason. The CLI and app run in separate sandboxes, so the package also needs
+/// `--share=network` for the CLI to reach the app's loopback port.
+/// A start that fails within 2 seconds is an error too.
 pub fn launcher(cli: &Path, exe: &str) -> Option<LaunchFn> {
-    use std::process::{Command, Stdio};
     let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
     // Both sides resolved, so a mount reached through a symlink (`$TMPDIR`) still matches.
     let resolved = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let install = Install {
         platform: Platform::current(),
-        flatpak: env("FLATPAK_ID").is_some(),
+        flatpak_info: flatpak_info(),
         appimage: env("APPIMAGE"),
         appdir: env("APPDIR").map(|d| resolved(Path::new(&d)).into_os_string()),
         system_root: env("SystemRoot"),
     };
-    let (program, args) = launch_command(&resolved(cli), exe, &install, &|p| p.is_file())?;
-    let mut command = Command::new(program);
-    command.args(args);
-    let command = Mutex::new(command);
-    Some(Box::new(move || {
-        let mut c = command.lock().unwrap_or_else(PoisonError::into_inner);
-        c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        detach(&mut c);
-        let child = c.spawn().map_err(|e| e.to_string())?;
-        reap(child);
-        Ok(())
-    }))
+    let launch = launch_command(&resolved(cli), exe, &install, &|p| p.is_file())?;
+    Some(Box::new(move || start(&launch, HOST_CHECK_TIMEOUT, HOST_START_WAIT)))
+}
+
+/// Starts the app detached. A start through the host comes after its question, which gets
+/// `check_timeout`, and is watched for a failure for `start_wait`.
+fn start(launch: &Launch, check_timeout: Duration, start_wait: Duration) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let Launch { program, args, host_check } = launch;
+    let mut c = Command::new(program);
+    c.args(args);
+    if let Some(check) = host_check {
+        let mut asked = Command::new(program);
+        // `flatpak-spawn` uses this folder on the host too, where the sandbox's may be missing.
+        asked.args(&check.args).current_dir("/").stdin(Stdio::null());
+        c.current_dir("/");
+        let location = ask_host(asked, check_timeout)?;
+        check.same_install(&location)?;
+    }
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    detach(&mut c);
+    let ended = reap(c.spawn().map_err(|e| e.to_string())?);
+    if host_check.is_some() { started_on_host(&ended, start_wait) } else { Ok(()) }
+}
+
+/// How long the host gets to answer whether it has the Flatpak. With [`LAUNCH_TIMEOUT`] and
+/// [`HOST_START_WAIT`] it stays under the minute MCP clients give a tool call.
+const HOST_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a start through the host is watched for a failure. Past it the app counts as started.
+const HOST_START_WAIT: Duration = Duration::from_secs(2);
+/// The most bytes kept of the host's answer.
+const MAX_ANSWER: u64 = 1 << 16;
+
+/// Runs `asked`, the question whether the host can start the Flatpak, and returns what it wrote
+/// (standard output and standard error together, trimmed); an error says why the host can't. A
+/// question still open after `timeout` is ended.
+fn ask_host(mut asked: std::process::Command, timeout: Duration) -> Result<String, String> {
+    use std::io::Read;
+    let failed = |e: std::io::Error| format!("flatpak-spawn: {e}");
+    let started = Instant::now();
+    // One pipe for both, so neither can fill up while the other is read.
+    let (mut said, both) = std::io::pipe().map_err(failed)?;
+    asked.stdout(both.try_clone().map_err(failed)?).stderr(both);
+    let spawned = asked.spawn();
+    // It holds the pipe's writing end, which would keep the reader below waiting.
+    drop(asked);
+    let mut child = spawned.map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            "it runs as a Flatpak whose runtime has no flatpak-spawn to start it with. Open it yourself, then try again.".to_owned()
+        } else {
+            failed(e)
+        }
+    })?;
+    let (give, answer) = std::sync::mpsc::channel();
+    let reader = std::thread::Builder::new().name("app-start-check".into()).spawn(move || {
+        let mut text = Vec::new();
+        let _ = said.by_ref().take(MAX_ANSWER).read_to_end(&mut text);
+        let _ = std::io::copy(&mut said, &mut std::io::sink());
+        let _ = give.send(text);
+    });
+    let answered = reader.map_err(failed).and_then(|_| {
+        let late = || format!("Flatpak on the host didn't answer within {} s. Open it yourself, then try again.", timeout.as_secs());
+        let text = answer.recv_timeout(timeout).map_err(|_| late())?;
+        loop {
+            match child.try_wait().map_err(failed)? {
+                Some(status) => return Ok((status, text)),
+                None if started.elapsed() < timeout => std::thread::sleep(Duration::from_millis(5)),
+                None => return Err(late()),
+            }
+        }
+    });
+    if answered.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let (status, text) = answered?;
+    let text = String::from_utf8_lossy(&text).trim().to_owned();
+    if status.success() { Ok(text) } else { Err(host_refusal(&text, &status.to_string())) }
+}
+
+/// An error when the start through the host whose exit `ended` gives failed within `wait`. One
+/// that still runs, or that ended without a failure (a running app took over), has started. The
+/// error has the exit status only: the app's output is not read, since the app outlives the CLI
+/// and would then write to a closed pipe.
+fn started_on_host(ended: &std::sync::mpsc::Receiver<std::process::ExitStatus>, wait: Duration) -> Result<(), String> {
+    match ended.recv_timeout(wait) {
+        Ok(status) if !status.success() => Err(format!("Flatpak on the host ended at once ({status}). Open it yourself, then try again.")),
+        _ => Ok(()),
+    }
+}
+
+/// Why the host can't start the Flatpak, from what the question wrote (`said`) and its exit
+/// `status`.
+fn host_refusal(said: &str, status: &str) -> String {
+    // The session bus hides a name the sandbox may not talk to, or refuses the call.
+    if ["org.freedesktop.DBus.Error.ServiceUnknown", "org.freedesktop.DBus.Error.AccessDenied"].iter().any(|e| said.contains(e)) {
+        return "its Flatpak isn't allowed to start programs on the host (the permission --talk-name=org.freedesktop.Flatpak). Open it yourself, then try again."
+            .into();
+    }
+    let why: String = if said.is_empty() { status.to_owned() } else { said.chars().take(MAX_REFUSAL_CHARS).collect() };
+    format!("Flatpak on the host can't run it: {why}")
+}
+
+/// The most characters of the host's own message shown in an error.
+const MAX_REFUSAL_CHARS: usize = 500;
+
+/// The file that describes the Flatpak a process runs in.
+const FLATPAK_INFO: &str = "/.flatpak-info";
+/// The largest [`FLATPAK_INFO`] read; it is a few kilobytes.
+const MAX_FLATPAK_INFO: u64 = 1 << 20;
+
+/// The text of [`FLATPAK_INFO`]; `None` outside a Flatpak. One that can't be read, or is larger
+/// than [`MAX_FLATPAK_INFO`], is empty text: a Flatpak that names no app.
+fn flatpak_info() -> Option<String> {
+    use std::io::Read;
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let file = match std::fs::File::open(FLATPAK_INFO) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        file => file,
+    };
+    let mut text = String::new();
+    match file.and_then(|f| f.take(MAX_FLATPAK_INFO + 1).read_to_string(&mut text)) {
+        Ok(n) if n as u64 <= MAX_FLATPAK_INFO => Some(text),
+        _ => Some(String::new()),
+    }
+}
+
+/// The trimmed value of `key` in `[section]` of the key file `text`, including `Some("")` for an
+/// empty value. A missing key returns `None`.
+fn key_file_value<'a>(text: &'a str, section: &str, key: &str) -> Option<&'a str> {
+    let mut inside = false;
+    for line in text.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            inside = name == section;
+        } else if inside
+            && let Some((name, value)) = line.split_once('=')
+            && name.trim_end() == key
+        {
+            return Some(value.trim());
+        }
+    }
+    None
+}
+
+/// Starts the Flatpak that `info` (the text of [`FLATPAK_INFO`]) describes through the host, on the
+/// installation it runs from, with its architecture and branch when `info` has them. An installation
+/// that is neither the user's nor the system's has no name in `info`: Flatpak looks for the app, and
+/// [`HostCheck::same_install`] checks that it finds this copy. `None` when `info` doesn't name an app
+/// and its path, or a name in it isn't one Flatpak allows.
+fn flatpak_launch(info: &str) -> Option<Launch> {
+    let id = key_file_value(info, "Application", "name").filter(|id| is_flatpak_id(id))?;
+    let named = |key| match key_file_value(info, "Instance", key) {
+        Some(value) if is_ref_part(value) => Some(Some(value)),
+        Some(_) => None,
+        None => Some(None),
+    };
+    let (arch, branch) = (named("arch")?, named("branch")?);
+    // The app's path on the host. The user's installation can't be looked up from in here, where
+    // XDG_DATA_HOME points into ~/.var/app.
+    let app_path = key_file_value(info, "Instance", "app-path").filter(|path| !path.is_empty())?;
+    let scope = if app_path.contains("/.local/share/flatpak/app/") {
+        Some("--user")
+    } else if app_path.starts_with("/var/lib/flatpak/app/") {
+        Some("--system")
+    } else {
+        None
+    };
+    let command = |verb: &str| {
+        let mut args: Vec<OsString> = ["--host", "flatpak", verb].map(OsString::from).into();
+        args.extend(scope.map(OsString::from));
+        args.extend(arch.map(|a| OsString::from(format!("--arch={a}"))));
+        args
+    };
+    let mut args = command("run");
+    args.extend(branch.map(|b| OsString::from(format!("--branch={b}"))));
+    args.push(id.into());
+    // `flatpak info` takes the branch after the id.
+    let mut check = command("info");
+    // End the host check if the local helper times out. The app started by `run` outlives the CLI.
+    check.insert(1, "--watch-bus".into());
+    check.push("--show-location".into());
+    check.push(id.into());
+    check.extend(branch.map(OsString::from));
+    // `<installation>/app/<id>/<arch>/<branch>/<commit>/files`: an update changes the commit.
+    let deployed = if scope.is_none() { Some(Path::new(app_path).ancestors().nth(2)?.to_path_buf()) } else { None };
+    let host_check = Some(HostCheck { args: check, deployed });
+    Some(Launch { program: PathBuf::from("flatpak-spawn"), args, host_check })
+}
+
+/// Whether `id` is an application id Flatpak allows: at least three parts of ASCII letters, digits,
+/// `_` and `-`, none starting with a digit or `-`, and at most 255 bytes.
+fn is_flatpak_id(id: &str) -> bool {
+    let part = |p: &str| {
+        p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') && p.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+    };
+    id.len() <= 255 && id.split('.').count() >= 3 && id.split('.').all(part)
+}
+
+/// Whether `part` can be the architecture or branch of a Flatpak: a nonempty string of ASCII
+/// letters, digits, `_`, `-` and `.`, starting with neither `-` nor `.`.
+fn is_ref_part(part: &str) -> bool {
+    !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) && !part.starts_with(['-', '.'])
 }
 
 /// Waits for `child` on a thread of its own, so a start helper that exits (`open`, Explorer) or an
 /// app that quits before the CLI does is reaped rather than left a zombie until the MCP client
 /// ends; the app keeps running on its own either way. Without a thread the child is dropped, as
-/// before.
-fn reap(mut child: std::process::Child) {
+/// before. The receiver gets the exit status when `child` ends.
+fn reap(mut child: std::process::Child) -> std::sync::mpsc::Receiver<std::process::ExitStatus> {
+    let (give, ended) = std::sync::mpsc::channel();
     let _ = std::thread::Builder::new().name("app-start-reaper".into()).spawn(move || {
-        let _ = child.wait();
+        if let Ok(status) = child.wait() {
+            let _ = give.send(status);
+        }
     });
+    ended
 }
 
 /// What [`launch_command`] needs to know about the install, from the environment.
 #[derive(Clone, Debug, Default)]
 struct Install {
     platform: Platform,
-    /// Inside a Flatpak (`FLATPAK_ID`).
-    flatpak: bool,
+    /// The text of [`FLATPAK_INFO`] inside a Flatpak.
+    flatpak_info: Option<String>,
     /// The AppImage the running image set (`APPIMAGE`).
     appimage: Option<OsString>,
     /// That image's mount point (`APPDIR`).
@@ -487,11 +695,53 @@ impl Platform {
     }
 }
 
+/// What starts the app; see [`launch_command`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Launch {
+    program: PathBuf,
+    args: Vec<OsString>,
+    /// For a start through the host of a Flatpak: the question `program` asks the host first.
+    host_check: Option<HostCheck>,
+}
+
+/// The question whether the host has the Flatpak the CLI runs from; its answer is the folder the
+/// app is deployed in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HostCheck {
+    args: Vec<OsString>,
+    /// The folder the answer has to be in, when `args` name no installation: the same app may be on
+    /// several.
+    deployed: Option<PathBuf>,
+}
+
+impl HostCheck {
+    /// An error when `answer`, the host's, names a copy on another installation. Its other lines are
+    /// Flatpak's warnings.
+    fn same_install(&self, answer: &str) -> Result<(), String> {
+        match &self.deployed {
+            Some(deployed) if !answer.lines().any(|line| Path::new(line.trim()).parent() == Some(deployed.as_path())) => {
+                Err("Flatpak on the host would start the copy on another installation. Open the app yourself, then try again.".into())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Launch {
+    /// `program` with `args`, started without a question first.
+    fn new(program: impl Into<PathBuf>, args: Vec<OsString>) -> Self {
+        Self { program: program.into(), args, host_check: None }
+    }
+}
+
 /// The program and arguments that start the app; see [`launcher`].
-fn launch_command(cli: &Path, exe: &str, install: &Install, is_file: &dyn Fn(&Path) -> bool) -> Option<(PathBuf, Vec<OsString>)> {
+fn launch_command(cli: &Path, exe: &str, install: &Install, is_file: &dyn Fn(&Path) -> bool) -> Option<Launch> {
     let platform = install.platform;
-    if install.flatpak {
-        return None;
+    // Starting the app beside the CLI inside a Flatpak would tie it to the client's sandbox.
+    // Only a CLI with its app beside it in `/app` can start through the host. A CLI on the host can
+    // inherit `FLATPAK_ID`, but has no `/.flatpak-info` and follows the ordinary launch path.
+    if let Some(info) = &install.flatpak_info {
+        return if cli.starts_with("/app") && is_file(&cli.parent()?.join(exe)) { flatpak_launch(info) } else { None };
     }
     // Only when this CLI runs from that image's mount: a process started from another AppImage
     // (an MCP client packaged as one) inherits its `APPIMAGE` too.
@@ -499,7 +749,7 @@ fn launch_command(cli: &Path, exe: &str, install: &Install, is_file: &dyn Fn(&Pa
         && cli.starts_with(mount)
     {
         // The AppImage's mount point goes away with the CLI; the image itself stays.
-        return Some((PathBuf::from(image), Vec::new()));
+        return Some(Launch::new(image, Vec::new()));
     }
     let dir = cli.parent()?;
     if platform == Platform::MacOs
@@ -507,13 +757,14 @@ fn launch_command(cli: &Path, exe: &str, install: &Install, is_file: &dyn Fn(&Pa
         && let Some(bundle) = dir.parent().and_then(Path::parent)
     {
         // A macOS app bundle: LaunchServices starts (or brings forward) the app.
-        return Some((PathBuf::from("/usr/bin/open"), vec![OsString::from("-a"), bundle.as_os_str().to_os_string()]));
+        return Some(Launch::new("/usr/bin/open", vec![OsString::from("-a"), bundle.as_os_str().to_os_string()]));
     }
     let app = dir.join(if platform == Platform::Windows { format!("{exe}.exe") } else { exe.to_owned() });
     if !is_file(&app) {
         return None;
     }
-    Some(if platform == Platform::Windows { windows_launch(&app, install.system_root.as_deref()) } else { (app, Vec::new()) })
+    let (program, args) = if platform == Platform::Windows { windows_launch(&app, install.system_root.as_deref()) } else { (app, Vec::new()) };
+    Some(Launch::new(program, args))
 }
 
 /// How Windows starts the app at `app`: through Explorer, as a double-click would. The app is then
@@ -564,8 +815,151 @@ mod tests {
     ) -> Option<(PathBuf, Vec<OsString>)> {
         // An AppImage's mount is where its CLI runs from.
         let appdir = appimage.map(|_| OsString::from("/tmp/.mount"));
-        let install = Install { platform, flatpak, appimage: appimage.map(OsString::from), appdir, system_root: root.map(OsString::from) };
-        launch_command(Path::new(cli), "photocraft", &install, &|_| exists)
+        let flatpak_info = flatpak.then(|| USER_FLATPAK.to_owned());
+        let install = Install { platform, flatpak_info, appimage: appimage.map(OsString::from), appdir, system_root: root.map(OsString::from) };
+        launch_command(Path::new(cli), "photocraft", &install, &|_| exists).map(|l| (l.program, l.args))
+    }
+
+    /// The parts of `/.flatpak-info` that name the app and its install.
+    const USER_FLATPAK: &str = "[Application]\nname=ai.storyteller.photocraft\nruntime=runtime/org.freedesktop.Platform/x86_64/25.08\n\n\
+        [Instance]\ninstance-id=123\napp-path=/home/a/.local/share/flatpak/app/ai.storyteller.photocraft/x86_64/stable/0f/files\n\
+        branch=stable\narch=x86_64\n\n[Session Bus Policy]\nname=other\n";
+
+    /// The arguments of the start and of the question before it, for a CLI in `/app`.
+    fn flatpak(info: &str) -> Option<(String, String)> {
+        let install = Install { flatpak_info: Some(info.to_owned()), ..Install::default() };
+        let launch = launch_command(Path::new("/app/bin/photocraft-cli"), "photocraft", &install, &|_| true)?;
+        assert_eq!(launch.program, Path::new("flatpak-spawn"));
+        let words = |args: Vec<OsString>| args.join(OsStr::new(" ")).into_string().unwrap();
+        Some((words(launch.args), words(launch.host_check.unwrap().args)))
+    }
+
+    #[test]
+    fn a_flatpak_starts_through_the_host_from_its_own_installation() {
+        let (run, check) = flatpak(USER_FLATPAK).unwrap();
+        assert_eq!(run, "--host flatpak run --user --arch=x86_64 --branch=stable ai.storyteller.photocraft");
+        assert_eq!(check, "--host --watch-bus flatpak info --user --arch=x86_64 --show-location ai.storyteller.photocraft stable");
+        let system = USER_FLATPAK.replace("/home/a/.local/share/", "/var/lib/");
+        assert!(flatpak(&system).unwrap().0.starts_with("--host flatpak run --system "));
+        // Another installation, and a Flatpak that writes no architecture and branch.
+        let other =
+            "[Instance]\napp-path=/srv/apps/app/ai.storyteller.photocraft/x86_64/stable/0f/files\n[Application]\nname=ai.storyteller.photocraft\n";
+        let (run, check) = flatpak(other).unwrap();
+        assert_eq!(run, "--host flatpak run ai.storyteller.photocraft");
+        assert_eq!(check, "--host --watch-bus flatpak info --show-location ai.storyteller.photocraft");
+        // Without the installation's name, only the copy the CLI runs from starts, also after an update.
+        let check = flatpak_launch(other).unwrap().host_check.unwrap();
+        assert_eq!(check.same_install("a warning\n/srv/apps/app/ai.storyteller.photocraft/x86_64/stable/1a"), Ok(()));
+        assert!(check.same_install("/var/lib/flatpak/app/ai.storyteller.photocraft/x86_64/stable/0f").is_err());
+        assert!(check.same_install("").is_err());
+        // A CLI inside the client's Flatpak sandbox but outside `/app` starts nothing.
+        let client = plan("/opt/pc/photocraft-cli", Platform::Other, true, None, None, true);
+        assert_eq!(client, None);
+        let cli_only = plan("/app/bin/photocraft-cli", Platform::Other, true, None, None, false);
+        assert_eq!(cli_only, None);
+    }
+
+    #[test]
+    fn a_flatpak_with_names_flatpak_does_not_allow_starts_nothing() {
+        assert_eq!(flatpak(""), None);
+        assert_eq!(flatpak(&USER_FLATPAK.replace("[Application]", "[Runtime]")), None, "the name of another section");
+        assert_eq!(flatpak(&USER_FLATPAK.replace("app-path=", "other-path=")), None, "no path on the host");
+        assert_eq!(
+            flatpak(&USER_FLATPAK.replace("app-path=/home/a/.local/share/flatpak/app/ai.storyteller.photocraft/x86_64/stable/0f/files", "app-path=")),
+            None,
+            "empty app path"
+        );
+        for id in
+            ["", "photocraft", "ai.photocraft", "--command=sh", "ai..photocraft", "ai.storyteller.-x", "ai.storyteller.1x", "ai.storyteller.a b"]
+        {
+            assert_eq!(flatpak(&USER_FLATPAK.replace("ai.storyteller.photocraft\nruntime", &format!("{id}\nruntime"))), None, "{id}");
+        }
+        let long = format!("ai.storyteller.{}", "x".repeat(255));
+        assert!(!is_flatpak_id(&long) && is_flatpak_id(&long[..255]));
+        assert_eq!(flatpak(&USER_FLATPAK.replace("branch=stable", "branch=--user")), None);
+        assert_eq!(flatpak(&USER_FLATPAK.replace("arch=x86_64", "arch=x86/64")), None);
+        assert_eq!(flatpak(&USER_FLATPAK.replace("branch=stable", "branch=")), None);
+        assert_eq!(flatpak(&USER_FLATPAK.replace("arch=x86_64", "arch=")), None);
+    }
+
+    #[test]
+    fn a_host_that_refuses_gives_its_reason() {
+        let denied = host_refusal("Portal call failed: org.freedesktop.DBus.Error.ServiceUnknown: x", "exit status: 1");
+        assert!(denied.contains("--talk-name=org.freedesktop.Flatpak"), "{denied}");
+        assert!(host_refusal("error: app not installed", "exit status: 1").ends_with("error: app not installed"));
+        assert!(host_refusal("", "exit status: 1").ends_with("exit status: 1"));
+        assert!(host_refusal(&"é".repeat(9000), "").chars().count() < 600);
+
+        let missing = std::process::Command::new("craft-test-no-such-flatpak-spawn");
+        let error = ask_host(missing, HOST_CHECK_TIMEOUT).unwrap_err();
+        assert!(error.contains("no flatpak-spawn"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn start_checks_the_host_before_running_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("started");
+        let deployed = dir.path().join("deployed");
+        let mut launch = Launch {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), r#": > "$0"; exit 3"#.into(), marker.clone().into_os_string()],
+            host_check: Some(HostCheck { args: vec!["-c".into(), "exit 1".into()], deployed: None }),
+        };
+        // Generous: every script here ends by itself.
+        let wait = Duration::from_secs(300);
+        assert!(start(&launch, wait, wait).is_err());
+        assert!(!marker.exists());
+
+        let report_location = |path: PathBuf| vec!["-c".into(), r#"printf '%s\n' "$0""#.into(), path.into_os_string()];
+        launch.host_check = Some(HostCheck { args: report_location(dir.path().join("other").join("commit")), deployed: Some(deployed.clone()) });
+        assert!(start(&launch, wait, wait).is_err());
+        assert!(!marker.exists());
+
+        launch.host_check = Some(HostCheck { args: report_location(deployed.join("commit")), deployed: Some(deployed) });
+        assert!(start(&launch, wait, wait).is_err());
+        assert!(marker.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_host_answers_refuses_or_stays_silent() {
+        // Generous: only a host that stays silent waits this long.
+        let wait = Duration::from_secs(300);
+        assert_eq!(ask_host(sh("echo /srv/apps"), wait), Ok("/srv/apps".into()));
+        // An answer longer than a pipe holds is read to its end.
+        let long = ask_host(sh("head -c 300000 /dev/zero | tr '\\0' x"), wait).unwrap();
+        assert_eq!(long.len() as u64, MAX_ANSWER);
+        let error = ask_host(sh("echo not installed >&2; exit 1"), wait).unwrap_err();
+        assert!(error.ends_with("not installed"), "{error}");
+        // The shell reads until the test closes the pipe, which stays open: the question is ended.
+        let (input, held) = std::io::pipe().unwrap();
+        let mut waits = sh("read answer");
+        waits.stdin(input);
+        let error = ask_host(waits, Duration::ZERO).unwrap_err();
+        assert!(error.contains("didn't answer"), "{error}");
+        drop(held);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_start_through_the_host_that_fails_at_once_is_an_error() {
+        let wait = Duration::from_secs(300);
+        let error = started_on_host(&reap(sh("exit 3").spawn().unwrap()), wait).unwrap_err();
+        assert!(error.contains('3'), "{error}");
+        // A running app took over.
+        assert_eq!(started_on_host(&reap(sh("exit 0").spawn().unwrap()), wait), Ok(()));
+        // Still running: the sender is there and has sent nothing.
+        let (still, ended) = std::sync::mpsc::channel();
+        assert_eq!(started_on_host(&ended, Duration::ZERO), Ok(()));
+        drop(still);
+    }
+
+    #[cfg(unix)]
+    fn sh(script: &str) -> std::process::Command {
+        let mut c = std::process::Command::new("/bin/sh");
+        c.args(["-c", script]);
+        c
     }
 
     #[test]
@@ -585,8 +979,9 @@ mod tests {
 
     #[test]
     fn the_launch_command_fits_the_install() {
-        // Flatpak: the sandbox can't start the app.
-        assert_eq!(plan("/app/bin/photocraft-cli", Platform::Other, true, Some("/x.AppImage"), None, true), None);
+        // A Flatpak starts through the host, also with the variables of an AppImage client.
+        let (program, _) = plan("/app/bin/photocraft-cli", Platform::Other, true, Some("/x.AppImage"), None, true).unwrap();
+        assert_eq!(program, Path::new("flatpak-spawn"));
         // An AppImage starts its image, not the mount point the CLI runs from.
         assert_eq!(
             plan("/tmp/.mount/usr/bin/photocraft-cli", Platform::Other, false, Some("/home/a/P.AppImage"), None, false),
