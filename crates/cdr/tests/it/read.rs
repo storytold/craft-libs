@@ -3485,6 +3485,35 @@ fn json_styled_paragraph_text_has_its_frame() {
     }
 }
 
+/// Several columns and a vertical alignment, which the frame of version 16 and later paragraph text
+/// sets, are told, and the text is read. A frame of one column at the top, or one that says nothing,
+/// gives no warning (R118).
+#[test]
+fn json_styled_frames_tell_columns_and_vertical_alignment() {
+    let told = [Warning::UnsupportedObjects].as_slice();
+    let cases = [
+        ("", [].as_slice()),
+        ("\"columns\":\"1000,0\",\"equalWidthColumns\":\"1\",\"rtlColumns\":\"0\",\"v_justify\":\"0\"", &[]),
+        ("\"columns\":\"1000,50\"", &[]),
+        ("\"columns\":\"450,100,450,0\",\"equalWidthColumns\":\"1\"", told),
+        ("\"columns\":{}", told),
+        ("\"columns\":\"1000,0\",\"v_justify\":\"1\"", told),
+        ("\"v_justify\":\"x\"", told),
+    ];
+    let t = synth::Tx16Text::plain("one", false);
+    for version in TEXT16_VERSIONS {
+        let v = V(version);
+        for (frame, expect) in cases {
+            let object = synth::text_object16(v, 6, &[synth::frame_arg(v, 200.0, 100.0)], None, &t);
+            let object = synth::map_chunk(object, b"txsm", |_| synth::txsm16_framed(v, &t, frame));
+            let d = read(&text_drawing(version, vec![object]), Limits::default()).unwrap_or_else(|e| panic!("{version} {frame}: {e}"));
+            assert_eq!(d.warnings, expect, "{version} {frame}");
+            let [text] = texts(&d)[..] else { panic!("{version} {frame}: {:?}", d.pages[0].layers[0].objects) };
+            assert_eq!((text.paragraphs[0].runs[0].text.as_str(), d.left_out.text), ("one", 0), "{version} {frame}");
+        }
+    }
+}
+
 type ScriptRun = (String, String, f64, u16);
 
 /// The runs of a paragraph of one style entry whose letters are Latin at 24 points, East Asian at 36
