@@ -12,6 +12,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   keeps the Latin font when the other font is of another character set.
 - New `synth::stlt_scripts` writes a test drawing's style table with a font for each script.
 
+### craft-cdr: text in several columns of versions 7 to 15
+
+- Paragraph text of versions 7 to 15 in several columns opens as one column from the top of its frame, with
+  `Warning::UnsupportedObjects`. It was left out with `Warning::Damaged`.
+- New `synth::txsm_columns` writes a test drawing's text with the columns of its frame.
+
 ### craft-image-codecs: a PNG is written when no worker thread can start
 
 - `encode` and `encode_to` to PNG, `encode_rgba8` and `PngRows` compress a large image on the calling thread, and on the

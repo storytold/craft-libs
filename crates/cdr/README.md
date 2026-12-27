@@ -60,7 +60,8 @@ past what a number holds. The same warning comes with an `on_path` whose place i
 centered, aligned right or justified, and for fields that hold values no sample file shows.
 
 The scale of a paragraph text's transform sizes its frame without stretching the letters. A scale
-that flattens a side stays in the matrix.
+that flattens a side stays in the matrix. Paragraph text of versions 7 to 15 in several columns reads
+as one column from the top of its frame, with the unsupported-objects warning.
 
 In text of version 16 and later, spacing between characters and words, indents, bullets, drop caps,
 hyphenation, tab characters, dashed text outlines, underlines, shifted or turned characters and colors

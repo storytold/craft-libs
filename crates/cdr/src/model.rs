@@ -739,7 +739,8 @@ pub enum Warning {
     /// hyphenation, tab characters, dashed text outlines and text colors with a palette or tint are
     /// not read either, and East Asian letters in a style that gives them a size of their own, in
     /// another language than theirs, read in the size of the Latin ones (R110). The case (all capitals, small capitals) and paragraph spacing in versions
-    /// 7 to 15 are not read, and give no warning.
+    /// 7 to 15 are not read, and give no warning. Paragraph text of those versions in several
+    /// columns reads as one column (R81).
     /// [`Drawing::left_out`] counts the objects left out by kind, including text from version 16
     /// on in more than one frame or with a nonzero value after its paragraphs.
     UnsupportedObjects,
