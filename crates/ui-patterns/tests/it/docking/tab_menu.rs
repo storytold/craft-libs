@@ -275,25 +275,36 @@ impl DockPanels<usize> for Holding {
 }
 
 /// The open menu of a tab behind shows the host's hold on its panel as it is now, though no input reaches the menu or
-/// its group: the views over them key on that panel's version too. In a dock column and in a row under the canvas.
+/// its group: the views over them key on that panel's version too. In a dock column, in a row under the canvas and in the
+/// flyout of an iconic column.
 #[trial]
 fn the_menu_of_a_tab_behind_follows_the_hold_on_its_panel() {
     let column = || Node::dock(DockEdge::Start, vec![Column::new(vec![Group::new(vec![0, 1], 0)])]);
     let docked = Node::split(Axis::X, SplitSize::FixedFirst(EXPANDED_COLUMN), column(), Node::tabs(vec![CANVAS], 0));
     let under = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![CANVAS], 0), Node::tabs(vec![0, 1], 0));
-    for root in [docked, under] {
+    let mut iconic = Column::new(vec![Group::new(vec![0, 1], 0)]);
+    iconic.iconic = true;
+    let collapsed = Node::dock(DockEdge::Start, vec![iconic]);
+    let collapsed = Node::split(Axis::X, SplitSize::FixedFirst(ICONIC_COLUMN), collapsed, Node::tabs(vec![CANVAS], 0));
+    for (root, in_flyout) in [(docked, false), (under, false), (collapsed, true)] {
         let held = Rc::new(Cell::new(false));
         let shown = Rc::clone(&held);
         let specs = Tracked::new(Specs::default());
         let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+        let mut flyout = None;
         let mut fixture = Fixture::new(move |ui| {
             let mut current = workspace.borrow().clone();
             let mut panels = Holding { held: Rc::clone(&shown) };
-            DockArea::new("Dock", Bind::bound(&mut current), &specs, &mut panels, option_on()).show(ui);
+            DockArea::new("Dock", Bind::bound(&mut current), &specs, &mut panels, option_on()).flyout(Bind::bound(&mut flyout)).show(ui);
             *workspace.borrow_mut() = current;
         });
         fixture.room(Vec2::new(1200.0, 600.0)).settle();
-        let tab = fixture.by_label("Panel 1").expect("the group's second tab");
+        if in_flyout {
+            let icon = fixture.by_label("Panel 0").expect("the collapsed column's icon");
+            fixture.click(&icon).idle(3);
+        }
+        let tabs = fixture.by_role(Role::TAB);
+        let tab = tabs.into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some("Panel 1")).expect("the group's second tab");
         right_click(&mut fixture, tab.center());
         // Away from the menu and its group, over the canvas.
         fixture.frame(vec![pointer::moved(Pos2::new(1100.0, 100.0))]);
@@ -484,6 +495,46 @@ fn without_the_option_an_icon_menu_has_no_host_tab_rows() {
     assert!(fixture.by_label(HOST_ROW).is_none(), "and holds no host tab rows");
 }
 
+/// A right click on the tab behind the shown one in an iconic column's flyout opens that tab's menu, without Collapse to
+/// Icons, and the flyout keeps the panel it shows. Its Close row closes the clicked panel only, and a left click still
+/// switches the flyout (storytold/photocraft#27825).
+#[trial]
+fn a_right_click_on_a_flyout_s_tab_behind_keeps_the_shown_panel() {
+    let mut column = Column::new(vec![Group::new(vec![0, 1, 3], 0)]);
+    column.iconic = true;
+    let dock = Node::dock(DockEdge::Start, vec![column]);
+    let root = Node::split(Axis::X, SplitSize::FixedFirst(ICONIC_COLUMN), dock, Node::tabs(vec![2], 0));
+    let (mut fixture, workspace, flyout, _events) = bed_over(option_on(), Specs::default(), Layout::new(Some(root), Vec::new()), false);
+    let icon = fixture.by_label("Panel 0").expect("the collapsed column's icon");
+    fixture.click(&icon).idle(3);
+    let tab = |fixture: &Fixture, name: &str| {
+        let tabs = fixture.by_role(Role::TAB);
+        tabs.into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some(name)).expect("the flyout shows the group's tabs")
+    };
+    let before = workspace.borrow().layout().clone();
+    // The flyout's shown tab has no tab menu, so the empty room right of the last tab opens none.
+    let last = tab(&fixture, "Panel 3").rect;
+    right_click(&mut fixture, Pos2::new(last.right() + 8.0, last.center().y));
+    assert!(fixture.by_label("Close").is_none(), "the flyout's empty tab row has no menu");
+    let behind = tab(&fixture, "Panel 1").center();
+    right_click(&mut fixture, behind);
+    let names = ["Close", "Close Tab Group", "Auto-Collapse Iconic Panels", HOST_ROW];
+    assert_top_to_bottom(&menu_order(&fixture, &names), &names);
+    for gone in ["Minimize", "Collapse to Icons", "Expand Panels", "Float"] {
+        assert!(fixture.by_label(gone).is_none(), "{gone} is not in the menu");
+    }
+    assert_eq!(*flyout.borrow(), Some(0), "the flyout stays on the panel it showed");
+    assert_eq!(workspace.borrow().layout(), &before, "and the right click changes no layout");
+    let close = fixture.by_label("Close").expect("the tab menu's Close row");
+    fixture.click(&close).idle(3);
+    assert_eq!(*flyout.borrow(), Some(0), "the shown panel stays open");
+    let panels: Vec<usize> = workspace.borrow().layout().panels().into_iter().copied().collect();
+    assert!(!panels.contains(&1) && panels.contains(&0) && panels.contains(&3), "Close closes the clicked panel only: {panels:?}");
+    let other = tab(&fixture, "Panel 3");
+    fixture.click(&other).idle(3);
+    assert_eq!(*flyout.borrow(), Some(3), "a left click still switches the flyout");
+}
+
 /// A floating window's tab and icon open the menus a docked column's do, and the rows act on that window
 /// (storytold/photocraft#27828).
 #[trial]
@@ -516,7 +567,23 @@ fn a_floating_window_s_tab_and_icon_open_the_docked_menus() {
     assert_top_to_bottom(&menu_order(&fixture, &names), &names);
 }
 
-/// The gate that gives a tab menu only to the tabs of a column leaves two places alone: the tab of a group shown in
+/// A right click on a tab behind the shown one in a floating window opens that tab's menu, without Minimize, and the
+/// window keeps the panel it shows.
+#[trial]
+fn a_right_click_on_a_floating_window_s_tab_behind_keeps_the_shown_panel() {
+    let window = Floating::single(1, vec![3, 1], 0, Rect::from_min_size(Pos2::new(300.0, 120.0), Vec2::new(320.0, 220.0)));
+    let layout = Layout::new(Some(Node::tabs(vec![2], 0)), vec![window]);
+    let (mut fixture, workspace, _flyout, _events) = bed_over(option_on(), Specs::default(), layout, false);
+    let tabs = fixture.by_role(Role::TAB);
+    let behind = tabs.into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some("Panel 1")).expect("the window's second tab").center();
+    right_click(&mut fixture, behind);
+    assert_eq!(workspace.borrow().layout().floating[0].column.groups[0].active, 0, "the window keeps the panel it shows");
+    let names = ["Close", "Close Tab Group", "Collapse to Icons", "Auto-Collapse Iconic Panels", HOST_ROW];
+    assert_top_to_bottom(&menu_order(&fixture, &names), &names);
+    assert!(fixture.by_label("Minimize").is_none(), "the menu of a tab behind has no Minimize row");
+}
+
+/// The gate that gives a tab menu only to the tabs of a column leaves two places alone: the shown tab of a group in
 /// an iconic column's flyout and the tab of an accordion section still open the group menu, with Float there and no
 /// host `tab_rows` row.
 #[trial]
@@ -529,10 +596,10 @@ fn a_flyout_tab_and_an_accordion_section_keep_the_group_menu() {
     let tab = fixture
         .by_role(Role::TAB)
         .into_iter()
-        .find(|tab| fixture.tree().name_of(tab.node) == Some("Panel 1"))
-        .expect("the flyout shows the group's second tab");
+        .find(|tab| fixture.tree().name_of(tab.node) == Some("Panel 0"))
+        .expect("the flyout shows the group's shown tab");
     right_click(&mut fixture, tab.center());
-    assert!(fixture.by_label("Float").is_some(), "the flyout's tab keeps today's group menu");
+    assert!(fixture.by_label("Float").is_some(), "the flyout's shown tab keeps today's group menu");
     assert!(fixture.by_label(HOST_ROW).is_none(), "and no tab menu of its own");
     drop(fixture);
     // An accordion section: a `Stack` node of the docked tree, not a group of a dock column.
