@@ -13,6 +13,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   before closed ones, so loop order changes where an outline is open. A chain that reaches a vertex where an open
   outline ends stops there, so a closed loop sharing that vertex stays a separate loop. Closed outlines are unchanged.
 
+### craft-font-catalog: `app::start` hears font store changes from the system
+
+- `app::start` waits for notices of changes in the font store's folders, as `Catalog::watch` does. Where the system
+  sends notices, it no longer compares the folders' times every second. A family that the launcher installs or removes
+  shows about as fast as before.
+- `AppFonts::store_poll` is how often it compares the times when no notices come: while a folder can't be watched, on
+  systems with kqueue and without the `system` feature. Otherwise it compares them without a notice every 30 seconds, or
+  every `store_poll` when that is longer. On macOS it checks every `store_poll` for a font store that was missing.
+- A font installed in the store while an activation's rescan runs is read when that rescan ends.
+- `Catalog::watch` and `app::start` also notice a folder that is made on the way to a missing font folder while its
+  watch is being set up. Before, a font installed there could take 30 seconds or longer to show.
+
 ### craft-cdr: opt-in reading of blend chains
 
 - `read` is unchanged. It returns the end objects in their usual lists and counts each blend
@@ -3688,8 +3700,10 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   field, `TextStylesPanel::renamable_panel_rows` adds it to the panel menu, and the new name comes back as
   `TextStylesPanelOutput::renamed`. It is off by default.
 - `TextStylesPanel::four_button_footer` gives a styles panel a footer of Clear Override, Redefine, New and Delete. Clear
-  Override has a circular arrow and New a square plus, and in a Character Styles panel the last three name the character
-  style. Style Options and Duplicate stay in the panel menu and the row menu. It is off by default.
+  Override has a circular arrow and New a square plus, and the last three name the panel's kind of style, character or
+  paragraph. Style Options and Duplicate stay in the panel menu and the row menu. It is off by default.
+- `TextStylesPanel::no_document` disables every command of a styles panel, for an app with no document open. Rows it
+  still lists report no action, and the footer takes none of them.
 - `TextStylesPanel::layer_clicks` makes Shift-click on a row apply the style and keep the overrides, as a click does
   (with `highlighting` it still selects a range), and Alt-click do nothing, for a type target that is a whole layer.
   `alt_click_tip(false)` leaves Alt-click out of the rows' descriptions. Both keep the panel as it was unless an app
