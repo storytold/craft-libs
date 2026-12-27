@@ -1579,7 +1579,7 @@ impl<'a> ClipLane<'a> {
                 .pointer_only("the active body drag belongs to the original lane until release");
         }
         let cuts = (trims && !self.locked && !self.edges_inside).then(|| CutOwners::new(&self.clips));
-        let whole = if trims && !self.locked { geometry.moving_whole() } else { Vec::new() };
+        let whole = geometry.moving_whole();
         for clip in &self.clips {
             let Some(body) = geometry.body(clip) else { continue };
             let part = cx.part(CLIP.at(clip.id.0), body).sense(sense).priority(CLIP_PRIORITY).nudges().inactive(!clip.enabled);
@@ -1598,11 +1598,9 @@ impl<'a> ClipLane<'a> {
             if let Some(arrow) = geometry.menu_arrow(clip, cx.clip) {
                 cx.part(CLIP_MENU.at(clip.id.0), arrow).sense(Sense::CLICK | Sense::TAKE_FOCUS).priority(HANDLE_PRIORITY).focusable();
             }
-            if !trims || self.locked {
-                continue;
-            }
-            // A press already on its edge goes on without the part, so a trim that makes its clip short is not lost.
-            if geometry.moves_whole(clip) {
+            // A press already on the edge of a clip that moves whole goes on without the part, so a trim that makes its
+            // clip short is not lost.
+            if !trims || self.locked || geometry.moves_whole(clip) {
                 continue;
             }
             let Some(zone) = edge_zone(body.width(), &look.zones) else { continue };
@@ -3133,6 +3131,9 @@ impl Lane<'_> {
 
     /// Where the clips that [move whole](Self::moves_whole) lie, left to right.
     fn moving_whole(&self) -> Vec<Rect> {
+        if !self.move_short_clips {
+            return Vec::new();
+        }
         let mut whole: Vec<Rect> = self.clips.iter().filter(|clip| self.moves_whole(clip)).map(|clip| self.whole(clip)).collect();
         whole.sort_by(|a, b| a.left().total_cmp(&b.left()));
         whole
