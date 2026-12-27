@@ -30,6 +30,7 @@ use crate::object::Dict;
 use crate::object::Name;
 use crate::object::dict::keys::*;
 use crate::object::stream::{DecodeFailure, FilterResult, ImageDecodeParams};
+use alloc::vec::Vec;
 use core::ops::Deref;
 
 /// A data filter.
@@ -58,6 +59,31 @@ pub enum Filter {
 }
 
 impl Filter {
+    /// Craft patch (inspect): completion-aware decoding for page/form operators, not for image
+    /// samples.
+    pub(crate) fn apply_content(
+        &self,
+        data: &[u8],
+        params: &Dict<'_>,
+        limit: usize,
+        control: Option<&crate::cancel::Control>,
+    ) -> Result<(Vec<u8>, bool), DecodeFailure> {
+        let result = match self {
+            Self::AsciiHexDecode => ascii_hex::decode_into_controlled::<Vec<u8>>(data, control)
+                .map(|data_out| {
+                    let complete = data_out.len() < limit && data.contains(&b'>');
+                    (data_out, complete)
+                }),
+            Self::Ascii85Decode => ascii_85::decode_with_completion(data, limit, control),
+            Self::RunLengthDecode => run_length::decode_with_completion(data, limit, control),
+            Self::LzwDecode => lzw_flate::lzw::decode_with_completion(data, params, limit, control),
+            Self::FlateDecode => lzw_flate::flate::decode_with_completion(data, params, limit, control),
+            _ => None,
+        };
+        crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
+        result.ok_or(DecodeFailure::StreamDecode)
+    }
+
     fn debug_name(&self) -> &'static str {
         match self {
             Self::AsciiHexDecode => "ascii_hex",
