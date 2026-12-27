@@ -907,6 +907,19 @@ fn preflight_keeps_source_depth_and_parses_the_checked_tree() {
     assert!(matches!(preflight(&svg(&groups(30)), &shallow()), Err(Error::TooDeep(24))));
 }
 
+#[test]
+fn preflight_reports_elements_and_parsed_attributes() {
+    let text = svg("<!-- skipped --><g class='f&#105;xed' xml:space='preserve'><rect/><circle/></g><path/>");
+    let checked = preflight(&text, &Limits::default()).unwrap();
+    let elements: Vec<_> = checked.elements().collect();
+    assert_eq!(elements.iter().map(|element| element.tag_name().name()).collect::<Vec<_>>(), ["svg", "g", "rect", "circle", "path"]);
+    assert_eq!(elements[0].attribute("width"), Some("10"));
+    assert_eq!(elements[1].attribute("class"), Some("fixed"));
+    let space = elements[1].attributes().find(|attribute| attribute.name() == "space").unwrap();
+    assert!(space.namespace().is_some());
+    assert_eq!(&text[space.range_qname()], "xml:space");
+}
+
 /// The stroke width of every path of `svg` in document order, its strokes scaled by `factor`.
 fn scaled_widths(svg: &str, factor: f32) -> Vec<f32> {
     fn collect(group: &usvg::Group, out: &mut Vec<f32>) {

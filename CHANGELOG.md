@@ -15,6 +15,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A color bitmap fill whose record holds its tile directly is read as tiles. It was reported as damage, and the shape had
   no fill. A bitmap of 8-bit grays stored as a mask is read too.
 
+### craft-image-codecs: a small JPEG 2000 file can no longer take memory past `max_alloc`
+
+- The memory for the tiles, precincts, code blocks, layers and step sizes that a JPEG 2000 header asks for counts
+  against `Limits::max_alloc`, and `decode` returns `CodecError::LimitExceeded` when it does not fit. A file of about a
+  hundred bytes could make the decoder allocate gigabytes.
+- A file with more than 255 components returns `CodecError::Unsupported`. One with a palette used to panic.
+- A file with a tile or precinct that ends past the 32-bit reference grid returns `CodecError::Malformed`.
+- `decode_as_with(Format::Jp2, ..)` checks for several codestreams or header boxes in a file with a damaged signature
+  box too.
+
+### craft-font-catalog: `app::start` hears font store changes from the system
+
+- `app::start` waits for notices of changes in the font store's folders, as `Catalog::watch` does. Where the system
+  sends notices, it no longer compares the folders' times every second. A family that the launcher installs or removes
+  shows about as fast as before.
+- `AppFonts::store_poll` is how often it compares the times when no notices come: while a folder can't be watched, on
+  systems with kqueue and without the `system` feature. Otherwise it compares them without a notice every 30 seconds, or
+  every `store_poll` when that is longer. On macOS it checks every `store_poll` for a font store that was missing.
+- A font installed in the store while an activation's rescan runs is read when that rescan ends.
+- `Catalog::watch` and `app::start` also notice a folder that is made on the way to a missing font folder while its
+  watch is being set up. Before, a font installed there could take 30 seconds or longer to show.
+
 ### craft-cdr: opt-in reading of blend chains
 
 - `read` is unchanged. It returns the end objects in their usual lists and counts each blend
@@ -109,6 +131,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   whichever group has the focus.
 - New `PanelMenu::follows_rows`: a separator at the start of a menu's rows shows where the caller's own rows stand
   above them, as between the bar's rows and the host's.
+
+### craft-ui-panels: a right click on an icon group's grip opens the column menu
+
+- In a docked column collapsed to icons, a right click on the grip above a group opens the menu of the column's bar. A
+  row picked there acts on the whole column and comes back in `IconicColumnOutput` as from the bar.
 
 ### craft-behavior, craft-draw: a Crop ratio field takes a number with a length unit
 
@@ -802,6 +829,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - Code that formats a time calls `strftime` in place of `format`. A year is an `i16`, and a month, a day, an hour, a
   minute and a second are `i8`. The weekdays are `Weekday::Monday` to `Weekday::Sunday`.
 - Every text is read as before and written the same. A jiff date ends at 9999-12-31, the last day iCalendar can write.
+
+### craft-pdf: an image cut at a decode limit is reported
+
+- An image or mask that lacks samples because a filter stopped at one of the `DecodeLimits` is reported as
+  `InterpreterWarning::ContentTruncated` each time it is drawn, so `Diagnostics::content_truncated` is set. It gave no
+  warning. What was decoded is still drawn.
+- An image that cannot be decoded because a limit cut its data is reported as `ContentTruncated` instead of
+  `ImageDecodeFailure`.
 
 ### craft-pdf: the text of a PDF date is worked out with jiff instead of chrono
 
@@ -3677,8 +3712,10 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   field, `TextStylesPanel::renamable_panel_rows` adds it to the panel menu, and the new name comes back as
   `TextStylesPanelOutput::renamed`. It is off by default.
 - `TextStylesPanel::four_button_footer` gives a styles panel a footer of Clear Override, Redefine, New and Delete. Clear
-  Override has a circular arrow and New a square plus, and in a Character Styles panel the last three name the character
-  style. Style Options and Duplicate stay in the panel menu and the row menu. It is off by default.
+  Override has a circular arrow and New a square plus, and the last three name the panel's kind of style, character or
+  paragraph. Style Options and Duplicate stay in the panel menu and the row menu. It is off by default.
+- `TextStylesPanel::no_document` disables every command of a styles panel, for an app with no document open. Rows it
+  still lists report no action, and the footer takes none of them.
 - `TextStylesPanel::layer_clicks` makes Shift-click on a row apply the style and keep the overrides, as a click does
   (with `highlighting` it still selects a range), and Alt-click do nothing, for a type target that is a whole layer.
   `alt_click_tip(false)` leaves Alt-click out of the rows' descriptions. Both keep the panel as it was unless an app
@@ -4885,6 +4922,22 @@ Breaking (migrate as shown):
 - `TextField::enter_ends_edit` gives a text field the same Enter; number fields have it as `NumberEnter::EndsEdit`.
 - Under both, an Enter on typed text the field refuses stays in the field too. It used to go on to the dialog's OK, which
   could close the dialog with the value from before the edit.
+
+### craft-color-ui: the color picker dialog keeps its size
+
+- `ColorPickerDialog` has no resize grips, so a drag in the padding beside its title moves it again. The grips every
+  `Dialog::new` got took that strip.
+- A `Dialog::new` that is `resizable(false)` no longer restores a size saved while it had grips, so the picker opens at
+  its content's size; the saved position is still restored.
+
+### craft-text: the checked style options cover the rows of a paragraph style
+
+- `TextStyleOptions::checked_entries()` reports a clamped number in the three indents and the two spaces too, and
+  `TextStyleOptionsOutput::invalid_indent` text that is no number in an indent. Over a paragraph style, Up and Down add
+  0.05 pt to a start indent in points as it is (0.5 pt with Shift), and the size keeps its usual steps and is silent
+  about text that is no number.
+- `NumberField::arrow_step(step)`: Up and Down add `step` to the value as it is, ten times that with Shift; every other
+  way to step keeps the field's own step, a Shift arrow that `shift_fine_arrows` makes fine among them.
 
 ### craft-text: the style options can check typed values as a character style's options do
 
