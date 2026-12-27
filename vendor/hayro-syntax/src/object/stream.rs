@@ -308,7 +308,9 @@ impl<'a> Stream<'a> {
         crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
         let filters_and_params = self.filters_and_params();
         crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
-        let count = filters_and_params.filters.len();
+        // Craft patch: the filters up to the last one that changes the data. `/Crypt` is skipped below,
+        // so one at the end of the chain does not take the image limits from the filter before it.
+        let count = filters_and_params.filters.iter().rposition(|f| !matches!(f, Filter::Crypt)).map_or(0, |i| i + 1);
         // Craft patch: only an image of known size is read past the document's own image limits.
         let limits = if image_params.width > 0 && image_params.height > 0 { self.image_limits() } else { self.decode_limits() };
 
@@ -325,8 +327,8 @@ impl<'a> Stream<'a> {
             if matches!(filter, Filter::Crypt) {
                 continue;
             }
-            // PdfCraft patch: see `filter::decode_limit`.
-            let limit = crate::filter::decode_limit(image_params, i + 1 == count, limits).min(max);
+            // PdfCraft patch: see `Filter::output_limit`.
+            let limit = filter.output_limit(image_params, i + 1 == count, limits).min(max);
             // PdfCraft patch: the last filter of an image produces its rows.
             let rows = (i + 1 == count && image_params.height > 0)
                 .then(|| usize::try_from(image_params.height).ok())
@@ -435,7 +437,8 @@ pub enum ImageColorSpace {
 
 /// Additional data that is extracted from some image streams.
 pub struct ImageData {
-    /// An optional alpha channel of the image.
+    /// An optional alpha channel of the image, with one 8-bit sample for each pixel whatever
+    /// `bits_per_component` is.
     pub alpha: Option<Vec<u8>>,
     /// The color space of the image.
     pub color_space: Option<ImageColorSpace>,

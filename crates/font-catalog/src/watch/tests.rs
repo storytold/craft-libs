@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use super::*;
-use crate::tests::{font, linux_env, spec, temp, write};
+use crate::tests::{RemoveOnDrop, font, linux_env, spec, temp, write};
 use crate::{FontEnv, Lister, Os};
 
 /// Longer than any test runs, so a look comes from a notice.
@@ -171,11 +171,222 @@ fn a_watch_started_before_the_first_scan_follows_its_fonts() {
     wait_until(&changes, "the font service's notice", || cat.family("Turned On").is_some());
 }
 
-/// A worker without a thread, whose folders report nothing to its inbox.
-fn worker<F: Fn(&Catalog)>(catalog: &Arc<Catalog>, alive: Weak<()>, timing: Timing, on_change: F) -> Worker<F> {
+/// A worker of [`start`] without a thread, whose folders report nothing to its inbox.
+fn worker<F: Fn(&Catalog)>(catalog: &Arc<Catalog>, alive: Weak<()>, timing: Timing, on_change: F) -> Worker<impl Fn(&Catalog) + use<F>> {
+    let reload = rescan_then(alive.clone(), on_change);
+    scoped_worker(Scope::Fonts, catalog, alive, timing, reload)
+}
+
+fn scoped_worker<F: Fn(&Catalog)>(scope: Scope, catalog: &Arc<Catalog>, alive: Weak<()>, timing: Timing, reload: F) -> Worker<F> {
     let (nowhere, _) = mpsc::channel();
     let now = Instant::now();
-    Worker { catalog: Arc::downgrade(catalog), alive, folders: Folders::new(nowhere), timing, looked: now, asked: now, probed: now, on_change }
+    let folders = Folders::new(nowhere, scope);
+    Worker { scope, catalog: Arc::downgrade(catalog), alive, folders, timing, looked: now, asked: now, probed: now, reload }
+}
+
+/// The font store of [`linux_env`] under `root`.
+fn store_in(root: &Path) -> PathBuf {
+    crate::font_store_dir(&linux_env(root)).unwrap()
+}
+
+/// What an app starts for its font store, and what it calls at each change.
+fn store_refresh(catalog: &Arc<Catalog>) -> (Arc<crate::app::Refresh>, Receiver<()>) {
+    let (tx, changes) = mpsc::channel();
+    let on_change: crate::app::OnChange = Arc::new(move |_| {
+        let _ = tx.send(());
+    });
+    (Arc::new(crate::app::Refresh::new(Arc::clone(catalog), Duration::MAX, Some(on_change))), changes)
+}
+
+#[test]
+fn a_store_watch_reloads_for_the_store_alone() {
+    let root = temp("store-scope");
+    let _remove = RemoveOnDrop(root.clone());
+    let service = Service::default();
+    let cat = catalog(&root, &service);
+    cat.rescan();
+    let calls = Cell::new(0);
+    let alive = Arc::new(());
+    let mut worker = scoped_worker(Scope::Store, &cat, Arc::downgrade(&alive), TIMING, |cat: &Catalog| {
+        calls.set(calls.get() + 1);
+        cat.rescan();
+    });
+    let everything = Look { folders: true, service: true };
+
+    let beside = root.join("usr/share/fonts/Beside.ttf");
+    write(&beside, font(&spec("Beside", "Regular", 400)));
+    service.names(&[&beside]);
+    assert!(cat.installed_fonts_changed() && cat.font_services_changed());
+    worker.look(&cat, everything);
+    assert_eq!(calls.get(), 0, "the store is as it was");
+
+    write(&store_in(&root).join("ofl/new/New.ttf"), font(&spec("New", "Regular", 400)));
+    worker.look(&cat, everything);
+    assert_eq!(calls.get(), 1);
+    assert_eq!(cat.family("New").as_deref(), Some("New"));
+    worker.look(&cat, everything);
+    assert_eq!(calls.get(), 1, "the store is as the last scan found it");
+}
+
+/// Returns once a change gets another modification time than `folder` has: file systems keep times in steps.
+#[cfg(feature = "system")]
+fn until_time_moves_from(folder: &Path, probe: &Path) {
+    let modified = |path: &Path| std::fs::metadata(path).unwrap().modified().unwrap();
+    let was = modified(folder);
+    loop {
+        write(probe, b"probe");
+        if modified(probe) != was {
+            return;
+        }
+        std::thread::yield_now();
+    }
+}
+
+#[cfg(feature = "system")]
+#[test]
+fn an_app_hears_installs_and_removals_in_its_font_store() {
+    let root = temp("store-notices");
+    let _remove = RemoveOnDrop(root.clone());
+    let store = store_in(&root);
+    write(&store.join("ofl/kept/Kept.ttf"), font(&spec("Kept", "Regular", 400)));
+    let cat = catalog(&root, &Service::default());
+    cat.rescan();
+    let (refresh, changes) = store_refresh(&cat);
+    refresh.watch_store(HOUR);
+    for _ in 0..2 {
+        until_time_moves_from(&store.join("ofl"), &root.join("probe"));
+        write(&store.join("ofl/new/New.ttf"), font(&spec("New", "Regular", 400)));
+        wait_until(&changes, "an install", || cat.family("New").is_some());
+        std::fs::remove_dir_all(store.join("ofl/new")).unwrap();
+        wait_until(&changes, "a removal", || cat.family("New").is_none());
+    }
+}
+
+/// The launcher makes the store with the first font it installs. On macOS the watch checks for it instead.
+#[cfg(all(feature = "system", not(target_os = "macos")))]
+#[test]
+fn a_store_watch_hears_its_font_store_being_made() {
+    let root = temp("store-made");
+    let _remove = RemoveOnDrop(root.clone());
+    let store = store_in(&root);
+    std::fs::create_dir_all(root.join("home")).unwrap();
+    let cat = catalog(&root, &Service::default());
+    cat.rescan();
+    let minute = Duration::from_secs(60);
+    let timing = Timing { interval: minute, backstop: minute, ..TIMING };
+    let alive = Arc::new(());
+    let mut worker = scoped_worker(Scope::Store, &cat, Arc::downgrade(&alive), timing, |cat: &Catalog| {
+        cat.rescan();
+    });
+    let (tx, inbox) = mpsc::channel();
+    worker.folders = Folders::new(tx, Scope::Store);
+    // The folder above the missing store is watched once this returns.
+    worker.look(&cat, Look { folders: true, service: false });
+    write(&store.join("ofl/new/New.ttf"), font(&spec("New", "Regular", 400)));
+    wait_for_store_notice(&cat, &mut worker, &inbox);
+}
+
+#[cfg(all(feature = "system", not(target_os = "macos"), not(target_arch = "wasm32")))]
+#[test]
+fn a_store_watch_follows_a_parent_made_before_the_first_watch() {
+    let root = temp("store-parent-made");
+    let _remove = RemoveOnDrop(root.clone());
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let cat = catalog(&root, &Service::default());
+    cat.rescan();
+    let minute = Duration::from_secs(60);
+    let timing = Timing { interval: minute, backstop: minute, ..TIMING };
+    let alive = Arc::new(());
+    let mut worker = scoped_worker(Scope::Store, &cat, Arc::downgrade(&alive), timing, |cat: &Catalog| {
+        cat.rescan();
+    });
+    let (tx, inbox) = mpsc::channel();
+    worker.folders = Folders::new(tx, Scope::Store);
+    let local = home.join(".local");
+    let parent = local.clone();
+    worker.folders.before_watch = Some(Box::new(move || std::fs::create_dir(parent).unwrap()));
+    worker.look(&cat, Look { folders: true, service: false });
+    let unrelated = std::fs::canonicalize(local).unwrap().join("unrelated");
+    assert!(!worker.folders.hear(&[unrelated]), "The watch did not follow the new parent folder.");
+    write(&store_in(&root).join("ofl/new/New.ttf"), font(&spec("New", "Regular", 400)));
+    wait_for_store_notice(&cat, &mut worker, &inbox);
+}
+
+#[cfg(all(feature = "system", not(target_os = "macos")))]
+fn wait_for_store_notice(cat: &Catalog, worker: &mut Worker<impl Fn(&Catalog)>, inbox: &Receiver<Notice>) {
+    let looked = worker.looked;
+    while cat.family("New").is_none() {
+        let look = worker.wait(inbox).unwrap();
+        assert_eq!(worker.looked, looked, "The font store did not send a notice before the poll.");
+        worker.look(cat, look);
+    }
+}
+
+/// The rescan that runs can have listed the store before the install, whose notice comes only once.
+#[test]
+fn an_install_during_an_activations_rescan_is_read_after_it() {
+    let root = temp("store-while-running");
+    let _remove = RemoveOnDrop(root.clone());
+    let cat = catalog(&root, &Service::default());
+    cat.rescan();
+    let (reached, callbacks) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(Some(held));
+    // Called while the rescan still counts as running. Only the first call waits.
+    let on_change: crate::app::OnChange = Arc::new(move |_| {
+        let first = held.lock().unwrap().take();
+        reached.send(()).unwrap();
+        if let Some(held) = first {
+            let _ = held.recv();
+        }
+    });
+    let refresh = Arc::new(crate::app::Refresh::new(Arc::clone(&cat), Duration::MAX, Some(on_change)));
+    // Folders that were missing, so the change doesn't depend on how fine the file system's times are.
+    write(&root.join("usr/share/fonts/Beside.ttf"), font(&spec("Beside", "Regular", 400)));
+    assert!(refresh.activated_at(Instant::now()));
+    let timeout = Duration::from_secs(60);
+    callbacks.recv_timeout(timeout).expect("The activation rescan callback did not run.");
+
+    write(&store_in(&root).join("ofl/new/New.ttf"), font(&spec("New", "Regular", 400)));
+    let (waits, waiting) = mpsc::channel();
+    refresh.tell_store_wait(waits);
+    refresh.watch_store(HOUR);
+    waiting.recv_timeout(timeout).expect("The store watch did not wait for the activation rescan.");
+    assert_eq!(cat.family("New"), None);
+    release.send(()).unwrap();
+    callbacks.recv_timeout(timeout).expect("The store rescan callback did not run.");
+    assert_eq!(cat.family("New").as_deref(), Some("New"));
+}
+
+#[test]
+fn a_store_watch_ends_with_what_started_it() {
+    let root = temp("store-dropped");
+    let _remove = RemoveOnDrop(root.clone());
+    let cat = catalog(&root, &Service::default());
+    cat.rescan();
+    let (refresh, _changes) = store_refresh(&cat);
+    refresh.watch_store(HOUR);
+    assert_eq!(cat.watch_count(), 1);
+    drop(refresh);
+    cat.tell_watches(|| Notice::Scanned);
+    assert_eq!(cat.watch_count(), 0);
+}
+
+#[test]
+fn the_thread_of_a_dropped_store_watch_ends() {
+    let root = temp("store-thread");
+    let _remove = RemoveOnDrop(root.clone());
+    let cat = catalog(&root, &Service::default());
+    cat.rescan();
+    // The thread holds the sender until it ends. The store does not change, so nothing is sent.
+    let (held, ended) = mpsc::channel::<()>();
+    let watch = start_store(&cat, HOUR, move |_| {
+        let _ = held.send(());
+    });
+    assert_eq!(ended.try_recv(), Err(mpsc::TryRecvError::Empty));
+    drop(watch);
+    assert_eq!(ended.recv_timeout(Duration::from_secs(60)), Err(RecvTimeoutError::Disconnected));
 }
 
 /// The first scan can have asked the font service before the change.
@@ -387,7 +598,7 @@ fn a_folder_the_system_stopped_watching_is_watched_again_at_the_next_look() {
     let list = WatchedFolders { roots: all.clone(), all };
     let (nowhere, _) = mpsc::channel();
     for paths in [vec![lost], Vec::new()] {
-        let mut folders = Folders::new(nowhere.clone());
+        let mut folders = Folders::new(nowhere.clone(), Scope::Fonts);
         assert!(folders.follow(&list));
         let covered = folders.cover_all();
         folders.lose(&paths);
@@ -516,7 +727,7 @@ fn a_watch_checks_for_a_font_folder_on_a_missing_drive() {
     let missing = drive.join("Fonts");
     let list = WatchedFolders { roots: vec![missing.clone()], all: vec![missing.clone()] };
     let (notices, _inbox) = mpsc::channel();
-    let mut folders = Folders::new(notices);
+    let mut folders = Folders::new(notices, Scope::Fonts);
     folders.follow(&list);
     assert!(folders.missing_roots().contains(&missing));
 }
@@ -528,7 +739,7 @@ fn the_folder_above_a_missing_font_folder_is_heard_only_for_that_folder() {
     let missing = root.join("share/fonts");
     let list = WatchedFolders { roots: vec![missing.clone()], all: vec![missing.clone()] };
     let (nowhere, _) = mpsc::channel();
-    let mut folders = Folders::new(nowhere);
+    let mut folders = Folders::new(nowhere, Scope::Fonts);
     assert!(folders.follow(&list), "the folder above it is watched");
     assert!(!folders.follow(&list), "it is watched already");
     assert!(!folders.hear(&[root.join("documents")]));
