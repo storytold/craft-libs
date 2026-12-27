@@ -121,8 +121,12 @@ pub fn handshake_none(stream: &mut (impl Read + Write), options: HandshakeOption
     check(&read_bytes::<12>(stream)? == PROTOCOL_VERSION)?;
     stream.write_all(PROTOCOL_VERSION)?;
     stream.flush()?;
-    // Server must offer exactly 1 security type: None (1).
-    check(read_bytes::<2>(stream)? == [1, 1])?;
+    // Server sends security-type count followed by that many type codes; select None (1) if offered.
+    let count = read_bytes::<1>(stream)?[0] as usize;
+    check(count > 0)?;
+    let mut offered = vec![0u8; count];
+    stream.read_exact(&mut offered)?;
+    check(offered.contains(&1))?;
     stream.write_all(&[1])?;
     stream.flush()?;
     check(read_bytes::<4>(stream)? == [0; 4])?;
@@ -188,14 +192,19 @@ pub fn set_desktop_size_request(width: u16, height: u16) -> Option<[u8; 24]> {
     Some(msg)
 }
 
-/// Encode a standard RFB `ClientCutText` message (message type `6`) carrying `text`, returning
-/// `None` if `text` exceeds the 32-bit RFB length field.
+/// Encode a standard RFB `ClientCutText` message (message type `6`) carrying ISO 8859-1 (Latin-1)
+/// text per RFC 6143 §7.5.6. Returns `None` if any character is outside Latin-1 or the byte length
+/// exceeds `u32::MAX`.
 pub fn client_cut_text(text: &str) -> Option<Vec<u8>> {
-    let len = u32::try_from(text.len()).ok()?;
-    let mut msg = Vec::with_capacity(8 + text.len());
+    let mut latin1 = Vec::with_capacity(text.len());
+    for ch in text.chars() {
+        latin1.push(u8::try_from(u32::from(ch)).ok()?);
+    }
+    let len = u32::try_from(latin1.len()).ok()?;
+    let mut msg = Vec::with_capacity(8 + latin1.len());
     msg.extend_from_slice(&[6, 0, 0, 0]);
     msg.extend_from_slice(&len.to_be_bytes());
-    msg.extend_from_slice(text.as_bytes());
+    msg.extend_from_slice(&latin1);
     Some(msg)
 }
 
@@ -253,7 +262,9 @@ pub fn parse_extended_clipboard(data: &[u8], max_text_bytes: usize) -> Clipboard
     let Some(text) = text.get(..u32::from_be_bytes(*len) as usize) else {
         return ClipboardEvent::Ignore;
     };
-    let text = String::from_utf8_lossy(text);
+    let Ok(text) = std::str::from_utf8(text) else {
+        return ClipboardEvent::Ignore;
+    };
     let text = text.trim_end_matches('\0');
     if text.is_empty() {
         ClipboardEvent::Ignore
@@ -351,10 +362,12 @@ pub fn read_framebuffer_update(stream: &mut impl Read, frame: &mut Frame, on_eve
                 let mut skip = vec![0u8; screens * 16];
                 stream.read_exact(&mut skip)?;
                 if y == 0 {
-                    *frame = Frame::new_checked(w, h)?;
-                    dirty = None;
-                    resized = true;
-                    on_event(RectangleEvent::Resized { width: w, height: h });
+                    if (w, h) != (frame.width, frame.height) {
+                        *frame = Frame::new_checked(w, h)?;
+                        dirty = None;
+                        resized = true;
+                        on_event(RectangleEvent::Resized { width: w, height: h });
+                    }
                 } else if x == 1 && y != 4 {
                     on_event(RectangleEvent::ResizeRejected { status: y });
                 }
@@ -388,11 +401,13 @@ pub fn read_framebuffer_update(stream: &mut impl Read, frame: &mut Frame, on_eve
 pub struct ShiftLetterState {
     shift: [bool; 2],
     capitals: u32,
+    lowers: u32,
 }
 
 impl ShiftLetterState {
     /// Translate a keysym press/release, returning the uppercase ASCII keysym when Shift is held
-    /// on press and releasing the exact matching keysym on release.
+    /// on initial press, keeping the same case across auto-repeat presses while held, and
+    /// releasing the exact matching keysym on release.
     pub fn translate(&mut self, sym: u32, down: bool) -> u32 {
         const SHIFTS: [u32; 2] = [0xffe1, 0xffe2];
         if let Some(side) = SHIFTS.iter().position(|shift| *shift == sym) {
@@ -402,12 +417,24 @@ impl ShiftLetterState {
         let Some(bit) = sym.checked_sub(u32::from(b'a')).filter(|letter| *letter < 26).map(|letter| 1u32 << letter) else {
             return sym;
         };
-        let capital = if down { self.shift.contains(&true) } else { self.capitals & bit != 0 };
-        if down && capital {
-            self.capitals |= bit;
-        } else if !down {
+        let capital = if down {
+            if self.capitals & bit != 0 {
+                true
+            } else if self.lowers & bit != 0 {
+                false
+            } else if self.shift.contains(&true) {
+                self.capitals |= bit;
+                true
+            } else {
+                self.lowers |= bit;
+                false
+            }
+        } else {
+            let was_capital = self.capitals & bit != 0;
             self.capitals &= !bit;
-        }
+            self.lowers &= !bit;
+            was_capital
+        };
         if capital { sym - 32 } else { sym }
     }
 }
@@ -457,7 +484,9 @@ mod tests {
 
     #[test]
     fn handshake_and_framebuffer_update_decode_raw_and_pseudo_rectangles() {
-        let mut wire = MockWire { rx: Cursor::new([b"RFB 003.008\n\x01\x01\0\0\0\0\x00\x02\x00\x01".as_slice(), &[0; 20]].concat()), tx: Vec::new() };
+        // Multi-type security offer [2, 2, 1] still selects None (1).
+        let mut wire =
+            MockWire { rx: Cursor::new([b"RFB 003.008\n\x02\x02\x01\0\0\0\0\x00\x02\x00\x01".as_slice(), &[0; 20]].concat()), tx: Vec::new() };
         let (w, h) = handshake_none(&mut wire, HandshakeOptions::new(true)).unwrap();
         assert_eq!((w, h), (2, 1));
         assert!(wire.tx.ends_with(&[0xc0, 0xa1, 0xe5, 0xce]));
@@ -465,18 +494,20 @@ mod tests {
         let mut frame = Frame::new_checked(2, 1).unwrap();
         let mut stream = Cursor::new(
             [
-                // Type 0 update with 2 rects: PointerMode(relative=true) + Raw 1x1 at (1,0)
-                &[0u8, 0, 0, 2][..],
+                // Type 0 update with 3 rects: PointerMode(relative=true) + Raw 1x1 at (1,0) + unchanged ExtendedDesktopSize (2x1)
+                &[0u8, 0, 0, 3][..],
                 &[0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 254, 255][..],
                 &[0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0][..],
                 &[10, 20, 30, 0][..],
+                &[0, 0, 0, 0, 0, 2, 0, 1, 255, 255, 254, 204][..],
+                &[0, 0, 0, 0][..],
             ]
             .concat(),
         );
         assert_eq!(read_server_message(&mut stream).unwrap(), ServerMessage::FramebufferUpdate);
         let mut events = Vec::new();
         let summary = read_framebuffer_update(&mut stream, &mut frame, &mut |ev| events.push(ev)).unwrap();
-        assert_eq!(summary.picture_rectangles, 1);
+        assert_eq!(summary.picture_rectangles, 2);
         assert_eq!(summary.dirty, Some(DirtyRect { x: 1, y: 0, width: 1, height: 1 }));
         assert!(!summary.resized);
         assert_eq!(events, vec![RectangleEvent::PointerMode { relative: true }]);
@@ -500,8 +531,13 @@ mod tests {
             assert_eq!(parse_extended_clipboard(ignored, MAX), ClipboardEvent::Ignore);
         }
         assert_eq!(parse_extended_clipboard(&provide("caf\u{e9}\0".as_bytes()), MAX), ClipboardEvent::ProvideText("caf\u{e9}".into()));
+        assert_eq!(parse_extended_clipboard(&provide(b"\xff\0"), 2), ClipboardEvent::Ignore);
         assert_eq!(parse_extended_clipboard(&provide(b"a\0b"), MAX), ClipboardEvent::ContainsNul);
         assert_eq!(parse_extended_clipboard(&provide(&vec![b'a'; MAX + 1]), MAX), ClipboardEvent::TooLarge { limit: MAX });
+
+        // Standard ClientCutText encodes Latin-1 and rejects non-Latin-1 code points.
+        assert_eq!(super::client_cut_text("caf\u{e9}"), Some(vec![6, 0, 0, 0, 0, 0, 0, 4, b'c', b'a', b'f', 0xe9]));
+        assert_eq!(super::client_cut_text("\u{2603}"), None);
     }
 
     #[test]
@@ -510,7 +546,8 @@ mod tests {
         let mut state = ShiftLetterState::default();
         assert_eq!([state.translate(0x61, true), state.translate(0x61, false)], [0x61, 0x61]);
         assert_eq!([state.translate(SHIFT, true), state.translate(0x72, true)], [SHIFT, 0x52]);
-        assert_eq!([state.translate(SHIFT, false), state.translate(0x72, false)], [SHIFT, 0x52]);
+        // Auto-repeat after Shift release preserves the active uppercase keysym until release.
+        assert_eq!([state.translate(SHIFT, false), state.translate(0x72, true), state.translate(0x72, false)], [SHIFT, 0x52, 0x52]);
         assert_eq!([state.translate(0xffe2, true), state.translate(0x7a, true)], [0xffe2, 0x5a]);
     }
 }

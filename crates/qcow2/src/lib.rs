@@ -389,8 +389,10 @@ impl<R: Read + Seek> Decoder<R> {
         }
         if self.cached_l2_idx != Some(l1_idx) {
             let entries = usize::try_from(self.l2_entries).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "L2 table size overflow"))?;
-            self.cached_l2 =
-                read_u64_table(&mut self.file, l2_offset, entries).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+            self.cached_l2 = read_u64_table(&mut self.file, l2_offset, entries).map_err(|e| match e {
+                Error::Io(err) => err,
+                other => io::Error::new(io::ErrorKind::InvalidData, other.to_string()),
+            })?;
             self.cached_l2_idx = Some(l1_idx);
         }
         Ok(self.cached_l2[l2_idx])
@@ -430,12 +432,21 @@ impl<R: Read + Seek> Read for Decoder<R> {
             let in_cluster = (self.pos % self.cluster_size) as usize;
             let avail = ((self.cluster_size - in_cluster as u64).min(self.virtual_size - self.pos)) as usize;
             let take = avail.min(out.len());
-            let entry = self.l2_entry(cluster_idx)?;
+            let entry = match self.l2_entry(cluster_idx) {
+                Ok(entry) => entry,
+                Err(_) if total > 0 => return Ok(total),
+                Err(err) => return Err(err),
+            };
             let is_zero = (entry & OFLAG_COMPRESSED) == 0 && ((self.version == 3 && (entry & OFLAG_ZERO) != 0) || (entry & L2_OFFSET_MASK) == 0);
             if is_zero {
                 out[..take].fill(0);
             } else {
-                self.load_cluster(cluster_idx, entry)?;
+                if let Err(err) = self.load_cluster(cluster_idx, entry) {
+                    if total > 0 {
+                        return Ok(total);
+                    }
+                    return Err(err);
+                }
                 out[..take].copy_from_slice(&self.cluster_buf[in_cluster..in_cluster + take]);
             }
             self.pos += take as u64;
