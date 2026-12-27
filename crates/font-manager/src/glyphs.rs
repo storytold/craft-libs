@@ -1100,7 +1100,10 @@ impl<'a> GlyphsPanel<'a> {
                     // The grid has what the controls leave of the panel's view, at least a row, so it scrolls its own rows and
                     // builds only the tiles in view: without a height of its own a scrolling body would show every row.
                     let left = craft_ui::layout::view_room(ui, &Env::of(ui), craft_behavior::Axis::Y);
-                    let height = left.unwrap_or_default().max(grid().column_width(ui));
+                    let least = grid().column_width(ui);
+                    // The measuring run decides whether the panel scrolls, and its view still has the footer's room: there the
+                    // grid counts the row it needs, else a panel with room for everything would scroll by the footer's height.
+                    let height = if ui.is_sizing_pass() { least } else { left.unwrap_or_default().max(least) };
                     let stamp = list_stamp(&state.category, &recent).wrapping_add(marked.grid_turn);
                     let reveal_at = marked_at.filter(|_| reveal_cell == marked_cell).or_else(|| reveal_cell.and_then(index_of));
                     let rest = Row::new().id(picker_ids.with("grid")).fill_width().least_height(LeastHeight::Points(height)).room_height(height);

@@ -1,11 +1,12 @@
 //! The Glyphs panel's flows over a source of plain cells: a marked cell far down the grid, and a pick in a cell's
 //! alternates popup.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use craft_behavior::PartKey;
 use craft_font_manager::glyphs::{CellInfo, GlyphCell, GlyphFont, GlyphSource, GlyphsPanel, GlyphsPanelSettings, RecentGlyph};
 use craft_ui::contract::{Bind, MemoProps, MemoView, Role, Show as _, ShowContainer as _};
 use craft_ui::menu::{Menu, MenuItem};
@@ -399,15 +400,18 @@ fn the_footer_stays_inside_the_panel_under_a_grid_that_fills_it() {
 /// controls away brings a glyph into view. A panel with room for everything does not scroll.
 #[trial]
 fn a_short_panel_keeps_its_controls_apart_and_scrolls_to_the_glyphs() {
-    for height in [80.0, 110.0, 140.0, 180.0, 420.0] {
+    for height in [80.0, 110.0, 140.0, 180.0, 260.0, 420.0] {
         let families = ["Plain".to_owned()];
         let styles = ["Regular".to_owned()];
         let (mut family, mut style, mut settings) = ("Plain".to_owned(), "Regular".to_owned(), GlyphsPanelSettings::default());
+        let panel = Rc::new(Cell::new(egui::Id::NULL));
+        let shown_as = Rc::clone(&panel);
         let mut fx = Fixture::new(move |ui| {
-            GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings))
+            let out = GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings))
                 .families(&families)
                 .styles(&styles)
                 .show(ui);
+            shown_as.set(out.response.id);
         });
         let room = egui::vec2(274.0, height);
         fx.room(room).settle();
@@ -426,7 +430,8 @@ fn a_short_panel_keeps_its_controls_apart_and_scrolls_to_the_glyphs() {
             }
         };
         apart(&fx, "at the top");
-        let before = fx.by_label("Font").expect("the font list").rect;
+        let bar = fx.part_rect(panel.get(), PartKey::new("body_scroll_y"));
+        assert_eq!(bar.is_some(), height < 200.0, "{height} high: only a panel without room for everything has a scroll bar: {bar:?}");
         fx.frame(vec![pointer::moved(egui::pos2(room.x / 2.0, 8.0))]);
         fx.frame(vec![pointer::wheel(-10_000.0)]).settle();
         apart(&fx, "scrolled");
@@ -434,9 +439,6 @@ fn a_short_panel_keeps_its_controls_apart_and_scrolls_to_the_glyphs() {
             (0x100..0x22C).filter_map(char::from_u32).any(|c| in_view(&fx, &name(c)).is_some()),
             "{height} high: a glyph is in view after scrolling"
         );
-        if height > 400.0 {
-            assert_eq!(fx.by_label("Font").expect("the font list").rect, before, "a tall panel does not scroll");
-        }
     }
 }
 
