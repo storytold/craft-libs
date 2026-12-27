@@ -892,7 +892,8 @@ fn icons_by(frames: &mut Frames, at: Pos2, show: &mut impl FnMut(&mut Ui)) -> Ve
 }
 
 /// The icons an app sets for a running drag show in a row at the pointer's lower left, follow what it sets next, and go
-/// with an empty list and with the drag. Set with no drag running they show in none, and a drag starts without any.
+/// with an empty list and with the drag, and read back meanwhile. Set with no drag running they are kept by none, and a
+/// drag starts without any.
 #[trial]
 fn the_icons_an_app_sets_show_at_the_pointers_lower_left_while_the_drag_runs() {
     let seen = RefCell::new(Seen::default());
@@ -904,6 +905,7 @@ fn the_icons_an_app_sets_show_at_the_pointers_lower_left_while_the_drag_runs() {
     let (picture, sound) = (IconId::new("target"), IconId::new("ban"));
     frames.idle(1, &mut show);
     drag::set_pointer_icons(&frames.ctx, vec![picture.clone()]);
+    assert_eq!(drag::pointer_icons(&frames.ctx), [], "with no drag running there is nothing to set");
     drag_chip_to(&mut frames, at, &mut show);
     let none = icons_by(&mut frames, at, &mut show);
     assert!(none.is_empty(), "a drag starts without icons: {none:?}");
@@ -911,7 +913,8 @@ fn the_icons_an_app_sets_show_at_the_pointers_lower_left_while_the_drag_runs() {
     drag::set_pointer_icons(&frames.ctx, vec![sound.clone()]);
     let one = icons_by(&mut frames, at, &mut show);
     assert!(!one.is_empty(), "the icon shows at the pointer's lower left");
-    drag::set_pointer_icons(&frames.ctx, vec![picture, sound.clone()]);
+    drag::set_pointer_icons(&frames.ctx, vec![picture.clone(), sound.clone()]);
+    assert_eq!(drag::pointer_icons(&frames.ctx), [picture, sound.clone()]);
     let two = icons_by(&mut frames, at, &mut show);
     assert!(two.len() > one.len(), "each icon shows: {two:?} after {one:?}");
     let width = |icons: &[Rect]| icons.iter().copied().reduce(Rect::union).map_or(0.0, |all| all.width());
@@ -926,6 +929,10 @@ fn the_icons_an_app_sets_show_at_the_pointers_lower_left_while_the_drag_runs() {
     frames.frame(vec![release(at)], &mut show);
     let none = icons_by(&mut frames, at, &mut show);
     assert!(none.is_empty(), "they go with the drag: {none:?}");
+    assert_eq!(drag::pointer_icons(&frames.ctx), []);
+    drag_chip_to(&mut frames, at, &mut show);
+    let none = icons_by(&mut frames, at, &mut show);
+    assert!(none.is_empty(), "the next drag starts without them: {none:?}");
 }
 
 /// The typed payload of a drag from one window reads back in another window's pass with the session pointer, which

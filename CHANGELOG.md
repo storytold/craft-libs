@@ -7,8 +7,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-ui-contract: icons at the pointer during a drag
 
 - `drag::set_pointer_icons` shows a row of icons at the lower left of the pointer while a drag runs, for what a drop
-  would take of the payload while held keys change it. Without a call a drag looks as
-  before.
+  would take of the payload while held keys change it, and `drag::pointer_icons` reads them. Without a call a drag
+  looks as before.
 
 ### craft-suite-account, craft-atomic: a lock file is not opened through a link
 

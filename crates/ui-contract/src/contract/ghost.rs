@@ -264,7 +264,6 @@ fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag:
         DrawEnv { tokens: &env.tokens, direction: env.direction, ink: Ink::OnPanel, mark: env.get::<crate::primitives::FlagMark>() },
     );
     let Some(at) = pointer::frame_raw(ctx).pos else { return };
-    paint_pointer_icons(draw, env, at, &session.pointer_icons);
     match &session.preview {
         DragPreview::Badge(label) => {
             let label = env.view().resolve(label);
@@ -285,6 +284,8 @@ fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag:
         DragPreview::Item { picture, label } => paint_item((painter, draw), env, at, *picture, label, session.would_take),
         _ => {}
     }
+    // Last, so a frame preview's label under the pointer does not cover them.
+    paint_pointer_icons(draw, env, at, &session.pointer_icons);
 }
 
 /// The item ghost by the pointer `at`: `picture` at the thumbnail size, faded as a moving item is, or `label` in a chip
