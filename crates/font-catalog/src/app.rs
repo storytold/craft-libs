@@ -27,8 +27,9 @@
 //! - Desktop: [`start`] adds the app's folders, scans on a background thread and polls the font
 //!   store's folders ([`Catalog::store_changed`]), so a family the launcher installs shows at
 //!   once. [`on_activated`] runs [`Catalog::rescan_if_changed`] on a worker thread for every other
-//!   folder, and a full [`Catalog::rescan`] at most every [`AppFonts::full_rescan_every`], for
-//!   fonts a font service (Adobe Fonts, FontBase) activates from folders no scan has seen.
+//!   folder, rescans when a font service (Adobe Fonts, FontBase) turned a font on or off
+//!   ([`Catalog::font_services_changed`]), and runs a full [`Catalog::rescan`] at most every
+//!   [`AppFonts::full_rescan_every`]. [`Catalog::watch`] hears of those changes without an activation.
 //! - CLI: [`configure`] instead of [`start`]: the first lookup scans and waits for it, and nothing
 //!   polls.
 //! - wasm: there are no folders, no font service and no threads. Fonts come in through
@@ -100,8 +101,9 @@ pub fn configure(fonts: AppFonts) -> &'static Arc<Catalog> {
     catalog
 }
 
-/// For a window's activation: on a worker thread, [`Catalog::rescan_if_changed`], or a full
-/// [`Catalog::rescan`] when the last was [`AppFonts::full_rescan_every`] ago or more. It never
+/// For a window's activation: on a worker thread, [`Catalog::rescan_if_changed`], a rescan when
+/// [`Catalog::font_services_changed`], or a full [`Catalog::rescan`] when the last was
+/// [`AppFonts::full_rescan_every`] ago or more. It never
 /// blocks: while a worker runs, another activation does nothing. Nothing happens before the
 /// first scan has finished, or on wasm. Returns whether a worker started.
 pub fn on_activated() -> bool {
@@ -184,10 +186,8 @@ impl Refresh {
         let spawned = std::thread::Builder::new().name("font-catalog-refresh".into()).spawn(move || {
             let _running = Running(&me.state);
             let before = me.catalog.generation();
-            if full {
+            if full || !me.catalog.rescan_if_changed() && me.catalog.font_services_changed() {
                 me.catalog.rescan();
-            } else {
-                me.catalog.rescan_if_changed();
             }
             me.changed_since(before);
         });

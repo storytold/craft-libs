@@ -224,7 +224,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   pass, behind a safe API.
 - [`craft-font-os-windows`](crates/font-os-windows/src/lib.rs): the Win32 calls `craft-font-store`
   needs on Windows to make a font available to every app of the user (the per-user font
-  registry, `AddFontResourceW`, `WM_FONTCHANGE`), behind a safe API.
+  registry, `AddFontResourceW`, `WM_FONTCHANGE`), and the ones `craft-font-catalog` needs to hear
+  that the session's fonts changed, behind a safe API.
 - [`craft-font-store`](crates/font-store/README.md): the suite's font store: the pinned Google
   Fonts and Noto indexes plus indexes the user adds (never curated), exact lookup by family and
   style or PostScript name, and installs from each source's URLs (jsDelivr, then raw GitHub)

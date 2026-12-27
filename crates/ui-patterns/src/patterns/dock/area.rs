@@ -1421,6 +1421,10 @@ impl<P: Clone> Shift for Divided<P> {
 struct ColumnWork<P> {
     iconic: Option<bool>,
     picked: Option<GroupItem>,
+    /// The row of the host's picked in the column menu.
+    after_picked: Option<GroupItem>,
+    /// The dock commands run from the host's rows of the column menu.
+    after_commands: Vec<DockCommands>,
     /// The row picked in an icon's menu of an iconic column, with that icon's panel.
     icon_picked: Option<(P, GroupItem)>,
     resized: Vec<(P, f32)>,
@@ -2514,14 +2518,20 @@ fn panel_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut 
 }
 
 /// The rows of the tab menu of `panel`, whose tab is behind its group's shown one: those of [`panel_tab_menu_rows`]
-/// without the Minimize row. The group's command scope is the shown panel's, so the dock's rows are item rows, which
-/// [`Pass::pick`] runs on `panel`.
-fn behind_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut dyn DockPanels<P>, words: &MenuWords, panel: &P) -> Vec<PanelRow> {
+/// without the Minimize row, and in a `flyout`, whose column is collapsed already, without Collapse to Icons. The
+/// group's command scope is the shown panel's, so the dock's rows are item rows, which [`Pass::pick`] runs on `panel`.
+fn behind_tab_menu_rows<P: Clone + Eq + Hash>(
+    scene: &Scene<'_, P>,
+    panels: &mut dyn DockPanels<P>,
+    words: &MenuWords,
+    panel: &P,
+    flyout: bool,
+) -> Vec<PanelRow> {
     let mut rows = icon_menu_rows(scene, panels, words, panel);
     if !rows.is_empty() {
         rows.push(PanelRow::Separator);
     }
-    if in_column(scene, panel) {
+    if !flyout && in_column(scene, panel) {
         let collapse = DockCommands::CollapseToIcons;
         let state = menu_states(scene, panels, panel).into_iter().find(|(command, _)| *command == collapse).map(|(_, state)| state);
         let name = Label::from(words.panel_collapse_to_icons.as_str().to_owned());
@@ -2707,15 +2717,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         }
     }
 
-    /// Runs the `commands` of the group that shows `shown` open, `source` its size and `space` where they float it. The
-    /// Float rows of an open flyout's menu float the panel as it shows, not its column's icons.
-    fn run_shown(&mut self, shown: &P, commands: Vec<DockCommands>, source: Vec2, space: &FloatSpace<P>) {
+    /// Runs the `commands` of the group that shows `shown` open, `source` its size where there is one and `space` where
+    /// they float it. The Float rows of an open flyout's menu float the panel as it shows, not its column's icons.
+    fn run_shown(&mut self, shown: &P, commands: Vec<DockCommands>, source: Option<Vec2>, space: &FloatSpace<P>) {
         for command in commands {
             if self.held(shown, command) {
                 continue;
             }
             let planned = self.report.actions.len();
-            self.run_in(shown, command, Some(source), space);
+            self.run_in(shown, command, source, space);
             if matches!(command, DockCommands::FloatPanel | DockCommands::FloatGroup) {
                 for float in self.report.actions.split_off(planned) {
                     self.float_open(shown, float.action);
@@ -3041,10 +3051,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             if *menu {
                 group = group.menu(move || panel_menu_rows(scene, &mut **panels.borrow_mut(), words, shown).0);
             }
-            // In a locked workspace the click still shows the tab first and opens the shown panel's menu.
-            if !tab.is_empty() && !scene.locked {
+            // In a locked workspace the click still shows the tab first: a docked group then opens the shown panel's
+            // menu, and a flyout switches to the tab. A flyout's shown tab keeps the panel menu; only its tabs behind
+            // have a tab menu. A floating window's group has the rows of a docked one.
+            let behind = if look.flyout.is_some() { scene.config.tab_context_menu } else { !tab.is_empty() };
+            if behind && !scene.locked {
                 group = group.behind_menu(move |key| {
-                    scene.panel(key).map_or_else(Vec::new, |panel| behind_tab_menu_rows(scene, &mut **panels.borrow_mut(), words, panel))
+                    scene
+                        .panel(key)
+                        .map_or_else(Vec::new, |panel| behind_tab_menu_rows(scene, &mut **panels.borrow_mut(), words, panel, look.flyout.is_some()))
                 });
             }
             if let Some(id) = look.id {
@@ -3335,7 +3350,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         if let (Some(item), Some(target)) = (output.item, target) {
             self.pick(target, item);
         }
-        self.run_shown(shown, output.commands, source, &space);
+        self.run_shown(shown, output.commands, Some(source), &space);
         // A double click on the grip or the empty tab strip runs Minimize, so the host's hold stops it too.
         if output.toggle_minimized && !self.held(shown, DockCommands::ToggleMinimized) {
             self.report.actions.push(
@@ -4223,6 +4238,17 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let icon_runs = |panel: &P, command: DockCommands| panels.borrow().dock_command_enabled(panel, command);
         // With the tab menu on, an icon's menu ends with the host's tab rows, as the tab's menu does.
         let icon_after = |panel: &P| panels.borrow_mut().tab_rows(panel);
+        // The menu of the column's own bar ends with them too. It is no panel's, so they are the first panel's, on which
+        // the bar's own rows run.
+        let column_after = || column.panels().next().map_or_else(Vec::new, |first| panels.borrow_mut().tab_rows(first));
+        // The dock commands among them read the first panel's states, as in its group's scope.
+        let (names, command_words) = (Env::of(ui).get::<DockCommandNames>(), Env::of(ui).words::<DockCommandWords>());
+        let column_states = || {
+            let Some(first) = column.panels().next() else { return Vec::new() };
+            let mut states = menu_states(scene, &**panels.borrow(), first);
+            names.retitle(&mut states, &command_words);
+            states
+        };
         let mut icons = |cell: Rect, open: Option<P>, card: Option<CardInset>| {
             let footer = scene.rail_footer.filter(|panel| mode == IconicMode::Rail && column.panels().any(|item| item == *panel));
             let pass = RefCell::new(&mut *self);
@@ -4250,6 +4276,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .icon_command_enabled(&icon_runs)
                     .collapse_pressed(&collapsed);
                 let shown = if scene.config.tab_context_menu { shown.icon_menu_after(&icon_after) } else { shown };
+                let shown = if scene.config.tab_context_menu && !in_window {
+                    shown.column_menu_after(&column_after).column_menu_command_states(&column_states)
+                } else {
+                    shown
+                };
                 // The rail look is a docked rail's, as `framed` and the rail mode are: a floating window's icons keep
                 // the look around the dock.
                 let shown = match scene.config.rail_active_look.filter(|_| !in_window) {
@@ -4307,6 +4338,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             ColumnWork {
                 iconic: output.iconic,
                 picked: output.picked,
+                after_picked: output.after_picked,
+                after_commands: output.after_commands,
                 icon_picked: output.icon_picked,
                 resized: Vec::new(),
                 width,
@@ -4330,6 +4363,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 let work = ColumnWork {
                     iconic: output.iconic,
                     picked: output.picked,
+                    after_picked: output.after_picked,
+                    after_commands: output.after_commands,
                     icon_picked: output.icon_picked,
                     resized: Vec::new(),
                     width: None,
@@ -4362,6 +4397,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .within(within)
                     .auto_collapse(scene.auto_collapse)
                     .tab_look(scene.config.tab_look);
+                let shown = if scene.config.tab_context_menu && !in_window {
+                    shown.column_menu_after(&column_after).column_menu_command_states(&column_states)
+                } else {
+                    shown
+                };
                 let shown = match card {
                     Some(place) => shown.card(place),
                     None => shown,
@@ -4518,7 +4558,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 self.report.sources.extend(dividers);
             }
             let width = output.width.map(|width| width - inset);
-            ColumnWork { iconic: output.iconic, picked: output.picked, icon_picked: None, resized: output.resized, width, flyout: None }
+            ColumnWork {
+                iconic: output.iconic,
+                picked: output.picked,
+                after_picked: output.after_picked,
+                after_commands: output.after_commands,
+                icon_picked: None,
+                resized: output.resized,
+                width,
+                flyout: None,
+            }
         };
         self.column_work(column, work);
     }
@@ -4536,8 +4585,18 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             self.report.actions.extend(action.into_iter().map(Proposed::from));
         }
         if let Some(item) = work.picked {
-            // The menu of the column's own bar is no panel's: a hold on the first panel does not stop it.
+            // The bar's own rows are no panel's: a hold on the first panel does not stop them.
             self.run_item(first, item);
+        }
+        if let Some(item) = work.after_picked {
+            // A row of the host's is the first panel's, as in its tab menu, even where it repeats one of the bar's own.
+            self.pick(first, item);
+        }
+        if !work.after_commands.is_empty() {
+            // A dock command among the host's rows is the first panel's too: run as from its group, under the host's
+            // hold, and at no group's size, as the menu's item rows are.
+            let space = self.scene.space.clone();
+            self.run_shown(first, work.after_commands, None, &space);
         }
         if let Some((panel, item)) = work.icon_picked {
             self.pick(&panel, item);
