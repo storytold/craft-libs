@@ -3,7 +3,26 @@ use crate::font::Glyph;
 use crate::soft_mask::SoftMask;
 use crate::{BlendMode, ClipPath, Image};
 use crate::{GlyphDrawMode, Paint, PathDrawMode};
+use hayro_syntax::object::Dict;
 use kurbo::{Affine, BezPath, Rect, Shape};
+
+/// Craft patch (text operators): how one text-showing operator paints its glyphs
+/// ([`Device::begin_text_show`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TextShow {
+    /// The text knockout parameter in force (`TK` in a graphics state parameter dictionary;
+    /// ISO 32000-2 §9.3.8): `true` unless the file turns it off.
+    pub knockout: bool,
+    /// The constant alpha (`ca`) that the operator fills its glyphs with. `None`: it doesn't
+    /// fill them. The glyph procedures of a Type 3 font paint themselves, in every text
+    /// rendering mode but the invisible one: this is the alpha in force where they begin, and
+    /// they may set another one or stroke.
+    pub fill: Option<f32>,
+    /// The constant alpha (`CA`) that the operator strokes its glyphs with. `None`: it doesn't
+    /// stroke them.
+    pub stroke: Option<f32>,
+}
 
 /// A trait for a device that can be used to process PDF drawing instructions.
 pub trait Device<'a> {
@@ -55,6 +74,20 @@ pub trait Device<'a> {
     ) {
         self.draw_path(&rect.to_path(0.1), transform, paint, draw_mode);
     }
+    /// Craft patch (XObject groups): a form or image XObject whose dictionary has an optional
+    /// content group or membership dictionary of its own (`/OC`; ISO 32000-2 §8.11.3.3) is about
+    /// to be drawn. `xobject` is that dictionary. What is drawn up to the matching
+    /// `end_xobject_optional_content` is the XObject's. Called before the XObject's clip and
+    /// transparency group are pushed, and not for an XObject that is hidden or left out. Calls
+    /// nest, and there can be nothing drawn between them: only an image whose color space paints
+    /// nothing on the plate being read (`InterpreterSettings::plate`) gets no call, while a form
+    /// or a stencil mask does whatever it draws there. Also called for an inline image that has the
+    /// entry, which hides it as it would an XObject. As for marked content, there is no call for an
+    /// XObject in the cell of an uncolored tiling pattern or in an uncolored Type 3 glyph.
+    fn begin_xobject_optional_content(&mut self, _xobject: &Dict<'_>) {}
+    /// Craft patch (XObject groups): the XObject that `begin_xobject_optional_content` told last
+    /// is drawn. Called after its clip and transparency group are popped.
+    fn end_xobject_optional_content(&mut self) {}
     /// Called at the beginning of a marked content sequence (BMC/BDC).
     ///
     /// The tag is the marked content tag (e.g. b"P", b"Span"). The mcid is
@@ -72,6 +105,21 @@ pub trait Device<'a> {
     fn language(&mut self, _lang: &[u8]) {}
     /// Called at the end of a marked content sequence (EMC).
     fn end_marked_content(&mut self) {}
+    /// Craft patch (text operators): a text object begins (`BT`; ISO 32000-2 §9.4). Calls nest
+    /// where a form or a glyph procedure drawn within a text object has one of its own.
+    fn begin_text_object(&mut self) {}
+    /// Craft patch (text operators): the text object that began last ends, once for each that
+    /// began: at `ET`, or without one at the next `BT` or the end of its content stream. Called
+    /// before the clip that its glyphs may make is pushed.
+    fn end_text_object(&mut self) {}
+    /// Craft patch (text operators): one text-showing operator (`Tj`, `TJ`, `'` or `"`) begins.
+    /// The glyphs drawn up to the matching `end_text_show` are its own: all of its fills, then
+    /// all of its strokes, when it does both. Called for every such operator, also for one that
+    /// draws no glyph. Calls nest where a glyph drawn in between has text in its own content
+    /// (a Type 3 glyph procedure) or is painted with a tiling pattern whose cell has text.
+    fn begin_text_show(&mut self, _show: TextShow) {}
+    /// Craft patch (text operators): the text-showing operator that began last ends.
+    fn end_text_show(&mut self) {}
     /// PdfCraft patch (29): the page's annotations are about to be drawn (until
     /// `end_annotations`), as page content finishes. Devices can use this to treat their
     /// paints as annotation colours rather than document colours — the reading-colours

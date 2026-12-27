@@ -1,9 +1,12 @@
 //! What the account screens are given: whose account it is, its balance and where its sign-in is kept; and what they
 //! report.
 
-use craft_i18n::{CalendarDate, DateStyle, DateTime};
+use craft_i18n::{CalendarDate, DateStyle, DateTime, isolate};
+use craft_ui::contract::Props as _;
+use craft_ui::display::Text;
 use craft_ui::patterns::language_packs::shown;
 use craft_ui::runtime::env::Env;
+use craft_ui::style::Span;
 
 use crate::words::ArtCraftWords;
 
@@ -41,18 +44,35 @@ impl AccountName {
 
     /// The name with its "@" for a sentence, cut when it is too long for a line of a narrow panel.
     pub(crate) fn short(&self) -> String {
-        let mut taken = 0;
-        let fits = self.0.chars().take_while(|letter| {
-            taken += room(*letter);
-            taken <= MAX_NAME
-        });
-        shown(&self.0, fits.count())
+        short(&self.0)
     }
+}
+
+/// `name`, cut with an ellipsis when it is too long for a line of a narrow panel.
+pub(crate) fn short(name: &str) -> String {
+    let mut taken = 0;
+    let fits = name.chars().take_while(|letter| {
+        taken += room(*letter);
+        taken <= MAX_NAME
+    });
+    shown(name, fits.count())
 }
 
 /// `sentence` without the period after a name that was cut: "…." reads as four dots.
 pub(crate) fn one_ending(sentence: &str) -> String {
     sentence.replace("….", "…")
+}
+
+/// `text`, which is or holds an account's name, as a screen of `env` draws it. Where paragraphs run right to left it
+/// keeps the direction of its own first letter: the "@" stays in front of the name, and a sentence that is not
+/// translated keeps its period at its end.
+pub(crate) fn in_own_direction(env: &Env, text: String) -> String {
+    if env.text_direction.is_rtl() { isolate(&text) } else { text }
+}
+
+/// `text` drawn as [`in_own_direction`] gives it. Its accessible name is `text` as it is given.
+pub(crate) fn text_in_own_direction(env: &Env, text: String) -> Text {
+    Text::styled(vec![Span::new(in_own_direction(env, text.clone()))]).label(text)
 }
 
 /// The last balance read, and when.
@@ -197,6 +217,8 @@ pub enum WebPage {
     Help,
     /// Where an account is made.
     CreateAccount,
+    /// What credits are and what they cost.
+    AboutCredits,
     /// Where the desktop app is downloaded.
     DesktopApp,
 }
@@ -226,6 +248,13 @@ pub enum AccountAction {
 /// `credits` with their unit, in the number format of `env`: "1,512 credits", "1 credit".
 pub(crate) fn credits_text(env: &Env, words: &ArtCraftWords, credits: u64) -> String {
     words.credits.text(credits, &env.format().integer(credits))
+}
+
+/// The last known balance `last` as a line that says when it was read: "512 credits, last checked 10:42".
+pub(crate) fn last_checked_text(env: &Env, words: &ArtCraftWords, last: LastBalance) -> String {
+    let style = if last.at.date == last.today { DateStyle::TIME } else { DateStyle::DATE_TIME };
+    let time = env.dates().format(last.at, style);
+    words.credits_last.fill(&[("credits", &credits_text(env, words, last.credits)), ("time", &time)])
 }
 
 /// The last known balance `last` as a sentence, with its date when it was read on another day.

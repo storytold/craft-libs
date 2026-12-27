@@ -55,6 +55,8 @@ mod folders;
 #[cfg(feature = "generate")]
 pub mod generate;
 mod http;
+#[cfg(feature = "generate")]
+mod last_look;
 mod library;
 mod notice;
 mod picture;
