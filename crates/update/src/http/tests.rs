@@ -17,6 +17,10 @@ pub(crate) enum Reply {
     DropAfter(usize),
     /// Honour `Range` with a 206.
     Ranged,
+    /// Honour `Range` with the right bytes, but name an end one past the last byte.
+    WrongEnd,
+    /// Answer every request with a 206 from byte 0, whatever `Range` asked for.
+    WrongStart,
     /// The right length, wrong bytes.
     Corrupt,
     /// The whole body, already a gzip stream, announced as `Content-Encoding: gzip`.
@@ -65,6 +69,23 @@ pub(crate) fn serve(body: Vec<u8>, script: Vec<Reply>) -> (String, Arc<Mutex<Vec
                     "HTTP/1.1 403 Forbidden\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: 4102444800\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 ),
                 Reply::NotFound => write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                Reply::WrongEnd => match range {
+                    Some(from) => write!(
+                        stream,
+                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {from}-{len}/{len}\r\nConnection: close\r\n\r\n",
+                        len - from
+                    )
+                    .and_then(|()| stream.write_all(&body[from..])),
+                    None => {
+                        write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n").and_then(|()| stream.write_all(&body))
+                    }
+                },
+                Reply::WrongStart => write!(
+                    stream,
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {len}\r\nContent-Range: bytes 0-{}/{len}\r\nConnection: close\r\n\r\n",
+                    len - 1
+                )
+                .and_then(|()| stream.write_all(&body)),
                 Reply::Ranged => {
                     let from = range.unwrap_or(0);
                     write!(
@@ -112,6 +133,95 @@ fn a_dropped_connection_resumes_where_it_stopped() {
     let (result, ranges) = run(vec![Reply::DropAfter(300_000), Reply::Ranged]);
     assert_eq!(result.unwrap(), body().0);
     assert_eq!(ranges, [None, Some("300000".to_string())]);
+}
+
+#[trial]
+fn a_server_that_always_names_a_wrong_end_still_finishes() {
+    // The unusable 206 must not be re-asked for the same range forever: the part is
+    // thrown away and the next request asks for the whole file.
+    let (result, ranges) = run(vec![Reply::DropAfter(300_000), Reply::WrongEnd, Reply::WrongEnd]);
+    assert_eq!(result.unwrap(), body().0);
+    assert_eq!(ranges, [None, Some("300000".to_string()), None]);
+}
+
+#[trial]
+fn a_partial_answer_from_the_wrong_byte_starts_over() {
+    let (result, ranges) = run(vec![Reply::DropAfter(300_000), Reply::WrongStart, Reply::WrongStart]);
+    assert_eq!(result.unwrap(), body().0);
+    assert_eq!(ranges, [None, Some("300000".to_string()), None]);
+}
+
+#[trial]
+fn a_partial_answer_from_byte_zero_without_a_part_file_finishes() {
+    let (result, ranges) = run(vec![Reply::Ranged]);
+    assert_eq!(result.unwrap(), body().0);
+    assert_eq!(ranges, [None]);
+}
+
+#[trial]
+fn a_pause_asked_before_an_unusable_partial_answer_keeps_the_part() {
+    // Stop::pause promises to keep the partial file: an unusable 206 must not throw it
+    // away after the pause was asked, then report PAUSED with the progress gone.
+    let (body, _) = body();
+    let (url, _) = serve(body.clone(), vec![Reply::WrongEnd]);
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("file.bin.part");
+    std::fs::write(&part, &body[..300_000]).unwrap();
+    let http = Http::new(crate::TEST_AGENT).unwrap();
+    let stop = Stop::default();
+    stop.pause();
+    let result = http.attempt(&url, &part, Some(300_000), body.len() as u64, &stop, &mut |_| {});
+    assert!(matches!(result, Err(AttemptError::Stopped(ref e)) if e == PAUSED));
+    assert_eq!(std::fs::read(&part).unwrap(), body[..300_000]);
+}
+
+#[trial]
+fn redownloading_discarded_bytes_does_not_reset_the_retry_budget() {
+    // Drop after 300_000, discard on an unusable 206, redownload the same 300_000:
+    // no lasting progress, so the budget must still run out. Only passing the
+    // high-water mark resets it.
+    let (mut fruitless, mut best) = (0, 0);
+    for _ in 0..MAX_FRUITLESS_ATTEMPTS {
+        (fruitless, best) = fruitless_after(fruitless, best, 300_000);
+        (fruitless, best) = fruitless_after(fruitless, best, 0);
+    }
+    assert!(fruitless >= MAX_FRUITLESS_ATTEMPTS, "{fruitless}");
+    assert_eq!(fruitless_after(7, 300_000, 300_001), (1, 300_001));
+    // An oversized part file is discarded, so it starts the high-water mark at
+    // 0: capped at the file size, steady progressing drops (50_000, 100_000, ...)
+    // could never pass it and would exhaust the budget despite making progress.
+    assert_eq!(initial_best(800_000, 700_000), 0);
+    assert_eq!(initial_best(300_000, 700_000), 300_000);
+    assert_eq!(initial_best(300_000, 0), 300_000);
+}
+
+#[trial]
+fn an_unusable_partial_answer_keeps_the_part_until_new_bytes_arrive() {
+    // Drop after 300_000, an unusable 206, then a whole-file answer that drops
+    // before any byte: pausing then must still hold the first 300_000 bytes,
+    // and the retry after the unusable answer must ask for the whole file.
+    // (Pausing on the third Reconnecting keeps this short; running the budget
+    // out to PAUSED would sleep through about 91 s of backoff.)
+    let (body, sha) = body();
+    let (url, ranges) = serve(body.clone(), vec![Reply::DropAfter(300_000), Reply::WrongStart, Reply::DropAfter(0)]);
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("file.bin");
+    let http = Http::new(crate::TEST_AGENT).unwrap();
+    let stop = Arc::new(Stop::default());
+    let pauser = stop.clone();
+    let mut reconnecting = 0;
+    let result = http.download(&url, &dest, body.len() as u64, &sha, &stop, &mut |t| {
+        if matches!(t, Transfer::Reconnecting { .. }) {
+            reconnecting += 1;
+            if reconnecting == 3 {
+                pauser.pause();
+            }
+        }
+    });
+    assert_eq!(result.unwrap_err(), PAUSED);
+    let part = part_path(&dest, body.len() as u64);
+    assert_eq!(std::fs::read(&part).unwrap(), body[..300_000]);
+    assert_eq!(ranges.lock().unwrap().clone(), [None, Some("300000".to_string()), None]);
 }
 
 #[trial]

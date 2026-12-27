@@ -5545,6 +5545,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "craft-host",
+ "craft-http-url",
  "craft-testkit",
  "craft-theme",
  "craft-ui",
