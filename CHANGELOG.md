@@ -12,6 +12,33 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - When the plan of one of these files is ready, the buffer gives its previews, their colour space and its TIFF tags.
   `probe_info` still needs the whole file.
 
+### craft-atomic: opening a lock file never waits
+
+- On Unix, a named pipe in place of a lock file no longer holds up the app. craft-artcraft-account waited for one when it
+  looked whether a picture is being worked on. craft-ipc and craft-platform checked the type before the open, so a pipe
+  put there in between made them wait.
+- New `craft_atomic::open_existing_lock_file` opens a lock file that is there, without creating it, and refuses anything
+  but a file. The three crates look at a lock with it.
+- `open_lock_file` and `open_lock_file_with` open without waiting on every Unix system. On those other than Apple's,
+  Linux, Android and FreeBSD they checked the name first and could wait.
+- New `craft_atomic::is_named_by` says whether a name still leads to an open lock file.
+- craft-ipc: `Discovery::scan` deletes the files of an instance only while it holds that instance's lock. It could delete
+  the record and the socket of an instance that started at that moment. `Server` takes the lock before it binds its
+  socket, and `Discovery::publish` tries a held lock again for a moment before it returns `Busy`.
+- craft-platform: `RecoveryStore::open` takes another lock file when a second run removed its new one. The second run
+  later offered the copies of the running one as leftovers.
+- craft-platform: the log of a side-by-side instance stays when its lock file cannot be opened for lack of permission.
+
+### craft-draw: a flat transform box keeps its mirrored side when the app turns it, and opens after an undo
+
+- `TransformFields` keeps a negative W or H on its own side when the app turns a box left at a W or H of 0 past a quarter
+  turn. A box mirrored in W could read as mirrored in H, with the angle half a turn off.
+- An app that keeps only `state` and `skew_v` can move, turn or scale a flat box, show another box, and then undo back to
+  the flat one: a new W or H opens it there. The fields used to forget where the app had moved it. An app that keeps the
+  whole `TransformRow` had this already.
+- `TransformSession::parts` reads a box left at a W or H of 0 as the fields show it. After a turn past a quarter turn, it
+  could give the other side as mirrored, with the angle half a turn off.
+
 ### craft-metafile: CGM text is drawn for orientation vectors of any length in any extent
 
 - `parse_cgm` draws text whose CHARACTER ORIENTATION vectors have a length in points that is too large or too small for
@@ -88,6 +115,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
   back. Narrow parts of the crop between 16 even samples were missed.
 - The outline around a whole bitmap, which crops nothing, no longer takes points from `Limits::coordinates`.
 
+### craft-raster3d: a ray-traced render of a prepared scene
+
+- With the new `ray-trace` feature (`raster3d-ray-trace` in `craft`), `try_ray_trace` renders a `Scene` with rays into
+  the `Target` that `try_render` gives. Shadows of every light come from rays, so `try_shadow_maps` is not needed.
+  `RayTraceOptions` sets the samples per pixel, the size of the lights for soft shadows, how far casters darken ambient
+  light, and the seed. A callback reports progress and can cancel the render.
+- `RenderError` has the new variants `BadRayTraceOption` and `Canceled`, and `Limits` the new field `max_ray_work`.
+- The rasterizer's output is unchanged.
+
+### craft-mesh-ops: a tree over loose triangles
+
+- `Bvh::try_from_triangles` builds a tree without a `Mesh` and returns `GeomError::OutOfMemory` when memory for it cannot
+  be reserved. `Bvh::closest_where` and `Bvh::occluded_where` pass a `WideHit` with a double-precision ray parameter
+  and barycentric weights to the caller for acceptance, and let the caller count or stop the search.
+- `signed_volume` tells on which side of a triangle's plane a point lies, with an exact sign. `plane_order` tells which
+  of two triangles' planes a line meets first, exactly.
+
 ### craft-cdr: opt-in reading of drop shadows
 
 - `read_with_effects` returns the drawing, its blend chains and its live drop shadows from version 13: the object that
@@ -154,6 +198,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `test-lint` reports a generator of `rand` that the system seeds in test code, and a `TestRunner` whose seed
   `PROPTEST_RNG_SEED` does not replace. `// test/random-seed: allow(<reason>)` exempts a test that needs one.
+
+### craft-mesh-ops: a triangle with a far corner keeps its normal in every corner order
+
+- `auto_unwrap` and `Mesh::compute_normals` took a triangle's normal from the edges at its first corner. When that corner
+  was very far from the other two, both edges rounded to one direction, so the unwrap projected the triangle along +Z and
+  its smooth normal was +Y. They now use the triangle's own normal. Triangles whose smallest angle is
+  above about 1e-9 radians give the same bits as before.
 
 ### craft-font-catalog: fonts a font manager turns on or off are noticed while an app runs
 
@@ -344,6 +395,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `FullWindowCanvas::cancel` ends the gesture on a full-window canvas, with the momentary tools the canvas keeps. An app
   that calls `ToolHost::cancel` with the id of a `FullWindowCanvas` should call it instead.
 
+### craft-texture: offsets that lay artwork on a photographed surface
+
+- `relief::SurfaceOffsets::from_height` reads a depth picture and `from_shading` the light and dark of a photo. The
+  result says how far each point of flat artwork moves to follow the surface. `place` gives a matching point where
+  the artwork lands, possibly outside the photo, or `None` if no point matches or an input is not finite. This is
+  PhotoCraft's mockup surface mapping, for any app that maps artwork onto a photo.
+
 ### craft-ui-contract: right-to-left text keeps its first letter at the right edge
 
 - In a right-to-left interface, text as wide as its column could lose its first letter at the right edge: the longest
@@ -389,6 +447,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   reference point along it. It used to stay flat.
 - After an undo or a redo to any of the last 32 boxes left flat, the box opens with its own size and angle. The fields
   remembered the last one only.
+
+### craft-markdown: a quoted sublist stays in its item
+
+- Markdown export: a quoted sublist of an item outside the quote had its quote at the margin and its indent inside it,
+  so it was read back as indented code after the list. The quote is now at the item's text, and the sublist starts at the
+  quote's edge.
+- An item whose parent item is missing, or is in a quote that has ended, was indented for its level and read back as code
+  too. It is now a list item at the edge of what it is in.
+- An empty sublist item right under its parent's text was read back as part of that text, and a bullet made the text a
+  heading. An empty line now keeps them apart.
 
 ### craft-markdown, craft-flow, craft-html, craft-odf: a quoted list item keeps its further paragraphs
 

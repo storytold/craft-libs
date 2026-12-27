@@ -16,7 +16,7 @@ pub mod primitives;
 pub mod triangulate;
 pub mod unwrap;
 
-pub use bvh::{Bvh, Hit};
+pub use bvh::{Bvh, Hit, MAX_BVH_TRIANGLES, WideHit, plane_order, signed_volume};
 pub use camera::{OrbitCamera, Ray};
 pub use gbuffer::{MAX_BAND_ENTRIES, MAX_SIDE, MAX_TEXELS, NO_TRI, Surface, UvGBuffer, surface_at};
 pub use glam;
