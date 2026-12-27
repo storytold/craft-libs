@@ -1536,17 +1536,6 @@ impl Param {
         self
     }
 
-    /// An arrow key on a plain [`number`](Param::number) row adds or takes away its step from the value as it is
-    /// (`NumberField::step_keeps_decimals`): with a step of 100, 101 goes up to 201 and 12.5 to 112.5, where the row
-    /// otherwise goes to the next multiple of the step first. A Page key, or Shift with an arrow, does so by ten steps. The
-    /// row's bounds still hold. The sum is rounded as the field's is, to nine decimals or to the step's own where it has
-    /// more. Other row kinds are unchanged.
-    #[must_use]
-    pub fn step_keeps_decimals(mut self) -> Self {
-        self.options.get_or_insert_default().step_keeps_decimals = true;
-        self
-    }
-
     /// A number row (and a range row with a popup slider) ignores a typed ".", "," or the Arabic decimal separator
     /// (`NumberField::refuse_typed_decimal`).
     /// A pasted fraction keeps its separator, so with [`Param::whole_only`] it still rounds on commit with the range
@@ -1920,6 +1909,17 @@ impl Param {
     /// Alt+Down steps instead of opening the popup. Other row kinds and existing callers are unchanged.
     pub fn dialog_step_keys(mut self) -> Self {
         self.options.get_or_insert_default().dialog_step_keys = true;
+        self
+    }
+
+    /// An arrow key on a plain [`number`](Param::number) row adds or takes away its step from the value as it is
+    /// (`NumberField::step_keeps_decimals`): with a step of 100, 101 goes up to 201 and 12.5 to 112.5, where the row
+    /// otherwise goes to the next multiple of the step first. A Page key, or Shift with an arrow, does so by ten steps. The
+    /// row's bounds still hold. The sum is rounded as the field's is, to nine decimals or to the step's own where it has
+    /// more. Other row kinds are unchanged.
+    #[must_use]
+    pub fn step_keeps_decimals(mut self) -> Self {
+        self.options.get_or_insert_default().step_keeps_decimals = true;
         self
     }
 
