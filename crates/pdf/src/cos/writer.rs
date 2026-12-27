@@ -14,6 +14,9 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::sync::Arc;
 
+use jiff::Timestamp;
+use jiff::tz::Offset;
+
 use crate::cos::CosError;
 use crate::cos::document::{Document, ObjectReader, XrefEntry, held_bytes};
 use crate::cos::object::{Dict, ObjRef, Object, PdfString, Stream};
@@ -1108,23 +1111,17 @@ pub fn pdf_date(unix_secs: i64) -> String {
 }
 
 /// Days since 1970-01-01 → proleptic Gregorian (year, month, day). Total for any `i64` count:
-/// dates past `NaiveDate`'s ±262143-year range keep their proleptic Gregorian year instead of
-/// falling back to the epoch.
+/// dates outside the years -9999 to 9999, which jiff holds, keep their proleptic Gregorian year.
 ///
-/// The Gregorian calendar repeats every 400 years (146_097 days), so chrono converts the day
-/// within one cycle and whole cycles go back into the year (an `i128` so the extremes can't
-/// overflow), keeping chrono as the only calendar logic. 1970-01-01 is `num_days_from_ce` 719_163.
+/// The Gregorian calendar repeats every 400 years (146_097 days), so jiff converts the day within
+/// one cycle and whole cycles go back into the year.
 pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    use chrono::Datelike;
     let (cycles, rest) = (days.div_euclid(146_097), days.rem_euclid(146_097));
-    // `rest + 719_163` is 719_163..865_259, always a valid CE day.
-    match i32::try_from(rest + 719_163).ok().and_then(chrono::NaiveDate::from_num_days_from_ce_opt) {
-        Some(d) => {
-            let y = i128::from(d.year()) + i128::from(cycles) * 400;
-            (i64::try_from(y).unwrap_or(if y < 0 { i64::MIN } else { i64::MAX }), d.month(), d.day())
-        }
-        None => (1970, 1, 1), // unreachable
-    }
+    // A midnight from 1970-01-01 to 2369-12-31, which jiff always holds.
+    let midnight = Timestamp::from_second(rest * 86_400).unwrap_or_default();
+    let date = Offset::UTC.to_datetime(midnight).date();
+    // `i64::MAX` days are 63_131_837_319_416 cycles, so the year can't overflow.
+    (i64::from(date.year()) + cycles * 400, u32::from(date.month().unsigned_abs()), u32::from(date.day().unsigned_abs()))
 }
 
 #[cfg(test)]
@@ -1520,7 +1517,7 @@ mod tests {
         assert_eq!(pdf_date(-1), "D:19691231235959Z");
         // Years past 9999 keep the plain zero-padded year (no `+`), as the hand-rolled code did.
         assert_eq!(pdf_date(253_402_300_800), "D:100000101000000Z");
-        // Past chrono's ±262143-year range the proleptic Gregorian date is kept, not the epoch.
+        // Millions of years away the proleptic Gregorian date is kept, not the epoch.
         // Pinned to the old hand-rolled output (which had no year clamp — a negative year keeps
         // its sign, exactly as before).
         assert_eq!(pdf_date(10_000_000_000_000), "D:3188570520174640Z");
@@ -1531,6 +1528,46 @@ mod tests {
         assert_eq!(crate::cos::civil_from_days(19_782), (2024, 2, 29));
         assert_eq!(crate::cos::civil_from_days(i64::MAX), (25_252_734_927_768_524, 7, 27));
         assert_eq!(crate::cos::civil_from_days(i64::MIN), (-25_252_734_927_764_585, 6, 7));
+    }
+
+    /// jiff holds the years -9999 to 9999, and `civil_from_days` counts in cycles of 400 years from 1970.
+    #[test]
+    fn dates_go_on_past_the_years_jiff_holds() {
+        for (days, date) in [
+            // A century that is no leap year.
+            (47_540, (2100, 2, 28)),
+            (47_541, (2100, 3, 1)),
+            // The ends of a cycle.
+            (146_096, (2369, 12, 31)),
+            (146_097, (2370, 1, 1)),
+            (-146_097, (1570, 1, 1)),
+            (-146_098, (1569, 12, 31)),
+            // The year 0 is a leap year, and the years before it are negative.
+            (-719_162, (1, 1, 1)),
+            (-719_163, (0, 12, 31)),
+            (-719_469, (0, 2, 29)),
+            (-719_529, (-1, 12, 31)),
+            (2_932_896, (9999, 12, 31)),
+            (2_932_897, (10_000, 1, 1)),
+            (3_663_441, (12_000, 2, 29)),
+            (-4_371_587, (-9999, 1, 1)),
+            (-4_371_588, (-10_000, 12, 31)),
+            (95_026_602, (262_144, 1, 1)),
+            (-96_465_293, (-262_144, 12, 31)),
+        ] {
+            assert_eq!(crate::cos::civil_from_days(days), date, "{days}");
+        }
+        for (secs, text) in [
+            (253_402_300_799, "D:99991231235959Z"),
+            (-62_135_596_800, "D:00010101000000Z"),
+            (-62_135_596_801, "D:00001231235959Z"),
+            (-62_167_219_201, "D:-0011231235959Z"),
+            (-377_705_116_801, "D:-100001231235959Z"),
+            (i64::MAX, "D:2922770265961204153007Z"),
+            (i64::MIN, "D:-2922770226570127082952Z"),
+        ] {
+            assert_eq!(pdf_date(secs), text, "{secs}");
+        }
     }
 
     #[test]

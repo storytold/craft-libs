@@ -211,6 +211,11 @@ pub struct Preflight<'s> {
 }
 
 impl Preflight<'_> {
+    /// The checked elements in document order, starting with the root, with their parsed attributes.
+    pub fn elements(&self) -> impl Iterator<Item = roxmltree::Node<'_, '_>> {
+        self.xml.descendants().filter(roxmltree::Node::is_element)
+    }
+
     /// The root `<svg>`'s element children in document order (text and comments skipped): `class` attribute, byte
     /// span, and `shared` for `defs` and `style`.
     pub fn top_level_parts(&self) -> Vec<TopLevelPart<'_>> {

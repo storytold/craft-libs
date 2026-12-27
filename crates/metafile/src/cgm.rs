@@ -1943,13 +1943,22 @@ impl Player {
             self.notes.character_spacing = true;
         }
         let len = |v: [f64; 2]| v[0].hypot(v[1]);
-        let (base, up) = (map.dir(t.base), map.dir(t.up));
-        let (bl, ul) = (len(base), len(up));
+        // An expansion of 0, or a width too small for a number, maps the text to a line, and a width
+        // too large for one cannot be drawn.
         let width = char_width(t.base, t.up, t.expansion);
-        if !(bl > 0.0 && ul > 0.0 && bl.is_finite() && ul.is_finite() && width.is_finite()) {
+        if !width.is_finite() || width == 0.0 {
             self.damaged();
             return;
         }
+        // The lengths of the vectors are in the width, and both axes have the scale `k`. So a
+        // direction in points takes only the signs of the axes, which no length or extent puts out
+        // of range.
+        let direction = |v: [f64; 2]| {
+            let ([x, y], _) = unit(v);
+            [x * map.sx.signum(), y * map.sy.signum()]
+        };
+        let (base, up) = (direction(t.base), direction(t.up));
+        let (bl, ul) = (len(base), len(up));
         let height = t.char_height.map_or(map.side / 100.0, |h| h.abs() * map.k);
         // Text space: x along the base vector, y down against the up vector, in points.
         let (bx, by) = (base[0] / bl * width, base[1] / bl * width);
@@ -1972,10 +1981,10 @@ impl Player {
         let at = map.pt(t.at);
         let transform = [bx, by, dx, dy, at[0] + dx * drop, at[1] + dy * drop];
         let font = font(&t.name, height / CAP_HEIGHT);
-        // Parallel up and base vectors, or an expansion of 0, map the text to a line.
+        // Parallel up and base vectors map the text to a line.
         let parallel = parallel(t.base, t.up);
         let finite = transform.iter().all(|v| v.is_finite()) && height.is_finite() && font.height.is_finite();
-        if !finite || height <= 0.0 || parallel || t.expansion == 0.0 {
+        if !finite || height <= 0.0 || parallel {
             self.damaged();
             return;
         }
@@ -2361,7 +2370,8 @@ fn unit(v: [f64; 2]) -> ([f64; 2], i32) {
 
 /// How many times wider than drawn upright the characters are: the length of `base` over the
 /// length of `up`, two VDC vectors, times `expansion`. The powers of two are added apart, so only
-/// a width out of the range of a number overflows. Not finite for a vector of no length.
+/// a width out of the range of a number overflows to infinity or underflows to 0. Not a number for
+/// a vector of no length.
 fn char_width(base: [f64; 2], up: [f64; 2], expansion: f64) -> f64 {
     let measurable = |v: [f64; 2]| v != [0.0; 2] && v.iter().all(|c| c.is_finite());
     if !measurable(base) || !measurable(up) || !expansion.is_finite() {

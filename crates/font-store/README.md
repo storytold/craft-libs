@@ -182,6 +182,8 @@ It compares the files that the manifest lists with those of `installed` after ta
 
 The store holds the family's folder open while it installs or removes files. When another program puts a link or another folder in its place meanwhile, nothing there is read, written, moved or deleted, and an install is refused. When a file or a folder takes the place of a link that a removal is taking out, the removal fails and puts it back. It can't always go back: a file, a link or a folder that isn't empty may be there by then, and that stays, or the system may refuse the move. The removal then leaves what it took under `.removing/` and names the path in the error.
 
+An install that fails takes its new files out and puts back what they replaced. A file that another program put in a new file's place, or a new file that another program changed, stays where it is. The file that was installed before then can't go back: it is kept under `.removing/`, and the error names the path. When it can't move there, as when a link is in the place of `.removing/`, it stays under `.staging/`, and the error says that a later install deletes it. Neither an install nor a removal that fails puts a file back over another program's. The check and the move are separate steps, so a file that another program puts there between them can still be lost, for example one with the same bytes and modification time as the new file.
+
 `.staging/` and `.removing/` are folders of the store itself. An install that has something to change fails with `Error::Io` when a link is in the place of `.staging/`, and a removal does when one is in the place of `.removing/`. An install also uses `.staging/` to clear away the files of an earlier build. When a link is in its place then, the install still succeeds, and those files stay.
 
 The files go in `own-<app>-<family>-<hash of both>/` (shortened to 64 characters), each named `<face>-<hash of the face>-<first 16 digits of its sha256>.<ttf or otf>`. The face is the PostScript name or, if absent, the style name, cut to 64 ASCII letters, digits, hyphens and underscores (`font` when none is left). An update moves the new files in, writes `manifest.json`, then takes out the older files. The manifest lists the old build or the new one, and every file it lists is in place throughout (a damaged one is out of place for a moment while it is repaired). A font scan that runs between the first step and the last can find files of both builds; `craft-font-catalog` prefers the ones the manifest lists.
@@ -224,7 +226,7 @@ previews/            preview subsets (WOFF2) the preview pool caches, at most 50
 language-packs/      installed Language packs, one folder per locale
 language-packs.json  which Language packs are installed
 .staging/            downloads being installed
-.removing/           files on their way out, and what a failed removal couldn't put back
+.removing/           files on their way out, and what a failed removal or install couldn't put back
 .lock                held while the store changes
 ```
 
