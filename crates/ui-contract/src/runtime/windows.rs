@@ -358,7 +358,8 @@ impl FocusedAt {
 
     /// Whether the corner and size stayed or reached a sent place, with at least one reaching a sent place.
     /// Drops each reached place and those sent before it. After any other move or resize, at `at` seconds, a corner or size
-    /// that stayed can still come to the places it was sent to, for [`SentPlaces::SETTLE_WAIT`].
+    /// that stayed can still come to the places it was sent to, for [`SentPlaces::SETTLE_WAIT`]. Once the size is the one a
+    /// limit gives a window that refused another, those sent before the limit have that long too.
     fn follows(self, before: Self, sent: &mut SentPlaces, at: f64) -> bool {
         let near = |by: Vec2| by.abs().max_elem() <= Self::SLACK;
         let corner_by = match self.corner.zip(before.corner) {
@@ -379,11 +380,15 @@ impl FocusedAt {
         let corner_stayed = near(corner_by);
         let corner_follows = corner_stayed || to_corner.is_some() || (to_size.is_some() && foot_stayed);
         let follows = corner_follows && (size_stayed || to_size.is_some()) && (to_corner.is_some() || to_size.is_some());
+        let until = at + SentPlaces::SETTLE_WAIT;
         if follows {
+            let limited_in = to_size.map(|at| &sent.sizes[at]).filter(|size| size.if_refused).map(|size| size.sent_in);
             sent.corners.drain(..to_corner.map_or(0, |at| at + 1));
             sent.sizes.drain(..to_size.map_or(0, |at| at + 1));
+            if let Some(limited_in) = limited_in {
+                Sent::wait_until(sent.sizes.iter_mut().filter(|size| size.sent_in <= limited_in), until);
+            }
         } else {
-            let until = at + SentPlaces::SETTLE_WAIT;
             Sent::after_user(&mut sent.corners, corner_stayed, to_corner, until);
             Sent::after_user(&mut sent.sizes, size_stayed, to_size, until);
         }
@@ -412,9 +417,13 @@ impl FocusedAt {
 /// A corner or size the app sent a window to.
 struct Sent<T> {
     to: T,
-    /// The time until which the window can still come there, once the user moved or resized it: the window system may have
-    /// refused the place.
+    /// The time until which the window can still come there, once the user moved or resized it or it came to a size it has
+    /// `if_refused`: the window system may have refused the place.
     until: Option<f64>,
+    /// Whether it is the size a limit gives a window that refused the last size sent ([`SentPlaces::add_if_refused`]).
+    if_refused: bool,
+    /// Which of the app's sendings it last came with ([`SentPlaces::sendings`]).
+    sent_in: u64,
 }
 
 impl<T> Sent<T> {
@@ -424,6 +433,14 @@ impl<T> Sent<T> {
         if !stayed {
             sent.drain(..reached.map_or(sent.len(), |at| at + 1));
         }
+        Self::wait_until(sent, until);
+    }
+
+    /// Keeps the places until `until` at the latest. One that has its time already keeps it.
+    fn wait_until<'a>(sent: impl IntoIterator<Item = &'a mut Self>, until: f64)
+    where
+        Self: 'a,
+    {
         for sent in sent {
             sent.until.get_or_insert(until);
         }
@@ -439,6 +456,8 @@ struct SentPlaces {
     sizes: Vec<Sent<[Vec2; 2]>>,
     /// The time of the first of the window's own passes since the last place was added that found it at the last of them.
     at_last_since: Option<f64>,
+    /// How many times the app sent the window anything. What reaches the window together counts once.
+    sendings: u64,
 }
 
 impl SentPlaces {
@@ -452,21 +471,26 @@ impl SentPlaces {
     /// Adds a corner and a size. One that equals the last one sent is that one sent again: it starts no new wait
     /// ([`SentPlaces::settle`]), so an app that sends the same place in every frame does not keep the ones before it.
     fn add(&mut self, corner: Option<Pos2>, size: Option<[Vec2; 2]>) {
-        let new_corner = Self::add_to(&mut self.corners, corner, |last, corner| (*corner - *last).abs().max_elem() <= FocusedAt::SAME);
-        let new_size = Self::add_to(&mut self.sizes, size, Self::same_sizes);
+        let same_corners = |last: &Pos2, corner: &Pos2| (*corner - *last).abs().max_elem() <= FocusedAt::SAME;
+        let new_corner = Self::add_to(&mut self.corners, corner, self.sendings, same_corners);
+        let new_size = Self::add_to(&mut self.sizes, size, self.sendings, Self::same_sizes);
         if new_corner || new_size {
             self.at_last_since = None;
         }
     }
 
     /// Adds the size a limit gives a window that refused the last size sent. It goes before that size, which the window can
-    /// still come to instead, or after it. One that is on its way already has its time again.
+    /// still come to instead, or after it. One that is on its way already has its time again. Once the window came to it,
+    /// the sizes left that were not sent after the limit have [`SentPlaces::SETTLE_WAIT`] to come.
     fn add_if_refused(&mut self, size: [Vec2; 2]) {
         if let Some(sent) = self.sizes.iter_mut().find(|sent| Self::same_sizes(&sent.to, &size)) {
             sent.until = None;
+            sent.if_refused = true;
+            sent.sent_in = self.sendings;
             return;
         }
-        self.sizes.insert(self.sizes.len().saturating_sub(1), Sent { to: size, until: None });
+        let sent = Sent { to: size, until: None, if_refused: true, sent_in: self.sendings };
+        self.sizes.insert(self.sizes.len().saturating_sub(1), sent);
         self.sizes.drain(..self.sizes.len().saturating_sub(Self::MOST));
         self.at_last_since = None;
     }
@@ -475,19 +499,20 @@ impl SentPlaces {
         one.iter().zip(other).all(|(one, other)| (*one - *other).abs().max_elem() <= FocusedAt::SAME)
     }
 
-    /// Adds `to` at the end of `places` unless it is the last one there, and returns whether it did.
-    fn add_to<T>(places: &mut Vec<Sent<T>>, to: Option<T>, same: impl Fn(&T, &T) -> bool) -> bool {
+    /// Adds `to`, sent in `sent_in`, at the end of `places` unless it is the last one there, and returns whether it did.
+    fn add_to<T>(places: &mut Vec<Sent<T>>, to: Option<T>, sent_in: u64, same: impl Fn(&T, &T) -> bool) -> bool {
         let Some(to) = to else { return false };
         if let Some(last) = places.last_mut().filter(|last| same(&last.to, &to)) {
             last.until = None;
+            last.sent_in = sent_in;
             return false;
         }
-        places.push(Sent { to, until: None });
+        places.push(Sent { to, until: None, if_refused: false, sent_in });
         places.drain(..places.len().saturating_sub(Self::MOST));
         true
     }
 
-    /// Drops the places the window did not come to in time after the user moved or resized it.
+    /// Drops the places the window did not come to in time ([`Sent::until`]).
     fn expire(&mut self, now: f64) {
         self.corners.retain(|corner| corner.until.is_none_or(|until| now < until));
         self.sizes.retain(|size| size.until.is_none_or(|until| now < until));
@@ -876,6 +901,7 @@ impl Record {
     /// not moved by the user.
     fn note_sent_places(&mut self, corners: impl IntoIterator<Item = Pos2>, sizes: impl IntoIterator<Item = viewports::SentSize>, now: f64) {
         self.sent_places.expire(now);
+        self.sent_places.sendings += 1;
         // Commands that reach the window together leave it where the last of them puts it.
         let sizes_before = self.own_place.map(|place| {
             let last = self.sent_places.sizes.last();

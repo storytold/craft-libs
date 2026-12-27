@@ -9648,6 +9648,38 @@ fn a_limit_sent_while_an_earlier_size_is_on_its_way_leaves_a_raised_window_in_fr
     }
 }
 
+/// A focused window that a limit resized from the size it had did not take the size sent before the limit. That size can
+/// still come for half a second, also when the user moved nothing. After that the user can give the window that size, and it
+/// comes in front of a window raised over it. A size sent after the limit, the same one or another, is not given up.
+#[trial]
+fn a_size_refused_before_a_limit_is_forgotten_after_the_limit_resized_the_window() {
+    let sized = |size: f32| ViewportCommand::InnerSize(Vec2::splat(size));
+    // The sizes sent before and after the window reports the limit's size, then the size it reports last, and when.
+    for (before, after, size, time, stays) in [
+        (None, None, 200.0, 1.7, true),
+        (None, None, 200.0, 1.9, false),
+        (None, Some(200.0), 200.0, 1.9, true),
+        (Some(200.0), None, 200.0, 1.9, true),
+        (Some(230.0), None, 230.0, 1.9, true),
+        (Some(230.0), None, 200.0, 1.9, false),
+    ] {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.main_pass(Some(sized(200.0)));
+        over.own_pass(1.1, 0.0, 300.0);
+        over.raise();
+        over.main_pass(Some(ViewportCommand::MaxInnerSize(Vec2::splat(250.0))));
+        over.main_pass(before.map(sized));
+        over.own_pass(1.3, 0.0, 250.0);
+        assert_eq!(over.front(), Some(over.raised), "resized by the limit");
+        over.main_pass(after.map(sized));
+        over.own_pass(time, 0.0, size);
+        let expected = if stays { over.raised } else { over.focused };
+        assert_eq!(over.front(), Some(expected), "at {size} at {time} seconds, sent before and after the report: {before:?}, {after:?}");
+    }
+}
+
 /// A focused window shown inside a deferred window's pass comes in front of a window raised before that pass when the user
 /// moves it, also before the main window's next pass. A window raised in that pass stays in front.
 #[trial]
