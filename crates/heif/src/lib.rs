@@ -70,6 +70,10 @@ pub struct Info {
 pub struct Options {
     /// Refuse images with more pixels than this (checked before decoding).
     pub max_pixels: u64,
+    /// Refuse images that need a buffer of decoded RGB or RGBA samples (6 or 8 bytes per pixel) of more
+    /// bytes than this: the picture as coded, or for an overlay its canvas and each of its images.
+    /// Checked before the buffer is allocated. No limit by default.
+    pub max_alloc: u64,
     /// Apply the container's rotation, mirror and crop (`irot`/`imir`/`clap`).
     pub apply_transforms: bool,
     /// Whose chroma upsampling to match.
@@ -78,7 +82,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { max_pixels: 1 << 28, apply_transforms: true, chroma: Chroma::Libheif }
+        Options { max_pixels: 1 << 28, max_alloc: u64::MAX, apply_transforms: true, chroma: Chroma::Libheif }
     }
 }
 
@@ -128,7 +132,7 @@ pub struct Decoded {
 pub enum Error {
     /// A valid file using something this decoder does not handle (image sequences, identity derivations…).
     Unsupported(&'static str),
-    /// The image is larger than [`Options::max_pixels`] or holds an oversized box.
+    /// The image is larger than [`Options::max_pixels`] or [`Options::max_alloc`] allows, or holds an oversized box.
     Limit(String),
     /// Broken or truncated data (or a decoder bug, reported the same way).
     Malformed(String),
@@ -485,6 +489,16 @@ fn check_transforms(p: &ItemProps<'_>) -> Result<(), Error> {
 }
 
 #[cfg(feature = "decode")]
+/// Refuses a buffer of `width` x `height` RGB or RGBA samples over [`Options::max_alloc`].
+fn check_alloc(width: usize, height: usize, has_alpha: bool, options: &Options) -> Result<(), Error> {
+    let bytes = (width as u64).saturating_mul(height as u64).saturating_mul(if has_alpha { 8 } else { 6 });
+    if bytes > options.max_alloc {
+        return Err(Error::Limit(format!("{width}x{height} pixels take {bytes} bytes, over the limit of {}", options.max_alloc)));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "decode")]
 /// Decodes one image item (a coded picture or a grid of them) to RGB(A), alpha included when
 /// `with_alpha` and the item has an alpha auxiliary image.
 fn decode_item(ctx: &Context<'_>, id: u32, options: &Options, with_alpha: bool) -> Result<Decoded, Error> {
@@ -498,12 +512,14 @@ fn decode_item(ctx: &Context<'_>, id: u32, options: &Options, with_alpha: bool) 
     heic_rs::image::check_pixels(cw, ch, limit).map_err(err)?;
     let (tw, th) = heic_rs::transform::transformed_size(cw, ch, &p.transforms).map_err(err)?;
     heic_rs::image::check_pixels(tw, th, limit).map_err(err)?;
+    let alpha_id = if with_alpha { ctx.alpha_item(id).map_err(err)? } else { None };
+    let has_alpha = alpha_id.is_some();
+    check_alloc(cw as usize, ch as usize, has_alpha, options)?;
 
     let coded = Coded::decode(ctx, id, &p, limit)?;
     let planes = coded.planes()?;
     let colour = colour(&p, &coded.first_props);
     let signal = ycc::Signal { matrix: colour.matrix, full_range: colour.full_range };
-    let alpha_id = if with_alpha { ctx.alpha_item(id).map_err(err)? } else { None };
     let (w, h) = planes.size();
     // A grid's canvas dimensions come from its payload, not the checked `ispe` (CodeRabbit
     // #48): check the real one, before [`ycc::to_rgb16`] allocates for it.
@@ -513,6 +529,7 @@ fn decode_item(ctx: &Context<'_>, id: u32, options: &Options, with_alpha: bool) 
         }
         _ => return Err(Error::Limit(format!("the image canvas is {w}x{h}, beyond the {limit}-pixel limit"))),
     }
+    check_alloc(w, h, has_alpha, options)?;
     // The transforms apply to the picture at its declared size, so the `clap` parity that
     // decides the upsampling is measured there, not on the coded picture.
     let (dw, dh) = (cw as usize, ch as usize);
@@ -521,10 +538,9 @@ fn decode_item(ctx: &Context<'_>, id: u32, options: &Options, with_alpha: bool) 
         Chroma::Libheif if options.apply_transforms && orient::odd_crop(dw, dh, &p.transforms)? => ycc::Upsampling::Bilinear,
         Chroma::Libheif => ycc::Upsampling::Nearest,
     };
-    let data = ycc::to_rgb16(&planes, signal, alpha_id.is_some(), mode)
-        .ok_or_else(|| Error::Malformed("the decoded pictures don't cover the image".into()))?;
+    let data =
+        ycc::to_rgb16(&planes, signal, has_alpha, mode).ok_or_else(|| Error::Malformed("the decoded pictures don't cover the image".into()))?;
     let bit_depth = planes.bit_depth();
-    let has_alpha = alpha_id.is_some();
     let mut img = orient::Pixels { width: w, height: h, ch: if has_alpha { 4 } else { 3 }, data };
     // A coded picture is a whole number of coding blocks and may be larger than the image the
     // container declares (Sony codes 1920 x 1080 as 1920 x 1088 and writes no SPS conformance

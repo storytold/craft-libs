@@ -139,6 +139,27 @@ fn limits_hold_for_the_canvas_and_for_all_the_images() {
 }
 
 #[test]
+fn the_byte_limit_holds_for_each_buffer_of_samples() {
+    let decode_within = |spec: &OverlaySpec<'_>, max_alloc| decode(&build_overlay(spec), &Options { max_alloc, ..Default::default() });
+    let refused = |spec: &OverlaySpec<'_>, max_alloc| matches!(decode_within(spec, max_alloc), Err(Error::Limit(m)) if m.contains("bytes"));
+    // An image larger than the canvas: three samples of two bytes per pixel, four with an alpha.
+    let small = |layer| overlay((8, 8), BLACK, vec![layer]);
+    let opaque = small(layer((32, 32), (0, 0), &dark));
+    assert!(decode_within(&opaque, 32 * 32 * 6).is_ok());
+    assert!(refused(&opaque, 32 * 32 * 6 - 1));
+    let alpha = |_: u32, _: u32| 255;
+    let clear = small(Layer { alpha: Some(&alpha), ..layer((32, 32), (0, 0), &dark) });
+    assert!(decode_within(&clear, 32 * 32 * 8).is_ok());
+    assert!(refused(&clear, 32 * 32 * 8 - 1));
+    // A canvas larger than its image, transparent and not.
+    for (fill, bytes) in [(CLEAR, 64 * 40 * 8), (BLACK, 64 * 40 * 6)] {
+        let canvas = overlay((64, 40), fill, vec![layer((32, 32), (0, 0), &dark)]);
+        assert!(decode_within(&canvas, bytes).is_ok());
+        assert!(refused(&canvas, bytes - 1));
+    }
+}
+
+#[test]
 fn a_damaged_overlay_is_an_error_not_a_panic() {
     let alpha = |x: u32, _: u32| x as u16;
     let top = Layer { alpha: Some(&alpha), ..layer((32, 32), (4, -4), &light) };

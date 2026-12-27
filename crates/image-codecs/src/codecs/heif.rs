@@ -57,6 +57,8 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits, keep_orientation: bool) -> R
     }
     let options = craft_heif::Options {
         max_pixels: limits.max_pixels,
+        // An overlay's images can be larger than its canvas, which is all the checks above see.
+        max_alloc: limits.max_alloc,
         apply_transforms: !keep_orientation,
         // PhotoCraft's HEIF fixtures and export expectations match Apple's decoder. In
         // particular, its left-sited bilinear chroma reconstruction differs at sharp edges
@@ -113,6 +115,24 @@ mod tests {
         let r = crate::decode(b"\0\0\0\x18ftypmsf1\0\0\0\0msf1hevc");
         assert!(matches!(&r, Err(CodecError::Unsupported { format: Format::Heif, reason }) if reason.contains("sequence")), "{r:?}");
         assert!(matches!(crate::decode_as(F, b""), Err(CodecError::Malformed { .. } | CodecError::Unsupported { .. })));
+    }
+
+    /// An overlay's image can be larger than the overlay, and takes a buffer of its own.
+    #[cfg(feature = "heif")]
+    #[test]
+    fn feature_config_max_alloc_holds_for_an_image_inside_a_small_heif_overlay() {
+        use craft_heif::testdata::{Layer, OverlaySpec, build_overlay};
+        let layer = Layer { width: 64, height: 64, at: (0, 0), sample: &|_, _| [90, 128, 128], alpha: None, props: Vec::new() };
+        let spec = OverlaySpec { width: 8, height: 8, fill: [u16::MAX; 4], wide: false, layers: vec![layer], props: Vec::new() };
+        let bytes = build_overlay(&spec);
+        let within = |max_alloc| {
+            let limits = Limits { max_alloc, ..Limits::default() };
+            crate::decode_with(&bytes, &crate::DecodeOptions { limits, ..Default::default() })
+        };
+        let need = 64 * 64 * 6;
+        assert_eq!(within(need).unwrap().dimensions(), (8, 8));
+        let r = within(need - 1);
+        assert!(matches!(r, Err(CodecError::LimitExceeded(_))), "{r:?}");
     }
 
     /// Found by the `decode_heif` fuzz target: a malformed box makes heic-rs 0.1.1 slice out of range

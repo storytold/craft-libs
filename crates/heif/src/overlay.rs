@@ -12,7 +12,7 @@
 use heic_rs::context::Context;
 use heic_rs::meta::iref::RefKind;
 
-use crate::{Error, GRID_BUDGET, Info, Options, PropertyReads, check_image, check_transforms, decode_item, err, item_visits, orient};
+use crate::{Error, GRID_BUDGET, Info, Options, PropertyReads, check_alloc, check_image, check_transforms, decode_item, err, item_visits, orient};
 
 /// The item type.
 const IOVL: &[u8; 4] = b"iovl";
@@ -125,6 +125,7 @@ impl Overlay {
         let limit = options.max_pixels;
         heic_rs::image::check_pixels(self.width, self.height, limit).map_err(err)?;
         heic_rs::image::check_pixels(info.width, info.height, limit).map_err(err)?;
+        check_alloc(self.width as usize, self.height as usize, info.has_alpha, options)?;
         // Each input is allowed the pixels its declared size may take as coded; together they
         // are held to a grid's budget (over a floor, so that a small limit admits small inputs).
         let mut budget = limit.saturating_mul(GRID_BUDGET).saturating_add(MAX_LAYERS as u64 * CODED_STEP * CODED_STEP);
