@@ -165,13 +165,80 @@ pub enum Blend {
     Luminosity,
 }
 
+/// How the colors of a [`FountainFill`] run (R98).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FountainKind {
+    /// Along a line, in bands square to it: [`Shape::fountain_ends`] gives its ends.
+    Linear,
+    /// From the edge of an ellipse to its center, as [`FountainFill::scale`] says.
+    Radial,
+}
+
+/// One color of a [`FountainFill`] and where it lies.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FountainStop {
+    /// From 0 to 1: along the line of a linear fill, or from the edge to the center of a radial one.
+    pub offset: f64,
+    pub color: Color,
+    /// Opacity from 0 (clear) to 1 (opaque). Stops without opacity data are opaque (R102).
+    pub opacity: f32,
+}
+
+/// A linear or radial fountain fill (R98, R99): colors that blend into each other across a shape.
+/// Shapes that use one fill record share it, and each shape's box places it. The box is that of the
+/// shape's geometry, before [`Shape::matrix`].
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct FountainFill {
+    pub kind: FountainKind,
+    /// Degrees counterclockwise from the shape's x axis, as the file stores it. The line of a linear
+    /// fill is [`Shape::fountain_ends`].
+    pub angle: f64,
+    /// How far the fill's center lies from the center of the shape's box, as shares of the box's
+    /// width and height, y up.
+    pub center_offset: [f64; 2],
+    /// The width and height of a radial fill's ellipse as shares of the box's, along the fill's own
+    /// axes.
+    pub scale: [f64; 2],
+    /// The run of a linear fill and the direction of its bands, as the two columns of a matrix in
+    /// units of the box's width and height (R101).
+    pub(crate) frame: Option<Matrix>,
+    /// Where between two stops their colors mix half and half, in percent from the first one. It is
+    /// not applied to the stops.
+    pub midpoint: u8,
+    /// The share of the fill, in percent, that keeps the end color at each end. It is not applied to
+    /// the stops; [`Shape::fountain_ends`] has it applied.
+    pub edge_offset: i16,
+    /// At least two, by increasing offset; stops at the same offset keep their order in the file.
+    pub stops: Box<[FountainStop]>,
+}
+
+/// A graded transparency of a whole object, its outline included (R103): a linear grayscale fountain
+/// whose light parts show the object and whose dark parts hide it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpacityMask {
+    /// The fountain fill whose stops make the mask. Every stop's color is a [`Color::Gray`].
+    pub fill: Arc<FountainFill>,
+    /// The opaque end and the transparent end of the mask's run, in the object's own space.
+    pub ends: [Pt; 2],
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shape {
     pub geometry: Geometry,
     pub matrix: Matrix,
     /// The color of a uniform fill. `None` for a shape without a fill, and for one filled with
-    /// `tiles` or `vector_tiles`.
+    /// `fountain`, `tiles` or `vector_tiles`.
     pub fill: Option<Color>,
+    /// A fountain fill of a `.cdr` drawing, shared by the shapes that use its record.
+    pub fountain: Option<Arc<FountainFill>>,
+    /// Where the first and the last color of a linear `fountain` lie (R101), in the space of
+    /// `geometry`, where the bands are square to the line between them; each color goes on beyond its
+    /// end. `None` for other fills, and on a shape without an extent along the line.
+    pub fountain_ends: Option<[Pt; 2]>,
+    /// A graded transparency of the shape. `opacity` is 1 then.
+    pub opacity_mask: Option<Arc<OpacityMask>>,
     /// A two-color pattern, a color bitmap or a texture that fills the shape.
     pub tiles: Option<Tiles>,
     /// A vector pattern that fills the shape.
@@ -195,6 +262,9 @@ impl Shape {
             geometry,
             matrix,
             fill,
+            fountain: None,
+            fountain_ends: None,
+            opacity_mask: None,
             tiles: None,
             vector_tiles: None,
             outline,
@@ -340,6 +410,9 @@ pub struct Image {
     /// Places the bitmap: pixel space, with (0, 0) at the top left corner of the first pixel and
     /// (`width`, `height`) at the bottom right corner of the last, to the drawing.
     pub matrix: Matrix,
+    /// The outline the bitmap is cropped to (R100), in pixel space as `matrix` takes it. The pixels
+    /// outside it are kept and do not show. `None` for a bitmap that shows whole.
+    pub clip: Option<Path>,
     /// The fill and outline the object carries, read as a shape's are. They are not drawn around
     /// the bitmap; on a 1-bit bitmap they give [`Image::mono`].
     pub fill: Option<Color>,
@@ -431,15 +504,17 @@ pub enum Warning {
     /// shifted characters and the text formatting not read belong to objects that are read, and
     /// it does not count them.
     UnsupportedObjects,
-    /// Fountain and PostScript fills. Two-color pattern, color bitmap and texture fills are read as
-    /// [`Shape::tiles`] from version 6, and vector patterns as [`Shape::vector_tiles`]. They give
-    /// this warning for what is not read: tiles that start away from the corner of the shape's box,
+    /// PostScript fills. Linear and radial fountain fills are read as [`Shape::fountain`] from
+    /// version 13, two-color pattern, color bitmap and texture fills as [`Shape::tiles`] from version
+    /// 6, and vector patterns as [`Shape::vector_tiles`]. They give this warning for what is not
+    /// read: conical and square fountain fills, those that sweep the hue and radial ones that are
+    /// slanted, all left out; tiles that start away from the corner of the shape's box,
     /// whose next row or column is moved along, that are mirrored or that turned or scaled with the
     /// shape, and a vector pattern that the shape moves, turns or scales on its own, which read as
     /// plain tiles; a texture, bitmap or pattern drawing the file does not hold, a bitmap in a color
     /// model not read and a pattern drawing in a `.cmx` layout not read; fills inside a pattern
-    /// drawing that are not uniform; tiles whose place is past what an f64 holds; and such a fill on
-    /// text, on a bitmap or in versions before 6.
+    /// drawing that are not uniform; tiles whose place is past what an f64 holds; and any of these
+    /// fills on text, on a bitmap or in an earlier version.
     UnsupportedFills,
     /// Colors in models not read; shown black.
     UnknownColors,

@@ -194,8 +194,13 @@ impl Bounds {
 /// The box of `p` in its own space, whose coordinates are finite: left, bottom, right and top.
 /// `None` for an empty path.
 pub(crate) fn path_box(p: &Path) -> Option<[f64; 4]> {
+    path_reach(p, &Matrix::IDENTITY)
+}
+
+/// [`reach`] for a path.
+pub(crate) fn path_reach(p: &Path, m: &Matrix) -> Option<[f64; 4]> {
     let mut b = Bounds::default();
-    path_bounds(p, &Matrix::IDENTITY, &mut b);
+    path_bounds(p, m, &mut b);
     b.sides
 }
 
@@ -223,7 +228,8 @@ fn path_bounds(p: &Path, m: &Matrix, b: &mut Bounds) {
     }
 }
 
-fn cubic(p0: f64, p1: f64, p2: f64, p3: f64, t: f64) -> f64 {
+/// The coordinate of a cubic at `t`.
+pub(crate) fn cubic(p0: f64, p1: f64, p2: f64, p3: f64, t: f64) -> f64 {
     let u = 1.0 - t;
     u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3
 }
