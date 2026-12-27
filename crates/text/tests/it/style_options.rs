@@ -282,8 +282,13 @@ fn an_unchecked_language_the_text_does_not_have_is_blank() {
     });
     fixture.host(region_host("en-US"));
     fixture.idle(10);
-    assert!(fixture.by_label("Language").is_some());
-    assert!(!fixture.texts().iter().any(|run| ["Mixed", "Multiple"].contains(&run.text.as_str())), "a blank face");
+    let language = fixture.by_label("Language").expect("the Language field is shown");
+    let mix = |fixture: &Fixture| fixture.texts().iter().any(|run| ["Mixed", "Multiple"].contains(&run.text.as_str()));
+    assert!(fixture.texts().iter().any(|run| run.text == "—"), "the closed field shows the dash");
+    assert!(!mix(&fixture), "a blank face");
+    fixture.click(&language).idle(10);
+    assert!(fixture.by_label("English").is_some(), "the list is open and offers the language");
+    assert!(!mix(&fixture), "the open list has no greyed row for a missing language");
 }
 
 /// The number fields under test.
