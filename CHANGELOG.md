@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-sbs: read compiled packages
+
+- `sbsar::Package::read` opens a compiled SBS package (`.sbsar`) and gives its graphs with their labels, categories,
+  keywords, icons, inputs, outputs and presets. It also gives the bytes of every file in the archive, the compiled graphs
+  included. It does not evaluate them.
+- `sbsar::Limits` bounds the file size, the number of files, the unpacked size, the expansion and the size of the XML
+  description. A damaged, encrypted or oversized archive gives an error.
+
 ### craft-cdr: fonts by script, gradient midpoints and bitmap crops
 
 - In text of version 16 and later, Hebrew and Arabic letters take the font and size that the style names for

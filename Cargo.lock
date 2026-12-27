@@ -4755,6 +4755,7 @@ dependencies = [
  "craft-xml",
  "craft-zip",
  "flate2",
+ "lzma-rust2",
  "quick-xml 0.41.0",
  "roxmltree 0.21.2",
  "sha2 0.10.9",
