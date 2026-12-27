@@ -1964,6 +1964,7 @@ dependencies = [
  "craft-nightly",
  "craft-objects",
  "craft-odf",
+ "craft-odp",
  "craft-ods",
  "craft-offcrypto",
  "craft-opc",
@@ -4187,6 +4188,22 @@ dependencies = [
  "sha2 0.11.1",
  "thiserror 2.0.21",
  "zeroize",
+ "zip",
+]
+
+[[package]]
+name = "craft-odp"
+version = "0.1.0"
+dependencies = [
+ "craft-drawingml",
+ "craft-media-testkit",
+ "craft-odf",
+ "craft-pptx",
+ "craft-xml",
+ "image",
+ "kurbo",
+ "log",
+ "thiserror 2.0.21",
  "zip",
 ]
 

@@ -227,6 +227,7 @@ craft-naming = { path = "crates/naming" }
 craft-nightly = { path = "crates/nightly" }
 craft-objects = { path = "crates/objects" }
 craft-odf = { path = "crates/odf" }
+craft-odp = { path = "crates/odp" }
 craft-ods = { path = "crates/ods" }
 craft-prc = { path = "crates/prc" }
 craft-lottie = { path = "crates/lottie" }

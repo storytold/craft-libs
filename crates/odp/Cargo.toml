@@ -16,4 +16,11 @@ craft-odf = { workspace = true }
 craft-pptx = { workspace = true }
 craft-xml = { workspace = true }
 kurbo = { workspace = true }
+log = "0.4"
 thiserror = { workspace = true }
+
+[dev-dependencies]
+craft-media-testkit = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png"] }
+# The tests build packages, hostile ones included, by hand.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
