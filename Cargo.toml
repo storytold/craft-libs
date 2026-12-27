@@ -27,6 +27,7 @@ craft-score = { path = "crates/score" }
 craft-sqlite = { path = "crates/sqlite" }
 craft-shx = { path = "crates/shx" }
 craft-http-url = { path = "crates/http-url" }
+craft-http-server = { path = "crates/http-server" }
 craft-usd = { path = "crates/usd" }
 craft-smime = { path = "crates/smime" }
 craft-ssip = { path = "crates/ssip" }
@@ -246,6 +247,7 @@ craft-image-codecs = { path = "crates/image-codecs" }
 craft-dds = { path = "crates/dds" }
 craft-psd = { path = "crates/psd" }
 craft-pst = { path = "crates/pst" }
+craft-qmp = { path = "crates/qmp" }
 craft-quit = { path = "crates/quit" }
 craft-rtf = { path = "crates/rtf" }
 craft-raw = { path = "crates/raw" }
@@ -299,6 +301,7 @@ craft-vbox = { path = "crates/vbox" }
 craft-vcard = { path = "crates/vcard" }
 craft-vectorcraft-format = { path = "crates/vectorcraft-format" }
 craft-vectordrawable = { path = "crates/vectordrawable" }
+craft-vt100 = { path = "crates/vt100" }
 craft-xls = { path = "crates/xls" }
 craft-xfl = { path = "crates/xfl" }
 craft-wordmodel = { path = "crates/wordmodel" }

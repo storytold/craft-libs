@@ -1898,6 +1898,7 @@ dependencies = [
  "craft-heif",
  "craft-host",
  "craft-html",
+ "craft-http-server",
  "craft-http-url",
  "craft-i18n",
  "craft-i18n-build",
@@ -1984,6 +1985,7 @@ dependencies = [
  "craft-psd",
  "craft-pst",
  "craft-publish",
+ "craft-qmp",
  "craft-quit",
  "craft-raster-codecs",
  "craft-raster3d",
@@ -2037,6 +2039,7 @@ dependencies = [
  "craft-vectordrawable",
  "craft-video",
  "craft-vmx",
+ "craft-vt100",
  "craft-wasm",
  "craft-wayland",
  "craft-web-api",
@@ -3425,6 +3428,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-http-server"
+version = "0.1.0"
+dependencies = [
+ "craft-platform",
+ "getrandom 0.4.3",
+ "httparse",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "craft-http-url"
 version = "0.1.0"
 
@@ -4588,6 +4604,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-qmp"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "craft-quit"
 version = "0.1.0"
 dependencies = [
@@ -5576,6 +5599,10 @@ dependencies = [
  "proptest",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "craft-vt100"
+version = "0.1.0"
 
 [[package]]
 name = "craft-wasm"
