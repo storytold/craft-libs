@@ -553,8 +553,18 @@ struct Contour {
     bevel: f64,
 }
 
+impl Contour {
+    /// Whether the contour folds straight back at vertex `i`, or so nearly that the direction
+    /// between its two edge normals can be made of rounding errors.
+    fn folds_at(&self, i: usize) -> bool {
+        let n = self.edge_n.len();
+        let (n0, n1) = (self.edge_n[(i + n - 1) % n], self.edge_n[i]);
+        (n0[0] + n1[0]).hypot(n0[1] + n1[1]) < 1e-12
+    }
+}
+
 /// The points of `src` in the order of an outer contour or a hole, with their normals and offsets.
-fn contour(src: &[P], outer: bool, bevel: f64, best_effort: bool) -> Result<Contour> {
+fn contour(src: &[P], outer: bool, bevel: f64) -> Result<Contour> {
     let mut pts = try_collect(src.iter().copied(), "contour points")?;
     // Outer counterclockwise (in x/y), holes clockwise: the outward normal is (dy, -dx).
     let ccw = signed_area(&pts) > 0.0;
@@ -580,10 +590,7 @@ fn contour(src: &[P], outer: bool, bevel: f64, best_effort: bool) -> Result<Cont
         let k = 1.0 + d;
         miter[i] = if k < 0.25 {
             // Very sharp corner: limit the miter (offset along the bisector, length 2.8).
-            // A best-effort call leaves the corner of a contour that folds straight back in place:
-            // its bisector is made of rounding errors.
-            let l = s[0].hypot(s[1]);
-            let l = if best_effort && l < 1e-12 { f64::INFINITY } else { l.max(f64::MIN_POSITIVE) };
+            let l = s[0].hypot(s[1]).max(f64::MIN_POSITIVE);
             [s[0] / l * 2.8, s[1] / l * 2.8]
         } else {
             [s[0] / k, s[1] / k]
@@ -734,11 +741,13 @@ pub fn extrude_surfaces_stacked(outlines: &[Outline], p: &ExtrudeParams, level: 
 ///
 /// For outlines that [`extrude_stacked`] accepts, the mesh is the same.
 ///
-/// Of neighboring points that repeat or round to one `f32` position, the first is kept. A corner
-/// where the contour folds straight back is not moved by the bevel. A hole left with fewer than three points is left out,
-/// and so is an outline whose outer contour is. Past
-/// [`crate::triangulate::MAX_OUTLINE_WORK`] steps for the whole call, caps are built from fans of
-/// triangles.
+/// Of neighboring points that repeat or round to one `f32` position, the first is kept. A hole left
+/// with fewer than three points is left out, and so is an outline whose outer contour is. A corner
+/// where the contour folds straight back is not moved by the bevel, unless what is left of its
+/// outline passes the checks of [`extrude_stacked`]. Past
+/// [`crate::triangulate::MAX_OUTLINE_WORK`] steps for the caps of the whole call, they are built
+/// from fans of triangles. The checks of outlines with such corners have a limit of the same size,
+/// past which the corners are not moved.
 ///
 /// Errors: `Invalid` for a parameter outside the range [`ExtrudeParams`] gives, a depth that is 0
 /// in `f32`, a non-finite point, an outline wider or taller than 1e150, a point of the mesh
@@ -765,6 +774,22 @@ struct Plan {
 }
 
 impl Plan {
+    /// Whether a bevel moves a corner where a contour folds straight back.
+    fn moves_folds(&self) -> bool {
+        self.cs.iter().zip(&self.rings).any(|(c, rs)| rs[0].0 > 0.0 && (0..c.pts.len()).any(|i| c.folds_at(i)))
+    }
+
+    /// Leaves every corner where a contour folds straight back where it is.
+    fn keep_folds_in_place(&mut self) {
+        for c in &mut self.cs {
+            for i in 0..c.pts.len() {
+                if c.folds_at(i) {
+                    c.miter[i] = [0.0; 2];
+                }
+            }
+        }
+    }
+
     /// Vertices and triangles per [`OutlineSurface`].
     fn counts(&self) -> Option<[(usize, usize); 4]> {
         let mut out = [(0usize, 0usize); 4];
@@ -832,9 +857,9 @@ fn plan(o: &Outline, p: &ExtrudeParams, limits: &Limits, work: &mut Work) -> Res
         checked_polygon(&o.outer, &holes, limits, work)?;
     }
     let mut cs = try_vec(o.holes.len() + 1, "outline contours")?;
-    cs.push(contour(&o.outer, true, p.bevel_depth, limits.best_effort)?);
+    cs.push(contour(&o.outer, true, p.bevel_depth)?);
     for h in &o.holes {
-        cs.push(contour(h, false, p.bevel_depth * p.hole_bevel, limits.best_effort)?);
+        cs.push(contour(h, false, p.bevel_depth * p.hole_bevel)?);
     }
     let mut rings_of = try_vec(cs.len(), "contour rings")?;
     for c in &cs {
@@ -845,6 +870,37 @@ fn plan(o: &Outline, p: &ExtrudeParams, limits: &Limits, work: &mut Work) -> Res
     }
     let rings = rings_of;
     Ok(Plan { cs, rings })
+}
+
+/// Builds `plan` into a mesh that is dropped, with every check a strict call makes of one outline.
+/// `limits` are strict, and the plan is within their vertex and triangle counts.
+fn check_strictly(plan: &Plan, p: &ExtrudeParams, limits: &Limits, work: &mut Work, lift: f64) -> Result<()> {
+    let Some((outer, holes)) = plan.cs.split_first() else { return Ok(()) };
+    let mut refs = try_vec(holes.len(), "outline holes")?;
+    refs.extend(holes.iter().map(|h| h.pts.as_slice()));
+    checked_polygon(&outer.pts, &refs, limits, work)?;
+    let (vertices, triangles) = plan.counts().unwrap_or_default().iter().fold((0, 0), |s, c| (s.0 + c.0, s.1 + c.1));
+    let mut m = OutlineMesh::default();
+    m.reserve(vertices, triangles)?;
+    emit(&mut [m], false, plan, p, limits, work, lift)
+}
+
+/// Leaves the corners where a contour folds straight back in place in every plan that a strict
+/// call rejects: the bevel would move them in a direction that can be made of rounding errors. A
+/// plan that passes the strict checks keeps its corners, so its mesh is that of the strict call.
+/// The checks have a work limit of their own, which a strict call for the same outlines would
+/// also stay within.
+fn settle_folds(plans: &mut [Plan], p: &ExtrudeParams, limits: &Limits, lift: f64) -> Result<()> {
+    let strict = Limits { best_effort: false, ..*limits };
+    let mut work = Work::new(&strict);
+    for plan in plans.iter_mut().filter(|plan| plan.moves_folds()) {
+        match check_strictly(plan, p, &strict, &mut work, lift) {
+            Ok(()) => {}
+            Err(GeomError::Invalid(_)) => plan.keep_folds_in_place(),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// The extruded mesh in one piece (`split` false) or one per [`OutlineSurface`], moved `lift`
@@ -883,6 +939,9 @@ fn build(outlines: &[Outline], p: &ExtrudeParams, limits: &Limits, split: bool, 
     let vertices = counts.iter().fold(0usize, |s, c| s.saturating_add(c.0));
     check_limit("vertex count", vertices, limits.max_vertices.min(u32::MAX as usize))?;
     check_limit("triangle count", counts.iter().fold(0usize, |s, c| s.saturating_add(c.1)), limits.max_triangles)?;
+    if limits.best_effort {
+        settle_folds(&mut plans, p, limits, lift)?;
+    }
     let mut out = try_vec(if split { 4 } else { 1 }, "extruded meshes")?;
     for &(v, t) in counts.iter().take(if split { 4 } else { 1 }) {
         let mut m = OutlineMesh::default();
@@ -1163,8 +1222,8 @@ fn check_bevel_rings(ring_pos: &[Vec<Vec<[f64; 3]>>], limits: &Limits, work: &mu
 /// that points away from its triangle to the triangle's own normal. `outward` is the band's
 /// outward direction there.
 ///
-/// Errors: `Invalid` for a triangle without area or one that faces inward, both before any normal
-/// changes, and for a corner normal that no choice fits.
+/// Errors: `Invalid` for a triangle without area, one that faces inward, and a corner normal that
+/// no choice fits. The normals are unchanged after an error.
 fn face_normals(m: &mut OutlineMesh, tris: [[u32; 3]; 2], outward: [f64; 3]) -> Result<()> {
     let face = |[a, b, c]: [[f64; 3]; 3]| {
         let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
@@ -1184,6 +1243,7 @@ fn face_normals(m: &mut OutlineMesh, tris: [[u32; 3]; 2], outward: [f64; 3]) -> 
             return Err(GeomError::Invalid("a band triangle turns inside out in f32".into()));
         }
     }
+    let planned = tris.map(|t| t.map(|w| m.normals[w as usize]));
     // A corner normal that points away from its stored triangle takes the triangle's normal.
     for (t, g) in tris.iter().zip(faces) {
         for &w in t {
@@ -1195,6 +1255,9 @@ fn face_normals(m: &mut OutlineMesh, tris: [[u32; 3]; 2], outward: [f64; 3]) -> 
         }
     }
     if tris.iter().zip(faces).any(|(t, g)| t.iter().any(|&w| dot(m.normals[w as usize].map(f64::from), g) < 0.0)) {
+        for (&w, n) in tris.iter().flatten().zip(planned.iter().flatten()) {
+            m.normals[w as usize] = *n;
+        }
         return Err(GeomError::Invalid("a band triangle faces against its normals in f32".into()));
     }
     Ok(())
@@ -1515,6 +1578,30 @@ mod tests {
         let right = m.positions.iter().map(|q| q[0]).fold(f32::MIN, f32::max);
         assert_eq!(right, tip[0] as f32);
         assert!(m.positions.iter().filter(|q| q[0] > 110.0).all(|q| q[1] == tip[1] as f32));
+    }
+
+    #[test]
+    fn best_effort_keeps_the_miter_of_a_sharp_corner_that_the_strict_call_accepts() {
+        let p = ExtrudeParams { bevel: BevelStyle::Angular, bevel_depth: 1e-15, hole_bevel: 1.0, depth: 1e-13 };
+        let sharp = [Outline { outer: vec![[-1.0, 0.0], [0.0, 0.0], [-1.0, 1e-13]], holes: vec![] }];
+        let strict = super::extrude(&sharp, &p).unwrap();
+        // The bevel moves the tip of the caps inward.
+        let tip = strict.positions.iter().zip(&strict.normals).filter(|(_, n)| n[2] == -1.0).map(|(q, _)| q[0]).fold(f32::MIN, f32::max);
+        assert!(tip < 0.0, "{tip}");
+        assert_eq!(extrude_best_effort(&sharp, &p, 0).unwrap(), strict);
+        assert_eq!(extrude_surfaces_best_effort(&sharp, &p, 0).unwrap(), super::extrude_surfaces(&sharp, &p).unwrap());
+    }
+
+    #[test]
+    fn normals_that_fit_no_choice_stay_as_planned() {
+        // Two triangles that share the edge 0-2 and face away from each other, both a little
+        // towards +z. The shared corners can face only one of them.
+        let positions = vec![[0.0, 0.0, 0.0], [0.5, 0.0, -1.0], [0.0, 1.0, 0.0], [-0.5, 0.0, -1.0]];
+        let planned = vec![[1.0, 0.0, 0.0]; 4];
+        let mut m = OutlineMesh { positions, normals: planned.clone(), ..OutlineMesh::default() };
+        let checked = face_normals(&mut m, [[0, 1, 2], [0, 2, 3]], [0.0, 0.0, 1.0]);
+        assert_eq!(checked.unwrap_err().to_string(), "invalid mesh: a band triangle faces against its normals in f32");
+        assert_eq!(m.normals, planned);
     }
 
     #[test]
