@@ -9620,6 +9620,34 @@ fn a_refused_size_is_forgotten_after_a_user_move_whatever_limit_follows() {
     assert_eq!(over.front(), Some(over.raised), "resized from its own size by a later limit");
 }
 
+/// A limit sent while the window can still come to an earlier size, which the limit allows, resizes a window that did not
+/// take that size from the size it has: a window raised over it stays in front. The earlier size keeps its time.
+#[trial]
+fn a_limit_sent_while_an_earlier_size_is_on_its_way_leaves_a_raised_window_in_front() {
+    let limit = Vec2::splat(250.0);
+    for by_builder in [false, true] {
+        for (time, stays) in [(1.4, true), (1.8, false)] {
+            let mut over = RaisedOver::new(ViewportBuilder::default());
+            over.main_pass(None);
+            over.own_pass(1.0, 0.0, 300.0);
+            over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(200.0))));
+            over.own_pass(1.1, 10.0, 300.0);
+            over.raise();
+            if by_builder {
+                over.builder = ViewportBuilder::default().with_max_inner_size(limit);
+                over.main_pass(None);
+            } else {
+                over.main_pass(Some(ViewportCommand::MaxInnerSize(limit)));
+            }
+            over.own_pass(1.3, 10.0, 250.0);
+            assert_eq!(over.front(), Some(over.raised), "resized by the limit, set by its builder: {by_builder}");
+            over.own_pass(time, 10.0, 200.0);
+            let expected = if stays { over.raised } else { over.focused };
+            assert_eq!(over.front(), Some(expected), "at the earlier size at {time} seconds, limit set by its builder: {by_builder}");
+        }
+    }
+}
+
 /// A focused window shown inside a deferred window's pass comes in front of a window raised before that pass when the user
 /// moves it, also before the main window's next pass. A window raised in that pass stays in front.
 #[trial]

@@ -452,12 +452,27 @@ impl SentPlaces {
     /// Adds a corner and a size. One that equals the last one sent is that one sent again: it starts no new wait
     /// ([`SentPlaces::settle`]), so an app that sends the same place in every frame does not keep the ones before it.
     fn add(&mut self, corner: Option<Pos2>, size: Option<[Vec2; 2]>) {
-        let near = |by: Vec2| by.abs().max_elem() <= FocusedAt::SAME;
-        let new_corner = Self::add_to(&mut self.corners, corner, |last, corner| near(*corner - *last));
-        let new_size = Self::add_to(&mut self.sizes, size, |last, size| last.iter().zip(size).all(|(last, size)| near(*size - *last)));
+        let new_corner = Self::add_to(&mut self.corners, corner, |last, corner| (*corner - *last).abs().max_elem() <= FocusedAt::SAME);
+        let new_size = Self::add_to(&mut self.sizes, size, Self::same_sizes);
         if new_corner || new_size {
             self.at_last_since = None;
         }
+    }
+
+    /// Adds the size a limit gives a window that refused the last size sent. It goes before that size, which the window can
+    /// still come to instead, or after it. One that is on its way already has its time again.
+    fn add_if_refused(&mut self, size: [Vec2; 2]) {
+        if let Some(sent) = self.sizes.iter_mut().find(|sent| Self::same_sizes(&sent.to, &size)) {
+            sent.until = None;
+            return;
+        }
+        self.sizes.insert(self.sizes.len().saturating_sub(1), Sent { to: size, until: None });
+        self.sizes.drain(..self.sizes.len().saturating_sub(Self::MOST));
+        self.at_last_since = None;
+    }
+
+    fn same_sizes(one: &[Vec2; 2], other: &[Vec2; 2]) -> bool {
+        one.iter().zip(other).all(|(one, other)| (*one - *other).abs().max_elem() <= FocusedAt::SAME)
     }
 
     /// Adds `to` at the end of `places` unless it is the last one there, and returns whether it did.
@@ -866,14 +881,20 @@ impl Record {
             let last = self.sent_places.sizes.last();
             last.map_or([place.inner.size(); 2], |sizes| sizes.to.map(|size| size / place.scale))
         });
+        // The window system may have refused the sizes on their way: a limit then resizes the window from the size it has.
+        let own_before = self.own_place.map(|place| [place.inner.size(); 2]);
         let limits = &mut self.size_limits;
         let mut exact = false;
-        let sizes = sizes.into_iter().fold(sizes_before.unwrap_or_default(), |sizes, sent| {
+        let before = (sizes_before.unwrap_or_default(), own_before.unwrap_or_default());
+        let (sizes, own_sizes) = sizes.into_iter().fold(before, |(sizes, own_sizes), sent| {
             exact |= matches!(sent, viewports::SentSize::Exact(_));
-            sent.of(sizes, limits)
+            (sent.of(sizes, limits), sent.of(own_sizes, limits))
         });
         // The place of a window that has run no pass is compared with none.
         let Some(place) = self.own_place else { return };
+        if own_sizes != sizes && Some(own_sizes) != own_before {
+            self.sent_places.add_if_refused(own_sizes.map(|size| size * place.scale));
+        }
         // The last size sent again is on its way again. A limit that allows it does not send it.
         let sent_again = exact && !self.sent_places.sizes.is_empty();
         let sizes = (sent_again || Some(sizes) != sizes_before).then(|| sizes.map(|size| size * place.scale));
