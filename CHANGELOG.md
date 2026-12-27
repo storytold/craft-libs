@@ -12,6 +12,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `sbsar::Limits` bounds the file size, the number of files, the unpacked size, the expansion and the size of the XML
   description. A damaged, encrypted or oversized archive gives an error.
 
+### craft-cdr: fonts by script in text of versions 7 to 15
+
+- In text of versions 7 to 15, Hebrew and Arabic letters take the font, size, weight and italic that the paragraph's style
+  names for right-to-left text, and Chinese, Japanese and Korean ones those it names for East Asian text. They took the
+  Latin ones, without a warning. What is set on the characters themselves applies as before. A letter stored as one byte
+  keeps the Latin font when the other font is of another character set.
+- New `synth::stlt_scripts` writes a test drawing's style table with a font for each script.
+
+### craft-image-codecs: a PNG is written when no worker thread can start
+
+- `encode` and `encode_to` to PNG, `encode_rgba8` and `PngRows` compress a large image on the calling thread, and on the
+  workers that did start, when the system can't start another thread. They panicked.
+- A finished band is no longer shrunk with `shrink_to_fit`, which ends the process when there is no memory for the
+  smaller buffer. The band keeps its larger buffer. The list of finished bands grows with `try_reserve`.
+
 ### craft-cdr: fonts by script, gradient midpoints and bitmap crops
 
 - In text of version 16 and later, Hebrew and Arabic letters take the font and size that the style names for
@@ -161,6 +176,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   whichever group has the focus.
 - New `PanelMenu::follows_rows`: a separator at the start of a menu's rows shows where the caller's own rows stand
   above them, as between the bar's rows and the host's.
+
+### craft-design-lint: `thread/spawn` reports threads whose start can panic
+
+- Outside test code, `test-lint` reports calls to `std::thread::spawn` and `Scope::spawn` and uses of either as a value.
+  Both panic when the system can start no more threads. `std::thread::Builder` returns the error instead.
+  A `// thread/spawn: allow(<reason>)` marker exempts a call or a whole function.
 
 ### craft-ui-panels: a right click on an icon group's grip opens the column menu
 

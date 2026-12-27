@@ -12,8 +12,9 @@ pub(super) fn read(path: &str, bytes: &[u8], limits: &Limits) -> Result<Assembly
 fn assembly(path: &str, bytes: &[u8], limits: &Limits) -> Result<Assembly, String> {
     let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
     // Descriptions start with a document type that names a DTD. Entities could make a small file expand to a large one.
+    // A declaration is refused anywhere in the text, comments included.
     if text.contains("<!ENTITY") {
-        return Err("the document type declares an entity".into());
+        return Err("the text contains an entity declaration".into());
     }
     let options = roxmltree::ParsingOptions { allow_dtd: true, nodes_limit: limits.description_nodes, ..roxmltree::ParsingOptions::default() };
     let document = roxmltree::Document::parse_with_options(text, options).map_err(|error| error.to_string())?;

@@ -174,6 +174,12 @@ pub trait Device<'a> {
     fn end_knockout_pass(&mut self) -> Vec<BlendMode> {
         Vec::new()
     }
+    /// Craft patch (skipped images): a form XObject begins. Also called for a form that is then not
+    /// drawn because the page's budget for nested content is spent, so a device that is given a
+    /// group's content several times can tell which form it is at.
+    fn begin_nested_content(&mut self) {}
+    /// Craft patch (skipped images): the form `begin_nested_content` announced ended.
+    fn end_nested_content(&mut self) {}
     /// PdfCraft patch (70): draw the contents of an isolated transparency group that blends
     /// in `DeviceCMYK` (ISO 32000-2 §11.3.4), already inside the layer it is composited
     /// through. Return `true` when the device drew them; on `false` (the default) the

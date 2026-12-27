@@ -200,7 +200,7 @@
       "path": "src/device.rs",
       "source_sha256": "6f0c1203d1e60724cdd11e9a230249247a70f578c4a7ccb9bf39a23411b32db6",
       "source_git_blob": "36c64a23fd23f6c4abad941077cf93296a67841f",
-      "sha256": "e34b83f29ff9fc186c2bfdffde072aa29264f28354db8fbd155df0b829e2b85b"
+      "sha256": "cf3f3ec6eb678d982e521dea6316edfdf2580e1c5ff8d839862383e9d47c56d1"
     },
     {
       "path": "src/encode.rs",
@@ -452,7 +452,7 @@
       "path": "src/x_object.rs",
       "source_sha256": "e1c51e96a335c32c122011b2d05c5020c36a33c2c73342ba173c28a3e2fe0219",
       "source_git_blob": "21b134ce8cd9604399cd0776febf923d69c02673",
-      "sha256": "8ad3d9411a03c029a992d6750d925dff8a673cc2dc463e089be10a990d29bdd0"
+      "sha256": "94603d4add966bcdc7a91dafdaa539e505abd850a38f4064c595c36458c9d2ce"
     }
   ],
   "compatibility_reference": {
