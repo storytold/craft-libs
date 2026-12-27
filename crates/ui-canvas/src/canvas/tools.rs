@@ -612,8 +612,9 @@ impl ViewRequest {
 }
 
 /// The Hand tool: a drag pans the view with the document under the pointer; a release while still moving glides on
-/// with [`FlickPan`] when Flick Panning is on, unless Shift was held at the press (Scroll All Windows: no glide, as in
-/// the reference application, photocraft#16007); Escape during the drag puts the view back. It does not autoscroll.
+/// with [`FlickPan`] when Flick Panning is on, unless the drag scrolls all windows (the Scroll All Windows option, or
+/// Shift held at the press: no glide, as in the reference application, photocraft#16007); Escape during the drag puts
+/// the view back. It does not autoscroll.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct HandTool {
@@ -627,10 +628,8 @@ pub struct HandTool {
     birds_eye: Option<BirdsEyeView>,
     /// Lent by the momentary set: a secondary press pans too.
     lent: bool,
-    /// The press's scroll-all-windows choice, reported with every pan of the gesture and of its glide.
+    /// The press's scroll-all-windows choice, reported with every pan of the gesture; its release does not glide.
     scroll_all: bool,
-    /// Shift was held at the press: the release does not glide.
-    shift_pressed: bool,
     /// The part of a device pixel the glide's steps have not moved yet.
     rest: PanRest,
 }
@@ -646,7 +645,6 @@ impl HandTool {
             birds_eye: None,
             lent: false,
             scroll_all: false,
-            shift_pressed: false,
             rest: PanRest::default(),
         }
     }
@@ -774,9 +772,8 @@ impl CanvasTool for HandTool {
         if let Some(overview) = self.birds_eye {
             cx.set_view(overview.fitted());
         }
-        // Chosen here so a Shift released during the drag or the glide does not change where the pan goes.
+        // Chosen here so a Shift released during the drag does not change where the pan goes.
         self.scroll_all = self.options.scroll_all_windows || pointer.mods.shift;
-        self.shift_pressed = pointer.mods.shift;
         ToolAction::Claimed
     }
 
@@ -818,7 +815,7 @@ impl CanvasTool for HandTool {
         // The drag's own end, before the glide: the same limit the drag stops at.
         self.limit_pan(&view, &mut next, cx);
         // Letting go while the pointer still moves starts the glide, whose first step is this pass's.
-        self.flick.release(pointer.time, self.options.flick_panning && !self.shift_pressed);
+        self.flick.release(pointer.time, self.options.flick_panning && !self.scroll_all);
         let pixels_per_point = cx.space().map_or(0.0, |space| space.pixels_per_point);
         if let Some(mut view) = self.glide(&next, pointer.time, pixels_per_point) {
             self.limit_glide(&next, &mut view, cx);

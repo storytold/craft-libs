@@ -627,6 +627,11 @@ pub(crate) fn in_pass(ctx: &Context) -> bool {
     pass_state::with::<FrameState, _>(ctx, |state| state.passes_open > 0)
 }
 
+/// Whether the running pass is nested in none: every pass before it has put its commands out.
+pub(crate) fn in_outermost_pass(ctx: &Context) -> bool {
+    pass_state::with::<FrameState, _>(ctx, |state| state.passes_open == 1)
+}
+
 /// Records that the running pass refused its input (the text part refusing a Tab); the next `take_output` reports it
 /// in `FrameOutput::refused`. Public so an app's own widget refuses through the same channel.
 pub fn refuse(ctx: &Context) {
@@ -1113,10 +1118,12 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     }
     // H3b: a press outside the top menu family closes the menu; a primary one goes no further than its dismissal.
     // Keep provenance on the remaining events until egui receives them.
+    // The window system brings the window forward for an absorbed press too.
+    let physical_press = events.iter().any(Arrived::physical_press);
     let absorbed = overlay::absorb_presses(ctx, viewport, &mut events);
     Arrived::into_input(ctx, events, input);
     // H4: release after an OS resize.
-    let (released, caption_pointed) = windows::input_hook(ctx, input);
+    let (released, caption_pointed) = windows::input_hook(ctx, input, physical_press);
     if caption_pointed {
         crate::runtime::egui::input::note_physical_pointer(ctx, viewport);
     }

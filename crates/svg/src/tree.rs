@@ -276,7 +276,7 @@ impl Preflight<'_> {
     /// with a namespace prefix are not multiplied, and a width whose product is not a finite number stays as it is. The
     /// limits hold for the source: the scaled drawing is not measured against [`Limits::bytes`] again.
     pub fn parse_with_scaled_strokes(self, options: &usvg::Options<'_>, factor: f32) -> Result<usvg::Tree, Error> {
-        check_styles(&self.xml, options.style_sheet.as_deref())?;
+        check_styles(&self.xml, options.style_sheet.as_deref(), None)?;
         let scaled = self.scaled_strokes(factor);
         // The checked text again with a few attributes more, so with the document type and the nodes it was allowed.
         let reader = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };

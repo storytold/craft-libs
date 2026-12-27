@@ -86,6 +86,9 @@ pub struct ParamRowsOutput {
     pub listing: Option<ListingRequest>,
     /// A typed value a row clamped to its range, in the pass it committed: the host shows the range alert.
     pub out_of_range: Option<RangeAlert>,
+    /// A row that asks for it ([`Param::alert_when_empty`]) was left with its text emptied, in that pass; the row keeps
+    /// its value. The dialog raises the alert when OK is what ended the edit.
+    pub(crate) emptied: Option<RangeAlert>,
     /// The pass's edits of the whole values, lifted from the rows' controls: a gesture as begin, update, commit or
     /// cancel with the control's gesture id, a one-step change as a set; empty when nothing changed.
     pub events: EditEvents<DialogFields>,
@@ -117,6 +120,7 @@ impl ParamRowsOutput {
             eyedropper,
             listing,
             out_of_range,
+            emptied,
             events,
             unparsed,
             help_link,
@@ -134,6 +138,7 @@ impl ParamRowsOutput {
         self.eyedropper = eyedropper.or(self.eyedropper);
         self.listing = listing.or(self.listing);
         self.out_of_range = out_of_range.or(self.out_of_range);
+        self.emptied = emptied.or(self.emptied);
         self.events.extend(events);
         self.unparsed |= unparsed;
         self.help_link = help_link.or(self.help_link);
@@ -457,6 +462,7 @@ impl<'a> ParamRows<'a> {
             eyedropper,
             listing,
             out_of_range,
+            emptied: pass.emptied.filter(|_| !read_only),
             events: pass.events,
             unparsed: pass.unparsed,
             help_link,
@@ -506,6 +512,8 @@ struct Pass<'p> {
     listing: Option<ListingRequest>,
     /// The range alert of the number row that clamped a typed value; one a pass is the most a user can cause.
     out_of_range: Option<RangeAlert>,
+    /// What a row that alerts when empty was left with ([`ParamRowsOutput::emptied`]).
+    emptied: Option<RangeAlert>,
     /// The id a custom row's button asked the host to act on.
     action: Option<String>,
     /// An eyedropper row is armed.
@@ -748,6 +756,7 @@ impl<'p> Pass<'p> {
             eyedropper: None,
             listing: None,
             out_of_range: None,
+            emptied: None,
             action: None,
             sampling: false,
             patterns,
@@ -796,6 +805,7 @@ impl<'p> Pass<'p> {
         self.eyedropper = None;
         self.listing = None;
         self.out_of_range = None;
+        self.emptied = None;
         self.action = None;
         self.sampling = false;
         self.shown_rows = 0;
@@ -1207,20 +1217,28 @@ impl<'p> Pass<'p> {
         }
     }
 
+    /// Keeps a row's emptied entry for the output, when the row asks for it ([`Param::alert_when_empty`]).
+    fn note_emptied(&mut self, line: &Line<'_>, emptied: Option<RangeAlert>) {
+        if line.param.option().alert_when_empty() && emptied.is_some() {
+            self.emptied = emptied;
+        }
+    }
+
     /// A range row: inline beside its label in the row's field, or stacked under its own caption across the form.
     fn range(&mut self, ui: &mut Ui, line: &Line<'_>, range: RangeInclusive<f64>, scale: SliderScale) {
         let value = self.work.number(line.key).unwrap_or(*range.start());
         let option = line.param.option();
-        let places = option.range_places();
         let step = option.range_step();
         if option.popup_slider {
-            self.popup_range(ui, line, range, value, places, step);
+            self.popup_range(ui, line, range, value, step);
             return;
         }
+        let places = option.range_places();
         let layout = self.sliders;
         let after = self.after_slider;
         let default = line.param.default_value().and_then(number_of);
         let short = option.short_slider();
+        let helped = option.help_link().is_some() && !line.bare;
         let mut show = |ui: &mut Ui| {
             let mut slider =
                 SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout).after_slider(after);
@@ -1256,6 +1274,16 @@ impl<'p> Pass<'p> {
             if let Some(typed) = option.range_typed_decimals {
                 slider = slider.typing_decimals(typed).commit_typed(true);
             }
+            // A typed fraction rounds with the range alert; a signed shift writes its plus sign.
+            if option.whole_only_inline_range() {
+                slider = slider.whole_only();
+            }
+            if option.explicit_plus() {
+                slider = slider.explicit_plus();
+            }
+            if option.refuses_typed_decimal() {
+                slider = slider.refuse_typed_decimal();
+            }
             if !option.marks().is_empty() {
                 slider = slider.marks_labelled(option.marks().iter().cloned());
             }
@@ -1269,9 +1297,18 @@ impl<'p> Pass<'p> {
                 slider = slider.unit(text.clone());
             }
             if layout == SliderFieldLayout::Stacked {
-                slider = slider.id_salt(line.key).enabled(line.enabled).reset_dot(option.resettable());
+                // Beside its help button the row's own id holds the key: a row keyed "help" would share the button's id.
+                let salt = if helped { "slider" } else { line.key };
+                slider = slider.id_salt(salt).enabled(line.enabled).reset_dot(option.resettable());
                 if let Some(tip) = line.param.tooltip_text() {
                     slider = slider.tooltip(tip.clone());
+                }
+                // A bare row takes none of these, as an inline one does not.
+                if let Some(icon) = option.caption_icon.as_ref().filter(|_| !line.bare) {
+                    slider = slider.caption_icon(icon.clone());
+                }
+                if let Some((letter, at)) = line.param.access().filter(|_| !line.bare) {
+                    slider = slider.caption_access_key(letter, at);
                 }
             }
             let shown = slider.show(ui);
@@ -1286,12 +1323,21 @@ impl<'p> Pass<'p> {
             self.note(&typed, |v| Some(typed_value(v)));
             self.note(&slid, |v| Some(slid_value(v)));
             self.alert(shown.out_of_range);
+            self.note_emptied(line, shown.emptied);
             let landed = slid.landed().map(|v| slid_value(*v)).or_else(|| typed.landed().map(|v| typed_value(*v)));
             if let Some(value) = landed {
                 self.work.set(line.key, value);
             }
         };
         match layout {
+            SliderFieldLayout::Stacked if helped => {
+                let row = Row::new().id_salt(line.key).enabled(line.enabled);
+                let row = if line.compact { row } else { row.fill_width() };
+                row.show(ui, |ui, _| {
+                    show(ui);
+                    line.help_button(ui);
+                });
+            }
             SliderFieldLayout::Stacked => show(ui),
             // A short row is as wide as its content, as a row in a shared line is.
             _ if short => {
@@ -1312,7 +1358,7 @@ impl<'p> Pass<'p> {
         }
     }
 
-    fn popup_range(&mut self, ui: &mut Ui, line: &Line<'_>, range: RangeInclusive<f64>, value: f64, places: Option<u32>, set_step: Option<f64>) {
+    fn popup_range(&mut self, ui: &mut Ui, line: &Line<'_>, range: RangeInclusive<f64>, value: f64, set_step: Option<f64>) {
         // Match the ordinary range row's number field precision when the caller sets no step.
         let option = line.param.option();
         // A whole-only row never steps by a fraction: without a whole step of its own it steps by one.
@@ -1320,9 +1366,8 @@ impl<'p> Pass<'p> {
         let default_step = if (range.end() - range.start()).abs() <= 10.0 && !whole { 0.01 } else { 1.0 };
         let lengths = option.length();
         let length_scale = lengths.and_then(|lengths| self.units.length_scale(lengths));
-        // A converted whole shown unit may need more decimals in storage (one point is 1/72 inch).
-        // Keep the field's whole shown value intact rather than rounding it a second time in the stored unit.
-        let places = if whole && length_scale.is_some() && lengths.is_some_and(|lengths| lengths.stored != lengths.shown) { None } else { places };
+        // A converted whole shown value keeps the digits the stored unit needs, rather than rounding it a second time.
+        let places = option.edit_places(length_scale.is_some());
         // A length row's set step is in the stored unit, so it is judged below in the shown unit; any other row's is judged here.
         let set_step = set_step.filter(|step| lengths.is_some() || !whole || is_whole_step(*step));
         let step = set_step.unwrap_or(default_step);
@@ -1367,6 +1412,9 @@ impl<'p> Pass<'p> {
                 .scrub_by_label();
                 if whole {
                     field = field.whole_only(true);
+                }
+                if option.explicit_plus() {
+                    field = field.explicit_plus();
                 }
                 if let Some(places) = option.truncated_range_display {
                     field = field.truncate_display(places);
@@ -1428,6 +1476,7 @@ impl<'p> Pass<'p> {
                     Text::new(symbol.clone()).show(ui);
                 }
                 self.alert(shown.out_of_range);
+                self.note_emptied(line, shown.emptied);
                 self.unparsed |= shown.edit.unparsed;
                 // A whole shown value keeps the precision the stored unit needs, so the row's decimals do not round it again.
                 let slid = shown.slid;
@@ -2583,7 +2632,7 @@ fn bound_field(
 }
 
 /// The number `value` holds, an int as a number.
-fn number_of(value: FieldValue) -> Option<f64> {
+pub(crate) fn number_of(value: FieldValue) -> Option<f64> {
     match value {
         FieldValue::Number(n) => Some(n),
         FieldValue::Int(i) => Some(i as f64),

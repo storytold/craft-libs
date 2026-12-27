@@ -89,6 +89,11 @@ impl Arrived {
         matches!(self.event, Event::PointerMoved(_) | Event::PointerButton { .. }) && !self.physical_pointer
     }
 
+    /// Whether the window system delivered this pointer press.
+    pub(crate) fn physical_press(&self) -> bool {
+        self.physical_pointer && matches!(self.event, Event::PointerButton { pressed: true, .. })
+    }
+
     /// Makes `events` egui's input events.
     pub(crate) fn into_input(ctx: &Context, events: Vec<Arrived>, input: &mut RawInput) {
         let injected_pointed = events.iter().any(Arrived::injected_pointer);
@@ -316,8 +321,10 @@ pub(crate) fn withdraw(ctx: &Context, places: &[usize], texts: &[usize]) -> Vec<
 }
 
 /// `event`, reported by a window that shows a layer of another one, as that one's: at the same place, `by` away in its
-/// points after dividing positions by `ratio`. The keys go only with `keys`, while the reporting window has the focus;
-/// what is about the reporting window itself gives `None`.
+/// points after dividing positions by `ratio`. The keys go only with `keys`, while the reporting window has the focus.
+/// Its loss of the focus goes always, so the owner lets go of what it holds by the keys (`KeyEvent::RightAlt`) when the
+/// focus leaves both windows; the owner's input drops it while the focus stays in one of them. What else is about the
+/// reporting window itself gives `None`.
 pub(crate) fn for_owner(event: Event, by: egui::Vec2, ratio: f32, keys: bool) -> Option<Event> {
     Some(match event {
         Event::PointerMoved(pos) => Event::PointerMoved(pos / ratio + by),
@@ -327,7 +334,9 @@ pub(crate) fn for_owner(event: Event, by: egui::Vec2, ratio: f32, keys: bool) ->
         Event::MouseWheel { unit: MouseWheelUnit::Point, delta, modifiers, phase, source } => {
             Event::MouseWheel { unit: MouseWheelUnit::Point, delta: delta / ratio, modifiers, phase, source }
         }
-        Event::PointerGone | Event::MouseMoved(_) | Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_) => event,
+        Event::PointerGone | Event::MouseMoved(_) | Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_) | Event::WindowFocused(false) => {
+            event
+        }
         Event::Key { .. } | Event::Text(_) | Event::Ime(_) | Event::Copy | Event::Cut | Event::Paste(_) | Event::ModifiersChanged(_) if keys => event,
         _ => return None,
     })
@@ -412,6 +421,17 @@ pub(crate) fn leftover(event: &Event) -> Leftover {
         Event::Text(_) | Event::Copy | Event::Cut | Event::Paste(_) | Event::PasteImage(_) => Leftover::Plain,
         _ => Leftover::Other,
     }
+}
+
+/// The key press `event` with Ctrl and Alt held, `None` for a press that reports either already and for any other event.
+pub(crate) fn with_ctrl_alt(event: &Event) -> Option<Event> {
+    let mut chord = event.clone();
+    let Event::Key { pressed: true, modifiers, .. } = &mut chord else { return None };
+    if modifiers.alt || modifiers.ctrl || modifiers.command {
+        return None;
+    }
+    *modifiers = Modifiers { alt: true, ctrl: true, command: true, ..*modifiers };
+    Some(chord)
 }
 
 /// The key stage's reading of `event`. `latin` is the raw input's Latin-layout characters; `held` are the modifiers

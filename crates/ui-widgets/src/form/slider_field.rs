@@ -7,7 +7,7 @@ use crate::contract::{
     Access, Accessible as _, Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, MeasureCx, Outcome,
     PaintUi, Props as _, Role, SideLabel, Sizing, Validity, WordSetCx as _,
 };
-use crate::primitives::TextRun;
+use crate::primitives::{IconSpec, TextRun};
 use crate::runtime::access::{FieldLabel, FieldLabelRole};
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind};
 use crate::runtime::focus::{FocusRequest, is_focused};
@@ -87,6 +87,8 @@ pub struct SliderFieldStyle {
     inline_gap: f32,
     /// The height of the caption line.
     row: f32,
+    /// The width a caption icon and the gap after it take before a stacked row's caption.
+    caption_icon: f32,
     /// The width of a stacked row with no more room offered: the same for every row, so a column of rows lines up.
     width: f32,
     /// The width of the number cell at the end of a stacked row's caption line.
@@ -136,6 +138,12 @@ pub struct SliderField<'a> {
     /// precedence over a tooltip set through `Common`, which is then not shown; a disabled row shows only its own.
     #[prop(into)]
     controls_tooltip: Option<crate::contract::Tooltip>,
+    /// An icon before the caption of a [`Stacked`](SliderFieldLayout::Stacked) row ([`SideLabel::icon()`]). The caption
+    /// of an inline row belongs to its enclosing `Field`, whose own side label takes the icon.
+    #[prop(into)]
+    caption_icon: Option<IconSpec<'static>>,
+    /// The access key a stacked row's caption underlines, set by [`caption_access_key`](Self::caption_access_key).
+    caption_access_key: Option<(char, Option<usize>)>,
     /// How positions along the slider's track map to values.
     #[prop]
     scale: SliderScale,
@@ -261,6 +269,17 @@ pub struct SliderField<'a> {
     /// rounds to zero unsigned: the slider and its field show that value the same way.
     #[prop(flag)]
     explicit_plus: bool,
+    /// The number field takes whole numbers only ([`NumberField::whole_only`]): a typed number with a fraction commits
+    /// rounded to the nearest whole number, then held to the whole numbers in the range, and is reported like one past
+    /// the range, in [`SliderFieldOutput::out_of_range`]. A drag on the number field's body scrubs by whole numbers
+    /// too, but one with `stored_offsets` that reaches a fractional range end holds that end. A drag on the slider or a
+    /// step is unchanged: a fractional [`step`](Self::step) still moves them, while a typed value does not snap to it.
+    #[prop(flag)]
+    whole_only: bool,
+    /// A typed decimal separator never reaches the number field's text ([`NumberField::refuse_typed_decimal`]): typing
+    /// 1.5 leaves 15. Pasted text keeps its separator.
+    #[prop(flag)]
+    refuse_typed_decimal: bool,
     /// A typed value is cut toward zero to the typed decimals instead of rounded ([`NumberField::truncate_typed`]): 2.5
     /// in a whole-number field is 2. A slider drag or a step is unchanged.
     #[prop(flag)]
@@ -300,8 +319,8 @@ pub struct SliderFieldOutput {
     /// when a press on the slider commits a typed number in the same pass, or from a key that a
     /// [`ScalarKeyPolicy`] handles.
     pub slid_events: usize,
-    /// A value typed into the field outside the range and clamped, in the pass it committed; never for a slider drag
-    /// or a step.
+    /// A value typed into the field outside the range and clamped, or with `whole_only` a typed fraction rounded, in the
+    /// pass it committed; never for a slider drag or a step.
     pub out_of_range: Option<RangeAlert>,
     /// Enter committed text in the field that is not a number, in that pass; the value stays.
     pub rejected: bool,
@@ -350,6 +369,8 @@ impl<'a> SliderField<'a> {
             layout: SliderFieldLayout::Stacked,
             reset_dot: false,
             controls_tooltip: None,
+            caption_icon: None,
+            caption_access_key: None,
             scale: SliderScale::Linear,
             number_codec: None,
             truncate_display: None,
@@ -384,6 +405,8 @@ impl<'a> SliderField<'a> {
             select_on_focus: false,
             after_slider: AfterSlider::Stay,
             explicit_plus: false,
+            whole_only: false,
+            refuse_typed_decimal: false,
             truncate_typed: false,
             invalid_entries: false,
             edit_target: None,
@@ -424,8 +447,33 @@ impl<'a> SliderField<'a> {
         self
     }
 
+    /// Underlines the access key `letter` in the caption of a [`Stacked`](SliderFieldLayout::Stacked) row while Alt is
+    /// held, on the character `at` or, without it, the first that types the letter ([`SideLabel::access_key()`]). The
+    /// caption only shows the letter; the host that owns the form handles the key.
+    #[must_use]
+    pub fn caption_access_key(mut self, letter: char, at: Option<usize>) -> Self {
+        self.caption_access_key = Some((letter, at));
+        self
+    }
+
+    /// How the caption of a stacked row shows: beside the number field on its line, which a drag on it scrubs, with
+    /// the icon and the access key the field was given.
+    fn caption_side(&self) -> SideLabel {
+        let mut side = SideLabel::new().layout(FieldLayout::Line).scrub(true);
+        if let Some(icon) = &self.caption_icon {
+            side = side.icon(icon.clone());
+        }
+        if let Some((letter, at)) = self.caption_access_key {
+            side = side.access_key(letter, at);
+        }
+        side
+    }
+
     /// Apply wheel offsets and scrubs at the given stored decimal precision, or keep the full stored
-    /// precision when `decimals` is `None`. Clamped offsets keep exact range endpoints.
+    /// precision when `decimals` is `None`. Clamped offsets keep exact range endpoints. Alt with the wheel moves by the
+    /// whole step over the number field when a tenth of it is less than the last of those decimals, and a key or the
+    /// wheel on the slider goes past a stop that those decimals round back to the value: set only the decimals the host
+    /// keeps of every value.
     #[must_use]
     pub fn stored_offsets(mut self, decimals: Option<usize>) -> Self {
         self.offset_precision = OffsetPrecision::Stored(decimals);
@@ -476,6 +524,8 @@ impl<'a> SliderField<'a> {
             short: self.short,
             select_on_focus: self.select_on_focus,
             explicit_plus: self.explicit_plus,
+            whole_only: self.whole_only,
+            refuse_typed_decimal: self.refuse_typed_decimal,
             truncate_typed: self.truncate_typed,
             invalid_entries: self.invalid_entries,
             edit_target: self.edit_target,
@@ -532,6 +582,8 @@ struct Look {
     short: bool,
     select_on_focus: bool,
     explicit_plus: bool,
+    whole_only: bool,
+    refuse_typed_decimal: bool,
     truncate_typed: bool,
     invalid_entries: bool,
     edit_target: Option<egui::IdSalt>,
@@ -620,6 +672,15 @@ impl Look {
         let slider = match self.field_decimals {
             FieldDecimals::AtMost(decimals) if at_most => slider.text_decimals(decimals.min(12)),
             _ => slider,
+        };
+        // A length field's typed decimals count the shown unit, not the slider's.
+        let slider = match self.typing_decimals.or(self.typed_decimals).filter(|_| self.lengths.is_none()) {
+            Some(decimals) => slider.typed_decimals(decimals),
+            None => slider,
+        };
+        let slider = match self.offset_precision {
+            OffsetPrecision::Stored(Some(decimals)) => slider.stored_decimals(decimals),
+            OffsetPrecision::Stored(None) | OffsetPrecision::Shown => slider,
         };
         let slider = match self.key_policy.filter(|policy| policy.is_valid()) {
             Some(policy) => slider.delegated_scalar(policy),
@@ -728,6 +789,8 @@ impl Look {
         let field = if self.whole_steps { field.whole_steps() } else { field };
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
+        let field = if self.whole_only { field.whole_only(true) } else { field };
+        let field = if self.refuse_typed_decimal { field.refuse_typed_decimal(true) } else { field };
         let field = if self.truncate_typed { field.truncate_typed() } else { field };
         let field = if self.invalid_entries { field.invalid_entries() } else { field };
         let field = field.look(self.field_look);
@@ -786,6 +849,7 @@ impl Component for SliderField<'_> {
             metrics: Metrics::new().gap(control.gap),
             inline_gap: cx.tokens.space.gap.section,
             row: control.height,
+            caption_icon: control.icon + cx.tokens.space.gap.inline,
             width: control.field,
             number: control.number,
             caption_gap: cx.tokens.space.gap.section.max(cx.tokens.space.gap.item).max(cx.tokens.space.gap.inline),
@@ -826,8 +890,9 @@ impl Component for SliderField<'_> {
                 // At its least the line holds the caption and the number field, over a slider at its least. Offered
                 // less room than its usual width (a popover sized narrower than its rows), it takes that room down to
                 // its least, so the slider ends inside its container instead of past its edge.
+                let icon = if self.caption_icon.is_some() { cx.style.caption_icon } else { 0.0 };
                 let slot = if self.shows_reset_dot(cx.resolved.enabled, cx.resolved.read_only) { cx.style.reset_slot } else { 0.0 };
-                let caption = cx.layout(&TextRun::new(cx.resolved.label)).size().x + slot;
+                let caption = icon + cx.layout(&TextRun::new(cx.resolved.label)).size().x + slot;
                 let least_slider = cx.child("least", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Min);
                 // The line gives a number field sized to its content the whole number cell.
                 let least = (caption + cx.style.caption_gap + field.x.max(cx.style.number)).max(least_slider.x);
@@ -886,6 +951,7 @@ impl Component for SliderField<'_> {
         // stacked, and the slider comes before the field on the inline line.
         // The group has no stop, so its tooltip, and with it the reason it is disabled, is carried by the first stop.
         let controls_tip = self.controls_tooltip.as_ref().filter(|_| cx.resolved.enabled);
+        let side = self.caption_side().reset_dot(dot);
         let face = self.track_face.take();
         let bind = self.value.reborrow();
         let field_view = look.field(&name, shown, Some(bind.check_of()), look.length_scale(&cx.env));
@@ -938,7 +1004,6 @@ impl Component for SliderField<'_> {
                     Some(tooltip) => slider.tooltip(tooltip.clone()),
                     None => slider,
                 };
-                let side = SideLabel::new().layout(FieldLayout::Line).scrub(true).reset_dot(dot);
                 let typed = ui.labelled("field", place(field), cx.label(), side, field_view);
                 (typed, ui.child("slider", place(track), slider))
             }

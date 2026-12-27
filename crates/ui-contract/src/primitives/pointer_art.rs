@@ -8,7 +8,7 @@ mod fit;
 
 use super::Mirror;
 use super::SvgIcon;
-use crate::runtime::cursor::{CursorArt, CursorBitmap, MAX_SIDE, ToolCursorSize};
+use crate::runtime::cursor::{CursorArt, CursorBitmap, HandPointers, MAX_SIDE, ToolCursorSize};
 use crate::runtime::env::Env;
 use crate::style::Ink;
 use crate::style::UiTokens;
@@ -75,11 +75,26 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
 fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit: Option<Fit>, badge_fit: Option<Fit>) -> Art {
     let overlay = &env.tokens.color.overlay;
     let monochrome = env.values.get::<DrawingCursorLook>() == DrawingCursorLook::Monochrome;
-    let cross = matches!(cursor, PaintedCursor::Crosshair | PaintedCursor::PointerTool { pointer: PointerGlyph::Crosshair, .. });
+    // The app's own hand, where it set one that can be drawn; else the library's.
+    let hands = match cursor {
+        PaintedCursor::Hand | PaintedCursor::Grabbing => env.values.get::<HandPointers>().drawn(closed || *cursor == PaintedCursor::Grabbing),
+        _ => None,
+    };
+    let hands = hands.filter(|own| drawn_is_usable(env, own));
+    let cursor = hands.as_ref().unwrap_or(cursor);
+    let fallback = PaintedCursor::arrow(false);
+    let cursor = if matches!(cursor, PaintedCursor::Drawn { pointer: None, .. }) && !drawn_is_usable(env, cursor) { &fallback } else { cursor };
+    let cross = matches!(
+        cursor,
+        PaintedCursor::Crosshair
+            | PaintedCursor::PointerTool { pointer: PointerGlyph::Crosshair, .. }
+            | PaintedCursor::Drawn { pointer: Some(PointerGlyph::Crosshair), .. }
+    );
     let black = cross
         || matches!(
             cursor,
             PaintedCursor::Tool { .. }
+                | PaintedCursor::Drawn { .. }
                 | PaintedCursor::PreciseCrosshair
                 | PaintedCursor::FourDots
                 | PaintedCursor::Strokes { .. }
@@ -199,9 +214,21 @@ fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit
         PaintedCursor::PathText { start, end, .. } => path_text(&pen, *start, *end),
         PaintedCursor::PointerTool { pointer, icon, badge, .. } => {
             // The arrow's icon takes the larger size.
-            let side = if *pointer == PointerGlyph::Arrow { env.tokens.size.icon.md } else { env.tokens.size.icon.sm };
+            let side = if *pointer == PointerGlyph::Crosshair { env.tokens.size.icon.sm } else { env.tokens.size.icon.md };
             let icon = SvgIcon::of(&env.tokens, env.direction, side, icon, Mirror::Auto);
             pointer_tool(&pen, *pointer, icon, *badge, side, edge, ink);
+        }
+        PaintedCursor::Drawn { icon, side, hotspot, pointer, .. } => {
+            // The hotspot is a place in the file, so the icon keeps the file's direction.
+            let icon = SvgIcon::of(&env.tokens, env.direction, *side, icon, Mirror::Never);
+            drawn(&pen, icon, *hotspot, *side);
+            if let Some(pointer) = pointer {
+                if monochrome && *pointer != PointerGlyph::Crosshair {
+                    // The icon is dark on white; an arrow takes the two the other way round, as it does on its own.
+                    (pen.fill, pen.halo) = (halo, fill);
+                }
+                pointer_glyph(&pen, *pointer, env.tokens.size.icon.sm, edge, ink);
+            }
         }
         // `Hidden` has no marks.
         _ => {}
@@ -749,6 +776,38 @@ fn icon_on_halo(pen: &Pen, rect: Rect, icon: SvgIcon) {
     pen.push(Mark::Icon(rect, marks.unwrap_or(icon), pen.fill));
 }
 
+/// The sides of the box an app's own pointer is drawn in, in points. In a smaller one a compact icon would end up at the
+/// least size it is drawn at, larger than the standard one, and a wider one costs a texture of the window's size.
+const DRAWN_SIDES: std::ops::RangeInclusive<f32> = 8.0..=256.0;
+
+/// Whether an app's own pointer can be drawn in a box of `side` points with the box's point `hotspot` on the pointer.
+fn drawable(side: f32, hotspot: Vec2) -> bool {
+    DRAWN_SIDES.contains(&side) && Rect::from_min_size(Pos2::ZERO, Vec2::splat(side)).contains(hotspot.to_pos2())
+}
+
+fn drawn_is_usable(env: &Env, cursor: &PaintedCursor) -> bool {
+    matches!(cursor, PaintedCursor::Drawn { icon, side, hotspot, .. }
+        if drawable(*side, *hotspot) && SvgIcon::of(&env.tokens, env.direction, *side, icon, Mirror::Never).is_some())
+}
+
+/// An app's own pointer of `side` points with `hotspot` (in points from the top left of its box) on the pointer: the
+/// icon's white parts in the halo color and the rest over them in the mark color, with nothing added. The caller chooses
+/// the pointer to show when the icon or box is unusable.
+fn drawn(pen: &Pen, icon: Option<SvgIcon>, hotspot: Vec2, side: f32) {
+    if !drawable(side, hotspot) {
+        return;
+    }
+    // The side the icon ends up with places its hotspot.
+    let fitted_side = pen.fit.map_or(side, |fit| fit.icon_side(side));
+    let rect = Rect::from_min_size((-hotspot * (fitted_side / side)).to_pos2(), Vec2::splat(fitted_side));
+    let (rect, Some(icon)) = pen.icon_box(rect, icon, side) else { return };
+    let marks = icon.marks();
+    if marks.is_some() {
+        pen.push(Mark::Icon(rect, icon.clone().unfilled(), pen.halo));
+    }
+    pen.push(Mark::Icon(rect, marks.unwrap_or_else(|| icon.unfilled()), pen.fill));
+}
+
 /// The I-beam centred on the pointer: its stem, two serifs and the short tick across the stem that marks the baseline
 /// below the pointer, as rules so each lies on whole device pixels and the beam stays crisp at every scale.
 fn i_beam(pen: &Pen) -> [Line; 4] {
@@ -877,9 +936,9 @@ pub(crate) fn path_text(pen: &Pen, start: bool, end: bool) {
 }
 
 /// `pointer` with the tool's `icon` of `side` points below and right of it: a crosshair with arms of `side` points in a
-/// line of `width` in `color`, as the plain crosshair pointer, beside the icon; or the solid arrow, as the plain arrow
-/// pointer, clear of the icon's top-left corner; `badge` at the icon's lower right. An icon the catalog lacks leaves only the
-/// pointer and the badge.
+/// line of `width` in `color`, as the plain crosshair pointer, beside the icon; or the solid or the hollow arrow, as the
+/// plain arrow pointers, clear of the icon's top-left corner; `badge` at the icon's lower right. An icon the catalog lacks
+/// leaves only the pointer and the badge.
 pub(crate) fn pointer_tool(
     pen: &Pen,
     pointer: PointerGlyph,
@@ -890,7 +949,7 @@ pub(crate) fn pointer_tool(
     color: Color32,
 ) {
     let corner = match pointer {
-        PointerGlyph::Arrow => ARROW_ICON,
+        PointerGlyph::Arrow | PointerGlyph::HollowArrow => ARROW_ICON,
         _ => CROSSHAIR_ICON,
     };
     let rect = Rect::from_min_size(v(corner).to_pos2(), Vec2::splat(side));
@@ -906,9 +965,16 @@ pub(crate) fn pointer_tool(
     if let Some(badge) = badge {
         self::badge(pen, rect.right_bottom().to_vec2(), badge);
     }
+    pointer_glyph(pen, pointer, side, width, color);
+}
+
+/// `pointer` as the plain pointer of its kind: an arrow, or a crosshair with arms of `arm` points in a line of `width` in
+/// `color`.
+fn pointer_glyph(pen: &Pen, pointer: PointerGlyph, arm: f32, width: f32, color: Color32) {
     match pointer {
         PointerGlyph::Arrow => arrow(pen, false, None),
-        _ => crosshair(pen, side, width, color),
+        PointerGlyph::HollowArrow => arrow(pen, true, None),
+        _ => crosshair(pen, arm, width, color),
     }
 }
 

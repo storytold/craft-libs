@@ -4727,6 +4727,52 @@ fn a_disabled_section_heading_offers_no_expand_or_collapse() {
     }
 }
 
+/// The read-only group row of a read-only list still offers Expand, and the list opens it: only edits are refused there.
+#[trial]
+fn a_read_only_lists_group_row_still_opens_from_accessibility() {
+    use craft_behavior::DisplayOrder;
+    use craft_ui::testing::access::Declared;
+    use craft_ui::testing::focus::AccessActionKind;
+    use std::cell::Cell;
+
+    struct Closed;
+    impl DisplayOrder<usize> for Closed {
+        fn len(&self) -> usize {
+            1
+        }
+        fn key(&self, at: usize) -> usize {
+            at
+        }
+        fn has_children(&self, _: usize) -> bool {
+            true
+        }
+        fn open(&self, _: usize) -> bool {
+            false
+        }
+    }
+    impl craft_behavior::ItemSource<usize> for Closed {}
+
+    let read_only = Rc::new(Cell::new(false));
+    let seen: Events = Rc::default();
+    let (gate, held) = (read_only.clone(), seen.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let list = List::new("Plates").tree(true).read_only(gate.get());
+        let out = list.show_items(ui, &Closed, &mut |_, _| ListRow::new("Inks").depth(0).group(false).read_only(gate.get()));
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    for on in [false, true] {
+        read_only.set(on);
+        fixture.settle();
+        let row = fixture.by_label("Inks").expect("the group row");
+        assert_eq!(fixture.tree().expanded_of(row.node), Some(false), "the row reports it is closed (read-only: {on})");
+        assert!(fixture.tree().declares_key(row.node, Declared::Expand), "the row offers Expand (read-only: {on})");
+        seen.borrow_mut().clear();
+        fixture.access(AccessActionKind::Expand, &row).settle();
+        assert!(seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Open(_))), "Expand opens the row (read-only: {on})");
+    }
+}
+
 /// A job card stands its bar between its name and its status, where a plain progress row keeps the status right under
 /// the name and the bar under both.
 #[trial]

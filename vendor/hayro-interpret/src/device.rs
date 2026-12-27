@@ -3,6 +3,7 @@ use crate::font::Glyph;
 use crate::soft_mask::SoftMask;
 use crate::{BlendMode, ClipPath, Image};
 use crate::{GlyphDrawMode, Paint, PathDrawMode};
+use hayro_syntax::object::Dict;
 use kurbo::{Affine, BezPath, Rect, Shape};
 
 /// Craft patch (text operators): how one text-showing operator paints its glyphs
@@ -73,6 +74,20 @@ pub trait Device<'a> {
     ) {
         self.draw_path(&rect.to_path(0.1), transform, paint, draw_mode);
     }
+    /// Craft patch (XObject groups): a form or image XObject whose dictionary has an optional
+    /// content group or membership dictionary of its own (`/OC`; ISO 32000-2 §8.11.3.3) is about
+    /// to be drawn. `xobject` is that dictionary. What is drawn up to the matching
+    /// `end_xobject_optional_content` is the XObject's. Called before the XObject's clip and
+    /// transparency group are pushed, and not for an XObject that is hidden or left out. Calls
+    /// nest, and there can be nothing drawn between them: only an image whose color space paints
+    /// nothing on the plate being read (`InterpreterSettings::plate`) gets no call, while a form
+    /// or a stencil mask does whatever it draws there. Also called for an inline image that has the
+    /// entry, which hides it as it would an XObject. As for marked content, there is no call for an
+    /// XObject in the cell of an uncolored tiling pattern or in an uncolored Type 3 glyph.
+    fn begin_xobject_optional_content(&mut self, _xobject: &Dict<'_>) {}
+    /// Craft patch (XObject groups): the XObject that `begin_xobject_optional_content` told last
+    /// is drawn. Called after its clip and transparency group are popped.
+    fn end_xobject_optional_content(&mut self) {}
     /// Called at the beginning of a marked content sequence (BMC/BDC).
     ///
     /// The tag is the marked content tag (e.g. b"P", b"Span"). The mcid is

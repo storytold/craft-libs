@@ -13,6 +13,10 @@ use crate::boolean::{
     swept_again_to_path, to_seg, unite_all, unite_all_with,
 };
 
+mod woven;
+
+pub use woven::{Raised, Weave, WovenSplit, pathfinder_woven, regions_woven};
+
 #[cfg(test)]
 thread_local! {
     /// The face outlines [`regions_of_within`] has built on this thread.
@@ -76,7 +80,9 @@ pub enum PathfinderOp {
 pub struct Region {
     /// Face outline (outer contour plus holes, consistently oriented).
     pub path: PathData,
-    /// Indices of the input shapes covering this face, ascending.
+    /// Indices of the input shapes covering this face, the shape in front last. They are ascending,
+    /// except that those of a face from [`regions_woven`] can be in another order, as its
+    /// [`WovenSplit`] says.
     pub sources: Vec<usize>,
 }
 
@@ -93,8 +99,12 @@ impl Region {
 
 /// The arrangement of `shapes`, its faces refit to `precision` and its slivers thinner than it dropped.
 fn arrangement(shapes: &[Shape], precision: f64) -> Option<Arrangement> {
-    let bps: Vec<(BezPath, FillRule)> = shapes.iter().map(|s| (fill_bezpath(&s.path), s.rule)).collect();
-    let mut arr = Arrangement::new(bps).ok()?;
+    arrangement_of(shapes.iter().map(|s| (fill_bezpath(&s.path), s.rule)).collect(), precision)
+}
+
+/// [`arrangement`] of closed outlines.
+fn arrangement_of(outlines: Vec<(BezPath, FillRule)>, precision: f64) -> Option<Arrangement> {
+    let mut arr = Arrangement::new(outlines).ok()?;
     arr.refit_to(precision);
     Some(arr)
 }
@@ -713,7 +723,9 @@ impl FaceMerger {
         Self::with_bridges(shapes, &crate::planar::inputs_with_gaps(shapes, &report.gaps))
     }
 
-    /// The union of `faces`.
+    /// The union of `faces`, which are faces of the shapes in their order in the stack. An edge that a
+    /// raised area makes is not one of theirs: a face of [`regions_woven`] stands for all of the area
+    /// that its shapes cover. [`merge_regions`] unites such faces as they are.
     pub fn merge(&self, faces: &[&Region]) -> PathData {
         self.merge_with(faces, None)
     }

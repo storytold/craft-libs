@@ -152,6 +152,78 @@ fn a_flush_makes_the_removal_a_discard_left_to_a_write() {
     assert!(removed_by_the_flush, "the write finished and the record was removed before the flush returned");
 }
 
+/// A flush as the app quits waits for a removal that a write job has started for a discard, though nothing asks for that
+/// removal any more and the discarded draft's session is closed.
+#[trial]
+fn a_flush_waits_for_a_removal_that_has_started() {
+    let (probe, events) = Probe::new();
+    let mut drafts = Drafts::probed(Arc::clone(&probe));
+    let mut sessions = Sessions::default();
+    let session = sessions.open(library_session());
+    let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::SurfacePanel, color: Rgba::rgb(70, 70, 70) };
+    session.edit(SessionEdit::set(pin, "Panel color")).unwrap();
+    let key = session.key();
+    let (write, removal) = (probe.hold_next_write(), probe.hold_next_discard());
+    let jobs = ManualJobs::new();
+    let start = Instant::now();
+    drafts.tick(start, &sessions, &jobs);
+    drafts.tick(start + INTERVAL, &sessions, &jobs);
+    assert_eq!(jobs.waiting(), 1, "the dirty draft's write is queued");
+    // The events are closed when the job or the flush ends, also in a panic, so no receive waits for a step that cannot
+    // come, and what is held is let go whatever the discard and the flush did.
+    let (steps, ran, left) = std::thread::scope(|scope| {
+        let write = write;
+        let writer = scope.spawn(|| {
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| jobs.run_all()));
+            probe.close();
+            ran
+        });
+        let (started, held) = std::sync::mpsc::channel::<()>();
+        let let_go = write.clone();
+        let releaser = scope.spawn(move || {
+            let (mut steps, mut removal) = (Vec::new(), Some(removal));
+            while let Ok(step) = events.recv() {
+                match step {
+                    ProbeEvent::Writing { .. } | ProbeEvent::Discarding { .. } => {
+                        let _ = started.send(());
+                    }
+                    // The discard's step lets the write go.
+                    ProbeEvent::Deferred { .. } => {
+                        let _ = let_go.send(());
+                    }
+                    // The flush's step lets the removal go, and a discard that waits gets both.
+                    _ => {
+                        let _ = let_go.send(());
+                        drop(removal.take());
+                    }
+                }
+                steps.push(step);
+            }
+            steps
+        });
+        let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = held.recv();
+            drafts.discard(key);
+            let _ = write.send(());
+            let _ = held.recv();
+            drafts.flush(&Sessions::default());
+            probe.records()
+        }));
+        probe.close();
+        drop(write);
+        (releaser.join(), writer.join(), left)
+    });
+    let left = left.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    assert!(matches!(ran, Ok(Ok(1))), "the one write job ran");
+    let steps = steps.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    assert!(
+        matches!(steps[..], [ProbeEvent::Writing { .. }, ProbeEvent::Deferred { .. }, ProbeEvent::Discarding { .. }, ..]),
+        "the write job makes the removal the discard left to it: {steps:?}"
+    );
+    assert!(matches!(steps.get(3), Some(ProbeEvent::Waiting { .. })), "the flush waits for the removal: {steps:?}");
+    assert_eq!(left, Vec::new(), "the record is removed before the flush returns");
+}
+
 /// A flush as the app quits removes the record of a draft that turned clean after its last write, before the timer's
 /// next tick would.
 #[trial]

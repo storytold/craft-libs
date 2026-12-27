@@ -638,6 +638,7 @@ pub(crate) trait ErasedPass<'a> {
     fn gesture_gate(&mut self);
     fn edit_intents(&mut self);
     fn scrub_by_label(&mut self);
+    fn expand_clicks(&mut self);
     fn update(&mut self);
     fn overlay(&mut self, overlays: &mut OverlayUi<'_>);
     fn apply_values(&mut self) -> steps::ValueEdit;
@@ -1498,6 +1499,7 @@ fn update_steps(p: &mut Pass<'_, '_, '_>, env: &Env, h: &HostStep) {
     // 9 update
     p.trace.mark(Step::Update);
     e.gesture_gate();
+    e.expand_clicks();
     let flips = e.flips_on_activation();
     steps::update_inputs(e.core(), flips);
     overlay::drive_toggles(e.core(), facts.overlays, facts.name);
@@ -2330,14 +2332,19 @@ fn measure_step(
         ShowAt::Flow => !steps::guard(size, shape, facts.caret()),
     };
     if inert && size != Vec2::ZERO {
-        let now = crate::runtime::frame::clock(ctx);
-        let log = stage.shown::<SizeLog>(sub(id, "size_log"));
-        if now - log.0 >= 1.0 || log.0 > now {
-            log.0 = now;
-            log::debug!("{} measured the size {size:?} and shows nothing", facts.name);
-        }
+        log_shows_nothing(begun, size, stage);
     }
     Sizes { room, measured, uncapped, size, inert, dropped }
+}
+
+/// Logs, at most once a second, that a component measured a size and shows nothing.
+fn log_shows_nothing(begun: &Begun, size: Vec2, stage: &mut MemoryStage) {
+    let now = crate::runtime::frame::clock(&begun.ctx);
+    let log = stage.shown::<SizeLog>(sub(begun.id, "size_log"));
+    if now - log.0 >= 1.0 || log.0 > now {
+        log.0 = now;
+        log::debug!("{} measured the size {size:?} and shows nothing", begun.facts.name);
+    }
 }
 
 /// Steps 6 to 17 under the run's one `CxCore`, which this frame owns: a sizing child that recurses inside step 5
