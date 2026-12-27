@@ -17,6 +17,7 @@ use objc2_app_kit::{NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNoti
 use objc2_foundation::{NSNotification, NSNotificationCenter};
 
 pub mod accessibility;
+pub mod backdrop;
 pub mod display;
 pub mod drag_out;
 pub mod save_panel;

@@ -157,6 +157,17 @@ impl<'a> DocumentWindow<'a> {
             .label(title)
     }
 
+    /// Sets whether the native OS window surface is transparent where content draws nothing (e.g.
+    /// over a live OS vibrancy or Mica backdrop).
+    #[must_use]
+    pub fn transparent(mut self, transparent: bool) -> Self {
+        self.props = match std::mem::take(&mut self.props.mount) {
+            Mount::Viewport { fallback, spec } => self.props.mount(Mount::Viewport { fallback, spec: spec.map(|s| s.transparent(transparent)) }),
+            other => self.props.mount(other),
+        };
+        self
+    }
+
     /// Changes the layer the window falls back to, for the settings without a setter of their own: the smallest and
     /// largest size (`Overlay::size_limits`), which the OS window takes as its limits.
     #[must_use]

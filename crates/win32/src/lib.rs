@@ -17,6 +17,7 @@ use std::mem::transmute;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use winsafe::{self as w, co, msg};
 
+pub mod backdrop;
 pub mod display;
 pub mod keyboard;
 pub mod pointer_hooks;
