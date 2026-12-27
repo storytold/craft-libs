@@ -6,7 +6,10 @@ use std::ops::Range;
 use craft_geom::{FillRule, PathData, Rect};
 use kurbo::{BezPath, ParamCurve, ParamCurveExtrema, PathSeg, Point};
 
-use super::{CoverIds, PathfinderOp, Region, Shape, arrangement_of, contour_trees, each_classified_face, each_classified_group, one, regions_with};
+use super::{
+    CoverIds, PathfinderOp, Region, Shape, arrangement_of, arrangement_within, contour_trees, each_classified_face, each_classified_group, one,
+    outlines, regions_with,
+};
 use crate::boolean::{Arrangement, DEFAULT_PRECISION, Multi, contours_to_path, eps_for, fill_bezpath};
 
 /// A run of a Pathfinder stack whose parts pass over and under each other. Outside the areas of
@@ -79,16 +82,16 @@ impl<'a> Woven<'a> {
 
     /// The arrangement of `shapes`, which are this stack's, and the areas.
     fn arrangement(&self, shapes: &[Shape], precision: f64) -> Option<Arrangement> {
-        self.arrangement_with(shapes.iter().map(|s| (fill_bezpath(&s.path), s.rule)).collect(), 0..self.areas.len(), precision)
+        arrangement_of(self.with_areas(outlines(shapes), 0..self.areas.len()), precision)
     }
 
-    /// The arrangement of `outlines`, which are closed, and `areas` after them. The areas are cut off
-    /// where they would widen the sweep's tolerance, which grows with the farthest coordinate.
-    fn arrangement_with(&self, mut outlines: Vec<(BezPath, FillRule)>, areas: impl Iterator<Item = usize>, precision: f64) -> Option<Arrangement> {
+    /// `outlines`, which are closed, and `areas` after them. The areas are cut off where they would
+    /// widen the sweep's tolerance, which grows with the farthest coordinate.
+    fn with_areas(&self, mut outlines: Vec<(BezPath, FillRule)>, areas: impl Iterator<Item = usize>) -> Vec<(BezPath, FillRule)> {
         let limit = outlines.iter().map(|(p, _)| reach(p)).fold(AREA_REACH, f64::max);
         let handles = limit.max(TOLERANCE_REACH);
         outlines.extend(areas.filter_map(|a| self.raised(a)).map(|r| (held_within(&r.area, limit, handles), r.rule)));
-        arrangement_of(outlines, precision)
+        outlines
     }
 
     /// The shapes of `cover` back to front as they lie where it covers. `cover` lists the inputs
@@ -457,11 +460,10 @@ fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision:
         if work > crate::SHAPE_BUILDER_MAX_SEGMENTS {
             return None;
         }
-        let arr = woven.arrangement_with(vec![(fill_bezpath(&piece.path), FillRule::NonZero)], near.iter().copied(), precision)?;
+        let outlines = woven.with_areas(vec![(fill_bezpath(&piece.path), FillRule::NonZero)], near.iter().copied());
+        // Never more than the limit is taken off: a sweep of more pieces than are left gives none.
+        let arr = arrangement_within(outlines, precision, crate::SHAPE_BUILDER_MAX_MAP_EDGES - edges).ok()??;
         edges += arr.top.segment_indices().count();
-        if edges > crate::SHAPE_BUILDER_MAX_MAP_EDGES {
-            return None;
-        }
         // The first input is the piece, and the others are the areas of `near`.
         let classes = Classes::new(&arr, |inputs| {
             let (&0, over) = inputs.split_first()? else { return None };

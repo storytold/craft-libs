@@ -2330,6 +2330,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
             push(self.warn, Warning::TooDeep);
             return None;
         }
+        if t.frame_unread {
+            push(self.warn, Warning::UnsupportedObjects);
+        }
         let mut paragraphs: Vec<Paragraph> = t.paras.iter().map(|p| self.paragraph(p, fill, outline)).collect();
         paragraphs.extend(t.styled.iter().map(|p| self.styled_paragraph(p, fill, outline)));
         let on_path = if t.on_path { self.text_path(list, t.along, &paragraphs, linked) } else { None };
