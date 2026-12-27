@@ -10,7 +10,7 @@ use crate::ui::shape_drag::{BoxConstraint, BoxConstraints, ShapeKind};
 use craft_behavior::{EditEvent, EditEvents, IconId, Mixed};
 use craft_ui::buttons::IconButton;
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
-use craft_ui::contract::{Bind, LabelScheme, PopupKind, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, PopupKind, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::{Row, Stack};
@@ -113,7 +113,9 @@ impl<'a> BoxConstraintsPopover<'a> {
                 preview = preview_fields(ui, &paths, &words, &mut shown, Some(line), PATH_OPTIONS_COLOR_KEY);
                 edited = shown.filter(|_| preview.1);
             }
-            FieldGroup::new(words.shape_options.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| body.show(ui));
+            // A form's rows keep their fields' own width: an inspector's fill the row, which beside the Path Options is
+            // as wide as the window.
+            FieldGroup::new(words.shape_options.clone()).show(ui, |ui, _| body.show(ui));
         });
         let (pick_color, _, thickness_alert) = preview;
         BoxConstraintsOutput {
