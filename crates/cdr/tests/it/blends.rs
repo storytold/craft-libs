@@ -101,7 +101,7 @@ fn an_unreadable_link_table_keeps_adjacent_blends_and_warns() {
     let v = V(1600);
     let table = |words: &[u32]| chunk(b"lnkt", words.iter().flat_map(|word| word.to_le_bytes()).collect());
     let cases = [
-        (synth::link_table(&[]), vec![]),
+        (synth::link_table::<5>(&[]), vec![]),
         (synth::link_table(&[[0x40, 3, 4, 0, 0]]), vec![]),
         (table(&[8, 1]), vec![Warning::UnsupportedObjects]),
         (table(&[12, 1, 40]), vec![Warning::UnsupportedObjects]),
@@ -391,6 +391,13 @@ fn a_blend_follows_the_path_the_link_table_names() {
         assert_eq!(blended(&d, 0).1, [BlendSteps::new(4)]);
         assert_eq!(d.drawing.warnings, vec![Warning::UnsupportedObjects]);
     }
+    // An object of a linked group is not the path, even when it is the first with the number.
+    let inside = synth::linked_group(v, 15, None, None, vec![square(v, 5, 100.0)]);
+    let d = read_file(1600, &links, vec![square(v, 1, 10.0), blend(v, 7, even), square(v, 2, 30.0), inside.clone(), line()]);
+    let path = blended(&d, 0).1[0].path.as_ref().unwrap();
+    assert!(matches!(path.geometry, Geometry::Rect { w, .. } if w > 150.0), "{path:?}");
+    let d = read_file(1600, &links, vec![square(v, 1, 10.0), blend(v, 7, even), square(v, 2, 30.0), inside]);
+    assert_eq!(blended(&d, 0).1, [BlendSteps::new(4)]);
     // A path object of a version that has none is left out, and counts once.
     let v = V(900);
     let other = synth::numbered(synth::object(v, 0x25, &[(30, vec![0; 8])], None), 5);

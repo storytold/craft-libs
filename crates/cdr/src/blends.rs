@@ -1,10 +1,7 @@
-//! The settings of a blend, and the link table that names its two objects and its path (R113).
+//! The settings of a blend (R113). The link table that names its two objects and its path is in
+//! `links.rs`.
 
-use std::collections::HashMap;
-
-use crate::Error;
-use crate::bytes::{Rd, u32_at};
-use crate::limits::Budget;
+use crate::bytes::Rd;
 use crate::model::{BlendColors, BlendSteps};
 
 /// The first version whose blends are read.
@@ -96,63 +93,6 @@ pub(crate) fn style_is_empty(b: &[u8]) -> bool {
     opened && !after_colon
 }
 
-/// What the link table says of one blend.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Link {
-    /// The numbers of the two objects it runs between.
-    pub(crate) ends: [u32; 2],
-    /// The number of the object whose path its steps follow; 0 when the entry ends before it.
-    pub(crate) path: Option<u32>,
-}
-
-/// The blends that a link table names.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Links {
-    /// By the number of the linked group, the first entry of each.
-    pub(crate) by_group: HashMap<u32, Link>,
-    /// Whether the header, the offsets and the objects of every entry were read.
-    pub(crate) whole: bool,
-}
-
-/// The blends of a `lnkt` chunk: a length, the entry count, where the table of entry offsets
-/// starts, then the entries. Entries of other links are passed over. Each entry counts toward the
-/// chunk limit.
-pub(crate) fn links(b: &[u8], budget: &mut Budget) -> Result<Links, Error> {
-    let mut out = Links { by_group: HashMap::new(), whole: false };
-    let mut head = Rd::at(b, 4);
-    let (Some(count), Some(table)) = (head.u32(), head.u32()) else { return Ok(out) };
-    let Some(offsets) = b.get(table as usize..) else { return Ok(out) };
-    let count = count as usize;
-    if count > offsets.len() / 4 || (count != 0 && table < 12) {
-        return Ok(out);
-    }
-    out.whole = true;
-    budget.take_chunks(count)?;
-    // An entry ends where the next one starts, and the last at the offset after it.
-    let mut starts = offsets.chunks_exact(4).filter_map(|c| u32_at(c, 0)).map(|at| at as usize).peekable();
-    for _ in 0..count {
-        let Some(at) = starts.next() else { break };
-        let end = starts.peek().copied().filter(|end| *end > at).unwrap_or(b.len()).min(b.len());
-        let entry = b.get(at..end).unwrap_or_default();
-        let word = |i: usize| u32_at(entry, 4 * i);
-        let along = match word(0) {
-            Some(0x10) => false,
-            Some(0x20) => true,
-            kind => {
-                out.whole &= kind.is_some();
-                continue;
-            }
-        };
-        let (Some(group), Some(upper), Some(lower)) = (word(1), word(2), word(3)) else {
-            out.whole = false;
-            continue;
-        };
-        let path = along.then(|| word(4).unwrap_or(0));
-        out.by_group.entry(group).or_insert(Link { ends: [upper, lower], path });
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,32 +109,5 @@ mod tests {
             assert!(!style_is_empty(&bytes(text)) && !style_is_empty(&wide(text)), "{text}");
         }
         assert!(!style_is_empty(&[1, 0, 0]));
-    }
-
-    /// A group listed twice keeps its first entry. An entry past the chunk, one that ends before
-    /// its objects and a table without its header or offsets leave the table read in part.
-    #[test]
-    fn links_stop_within_their_bytes() {
-        let links = |b: &[u8]| {
-            let links = super::links(b, &mut Budget::new(crate::Limits::default())).unwrap();
-            (links.by_group, links.whole)
-        };
-        let words = |w: &[u32]| w.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
-        let first = Link { ends: [2, 3], path: None };
-        let twice = words(&[60, 3, 12, 24, 40, u32::MAX, 0x10, 1, 2, 3, 0x20, 1, 5, 6, 7]);
-        assert_eq!(links(&twice), (HashMap::from([(1, first)]), false));
-        // The second entry of another group, whole, without its path and without its last end.
-        let two = words(&[60, 2, 12, 24, 40, 60, 0x10, 1, 2, 3, 0x20, 4, 5, 6, 7]);
-        let along = |path| (4, Link { ends: [5, 6], path: Some(path) });
-        assert_eq!(links(&two), (HashMap::from([(1, first), along(7)]), true));
-        assert_eq!(links(&two[..56]), (HashMap::from([(1, first), along(0)]), true));
-        assert_eq!(links(&two[..52]), (HashMap::from([(1, first)]), false));
-        // An entry without its path takes none from the entry after it.
-        let short = words(&[56, 2, 12, 24, 40, 56, 0x20, 4, 5, 6, 0x10, 1, 2, 3]);
-        assert_eq!(links(&short), (HashMap::from([(1, first), along(0)]), true));
-        assert_eq!(links(&words(&[12, 0, 12])), (HashMap::new(), true));
-        for short in [words(&[]), words(&[12, 1]), words(&[12, 1, 400]), words(&[12, u32::MAX, u32::MAX])] {
-            assert_eq!(links(&short), (HashMap::new(), false), "{short:?}");
-        }
     }
 }

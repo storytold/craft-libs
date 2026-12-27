@@ -17,7 +17,9 @@ pub struct Limits {
     pub depth: usize,
     /// Chunks in the index, including nested chunks, plus style table entries and styles.
     /// In a `.cmx` file, this counts chunks, table entries and page instructions.
-    /// [`crate::read_with_blends`] checks link table entries against the remaining chunk limit.
+    /// The entries of the link table, which blends and text along a path need, are checked against
+    /// what is left of the limit without taking from it. Past it no blend is read and the text is
+    /// straight, with a warning.
     pub chunks: usize,
     /// Objects mapped (shapes, images, text, groups and guidelines).
     pub objects: usize,
@@ -26,8 +28,9 @@ pub struct Limits {
     /// after it. Past them a curve or an arrowhead is left out, with the [`Warning::TooDeep`]
     /// warning. The objects and curve segments the reader measures to place linked groups are
     /// counted apart, up to the same number; past it a linked group's matrix is not applied, with a
-    /// warning. The points of blend paths have their own count up to the same limit. A path past
-    /// that limit is omitted with a warning.
+    /// warning. So are the points of the paths text is set along, each path once; past them the text
+    /// is straight, with a warning. The points of the paths blends follow have a count of their own
+    /// too; past it a blend has no path, with a warning.
     ///
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub coordinates: usize,
@@ -65,8 +68,18 @@ pub struct Limits {
     ///
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub tile_bytes: usize,
+    /// Stops of all fountain fills and graded transparencies together, a fill record's counted once
+    /// however many shapes use it. Past them a shape whose record is not read yet reads without its
+    /// fill, with the [`Warning::TooDeep`] warning, or without its transparency, with that warning
+    /// and [`Warning::Lenses`].
+    ///
+    /// [`Warning::Lenses`]: crate::Warning::Lenses
+    /// [`Warning::TooDeep`]: crate::Warning::TooDeep
+    pub fountain_stops: usize,
     /// Paragraphs, characters and character styles of all text together, counted before they are
     /// read, a text's counted again for every container that names the clipped group holding it.
+    /// From version 16, each JSON text counts one plus one for each KiB, and a text left out
+    /// counts what was read of it.
     /// A record that is parsed again instead of reused is also charged its frames, from the second
     /// time on. Past them a text object is left out, with a warning.
     pub text: usize,
@@ -93,6 +106,7 @@ impl Default for Limits {
             image_bytes: 320 * MIB,
             bitmap_bytes: 512 * MIB,
             tile_bytes: 320 * MIB,
+            fountain_stops: 1_000_000,
             text: 4_000_000,
         }
     }
@@ -114,6 +128,7 @@ impl Default for Limits {
             image_bytes: 160 << 20,
             bitmap_bytes: 256 << 20,
             tile_bytes: 160 << 20,
+            fountain_stops: 500_000,
             text: 2_000_000,
         }
     }
@@ -131,8 +146,11 @@ pub(crate) struct Budget {
     clipped_chunks: usize,
     bitmap_bytes: usize,
     tile_bytes: usize,
+    fountain_stops: usize,
     text: usize,
     measured: usize,
+    /// The points of the paths text is set along, which `coordinates` doesn't count.
+    text_paths: usize,
     /// A request for coordinates was refused since [`Budget::coordinates_refused`] last asked.
     refused: bool,
 }
@@ -149,9 +167,22 @@ impl Budget {
             clipped_chunks: 0,
             bitmap_bytes: 0,
             tile_bytes: 0,
+            fountain_stops: 0,
             text: 0,
             measured: 0,
+            text_paths: 0,
             refused: false,
+        }
+    }
+
+    /// `n` more stops of fountain fills, or `false` past the limit (nothing is taken then).
+    pub(crate) fn take_fountain_stops(&mut self, n: usize) -> bool {
+        match self.fountain_stops.checked_add(n).filter(|&t| t <= self.limits.fountain_stops) {
+            Some(t) => {
+                self.fountain_stops = t;
+                true
+            }
+            None => false,
         }
     }
 
@@ -234,6 +265,13 @@ impl Budget {
                 false
             }
         }
+    }
+
+    /// Makes [`Budget::take_coordinates`] count the points of a path text is set along, until the
+    /// next call makes it count the drawing's shapes again. The path's own object counts its points
+    /// among those, so reading it for its text leaves the shapes as many as before.
+    pub(crate) fn swap_text_paths(&mut self) {
+        std::mem::swap(&mut self.coordinates, &mut self.text_paths);
     }
 
     /// `n` more objects or curve segments measured to place linked groups, or `false` past the

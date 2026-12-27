@@ -165,13 +165,80 @@ pub enum Blend {
     Luminosity,
 }
 
+/// How the colors of a [`FountainFill`] run (R98).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FountainKind {
+    /// Along a line, in bands square to it: [`Shape::fountain_ends`] gives its ends.
+    Linear,
+    /// From the edge of an ellipse to its center, as [`FountainFill::scale`] says.
+    Radial,
+}
+
+/// One color of a [`FountainFill`] and where it lies.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FountainStop {
+    /// From 0 to 1: along the line of a linear fill, or from the edge to the center of a radial one.
+    pub offset: f64,
+    pub color: Color,
+    /// Opacity from 0 (clear) to 1 (opaque). Stops without opacity data are opaque (R102).
+    pub opacity: f32,
+}
+
+/// A linear or radial fountain fill (R98, R99): colors that blend into each other across a shape.
+/// Shapes that use one fill record share it, and each shape's box places it. The box is that of the
+/// shape's geometry, before [`Shape::matrix`].
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct FountainFill {
+    pub kind: FountainKind,
+    /// Degrees counterclockwise from the shape's x axis, as the file stores it. The line of a linear
+    /// fill is [`Shape::fountain_ends`].
+    pub angle: f64,
+    /// How far the fill's center lies from the center of the shape's box, as shares of the box's
+    /// width and height, y up.
+    pub center_offset: [f64; 2],
+    /// The width and height of a radial fill's ellipse as shares of the box's, along the fill's own
+    /// axes.
+    pub scale: [f64; 2],
+    /// The run of a linear fill and the direction of its bands, as the two columns of a matrix in
+    /// units of the box's width and height (R101).
+    pub(crate) frame: Option<Matrix>,
+    /// Where between two stops their colors mix half and half, in percent from the first one. It is
+    /// not applied to the stops.
+    pub midpoint: u8,
+    /// The share of the fill, in percent, that keeps the end color at each end.
+    /// [`Shape::fountain_ends`] applies it only when the ends come from the angle.
+    pub edge_offset: i16,
+    /// At least two, by increasing offset; stops at the same offset keep their order in the file.
+    pub stops: Box<[FountainStop]>,
+}
+
+/// A graded transparency of a whole object, its outline included (R103): a linear grayscale fountain
+/// whose light parts show the object and whose dark parts hide it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpacityMask {
+    /// The fountain fill whose stops make the mask. Every stop's color is a [`Color::Gray`].
+    pub fill: Arc<FountainFill>,
+    /// The opaque end and the transparent end of the mask's run, in the object's own space.
+    pub ends: [Pt; 2],
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shape {
     pub geometry: Geometry,
     pub matrix: Matrix,
     /// The color of a uniform fill. `None` for a shape without a fill, and for one filled with
-    /// `tiles` or `vector_tiles`.
+    /// `fountain`, `tiles` or `vector_tiles`.
     pub fill: Option<Color>,
+    /// A fountain fill of a `.cdr` drawing, shared by the shapes that use its record.
+    pub fountain: Option<Arc<FountainFill>>,
+    /// Where the first and the last color of a linear `fountain` lie (R101), in the space of
+    /// `geometry`, where the bands are square to the line between them; each color goes on beyond its
+    /// end. `None` for other fills, and on a shape without an extent along the line.
+    pub fountain_ends: Option<[Pt; 2]>,
+    /// A graded transparency of the shape. `opacity` is 1 then.
+    pub opacity_mask: Option<Arc<OpacityMask>>,
     /// A two-color pattern, a color bitmap or a texture that fills the shape.
     pub tiles: Option<Tiles>,
     /// A vector pattern that fills the shape.
@@ -195,6 +262,9 @@ impl Shape {
             geometry,
             matrix,
             fill,
+            fountain: None,
+            fountain_ends: None,
+            opacity_mask: None,
             tiles: None,
             vector_tiles: None,
             outline,
@@ -281,8 +351,32 @@ pub struct Run {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Paragraph {
     pub align: Align,
+    /// The distance between lines as a fraction of the font's own line height (1.0 is 100 %), from
+    /// version 16 text (R112); `None` where the file gives none. The reader has no font metrics: the
+    /// application applies the fraction to the line height of the run's font.
+    pub line_spacing: Option<f64>,
     /// In reading order.
     pub runs: Vec<Run>,
+}
+
+/// The path text is set along, and where on it (R114, R115). The path's own object, when the file
+/// shows it, is among the drawing's objects like any other.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextPath {
+    /// The path, whose direction and start the text follows. A whole ellipse is a closed
+    /// [`Geometry::Path`] that starts where the file's ellipse does.
+    pub geometry: Arc<Geometry>,
+    /// Places the path, as [`Shape::matrix`] places a shape.
+    pub matrix: Matrix,
+    /// How far along the placed path the text is, in points, measured on the line that lies
+    /// `distance` from it.
+    pub offset: f64,
+    /// How far the baseline lies from the placed path, in points: above 0 to the left of the path's
+    /// direction, below 0 to its right.
+    pub distance: f64,
+    /// Whether `offset` is where the text's middle lies, as on a closed path, rather than where it
+    /// starts.
+    pub centered: bool,
 }
 
 /// Artistic text, set from a point, or paragraph text, set in a frame.
@@ -294,8 +388,13 @@ pub struct Text {
     /// text, the frame's width and height: the frame spans from the origin, its top left corner,
     /// to (`w`, -`h`).
     pub frame: Option<(f64, f64)>,
-    /// Places the text, as [`Shape::matrix`] places a shape.
+    /// Places the text, as [`Shape::matrix`] places a shape. For paragraph text, the scale sizes
+    /// the frame (R114). A scale that flattens a side stays in the matrix.
     pub matrix: Matrix,
+    /// The path the text is set along. `matrix` places the text as it is without the path. The read
+    /// gives no warning for a path it is sure of, so an application that draws the text straight
+    /// reports it.
+    pub on_path: Option<TextPath>,
     pub paragraphs: Vec<Paragraph>,
     /// 1 opaque, 0 clear.
     pub opacity: f32,
@@ -340,6 +439,9 @@ pub struct Image {
     /// Places the bitmap: pixel space, with (0, 0) at the top left corner of the first pixel and
     /// (`width`, `height`) at the bottom right corner of the last, to the drawing.
     pub matrix: Matrix,
+    /// The outline the bitmap is cropped to (R100), in pixel space as `matrix` takes it. The pixels
+    /// outside it are kept and do not show. `None` for a bitmap that shows whole.
+    pub clip: Option<Path>,
     /// The fill and outline the object carries, read as a shape's are. They are not drawn around
     /// the bitmap; on a 1-bit bitmap they give [`Image::mono`].
     pub fill: Option<Color>,
@@ -534,27 +636,33 @@ pub struct Page {
 /// What was left out or changed while reading. Each kind is listed once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Warning {
-    /// Text before version 7 or from version 16, bitmaps before version 6 or in color models not
+    /// Text before version 7, bitmaps before version 6 or in color models not
     /// read, blends and the other linked groups that hold no objects, splines and other objects not
-    /// read yet; text set along a path, which is read as straight text; and characters turned or
-    /// shifted by their style, which are read in place.
+    /// read yet, and characters turned or shifted by their style, which are read in place.
+    /// This warning also covers text along a path. Text reads straight when its path is missing
+    /// or cannot be read. When its place on the path is uncertain, it reads straight or keeps
+    /// [`Text::on_path`].
     /// Underlines, overlines, strikethrough, superscript, subscript, nonzero paragraph indents and
     /// the tab, bullet, hyphenation and drop cap entries of paragraph styles in text are not read,
-    /// nor are bytes of a multibyte character set, which read as Windows-1252. The case (all
-    /// capitals, small capitals) and paragraph spacing are not read either, and give no warning.
-    /// [`Drawing::left_out`] counts the objects left out by kind; text set along a path, turned or
-    /// shifted characters and the text formatting not read belong to objects that are read, and
-    /// it does not count them.
+    /// nor are bytes of a multibyte character set, which read as Windows-1252. In text of version
+    /// 16 and later the spacing between characters and words, indents, bullets, drop caps,
+    /// hyphenation, tab characters, dashed text outlines and text colors with a palette or tint are
+    /// not read either. The case (all capitals, small capitals) and paragraph spacing in versions
+    /// 7 to 15 are not read, and give no warning.
+    /// [`Drawing::left_out`] counts the objects left out by kind, including text from version 16
+    /// on in more than one frame or with a nonzero value after its paragraphs.
     UnsupportedObjects,
-    /// Fountain and PostScript fills. Two-color pattern, color bitmap and texture fills are read as
-    /// [`Shape::tiles`] from version 6, and vector patterns as [`Shape::vector_tiles`]. They give
-    /// this warning for what is not read: tiles that start away from the corner of the shape's box,
+    /// PostScript fills. Linear and radial fountain fills are read as [`Shape::fountain`] from
+    /// version 13, two-color pattern, color bitmap and texture fills as [`Shape::tiles`] from version
+    /// 6, and vector patterns as [`Shape::vector_tiles`]. They give this warning for what is not
+    /// read: conical and square fountain fills, those that sweep the hue and radial ones that are
+    /// slanted, all left out; tiles that start away from the corner of the shape's box,
     /// whose next row or column is moved along, that are mirrored or that turned or scaled with the
     /// shape, and a vector pattern that the shape moves, turns or scales on its own, which read as
     /// plain tiles; a texture, bitmap or pattern drawing the file does not hold, a bitmap in a color
     /// model not read and a pattern drawing in a `.cmx` layout not read; fills inside a pattern
-    /// drawing that are not uniform; tiles whose place is past what an f64 holds; and such a fill on
-    /// text, on a bitmap or in versions before 6.
+    /// drawing that are not uniform; tiles whose place is past what an f64 holds; and any of these
+    /// fills on text, on a bitmap or in an earlier version.
     UnsupportedFills,
     /// Colors in models not read; shown black.
     UnknownColors,
@@ -587,8 +695,10 @@ pub enum Warning {
 /// the chunk limit, with every object in it. The too-deep warning is listed for them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LeftOut {
-    /// Text objects the reader leaves out: those before version 7 or from version 16, and those
-    /// without a `txsm` chunk, with a damaged one, or past the text limits.
+    /// Text objects the reader leaves out: those before version 7, those without a `txsm` chunk,
+    /// with a damaged one or one in a layout not read, and those past the text limits. From
+    /// version 16, text in more than one frame or with a nonzero value after its paragraphs is
+    /// left out.
     pub text: usize,
     /// Bitmap objects the reader leaves out: those before version 6, and those whose bitmap is
     /// damaged, of a color model or bit depth not read, or past the bitmap limits.

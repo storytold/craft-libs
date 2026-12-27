@@ -2,9 +2,9 @@
 
 use crate::Warning;
 use crate::limits::Budget;
-use crate::model::{Geometry, Guideline, Matrix, Object, Pt};
+use crate::model::{Geometry, Guideline, Matrix, Object, Path, Pt, Segment, Text, TextPath};
 use crate::riff::push;
-use crate::tiles::reach;
+use crate::tiles::{cubic, path_box, path_reach, reach, subpath_box};
 
 /// A linked group.
 pub(crate) struct Linked {
@@ -73,7 +73,17 @@ impl Linked {
             let matrix = match o {
                 Object::Shape(s) => &mut s.matrix,
                 Object::Image(i) => &mut i.matrix,
-                Object::Text(t) => &mut t.matrix,
+                Object::Text(t) => {
+                    if let Some(p) = &mut t.on_path
+                        && !self.place_path(p, warn)
+                    {
+                        t.on_path = None;
+                        push(warn, Warning::UnsupportedObjects);
+                    }
+                    t.matrix = self.matrix.after(&t.matrix);
+                    unstretch(t);
+                    continue;
+                }
                 Object::Group { objects, .. } => {
                     stack.extend(objects);
                     continue;
@@ -93,6 +103,42 @@ impl Linked {
                 g.angle = (b * cos + d * sin).atan2(a * cos + c * sin).to_degrees();
             }
         }
+    }
+
+    /// Places the path of a text object with the group's matrix. The distances along it and from
+    /// it grow with its size, and a matrix that mirrors the path swaps its sides. A matrix that
+    /// changes the path's proportions changes both by its mean scale, with the unsupported-objects
+    /// warning, since the text's place then depends on the way the path runs. Returns false if an
+    /// axis collapses to zero or the result is not finite.
+    fn place_path(&self, p: &mut TextPath, warn: &mut Vec<Warning>) -> bool {
+        let [a, b, c, d, ..] = self.matrix.0;
+        let (across, up) = (a.hypot(b), c.hypot(d));
+        if across == 0.0 || up == 0.0 {
+            return false;
+        }
+        // The directions of the two axes, so that no product overflows.
+        let [a, b, c, d] = [a / across, b / across, c / up, d / up];
+        if (across - up).abs() > 1e-6 * across.max(up) || (a * c + b * d).abs() > 1e-6 {
+            push(warn, Warning::UnsupportedObjects);
+        }
+        let scale = across.sqrt() * up.sqrt();
+        p.matrix = self.matrix.after(&p.matrix);
+        p.offset *= scale;
+        p.distance *= if a * d < b * c { -scale } else { scale };
+        p.matrix.0.into_iter().chain([p.offset, p.distance]).all(f64::is_finite)
+    }
+}
+
+/// Moves the scale of a paragraph text's matrix to its frame: the scale sizes the frame and leaves
+/// the letters at the sizes of their styles (R114). A matrix that flattens a side stays as it is.
+pub(crate) fn unstretch(t: &mut Text) {
+    let Some((w, h)) = t.frame else { return };
+    let [a, b, c, d, e, f] = t.matrix.0;
+    let (across, down) = (a.hypot(b), c.hypot(d));
+    let frame = (w * across, h * down);
+    if [across, down, frame.0, frame.1].into_iter().all(|n| n.is_finite() && n > 0.0) {
+        t.frame = Some(frame);
+        t.matrix = Matrix([a / across, b / across, c / down, d / down, e, f]);
     }
 }
 
@@ -138,20 +184,35 @@ fn boxes(objects: &[Object], then: &[Matrix; 4], budget: &mut Budget) -> Result<
             }
             Object::Image(i) => {
                 let (w, h) = (f64::from(i.raster.width), f64::from(i.raster.height));
-                for (b, m) in out.iter_mut().zip(then) {
-                    b.add_rect(&m.after(&i.matrix), w, h);
+                let matrices = then.map(|m| m.after(&i.matrix));
+                if let Some(clip) = &i.clip {
+                    take_path(clip, budget)?;
+                    let Some([x0, y0, x1, y1]) = path_box(clip).filter(|&b| overlaps_pixels(b, w, h)) else { continue };
+                    if x0 >= 0.0 && y0 >= 0.0 && x1 <= w && y1 <= h {
+                        for (b, m) in out.iter_mut().zip(&matrices) {
+                            b.add_box(path_reach(clip, m));
+                        }
+                        any = true;
+                    } else {
+                        for p in cropped_points(clip, w, h) {
+                            for (b, m) in out.iter_mut().zip(&matrices) {
+                                b.add(m.apply(p));
+                            }
+                            any = true;
+                        }
+                    }
+                } else if w > 0.0 && h > 0.0 {
+                    for (b, m) in out.iter_mut().zip(&matrices) {
+                        b.add_rect(m, [0.0, 0.0, w, h]);
+                    }
+                    any = true;
                 }
-                any = true;
                 continue;
             }
             Object::Text(_) => continue,
         };
         if let Geometry::Path(path) = &shape.geometry {
-            for sub in &path.subpaths {
-                if !budget.take_measured(sub.segments.len().saturating_add(1)) {
-                    return Err(PastLimit);
-                }
-            }
+            take_path(path, budget)?;
             any |= !path.subpaths.is_empty();
         } else {
             any = true;
@@ -161,6 +222,60 @@ fn boxes(objects: &[Object], then: &[Matrix; 4], budget: &mut Budget) -> Result<
         }
     }
     Ok(any.then_some(out))
+}
+
+/// Counts the subpaths and segments of `path` as measured.
+fn take_path(path: &Path, budget: &mut Budget) -> Result<(), PastLimit> {
+    let within = path.subpaths.iter().all(|sub| budget.take_measured(sub.segments.len().saturating_add(1)));
+    if within { Ok(()) } else { Err(PastLimit) }
+}
+
+/// Whether a box shares area with the pixel rectangle.
+fn overlaps_pixels([x0, y0, x1, y1]: [f64; 4], w: f64, h: f64) -> bool {
+    x0.max(0.0) < x1.min(w) && y0.max(0.0) < y1.min(h)
+}
+
+/// Flattens subpaths whose boxes share area with the pixel rectangle and clips them to it. Each
+/// cubic contributes 16 lines.
+fn cropped_points(path: &Path, w: f64, h: f64) -> impl Iterator<Item = Pt> + '_ {
+    path.subpaths.iter().filter(move |sub| subpath_box(sub).is_some_and(|b| overlaps_pixels(b, w, h))).flat_map(move |sub| {
+        let mut from = sub.start;
+        let ends = sub.segments.iter().flat_map(move |&seg| {
+            let at = from;
+            let (to, steps) = match seg {
+                Segment::Line(to) => (to, 1),
+                Segment::Cubic(_, _, to) => (to, 16),
+            };
+            from = to;
+            (1..=steps).map(move |step| match seg {
+                Segment::Line(to) => to,
+                Segment::Cubic(a, b, to) => {
+                    let t = f64::from(step) / f64::from(steps);
+                    Pt { x: cubic(at.x, a.x, b.x, to.x, t), y: cubic(at.y, a.y, b.y, to.y, t) }
+                }
+            })
+        });
+        let points = std::iter::once(sub.start).chain(ends);
+        let points = clip_side(points, |p| p.x);
+        let points = clip_side(points, move |p| w - p.x);
+        let points = clip_side(points, |p| p.y);
+        clip_side(points, move |p| h - p.y)
+    })
+}
+
+/// Clips a closed polygon to the side where `distance` is nonnegative.
+fn clip_side(mut points: impl Iterator<Item = Pt>, distance: impl Fn(Pt) -> f64) -> impl Iterator<Item = Pt> {
+    let first = points.next();
+    let mut last = first;
+    points.chain(first).flat_map(move |to| {
+        let from = last.replace(to).unwrap_or(to);
+        let (a, b) = (distance(from), distance(to));
+        let cross = ((a >= 0.0) != (b >= 0.0)).then(|| {
+            let t = a / (a - b);
+            Pt { x: (1.0 - t) * from.x + t * to.x, y: (1.0 - t) * from.y + t * to.y }
+        });
+        cross.into_iter().chain((b >= 0.0).then_some(to))
+    })
 }
 
 /// A box on the page, in points.
@@ -208,16 +323,21 @@ impl Bounds {
         self.top = self.top.max(p.y);
     }
 
-    /// The rectangle from the origin to (`w`, `h`), placed by `m`.
-    fn add_rect(&mut self, m: &Matrix, w: f64, h: f64) {
-        for (x, y) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
+    /// The rectangle from (`x0`, `y0`) to (`x1`, `y1`), placed by `m`.
+    fn add_rect(&mut self, m: &Matrix, [x0, y0, x1, y1]: [f64; 4]) {
+        for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
             self.add(m.apply(Pt { x, y }));
         }
     }
 
     /// The box of `geometry` as `m` places it.
     fn add_geometry(&mut self, m: &Matrix, geometry: &Geometry) {
-        if let Some([left, bottom, right, top]) = reach(geometry, m) {
+        self.add_box(reach(geometry, m));
+    }
+
+    /// The box with these sides, when there is one: left, bottom, right and top.
+    fn add_box(&mut self, sides: Option<[f64; 4]>) {
+        if let Some([left, bottom, right, top]) = sides {
             self.add(Pt { x: left, y: bottom });
             self.add(Pt { x: right, y: top });
         }
@@ -228,10 +348,22 @@ impl Bounds {
 mod tests {
     use super::*;
     use crate::Limits;
-    use crate::model::{Flags, Paragraph, Path, Segment, Shape, SubPath, Text};
+    use crate::model::{Flags, Paragraph, Shape, SubPath};
 
     fn by(x: f64) -> Matrix {
         Matrix([1.0, 0.0, 0.0, 1.0, x, 0.0])
+    }
+
+    #[test]
+    fn a_crop_subpath_that_only_touches_the_pixel_rectangle_contributes_no_points() {
+        let rect = |left, right| SubPath {
+            start: Pt { x: left, y: 1.0 },
+            segments: vec![Segment::Line(Pt { x: right, y: 1.0 }), Segment::Line(Pt { x: right, y: 2.0 }), Segment::Line(Pt { x: left, y: 2.0 })],
+            closed: true,
+        };
+        let path = Path { subpaths: vec![rect(-1.0, 0.0), rect(2.0, 4.0)] };
+        let points: Vec<_> = cropped_points(&path, 3.0, 3.0).collect();
+        assert!(!points.is_empty() && points.iter().all(|p| (2.0..=3.0).contains(&p.x)), "{points:?}");
     }
 
     fn shape(geometry: Geometry, matrix: Matrix) -> Object {
@@ -255,6 +387,25 @@ mod tests {
     fn arch() -> Geometry {
         let segments = vec![Segment::Cubic(Pt { x: -40.0, y: 80.0 }, Pt { x: 140.0, y: 80.0 }, Pt { x: 100.0, y: 0.0 })];
         Geometry::Path(Path { subpaths: vec![SubPath { start: Pt { x: 0.0, y: 0.0 }, segments, closed: false }] })
+    }
+
+    #[test]
+    fn a_group_that_flattens_a_path_leaves_its_text_straight() {
+        let path = TextPath { geometry: arch().into(), matrix: Matrix::IDENTITY, offset: 0.0, distance: 0.0, centered: false };
+        let mut objects = [Object::Text(Box::new(Text {
+            frame: None,
+            matrix: Matrix::IDENTITY,
+            on_path: Some(path),
+            paragraphs: Vec::new(),
+            opacity: 1.0,
+            blend: crate::model::Blend::Normal,
+            flags: Flags::default(),
+        }))];
+        let linked = Linked { matrix: Matrix([0.0; 6]), bounds: None, nearer: 0.01, around: Matrix::IDENTITY, dropped: 0 };
+        let mut warn = Vec::new();
+        linked.place(&mut objects, &mut [], true, &mut Budget::new(Limits::default()), &mut warn);
+        assert!(matches!(&objects[0], Object::Text(t) if t.on_path.is_none()));
+        assert_eq!(warn, vec![Warning::UnsupportedObjects]);
     }
 
     /// The box of a curve is measured along the curve, not at its control points, and the box of a
@@ -328,6 +479,7 @@ mod tests {
             Object::Text(Box::new(Text {
                 frame: None,
                 matrix: Matrix::IDENTITY,
+                on_path: None,
                 paragraphs,
                 opacity: 1.0,
                 blend: crate::model::Blend::Normal,
