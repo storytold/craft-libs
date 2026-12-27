@@ -808,6 +808,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
   `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
 
+### craft-text: style options without include checks
+
+- `TextStyleOptions::unchecked` shows the rows without include checks: every field shows its value and takes input, and
+  an edit alone includes its attribute (photocraft#29166).
+  Emptying the kerning there sets Metrics, and a missing language is a dash.
+
 ### craft-draw: Tab goes from Width to Height in Create Shape
 
 - In the Create Shape dialogs Tab goes from Width to the next field, and reaches the two unit lists after From Center.

@@ -1550,7 +1550,7 @@ impl<'a> CharacterControls<'a> {
                                 words.kerning.clone(),
                                 mark(GlyphLabel::icon(IconId::new("text_cursor")), Some(words.kerning_hint.clone()), FieldLayout::Inside),
                             ),
-                            values.kerning.map(kerning_shown),
+                            mixed(values.kerning.map(kerning_shown)),
                             &kerning_presets,
                             Some(keys::KERNING),
                             false,
