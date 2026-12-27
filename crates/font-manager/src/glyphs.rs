@@ -684,6 +684,18 @@ fn factor(saved: f32, zoom: TileZoom) -> f64 {
     if saved.is_finite() && saved > 0.0 { f64::from(saved).clamp(*range.start(), *range.end()) } else { zoom.default_value() }
 }
 
+/// The height of the panel's grid, whose rows are `row` high: what the controls leave of the panel's view, at least a row.
+/// So the grid scrolls its own rows and builds only the tiles in view: without a height of its own a scrolling body would
+/// show every row.
+fn grid_height(ui: &Ui, row: f32) -> f32 {
+    // The measuring run decides whether the panel scrolls, and its view still has the footer's room: there the grid counts
+    // the row it needs, else a panel with room for everything would scroll by the footer's height.
+    if ui.is_sizing_pass() {
+        return row;
+    }
+    craft_ui::layout::view_room(ui, &Env::of(ui), craft_behavior::Axis::Y).unwrap_or_default().max(row)
+}
+
 /// Names the list a grid shows, for `rows_stamp`: its category and, for the recents, their order. The keyboard lead is a
 /// position, so another list must set it again from the selection, which [`Marked::follow`] keeps on its glyph.
 fn list_stamp(category: &str, recent: &[(GlyphCell, GlyphFont)]) -> u64 {
@@ -1181,13 +1193,7 @@ impl<'a> GlyphsPanel<'a> {
                             .caption(CaptionPlace::None)
                             .select(SelectMode::Single)
                     };
-                    // The grid has what the controls leave of the panel's view, at least a row, so it scrolls its own rows and
-                    // builds only the tiles in view: without a height of its own a scrolling body would show every row.
-                    let left = craft_ui::layout::view_room(ui, &Env::of(ui), craft_behavior::Axis::Y);
-                    let least = grid().column_width(ui);
-                    // The measuring run decides whether the panel scrolls, and its view still has the footer's room: there the
-                    // grid counts the row it needs, else a panel with room for everything would scroll by the footer's height.
-                    let height = if ui.is_sizing_pass() { least } else { left.unwrap_or_default().max(least) };
+                    let height = grid_height(ui, grid().column_width(ui));
                     let stamp = list_stamp(&category, &recent).wrapping_add(marked.grid_turn);
                     let reveal_at = marked_at.filter(|_| reveal_cell == marked_cell).or_else(|| reveal_cell.and_then(index_of));
                     let rest = Row::new().id(picker_ids.with("grid")).fill_width().least_height(LeastHeight::Points(height)).room_height(height);
