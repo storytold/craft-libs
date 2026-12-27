@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: a flat transform box keeps its mirrored side when the app turns it, and opens after an undo
+
+- `TransformFields` keeps a negative W or H on its own side when the app turns a box left at a W or H of 0 past a quarter
+  turn. A box mirrored in W could read as mirrored in H, with the angle half a turn off.
+- An app that keeps only `state` and `skew_v` can move, turn or scale a flat box, show another box, and then undo back to
+  the flat one: a new W or H opens it there. The fields used to forget where the app had moved it. An app that keeps the
+  whole `TransformRow` had this already.
+
 ### craft-cdr: fonts by script in text of versions 7 to 15
 
 - In text of versions 7 to 15, Hebrew and Arabic letters take the font, size, weight and italic that the paragraph's style

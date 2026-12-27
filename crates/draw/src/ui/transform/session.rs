@@ -888,7 +888,7 @@ impl<W: TransformWarp> TransformSession<W> {
         }
         if self.draft.warp.is_none() {
             // As the fields report it, so that an edit of theirs that changes nothing leaves the draft as it is.
-            self.draft.flat = self.row().carried_flat_box();
+            self.draft.flat = self.row().carried_flat_box(self.draft.frame);
         }
         let step = EditEvent::set(Mixed::Same(self.rested.clone()), self.draft.clone(), Arc::from(""), None);
         self.history.record(&step);
