@@ -439,8 +439,10 @@ pub struct Image {
     /// Places the bitmap: pixel space, with (0, 0) at the top left corner of the first pixel and
     /// (`width`, `height`) at the bottom right corner of the last, to the drawing.
     pub matrix: Matrix,
-    /// The outline the bitmap is cropped to (R100), in pixel space as `matrix` takes it. The pixels
-    /// outside it are kept and do not show. `None` for a bitmap that shows whole.
+    /// The outline the bitmap is cropped to (R100), in pixel space as `matrix` takes it, by the
+    /// even-odd rule. Parts of the stored lines that cancel each other are left out, and so are two
+    /// equal curves, but not a curve and the pieces of the same curve. The pixels outside it are kept
+    /// and do not show. `None` for a bitmap that shows whole.
     pub clip: Option<Path>,
     /// The fill and outline the object carries, read as a shape's are. They are not drawn around
     /// the bitmap; on a 1-bit bitmap they give [`Image::mono`].

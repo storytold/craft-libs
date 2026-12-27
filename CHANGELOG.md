@@ -2813,7 +2813,9 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `Shape::opacity_mask` (`OpacityMask`) holds a linear graded transparency of versions 13 to 15, which read as opaque with
   `Warning::Lenses`. A caller that does not draw masks checks the field.
 - `Image::clip` holds the outline that a bitmap of version 9 or later is cropped to, in the space of its pixels. The whole
-  bitmap showed before. A linked group is placed by the part of a bitmap that shows.
+  bitmap showed before. A linked group is placed by the part of a bitmap that shows. Lines, and equal curves, that
+  cancel each other by the even-odd rule are left out, and an outline with nothing left is dropped with
+  `Warning::Damaged`.
 - The stops of all fountain fills count toward the new `Limits::fountain_stops`, a shared fill's once. Past it a shape
   reads without its fountain fill or opacity mask, with `Warning::TooDeep`. A mask past the limit also gives
   `Warning::Lenses`.
