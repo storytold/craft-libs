@@ -1018,8 +1018,8 @@ let bytes = ps.finish()?;
   DVD sector) are filled with a padding packet, or with up to five stuffing bytes in the PES
   header; `PackSize::Max(n)` packs end where their packet ends. 512 to 65 536 bytes.
 - **System header** in the first pack: rate_bound (the mux rate), audio_bound (the audio streams:
-  MPEG audio, and AC-3, DTS and LPCM, which §2.5.3.6 does not count but which keep it an upper
-  bound) and video_bound, the lock flags of `Config`, variable rate, not a CSPS, and a
+  MPEG audio, which §2.5.3.6 bounds, and also AC-3, DTS and LPCM; 32, the most the field allows,
+  when there are more) and video_bound, the lock flags of `Config`, variable rate, not a CSPS, and a
   P-STD buffer bound for every stream id. `Config::bounds` gives the list instead: one bound for
   all video (0xB9) or all MPEG audio (0xB8), and stream ids that caller packs carry (0xBF).
 - **PES headers**: the PTS (and the DTS when it differs) of the first access unit that starts in
@@ -1081,10 +1081,12 @@ rate. Whether the elementary streams fit their decoders (the VBV of MPEG video) 
 to ensure. After an `Error::Io` the output may end inside a pack, so every later call returns
 `Error::OutputFailed` and writes nothing.
 
-Frames are checked before they are taken: codec sync words and sizes, a size that fits the
-stream's buffer (`Error::FrameTooLarge`), timestamps from 0 to `MAX_TIMESTAMP` (2^48; written
-modulo 2^33) that jump at most `MAX_TIMESTAMP_JUMP` (ten minutes) ahead, and
+Frames are checked before they are taken: how they start (a start code or the codec's sync word),
+whole 1/600 s frames of LPCM, the size a sub-picture unit gives, a size that fits the stream's
+buffer (`Error::FrameTooLarge`), timestamps from 0 to `MAX_TIMESTAMP` (2^48; written modulo 2^33),
+a DTS at most `MAX_TIMESTAMP_JUMP` (ten minutes) after the largest one before it, and
 `MAX_QUEUED_BYTES` (256 MiB) held at most (`Error::QueueFull`). A refused frame writes nothing.
+That a coded video or audio frame is complete is not checked: the caller passes whole frames.
 
 `Config::default()`: 10.08 Mbit/s, 2048-byte packs, 0.7 s of buffering, one bound per stream id,
 no lock flags, the end code, no pack records. Default buffer sizes: 227 KiB for video (the VBV of
