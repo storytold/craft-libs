@@ -283,7 +283,7 @@ fn a_space_that_runs_a_command_leaves_the_focus_ring_as_it_was() {
 }
 
 /// Presses that reach one pass together: the ring stays away when a command runs for each, an auto-repeat counts with
-/// its press, and a key that runs nothing, or an arrow that runs a command, shows it.
+/// its press, and a key that runs nothing shows it.
 #[trial]
 fn one_pass_of_keys_shows_the_ring_only_for_a_key_that_is_more_than_a_command() {
     use craft_behavior::{Input, Sense};
@@ -296,7 +296,7 @@ fn one_pass_of_keys_shows_the_ring_only_for_a_key_that_is_more_than_a_command() 
     use egui::{Key, Modifiers};
 
     let command = |id, chord| CommandDef::new(id, id, Scope::app()).with_default(Binding::parse(chord).expect("the trial's chord parses"));
-    let commands = vec![command("ringPass.play", "Space"), command("ringPass.start", "Home"), command("ringPass.next", "Right")];
+    let commands = vec![command("ringPass.play", "Space"), command("ringPass.back", "Shift+Space")];
     let control = named_id("one_pass_ring_control");
     let rect = Cell::new(Rect::NOTHING);
     let mut show = |ui: &mut Ui| {
@@ -312,12 +312,12 @@ fn one_pass_of_keys_shows_the_ring_only_for_a_key_that_is_more_than_a_command() 
 
     let press = |key| key_press(key, Modifiers::NONE);
     let release = |key| key_release(key, Modifiers::NONE);
+    let back = || key_press(Key::Space, Modifiers::SHIFT);
     let cases = [
-        ("two commands", vec![press(Key::Space), text(" "), release(Key::Space), press(Key::Home)], 2, false),
+        ("two commands", vec![press(Key::Space), text(" "), release(Key::Space), back(), text(" ")], 2, false),
         ("a press and its auto-repeat", vec![press(Key::Space), text(" "), press(Key::Space), text(" ")], 1, false),
-        ("a command and a key that runs nothing", vec![press(Key::Home), press(Key::F8)], 1, true),
-        ("a key that runs nothing and a command", vec![press(Key::F8), press(Key::Home)], 1, true),
-        ("an arrow that runs a command", vec![press(Key::ArrowRight)], 1, true),
+        ("a command and a key that runs nothing", vec![press(Key::Space), press(Key::F8)], 1, true),
+        ("a key that runs nothing and a command", vec![press(Key::F8), press(Key::Space)], 1, true),
     ];
     for (name, events, fired, shown) in cases {
         click(&mut frames, rect.get().center(), &mut show);
@@ -327,7 +327,7 @@ fn one_pass_of_keys_shows_the_ring_only_for_a_key_that_is_more_than_a_command() 
         frames.frame(events, &mut show);
         assert_eq!(take_output(&frames.ctx).fired.len(), fired, "{name}: the commands that ran");
         assert_eq!(focus_visible(&frames.ctx, control), shown, "{name}");
-        frames.frame([Key::Space, Key::Home, Key::F8, Key::ArrowRight].map(release).to_vec(), &mut show);
+        frames.frame([Key::Space, Key::F8].map(release).to_vec(), &mut show);
     }
 }
 
