@@ -2803,6 +2803,25 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   in `Drawing::left_out`, however many shapes it fills.
 - `write` refuses a drawing with vector tiles, and `write_cmx` leaves them out and sets `Written::left_out`.
 
+### craft-cdr: fountain fills, graded transparency and bitmap crops are read
+
+- `Shape::fountain` (`FountainFill`) holds a linear or radial fountain fill of a `.cdr` drawing from version 13, with the
+  color, offset and opacity of each stop. `Shape::fountain_ends` gives the points of the first and the last color of a
+  linear one, in the space of the shape's geometry. `Shape::fill` stays `None`. Before, these shapes read unfilled with
+  `Warning::UnsupportedFills`; the warning is now given only for the fountain fills that are not read, so a caller that
+  does not draw them checks the field. The midpoint is given and not applied to the stops.
+- `Shape::opacity_mask` (`OpacityMask`) holds a linear graded transparency of versions 13 to 15, which read as opaque with
+  `Warning::Lenses`. A caller that does not draw masks checks the field.
+- `Image::clip` holds the outline that a bitmap of version 9 or later is cropped to, in the space of its pixels. The whole
+  bitmap showed before. A linked group is placed by the part of a bitmap that shows.
+- The stops of all fountain fills count toward the new `Limits::fountain_stops`, a shared fill's once. Past it a shape
+  reads without its fountain fill or opacity mask, with `Warning::TooDeep`. A mask past the limit also gives
+  `Warning::Lenses`.
+- Breaking: `Shape`, `Image` and `Limits` gain public fields. A struct literal adds them, or starts from `Shape::new` or
+  `Limits::default()`; an `Image` literal adds `clip: None`.
+- `write` refuses a drawing with fountain fills or graded transparency, and `write_cmx` leaves them out and sets
+  `Written::left_out`.
+
 ### craft-cdr: tile fills have a memory limit of their own
 
 - The pictures of tile fills count toward the new `Limits::tile_bytes` (320 MiB, 160 MiB on wasm32) and no longer toward

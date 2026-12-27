@@ -25,14 +25,16 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 | Ellipses, arcs and pies | ellipses, and paths for arcs and pies |
 | Polygons and stars (a base side copied for each side) | paths |
 | Uniform fills: CMYK, CMY, RGB, gray, registration, library colors | colors, spot colors with their tints |
+| Linear and radial fountain fills of shapes from version 13 | fountain fills: the stops with their colors, offsets and opacity, the midpoint, and the center and size as shares of the shape's box. A linear fill also gives the points of its first and last colors on the shape. A fill that several shapes use is read once |
 | Two-color pattern, color bitmap and texture fills of shapes from version 6 | tiles: the pattern's 1-bit picture with its two colors, or the `bmp ` bitmap, and the matrix that places the first tile, from the bottom left corner of the shape's box in the drawing. A picture that several shapes use is read once |
 | Vector pattern fills of shapes from version 6, whose drawing is a `.cmx` file in a `vpat` chunk | vector tiles: the drawing's objects as `read_cmx` reads them, the part of the drawing that one tile shows, and the matrix that places it on the first tile. A drawing that several shapes use is read once |
 | The fill's winding flag | the nonzero fill rule, or even-odd |
 | Outlines: width, caps, joins, dashes, the no-outline and behind-the-fill flags, and from version 13 a library color named in their property list | outlines |
 | The arrowheads that outlines name, from version 3 | arrowheads at the ends of the shape's open subpaths: each head's shape in outline widths, with the end of the line at the origin, and how far from its end the line stops. A head that several shapes use is read once. Shapes without an open subpath, bitmaps and text take none |
 | Uniform transparency (version 7 on) and its merge mode | the shape's opacity and blend mode |
+| Linear graded transparency of shapes in versions 13 to 15 | an opacity mask: a grayscale fountain fill and the points of its opaque and its clear end on the shape |
 | Styles (`LIST stlt`, versions 7 to 15) that objects name | the fill and outline of an object that has none of its own |
-| Bitmaps from version 6 (object type 5 and the `bmp ` chunk it names): RGB, CMYK, grayscale, 1-bit, indexed and L\*a\*b\* pixels, and the transparency mask | images: the pixels from the top row down (1-bit pixels as stored, one bit each), the mask as alpha, the box the object places them in, its transform, and the object's fill and outline; on a 1-bit bitmap the outline's color shows the black pixels and the fill the white ones. A bitmap that several objects show is read once |
+| Bitmaps from version 6 (object type 5 and the `bmp ` chunk it names): RGB, CMYK, grayscale, 1-bit, indexed and L\*a\*b\* pixels, and the transparency mask | images: the pixels from the top row down (1-bit pixels as stored, one bit each), the mask as alpha, the box the object places them in, its transform, and the object's fill and outline; on a 1-bit bitmap the outline's color shows the black pixels and the fill the white ones. From version 9 the outline a bitmap is cropped to is a path in the space of its pixels, and the pixels outside it are kept. A bitmap that several objects show is read once |
 | Artistic and paragraph text of versions 7 to 15 (`txsm`), with the fonts (`font`) and the font, size and alignment each paragraph's style gives | text from a point, or in a frame of its width and height; paragraphs with their alignment; runs of characters with their font name, size, weight, italic, fill and outline |
 | Artistic and paragraph text of version 16 and later (`txsm`, whose paragraph and character styles are JSON texts) | the same text, from the font, size, weight, italic, fill and outline of each character's style entry over its paragraph's, the paragraph's alignment, and its line spacing as a fraction of the font's line height (`Paragraph::line_spacing`) |
 | Text set along a path, from version 7, with the link (`lnkt`) that names the path | the text, with the path as its object places it, how far along it and from it the text lies, and whether that place is the text's start or its middle (`Text::on_path`) |
@@ -66,6 +68,13 @@ passed over. The reader returns percentage line spacing as a fraction (1.0 is 10
 application applies it to the line height of the run's font. The fonts named for East Asian and
 right-to-left text are not read.
 
+The midpoint of a fountain fill is given and not applied to its stops. Conical and square fountain
+fills, fills that sweep the hue, radial fills whose axes are not square to each other, and fountain
+fills on text and bitmaps are left out with the unsupported-fills warning. Graded transparency of
+other kinds and versions, and on text and bitmaps, is not applied, with the lenses warning. The
+`.cdr` writer refuses a drawing with a fountain fill or a graded transparency, and the `.cmx` writer
+leaves them out and reports it.
+
 Tiles keep their size and stay upright on a shape that is turned or scaled. A fill whose tiles
 start elsewhere, whose next row or column is moved along, that is mirrored, or that is set to
 change with its shape on one that is turned or scaled, reads as plain tiles with the
@@ -85,8 +94,9 @@ refuses a drawing with arrowheads, and the `.cmx` writer leaves them out and rep
 
 Text before version 7, bitmaps before version 6 and in other color models,
 linked groups that hold no objects (blends, drop shadows, extrusions), B-spline curves, fountain
-and PostScript fills, pattern and texture fills before version 6, lenses,
-transparency other than uniform transparency of version 7 and later, merge modes without a
+fills before version 13, PostScript fills, pattern and texture fills before version 6, lenses,
+transparency other than uniform transparency of version 7 and later and the linear graded
+transparency of versions 13 to 15, merge modes without a
 VectorCraft blend mode, and groups that a bitmap or a text object would clip are not read; the
 drawing's `warnings` name each kind it held.
 Its `left_out` counts the text, bitmaps, linked groups without objects and objects of other types

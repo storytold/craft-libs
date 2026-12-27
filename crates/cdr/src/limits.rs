@@ -63,6 +63,14 @@ pub struct Limits {
     ///
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub tile_bytes: usize,
+    /// Stops of all fountain fills and graded transparencies together, a fill record's counted once
+    /// however many shapes use it. Past them a shape whose record is not read yet reads without its
+    /// fill, with the [`Warning::TooDeep`] warning, or without its transparency, with that warning
+    /// and [`Warning::Lenses`].
+    ///
+    /// [`Warning::Lenses`]: crate::Warning::Lenses
+    /// [`Warning::TooDeep`]: crate::Warning::TooDeep
+    pub fountain_stops: usize,
     /// Paragraphs, characters and character styles of all text together, counted before they are
     /// read, a text's counted again for every container that names the clipped group holding it.
     /// From version 16, each JSON text counts one plus one for each KiB, and a text left out
@@ -93,6 +101,7 @@ impl Default for Limits {
             image_bytes: 320 * MIB,
             bitmap_bytes: 512 * MIB,
             tile_bytes: 320 * MIB,
+            fountain_stops: 1_000_000,
             text: 4_000_000,
         }
     }
@@ -114,6 +123,7 @@ impl Default for Limits {
             image_bytes: 160 << 20,
             bitmap_bytes: 256 << 20,
             tile_bytes: 160 << 20,
+            fountain_stops: 500_000,
             text: 2_000_000,
         }
     }
@@ -131,6 +141,7 @@ pub(crate) struct Budget {
     clipped_chunks: usize,
     bitmap_bytes: usize,
     tile_bytes: usize,
+    fountain_stops: usize,
     text: usize,
     measured: usize,
     /// The points of the paths text is set along, which `coordinates` doesn't count.
@@ -151,10 +162,22 @@ impl Budget {
             clipped_chunks: 0,
             bitmap_bytes: 0,
             tile_bytes: 0,
+            fountain_stops: 0,
             text: 0,
             measured: 0,
             text_paths: 0,
             refused: false,
+        }
+    }
+
+    /// `n` more stops of fountain fills, or `false` past the limit (nothing is taken then).
+    pub(crate) fn take_fountain_stops(&mut self, n: usize) -> bool {
+        match self.fountain_stops.checked_add(n).filter(|&t| t <= self.limits.fountain_stops) {
+            Some(t) => {
+                self.fountain_stops = t;
+                true
+            }
+            None => false,
         }
     }
 
