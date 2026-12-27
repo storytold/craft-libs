@@ -5,5 +5,5 @@ name = "preview-pane-sized-aspect"
 kind = "marker"
 rule = "props/point-size"
 path = "crates/ui-patterns/src/patterns/form_dialogs/preview.rs"
-reason = "`PreviewPane::sized` takes the pane's aspect, a width over height ratio as the `aspect` prop declares, never a size in points."
-count = 1
+reason = "`PreviewPane::sized` takes the pane's aspect, a width over height ratio as the `aspect` prop declares, never a size in points. `PreviewPane::well_size` takes the host's measured preview box in points, as `ParamDialog::preview_size` declares, capped by the window: a dialog whose preview is a fixed box."
+count = 2
