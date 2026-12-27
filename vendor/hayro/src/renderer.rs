@@ -186,6 +186,138 @@ pub fn image_resampling_size(
     Some(target)
 }
 
+/// The device pixels an image sample covers along each of the image's axes when drawn with
+/// `transform`. PdfCraft patch: `None`, logged, for non-finite or collapsed geometry, which must
+/// not reach the rasterizer.
+fn image_scales(transform: &Affine) -> Option<(f32, f32)> {
+    let (x, y) = x_y_advances(transform);
+    let (x, y) = (x.length() as f32, y.length() as f32);
+    let usable = |scale: f32| scale.is_finite() && scale > 0.0;
+    if !transform.as_coeffs().iter().all(|v| v.is_finite()) || !usable(x) || !usable(y) {
+        log::warn!("Image has an invalid transform and was skipped");
+        return None;
+    }
+    Some((x, y))
+}
+
+/// Craft patch (skipped images): the pixels `Renderer::draw_image` adds on each side of a Type 3
+/// glyph's image.
+const GLYPH_IMAGE_FRAME: u32 = 2;
+
+/// Craft patch (skipped images): what [`raster_plan`] needs to know of an image.
+#[derive(Clone, Copy)]
+struct RasterSource {
+    size: (u32, u32),
+    /// Of its color.
+    channels: usize,
+    /// Whether it is drawn with alpha of its own size.
+    alpha: bool,
+    interpolate: bool,
+    one_bit: bool,
+    /// Whether it is drawn as a Type 3 glyph's image, which gets a [`GLYPH_IMAGE_FRAME`].
+    in_type3_glyph: bool,
+}
+
+impl RasterSource {
+    /// An image drawn as RGB samples under `alpha`.
+    fn rgb_under(alpha: &LumaData, in_type3_glyph: bool) -> Self {
+        Self {
+            size: (alpha.width, alpha.height),
+            channels: 3,
+            alpha: true,
+            interpolate: alpha.interpolate,
+            one_bit: alpha.one_bit,
+            in_type3_glyph,
+        }
+    }
+
+    /// Whether the image is shrunk by area averaging at these scales.
+    ///
+    /// PdfCraft patch: an image that did not ask for interpolation and is drawn below its
+    /// resolution is shrunk by area averaging (`area_shrink`), not nearest-neighbour, which
+    /// broke up the text of scans shown at screen size. Type 3 glyph images keep the nearest
+    /// shrink of #624: they are drawn with a frame of their own and never snapped.
+    /// PdfCraft patch (#1700): a 1-bit source (an `/ImageMask`, a `/BitsPerComponent 1` image or
+    /// a Type 3 glyph's image mask) is line art, where picking the sample under the target
+    /// pixel's centre drops a one-pixel stroke whenever the picking grid misses it. Such a
+    /// source is area-averaged, Type 3 glyph images included, as poppler and Acrobat draw it.
+    fn shrinks_by_area(&self, (x_scale, y_scale): (f32, f32)) -> bool {
+        !self.interpolate
+            && (x_scale < 1.0 || y_scale < 1.0)
+            && (self.one_bit || !self.in_type3_glyph)
+            // Wider sources keep #624's bounded nearest-neighbour shrink (`area_shrink` refuses
+            // them): skipping them, as a refused shrink at source size would, loses the image.
+            && self.size.0.max(self.size.1) <= MAX_RESAMPLING_SOURCE_SIDE
+    }
+}
+
+/// Craft patch (skipped images): the size `Renderer::draw_image` resamples `image` to when it draws
+/// it with `transform`, whose [`image_scales`] are `scales`, and the snapped size and transform if
+/// it lands on whole device pixels. `None` if the image is skipped, because neither that size nor
+/// the source's, which is kept when the image can't be resampled, fits a pixmap. Allocates
+/// nothing, so callers can ask before they allocate the image.
+fn raster_plan(
+    image: &RasterSource,
+    transform: &Affine,
+    scales: (f32, f32),
+) -> Option<((u32, u32), Option<(u32, u32, Affine)>)> {
+    let source = image.size;
+    let (x_scale, y_scale) = scales;
+    let area = image.shrinks_by_area(scales);
+    let planned = image_resampling_size(
+        source.0,
+        source.1,
+        image.channels,
+        source_byte_len(source.0, source.1, image.channels, MAX_IMAGE_PIXELS)?,
+        x_scale,
+        y_scale,
+        MAX_IMAGE_PIXELS,
+        image.interpolate,
+    )
+    .unwrap_or_else(|| {
+        log::warn!("Image resampling exceeded its buffer limit; retaining the original resolution");
+        source
+    });
+    // PdfCraft patch: an image that is shrunk (filtered or area-averaged), with its axes along
+    // the device's (upright, mirrored or a quarter turn), lands on whole device pixels. It is
+    // shrunk once to exactly its snapped device rectangle and drawn 1:1 from the snapped
+    // corner. Otherwise the shrunk raster (rounded up to a whole size) is sampled a second time
+    // at a fractional scale and offset, which blurs scans and photos (or, by the nearest
+    // sampler of a non-interpolated image, drops samples again).
+    let snapped = ((image.interpolate || area)
+        && (x_scale < 1.0 || y_scale < 1.0)
+        && !image.in_type3_glyph
+        && planned != source)
+        .then(|| snap_minified_image(transform, source, planned))
+        .flatten();
+    let size = snapped.map_or(planned, |s| (s.0, s.1));
+    // PdfCraft patch: an area shrink never enlarges. A side drawn at or above its resolution
+    // (an image shrunk across and stretched down, as a 204 × 98 dpi fax is, or a snapped side
+    // rounded past its source) keeps its samples and is enlarged by the sampler; the snap
+    // then no longer matches, so the full transform places the image.
+    let size = if area { (size.0.min(source.0), size.1.min(source.1)) } else { size };
+
+    // The raster this makes: `size`, or the source where the resampling would be refused.
+    let channels = if image.alpha { 4 } else { image.channels };
+    let data_len = source_byte_len(source.0, source.1, channels, MAX_IMAGE_PIXELS)?;
+    let resampled = resampling_byte_len(source, size, channels, data_len, MAX_IMAGE_PIXELS, image.interpolate);
+    let raster = if resampled.is_some() { size } else { source };
+    let frame = if image.in_type3_glyph { 2 * GLYPH_IMAGE_FRAME } else { 0 };
+    image_byte_len(raster.0.checked_add(frame)?, raster.1.checked_add(frame)?, 4, MAX_IMAGE_PIXELS)?;
+    Some((size, snapped))
+}
+
+/// Craft patch (skipped images): whether `transform` collapses an image to a line or a point. The
+/// interpreter divides an image's matrix by the image's size, and the rounding can leave a matrix
+/// with parallel axes a determinant a few units in the last place of its two products away from 0.
+/// An image with less area than that is far thinner than a pixel can show, unless its sides are
+/// some 10^14 pixels long, where the rasterizer's `f32` coordinates lie millions of pixels apart.
+fn is_flat(transform: &Affine) -> bool {
+    let [a, b, c, d, _, _] = transform.as_coeffs();
+    let (ad, bc) = (a * d, b * c);
+    (ad - bc).abs() <= 16.0 * f64::EPSILON * (ad.abs() + bc.abs())
+}
+
 /// PdfCraft patch: allocation failures in image conversion/resampling keep the renderer alive.
 fn image_buffer(len: usize) -> Option<Vec<u8>> {
     let mut out = Vec::new();
@@ -1154,12 +1286,19 @@ impl Renderer {
     }
 
     /// Craft patch (skipped images): the RGB samples of `stencil` drawn in one `color`, or `None`,
-    /// reported, when they are past the limits or can't be allocated.
-    fn stencil_ink(&self, stencil: &LumaData, color: [u8; 3]) -> Option<Vec<u8>> {
+    /// reported, when they are past the limits or can't be allocated. They are not allocated for a
+    /// stencil `draw_image` would skip when drawn with `transform`; `in_type3_glyph` tells whether
+    /// it is drawn as a Type 3 glyph's image (see [`raster_plan`]).
+    fn stencil_ink(&self, stencil: &LumaData, color: [u8; 3], transform: &Affine, in_type3_glyph: bool) -> Option<Vec<u8>> {
         let Some(len) = source_byte_len(stencil.width, stencil.height, 3, MAX_IMAGE_PIXELS) else {
             self.skip_image("Stencil mask dimensions exceeded the buffer limit");
             return None;
         };
+        let scales = image_scales(transform)?;
+        if raster_plan(&RasterSource::rgb_under(stencil, in_type3_glyph), transform, scales).is_none() {
+            self.skip_image("Stencil mask does not fit the backend at the size it is drawn");
+            return None;
+        }
         let Some(mut ink) = image_buffer(len) else {
             self.skip_image("Stencil mask buffer could not be allocated");
             return None;
@@ -1179,26 +1318,35 @@ impl Renderer {
             self.skip_image("Image alpha-mask staging dimensions exceeded the buffer limit");
             return;
         };
+        let transform = *self.ctx.transform()
+            * Affine::scale_non_uniform(
+                image_data.width() as f64 / alpha_data.width as f64,
+                image_data.height() as f64 / alpha_data.height as f64,
+            );
+        // PdfCraft patch (#1649): a mask that differs in size from its image carries the
+        // shape on its own (Word saves text as a tiny black image with a glyph-bitmap mask).
+        // Shrunk by nearest-neighbour it keeps one sample in N and drops every stroke thinner
+        // than N mask pixels, so a shrunk mask is filtered whatever its `/Interpolate`, which
+        // only asks for smoothing when the mask is enlarged.
+        let (x, y) = x_y_advances(&transform);
+        if x.length() < 1.0 || y.length() < 1.0 {
+            alpha_data.interpolate = true;
+        }
+        // Craft patch (skipped images): a mask the renderer below would skip hides the whole image,
+        // so its staging image isn't allocated.
+        let Some(scales) = image_scales(&transform) else {
+            return;
+        };
+        if raster_plan(&RasterSource::rgb_under(&alpha_data, false), &transform, scales).is_none() {
+            self.skip_image("Image alpha mask does not fit the backend at the size it is drawn");
+            return;
+        }
         let Some(mut dummy_rgb) = image_buffer(len) else {
             self.skip_image("Image alpha-mask staging buffer could not be allocated");
             return;
         };
         dummy_rgb.resize(len, 0);
         let mask = {
-            let transform = *self.ctx.transform()
-                * Affine::scale_non_uniform(
-                    image_data.width() as f64 / alpha_data.width as f64,
-                    image_data.height() as f64 / alpha_data.height as f64,
-                );
-            // PdfCraft patch (#1649): a mask that differs in size from its image carries the
-            // shape on its own (Word saves text as a tiny black image with a glyph-bitmap mask).
-            // Shrunk by nearest-neighbour it keeps one sample in N and drops every stroke thinner
-            // than N mask pixels, so a shrunk mask is filtered whatever its `/Interpolate`, which
-            // only asks for smoothing when the mask is enlarged.
-            let (x, y) = x_y_advances(&transform);
-            if x.length() < 1.0 || y.length() < 1.0 {
-                alpha_data.interpolate = true;
-            }
             let mut renderer = Self {
                 ctx: RenderContext::new_with(
                     self.ctx.width(),
@@ -1404,7 +1552,7 @@ impl Renderer {
         }
         // Craft patch (skipped images): an image collapsed to a line or a point covers no area, so
         // none of it is missing when it isn't drawn.
-        if transform.determinant() == 0.0 {
+        if is_flat(&transform) {
             return None;
         }
         let (x_axis, y_axis) = x_y_advances(&transform);
@@ -1419,20 +1567,9 @@ impl Renderer {
 
     fn draw_image(&mut self, image_data: ImageData, alpha_data: Option<LumaData>) {
         let cur_transform = *self.ctx.transform();
-        let (x_scale, y_scale) = {
-            let (x, y) = x_y_advances(&cur_transform);
-            (x.length() as f32, y.length() as f32)
-        };
-        // PdfCraft patch: do not send non-finite or collapsed geometry to the rasterizer.
-        if !cur_transform.as_coeffs().iter().all(|v| v.is_finite())
-            || !x_scale.is_finite()
-            || !y_scale.is_finite()
-            || x_scale <= 0.0
-            || y_scale <= 0.0
-        {
-            log::warn!("Image has an invalid transform and was skipped");
+        let Some((x_scale, y_scale)) = image_scales(&cur_transform) else {
             return;
-        }
+        };
         let (source_width, source_height) = (image_data.width(), image_data.height());
         let channels = match &image_data {
             ImageData::Luma(_) => 1,
@@ -1450,21 +1587,15 @@ impl Renderer {
         }
         let interpolate = image_data.interpolate();
         let requested_resize = x_scale < 1.0 || y_scale < 1.0;
-        // PdfCraft patch: an image that did not ask for interpolation and is drawn below its
-        // resolution is shrunk by area averaging (`area_shrink`), not nearest-neighbour, which
-        // broke up the text of scans shown at screen size. Type 3 glyph images keep the nearest
-        // shrink of #624: they are drawn with a frame of their own and never snapped.
-        // PdfCraft patch (#1700): a 1-bit source (an `/ImageMask`, a `/BitsPerComponent 1` image or
-        // a Type 3 glyph's image mask) is line art, where picking the sample under the target
-        // pixel's centre drops a one-pixel stroke whenever the picking grid misses it. Such a
-        // source is area-averaged, Type 3 glyph images included, as poppler and Acrobat draw it.
-        let one_bit = image_data.one_bit() || alpha_data.as_ref().is_some_and(|a| a.one_bit);
-        let area = !interpolate
-            && requested_resize
-            && (one_bit || !self.in_type3_glyph)
-            // Wider sources keep #624's bounded nearest-neighbour shrink (`area_shrink` refuses
-            // them): skipping them, as a refused shrink at source size would, loses the image.
-            && source_width.max(source_height) <= MAX_RESAMPLING_SOURCE_SIDE;
+        let raster_source = RasterSource {
+            size: (source_width, source_height),
+            channels,
+            alpha: alpha_data.is_some(),
+            interpolate,
+            one_bit: image_data.one_bit() || alpha_data.as_ref().is_some_and(|a| a.one_bit),
+            in_type3_glyph: self.in_type3_glyph,
+        };
+        let area = raster_source.shrinks_by_area((x_scale, y_scale));
         let mut alpha_data = alpha_data;
         if let Some(a) = alpha_data.take() {
             if source_byte_len(a.width, a.height, 1, MAX_IMAGE_PIXELS) != Some(a.data.len()) {
@@ -1508,29 +1639,10 @@ impl Renderer {
         };
         let has_alpha = alpha_data.is_some();
         let mut may_have_transparency = has_alpha || self.force_images_may_have_transparency();
-        let (new_width, new_height) = match image_resampling_size(
-            source_width,
-            source_height,
-            channels,
-            data_len,
-            x_scale,
-            y_scale,
-            MAX_IMAGE_PIXELS,
-            interpolate,
-        ) {
-            Some(target) => target,
-            None => {
-                if image_byte_len(source_width, source_height, 4, MAX_IMAGE_PIXELS).is_none() {
-                    self.skip_image(
-                        "Image resampling exceeded its buffer limit and the original resolution cannot fit the backend",
-                    );
-                    return;
-                }
-                log::warn!(
-                    "Image resampling exceeded its buffer limit; retaining the original resolution"
-                );
-                (source_width, source_height)
-            }
+        let Some(((new_width, new_height), snapped)) = raster_plan(&raster_source, &cur_transform, (x_scale, y_scale))
+        else {
+            self.skip_image("Image does not fit the backend at the size it is drawn");
+            return;
         };
         // PdfCraft patch (#624): High is bicubic and would blend the nearest pre-resize of an image
         // that did not request interpolation, so only interpolated glyph images are promoted.
@@ -1560,31 +1672,6 @@ impl Renderer {
         {
             quality = ImageQuality::Medium;
         }
-        // PdfCraft patch: an image that is shrunk (filtered or area-averaged), with its axes along
-        // the device's (upright, mirrored or a quarter turn), lands on whole device pixels. It is
-        // shrunk once to exactly its snapped device rectangle and drawn 1:1 from the snapped
-        // corner. Otherwise the shrunk raster (rounded up to a whole size) is sampled a second time
-        // at a fractional scale and offset, which blurs scans and photos (or, by the nearest
-        // sampler of a non-interpolated image, drops samples again).
-        let snapped = if (interpolate || area)
-            && requested_resize
-            && !self.in_type3_glyph
-            && (new_width, new_height) != (source_width, source_height)
-        {
-            snap_minified_image(&cur_transform, (source_width, source_height), (new_width, new_height))
-        } else {
-            None
-        };
-        let (new_width, new_height) = snapped.map_or((new_width, new_height), |s| (s.0, s.1));
-        // PdfCraft patch: an area shrink never enlarges. A side drawn at or above its resolution
-        // (an image shrunk across and stretched down, as a 204 × 98 dpi fax is, or a snapped side
-        // rounded past its source) keeps its samples and is enlarged by the sampler; the snap
-        // then no longer matches, so the full transform places the image.
-        let (new_width, new_height) = if area {
-            (new_width.min(source_width), new_height.min(source_height))
-        } else {
-            (new_width, new_height)
-        };
         let needs_resize = (new_width, new_height) != (source_width, source_height);
 
         // PdfCraft patch (#624): a minified image with a soft mask that is neither interpolated nor
@@ -1711,7 +1798,8 @@ impl Renderer {
         // Type 3 glyphs get a transparent two-pixel frame for interpolation. Check the padded
         // RGBA allocation and u16 dimensions too, before narrowing or growing either side.
         if self.in_type3_glyph {
-            let (Some(width), Some(height)) = (img_width.checked_add(4), img_height.checked_add(4))
+            let frame = 2 * GLYPH_IMAGE_FRAME;
+            let (Some(width), Some(height)) = (img_width.checked_add(frame), img_height.checked_add(frame))
             else {
                 self.skip_image("Image glyph padding overflowed its dimensions");
                 return;
@@ -2448,7 +2536,7 @@ impl<'a> Device<'a> for Renderer {
                             Paint::Color(c) => {
                                 let color = c.to_rgba().to_rgba8();
                                 let [r, g, b, alpha] = color;
-                                let Some(rgb_bytes) = self.stencil_ink(&stencil, [r, g, b]) else {
+                                let Some(rgb_bytes) = self.stencil_ink(&stencil, [r, g, b], &transform, self.in_type3_glyph) else {
                                     return;
                                 };
 
@@ -2491,7 +2579,8 @@ impl<'a> Device<'a> for Renderer {
                                     stencil.width as f64,
                                     stencil.height as f64,
                                 );
-                                let Some(white) = self.stencil_ink(&stencil, [255; 3]) else {
+                                // Without a glyph's frame, as it is drawn below.
+                                let Some(white) = self.stencil_ink(&stencil, [255; 3], &transform, false) else {
                                     return;
                                 };
                                 // PdfCraft patch (30): under a clip of the stencil's device
@@ -3596,7 +3685,10 @@ mod area_shrink_tests {
 /// Craft patch (skipped images): an image past `MAX_IMAGE_PIXELS` is left out and reported.
 #[cfg(test)]
 mod skipped_image_tests {
-    use super::{Edges, ImageData, InterpreterWarning, LumaData, MAX_IMAGE_PIXELS, Renderer};
+    use super::{
+        Affine, Edges, ImageData, InterpreterWarning, LumaData, MAX_IMAGE_PIXELS, RasterSource, Renderer, image_scales,
+        is_flat, raster_plan,
+    };
     use crate::RenderCache;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3653,15 +3745,106 @@ mod skipped_image_tests {
         let staging = image_warnings(|r| r.draw_image_with_alpha_mask(small(), over_the_limit()));
         assert_eq!(staging, 1, "the staging image of its alpha mask");
 
-        let stencil = image_warnings(|r| assert_eq!(r.stencil_ink(&over_the_limit(), [1, 2, 3]), None));
+        let stencil =
+            image_warnings(|r| assert_eq!(r.stencil_ink(&over_the_limit(), [1, 2, 3], &Affine::IDENTITY, false), None));
         assert_eq!(stencil, 1, "a stencil's ink");
+    }
+
+    /// A one-row image with one sample more than a pixmap's side holds.
+    fn too_wide() -> LumaData {
+        luma(vec![255; 1 << 16], 1 << 16, 1)
+    }
+
+    /// The ink a stencil needs is three times its samples, so it is made only for a stencil that
+    /// will be drawn.
+    #[test]
+    fn a_stencil_that_will_be_skipped_gets_no_ink() {
+        let (full, shrunk) = (Affine::IDENTITY, Affine::scale_non_uniform(0.0001, 8.0));
+        let framed = u32::from(u16::MAX) - 2;
+        let in_a_frame = || luma(vec![255; framed as usize], framed, 1);
+        for (what, stencil, transform, glyph, drawn) in [
+            ("wide", too_wide(), full, false, false),
+            ("wide, shrunk", too_wide(), shrunk, false, true),
+            ("fits", in_a_frame(), full, false, true),
+            ("no room for a glyph's frame", in_a_frame(), full, true, false),
+            ("shrunk in a glyph", in_a_frame(), shrunk, true, true),
+        ] {
+            let warnings = image_warnings(|r| {
+                let ink = r.stencil_ink(&stencil, [1, 2, 3], &transform, glyph);
+                assert_eq!(ink.is_some(), drawn, "{what}");
+            });
+            assert_eq!(warnings, usize::from(!drawn), "{what}");
+        }
+    }
+
+    #[test]
+    fn the_raster_plan_counts_alpha_snapping_and_the_glyph_frame() {
+        let size = |image: RasterSource, x: f64, y: f64| {
+            let transform = Affine::scale_non_uniform(x, y);
+            raster_plan(&image, &transform, image_scales(&transform)?).map(|(size, _)| size)
+        };
+        let smooth = RasterSource {
+            size: (1 << 16, 1 << 12),
+            channels: 3,
+            alpha: true,
+            interpolate: true,
+            one_bit: false,
+            in_type3_glyph: false,
+        };
+        // The smooth shrink of so large an image fits its working memory without alpha only, and
+        // the image is too wide to be drawn unshrunk.
+        assert_eq!(size(RasterSource { alpha: false, ..smooth }, 0.25, 0.25), Some((1 << 14, 1 << 10)));
+        assert_eq!(size(smooth, 0.25, 0.25), None);
+        // Snapped to its own height it is shrunk along one axis only, which fits.
+        let snapped = RasterSource { size: (1 << 16, 3000), ..smooth };
+        assert_eq!(size(snapped, 1.0 / 64.0, 3000.25 / 3000.0), Some((1024, 3000)));
+
+        // Exactly the most pixels, with no room for a frame.
+        let side = 1 << 14;
+        let sharp = RasterSource { size: (side, side), interpolate: false, one_bit: true, ..smooth };
+        let glyph = RasterSource { in_type3_glyph: true, ..sharp };
+        assert_eq!(size(sharp, 1.0, 1.0), Some((side, side)));
+        assert_eq!(size(glyph, 1.0, 1.0), None);
+        // As large on the device: the area shrink keeps its few columns, the smooth one does not.
+        let stretched = RasterSource { size: (1 << 10, 2 * side), ..glyph };
+        assert_eq!(size(stretched, 16.0, 0.5), Some((1 << 10, side)));
+        assert_eq!(size(RasterSource { interpolate: true, ..stretched }, 16.0, 0.5), None);
+    }
+
+    /// The image is too wide as well, but is not looked at once its mask is refused.
+    #[test]
+    fn an_image_whose_alpha_mask_will_be_skipped_is_skipped_with_it() {
+        let warnings = image_warnings(|r| r.draw_image_with_alpha_mask(ImageData::Luma(too_wide()), too_wide()));
+        assert_eq!(warnings, 1);
+    }
+
+    /// As the interpreter does, divides each placement by the size of the image.
+    #[test]
+    fn a_flat_placement_is_flat_at_any_image_size() {
+        let mut sizes = 0;
+        for (width, height) in [(1.0, 1.0), (65536.0, 3.0), (7.0, 49.0), (641.0, 479.0)] {
+            let per_sample = Affine::new([1.0 / width, 0.0, 0.0, -1.0 / height, 0.0, 1.0]);
+            for flat in [
+                [655360.0, 458752.0, 1310720.0, 917504.0, 0.0, 0.0],
+                [0.1, 0.3, 0.2, 0.6, 5.0, 5.0],
+                [40.0, 0.0, 10.0, 0.0, 0.0, 5.0],
+                [0.0; 6],
+            ] {
+                assert!(is_flat(&(Affine::new(flat) * per_sample)), "{flat:?} at {width} x {height}");
+            }
+            for thin in [[1000.0, 0.0, 0.0, 1e-9, 0.0, 0.0], [1000.0, 1000.0, 1000.0, 1000.0 + 1e-9, 0.0, 0.0]] {
+                assert!(!is_flat(&(Affine::new(thin) * per_sample)), "{thin:?} at {width} x {height}");
+            }
+            sizes += 1;
+        }
+        assert_eq!(sizes, 4);
     }
 
     #[test]
     fn an_image_within_the_limits_is_not_reported() {
         let drawn = image_warnings(|r| {
             r.draw_image(ImageData::Luma(luma(vec![0], 1, 1)), Some(luma(vec![255], 1, 1)));
-            let ink = r.stencil_ink(&luma(vec![0, 255], 2, 1), [1, 2, 3]);
+            let ink = r.stencil_ink(&luma(vec![0, 255], 2, 1), [1, 2, 3], &Affine::IDENTITY, false);
             assert_eq!(ink, Some(vec![1, 2, 3, 1, 2, 3]));
         });
         assert_eq!(drawn, 0);
