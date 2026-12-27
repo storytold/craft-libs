@@ -29,15 +29,27 @@ pub fn lift_color(math: &mut Math) -> Option<Rgb> {
 }
 
 /// Whether every run of an `m:oMath` element that holds text says its colour is automatic
-/// (`w:color w:val="auto"`). [`MRun::color`] can't say that, only that a run has no colour, and then
-/// the equation takes the colour of the paragraph's style.
+/// (`w:color w:val="auto"`, no theme colour). [`MRun::color`] can't say that, only that a run has no
+/// colour, and then the equation takes the colour of the paragraph's style. Only what [`read_omath`]
+/// reads counts: not a tracked deletion, nor a markup compatibility fallback beside a choice.
 pub fn is_auto_color(e: &El) -> bool {
     let mut any = false;
-    e.descendants().filter(|r| matches!(r.name.as_str(), "m:r" | "w:r") && !run_text(r).is_empty()).all(|r| {
-        any = true;
-        let color = r.child("w:rPr").and_then(|p| p.child("w:color"));
-        color.is_some_and(|c| c.attr_or_plain("w:themeColor").is_none() && c.attr_or_plain("w:val").is_some_and(|v| v.trim() == "auto"))
-    }) && any
+    let mut todo = vec![e];
+    while let Some(k) = todo.pop() {
+        match k.name.as_str() {
+            "m:r" | "w:r" if !run_text(k).is_empty() => {
+                any = true;
+                let color = k.child("w:rPr").and_then(|p| p.child("w:color"));
+                if !color.is_some_and(|c| c.attr_or_plain("w:themeColor").is_none() && c.attr_or_plain("w:val").is_some_and(|v| v.trim() == "auto")) {
+                    return false;
+                }
+            }
+            "m:r" | "w:r" | "w:del" | "w:moveFrom" => {}
+            "mc:AlternateContent" => todo.extend(k.child("mc:Choice").or_else(|| k.child("mc:Fallback"))),
+            _ => todo.extend(k.elements()),
+        }
+    }
+    any
 }
 
 /// `m:oMathParaPr/m:jc`.

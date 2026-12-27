@@ -6,7 +6,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-docx, craft-math: an equation's automatic colour is read
 
-- An equation whose runs all have `w:color w:val="auto"` gives its object `TextColor::Auto`. It had no colour, so in a
+- An equation whose runs all have `w:color w:val="auto"` and no theme colour gives its object `TextColor::Auto`. It had no colour, so in a
   paragraph whose style has one (a blue caption) it took that. An equation with `TextColor::Auto` is saved with
   automatic runs.
 - New `omml::is_auto_color` and `omml::write_equation_auto`.

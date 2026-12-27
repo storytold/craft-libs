@@ -70,3 +70,24 @@ fn a_new_colour_replaces_the_one_in_the_source() {
     assert!(xml.contains(AUTO) && !xml.contains("FF0000"), "{xml}");
     assert_eq!(color, Some(TextColor::Auto));
 }
+
+#[test]
+fn only_what_is_read_of_an_equation_counts() {
+    let red = r#"<m:r><w:rPr><w:color w:val="FF0000"/></w:rPr><m:t>y</m:t></m:r>"#;
+    let auto = format!("<m:r><w:rPr>{AUTO}</w:rPr><m:t>x</m:t></m:r>");
+    for beside in [
+        format!(r#"<mc:AlternateContent><mc:Choice Requires="m">{auto}</mc:Choice><mc:Fallback>{red}</mc:Fallback></mc:AlternateContent>"#),
+        format!(r#"<w:del w:id="1" w:author="A">{red}</w:del>"#),
+    ] {
+        let math = Math { omml: format!("<m:oMath>{auto}{beside}</m:oMath>"), ..source(&[AUTO]) };
+        assert_eq!(save(math, None).1, Some(TextColor::Auto), "{beside}");
+    }
+}
+
+#[test]
+fn an_equation_with_only_its_source_keeps_its_content() {
+    let math = Math { nodes: Vec::new(), ..source(&[r#"<w:color w:val="FF0000"/>"#]) };
+    let (xml, color) = save(math, Some(TextColor::Auto));
+    assert!(xml.contains(">x</m:t>") && xml.contains(AUTO) && !xml.contains("FF0000"), "{xml}");
+    assert_eq!(color, Some(TextColor::Auto));
+}

@@ -132,7 +132,13 @@ pub fn write_equation_auto(w: &mut W, linear: &str, display: bool, math: &Math) 
     let math = if math.omml.is_empty() || kept_omath(&math.omml, |e| Some(is_auto_color(e))) == Some(true) {
         math
     } else {
-        rewritten = Math { omml: String::new(), ..math.clone() };
+        let mut m = Math { omml: String::new(), ..math.clone() };
+        // The source may be all there is of the equation.
+        if m.nodes.is_empty() && linear.is_empty() {
+            m.nodes = kept_omath(&math.omml, |e| Some(read_omath(e, math.jc).nodes)).unwrap_or_default();
+            lift_color(&mut m);
+        }
+        rewritten = m;
         &rewritten
     };
     let runs = std::mem::replace(&mut w.runs, Runs::WordAuto);
