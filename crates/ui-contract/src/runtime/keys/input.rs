@@ -1,6 +1,6 @@
 //! The input hook's key steps (H3): what it strips from each raw key event and records.
 
-use super::route::{is_arrow, layout_of, undeclared_arrow};
+use super::route::{layout_of, navigates, undeclared_arrow};
 use super::{AltTrack, Batch, EscapePress, LastPress, LeftClip, MenuKey, NavKeys, Press, Released, Shortcut, Stage, TabPress, Typed, current, with};
 use crate::runtime::commands::{self, EditCommands, FirePhase, NavCommand, WindowShortcut};
 use crate::runtime::egui::alt_code::DigitOwner;
@@ -124,8 +124,8 @@ impl RingPresses {
                 // An auto-repeat of a press listed already is that press.
                 KeyEvent::Press { input, .. }
                     if held && self.presses.iter().any(|press| press.physical.or(press.typed) == input.physical.or(input.typed)) => {}
-                // An arrow is keyboard navigation whatever it runs.
-                KeyEvent::Press { key, input, .. } if !is_arrow(*key) && (!self.presses.is_empty() || !shown) => self.presses.push(*input),
+                // Tab and an arrow are keyboard navigation whatever they run.
+                KeyEvent::Press { key, input, .. } if !navigates(*key) && (!self.presses.is_empty() || !shown) => self.presses.push(*input),
                 KeyEvent::Text(_) if self.text => {}
                 // The ring shows, or hides, for a reason of its own.
                 _ => self.presses.clear(),
@@ -586,7 +586,7 @@ impl Strip<'_> {
     /// Escape act elsewhere and leave it as it is: a Cmd or Ctrl chord, and a key an enabled command is bound to
     /// when the stop reads no typing. The keys that move within a stop or activate it show it whatever is bound to them,
     /// except an arrow with modifiers the stop leaves to the shortcuts (`route::undeclared_arrow`), which counts as any
-    /// other key. When a press other than an arrow brings up the ring and then runs a command, the ring goes again
+    /// other key. When a press other than Tab or an arrow brings up the ring and then runs a command, the ring goes again
     /// (`route::note_fired`). A chord read by a shortcut recorder shows the ring.
     fn shows_ring(&self, key: Key, input: &KeyInput) -> bool {
         let undeclared = self.stop_keys.is_some_and(|keys| undeclared_arrow(&keys, key, input.mods));

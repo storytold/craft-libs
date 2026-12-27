@@ -581,7 +581,7 @@ pub(crate) struct Stage {
     /// The presses of this pass that alone brought up the focus ring, empty when something else shows it too. A press a
     /// command fires for is no use of the focused component: when one has fired for each, the ring goes (`note_fired`).
     ring_presses: Vec<KeyInput>,
-    /// The key, other than an arrow, of the last press a command fired for (`note_fired`): its auto-repeats bring up no
+    /// The key, other than Tab or an arrow, of the last press a command fired for (`note_fired`): its auto-repeats bring up no
     /// focus ring, whatever showed or hid the ring since the press.
     ring_held: Option<Key>,
     /// The paste the focused component reads through its clipboard handle.

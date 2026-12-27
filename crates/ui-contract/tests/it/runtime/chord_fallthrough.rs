@@ -589,6 +589,41 @@ fn a_canvas_page_key_that_runs_a_command_brings_up_no_focus_ring() {
     assert!(!focus_visible(&frames.ctx, canvas), "the command's key");
 }
 
+/// Tab is keyboard navigation whatever it runs: the ring its press brings up stays when the app's command runs, and its
+/// auto-repeat brings the ring back after a click.
+#[trial]
+fn a_tab_that_runs_a_command_still_shows_the_focus_ring() {
+    let binding = Binding::parse("Tab").expect("the trial's chord parses");
+    let catalog = AppCatalog::new(vec![CommandDef::new(PANEL_COMMAND, "Next tool", Scope::app()).with_default(binding)], 1)
+        .expect("the trial's catalog is taken");
+    let canvas = named_id("tab_ring_canvas");
+    let rect = Cell::new(Rect::NOTHING);
+    let mut show = |ui: &mut Ui| {
+        let bounds = widget(ui, canvas);
+        register_stop(ui.ctx(), Stop::new(canvas, KeyUse::CANVAS));
+        press_shape(ui, bounds, Sense::CLICK | Sense::TAKE_FOCUS, canvas);
+        rect.set(bounds);
+    };
+    let mut frames = Frames::new();
+    // Where Tab would toggle the panels, the app's binding of it runs instead.
+    let mut root = RootEnv::default();
+    root.tab_toggles_chrome = true;
+    frames.root(root);
+    frames.commands(CommandInput::new().catalog(catalog));
+    frames.idle(4, &mut show);
+    click(&mut frames, rect.get().center(), &mut show);
+    assert!(is_focused(&frames.ctx, canvas), "the pointer focuses the canvas");
+    assert!(!focus_visible(&frames.ctx, canvas), "the pointer hides the ring");
+    take_output(&frames.ctx);
+    frames.frame(vec![key_press(Key::Tab, Modifiers::NONE)], &mut show);
+    assert_eq!(take_output(&frames.ctx).fired.len(), 1, "the command runs");
+    assert!(focus_visible(&frames.ctx, canvas), "the command's Tab");
+    click(&mut frames, rect.get().center(), &mut show);
+    assert!(!focus_visible(&frames.ctx, canvas), "the click hides the ring");
+    frames.frame(vec![key_press(Key::Tab, Modifiers::NONE)], &mut show);
+    assert!(focus_visible(&frames.ctx, canvas), "the held Tab");
+}
+
 /// With repeats limited to the current viewport's command ids, a refused scoped winner stays
 /// refused even when its app-scope fallback is allowed. An unrelated approved key still repeats.
 #[trial]

@@ -908,9 +908,9 @@ pub(crate) fn note_fired(ctx: &Context, input: &KeyInput, repeat: bool) {
         if let Some(key) = held.filter(|key| !stage.fired_down.contains(key)) {
             stage.fired_down.push(key);
         }
-        // Kept whether or not this press brought up the ring: a click may hide one while the key is held. An arrow's
-        // repeats are keyboard navigation, as its press is.
-        if let Some(key) = held.filter(|key| !is_arrow(*key)) {
+        // Kept whether or not this press brought up the ring: a click may hide one while the key is held. The repeats
+        // of Tab and the arrows are keyboard navigation, as their press is.
+        if let Some(key) = held.filter(|key| !navigates(*key)) {
             stage.ring_held = Some(key);
         }
         let Some(at) = stage.ring_presses.iter().position(|press| !repeat && *press == *input) else { return false };
@@ -1340,8 +1340,13 @@ pub(super) fn undeclared_arrow(keys: &focus::KeyUse, key: Key, mods: Mods) -> bo
     is_arrow(key) && (keeps_arrow_key(keys.keep, key) || keys.moves) && !keys.keeps_arrow_mods(mods)
 }
 
-pub(super) fn is_arrow(key: Key) -> bool {
+fn is_arrow(key: Key) -> bool {
     matches!(key, Key::Left | Key::Right | Key::Up | Key::Down)
+}
+
+/// Whether `key` is keyboard navigation for the focus ring, whatever it runs.
+pub(super) fn navigates(key: Key) -> bool {
+    key == Key::Tab || is_arrow(key)
 }
 
 fn is_vertical(mv: NavMove) -> bool {
