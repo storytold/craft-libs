@@ -2094,7 +2094,8 @@ fn lost_on_slide(o: &mut Out, sl: &Slide, own_transition: bool) {
     for a in &sl.animations {
         if !writable(a) {
             o.lose("animation effects this format has no form for");
-        } else if a.sound.is_some() || a.rewind {
+        }
+        if a.sound.is_some() || a.rewind {
             o.lose("sounds and rewinding of animations");
         }
     }

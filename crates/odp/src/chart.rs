@@ -837,15 +837,16 @@ pub fn read(doc: &El, budget: &Budget) -> Option<Chart> {
         }
         series = back.into_iter().flatten().collect();
     }
-    // Only a combo has a second value axis, and it holds columns, lines and areas.
+    // Only a combo has series of several kinds, lines with and without markers included, or a
+    // second value axis. It holds columns, lines and areas.
     let second =
         series.iter().any(|s| s.secondary_axis) && !vertical && kinds.iter().all(|k| matches!(class_family(*k), Some("bar" | "line" | "area")));
-    if second || kinds.iter().any(|k| class_family(*k) != class_family(kind)) {
+    if second || kinds.iter().any(|k| class_family(*k) != class_family(kind) || Some(k) != kinds.first()) {
         c.kind = ChartType::Combo;
         for (s, k) in series.iter_mut().zip(&kinds) {
             s.kind = Some(*k);
         }
-    } else if let Some(first) = kinds.first().filter(|f| kinds.iter().all(|k| k == *f)) {
+    } else if let Some(first) = kinds.first() {
         // Series markers tell lines with markers from plain ones.
         c.kind = *first;
     }
@@ -944,6 +945,14 @@ mod tests {
     fn a_second_axis_survives_beside_series_of_one_kind() {
         let back = reread(&combo(&[(ChartType::Column, false), (ChartType::Column, true)]));
         assert_eq!(back.series.iter().map(|s| back.on_secondary(s)).collect::<Vec<_>>(), [false, true]);
+    }
+
+    #[test]
+    fn lines_with_and_without_markers_stay_apart() {
+        let back = reread(&combo(&[(ChartType::Line, false), (ChartType::LineMarkers, false)]));
+        assert_eq!(back.series.iter().map(|s| back.series_kind(s)).collect::<Vec<_>>(), [ChartType::Line, ChartType::LineMarkers]);
+        let back = reread(&combo(&[(ChartType::LineMarkers, false), (ChartType::LineMarkers, false)]));
+        assert_eq!(back.kind, ChartType::LineMarkers, "one kind needs no combo");
     }
 
     #[test]

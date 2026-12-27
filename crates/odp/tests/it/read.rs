@@ -1083,3 +1083,36 @@ fn files_past_the_size_limit_are_reported() {
     assert!(cut(10).is_empty());
     assert!(!cut(16 * LOW_LIMIT).is_empty());
 }
+
+/// Cell text takes the cell's, row's or template's look, under what its paragraphs and spans say.
+#[test]
+fn cell_text_takes_the_look_of_its_cell() {
+    let style = |name: &str, family: &str, props: &str| {
+        format!(r#"<style:style style:name="{name}" style:family="{family}"><style:text-properties {props}/></style:style>"#)
+    };
+    let styles = [
+        r##"<style:default-style style:family="paragraph"><style:text-properties fo:color="#111111" fo:font-size="30pt"/></style:default-style>"##
+            .to_string(),
+        style("white", "table-cell", r##"fo:color="#ffffff" fo:font-weight="bold" fo:background-color="#00ff00""##),
+        style("small", "table-cell", r#"fo:font-size="10pt""#),
+        style("P", "paragraph", r##"fo:color="#ff0000" fo:font-size="50%""##),
+        style("T", "text", r#"fo:font-weight="normal""#),
+    ]
+    .concat();
+    let cells = r#"<table:table-cell table:style-name="white"><text:p>a</text:p><text:p text:style-name="P">b<text:span text:style-name="T">c</text:span></text:p></table:table-cell><table:table-cell><text:p text:style-name="P">d</text:p></table:table-cell>"#;
+    let p = import_page(
+        &styles,
+        &format!(
+            r#"<draw:frame {FRAME}><table:table><table:table-row table:default-cell-style-name="small">{cells}</table:table-row></table:table></draw:frame>"#
+        ),
+    );
+    let t = first_table(&p);
+    let props = |cell: usize, para: usize, run: usize| t.rows[0].cells[cell].text.paragraphs[para].runs[run].props.clone();
+    let color = |hex: &str| Some(Fill::solid(craft_pptx::ColorRef::rgb(craft_pptx::Rgba::from_hex(hex).expect("colour"))));
+    let a = props(0, 0, 0);
+    assert_eq!((a.fill, a.bold, a.size, a.highlight), (color("ffffff"), Some(true), Some(30.0), None));
+    let (b, c) = (props(0, 1, 0), props(0, 1, 1));
+    assert_eq!((b.fill, b.bold, b.size), (color("ff0000"), Some(true), Some(15.0)));
+    assert_eq!((c.fill, c.bold), (color("ff0000"), Some(false)));
+    assert_eq!(props(1, 0, 0).size, Some(5.0), "half of the row's own size");
+}

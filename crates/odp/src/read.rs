@@ -390,7 +390,7 @@ fn import_package(bytes: &[u8], defaults: &dyn Defaults, caps: Caps) -> Result<I
     // Each master page becomes a master with one layout of its name.
     let mut master_layouts: HashMap<String, craft_pptx::LayoutId> = HashMap::new();
     // Each master page's slide number, footer and date frames, shown on the slides that ask.
-    let mut master_fields: HashMap<String, Vec<Shape>> = HashMap::new();
+    let mut master_fields: HashMap<String, Vec<Field>> = HashMap::new();
     let mut masters = Vec::new();
     if let Some(ms) = styles_doc.as_ref().and_then(|d| d.child(Local("master-styles"))) {
         if ms.children(Local("master-page")).nth(MAX_MASTERS).is_some() {
@@ -410,7 +410,7 @@ fn import_package(bytes: &[u8], defaults: &dyn Defaults, caps: Caps) -> Result<I
                     _ => {}
                 }
             }
-            master_fields.insert(name.to_string(), fields.clone());
+            master_fields.insert(name.to_string(), fields.iter().cloned().map(Field::new).collect());
             areas.extend(fields);
             // The layout's placeholders are copies of the master's title and text areas.
             let mut copies = Vec::new();
@@ -455,6 +455,7 @@ fn import_package(bytes: &[u8], defaults: &dyn Defaults, caps: Caps) -> Result<I
         cx.styles.add_from(a);
     }
     let pres = content.path(&["body", "presentation"].map(Local)).ok_or_else(|| Error::NotOdp("no office:presentation".into()))?;
+    let decls = declarations(pres);
     let mut transitions = HashMap::new();
     for page in pres.children(Local("page")).take(MAX_PAGES) {
         let lay = page.attr_local("master-page-name").and_then(|m| master_layouts.get(m)).copied().unwrap_or(layout);
@@ -491,7 +492,7 @@ fn import_package(bytes: &[u8], defaults: &dyn Defaults, caps: Caps) -> Result<I
             }
         }
         let fields = page.attr_local("master-page-name").and_then(|m| master_fields.get(m)).map(Vec::as_slice).unwrap_or_default();
-        slide_fields(&cx, &mut p, pres, page, fields, &mut slide.shapes);
+        slide_fields(&cx, &mut p, &decls, page, fields, &mut slide.shapes);
         if let Some(root) = page.children(Local("par")).find(|e| e.attr_local("node-type") == Some("timing-root")) {
             slide.animations = animations(&cx, root);
             crate::builds::fold(&mut slide);
@@ -1110,15 +1111,45 @@ fn push_shape(cx: &mut Ctx, out: &mut Vec<Shape>, mut sh: Shape, el: &El) {
     out.push(sh);
 }
 
+/// A master's slide number, footer or date frame.
+struct Field {
+    shape: Shape,
+    /// Has it no text of its own?
+    blank: bool,
+}
+
+impl Field {
+    fn new(shape: Shape) -> Self {
+        let blank = shape.text.as_ref().is_none_or(|t| t.text().trim().is_empty());
+        Field { shape, blank }
+    }
+}
+
+/// The file's footer and date texts by element and name, `None` for the current date or no text.
+type Declarations = HashMap<(&'static str, String), Option<String>>;
+
+fn declarations(pres: &El) -> Declarations {
+    let mut out = Declarations::new();
+    for tag in ["footer-decl", "date-time-decl"] {
+        for d in pres.children(Local(tag)) {
+            let Some(name) = d.attr_local("name") else { continue };
+            let text = || (d.attr_local("source") != Some("current-date")).then(|| d.deep_text()).filter(|t| !t.trim().is_empty());
+            out.entry((tag, name.to_string())).or_insert_with(text);
+        }
+    }
+    out
+}
+
 /// The master's slide number, footer and date frames the page shows (`presentation:display-*`,
 /// true unless set false), copied onto the slide with the page's footer and fixed date text.
-fn slide_fields(cx: &Ctx, p: &mut Presentation, pres: &El, page: &El, fields: &[Shape], out: &mut Vec<Shape>) {
+fn slide_fields(cx: &Ctx, p: &mut Presentation, decls: &Declarations, page: &El, fields: &[Field], out: &mut Vec<Shape>) {
     use craft_pptx::PhType;
-    let decl = |tag: &str, name: Option<&str>| {
-        let d = pres.children(Local(tag)).find(|d| name.is_some() && d.attr_local("name") == name)?;
-        (d.attr_local("source") != Some("current-date")).then(|| d.deep_text()).filter(|t| !t.trim().is_empty())
-    };
-    for f in fields {
+    // Once the budget is spent, nothing more is copied.
+    if cx.text_left.get().is_none() {
+        return;
+    }
+    let decl = |tag: &'static str, name: Option<&str>| decls.get(&(tag, name?.to_string()))?.as_deref();
+    for Field { shape: f, blank } in fields {
         let (key, text) = match f.ph.as_ref().map(|ph| ph.kind) {
             Some(PhType::SlideNum) => ("display-page-number", None),
             Some(PhType::Footer) => ("display-footer", decl("footer-decl", page.attr_local("use-footer-name"))),
@@ -1128,8 +1159,8 @@ fn slide_fields(cx: &Ctx, p: &mut Presentation, pres: &El, page: &El, fields: &[
         if cx.styles.get("drawing-page", page.attr_local("style-name"), key).as_deref() == Some("false") {
             continue;
         }
-        let Some(own) = f.text.as_ref().filter(|t| text.is_some() || !t.text().trim().is_empty()) else { continue };
-        if !cx.take_text(|| shape_cost(f, own).saturating_add(text.as_ref().map_or(0, String::len))) {
+        let Some(own) = f.text.as_ref().filter(|_| text.is_some() || !blank) else { continue };
+        if !cx.take_text(|| shape_cost(f, own).saturating_add(text.map_or(0, str::len))) {
             return;
         }
         let Some(id) = p.alloc_id().map(ShapeId) else { return };
@@ -1137,7 +1168,7 @@ fn slide_fields(cx: &Ctx, p: &mut Presentation, pres: &El, page: &El, fields: &[
         if let (Some(t), Some(body)) = (text, sh.text.as_mut()) {
             let props = body.paragraphs.first().and_then(|q| q.runs.first()).map(|r| r.props.clone()).unwrap_or_default();
             let mut para = body.paragraphs.first().cloned().unwrap_or_default();
-            para.runs = vec![Run { text: t, props, kind: RunKind::Text }];
+            para.runs = vec![Run { text: t.to_string(), props, kind: RunKind::Text }];
             body.paragraphs = vec![para];
         }
         out.push(sh);
@@ -1426,7 +1457,7 @@ fn single_shape(cx: &mut Ctx, p: &mut Presentation, el: &El, out: &mut Vec<Shape
             sh.line = graphic_line(cx, pstyle).or(Some(Line::none()));
             let outline_list = cx.styles.get("presentation", pstyle, "list-style-name");
             let mut body = match tb {
-                Some(tb) => text_body_in(cx, tb, class == "outline", outline_list.as_deref()),
+                Some(tb) => text_body_in(cx, tb, ListCtx { style: outline_list.as_deref(), bullets: class == "outline", cell: None }),
                 None => text_body(cx, el, false),
             };
             body_props(cx, pstyle, &mut body);
@@ -1848,9 +1879,6 @@ fn table(cx: &Ctx, t: &El) -> Option<Table> {
             if c.is(Local("covered-table-cell")) {
                 cell.h_merge = true;
             } else {
-                if copy + repeat == 0 || cx.take_text(|| cost(c)) {
-                    cell.text = text_body(cx, c, false);
-                }
                 let st = c.attr_local("style-name").or(r.attr_local("default-cell-style-name")).or(col_styles.get(ci).copied().flatten());
                 let tmpl = template.and_then(|tp| template_style(t, tp, (ri, n_rows), (ci, n_cols)));
                 // The cell's own style, then the template's style for its place, then defaults.
@@ -1861,6 +1889,12 @@ fn table(cx: &Ctx, t: &El) -> Option<Table> {
                         .or_else(|| tmpl.and_then(|n| cx.styles.get("table-cell", Some(n), k)))
                         .or_else(|| cx.styles.get("table-cell", None, k))
                 };
+                if copy + repeat == 0 || cx.take_text(|| cost(c)) {
+                    // Behind the cell's text, not behind its letters.
+                    let text = |k: &str| if k == "background-color" { None } else { g(k) };
+                    let look = run_props_from(&text, &run_props(cx, "paragraph", None, &RunProps::default()));
+                    cell.text = text_body_in(cx, c, ListCtx { style: None, bullets: false, cell: Some(&look) });
+                }
                 cell.fill = fill_from(cx, &g, false);
                 let sides = [g("border-left"), g("border-right"), g("border-top"), g("border-bottom")];
                 let all = g("border");
@@ -1983,7 +2017,11 @@ fn default_sizes(body: &mut TextBody, class: &str) {
 
 fn run_props(cx: &Ctx, family: &str, style: Option<&str>, base: &RunProps) -> RunProps {
     // A span without a style keeps its paragraph's look; a paragraph without one has the defaults.
-    let g = |k: &str| if style.is_none() && family == "text" { None } else { cx.styles.get(family, style, k) };
+    run_props_from(&|k| if style.is_none() && family == "text" { None } else { cx.styles.get(family, style, k) }, base)
+}
+
+/// `base` with the text properties `g` finds.
+fn run_props_from(g: &dyn Fn(&str) -> Option<String>, base: &RunProps) -> RunProps {
     let mut r = base.clone();
     if let Some(v) = g("font-size") {
         // A percentage scales the size the text inherits.
@@ -2063,17 +2101,19 @@ struct ListCtx<'a> {
     style: Option<&'a str>,
     /// Outline text: list items without a list style still get a bullet.
     bullets: bool,
+    /// The look a table cell gives its text.
+    cell: Option<&'a RunProps>,
 }
 
 /// Paragraphs of a text container (`draw:text-box`, or a shape holding `text:p` directly).
 fn text_body(cx: &Ctx, el: &El, bullets: bool) -> TextBody {
-    text_body_in(cx, el, bullets, None)
+    text_body_in(cx, el, ListCtx { style: None, bullets, cell: None })
 }
 
-/// [`text_body`] whose lists default to `list_style` (a presentation style's outline list).
-fn text_body_in(cx: &Ctx, el: &El, bullets: bool, list_style: Option<&str>) -> TextBody {
+/// [`text_body`] with what surrounds the text.
+fn text_body_in(cx: &Ctx, el: &El, around: ListCtx) -> TextBody {
     let mut paras = Vec::new();
-    collect_paras(cx, el, None, ListCtx { style: list_style, bullets }, &mut paras, 0);
+    collect_paras(cx, el, None, around, &mut paras, 0);
     if paras.is_empty() {
         paras.push(Paragraph::default());
     }
@@ -2185,7 +2225,10 @@ fn spacing_of(v: &str) -> Option<craft_pptx::text::Spacing> {
 
 fn paragraph(cx: &Ctx, el: &El, level: Option<u8>, header: bool, list: ListCtx) -> Paragraph {
     let pstyle = el.attr_local("style-name");
-    let base = run_props(cx, "paragraph", pstyle, &RunProps::default());
+    let base = match list.cell {
+        Some(cell) => run_props_from(&|k| cx.styles.get_named("paragraph", pstyle, k), cell),
+        None => run_props(cx, "paragraph", pstyle, &RunProps::default()),
+    };
     let mut para = Paragraph { level: level.unwrap_or(0), ..Default::default() };
     let g = |k: &str| cx.styles.get("paragraph", pstyle, k);
     match g("text-align").as_deref() {

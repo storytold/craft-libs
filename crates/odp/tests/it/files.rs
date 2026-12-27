@@ -49,6 +49,8 @@ fn check(p: &Presentation) {
     assert_eq!(cells, [["Berth and boat", "", "Length"], ["A1", "Marlin", "9 m"]]);
     // LibreOffice leaves a row's cell style on the row.
     assert!(t.rows[0].cells[2].fill.is_some() && t.rows[0].cells[2].fill != t.rows[1].cells[2].fill, "{:?}", t.rows[0].cells[2].fill);
+    let look = |r: usize| t.rows[r].cells[0].text.paragraphs[0].runs[0].props.fill.clone();
+    assert!(look(0).is_some() && look(0) != look(1), "the header's white text: {:?}", look(0));
     assert_eq!((t.rows[0].cells[0].grid_span, t.rows[0].cells[1].h_merge), (2, true));
     let ShapeKind::Picture { fill } = &named(s, "Flag").kind else { panic!("picture") };
     assert!(p.media(fill.media).is_some_and(|m| m.data.starts_with(b"\x89PNG")));

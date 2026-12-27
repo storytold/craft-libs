@@ -203,6 +203,15 @@ fn animation_sounds_and_rewinding_are_reported() {
     assert!(with(Animation::default()));
     assert!(!with(Animation { sound: Some(sound), ..Default::default() }));
     assert!(!with(Animation { rewind: true, ..Default::default() }));
+
+    let mut lines = Animation { shape, effect: "no such effect".into(), ..Default::default() };
+    let mut count = |a: &Animation| {
+        std::sync::Arc::make_mut(&mut p.slides[0]).animations = vec![a.clone()];
+        lost(&p, Kind::Presentation).len()
+    };
+    let effect = count(&lines);
+    lines.rewind = true;
+    assert!(count(&lines) > effect, "also beside an effect that is lost itself");
 }
 
 #[test]
