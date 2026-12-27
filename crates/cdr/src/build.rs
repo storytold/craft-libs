@@ -1288,7 +1288,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     }
 
     /// The `spnd` number the link table uses (R113), if present. The outer `None` means the
-    /// metadata lookup reached a limit, or the chunk was lost, is too short or is in a data stream
+    /// metadata lookup reached a limit, or the chunk is too short or is in a data stream
     /// that can't be read.
     fn number(&mut self, list: &'b Chunk) -> Option<Option<u32>> {
         let key = std::ptr::from_ref(list);
@@ -1297,7 +1297,6 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         let number = match self.blend_chunk(list, &[b"spnd"], false)? {
             Some(c) => Some(spnd_id(self.ix.data_for(Reads::Blends, c), &self.p)?),
-            None if self.ix.is_lossy(list) => return None,
             None => None,
         };
         self.blends.numbers.insert(key, number);
