@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: a flat transform box keeps its mirrored side when the app turns it, and opens after an undo
+
+- `TransformFields` keeps a negative W or H on its own side when the app turns a box left at a W or H of 0 past a quarter
+  turn. A box mirrored in W could read as mirrored in H, with the angle half a turn off.
+- An app that keeps only `state` and `skew_v` can move, turn or scale a flat box, show another box, and then undo back to
+  the flat one: a new W or H opens it there. The fields used to forget where the app had moved it. An app that keeps the
+  whole `TransformRow` had this already.
+- `TransformSession::parts` reads a box left at a W or H of 0 as the fields show it. After a turn past a quarter turn, it
+  could give the other side as mirrored, with the angle half a turn off.
+
 ### craft-metafile: CGM text is drawn for orientation vectors of any length in any extent
 
 - `parse_cgm` draws text whose CHARACTER ORIENTATION vectors have a length in points that is too large or too small for

@@ -10,7 +10,7 @@ pub use self::units::SizeUnit;
 pub(crate) use self::units::size_unit_of;
 use super::session::Interpolation;
 use super::session_bar::TransformBarWords;
-use craft_behavior::geometry::quad::BoxState;
+use craft_behavior::geometry::quad::{BoxState, Parts};
 use craft_behavior::kurbo::Rect;
 use craft_behavior::{ColumnWidth, EditEvent, EditEvents, GestureId, IconId, Mixed};
 use craft_ui::buttons::ToggleButton;
@@ -188,9 +188,25 @@ impl TransformRow {
         Self { state, skew_v, typed: false, half_turn_scales: false, flat: None }
     }
 
-    /// The open box the row carries, at the place of `state`; `None` when it is not the one behind `state`.
-    pub(super) fn carried_flat_box(&self) -> Option<FlatBox> {
-        OpenRow::carried(self)?.row().flat
+    /// The open box the row carries, at the place of `state`; `None` when it is not the one behind `state`. `start` is the
+    /// box before the transform.
+    pub(super) fn carried_flat_box(&self, start: Rect) -> Option<FlatBox> {
+        OpenRow::carried(self, start)?.row().flat
+    }
+
+    /// What the W, H, angle and skew fields show for the row, with W and H as factors. `start` is the box before the
+    /// transform.
+    pub(super) fn parts(&self, start: Rect) -> Parts {
+        OpenRow::carried(self, start).unwrap_or_else(|| OpenRow::new(*self)).parts(start)
+    }
+
+    /// The row with the box `state`, which the app moved, turned or scaled this one to. A mirrored W or H stays the
+    /// mirrored one: past a quarter turn the box alone reads as mirrored in the other, half a turn on. `start` is the box
+    /// before the transform.
+    fn followed_to(self, state: BoxState, start: Rect) -> Self {
+        let mirrored_w = |state: &BoxState| state.parts(start, self.skew_v).w < 0.0;
+        let other_way = mirrored_w(&self.state) != mirrored_w(&state);
+        Self { state, half_turn_scales: self.half_turn_scales != other_way, ..self }
     }
 }
 
@@ -221,7 +237,8 @@ struct Bases {
     /// The running gesture of each field.
     running: [Option<Base>; 7],
     /// The rows with a flat side that edits left, the last one at the end, at most [`EARLIER_ROWS`]. They stay after the
-    /// box opens, for an undo back to one of them. A row that a gesture only passes through is not among them.
+    /// box opens, for an undo back to one of them. One that the app moved, turned or scaled is added when another row takes
+    /// its place. A row that a gesture only passes through is not among them.
     earlier: Vec<OpenRow>,
     /// The flat row the fields show: only that one, and only with the same start box, can the app move, turn or scale.
     shown: Option<OpenRow>,
@@ -262,11 +279,11 @@ impl OpenRow {
     }
 
     /// `row` with the open box it carries, while the app holds the flat box that was recorded with it, there or as
-    /// [`moved_to`](Self::moved_to) follows it.
-    fn carried(row: &TransformRow) -> Option<Self> {
+    /// [`moved_to`](Self::moved_to) follows it. `start` is the box before the transform.
+    fn carried(row: &TransformRow, start: Rect) -> Option<Self> {
         let FlatBox { open, skew_v, typed, half_turn_scales, fold, held, aside, flat, together } = row.flat?;
         let open = TransformRow { state: open, skew_v, typed, half_turn_scales, flat: None };
-        Self { open, fold, held, aside, flat, together }.moved_to(row, true)
+        Self { open, fold, held, aside, flat, together }.moved_to(row, start, true)
     }
 
     fn is_flat(&self) -> bool {
@@ -298,8 +315,9 @@ impl OpenRow {
     /// The line that a flat box leaves shows its direction and its length. A turn turns the open box too, and a turn by a
     /// half cannot be told from a flip along the line, so it counts as a turn. A longer or shorter line scales the open box
     /// along the line only: how far the app scaled a side of no length does not show. A box flat both ways leaves a point,
-    /// which can only move. A reference point off the line is one that no flat box has.
-    fn moved_to(&self, held: &TransformRow, anywhere: bool) -> Option<Self> {
+    /// which can only move. A reference point off the line is one that no flat box has. `start` is the box before the
+    /// transform.
+    fn moved_to(&self, held: &TransformRow, start: Rect, anywhere: bool) -> Option<Self> {
         let (from, to) = (&self.held, &held.state);
         if self.is(held) {
             return Some(*self);
@@ -315,7 +333,7 @@ impl OpenRow {
         let by = to.pivot - from.pivot;
         // How far a moved corner can round, so that a side of any size of its own is no moved flat one.
         if near(&from.moved(by), to, largest(&[from, to]) * 16.0 * f64::EPSILON) {
-            let open = TransformRow { state: self.open.state.moved(by), ..self.open };
+            let open = self.open.followed_to(self.open.state.moved(by), start);
             return Some(Self { open, fold: self.fold.moved(by), held: *to, ..*self });
         }
         // The turn, the scale and the way through the open box round more, and as much as the largest box does.
@@ -339,7 +357,7 @@ impl OpenRow {
             let follow = |state: &BoxState| state.scaled_about_pivot(factors.0, factors.1).turned_about_pivot(turn);
             let by = to.quad[a] - follow(from).quad[a];
             let state = |state: &BoxState| BoxState::new(follow(state).moved(by).quad, to.pivot);
-            let open = TransformRow { state: state(&self.open.state), ..self.open };
+            let open = self.open.followed_to(state(&self.open.state), start);
             let row = Self { open, fold: state(&self.fold), ..*self }.folded();
             near(&row.held, to, rounding).then_some(Self { held: *to, ..row })
         };
@@ -380,7 +398,7 @@ impl Bases {
         // A row whose own open box does not fit is read as it is, not as a flat row left at the same place.
         let carries = held.flat.is_some();
         let known = if carries {
-            OpenRow::carried(&held)
+            OpenRow::carried(&held, start)
         } else {
             self.shown.iter().chain(self.earlier.iter().rev()).chain(&left).find(|row| row.is(&held)).copied()
         };
@@ -388,8 +406,18 @@ impl Bases {
             // The app keeps what the gesture left, so a later undo can come back to it.
             self.remember(known);
         }
-        let shown = self.shown.or(left).filter(|_| !carries);
-        self.shown = known.or_else(|| shown.and_then(|row| row.moved_to(&held, same_start)));
+        let last = self.shown;
+        let followed = match known {
+            None if !carries => last.or(left).and_then(|row| row.moved_to(&held, start, same_start)),
+            _ => None,
+        };
+        // The app shows another row, which the last flat one did not become: an undo can come back to where the app had
+        // moved that one. While a gesture runs, the last row can be one that it only passes through.
+        let gone = last.filter(|last| !carries && followed.is_none() && !last.is(&held));
+        if self.running.iter().all(Option::is_none) {
+            self.remember(gone);
+        }
+        self.shown = known.or(followed);
         self.shown.unwrap_or(OpenRow::new(held))
     }
 
