@@ -4,12 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-contract: icons at the pointer during a drag
-
-- `drag::set_pointer_icons` shows a row of icons at the lower left of the pointer while a drag runs, for what a drop
-  would take of the payload while held keys change it, and `drag::pointer_icons` reads them. Without a call a drag
-  looks as before.
-
 ### craft-suite-account, craft-atomic: a lock file is not opened through a link
 
 - A symbolic link in place of a lock file is refused, so the file it names is neither opened nor created. The account
@@ -598,6 +592,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   accessible name still starts with the caption.
 - With `MixedMark::QuestionOnWhite`, the caption and the global, spot and inverted marks of the white well are dark in every
   theme. In a dark theme they were white on white.
+
+### craft-ui-contract: icons at the pointer during a drag
+
+- `drag::set_pointer_icons` shows a row of icons at the lower left of the pointer while a drag runs, for what a drop
+  would take of the payload while held keys change it, and `drag::pointer_icons` reads them. Without a call a drag
+  looks as before.
 
 ### craft-ui-widgets: the command search finds short Chinese, Japanese and Korean words of a description
 
