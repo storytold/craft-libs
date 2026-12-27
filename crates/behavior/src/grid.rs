@@ -198,7 +198,8 @@ impl GridCursor {
     /// Whether the columns, as this sweep measured them, do not fit beside each other: the columns that do not share
     /// the room left take more than the room, the widths the app declared (a `Fixed` width, a `Fill` column's least) do
     /// not fit the room beside the others, or a cell of a `Fill` column took more than its share. Such a grid asks its
-    /// columns for their least; any other grid keeps what it measured. A sweep that placed no cell is never short.
+    /// columns for their least; any other grid keeps what it measured. A sweep that placed no cell, or runs in a
+    /// flow with no bound along x, is never short, nor is one of a single column.
     pub fn short(&self) -> bool {
         let room = self.flow.rect().width();
         let measured = &self.measured.columns;

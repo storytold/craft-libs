@@ -58,8 +58,9 @@ pub enum CellAlign {
 }
 
 /// What a `Grid` does when the least widths of its columns do not fit beside each other in its room. A column's least is
-/// what its cells take at their least, and no less than the width the app declared for it (`ColumnWidth::Fixed`,
-/// `ColumnWidth::fill_at_least`).
+/// what its cells take at their least, and no less than the least the app declared for it (`ColumnWidth::fill_at_least`).
+/// A `Fixed` column counts at its width and a column that gives way (`ColumnWidth::giving_way`) at its declared least,
+/// whatever their cells take.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum GridFit {

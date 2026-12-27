@@ -140,25 +140,38 @@ fn fill_columns_whose_declared_leasts_do_not_fit_stack() {
     }
 }
 
-/// A content-sized grid reserves its last column's declared least past a content column that a later row widened.
-/// Regression: it reserved what the last column's cell took, so that column ran past the grid.
+/// A content-sized grid reserves its last column's declared width, a least or a fixed width, past a content column that
+/// a later row widened, in both directions. Regression: it reserved what the last column's cell took, so that column
+/// ran past the grid.
 #[trial]
-fn a_content_sized_grid_is_as_wide_as_its_last_columns_declared_least() {
-    const LEAST: f32 = 170.0;
-    const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill_at_least(1.0, LEAST)];
-    let seen = Cell::new((Rect::NOTHING, Rect::NOTHING));
-    let _ = in_room(800.0, |ui| {
-        let mut field = Rect::NOTHING;
-        let grid = Grid::new(COLUMNS).show(ui, |ui, _| {
-            Text::new("X").show(ui);
-            field = NumberField::new("X", Bind::given(Some(10.0))).sizing(Sizing::FillWidth).show(ui).response.rect;
-            Text::new(WORD).show(ui);
-        });
-        seen.set((field, grid.output.rect));
-    });
-    let (field, grid) = seen.get();
-    assert!(field.width() >= LEAST - SNAP, "the field fills its column's least: {field:?}");
-    assert!(field.right() <= grid.right() + SNAP, "the column ends inside the grid: {field:?} {grid:?}");
+fn a_content_sized_grid_is_as_wide_as_its_last_columns_declared_width() {
+    const WIDTH: f32 = 170.0;
+    const LEAST: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill_at_least(1.0, WIDTH)];
+    const FIXED: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::Fixed(WIDTH)];
+    for columns in [LEAST, FIXED] {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let seen = Cell::new((Rect::NOTHING, Rect::NOTHING));
+            let _ = in_room(800.0, |ui| {
+                with_env(
+                    ui,
+                    |o| o.direction = Some(direction),
+                    |ui| {
+                        let mut field = Rect::NOTHING;
+                        let grid = Grid::new(columns).show(ui, |ui, _| {
+                            Text::new("X").show(ui);
+                            field = NumberField::new("X", Bind::given(Some(10.0))).sizing(Sizing::FillWidth).show(ui).response.rect;
+                            Text::new(WORD).show(ui);
+                        });
+                        seen.set((field, grid.output.rect));
+                    },
+                );
+            });
+            let (field, grid) = seen.get();
+            assert!(field.width() >= WIDTH - SNAP, "{columns:?}, {direction:?}: the field fills its column: {field:?}");
+            let inside = field.left() >= grid.left() - SNAP && field.right() <= grid.right() + SNAP;
+            assert!(inside, "{columns:?}, {direction:?}: the column ends inside the grid: {field:?} {grid:?}");
+        }
+    }
 }
 
 #[trial]
