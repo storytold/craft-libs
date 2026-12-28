@@ -8,6 +8,7 @@ pub(crate) mod flyout_hold_threshold;
 pub(crate) mod flyout_marks;
 pub(crate) mod hover_open;
 pub(crate) mod locate;
+pub(crate) mod rule_looks;
 pub(crate) mod script_row;
 pub(crate) mod work;
 

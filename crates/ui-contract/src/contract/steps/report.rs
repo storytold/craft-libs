@@ -229,6 +229,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         _ => None,
     };
     let live_state = flags.contains(Flags::RECORDING).then(|| core.env.words::<crate::runtime::words::CommonWords>().recording.clone());
+    let item_view = core.env.facts_of(id).map(|facts| facts.view);
     let own = Own {
         id,
         component: facts.name,
@@ -240,7 +241,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         rect: crate::runtime::egui::areas::out_of_sublayer(
             ctx,
             core.response.layer_id,
-            access.bounds.unwrap_or_else(|| item_share(core, id, core.rect)),
+            access.bounds.unwrap_or_else(|| item_share(item_view, core.rect)),
         ),
         clip: crate::runtime::egui::areas::out_of_sublayer(ctx, core.response.layer_id, core.clip),
         label: resolved.label,
@@ -264,6 +265,11 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         // A component kept enabled for another action (a split button's independent menu) offers no Click while its
         // bound command is unavailable: the click would run nothing.
         clickable: resolved.enabled && resolved.command_enabled() && input.sense.contains(Sense::CLICK) && !access.no_click,
+        reads_click: core.editor.is_some()
+            || core.text_access.borrow().is_some()
+            || folded.is_some()
+            // A sole part that opens the popup has Expand and Collapse for it.
+            || (toggle.is_none() && input.decls.iter().any(|(_, extras)| extras.focusable)),
         context_menu: crate::runtime::egui::access::offers_context_menu(ctx, id),
         keeps_name: resolved.keeps_name || access.keeps_name,
         scrolls: input.scrolls,
@@ -337,7 +343,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         };
     }
     let parent = access::fold::owner_of(ctx, id).unwrap_or(id);
-    report_parts(core, input.decls, &mut access.nodes, &paint.faces, parent);
+    report_parts(core, input.decls, &mut access.nodes, &paint.faces, parent, item_view);
 }
 
 /// The declaration and the painted face of each of a component's parts, by part. For a part declared or painted more
@@ -386,7 +392,7 @@ impl<'a> PartIndex<'a> {
 
 /// The sub-nodes of a component's parts: the nodes its `access` declared, each with the face painted for it, then a
 /// node for every other face. `parent` is the node a part attaches to unless it names one (`SubNode::under`).
-pub(crate) fn report_parts(core: &CxCore<'_>, decls: &Decls, nodes: &mut [SubNode], faces: &[FaceRecord], parent: Id) {
+pub(crate) fn report_parts(core: &CxCore<'_>, decls: &Decls, nodes: &mut [SubNode], faces: &[FaceRecord], parent: Id, item_view: Option<Rect>) {
     if nodes.is_empty() && faces.is_empty() && decls.parts().is_empty() {
         return;
     }
@@ -402,10 +408,10 @@ pub(crate) fn report_parts(core: &CxCore<'_>, decls: &Decls, nodes: &mut [SubNod
     for node in nodes {
         seen.insert(node.part);
         let face = index.face(node.part);
-        report_sub(core, &index, node, face, (parent, hinted));
+        report_sub(core, &index, node, face, (parent, hinted, item_view));
     }
     for face in faces.iter().filter(|face| !seen.contains(&face.part)) {
-        report_sub(core, &index, &mut SubNode::new(face.part, face.role), Some(face), (parent, hinted));
+        report_sub(core, &index, &mut SubNode::new(face.part, face.role), Some(face), (parent, hinted, item_view));
     }
     for (decl, extras) in decls {
         let part = PartRef { key: decl.key, index: decl.index };
@@ -418,24 +424,30 @@ pub(crate) fn report_parts(core: &CxCore<'_>, decls: &Decls, nodes: &mut [SubNod
         if let Some(key) = &extras.node_key {
             node.full_key(key.clone());
         }
-        report_sub(core, &index, &mut node, None, (parent, hinted));
+        report_sub(core, &index, &mut node, None, (parent, hinted, item_view));
     }
     #[cfg(feature = "testing")]
     crate::runtime::measure::count_part_reads(&core.ctx, index.reads.get());
 }
 
-/// The share of `rect` that the collection showing the item `id` shows in its view (`ItemFacts::view`), for the item's
+/// The share of `rect` that the collection showing the item shows in its view (`ItemFacts::view`), for the item's
 /// node and its parts' nodes: the whole of `rect` outside a collection's run, or where the view shows none of it (a
 /// lead row kept built out of view). The view is the collection's own, not the clip of the code around it, so the
 /// bounds move with the collection and a replay at a moved place reports what a run there does.
-fn item_share(core: &CxCore<'_>, id: Id, rect: Rect) -> Rect {
-    let Some(facts) = core.env.facts_of(id) else { return rect };
-    let shown = rect.intersect(facts.view);
+pub(crate) fn item_share(view: Option<Rect>, rect: Rect) -> Rect {
+    let Some(view) = view else { return rect };
+    let shown = rect.intersect(view);
     if shown.is_positive() { shown } else { rect }
 }
 
 /// Reports one part's node under `parent`; `hinted` says the component shows a tooltip over a part with none.
-fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &mut SubNode, face: Option<&FaceRecord>, (parent, hinted): (Id, bool)) {
+fn report_sub(
+    core: &CxCore<'_>,
+    index: &PartIndex<'_>,
+    node: &mut SubNode,
+    face: Option<&FaceRecord>,
+    (parent, hinted, item_view): (Id, bool, Option<Rect>),
+) {
     let key = (node.part.key, node.part.index);
     let result = core.results.get(&key);
     let declared = index.decl(node.part);
@@ -446,7 +458,7 @@ fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &mut SubNode, face
         node.key = node.key_part.as_deref().zip(core.resolved.automation_key).map(|(part, owner)| access::part_key(owner, part));
     }
     // An item row's part reports the share of it the view shows.
-    let rect = item_share(core, core.id, result.map_or(core.rect, |result| result.rect));
+    let rect = item_share(item_view, result.map_or(core.rect, |result| result.rect));
     let body = declared.is_some_and(|(decl, _)| decl.body);
     node.ltr_axis |= (body && core.body_document) || face.is_some_and(|face| face.ltr_axis);
     let rect = if body {
@@ -534,6 +546,7 @@ pub(crate) fn report_inert(core: &CxCore<'_>, facts: &TypeFacts) {
             item: false,
             focusable: false,
             clickable: false,
+            reads_click: false,
             context_menu: false,
             keeps_name: false,
             scrolls: (false, false),

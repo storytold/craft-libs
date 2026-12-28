@@ -18,8 +18,8 @@ use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::Animate as _;
 use crate::runtime::text_budget::utf16_insert;
 use craft_behavior::{
-    CancelReason, Caret, Codec, EditCommand, EditEvent, EditRun, Ended, EscapeRule, Escaped, Gesture, Mixed, NotAValue, PartKey, PartRef, PressPhase,
-    Typed, TypingRun,
+    CancelReason, Caret, Codec, EditCommand, EditRun, Ended, EscapeRule, Escaped, Gesture, Mixed, NotAValue, PartKey, PartRef, PressPhase, Typed,
+    TypingRun,
 };
 use craft_keymap::Mods;
 use egui::{Rect, Ui};
@@ -103,7 +103,7 @@ pub(crate) fn held_selection(memory: &mut MemoryStage, id: egui::Id) -> Option<(
 
 /// Whether the text part of the component `id` has a typing run open, as its last pass left it.
 pub(crate) fn run_open(memory: &MemoryStage, id: egui::Id) -> bool {
-    memory.recall::<TextMemory>(state_id(id)).text.start.is_some()
+    memory.recall_with(state_id(id), |memory: Option<&TextMemory>| memory.is_some_and(|memory| memory.text.start.is_some()))
 }
 
 /// The draft the text part of the component `id` holds while a typing run is open.
@@ -1361,19 +1361,9 @@ pub(crate) fn refresh_target<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>, ste
     if !target_changed(cx.core, step) {
         return false;
     }
-    cx.core.block_wheel_run();
-    cx.cancel(CancelReason::HostChanged);
-    // Step 4 may already have canceled the gesture. Keep its reason, but never restore the old target's value.
-    for event in &mut cx.events {
-        if let EditEvent::Cancel { before, .. } = event {
-            *before = None;
-        }
-    }
+    cx.drop_edit(comp);
     clear_target_state(cx.core, decl.part.key);
     cx.core.memory.shown::<TextMemory>(state_id(cx.core.id)).text.edit_target = decl.part.options.edit_target;
-    let value = super::steps::value(comp, cx.core.memory, cx.core.id, cx.core.command.as_deref());
-    cx.shown = value.value;
-    cx.mixed = value.mixed;
     true
 }
 

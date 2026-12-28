@@ -5,14 +5,22 @@ use crate::Error;
 /// The most a read may take, checked before every allocation and descent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Bytes of input.
+    /// Bytes of the file. The RIFF stream inside a package is held to `member`, not to this.
     pub input: usize,
     /// Bytes inflated from compressed lists and package members, all of one file together. Members
-    /// that only the blends of a drawing need are counted apart, up to `member` bytes and no more
-    /// than this. Past those a blend is left out, with a warning.
+    /// needed only for blends and live drop shadows count separately against `blend_bytes`.
     pub inflated: usize,
     /// Bytes of one package member.
     pub member: usize,
+    /// Total bytes inflated from package members needed only for blends and live drop shadows.
+    /// A lower `inflated` limit applies here too. A blend or shadow past the limit is left out with
+    /// a warning.
+    pub blend_bytes: usize,
+    /// Total bytes charged for sharing by redirected records other than lists. Each record is
+    /// compared with earlier records that took their bytes from the same package member without
+    /// sharing them. If it shares any byte with those records, its full length counts. Records
+    /// past the limit are left out with a warning.
+    pub shared_bytes: usize,
     /// Members of a package.
     pub members: usize,
     /// Nested lists below the file's own. Deeper content is left out with a warning.
@@ -99,6 +107,8 @@ impl Default for Limits {
             input: 512 * MIB,
             inflated: 1024 * MIB,
             member: 512 * MIB,
+            blend_bytes: 512 * MIB,
+            shared_bytes: 512 * MIB,
             members: 4096,
             depth: 256,
             chunks: 2_000_000,
@@ -121,6 +131,8 @@ impl Default for Limits {
             input: 256 << 20,
             inflated: 512 << 20,
             member: 256 << 20,
+            blend_bytes: 256 << 20,
+            shared_bytes: 256 << 20,
             members: 4096,
             depth: 256,
             chunks: 2_000_000,

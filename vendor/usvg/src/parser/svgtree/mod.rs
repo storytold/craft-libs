@@ -25,6 +25,11 @@ pub struct Document<'input> {
     nodes: Vec<NodeData>,
     attrs: Vec<Attribute<'input>>,
     links: HashMap<String, NodeId>,
+    // Craft patch (limit of a drawing)
+    /// The most elements in `nodes`, with the runs of text before the last of them.
+    max_elements: usize,
+    /// Whether the style sheets had more rules and declarations than they may keep.
+    pub(crate) styles_truncated: bool,
 }
 
 impl<'input> Document<'input> {

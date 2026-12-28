@@ -9,6 +9,7 @@ use std::collections::{HashMap, VecDeque};
 
 use glam::{DVec2, DVec3, Vec2, Vec3};
 
+use crate::mesh::{check_uv_values, corner_cross};
 use crate::{GeomError, Mesh, Result};
 
 mod projection;
@@ -115,7 +116,7 @@ fn smooth_normals(mesh: &Mesh) -> Vec<Vec3> {
     for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
         let (a, b, c) = (a as usize, b as usize, c as usize);
         let (Some(pa), Some(pb), Some(pc)) = (mesh.positions.get(a), mesh.positions.get(b), mesh.positions.get(c)) else { continue };
-        let face = (pb.as_dvec3() - pa.as_dvec3()).cross(pc.as_dvec3() - pa.as_dvec3());
+        let face = corner_cross(*pa, *pb, *pc);
         for v in [a, b, c] {
             if let Some(x) = normals.get_mut(v) {
                 *x += face;
@@ -155,6 +156,8 @@ fn check_input(mesh: &Mesh) -> Result<()> {
     if !mesh.colors.is_empty() && (mesh.colors.len() != mesh.positions.len() || mesh.colors.iter().any(|c| !c.is_finite())) {
         return Err(GeomError::Invalid("mesh colors are not one finite color per vertex".into()));
     }
+    mesh.check_extra_uv_counts()?;
+    check_uv_values(mesh.extra_uvs.iter().flatten())?;
     if all_triangles_degenerate(mesh) {
         return Err(GeomError::Invalid("every triangle of the mesh is degenerate".into()));
     }
@@ -195,7 +198,9 @@ fn face_materials(mesh: &Mesh) -> Result<Vec<usize>> {
 /// tangents are recomputed. Returns the number of charts.
 /// Below a resolution of 16 the charts are packed at 16 texels, with the padding still measured
 /// at `resolution`. A `resolution` of 0 is an error. A layout that cannot fit with the requested
-/// padding returns an error without changing the mesh.
+/// padding returns an error without changing the mesh. So does a layout in which a chart is so
+/// small next to the others that its stored UVs round to a point or to a line a few `f32` steps
+/// long.
 ///
 /// Faces whose projections overlap are moved to separate charts. The overlap searches for one
 /// initial chart, including the searches in the pieces it is split into, share one budget of
@@ -209,10 +214,12 @@ fn face_materials(mesh: &Mesh) -> Result<Vec<usize>> {
 /// A mesh that fails a check is returned unchanged: indices, triangle-aligned submesh ranges
 /// that cover every triangle, materials, no
 /// triangle listed by submeshes of two materials, finite positions, finite normals and colors
-/// when it has them, at least one triangle that is not degenerate, and the size limits (20
+/// when it has them, one UV within [`MAX_UV`](crate::MAX_UV) per vertex in each additional UV layout (which keep their values and
+/// follow the vertices the unwrap splits), at least one triangle that is not degenerate, and the size limits (20
 /// million vertices; 4 million triangles, counting a triangle once for each submesh that lists
 /// it). The limits are checked before any other work. More than 20 million new vertices is an
-/// error as well.
+/// error as well. The UVs that the layout replaces are not checked, so a mesh whose UVs are not
+/// finite or are out of range gets usable ones.
 pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Result<usize> {
     check_input(mesh)?;
     if resolution == 0 {
@@ -230,8 +237,8 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
     let mut normal: Vec<Option<Vec3>> = Vec::with_capacity(n);
     let mut area = Vec::with_capacity(n);
     for t in 0..n {
-        let [a, b, c] = mesh.tri(t).unwrap_or([0; 3]).map(|v| pos(v).as_dvec3());
-        let cr = (b - a).cross(c - a);
+        let [a, b, c] = mesh.tri(t).unwrap_or([0; 3]).map(pos);
+        let cr = corner_cross(a, b, c);
         area.push(cr.length() * 0.5);
         normal.push(cr.try_normalize().map(|n| n.as_vec3()));
     }
@@ -414,37 +421,48 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
             "UV chart {c} is too small next to the others to keep its area in the stored UVs at this resolution"
         )));
     }
+    let extra_uvs = mesh.remapped_extra_uvs(remap.iter().map(|(&(source, _), &index)| (source, index)))?;
     let charts = charts.len();
-    // The new arrays replace the mesh's only once the tangents and the final check have passed.
+    // Save the original arrays while computing tangents and validating the new mesh.
     let old = (
         std::mem::replace(&mut mesh.positions, positions),
         std::mem::replace(&mut mesh.normals, normals),
         std::mem::replace(&mut mesh.uvs, uvs),
+        std::mem::replace(&mut mesh.extra_uvs, extra_uvs),
         std::mem::replace(&mut mesh.colors, colors),
         std::mem::replace(&mut mesh.indices, indices),
         std::mem::take(&mut mesh.tangents),
     );
     mesh.compute_tangents();
     if let Err(e) = mesh.validate() {
-        (mesh.positions, mesh.normals, mesh.uvs, mesh.colors, mesh.indices, mesh.tangents) = old;
+        (mesh.positions, mesh.normals, mesh.uvs, mesh.extra_uvs, mesh.colors, mesh.indices, mesh.tangents) = old;
         return Err(e);
     }
     Ok(charts)
 }
 
-/// Returns the first chart whose `area` entry is true and whose stored UVs all fall on one point.
-/// `pack` keeps such a chart larger than its padding in `f64` texels, but after division by the
-/// resolution its UVs can still lie within one `f32` step of each other.
+/// Returns the first chart whose `area` entry is true, whose stored UVs lie within three `f32`
+/// steps of each other and whose faces all have no area there. `pack` keeps such a chart larger
+/// than its padding in `f64` texels, but after division by the resolution its UVs can still round
+/// to one point or to a short line. The step is the one at the chart's largest coordinate, the
+/// coarser of its two axes. A triangle up to about twice as wide as it is high spans less than
+/// three such steps when its height rounds away. A longer chart that falls on a line is a sliver,
+/// and it does not fail the layout.
 fn collapsed_chart(indices: &[u32], chart_of: &[u32], uvs: &[Vec2], area: &[bool]) -> Option<usize> {
-    let mut extent = vec![(Vec2::MAX, Vec2::MIN); area.len()];
+    let mut stored = vec![(Vec2::MAX, Vec2::MIN, false); area.len()];
     for (face, &c) in indices.as_chunks::<3>().0.iter().zip(chart_of) {
-        if let Some((lo, hi)) = extent.get_mut(c as usize) {
-            for uv in face.iter().filter_map(|v| uvs.get(*v as usize)) {
-                (*lo, *hi) = (lo.min(*uv), hi.max(*uv));
+        if let Some((lo, hi, has_area)) = stored.get_mut(c as usize) {
+            let corners = face.map(|v| uvs.get(v as usize).copied().unwrap_or_default());
+            for uv in corners {
+                (*lo, *hi) = (lo.min(uv), hi.max(uv));
             }
+            *has_area = *has_area || face_has_area(corners.map(|uv| uv.extend(0.0)));
         }
     }
-    extent.iter().zip(area).position(|((lo, hi), area)| *area && hi.x <= lo.x && hi.y <= lo.y)
+    stored.iter().zip(area).position(|((lo, hi, has_area), area)| {
+        let largest = hi.max_element();
+        *area && !has_area && (*hi - *lo).max_element() <= 3.0 * (largest.next_up() - largest)
+    })
 }
 
 /// Moves faces that overlap others of their chart in its projection to new charts, and returns
@@ -722,6 +740,36 @@ mod tests {
     }
 
     #[test]
+    fn a_face_with_a_far_corner_is_projected_along_its_own_normal() {
+        // Both triangles lie in the XZ plane. Edges from the far corner round to one direction in
+        // f64, and in the second triangle the edges from every corner do. Seen along Z, the long
+        // side would lose its length in Z and get fewer texels than the square beside it.
+        let far = 2.0f32.powi(80);
+        let square = [[4.0, 0.0], [5.0, 0.0], [5.0, 1.0], [4.0, 1.0]].map(|[x, y]| Vec3::new(x, y, 0.0) * far);
+        for near in [[Vec3::ZERO, Vec3::X], [Vec3::Z * far.recip(), Vec3::new(1.0, 0.0, 1.0)]] {
+            for face in [[0u32, 1, 2], [1, 2, 0], [2, 0, 1]] {
+                let mut positions = vec![Vec3::new(far, 0.0, far), near[0], near[1]];
+                positions.extend(square);
+                let indices = [&face[..], &[3, 4, 5, 3, 5, 6]].concat();
+                let mut mesh = Mesh::from_parts(positions, None, Vec::new(), indices, "far").unwrap();
+                mesh.normals.clear();
+                assert_eq!(auto_unwrap(&mut mesh, 4.0, 256).unwrap(), 2, "{near:?} {face:?}");
+                // Texels per unit along the edge between two index slots.
+                let density = |i: usize, j: usize| {
+                    let (a, b) = (mesh.indices[i] as usize, mesh.indices[j] as usize);
+                    mesh.uvs[a].as_dvec2().distance(mesh.uvs[b].as_dvec2()) / mesh.positions[a].as_dvec3().distance(mesh.positions[b].as_dvec3())
+                };
+                let slot = |corner: u32| face.iter().position(|v| *v == corner).unwrap();
+                let ratio = density(slot(0), slot(1)) / density(3, 4);
+                assert!((ratio - 1.0).abs() < 0.01, "{near:?} {face:?}: {ratio}");
+                for i in 0..3 {
+                    assert_eq!(mesh.normals[mesh.indices[i] as usize], Vec3::NEG_Y, "{near:?} {face:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn tiny_coincident_sheets_keep_separate_charts() {
         let side = 2.0f32.powi(-40);
         let gap = Vec3::Z * 2.0f32.powi(-64);
@@ -819,6 +867,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_small_chart_whose_stored_uvs_fall_on_a_line_is_refused() {
+        // Coordinates from 0.5 to 1 are this far apart in f32.
+        let step = f32::EPSILON / 2.0;
+        let collapsed_at = |corner: Vec2, a: Vec2, b: Vec2| {
+            let uvs = [Vec2::ZERO, Vec2::X * 0.25, Vec2::Y * 0.25, corner, corner + a, corner + b];
+            collapsed_chart(&[0, 1, 2, 3, 4, 5], &[0, 1], &uvs, &[true, true])
+        };
+        let collapsed = |a: Vec2, b: Vec2| collapsed_at(Vec2::splat(0.5), a, b);
+        assert_eq!(collapsed(Vec2::X * step, Vec2::ZERO), Some(1));
+        assert_eq!(collapsed(Vec2::Y * step, Vec2::Y * step * 2.0), Some(1));
+        // One step each way is still a triangle.
+        assert_eq!(collapsed(Vec2::X * step, Vec2::Y * step), None);
+        // A long chart thinner than one step keeps its length, so it does not fail the layout.
+        assert_eq!(collapsed(Vec2::X * 0.25, Vec2::X * 0.125), None);
+        // Near zero the coordinates are closer together, and one step at 0.5 is a long line.
+        assert_eq!(collapsed_at(Vec2::splat(1.0 / 256.0), Vec2::X * step, Vec2::ZERO), None);
+        // The coarser axis sets the step: u loses the width, and v still holds many steps.
+        assert_eq!(collapsed_at(Vec2::new(0.5, 1.0 / 256.0), Vec2::Y * step, Vec2::ZERO), Some(1));
+    }
+
+    #[test]
+    fn a_right_triangle_chart_keeps_uv_area_or_is_refused_at_every_size() {
+        let (mut kept, mut refused) = (0, 0);
+        for step in 0..120 {
+            let size = 1e-9 * 1.05f32.powi(step);
+            let mut positions = quad().positions;
+            positions.extend([Vec3::ZERO, Vec3::X * size, Vec3::Y * size].map(|p| p + Vec3::Z * 5.0));
+            let mut mesh = Mesh::from_parts(positions, Some(vec![Vec3::Z; 7]), Vec::new(), vec![0, 1, 2, 0, 2, 3, 4, 5, 6], "m").unwrap();
+            let before = mesh.clone();
+            if auto_unwrap(&mut mesh, 4.0, 256).is_ok() {
+                kept += 1;
+                assert!(face_has_area(mesh.tri(2).unwrap().map(|v| mesh.uvs[v].extend(0.0))), "size {size:e} has no UV area");
+            } else {
+                refused += 1;
+                assert_eq!(mesh, before, "size {size:e}");
+            }
+        }
+        assert!(kept > 0 && refused > 0, "{kept} kept, {refused} refused");
     }
 
     #[test]
@@ -1071,6 +1160,11 @@ mod tests {
         nan_normal.normals = vec![Vec3::INFINITY; 4];
         let mut short_colors = quad();
         short_colors.colors = vec![Vec4::ONE; 2];
+        let mut short_layout = quad();
+        short_layout.extra_uvs = vec![vec![Vec2::ZERO; 4], vec![Vec2::ZERO; 3]];
+        // The input check rejects this layout before replacing any arrays.
+        let mut infinite_layout = quad();
+        infinite_layout.extra_uvs = vec![vec![Vec2::INFINITY; 4]];
         let mut range = quad();
         range.submeshes = vec![submesh(0, 6, 3)];
         let mut nan_position = quad();
@@ -1079,6 +1173,8 @@ mod tests {
             ("two materials", two_materials),
             ("infinite normal", nan_normal),
             ("short colors", short_colors),
+            ("short additional layout", short_layout),
+            ("infinite additional layout", infinite_layout),
             ("range", range),
             ("infinite position", nan_position),
         ] {
@@ -1087,6 +1183,44 @@ mod tests {
             assert!(auto_unwrap(&mut m, 4.0, 256).is_err(), "{name}");
             assert_eq!(m, before, "{name}");
         }
+    }
+
+    #[test]
+    fn an_unwrap_replaces_uvs_that_no_check_accepts() {
+        let mut expected = quad();
+        auto_unwrap(&mut expected, 4.0, 256).unwrap();
+        for bad in [Vec2::NAN, Vec2::splat(2.0 * crate::MAX_UV)] {
+            let mut m = quad();
+            m.uvs[0] = bad;
+            assert!(m.validate().is_err(), "{bad:?}");
+            auto_unwrap(&mut m, 4.0, 256).unwrap();
+            assert_eq!(m, expected, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn additional_uv_layouts_follow_the_vertices_an_unwrap_splits() {
+        // Two triangles at a right angle share an edge, so they get a chart each and the ends of
+        // the edge are split. The last vertex is in no triangle and is dropped.
+        let p = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z, Vec3::ONE];
+        let mut m = Mesh::from_parts(p, None, Vec::new(), vec![0, 1, 2, 0, 2, 3], "m").unwrap();
+        m.extra_uvs = [1.0, -1.0].map(|sign| (0..5).map(|v| Vec2::new(v as f32 * sign, 0.5)).collect()).to_vec();
+        for bad in [Vec2::NAN, Vec2::splat(2.0 * crate::MAX_UV)] {
+            let mut invalid = m.clone();
+            let original = std::mem::replace(&mut invalid.extra_uvs[1][4], bad);
+            assert!(auto_unwrap(&mut invalid, 4.0, 256).is_err(), "{bad:?}");
+            assert_eq!(invalid.extra_uvs[1][4].to_array().map(f32::to_bits), bad.to_array().map(f32::to_bits));
+            invalid.extra_uvs[1][4] = original;
+            assert_eq!(invalid, m);
+        }
+        let corners = |m: &Mesh, set: usize| -> Vec<Vec2> { m.indices.iter().map(|&i| m.extra_uvs[set][i as usize]).collect() };
+        let before = [corners(&m, 0), corners(&m, 1)];
+
+        assert_eq!(auto_unwrap(&mut m, 4.0, 256).unwrap(), 2);
+
+        assert_eq!(m.vertex_count(), 6);
+        m.validate().unwrap();
+        assert_eq!([corners(&m, 0), corners(&m, 1)], before);
     }
 
     #[test]

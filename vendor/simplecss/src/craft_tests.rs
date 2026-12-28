@@ -207,6 +207,22 @@ fn a_parsed_sheet_has_the_documented_limit() {
     assert!(StyleSheet::parse(&past).truncated());
     let fits = text(2000, 1999);
     assert!(!StyleSheet::parse(&fits).truncated());
+    // A sheet made with a higher limit keeps what the others leave out.
+    let mut sheet = StyleSheet::with_limit(4_002_000);
+    sheet.parse_more(&past);
+    assert!(!sheet.truncated());
+    assert_eq!(sheet.rules.len(), 2000);
+}
+
+#[test]
+fn a_sheet_keeps_its_own_limit_over_all_its_texts() {
+    let mut sheet = StyleSheet::with_limit(4);
+    sheet.parse_more("a { b:c }");
+    sheet.parse_more("d { b:c }");
+    assert!(!sheet.truncated());
+    sheet.parse_more("e { b:c }");
+    assert!(sheet.truncated());
+    assert_eq!(sheet.to_string(), "a { b:c; }\nd { b:c; }");
 }
 
 #[test]

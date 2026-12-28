@@ -11,15 +11,16 @@ use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
-use craft_behavior::{EditEvent, IconId, Selection};
+use craft_behavior::{ColumnWidth, EditEvent, IconId, Selection};
 use craft_host::Section;
+use craft_theme::{ControlSize, TypeRole};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
     ActivateOn, Bind, BodyCx, CollectionEvent, CommandSet, Entry, LeastHeight, NoValue, Notch, Outcome, Pad, Pattern, Props, Remember as _, Scroll,
     SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
 use craft_ui::display::{Elide, Shade, Spinner, Text};
-use craft_ui::layout_components::{Row, Stack};
+use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::list::ThumbAspect;
 use craft_ui::list::ThumbSize;
 use craft_ui::pickers::Select;
@@ -28,7 +29,7 @@ use craft_ui::primitives::ContentPainterCx;
 use craft_ui::primitives::textures::{Priority, Revision, ThumbPaint, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails};
 use craft_ui::runtime::commands::{CommandState, Commands as _};
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::style::{DataColor, SurfaceKind};
+use craft_ui::style::{DataColor, StyleCx, SurfaceKind};
 use craft_ui::tile_grid::{CaptionPlace, GridZoom, ThumbnailSlider, Tile, TileGrid, TilePartEvent, TileZoom, ZoomStep};
 use egui::{ColorImage, Context, Rect, Response, Ui};
 use serde::{Deserialize, Serialize};
@@ -50,6 +51,9 @@ craft_ui::words! {
         no_text: "glyphs.noText" = "Edit text to insert glyphs";
         loading: "glyphs.loading" = "Loading fonts…";
         font: "glyphs.font" = "Font";
+        open_type_font: "glyphs.openTypeFont" = "OpenType font";
+        variable_font: "glyphs.variableFont" = "Variable font";
+        online_font: "glyphs.onlineFont" = "Online font";
         category: "glyphs.category" = "Category";
         grid: "glyphs.grid" = "Glyphs";
         count: count "glyphs.count" = "{n} glyph" | "{n} glyphs";
@@ -94,6 +98,36 @@ craft_ui::words! {
         letterlike: "glyphs.categoryLetterlike" = "Letterlike Symbols";
         scripts: "glyphs.categoryScripts" = "Superscripts and Subscripts";
         ornaments: "glyphs.categoryOrnaments" = "Ornaments";
+    }
+}
+
+/// The type of a family's fonts, which the panel's font list shows as an icon before the family's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum FontType {
+    /// OpenType fonts without variation axes, whatever their outlines.
+    OpenType,
+    /// Variable fonts.
+    Variable,
+    /// Fonts an online service or the host serves, whatever their files are.
+    Online,
+}
+
+impl FontType {
+    fn icon(self) -> IconId {
+        IconId::new(match self {
+            FontType::OpenType => "font_format_opentype",
+            FontType::Variable => "font_format_variable",
+            FontType::Online => "cloud",
+        })
+    }
+
+    fn name(self, words: &GlyphsWords) -> &Label {
+        match self {
+            FontType::OpenType => &words.open_type_font,
+            FontType::Variable => &words.variable_font,
+            FontType::Online => &words.online_font,
+        }
     }
 }
 
@@ -417,6 +451,8 @@ const GLYPH_INSET_RATIO: f32 = 0.1;
 /// The size of the grid's glyphs inside their cells, as a multiple of the usual size. At the largest a glyph takes the
 /// whole cell.
 pub const GLYPH_SCALE: TileZoom = TileZoom::bounded(0.5, 1.25, 0.125, 1.0);
+/// The font list and the style list, which share a line where both have room and else stand one under the other.
+const FONT_COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
 /// The most columns the alternates popup lays its cells in.
 const ALTERNATE_COLUMNS: usize = 8;
 /// The icon of the cell's corner action.
@@ -814,6 +850,29 @@ fn cell_name(words: &GlyphsWords, cell: GlyphCell, info: &CellInfo) -> String {
     }
 }
 
+/// Lays out the font control and the style control that `controls` shows, over the panel's width. `family_name` and
+/// `style_name` are the names shown as text in place of a list, `None` where there is a list.
+fn show_font_controls(ui: &mut Ui, env: &Env, id: egui::Id, family_name: Option<&str>, style_name: Option<&str>, mut controls: impl FnMut(&mut Ui)) {
+    let fields = env.tokens.size.length.field;
+    let width = ui.available_width();
+    let field = if env.size == ControlSize::Sm { fields.sm } else { fields.md };
+    let gap = env.tokens.space.gap.row;
+    let name_fits = |name: &str| width >= StyleCx::of_env(ui.ctx(), env).text_width(TypeRole::Body, name) + field + gap;
+    let list = ColumnWidth::fill_at_least(1.0, field);
+    let grid = match (family_name, style_name) {
+        (Some(_), Some(_)) => {
+            // Two names with no list to pick from follow each other.
+            Row::new().id(id).fill_width().wrap(true).show(ui, |ui, _| controls(ui));
+            return;
+        }
+        (Some(name), None) if name_fits(name) => Grid::of_columns(vec![ColumnWidth::Content, list]),
+        (None, Some(name)) if name_fits(name) => Grid::of_columns(vec![list, ColumnWidth::Content]),
+        (None, None) if width >= 2.0 * field + gap => Grid::new(&FONT_COLUMNS),
+        _ => Grid::new(&FONT_COLUMNS[..1]),
+    };
+    grid.id(id).fill_width().show(ui, |ui, _| controls(ui));
+}
+
 /// The Glyphs panel body. The family comes from the text selection while editing (the panel follows the caret),
 /// else from the panel's own picker.
 ///
@@ -831,8 +890,10 @@ fn cell_name(words: &GlyphsWords, cell: GlyphCell, info: &CellInfo) -> String {
 ///   unencoded glyph does nothing) and the panel says so.
 /// - While the source is not [ready](GlyphSource::ready) the panel shows a spinner and "Loading fonts…" only.
 /// - The font and style lists come from the app ([`families`](GlyphsPanel::families),
-///   [`styles`](GlyphsPanel::styles)); without a list the name is shown as text.
-///   [`font_lists_enabled(false)`](GlyphsPanel::font_lists_enabled) greys both.
+///   [`styles`](GlyphsPanel::styles)); without a list the name is shown as text. With
+///   [`family_types`](GlyphsPanel::family_types) the font list marks each family with its type.
+///   [`font_lists_enabled(false)`](GlyphsPanel::font_lists_enabled) greys both. The lists fill the panel's width: they
+///   share a line where both have room, and else each takes a line.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern, Props)]
 pub struct GlyphsPanel<'a> {
@@ -844,6 +905,11 @@ pub struct GlyphsPanel<'a> {
     /// The families the font list offers.
     #[prop]
     families: &'a [String],
+    /// The type of each of the [`families`](GlyphsPanel::families), in their order: its row shows the type's icon and
+    /// says its name. A family with `None` or past the end has no icon: one whose type the app does not know, or whose
+    /// faces are of more than one type.
+    #[prop]
+    family_types: &'a [Option<FontType>],
     /// The styles of the family, for the style list.
     #[prop]
     styles: &'a [String],
@@ -882,6 +948,7 @@ impl<'a> GlyphsPanel<'a> {
             style,
             settings,
             families: &[],
+            family_types: &[],
             styles: &[],
             font_lists_enabled: true,
             can_insert: false,
@@ -900,6 +967,7 @@ impl<'a> GlyphsPanel<'a> {
             mut style,
             settings,
             families,
+            family_types,
             styles,
             font_lists_enabled,
             can_insert,
@@ -1043,17 +1111,36 @@ impl<'a> GlyphsPanel<'a> {
 
             let compact = ui.available_width() < env.tokens.size.length.field.md;
             let picker_ids = ui.scope_id().with("glyph-pickers");
-            let mut font_controls = |ui: &mut Ui| {
+            let font_controls = |ui: &mut Ui| {
                 if families.is_empty() {
                     Text::new(face_family.clone()).show(ui);
                 } else {
-                    let entries: Vec<Entry<String>> = families.iter().map(|name| Entry::new(name.clone(), name.clone())).collect();
+                    let types = family_types.iter().copied().chain(std::iter::repeat(None));
+                    let entries: Vec<Entry<String>> = families
+                        .iter()
+                        .zip(types)
+                        .map(|(name, font_type)| {
+                            let entry = Entry::new(name.clone(), name.clone());
+                            match font_type {
+                                Some(font_type) => entry.icon(font_type.icon()).description(font_type.name(&words).clone()),
+                                None => entry,
+                            }
+                        })
+                        .collect();
+                    // The closed list shows the family's icon too, so it says the type as its row does. A family
+                    // without a type keeps the tooltip as its description.
+                    let type_name = |family: &String| {
+                        let at = families.iter().position(|name| name == family);
+                        let font_type = at.and_then(|at| family_types.get(at).copied().flatten());
+                        Some(font_type.map_or(&words.set_font, |font_type| font_type.name(&words)).clone())
+                    };
                     let picker = Select::new(words.font.clone(), Bind::bound(&mut face_family), &entries)
                         .id(picker_ids.with("font"))
                         .tooltip(words.set_font.clone())
+                        .described_by(type_name)
                         .enabled(font_lists_enabled)
-                        .searchable();
-                    let picker = if compact { picker.sizing(Sizing::FillWidth) } else { picker };
+                        .searchable()
+                        .sizing(Sizing::FillWidth);
                     picker.show(ui);
                 }
                 if styles.is_empty() {
@@ -1063,16 +1150,14 @@ impl<'a> GlyphsPanel<'a> {
                     let picker = Select::new(words.style.clone(), Bind::bound(&mut face_style), &entries)
                         .id(picker_ids.with("style"))
                         .tooltip(words.set_style.clone())
-                        .enabled(font_lists_enabled);
-                    let picker = if compact { picker.sizing(Sizing::FillWidth) } else { picker };
+                        .enabled(font_lists_enabled)
+                        .sizing(Sizing::FillWidth);
                     picker.show(ui);
                 }
             };
-            if compact {
-                Stack::new().id(picker_ids.with("font-controls")).fill_width().show(ui, |ui, _| font_controls(ui));
-            } else {
-                Row::new().id(picker_ids.with("font-controls")).fill_width().wrap(true).show(ui, |ui, _| font_controls(ui));
-            }
+            let family_name = families.is_empty().then_some(held_family.as_str());
+            let style_name = styles.is_empty().then_some(held_style.as_str());
+            show_font_controls(ui, &env, picker_ids.with("font-controls"), family_name, style_name, font_controls);
             if face_family != held_family {
                 write_bind(&mut family, cx, face_family.clone(), "Glyphs font");
             }

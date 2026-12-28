@@ -38,6 +38,8 @@ testing = [
 snapshot = ["testing", "craft-ui-contract/snapshot"]
 # Draw colour glyphs (COLR, sbix, CBDT), e.g. colour emoji.
 color_fonts = ["craft-ui-contract/color_fonts"]
+# Take egui's default faces from egui's `default_fonts`, for an app that builds egui with it: it then has one copy.
+egui_fonts = ["craft-ui-contract/egui_fonts"]
 # Find installed fonts for characters the app's faces lack (desktop only).
 system_fonts = ["craft-ui-contract/system_fonts"]
 # `share`, `account`: the share dialog and the account menu (craft-cloud-ui).
