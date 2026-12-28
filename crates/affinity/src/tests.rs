@@ -1,6 +1,43 @@
 //! Unit tests on synthetic inputs; `tests/it/real_files.rs` covers public Affinity documents.
 
+use std::io;
+use std::ops::Range;
+use std::sync::Mutex;
+
+use crate::ByteSource;
+
+/// A source that records attempted reads and fails any read that reaches `broken`.
+struct Noted {
+    bytes: Vec<u8>,
+    reported_len: u64,
+    read: Mutex<Vec<Range<u64>>>,
+    broken: Option<u64>,
+}
+
+impl Noted {
+    fn new(bytes: Vec<u8>, broken: Option<u64>) -> Self {
+        Self { reported_len: bytes.len() as u64, bytes, read: Mutex::default(), broken }
+    }
+}
+
+impl ByteSource for Noted {
+    fn len(&self) -> u64 {
+        self.reported_len
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        let range = offset..offset + buf.len() as u64;
+        let broken = self.broken.is_some_and(|at| range.contains(&at));
+        self.read.lock().unwrap().push(range);
+        if broken {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.bytes.read_at(offset, buf)
+    }
+}
+
 mod preview {
+    use super::Noted;
     use crate::container::header;
     use crate::*;
     use proptest::prelude::*;
@@ -44,6 +81,8 @@ mod preview {
         let p = preview(&b).unwrap();
         assert_eq!((p.width, p.height), (2, 1));
         assert_eq!(p.png, &b[101..]);
+        let owned = preview_from(&b).unwrap();
+        assert_eq!((owned.png.as_slice(), owned.width, owned.height), (p.png, p.width, p.height));
     }
 
     #[test]
@@ -51,7 +90,46 @@ mod preview {
         let b = fixture();
         for end in 0..b.len() {
             assert!(preview(&b[..end]).is_err(), "{end}");
+            assert!(preview_from(&&b[..end]).is_err(), "{end}");
         }
+    }
+
+    #[test]
+    fn a_ranged_preview_gives_the_error_of_the_byte_reader_for_a_short_file() {
+        let mut b = fixture();
+        for version in [1u32, 2] {
+            b[80..84].copy_from_slice(&version.to_le_bytes());
+            for end in 0..b.len() {
+                let want = preview(&b[..end]).unwrap_err();
+                assert_eq!(preview_from(&&b[..end]).unwrap_err(), want, "version {version}, {end} bytes");
+                if version == 1 && end >= 101 {
+                    assert_eq!(want, Error::Malformed("truncated record"), "{end} bytes");
+                }
+            }
+        }
+        assert_eq!(preview_from(&&b[..84]), Err(Error::Unsupported("thumbnail record version or encoding")));
+        // A record that starts past the end of the file.
+        b[24..32].copy_from_slice(&73u64.to_le_bytes());
+        assert_eq!(preview_from(&&b[..72]).unwrap_err(), preview(&b[..72]).unwrap_err());
+    }
+
+    #[test]
+    fn ranged_preview_stops_on_read_failures_and_oversized_payloads() {
+        let bytes = fixture();
+        let reads = [0..72, 72..101, 101..bytes.len() as u64];
+        for (i, range) in reads.iter().enumerate() {
+            let source = Noted::new(bytes.clone(), Some(range.start));
+            assert_eq!(preview_from(&source), Err(Error::Io(std::io::ErrorKind::PermissionDenied)));
+            assert_eq!(source.read.lock().unwrap().as_slice(), &reads[..=i]);
+        }
+
+        let mut source = Noted::new(bytes, Some(101));
+        let size = MAX_PREVIEW_BYTES as u32 + 1;
+        source.bytes[84..88].copy_from_slice(&(size + 13).to_le_bytes());
+        source.bytes[96..100].copy_from_slice(&size.to_le_bytes());
+        source.reported_len = 101 + u64::from(size);
+        assert!(matches!(preview_from(&source), Err(Error::Limit(_))));
+        assert_eq!(source.read.lock().unwrap().as_slice(), &reads[..2]);
     }
 
     #[test]
@@ -186,6 +264,7 @@ mod preview {
 }
 
 mod archive {
+    use super::Noted;
     use crate::Error;
     use crate::container::{Archive, Limits};
     use crate::stream::{self, Kind, Tag, Value};
@@ -284,9 +363,138 @@ mod archive {
         let d = doc();
         let long = "n".repeat(300);
         let file = synth::container(&[("doc.dat", &d, Method::Stored), (&long, b"tile", Method::Stored)], None);
-        Archive::open_within(&file, Limits::default(), 2, 307).unwrap();
-        assert_eq!(Archive::open_within(&file, Limits::default(), 1, 1 << 20).unwrap_err(), Error::Limit("too many archive entries"));
-        assert_eq!(Archive::open_within(&file, Limits::default(), 2, 306).unwrap_err(), Error::Limit("archive entry names too long"));
+        let open = |max_records, max_record_name_bytes| {
+            let limits = Limits { max_records, max_record_name_bytes, ..Limits::default() };
+            let ranges = Archive::open_from(&file, limits).map(|a| a.revisions);
+            assert_eq!(Archive::open(&file, limits).map(|a| a.revisions), ranges);
+            ranges
+        };
+        assert_eq!(open(2, 307), Ok(1));
+        assert_eq!(open(1, 1 << 20), Err(Error::Limit("too many archive entries")));
+        assert_eq!(open(2, 306), Err(Error::Limit("archive entry names too long")));
+    }
+
+    #[test]
+    fn a_stream_is_read_within_the_objects_and_values_of_its_limits() {
+        let root = synth::stream(&[]);
+        assert_eq!(stream::parse_within(&root, &Limits { max_objects: 0, ..Limits::default() }).unwrap_err(), Error::Limit("too many objects"));
+
+        let shared = F::Def(1, vec![tag(b"Pnt_")], vec![]);
+        let inline = F::Obj(tag(b"Outr"), vec![(tag(b"Def_"), shared), (tag(b"Ref_"), F::Ref(1))]);
+        let d = synth::stream(&[(tag(b"A___"), inline)]);
+        let parse = |max_objects| stream::parse_within(&d, &Limits { max_objects, ..Limits::default() }).map(|s| s.objects.len());
+        assert_eq!(parse(3), Ok(3), "the reference takes no place");
+        assert_eq!(parse(2), Err(Error::Limit("too many objects")), "the shared definition takes a place");
+
+        // The root and two objects; four fields and an array of three values.
+        let point = || F::Obj(tag(b"Pnt_"), vec![(tag(b"X___"), F::F64(1.0))]);
+        let d = synth::stream(&[(tag(b"A___"), point()), (tag(b"B___"), F::Obj(tag(b"Pnt_"), vec![])), (tag(b"C___"), F::U8s(vec![1, 2, 3]))]);
+        let parse =
+            |max_objects, max_values| stream::parse_within(&d, &Limits { max_objects, max_values, ..Limits::default() }).map(|s| s.objects.len());
+        assert_eq!(parse(3, 7), Ok(3));
+        assert_eq!(parse(2, 7), Err(Error::Limit("too many objects")));
+        assert_eq!(parse(3, 6), Err(Error::Limit("too many values in the document stream")));
+        // The fields of an object past the limit are not read: these can't be.
+        for object in [F::Obj(tag(b"Pnt_"), vec![(tag(b"X___"), F::Raw(vec![0x7f; 8]))]), F::Pos(vec![F::Null])] {
+            let nested = F::Obj(tag(b"Outr"), vec![(tag(b"In__"), object.clone())]);
+            for (object, count) in [(object, 2), (nested, 3)] {
+                let d = synth::stream(&[(tag(b"A___"), object)]);
+                let parse = |max_objects| stream::parse_within(&d, &Limits { max_objects, ..Limits::default() }).map(|s| s.objects.len());
+                assert!(matches!(parse(count), Err(Error::Malformed(_) | Error::Unsupported(_))));
+                assert_eq!(parse(count - 1), Err(Error::Limit("too many objects")));
+            }
+        }
+    }
+
+    /// Bytes that don't compress, so an entry of them takes its size in the file.
+    fn noise(len: usize) -> Vec<u8> {
+        let mut x = 1u32;
+        std::iter::repeat_with(|| {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (x >> 24) as u8
+        })
+        .take(len)
+        .collect()
+    }
+
+    #[test]
+    fn a_file_read_by_ranges_gives_the_same_entries_and_leaves_the_others_out() {
+        let (d, unused) = (doc(), noise(1 << 20));
+        // More tables' worth of names than one window holds.
+        let names: Vec<String> = (0..400).map(|i| format!("{i}-{}", "n".repeat(300))).collect();
+        for method in [Method::Stored, Method::Zlib, Method::Zstd] {
+            let mut entries = vec![("unused", unused.as_slice(), method), ("doc.dat", d.as_slice(), method)];
+            entries.extend(names.iter().map(|name| (name.as_str(), name.as_bytes(), Method::Stored)));
+            let file = Noted::new(synth::container(&entries, None), None);
+            let mut memory = Archive::open(&file.bytes, Limits::default()).unwrap();
+            let mut ranges = Archive::open_from(&file, Limits::default()).unwrap();
+            for name in std::iter::once("doc.dat").chain(names.iter().map(String::as_str)) {
+                assert_eq!(ranges.read(name).unwrap(), memory.read(name).unwrap(), "{name}");
+            }
+            // The data of the first entry, from its place and packed size in the table's first record.
+            let field = |at: usize| u64::from_le_bytes(file.bytes[at..at + 8].try_into().unwrap());
+            let record = field(16) as usize + 59;
+            let data = field(record + 5) + 4;
+            let data = data..data + field(record + 21);
+            assert!(data.end - data.start > 900_000, "{data:?}");
+            let read = file.read.lock().unwrap().clone();
+            assert_eq!(read.iter().find(|r| r.start < data.end && data.start < r.end), None, "{data:?}");
+            assert_eq!(ranges.read("unused").unwrap(), unused);
+        }
+    }
+
+    #[test]
+    fn an_archive_can_be_read_on_another_thread() {
+        let file = synth::container(&[("doc.dat", &doc(), Method::Zlib)], None);
+        for mut a in [Archive::open(&file, Limits::default()).unwrap(), Archive::open_from(&file, Limits::default()).unwrap()] {
+            let read = std::thread::scope(|s| s.spawn(|| a.read("doc.dat")).join().unwrap());
+            assert_eq!(read.unwrap(), doc());
+        }
+    }
+
+    #[test]
+    fn a_source_that_cannot_be_read_is_not_a_damaged_file() {
+        for method in [Method::Stored, Method::Zlib, Method::Zstd] {
+            let bytes = synth::container(&[("doc.dat", &noise(1 << 20), method)], None);
+            let file = Noted::new(bytes, Some(500_000));
+            let mut a = Archive::open_from(&file, Limits::default()).unwrap();
+            assert_eq!(a.read("doc.dat").unwrap_err(), Error::Io(std::io::ErrorKind::PermissionDenied));
+            assert_eq!(crate::read_from(&file, Limits::default()).unwrap_err(), Error::Io(std::io::ErrorKind::PermissionDenied));
+        }
+    }
+
+    #[test]
+    fn a_file_cut_short_fails_by_ranges_as_in_memory() {
+        let file = synth::container(&[("doc.dat", &doc(), Method::Zstd)], None);
+        for end in 0..file.len() {
+            let cut = file[..end].to_vec();
+            let read = |opened: Result<Archive, Error>| opened.and_then(|mut a| a.read("doc.dat")).unwrap_err();
+            assert_eq!(read(Archive::open_from(&cut, Limits::default())), read(Archive::open(&cut, Limits::default())), "{end}");
+        }
+    }
+
+    #[test]
+    fn a_directory_record_can_skip_beyond_the_read_window_but_not_eof() {
+        let mut bytes = synth::container(&[], None);
+        let fat = u64::from_le_bytes(bytes[16..24].try_into().unwrap()) as usize;
+        bytes[fat + 56..fat + 58].copy_from_slice(&2u16.to_le_bytes());
+        bytes.extend(700u16.to_le_bytes());
+        bytes.extend([0; 10]);
+        bytes.extend([b'd'; 700]);
+        let second = bytes.len();
+        bytes.extend(1u16.to_le_bytes());
+        bytes.extend([0; 10]);
+        bytes.push(b'e');
+
+        let file = Noted::new(bytes, Some(second as u64 - 1));
+        Archive::open_from(&file, Limits::default()).unwrap();
+        assert!(file.read.lock().unwrap().iter().any(|range| range.start == second as u64));
+
+        let mut bytes = file.bytes;
+        bytes[fat + 56..fat + 58].copy_from_slice(&1u16.to_le_bytes());
+        bytes.truncate(second - 1);
+        let truncated = Noted::new(bytes, None);
+        assert_eq!(Archive::open_from(&truncated, Limits::default()).unwrap_err(), Error::Malformed("truncated data"));
     }
 
     // Regression test for #1710: ruzstd 0.9.0 let a block decompress to more than its frame's

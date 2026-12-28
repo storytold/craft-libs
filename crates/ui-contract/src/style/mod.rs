@@ -1,6 +1,7 @@
 //! The style layer: the state set and its resolver, style parts and `ComponentStyle`, tokens (`UiTokens`,
 //! `StyleCx`), the token-group cache and the style cache.
 
+mod added_icons;
 mod app_icons;
 pub(crate) mod cache;
 pub(crate) mod cx;
@@ -16,6 +17,8 @@ mod surround;
 pub(crate) mod text_measure;
 mod tokens;
 
+pub(crate) use added_icons::{AddedDrawing, IconClass};
+pub use added_icons::{AddedIcon, AddedIcons};
 pub use app_icons::{AppIconArt, AppIconDrawing, AppIconSet, AppIconSets};
 pub(crate) use app_icons::{Art, SetEntry, small_index};
 pub use cache::{Accepted, accepted_variant};
@@ -35,9 +38,11 @@ pub use look::{
     ComponentStyle, Corners, DataChannel, DataColor, DisabledSolidLook, FieldLook, FocusLook, HandleHover, Hue, IconLook, InlineHover, ModalBackdrop,
     ScrollBarRest, ScrollBarSize, ScrollFades, StyleColor, SurfaceKind, SurfaceLook, TextLook, TrackFill, TrackLook, ZoomEnds,
 };
+#[doc(hidden)]
+pub use paint::BarRules;
 pub use paint::{
-    AutoScrollMarkLook, HandleLook, MarkerLook, ResetMarkLook, ResizeLineLook, RuleKind, RuleLook, RuleWidth, ScrollBarKind, ScrollBarLook,
-    resize_line_look,
+    AutoScrollMarkLook, HandleLook, MarkerLook, PanelRuleLook, PanelRules, RULE_GLOW_REACH, ResetMarkLook, ResizeLineLook, RuleGlow, RuleKind,
+    RuleLook, RuleWidth, ScrollBarKind, ScrollBarLook, bar_rule_look, panel_rule_look, resize_line_look,
 };
 pub(crate) use paint::{auto_scroll_mark_look, min_thumb, scroll_bar_look, scroll_bar_look_at, scroll_bar_thickness};
 pub use replacements::{DuplicateStyle, StyleReplacements};

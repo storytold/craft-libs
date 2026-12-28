@@ -16,7 +16,7 @@ use crate::runtime::egui::access::Declared;
 use crate::runtime::egui::fixture::AccessActionKind;
 use crate::runtime::focus::EndKey;
 use crate::testing::fixture::{Fixture, Target};
-use crate::testing::story::{CollectionKind, EditKind, Story};
+use crate::testing::story::{CollectionKind, EditKind, Story, StorySnapshot};
 use craft_host::target::Os;
 use egui::{Key, Modifiers};
 
@@ -45,9 +45,9 @@ pub(super) struct RowsProbe {
 
 /// The [`RowsProbe`] of `story`: one fixture, one click.
 pub(super) fn probe_rows(story: &Story) -> RowsProbe {
-    let Some((mut fixture, _, shown)) = with_rows(story, 1) else { return RowsProbe::default() };
+    let Some((mut fixture, container, shown)) = with_rows(story, 1) else { return RowsProbe::default() };
     fixture.take_outputs();
-    row_click::click(&mut fixture, &shown[shown.len().min(2) - 1]);
+    click_for_lead(&mut fixture, &container, &shown[shown.len().min(2) - 1]);
     let selects = events(&mut fixture).contains(&CollectionKind::Selection);
     RowsProbe { role: fixture.focused_role(), selects }
 }
@@ -71,6 +71,26 @@ fn lead(fixture: &Fixture, container: &Target) -> Option<usize> {
     position_in_set(fixture, key).map(|(at, _)| at)
 }
 
+/// Clicks `row` to give it the lead. A click that opens the row's menu (`menu_on_click`) hands the focus to the menu;
+/// Escape closes it and gives the focus back to the row.
+fn click_for_lead(fixture: &mut Fixture, container: &Target, row: &Target) {
+    let layers = |fixture: &Fixture| crate::runtime::overlay::open_entries(fixture.ctx()).len();
+    let before = layers(fixture);
+    row_click::click(fixture, row);
+    if lead(fixture, container).is_none() && layers(fixture) > before {
+        fixture.key(Key::Escape, Modifiers::NONE);
+        fixture.settle();
+    }
+}
+
+/// Whether the last key moved the cursor of a stop that has one (`ItemKeys::Cursor`) in place of the lead: the lead
+/// still stands at `stood`, and the story's data, which holds the cursor, changed since `before`.
+fn cursor_moved(fixture: &Fixture, container: &Target, stood: Option<usize>, before: &StorySnapshot) -> bool {
+    crate::runtime::focus::focused_rec(fixture.ctx()).is_some_and(|rec| rec.stop.role.cursor_arrows)
+        && lead(fixture, container) == stood
+        && !fixture.data().changed_since(before).is_empty()
+}
+
 /// Whether the focus is on a cell: the collection navigates a grid, where Home and End move along the row and the
 /// first and last row are Ctrl+Home and Ctrl+End (17.4).
 fn focus_on_cell(fixture: &Fixture) -> bool {
@@ -83,9 +103,10 @@ fn end_meaning(fixture: &Fixture) -> EndKey {
     crate::runtime::focus::focused_rec(fixture.ctx()).map_or(EndKey::LastItem, |rec| rec.stop.keys.end)
 }
 
-/// Whether the focused stop leaves the arrows to the component around the collection (`ItemKeys::Owner`).
+/// Whether the focused stop's arrows move no lead: it leaves them to the component around the collection
+/// (`ItemKeys::Owner`) or to a cursor of its own (`ItemKeys::Cursor`).
 fn owner_arrows(fixture: &Fixture) -> bool {
-    crate::runtime::focus::focused_rec(fixture.ctx()).is_some_and(|rec| rec.stop.role.owner_arrows)
+    crate::runtime::focus::focused_rec(fixture.ctx()).is_some_and(|rec| rec.stop.role.owner_arrows || rec.stop.role.cursor_arrows)
 }
 
 /// The row Ctrl+Home goes to, as the focused stop declares it.
@@ -94,7 +115,8 @@ fn home_row(fixture: &Fixture) -> usize {
 }
 
 /// A click on the first row puts the lead there; the keys then move it: Down and Up by one row, End to the last,
-/// Home to the first, Page Down forward. A grid takes Ctrl+End and Ctrl+Home for the last and first row.
+/// Home to the first, Page Down forward. A grid takes Ctrl+End and Ctrl+Home for the last and first row. A collection
+/// with a cursor of its own may take End, Home and Page Down for the cursor, which then moves while the lead stands.
 pub(super) fn keys_move_the_lead(subject: &Subject) -> Result<(), String> {
     if !is_items(subject) {
         return Ok(());
@@ -102,7 +124,7 @@ pub(super) fn keys_move_the_lead(subject: &Subject) -> Result<(), String> {
     for story in &subject.stories {
         let Some((mut fixture, container, shown)) = with_rows(story, 3) else { continue };
         let Some((_, size)) = position_in_set(&fixture, shown[0].node) else { continue };
-        row_click::click(&mut fixture, &shown[0]);
+        click_for_lead(&mut fixture, &container, &shown[0]);
         let name = story.name;
         let ends = if focus_on_cell(&fixture) { Modifiers::COMMAND } else { Modifiers::NONE };
         let expect = |fixture: &mut Fixture, key: Key, mods: Modifiers, at: usize, what: &str| -> Result<(), String> {
@@ -117,7 +139,7 @@ pub(super) fn keys_move_the_lead(subject: &Subject) -> Result<(), String> {
         // Where the second item sits beside the first, the items wrap in rows and Down moves a whole row.
         let wrapped = shown.iter().skip(1).any(|other| (other.rect.min.y - shown[0].rect.min.y).abs() < shown[0].rect.height() / 2.0);
         if owner_arrows(&fixture) {
-            // The arrows reach the owner's commands: they are no moves of the lead.
+            // The arrows reach the owner's commands or the collection's cursor: they are no moves of the lead.
             fixture.key(Key::ArrowDown, Modifiers::NONE);
             fixture.settle();
             expect(&mut fixture, Key::ArrowUp, Modifiers::NONE, first, "Down and Up (the owner's arrows)")?;
@@ -132,8 +154,13 @@ pub(super) fn keys_move_the_lead(subject: &Subject) -> Result<(), String> {
         }
         match end_meaning(&fixture) {
             EndKey::LastItem => {
-                expect(&mut fixture, Key::End, ends, size - 1, "End")?;
-                expect(&mut fixture, Key::Home, ends, 0, "Home")?;
+                for (key, at, what) in [(Key::End, size - 1, "End"), (Key::Home, 0, "Home")] {
+                    let (stood, before) = (lead(&fixture, &container), fixture.data().snapshot());
+                    let moved = expect(&mut fixture, key, ends, at, what);
+                    if !cursor_moved(&fixture, &container, stood, &before) {
+                        moved?;
+                    }
+                }
             }
             EndKey::EndMode => {
                 // End alone arms the mode and leaves the lead; the next arrow jumps to the data edge, which can lie
@@ -164,9 +191,10 @@ pub(super) fn keys_move_the_lead(subject: &Subject) -> Result<(), String> {
                 expect(&mut fixture, Key::Home, Modifiers::COMMAND, home, "Ctrl+Home")?;
             }
         }
+        let (stood, before) = (lead(&fixture, &container), fixture.data().snapshot());
         fixture.key(Key::PageDown, Modifiers::NONE);
         fixture.settle();
-        if lead(&fixture, &container).is_none_or(|found| found == 0) {
+        if lead(&fixture, &container).is_none_or(|found| found == 0) && !cursor_moved(&fixture, &container, stood, &before) {
             return Err(format!("{name}: Page Down left the lead on the first row"));
         }
         // One story that ran the case stands for the type under the sampling gate.
@@ -226,7 +254,7 @@ pub(super) fn type_ahead_moves_the_lead(subject: &Subject) -> Result<(), String>
             continue;
         };
         let Some(letter) = names[target] else { continue };
-        row_click::click(&mut fixture, &shown[0]);
+        click_for_lead(&mut fixture, &container, &shown[0]);
         if !fixture.focused_role().is_some_and(|role| role.type_ahead) {
             continue;
         }

@@ -1,10 +1,11 @@
+use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use jxl_oxide::color::{ColourEncoding, ColourSpace, EnumColourEncoding, Primaries, RenderingIntent, TransferFunction, WhitePoint};
-use jxl_oxide::{AllocTracker, AuxBoxData, ExtraChannelType, InitializeResult, JxlImage};
+use jxl_oxide::{AllocTracker, ExtraChannelType, ImageStream, InitializeResult, JxlImage};
 
 use crate::brob;
-use crate::{DecodeLimits, Decoded, Error, Layout, Metadata, OutputColor, Result};
+use crate::{DecodeLimits, Decoded, Error, Layout, Metadata, OutputColor, PixelBoxes, Result, pixel_boxes};
 
 const INPUT_CHUNK: usize = 4096;
 const TRACKED_BYTES_PER_PIXEL: u64 = 4 * 4 * 8;
@@ -26,32 +27,48 @@ pub fn decode_with_color(bytes: &[u8], limits: DecodeLimits, output_color: Outpu
         .unwrap_or_else(|_| Err(Error::Malformed("decoder failed while reading this file".into())))
 }
 
+/// The file as the decoder is fed it: a small chunk at a time, so that frame data is not copied into
+/// an untracked buffer all at once.
+struct Input<'a> {
+    source: PixelBoxes<'a>,
+    chunk: [u8; INPUT_CHUNK],
+    /// How many bytes of `chunk` the decoder has not taken yet.
+    held: usize,
+}
+
+impl Input<'_> {
+    /// Gives `feed` the next bytes, after the ones it left before; it returns how many it took.
+    /// `false` at the end of the file.
+    fn feed(&mut self, feed: impl FnOnce(&[u8]) -> jxl_oxide::Result<usize>) -> Result<bool> {
+        let read = self.source.read(&mut self.chunk[self.held..]).map_err(decode_error)?;
+        self.held += read;
+        let taken = feed(&self.chunk[..self.held]).map_err(decode_error)?;
+        self.chunk.copy_within(taken..self.held, 0);
+        self.held -= taken;
+        Ok(read > 0)
+    }
+}
+
 fn decode_inner(bytes: &[u8], limits: DecodeLimits, output_color: OutputColor) -> Result<Decoded> {
     if bytes.len() > limits.max_input_bytes {
         return Err(Error::LimitExceeded(format!("{} input bytes exceed the {} byte input limit", bytes.len(), limits.max_input_bytes)));
     }
-    // jxl-oxide inflates `brob` (Brotli-compressed Exif/XMP) boxes outside its allocation tracker, so a
-    // few hundred bytes could expand to gigabytes. Inflate them here, bounded, and hand over plain boxes.
-    let sanitized = brob::sanitize(bytes, brob::BROB_CAP);
-    let bytes = sanitized.as_deref().unwrap_or(bytes);
+    // jxl-oxide stores auxiliary boxes and inflates `brob` (Brotli-compressed Exif/XMP) and `jbrd` (JPEG
+    // reconstruction) boxes outside its allocation tracker, so a few hundred bytes could expand to
+    // gigabytes. Pass only the signature and codestream boxes and read the metadata separately.
+    let mut input = Input { source: pixel_boxes(bytes), chunk: [0; INPUT_CHUNK], held: 0 };
     let budget = limits.max_tracked_bytes.unwrap_or_else(|| limits.max_pixels.saturating_mul(TRACKED_BYTES_PER_PIXEL).max(MIN_TRACKED_BYTES));
-    let tracker = AllocTracker::with_limit(usize::try_from(budget).unwrap_or(usize::MAX));
+    let budget = usize::try_from(budget).unwrap_or(usize::MAX);
+    let tracker = AllocTracker::with_limit(budget);
+    #[expect(clippy::disallowed_methods, reason = "the decoder has a tracker and is fed from pixel_boxes")]
     let mut uninit = JxlImage::builder().alloc_tracker(tracker).build_uninit();
-    let mut rest = bytes;
-    let mut window = INPUT_CHUNK;
     let mut image = loop {
-        let feed = rest.get(..window).unwrap_or(rest);
-        let consumed = uninit.feed_bytes(feed).map_err(decode_error)?;
-        rest = rest.get(consumed..).unwrap_or_default();
+        if !input.feed(|chunk| uninit.feed_bytes(chunk))? {
+            return Err(Error::Malformed("truncated JPEG XL header".into()));
+        }
         match uninit.try_init().map_err(decode_error)? {
             InitializeResult::Initialized(image) => break image,
             InitializeResult::NeedMoreData(next) => uninit = next,
-        }
-        if consumed == 0 {
-            if window >= rest.len() {
-                return Err(Error::Malformed("truncated JPEG XL header".into()));
-            }
-            window = window.saturating_mul(2);
         }
     };
 
@@ -64,15 +81,7 @@ fn decode_inner(bytes: &[u8], limits: DecodeLimits, output_color: OutputColor) -
         return Err(Error::PixelLimitExceeded { width, height, max_pixels: limits.max_pixels });
     }
 
-    // `JxlImageBuilder::read` feeds the full input. Continue in bounded chunks so trailing frame
-    // data and boxes are not copied into an untracked buffer all at once.
-    while !image.is_loading_done() && !rest.is_empty() {
-        let consumed = image.feed_bytes(rest.get(..INPUT_CHUNK).unwrap_or(rest)).map_err(decode_error)?;
-        if consumed == 0 {
-            break;
-        }
-        rest = rest.get(consumed..).unwrap_or_default();
-    }
+    while !image.is_loading_done() && input.feed(|chunk| image.feed_bytes(chunk))? {}
     image.finalize().map_err(decode_error)?;
 
     let (bit_depth, float_samples, grayscale, source_orientation, xyb_encoded, extra_channels, colour_encoding) = {
@@ -92,8 +101,8 @@ fn decode_inner(bytes: &[u8], limits: DecodeLimits, output_color: OutputColor) -
     if has_black_channel(&extra_channels) || image.pixel_format().has_black() {
         return Err(Error::Unsupported("CMYK JPEG XL rendering requires an external color-management transform".into()));
     }
-    let alpha_channel = first_alpha(&extra_channels);
-    let alpha_associated = alpha_channel.is_some_and(|(_, associated)| associated);
+    let alpha = first_alpha(&extra_channels);
+    let alpha_associated = alpha == Some(true);
     let via_srgb = output_color == OutputColor::LinearRec2020 && source_icc.is_none() && !grayscale && xyb_encoded;
     // Associated samples must be divided while still in their coded nonlinear space. Leave these
     // frames in their own encoding so the caller can apply its color transform after unpremultiplying.
@@ -119,7 +128,7 @@ fn decode_inner(bytes: &[u8], limits: DecodeLimits, output_color: OutputColor) -
     if pixel_format.has_black() {
         return Err(Error::Unsupported("CMYK JPEG XL rendering requires an external color-management transform".into()));
     }
-    let has_alpha = alpha_channel.is_some();
+    let has_alpha = alpha.is_some();
     let layout = match (grayscale, has_alpha) {
         (true, false) => Layout::Gray,
         (true, true) => Layout::GrayAlpha,
@@ -127,21 +136,11 @@ fn decode_inner(bytes: &[u8], limits: DecodeLimits, output_color: OutputColor) -
         (false, true) => Layout::Rgba,
     };
     let keep = colors + usize::from(has_alpha);
+    // Spot colors are left out of the returned samples, as every extra channel but the first alpha is.
+    image.set_render_spot_color(false);
     let frame = image.render_frame(0).map_err(decode_error)?;
-    let buffer = frame.image_all_channels();
-    let channels = buffer.channels();
-    if channels < colors || (has_alpha && channels < keep) {
-        return Err(Error::Malformed("decoded frame has too few channels".into()));
-    }
-    let color_channels = channels
-        .checked_sub(extra_channels.len())
-        .filter(|&count| count >= colors)
-        .ok_or_else(|| Error::Malformed("decoded frame has too few color channels".into()))?;
-    let alpha_index = alpha_channel.map(|(index, _)| color_channels + index);
-    let (rendered_width, rendered_height) = (
-        u32::try_from(buffer.width()).map_err(|_| Error::LimitExceeded("rendered width exceeds 32-bit dimensions".into()))?,
-        u32::try_from(buffer.height()).map_err(|_| Error::LimitExceeded("rendered height exceeds 32-bit dimensions".into()))?,
-    );
+    let stream = frame.stream();
+    let (rendered_width, rendered_height) = (stream.width(), stream.height());
     let frame_pixels = u128::from(rendered_width) * u128::from(rendered_height);
     if frame_pixels != u128::from(pixels) {
         return Err(Error::Malformed("decoded frame dimensions do not match the image header".into()));
@@ -150,42 +149,10 @@ fn decode_inner(bytes: &[u8], limits: DecodeLimits, output_color: OutputColor) -
         .map_err(|_| Error::LimitExceeded("sample count exceeds addressable memory".into()))?;
     let mut out = Vec::new();
     out.try_reserve_exact(sample_count).map_err(|e| Error::LimitExceeded(format!("cannot reserve decoded pixels: {e}")))?;
-    for pixel in buffer.buf().chunks_exact(channels) {
-        let start = out.len();
-        out.extend_from_slice(&pixel[..colors]);
-        if let Some(index) = alpha_index {
-            let alpha_value = pixel.get(index).copied().ok_or_else(|| Error::Malformed("decoded frame is missing its alpha channel".into()))?;
-            if preserve_source_encoding && alpha_associated {
-                let divisor = alpha_value.clamp(0.0, 1.0);
-                if divisor > 0.0 {
-                    for channel in &mut out[start..] {
-                        *channel /= divisor;
-                    }
-                }
-            }
-            out.push(alpha_value);
-        }
-        if via_srgb {
-            let [r, g, b] = [out[start], out[start + 1], out[start + 2]];
-            out[start] = 0.627_403_9 * r + 0.329_283_04 * g + 0.043_313_067 * b;
-            out[start + 1] = 0.069_097_29 * r + 0.919_540_4 * g + 0.011_362_316 * b;
-            out[start + 2] = 0.016_391_44 * r + 0.088_013_31 * g + 0.895_595_25 * b;
-        }
-    }
+    read_pixels(stream, layout, preserve_source_encoding && alpha_associated, via_srgb, &mut out)?;
 
-    let metadata = Metadata {
-        icc: source_icc,
-        exif: match image.aux_boxes().first_exif() {
-            Ok(AuxBoxData::Data(exif)) => {
-                usize::try_from(exif.tiff_header_offset()).ok().and_then(|offset| exif.payload().get(offset..)).map(ToOwned::to_owned)
-            }
-            _ => None,
-        },
-        xmp: match image.aux_boxes().first_xml() {
-            AuxBoxData::Data(xmp) => Some(xmp.to_vec()),
-            _ => None,
-        },
-    };
+    let (exif, xmp) = brob::metadata(bytes, brob::BROB_CAP, budget).into_payloads();
+    let metadata = Metadata { icc: source_icc, exif, xmp };
     let pixels_linear_rec2020 = output_color == OutputColor::LinearRec2020 && !has_source_icc && !preserve_source_encoding;
     Ok(Decoded {
         width: rendered_width,
@@ -204,9 +171,50 @@ fn decode_inner(bytes: &[u8], limits: DecodeLimits, output_color: OutputColor) -
     })
 }
 
-fn first_alpha(channels: &[ExtraChannelType]) -> Option<(usize, bool)> {
-    channels.iter().enumerate().find_map(|(index, channel)| match channel {
-        ExtraChannelType::Alpha { alpha_associated } => Some((index, *alpha_associated)),
+/// Appends the samples of `layout` to `out`: the color channels and the first alpha channel.
+/// `unpremultiply` divides the colors by alpha, and `srgb_to_rec2020` converts them from linear sRGB.
+///
+/// The frame is read a row at a time. An interleaved copy of the whole frame is not counted by the
+/// allocation tracker, and one of every channel can hold hundreds of extra channels.
+fn read_pixels(mut stream: ImageStream<'_>, layout: Layout, unpremultiply: bool, srgb_to_rec2020: bool, out: &mut Vec<f32>) -> Result<()> {
+    let has_alpha = layout.has_alpha();
+    let colors = layout.channels() - usize::from(has_alpha);
+    let channels = stream.channels() as usize;
+    let alpha_index = channels
+        .checked_sub(usize::from(has_alpha))
+        .filter(|&count| count >= colors)
+        .ok_or_else(|| Error::Malformed("decoded frame has too few channels".into()))?;
+    let mut row = vec![0_f32; stream.width() as usize * channels];
+    for _ in 0..stream.height() {
+        if stream.write_to_buffer(&mut row) != row.len() {
+            return Err(Error::Malformed("decoded frame has too few samples".into()));
+        }
+        for pixel in row.chunks_exact(channels) {
+            let start = out.len();
+            out.extend_from_slice(&pixel[..colors]);
+            if has_alpha {
+                let alpha_value = pixel[alpha_index];
+                let divisor = alpha_value.clamp(0.0, 1.0);
+                if unpremultiply && divisor > 0.0 {
+                    out[start..].iter_mut().for_each(|channel| *channel /= divisor);
+                }
+                out.push(alpha_value);
+            }
+            if srgb_to_rec2020 {
+                let [r, g, b] = [out[start], out[start + 1], out[start + 2]];
+                out[start] = 0.627_403_9 * r + 0.329_283_04 * g + 0.043_313_067 * b;
+                out[start + 1] = 0.069_097_29 * r + 0.919_540_4 * g + 0.011_362_316 * b;
+                out[start + 2] = 0.016_391_44 * r + 0.088_013_31 * g + 0.895_595_25 * b;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether the first alpha channel is associated, or `None` without an alpha channel.
+fn first_alpha(channels: &[ExtraChannelType]) -> Option<bool> {
+    channels.iter().find_map(|channel| match channel {
+        ExtraChannelType::Alpha { alpha_associated } => Some(*alpha_associated),
         _ => None,
     })
 }
@@ -224,7 +232,17 @@ fn enum_encoding_has_supported_curve(encoding: &EnumColourEncoding) -> bool {
         }
 }
 
-fn decode_error(error: impl std::fmt::Display) -> Error {
+/// A buffer that does not fit in the decoder's budget is a limit the caller set, at any depth of the
+/// decoder's error; every other error is a fault of the file.
+fn decode_error(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Error {
+    let error = error.into();
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&*error);
+    while let Some(inner) = cause {
+        if inner.is::<jxl_grid::OutOfMemory>() {
+            return Error::LimitExceeded(format!("the decoder's memory limit: {error}"));
+        }
+        cause = inner.source();
+    }
     Error::Malformed(error.to_string())
 }
 
@@ -238,9 +256,9 @@ mod tests {
 
     #[test]
     fn alpha_is_selected_by_type_and_order() {
-        assert_eq!(first_alpha(&[SPOT, STRAIGHT]), Some((1, false)));
-        assert_eq!(first_alpha(&[STRAIGHT, SPOT]), Some((0, false)));
-        assert_eq!(first_alpha(&[ExtraChannelType::Depth, ASSOCIATED, STRAIGHT]), Some((1, true)));
+        assert_eq!(first_alpha(&[SPOT, STRAIGHT]), Some(false));
+        assert_eq!(first_alpha(&[STRAIGHT, ASSOCIATED]), Some(false));
+        assert_eq!(first_alpha(&[ExtraChannelType::Depth, ASSOCIATED, STRAIGHT]), Some(true));
         assert_eq!(first_alpha(&[ExtraChannelType::Black, SPOT, ExtraChannelType::Depth]), None);
     }
 
