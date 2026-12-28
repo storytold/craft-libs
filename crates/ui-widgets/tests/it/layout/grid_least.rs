@@ -164,7 +164,7 @@ fn a_content_sized_grid_is_as_wide_as_its_last_columns_declared_width() {
                         let mut field = Rect::NOTHING;
                         let grid = Grid::new(columns).show(ui, |ui, _| {
                             Text::new("X").show(ui);
-                            // Narrower than its column, whose start edge it stands at.
+                            // It stands at its column's start edge.
                             field = NumberField::new("X", Bind::given(Some(10.0))).show(ui).response.rect;
                             Text::new(WORD).show(ui);
                         });
