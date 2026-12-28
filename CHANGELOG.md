@@ -4,6 +4,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-design-lint: `root/unchecked` reports commands that run as root without a reason
+
+- Outside test code, `test-lint` reports each place that starts a command as root: `run_as_root`, a call of `pkexec()`
+  and the names `pkexec`, `sudo`, `doas` and `run0`. A `// root/unchecked: allow(<reason>)` marker says why no file that
+  the command takes can change after its checksum was checked.
+
+### craft-control-protocol, craft-control, craft-win32: closing a connection on Windows ends its waiting reads and writes
+
+- On Windows, a connection that a server closed for a newer one, or because it stopped, kept its thread until its read
+  or write reached its time limit. While enough of them waited, new connections were refused. They now end at once, as
+  on macOS and Linux.
+- New `craft_control_protocol::connections::close_tcp` closes a TCP connection that other threads read or write.
+  `Connections::admit_tcp` and the control server use it. New `craft_win32::socket::cancel_io` cancels the reads and
+  writes that wait on a socket.
+
+### craft-design-lint: `http/logged-credential` reports credentials sent without a question about the log
+
+- `craft-design-lint test-lint` reports a header, form field or query parameter that holds a credential in a request of
+  `ureq`, when the function that adds it does not call `craft_http_log::records_bytes()`. A credential in a query needs
+  `records_addresses()` too. A call in a helper in the same file counts if the helper adds no credentials. Calls in
+  every caller of a private function in the same file also count.
+
 ### craft-cloud-ui: every signature request has its own random number
 
 - The idempotency key of a request that the e-sign dialog sends holds a number from the system or, on the web, from
@@ -98,6 +120,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
   container, where Windows keeps new files under `%APPDATA%` in the client's package.
 - `agents::launcher` itself is unchanged.
 
+### craft-aaf: OMF 2.0 files that other programs wrote open
+
+- `omf::read` and `omf::bento::Container::open` read version 2 Bento containers, big-endian and little-endian. They used
+  to read only the layout that this crate writes, so an OMF 2.0 file from another program ended in an error.
+- A reference is looked up in the list that its value names with a ReferenceListID entry. The new
+  `Container::resolver` does this for one property of an object. `Container::resolve` still looks only in the list that
+  an object has for all its values, where `Writer` puts it. `omf::read` leaves out a reference that is not in the list
+  its value names, or whose object is not in the file, and reports a warning. In a sequence, the rest from that component on is a gap.
+- `omf::read` reports a warning when it skips embedded audio that is over 16 MiB or outside the file.
+- `omf::read` takes embedded audio from `OMFI:WAVE:AudioData` and `OMFI:AIFC:AudioData`, the names that other programs
+  use, as well as from the names that this crate writes. A name in the file ends at its first NUL.
+- `omf::read` reads up to 4,000,000 effect slots and gain points of a document and reports a warning when there are more.
+  A small file that names one long effect from many places could take very much time and memory.
+- The gap that stands for the rest of a sequence is never longer than the time limit of other items. `omf::read` reports a
+  warning when it cuts the gap to that limit.
+- The error for an unsupported container version, such as a little-endian OMF 1.0 file, shows the label's version bytes.
+- Files that this crate wrote read as before, and what it writes is unchanged.
+
 ### craft-aaf: an OMF file's reference lists are each read once
 
 - `omf::bento::Container::open` reads the reference list of every object, and `resolve` looks keys up in it. `resolve`
@@ -138,6 +178,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   configured press policy.
 - A keyed mixed `Slider` has no `<key>.thumb` node. A script uses `<key>.track` until the `<key>.thumb` node appears.
 - `Slider` does not declare its `Slider::THUMB` part while the value is mixed. Read it with `Pointer::part_if_declared`.
+- The popup slider of a `NumberField` shows a bare track for a mixed value, a blank, a name, or a non-finite number.
+  The first arrow step, wheel step or fine drag counts from the middle of the range given to `popup_slider`,
+  clamped to the field's range.
+- With `popup_slider_escape_undoes_step`, Escape after the first step from a mixed value keeps that step. It wrote the
+  middle of the range before. Escape during a drag still puts the mixed value back. Escape after a step from a blank,
+  a name, or a non-finite number restores that value.
 
 ### craft-cutout: transparent pixels, and the traced shapes at another size
 
@@ -581,6 +627,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `authored_names::windows_language` gives the language tag of a numeric Windows ID in a naming table, and
   `authored_names::windows_language_id` gives the ID of a tag. Both use the list that `write_name_table` and
   `write_name_records` write with, so a name read by its ID goes back under the same ID.
+
+### craft-ui: a panel's dividers can be gray, in the accent, or glow
+
+- `contract::PanelRules` sets the look of the rules above section headers and of `Divider`s in the scope it is set for,
+  such as a panel's body: `Theme` (the default, `line.divider` as before), `Neutral` (a gray line that stands out from
+  the panel), `Accent` (a line toned with the accent) and `AccentGlow` (a line in the accent with a soft glow above and
+  below it). The colors come from the theme's panel, text and accent colors. A `Divider` that an app places with
+  `show_at` has the glowing line without the glow around it.
+- No look changes a panel's layout. Bars, menus and layers opened from the panel keep the theme's divider, and so does
+  every rule with high contrast.
+- `style::panel_rule_look`, `primitives::Rule::panel` and `Draw::panel_rule` give and paint the same look in a
+  component of an app.
 
 ### craft-dwg: a conversion reports an error when the worker's pipe threads can't start
 

@@ -41,6 +41,7 @@ const SYSTEM: Root<'static> = Root { queue: &INSTALLER, run: &run_as_root, flatp
 fn remove_as_root(root: &Root<'_>, command: Vec<OsString>, package: &str, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<(), String> {
     root.queue.batched(command, package.into(), &cancelled(stop), &mut turn(phase, JobPhase::Removing), &|command, targets| {
         let args: Vec<&OsStr> = command.iter().chain(targets).map(OsString::as_os_str).collect();
+        // root/unchecked: allow(a removal names a package and takes no file)
         shared_outcome((root.run)(&args), targets.len())
     })
 }
@@ -64,6 +65,7 @@ pub(super) fn install_as_root(
         crate::repo::recheck_move(&mut command, allowed);
         let args = root_step::with_checked_copies(&with_absolute_program(&SYSTEM_BIN_DIRS, &command)?, targets);
         let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
+        // root/unchecked: allow(the command takes the checked copies)
         shared_outcome((root.run)(&args), targets.len())
     })
 }
@@ -185,10 +187,20 @@ pub(super) fn system_bundle_args(pkexec: Option<&Path>, bundle: &Checked) -> Vec
     args
 }
 
-fn system_bundle_command(bundle: &Checked) -> Result<std::process::Command, String> {
-    let pkexec =
-        if process::in_sandbox() { None } else { Some(pkexec().ok_or("installing system-wide needs polkit (pkexec), which isn't installed")?) };
-    let args = system_bundle_args(pkexec.as_deref(), bundle);
+/// The `pkexec` that [`system_bundle_args`] and [`system_flatpak_args`] take: `None` in a sandbox,
+/// where the host's is used.
+type FindPkexec<'a> = dyn Fn() -> Result<Option<PathBuf>, String> + 'a;
+
+fn host_pkexec() -> Result<Option<PathBuf>, String> {
+    if process::in_sandbox() {
+        return Ok(None);
+    }
+    // root/unchecked: allow(both callers build the command with a checked copy of the bundle)
+    pkexec().map(Some).ok_or_else(|| "installing system-wide needs polkit (pkexec), which isn't installed".into())
+}
+
+fn system_bundle_command(find_pkexec: &FindPkexec<'_>, bundle: &Checked) -> Result<std::process::Command, String> {
+    let args = system_bundle_args(find_pkexec()?.as_deref(), bundle);
     let mut cmd = process::command(&args[0]);
     cmd.args(&args[1..]);
     Ok(cmd)
@@ -219,16 +231,18 @@ pub(crate) fn flatpak_bundle_error(output: &std::process::Output) -> Result<(), 
 /// Puts a self-update's `.flatpak` bundle in place. `system` replaces the system-wide copy
 /// through `pkexec`. Per-user stays a normal `flatpak install --user`, which needs no password.
 pub(crate) fn update_flatpak_bundle(download: &Checked, id: &str, system: bool, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<(), String> {
+    let system: Option<&FindPkexec<'_>> = if system { Some(&host_pkexec) } else { None };
     update_flatpak_bundle_via(&SYSTEM, download, id, system, stop, phase)
 }
 
 /// An app never uninstalls itself here: its download goes after this, so a failed install would
 /// leave nothing. "Already installed" means an earlier update landed and never restarted.
+/// `system` is `None` for a per-user install and otherwise finds the `pkexec` for a system-wide install.
 pub(crate) fn update_flatpak_bundle_via(
     root: &Root<'_>,
     download: &Checked,
     id: &str,
-    system: bool,
+    system: Option<&FindPkexec<'_>>,
     stop: &Stop,
     phase: &mut dyn FnMut(JobPhase),
 ) -> Result<(), String> {
@@ -242,20 +256,20 @@ pub(crate) fn update_flatpak_bundle_via(
 }
 
 /// Installs a downloaded `.flatpak` bundle. `bundle` is the app id it holds, for a per-user install
-/// that may uninstall that app first.
+/// that may uninstall that app first. `system` finds the `pkexec` for a system-wide install.
 fn install_flatpak_bundle_via(
     root: &Root<'_>,
     download: &Checked,
     bundle: Option<&str>,
-    system: bool,
+    system: Option<&FindPkexec<'_>>,
     stop: &Stop,
     phase: &mut dyn FnMut(JobPhase),
 ) -> Result<(), String> {
     let file = &download.file;
     let install_one = || {
         log::info!("executing flatpak install --reinstall --bundle for {}", file.display());
-        let mut cmd = if system {
-            system_bundle_command(download)?
+        let mut cmd = if let Some(find_pkexec) = system {
+            system_bundle_command(find_pkexec, download)?
         } else {
             // The C locale keeps the "already installed" error below readable.
             let mut cmd = (root.flatpak)();
@@ -616,13 +630,11 @@ pub fn update_system_flatpak(
             })
         })
         .unwrap_or_default();
-    let (pkexec, flatpak) = if process::in_sandbox() {
-        (None, "/usr/bin/flatpak".into())
+    let pkexec = host_pkexec()?;
+    let flatpak = if process::in_sandbox() {
+        "/usr/bin/flatpak".into()
     } else {
-        (
-            Some(pkexec().ok_or("installing system-wide needs polkit (pkexec), which isn't installed")?),
-            system_tool("flatpak").ok_or("this system has no flatpak to install a bundle with")?,
-        )
+        system_tool("flatpak").ok_or("this system has no flatpak to install a bundle with")?
     };
     let run = |allowed: bool| {
         // An empty version makes the script install the bundle without trying the remote.
@@ -664,6 +676,7 @@ pub(super) fn system_flatpak_args(pkexec: Option<&Path>, flatpak: &Path, app: [&
 fn root_prefix(pkexec: Option<&Path>) -> Vec<OsString> {
     match pkexec {
         Some(path) => vec![path.as_os_str().to_os_string()],
+        // root/unchecked: allow(both callers add a command that takes a checked copy of the bundle)
         None => ["flatpak-spawn", "--host", "pkexec"].map(OsString::from).into(),
     }
 }
@@ -770,11 +783,24 @@ pub fn install_package_via(
     stop: &Stop,
     phase: &mut dyn FnMut(JobPhase),
 ) -> Result<(), String> {
+    install_package_with(&SYSTEM_BIN_DIRS, root, (kind, hold), download, bundle, stop, phase)
+}
+
+/// [`install_package_via`] with the package tool from the folders `programs`.
+pub(super) fn install_package_with(
+    programs: &[&str],
+    root: &Root<'_>,
+    (kind, hold): (PackageKind, Hold),
+    download: &Checked,
+    bundle: Option<&str>,
+    stop: &Stop,
+    phase: &mut dyn FnMut(JobPhase),
+) -> Result<(), String> {
     if let Some(command) = install_command(kind) {
-        return install_as_root(root, &repo_install_command(kind, hold, command)?, download, &crate::repo::allowed, stop, phase);
+        return install_as_root(root, &repo_install_command(programs, kind, hold, command)?, download, &crate::repo::allowed, stop, phase);
     }
     match kind {
-        PackageKind::Flatpak => install_flatpak_bundle_via(root, download, bundle, false, stop, phase),
+        PackageKind::Flatpak => install_flatpak_bundle_via(root, download, bundle, None, stop, phase),
         other => Err(format!("{} isn't a system package", other.label())),
     }
 }
@@ -791,11 +817,11 @@ fn package_kind(source: InstallSource) -> Option<PackageKind> {
 
 /// `command` with its program as an absolute path, followed in the same root call by adding the
 /// ArtCraft repository for `kind` ([`crate::repo::wrap`]), so the system's own updates keep the
-/// app current from then on, with `hold` applied. A program not found in the system directories is
+/// app current from then on, with `hold` applied. A program not found in the folders `programs` is
 /// an error.
-pub fn repo_install_command(kind: PackageKind, hold: Hold, command: &[&str]) -> Result<Vec<OsString>, String> {
+fn repo_install_command(programs: &[&str], kind: PackageKind, hold: Hold, command: &[&str]) -> Result<Vec<OsString>, String> {
     let command: Vec<&OsStr> = command.iter().map(OsStr::new).collect();
-    Ok(crate::repo::wrap(kind, hold, with_absolute_program(&SYSTEM_BIN_DIRS, &command)?))
+    Ok(crate::repo::wrap(kind, hold, with_absolute_program(programs, &command)?))
 }
 
 /// `command` with its program as an absolute path, releasing the holds Craft made on the packages

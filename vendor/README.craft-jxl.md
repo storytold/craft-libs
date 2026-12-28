@@ -54,7 +54,7 @@ The patched `jxl-oxide` does not build with the published `jxl-color`.
 
 ## Tests
 
-`bash scripts/test-jxl-decoder.sh` runs the unit tests of the four crates against each other. No
-workflow runs that script or clippy on these copies. `crates/jxl/tests/profile_limit.rs`, which runs
-with the workspace's tests on targets that support encoding, tests the change in `jxl-oxide` through
-the patch entries.
+`bash scripts/test-jxl-decoder.sh` runs the unit tests of the four crates against each other. The
+"JPEG XL decoder unit tests" job in `.github/workflows/jxl.yml` runs that script. No workflow
+runs clippy on these copies. `crates/jxl/tests/profile_limit.rs`, which runs with the workspace's
+tests on targets that support encoding, tests the change in `jxl-oxide` through the patch entries.

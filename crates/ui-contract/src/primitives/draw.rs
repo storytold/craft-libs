@@ -761,6 +761,12 @@ impl<'a> Draw<'a> {
         self.painter.extend(super::rule::Rule::shapes(look, from, to, self.painter.pixels_per_point()));
     }
 
+    /// Paints the line between two parts of a panel in `look` from `from` to `to`, its glow at most `room` points high
+    /// on each side (`Rule::panel`). A component that paints one declares the reach as its `paint_outset`.
+    pub fn panel_rule(&self, look: &crate::style::PanelRuleLook, from: Pos2, to: Pos2, room: f32) {
+        self.painter.extend(super::rule::Rule::panel(look, from, to, room, self.painter.pixels_per_point()));
+    }
+
     /// Paints the line `look` from `from` to `to` as dots `gap` points apart (`Rule::dotted`): a dotted line.
     pub fn dotted_rule_with(&self, look: &crate::style::RuleLook, from: Pos2, to: Pos2, gap: f32) {
         self.painter.extend(super::rule::Rule::dotted(look, from, to, gap, self.painter.pixels_per_point()));
