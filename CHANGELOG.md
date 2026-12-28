@@ -13,6 +13,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A figure whose boundary is not outlined all round in one style is now several items: its fill, then its edges.
 - The lines of a disjoint polyline in a figure bound one region together. Each used to be a region of its own.
 
+### vendor/simplecss, vendor/usvg: an app sets how many rules and declarations a drawing's styles may have
+
+- The new `simplecss::StyleSheet::with_limit` makes a style sheet that keeps up to the given number of rules and
+  declarations. `StyleSheet::new` and `StyleSheet::parse` keep 4,000,000, as before.
+- The copy of usvg has a new option, `usvg::Options::max_style_parts`: the most rules and declarations the style sheets
+  of a drawing keep together. The default is 4,000,000, the number that was fixed before. The new
+  `usvg::Tree::styles_truncated` tells whether rules past that number are missing.
+- The copy of usvg takes simplecss from `vendor/simplecss`. An app that patches usvg and simplecss sets both entries to
+  the same `rev`.
+
 ### craft-pdf: an app sets the limits for the cross-reference data of a PDF
 
 - `cos::Document::open_with_limits` opens a file with the caller's `cos::OpenLimits`: the rows and the sections of its
@@ -27,6 +37,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   instead of without the objects of that stream.
 - An encrypted file that is read from its object headers keeps the objects in its object streams. Before, they were
   looked for without the key, and read as null.
+
+### craft-font-manager: the Glyphs panel's font and style lists fill the panel
+
+- The two lists share the panel's width on one line where both have room. In a narrower panel each takes a line of its
+  own, as wide as the panel. They were at most as wide as a standard list before, with empty room beside them.
 
 ### craft-ui-patterns: Save for Web puts its settings below the previews in a small window
 
