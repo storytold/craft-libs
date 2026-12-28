@@ -431,20 +431,24 @@ fn the_arrow_keys_start_from_a_section_the_caller_shows() {
             let around = if scrolls { Stack::new().id(owner).fill().scroll(Scroll::vertical()) } else { Stack::new().fill() };
             let source: &dyn ItemSource<usize> = if scrolls { &Many } else { &Names };
             around.show(ui, |ui, _| {
-                let key = SectionList::new("Sections", source, at.get()).show(
-                    ui,
-                    |key| ListRow::new(Label::from(source.text(*key).expect("the section name").into_owned())),
-                    |ui| {
-                        Text::new("Body").show(ui);
-                    },
-                );
-                if let Some(key) = key {
-                    at.set(key);
-                }
+                // In a content-sized stack the list has no height to fill, so the body around it scrolls its rows.
+                let within = if scrolls { Stack::new() } else { Stack::new().fill() };
+                within.show(ui, |ui, _| {
+                    let key = SectionList::new("Sections", source, at.get()).show(
+                        ui,
+                        |key| ListRow::new(Label::from(source.text(*key).expect("the section name").into_owned())),
+                        |ui| {
+                            Text::new("Body").show(ui);
+                        },
+                    );
+                    if let Some(key) = key {
+                        at.set(key);
+                    }
+                });
             });
         });
         let room = Vec2::new(700.0, 300.0);
-        fixture.room(room).settle();
+        fixture.window(room).settle();
         let row = fixture.by_label(if scrolls { "Section 1" } else { "General" }).expect("the first row");
         fixture.click(&row).settle();
         let next = if scrolls { MANY - 2 } else { 2 };

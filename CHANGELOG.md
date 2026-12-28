@@ -12,6 +12,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A `Content` column of a `Grid` whose cells all fill it is as wide as the widest content of theirs. Before, it had no
   width and the next column covered it. A column with another cell keeps that cell's width.
   `craft_behavior::grid::GridCursor::fills_next` reports the content width of such a cell.
+- A control that fills its width, such as a `Select` with `Sizing::FillWidth`, counts at its least width when a `Grid`
+  asks what its cells need. Before, a select with a long text stacked the grid where the select could narrow.
 - When a scroll body changes its size, it scrolls the control with the keyboard focus back into view if the control was
   in view before. A control the user scrolled away from stays where it is.
 - `Field::trailing` under a label above the control is centered on the control. Before, it was centered on the label and
@@ -21,7 +23,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `List::lead_to` moves the keyboard lead to a row without scrolling. A `SectionList` in a scrolling body uses it, so the
   arrow keys start from the section the app shows.
 - The print dialog with sections and the preferences window show their list as a select above the page where the list
-  would leave the page less than a dock column.
+  would leave the page less than a dock column. A dialog as wide as its content is at least as wide as the list and a dock
+  column beside each other, where the window has that room.
 - The `Content`, `Even` and `Fill` columns of a table count at the width of their cells when a grid or a row asks what
   the table needs.
 - The radio buttons of New Guide, Color Range, Selective Color, Color Balance, the layer styles and Page Setup wrap

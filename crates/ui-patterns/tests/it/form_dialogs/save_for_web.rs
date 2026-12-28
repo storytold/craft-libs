@@ -224,7 +224,7 @@ fn the_color_table_wraps_a_full_palette_in_a_narrow_window() {
     assert!(!same_row(cell(&fixture, 0), cell(&fixture, 16)), "and no more");
 
     let width = (cell(&fixture, 15).right() - cell(&fixture, 0).left()) * 0.8;
-    fixture.room(Vec2::new(width, 1000.0)).settle();
+    fixture.window(Vec2::new(width, 1000.0)).settle();
     for at in 0..16 {
         let rect = cell(&fixture, at);
         assert!(rect.left() >= 0.0 && rect.right() <= width, "color {at} is inside the window: {rect:?}");

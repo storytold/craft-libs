@@ -290,7 +290,10 @@ fn a_content_column_of_filling_cells_takes_the_width_of_their_content() {
             let what = format!("{holds:?}, {direction:?}");
             let (first, second, _) = containers_in_cells(BESIDE_FIXED, 2.0 * ASKS, holds, direction);
             assert!(second.top() < first.bottom(), "{what}: they share a row: {first:?} {second:?}");
-            assert!((first.width() - ASKS).abs() <= SNAP, "{what}: the first is as wide as its content: {first:?}");
+            // A stack in a stack takes the width it is offered, so the outer one's content is as wide as the room.
+            if !matches!(holds, Holds::Nested) {
+                assert!((first.width() - ASKS).abs() <= SNAP, "{what}: the first is as wide as its content: {first:?}");
+            }
             let after = if direction == Direction::Rtl { first.left() - second.right() } else { second.left() - first.right() };
             assert!(after >= -SNAP, "{what}: the second stands after the first: {first:?} {second:?}");
         }

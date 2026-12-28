@@ -14,7 +14,6 @@
 //! or a later pass of the frame it ran in. It is settled when its props key is the one of that run and nothing else the
 //! framework tracks has changed for it since (`settled`). Its entry outlives a few frames of absence.
 
-use crate::layout::AskedWidth;
 use crate::runtime::egui::areas::Layer;
 use crate::runtime::egui::{input as input_state, pass};
 use crate::runtime::env::{Env, Flow};
@@ -406,6 +405,35 @@ struct Entry {
 pub(crate) struct CenteredChildren {
     pub(crate) x: egui::Rangef,
     pub(crate) height: f32,
+}
+
+/// What children cut to their room asked for past it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct AskedWidth {
+    /// The widest child at the full width it asked for; 0 where none asked for more than its room.
+    pub(crate) whole: f32,
+    /// The most one child asked for past the width it took.
+    pub(crate) past: f32,
+    /// What the children together asked for past the widths they took, for children beside each other.
+    pub(crate) past_in_row: f32,
+}
+
+impl AskedWidth {
+    /// The request of a child that asked for `whole`, `past` of it beyond the width its parent counts for it.
+    pub(crate) fn of(whole: f32, past: f32) -> Self {
+        Self { whole, past, past_in_row: past }
+    }
+
+    pub(crate) fn join(&mut self, other: Self) {
+        self.whole = self.whole.max(other.whole);
+        self.past = self.past.max(other.past);
+        self.past_in_row += other.past_in_row;
+    }
+
+    /// Whether it asks for a width: a finite one above zero.
+    pub(crate) fn asks(self) -> bool {
+        self.whole.is_finite() && self.past_in_row.is_finite() && self.whole > 0.0
+    }
 }
 
 /// What the direct children of a memoized view's content did in one run.

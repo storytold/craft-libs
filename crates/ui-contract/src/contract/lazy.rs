@@ -474,7 +474,7 @@ fn place_skipped(ui: &mut Ui, env: &Env, (id, memo): (egui::Id, bool), rect: Rec
     }
     let mut content_facts = lazy::content_facts(ui.ctx(), id, ui.is_sizing_pass());
     // The remembered minimum stands for the requested width, and for the content of a view that fills its column.
-    content_facts.asked_width = crate::layout::AskedWidth::default();
+    content_facts.asked_width = lazy::AskedWidth::default();
     content_facts.fills_cell = content_facts.fills_cell.map(|_| rect.width());
     let took = place_view(ui, env, rect, (own, content_facts));
     if let Some(Shrink::Count(row)) = env.shrink {
