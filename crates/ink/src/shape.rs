@@ -122,7 +122,7 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
         return Some(arrow);
     }
     // A line: the stroke barely leaves the chord between its ends and doesn't double back.
-    if gap > 0.85 * length && gap >= MIN_SIZE {
+    if gap > 0.85 * length && gap >= MIN_SIZE && progresses(&p, first, last) {
         let off = p.iter().map(|q| seg_distance(first, last, *q)).fold(0.0, f32::max);
         if off <= (0.06 * gap).max(1.5) {
             return Some(InkShape::Line { a: first, b: last });
@@ -424,9 +424,12 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
         }
     }
     let &[(l1, b1), (l2, b2)] = barbs.as_slice() else { return None };
-    // The near-tip path between the barbs returns to the tip without a large reversal. Straight
+    // The near-tip path between the barbs returns to the tip without a large detour. Straight
     // travel from a tip overshoot into the second barb is fine even across a long step, while a
-    // detour that turns back along the shaft by more than the return zone is not.
+    // detour that turns back along the shaft by more than the return zone is not. The swing is
+    // measured between turning points: the run that ends at the first turning point is the
+    // approach from the closing point, which may cross the tip, so it is not charged against the
+    // return zone.
     if let Some(&closing) = paths[0].last() {
         let dir = [(tip[0] - tail[0]) / shaft, (tip[1] - tail[1]) / shaft];
         let along = |q: [f32; 2]| (q[0] - tip[0]) * dir[0] + (q[1] - tip[1]) * dir[1];
@@ -449,7 +452,7 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
             } else {
                 let rewind = if run_direction > 0 { extreme - current } else { current - extreme };
                 if rewind > hysteresis {
-                    if (extreme - run_start).abs() > allow {
+                    if saw_reversal && (extreme - run_start).abs() > allow {
                         return None;
                     }
                     saw_reversal = true;
@@ -2148,6 +2151,27 @@ mod tests {
             [[0.0, 0.0], [20.0, 0.0], [12.482459, -2.736161], [21.9, 0.0], [21.805824, 0.02736161], [18.41551, 1.0123795], [12.482459, 2.736161]];
         assert!(matches!(recognise(&sparse), Some(InkShape::Arrow { .. })), "{:?}", recognise(&sparse));
         assert!(matches!(recognise(&sampled), Some(InkShape::Arrow { .. })), "{:?}", recognise(&sampled));
+    }
+
+    #[test]
+    fn an_overshoot_before_the_second_barb_is_an_arrow_at_any_sampling_density() {
+        // The return leg overshoots the tip and leaves for the second barb from there. The same
+        // stroke with a sample on that leg must still be recognised as an arrow.
+        let sparse = [[0.0, 0.0], [100.0, 0.0], [80.0, -20.0], [94.0, 0.0], [106.0, 0.0], [80.0, 20.0]];
+        let dense = [[0.0, 0.0], [100.0, 0.0], [80.0, -20.0], [94.0, 0.0], [106.0, 0.0], [102.0, 3.076923], [80.0, 20.0]];
+        assert!(matches!(recognise(&sparse), Some(InkShape::Arrow { .. })), "{:?}", recognise(&sparse));
+        assert!(matches!(recognise(&dense), Some(InkShape::Arrow { .. })), "{:?}", recognise(&dense));
+    }
+
+    #[test]
+    fn a_line_that_doubles_back_along_its_chord_is_not_a_line() {
+        // The pen travels 900 points, back 70 toward the start and on to the far end: the gap and
+        // length ratios admit it, the backward progress does not.
+        let reversing = [[0.0, 0.0], [900.0, 0.0], [830.0, 0.0], [1000.0, 0.0]];
+        assert!(!matches!(recognise(&reversing), Some(InkShape::Line { .. })), "{:?}", recognise(&reversing));
+        // A small correction on the way stays inside the allowance and is still a line.
+        let corrected = [[0.0, 0.0], [900.0, 0.0], [880.0, 0.0], [1000.0, 0.0]];
+        assert!(matches!(recognise(&corrected), Some(InkShape::Line { .. })), "{:?}", recognise(&corrected));
     }
 
     #[test]
