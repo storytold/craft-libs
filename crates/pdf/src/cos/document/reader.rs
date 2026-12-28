@@ -395,7 +395,9 @@ impl Document {
                         sect.clear();
                         odd.clear();
                         merged_rows = rows_before;
-                        (self.read_section(off as usize + self.header_offset, &mut sect, &mut odd, &mut merged_rows, row_limit, log)?, true)
+                        let retried = self.read_section(off as usize + self.header_offset, &mut sect, &mut odd, &mut merged_rows, row_limit, log);
+                        // Without a section there either, a limit met at the first place is the reason.
+                        (retried.map_err(|second| if is_past_limit(&e) { e } else { second })?, true)
                     }
                     Err(e) => {
                         // An unreadable older section loses every object only it locates (the page

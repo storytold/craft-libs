@@ -2879,6 +2879,15 @@ fn a_table_subsection_may_list_as_many_rows_as_the_caller_allows() {
         assert!(doc.repair_log().iter().any(|l| l.contains(refusal)), "{:?}", doc.repair_log());
         assert_eq!((doc.reconstructed(), doc.rebuilt_at_limit()), (true, at_limit), "{xref_rows}");
     }
+    // With bytes before the header, the section is looked for at a second place, where none is.
+    let mut late = b"%\n".to_vec();
+    late.extend_from_slice(&bytes);
+    let digits = at.to_string().len() + b"\n%%EOF\n".len();
+    let start = late.len() - digits;
+    late.splice(start..start + at.to_string().len(), (at + 2).to_string().into_bytes());
+    let doc = Document::open(Arc::new(late)).unwrap();
+    assert!(doc.repair_log().iter().any(|l| l.contains("retrying relative to the header")), "{:?}", doc.repair_log());
+    assert_eq!((doc.reconstructed(), doc.rebuilt_at_limit()), (true, true), "{:?}", doc.repair_log());
 }
 
 /// What the compact reader keeps of cross-reference streams grows with its rows, from the default
