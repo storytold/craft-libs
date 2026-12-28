@@ -140,6 +140,30 @@ fn a_write_after_the_folder_was_removed_makes_it_again() {
     assert_eq!(std::fs::read(dir.join(format!("{}.pcraft", store.key(1)))).unwrap(), b"work");
 }
 
+// The folder, the one above it that was missing and the copies are the user's alone, also when a write makes the folder
+// again.
+#[cfg(windows)]
+#[test]
+fn only_the_user_can_use_the_recovery_folder_and_its_copies() {
+    use crate::owner_only::{current_user_sid, foreign_access, sddl_of};
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("App").join("Recovery");
+    let store = RecoveryStore::open(&dir).unwrap();
+    let me = current_user_sid().unwrap();
+    for again in [false, true] {
+        if again {
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        store.write(1, &meta("a.psd", 1), b"work").unwrap();
+        for path in [scratch.0.join("App"), dir.clone(), dir.join(format!("{}.pcraft", store.key(1)))] {
+            let sddl = sddl_of(&path).unwrap();
+            // The owner of a file that an administrator creates can be the Administrators group.
+            let list = &sddl[sddl.find("D:").unwrap()..];
+            assert_eq!(foreign_access(&format!("O:{me}{list}"), &me), None, "{}: {sddl}", path.display());
+        }
+    }
+}
+
 // A copy written by a run that is gone is a leftover; one of a live instance (its lock held) is
 // not; discard removes copy and sidecar.
 #[test]

@@ -125,6 +125,28 @@ fn an_executable_file(path: &Path) -> io::Result<File> {
     }
 }
 
+fn a_file_for_every_volume(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    return craft_owner_only::open_new_private_file_where_kept(path, 0);
+    #[cfg(unix)]
+    OpenOptions::new().mode(0o600).open(path)
+}
+
+fn a_folder_for_every_volume(dir: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    return owner_only::create_private_dir_where_kept(dir);
+    #[cfg(unix)]
+    DirBuilder::new().mode(0o700).create(dir)
+}
+
+fn folders_by_the_name_of_the_crate(dir: &Path) -> io::Result<()> {
+    use craft_owner_only::{self as private_files, create_private_dir_all_where_kept};
+    #[cfg(windows)]
+    return create_private_dir_all_where_kept(dir);
+    #[cfg(unix)]
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)
+}
+
 fn a_mode_of_something_else(tool: &mut Tool) {
     tool.mode(Mode::Private);
 }

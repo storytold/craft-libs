@@ -52,6 +52,8 @@ rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"]
 # The files of the fonts GDI has loaded, which DirectWrite's collection doesn't always hold (system.rs), and the notices
 # that the session's fonts changed (watch.rs).
 craft-font-os-windows = { workspace = true, optional = true }
+# The folder of the saved font list, for the user only (saved.rs).
+craft-owner-only = { workspace = true }
 windows-registry = "0.6"
 # The real path of an open font file (`GetFinalPathNameByHandleW`, confined.rs).
 winx = "0.36.4"

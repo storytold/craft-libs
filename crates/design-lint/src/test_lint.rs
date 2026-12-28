@@ -96,8 +96,8 @@
 //!   and `crate` within the file;
 //! - `file/private-mode`: `.mode(0o600)`, `.mode(0o700)` or another mode for the owner alone, outside test code, for a
 //!   file or folder that gets the access list of its folder on Windows, since its function gives it none there. The
-//!   functions `create_private_*`, `open_new_private_file` and `restrict_to_owner` of `craft_platform::owner_only` give
-//!   one. A `DirBuilder` needs one for a folder and `OpenOptions` one for a file; for a builder that the function does not
+//!   functions `create_private_*`, `open_new_private_file*` and `restrict_to_owner` of `craft_platform::owner_only`, which
+//!   is the crate `craft_owner_only`, give one. A `DirBuilder` needs one for a folder and `OpenOptions` one for a file; for a builder that the function does not
 //!   name, the owner's execute bit makes it a folder. They count in the code of the function that Windows compiles, and in
 //!   the functions of the file that this code calls. One counts for every file, or every folder, of its function, and a
 //!   `cfg` that also depends on a feature counts as one that holds. The function of the same name for Windows is read for

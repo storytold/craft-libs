@@ -1,0 +1,15 @@
+[package]
+name = "craft-owner-only"
+description = "Files and folders on Windows that only their user can use, as modes 0600 and 0700 make them on Unix"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# The Windows security functions behind a safe API.
+craft-win32 = { workspace = true }

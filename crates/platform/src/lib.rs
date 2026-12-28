@@ -45,7 +45,7 @@ pub mod open;
 #[cfg(test)]
 mod open_tests;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod owner_only;
+pub use craft_owner_only as owner_only;
 pub mod pacer;
 #[cfg(test)]
 mod pacer_tests;

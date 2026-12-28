@@ -296,6 +296,23 @@ fn every_new_folder_is_flushed_into_the_one_above_it() {
     assert!(flushed.starts_with(&[top.clone(), top.join("records")]), "{flushed:?}");
 }
 
+#[cfg(windows)]
+#[test]
+fn only_the_person_can_use_the_records_and_their_folders() {
+    use craft_owner_only::{current_user_sid, foreign_access, sddl_of};
+    let desk = Desk::new(|_| {});
+    desk.ready();
+    let (top, me) = (desk.folder.path().join("records"), current_user_sid().unwrap());
+    let record = desk.files("json").remove(0);
+    let folders = record.ancestors().skip(1).take_while(|dir| dir.starts_with(&top));
+    let private: Vec<&Path> = std::iter::once(record.as_path()).chain(folders).collect();
+    assert!(private.len() > 1 && private.contains(&top.as_path()), "{private:?}");
+    for path in private {
+        let sddl = sddl_of(path).unwrap();
+        assert_eq!(foreign_access(&sddl, &me), None, "{}: {sddl}", path.display());
+    }
+}
+
 #[test]
 fn a_disk_with_no_way_to_flush_a_folder_can_keep_records() {
     let desk = Desk::new(|_| {});

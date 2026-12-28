@@ -535,6 +535,35 @@ fn only_the_user_can_read_the_list() {
     assert_eq!(std::fs::read(&shared).unwrap(), b"theirs");
 }
 
+/// The folder and the list are the user's alone, and a list that has its folder's access list gets its own when it is
+/// written again.
+#[cfg(windows)]
+#[test]
+fn only_the_user_can_read_the_list_on_windows() {
+    use craft_owner_only::{current_user_sid, foreign_access, sddl_of};
+    let root = temp("list-private");
+    let _remove = RemoveOnDrop(root.clone());
+    let me = current_user_sid().unwrap();
+    let dir = root.join("app").join("fonts");
+    saved::write(&dir, b"first").unwrap();
+    for path in [root.join("app"), dir.clone(), dir.join(saved::LIST_FILE)] {
+        let sddl = sddl_of(&path).unwrap();
+        assert_eq!(foreign_access(&sddl, &me), None, "{}: {sddl}", path.display());
+    }
+
+    let earlier = root.join("earlier");
+    std::fs::create_dir(&earlier).unwrap();
+    let list = earlier.join(saved::LIST_FILE);
+    // Everyone may read what is created here.
+    let icacls = std::process::Command::new("icacls").arg(&earlier).args(["/grant", "*S-1-1-0:(OI)(CI)R"]).output().unwrap();
+    assert!(icacls.status.success(), "{}", String::from_utf8_lossy(&icacls.stderr));
+    std::fs::write(&list, b"first").unwrap();
+    assert!(foreign_access(&sddl_of(&list).unwrap(), &me).is_some());
+    saved::write(&earlier, b"second").unwrap();
+    assert_eq!(foreign_access(&sddl_of(&list).unwrap(), &me), None);
+    assert_eq!(std::fs::read(&list).unwrap(), b"second");
+}
+
 /// Another user of the folder can change what is in the list's place once the write has looked at it.
 #[cfg(unix)]
 #[test]

@@ -1,5 +1,5 @@
 //! Files and folders created with a security descriptor of their own, and the owner and access list of an open one,
-//! read and replaced in this process. `craft_platform::owner_only` decides what a descriptor must say; this module
+//! read and replaced in this process. `craft_owner_only` decides what a descriptor must say; this module
 //! only passes it to Windows and gives back what Windows holds, as the bytes of a self-relative descriptor. The user
 //! and integrity level this process runs as are read from its access token.
 
@@ -23,9 +23,12 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FileDispositionInfo, FileDispositionInfoEx, MoveFileExW, READ_CONTROL, ReOpenFile, SetFileInformationByHandle,
+    FileDispositionInfo, FileDispositionInfoEx, GetVolumeInformationByHandleW, MoveFileExW, READ_CONTROL, ReOpenFile, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+/// `FILE_PERSISTENT_ACLS`: the flag of a volume that keeps and enforces access lists.
+const FILE_PERSISTENT_ACLS: u32 = 0x8;
 
 /// Memory Windows allocated with `LocalAlloc` for the caller to free. Dropping it frees it, once.
 struct Local(*mut std::ffi::c_void);
@@ -222,23 +225,42 @@ unsafe fn sid_text(sid: PSID) -> io::Result<String> {
 /// reading its descriptor. No other handle can be opened on it meanwhile. An existing `path` is an error of kind
 /// [`io::ErrorKind::AlreadyExists`].
 pub fn create_file(path: &Path, descriptor: &SecurityDescriptor) -> io::Result<File> {
-    create_file_sharing(path, descriptor, FILE_SHARE_NONE)
+    create_file_sharing(path, descriptor, FILE_SHARE_NONE, 0)
 }
 
 /// [`create_file`], but the file can be opened, renamed and deleted through other handles meanwhile, as one that
 /// [`File::create_new`] opens can.
 pub fn create_shared_file(path: &Path, descriptor: &SecurityDescriptor) -> io::Result<File> {
-    create_file_sharing(path, descriptor, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+    create_shared_file_with_attributes(path, descriptor, 0)
 }
 
-/// [`create_file`] with what `share` lets other handles do.
-fn create_file_sharing(path: &Path, descriptor: &SecurityDescriptor, share: FILE_SHARE_MODE) -> io::Result<File> {
+/// [`create_shared_file`] with the file attributes `attributes`, such as hidden (`0x2`), from the start; 0 gives it none.
+pub fn create_shared_file_with_attributes(path: &Path, descriptor: &SecurityDescriptor, attributes: u32) -> io::Result<File> {
+    create_file_sharing(path, descriptor, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, attributes)
+}
+
+/// Whether the volume that holds the open file or folder `handle` keeps an access list for each file, as NTFS does and
+/// FAT32 and exFAT don't. Windows ignores the descriptor a file is created with on a volume that keeps none.
+pub fn volume_keeps_access_lists(handle: BorrowedHandle<'_>) -> io::Result<bool> {
+    let mut flags = 0;
+    // SAFETY: `handle` is open for the whole call and `flags` is a valid place for one number. The names of the volume
+    // and its file system, the serial number and the longest name are optional and not asked for.
+    let told = unsafe { GetVolumeInformationByHandleW(handle.as_raw_handle(), null_mut(), 0, null_mut(), null_mut(), &mut flags, null_mut(), 0) };
+    if told == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(flags & FILE_PERSISTENT_ACLS != 0)
+}
+
+/// [`create_file`] with what `share` lets other handles do and the file attributes `with`.
+fn create_file_sharing(path: &Path, descriptor: &SecurityDescriptor, share: FILE_SHARE_MODE, with: u32) -> io::Result<File> {
     let path = wide_path(path)?;
     let attributes = descriptor.attributes();
+    // `FILE_ATTRIBUTE_NORMAL` stands for no other attribute.
+    let with = if with == 0 { FILE_ATTRIBUTE_NORMAL } else { with };
     // SAFETY: `path` ends in a null, and it, `attributes` and the descriptor it points to live through the call. The
     // template handle is optional.
-    let handle =
-        unsafe { CreateFileW(path.as_ptr(), GENERIC_WRITE | READ_CONTROL, share, &attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, null_mut()) };
+    let handle = unsafe { CreateFileW(path.as_ptr(), GENERIC_WRITE | READ_CONTROL, share, &attributes, CREATE_NEW, with, null_mut()) };
     if handle == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }

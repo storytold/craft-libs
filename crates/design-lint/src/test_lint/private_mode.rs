@@ -15,12 +15,15 @@ use crate::report::Finding;
 use crate::rules::is_test_support_attr;
 use crate::time_bounds::{bound_name, expr_attrs, item_attrs, stmt_attrs};
 
-/// The module of `craft_platform` that gives a file or a folder an access list of its user.
-const MODULE: &str = "owner_only";
+/// The module of `craft_platform` that gives a file or a folder an access list of its user, and the crate that it is.
+const MODULES: [&str; 2] = ["owner_only", "craft_owner_only"];
 
-/// The functions of [`MODULE`] that give one, with what they give it to.
-const GUARDS: [(&str, Guards); 6] = [
+/// The functions of [`MODULES`] that give one, with what they give it to.
+const GUARDS: [(&str, Guards); 9] = [
     ("create_private_dir", Guards { folder: true, file: false }),
+    ("create_private_dir_where_kept", Guards { folder: true, file: false }),
+    ("create_private_dir_all_where_kept", Guards { folder: true, file: false }),
+    ("open_new_private_file_where_kept", Guards { folder: false, file: true }),
     ("create_private_file", Guards { folder: false, file: true }),
     ("create_private_file_unsynced", Guards { folder: false, file: true }),
     ("create_private_file_for_current_user", Guards { folder: false, file: true }),
@@ -204,9 +207,9 @@ fn follow_calls(functions: &mut [Function]) {
 /// The names that a file's imports and constants declare outside test code, wherever they are in the file.
 #[derive(Default)]
 struct Names {
-    /// The names that imports give [`MODULE`].
+    /// The names that imports give [`MODULES`].
     modules: HashSet<String>,
-    /// The names that imports give the functions of [`MODULE`], with the function; `*` for a glob import.
+    /// The names that imports give the functions of [`MODULES`], with the function; `*` for a glob import.
     functions: HashMap<String, String>,
     /// The values of the constants that can be a mode.
     modes: HashMap<String, BTreeSet<u32>>,
@@ -237,7 +240,7 @@ impl Names {
         let mut segments = path.segments.iter().rev().map(|segment| segment.ident.to_string());
         let name = segments.next()?;
         let name = match segments.next() {
-            Some(module) if module == MODULE || self.modules.contains(&module) => name,
+            Some(module) if MODULES.contains(&&*module) || self.modules.contains(&module) => name,
             Some(_) => return None,
             None => match self.functions.get(&name) {
                 Some(function) => function.clone(),
@@ -306,9 +309,9 @@ impl<'ast> Visit<'ast> for Names {
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
         for (parent, name, local) in imports(&item.tree, "") {
-            if name == MODULE {
+            if MODULES.contains(&&*name) {
                 self.modules.insert(local);
-            } else if parent == MODULE {
+            } else if MODULES.contains(&&*parent) {
                 self.functions.insert(local, name);
             }
         }

@@ -4,6 +4,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-atomic, craft-platform, craft-font-catalog, craft-artcraft-account: private files are private on Windows too
+
+- `NewFilePermissions::Private` creates a file with an access list of the user and SYSTEM only on Windows. A replacement
+  gets that list too, so settings, window placements and theme files that were readable through their folder's list are
+  private after the next save. Files written without `Private` have the list of their folder, as before.
+- The folders of the autosave recovery files, of the saved font list and of the ArtCraft generation records, and the
+  missing folders above them, get such a list when they are created. A folder that exists keeps its list.
+- On a volume that keeps no access lists (FAT32, exFAT) these files and folders are ordinary ones, as before. On any
+  other volume, a file or folder that does not get its list is removed and the call fails.
+- `craft_platform::owner_only` is now the crate `craft-owner-only`; its path in `craft-platform` is unchanged. New
+  `open_new_private_file_where_kept`, `create_private_dir_where_kept` and `create_private_dir_all_where_kept` also work
+  on a volume that keeps no access lists. Write a credential with the other functions, which fail there.
+- On Windows, `WriteOptions::copy_when_refused` does not copy `Private` content into a file that exists: when its folder
+  refuses the staging file or the rename, the save fails and the file stays as it was.
+- New `craft_win32::security::create_shared_file_with_attributes` and `volume_keeps_access_lists`.
+
 ### craft-jxl, craft-raw, craft-image-codecs: more JPEG XL buffers count toward the memory limit
 
 - `vendor/jxl-color`, `vendor/jxl-frame`, `vendor/jxl-render` and `vendor/jxl-oxide` are copies of the crates of

@@ -3,23 +3,11 @@
 # When a fix removes a site, lower the count, and delete the file's table when it is empty.
 # Do not raise a count: fix the new test, or exempt it with `// <rule>: allow(<reason>)`.
 
-["crates/artcraft-account/src/generate/disk.rs"]
-"file/private-mode" = 1
-
-["crates/atomic/src/lib.rs"]
-"file/private-mode" = 1
-
 ["crates/cloud-local/tests/it/save_path_regressions.rs"]
 "test/sleep" = 1
 
 ["crates/draw/tests/it/paint_bar.rs"]
 "test/thread-jobs" = 1
-
-["crates/font-catalog/src/saved.rs"]
-"file/private-mode" = 1
-
-["crates/platform/src/autosave/recovery.rs"]
-"file/private-mode" = 1
 
 ["crates/platform/src/clipboard/offer/tests.rs"]
 "test/sleep" = 1

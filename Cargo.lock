@@ -2208,6 +2208,7 @@ dependencies = [
  "craft-atomic",
  "craft-http-log",
  "craft-image-codecs",
+ "craft-owner-only",
  "craft-suite-account",
  "craft-testkit",
  "getrandom 0.3.4",
@@ -2263,6 +2264,7 @@ dependencies = [
 name = "craft-atomic"
 version = "0.1.0"
 dependencies = [
+ "craft-owner-only",
  "rustix 1.1.6",
  "sha2 0.10.9",
  "winapi-util",
@@ -3063,6 +3065,7 @@ dependencies = [
  "craft-font-os-fontconfig",
  "craft-font-os-windows",
  "craft-i18n",
+ "craft-owner-only",
  "encoding_rs",
  "fontique",
  "harfrust 0.13.3",
@@ -4224,6 +4227,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-owner-only"
+version = "0.1.0"
+dependencies = [
+ "craft-win32",
+]
+
+[[package]]
 name = "craft-pages"
 version = "0.1.0"
 dependencies = [
@@ -4436,6 +4446,7 @@ dependencies = [
  "craft-host",
  "craft-http-log",
  "craft-i18n",
+ "craft-owner-only",
  "craft-png",
  "craft-testkit",
  "craft-theme",

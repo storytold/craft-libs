@@ -720,6 +720,81 @@ fn a_replaced_files_creation_date_is_kept() {
 /// A hidden or system file stays hidden or system, and its stage already is while written; a
 /// plain file stays plain though the stage's name starts with a dot; a new file gets neither.
 /// Through a symbolic link the file it names is the replaced file and keeps its attributes.
+/// `Private` gives a new file and a replacement a list of the user and SYSTEM only, a hidden file included. A document
+/// saved without it keeps the readers its folder gives, also when the folder refuses the stage and the content is copied.
+#[cfg(windows)]
+#[test]
+fn private_files_are_for_the_user_only_and_shared_documents_stay_shared() {
+    use craft_owner_only::{current_user_sid, foreign_access, sddl_of};
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const HIDDEN: u32 = 0x2;
+    let d = TempDir::new("private_windows");
+    // The Users group may read what is created here.
+    let icacls = std::process::Command::new("icacls").arg(&d.0).args(["/grant", "*S-1-5-32-545:(OI)(CI)R"]).output().unwrap();
+    assert!(icacls.status.success(), "{}", String::from_utf8_lossy(&icacls.stderr));
+    let me = current_user_sid().unwrap();
+    let others = |path: &Path| foreign_access(&sddl_of(path).unwrap(), &me);
+    let users = |path: &Path| sddl_of(path).unwrap().contains(";S-1-5-32-545)");
+
+    let private = WriteOptions::default().with_new_file_permissions(NewFilePermissions::Private);
+    let (settings, hidden, recovery) = (d.0.join("settings.toml"), d.0.join("hidden.toml"), d.0.join("recovery.bin"));
+    std::fs::write(&settings, ORIGINAL).unwrap();
+    OpenOptions::new().write(true).create_new(true).attributes(HIDDEN).open(&hidden).unwrap().write_all(ORIGINAL).unwrap();
+    assert!(users(&settings) && users(&hidden));
+    for path in [&settings, &hidden, &d.0.join("new.toml")] {
+        let mut staged = None;
+        private
+            .atomic_write_with(path, |file| {
+                staged = craft_owner_only::sddl_of_file(file).map(|sddl| foreign_access(&sddl, &me)).ok();
+                file.write_all(b"new")
+            })
+            .unwrap();
+        assert_eq!((staged, others(path)), (Some(None), None), "{}", path.display());
+        assert_eq!(std::fs::read(path).unwrap(), b"new");
+    }
+    assert_eq!(std::fs::metadata(&hidden).unwrap().file_attributes() & HIDDEN, HIDDEN);
+    private.write_new(&recovery, b"new").unwrap();
+    assert_eq!(others(&recovery), None);
+
+    let (document, copied) = (d.0.join("doc.pdf"), d.0.join("copied.pdf"));
+    for bytes in [b"first".as_slice(), b"second"] {
+        atomic_write(&document, bytes).unwrap();
+        assert!(users(&document));
+    }
+    let refusing = Faulty { refuse_stage_in: Some(d.0.clone()), ..Default::default() };
+    copying().atomic_write_custom(&refusing, NO_RETRY, &copied, b"new").unwrap();
+    assert!(users(&copied));
+    // The recovery copy of an ordinary save uses the folder's access list.
+    let fs = Faulty { refuse_renames: true, refuse_hard_links: true, syncs_after_rename: Some(1), ..Default::default() };
+    let e = copying().atomic_write_custom(&fs, NO_RETRY, &document, b"new").unwrap_err();
+    let creations = fs.creations.borrow();
+    let (new, permissions) = creations.iter().find(|(path, _)| path.extension().is_some_and(|ext| ext == "new")).unwrap();
+    assert_eq!(*permissions, NewFilePermissions::PlatformDefault);
+    assert!(e.to_string().contains(&*new.to_string_lossy()), "{e}");
+    assert_eq!(std::fs::read(new).unwrap(), b"new");
+    // Private content is not copied into a file that others can read.
+    let private_copy = copying().with_new_file_permissions(NewFilePermissions::Private);
+    for refusing in [refusing, Faulty { refuse_renames: true, ..Default::default() }] {
+        assert!(private_copy.atomic_write_custom(&refusing, NO_RETRY, &copied, b"private").is_err());
+        assert_eq!(std::fs::read(&copied).unwrap(), b"new");
+    }
+    // Without hard links and renames the content goes into the empty private file, and not into one that took its name.
+    for (name, swapped) in [("placed.bin", false), ("swapped.bin", true)] {
+        let mut fs = Hooked::new(Faulty { refuse_renames: true, refuse_hard_links: true, ..Default::default() });
+        fs.renaming = Box::new(move |_, target| {
+            if swapped {
+                std::fs::remove_file(target).unwrap();
+                std::fs::write(target, b"").unwrap();
+            }
+            None
+        });
+        let placed = d.0.join(name);
+        assert_eq!(private.write_new_custom(&fs, &placed, b"private").is_err(), swapped);
+        assert_eq!(others(&placed).is_some(), swapped);
+        assert_eq!(std::fs::read(&placed).unwrap(), if swapped { b"".as_slice() } else { b"private" });
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn hidden_and_system_attributes_are_kept() {

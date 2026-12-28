@@ -105,7 +105,7 @@ pub struct RecoveryEntry {
 /// before the next autosave loses nothing. Keys are sanitized ([`sanitize_key`]).
 ///
 /// Every method takes `&self`, so the app keeps one store in an `Arc` and shares it with its
-/// autosave jobs. The folder is created owner-only (0o700 on Unix). [`open`](Self::open) takes an exclusive
+/// autosave jobs. The folder is created for its owner only.[`open`](Self::open) takes an exclusive
 /// `instance-<session>-<pid>-<n>.lock`, so [`leftovers`](Self::leftovers) offers only copies whose run is
 /// gone, never those of another instance still running (PdfCraft).
 #[cfg(not(target_arch = "wasm32"))]
@@ -386,14 +386,22 @@ pub(super) fn remove_key(dir: &Path, key: &str) -> std::io::Result<()> {
     result
 }
 
-/// Creates `dir` readable by its owner only (0o700 on Unix).
+/// Creates `dir`, and the folders above it that are missing, readable by its owner only (0o700 on Unix; on Windows an
+/// access list of the user and SYSTEM only, where the volume keeps access lists).
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
+    #[cfg(windows)]
+    {
+        crate::owner_only::create_private_dir_all_where_kept(dir)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(dir)
+    }
 }
 
 /// Removes temp files of an interrupted atomic write that were last touched `min_age` ago.

@@ -295,7 +295,8 @@ pub(crate) fn encode<'a>(files: impl IntoIterator<Item = (&'a Path, &'a Identity
     Some((out.0, digest))
 }
 
-/// Whether other users have access to a file by its mode; never on Windows, where a file has its folder's permissions.
+/// Whether other users have access to a file by its mode; never on Windows, where a file has no mode and [`write`] replaces it
+/// with a private one.
 fn is_open_to_others(meta: &Metadata) -> bool {
     #[cfg(unix)]
     return std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o077 != 0;
@@ -377,13 +378,19 @@ fn remove_abandoned(dir: &Path) {
 }
 
 /// Replaces the list in `dir` with `bytes` in one step, so another copy of the app reads the old one or the new one.
-/// Paths can hold the user's name: on Unix only the user can read the file, and a `dir` made here.
+/// Paths can hold the user's name: only the user can read the file, and a `dir` made here, except on a Windows volume
+/// that keeps no access lists.
 pub(crate) fn write(dir: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut folder = std::fs::DirBuilder::new();
-    folder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
-    folder.create(dir)?;
+    #[cfg(windows)]
+    craft_owner_only::create_private_dir_all_where_kept(dir)?;
+    #[cfg(not(windows))]
+    {
+        let mut folder = std::fs::DirBuilder::new();
+        folder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+        folder.create(dir)?;
+    }
     // `.` for an empty `dir`, the current folder.
     let dir = std::fs::canonicalize(dir.join("."))?;
     let path = dir.join(LIST_FILE);
