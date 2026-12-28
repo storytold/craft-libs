@@ -6,8 +6,8 @@
 
 use crate::frame::{Samples, VideoFrame};
 use crate::h264::decode::cabac::{Cabac, NEXT_STATE, RANGE_TAB_LPS};
-use crate::h264::decode::{ChromaFormat, DecodedPicture, Decoder, Plane};
-use craft_media::bitstream::{BitWriter, escape_rbsp};
+use crate::h264::decode::{ChromaFormat, DecodedPicture, Decoder, Error, Plane};
+use craft_media::bitstream::{BitWriter, escape_rbsp, length_prefixed_nals};
 
 const MB_W: usize = 4;
 const MB_H: usize = 3;
@@ -669,6 +669,33 @@ fn avcc_rejects_a_valid_picture_slice_without_starting_a_picture() {
 
     let mut decoder = Decoder::with_threads(1);
     assert!(decoder.configure_avcc(&avcc).is_err());
+    assert!(decoder.flush().is_empty());
+    assert_eq!(decoder.stats().pictures, 0);
+}
+
+/// A length-prefixed sample whose last unit is cut short fails as the listed sample did, and the
+/// decoder sees none of its units: the picture its slice starts is not decoded.
+#[test]
+fn a_cut_short_sample_hands_none_of_its_units_to_the_decoder() {
+    // 4-byte lengths and no parameter sets in the record: the sample carries them.
+    let avcc = [1, 66, 0, 30, 0xff, 0xe0, 0];
+    let configured = || {
+        let mut decoder = Decoder::with_threads(1);
+        decoder.configure_avcc(&avcc).unwrap();
+        decoder
+    };
+    let sample = crate::access_unit::length_prefixed(&idr_stream(4));
+    let mut whole = configured();
+    let mut pictures = whole.decode(&sample, 0).unwrap();
+    pictures.extend(whole.flush());
+    assert!(!pictures.is_empty());
+
+    // An SEI unit whose prefix promises 9 bytes, of which 1 follows.
+    let cut = [&sample[..], &[0, 0, 0, 9, 6]].concat();
+    let listed = length_prefixed_nals(&cut, 4).err().map(Error::from);
+    assert!(listed.is_some());
+    let mut decoder = configured();
+    assert_eq!(decoder.decode(&cut, 0).err(), listed);
     assert!(decoder.flush().is_empty());
     assert_eq!(decoder.stats().pictures, 0);
 }

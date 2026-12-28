@@ -5,10 +5,10 @@
 //! is known exactly where the in-loop filters leave the samples alone, and every stream is also checked
 //! against ffmpeg (when present).
 
-use crate::hevc::decode::Decoder;
 use crate::hevc::decode::cabac::{Contexts, NEXT_STATE, RANGE_TAB_LPS, init_contexts};
 use crate::hevc::decode::spec_tables::*;
-use craft_media::bitstream::{BitWriter, escape_rbsp};
+use crate::hevc::decode::{Decoder, Error};
+use craft_media::bitstream::{BitWriter, escape_rbsp, length_prefixed_nals};
 
 const W: usize = 96;
 const H: usize = 64;
@@ -766,6 +766,35 @@ fn hvcc_rejects_a_valid_picture_slice_without_starting_a_picture() {
 
     let mut decoder = Decoder::with_threads(1);
     assert!(decoder.configure_hvcc(&hvcc).is_err());
+    assert!(decoder.flush().is_empty());
+    assert_eq!(decoder.stats().pictures, 0);
+}
+
+/// A length-prefixed sample whose last unit is cut short fails as the listed sample did, and the
+/// decoder sees none of its units: the pictures its slices start are not decoded.
+#[test]
+fn a_cut_short_sample_hands_none_of_its_units_to_the_decoder() {
+    // 4-byte lengths and no parameter-set arrays in the record: the sample carries them.
+    let mut hvcc = vec![0; 23];
+    hvcc[0] = 1;
+    hvcc[21] = 3;
+    let configured = || {
+        let mut decoder = Decoder::with_threads(1);
+        decoder.configure_hvcc(&hvcc).unwrap();
+        decoder
+    };
+    let sample = crate::access_unit::length_prefixed(&sequence(&None, true, whole(WC * HC)).0);
+    let mut complete = configured();
+    let mut pictures = complete.decode(&sample, 0).unwrap();
+    pictures.extend(complete.flush());
+    assert!(!pictures.is_empty());
+
+    // A prefix SEI unit whose prefix promises 9 bytes, of which 2 follow.
+    let cut = [&sample[..], &[0, 0, 0, 9, 0x4e, 0x01]].concat();
+    let listed = length_prefixed_nals(&cut, 4).err().map(Error::from);
+    assert!(listed.is_some());
+    let mut decoder = configured();
+    assert_eq!(decoder.decode(&cut, 0).err(), listed);
     assert!(decoder.flush().is_empty());
     assert_eq!(decoder.stats().pictures, 0);
 }

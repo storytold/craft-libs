@@ -5,6 +5,7 @@
 //! feature) that publishes finished CTB rows into the picture's shared [`Frame`]; jobs of later pictures
 //! block per row on the reference data they read, so several pictures decode concurrently.
 
+use crate::access_unit::nal_units;
 use crate::hevc::decode::dpb::{Dpb, Output, OutputMeta, PocState, RefPicSet, build_ref_lists};
 use crate::hevc::decode::error::{Error, Result, ensure, invalid, unsupported};
 #[cfg(feature = "threads")]
@@ -14,7 +15,7 @@ use crate::hevc::decode::picture::{Frame, FrameRef, Sample, stores_u8};
 use crate::hevc::decode::slice::{NalHeader, SliceHeader, nal_type};
 use crate::hevc::decode::slicedec::{Blk, F_INTRA, F_SKIP, PicState, SliceDecoder, SliceJob, prepare_slices};
 use crate::hevc::decode::{ChromaFormat, ColorInfo, Picture};
-use craft_media::bitstream::{annexb_nals, length_prefixed_nals, unescape_rbsp};
+use craft_media::bitstream::unescape_rbsp;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -290,15 +291,12 @@ impl Decoder {
     /// pictures that became ready for output, in output order; `pts` travels with the picture of this
     /// access unit through reordering.
     pub fn decode(&mut self, data: &[u8], pts: i64) -> Result<Vec<Picture>> {
-        let nals = match self.nal_length_size {
-            Some(n) => match length_prefixed_nals(data, n) {
-                Ok(nals) => nals,
-                Err(e) => {
-                    self.trim_queue_after_error();
-                    return Err(e.into());
-                }
-            },
-            None => annexb_nals(data),
+        let nals = match nal_units(data, self.nal_length_size) {
+            Ok(nals) => nals,
+            Err(e) => {
+                self.trim_queue_after_error();
+                return Err(e.into());
+            }
         };
         self.call_pictures = 0;
         let mut result = Ok(());
@@ -865,6 +863,7 @@ fn make_picture(o: &Output<FrameRef>) -> Picture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use craft_media::bitstream::annexb_nals;
 
     fn decoder_with_full_queue() -> Decoder {
         let mut decoder = Decoder::new();

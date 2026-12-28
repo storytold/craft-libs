@@ -39,6 +39,8 @@
 //! Containers and bit-level I/O are in `craft-media`; the codecs here share its `bitstream`
 //! module and describe their streams with `craft_media::CodecParams`.
 
+#[cfg(any(feature = "h264-decode", feature = "hevc-decode"))]
+mod access_unit;
 pub mod budget;
 mod error;
 pub mod frame;
