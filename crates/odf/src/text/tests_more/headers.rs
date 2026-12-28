@@ -122,6 +122,23 @@ fn a_section_linked_to_the_one_before_it_shows_its_headers_and_footers() {
     assert_eq!(shown.last(), Some(&pair("H3", "F1")));
 }
 
+/// Master pages stand alone: one with a first-page footer and no first-page header shows nothing
+/// at the top of its first page, not the header of the master page before it.
+#[test]
+fn a_master_page_without_a_first_page_header_does_not_take_the_one_before_it() {
+    let styles = r#"<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+        <office:automatic-styles><style:page-layout style:name="L"><style:page-layout-properties/></style:page-layout></office:automatic-styles>
+        <office:master-styles>
+            <style:master-page style:name="Standard" style:page-layout-name="L"><style:header-first><text:p>H1</text:p></style:header-first></style:master-page>
+            <style:master-page style:name="Other" style:page-layout-name="L"><style:footer-first><text:p>F2</text:p></style:footer-first></style:master-page>
+        </office:master-styles></office:document-styles>"#;
+    let content = r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:automatic-styles><style:style style:name="P2" style:family="paragraph" style:master-page-name="Other"/></office:automatic-styles><office:body><office:text><text:p>One</text:p><text:p text:style-name="P2">Two</text:p></office:text></office:body></office:document-content>"#;
+    let d = import(&crate::text::tests::package(content, Some(styles))).unwrap();
+    let back = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+    let shown: Vec<_> = back.sections().into_iter().map(|(_, s)| (part_text(&back, s.headers.first), part_text(&back, s.footers.first))).collect();
+    assert_eq!(shown, [("H1".to_string(), String::new()), (String::new(), "F2".to_string())]);
+}
+
 #[test]
 fn header_styles_do_not_clash_with_body_styles() {
     // The header's automatic styles live in styles.xml, the body's in content.xml: their names

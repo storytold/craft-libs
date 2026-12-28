@@ -150,22 +150,28 @@ pub(super) fn read(
         out.even_odd |= matches!(kind, Slot::HeaderLeft | Slot::FooterLeft);
     }
     // Each master page stands alone, but a section without its own header or footer continues
-    // the previous one's: give those an empty one, and left pages the right pages' one.
+    // the previous one's: give those an empty one (a first page's too, where the page has one of
+    // its own), and left pages the right pages' one.
     for footer in [false, true] {
         let pick = |s: &SectionProps| if footer { s.footers } else { s.headers };
-        if !pages.masters.values().any(|s| pick(s).default.is_some() || pick(s).even.is_some()) {
-            continue;
-        }
+        let any_page = pages.masters.values().any(|s| pick(s).default.is_some() || pick(s).even.is_some());
+        let any_first = pages.masters.values().any(|s| pick(s).first.is_some());
         let mut empty = None;
+        let mut empty_part = || {
+            *empty.get_or_insert_with(|| {
+                out.parts.push((if footer { PartKind::Footer } else { PartKind::Header }, Vec::new()));
+                out.parts.len() as u32
+            })
+        };
         for sec in pages.masters.values_mut() {
             let set = if footer { &mut sec.footers } else { &mut sec.headers };
-            if set.default.is_none() {
-                set.default = Some(*empty.get_or_insert_with(|| {
-                    out.parts.push((if footer { PartKind::Footer } else { PartKind::Header }, Vec::new()));
-                    out.parts.len() as u32
-                }));
+            if any_page && set.default.is_none() {
+                set.default = Some(empty_part());
             }
-            if out.even_odd && set.even.is_none() {
+            if any_first && sec.title_page && set.first.is_none() {
+                set.first = Some(empty_part());
+            }
+            if any_page && out.even_odd && set.even.is_none() {
                 set.even = set.default;
             }
         }
