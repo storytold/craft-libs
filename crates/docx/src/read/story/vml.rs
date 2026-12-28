@@ -782,6 +782,11 @@ pub(crate) fn vml_z_index(order: u32, behind: bool) -> i64 {
     if behind { order.min(VML_BEHIND - 1) - VML_BEHIND } else { order }
 }
 
+/// Whether VML's range behind the text has the order `order`.
+pub(crate) fn vml_has_behind(order: u32) -> bool {
+    i64::from(order) < VML_BEHIND
+}
+
 /// How much less than its `relativeHeight` Word writes the `z-index` of an object behind the text.
 const VML_BEHIND: i64 = 0x1E00_0000;
 

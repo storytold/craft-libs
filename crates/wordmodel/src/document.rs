@@ -733,6 +733,17 @@ impl Document {
     /// with the same numbering, so none of their orders is left out when it is renumbered).
     pub fn stacking_orders(&self) -> (std::collections::BTreeSet<u32>, usize) {
         let (mut orders, mut unset) = (std::collections::BTreeSet::new(), 0usize);
+        self.each_float(&mut |f| match f.z {
+            0 => unset = unset.saturating_add(1),
+            z => {
+                orders.insert(z);
+            }
+        });
+        (orders, unset)
+    }
+
+    /// The placement of every floating object [`Self::stacking_orders`] counts.
+    pub fn each_float(&self, see: &mut dyn FnMut(&para::Float)) {
         let separators = [&self.footnote_separators, &self.endnote_separators]
             .into_iter()
             .flat_map(|s| [&s.separator, &s.continuation_separator, &s.continuation_notice])
@@ -744,18 +755,10 @@ impl Document {
         for blocks in stories {
             for b in blocks {
                 crate::walk::each_para(b, 0, &mut |p| {
-                    for (_, _, f) in p.objects.iter().filter_map(InlineObject::frame).filter(|(_, _, f)| f.wrap != para::Wrap::Inline) {
-                        match f.z {
-                            0 => unset = unset.saturating_add(1),
-                            z => {
-                                orders.insert(z);
-                            }
-                        }
-                    }
+                    p.objects.iter().filter_map(InlineObject::frame).filter(|(_, _, f)| f.wrap != para::Wrap::Inline).for_each(|(_, _, f)| see(f));
                 });
             }
         }
-        (orders, unset)
     }
 
     /// Change every inline object in every story (paragraphs inside tables too), copying only

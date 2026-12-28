@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use craft_wordmodel::ParaProps;
 use craft_wordmodel::numbering::{Level, LevelSuffix};
+use craft_wordmodel::para::Wrap;
 use craft_wordmodel::props::VAlign;
 use craft_wordmodel::styles::{Style, StyleKind, TablePart};
 use craft_wordmodel::{Blocks, Document, InlineObject, PartKind};
@@ -96,11 +97,17 @@ const FIRST_Z: u32 = 251_658_240;
 /// every stored one. When the stored orders leave no room for them below `u32::MAX` (a file using
 /// values that high; `u32::MAX` itself would read back as the order below it), the stored ones are
 /// numbered again from [`FIRST_Z`] in their order, so no two objects share an order and none goes
-/// out of range.
+/// out of range. So they are when one behind the text is past the range VML has there.
 pub(crate) fn stacking(doc: &Document) -> (u32, BTreeMap<u32, u32>) {
     let (orders, unset) = doc.stacking_orders();
     let top = orders.last().map_or(0, |z| z.saturating_sub(1)).max(FIRST_Z);
-    if u32::try_from(unset).ok().and_then(|n| top.checked_add(n)).is_some_and(|last| last < u32::MAX) {
+    let last = u32::try_from(unset).ok().and_then(|n| top.checked_add(n));
+    let mut behind_fits = true;
+    doc.each_float(&mut |f| {
+        let order = if f.z > 0 { Some(f.z - 1) } else { last };
+        behind_fits &= f.wrap != Wrap::BehindText || order.is_some_and(crate::read::vml_has_behind);
+    });
+    if behind_fits && last.is_some_and(|last| last < u32::MAX) {
         return (top, BTreeMap::new());
     }
     let zmap: BTreeMap<u32, u32> = orders.iter().zip(FIRST_Z..=u32::MAX).map(|(&z, to)| (z, to)).collect();

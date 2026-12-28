@@ -366,8 +366,9 @@ impl super::Writer<'_> {
                 self.retained_anchor_order(&mut root, float, &mut None, 0);
             } else if float.z > 0 {
                 let order = self.drawing_order(float);
-                let mut shapes = root.kids.iter_mut().filter_map(|kid| if let xml::Node::El(e) = kid { Some(e) } else { None });
-                if let Some(preview) = shapes.find(|e| is_preview(e)) {
+                // All of them, if there are several: which one was read depends on its picture.
+                let shapes = root.kids.iter_mut().filter_map(|kid| if let xml::Node::El(e) = kid { Some(e) } else { None });
+                for preview in shapes.filter(|e| is_preview(e)) {
                     set_vml_order(preview, order, float.wrap == Wrap::BehindText);
                 }
             }

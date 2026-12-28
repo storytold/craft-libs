@@ -1,6 +1,6 @@
 //! Stories: blocks, paragraphs, runs, fields, drawings, tables.
 
-pub(crate) use vml::{vml_stacking, vml_style, vml_z_index};
+pub(crate) use vml::{vml_has_behind, vml_stacking, vml_style, vml_z_index};
 
 use std::sync::Arc;
 
