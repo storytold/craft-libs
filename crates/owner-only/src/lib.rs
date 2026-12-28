@@ -744,17 +744,33 @@ mod tests {
         assert!(sddl_of(&folder).unwrap().contains(";S-1-5-32-545)") && sddl_of(&file).unwrap().contains(";S-1-5-32-545)"));
 
         // `ME` is not the user, so the check fails, as it does on FAT32 and exFAT.
-        for (name, refused) in [("kept", (|| Ok(true)) as fn() -> std::io::Result<bool>), ("silent", || Err(std::io::Error::other("no answer")))] {
+        for name in ["kept", "silent"] {
             let other = dir.path().join(name);
             std::fs::write(&other, b"work").unwrap();
-            let err = restrict_where_kept(&other, ME, |_| refused()).unwrap_err();
+            let probe = |_: &std::fs::File| if name == "kept" { Ok(true) } else { Err(std::io::Error::other("no answer")) };
+            let err = restrict_where_kept(&other, ME, probe).unwrap_err();
             assert!(!err.to_string().contains("no answer"), "{err}");
         }
+        let unkept = dir.path().join("unkept");
+        std::fs::write(&unkept, b"work").unwrap();
+        let probed = std::cell::Cell::new(false);
+        restrict_where_kept(&unkept, ME, |_| {
+            probed.set(true);
+            Ok(false)
+        })
+        .unwrap();
+        assert!(probed.get());
+        assert_eq!(std::fs::symlink_metadata(&unkept).unwrap().len(), 4);
 
         restrict_to_owner_where_kept(&folder).unwrap();
+        assert!(!sddl_of(&file).unwrap().contains(";S-1-5-32-545)"));
         assert_eq!(foreign_folder_access(&sddl_of(&folder).unwrap(), &me), None);
+        let granted = std::process::Command::new("icacls").arg(&file).args(["/grant", "*S-1-5-32-545:R"]).output().unwrap();
+        assert!(granted.status.success(), "{}", String::from_utf8_lossy(&granted.stderr));
+        assert!(sddl_of(&file).unwrap().contains(";S-1-5-32-545)"));
         restrict_to_owner_where_kept(&file).unwrap();
         assert_eq!(foreign_access(&sddl_of(&file).unwrap(), &me), None);
+        restrict_where_kept(&file, &me, |_| panic!("a private file does not need a volume probe")).unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"work");
         let later = folder.join("later.pcraft");
         std::fs::write(&later, b"more").unwrap();

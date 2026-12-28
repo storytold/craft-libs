@@ -65,6 +65,7 @@ pub fn recovery_dir(
 /// `.moving` and `.held` names so a half-done move is finished by the next launch. What moves
 /// becomes private, whatever access the older folder gave: the copies, their sidecars and, when it
 /// moves as a whole, the folder. On a Windows volume that keeps no access lists, it stays ordinary.
+/// A symbolic link moves as a link, and the file it leads to keeps its access.
 // pc: apps/photocraft/src/app_dirs.rs:133 adopt_legacy_recovery, :138 adopt_legacy_recovery_waiting (MIGRATION_LOCK :115, MIGRATION_WAIT :118)
 #[cfg(not(target_arch = "wasm32"))]
 pub fn adopt_legacy_recovery(legacy: &Path, dir: &Path) -> PathBuf {

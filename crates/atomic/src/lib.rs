@@ -275,9 +275,10 @@ impl RenameRetry {
 }
 
 /// Creation permissions for a new file on Unix and Windows. On Unix, existing destination modes are
-/// preserved unless [`WriteOptions::private_replacement`] is set. On Windows a replacement does not keep the access list of the file it replaces: it
-/// gets the one that these permissions give a new file. Streaming callbacks may change a new
-/// file's mode; choose `Private` up front when payload must not start with broader access.
+/// preserved unless [`WriteOptions::private_replacement`] is set. On Windows a replacement gets
+/// the access list these permissions give a new file. With `private_replacement`, it gets the
+/// private list. Streaming callbacks may change a new file's mode. Choose `Private` up front
+/// when the payload needs private access from the start.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NewFilePermissions {
@@ -318,9 +319,11 @@ pub struct WriteOptions {
     /// file with `Private` content either, which the copy would give the old file's readers.
     pub copy_when_refused: bool,
     /// Make a file that replaces one that exists when the save starts private, as
-    /// [`NewFilePermissions::Private`] makes a new one: on Unix it does not get the mode, group or access ACL of the file it replaces. A mode
-    /// the streaming callback selects is kept. `copy_when_refused` does not copy into an existing
-    /// file then, because that file keeps its readers. Off by default.
+    /// [`NewFilePermissions::Private`] makes a new one. On Unix it does not get the mode, group,
+    /// or access ACL of the file it replaces. A mode the streaming callback selects is kept when
+    /// the new file is renamed into place. If the old file disappears and `copy_when_refused`
+    /// creates a file in its place, that file is owner-only. The fallback cannot copy into an
+    /// existing file with this option. Off by default.
     pub private_replacement: bool,
 }
 

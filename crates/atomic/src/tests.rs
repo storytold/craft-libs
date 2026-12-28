@@ -3162,6 +3162,26 @@ fn a_private_replacement_does_not_take_the_old_files_mode() {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+#[test]
+fn a_checked_write_keeps_the_mode_of_a_file_created_during_the_callback() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (_d, root, _) = checked_folders("private_replacement_new_target");
+    let path = root.join("copy.bin");
+    let fill = |f: &mut File| {
+        f.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        std::fs::write(&path, b"other writer")?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        f.write_all(b"new")
+    };
+    WriteOptions::default()
+        .with_private_replacement(true)
+        .with_new_file_permissions(NewFilePermissions::PlatformDefault)
+        .atomic_write_checked(&path, fill, under(&root))
+        .unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
 /// A path written as a folder is refused, and no file is made under the name before the slash.
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
 #[test]

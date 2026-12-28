@@ -289,6 +289,30 @@ mod tests {
         assert_eq!(read(&f, ACCESS), Ok(kept), "the access ACL is kept");
     }
 
+    #[test]
+    fn a_private_replacement_drops_the_old_files_access_acl() {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let d = TempDir::new().unwrap();
+        let f = d.0.join("doc.txt");
+        let shared = acl(&[(0x01, 6, NO_ID), (0x02, 4, NOBODY), (0x04, 4, NO_ID), (0x10, 4, NO_ID), (0x20, 0, NO_ID)]);
+        let private = crate::WriteOptions::default().with_private_replacement(true);
+        for checked in [false, true] {
+            std::fs::write(&f, b"old").unwrap();
+            if !set_acl(&f, ACCESS, &shared).unwrap() {
+                return;
+            }
+            if checked {
+                private.atomic_write_checked(&f, |w| w.write_all(b"new"), |_| Ok(())).unwrap();
+            } else {
+                private.atomic_write(&f, b"new").unwrap();
+            }
+            assert_eq!(read(&f, ACCESS), Err(Errno::NODATA), "checked: {checked}");
+            assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o7777, 0o600, "checked: {checked}");
+        }
+    }
+
     /// An ACL read after the replaced file's mode changed is refused, since the stage would get
     /// the older mode with the newer ACL. (Skipped on a file system without ACLs.)
     #[test]

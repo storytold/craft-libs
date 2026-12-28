@@ -85,7 +85,7 @@ pub(crate) fn replace_checked(
             }
         })
         .and_then(|()| super::acl::drop_inherited_acl(&file, existed).map_err(|e| super::attributes_error(e, path)))
-        .and_then(|()| if options.private_replacement { Ok(()) } else { keep_permissions_at(&dir, &name, &file, &real.join(&name), path) })
+        .and_then(|()| if existed && options.private_replacement { Ok(()) } else { keep_permissions_at(&dir, &name, &file, &real.join(&name), path) })
         .and_then(|()| {
             #[cfg(target_os = "macos")]
             keep_attributes_at(&dir, &name, &file).map_err(|e| super::attributes_error(e, path))?;
