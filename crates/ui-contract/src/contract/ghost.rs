@@ -296,9 +296,7 @@ fn paint_in_region(ctx: &Context, region: cursor::CursorRegion, art: &Art, at: P
 /// or beside what the target keeps clear.
 fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag::Ghost) {
     if let Some((drag::Marked { mark, beside }, tokens)) = &session.mark {
-        if !session.custom_outline {
-            paint_mark(painter, tokens, *mark);
-        }
+        paint_mark(painter, tokens, *mark, session.custom_outline);
         if let DragPreview::Named(name) = &session.preview {
             let record = RefCell::new(PaintRecord::default());
             let flag_mark = env.get::<crate::primitives::FlagMark>();
@@ -599,7 +597,7 @@ fn shifted_into(window: Rect, inner: Rect, from: Pos2, to: Pos2) -> (Pos2, Pos2)
 /// moved in from the window's edge so the whole band shows (a line outside the window stays where it is and is
 /// clipped); a tab join paints the group's outline, its tab strip tinted
 /// with the rule's colour, and its line.
-fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
+fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark, custom_outline: bool) {
     let look = rule_look(tokens, RuleKind::DropMark);
     let ppp = painter.ctx().pixels_per_point();
     let (width, half) = (mark_reach(tokens, ppp).0, mark_half(tokens, ppp));
@@ -626,6 +624,9 @@ fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
         }
         DropMark::None => return,
     };
+    if custom_outline {
+        return;
+    }
     let band = |(from, to): (Pos2, Pos2), half: f32| Rect::from_two_pos(from, to).expand(half);
     // Every halo before any band, so the halo of one side never covers the band of the side before it.
     let panel = crate::style::rgba_color(tokens.color.surface.panel);

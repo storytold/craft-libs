@@ -1265,8 +1265,21 @@ pub(crate) fn member_show<C: Show>(
         let immediate = !enabled
             || item.feedback_role() != Role::LIST_ITEM
             || env.get::<crate::runtime::env::ListItemMotion>() == crate::runtime::env::ListItemMotion::Immediate;
-        let driver = crate::runtime::motion::Driver { stage: collection, base: id, policy: env.motion };
-        let [hover, press, checked, _] = driver.child_feedback([hovered, result.pressed(), on, false], immediate, false);
+        let targets = [hovered, result.pressed(), on, false];
+        let [hover, press, checked, _] = if immediate || env.motion.mode != craft_behavior::MotionMode::Full {
+            targets.map(|v| f32::from(u8::from(v)))
+        } else {
+            // Give the row its own lifetime. The normal eviction grace covers brief gaps in virtual lists.
+            let row_stage;
+            let stage = if collection.is_peek() {
+                collection
+            } else {
+                crate::runtime::memory::register_owner(&ctx, id);
+                row_stage = MemoryStage::open_after(&ctx, id, id);
+                &row_stage
+            };
+            crate::runtime::motion::Driver { stage, base: id, policy: env.motion }.child_feedback(targets, false, false)
+        };
         crate::style::StateMix::new(hover, press, checked)
     } else {
         crate::style::StateMix::new(part_state.t.hover, part_state.t.press, f32::from(u8::from(on)))

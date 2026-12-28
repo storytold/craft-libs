@@ -29,6 +29,7 @@ pub(crate) struct ShownState {
     /// Whether the component was enabled; `None` before its first pass.
     pub enabled: Option<bool>,
     pub tweens: Option<StateTweens>,
+    pub ring: Option<crate::runtime::motion::Tween<f32>>,
 }
 
 impl<V> Clone for Shown<V> {

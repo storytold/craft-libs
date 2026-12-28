@@ -16,13 +16,22 @@ pub struct StateSet {
     // Only paint blends the focus flag. Accessibility and keyboard navigation read the real flag.
     focus_mix: Option<f32>,
     focus_visible: bool,
+    ring: f32,
     pub(crate) fading_part: Option<craft_behavior::PartRef>,
 }
 
 impl StateSet {
     /// A state set.
     pub const fn new(state: State, flags: Flags, t: StateMix) -> Self {
-        StateSet { state, flags, t, focus_mix: None, focus_visible: flags.contains(Flags::FOCUS_VISIBLE), fading_part: None }
+        StateSet {
+            state,
+            flags,
+            t,
+            focus_mix: None,
+            ring: if flags.contains(Flags::FOCUSED) && flags.contains(Flags::FOCUS_VISIBLE) { 1.0 } else { 0.0 },
+            focus_visible: flags.contains(Flags::FOCUS_VISIBLE),
+            fading_part: None,
+        }
     }
 
     pub(crate) fn with_focus_mix(mut self, mix: f32) -> Self {
@@ -32,8 +41,9 @@ impl StateSet {
         self
     }
 
-    pub(crate) fn focus_paint(mut self, mix: f32, (visible, part): (bool, Option<craft_behavior::PartRef>)) -> Self {
+    pub(crate) fn focus_paint(mut self, mix: f32, ring: f32, (visible, part): (bool, Option<craft_behavior::PartRef>)) -> Self {
         self = self.with_focus_mix(mix);
+        self.ring = ring;
         if self.focus_mix.is_some() {
             self.focus_visible = visible;
             self.fading_part = part;
@@ -42,7 +52,7 @@ impl StateSet {
     }
 
     pub(crate) fn ring_opacity(&self) -> f32 {
-        if self.focus_visible { self.focus_mix.unwrap_or_else(|| f32::from(u8::from(self.flags.contains(Flags::FOCUSED)))) } else { 0.0 }
+        self.ring
     }
 
     /// The component is disabled.

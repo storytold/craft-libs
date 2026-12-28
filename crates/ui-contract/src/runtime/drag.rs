@@ -78,8 +78,9 @@ pub enum DragBadgeLook {
     Status,
 }
 
-/// A source that draws its own target feedback for one payload type. The drag keeps the
-/// target's mark for hit testing, accessibility and [`mark`], but the ghost omits it.
+/// A source that draws its own target outline and insertion lines for one payload type.
+/// The ghost keeps region fills, tab tints and the payload preview. The target's mark
+/// remains available for hit testing, accessibility and [`mark`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
 #[env(style)]
 pub struct CustomDropMark(#[memo_props(hash = "the primary drag payload type")] Option<TypeId>);

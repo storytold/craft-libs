@@ -434,8 +434,24 @@ impl Driver<'_> {
         shown
     }
 
-    /// A face or member has no shown record. Its group owns the tweens keyed by the child id, so removing
-    /// the group also drops them. Stable buttons only read their slot, and sizing never changes it.
+    /// The keyboard indication can appear while focus is already held by a pointer.
+    pub(crate) fn ring_mix(&self, tween: &mut Option<Tween<f32>>, visible: bool, immediate: bool) -> f32 {
+        let value = f32::from(u8::from(visible));
+        if !immediate
+            && self.policy.mode == craft_behavior::MotionMode::Full
+            && let Some(profile) = self.policy.controls
+        {
+            let tween = tween.get_or_insert_with(|| Tween::at(value));
+            let ctx = self.stage.ctx();
+            profile.advance(ctx, tween, visible, 0, frame::clock(ctx), self.stage.is_peek());
+            return tween.shown();
+        }
+        *tween = Some(Tween::at(value));
+        value
+    }
+
+    /// A face or member has no shown record. Its stage owns the tweens keyed by the child id, so removing
+    /// the owner also drops them. Stable buttons only read their slot, and sizing never changes it.
     pub(crate) fn child_feedback(&self, targets: [bool; 4], immediate: bool, open: bool) -> [f32; 4] {
         let ctx = self.stage.ctx();
         let before = store::peek_copy::<StateTweens>(ctx, self.base);
