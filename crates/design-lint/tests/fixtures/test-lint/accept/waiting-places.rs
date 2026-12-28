@@ -39,6 +39,13 @@ pub fn admits_by_path(listener: &TcpListener, connections: &Connections) {
 }
 
 impl Service {
+    #[cfg(test)]
+    const SERVE_TEST: fn(&TcpListener) = |listener| {
+        for stream in listener.incoming() {
+            serve(stream);
+        }
+    };
+
     fn answer(&mut self) {
         for (id, request) in self.incoming() {
             self.send(id, request);

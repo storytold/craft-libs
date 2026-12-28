@@ -41,6 +41,18 @@ impl<'ast> Visit<'ast> for Loops {
         }
     }
 
+    fn visit_impl_item_const(&mut self, i: &'ast syn::ImplItemConst) {
+        if !for_tests(&i.attrs) {
+            visit::visit_impl_item_const(self, i);
+        }
+    }
+
+    fn visit_trait_item_const(&mut self, i: &'ast syn::TraitItemConst) {
+        if !for_tests(&i.attrs) {
+            visit::visit_trait_item_const(self, i);
+        }
+    }
+
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         if !for_tests(stmt_attrs(stmt)) {
             visit::visit_stmt(self, stmt);
@@ -137,7 +149,7 @@ fn admits(body: &Block) -> bool {
 
         fn visit_expr_call(&mut self, call: &'ast ExprCall) {
             if let Expr::Path(function) = peel(&call.func)
-                && function.path.is_ident("drop")
+                && function.path.segments.last().is_some_and(|name| name.ident == "drop")
                 && call.args.len() == 1
                 && let Some(arg) = call.args.first()
             {

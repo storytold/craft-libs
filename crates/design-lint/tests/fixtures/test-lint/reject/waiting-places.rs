@@ -87,4 +87,8 @@ pub fn discarded_places(listener: &TcpListener, connections: &Connections) {
         drop(connections.admit_tcp(&stream));
         serve(stream);
     }
+    for stream in listener.incoming().flatten() {
+        std::mem::drop(connections.admit_tcp(&stream));
+        serve(stream);
+    }
 }

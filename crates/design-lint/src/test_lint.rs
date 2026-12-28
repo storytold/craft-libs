@@ -96,8 +96,11 @@
 //!   and `crate` within the file;
 //! - `server/waiting-places`: in files whose source contains `Listener` (such as `TcpListener` or `UnixListener`), checks
 //!   `for` loops over `listener.incoming()` outside test code for a place from `admit` or `admit_tcp`, the methods of
-//!   `craft_control_protocol::connections::Connections`. Immediately discarding the place does not count. A server that
-//!   counts the connections that have not signed in together with its clients lets them keep a client with the token out.
+//!   `craft_control_protocol::connections::Connections`. A call in a closure in the loop body counts. Immediately
+//!   discarding the place does not count. A server that counts the connections that have not signed in together with
+//!   its clients lets them keep a client with the token out.
+//!   In those files, a loop over another type's `incoming()` is also reported and takes a
+//!   `// server/waiting-places: allow(<reason>)` marker.
 //!   A loop around `listener.accept()`, an iterator kept in a local and a call of `admit` in another function are not followed.
 //!   `self.incoming()` passes, and so does the code that `thread/spawn` leaves out for tests, build scripts and examples.
 //!

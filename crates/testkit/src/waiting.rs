@@ -7,6 +7,8 @@
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Read};
 use std::net::TcpStream;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 
 /// The most a silent connection may be sent before it is closed, in bytes.
 const MOST_SENT: usize = 64 * 1024;
@@ -23,6 +25,13 @@ impl Peer for TcpStream {
     }
 }
 
+#[cfg(unix)]
+impl Peer for UnixStream {
+    fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
+        UnixStream::set_nonblocking(self, nonblocking)
+    }
+}
+
 /// The silent connections of [`fill_waiting_places`].
 #[derive(Debug)]
 pub struct Silent<S> {
@@ -35,7 +44,8 @@ pub struct Silent<S> {
 }
 
 /// Fills all `places` that a server has for connections that have not signed in, and checks that a
-/// client with the token is served all the same.
+/// client with the token is served all the same. The server needs places for two signed-in clients
+/// at once.
 ///
 /// 1. A first client signs in.
 /// 2. `places` connections that send nothing are opened. Then one more is opened `places - 1` times.
@@ -57,7 +67,8 @@ pub struct Silent<S> {
 ///
 /// When `places` is 0, when the server leaves open the connection that has waited longest or closes
 /// one that need not make place, when it sends one of the latter anything or any one more than
-/// 64 KiB, when a connection can't be read, or when one of the closures panics.
+/// 64 KiB, when a connection can't be read or switched between blocking and nonblocking mode,
+/// when a read reports more bytes than fit in its buffer, or when one of the closures panics.
 pub fn fill_waiting_places<S: Peer, C>(
     places: usize,
     mut connect: impl FnMut() -> S,
@@ -119,7 +130,10 @@ fn read_until_closed(connection: &mut impl Read) -> End {
     loop {
         match connection.read(&mut part) {
             Ok(0) => return End { sent, closed: true },
-            Ok(n) => sent.extend_from_slice(part.get(..n).unwrap_or_default()),
+            Ok(n) => {
+                assert!(n <= part.len(), "a silent connection reported reading {n} bytes into a {}-byte buffer", part.len());
+                sent.extend(part.iter().copied().take(n));
+            }
             Err(e) => match e.kind() {
                 ErrorKind::Interrupted => {}
                 ErrorKind::WouldBlock | ErrorKind::TimedOut => return End { sent, closed: false },
@@ -137,7 +151,7 @@ fn read_until_closed(connection: &mut impl Read) -> End {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     /// What a server does with a new connection while all places are taken.
@@ -283,33 +297,80 @@ mod tests {
     }
 
     /// A connection whose reads give these results, and the end of the stream after them.
-    struct Script(VecDeque<Result<&'static [u8], ErrorKind>>);
+    struct Script {
+        reads: VecDeque<Result<&'static [u8], ErrorKind>>,
+        nonblocking: Cell<bool>,
+        fail_mode: Option<bool>,
+    }
+
+    impl Script {
+        fn new(reads: &[Result<&'static [u8], ErrorKind>]) -> Self {
+            Self { reads: reads.iter().copied().collect(), nonblocking: Cell::new(false), fail_mode: None }
+        }
+    }
 
     impl Read for Script {
         fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-            let sent = self.0.pop_front().unwrap_or(Ok(b""))?;
+            let sent = self.reads.pop_front().unwrap_or(Ok(b""))?;
             out[..sent.len()].copy_from_slice(sent);
             Ok(sent.len())
         }
     }
 
     impl Peer for Script {
-        fn set_nonblocking(&self, _: bool) -> io::Result<()> {
+        fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
+            if self.fail_mode == Some(nonblocking) {
+                return Err(ErrorKind::PermissionDenied.into());
+            }
+            self.nonblocking.set(nonblocking);
             Ok(())
         }
     }
 
     #[test]
+    #[should_panic(expected = "waiting connection 1 can't be read without waiting")]
+    fn a_waiting_connection_that_cannot_switch_to_nonblocking_fails() {
+        let peer = Script { fail_mode: Some(true), ..Script::new(&[Err(ErrorKind::WouldBlock)]) };
+        check_open(&mut VecDeque::from([peer]));
+    }
+
+    #[test]
+    #[should_panic(expected = "waiting connection 1 can't be read with waiting again")]
+    fn a_waiting_connection_that_cannot_switch_back_to_blocking_fails() {
+        let peer = Script { fail_mode: Some(false), ..Script::new(&[Err(ErrorKind::WouldBlock)]) };
+        check_open(&mut VecDeque::from([peer]));
+    }
+
+    #[test]
+    fn a_waiting_connection_returns_to_blocking_mode() {
+        let mut waiting = VecDeque::from([Script::new(&[Err(ErrorKind::WouldBlock)])]);
+        check_open(&mut waiting);
+        assert!(!waiting[0].nonblocking.get());
+    }
+
+    #[test]
     #[should_panic(expected = "waiting connection 1 was sent \"full\"")]
     fn a_waiting_connection_that_is_sent_something_fails() {
-        let told = Script(VecDeque::from([Err(ErrorKind::Interrupted), Ok(b"full"), Err(ErrorKind::WouldBlock)]));
+        let told = Script::new(&[Err(ErrorKind::Interrupted), Ok(b"full"), Err(ErrorKind::WouldBlock)]);
         check_open(&mut VecDeque::from([told]));
     }
 
     #[test]
     #[should_panic(expected = "a silent connection can't be read")]
     fn an_error_that_is_no_close_fails() {
-        read_until_closed(&mut Script(VecDeque::from([Err(ErrorKind::PermissionDenied)])));
+        read_until_closed(&mut Script::new(&[Err(ErrorKind::PermissionDenied)]));
+    }
+
+    #[test]
+    #[should_panic(expected = "reported reading 1025 bytes into a 1024-byte buffer")]
+    fn a_read_count_larger_than_the_buffer_fails() {
+        struct TooManyBytes;
+        impl Read for TooManyBytes {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                Ok(out.len() + 1)
+            }
+        }
+        read_until_closed(&mut TooManyBytes);
     }
 
     #[test]

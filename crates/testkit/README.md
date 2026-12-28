@@ -674,7 +674,7 @@ This module is available only on native targets.
 `waiting::fill_waiting_places` tests a local server whose clients sign in with a token. It fills every
 place for connections that have not signed in with silent ones, opens a new one for each that the
 server closes, and checks that a client with the token is served and that one that signed in before
-stays connected.
+stays connected. The server needs places for two signed-in clients at once.
 
 ```rust
 let silent = craft_testkit::waiting::fill_waiting_places(
