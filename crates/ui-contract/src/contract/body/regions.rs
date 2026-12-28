@@ -14,7 +14,7 @@ use crate::runtime::egui::{alloc, child, style};
 use crate::runtime::env::{Env, RowLine};
 use crate::runtime::memory::sub;
 use crate::runtime::overlay::CloseReason;
-use crate::style::{RULE_GLOW_REACH, RuleKind, RuleLook, RuleWidth, UiTokens, panel_rule_look, rule_look};
+use crate::style::{BarRules, RULE_GLOW_REACH, RuleKind, RuleLook, RuleWidth, UiTokens, rule_look};
 use egui::{Align, Id, Layout, Pos2, Rect, Ui, UiBuilder, Vec2};
 
 /// The slots of a container's own parts: at the edges of the header's line (`Container::header_parts`) and in the band
@@ -315,17 +315,19 @@ pub(super) fn paint_edge_rule(ui: &mut Ui, props: &ContainerProps, env: &Env, re
 }
 
 /// The divider rules above and under the header, beside the footer and beside the end region, each in its band. The rule
-/// above the header separates two parts of a panel, so it has the look of the scope's [`PanelRules`], and in a bar or a
-/// menu the theme's. Its glow keeps to the smaller of the rooms above and below the rule. The room above holds
-/// `flow_gap`, the gap the flow leaves before the container (`CxCore::flow_gap`), so the glow may paint that far above
-/// the container, within `clip`, the clip of the place it is in.
-pub(super) fn paint_rules(ui: &mut Ui, env: &Env, regions: &Regions, bands: &RuleBands, flow_gap: Option<f32>, clip: Rect) {
-    let rule = rule_look(&env.tokens, RuleKind::Divider);
+/// above the header separates two parts of a panel, so it has the look of the scope's [`PanelRules`], in a menu the
+/// theme's, and in a bar or a tool rail the look set for its rules ([`BarRules`]). Its glow keeps to the smaller of the
+/// rooms above and below the rule. The room above holds `flow_gap`, the gap the flow leaves before the container
+/// (`CxCore::flow_gap`), so the glow may paint that far above the container, within `clip`, the clip of the place it is
+/// in. The other rules are the theme's, and in a bar or a tool rail the look set for its rules, which `inner`, the env of
+/// the container's regions, holds for the bar or rail itself too.
+pub(super) fn paint_rules(ui: &mut Ui, env: &Env, inner: &Env, regions: &Regions, bands: &RuleBands, flow_gap: Option<f32>, clip: Rect) {
+    let bar_rules = |env: &Env| if env.get::<InMenu>().0 { BarRules::default() } else { env.get::<BarRules>() };
     let ppp = ui.ctx().pixels_per_point();
     let [above, rest @ ..] = &regions.rules;
     if let Some((band, _)) = above {
         let themed = env.get::<InBar>().0 || env.get::<InMenu>().0;
-        let look = panel_rule_look(&env.tokens, if themed { PanelRules::Theme } else { env.get::<PanelRules>() });
+        let look = bar_rules(env).look(&env.tokens, themed, env.get::<PanelRules>());
         let room = (bands.lead + flow_gap.unwrap_or(0.0)).min(bands.trail);
         let mut painter = ui.painter().clone();
         if look.glow.is_some() {
@@ -335,6 +337,10 @@ pub(super) fn paint_rules(ui: &mut Ui, env: &Env, regions: &Regions, bands: &Rul
         }
         painter.extend(Rule::panel(&look, band.left_center(), band.right_center(), room, ppp));
     }
+    if rest.iter().all(Option::is_none) {
+        return;
+    }
+    let rule = bar_rules(inner).look(&inner.tokens, true, PanelRules::Theme).line;
     for (band, side) in rest.iter().flatten() {
         ui.painter().extend(Rule::edge(&rule, *band, *side, ppp));
     }

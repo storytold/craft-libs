@@ -1413,6 +1413,50 @@ fn shift_enter_applies_a_rename_and_keeps_the_field_open() {
     assert!(typing.shown.get() > shown, "and keeps the rename going");
 }
 
+/// A rename that goes on after Shift+Enter begins at the first change of its name, once and with the gesture that its
+/// commit has, and an unchanged name begins nothing.
+#[trial]
+fn a_rename_that_goes_on_begins_when_its_name_changes() {
+    let (log, typing, words) = (Log::new(), Typing::new(), Words::flat(&["a", "b", "c"]));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = Probe::new(SelectMode::Single).id_salt("list").typing("proposed", &typing);
+            log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    let renames = || -> Vec<(GestureId, String)> {
+        log.events
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                CollectionEvent::Rename(EditEvent::Begin { id, before: Mixed::Same(before), .. }) => Some((*id, format!("begin {}", before.name))),
+                CollectionEvent::Rename(EditEvent::Commit { id, after, .. }) => Some((*id, format!("commit {}", after.name))),
+                _ => None,
+            })
+            .collect()
+    };
+    frames.idle(3, &mut show);
+    request_rename(&frames.ctx, log.id(), &1_usize);
+    frames.idle(3, &mut show);
+    typing.press(Some("one"), true);
+    frames.frame(vec![], &mut show);
+    frames.idle(3, &mut show);
+    typing.press(None, true);
+    frames.frame(vec![], &mut show);
+    frames.idle(3, &mut show);
+    assert_eq!(renames().len(), 2, "going on with the applied name begins nothing: {:?}", renames());
+
+    typing.press(Some("two"), false);
+    frames.frame(vec![], &mut show);
+    frames.idle(3, &mut show);
+    let seen = renames();
+    let names: Vec<&str> = seen.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!(names, ["begin proposed", "commit one", "begin one", "commit two"], "the changed name begins, then commits");
+    assert_eq!(seen[2].0, seen[3].0, "both have the gesture of the rename that went on");
+    assert_ne!(seen[0].0, seen[2].0, "which is not the first one's");
+}
+
 /// The renaming list's view: its rows, its log and its Enter, which the trial reads.
 #[derive(craft_ui::contract::MemoProps)]
 struct RenamingPanel {}

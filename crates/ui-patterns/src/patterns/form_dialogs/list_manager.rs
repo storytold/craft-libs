@@ -46,10 +46,12 @@ craft_ui::words! {
 /// The id of the standard delete action, which Delete in the list runs.
 pub(crate) const DELETE: &str = "delete";
 
-/// Whether the last committed rename was refused because another entry has the name, kept in the open dialog's memory
-/// until the next edit.
-#[derive(Clone, Copy, Default)]
-struct NameTaken(bool);
+/// Why the last committed rename was refused, kept in the open dialog's memory until the next edit.
+#[derive(Clone, Default)]
+struct NameRefused(Option<Label>);
+
+/// Says why no entry can have a name, or `None` when one can.
+pub(crate) type RenameRefusal<'a> = &'a dyn Fn(&str) -> Option<Label>;
 
 /// One row.
 #[derive(Clone, Debug, PartialEq)]
@@ -495,21 +497,17 @@ impl HostedListManager {
     pub fn take_choice(&mut self) -> Option<ListManagerChoice> {
         self.choice.take()
     }
-}
 
-impl StackDialog for HostedListManager {
-    type Result = ListManagerChoice;
-
-    fn id(&self) -> DialogId {
-        self.id
-    }
-
-    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<ListManagerChoice>> {
+    /// Shows the dialog as the host does; `refusal` refuses a rename's new name ([`ListManager::rename_refusal`]).
+    pub(crate) fn show_refusing(&mut self, ui: &mut Ui, refusal: Option<RenameRefusal<'_>>) -> Option<DialogResult<ListManagerChoice>> {
         let mut list = ListManager::new(self.title.clone(), self.name_label.clone(), &self.entries[..], &self.actions[..])
             .name_box(Bind::bound(&mut self.name))
             .opened(Bind::bound(&mut self.open))
             .layout(self.layout)
             .exact_names(self.exact_names);
+        if let Some(refusal) = refusal {
+            list = list.rename_refusal(refusal);
+        }
         if let Some(empty) = &self.empty {
             list = list.empty(empty.clone());
         }
@@ -543,6 +541,18 @@ impl StackDialog for HostedListManager {
                 None
             }
         }
+    }
+}
+
+impl StackDialog for HostedListManager {
+    type Result = ListManagerChoice;
+
+    fn id(&self) -> DialogId {
+        self.id
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<ListManagerChoice>> {
+        self.show_refusing(ui, None)
     }
 
     fn json_fields(&self) -> Option<serde_json::Value> {
@@ -764,6 +774,10 @@ pub struct ListManager<'a> {
     /// Whether a name is valid, for [`ActionEnabled::OnValidName`].
     #[prop]
     name_check: Option<fn(&str) -> bool>,
+    /// Asks about the new name at a rename's commit, when no other entry's name stands against it: the reason it gives
+    /// shows until the next edit of a name, and the rename is not reported.
+    #[prop(vis = "pub(crate)")]
+    rename_refusal: Option<RenameRefusal<'a>>,
     /// Draws a frame around the list.
     #[prop]
     framed: bool,
@@ -818,6 +832,7 @@ impl<'a> ListManager<'a> {
             open: None,
             renames: None,
             name_check: None,
+            rename_refusal: None,
             cancel_label: None,
             framed: false,
             cancel_last: false,
@@ -846,6 +861,7 @@ impl<'a> ListManager<'a> {
             open,
             renames,
             name_check,
+            rename_refusal,
             cancel_label,
             framed,
             cancel_last,
@@ -931,10 +947,9 @@ impl<'a> ListManager<'a> {
             dialog = dialog.opened(open);
         }
         // The body copies its remembered refusal here in every run; the dialog reads it after the body ran.
-        let refused = Rc::new(Cell::new(false));
+        let refused = Rc::new(RefCell::new(None::<Label>));
         let shown_refused = Rc::clone(&refused);
-        let name_taken = words.name_taken.clone();
-        dialog = dialog.refusal(move || shown_refused.get().then(|| name_taken.clone()));
+        dialog = dialog.refusal(move || shown_refused.borrow().clone());
         if let Some(key) = &automation_key {
             dialog = dialog.automation_key(key.clone());
         }
@@ -960,7 +975,7 @@ impl<'a> ListManager<'a> {
             let text = RefCell::new(opened);
             let mut field = field.borrow_mut();
             let extra = RefCell::new(field.as_mut().map(|(_, bind)| text_of(bind, cx)));
-            let taken = Cell::new(cx.memory::<NameTaken>().0);
+            let refusal = RefCell::new(cx.memory::<NameRefused>().0.clone());
             let name_field = |ui: &mut Ui, text: &mut String| {
                 let field = TextField::new(name_label.clone(), Bind::bound(text)).select_on_focus().drives(list_id);
                 let field = match &automation_key {
@@ -1110,7 +1125,7 @@ impl<'a> ListManager<'a> {
                                 let delete = actions.iter().position(|action| action.id == DELETE);
                                 activated.set(delete.filter(|at| is_enabled(&actions[*at], entries, &naming, &text, name_check, target)));
                             }
-                            CollectionEvent::Rename(EditEvent::Begin { .. } | EditEvent::Update { .. }) => taken.set(false),
+                            CollectionEvent::Rename(EditEvent::Begin { .. } | EditEvent::Update { .. }) => *refusal.borrow_mut() = None,
                             CollectionEvent::Rename(EditEvent::Commit { after: rename, .. }) => {
                                 let name = naming.committed(&rename.name);
                                 // The entry's own name, in other letters, is no clash.
@@ -1122,10 +1137,17 @@ impl<'a> ListManager<'a> {
                                                 && !renames_in_place(entry, renames, rename_action)
                                                 && naming.key(entry.box_name().trim()) == naming.key(name.trim())))
                                 });
-                                if clash {
-                                    taken.set(true);
+                                let reason = if clash {
+                                    Some(words.name_taken.clone())
+                                } else {
+                                    // An empty name leaves the entry's own.
+                                    let judge = rename_refusal.filter(|_| !name.trim().is_empty());
+                                    judge.and_then(|judge| judge(name))
+                                };
+                                if reason.is_some() {
+                                    *refusal.borrow_mut() = reason;
                                 } else if !name.trim().is_empty() {
-                                    taken.set(false);
+                                    *refusal.borrow_mut() = None;
                                     *text = name.to_owned();
                                     *renamed.borrow_mut() = Some((rename.key, text.clone()));
                                 }
@@ -1135,13 +1157,14 @@ impl<'a> ListManager<'a> {
                     }
                 });
             let text = text.into_inner();
+            let mut refusal = refusal.into_inner();
             if text != before {
-                taken.set(false);
+                refusal = None;
                 let event = EditEvent::set(Mixed::Same(before), text.clone(), Arc::from(name_label.as_str()), None);
                 let _ = bind.reborrow().write(cx, &event);
             }
-            cx.memory::<NameTaken>().0 = taken.get();
-            refused.set(taken.get());
+            cx.memory::<NameRefused>().0.clone_from(&refusal);
+            *refused.borrow_mut() = refusal;
             let selected = selected.into_inner();
             if independent_selection && selected != selected_before {
                 let event = EditEvent::set(Mixed::Same(selected_before), selected.clone(), Arc::from(title.as_str()), None);

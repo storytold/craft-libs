@@ -183,6 +183,10 @@ struct Renaming<K> {
     held: bool,
     /// The field opened with a draft the collection proposed that differs from the row's text.
     proposed: bool,
+    /// The collection's label, which a rename's begin event carries.
+    label: Arc<str>,
+    /// The rename goes on after a Shift+Enter commit and its name has not changed since: its begin event is not reported.
+    unbegun: bool,
     /// Whether the rename began from the keyboard, or with the focus ring showing (`focus::request_rings`): with
     /// `Some(false)` its end leaves the ring hidden, whatever was typed in the field. With no `key` it is the answer of
     /// the rename that ended, for the one that continues it. A start that replaces an open rename continues it too: the
@@ -201,6 +205,8 @@ impl<K> Default for Renaming<K> {
             focused: false,
             held: false,
             proposed: false,
+            label: Arc::default(),
+            unbegun: false,
             ring: None,
         }
     }
