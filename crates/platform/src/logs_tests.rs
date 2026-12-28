@@ -419,6 +419,31 @@ fn the_logger_filters_records_and_writes_them_to_the_attached_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// The HTTP client writes whole requests, tokens among them, at trace level. The logger keeps them out
+// of the file under the widest filters, also when it is handed the record without being asked first.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_logger_writes_no_request_of_the_http_client() {
+    use log::Log;
+    for spec in ["trace", "ureq_proto::util=trace,ureq::util=trace"] {
+        let dir = temp_dir("http");
+        let logger = AppLogger::new(NAMES, Filter::parse(spec), false);
+        let path = logger.attach_dir(&dir).expect("attach");
+        for target in ["ureq_proto::util", "ureq::util"] {
+            for (level, message) in [(log::Level::Trace, "Authorization: Bearer needle"), (log::Level::Debug, "a line without a request")] {
+                let metadata = log::Metadata::builder().level(level).target(target).build();
+                assert_eq!(logger.enabled(&metadata), level == log::Level::Debug, "{spec}: {target} at {level}");
+                logger.log(&log::Record::builder().metadata(metadata).args(format_args!("{message}")).build());
+            }
+        }
+        let text = read(&path);
+        assert!(!text.contains("needle"), "{spec}: {text}");
+        assert_eq!(text.matches("a line without a request").count(), 2, "{spec}: {text}");
+        drop(logger);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 // A run that hands its log over to the instance it starts in its place (a restart) keeps running,
 // yet the new instance rotates that run's log to app.1.log instead of writing app-<pid>.log.
 #[cfg(not(target_arch = "wasm32"))]
