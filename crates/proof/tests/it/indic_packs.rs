@@ -66,7 +66,7 @@ fn installed_exceptions_match_canonically_equivalent_spellings() {
     let _packs = Packs(root.clone());
     pack(&root.join("hi"), "hi", "1क \\hyphenation{\u{0958}-लम न\u{093C}-मन \u{0958}-सन क\u{093C}स-न}");
     pack(&root.join("fr"), "fr", "\u{00E9}1l \\hyphenation{\u{00E9}-lan e\u{0301}la-n \u{01F0}-abcd j\u{030C}ab-cd}");
-    pack(&root.join("tr"), "tr", "1i \\hyphenation{İs-tan-bul}");
+    pack(&root.join("tr"), "tr", "1i \\hyphenation{İs-tan-bul ka-ta\u{0331}}");
     craft_proof::packs::set_packs_dir(Some(root));
 
     let cases = [("\u{0958}लम", 1), ("क\u{093C}लम", 2), ("\u{0929}मन", 1), ("न\u{093C}मन", 2), ("\u{0958}सन", 1), ("क\u{093C}सन", 3)];
@@ -85,6 +85,9 @@ fn installed_exceptions_match_canonically_equivalent_spellings() {
         assert_eq!(installed_run_breaks(word, ProofLang::Tr), Some(stops.to_vec()), "{word}");
         assert_eq!(word_breaks_in(word, ProofLang::Tr), (stops.to_vec(), Source::Dictionary), "{word}");
     }
+    let marked_turkish = "kata\u{0331}";
+    assert_eq!(installed_run_breaks(marked_turkish, ProofLang::Tr), Some(vec![2]));
+    assert_eq!(word_breaks_in(marked_turkish, ProofLang::Tr), (vec![2], Source::Dictionary));
 }
 
 #[test]

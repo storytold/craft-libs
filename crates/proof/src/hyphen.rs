@@ -292,7 +292,7 @@ fn pack_patterns_fit(lang: ProofLang, pats: &Patterns, core: &[char], has_except
     match lang {
         ProofLang::Ru => core.iter().all(|&c| crate::ru::is_cyrillic(c)) && known(),
         ProofLang::Bg => core.iter().all(|&c| crate::bg::is_letter(c)) && known(),
-        ProofLang::Tr => core.iter().all(|&c| crate::tr::hyphen::is_letter(c)) && known(),
+        ProofLang::Tr => has_exception || (core.iter().all(|&c| crate::tr::hyphen::is_letter(c)) && pats.values(core).is_some()),
         ProofLang::Pl | ProofLang::Pt | ProofLang::It | ProofLang::De => true,
         _ if crate::indic::Script::of(lang).is_some() => false,
         _ => known(),
