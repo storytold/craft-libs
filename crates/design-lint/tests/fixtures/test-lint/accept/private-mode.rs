@@ -1,0 +1,308 @@
+//! Files and folders that are made for the user alone on every system, and modes that others can use.
+
+use craft_owner_only::{self as private_files, create_private_dir_all_where_kept};
+use craft_platform::owner_only::{self, open_new_private_file as open_private};
+
+fn both_in_one_function(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    OpenOptions::new().mode(0o600).open(path)?;
+    #[cfg(windows)]
+    owner_only::create_private_file_for_current_user(path, b"")?;
+    Ok(())
+}
+
+fn an_imported_function(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    return open_private(path);
+    #[cfg(not(windows))]
+    {
+        let mut options = OpenOptions::new();
+        #[cfg(unix)]
+        options.mode(0o600);
+        options.open(path)
+    }
+}
+
+#[cfg(unix)]
+fn sibling(dir: &Path) -> io::Result<()> {
+    DirBuilder::new().mode(0o700).create(dir)
+}
+
+#[cfg(windows)]
+fn sibling(dir: &Path) -> io::Result<()> {
+    owner_only::create_private_dir(dir, &owner_only::current_user_sid()?)
+}
+
+fn through_a_function_of_the_file(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    DirBuilder::new().mode(0o700).create(dir)?;
+    #[cfg(windows)]
+    one_more(dir)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn one_more(dir: &Path) -> io::Result<()> {
+    sibling(dir)
+}
+
+#[cfg(unix)]
+fn for_unix_alone(path: &Path) -> io::Result<File> {
+    OpenOptions::new().mode(0o600).open(path)
+}
+
+/// Windows has this one in tests only.
+#[cfg(any(not(windows), test))]
+fn for_unix_and_tests(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    options.mode(0o600);
+    options.open(path)
+}
+
+fn passed_on(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    OpenOptions::new().mode(0o600).open(path)?;
+    #[cfg(windows)]
+    create_within(path, LIMIT, owner_only::create_private_file_for_current_user)?;
+    Ok(())
+}
+
+fn others_can_read_it(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        options.mode(0o644);
+        options.mode(0o600 | 0o044);
+    }
+    options.open(path)
+}
+
+mod plain {
+    fn create(path: &Path) -> io::Result<File> {
+        File::create_new(path)
+    }
+}
+
+mod private {
+    fn create(path: &Path) -> io::Result<File> {
+        super::owner_only::open_new_private_file(path)
+    }
+}
+
+fn through_a_module_of_the_file(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    return private::create(path);
+    #[cfg(unix)]
+    OpenOptions::new().mode(0o600).open(path)
+}
+
+struct Store;
+
+impl Store {
+    fn create(&self, path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return self.create_for_user(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}
+
+#[cfg(windows)]
+impl Store {
+    fn create_for_user(&self, path: &Path) -> io::Result<File> {
+        owner_only::open_new_private_file(path)
+    }
+}
+
+fn an_executable_file(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    return owner_only::open_new_private_file(path);
+    #[cfg(unix)]
+    {
+        let mut options: OpenOptions = new_options();
+        options.write(true).mode(0o700);
+        options.open(path)
+    }
+}
+
+fn a_file_for_every_volume(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    return craft_owner_only::open_new_private_file_where_kept(path, 0);
+    #[cfg(unix)]
+    OpenOptions::new().mode(0o600).open(path)
+}
+
+fn a_folder_for_every_volume(dir: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    return owner_only::create_private_dir_where_kept(dir);
+    #[cfg(unix)]
+    DirBuilder::new().mode(0o700).create(dir)
+}
+
+fn folders_by_the_module_alias(dir: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    return private_files::create_private_dir_all_where_kept(dir);
+    #[cfg(unix)]
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)
+}
+
+fn folders_by_direct_import(dir: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    return create_private_dir_all_where_kept(dir);
+    #[cfg(unix)]
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)
+}
+
+fn a_mode_of_something_else(tool: &mut Tool) {
+    tool.mode(Mode::Private);
+}
+
+#[cfg(test)]
+mod tests {
+    fn helper(path: &Path) {
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path);
+    }
+}
+
+fn restricts_a_file_and_folder(path: &Path, dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        OpenOptions::new().mode(0o600).open(path)?;
+        DirBuilder::new().mode(0o700).create(dir)?;
+    }
+    #[cfg(windows)]
+    {
+        let user = owner_only::current_user_sid()?;
+        owner_only::restrict_to_owner(path, &user)?;
+        owner_only::restrict_to_owner(dir, &user)?;
+    }
+    Ok(())
+}
+
+fn restricts_a_file_on_every_volume(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    OpenOptions::new().mode(0o600).open(path)?;
+    #[cfg(windows)]
+    owner_only::restrict_to_owner_where_kept(path)?;
+    Ok(())
+}
+
+fn restricts_a_folder_on_every_volume(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    DirBuilder::new().mode(0o700).create(dir)?;
+    #[cfg(windows)]
+    owner_only::restrict_to_owner_where_kept(dir)?;
+    Ok(())
+}
+
+fn mixed_radix_mask(path: &Path) {
+    #[cfg(unix)]
+    OpenOptions::new().mode(0o600 & 0x007).open(path);
+}
+
+impl Store {
+    #[cfg(test)]
+    const IMPL_MODE: u32 = 0o600;
+
+    #[cfg(test)]
+    fn test_mode() {
+        const IMPL_MODE: u32 = 0o600;
+    }
+}
+
+trait TestSupport {
+    #[cfg(test)]
+    const TRAIT_MODE: u32 = 0o600;
+
+    #[cfg(test)]
+    fn test_mode() {
+        const TRAIT_MODE: u32 = 0o600;
+    }
+}
+
+fn ignores_modes_from_test_methods(path: &Path) {
+    const IMPL_MODE: u32 = 0o644;
+    const TRAIT_MODE: u32 = 0o644;
+    #[cfg(unix)]
+    {
+        OpenOptions::new().mode(IMPL_MODE).open(path);
+        OpenOptions::new().mode(TRAIT_MODE).open(path);
+    }
+}
+
+fn a_shadowed_file_builder(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    return owner_only::open_new_private_file(path);
+    #[cfg(unix)]
+    {
+        let mut options = OpenOptions::new();
+        {
+            let options = DirBuilder::new();
+            drop(options);
+        }
+        options.mode(0o700).open(path)
+    }
+}
+
+fn a_private_file(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    OpenOptions::new().mode(0o600).open(path)?;
+    #[cfg(windows)]
+    owner_only::create_private_file(path, &owner_only::current_user_sid()?, b"")?;
+    Ok(())
+}
+
+fn an_unsynced_private_file(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    OpenOptions::new().mode(0o600).open(path)?;
+    #[cfg(windows)]
+    owner_only::create_private_file_unsynced(path, b"")?;
+    Ok(())
+}
+
+/// Another type with the name of the one above, whose method does not guard the file.
+mod other_store {
+    struct Store;
+
+    impl Store {
+        fn create_for_user(&self, path: &Path) -> io::Result<File> {
+            File::create_new(path)
+        }
+    }
+}
+
+struct Folders;
+
+impl Folders {
+    fn create(&self, dir: &Path) -> io::Result<()> {
+        #[cfg(windows)]
+        return self.create_on_windows(dir);
+        #[cfg(unix)]
+        DirBuilder::new().mode(0o700).create(dir)
+    }
+}
+
+/// Methods of the type in a module inside its own.
+#[cfg(windows)]
+mod folders_on_windows {
+    use super::*;
+
+    impl Folders {
+        fn create_on_windows(&self, dir: &Path) -> io::Result<()> {
+            owner_only::create_private_dir(dir, &owner_only::current_user_sid()?)
+        }
+    }
+}
+
+mod renamed_module {
+    use craft_platform::owner_only::{self as private_files};
+
+    fn create(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return private_files::open_new_private_file(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}
