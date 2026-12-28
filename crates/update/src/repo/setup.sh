@@ -78,15 +78,20 @@ artcraft_rpm() {
 artcraft_arch() {
     [ -f /etc/pacman.conf ] && command -v pacman-key >/dev/null 2>&1 || return 0
     pending=/var/lib/artcraft/pacman-setup-pending
-    if pacman-conf --repo-list 2>/dev/null | grep -qx artcraft; then
+    complete=/var/lib/artcraft/pacman-setup-complete
+    [ -f "$complete" ] && return 0
+    # On the first run after an upgrade, adopt an existing or disabled repository.
+    # The backup is evidence of an older install even after both repo files were removed.
+    # A pending setup alone may retry an interrupted Include change.
+    if pacman-conf --repo-list 2>/dev/null | grep -qx artcraft || {
+        [ ! -f "$pending" ] && {
+            [ -e /etc/pacman.d/artcraft.conf ] || [ -e /etc/pacman.conf.artcraft-backup ] ||
+                artcraft_mentions 'getartcraft\.com/arch' /etc/pacman.conf /etc/pacman.d/*.conf
+        }
+    }; then
+        mkdir -p /var/lib/artcraft && : > "$complete" || return 1
         rm -f "$pending"
         return 0
-    fi
-    # Retry a missing Include only when we know we interrupted setup. An existing
-    # descriptor without this marker may have been disabled by its administrator.
-    if [ ! -f "$pending" ]; then
-        [ -e /etc/pacman.d/artcraft.conf ] && return 0
-        artcraft_mentions 'getartcraft\.com/arch' /etc/pacman.conf /etc/pacman.d/*.conf && return 0
     fi
     # The key goes into pacman's keyring first: an [artcraft] section pacman can't verify would
     # stop every `pacman -Syu` on this machine.
@@ -102,7 +107,7 @@ artcraft_arch() {
         && chmod 644 "$conf" || { rm -f "$conf"; return 1; }
     # Only a pacman.conf pacman still reads, with the new repository in it, replaces the old one.
     if pacman-conf --config "$conf" --repo-list 2>/dev/null | grep -qx artcraft; then
-        mv -f "$conf" /etc/pacman.conf && rm -f "$pending"
+        mv -f "$conf" /etc/pacman.conf && mv -f "$pending" "$complete"
     else
         rm -f "$conf"
         return 1
