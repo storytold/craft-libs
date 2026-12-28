@@ -67,7 +67,7 @@ impl OpenLimits {
         self.xref_rows.saturating_mul(row.saturating_add(1)).max(64 * 1024).min(self.stream_bytes)
     }
 
-    /// The most rows the compact reader takes:never more than the file may list.
+    /// The most rows the compact reader takes, never more than the file may list.
     pub(super) fn compact_rows(&self) -> usize {
         self.compact_xref_rows.min(self.xref_rows)
     }
