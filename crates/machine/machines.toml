@@ -673,7 +673,7 @@ media_width_mm = 840.0
 roll_feed = true
 tools = ["drag-blade", "pen"]
 max_force_gf = 400
-notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
+notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. A job with both pen and blade operations is refused. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
 
 [[machine]]
 id = "summa-s2-d120"
@@ -687,7 +687,7 @@ media_width_mm = 1300.0
 roll_feed = true
 tools = ["drag-blade", "pen"]
 max_force_gf = 400
-notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
+notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. A job with both pen and blade operations is refused. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
 
 [[machine]]
 id = "summa-s2-d140"
@@ -701,7 +701,7 @@ media_width_mm = 1450.0
 roll_feed = true
 tools = ["drag-blade", "pen"]
 max_force_gf = 400
-notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
+notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. A job with both pen and blade operations is refused. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
 
 [[machine]]
 id = "summa-s2-d160"
@@ -715,7 +715,7 @@ media_width_mm = 1680.0
 roll_feed = true
 tools = ["drag-blade", "pen"]
 max_force_gf = 400
-notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
+notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. A job with both pen and blade operations is refused. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
 
 [[machine]]
 id = "summa-s2-t75"
@@ -729,7 +729,7 @@ media_width_mm = 840.0
 roll_feed = true
 tools = ["drag-blade", "pen"]
 max_force_gf = 600
-notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
+notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. A job with both pen and blade operations is refused. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
 
 [[machine]]
 id = "summa-s2-t120"
@@ -743,7 +743,7 @@ media_width_mm = 1300.0
 roll_feed = true
 tools = ["drag-blade", "pen"]
 max_force_gf = 600
-notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
+notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. A job with both pen and blade operations is refused. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
 
 [[machine]]
 id = "summa-s2-t140"
@@ -757,7 +757,7 @@ media_width_mm = 1450.0
 roll_feed = true
 tools = ["drag-blade", "pen"]
 max_force_gf = 600
-notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
+notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. A job with both pen and blade operations is refused. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
 
 [[machine]]
 id = "summa-s2-t160"
@@ -771,4 +771,4 @@ media_width_mm = 1680.0
 roll_feed = true
 tools = ["drag-blade", "pen"]
 max_force_gf = 600
-notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
+notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. A job with both pen and blade operations is refused. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."

@@ -205,6 +205,15 @@ fn the_job_origin_places_the_cut_in_every_language() {
 }
 
 #[test]
+fn summa_takes_one_kind_of_tool_per_job() {
+    let mut j = job(square(), None, None);
+    j.operations[0].pen = true;
+    assert!(dmpl::summa::encode(&j).is_ok());
+    j.operations.push(Operation { paths: square(), ..Operation::default() });
+    assert_eq!(dmpl::summa::encode(&j), Err(Error::MixedTools));
+}
+
+#[test]
 fn dmpl_program() {
     let p = dmpl::encode(&job(design(), None, None)).unwrap();
     assert_eq!(p.transcript().join(" "), ";: EC1 A U197,394 D591,394,591,0,197,0,197,394 U787,394 D1181,0,787,0 U0,0 @");

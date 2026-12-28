@@ -50,6 +50,8 @@ pub enum Error {
     Overcut(f64),
     #[error("a coordinate, offset or setting is not finite")]
     NotFinite,
+    #[error("pen and blade operations in one job: this dialect selects no tool")]
+    MixedTools,
     #[error("acceleration {0} outside 1..={MAX_ACCELERATION}")]
     Acceleration(u32),
     #[error("blade offset {0} mm outside 0..={max}", max = hpgl::MAX_BLADE_OFFSET_MM)]
