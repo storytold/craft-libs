@@ -4725,6 +4725,7 @@ name = "craft-raw"
 version = "0.1.0"
 dependencies = [
  "craft-crw",
+ "craft-jxl",
  "craft-metadata",
  "craft-testkit",
  "craft-tiff",
