@@ -393,6 +393,39 @@ fn literal_square_root_declines_a_subnormal_product() {
 
     assert!(lower(4.0).is_some());
     assert!(lower(f32::MIN_POSITIVE).is_none());
+
+    // A device buffer can hold a subnormal number, and only a literal square root keeps it
+    let mut graph = FunctionGraph::input("x", ValueType::Float);
+    graph.output = Some(graph.add("sqrt", &[graph.output.unwrap()], None));
+    let resident = BTreeMap::from([("x", (ValueType::Float, 1.0))]);
+    let lower = |literal: &[String]| compile_gpu_function(&graph, 0, literal, &frame, &[], &resident, None);
+    assert!(lower(&[]).is_some());
+    assert!(lower(&["x".into()]).is_none());
+}
+
+#[test]
+fn a_declared_type_that_differs_from_the_operation_is_declined() {
+    let frame = EvaluationContext {
+        scope: FunctionScope::PixelProcessor,
+        position: [0.5; 2],
+        size: [8.0; 2],
+        images: &[],
+        image_formats: &[OutputFormat::U16],
+        tile: true,
+        variables: &BTreeMap::new(),
+    };
+    let position = FunctionGraph::input("$pos", ValueType::Float2);
+    let mut gray = position.clone();
+    gray.output = Some(gray.add("samplelum", &[gray.output.unwrap()], None));
+    let mut color = position.clone();
+    color.output = Some(color.add("samplecol", &[color.output.unwrap()], None));
+
+    for (mut graph, declared) in [(position, ValueType::Float), (gray, ValueType::Float4), (color, ValueType::Float)] {
+        let lower = |graph: &FunctionGraph| compile_gpu_function(graph, 0, &[], &frame, &[Some(([8, 8], Kind::Color))], &BTreeMap::new(), Some(true));
+        assert!(lower(&graph).is_some(), "{declared:?}");
+        graph.nodes.last_mut().unwrap().type_code = declared as u32;
+        assert!(lower(&graph).is_none(), "{declared:?}");
+    }
 }
 
 #[test]

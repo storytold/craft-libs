@@ -44,8 +44,9 @@ pub struct GpuFunction {
     pub bindings: Vec<GpuFunctionBinding>,
     /// The function's own result type, before a pixel is widened or averaged for its image
     pub kind: ValueType,
-    /// No component of the result has a larger absolute value. The bound does not cover a normalized vector whose
-    /// squared length rounds to 0: the CPU also divides by zero for it.
+    /// No component of the result has a larger absolute value. The bound does not cover a division by zero in a
+    /// pixel function, which includes a normalized vector whose squared length rounds to 0. The CPU gives an
+    /// infinity or NaN there, and WGSL does not define how a shader compares one.
     pub magnitude: f32,
     /// The function reads an entry in [`EvaluationContext::variables`] that is not a literal input.
     /// The read counts even if the value is in `resident` or does not change the result.
@@ -115,6 +116,13 @@ pub fn compile_gpu_function(
     } else {
         program
     };
+
+    // A literal square root keeps a subnormal operand, and the shader reads one from a device buffer as 0
+    if literal_inputs.iter().any(|name| resident.contains_key(name.as_str()))
+        && program.instructions.iter().any(|op| op.literal && op.definition.id == "sqrt")
+    {
+        return None;
+    }
 
     bind_program(&program, frame, images, resident, pixel_color, || ProgramKey::function(graph, literal_inputs, Some(frame)))
 }
@@ -272,10 +280,17 @@ fn build(
                 GpuBindingStep::Resident(slot),
             )
         } else if id == "get_float2" && name == "$pos" && !value_scope {
+            if kind != ValueType::Float2 {
+                return None;
+            }
             ("pos".into(), GpuBindingStep::Position)
         } else if id.starts_with("const_") || id.starts_with("get_") {
             shader.parameter(kind, &mut parameter_row)?
         } else if matches!(id, "samplelum" | "samplecol") && matches!(inputs.as_slice(), [ValueType::Float2]) {
+            if kind != if id == "samplecol" { ValueType::Float4 } else { ValueType::Float } {
+                return None;
+            }
+
             let settings = op.value.as_ref().map(value_type::integers).transpose().ok()?.unwrap_or([0; 4]);
             let image = usize::try_from(settings[0]).ok()?;
             let (_, image_kind) = images.get(image).copied().flatten()?;
@@ -458,7 +473,8 @@ fn expression(
     Some(result)
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "gpu_device.test.rs"]
 mod device_tests;
 

@@ -28,13 +28,14 @@ This crate has no image nodes or pattern nodes, and it does not run shaders.
 Three functions turn a function graph into WGSL. Each returns `None` when an operation, a value or an image
 format has no shader that matches the CPU. Evaluate such a graph with `Program` instead. In a value processor
 or a node parameter, a product of `lerp` or `dot` below the smallest normal `f32` is 0 in the shader, and
-`Program` keeps it.
+`Program` keeps it. In a pixel processor, a comparison of a value divided by zero can also differ.
 
 - `function::compile_gpu_function` compiles the function of a pixel processor, a value processor or a node parameter.
 - `function::gpu_parameter` does the same for a `Program` that computes a node's parameter.
 - `function::compile_pixel_shader` compiles a gray pixel function whose position-dependent operations are swizzles,
-  comparisons, Boolean operations and choices. It evaluates the other operations on the CPU and passes their results
-  as uniforms. Its source declares `evaluate_pixel` and needs only `parameters` from the caller.
+  comparisons, Boolean operations and choices. It evaluates the arithmetic that does not depend on the position on
+  the CPU, passes the results as uniforms, and returns `None` for an operation it cannot evaluate.
+  Its source declares `evaluate_pixel` and needs only `parameters` from the caller.
 
 A `GpuFunction` declares `evaluate_function`. The caller puts these declarations before its source and adds
 an entry point:

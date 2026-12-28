@@ -29,7 +29,8 @@ pub use craft_material_graph::func::PixelShader;
 ///
 /// The source declares `fn evaluate_pixel(pos: vec2f) -> f32` and reads its uniforms from `parameters[1]` on.
 /// Returns `None` unless the scope is `FunctionScope::PixelProcessor` and every operation that depends on the
-/// position is a swizzle, a comparison, a Boolean operation or a choice.
+/// position is a swizzle, a comparison, a Boolean operation or a choice. Also returns `None` for a
+/// position-independent operation that this function cannot evaluate, such as `floor`.
 pub fn compile_pixel_shader(program: &Program, frame: &EvaluationContext<'_>) -> Option<PixelShader> {
     if frame.scope != FunctionScope::PixelProcessor || program.output_type() != ValueType::Float as u32 {
         return None;

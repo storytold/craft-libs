@@ -264,8 +264,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   samples and resizes the images they read. Moved from MaterialCraft with its tests.
 - `function::compile_gpu_function`, `gpu_parameter` and `compile_pixel_shader` turn a function graph into WGSL
   and return `None` for a graph that needs the CPU. The README lists the declarations the caller supplies with the
-  shader and the one difference from the CPU, which concerns tiny products of `lerp` and `dot`.
-  The crate depends on `craft-material-graph`.
+  shader and the two differences from the CPU: tiny products of `lerp` and `dot`, and comparisons after a division
+  by zero. The crate depends on `craft-material-graph`.
 
 ### craft-pathops: filled areas past the edge limit are given up sooner
 
