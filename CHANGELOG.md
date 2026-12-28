@@ -18,6 +18,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The strip of a collapsed native dock window that keeps to the end edge no longer moves sideways for a pass when the OS
   resizes it as the app edits its place.
 
+### craft-owner-only, craft-win32, craft-ipc: private files on Windows are handled through the handle that is held
+
+- `create_private_file`, `create_private_file_unsynced` and `create_private_file_for_current_user` name, check and, after
+  a failure, remove the new file through the handle that created it. Before, the file was closed first and then found
+  again by its name. Until the call has checked the file under its final name, other programs are refused when they open
+  it.
+- `open_new_private_file` and `open_new_private_file_where_kept` keep a new file that fails its check when another
+  program already holds its lock, and the error says so. Before, a lock file could be deleted while a program held it.
+- `restrict_to_owner_where_kept` changes only the file or folder that it opened and checked. When the name leads to
+  another one as the call looks at it a last time, it fails and leaves the other one as it is, also when the first one
+  was private already or its volume keeps no access lists.
+- `craft_ipc::discovery::Discovery::scan` goes on past lock, record and temporary files that are deleted while another
+  program still has them open. Before, one such name made the whole scan fail with "Access is denied", so no running app
+  was found. `Discovery::remove` accepts such names too.
+- New in `craft_win32::security`: `rename_open_file`, `delete_open_file`, `set_access_list_and_owner_of` and
+  `check_name_of`. A file from `create_file` has DELETE access.
+
 ### craft-automation, craft-control, craft-ipc, craft-agent: a closed connection ends while a child process runs
 
 - On Windows, a child process that an app started while a local connection was open got a copy of its socket and kept
@@ -272,6 +289,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `omf::bento::Container` finds a property of an object by its id. It used to go through the object's properties one by
   one for every lookup.
 
+### craft-ui-contract: a grid stacks containers that do not fit its columns
+
+- A container asking for more than its column's room now makes the `Grid` measure the least width of each column. By
+  default, the cells stack when those widths do not fit. Before, the grid counted the width the container was cut to, so
+  two fill columns stayed beside each other and squeezed their containers. What a container scrolls horizontally does
+  not count, nor does a container in a fixed column, one that fills both axes of a grid given its height, or one that
+  fills its width inside another container that fills its width.
+- `craft_behavior::grid::GridCursor::asks` reports the full width a cell's content asked for. A memoized view keeps
+  that request with its measured extent and reports it when it takes the cell.
+- A container with a band behind its header (`Panel::band`) no longer adds its side padding to the width of the band,
+  which spans the padding already. A content-sized container whose header is its widest region is narrower by that
+  padding.
+- `GridCursor::region` keeps the start edge of a cell in unbounded room finite in right-to-left layouts too, so a
+  memoized view in such a cell reports its least width and the grid stacks where it has to. A control with its label
+  after it, `Pages`, `measure_slot`, `arrange` and a container measured at a given size take the same widths there as
+  left to right.
+- A control with its label after it, in a memoized view in unbounded room, measures as wide as the control and its label
+  in both directions. Before, it took the whole unbounded room.
+
 ### vendor/simplecss, vendor/usvg: an app sets how many rules and declarations a drawing's styles may have
 
 - The new `simplecss::StyleSheet::with_limit` makes a style sheet that keeps up to the given number of rules and
@@ -472,6 +508,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   dialog's buttons. When the dialog's body is narrower than 3.75 medium fields (by default 720 points, 900 in the
   comfortable density), the settings now go below the panes and the body scrolls as one. In a wider dialog they stay
   beside the panes.
+
+### craft-font-store: a removal that was cut short is finished or undone
+
+- When a process ended during a font removal, the family could stay listed without its files, or the files could stay in
+  `.removing/` for good. The next call that locks the store now puts the files back while `manifest.json` still lists
+  them, and deletes them once it doesn't. It replaces no file, and leaves what a failed removal kept for recovery.
+- Removed files that can't be deleted yet stay in `.removing/`, not in `.staging/`, and the next call that locks the store
+  tries again. Until then `manifest.json` names their folder in a new list, `removed`, so they don't go back into a family
+  that was installed again.
+- `FontStore::withdraw` gives `Error::Io` when it can't keep an agent's removal that was cut short from listing the
+  family's references to system files again. The family's copies are gone then, and another call tries again. The error
+  names the copies that stayed because they changed.
 
 ### craft-ui-contract: a web screen reader hears places in a set, orientation and sort order
 
@@ -1493,6 +1541,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   result says how far each point of flat artwork moves to follow the surface. `place` gives a matching point where
   the artwork lands, possibly outside the photo, or `None` if no point matches or an input is not finite. This is
   PhotoCraft's mockup surface mapping, for any app that maps artwork onto a photo.
+
+### craft-ui-contract: every line of a wrapped right-to-left text shows whole on a zoomed canvas
+
+- On a zoomed canvas, a line of a wrapped right-to-left text could still lose the edge of its first letter, because the
+  lines kept the places they have without the zoom. Each line is now placed by the letters drawn at the zoom. Text that
+  starts at the right edge is also laid out at the zoom once a paint instead of twice.
+- The mark under flagged text on a zoomed canvas lies under its letters as they are drawn at the zoom. Apps change
+  nothing.
+- A `Link` in a sentence on a zoomed canvas takes the press, and tells a screen reader its place, where its words are
+  drawn. `PartsCx::painted_lines` gives the rows of a text as a layer paints them, for a component with parts on words.
 
 ### craft-ui-contract: right-to-left text keeps its first letter at the right edge
 

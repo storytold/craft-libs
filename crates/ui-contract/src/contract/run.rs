@@ -775,6 +775,19 @@ struct Pass<'p, 'r, 'a> {
     injected: Option<commands::FireSource>,
 }
 
+/// Tells the grid that places the component under `place` the width its content wants, where that is past its room: the
+/// grid asks its columns for their least then, whether or not the component fills its column. A root of a `size` that
+/// `place_root` replaces with zero reports nothing. What a body scrolls along x is no overflow: its measuring run takes
+/// at most the view.
+#[inline(never)]
+fn report_wanted_width(p: &Pass<'_, '_, '_>, ctx: &Context, (at, place): (ShowAt, &Env), size: Vec2) {
+    let past = p.p.overflow();
+    let rejected = p.inert && !steps::guard(size, ShapeKind::Body, false);
+    if past > 0.0 && !p.dropped && !rejected && matches!(at, ShowAt::Flow) {
+        crate::layout::report_asked_width(ctx, place, p.measured.x + past);
+    }
+}
+
 /// A component wider than its room widens the flow `Ui` it was placed in under `place`, toward the end of the line, or the
 /// `Grid` that counts its cells itself (`layout::report_overhang`).
 fn expand_for_overflow(ui: &mut Ui, (at, place): (ShowAt, &Env), rect: Rect, overflow: f32, rtl: bool) {
@@ -1285,6 +1298,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     // root, or a fill-width one held at its measured width. A root that fills the flow keeps to the room it fills, and
     // a unit its row dropped takes no place.
     let overflow = if !p.dropped && (held || !p.p.fills_width()) { p.p.overflow() } else { 0.0 };
+    report_wanted_width(p, &ctx, (at, place), size);
     expand_for_overflow(ui, (host_at.unwrap_or(p.at), place), rect, overflow, rtl);
     // The component sits where the interface puts it; a component whose axis keeps its order flows its content left to right.
     let rtl = rtl && !resolved.ltr_axis;
@@ -2516,7 +2530,7 @@ pub(super) fn measure_shape(
     let resolved = Resolved { pad: t.pad(&env.tokens), ..steps::resolved(id, &step1, &common) };
     let (at, width) = match proposal {
         Proposal::Width(width) => (ShowAt::Flow, Some(width)),
-        Proposal::Size(size) => (ShowAt::Rect(Rect::from_min_size(ui.available_rect_before_wrap().min, size)), None),
+        Proposal::Size(size) => (ShowAt::Rect(crate::layout::corner_of(ui.available_rect_before_wrap(), size)), None),
         _ => (ShowAt::Flow, None),
     };
     let leaf = t.shape() == ShapeKind::Leaf;
