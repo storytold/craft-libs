@@ -321,6 +321,40 @@ fn truncated_text_still_warns_about_decreasing_run_ends() {
     assert!(!invalid([5, 6]));
 }
 
+#[test]
+fn truncated_text_still_warns_about_run_ends_past_the_whole_text() {
+    // Whether the text is cut, and whether the end of its run is reported.
+    let warnings = |glyphs: F, end: i32, max_work: usize| {
+        let blk = block(glyphs, vec![run(end, None)], &[]);
+        let story = F::Obj(tag(b"Stry"), vec![(tag(b"Blok"), F::Shared(vec![blk]))]);
+        let limits = Limits { max_chars: 3, max_work, ..Limits::default() };
+        read(&file(vec![artistic(story)], &[]), limits)
+            .map(|d| (warned(&d, "text beyond the characters one document may hold"), warned(&d, "invalid text attribute range")))
+    };
+    let invalid = |glyphs: F, end: i32| {
+        let (cut, invalid) = warnings(glyphs, end, Limits::default().max_work).unwrap();
+        assert!(cut);
+        invalid
+    };
+    // Two segments, the first with an inline field before its characters.
+    let mixed = || {
+        let field = F::Shared(vec![F::Obj(tag(b"FldN"), vec![])]);
+        let segments = vec![vec![(tag(b"Glys"), field), (tag(b"Utf8"), F::Str("é😀".into()))], vec![(tag(b"Utf8"), F::Str("尾本b".into()))]];
+        F::Obj(tag(b"GStr"), vec![(tag(b"Mixd"), F::Objs(tag(b"MixS"), segments))])
+    };
+    for end in [3, 6] {
+        assert!(!invalid(utf8("é😀cdef"), end) && !invalid(mixed(), end), "{end}");
+    }
+    assert!(invalid(utf8("é😀cdef"), 7));
+    assert!(invalid(mixed(), 7));
+    // The lists of the two segments and of the field are scanned only within the work left. The least work reads the
+    // text without the list of the field: 1 more reads that too, and 3 more scan the segments and the field.
+    let least = (0..100).find(|&work| warnings(mixed(), 3, work) == Ok((true, false))).unwrap();
+    assert_eq!(warnings(mixed(), 7, least), Ok((true, false)));
+    assert_eq!(warnings(mixed(), 7, least + 3), Ok((true, false)));
+    assert_eq!(warnings(mixed(), 7, least + 4), Ok((true, true)));
+}
+
 /// Curve records of 18 bytes: x, y, a kind and a role (0 is an anchor).
 fn anchors(points: &[(f64, f64)]) -> F {
     let record = |&(x, y): &(f64, f64)| [x.to_le_bytes().as_slice(), &y.to_le_bytes(), &[0, 0]].concat();
