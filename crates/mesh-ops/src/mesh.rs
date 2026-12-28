@@ -25,6 +25,22 @@ fn area_direction(area: DVec3) -> Option<Vec3> {
 /// UVs a remap computed before changing the mesh: (vertex, UV) pairs, and one UV per corner
 type StagedUvs = (Vec<(usize, Vec2)>, Vec<Vec2>);
 
+/// The UV of a vertex's first corner in a remap, with its [`uv_key`].
+type FirstUv = ([u32; 2], Vec2);
+
+/// What a UV remap does besides writing the staged UVs.
+struct RemapNeeds {
+    /// The most vertices that corners with different UVs add.
+    splits: usize,
+    /// Whether the tangents are computed again.
+    tangents: bool,
+}
+
+/// UVs compare by these bits. Signed zeros compare equal.
+fn uv_key(uv: Vec2) -> [u32; 2] {
+    uv.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() })
+}
+
 /// The centroid of a triangle's three UVs, summed in f64: the centroid of finite UVs is finite
 /// even when their f32 sum would overflow. Where rounding to f32 carries a component up to the
 /// next integer and the f32 just below it is still in the f64 centroid's tile, that value is used,
@@ -374,6 +390,8 @@ fn oom(what: &'static str) -> GeomError {
 
 /// An empty array with room for `capacity` items, or an error naming `what`.
 fn try_with_capacity<T>(capacity: usize, what: &'static str) -> Result<Vec<T>> {
+    #[cfg(test)]
+    tests::note_reservation(what, capacity);
     let mut v = Vec::new();
     v.try_reserve_exact(capacity).map_err(|_| oom(what))?;
     Ok(v)
@@ -1505,16 +1523,18 @@ impl Mesh {
         }
 
         // `f` runs here, before the mesh changes, and the results are applied below.
-        let (per_vertex, per_corner_uvs) = self.staged_uvs(m, &material_triangles, &shared, per_corner, &f)?;
+        let staged = self.staged_uvs(m, &material_triangles, &shared, per_corner, &f)?;
         let mut first_uvs = Vec::new();
-        let mut new_uvs = Vec::new();
         if per_corner {
             let shared_count = shared.iter().filter(|&&is_shared| is_shared).count();
             let capacity = self.positions.len().checked_add(shared_count).ok_or_else(|| oom("first UVs"))?;
             first_uvs = try_with_capacity(capacity, "first UVs")?;
-            new_uvs = try_with_capacity(per_corner_uvs.len(), "split UVs")?;
         }
-        let vertex_capacity = if per_corner && !options.keep_tangents { per_corner_uvs.len() } else { per_vertex.len() };
+        let needs = self.remap_needs(&material_triangles, &staged, options.keep_tangents, &mut first_uvs);
+        let (per_vertex, per_corner_uvs) = staged;
+        let mut new_uvs = try_with_capacity(needs.splits, "split UVs")?;
+        // One of the two lists is empty.
+        let vertex_capacity = if needs.tangents { per_vertex.len().max(per_corner_uvs.len()) } else { 0 };
         let mut vertices = try_with_capacity(vertex_capacity, "remapped vertices")?;
 
         let mut duplicates = std::collections::HashMap::new();
@@ -1530,23 +1550,20 @@ impl Mesh {
             }
         }
 
-        // UVs compare by their bits. Signed zeros compare equal.
-        let key = |uv: Vec2| uv.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() });
         if !per_corner {
             // Each vertex once; a map without the centroid gives each vertex one UV. The tangent
             // recompute below can still split a vertex.
-            let mut changed = false;
             for (v, new) in per_vertex {
                 let v = u32::try_from(v).ok().and_then(|v| duplicates.get(&v).copied()).map_or(v, |copy| copy as usize);
                 if let Some(uv) = self.uvs.get_mut(v) {
-                    changed |= key(new) != key(*uv);
                     *uv = new;
                 }
-                vertices.push(v);
+                if needs.tangents {
+                    vertices.push(v);
+                }
             }
-            vertices.sort_unstable();
-            // A map that leaves every UV as it was keeps the stored tangents.
-            if changed && !options.keep_tangents {
+            if needs.tangents {
+                vertices.sort_unstable();
                 self.recompute_tangents_of(&mut material_triangles, &vertices);
             }
             return Ok(());
@@ -1562,21 +1579,21 @@ impl Mesh {
             let Some(tri) = self.tri(*t) else { continue };
             for (k, v) in (t * 3..t * 3 + 3).zip(tri) {
                 let Some(uv) = per_corner_uvs.next() else { break };
-                let uv_key = key(uv);
+                let key = uv_key(uv);
                 let target = match first_uvs.get(v).copied().flatten() {
-                    Some((first_key, _)) if first_key == uv_key => v as u32,
-                    Some(_) => match splits.get(&(v, uv_key)) {
+                    Some((first_key, _)) if first_key == key => v as u32,
+                    Some(_) => match splits.get(&(v, key)) {
                         Some(&i) => i,
                         None => {
                             let i = self.duplicate_vertex(v);
-                            splits.insert((v, uv_key), i);
+                            splits.insert((v, key), i);
                             new_uvs.push((i, uv));
                             i
                         }
                     },
                     None => {
                         if let Some(first) = first_uvs.get_mut(v) {
-                            *first = Some((uv_key, uv));
+                            *first = Some((key, uv));
                         }
                         v as u32
                     }
@@ -1586,15 +1603,12 @@ impl Mesh {
                 }
             }
         }
-        let mut changed = !new_uvs.is_empty();
         for (i, uv) in first_uvs.into_iter().enumerate().filter_map(|(v, first)| first.map(|(_, uv)| (v as u32, uv))).chain(new_uvs) {
             if let Some(x) = self.uvs.get_mut(i as usize) {
-                changed |= key(*x) != key(uv);
                 *x = uv;
             }
         }
-        // A map that leaves every UV as it was keeps the stored tangents.
-        if !changed || options.keep_tangents {
+        if !needs.tangents {
             return Ok(());
         }
 
@@ -1603,6 +1617,39 @@ impl Mesh {
         vertices.dedup();
         self.recompute_tangents_of(&mut material_triangles, &vertices);
         Ok(())
+    }
+
+    /// Reads from the staged UVs what a remap of `triangles` needs, before it changes the mesh.
+    /// `first_uvs` is empty, with room for one entry per vertex when the UVs are staged per corner.
+    /// Every entry it has afterwards is `None`.
+    fn remap_needs(
+        &self,
+        triangles: &[usize],
+        (per_vertex, per_corner): &StagedUvs,
+        keep_tangents: bool,
+        first_uvs: &mut Vec<Option<FirstUv>>,
+    ) -> RemapNeeds {
+        let differs = |v: usize, uv: Vec2| self.uvs.get(v).is_some_and(|old| uv_key(*old) != uv_key(uv));
+        let corners = || triangles.iter().filter_map(|t| self.tri(*t)).flatten().zip(per_corner.iter().copied());
+        // A map that leaves every UV as it was splits no vertex and keeps the stored tangents.
+        let changed = per_vertex.iter().any(|&(v, uv)| differs(v, uv)) || corners().any(|(v, uv)| differs(v, uv));
+        let mut splits = 0;
+        if changed && !per_corner.is_empty() {
+            first_uvs.resize(self.positions.len(), None);
+            for (v, uv) in corners() {
+                let key = uv_key(uv);
+                if first_uvs.get_mut(v).is_some_and(|first| first.get_or_insert((key, uv)).0 != key) {
+                    splits += 1;
+                }
+            }
+            // Only the slots in use, so a small material of a large mesh fills the list once.
+            for (v, _) in corners() {
+                if let Some(first) = first_uvs.get_mut(v) {
+                    *first = None;
+                }
+            }
+        }
+        RemapNeeds { splits, tangents: changed && !keep_tangents && !self.tangents.is_empty() }
     }
 
     /// The UVs `f` gives material `m`'s triangles, before a remap changes the mesh. With
@@ -3821,6 +3868,8 @@ mod tests {
         /// Name copies that succeed before the next one fails as out of memory; `None` lets every
         /// copy succeed.
         static NAME_COPIES_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+        /// The arrays [`try_with_capacity`] gave room for on this thread, while a test notes them.
+        static RESERVATIONS: std::cell::RefCell<Option<Vec<(&'static str, usize)>>> = const { std::cell::RefCell::new(None) };
         pub(super) static APPEND_INDICES_SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// Endpoint alias lookups [`Mesh::wire_edges`] made on this thread.
         pub(super) static WIRE_ALIAS_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -3970,6 +4019,22 @@ mod tests {
         mesh.corner_tangents();
         // The exact UV determinants would take one per face, and the gradients seven more.
         assert_eq!(EXACT_SUMS.with(|count| count.get()), 0);
+    }
+
+    /// Notes a reservation of [`try_with_capacity`] for [`reservations_of`].
+    pub(super) fn note_reservation(what: &'static str, capacity: usize) {
+        RESERVATIONS.with_borrow_mut(|noted| {
+            if let Some(noted) = noted {
+                noted.push((what, capacity));
+            }
+        });
+    }
+
+    /// The names and sizes of the arrays that `f` reserves with [`try_with_capacity`], in order.
+    pub(super) fn reservations_of(f: impl FnOnce()) -> Vec<(&'static str, usize)> {
+        RESERVATIONS.set(Some(Vec::new()));
+        f();
+        RESERVATIONS.take().unwrap()
     }
 
     /// Let `copies` name copies on this thread succeed and fail the next one, or none with `None`.

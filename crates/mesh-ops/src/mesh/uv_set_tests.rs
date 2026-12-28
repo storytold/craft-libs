@@ -1,6 +1,6 @@
 //! Additional UV layouts, UV limits, UV density and hard edges the UV layout does not split.
 
-use super::tests::quad;
+use super::tests::{quad, reservations_of};
 use super::*;
 
 /// `m` with two additional layouts that hold a different UV for every vertex.
@@ -262,6 +262,34 @@ fn a_remap_that_keeps_the_tangents_copies_vertices_of_other_materials() {
     assert_eq!(m.vertex_count(), 6);
     assert_eq!(m.uvs[..3], before.uvs[..3]);
     assert_eq!(m.tangents[4..], [before.tangents[0], before.tangents[2]]);
+}
+
+#[test]
+fn a_remap_reserves_only_what_its_splits_and_tangents_need() {
+    // The room for UVs of split vertices and for the vertices whose tangents are computed again.
+    let room = |remap: &dyn Fn(&mut Mesh), tangents: usize| {
+        let mut m = two_triangles();
+        m.tangents = vec![Vec4::new(1.0, 0.0, 0.0, 1.0); tangents];
+        let noted = reservations_of(|| remap(&mut m));
+        m.validate_attributes(true, MAX_TRIANGLES).unwrap();
+        assert_eq!(m.tangents.is_empty(), tangents == 0);
+        ["split UVs", "remapped vertices"].map(|name| noted.iter().filter(|(what, _)| *what == name).map(|(_, capacity)| capacity).sum::<usize>())
+    };
+    let same = |_: Vec2, uv: Vec2| uv;
+    let moved = |_: Vec2, uv: Vec2| uv + Vec2::X;
+    let split = |c: Vec2, uv: Vec2| if c.x < 1.0 { uv } else { uv + Vec2::X };
+
+    assert_eq!(room(&|m| m.map_material_uvs_with(0, same).unwrap(), 4), [0, 0]);
+    assert_eq!(room(&|m| m.map_material_uvs_with(0, moved).unwrap(), 4), [0, 6]);
+    // Two corners of the second triangle leave the UVs of the vertices they share with the first.
+    assert_eq!(room(&|m| m.map_material_uvs_with(0, split).unwrap(), 4), [2, 6]);
+    assert_eq!(room(&|m| m.map_material_uvs_with(0, split).unwrap(), 0), [2, 0]);
+    assert_eq!(room(&|m| m.map_material_uvs_with_options(0, KEEP, moved).unwrap(), 4), [0, 0]);
+    assert_eq!(room(&|m| m.map_material_uvs_with_options(0, KEEP, split).unwrap(), 4), [2, 0]);
+    // The map without the centroid gives each vertex one UV.
+    assert_eq!(room(&|m| m.map_material_uvs(0, |uv| uv).unwrap(), 4), [0, 0]);
+    assert_eq!(room(&|m| m.map_material_uvs(0, |uv| uv + Vec2::X).unwrap(), 4), [0, 4]);
+    assert_eq!(room(&|m| m.map_material_uvs(0, |uv| uv + Vec2::X).unwrap(), 0), [0, 0]);
 }
 
 #[test]

@@ -964,6 +964,28 @@ fn band_rows(texel_count: usize, width: u32) -> u32 {
     (texel_count / width as usize) as u32
 }
 
+/// Counts one triangle in the bands `b0` to `b1` with two writes, however many bands that is.
+/// `marks` holds, modulo 2^`usize::BITS`, how much each band's count differs from the band before,
+/// and has one entry more than there are bands.
+fn mark_bands(marks: &mut [usize], b0: usize, b1: usize) {
+    if let Some(first) = marks.get_mut(b0) {
+        *first = first.wrapping_add(1);
+    }
+    if let Some(after) = marks.get_mut(b1 + 1) {
+        *after = after.wrapping_sub(1);
+    }
+}
+
+/// Turns the marks of [`mark_bands`] into the number of entries in all bands before each one.
+fn marks_to_starts(marks: &mut [usize]) {
+    let (mut count, mut total) = (0usize, 0usize);
+    for slot in marks {
+        count = count.wrapping_add(*slot);
+        *slot = total;
+        total = total.saturating_add(count);
+    }
+}
+
 /// The overlap count and the shared-surface flag of two bands together.
 fn merge_band_results(a: (u32, bool), b: (u32, bool)) -> (u32, bool) {
     (a.0.saturating_add(b.0), a.1 || b.1)
@@ -1014,18 +1036,14 @@ impl UvGBuffer {
         let mut entries = 0usize;
         for t in triangles() {
             let Some((b0, b1)) = span(t) else { continue };
-            // Checked before the bands are counted, so the limit also bounds that work.
             entries = entries.saturating_add(b1 + 1 - b0);
             if entries > limits.max_band_entries {
                 return Err(GeomError::Invalid(format!("G-buffer triangles touch more than {} bands in all", limits.max_band_entries)));
             }
-            for s in start.iter_mut().skip(b0 + 1).take(b1 + 1 - b0) {
-                *s += 1;
-            }
+            mark_bands(&mut start, b0, b1);
         }
-        for i in 1..start.len() {
-            start[i] = start[i].saturating_add(start[i - 1]);
-        }
+        marks_to_starts(&mut start);
+        // The work for each band a triangle touches begins here, after the memory for it is reserved.
         let mut bins = filled(entries, 0u32)?;
         let mut next = filled(start.len(), 0usize)?;
         next.copy_from_slice(&start);
@@ -2337,6 +2355,18 @@ mod tests {
         let widest = GBufferLimits { max_side: u32::MAX, ..GBufferLimits::UNLIMITED };
         assert_eq!(checked_texels(MAX_EXACT_SIDE, 1, widest), Ok(1 << 29));
         assert!(checked_texels(MAX_EXACT_SIDE + 1, 1, widest).is_err());
+    }
+
+    #[test]
+    fn a_triangle_is_counted_in_its_bands_with_two_writes() {
+        let mut marks = [0; 7];
+        mark_bands(&mut marks, 1, 4);
+        assert_eq!(marks, [0, 1, 0, 0, 0, usize::MAX, 0]);
+        mark_bands(&mut marks, 0, 5);
+        mark_bands(&mut marks, 4, 4);
+        // The six bands hold 1, 2, 2, 2, 3 and 1 triangles.
+        marks_to_starts(&mut marks);
+        assert_eq!(marks, [0, 1, 3, 5, 7, 10, 11]);
     }
 
     #[test]
