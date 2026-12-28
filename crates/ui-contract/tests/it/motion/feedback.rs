@@ -35,6 +35,7 @@ struct Feedback<'a, const MENU: bool> {
     #[common]
     common: Common,
     seen: &'a Cell<StateSet>,
+    flags: Flags,
 }
 
 impl<const MENU: bool> Component for Feedback<'_, MENU> {
@@ -44,6 +45,10 @@ impl<const MENU: bool> Component for Feedback<'_, MENU> {
 
     fn style(_: &StyleCx<'_>, _: FeedbackStyleKey<MENU>) -> PlainStyle {
         PlainStyle::min(egui::vec2(40.0, 20.0))
+    }
+
+    fn flags(&self) -> Flags {
+        self.flags
     }
 
     fn sense(&self) -> Sense {
@@ -63,7 +68,7 @@ impl<const MENU: bool> Component for Feedback<'_, MENU> {
 fn sample<const MENU: bool>(frames: &mut Frames, elapsed: f64, events: Vec<Event>) -> StateSet {
     let seen = Cell::new(StateSet::default());
     let mut show = |ui: &mut egui::Ui| {
-        Feedback::<MENU> { common: Common::new(), seen: &seen }.id(named_id("feedback")).show(ui);
+        Feedback::<MENU> { common: Common::new(), flags: Flags::empty(), seen: &seen }.id(named_id("feedback")).show(ui);
     };
     frames.advance(elapsed);
     frames.frame(events, &mut show);
@@ -178,7 +183,7 @@ impl Component for Choices<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, _: &Cx<'_, Self>) {
         for (index, seen) in self.seen.iter().enumerate() {
-            ui.face(CHOICE.at(index as u64), Feedback::<false> { common: Common::new(), seen });
+            ui.face(CHOICE.at(index as u64), Feedback::<false> { common: Common::new(), flags: Flags::empty(), seen });
         }
     }
 
@@ -268,4 +273,16 @@ fn restoring_a_profile_keeps_the_selection_painted_without_it() {
     frames.root(root);
     frames.idle(1, show);
     assert_eq!(values(), immediate);
+}
+
+#[trial]
+fn declared_focus_keeps_its_style_without_taking_keyboard_focus() {
+    let mut frames = Frames::new();
+    let seen = Cell::new(StateSet::default());
+    frames.idle(2, |ui| {
+        Feedback::<false> { common: Common::new(), seen: &seen, flags: Flags::FOCUSED }.show(ui);
+    });
+    let edge = Stateful::new(0.0_f32).when(Flags::FOCUSED, 1.0);
+    assert!(seen.get().resolve(&edge) > StateSet::default().resolve(&edge));
+    assert!(!seen.get().flags.contains(Flags::FOCUS_VISIBLE));
 }

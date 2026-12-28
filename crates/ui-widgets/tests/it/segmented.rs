@@ -550,3 +550,37 @@ fn only_the_accent_look_at_high_contrast_changes_a_picked_segments_edge() {
     let own_pressed = edges(picked_row(ActiveLook::Accent, Some(ActiveLook::Pressed), false), Mode::Dark, Contrast::High);
     assert_eq!(own_pressed.picked, [own_pressed.control], "a text segment whose own look is the pressed one");
 }
+
+#[trial]
+fn folded_selection_paints_the_new_segment_on_the_first_wide_frame() {
+    use craft_ui::runtime::motion::{ControlMotion, Transition};
+    const FADE: Transition = Transition::new(800, [20, 0, 80, 100]);
+    static PROFILE: ControlMotion = ControlMotion::new(FADE, FADE);
+    let mut root = craft_ui::runtime::env::RootEnv::default().motion(craft_behavior::MotionMode::Full);
+    root.control_motion = Some(&PROFILE);
+    let id = Id::unique("folded selection");
+    let picked = Rc::new(Cell::new(0_u8));
+    let mut fixture = fold_row(&picked, None, id);
+    let wide = Vec2::new(600.0, 200.0);
+    fixture.root(root).room(wide).settle();
+    let fills = |fixture: &mut Fixture| {
+        fixture
+            .frame_shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(r) if r.fill.a() > 0 => Some((r.rect, r.fill)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let original = fills(&mut fixture);
+    fixture.room(Vec2::new(45.0, 200.0)).settle();
+    assert!(fixture.part(id, PartKey::new("fold")).is_some());
+    picked.set(1);
+    fixture.settle().room(wide);
+    let first = fills(&mut fixture);
+    fixture.advance(1.0).settle();
+    let settled = fills(&mut fixture);
+    assert_ne!(original, settled);
+    assert_eq!(first, settled, "unfolding replayed the previous selection");
+}
