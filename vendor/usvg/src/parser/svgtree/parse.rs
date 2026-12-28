@@ -7,6 +7,7 @@ use roxmltree::Error;
 use simplecss::Declaration;
 use svgtypes::FontShorthand;
 
+use super::styles::Styles;
 use super::{AId, Attribute, Document, EId, NodeData, NodeId, NodeKind, ShortRange};
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
@@ -104,6 +105,8 @@ fn parse<'input>(
     let style_sheet = resolve_css(xml, injected_stylesheet, max_style_parts);
     // Craft patch (limit of a drawing)
     doc.styles_truncated = style_sheet.truncated();
+    // Craft patch (work on styles)
+    let style_sheet = Styles::new(style_sheet, xml);
 
     parse_xml_node_children(
         xml.root(),
@@ -160,7 +163,7 @@ fn parse_xml_node_children<'input>(
     parent: roxmltree::Node<'_, 'input>,
     origin: roxmltree::Node,
     parent_id: NodeId,
-    style_sheet: &simplecss::StyleSheet,
+    style_sheet: &Styles,
     ignore_ids: bool,
     depth: u32,
     doc: &mut Document<'input>,
@@ -186,7 +189,7 @@ fn parse_xml_node<'input>(
     node: roxmltree::Node<'_, 'input>,
     origin: roxmltree::Node,
     parent_id: NodeId,
-    style_sheet: &simplecss::StyleSheet,
+    style_sheet: &Styles,
     ignore_ids: bool,
     depth: u32,
     doc: &mut Document<'input>,
@@ -236,7 +239,7 @@ pub(crate) fn parse_svg_element<'input>(
     xml_node: roxmltree::Node<'_, 'input>,
     parent_id: NodeId,
     tag_name: EId,
-    style_sheet: &simplecss::StyleSheet,
+    style_sheet: &Styles,
     ignore_ids: bool,
     doc: &mut Document<'input>,
 ) -> Result<NodeId, Error> {
@@ -412,12 +415,9 @@ pub(crate) fn parse_svg_element<'input>(
     };
 
     // Apply CSS.
-    for rule in &style_sheet.rules {
-        if rule.selector.matches(&XmlNode(xml_node)) {
-            for declaration in &rule.declarations {
-                write_declaration(declaration);
-            }
-        }
+    // Craft patch (work on styles)
+    for declaration in style_sheet.declarations(xml_node) {
+        write_declaration(declaration);
     }
 
     // Split a `style` attribute.
@@ -597,7 +597,7 @@ fn parse_svg_use_element<'input>(
     node: roxmltree::Node<'_, 'input>,
     origin: roxmltree::Node,
     parent_id: NodeId,
-    style_sheet: &simplecss::StyleSheet,
+    style_sheet: &Styles,
     depth: u32,
     doc: &mut Document<'input>,
     id_map: &HashMap<&str, roxmltree::Node<'_, 'input>>,
@@ -703,7 +703,7 @@ fn resolve_css<'a>(
     sheet
 }
 
-struct XmlNode<'a, 'input: 'a>(roxmltree::Node<'a, 'input>);
+pub(super) struct XmlNode<'a, 'input: 'a>(pub(super) roxmltree::Node<'a, 'input>);
 
 impl simplecss::Element for XmlNode<'_, '_> {
     fn parent_element(&self) -> Option<Self> {
