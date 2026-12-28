@@ -255,7 +255,7 @@ impl Component for Link {
         let origin = origin(cx.content_rect, &cx.flow, &layout).to_vec2();
         let mut lines = Vec::new();
         let mut first = 0;
-        for (text, row, runs) in layout.row_lines() {
+        for (text, row, runs) in cx.painted_lines(&layout) {
             let count = text.chars().count();
             let positions: Vec<f32> = runs.iter().flat_map(|run| run.positions.iter().copied()).collect();
             let widths: Vec<f32> = runs.iter().flat_map(|run| run.widths.iter().copied()).collect();
