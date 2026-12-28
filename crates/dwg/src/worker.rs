@@ -884,6 +884,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_request_part_read_that_runs_out_of_memory_says_so() {
+        struct OutOfMemory;
+        impl Read for OutOfMemory {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(ErrorKind::OutOfMemory.into())
+            }
+        }
+
+        let request = in_parts(&[PROTOCOL, DECODE], 4);
+        // Read the protocol, total length, and part length before failing on the part.
+        let input = request[..1 + 2 * size_of::<u64>()].chain(OutOfMemory);
+        assert_eq!(read_request(input, 4).unwrap_err(), no_memory());
+    }
+
     /// An input that ends early or fails is the caller's error, not the worker's.
     #[test]
     fn an_input_that_fails_is_told_from_a_worker_that_does() {

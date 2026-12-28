@@ -625,7 +625,7 @@ mod native {
     pub(super) fn memory_note(options: LimitOptions, work: Work) -> Option<String> {
         // A save within limits made for opening stops at their cap, however much more is free.
         let more_free = match options.memory() {
-            FreeMemory::Read(free) | FreeMemory::Set(free) | FreeMemory::Budget(free) => free > most_memory(Work::Open, usize::BITS),
+            FreeMemory::Read(free) | FreeMemory::Set(free) | FreeMemory::Budget(free) => free / Limits::MEMORY_PER_DXF_BYTE > Limits::MAX_DXF_BYTES,
             FreeMemory::Fixed | FreeMemory::NotRead => false,
         };
         if more_free && options.max_dxf_bytes() as u64 == Limits::MAX_DXF_BYTES {
@@ -5733,8 +5733,10 @@ mod tests {
             assert!(memory_note(saving, Work::Save).unwrap_or_default().starts_with("that is as much as the 1024.0 GB a save may take"));
             let opening = LimitOptions::following(Read(1 << 40), Work::Open);
             assert_eq!(memory_note(opening, Work::Save), None, "a save that stops at the cap of opening");
-            let at_cap = LimitOptions::following(Set(128 << 30), Work::Save);
-            assert!(memory_note(at_cap, Work::Save).is_some(), "a save whose memory gives the same limit as the cap");
+            for memory in [Set(128 << 30), Budget((128 << 30) + 1)] {
+                let at_cap = LimitOptions::following(memory, Work::Save);
+                assert!(memory_note(at_cap, Work::Save).is_some(), "a save whose memory gives the same limit as the cap: {memory:?}");
+            }
         }
     }
 

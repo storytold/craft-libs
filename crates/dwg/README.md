@@ -33,10 +33,11 @@ limits reject DWG inputs over 512 MiB and stop DXF output over 1 GiB. `Limits` h
 those two byte limits and is fixed: the entry points that take a `Limits` treat it as a fixed limit.
 `LimitOptions` holds the same byte limits with what is known of the machine's free memory, and the
 `_options` entry points take it. `LimitOptions::for_machine` (opening) and `LimitOptions::for_saving`
-(saving a drawing the process holds) let the DXF take what the free memory holds at 16 bytes per
-byte, from 1 GiB up to 8 GiB for opening and from 1 GiB with no cap for saving (a 32-bit build keeps
-1 GiB for both): on Linux `MemAvailable`, bounded by the process's cgroup v2 group. That
-group is found in the cgroup2 hierarchy mounted in `/proc/self/mountinfo` (its mount root and mount
+(saving a drawing the process holds) budget 16 bytes of memory per byte of DXF, from 1 GiB of DXF
+up to 8 GiB for opening and from 1 GiB with no cap for saving (a 32-bit build keeps 1 GiB for both).
+On Linux, opening counts only free memory (`MemAvailable`, bounded by the process's cgroup v2 group).
+Saving also counts the memory the process holds. A valid `CADCRAFT_MEMORY_GB` overrides both budgets.
+The group is found in the cgroup2 hierarchy mounted in `/proc/self/mountinfo` (its mount root and mount
 point, with the escapes undone; of several mounts that hold it, the one with the shortest root), and
 its limits are read up to that mount point. A process whose cgroup membership can't be read, whose
 cgroup v2 group no mount holds, or one of whose group limits can't be read has its free memory

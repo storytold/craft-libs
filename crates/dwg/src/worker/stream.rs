@@ -59,9 +59,9 @@ const DOING: &str = "reading this file";
 /// # Errors
 ///
 /// Returns an error when `source` or `out` fails, the DWG can't be read or converted, a limit is
-/// exceeded, the worker stops or runs out of time, or `watch` stops the read. The message names a
-/// failed allocation or mentions that the system may have stopped the worker because memory ran
-/// out. What was written to `out` before an error is not a whole drawing.
+/// exceeded, the worker stops or runs out of time, or `watch` stops the read. The message names
+/// lack of memory when the worker reports a failed allocation, or gives it as a possible reason
+/// when SIGKILL stops the worker. What was written to `out` before an error is not a whole drawing.
 pub fn decode_to<S: Read + Seek + Send>(
     mut source: S,
     limits: StreamLimits,
