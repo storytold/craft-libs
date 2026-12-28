@@ -9,6 +9,7 @@ use crate::budget;
 use crate::canvas::Raw;
 use crate::dib::Rgba;
 use crate::geom::{Op, P};
+use std::cmp::Ordering;
 
 /// Line segments per Bézier when a crossing shape is flattened.
 const CURVE_STEPS: usize = 16;
@@ -64,6 +65,18 @@ pub(crate) fn cross(a: P, b: P, p: P) -> f64 {
     (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
 }
 
+/// The side of the edge that holds `p`, with only the error of the cross product treated as zero.
+fn side_of(a: P, b: P, p: P) -> Option<Ordering> {
+    let left = (b.0 - a.0) * (p.1 - a.1);
+    let right = (b.1 - a.1) * (p.0 - a.0);
+    let turn = left - right;
+    if !turn.is_finite() {
+        return None;
+    }
+    let roundoff = left.abs().max(right.abs()) * (8.0 * f64::EPSILON);
+    Some(if turn.abs() <= roundoff { Ordering::Equal } else { turn.total_cmp(&0.0) })
+}
+
 /// A convex clip polygon with positive orientation, or None when `pts` is not convex (or
 /// degenerate); duplicate and collinear points are dropped.
 pub(crate) fn convex(pts: &[P]) -> Option<Vec<P>> {
@@ -72,30 +85,32 @@ pub(crate) fn convex(pts: &[P]) -> Option<Vec<P>> {
         if !(p.0.is_finite() && p.1.is_finite()) {
             return None;
         }
-        if v.last().is_none_or(|q: &P| (q.0 - p.0).abs() > 1e-9 || (q.1 - p.1).abs() > 1e-9) {
+        if v.last() != Some(&p) {
             v.push(p);
         }
     }
     while v.len() > 1 && v.first() == v.last() {
         v.pop();
     }
-    let area: f64 = (0..v.len()).map(|i| cross((0.0, 0.0), v[i], v[(i + 1) % v.len()])).sum();
-    if v.len() < 3 || area.abs() < 1e-12 {
+    let n = v.len();
+    if n < 3 {
         return None;
     }
-    if area < 0.0 {
-        v.reverse();
-    }
-    let n = v.len();
+    let mut orientation = None;
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
-        let c = cross(v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
-        if c < -1e-9 * (1.0 + area.abs()) {
+        let side = side_of(v[(i + n - 1) % n], v[i], v[(i + 1) % n])?;
+        if side == Ordering::Equal {
+            continue;
+        }
+        if orientation.is_some_and(|first| first != side) {
             return None;
         }
-        if c.abs() > 1e-12 {
-            out.push(v[i]);
-        }
+        orientation = Some(side);
+        out.push(v[i]);
+    }
+    if orientation == Some(Ordering::Less) {
+        out.reverse();
     }
     (out.len() >= 3 && !crosses_itself(&out)).then_some(out)
 }
@@ -113,7 +128,26 @@ fn crosses_itself(pts: &[P]) -> bool {
 }
 
 fn inside_poly(clip: &[P], p: P) -> bool {
-    (0..clip.len()).all(|i| cross(clip[i], clip[(i + 1) % clip.len()], p) >= -1e-9)
+    (0..clip.len()).all(|i| {
+        let (a, b) = (clip[i], clip[(i + 1) % clip.len()]);
+        match side_of(a, b, p) {
+            Some(Ordering::Greater) => true,
+            Some(Ordering::Equal) => {
+                // Measure from the nearer endpoint to preserve small offsets along a long edge.
+                // Keep the original edge direction whichever endpoint supplies the offset.
+                let from_a = (p.0 - a.0, p.1 - a.1);
+                let from_b = (p.0 - b.0, p.1 - b.1);
+                let (px, py) = if from_a.0.hypot(from_a.1) <= from_b.0.hypot(from_b.1) { from_a } else { from_b };
+                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                // Recover the rounding error in the subtracted product before deciding the sign.
+                let right = dy * px;
+                let correction = (-dy).mul_add(px, right);
+                let turn = dx.mul_add(py, -right) + correction;
+                turn.is_finite() && turn >= 0.0
+            }
+            _ => false,
+        }
+    })
 }
 
 /// Whether the clip polygon is an axis-aligned rectangle.
@@ -138,8 +172,11 @@ pub(crate) fn clip_polygon_within(poly: &[P], clip: &[P], budget: &mut usize) ->
         let keep = |p: P| cross(a, b, p) >= 0.0;
         let cut = |p: P, q: P| {
             let (cp, cq) = (cross(a, b, p), cross(a, b, q));
-            let t = cp / (cp - cq);
-            (p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t)
+            // Interpolate from the closer endpoint. If it is on the edge, keep that point exactly.
+            // Starting from the farther endpoint can round a crossing past a near-edge vertex.
+            let (near, far, fnear, ffar) = if cp.abs() <= cq.abs() { (p, q, cp, cq) } else { (q, p, cq, cp) };
+            let t = fnear / (fnear - ffar);
+            (near.0 + (far.0 - near.0) * t, near.1 + (far.1 - near.1) * t)
         };
         let mut next = Vec::with_capacity(poly.len() + 4);
         for j in 0..poly.len() {
@@ -178,8 +215,9 @@ fn bbox_inside(b: [f64; 4], clip: &[P]) -> bool {
 /// Clips one drawn item to a convex device polygon; a shape that is both filled and stroked comes
 /// back as two items. An empty polygon clips everything away. An item whose cutting the file's work
 /// budget does not cover goes, and leaves the budget empty.
-pub(crate) fn clip_raw(raw: Raw, clip: &[P]) -> Vec<Raw> {
+pub(crate) fn clip_raw(mut raw: Raw, clip: &[P]) -> Vec<Raw> {
     let Some(cb) = pts_bbox(clip).filter(|_| clip.len() >= 3) else { return Vec::new() };
+    raw.lead_cubic();
     match raw {
         Raw::Path { ops, fill, stroke, line, even_odd, region } => {
             let Some(b) = ops_bbox(&ops) else { return Vec::new() };
@@ -220,16 +258,23 @@ pub(crate) fn clip_raw(raw: Raw, clip: &[P]) -> Vec<Raw> {
             let f = budget::within(MAX_CLIP_WORK, |left| clip_fill(&subs, clip, left)).unwrap_or_default();
             if f.is_empty() { Vec::new() } else { vec![Raw::Pattern { ops: f, even_odd, tile, region }] }
         }
-        Raw::Bitmap { rect, xf, img, region } => {
+        Raw::Bitmap { rect, xf, mapped_bounds, img, region } => {
             // A turned or skewed bitmap is not cut: it stays whole inside the clip and goes otherwise.
             if xf[1] != 0.0 || xf[2] != 0.0 {
-                let corners =
-                    [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(u, v)| (xf[0] * u + xf[2] * v + xf[4], xf[1] * u + xf[3] * v + xf[5]));
-                let whole = pts_bbox(&corners).is_some_and(|b| bbox_inside(b, clip));
-                return if whole { vec![Raw::Bitmap { rect, xf, img, region }] } else { Vec::new() };
+                // Adding a rounded affine delta back to its origin can lose the original edge.
+                let bounds = mapped_bounds.or_else(|| {
+                    let corners =
+                        [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(u, v)| (xf[0] * u + xf[2] * v + xf[4], xf[1] * u + xf[3] * v + xf[5]));
+                    pts_bbox(&corners)
+                });
+                return if bounds.is_some_and(|b| bbox_inside(b, clip)) {
+                    vec![Raw::Bitmap { rect, xf, mapped_bounds, img, region }]
+                } else {
+                    Vec::new()
+                };
             }
             crop(rect, img, clip)
-                .map(|(r, img)| vec![Raw::Bitmap { rect: r, xf: [r[2], 0.0, 0.0, r[3], r[0], r[1]], img, region }])
+                .map(|(r, img)| vec![Raw::Bitmap { rect: r, xf: [r[2], 0.0, 0.0, r[3], r[0], r[1]], mapped_bounds: None, img, region }])
                 .unwrap_or_default()
         }
         Raw::Text { text: mut t, region } => {
@@ -262,9 +307,14 @@ pub(crate) fn flatten(ops: &[Op]) -> Vec<(Vec<P>, bool)> {
                 None => subs.push((vec![p], false)),
             },
             Op::C(a, b, d) => {
-                let Some(s) = subs.last_mut() else { continue };
-                let Some(&p0) = s.0.last() else { continue };
-                s.0.extend(curve_points(p0, a, b, d));
+                if subs.is_empty() {
+                    subs.push((vec![a], false));
+                }
+                if let Some((points, _)) = subs.last_mut()
+                    && let Some(&start) = points.last()
+                {
+                    points.extend(curve_points(start, a, b, d));
+                }
             }
             Op::Z => {
                 if let Some(s) = subs.last_mut() {
