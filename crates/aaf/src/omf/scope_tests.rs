@@ -253,22 +253,13 @@ fn rounded_times_do_not_add_a_part_of_a_master_mob() {
         for (chained, expected) in [(false, 11), (true, 50)] {
             let mut omf = Omf::new();
             omf.rate = Some(rate);
-            let parts = [(10, 2u32), (50, 100)].map(|(start, units)| {
-                let part = clip(&mut omf, start);
-                omf.w.replace(part, "OMFI:CPNT:Length", &units.to_be_bytes());
-                part
-            });
+            let parts = [(10, 2), (50, 100)].map(|(start, units)| mob_use(&mut omf, &FILE, start, units));
             let sequence = omf.sequence(&parts);
-            let master = if chained {
-                let through = clip(&mut omf, 1);
-                omf.w.replace(through, "OMFI:SCLP:SourceID", &SECOND);
-                [omf.mob(b"MMOB", &MASTER, &[through]), omf.mob(b"MMOB", &SECOND, &[sequence])]
-            } else {
-                let unused = clip(&mut omf, 1);
-                [omf.mob(b"MMOB", &MASTER, &[sequence]), omf.mob(b"MMOB", &SECOND, &[unused])]
-            };
+            let through = mob_use(&mut omf, &SECOND, 1, 100);
+            let first = omf.mob(b"MMOB", &MASTER, &[if chained { through } else { sequence }]);
+            let second = omf.mob(b"MMOB", &SECOND, &[sequence]);
             let segment = master_use(&mut omf, 1, 1);
-            let mobs = [file_mob(&mut omf), master[0], master[1], omf.composition(2, &[segment])];
+            let mobs = [file_mob(&mut omf), first, second, omf.composition(2, &[segment])];
             let mut report = Report::default();
             let doc = read(&omf.finish(&mobs), &mut report).unwrap();
             let times: Vec<(Tick, Tick)> = doc.compositions[0].tracks[0]
@@ -381,8 +372,13 @@ const MASTER: [u8; 12] = [3; 12];
 
 /// A clip of `len` units from `start` of the master mob.
 fn master_use(omf: &mut Omf, start: i32, len: u32) -> u32 {
+    mob_use(omf, &MASTER, start, len)
+}
+
+/// A clip of `len` units from `start` of the mob `id`.
+fn mob_use(omf: &mut Omf, id: &[u8; 12], start: i32, len: u32) -> u32 {
     let clip = omf.component(b"SCLP");
-    omf.w.set(clip, "OMFI:SCLP:SourceID", "omfi:UID", &MASTER);
+    omf.w.set(clip, "OMFI:SCLP:SourceID", "omfi:UID", id);
     omf.w.set(clip, "OMFI:SCLP:SourceTrackID", "omfi:UInt32", &1u32.to_be_bytes());
     omf.w.set(clip, "OMFI:SCLP:StartTime", "omfi:Position32", &start.to_be_bytes());
     omf.w.replace(clip, "OMFI:CPNT:Length", &len.to_be_bytes());
