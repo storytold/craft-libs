@@ -5,7 +5,7 @@
 //! No `unsafe` here: craft-win32 holds the subclassing and handle calls, and winsafe wraps the rest.
 
 use crate::Button;
-use crate::native::{CaptionEvent, Hits, hit_code, near_origin};
+use crate::native::{CaptionEvent, Hits, ORIGIN_SLOP, hit_code, near_origin};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use winsafe::{self as w, co};
@@ -56,9 +56,6 @@ fn routed<R>(f: impl FnOnce(&mut HashMap<isize, Routed>) -> R) -> R {
     f(&mut ROUTED.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
-/// How far, in physical pixels, a window's client origin may lie from the one the app reported.
-const ORIGIN_SLOP: u32 = 2;
-
 /// The window of this thread titled `title` that is not routed yet. With `client_origin` (physical screen pixels) it
 /// must be the only such window whose client area starts within [`ORIGIN_SLOP`] of it; without, the only one. `None`
 /// when that is not exactly one window, so two windows with one title are never told apart by guessing.
@@ -81,6 +78,16 @@ pub(crate) fn find(title: &str, client_origin: Option<[i32; 2]>) -> Option<Hwnd>
         [only] => Some(*only),
         _ => None,
     }
+}
+
+/// Whether the window in front, which has the keyboard, is one of this thread's and titled `title`. `None` while Windows
+/// names no window in front or this thread's one does not tell its title.
+pub(crate) fn is_foreground(title: &str) -> Option<bool> {
+    let front = w::HWND::GetForegroundWindow()?;
+    if front.GetWindowThreadProcessId().0 != w::GetCurrentThreadId() {
+        return Some(false);
+    }
+    front.GetWindowText().ok().map(|text| text == title)
 }
 
 /// The windows whose layered style this module added, so that making one opaque again removes only that.

@@ -25,6 +25,7 @@ craft-behavior = { workspace = true, optional = true }
 craft-browse = { workspace = true, optional = true }
 craft-ui = { workspace = true, optional = true }
 egui = { workspace = true, optional = true }
+log = { workspace = true }
 raw-window-handle = "0.6.2"
 # `ui`: the file chooser's automation fields are JSON (craft-ui does not re-export serde_json).
 serde_json = { workspace = true, optional = true }
@@ -40,12 +41,16 @@ objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSAccessibilityProtocols", "NSApplication", "NSButton", "NSControl", "NSOpenPanel", "NSPanel", "NSPopUpButton", "NSResponder", "NSSavePanel", "NSText", "NSTextField", "NSView", "NSWindow", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSString", "NSURL", "objc2-core-foundation"] }
 
+# A dialog blocks the other windows of its parent (`src/blocked.rs`). The versions craft-window already builds.
+[target.'cfg(windows)'.dependencies]
+craft-win32 = { workspace = true }
+winsafe = { version = "0.0.29", default-features = false, features = ["user"] }
+
 # The Linux and BSD Save panel asks the desktop portal itself, which reports the file type picked.
 # The versions craft-platform already builds (zbus with async-io and blocking-api), so adopting the
 # crate adds nothing new to the apps' Cargo.lock. The cfg is the one on `mod portal` in `lib.rs`.
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))'.dependencies]
 futures-lite = "2"
-log = "0.4"
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [features]
@@ -59,6 +64,10 @@ screen-testing = ["ui", "craft-ui/testing"]
 [dev-dependencies]
 craft-testkit = { workspace = true }
 craft-ui = { workspace = true, features = ["suite"] }
+
+# The test of `src/blocked.rs` opens two windows.
+[target.'cfg(windows)'.dev-dependencies]
+winsafe = { version = "0.0.29", default-features = false, features = ["gui"] }
 
 [lints]
 workspace = true

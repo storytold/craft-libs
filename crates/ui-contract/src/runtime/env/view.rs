@@ -50,6 +50,11 @@ impl<'a> EnvView<'a> {
         self.scoped.least
     }
 
+    /// Whether `id` is the collection item the scope shows, whose node the collection acts on.
+    pub(crate) fn is_item(&self, id: Id) -> bool {
+        self.scoped.item == Some(id)
+    }
+
     /// The facts the collection recorded for the item `id`.
     #[doc(hidden)]
     pub fn facts_of(&self, id: Id) -> Option<&ItemFacts> {
@@ -64,6 +69,11 @@ impl<'a> EnvView<'a> {
     /// The innermost scrolling body around the component.
     pub(crate) fn scroll_owner(&self) -> Option<Id> {
         self.scoped.scroll_owner.map(|owner| owner.id)
+    }
+
+    /// The scrolling body that takes the component's untaken page and end moves.
+    pub(crate) fn page_keys(&self) -> Option<Id> {
+        self.scroll_owner().or(self.scoped.page_keys)
     }
 
     /// The enclosing strip row, for focus and accessibility reveals within its scroll owner.

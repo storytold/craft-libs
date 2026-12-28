@@ -13,6 +13,9 @@
 //! of the cross product, computed again exactly when rounding could change it, and summed as
 //! integers when a product of coordinate differences, or its rounding error, could fall below
 //! the normal `f64` range.
+//!
+//! [`triangulate_best_effort`] runs the same steps without the checks on the contours' shape, for
+//! callers that would rather draw contours that cross, touch or fold than nothing.
 
 use crate::mesh::two_sum;
 use crate::{GeomError, MAX_TRIANGLES, Result};
@@ -34,10 +37,14 @@ pub const MAX_OUTLINE_CONTOURS: usize = 10_000;
 /// scanned while clipping ears.
 pub const MAX_OUTLINE_WORK: u64 = 1 << 30;
 
-/// The caps one outline call checks. The public functions use [`Limits::default`]; the tests
-/// lower them to reach each check.
+/// The caps one outline call checks, and what it does with a broken contour. The strict public
+/// functions use [`Limits::default`] and the best-effort ones [`Limits::best_effort`]; the tests
+/// lower the caps to reach each check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Limits {
+    /// Build a mesh from contours that cross, touch, fold or run past the work limit instead of
+    /// returning an error.
+    pub(crate) best_effort: bool,
     pub(crate) max_outline_vertices: usize,
     pub(crate) max_outline_contours: usize,
     pub(crate) max_outline_work: u64,
@@ -50,12 +57,20 @@ pub(crate) struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Limits {
+            best_effort: false,
             max_outline_vertices: MAX_OUTLINE_VERTICES,
             max_outline_contours: MAX_OUTLINE_CONTOURS,
             max_outline_work: MAX_OUTLINE_WORK,
             max_vertices: MAX_TRIANGLES,
             max_triangles: MAX_TRIANGLES,
         }
+    }
+}
+
+impl Limits {
+    /// The default caps, for a best-effort call.
+    pub(crate) fn best_effort() -> Limits {
+        Limits { best_effort: true, ..Limits::default() }
     }
 }
 
@@ -271,11 +286,22 @@ impl Expansion {
 pub(crate) struct Work {
     done: u64,
     limit: u64,
+    best_effort: bool,
 }
 
 impl Work {
     pub(crate) fn new(limits: &Limits) -> Work {
-        Work { done: 0, limit: limits.max_outline_work }
+        Work { done: 0, limit: limits.max_outline_work, best_effort: limits.best_effort }
+    }
+
+    /// Adds `steps` when the total stays within the limit. Past it, a strict call gets the error
+    /// of [`Work::add`], and a best-effort call gets `false` with the total unchanged, so later
+    /// contours that fit in what is left are still worked on.
+    fn allows(&mut self, steps: u64) -> Result<bool> {
+        if self.best_effort && self.done.saturating_add(steps) > self.limit {
+            return Ok(false);
+        }
+        self.add(steps).map(|()| true)
     }
 
     /// Adds `steps`, or returns `Invalid` when the total passes the limit.
@@ -438,8 +464,8 @@ impl Polygon {
 }
 
 /// Checks the counts and values of an outer contour and its holes and copies them into one
-/// [`Polygon`].
-fn gather(outer: &[P], holes: &[&[P]], limits: &Limits) -> Result<Polygon> {
+/// [`Polygon`]. A best-effort call may have contours with fewer than three points.
+pub(crate) fn gather(outer: &[P], holes: &[&[P]], limits: &Limits) -> Result<Polygon> {
     check_limit("outline contour count", holes.len().saturating_add(1), limits.max_outline_contours)?;
     let total = holes.iter().try_fold(outer.len(), |n, h| n.checked_add(h.len())).unwrap_or(usize::MAX);
     check_limit("outline vertex count", total, limits.max_outline_vertices)?;
@@ -449,7 +475,7 @@ fn gather(outer: &[P], holes: &[&[P]], limits: &Limits) -> Result<Polygon> {
     let mut pts = try_vec(total, "outline points")?;
     let mut starts = try_vec(holes.len() + 2, "outline contours")?;
     for (c, ring) in std::iter::once(outer).chain(holes.iter().copied()).enumerate() {
-        if ring.len() < 3 {
+        if ring.len() < 3 && !limits.best_effort {
             return Err(GeomError::Invalid(format!("outline contour {c} has {} points; a contour needs at least 3", ring.len())));
         }
         starts.push(pts.len());
@@ -558,14 +584,37 @@ pub fn triangulate(outer: &[P], holes: &[&[P]]) -> Result<Vec<[u32; 3]>> {
     triangulate_with(outer, holes, &Limits::default())
 }
 
-/// [`triangulate`] with the given limits.
+/// [`triangulate`] for contours that may cross, touch, repeat points, fold back or not nest. For
+/// contours that [`triangulate`] accepts, the triangles are the same.
+///
+/// The triangles index the contours concatenated in order, as those of [`triangulate`] do. Where
+/// no ear is left, a corner is clipped as it is, so triangles can overlap, reach outside the
+/// contours or run clockwise. Their signed areas still add up to the area of the outer contour
+/// less the areas of the holes joined to it. A hole is ignored, so that it cuts nothing out of the
+/// triangles, when it has fewer than three points or no edge of the outer contour, or of a hole
+/// already joined to it, lies to the right of its rightmost point. An outer contour with fewer than
+/// three points gives no triangles.
+///
+/// Past [`MAX_OUTLINE_WORK`] steps, a hole whose bridge does not fit in the steps left is ignored
+/// too, and the rest of the ring becomes a fan of triangles around one of its points.
+///
+/// Errors: `Invalid` for a non-finite point, a bounding box wider or taller than 1e150, and input
+/// past [`MAX_OUTLINE_VERTICES`] or [`MAX_OUTLINE_CONTOURS`].
+pub fn triangulate_best_effort(outer: &[P], holes: &[&[P]]) -> Result<Vec<[u32; 3]>> {
+    triangulate_with(outer, holes, &Limits::best_effort())
+}
+
+/// [`triangulate`], or [`triangulate_best_effort`], with the given limits.
 pub(crate) fn triangulate_with(outer: &[P], holes: &[&[P]], limits: &Limits) -> Result<Vec<[u32; 3]>> {
     triangulate_counted(outer, holes, limits, &mut Work::new(limits))
 }
 
-/// [`triangulate`], adding its steps to `work`.
+/// [`triangulate_with`], adding its steps to `work`.
 pub(crate) fn triangulate_counted(outer: &[P], holes: &[&[P]], limits: &Limits, work: &mut Work) -> Result<Vec<[u32; 3]>> {
-    let poly = checked_polygon(outer, holes, limits, work)?;
+    let poly = if limits.best_effort { gather(outer, holes, limits)? } else { checked_polygon(outer, holes, limits, work)? };
+    if poly.contour(0).len() < 3 {
+        return Ok(Vec::new());
+    }
     let pts = &poly.pts;
     // Ring of global indices, outer counterclockwise.
     let mut ring: Vec<usize> = try_vec(pts.len() + 2 * poly.contours(), "outline ring")?;
@@ -574,19 +623,19 @@ pub(crate) fn triangulate_counted(outer: &[P], holes: &[&[P]], limits: &Limits, 
         ring.reverse();
     }
     // Holes clockwise, rightmost first.
-    let mut hs: Vec<Vec<usize>> = try_vec(poly.contours() - 1, "outline holes")?;
-    for h in 1..poly.contours() {
+    let mut hs = try_vec(poly.contours() - 1, "outline holes")?;
+    for h in (1..poly.contours()).filter(|&h| poly.contour(h).len() >= 3) {
         let mut r: Vec<usize> = try_collect(poly.starts[h]..poly.starts[h + 1], "outline hole")?;
         if signed_area(poly.contour(h)) > 0.0 {
             r.reverse();
         }
-        hs.push(r);
+        let right = r.iter().map(|&i| pts[i][0]).fold(f64::NEG_INFINITY, f64::max);
+        hs.push((right, r));
     }
-    let right = |r: &Vec<usize>| r.iter().map(|&i| pts[i][0]).fold(f64::NEG_INFINITY, f64::max);
     // Rightmost first, holes with the same rightmost x in input order (each hole's indices start
     // after the previous hole's); an unstable sort allocates nothing.
-    hs.sort_unstable_by(|a, b| right(b).total_cmp(&right(a)).then_with(|| a.first().cmp(&b.first())));
-    for h in hs {
+    hs.sort_unstable_by(|(ax, a), (bx, b)| bx.total_cmp(ax).then_with(|| a.first().cmp(&b.first())));
+    for (_, h) in hs {
         bridge(pts, &mut ring, &h, work)?;
     }
     ear_clip(pts, ring, work)
@@ -596,10 +645,20 @@ pub(crate) fn triangulate_counted(outer: &[P], holes: &[&[P]], limits: &Limits, 
 /// edges that run upward across the ray count: the ring is counterclockwise, so those face the
 /// ray from inside. The two copies of a bridge run opposite ways, so only one of them counts.
 fn ray_hit(pts: &[P], ring: &[usize], mp: P) -> Option<(f64, usize)> {
+    nearest_edge(pts, ring, mp, false)
+}
+
+/// [`ray_hit`], or with `down` the same search over the edges that run downward across the ray.
+fn nearest_edge(pts: &[P], ring: &[usize], mp: P, down: bool) -> Option<(f64, usize)> {
     let n = ring.len();
+    // The lower end first when edge `i` runs the way that counts.
+    let ends = |i: usize| {
+        let (a, b) = (pts[ring[i]], pts[ring[(i + 1) % n]]);
+        if down { (b, a) } else { (a, b) }
+    };
     let mut best: Option<(f64, usize, f64)> = None;
     for i in 0..n {
-        let (a, b) = (pts[ring[i]], pts[ring[(i + 1) % n]]);
+        let (a, b) = ends(i);
         // The edge reaches the ray at or past `mp` when `mp` lies on it or on its left.
         if !(a[1] <= mp[1] && mp[1] <= b[1] && a[1] < b[1]) || cross(a, b, mp) < 0.0 {
             continue;
@@ -613,10 +672,13 @@ fn ray_hit(pts: &[P], ring: &[usize], mp: P) -> Option<(f64, usize)> {
             // A sum under the normal range can come from products that lost their rounding
             // errors, and one that is not finite from products that overflow; the rounded
             // positions then decide.
-            Some((bx, j, _)) => match ray_hit_side(a, b, pts[ring[j]], pts[ring[(j + 1) % n]], mp[1]) {
-                s if s.abs() >= f64::MIN_POSITIVE && s.is_finite() => s > 0.0,
-                _ => x < bx,
-            },
+            Some((bx, j, _)) => {
+                let (c, d) = ends(j);
+                match ray_hit_side(a, b, c, d, mp[1]) {
+                    s if s.abs() >= f64::MIN_POSITIVE && s.is_finite() => s > 0.0,
+                    _ => x < bx,
+                }
+            }
         };
         if nearer {
             best = Some((x, i, error));
@@ -701,14 +763,46 @@ fn add_product(sums: &mut [[u64; 100]; 2], factors: [f64; 3]) {
     }
 }
 
+/// The ends of an edge, the lower one first.
+fn upward(a: P, b: P) -> (P, P) {
+    if a[1] <= b[1] { (a, b) } else { (b, a) }
+}
+
+/// The error for a hole that no bridge reaches.
+fn no_bridge() -> GeomError {
+    GeomError::Invalid("an outline hole cannot be joined to the outer contour".into())
+}
+
+/// The nearest ring edge hit by the ray +x from `mp`, the rightmost vertex of a hole. Strict calls
+/// consider upward edges. Best-effort calls also consider downward edges and prefer the upward
+/// hit on a tie. Returns `None` when a best-effort call leaves the hole out.
+fn bridge_edge(pts: &[P], ring: &[usize], mp: P, work: &mut Work) -> Result<Option<usize>> {
+    let n = ring.len();
+    let scans = if work.best_effort { 3 } else { 2 };
+    if !work.allows(scans * n as u64)? {
+        return Ok(None);
+    }
+    let up = ray_hit(pts, ring, mp).map(|(_, i)| i);
+    if !work.best_effort {
+        return up.map(Some).ok_or_else(no_bridge);
+    }
+    let down = nearest_edge(pts, ring, mp, true).map(|(_, i)| i);
+    match (up, down) {
+        (Some(i), Some(j)) => {
+            let (a, b) = (pts[ring[i]], pts[ring[(i + 1) % n]]);
+            let (hi, lo) = (pts[ring[j]], pts[ring[(j + 1) % n]]);
+            Ok(Some(if ray_hit_side(lo, hi, a, b, mp[1]) > 0.0 { j } else { i }))
+        }
+        _ => Ok(up.or(down)),
+    }
+}
+
 /// Joins hole `h` into `ring` through a bridge from the hole's rightmost vertex.
 fn bridge(pts: &[P], ring: &mut Vec<usize>, h: &[usize], work: &mut Work) -> Result<()> {
     let n = ring.len();
-    work.add(2 * n as u64)?;
-    let no_bridge = || GeomError::Invalid("an outline hole cannot be joined to the outer contour".into());
     let Some((hk, &m)) = h.iter().enumerate().max_by(|a, b| pts[*a.1][0].total_cmp(&pts[*b.1][0])) else { return Err(no_bridge()) };
     let mp = pts[m];
-    let Some((_, i)) = ray_hit(pts, ring, mp) else { return Err(no_bridge()) };
+    let Some(i) = bridge_edge(pts, ring, mp, work)? else { return Ok(()) };
     let (a, b) = (ring[i], ring[(i + 1) % n]);
     // Candidate: the edge endpoint with the larger x.
     let mut cand = if pts[a][0] > pts[b][0] { (i, a) } else { ((i + 1) % n, b) };
@@ -720,7 +814,7 @@ fn bridge(pts: &[P], ring: &mut Vec<usize>, h: &[usize], work: &mut Work) -> Res
     // collapses only when P lies on the ray.
     let pp = pts[cand.1];
     let side = pp[1] - mp[1];
-    let (pa, pb) = (pts[a], pts[b]);
+    let (pa, pb) = upward(pts[a], pts[b]);
     let in_view = |q: P| {
         let (ray, back) = if side > 0.0 { (q[1] >= mp[1], cross(pp, mp, q)) } else { (q[1] <= mp[1], cross(mp, pp, q)) };
         ray && back >= 0.0 && cross(pa, pb, q) >= 0.0
@@ -771,7 +865,9 @@ fn bridge(pts: &[P], ring: &mut Vec<usize>, h: &[usize], work: &mut Work) -> Res
     let k = if holds(cand.0) {
         cand.0
     } else {
-        work.add(n as u64)?;
+        if !work.allows(n as u64)? {
+            return Ok(());
+        }
         (0..n).find(|&k| ring[k] == cand.1 && holds(k)).unwrap_or(cand.0)
     };
     // ring[..=k], hole from M around back to M, ring[k] again, rest. The ring was reserved for
@@ -787,8 +883,9 @@ fn bridge(pts: &[P], ring: &mut Vec<usize>, h: &[usize], work: &mut Work) -> Res
 }
 
 /// Whether the corner at `b` of `a`-`b`-`c` is an ear of `ring`: convex with no other ring vertex
-/// inside, or a vertex where the ring goes straight on.
-fn is_ear(pts: &[P], ring: &[usize], [a, b, c]: [usize; 3]) -> bool {
+/// inside, or a vertex where the ring goes straight on. Also returns the number of ring vertices
+/// looked at, 1 when the turn at `b` decides.
+fn is_ear(pts: &[P], ring: &[usize], [a, b, c]: [usize; 3]) -> (bool, usize) {
     let (pa, pb, pc) = (pts[a], pts[b], pts[c]);
     let cr = cross(pa, pb, pc);
     // A straight-through vertex (the cross product is exactly zero and the ring goes on rather
@@ -796,12 +893,12 @@ fn is_ear(pts: &[P], ring: &[usize], [a, b, c]: [usize; 3]) -> bool {
     // triangulation, so caps meet walls without T-junctions. A turn to the right is reflex. Every
     // turn to the left, however shallow, needs the blocker test.
     if cr == 0.0 {
-        return (pa[0] - pb[0]) * (pc[0] - pb[0]) + (pa[1] - pb[1]) * (pc[1] - pb[1]) <= 0.0;
+        return ((pa[0] - pb[0]) * (pc[0] - pb[0]) + (pa[1] - pb[1]) * (pc[1] - pb[1]) <= 0.0, 1);
     }
     if cr < 0.0 {
-        return false;
+        return (false, 1);
     }
-    !ring.iter().any(|&v| {
+    let blocker = ring.iter().position(|&v| {
         let q = pts[v];
         // Bridged duplicates share positions with the ear's corners. A vertex on one of the
         // ear's two ring edges (a bridge along a contour edge) does not block it; a vertex on
@@ -815,9 +912,13 @@ fn is_ear(pts: &[P], ring: &[usize], [a, b, c]: [usize; 3]) -> bool {
             && in_triangle(q, pa, pb, pc)
             && cross(pa, pb, q) != 0.0
             && cross(pb, pc, q) != 0.0
-    })
+    });
+    blocker.map_or((true, ring.len()), |k| (false, k + 1))
 }
 
+/// Clips the ears of `ring` until one triangle is left. A best-effort call clips a corner that is
+/// not an ear once every corner has been tried, and turns what is left past the work limit into a
+/// fan.
 fn ear_clip(pts: &[P], mut ring: Vec<usize>, work: &mut Work) -> Result<Vec<[u32; 3]>> {
     let mut tris = try_vec(ring.len().saturating_sub(2), "triangles")?;
     let mut guard = 0usize;
@@ -826,13 +927,25 @@ fn ear_clip(pts: &[P], mut ring: Vec<usize>, work: &mut Work) -> Result<Vec<[u32
     let id = |v: usize| v as u32;
     while ring.len() > 3 {
         let n = ring.len();
-        if guard > 2 * n {
+        if guard > 2 * n && !work.best_effort {
             return Err(GeomError::Invalid("no ear found in the outline".into()));
         }
-        work.add(n as u64)?;
+        // Strict calls charge the full ring before testing a corner.
+        if !work.best_effort {
+            work.add(n as u64)?;
+        }
         let ii = i % n;
         let (a, b, c) = (ring[(ii + n - 1) % n], ring[ii], ring[(ii + 1) % n]);
-        if is_ear(pts, &ring, [a, b, c]) {
+        let (ear, looked_at) = is_ear(pts, &ring, [a, b, c]);
+        let clip = ear || (work.best_effort && guard + 1 >= n);
+        // Best-effort calls charge after testing: removing a corner can move up to `n` others,
+        // and keeping the corner costs the number of vertices tested.
+        let steps = if clip { n } else { looked_at };
+        if work.best_effort && !work.allows(steps as u64)? {
+            tris.extend(ring[1..].windows(2).map(|w| [id(ring[0]), id(w[0]), id(w[1])]));
+            return Ok(tris);
+        }
+        if clip {
             tris.push([id(a), id(b), id(c)]);
             ring.remove(ii);
             guard = 0;
@@ -1341,6 +1454,127 @@ mod tests {
         let mut ring = vec![0, 1, 2];
         assert!(matches!(bridge(&[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], &mut ring, &[], &mut work), Err(GeomError::Invalid(_))));
         assert!(ear_clip(&[], vec![], &mut work).unwrap().is_empty());
+    }
+
+    /// The outer contour and the holes as one list of points, as the triangles index them.
+    fn joined(outer: &[P], holes: &[&[P]]) -> Vec<P> {
+        std::iter::once(outer).chain(holes.iter().copied()).flatten().copied().collect()
+    }
+
+    /// The area of the outer contour less those of `holes`.
+    fn net_area(outer: &[P], holes: &[&[P]]) -> f64 {
+        (signed_area(outer).abs() - holes.iter().map(|h| signed_area(h).abs()).sum::<f64>()) * 0.5
+    }
+
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<P> {
+        vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    }
+
+    #[test]
+    fn best_effort_gives_the_strict_triangles_for_simple_contours() {
+        let u = vec![[0.0, 0.0], [0.0, 8.0], [8.0, 8.0], [8.0, 0.0], [6.0, 0.0], [6.0, 6.0], [2.0, 6.0], [2.0, 0.0]];
+        let (h0, h1, h2) = (rect(0.5, 1.0, 1.5, 2.0), rect(6.5, 3.0, 7.5, 4.0), rect(3.5, 6.5, 4.5, 7.5));
+        let holes: [&[P]; 3] = [&h0, &h1, &h2];
+        assert_eq!(triangulate_best_effort(&u, &holes).unwrap(), super::triangulate(&u, &holes).unwrap());
+    }
+
+    #[test]
+    fn best_effort_fills_a_contour_that_crosses_itself() {
+        // A slot that runs out through the bottom edge.
+        let slot = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [4.0, 10.0], [4.0, -2.0], [2.0, -2.0], [2.0, 10.0], [0.0, 10.0]];
+        assert!(super::triangulate(&slot, &[]).is_err());
+        let tris = triangulate_best_effort(&slot, &[]).unwrap();
+        assert_eq!(tris.len(), slot.len() - 2);
+        assert!((area_of(&slot, &tris) - net_area(&slot, &[])).abs() < 1e-9);
+        // A point listed twice.
+        let twice = [[0.0, 0.0], [5.0, 0.0], [5.0, 0.0], [5.0, 5.0], [0.0, 5.0]];
+        assert!(super::triangulate(&twice, &[]).is_err());
+        assert!((area_of(&twice, &triangulate_best_effort(&twice, &[]).unwrap()) - 25.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn best_effort_joins_the_holes_it_can_reach() {
+        let outer = rect(0.0, 0.0, 10.0, 10.0);
+        // A hole that sticks out on the left has its rightmost point inside.
+        let left = rect(-2.0, 4.0, 3.0, 6.0);
+        assert!(super::triangulate(&outer, &[&left]).is_err());
+        let tris = triangulate_best_effort(&outer, &[&left]).unwrap();
+        assert!((area_of(&joined(&outer, &[&left]), &tris) - net_area(&outer, &[&left])).abs() < 1e-9);
+        // One to the right of the outer contour is left out, and so is one of two points.
+        let (right, short) = (rect(12.0, 4.0, 13.0, 6.0), [[1.0, 1.0], [2.0, 2.0]]);
+        let tris = triangulate_best_effort(&outer, &[&right, &short]).unwrap();
+        assert_eq!(tris.len(), 2);
+        assert!(tris.iter().flatten().all(|&v| (v as usize) < outer.len()), "{tris:?}");
+        assert!(triangulate_best_effort(&short, &[&outer]).unwrap().is_empty());
+        // The right lobe of this contour runs clockwise, so only a downward edge lies to the right
+        // of the hole in it.
+        let lobes = [[0.0, 0.0], [12.0, 8.0], [16.0, 8.0], [16.0, 2.0], [12.0, 2.0], [0.0, 10.0], [-10.0, 10.0], [-10.0, 0.0]];
+        let hole = rect(13.0, 4.0, 14.0, 5.0);
+        let tris = triangulate_best_effort(&lobes, &[&hole]).unwrap();
+        assert!((area_of(&joined(&lobes, &[&hole]), &tris) - net_area(&lobes, &[&hole])).abs() < 1e-9);
+
+        // The clockwise left lobe holds the hole. The counterclockwise right lobe also meets its ray.
+        let left_lobe = [[0.0, 0.0], [0.0, 4.0], [4.0, 4.0], [4.0, 0.0]];
+        let right_lobe = [[10.0, 0.0], [18.0, 0.0], [18.0, 6.0], [10.0, 6.0], [10.0, 0.0]];
+        let lobes = [left_lobe.as_slice(), right_lobe.as_slice()].concat();
+        let hole = rect(1.0, 1.0, 2.0, 2.0);
+        let pts = joined(&lobes, &[&hole]);
+        let mut ring: Vec<_> = (0..lobes.len()).collect();
+        let hole_ring: Vec<_> = (lobes.len()..pts.len()).rev().collect();
+        bridge(&pts, &mut ring, &hole_ring, &mut Work::new(&Limits::best_effort())).unwrap();
+        let bridge = ring.windows(2).find(|edge| edge[1] >= lobes.len()).unwrap();
+        assert!(bridge[0] < left_lobe.len(), "{bridge:?}");
+    }
+
+    #[test]
+    fn best_effort_finishes_with_a_fan_past_the_work_limit() {
+        let zig: Vec<P> = (0..200).map(|i| [i as f64, if i % 2 == 0 { 0.0 } else { 1.0 }]).chain([[199.0, -5.0], [0.0, -5.0]]).collect();
+        let l = Limits::best_effort();
+        let full = triangulate(&zig, &[], &l).unwrap();
+        // Not even one ear, and a few ears before the limit.
+        for max_outline_work in [10, 2_000] {
+            let short = triangulate(&zig, &[], &Limits { max_outline_work, ..l }).unwrap();
+            assert_eq!(short.len(), full.len());
+            assert_ne!(short, full);
+            assert!((area_of(&zig, &short) - net_area(&zig, &[])).abs() < 1e-6);
+        }
+        // A hole whose bridge does not fit is left out.
+        let (outer, hole) = (rect(0.0, 0.0, 10.0, 10.0), rect(2.0, 2.0, 3.0, 3.0));
+        let tris = triangulate(&outer, &[&hole], &Limits { max_outline_work: 7, ..l }).unwrap();
+        assert!((area_of(&joined(&outer, &[&hole]), &tris) - 100.0).abs() < 1e-9);
+        // The rightmost point of this hole lies on the outer contour, so its bridge looks for a
+        // better visit of its end once the 12 steps of the first search are used.
+        let touching = [[10.0, 5.0], [5.0, 6.0], [5.0, 4.0]];
+        let uses_hole = |max_outline_work| {
+            let tris = triangulate(&outer, &[&touching], &Limits { max_outline_work, ..l }).unwrap();
+            tris.iter().flatten().any(|&v| v as usize >= outer.len())
+        };
+        assert!(!uses_hole(12) && uses_hole(1_000));
+    }
+
+    #[test]
+    fn best_effort_clips_corners_that_double_back() {
+        // Every corner turns straight back, so none is an ear.
+        let back = [[0.0, 0.0], [1.0, 0.0], [0.0, 0.0], [1.0, 0.0]];
+        assert!(super::triangulate(&back, &[]).is_err());
+        assert_eq!(triangulate_best_effort(&back, &[]).unwrap(), [[2, 3, 0], [0, 1, 2]]);
+    }
+
+    #[test]
+    fn downward_edges_are_ordered_exactly() {
+        // Both edges round to x = 1 at y = 1, and the second one is closer.
+        let pts = [[2.0, 2f64.powi(55)], [1.0, 0.0], [2.0, 2f64.powi(56)], [1.0, 0.0]];
+        assert_eq!(nearest_edge(&pts, &[0, 1, 2, 3], [0.0, 1.0], true).unwrap().1, 2);
+    }
+
+    #[test]
+    fn best_effort_keeps_the_size_and_value_checks() {
+        let l = Limits::best_effort();
+        let sq = rect(0.0, 0.0, 1.0, 1.0);
+        assert!(over(&triangulate(&sq, &[], &Limits { max_outline_vertices: 3, ..l }), "outline vertex count"));
+        assert!(over(&triangulate(&sq, &[&sq], &Limits { max_outline_contours: 1, ..l }), "outline contour count"));
+        assert!(matches!(triangulate_best_effort(&[[0.0, 0.0], [f64::NAN, 0.0], [1.0, 1.0]], &[]), Err(GeomError::Invalid(_))));
+        assert!(matches!(triangulate_best_effort(&rect(0.0, 0.0, 1e151, 1.0), &[]), Err(GeomError::Invalid(_))));
     }
 
     #[test]

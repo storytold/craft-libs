@@ -41,10 +41,10 @@ Other settings:
 
 | Setting | Effect |
 | --- | --- |
-| `Dialog::prompt` | A prompt: centred, content capped, fixed in place, not remembered. |
+| `Dialog::prompt` | A centred prompt with capped content. It moves by its title band and does not remember its position. |
 | `modeless` | A tool window: no modal layer and no backdrop. |
 | `viewport` | Shows the dialog in its own OS window, with the layer as the fallback where windows are unavailable. |
-| `resizable` | Edge grips resize it; the size is saved with `remember`. |
+| `resizable` | A `Dialog::new` has grips on its sides and bottom and a least size of 240x120 by default. `resizable(true)` puts grips on every edge, drops that default least size and saves the size with `remember`; `resizable(false)` keeps the size its content gives. |
 | `remember` | Saves placement and size under a `SaveKey`. |
 | `initial_focus` | What takes focus when it opens (`runtime::focus::Initial`). |
 | `backdrop` | What is drawn behind a modal dialog (`runtime::overlay::Backdrop`). |
@@ -53,6 +53,18 @@ Other settings:
 | `theme` | A `ThemeScope` for the frame, body, footer and every layer opened from it: another accent, mode, contrast, density or theme, e.g. an app's brand accent on its update prompt. |
 
 A modal dialog blocks input below it in every window, and a press outside does nothing.
+
+### Default placement
+
+Dialogs normally open on a layer inside the app. To let users move them outside the main window, set the placement in the app's root environment. This also applies to form dialogs and prompts that create a `Dialog` internally.
+
+```rust
+root.values.set(craft_ui::dialog::DialogPlacement::Viewport);
+```
+
+Set `DialogPlacement::Layer` in a narrower scope to use the default there. The scope showing the dialog decides, even if a different scope measured it first. Explicit `viewport()` and `viewport_with(...)` requests take precedence. The last explicit window spec applies even if you call `viewport()` again.
+
+Where a separate window is unavailable, the dialog keeps its original layer. If a preferred window fails to open, the dialog stays on its opener’s layer until answered and tries a separate window again next time. A windowless root has no visible layer for this recovery.
 
 ## DialogHost
 
@@ -77,7 +89,7 @@ A dialog on the host is a `StackDialog`: the app builds the value, `open`s it, a
 
 Rules of the host:
 
-- One modal at a time: the newest open dialog takes the input. `open_child` opens a dialog over its parent; it closes with the parent.
+- One modal at a time: the newest open dialog takes the input. `open_child` opens a dialog over its parent; it closes with the parent. Over a parent in an OS window of its own (`viewport`), it shows in that window unless the child explicitly requests its own viewport.
 - One open dialog per type and `StackDialog::instance`. Opening a second one cancels the first and drops its untaken result. `open_unless_open` refuses while one is open.
 - A result stays until it is taken or a dialog of the same type and instance opens.
 - `enqueue` queues a startup modal by `StartupStage` (recovery, first-launch offer, warning, update). Each opens when no modal dialog is open, one at a time; a modeless dialog stays open beside it.
@@ -113,4 +125,4 @@ Rules of the host:
 
 `dont_show_again` adds a check box. The answer is a `PromptAnswer`: its `choice` (`PromptChoice::Proceed`, `Alternate` or `Cancel`), `skip` (the box was ticked and the choice is Proceed; the app stores it) and the `tag` the app attached to say which question it answers.
 
-`Alert` is a notice with one OK. `UnsavedChangesDialog` asks Save, Don't Save or Cancel for one document and answers an `UnsavedAnswer`. Its buttons have no style options: their words, order and keys are the same in every app and on every platform; an app may give its own `title` and `message`, and `save_blocked` disables Save with a reason. The buttons stand Don't Save, Cancel, Save from the start edge on Windows too, unlike the platform order of other dialogs. Save has the focus first and Enter answers it, Escape answers Cancel and Cmd+D (Ctrl+D off macOS) Don't Save. Reverting asks Cancel, then Revert in the danger look: Cancel has the focus first and Enter answers nothing, so only a click, Revert's letter or Space on Revert reverts; a programmatic OK (`DialogHost::confirm`) still reverts. Shown without an `opened` binding, the question is open in every pass it is shown. `RecoveryDialog` offers to recover documents an earlier run autosaved, with an optional note and location, and answers a `RecoveryChoice`: a `RecoveryAnswer` and whether to apply it to every document still waiting.
+`Alert` is a notice with one OK. `UnsavedChangesDialog` asks Save, Don't Save or Cancel for one document and answers an `UnsavedAnswer`. Its buttons have no style options: their words, order and keys are the same in every app and on every platform; an app may give its own `title` and `message`, and `save_blocked` disables Save with a reason. "Apply to All" shows while `remaining` is above one; `closes_several` shows it for the last document too; reverting never shows it. The buttons stand Don't Save, Cancel, Save from the start edge on Windows too, unlike the platform order of other dialogs. Save has the focus first and Enter answers it, Escape answers Cancel and Cmd+D (Ctrl+D off macOS) Don't Save. Reverting asks Cancel, then Revert in the danger look: Cancel has the focus first and Enter answers nothing, so only a click, Revert's letter or Space on Revert reverts; a programmatic OK (`DialogHost::confirm`) still reverts. Shown without an `opened` binding, the question is open in every pass it is shown. `RecoveryDialog` offers to recover documents an earlier run autosaved, with an optional note and location, and answers a `RecoveryChoice`: a `RecoveryAnswer` and whether to apply it to every document still waiting.

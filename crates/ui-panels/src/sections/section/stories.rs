@@ -1,7 +1,7 @@
 //! Stories of `Section`.
 
 use super::Section;
-use crate::contract::{Props as _, Role, SectionRhythm, Show as _, ShowContainer as _, Validity};
+use crate::contract::{PanelRules, Props as _, Role, SectionRhythm, Show as _, ShowContainer as _, Validity};
 use crate::display::Text;
 use crate::layout_components::Stack;
 use crate::runtime::env::{Message, with_env};
@@ -142,5 +142,29 @@ fn section_rhythm(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         },
         |ui| column(ui, "spaced"),
     );
+    StoryOutput::default()
+}
+
+/// Sections in a spaced stack under each `PanelRules`: the theme's line, a gray one, one in the accent and one with a
+/// glow.
+#[story(Section<'static>, covers = [], drive = Drive::Never)]
+fn section_panel_rules(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    for (key, rules) in
+        [("theme", PanelRules::Theme), ("neutral", PanelRules::Neutral), ("accent", PanelRules::Accent), ("glow", PanelRules::AccentGlow)]
+    {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(SectionRhythm::Spaced);
+                overrides.values.set(rules);
+            },
+            |ui| {
+                Stack::new().id_salt(key).show(ui, |ui, _| {
+                    Text::new("Fill").show(ui);
+                    Section::fixed("Stroke").show(ui, |ui, _| body(ui));
+                });
+            },
+        );
+    }
     StoryOutput::default()
 }

@@ -1,6 +1,6 @@
 //! `UiTokens`: the runtime's egui-ready view of one resolved token set.
 
-use super::{AppIconSet, AppIconSets, IconPacks, Icons};
+use super::{AddedIcons, AppIconSet, AppIconSets, IconPacks, Icons};
 use crate::fonts::{SEMIBOLD, StackFacts, TAB_TITLE};
 use crate::primitives::IconSet;
 use craft_theme::{
@@ -26,10 +26,10 @@ pub(crate) fn log_once(key: String, log: impl FnOnce()) {
 fn theme_icons(pack: Option<&IconPackId>, packs: &IconPacks) -> Icons {
     let Some(pack) = pack else { return Icons::default() };
     if let Some(set) = IconSet::of_pack(pack) {
-        return Icons { set, pack: None };
+        return Icons { set, ..Icons::default() };
     }
     match packs.get(pack) {
-        Some(library) => Icons { set: library.base, pack: Some(Arc::clone(library)) },
+        Some(library) => Icons { set: library.base, pack: Some(Arc::clone(library)), ..Icons::default() },
         None => {
             log_once(format!("pack:{pack}"), || log::warn!("icon pack {pack:?} is not installed; the default icons are drawn"));
             Icons::default()
@@ -94,9 +94,23 @@ impl UiTokens {
         packs: &IconPacks,
         app_icons: &AppIconSets,
     ) -> Self {
+        Self::of_theme_with_added(theme, appearance, app, sizes, packs, app_icons, None)
+    }
+
+    /// [`of_theme`](Self::of_theme), also drawing the icons `added` holds, each with its drawing for the theme's mode.
+    pub(crate) fn of_theme_with_added(
+        theme: &ThemeDef,
+        appearance: Appearance,
+        app: Option<&AppId>,
+        sizes: &AppSizes,
+        packs: &IconPacks,
+        app_icons: &AppIconSets,
+        added: Option<&Arc<AddedIcons>>,
+    ) -> Self {
         let tokens = Arc::new(resolve_sized(theme, appearance, app, sizes).tokens);
-        let icons = theme_icons(theme.icon_pack.as_ref(), packs);
         let mode = theme.variants.mode_for(appearance.mode);
+        let mut icons = theme_icons(theme.icon_pack.as_ref(), packs);
+        icons.added = added.filter(|icons| !icons.is_empty()).map(|icons| (Arc::clone(icons), mode));
         Self::with_icons(tokens, mode, appearance.contrast, appearance.size, icons, theme_app_icons(theme.app_icons.as_ref(), app_icons))
     }
 
@@ -226,6 +240,9 @@ fn content_key(
     icons.set.hash(&mut hasher);
     icons.pack.as_ref().map(|pack| pack.key()).hash(&mut hasher);
     app_icons.map(AppIconSet::key).hash(&mut hasher);
+    if let Some((added, _)) = &icons.added {
+        added.key().hash(&mut hasher);
+    }
     hasher.finish()
 }
 
