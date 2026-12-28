@@ -161,6 +161,12 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     };
     let canvas_space = |press: &Press| plain_stop && ((over_canvas && fresh_space(press)) || (press.key == Key::Space && holds_command(press)));
     let held_over = capture_holds_across_layers(ctx, &batch, modal, keyboard_popup);
+    // The app reads the chord of a command it runs itself from egui's input, so a repeat with the chord's modifiers stays
+    // there, as a fresh press of the chord does.
+    let command_owns = |chord: &Chord| {
+        let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+        commands::runs_now(ctx, viewport, chord) || commands::app_runs_now(ctx, viewport, chord)
+    };
     let held_at = |key, mods: Mods, place| {
         held_over.iter().any(|&(held, across, end)| {
             held == key
@@ -169,9 +175,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                     HeldAcross::Modal => true,
                     HeldAcross::Popup => {
                         // Modified Enter can activate a row or submit a field, unless a command owns the chord.
-                        (mods.is_none() && !(key == Key::Space && space_types))
-                            || (key == Key::Enter
-                                && !commands::runs_now(ctx, crate::runtime::egui::pass::current_viewport(ctx), &Chord::new(mods, key)))
+                        (mods.is_none() && !(key == Key::Space && space_types)) || (key == Key::Enter && !command_owns(&Chord::new(mods, key)))
                     }
                 }
         })
