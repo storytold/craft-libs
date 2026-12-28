@@ -19,11 +19,21 @@ fn bare_names_are_sorted_and_known() {
 fn all_standard_names_decode_to_their_code_points() {
     assert_eq!(NAMED.len(), 2125);
     assert!(NAMED.windows(2).all(|w| w[0].0 < w[1].0));
+    // The expected FNV-1a checksum comes from https://html.spec.whatwg.org/entities.json.
+    // In ASCII name order, hash each name and a zero byte, the two little-endian u32
+    // code points (second zero when absent), then 1 if the bare name exists and 0 otherwise.
+    let mut checksum = 0xcbf2_9ce4_8422_2325u64;
     for &(name, first, second) in NAMED {
         let expected: String = std::iter::once(first).chain(second).collect();
         assert_eq!(unescape(&format!("&{name};")), expected, "{name}");
         assert_eq!(unescape_attr(&format!("&{name};")), expected, "{name}");
+        let code_points = u32::from(first).to_le_bytes().into_iter().chain(second.map_or(0, u32::from).to_le_bytes());
+        let bare = u8::from(BARE_NAMES.binary_search(&name).is_ok());
+        for byte in name.bytes().chain([0]).chain(code_points).chain([bare]) {
+            checksum = (checksum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
     }
+    assert_eq!(checksum, 0xf571_7828_f017_622a);
 }
 
 #[test]
