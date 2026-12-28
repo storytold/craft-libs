@@ -3,14 +3,14 @@
 use super::context::{Cx, CxCore};
 use crate::contract::{Component, EditResponse, Pointer as _, Validity, ValueOf};
 use crate::primitives::Adopted;
-use crate::runtime::memory::sub;
+use crate::runtime::memory::{MemoryStage, sub};
 use craft_behavior::{
     CancelReason, EditEvent, Gesture, GestureNote, GesturePhase, Mixed, PartRef, PointerButton, PressCancel, PressPhase, Sense, Value, WheelPhase,
 };
-use egui::Pos2;
+use egui::{Id, Pos2};
 use std::sync::Arc;
 
-/// The number of the wheel gesture an edit-target switch or an Escape blocked.
+/// The number of the wheel gesture whose later shares begin no run (`CxCore::wheel_blocked`).
 #[derive(Clone, Default)]
 struct WheelBlocked(Option<u64>);
 
@@ -18,23 +18,32 @@ struct WheelBlocked(Option<u64>);
 #[derive(Clone, Default)]
 struct WheelRunGesture(Option<u64>);
 
+/// Blocks the rest of the wheel gesture that ran the canceled wheel run of the component `id`, so its later shares begin
+/// no run. A gesture that opened since is not blocked.
+pub(crate) fn block_canceled_wheel_run(memory: &mut MemoryStage, id: Id) {
+    if let Some(gesture) = memory.recall::<WheelRunGesture>(sub(id, "wheel_run_gesture")).0 {
+        block_wheel_gesture(memory, id, gesture);
+    }
+}
+
+/// Blocks the rest of wheel gesture `gesture` for the component `id`, so its later shares, momentum included, begin no
+/// run. A block of a gesture the wheel service has already closed ends at the next share and leaves the gesture that
+/// follows alone.
+fn block_wheel_gesture(memory: &mut MemoryStage, id: Id, gesture: u64) {
+    *memory.shown::<WheelBlocked>(sub(id, "wheel_blocked")) = WheelBlocked(Some(gesture));
+}
+
 impl CxCore<'_> {
     /// Blocks the rest of the wheel gesture this component owns when its edit target switches, so the gesture's later
     /// shares, momentum included, begin no run on the new target.
     pub(crate) fn block_wheel_run(&mut self) {
         if let Some(gesture) = crate::runtime::wheel::owned_gesture(&self.ctx, self.id) {
-            self.block_wheel_gesture(gesture);
+            block_wheel_gesture(self.memory, self.id, gesture);
         }
     }
 
-    /// Blocks the rest of wheel gesture `gesture`, so its later shares, momentum included, begin no run. A block of a
-    /// gesture the wheel service has already closed ends at the next share and leaves the gesture that follows alone.
-    fn block_wheel_gesture(&mut self, gesture: u64) {
-        *self.memory.shown::<WheelBlocked>(sub(self.id, "wheel_blocked")) = WheelBlocked(Some(gesture));
-    }
-
-    /// Whether this pass's wheel share belongs to a gesture an edit-target switch or an Escape blocked. The block ends
-    /// when the wheel service opens a new gesture.
+    /// Whether this pass's wheel share belongs to a blocked gesture: one whose edit target switched, or whose run an
+    /// Escape, a host change, an undo or a removal canceled. The block ends when the wheel service opens a new gesture.
     pub(super) fn wheel_blocked(&mut self) -> bool {
         let id = sub(self.id, "wheel_blocked");
         let Some(blocked) = self.memory.recall::<WheelBlocked>(id).0 else { return false };
@@ -62,6 +71,12 @@ impl CxCore<'_> {
             _ => None,
         };
         reason(self.press).or_else(|| self.results.values().find_map(|result| reason(result.press)))
+    }
+
+    /// A press of the component or one of its parts was released in this pass.
+    pub(crate) fn press_released(&self) -> bool {
+        let released = |press: craft_behavior::PressState| matches!(press.phase, PressPhase::Release { .. });
+        released(self.press) || self.results.values().any(|result| released(result.press))
     }
 }
 
@@ -386,10 +401,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
         // As a press's gesture stays canceled until the release, a wheel run Escape ended stays so for the wheel gesture
         // that ran it. A gesture that opened since, in the pass the Escape came in, is not blocked.
         if running.wheel && reason == CancelReason::Escape {
-            let id = sub(self.core.id, "wheel_run_gesture");
-            if let Some(gesture) = self.core.memory.recall::<WheelRunGesture>(id).0 {
-                self.core.block_wheel_gesture(gesture);
-            }
+            block_canceled_wheel_run(self.core.memory, self.core.id);
         }
         let restored = running.before.clone().filter(|_| !reason.document_moved());
         self.queue(EditEvent::cancel(running.id, reason, restored.clone()));
@@ -551,9 +563,9 @@ impl<C: Component> Cx<'_, C> {
     /// hands when a new gesture begins in the pass the last one ended, commits the running run first, so its notch
     /// begins the next run. A notch inside a gesture a press carries joins that gesture; inside one no press carries
     /// (an open list's key preview) it makes the gesture a wheel run, which the wheel's end commits. A scrub's drag that
-    /// starts while a run is running commits it first, so the drag is an edit of its own. A run a host change or a
-    /// removal cancelled stays cancelled; the end then changes nothing. After Escape cancels a run, the notches left in
-    /// its wheel gesture change nothing either; the next gesture begins a run.
+    /// starts while a run is running commits it first, so the drag is an edit of its own. A run that Escape, a host
+    /// change, an undo or a removal canceled stays canceled: the notches left in its wheel gesture and the end change
+    /// nothing, and the next gesture begins a run.
     pub fn wheel_run(&mut self, phase: WheelPhase, next: Option<ValueOf<C>>) {
         if self.core.wheel_blocked() {
             return;

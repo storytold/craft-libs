@@ -1274,6 +1274,71 @@ fn escape_during_a_wheel_run_puts_the_sliders_value_back() {
     assert_ne!(slide.value(), START, "the next gesture steps the slider");
 }
 
+/// Releasing the slider thumb in the same frame as a host change or undo emits only a cancel and keeps the host's
+/// value. The next thumb drag changes the value again.
+#[trial]
+fn a_release_in_the_pass_of_a_cancel_changes_nothing() {
+    use craft_behavior::CancelReason;
+
+    for reason in [CancelReason::HostChanged, CancelReason::UndoDuringGesture] {
+        let slide = Rc::new(Slide::new(START));
+        let showing = slide.clone();
+        let mut fixture = Fixture::new(move |ui| showing.show(ui));
+        fixture.motion(MotionMode::Off).settle();
+        let center = FIELD.center();
+        fixture.drag_hold_at(center, Vec2::new(30.0, 0.0));
+        assert!(slide.value() > START, "{reason:?}: the held drag moved the thumb");
+
+        slide.events.borrow_mut().clear();
+        // The host restores the starting value, which puts the thumb back at the center.
+        *slide.value.borrow_mut() = START;
+        if reason == CancelReason::UndoDuringGesture {
+            craft_ui::runtime::edit::cancel_all(fixture.ctx(), reason);
+        }
+        fixture.frame(vec![pointer::release(center + Vec2::new(50.0, 0.0))]).idle(2);
+
+        let events = slide.events.take();
+        assert!(
+            matches!(events.as_slice(), [EditEvent::Cancel { reason: seen, .. }] if *seen == reason),
+            "{reason:?}: expected one cancel, got {events:?}"
+        );
+        assert_eq!(slide.value(), START, "{reason:?}: the host's value stands");
+
+        fixture.drag_at(center, Vec2::new(30.0, 0.0)).idle(2);
+        assert!(slide.value() > START, "{reason:?}: a new thumb drag changes the value");
+    }
+}
+
+/// A value the host sets during a wheel run, or an undo, ends the run: the notches left in that wheel gesture change
+/// nothing, and the next gesture steps the slider from the host's value.
+#[trial]
+fn a_host_change_during_a_wheel_run_stands_until_the_next_wheel_gesture() {
+    use craft_behavior::{CancelReason, GESTURE_GAP};
+    const HOST: f64 = 20.0;
+    for undo in [false, true] {
+        let slide = Rc::new(Slide::new(START));
+        let showing = slide.clone();
+        let mut fixture = Fixture::new(move |ui| showing.show(ui));
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        fixture.frame(vec![pointer::moved(FIELD.center())]);
+        fixture.frame(vec![pointer::wheel_lines(1.0)]);
+        assert_ne!(slide.value(), START, "the notch moved the value");
+        *slide.value.borrow_mut() = HOST;
+        if undo {
+            craft_ui::runtime::edit::cancel_all(fixture.ctx(), CancelReason::UndoDuringGesture);
+        }
+        fixture.idle(1);
+        fixture.frame(vec![pointer::wheel_lines(1.0)]);
+        fixture.frame(vec![pointer::wheel_lines(1.0)]);
+        fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(slide.value(), HOST, "undo {undo}: the rest of the gesture changes nothing");
+        fixture.frame(vec![pointer::wheel_lines(1.0)]);
+        fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        assert!(slide.value() > HOST, "undo {undo}: the next gesture steps the slider");
+    }
+}
+
 /// A wheel notch down over a free select steps to the next entry, a notch up to the previous one, as over a combo box
 /// and a tab strip.
 #[trial]

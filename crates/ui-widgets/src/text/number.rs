@@ -2259,8 +2259,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         Some(self.value.reborrow())
     }
 
-    /// A write-back equal to the proposal at the gesture's precision is the gesture's own write.
+    /// A write-back equal to the proposal at the gesture's precision is the gesture's own write. A NaN is the same as
+    /// another NaN, so a binding that keeps one does not end the gesture.
     fn same_value(&self, proposed: &V, host: &V) -> bool {
+        let nan = |value: &V| value.number().is_some_and(f64::is_nan);
+        if nan(proposed) && nan(host) {
+            return proposed.named() == host.named();
+        }
         if self.round_trip_f32 {
             return proposed.named() == host.named() && proposed.number().map(|v| v as f32) == host.number().map(|v| v as f32);
         }
@@ -2335,7 +2340,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let plain = Arc::clone(&write);
         let mut scrub = Scrub::new(
             drag,
-            move |value: &V| shown_rule.displayed(value.number().unwrap_or(0.0) * scale, clamp_display),
+            // A number that is not finite has nothing to count from: the scrub starts from 0, as a blank field's does.
+            move |value: &V| {
+                let number = value.number().map(|number| number * scale).filter(|number| number.is_finite());
+                shown_rule.displayed(number.unwrap_or(0.0), clamp_display)
+            },
             move |number| plain(number, number),
         )
         .write_from_start(move |start, number| write(start, number));

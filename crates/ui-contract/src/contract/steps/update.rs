@@ -7,7 +7,7 @@ use crate::contract::{Component, Cx, EscapeEdit, Resolved};
 use crate::runtime::commands::CommandKind;
 use crate::runtime::focus::{self};
 use crate::runtime::keys;
-use craft_behavior::{CancelReason, GesturePhase, Input, Intent, PartRef};
+use craft_behavior::{CancelReason, GesturePhase, Input, Intent, PartRef, PressPhase};
 
 /// Whether the component takes edit activations (a click, a key, AccessKit `Click`): disabled and read-only ones refuse them.
 pub(crate) fn takes_activation(resolved: &Resolved<'_>) -> bool {
@@ -76,16 +76,19 @@ pub(crate) fn expand_clicks<C: Component>(comp: &C, core: &mut CxCore<'_>) {
         .settle_expand_clicks(|part, shown| takes && results.contains_key(&(part.key, part.index)) && comp.part_expanded(part, shown) == Some(shown));
 }
 
-/// Step 9, before the component: a gesture cancelled under its press is live again once the press is released.
+/// Step 9, before the component: a gesture canceled under its press is live again once the press is released, and from
+/// the next pass on when both came in this pass.
 pub(crate) fn gesture_gate<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
     gesture_gate_in(&mut cx.steps(comp));
 }
 
 /// [`gesture_gate`] apart from the component type.
 fn gesture_gate_in(v: &mut dyn ValueSteps<'_>) {
-    let held = v.core_ref().press_held()
-        || v.scrub_press().is_some_and(|(press, _)| press.phase.button_down() && !super::label::scrub_press_blocked(v.core_ref(), press));
-    v.revive_gesture(held);
+    let scrub = v.scrub_press().map(|(press, _)| press);
+    let held =
+        v.core_ref().press_held() || scrub.is_some_and(|press| press.phase.button_down() && !super::label::scrub_press_blocked(v.core_ref(), press));
+    let released = v.core_ref().press_released() || scrub.is_some_and(|press| matches!(press.phase, PressPhase::Release { .. }));
+    v.revive_gesture(held, released);
 }
 
 /// Step 9, the edit intents the library takes before `C::update`: Escape or a cancelled press ends a running gesture

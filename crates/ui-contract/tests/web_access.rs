@@ -403,6 +403,79 @@ fn password_drafts_survive_repaints_and_clear_on_blur() {
     canvas.remove();
 }
 
+/// A slider with no value says so in place of the browser's middle of the range, and its arrows reach the app as keys
+/// with their modifiers, up to the release. With a value, the browser moves the input.
+#[wasm_bindgen_test]
+fn a_slider_with_no_value_does_not_read_or_step_from_the_middle() {
+    use accesskit::{Action, Role};
+    let (canvas, mut frames) = mirror();
+    let (steps, keys) = (std::cell::RefCell::new(Vec::new()), std::cell::RefCell::new(Vec::new()));
+    let render = |frames: &mut Frames, value: Option<f64>, text: Option<&str>| {
+        frames.frame(vec![], |ui| {
+            let control = ui.allocate_response(egui::vec2(100.0, 24.0), egui::Sense::click());
+            ui.input(|input| {
+                for action in [Action::Increment, Action::Decrement, Action::SetValue] {
+                    steps.borrow_mut().extend(input.accesskit_action_requests(control.id, action).map(|request| request.action));
+                }
+                keys.borrow_mut().extend(input.events.iter().filter_map(|event| match event {
+                    egui::Event::Key { key, pressed, modifiers, .. } => Some((*key, *pressed, modifiers.shift)),
+                    _ => None,
+                }));
+            });
+            ui.ctx().accesskit_node_builder(control.id, |node| {
+                node.set_role(Role::Slider);
+                node.set_label("Opacity");
+                node.set_min_numeric_value(0.0);
+                node.set_max_numeric_value(100.0);
+                for action in [Action::Increment, Action::Decrement, Action::SetValue] {
+                    node.add_action(action);
+                }
+                if let Some(value) = value {
+                    node.set_numeric_value(value);
+                }
+                if let Some(text) = text {
+                    node.set_value(text);
+                }
+            });
+        });
+    };
+    render(&mut frames, None, None);
+    let slider = canvas.next_element_sibling().unwrap().query_selector("input[type=range]").unwrap().unwrap();
+    let send = |kind: &str, name: &str, repeat: bool| {
+        let init = web_sys::KeyboardEventInit::new();
+        init.set_key(name);
+        init.set_shift_key(true);
+        init.set_repeat(repeat);
+        init.set_bubbles(true);
+        init.set_cancelable(true);
+        let event = web_sys::KeyboardEvent::new_with_keyboard_event_init_dict(kind, &init).unwrap();
+        slider.dispatch_event(&event).unwrap();
+        event.default_prevented()
+    };
+    let spoken = || slider.get_attribute("aria-valuetext");
+    assert_eq!(spoken().as_deref(), Some("\u{2014}"));
+    render(&mut frames, None, Some("Mixed"));
+    assert_eq!(spoken().as_deref(), Some("Mixed"));
+
+    for (name, key) in [("ArrowRight", egui::Key::ArrowRight), ("ArrowDown", egui::Key::ArrowDown)] {
+        render(&mut frames, None, None);
+        assert!(send("keydown", name, false), "{name} does not move the input");
+        render(&mut frames, Some(30.0), None);
+        assert!(send("keydown", name, true), "a repeat reaches the app, also when the first press gave a value");
+        assert!(send("keyup", name, false));
+        render(&mut frames, Some(30.0), None);
+        assert_eq!(keys.take(), [(key, true, true), (key, true, true), (key, false, true)]);
+        assert!(!send("keydown", name, false), "with a value the browser moves the input");
+    }
+    assert!(steps.take().is_empty());
+    assert_eq!(spoken(), None);
+    assert_eq!(slider.dyn_ref::<web_sys::HtmlInputElement>().unwrap().value_as_number(), 30.0);
+    render(&mut frames, None, None);
+    assert!(!send("keydown", "Home", false), "Home moves the input to the start of its range");
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
 #[wasm_bindgen_test]
 fn mirror_keys_reach_the_app_while_browser_editing_and_tab_stay_native() {
     let (canvas, mut frames) = mirror();
