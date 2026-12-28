@@ -422,12 +422,16 @@ class WorkspaceTests(unittest.TestCase):
         source = WORKFLOW.read_text()
         self.assertIn("uses: storytold/craft-common-actions/.github/workflows/gate.yml@main", source)
         self.assertIn('os: \'["ubuntu-latest"]\'', source)
-        # One call per system, and a failure on one does not cancel the other.
-        self.assertIn("      fail-fast: false\n      matrix:\n        os: [windows-latest, macos-latest]\n", source)
-        self.assertIn("      os: '[\"${{ matrix.os }}\"]'\n", source)
+        # One job per system, each named Workspace: a matrix would add the system to every check's name.
+        for job, os_name in (("native-windows", "windows-latest"), ("native-macos", "macos-latest")):
+            with self.subTest(job=job):
+                self.assertIn(f"  {job}:\n    name: Workspace\n    needs: platforms\n    if: ", source)
+                self.assertEqual(source.count(f"      os: '[\"{os_name}\"]'\n      lint-cache: false\n"), 1)
+        self.assertNotIn("matrix:", source)
+        self.assertIn("    if: *platforms-if\n", source)
         # The macOS and Windows legs run when the platforms job asks for them (and, on a pull
         # request, when it has the full-ci label) or when that job did not succeed.
-        self.assertIn("    if: ${{ !cancelled() && (needs.platforms.result != 'success' "
+        self.assertIn("    if: &platforms-if ${{ !cancelled() && (needs.platforms.result != 'success' "
                       "|| (needs.platforms.outputs.platform == 'true' && (github.event_name != 'pull_request' "
                       "|| contains(github.event.pull_request.labels.*.name, 'full-ci')))) }}\n", source)
         # Pull requests run Linux only, unless labelled full-ci or the selection job failed.
@@ -451,11 +455,15 @@ class WorkspaceTests(unittest.TestCase):
         self.assertNotIn("windows-command", source)
         # The macOS and Windows legs always split into a build job and two shards; the Linux leg
         # only for the audit.
-        self.assertIn("      test-shards: 2\n"
-                      "      archive-command: bash scripts/ci-workspace-tests.sh platform-archive\n"
-                      "      after-archive-command: bash scripts/ci-workspace-tests.sh platform-rest\n"
-                      "      shard-command: bash scripts/ci-workspace-tests.sh platform-shard\n", source)
-        self.assertEqual(source.count("test-shards:"), 2)
+        self.assertIn("      test-shards: &platforms-shards 2\n"
+                      "      archive-command: &platforms-archive bash scripts/ci-workspace-tests.sh platform-archive\n"
+                      "      after-archive-command: &platforms-rest bash scripts/ci-workspace-tests.sh platform-rest\n"
+                      "      shard-command: &platforms-shard bash scripts/ci-workspace-tests.sh platform-shard\n", source)
+        self.assertIn("      test-shards: *platforms-shards\n"
+                      "      archive-command: *platforms-archive\n"
+                      "      after-archive-command: *platforms-rest\n"
+                      "      shard-command: *platforms-shard\n", source)
+        self.assertEqual(source.count("test-shards:"), 3)
         # The script that writes the archives and runs the shards also gives their count.
         self.assertIn("test-shards: ${{ fromJSON(needs.platforms.result == 'success' && needs.platforms.outputs.shards || '5') }}\n", source)
         # The fallback shard count is the one a full selection gives.
@@ -469,7 +477,8 @@ class WorkspaceTests(unittest.TestCase):
         # the macOS and Windows legs' dependency-only entries after the settings that reach a
         # dependency (test_profile_overrides_name_only_workspace_members).
         self.assertIn("cache-version: &cache-version v2-${{ needs.platforms.outputs.profile }}\n", source)
-        self.assertIn("      cache-version: v2-${{ needs.platforms.outputs.deps-profile }}\n", source)
+        self.assertIn("      cache-version: &platforms-cache-version v2-${{ needs.platforms.outputs.deps-profile }}\n", source)
+        self.assertIn("      cache-version: *platforms-cache-version\n", source)
         self.assertIn("      deps-profile: ${{ steps.audit.outputs.deps-profile }}\n", source)
         self.assertNotIn("      cache-version: *cache-version\n", source)
         # Only the Linux leg keeps workspace crates; the cache budget has no room for the others.

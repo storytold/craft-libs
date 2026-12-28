@@ -26,7 +26,7 @@ concurrency:
 jobs:
   # Whether this run needs the macOS and Windows legs, and which tests every leg runs
   # (craft-common-actions' select-platforms). A pull request runs the Linux legs only, unless it
-  # has the full-ci label (see native-platforms); every other event runs the macOS and Windows legs
+  # has the full-ci label (see native-windows); every other event runs the macOS and Windows legs
   # too. The tests are those of the crates a change reaches: the crates that own a changed file,
   # the crates whose Cargo.toml declares a read of it
   # (`[package.metadata.craft] reads`, which this job checks is complete), and every crate that
@@ -221,22 +221,18 @@ jobs:
   # Each system builds once in a `build` job and runs its tests in two shard legs, so no job comes
   # near the time limit; `gate (<os>)` passes only when the build and both shards did. Two shards
   # start after the build, so a system never holds more runners at once than its build and lint legs
-  # do. One call per system, since the shards of a call wait for all of its builds.
-  native-platforms:
+  # do. One job per system, since the shards of a call wait for all of its builds; not a matrix,
+  # which would add the system to the name of every check.
+  native-windows:
     name: Workspace
     needs: platforms
-    if: ${{ !cancelled() && (needs.platforms.result != 'success' || (needs.platforms.outputs.platform == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')))) }}
-    strategy:
-      # A failure on one system must not cancel the other and hide its failures.
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
+    if: &platforms-if ${{ !cancelled() && (needs.platforms.result != 'success' || (needs.platforms.outputs.platform == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')))) }}
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
-      os: '["${{ matrix.os }}"]'
+      os: '["windows-latest"]'
       lint-cache: false
       # Named by the dependency settings alone (`deps-profile`).
-      cache-version: v2-${{ needs.platforms.outputs.deps-profile }}
+      cache-version: &platforms-cache-version v2-${{ needs.platforms.outputs.deps-profile }}
       timeout-minutes: *timeout
       tools: *tools
       craft-fonts-ref: *craft-fonts
@@ -253,10 +249,35 @@ jobs:
       cache-key: *cache-key
       cache-key-files: *cache-key-files
       lint-command: *lint
-      test-shards: 2
-      archive-command: bash scripts/ci-workspace-tests.sh platform-archive
-      after-archive-command: bash scripts/ci-workspace-tests.sh platform-rest
-      shard-command: bash scripts/ci-workspace-tests.sh platform-shard
+      test-shards: &platforms-shards 2
+      archive-command: &platforms-archive bash scripts/ci-workspace-tests.sh platform-archive
+      after-archive-command: &platforms-rest bash scripts/ci-workspace-tests.sh platform-rest
+      shard-command: &platforms-shard bash scripts/ci-workspace-tests.sh platform-shard
+
+  # The same for macOS.
+  native-macos:
+    name: Workspace
+    needs: platforms
+    if: *platforms-if
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["macos-latest"]'
+      lint-cache: false
+      cache-version: *platforms-cache-version
+      timeout-minutes: *timeout
+      tools: *tools
+      craft-fonts-ref: *craft-fonts
+      dev-strip: true
+      env: *env
+      setup-command: *setup
+      cache-paths: *cache-paths
+      cache-key: *cache-key
+      cache-key-files: *cache-key-files
+      lint-command: *lint
+      test-shards: *platforms-shards
+      archive-command: *platforms-archive
+      after-archive-command: *platforms-rest
+      shard-command: *platforms-shard
 
   # The one test that adds a font to the user's own font folder, font registry key and session, so it
   # is ignored everywhere but here. Its own job, so a pull request that reaches craft-font-store
