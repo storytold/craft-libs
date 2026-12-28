@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-imaging, craft-ui-canvas: a click in RAW Develop's preview switches between Fit and the last zoom
+
+- A click with the Zoom tool, or a double click with the Hand tool, shows the detail at the point clicked, at 100 % or
+  the zoom last used; the next one shows the whole picture. Alt+click still goes one level out, and a drag still zooms.
+- New `FullWindowView::toggle_fit` does the switch for any full-window workspace.
+
 ### craft-automation, craft-control, craft-ipc, craft-agent: a closed connection ends while a child process runs
 
 - On Windows, a child process that an app started while a local connection was open got a copy of its socket and kept

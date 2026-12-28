@@ -5,7 +5,7 @@ use crate::canvas::{ViewCommands, ViewFit, ViewTarget};
 use craft_behavior::canvas::zoom;
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, PixelSize, ZoomScheme};
-use egui::Rect;
+use egui::{Pos2, Rect};
 
 /// Zooms closer than this are the same zoom (a round trip through points per unit and back differs in the last
 /// bits).
@@ -31,6 +31,8 @@ const FIT_MAX: f64 = 4.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FullWindowView {
     fit: bool,
+    /// The device zoom last left for the fit: what [`toggle_fit`](Self::toggle_fit) goes back to.
+    level: f64,
     policy: ViewFit,
     view: CanvasView,
     size: Size,
@@ -49,6 +51,7 @@ impl FullWindowView {
     pub fn new() -> Self {
         Self {
             fit: true,
+            level: 1.0,
             policy: ViewFit::Editor,
             view: CanvasView::new(Rect::ZERO, Point::ZERO, 1.0),
             size: Size::ZERO,
@@ -137,6 +140,19 @@ impl FullWindowView {
         changed
     }
 
+    /// Switches between the fitted image and the zoom last left for it, 100 % at first, at `at`, a screen point, which
+    /// keeps the image point under it: what a click of a Zoom tool or a double click on the image does. A view at any
+    /// other zoom, or panned, goes back to the fitted image.
+    pub fn toggle_fit(&mut self, at: Pos2) {
+        if self.fit {
+            let device = self.scheme.clamp(self.level, self.size);
+            zoom::about(&mut self.view, at, device, false, self.pixels_per_point);
+            self.fit = false;
+        } else {
+            self.apply(ViewCommands::FitOnScreen);
+        }
+    }
+
     /// Applies a view command: the zoom commands (zoom in and out, fit on screen, 100 %), as
     /// [`ViewCommands::apply`] runs them on the image. The rest (fill screen, the other zooms and the rotations) leave
     /// the view as it is. Returns whether the view changed. Fit on screen refits on the rect and image size of the last
@@ -151,6 +167,9 @@ impl FullWindowView {
             }
             ViewCommands::FitOnScreen => {
                 let before = *self;
+                if !self.fit {
+                    self.level = self.device_zoom();
+                }
                 self.fit = true;
                 let target = self.target();
                 ViewCommands::FitOnScreen.apply(&mut self.view, &target, None, self.pixels_per_point, &self.scheme);

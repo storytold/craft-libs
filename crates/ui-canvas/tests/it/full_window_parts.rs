@@ -603,3 +603,34 @@ pub(crate) mod title {
         assert!(inset >= lights, "with the traffic lights over the content the title starts after them ({inset} < {lights})");
     }
 }
+
+pub(crate) mod toggle_fit {
+    use craft_behavior::{PixelSize, ZoomScheme};
+    use craft_ui::dialog::FullWindowView;
+    use craft_ui::testing::trial;
+    use egui::{Rect, Vec2, pos2};
+
+    /// The switch between fit and 100 % keeps the image point under the pointer, so the detail pointed at is the one
+    /// that shows.
+    #[trial]
+    fn toggle_fit_zooms_at_the_point_and_back_to_the_fit() {
+        let rect = Rect::from_min_size(pos2(20.0, 40.0), Vec2::new(900.0, 600.0));
+        for ppp in [1.0, 2.0] {
+            let mut view = FullWindowView::new().settled(rect, PixelSize::new(6000, 4000), ppp, &ZoomScheme::PHOTOSHOP);
+            view.apply(craft_ui::canvas::ViewCommands::FitOnScreen);
+            let (fitted, at) = (view, pos2(300.0, 250.0));
+            let point = view.view().to_doc(at);
+            view.toggle_fit(at);
+            assert!(!view.is_fit() && (view.zoom_percent() - 100.0).abs() < 1e-6, "100 % of the image's pixels at {ppp} pixels per point");
+            assert!((view.view().to_doc(at) - point).hypot() < 1.0, "the point stays under the pointer");
+            view.toggle_fit(at);
+            assert!(view.is_fit(), "and back to the fit");
+            assert!((view.zoom_percent() - fitted.zoom_percent()).abs() < 1e-9);
+
+            view.set_device_zoom(2.0);
+            view.apply(craft_ui::canvas::ViewCommands::FitOnScreen);
+            view.toggle_fit(at);
+            assert!((view.zoom_percent() - 200.0).abs() < 1e-6, "the zoom last left for the fit");
+        }
+    }
+}

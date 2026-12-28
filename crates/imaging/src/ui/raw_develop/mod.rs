@@ -389,6 +389,9 @@ enum Action {
 
 /// The RAW Develop workspace, titled "RAW Develop (name)" or "RAW Develop Filter (layer)".
 ///
+/// A click on the picture with the Zoom tool, or a double click with the Hand tool, switches between Fit in View and the
+/// last other zoom, 100 % at first, at the point clicked. Alt+click with the Zoom tool goes one level out.
+///
 /// Keys: Y shows the picture before the settings while held, and \ (or the Show Before button under the preview) until
 /// pressed again; the wheel over the settings scrolls them and moves no value; S, H and Z pick the Color Sampler, Hand
 /// and Zoom tools; U and O toggle the clipping warnings ([`ScopeCommand`]); ⌘Z and ⇧⌘Z step the history; Enter OK;
@@ -1411,6 +1414,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let star_mark = Cell::new(None::<Mark>);
                 let mut hover = None;
                 let mut canvas_id = None;
+                let mut zoom_at = None;
                 // The filmstrip and the bar under it: its tiles in the sort's order, the filter's ones only.
                 let strip = |ui: &mut Ui| {
                     let browse_now = browse.borrow().clone();
@@ -1508,6 +1512,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                 };
                                 marks.show_at(ui, rect);
                             };
+                            let found = view;
                             let canvas = FullWindowCanvas::new(Bind::bound(&mut view), raster).navigation(navigation).controls(controls);
                             let canvas = match checkerboard {
                                 Some(checker) => canvas.checkerboard(checker),
@@ -1535,11 +1540,24 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                     canvas.tool(&mut pass).show(ui)
                                 }
                             };
+                            let toggles = match tool {
+                                RawTool::Hand => out.response.double_clicked(),
+                                RawTool::Zoom => out.tool.zoom_step.is_some_and(|step| !step.out),
+                                RawTool::Sampler => false,
+                            };
+                            if toggles && let Some(at) = out.response.interact_pointer_pos() {
+                                zoom_at = Some((found, at));
+                            }
                             canvas_id = Some(out.response.id);
                             hover = out.hover.map(|point| [point.x, point.y]);
                         });
                     });
                 });
+                if let Some((found, at)) = zoom_at {
+                    // From the view the click found: it takes the place of the Zoom tool's own step.
+                    view = found;
+                    view.toggle_fit(at);
+                }
                 w.view = view;
                 w.canvas = canvas_id;
                 w.hover = hover;
