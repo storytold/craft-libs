@@ -342,6 +342,8 @@ mod tests {
         let got = resolve_aux_owned(t, 1).unwrap();
         assert_eq!(got, want);
         assert_eq!(bits(&got.image.data), bits(&want.image.data));
+        let normal_bits = |normals: &[[f32; 3]]| normals.iter().map(|n| n.map(f32::to_bits)).collect::<Vec<_>>();
+        assert_eq!(normal_bits(&got.aux.normal), normal_bits(&want.aux.normal), "−0 stays −0");
         let reused = (got.image.data.as_ptr(), got.aux.depth.as_ptr(), got.aux.normal.as_ptr(), got.aux.part_id.as_ptr());
         assert_eq!(reused, at, "the buffers are reused");
         // Other factors resolve as the borrowed call does.
