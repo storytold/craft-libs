@@ -390,6 +390,104 @@ fn own_work(n: XNode) -> u64 {
     32 + data as u64
 }
 
+const WORK_LIMIT: &str = "the SVG's references expand past the limit on path data and elements";
+
+/// A marker is drawn at each matching vertex, not once per reference. Parse only shapes
+/// with markers, and cap temporary geometry independently of the number of copies.
+fn marker_counts(n: XNode) -> (u64, u64) {
+    use crate::prefix_path::{MAX_PATH_ELEMENTS, numbers_bounded, parse_path_data_bounded};
+    match n.tag_name().name() {
+        "line" => (1, 0),
+        "polyline" | "polygon" => {
+            let (coords, cut) = numbers_bounded(n.attribute("points").unwrap_or_default(), 2 * MAX_PATH_ELEMENTS);
+            if cut {
+                return (1, MAX_EXPANDED_WORK);
+            }
+            let points = coords.len() / 2 + usize::from(n.tag_name().name() == "polygon");
+            (1, points.saturating_sub(2) as u64)
+        }
+        "path" => {
+            let (path, cut) = parse_path_data_bounded(n.attribute("d").unwrap_or_default(), MAX_PATH_ELEMENTS);
+            if cut {
+                return (MAX_EXPANDED_WORK, MAX_EXPANDED_WORK);
+            }
+            let mut ends = 0u64;
+            let mut mids = 0u64;
+            let mut edges = 0usize;
+            for el in path.elements() {
+                if matches!(el, kurbo::PathEl::MoveTo(_)) {
+                    ends += 1;
+                    edges = 0;
+                } else {
+                    mids += u64::from(edges > 0);
+                    edges += 1;
+                }
+            }
+            (ends, mids)
+        }
+        _ => (0, 0),
+    }
+}
+
+type Id = roxmltree::NodeId;
+type RefCounts = Vec<(Id, u64)>;
+
+/// Measure only rendered content, with a separate active set for the current reference chain.
+/// A back edge is omitted in that chain alone. Never reuse a total that depended on such a cut.
+fn expanded_work(xml: &roxmltree::Document<'_>, references: &HashMap<Id, RefCounts>) -> Result<(), Error> {
+    enum Visit {
+        Enter(Id, u64),
+        Leave(Id, u64),
+    }
+    let mut memo = HashMap::<Id, u64>::new();
+    let mut active = std::collections::HashSet::new();
+    let mut stack = vec![Visit::Enter(xml.root_element().id(), 1)];
+    let mut sums = vec![(0u64, true)];
+    while let Some(visit) = stack.pop() {
+        let (cost, complete) = match visit {
+            Visit::Enter(id, copies) => {
+                if let Some(&cost) = memo.get(&id) {
+                    (cost.saturating_mul(copies), true)
+                } else if !active.insert(id) {
+                    (0, false)
+                } else {
+                    let Some(n) = xml.get_node(id) else { continue };
+                    stack.push(Visit::Leave(id, copies));
+                    sums.push((own_work(n), true));
+                    stack.extend(
+                        n.children()
+                            .filter(|c| {
+                                c.is_element()
+                                    && !matches!(c.tag_name().name(), "defs" | "marker" | "symbol" | "clipPath" | "mask" | "pattern" | "filter")
+                            })
+                            .map(|c| Visit::Enter(c.id(), 1)),
+                    );
+                    if let Some(refs) = references.get(&id) {
+                        stack.extend(refs.iter().map(|&(target, count)| Visit::Enter(target, count)));
+                    }
+                    continue;
+                }
+            }
+            Visit::Leave(id, copies) => {
+                active.remove(&id);
+                let Some((total, complete)) = sums.pop() else { continue };
+                if complete {
+                    memo.insert(id, total);
+                }
+                (total.saturating_mul(copies), complete)
+            }
+        };
+        if let Some((total, exact)) = sums.last_mut() {
+            *total = total.saturating_add(cost);
+            *exact &= complete;
+            if *total > MAX_EXPANDED_WORK {
+                return Err(Error::Parse(WORK_LIMIT.into()));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// How deep the elements of `xml` nest as usvg walks them (the root alone is 1); `None` past
 /// `most`. Without recursion.
 ///
@@ -436,26 +534,66 @@ pub fn height(xml: &roxmltree::Document<'_>, most: usize) -> Result<Option<usize
     }
     let nothing = StyleMap::new();
     let mut checks = 0usize;
-    // The elements `n` refers to, each with whether `n`'s descendants use it too.
-    let mut references = |n: XNode, out: &mut Vec<(roxmltree::NodeId, bool)>| -> Result<(), Error> {
+    // Keep depth and work separate: depth includes uninstantiated definitions. Work follows
+    // inherited paints and markers to each consumer, retaining only target ids rather than style text.
+    let mut inherited = HashMap::<Id, [Option<Id>; 6]>::new();
+    let mut costs = HashMap::<Id, RefCounts>::new();
+    let mut references = HashMap::new();
+    for n in elements() {
+        let mut refs = Vec::new();
+        let mut uses = Vec::new();
+        let mut effective = n.parent().and_then(|p| inherited.get(&p.id())).copied().unwrap_or_default();
         for a in n.attributes().filter(|a| a.name() == "href") {
-            out.extend(a.value().trim().strip_prefix('#').and_then(|id| ids.get(id)).map(|t| (t.id(), false)));
+            if let Some(t) = a.value().trim().strip_prefix('#').and_then(|id| ids.get(id))
+                && !refs.contains(&(t.id(), false))
+            {
+                refs.push((t.id(), false));
+                uses.push((t.id(), 1));
+            }
         }
         for (name, value) in computed_style(n, &nothing, &rules, &MARKERS, &mut checks) {
-            let inherited = INHERITED.contains(&name.as_str());
-            out.extend(urls(&value).filter_map(|id| ids.get(id)).map(|t| (t.id(), inherited)));
+            let slot = INHERITED.iter().position(|&s| s == name);
+            if let Some(index) = slot
+                && value.trim() != "inherit"
+            {
+                effective[index] = urls(&value).find_map(|id| ids.get(id)).map(|n| n.id());
+            }
+            for target in urls(&value).filter_map(|id| ids.get(id)) {
+                refs.push((target.id(), slot.is_some()));
+                if slot.is_none() {
+                    uses.push((target.id(), 1));
+                }
+            }
         }
         if checks > MAX_CSS_SELECTOR_CHECKS {
             return Err(Error::Stylesheet("the style sheet is too large for this many elements".into()));
         }
-        Ok(())
-    };
+        if effective.iter().any(Option::is_some) {
+            inherited.insert(n.id(), effective);
+            let [fill, stroke, marker, start, mid, end] = effective;
+            uses.extend([fill, stroke].into_iter().flatten().map(|id| (id, 1)));
+            if marker.is_some() || start.is_some() || mid.is_some() || end.is_some() {
+                let (ends, mids) = marker_counts(n);
+                for (target, count) in [(start.or(marker), ends), (mid.or(marker), mids), (end.or(marker), ends)] {
+                    if let Some(target) = target
+                        && count != 0
+                    {
+                        uses.push((target, count));
+                    }
+                }
+            }
+        }
+        if !refs.is_empty() {
+            references.insert(n.id(), refs);
+        }
+        if !uses.is_empty() {
+            costs.insert(n.id(), uses);
+        }
+    }
+    drop(inherited);
     // How deep each element's own tree goes, itself included; 0 while it is being worked out: a
     // reference back to it then is a loop, which usvg leaves out.
     let mut heights: HashMap<roxmltree::NodeId, usize> = HashMap::new();
-    // What each element's own tree adds up to ([`MAX_EXPANDED_WORK`]), a reference counted once for
-    // each place it is made: a shared target is measured once and its total reused.
-    let mut work: HashMap<roxmltree::NodeId, u64> = HashMap::new();
     enum Step {
         Enter(roxmltree::NodeId),
         Leave(roxmltree::NodeId, Vec<(roxmltree::NodeId, bool)>),
@@ -469,8 +607,7 @@ pub fn height(xml: &roxmltree::Document<'_>, most: usize) -> Result<Option<usize
                     Entry::Occupied(_) => continue,
                     Entry::Vacant(v) => v.insert(0),
                 };
-                let mut refs = vec![];
-                references(n, &mut refs)?;
+                let refs = references.remove(&id).unwrap_or_default();
                 let targets: Vec<roxmltree::NodeId> = refs.iter().map(|(t, _)| *t).collect();
                 stack.push(Step::Leave(id, refs));
                 stack.extend(n.children().filter(|c| c.is_element()).map(|c| c.id()).chain(targets).map(Step::Enter));
@@ -485,23 +622,10 @@ pub fn height(xml: &roxmltree::Document<'_>, most: usize) -> Result<Option<usize
                     return Ok(None);
                 }
                 heights.insert(id, height);
-                let cost = |id: roxmltree::NodeId| work.get(&id).copied().unwrap_or(0);
-                let total = n
-                    .children()
-                    .filter(|c| c.is_element())
-                    .map(|c| cost(c.id()))
-                    .chain(refs.iter().map(|(t, _)| cost(*t)))
-                    .fold(own_work(n), u64::saturating_add);
-                if total > MAX_EXPANDED_WORK {
-                    return Err(Error::Parse(format!(
-                        "the SVG's references expand to more than {} MiB of path data and elements",
-                        MAX_EXPANDED_WORK >> 20
-                    )));
-                }
-                work.insert(id, total);
             }
         }
     }
+    expanded_work(xml, &costs)?;
     Ok(Some(heights.get(&xml.root_element().id()).copied().unwrap_or(0)))
 }
 
@@ -759,6 +883,7 @@ fn preflight_child<'a>(text: &'a str, limits: &Limits) -> Result<Preflight<'a>, 
     preflight(text, limits).map_err(|error| match error {
         Error::TooDeep(_) => ChildRefusal::Depth,
         Error::Text(svgz::Error::TooLarge(_)) => ChildRefusal::Bytes,
+        Error::Parse(message) if message == WORK_LIMIT => ChildRefusal::Bytes,
         _ => ChildRefusal::Invalid,
     })
 }

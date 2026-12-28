@@ -286,6 +286,13 @@ mod resource_limit_usage {
     }
 
     #[test]
+    fn embedded_reference_expansion_is_a_resource_refusal() {
+        let (found, usage) = resolved(&svg(&embed(&doubling(40))), Limits::default(), 1);
+        assert!(found.is_empty());
+        assert_eq!((usage.svg_limit_images, usage.svg_resource_limit_images, usage.invalid_svg_images), (1, 1, 0));
+    }
+
+    #[test]
     fn decoded_text_expansion_is_a_resource_refusal_for_plain_and_gzip_children() {
         for (encoding, raw) in expanding_encoded_children() {
             let decoded = svgz::decode(&raw).unwrap();
@@ -717,4 +724,16 @@ fn references_that_expand_past_the_work_limit_are_refused() {
     assert!(try_parse(&doubling(6), &Limits::default()).is_ok(), "64 uses of one path");
     let many: String = (0..2000).map(|_| "<use xlink:href='#g0'/>").collect();
     assert!(try_parse(&svg(&format!("<g id='g0'><path d='M0 0L1 1'/></g>{many}")), &Limits::default()).is_ok());
+}
+
+#[test]
+fn only_instantiated_markers_spend_expansion_work_at_each_vertex() {
+    let many = "<rect width='1' height='1'/>".repeat(9_000);
+    let marker = format!("<defs><marker id='m'>{many}</marker></defs>");
+    let line = "<line x2='1'/>".repeat(1_000);
+    let points = "0,0 1,1 ".repeat(510);
+    let check = |body: &str| height(&roxmltree::Document::parse(&svg(&format!("{marker}{body}"))).unwrap(), DEPTH);
+    assert!(check(&format!("<defs><g marker-end='url(#m)'>{line}</g></defs>")).is_ok());
+    assert!(check(&format!("<g marker-end='url(#m)'>{line}</g>")).is_err());
+    assert!(check(&format!("<polyline points='{points}' marker-mid='url(#m)'/>")).is_err());
 }
