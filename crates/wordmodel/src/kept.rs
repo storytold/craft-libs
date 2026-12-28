@@ -505,7 +505,6 @@ pub fn pages_fingerprint(doc: &crate::Document) -> u64 {
         parts,
         s.even_odd_headers,
         &s.page_color,
-        &s.page_picture,
         s.watermark.as_ref().filter(|w| !w.text.trim().is_empty()),
         (&s.footnote_format, &s.endnote_format, &s.footnote_pr, &s.endnote_pr),
         (&doc.footnote_separators, &doc.endnote_separators),
@@ -813,5 +812,9 @@ mod tests {
         d.media.insert("pic.png".into(), Arc::new(vec![4u8]));
         assert_ne!(fill, page_fill_fingerprint(&d), "the page picture's bytes change the fill fingerprint");
         assert_eq!(pages, pages_fingerprint(&d), "the page picture's bytes keep the pages fingerprint");
+        let fill = page_fill_fingerprint(&d);
+        d.settings.page_picture.as_mut().unwrap().transparency = 50.0;
+        assert_ne!(fill, page_fill_fingerprint(&d), "transparency changes the fill fingerprint");
+        assert_eq!(pages, pages_fingerprint(&d), "transparency keeps the pages fingerprint");
     }
 }

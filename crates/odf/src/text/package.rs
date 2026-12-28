@@ -1497,31 +1497,37 @@ fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)]) -> String {
 
 /// Remove any `style:background-image` children from a page layout properties body.
 fn strip_background_images(body: &str) -> String {
-    let mut out = String::with_capacity(body.len());
-    let mut rest = body;
-    while let Some(at) = rest.find("<style:background-image") {
-        out.push_str(&rest[..at]);
-        let after = &rest[at..];
-        let Some(open_end) = after.find('>') else {
-            rest = "";
-            break;
-        };
-        if after[..open_end].trim_end().ends_with('/') {
-            rest = &after[open_end + 1..];
-        } else {
-            if let Some(c) = after[open_end + 1..].find("</style:background-image") {
-                let close_start = open_end + 1 + c;
-                if let Some(gt) = after[close_start..].find('>') {
-                    rest = &after[close_start + gt + 1..];
-                } else {
-                    rest = &after[close_start..];
-                }
-            } else {
-                rest = &after[open_end + 1..];
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut depth = 0usize;
+    let mut removing: Option<(usize, usize)> = None;
+    super::xml::events_at(body.as_bytes(), |ev, (start, end)| match ev {
+        super::xml::Ev::Start(name, _) => {
+            if removing.is_none() && super::xml::local(&name) == "background-image" {
+                removing = Some((start, depth));
+            }
+            depth = depth.saturating_add(1);
+        }
+        super::xml::Ev::End(name) => {
+            depth = depth.saturating_sub(1);
+            if let Some((from, at_depth)) = removing
+                && depth == at_depth
+                && super::xml::local(&name) == "background-image"
+            {
+                spans.push((from, end));
+                removing = None;
             }
         }
+        super::xml::Ev::Text(_) => {}
+    });
+    let mut out = String::with_capacity(body.len());
+    let mut copied = 0usize;
+    for (start, end) in spans {
+        if start > copied {
+            out.push_str(&body[copied..start]);
+        }
+        copied = copied.max(end);
     }
-    out.push_str(rest);
+    out.push_str(&body[copied.min(body.len())..]);
     out
 }
 
@@ -1859,35 +1865,41 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
         "center" => "no-repeat",
         _ => "stretch",
     };
-    // The fill-image definitions already written, by name, once: renaming looks each up rather
-    // than scanning every definition for it (a hostile file names thousands alike).
-    let mut fill_images: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for d in w.kept_defs.values() {
-        if let Some((n, h)) = fill_image_of(d) {
-            fill_images.insert(n, h);
+    let (fill_name, name) = if let Some(cached) = w.page_bg_fill.clone() {
+        cached
+    } else {
+        // The fill-image definitions already written, by name, once: renaming looks each up
+        // rather than scanning every definition for it (a hostile file names thousands alike).
+        let mut fill_images: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        for d in w.kept_defs.values() {
+            if let Some((n, h)) = fill_image_of(d) {
+                fill_images.insert(n, h);
+            }
         }
-    }
-    for (i, _) in styles.match_indices("<draw:fill-image ") {
-        if let Some((n, h)) = styles.get(i..).and_then(fill_image_of) {
-            fill_images.insert(n, h);
+        for (i, _) in styles.match_indices("<draw:fill-image ") {
+            if let Some((n, h)) = styles.get(i..).and_then(fill_image_of) {
+                fill_images.insert(n, h);
+            }
         }
-    }
-    let mut fill_name = if !title.is_empty() { fill_image_name(title) } else { "PageBackground".to_string() };
-    let base_fill_name = fill_name.clone();
-    // The definition under this name is this picture when its path is ours, or a kept file with
-    // the same bytes: then the file's name is reused instead of a copy being added.
-    let same_picture =
-        |href: &str, w: &Writer| href == name || same_kept(href) || w.pictures.iter().any(|(n, d, _)| n == href && d.as_slice() == data);
-    let mut n = 1;
-    while let Some(href) = fill_images.get(&fill_name) {
-        let href = href.clone();
-        if same_picture(&href, w) {
-            name = href;
-            break;
+        let mut fill_name = if !title.is_empty() { fill_image_name(title) } else { "PageBackground".to_string() };
+        let base_fill_name = fill_name.clone();
+        // The definition under this name is this picture when its path is ours, or a kept file
+        // with the same bytes: then the file's name is reused instead of a copy being added.
+        let same_picture =
+            |href: &str, w: &Writer| href == name || same_kept(href) || w.pictures.iter().any(|(n, d, _)| n == href && d.as_slice() == data);
+        let mut n = 1;
+        while let Some(href) = fill_images.get(&fill_name) {
+            let href = href.clone();
+            if same_picture(&href, w) {
+                name = href;
+                break;
+            }
+            fill_name = format!("{base_fill_name}-{n}");
+            n += 1;
         }
-        fill_name = format!("{base_fill_name}-{n}");
-        n += 1;
-    }
+        w.page_bg_fill = Some((fill_name.clone(), name.clone()));
+        (fill_name, name)
+    };
     if !w.pictures.iter().any(|(n, _, _)| *n == name) {
         w.pictures.push((name.clone(), std::sync::Arc::new(data.to_vec()), model::mime_of(ext).to_string()));
     }

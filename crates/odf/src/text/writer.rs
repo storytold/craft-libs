@@ -238,6 +238,9 @@ pub(super) struct Writer {
     /// Prefix of every name it makes (styles, lists, tables, pictures): headers and footers are
     /// written by a second writer whose styles go in `styles.xml`, apart from the body's.
     pub(super) prefix: &'static str,
+    /// The page background's chosen `(fill-image name, picture path)`, reused across the
+    /// generated-styles and retained-styles passes of one export.
+    pub(super) page_bg_fill: Option<(String, String)>,
     /// Automatic text styles: properties XML → name.
     text_styles: Vec<(String, String)>,
     /// Automatic paragraph styles: (parent, properties XML, master page) → name.

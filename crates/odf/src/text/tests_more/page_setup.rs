@@ -1329,6 +1329,37 @@ fn a_page_fill_change_keeps_the_kept_master_pages() {
     }
 }
 
+/// Changing only a page picture's transparency reapplies the picture to kept layouts without
+/// discarding the master-page transition.
+#[test]
+fn a_picture_transparency_edit_keeps_the_kept_master_pages() {
+    let png = {
+        let img = image::RgbImage::from_pixel(8, 4, image::Rgb([200, 30, 30]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let ns = crate::text::tests::NS_T;
+    let nsd = r#"xmlns:xlink="http://www.w3.org/1999/xlink""#;
+    let styles = format!(
+        r#"<office:document-styles {ns} {nsd}><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"><style:background-image xlink:href="Pictures/page.png" xlink:type="simple" style:repeat="stretch"/></style:page-layout-properties></style:page-layout><style:page-layout style:name="pm2"><style:page-layout-properties fo:page-width="11in" fo:page-height="8.5in"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/><style:master-page style:name="First" style:page-layout-name="pm2" style:next-style-name="Standard"/></office:master-styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {ns}><office:body><office:text><text:p>x</text:p></office:text></office:body></office:document-content>"#
+    );
+    let source = crate::text::tests::zip_of(&[("content.xml", content.as_bytes()), ("styles.xml", styles.as_bytes()), ("Pictures/page.png", &png)]);
+    let mut d = import(&source).unwrap();
+    assert!(d.settings.page_picture.is_some());
+    d.settings.page_picture.as_mut().unwrap().transparency = 50.0;
+    let s = crate::text::tests::entry(&export(&d).unwrap(), "styles.xml");
+    assert!(
+        s.contains(r#"style:master-page style:name="First" style:page-layout-name="pm2" style:next-style-name="Standard""#),
+        "the master transition survives a transparency-only edit: {s}"
+    );
+    assert!(s.contains(r#"<style:page-layout style:name="pm2">"#), "the second layout survives: {s}");
+    assert!(s.contains(r#"draw:opacity="50%""#), "the new picture transparency is written: {s}");
+}
+
 /// A fill edit that applies a gradient clears an imported bitmap from a retained layout, keeping
 /// its paired background element's following siblings intact.
 #[test]
@@ -1345,7 +1376,7 @@ fn a_gradient_clears_a_retained_bitmap_and_keeps_siblings() {
     let ns = crate::text::tests::NS_T;
     let nsd = r#"xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink""#;
     let styles = format!(
-        r#"<office:document-styles {ns} {nsd}><office:styles><draw:fill-image draw:name="Bg1" xlink:href="Pictures/bg.png" xlink:type="simple"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"/></style:page-layout><style:page-layout style:name="pm2"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in" draw:fill="bitmap" draw:fill-image-name="Bg1" style:repeat="stretch"><style:background-image xlink:href="Pictures/bg.png" xlink:type="simple"></style:background-image ><style:columns><style:column style:rel-width="1*"/></style:columns></style:page-layout-properties></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/><style:master-page style:name="Successor" style:page-layout-name="pm2"/></office:master-styles></office:document-styles>"#
+        r#"<office:document-styles {ns} {nsd}><office:styles><draw:fill-image draw:name="Bg1" xlink:href="Pictures/bg.png" xlink:type="simple"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"/></style:page-layout><style:page-layout style:name="pm2"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in" draw:fill="bitmap" draw:fill-image-name="Bg1" style:repeat="stretch"><style:background-image xlink:href="Pictures/bg.png" xlink:type="simple"><!-- </style:background-image > --></style:background-image ><style:columns><style:column style:rel-width="1*"/></style:columns></style:page-layout-properties></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/><style:master-page style:name="Successor" style:page-layout-name="pm2"/></office:master-styles></office:document-styles>"#
     );
     let content = format!(
         r#"<office:document-content {ns}><office:body><office:text><text:p>x</text:p></office:text></office:body></office:document-content>"#
