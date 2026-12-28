@@ -1968,12 +1968,17 @@ mod device_from_craft_gpu_device {
         assert!(ctx.poll_reads().is_empty());
     }
 
+    /// How long a call that another thread can hold up may take before its test fails. It ends a hang
+    /// and decides no result.
+    const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
+
     /// Stands in for a poll on another thread that stores the map result of `late` while the
     /// context collects its reads. Returns once the thread holds the lock of `held`. The thread
     /// waits until the context took the result of `copied`, stores a success in `late` and lets go
     /// of `held`. With the reads pending in the order late, copied, held, the context has then
     /// looked at `late` and cannot get past `held` before the success is stored. `call_ended` lets
-    /// the thread end when the call returned without taking the result of `copied`.
+    /// the thread end when the call returned without taking the result of `copied`. A call that passes
+    /// over `copied` waits for `held` forever, so the tests make it within [`HANG_GUARD`].
     fn store_map_during_collection(
         late: MapState,
         copied: MapState,
@@ -2060,7 +2065,10 @@ mod device_from_craft_gpu_device {
             });
         });
 
-        let mut outcomes = ctx.poll_reads();
+        let (mut ctx, mut outcomes) = craft_testkit::with_deadline(HANG_GUARD, "the poll of the reads", move || {
+            let outcomes = ctx.poll_reads();
+            (ctx, outcomes)
+        });
         call_ended.store(true, Ordering::Release);
         thread.lock().expect("thread slot").take().expect("the inner callback ran").join().expect("the other thread");
         outcomes.sort_by_key(|outcome| outcome.request.0);
@@ -2127,7 +2135,10 @@ mod device_from_craft_gpu_device {
             });
         });
 
-        let result = ctx.finish_read(blocking);
+        let (mut ctx, result) = craft_testkit::with_deadline(HANG_GUARD, "the blocking read", move || {
+            let result = ctx.finish_read(blocking);
+            (ctx, result)
+        });
         call_ended.store(true, Ordering::Release);
         thread.lock().expect("thread slot").take().expect("the last callback ran").join().expect("the other thread");
         assert_eq!(result, Ok(b"abcd".to_vec()));
