@@ -186,6 +186,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   content fits its room. An inner body with content to scroll keeps the keys, also at its ends, and a layer's body never
   passes them on. A body that scrolls vertically counts its height, and one that scrolls only horizontally its width.
 
+### craft-ui-contract: a rename that goes on after Shift+Enter reports its begin
+
+- After a Shift+Enter commit the rename field stays open. The next change of the name now reports
+  `CollectionEvent::Rename` with an `EditEvent::Begin`, once, with the gesture of the commit or cancel that follows. A
+  name that `ListManager` refused at Shift+Enter keeps its message only until that change.
+
 ### craft-ui-contract: a long list in a dock's flyout fills the dock on an 8K screen
 
 - Where nothing bounds its height, a list or grid that scrolls its own rows takes at most 4,096 points. In a taller
