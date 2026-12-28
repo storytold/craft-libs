@@ -1204,9 +1204,9 @@ fn numbered_text(doc: &Document, p: &Paragraph, rp: &ResolvedPara) -> Option<(u8
 /// Whether block `i` of `bl`, a paragraph of level `level` at `left`, heads the list that follows:
 /// the level's next numbered paragraph has its text no further in. Other paragraphs of the list's
 /// header and its deeper items may stand between; body text (a heading [`flow_list`] leaves out of
-/// lists too, and a kind that [`continues_list`](super::continues_list) does), a table, the end of
-/// a section, an item further out, one of another list and a list kept as read, which has its own
-/// header in it, end the search.
+/// lists too, and a kind that [`continues_list`](super::continues_list) does), a page break inside
+/// a deeper item, a table, the end of a section, an item further out, one of another list and a list
+/// kept as read, which has its own header in it, end the search.
 fn heads_next_list(doc: &Document, bl: &Blocks, i: usize, (level, left): (u8, f32), opts: FlowOpts) -> bool {
     let mut list = None;
     let ends_section = |k: usize| bl.get(k).and_then(|b| b.as_para()).is_some_and(|p| p.section.is_some());
@@ -1228,6 +1228,10 @@ fn heads_next_list(doc: &Document, bl: &Blocks, i: usize, (level, left): (u8, f3
         }
         if l == level {
             return left >= text - 0.5;
+        }
+        // The text after a page break in a deeper item is body text ([`flow_paras_in`]).
+        if p.text.contains(PAGE_BREAK) && flow_paras_in(doc, p, opts, &mut DrawingLinks::default()).len() > 1 {
+            return false;
         }
     }
     false

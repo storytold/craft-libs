@@ -403,6 +403,8 @@ mod tests {
             Num(u8, f32),
             /// One of a second list.
             Other(u8, f32),
+            /// One of level 1 with this text.
+            Deep(&'static str),
             /// One without a number, of an item or a header: its level and indent.
             Item(u8, f32),
             /// An `Item` that ends a section.
@@ -412,7 +414,7 @@ mod tests {
             Body,
             Table,
         }
-        use Row::{Body, Item, Last, Num, Other, Table, Title};
+        use Row::{Body, Deep, Item, Last, Num, Other, Table, Title};
         // The membership of each `Item` paragraph of `rows`.
         let members = |rows: &[Row]| -> Vec<Option<u8>> {
             let mut doc = craft_wordmodel::Document::new();
@@ -428,6 +430,11 @@ mod tests {
                         Num(level, left) | Other(level, left) => {
                             p.props.numbering = Some(NumRef { num: nums[usize::from(matches!(row, Other(..)))], level });
                             p.props.indent_left = Some(left);
+                        }
+                        Deep(text) => {
+                            p = craft_wordmodel::Paragraph::with_text(text, Default::default());
+                            p.props.numbering = Some(NumRef { num: nums[0], level: 1 });
+                            p.props.indent_left = Some(72.0);
                         }
                         Item(level, left) | Last(level, left) => {
                             p = craft_wordmodel::Paragraph::with_text("item", Default::default());
@@ -450,9 +457,12 @@ mod tests {
         assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Item(0, 36.0), Num(0, 36.0)]), [Some(0), Some(0)]);
         assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Num(1, 72.0), Num(0, 36.0)]), [Some(0)]);
         assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Other(0, 36.0)]), [Some(0)]);
+        // A page break before a deeper item's text leaves no text outside the item.
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Deep("\u{c}deep"), Num(0, 36.0)]), [Some(0)]);
         // Moved out of its item: no list follows, the one that follows is further in, or it only
-        // comes after body text, a title, another table, the section's end, an item further out or
-        // another list's item.
+        // comes after body text, a title, another table, the section's end, an item further out,
+        // another list's item or the text after a page break in a deeper item.
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Deep("deep\u{c}more"), Num(0, 36.0)]), [None]);
         assert_eq!(members(&[Num(0, 72.0), Table, Last(0, 36.0), Num(0, 36.0)]), [None]);
         assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Title(0), Num(0, 36.0)]), [None]);
         assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Other(1, 72.0), Num(0, 36.0)]), [None]);
