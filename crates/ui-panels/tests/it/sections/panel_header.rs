@@ -126,6 +126,58 @@ fn a_panel_paints_its_title_only_when_titled_and_is_named_by_it_either_way() {
     assert!(titled.texts().iter().any(|run| run.text == "Brush settings"), "a titled panel paints its title in a header");
 }
 
+/// Regression: a band's width, which already spans the padding, had the padding added to it once more.
+#[trial]
+fn a_header_band_does_not_count_the_padding_it_spans() {
+    use craft_ui::contract::{Pad, Props as _, Sizing};
+    use craft_ui::style::SurfaceKind;
+    use craft_ui::testing::Frames;
+    use std::cell::Cell;
+    let width = |pad: Pad| {
+        let seen = Cell::new(0.0);
+        let mut frames = Frames::new();
+        frames.idle(4, |ui| {
+            let panel = Panel::new("A title wider than the body").band(SurfaceKind::Background).pad(pad).sizing(Sizing::Content);
+            seen.set(
+                panel
+                    .show(ui, |ui, _| {
+                        ui.label("body");
+                    })
+                    .response
+                    .rect
+                    .width(),
+            );
+        });
+        seen.get()
+    };
+    let (flush, padded) = (width(Pad::None), width(Pad::Regular));
+    assert!(flush > 0.0 && (flush - padded).abs() <= 0.5, "the band alone sets the panel's width: {flush} without padding, {padded} with it");
+}
+
+/// Two padded panels with header bands fit the fill columns they fill, so the grid measures its columns once.
+/// Regression: each panel asked its column for its width and its padding, so the grid asked for the leasts at any width.
+#[trial]
+fn padded_panels_with_header_bands_fit_their_fill_columns() {
+    use craft_behavior::ColumnWidth;
+    use craft_ui::contract::{Pad, Props as _, Sizing};
+    use craft_ui::layout_components::Grid;
+    use craft_ui::style::SurfaceKind;
+    use craft_ui::testing::{Frames, shrink_least_runs};
+    const HALVES: &[ColumnWidth] = &[ColumnWidth::fill(1.0); 2];
+    let mut frames = Frames::new();
+    frames.idle(4, |ui| {
+        ui.set_max_width(800.0);
+        Grid::new(HALVES).fill_width().show(ui, |ui, _| {
+            for title in ["Brush", "Eraser"] {
+                Panel::new(title).band(SurfaceKind::Background).pad(Pad::Regular).sizing(Sizing::FillWidth).show(ui, |ui, _| {
+                    ui.label("body");
+                });
+            }
+        });
+    });
+    assert!(shrink_least_runs(&frames.ctx).is_empty(), "the panels fit their columns");
+}
+
 #[trial]
 fn panel_routes_unused_arrow_from_button_to_its_collection() {
     use craft_behavior::keyed;
