@@ -199,7 +199,7 @@ pub(crate) struct Shared {
     /// Whether a windowless root still has to be asked to close for its last document window: a modal layer holds it.
     end_pending: bool,
     /// Whether a windowless root's pass that just ended showed a document window, and whether a modal layer blocks the
-    /// root's close, until the pass's output is there ([`close_after_last_document`]).
+    /// root's close, until the pass's output is there ([`closes_after_last_document`]).
     ended_pass: Option<(bool, bool)>,
     /// The palette windows that stood lowered under an app-modal layer in this frame.
     lowered: Vec<ViewportId>,
@@ -2766,7 +2766,7 @@ pub fn hold_close(ctx: &Context) {
 /// app's close decision runs as for any quit. The ask waits while an app-modal layer in another window blocks the root's
 /// close, and is made again if such a layer refused it; a document window that shows again first cancels it.
 ///
-/// The end of the root pass only notes what [`close_after_last_document`] decides by from the pass's output: a plugin
+/// The end of the root pass only notes what [`closes_after_last_document`] decides by from the pass's output: a plugin
 /// whose end hook runs after the runtime's can still ask egui to discard the pass.
 fn follow_documents(ctx: &Context) {
     if !root::windowless(ctx) {
@@ -2777,24 +2777,21 @@ fn follow_documents(ctx: &Context) {
     shared(ctx, |shared| shared.ended_pass = Some((documents, blocked)));
 }
 
-/// The output hook: asks a windowless root to close in the `output` of the root pass in which its last document window is
-/// gone ([`follow_documents`]). A pass that egui discards only notes that a document window opened: the pass that runs in
-/// its place can show other windows.
-pub(crate) fn close_after_last_document(ctx: &Context, output: &mut egui::FullOutput) {
-    let Some((documents, blocked)) = shared(ctx, |shared| shared.ended_pass.take()) else { return };
-    if crate::runtime::egui::sizing::output_discarded(ctx, output) {
+/// The output hook: whether the output of the root pass in which a windowless root's last document window is gone asks the
+/// root to close ([`follow_documents`]). A pass that egui discards (`discarded`) only notes that a document window opened:
+/// the pass that runs in its place can show other windows.
+pub(crate) fn closes_after_last_document(ctx: &Context, discarded: bool) -> bool {
+    let Some((documents, blocked)) = shared(ctx, |shared| shared.ended_pass.take()) else { return false };
+    if discarded {
         shared(ctx, |shared| shared.had_documents |= documents);
-        return;
+        return false;
     }
-    let due = shared(ctx, |shared| {
+    shared(ctx, |shared| {
         let ended = std::mem::replace(&mut shared.had_documents, documents) && !documents;
-        shared.end_pending = !documents && (shared.end_pending || ended);
-        shared.end_pending && !blocked
-    });
-    if due {
-        shared(ctx, |shared| shared.end_pending = false);
-        viewports::close_root_in(ctx, output);
-    }
+        let pending = !documents && (shared.end_pending || ended);
+        shared.end_pending = pending && blocked;
+        pending && !blocked
+    })
 }
 
 /// The close path of the root window, for the app's `logic`: a close request goes to the platform quit where the

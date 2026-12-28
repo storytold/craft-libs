@@ -24,12 +24,18 @@ use std::sync::Arc;
 #[trial]
 fn a_cascaded_window_takes_the_scale_of_the_window_it_follows() {
     let system = FakeSystem::new();
-    system.set_monitors(vec![Monitor::new(MonitorKey::new("DP-1", [1920, 1080]), [0, 0], [1920, 1080], 1.0)]);
+    system.set_monitors(vec![
+        Monitor::new(MonitorKey::new("DP-1", [1920, 1080]), [0, 0], [1920, 1080], 1.0),
+        Monitor::new(MonitorKey::new("DP-2", [3840, 2160]), [1920, 0], [3840, 2160], 2.0),
+    ]);
     let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Linux).caps(Caps::native(Os::Linux)), Arc::new(system)));
-    let document = normal(Rect::from_min_size(pos2(1300.0, 130.0), vec2(600.0, 400.0)));
+    let content = Rect::from_min_size(pos2(1300.0, 130.0), vec2(600.0, 400.0));
+    let document = normal(content);
     let outer = document.outer_rect.expect("the document has a frame");
     windows.root_info(document);
-    let palette = Rect::from_center_size(outer.center(), vec2(200.0, 200.0));
+    // Most of the palette is on the second display. In pixels, twice its points, it reaches over the middle of the
+    // document, and so do its points as numbers, by which `cascaded` looks up a place that comes without a scale.
+    let palette = Rect::from_min_max(pos2(780.0, 130.0), pos2(1640.0, 360.0));
     windows.child_info(ViewportInfo { native_pixels_per_point: Some(2.0), ..normal(palette) });
     // The place of the window as its outer rect, and as `DocumentWindowOutput::placed` reports it.
     for previous in [outer, Rect::from_min_size(outer.min, vec2(600.0, 400.0))] {
@@ -38,12 +44,18 @@ fn a_cascaded_window_takes_the_scale_of_the_window_it_follows() {
             windows.frame(vec![], vec![], |ui| {
                 let _ = ViewportWindow::new("Tools").show(ui, |_, _| {});
                 let host = WindowHost::of(ui.ctx());
-                let front = host.viewport_at(previous.center()).and_then(|front| host.facts(front)).and_then(|facts| facts.scale);
-                cascaded = Some((front, DocumentWindow::cascaded(ui, previous, outer.size(), 24.0)));
+                let scales = |under: Vec<ViewportId>| -> Vec<_> {
+                    under.into_iter().map(|viewport| host.facts(viewport).and_then(|facts| facts.scale)).collect()
+                };
+                let middle = previous.center();
+                let on_desktop = scales(host.viewports_under(ViewportId::ROOT, middle - content.min.to_vec2()));
+                let by_number = scales(host.viewports_at(middle));
+                cascaded = Some((on_desktop, by_number, DocumentWindow::cascaded(ui, previous, outer.size(), 24.0)));
             });
         }
-        let (front, rect) = cascaded.expect("the frame ran");
-        assert_eq!(front, Some(2.0), "the palette lies in front of the document");
+        let (on_desktop, by_number, rect) = cascaded.expect("the frame ran");
+        assert_eq!(on_desktop, [Some(2.0), Some(1.0)], "the palette lies over the document on the desktop");
+        assert_eq!(by_number, [Some(2.0), Some(1.0)], "the lookup without a scale finds the palette first");
         assert_eq!(rect, Rect::from_min_size(pos2(0.0, outer.min.y + 24.0), outer.size()), "the window starts again at the monitor's edge");
     }
 }
