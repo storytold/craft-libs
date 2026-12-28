@@ -585,6 +585,12 @@ fn uncompressed_quicktime_images_are_read_at_each_depth() {
 }
 
 #[test]
+fn uncompressed_quicktime_images_use_the_standard_two_and_four_bit_palettes() {
+    assert_eq!(decoded(image(b"raw ", 2, 4, 1, &[0x1B, 0])).unwrap(), [WHITE, [172, 172, 172, 255], [85, 85, 85, 255], BLACK]);
+    assert_eq!(decoded(image(b"raw ", 4, 4, 1, &[0x13, 0xAF])).unwrap(), [[252, 243, 5, 255], [221, 8, 6, 255], [86, 44, 5, 255], BLACK]);
+}
+
+#[test]
 fn an_indexed_image_reads_the_color_table_in_its_description() {
     let mut q = image(b"raw ", 8, 2, 1, &[]);
     q[156..158].copy_from_slice(&[0, 0]);

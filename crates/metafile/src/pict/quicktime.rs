@@ -154,15 +154,34 @@ impl Compressed<'_> {
         if gray {
             return Some((0..=last).map(|i| [(255 - i * 255 / last) as u8; 3]).collect());
         }
-        if self.field(84)? == 0 {
+        let table_id = self.field(84)?;
+        if table_id == 0 {
             return color_table(&mut Be::new(self.desc, DESCRIPTION));
         }
         match bits {
             1 => Some(vec![[255; 3], [0; 3]]),
+            // A color table ID of -1 selects the standard Macintosh table for the depth.
+            // QuickTime File Format, Video Sample Description.
+            2 if table_id == u16::MAX => Some([0xFF, 0xAC, 0x55, 0x00].map(|gray| [gray; 3]).to_vec()),
+            4 if table_id == u16::MAX => Some(macintosh_color_palette()),
             8 => Some(system_palette()),
             _ => None,
         }
     }
+}
+
+/// The Macintosh 16-color system table, in the order of the pixel indices.
+fn macintosh_color_palette() -> Vec<[u8; 3]> {
+    const RGB: [u32; 16] = [
+        0xFFFFFF, 0xFCF305, 0xFF6402, 0xDD0806, 0xF20884, 0x4600A5, 0x0000D4, 0x02ABEA, 0x1FB714, 0x006411, 0x562C05, 0x90713A, 0xC0C0C0, 0x808080,
+        0x404040, 0x000000,
+    ];
+    RGB.into_iter()
+        .map(|rgb| {
+            let [_, r, g, b] = rgb.to_be_bytes();
+            [r, g, b]
+        })
+        .collect()
 }
 
 /// An image that can be decoded, with its size.
