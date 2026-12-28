@@ -121,6 +121,9 @@ pub struct Fmt {
     pub sub: bool,
     /// Shared: every span of a link holds the same target.
     pub link: Option<Arc<str>>,
+    /// The link's title, which readers show as its tooltip (`[text](url "title")` in Markdown,
+    /// `title` in HTML, `w:tooltip` in a .docx file). Shared, as `link`; `None` without a link.
+    pub link_tooltip: Option<Arc<str>>,
     pub color: Option<Rgb>,
     /// Points.
     pub size: Option<f32>,

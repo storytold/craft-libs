@@ -1,4 +1,4 @@
-use super::blocks::{MAX_NEST, Refs, ref_label};
+use super::blocks::{MAX_NEST, Refs, ref_label, title_key};
 use super::{Arc, Fmt, HashMap, Inline, decode_entity, make_img, model};
 
 // ---- inlines ----
@@ -139,7 +139,8 @@ struct LinkScan<'a> {
 }
 
 impl<'a> LinkScan<'a> {
-    fn parse_at(&mut self, open: usize) -> Option<(&'a str, Arc<str>, usize)> {
+    /// The link that opens at `open`: its text, destination, title and the index after it.
+    fn parse_at(&mut self, open: usize) -> Option<(&'a str, Arc<str>, Option<Arc<str>>, usize)> {
         let bytes = self.text.as_bytes();
         let close = match self.known.get(&open).copied() {
             Some(found) => found,
@@ -156,9 +157,9 @@ impl<'a> LinkScan<'a> {
         let label_text = self.text.get(open + 1..close)?;
         if bytes.get(close + 1) == Some(&b'(') {
             let destination = link_dest(self.text, close + 1);
-            self.budget = self.budget.saturating_sub(destination.as_ref().map_or(self.text.len(), |d| d.1).saturating_sub(close));
-            let (destination, end) = destination?;
-            return Some((label_text, Arc::from(destination), end));
+            self.budget = self.budget.saturating_sub(destination.as_ref().map_or(self.text.len(), |d| d.2).saturating_sub(close));
+            let (destination, title, end) = destination?;
+            return Some((label_text, Arc::from(destination), title, end));
         }
         // Full and shortcut reference links use definitions collected before inline parsing.
         if self.refs.is_empty() {
@@ -185,12 +186,20 @@ impl<'a> LinkScan<'a> {
         }
         self.budget -= label.len();
         work(label.len());
-        Some((label_text, self.refs.get(&ref_label(label))?.clone(), end))
+        let label = ref_label(label);
+        let destination = self.refs.get(&label)?.clone();
+        Some((label_text, destination, self.refs.get(&title_key(&label)).cloned(), end))
     }
 }
 
-/// Parse `(dest "title")` at byte `at` (which holds `(`): (destination, index after `)`).
-fn link_dest(s: &str, at: usize) -> Option<(String, usize)> {
+/// A link's title as it is meant, from the text between its quotes. An empty one is no title.
+pub(super) fn link_title(raw: &str) -> Option<Arc<str>> {
+    let title = unescape(raw);
+    (!title.trim().is_empty()).then(|| Arc::from(title))
+}
+
+/// Parse `(dest "title")` at byte `at` (which holds `(`): (destination, title, index after `)`).
+fn link_dest(s: &str, at: usize) -> Option<(String, Option<Arc<str>>, usize)> {
     let rest = s.get(at..)?.strip_prefix('(')?;
     let mut i = at + 1;
     let ws = rest.len() - rest.trim_start().len();
@@ -235,6 +244,7 @@ fn link_dest(s: &str, at: usize) -> Option<(String, usize)> {
         (r.get(..end)?.to_string(), end)
     };
     i += used;
+    let mut title = None;
     let r = s.get(i..)?;
     let ws = r.len() - r.trim_start().len();
     i += ws;
@@ -243,10 +253,11 @@ fn link_dest(s: &str, at: usize) -> Option<(String, usize)> {
         let close = if q == '(' { ')' } else { q };
         let end = r.get(1..)?.find(close)?;
         i += end + 2;
+        title = r.get(1..=end).and_then(link_title);
         let r = s.get(i..)?;
         i += r.len() - r.trim_start().len();
     }
-    if s.get(i..)?.starts_with(')') { Some((unescape(&dest), i + 1)) } else { None }
+    if s.get(i..)?.starts_with(')') { Some((unescape(&dest), title, i + 1)) } else { None }
 }
 
 fn unescape(s: &str) -> String {
@@ -362,7 +373,7 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, refs: &Refs) -> Vec<Node> {
                 let open = if img { i + 1 } else { i };
                 let parsed = if b.get(open) == Some(&b'[') { links.parse_at(open) } else { None };
                 match parsed {
-                    Some((inner, dest, end)) if img => {
+                    Some((inner, dest, _, end)) if img => {
                         flush!();
                         let alt: String = parse_inlines(inner, &Fmt::default(), depth + 1, refs)
                             .iter()
@@ -375,11 +386,12 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, refs: &Refs) -> Vec<Node> {
                         i = end;
                         text_start = i;
                     }
-                    Some((inner, dest, end)) if base.link.is_none() => {
+                    Some((inner, dest, title, end)) if base.link.is_none() => {
                         flush!();
                         let mut f = base.clone();
                         // A destination too long to keep leaves its text unlinked.
                         f.link = (dest.len() <= model::MAX_LINK).then_some(dest);
+                        f.link_tooltip = title.filter(|_| f.link.is_some());
                         if f.link.is_none() {
                             model::dropped(model::Dropped::Link);
                         }

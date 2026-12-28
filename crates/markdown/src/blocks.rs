@@ -21,7 +21,15 @@ pub fn import_on(text: &str, page: &craft_wordmodel::SectionProps) -> Document {
 
 /// Link reference definitions: the normalised label to its destination.
 /// A destination is shared by every reference to it, not copied into each (#3713).
+///
+/// A definition's title is kept under its label after a space, a key no label has: a label
+/// never starts with white space.
 pub type Refs = HashMap<String, Arc<str>>;
+
+/// Where [`Refs`] keeps the title of the definition labelled `label`.
+pub(super) fn title_key(label: &str) -> String {
+    format!(" {label}")
+}
 
 /// A label as CommonMark compares them: case-folded, and any run of white space one space
 /// (§4.7, "matches"). `[FOO bar]` and `[foo   BAR]` are the same label.
@@ -30,11 +38,11 @@ pub(super) fn ref_label(raw: &str) -> String {
 }
 
 /// A link reference definition on its own line: `[label]: destination "optional title"`. The
-/// destination may be wrapped in `<...>`. Returns the label and the destination.
+/// destination may be wrapped in `<...>`. Returns the label, the destination and the title.
 ///
 /// CommonMark allows the title on the following line and the label to span lines; a definition
 /// written across lines is left as text here, which is what it was before these were read at all.
-fn link_definition(line: &str) -> Option<(String, String)> {
+fn link_definition(line: &str) -> Option<(String, String, Option<Arc<str>>)> {
     let t = line.trim_start();
     // Up to three spaces of indentation; four makes it indented code.
     if line.len() - t.len() > 3 || !t.starts_with('[') {
@@ -86,7 +94,7 @@ fn link_definition(line: &str) -> Option<(String, String)> {
     let title = after.trim();
     let titled =
         title.is_empty() || (title.len() >= 2 && matches!((title.chars().next()?, title.chars().last()?), ('"', '"') | ('\'', '\'') | ('(', ')')));
-    titled.then_some((label, dest))
+    titled.then(|| (label, dest, title.get(1..title.len().saturating_sub(1)).and_then(super::inlines::link_title)))
 }
 
 /// Take the link reference definitions out of `lines`, leaving the rest. Lines inside a fenced
@@ -126,10 +134,15 @@ fn take_definitions(lines: &mut Vec<String>) -> Refs {
                 }
             }
         }
-        if starts_block && let Some((label, dest)) = link_definition(line) {
+        if starts_block && let Some((label, dest, title)) = link_definition(line) {
             // The first definition of a label wins, as CommonMark says, and definitions may
             // follow one another.
-            refs.entry(label).or_insert(dest.into());
+            if !refs.contains_key(&label) {
+                if let Some(title) = title {
+                    refs.insert(title_key(&label), title);
+                }
+                refs.insert(label, dest.into());
+            }
             return false;
         }
         starts_block = is_blank(line) || atx_heading(t).is_some() || thematic_break(t);

@@ -179,6 +179,56 @@ fn reference_lookup_keeps_long_unicode_labels_and_nested_text() {
     assert!(out.iter().any(|x| matches!(x, Inline::Text(t, f) if t == "inline" && f.link.as_deref() == Some("https://example.com/inline"))));
 }
 
+/// A link's title (`[text](url "title")`, or the title of a reference definition) was read and
+/// thrown away, so a Markdown file saved again, or saved as a web page, had lost it.
+#[test]
+fn a_link_title_is_kept() {
+    let source = "[Inline](https://example.com \"Inline title\")\n\n[Reference][sample]\n\n[sample]: https://example.com 'Reference title'\n";
+    let titles = |md: &str| -> Vec<(String, Option<String>)> {
+        let mut found = Vec::new();
+        for b in parse(md).blocks {
+            let FBlock::Para(p) = b else { continue };
+            for i in p.inlines {
+                if let Inline::Text(t, f) = i
+                    && f.link.is_some()
+                {
+                    found.push((t, f.link_tooltip.as_deref().map(str::to_string)));
+                }
+            }
+        }
+        found
+    };
+    let want = vec![("Inline".to_string(), Some("Inline title".to_string())), ("Reference".to_string(), Some("Reference title".to_string()))];
+    assert_eq!(titles(source), want);
+
+    // Through a document and back, and on to a web page.
+    let doc = import(source);
+    let md = export(&doc);
+    assert_eq!(titles(&md), want, "{md}");
+    let html = craft_html::doc::export(&doc);
+    assert!(html.contains("title=\"Inline title\"") && html.contains("title=\"Reference title\""), "{html}");
+
+    // Whatever a title holds, what is written reads back as the same title and the same link.
+    for title in ["say \"hi\"", "it's \"so\"", "(it's)", "a\\b \\", "AT&amp;T &#38; co", "two\nlines"] {
+        let mut p = Para::default();
+        p.push_text("x", &Fmt { link: Some("/u".into()), link_tooltip: Some(title.into()), ..Default::default() });
+        let md = inlines_md(&p.inlines);
+        let back = parse(&md);
+        let Some(FBlock::Para(q)) = back.blocks.first() else { panic!("{md}") };
+        let read: Vec<_> = q
+            .inlines
+            .iter()
+            .filter_map(|i| if let Inline::Text(t, f) = i { Some((t.as_str(), f.link.as_deref(), f.link_tooltip.as_deref())) } else { None })
+            .collect();
+        // A line break in a title is written as a space.
+        assert_eq!(read, vec![("x", Some("/u"), Some(title.replace('\n', " ").as_str()))], "{md}");
+    }
+
+    // A link without a title, or with an empty one, is written as it always was.
+    assert_eq!(export(&import("[x](/u)\n")), export(&import("[x](/u \"\")\n")));
+    assert!(export(&import("[x](/u)\n")).contains("[x](/u)"));
+}
+
 /// A definition has to start a block (CommonMark §4.7), and a fence opens and closes by the
 /// same rules the block parser uses. Reading a line without that context deleted text: a
 /// definition-shaped line inside a paragraph, and every such line inside a code block whose

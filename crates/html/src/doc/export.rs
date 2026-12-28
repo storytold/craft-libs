@@ -113,7 +113,10 @@ fn fmt_tags(f: &Fmt) -> (String, Vec<&'static str>) {
     let mut close: Vec<&str> = Vec::new();
     // A script or other non-web target is written as plain text (`is_safe_href`).
     if let Some(l) = f.link.as_deref().filter(|l| craft_wordmodel::link::is_safe_href(l)) {
-        open.push_str(&format!("<a href=\"{}\">", esc(l)));
+        match f.link_tooltip.as_deref() {
+            Some(t) => open.push_str(&format!("<a href=\"{}\" title=\"{}\">", esc(l), esc(t))),
+            None => open.push_str(&format!("<a href=\"{}\">", esc(l))),
+        }
         close.push("</a>");
     }
     let mut tag = |o: &str, c: &'static str| {

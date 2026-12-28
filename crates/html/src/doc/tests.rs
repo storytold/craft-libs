@@ -17,6 +17,14 @@ fn widthless_columns_do_not_change_cell_width_resolution() {
     assert_eq!(widths("<colgroup><col style='width:100pt'><col></colgroup>", "<td>x</td><td>y</td>"), vec![100.0, 100.0]);
 }
 
+/// A link's `title` was not read, and none was written: the tooltip of a link was lost.
+#[test]
+fn a_link_title_is_kept() {
+    let html = export(&import("<p><a href=\"https://example.com\" title=\"Say &quot;hi&quot; &amp; go\">a</a> <a href=\"/b\">b</a></p>"));
+    assert!(html.contains("<a href=\"https://example.com\" title=\"Say &quot;hi&quot; &amp; go\">a</a>"), "{html}");
+    assert!(html.contains("<a href=\"/b\">b</a>"), "a link without a title gets none: {html}");
+}
+
 #[test]
 fn numeric_entity_rejects_sign() {
     assert_eq!(unescape("a&#+65;b"), "a&#+65;b");

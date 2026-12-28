@@ -13,6 +13,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   text, HTML, a bitmap or copied files then gives `ClipboardError::Unavailable`, and `ClipboardProbe` waits before it
   asks again, as after a failed connection.
 
+### craft-flow, craft-markdown, craft-html: a link keeps its title
+
+- `craft_flow::Fmt` has a new public field, `link_tooltip: Option<Arc<str>>`: the title of the span's link, `None` by
+  default. Code that builds an `Fmt` with every field named has to add it (`..Default::default()` already covers it);
+  no crate here did outside `craft-flow`. `to_doc` and `from_doc` carry it to and from
+  `CharProps::link_tooltip`, so a .docx file's link tooltip reaches the text formats.
+- Markdown reads the title of `[text](url "title")` and of a reference definition (`[label]: url "title"`) and writes it
+  back. Before, it was read and dropped. A title that holds `"`, `'` and a parenthesis together is not written.
+- HTML reads and writes the `title` of `<a href>`.
+
 ### craft-gpu-wgpu: one rule for pending reads on a lost device
 
 - `WgpuContext::poll_reads` fails every pending read with `GpuFault::DeviceLost` when the device was already lost or
