@@ -4,17 +4,32 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-cdr: drawings are read from disk in ranges
+### craft-control: an app started by its CLI gets the environment variables the app names
 
-- `read_from`, `read_with_blends_from`, `read_with_effects_from` and `read_cmx_from` read a file through the new trait
-  `ReadAt`, which hands over the ranges it is asked for. They give the same drawing as `read`, `read_with_blends`,
-  `read_with_effects` and `read_cmx` give for the whole file in memory. The preview and other large parts that the drawing
-  does not need are left out, except the bytes of them within 16 KiB of a part that is needed or in the last 64 KiB of a
-  zipped drawing. A package member that the drawing needs is read whole. A `.cmx` page is read whole, including its images.
-  Version 1 and 2 files are read whole. Damaged RIFF or `.cmx` files with overlapping chunks may also be read whole.
-- `is_cdr_from` recognizes a drawing the same way. The directory of a zipped drawing is at the end of the file, so the first
-  bytes of one are not enough for `is_cdr`.
-- `ReadError` tells an error of the source from a file that is not a drawing the crate reads.
+- New `agents::launcher_with_env` is `agents::launcher` with a list of variable names. The started app gets the CLI's
+  value of each one that is set. An app whose settings folder can be moved by a variable passes that variable's name.
+  When the CLI runs with such a variable, it must pass the value to an app started through the host of a Flatpak or by
+  Explorer. If the CLI does not pass the value, the app uses the settings folder it would use without the variable
+  (the default or a portable folder). The CLI waits for a connection file in the folder the variable names until it
+  times out.
+- The value of a folder variable has to be an absolute path, and in a Flatpak a folder that the sandboxes of the CLI and
+  the app both see there.
+- In a Flatpak the values are command-line arguments, which other programs of the user can read, so do not name a
+  variable that holds a secret.
+- On Windows the CLI starts the app directly when a named variable is set, because Explorer does not pass it on. A client
+  that ends the CLI's process tree then ends the app too. Under a Microsoft Store client the app runs in the client's
+  container, where Windows keeps new files under `%APPDATA%` in the client's package.
+- `agents::launcher` itself is unchanged.
+
+### craft-aaf: an OMF file's reference lists are each read once
+
+- `omf::bento::Container::open` reads the reference list of every object, and `resolve` looks keys up in it. `resolve`
+  used to copy the object's whole list for every key, so the time to import an object grew with the square of its
+  references.
+- `Container::open` and `omf::read` refuse a file whose reference lists add up to more than the length of the file plus
+  16 MiB. A list outside the file is skipped and does not count. Only lists that repeat file bytes, within one list or
+  across lists, can exceed that limit.
+- A single reference list of more than 16 MiB is read when it fits that limit. Its keys used to be taken as object ids.
 
 ### craft-draw: the stroke editor's dash and gap fields have tooltips
 
@@ -92,6 +107,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   loopback port.
 - A CLI on the host that inherited `FLATPAK_ID` from the program that started it now starts the app beside it.
   It used to start nothing.
+
+### craft-cdr: drawings are read from disk in ranges
+
+- `read_from`, `read_with_blends_from`, `read_with_effects_from` and `read_cmx_from` read a file through the new trait
+  `ReadAt`, which hands over the ranges it is asked for. They give the same drawing as `read`, `read_with_blends`,
+  `read_with_effects` and `read_cmx` give for the whole file in memory. The preview and other large parts that the drawing
+  does not need are left out, except the bytes of them within 16 KiB of a part that is needed or in the last 64 KiB of a
+  zipped drawing. A package member that the drawing needs is read whole. A `.cmx` page is read whole, including its images.
+  Version 1 and 2 files are read whole. Damaged RIFF or `.cmx` files with overlapping chunks may also be read whole.
+- `is_cdr_from` recognizes a drawing the same way. The directory of a zipped drawing is at the end of the file, so the first
+  bytes of one are not enough for `is_cdr`.
+- `ReadError` tells an error of the source from a file that is not a drawing the crate reads.
 
 ### craft-dxf and craft-dwg: large drawings are read in parts
 
