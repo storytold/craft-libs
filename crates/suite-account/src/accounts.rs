@@ -549,7 +549,7 @@ pub(crate) fn read_capped(path: &Path, what: &str) -> Result<Option<Vec<u8>>, Er
 }
 
 /// [`read_capped`], with the open file that the bytes came from.
-fn open_capped(path: &Path, what: &str) -> Result<Option<(std::fs::File, Vec<u8>)>, Error> {
+pub(crate) fn open_capped(path: &Path, what: &str) -> Result<Option<(std::fs::File, Vec<u8>)>, Error> {
     match std::fs::metadata(path) {
         Ok(meta) if meta.len() > MAX_BYTES => {
             return Err(Error::Malformed(format!("{} is {} bytes, too large to be {what}", named(path), meta.len())));

@@ -429,7 +429,7 @@ impl Connection {
             return Err(CallError::Lost("the connection to the app was lost".into()));
         }
         let v = self.ask("control.pending", json!({}))?;
-        outcome(&v).map_err(CallError::Refused).inspect_err(|_| self.disconnect())
+        self.outcome(&v).inspect_err(|_| self.disconnect())
     }
 
     /// `control.cancel` for the request still running on this connection. Sent at once, without
@@ -444,7 +444,7 @@ impl Connection {
             return Ok(json!({"cancelled": null, "note": "nothing to cancel: no request of this client is running in the app"}));
         }
         let v = self.ask("control.cancel", params)?;
-        let r = outcome(&v).map_err(CallError::Refused);
+        let r = self.outcome(&v);
         if r.is_ok() {
             self.outstanding = None;
         }

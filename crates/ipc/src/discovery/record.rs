@@ -281,8 +281,8 @@ impl Discovery {
     /// Live records in `dir`. A lock that `try_lock` acquires belongs to a dead
     /// process: this deletes its record, socket, and lock.
     ///
-    /// On macOS a live record that has an access control list, as an earlier version could write it,
-    /// loses the list. A record whose list can't be removed is listed too.
+    /// On macOS a live record loses its access control list if its mode has no group or other
+    /// permission bits. A record whose list stays is listed too.
     pub fn scan(dir: &RuntimeDir) -> Result<Vec<InstanceRecord>, LinkError> {
         let mut stems = BTreeSet::new();
         let entries = std::fs::read_dir(dir.path())?;
@@ -533,7 +533,7 @@ fn has_payload(dir: &Path, stem: &str) -> Result<bool, LinkError> {
 /// The record at `json_path`, or `None` when no valid record is there. The instance may not have
 /// published yet, or the holder of the lock is another scan, which has deleted the record.
 /// A record that an earlier version wrote on Windows with the directory's access list is still listed.
-/// On macOS a record loses its access control list, and one whose list can't be removed is still listed.
+/// On macOS an owner-only record loses its access control list if it can be removed.
 fn read_live(json_path: &Path) -> Result<Option<InstanceRecord>, LinkError> {
     let found = open_record(json_path)?;
     #[cfg(target_os = "macos")]
@@ -541,8 +541,8 @@ fn read_live(json_path: &Path) -> Result<Option<InstanceRecord>, LinkError> {
     Ok(found.map(|(_, record)| record))
 }
 
-/// Removes the access control list of the record that [`open_record`] `found` at `json_path`, which holds the
-/// instance's token. When the file was replaced or removed since, what is at the path now is read and used instead, a
+/// Removes the access control list of the record that [`open_record`] `found` at `json_path` if its mode lets only
+/// its owner use it. When the file was replaced or removed since, what is at the path now is read and used instead, a
 /// limited number of times. A list that can't be removed stays: an error would hide the other instances from the scan.
 #[cfg(target_os = "macos")]
 fn without_access_list(json_path: &Path, mut found: Option<(File, InstanceRecord)>) -> Result<Option<(File, InstanceRecord)>, LinkError> {

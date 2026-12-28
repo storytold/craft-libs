@@ -520,32 +520,37 @@ fn the_list_gets_no_access_control_list_from_its_folder() {
 /// Files of an earlier version lose the list when they are read, and one that keeps it is read all the same.
 #[cfg(target_os = "macos")]
 #[test]
-fn a_read_removes_the_access_control_list_of_the_accounts_and_of_a_session_file() {
+fn a_read_removes_the_access_control_list_of_the_suite_files() {
     use craft_owner_only::has_access_list;
     let dir = tempfile::tempdir().unwrap();
     craft_testkit::temp::share_new_entries(dir.path()).unwrap();
-    let [list, session, broken] = [paths::FILE, "session.json", "broken.json"].map(|name| dir.path().join(name));
+    let [list, entries, session, wrong_format, blank] =
+        [paths::FILE, crate::own_entries::FILE, "session.json", "wrong-format.json", "blank-session.json"].map(|name| dir.path().join(name));
     let accounts = accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at("a", 0)], ..Default::default() };
     std::fs::write(&list, accounts::encode(&list, &accounts).unwrap()).unwrap();
+    std::fs::write(&entries, r#"{"format":1,"id":"0123456789abcdef01234567"}"#).unwrap();
     std::fs::write(&session, r#"{"service":"https://craft.example.com","token":"from-file","user":"sam"}"#).unwrap();
-    std::fs::write(&broken, "{}").unwrap();
-    for path in [&list, &session, &broken] {
+    std::fs::write(&wrong_format, r#"{"format":0}"#).unwrap();
+    std::fs::write(&blank, r#"{"token":" "}"#).unwrap();
+    let valid = [&list, &entries, &session];
+    for path in valid.into_iter().chain([&wrong_format, &blank]) {
         std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     }
-    let read_both = || {
+    let read_all = || {
         assert_eq!(accounts::read(&list).unwrap(), accounts);
+        assert!(crate::own_entries::OwnEntries::read(dir.path()).unwrap().is_some());
         assert_eq!(crate::migrate::read(&session).unwrap().unwrap().user, "sam");
     };
-    let flag = |flag: &str| std::process::Command::new("/usr/bin/chflags").arg(flag).args([&list, &session]).status().unwrap().success();
+    let flag = |flag: &str| std::process::Command::new("/usr/bin/chflags").arg(flag).args(valid).status().unwrap().success();
     assert!(flag("uchg"));
-    read_both();
+    read_all();
     assert!(flag("nouchg"));
-    assert!(has_access_list(&list).unwrap() && has_access_list(&session).unwrap());
-    read_both();
-    assert!(!has_access_list(&list).unwrap() && !has_access_list(&session).unwrap());
-    // A file that holds neither is left as it is.
-    assert!(crate::migrate::read(&broken).is_err() && accounts::read(&broken).is_err());
-    assert!(has_access_list(&broken).unwrap());
+    assert!(valid.iter().all(|path| has_access_list(path).unwrap()));
+    read_all();
+    assert!(valid.iter().all(|path| !has_access_list(path).unwrap()));
+    assert!(matches!(accounts::read(&wrong_format), Err(Error::Malformed(message)) if message.contains("declares format")));
+    assert!(matches!(crate::migrate::read(&blank), Err(Error::Malformed(message)) if message.contains("carries no session")));
+    assert!(has_access_list(&wrong_format).unwrap() && has_access_list(&blank).unwrap());
 }
 
 /// A portable install or `ARTCRAFT_SUITE_DIR` can put the list in a folder that lets every local

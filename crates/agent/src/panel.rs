@@ -265,6 +265,9 @@ impl AgentPanelState {
     /// Save the conversation in `folder` from now on (the document's chat), reading back the one
     /// saved there with the program and model it ran; `None` keeps it in memory only. A running
     /// turn is stopped.
+    ///
+    /// On macOS a transcript whose mode lets only its owner use it loses its access control list.
+    /// The transcript is still restored if the list can't be removed.
     pub fn set_folder(&mut self, folder: Option<PathBuf>) {
         self.leave_turn();
         self.save();
@@ -982,6 +985,16 @@ mod tests {
         assert_eq!(t.entries(), s.entries());
         assert_eq!(t.connection().kind, CliKind::Codex);
         assert_ne!(t.models, state().models, "the models offered are the restored program's");
+        #[cfg(target_os = "macos")]
+        for text in ["{", r#"{"version":9,"entries":[{"User":"hello"}]}"#] {
+            let path = dir.join("transcript.json");
+            std::fs::write(&path, text).expect("write");
+            crate::tests::share_file(&path);
+            let mut rejected = state();
+            rejected.set_folder(Some(dir.clone()));
+            assert!(rejected.entries().is_empty());
+            assert!(craft_owner_only::has_access_list(&path).expect("access control list"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

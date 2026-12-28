@@ -20,13 +20,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `craft_ipc::cache::read_private` refuses the same names as `write_private` on all platforms.
 - On macOS, these files also lose their access control list when they are read, if their mode lets only their owner use
   them: the control token file that `craft_control::auth::App::client_token` reads, the record of a live instance that
-  `craft_ipc::Discovery::scan` lists, the saved conversations of `craft-agent`, and the account list and an earlier
-  session file of `craft-suite-account`. When the list can't be removed, `client_token` gives no token. The others are
-  still read.
+  `craft_ipc::Discovery::scan` lists, the saved conversations of `craft-agent`, and the account list, the list of keychain
+  entries and an earlier session file of `craft-suite-account`. When the list can't be removed, `client_token` gives no
+  token. The others are still read.
 - New `craft_control::auth::App::try_client_token` is `client_token` with the reason when the token file is refused.
   `craft_control::client::Connection` puts that reason in the error of a call that the app refuses.
-- An app that agents connect to checks its token file again when only the file's access list changed, on macOS and
-  Windows.
+- On macOS and Windows, the recovery check for an agent connection detects changes to the token file's access list
+  before republishing a missing or unreadable connection record, even if only the access list changed.
 - New `craft_owner_only::remove_access_list_if_private` on macOS removes the list of a file whose mode lets only its
   owner use it.
 - New `craft_http_server::TokenError::AccessList` for a token file whose access control list can't be removed.

@@ -892,9 +892,15 @@ mod tests {
     #[test]
     fn a_client_removes_the_access_control_list_of_the_token_file_or_refuses_it() {
         use craft_owner_only::has_access_list;
+        static CONTROL_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        const FILE_APP: App = App { env: |name| (name == "CONTROL_DIR").then(|| CONTROL_DIR.get().unwrap().clone().into_os_string()), ..TEST };
+        const ENV_TOKEN: &str = "an-environment-token-long-enough-to-use";
         let dir = craft_testkit::temp::TempDir::new("control-client-token-list").unwrap();
         craft_testkit::temp::share_new_entries(dir.path()).unwrap();
-        let [read, locked, empty] = ["read", "locked", "empty"].map(|name| dir.path().join(name));
+        CONTROL_DIR.set(dir.path().to_owned()).unwrap();
+        let port = TEST.default_port;
+        let locked = FILE_APP.token_path(port).unwrap();
+        let [read, empty] = ["read", "empty"].map(|name| dir.path().join(name));
         for (path, text) in [(&read, "secret-token\n"), (&locked, "secret-token\n"), (&empty, "\n")] {
             std::fs::write(path, text).unwrap();
             std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
@@ -904,11 +910,17 @@ mod tests {
         assert!(!has_access_list(&read).unwrap());
 
         let flag = |flag: &str| std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&locked).status().unwrap().success();
+        let app = App { env: |name| if name == "CONTROL_TOKEN" { Some(ENV_TOKEN.into()) } else { (FILE_APP.env)(name) }, ..FILE_APP };
         assert!(flag("uchg"));
-        let refused = read_token_file(&locked, TEST).map(|token| token.is_some());
+        let refused = FILE_APP.try_client_token(port, None).map(|token| token.is_some());
+        let explicit = app.try_client_token(port, Some("explicit-token"));
+        let env = app.try_client_token(port, None);
         assert!(flag("nouchg"));
         let refused = refused.unwrap_err().to_string();
         assert!(refused.contains("access control list can't be removed") && !refused.contains("secret-token"), "{refused}");
+        assert_eq!(explicit.unwrap().unwrap().token, "explicit-token");
+        assert_eq!(env.unwrap().unwrap().token, ENV_TOKEN);
+        assert!(has_access_list(&locked).unwrap());
 
         // A file that holds no token is left as it is.
         assert!(read_token_file(&empty, TEST).unwrap().is_none());

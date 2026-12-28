@@ -566,8 +566,14 @@ mod tests {
         assert_eq!(b.usage(), a.usage());
         b.set_connection(Connection::new(CliKind::Codex, ""));
         assert_eq!(b.cli_session, None, "Codex can't resume Claude Code's conversation");
-        std::fs::write(&path, b"{\"version\": 9}").expect("write");
-        assert!(b.load_history(&path).is_err());
+        for text in ["{", r#"{"version":9}"#] {
+            std::fs::write(&path, text).expect("write");
+            #[cfg(target_os = "macos")]
+            crate::tests::share_file(&path);
+            assert!(b.load_history(&path).is_err());
+            #[cfg(target_os = "macos")]
+            assert!(craft_owner_only::has_access_list(&path).expect("access control list"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

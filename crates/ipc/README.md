@@ -25,7 +25,7 @@
 - `server::Limits` holds the connection limits: auth deadline 2 s, started line 10 s, idle 1 h for unsubscribed control connections, 4 unauthenticated beside the 16 authenticated.
 - `payload::check_peer_path` is the one path filter: absolute, no NUL, no `..`. The media probe only touches regular files and never opens a FIFO.
 - `Server::start_with(config, Extensions { assets, caps })` adds an asset provider and extra caps. `InstanceRecord` keeps `caps` in `extra`. Use `caps()` and `add_cap()`.
-- Discovery: each app writes one JSON record, mode `0600` (on macOS also without an access control list, on Windows with an access list of the user and SYSTEM only), into a per-user runtime directory. On macOS `Discovery::scan` removes the access control list of a live record that has one; a record whose list can't be removed is listed too. A lock file held for the life of the app shows whether the owner is alive.
+- Discovery: each app writes one JSON record, mode `0600` (on macOS also without an access control list, on Windows with an access list of the user and SYSTEM only), into a per-user runtime directory. On macOS `Discovery::scan` removes the access control list of a live record if its mode has no group or other permission bits. A record whose list stays is listed too. A lock file held for the life of the app shows whether the owner is alive.
 - Launch: `launch::resolve` finds an app binary (environment, a read-only parse of the launcher's install record, `PATH`, usual install locations). `launch` starts it only when `trust::check_executable` accepts the file.
 - Loopback TCP is available only when the app opts in. It binds 127.0.0.1 and runs the same handshake. A TCP client reads the port and token from the instance record (`Client::connect_tcp`).
 
