@@ -45,6 +45,8 @@ pub fn sniff(bytes: &[u8]) -> bool {
 }
 
 #[cfg(test)]
+mod sharing_tests;
+#[cfg(test)]
 mod testbento;
 #[cfg(test)]
 mod tests;

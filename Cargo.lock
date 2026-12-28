@@ -2119,6 +2119,7 @@ dependencies = [
  "craft-control-protocol",
  "craft-jsonrpc",
  "craft-mcp",
+ "craft-owner-only",
  "craft-platform",
  "craft-testkit",
  "craft-theme",
@@ -2210,6 +2211,7 @@ dependencies = [
  "craft-atomic",
  "craft-http-log",
  "craft-image-codecs",
+ "craft-owner-only",
  "craft-suite-account",
  "craft-testkit",
  "getrandom 0.3.4",
@@ -2265,6 +2267,8 @@ dependencies = [
 name = "craft-atomic"
 version = "0.1.0"
 dependencies = [
+ "craft-owner-only",
+ "craft-win32",
  "rustix 1.1.6",
  "sha2 0.10.9",
  "winapi-util",
@@ -2304,6 +2308,7 @@ name = "craft-automation"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "craft-atomic",
  "craft-behavior",
  "craft-control",
  "craft-control-protocol",
@@ -2525,6 +2530,7 @@ dependencies = [
  "craft-atomic",
  "craft-control-protocol",
  "craft-flags",
+ "craft-owner-only",
  "craft-platform",
  "craft-testkit",
  "dirs",
@@ -3068,6 +3074,7 @@ dependencies = [
  "craft-font-os-fontconfig",
  "craft-font-os-windows",
  "craft-i18n",
+ "craft-owner-only",
  "encoding_rs",
  "fontique",
  "harfrust 0.13.3",
@@ -3490,7 +3497,10 @@ dependencies = [
 name = "craft-http-server"
 version = "0.1.0"
 dependencies = [
+ "craft-atomic",
+ "craft-owner-only",
  "craft-platform",
+ "craft-testkit",
  "getrandom 0.4.3",
  "httparse",
  "subtle",
@@ -3654,6 +3664,8 @@ version = "0.1.0"
 dependencies = [
  "craft-atomic",
  "craft-control-protocol",
+ "craft-owner-only",
+ "craft-platform",
  "craft-testkit",
  "getrandom 0.2.17",
  "interprocess",
@@ -4243,6 +4255,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-owner-only"
+version = "0.1.0"
+dependencies = [
+ "craft-testkit",
+ "craft-win32",
+ "exacl",
+ "rustix 1.1.6",
+]
+
+[[package]]
 name = "craft-pages"
 version = "0.1.0"
 dependencies = [
@@ -4456,6 +4478,7 @@ dependencies = [
  "craft-http-log",
  "craft-i18n",
  "craft-memory",
+ "craft-owner-only",
  "craft-png",
  "craft-testkit",
  "craft-theme",
@@ -5073,7 +5096,9 @@ name = "craft-suite-account"
 version = "0.1.0"
 dependencies = [
  "craft-atomic",
+ "craft-owner-only",
  "craft-platform",
+ "craft-testkit",
  "dirs",
  "getrandom 0.4.3",
  "keyring",
@@ -7115,6 +7140,18 @@ checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
  "event-listener",
  "pin-project-lite",
+]
+
+[[package]]
+name = "exacl"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8de9e551ced9d700a31dacb8b168129640240fcd7a279a3fa4d59608b84ebcae"
+dependencies = [
+ "bitflags 2.13.2",
+ "log",
+ "scopeguard",
+ "uuid",
 ]
 
 [[package]]
