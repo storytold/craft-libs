@@ -460,6 +460,29 @@ fn zip_over_budget_is_not_decompressed_at_parse() {
     assert!(validate_planes(Compression::Zip, &garbage, &small).is_err());
 }
 
+/// Depths that the format does not have were taken as one byte a sample.
+#[test]
+fn unsupported_depths_are_refused() {
+    for depth in [0, 7, 12, 24, 64] {
+        let l = layout(1, 2, 1, depth, Version::Psd);
+        let refused = |e: Option<PsdError>| assert_eq!(e, Some(PsdError::invalid(format!("unsupported bit depth {depth}"))));
+        refused(l.total_bytes().err());
+        let empty = layout(1, 0, 1, depth, Version::Psd);
+        refused(empty.total_bytes().err());
+        for layout in [l, empty] {
+            refused(predict(&mut [], &layout).err());
+            refused(unpredict(&mut [], &layout).err());
+        }
+        refused(decode_planes(Compression::Raw, &[0; 16], &l).err());
+        refused(encode_planes(Compression::Raw, &[0; 2], &l).err());
+        let channel = crate::layer::ChannelData::new(0, Some(Compression::Raw), vec![0; 16]);
+        refused(channel.decode(2, 1, depth, Version::Psd).err());
+        refused(channel.row_decoder(2, 1, depth, Version::Psd).err());
+        let plane = crate::filter_effects::EffectsPlane { compression: Compression::Raw, data: vec![0; 16] };
+        refused(plane.decode(2, 1, depth).err());
+    }
+}
+
 #[test]
 fn raw_short_fails() {
     let l = layout(2, 3, 3, 8, Version::Psd);
