@@ -55,8 +55,14 @@ struct Document {
     launcher: Option<RawApp>,
     #[serde(default)]
     apps: Vec<RawApp>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "repository_switch")]
     linux_repositories: crate::repo::Switch,
+}
+
+// A mistyped optional switch must not hide releases or enable an unintended migration.
+fn repository_switch<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<crate::repo::Switch, D::Error> {
+    let value = toml::Value::deserialize(deserializer)?;
+    Ok(value.try_into().unwrap_or(crate::repo::Switch { all: Some(false), ..Default::default() }))
 }
 
 #[derive(Deserialize, Default)]
@@ -362,6 +368,10 @@ prerelease = true
         let (key, sig) = sign(&toml);
         let catalog = SignedCatalog::verify_with_key(toml.as_bytes(), sig.as_bytes(), &key.verifying_key()).unwrap();
         assert!(!catalog.linux_repositories.allows("flatpak"));
+        let malformed = toml.replace("move = false", "move = 123");
+        let (key, sig) = sign(&malformed);
+        let catalog = SignedCatalog::verify_with_key(malformed.as_bytes(), sig.as_bytes(), &key.verifying_key()).unwrap();
+        assert!(!catalog.linux_repositories.allows("deb"));
         assert!(catalog.latest_for(App::by_id("photocraft").unwrap(), false, NOW).is_some(), "the releases still read");
     }
 

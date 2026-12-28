@@ -3,15 +3,16 @@
 # Runs as root through pkexec, after the variable `repo::SYSTEM_FLATPAK_SCRIPT` puts in front:
 #   sh -c "$script" sh "$script" <flatpak> <installation flag> <app ref> <version> <bundle> <app id>
 # Moves a system-wide Flatpak bundle install onto the ArtCraft remote when the remote has this
-# exact version, and otherwise installs the downloaded bundle as before. Flatpak pulls and
-# verifies before it removes the installed app, so a switch that fails leaves it untouched.
+# exact version, and otherwise installs the downloaded bundle as before.
 self=$1
 shift
 # Flatpak asks its OCI authenticator for a registry token over the session bus, which pkexec
 # leaves out: without one the pull fails and the bundle would always go in. A private bus for
 # the length of this script, when the system has the tool; otherwise the bundle goes in.
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -z "${ARTCRAFT_NO_BUS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
-    ARTCRAFT_NO_BUS=1 exec dbus-run-session -- /bin/sh -c "$self" sh "$self" "$@"
+    ARTCRAFT_NO_BUS=1 dbus-run-session -- /bin/sh -c "$self" sh "$self" "$@" && exit 0
+    # If the private bus could not start, the downloaded bundle can still be installed.
+    [ "$?" -eq 127 ] || exit 1
 fi
 flatpak=$1 scope=$2 ref=$3 version=$4 bundle=$5 id=$6
 added=
@@ -33,8 +34,13 @@ artcraft_migrate() {
     fi
     # remote-ls only lists versions after the remote's AppStream catalog has been fetched.
     "$flatpak" "$scope" update --appstream "$remote" >&2 || return 1
-    "$flatpak" "$scope" remote-ls --app --columns=ref,version "$remote" | grep -qxF "$(printf '%s\t%s' "$ref" "$version")" || return 1
+    listing=$("$flatpak" "$scope" remote-ls --app --columns=ref,version,commit:full "$remote") || return 1
+    commit=$(printf '%s\n' "$listing" | awk -F '\t' -v ref="$ref" -v version="$version" '$1 == ref && "v" $2 == "v" version { print $3; exit }')
+    case "$commit" in *[!a-fA-F0-9]*) return 1 ;; esac
+    [ "${#commit}" -ge 12 ] || return 1
     "$flatpak" "$scope" install --reinstall -y --noninteractive "$remote" "$ref" >&2 || return 1
+    installed=$("$flatpak" "$scope" info --show-commit "$id") || return 1
+    case "$installed" in "$commit"*) ;; *) return 1 ;; esac
     [ "$("$flatpak" "$scope" info --show-origin "$id")" = "$remote" ]
 }
 
@@ -47,5 +53,11 @@ fi
 if [ "$added" = yes ]; then
     "$flatpak" "$scope" remote-delete artcraft-oci >&2 || true
 fi
-"$flatpak" "$scope" install -y --noninteractive --reinstall --bundle "$bundle" >&2 || exit
+result=$(LC_ALL=C "$flatpak" "$scope" install -y --noninteractive --reinstall --bundle "$bundle" 2>&1) || {
+    rc=$?
+    case "$result" in
+        *" $id already installed"*|"$id already installed"*) ;;
+        *) printf '%s\n' "$result" >&2; exit "$rc" ;;
+    esac
+}
 echo ARTCRAFT-BUNDLE

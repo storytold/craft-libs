@@ -102,10 +102,22 @@ artcraft_arch() {
 }
 
 # Holds, per package tool. Each returns non-zero when the tool can't hold (no versionlock).
-artcraft_hold_deb() { apt-mark hold "$1" >/dev/null; }
+artcraft_hold_deb() {
+    held=$(apt-mark showhold) || return 1
+    printf '%s\n' "$held" | grep -Fxq -- "$1" && return 2
+    apt-mark hold "$1" >/dev/null
+}
 artcraft_free_deb() { apt-mark unhold "$1" >/dev/null; }
 artcraft_hold_rpm() {
-    if [ -d /etc/zypp ] && command -v zypper >/dev/null 2>&1; then zypper -n -q addlock "$1" >/dev/null; else dnf -q versionlock add "$1" >/dev/null 2>&1; fi
+    if [ -d /etc/zypp ] && command -v zypper >/dev/null 2>&1; then
+        locks=$(zypper -n -q locks) || return 1
+        printf '%s\n' "$locks" | awk -F '|' -v pkg="$1" '{ gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); if ($2 == pkg) found=1 } END { exit !found }' && return 2
+        zypper -n -q addlock "$1" >/dev/null
+    else
+        locks=$(dnf -q versionlock list 2>/dev/null) || return 1
+        printf '%s\n' "$locks" | awk -v pkg="$1" '$1 == pkg || index($1, pkg "-") == 1 { found=1 } END { exit !found }' && return 2
+        dnf -q versionlock add "$1" >/dev/null 2>&1
+    fi
 }
 artcraft_free_rpm() {
     if [ -d /etc/zypp ] && command -v zypper >/dev/null 2>&1; then zypper -n -q removelock "$1" >/dev/null; else dnf -q versionlock delete "$1" >/dev/null 2>&1; fi
@@ -116,7 +128,8 @@ artcraft_pacman_conf() { # awk program applied to pacman.conf, kept only when pa
         && mv -f "$conf" /etc/pacman.conf || { rm -f "$conf"; return 1; }
 }
 artcraft_hold_arch() {
-    grep -qx "IgnorePkg = $1" /etc/pacman.conf && return 0
+    held=$(pacman-conf IgnorePkg) || return 1
+    printf '%s\n' "$held" | grep -Fxq -- "$1" && return 2
     artcraft_pacman_conf '{ print } /^\[options\]/ && !done { print "IgnorePkg = " pkg; done = 1 }' "$1" \
         && grep -qx "IgnorePkg = $1" /etc/pacman.conf
 }
@@ -140,7 +153,7 @@ if [ "$status" -eq 0 ]; then
     if [ -n "$artcraft_package" ] && [ "$artcraft_want" = hold ]; then
         if "artcraft_hold_$artcraft_format" "$artcraft_package"; then
             mkdir -p /var/lib/artcraft/held && : > "$marker"
-        else
+        elif [ "$?" -ne 2 ]; then
             echo "Couldn't keep $artcraft_package at this version; the system's updates may replace it." >&2
         fi
     elif [ -n "$ours" ]; then

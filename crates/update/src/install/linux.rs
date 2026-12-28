@@ -333,25 +333,44 @@ pub fn migrate_user_bundle(app: &App, id: &str, expected: &super::version::Versi
             }
             // From the built-in descriptor, so the key it trusts isn't fetched. Another app's
             // migration may add the remote first; the URL is checked below.
-            let descriptor = tempfile::Builder::new().suffix(".flatpakrepo").tempfile().map_err(|e| e.to_string())?;
+            let mut builder = tempfile::Builder::new();
+            builder.suffix(".flatpakrepo");
+            // The host cannot see a sandbox's private /tmp. Its per-app cache has the same absolute path on both sides.
+            let descriptor = if process::in_sandbox() {
+                let cache = std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from).filter(|dir| dir.is_absolute());
+                builder.tempfile_in(cache.ok_or("No host-visible Flatpak cache directory")?)
+            } else {
+                builder.tempfile()
+            }
+            .map_err(|e| e.to_string())?;
             std::fs::write(descriptor.path(), crate::repo::FLATPAKREPO).map_err(|e| e.to_string())?;
             let descriptor = descriptor.path().to_string_lossy().into_owned();
             run(&["remote-add", "--if-not-exists", "--from", crate::repo::FLATPAK_REMOTE, &descriptor])?;
-            let remotes = run(&["remotes", "--show-disabled", "--columns=name,url"])?;
-            if !crate::packages::is_artcraft_remote(crate::repo::FLATPAK_REMOTE, &remotes) {
-                return Err("The ArtCraft OCI descriptor configured an unexpected repository".into());
-            }
             crate::repo::FLATPAK_REMOTE.to_string()
         }
     };
     let switch = || -> Result<bool, String> {
+        if added {
+            let remotes = run(&["remotes", "--show-disabled", "--columns=name,url"])?;
+            if !crate::packages::is_artcraft_remote(&remote, &remotes) {
+                return Err("The ArtCraft OCI descriptor configured an unexpected repository".into());
+            }
+        }
         // The Version column comes from the remote's AppStream catalog, which Flatpak only
         // fetches on demand; without a refresh a new remote lists refs with empty versions.
         run(&["update", "--appstream", &remote])?;
-        let refs = run(&["remote-ls", "--app", "--columns=ref,version", &remote])?;
+        let refs = run(&["remote-ls", "--app", "--columns=ref,version,commit:full", &remote])?;
         if !crate::packages::oci_ref_available(reference, expected, &refs)? {
             return Ok(false);
         }
+        let commit = refs
+            .lines()
+            .find_map(|line| {
+                let mut fields = line.split('\t');
+                (fields.next()? == reference).then(|| fields.nth(1)).flatten()
+            })
+            .filter(|hash| hash.len() >= 12 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or("No commit for the selected Flatpak release")?;
         stop.check()?;
         if let Err(e) = flatpak(&["install", "--reinstall", "-y", "--noninteractive", &remote, reference], false) {
             // The bundle origin has no repository to restore from, so point at the bundle itself.
@@ -360,7 +379,10 @@ pub fn migrate_user_bundle(app: &App, id: &str, expected: &super::version::Versi
             }
             return Err(e);
         }
-        let origin = run(&["info", "--show-origin", id])?;
+        if !flatpak(&["info", "--show-commit", id], false)?.trim().starts_with(commit) {
+            return Err("The Flatpak release changed during installation".into());
+        }
+        let origin = flatpak(&["info", "--show-origin", id], false)?;
         if origin.trim() != remote {
             return Err("Flatpak did not switch the installed app to the ArtCraft OCI remote".into());
         }

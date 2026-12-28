@@ -114,6 +114,8 @@ pub fn install_at(
     }
     check_download_link(app, release, asset)?;
     log::info!("{}: starting {} to {} ({})", app.name, if existing.is_some() { "update" } else { "install" }, release.version_label(), kind.label());
+    // A reinstall may remove the old ref before failing. Keep the verified bundle ready for recovery.
+    let file = download(release, asset, job)?;
     #[cfg(target_os = "linux")]
     if kind == PackageKind::Flatpak
         && !job.replace
@@ -121,14 +123,17 @@ pub fn install_at(
         && let Some(installed) = existing
         && let Some(expected) = release.version.as_ref()
     {
-        // Not moved, for whatever reason, leaves the install as it was: the bundle goes in.
+        // If the remote cannot take over, install from the local bundle.
         match linux::migrate_bundle_to_oci(app, installed, expected, job.stop) {
-            Ok(true) => return Ok(None),
+            Ok(true) => {
+                let _ = std::fs::remove_file(&file);
+                return Ok(None);
+            }
             Ok(false) => {}
             Err(e) => log::warn!("{}: staying on its bundle this time: {e}", app.name),
         }
     }
-    let file = download(release, asset, job)?;
+    job.stop.check()?;
     log::info!("{}: download ready ({}), running installer...", app.name, file.display());
     // Past this point the install can't be interrupted halfway.
     (job.phase)(JobPhase::Installing);

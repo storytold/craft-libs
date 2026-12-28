@@ -4,9 +4,8 @@
 //! updates from the system's own package tools. When Craft installs or updates such a file, it
 //! also points the package manager at the matching repository, so `apt`, `dnf`, `zypper`,
 //! `pacman`, `flatpak update` and software centres keep the app current from then on. The
-//! files written are the ones <https://getartcraft.com/linux> tells people to add by hand,
-//! byte for byte, so a machine set up either way ends up the same, and one that already has the
-//! repository (under any name, enabled or not) is left alone.
+//! files follow <https://getartcraft.com/linux> except that RPM uses the embedded key on disk.
+//! An existing repository (under any name, enabled or not) is left alone.
 //!
 //! The descriptors and the release key are built in, from `src/repo/` (see its README): nothing
 //! a repository setup trusts is fetched at install time.
@@ -150,8 +149,7 @@ pub fn wrap(kind: PackageKind, hold: &Hold, command: Vec<String>) -> Vec<String>
 /// Flatpak's system helper won't add a remote without a password prompt it can't show from here,
 /// so this runs as root through `pkexec`, once. It adds the remote from the built-in descriptor
 /// when it's missing, and switches the app only when the remote has the release's version.
-/// Flatpak verifies what it pulls before removing anything, so a failed switch leaves the app
-/// as it was; the bundle then goes in as before. Exits 0 with `ARTCRAFT-MIGRATED` or
+/// If the reinstall fails or the checked commit changes, recover using the downloaded bundle. Exits 0 with `ARTCRAFT-MIGRATED` or
 /// `ARTCRAFT-BUNDLE` on standard output, saying which happened.
 pub const SYSTEM_FLATPAK_SCRIPT: &str =
     concat!("ARTCRAFT_FLATPAKREPO='", include_str!("repo/artcraft-oci.flatpakrepo"), "'\n", include_str!("repo/flatpak-system.sh"),);
@@ -198,6 +196,7 @@ pub(crate) mod tests {
         assert!(sources.contains("URIs: https://getartcraft.com/apt") && sources.contains("Signed-By: /etc/apt/keyrings/artcraft.gpg"), "{sources}");
         let repo = include_str!("repo/artcraft.repo");
         assert!(repo.contains("baseurl=https://getartcraft.com/rpm") && repo.contains("gpgcheck=1") && repo.contains("repo_gpgcheck=1"), "{repo}");
+        assert!(repo.contains("gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-artcraft"));
         let pacman = include_str!("repo/artcraft.conf");
         assert!(
             pacman.starts_with("[artcraft]")

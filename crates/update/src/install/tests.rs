@@ -1378,10 +1378,28 @@ fn run_repo_script(script: &str, args: &[&str]) -> (Option<i32>, String) {
 #[cfg(target_os = "linux")]
 #[trial]
 fn a_failed_install_keeps_its_status_and_adds_no_repository() {
-    // A failing install returns before any repository step, so this touches nothing.
+    // Stub the RPM key import: unlike the repository step, it runs before the install.
+    let script = crate::repo::SETUP_SCRIPT.replace("artcraft_rpm_key() {", "artcraft_rpm_key() { return 0;");
+    assert_ne!(script, crate::repo::SETUP_SCRIPT);
     for format in ["deb", "rpm", "arch"] {
-        let (code, _) = run_repo_script(crate::repo::SETUP_SCRIPT, &[format, "free", "", "/bin/sh", "-c", "exit 7"]);
+        let (code, _) = run_repo_script(&script, &[format, "free", "", "/bin/sh", "-c", "exit 7"]);
         assert_eq!(code, Some(7), "{format}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_system_bundle_accepts_only_the_target_apps_already_installed_error() {
+    let script = crate::repo::SYSTEM_FLATPAK_SCRIPT;
+    let dir = tempfile::tempdir().unwrap();
+    let flatpak = dir.path().join("flatpak");
+    for (reason, expected) in [(ALREADY_THERE, 0), ("ai.storyteller.other already installed", 7), ("Invalid checksum", 7)] {
+        std::fs::write(&flatpak, format!("#!/bin/sh\necho 'error: {reason}' >&2\nexit 7\n")).unwrap();
+        std::fs::set_permissions(&flatpak, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let args = [script, flatpak.to_str().unwrap(), "--system", "ref", "", "/x.flatpak", "ai.storyteller.soundcraft"];
+        let (status, out) = run_repo_script(script, &args);
+        assert_eq!(status, Some(expected));
+        assert_eq!(out.trim() == "ARTCRAFT-BUNDLE", expected == 0);
     }
 }
 
@@ -1406,7 +1424,7 @@ install) case "$*" in
     *--bundle*) echo bundle > "{origin}" ;;
     *) {fail}; echo "$5" > "{origin}" ;;
     esac ;;
-info) cat "{origin}" ;;
+info) case "$2" in --show-commit) echo 0123456789abcdef ;; *) cat "{origin}" ;; esac ;;
 esac
 "#,
             log = log.display(),
@@ -1438,7 +1456,7 @@ fn system_migration(remotes: &str, listing: &str, remote_install_fails: bool) ->
 #[cfg(target_os = "linux")]
 #[trial]
 fn a_system_bundle_moves_onto_the_remote_only_when_it_has_the_version() {
-    let here = "app/ai.storyteller.texturecraft/x86_64/stable\\t0.7.4\\n";
+    let here = "app/ai.storyteller.texturecraft/x86_64/stable\\t0.7.4\\t0123456789abcdef\\n";
     let (out, calls) = system_migration("flathub\\thttps://dl.flathub.org/repo/\\n", here, false);
     assert_eq!(out, "ARTCRAFT-MIGRATED", "{calls:?}");
     assert!(calls.iter().any(|c| c.starts_with("--system remote-add --if-not-exists --from artcraft-oci ")), "{calls:?}");
@@ -1450,6 +1468,11 @@ fn a_system_bundle_moves_onto_the_remote_only_when_it_has_the_version() {
     assert_eq!(out, "ARTCRAFT-BUNDLE");
     assert!(calls.iter().any(|c| c == "--system remote-delete artcraft-oci"), "{calls:?}");
     assert!(calls.last().unwrap().ends_with("--reinstall --bundle /x.flatpak"), "{calls:?}");
+
+    let changed = here.replace("0123456789abcdef", "fedcba9876543210");
+    let (out, calls) = system_migration("", &changed, false);
+    assert_eq!(out, "ARTCRAFT-BUNDLE", "a changed commit falls back to the bundle");
+    assert!(calls.last().unwrap().ends_with("--reinstall --bundle /x.flatpak"));
 
     // A remote someone added under another name is used as it is.
     let (out, calls) = system_migration("mine\\toci+https://getartcraft.com/\\n", here, false);
