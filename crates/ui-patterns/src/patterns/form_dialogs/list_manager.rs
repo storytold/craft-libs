@@ -774,7 +774,9 @@ pub struct ListManager<'a> {
     /// Whether a name is valid, for [`ActionEnabled::OnValidName`].
     #[prop]
     name_check: Option<fn(&str) -> bool>,
-    /// Refuses a rename no other entry's name stands against ([`ListManager::rename_refusal`]).
+    /// Asks about the new name at a rename's commit, when no other entry's name stands against it: the reason it gives
+    /// shows until the next edit of a name, and the rename is not reported.
+    #[prop(vis = "pub(crate)")]
     rename_refusal: Option<RenameRefusal<'a>>,
     /// Draws a frame around the list.
     #[prop]
@@ -841,13 +843,6 @@ impl<'a> ListManager<'a> {
             selected_entry: None,
             layout: ListManagerLayout::Side,
         }
-    }
-
-    /// Asks `refusal` about the new name at a rename's commit: the reason it gives shows until the next edit of a name, and
-    /// the rename is not reported.
-    pub(crate) fn rename_refusal(mut self, refusal: RenameRefusal<'a>) -> Self {
-        self.rename_refusal = Some(refusal);
-        self
     }
 
     /// Shows the dialog.
