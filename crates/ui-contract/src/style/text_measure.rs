@@ -52,24 +52,42 @@ pub(crate) fn paragraph_job(direction: Direction, wrap: TextWrapping) -> LayoutJ
 /// Interpolated isolates keep their own direction. Mixed-direction, explicitly marked and purely
 /// neutral text outside those isolates keeps the interface direction.
 pub(crate) fn paragraph_direction<'a>(direction: Direction, spans: impl IntoIterator<Item = &'a str>) -> Direction {
-    use BidiClass::{AL, FSI, L, LRE, LRI, LRO, PDF, PDI, R, RLE, RLI, RLO};
+    use BidiClass::{AL, B, FSI, L, LRE, LRI, LRO, PDF, PDI, R, RLE, RLI, RLO};
     if direction == Direction::Ltr {
         return direction;
     }
     let mut has_ltr = false;
+    let mut paragraph_has_ltr = false;
+    let mut paragraph_has_content = false;
     let mut isolates = 0usize;
     for ch in spans.into_iter().flat_map(str::chars) {
-        match bidi_class(ch) {
+        let class = bidi_class(ch);
+        if class == B {
+            // A layout has one base direction. Keep it unchanged for mixed paragraphs.
+            if paragraph_has_content && !paragraph_has_ltr {
+                return direction;
+            }
+            // A directional isolate ends at the paragraph boundary even without a PDI.
+            paragraph_has_ltr = false;
+            paragraph_has_content = false;
+            isolates = 0;
+            continue;
+        }
+        paragraph_has_content |= !ch.is_whitespace() && class != PDI;
+        match class {
             LRI | RLI | FSI => isolates += 1,
-            PDI if isolates > 0 => isolates -= 1,
+            PDI => isolates = isolates.saturating_sub(1),
             _ if isolates > 0 => {}
             L if ch == '\u{200e}' => return direction,
-            L => has_ltr = true,
-            R | AL | LRE | RLE | LRO | RLO | PDF | PDI => return direction,
+            L => {
+                paragraph_has_ltr = true;
+                has_ltr = true;
+            }
+            R | AL | LRE | RLE | LRO | RLO | PDF => return direction,
             _ => {}
         }
     }
-    if has_ltr && isolates == 0 { Direction::Ltr } else { direction }
+    if has_ltr && (!paragraph_has_content || paragraph_has_ltr) { Direction::Ltr } else { direction }
 }
 
 /// The width of `text` set on one line in the face of `role`.

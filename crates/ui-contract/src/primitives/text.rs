@@ -1272,6 +1272,15 @@ pub(crate) mod memo_tests {
             assert_eq!(marked_number.paragraph_env(&env).direction, Direction::Rtl);
             let isolated_name = TextRun::spans(vec![Span::new("Delete \u{2068}"), Span::new("שם\u{2069}?")]);
             assert_eq!(isolated_name.paragraph_env(&env).direction, Direction::Ltr);
+            for label in ["Delete \u{2067}שם", "Delete \u{2067}שם\n"] {
+                assert_eq!(TextRun::new(label).paragraph_env(&env).direction, Direction::Ltr);
+            }
+            let split_isolate = TextRun::new("Delete \u{2068}שם\nעברית\u{2069}?");
+            assert_eq!(split_isolate.paragraph_env(&env).direction, Direction::Rtl);
+            let orphaned_pdi = TextRun::new("Delete \u{2068}draft\nfile\u{2069}?");
+            assert_eq!(orphaned_pdi.paragraph_env(&env).direction, Direction::Ltr);
+            let neutral_paragraph = TextRun::new("Show:\n\u{2066}PDF\u{2069} \u{2066}PNG\u{2069}");
+            assert_eq!(neutral_paragraph.paragraph_env(&env).direction, Direction::Rtl);
         });
     }
 
