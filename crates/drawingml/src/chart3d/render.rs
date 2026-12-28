@@ -446,8 +446,9 @@ pub fn bar_faces(spec: &Bars<'_>) -> Mesh {
                     fill: shade(top_fill, 1.12),
                     stroke: None,
                     // The rim lies inside the bar's outline, so it must be nearer than the opaque
-                    // front face at `z0` to paint on top of it.
-                    depth: projection.depth(u0, w1, z0) - 0.01,
+                    // front face at `z0` to paint on top of it. Scaling the lift with the series
+                    // slot keeps it behind every face of the nearer series even with many series.
+                    depth: projection.depth(u0, w1, z0) - slot * 0.1,
                 });
             }
         }
@@ -1218,6 +1219,35 @@ mod tests {
         let top_fill = shading.color(colors[0], FaceKind::Top);
         assert!(mesh.faces.last().unwrap().depth() < 0.02, "the rim is nearer than the front faces");
         assert!(matches!(mesh.faces.last(), Some(Face::Polygon { fill, .. }) if *fill == shade(top_fill, 1.12)));
+    }
+
+    #[test]
+    fn many_series_bevels_stay_behind_the_nearer_fronts() {
+        let plot = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let view = View3D::default();
+        let nser = 100;
+        let spans = vec![vec![(0.0, 1.0)]; nser];
+        let color = colored_series()[0];
+        let colors = vec![color; nser];
+        let shape = Shape3D { bevel_top: Some(Bevel::circle()), ..Shape3D::default() };
+        let shading = Shading::new(Some(&shape), None);
+        let mesh = bar_faces(&Bars { plot, view: &view, shading, spans: &spans, colors: &colors, horizontal: false, shape: BarShape::Box });
+        assert_eq!(mesh.faces.len(), nser * 4);
+        let highlight = shade(shading.color(color, FaceKind::Top), 1.12);
+        let (groups, rest) = mesh.faces.as_chunks::<4>();
+        assert!(rest.is_empty());
+        // Every series' four faces stay grouped in back-to-front order: the two far faces
+        // (`z1`), the opaque front at `z0` and the bevel rim just ahead of its own front.
+        for group in groups {
+            assert!(group[0].depth() >= group[1].depth() && group[1].depth() >= group[2].depth());
+            assert!(matches!(group[2], Face::Polygon { stroke: Some(_), .. }), "the third face is the front");
+            assert!(matches!(group[3], Face::Polygon { fill, .. } if fill == highlight), "the bevel rim paints on its own front");
+            assert!(group[2].depth() > group[3].depth());
+        }
+        for pair in groups.windows(2) {
+            let (far, near) = (&pair[0], &pair[1]);
+            assert!(far[3].depth() > near[0].depth(), "a farther series' bevel paints over the nearer series: {far:?} vs {near:?}");
+        }
     }
 
     #[test]
