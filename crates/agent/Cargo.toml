@@ -31,6 +31,8 @@ serde_json = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Attached images, written to files for the agents that take them as files.
 base64 = "0.23"
+# The endpoint's connection places.
+craft-control-protocol = { workspace = true }
 # The endpoint's bearer token, from the operating system's secure random source.
 getrandom = "0.4"
 
