@@ -23,6 +23,11 @@
 //! **German**: the TeX German patterns for the reformed spelling ([`Patterns::de`]), also for
 //! Swiss text, whose `ss` the patterns split like any double consonant (`Stras-se`).
 //!
+//! **Serbian** ([`crate::sr`]): the Cyrillic patterns of an installed pack (the language's own,
+//! else the Cyrillic `sr` pack's), for a Latin word through its Cyrillic spelling, so both scripts
+//! break alike; `lj`, `nj` and `dž` count as one letter, and compounds break at the join. Without
+//! Cyrillic patterns a Latin word takes its pack's Latin patterns, never split inside a digraph.
+//!
 //! **Installed Language packs** ([`crate::packs`]): a pack's `hyphenation.pat` for the language
 //! comes first, for every language but English (embedded) and the Indic languages (only its
 //! exception words). The Polish, Portuguese, Italian and
@@ -174,6 +179,11 @@ fn core_breaks(core: &[char], lang: ProofLang) -> (Vec<usize>, Source) {
     if n < 2 {
         return (vec![], Source::None);
     }
+    if crate::sr::is_serbian(lang)
+        && let Some(found) = serbian_core_breaks(core, lang)
+    {
+        return found;
+    }
     // Words of the Indic languages break between aksharas ([`crate::indic`]), whatever an
     // installed pack's patterns say; only a pack's exception word overrides the rules. Other
     // words in their runs (`WordCraft`) are hyphenated as English.
@@ -247,6 +257,44 @@ fn core_breaks(core: &[char], lang: ProofLang) -> (Vec<usize>, Source) {
         return (p, Source::Patterns);
     }
     (heuristic_points(core), Source::Heuristic)
+}
+
+/// Serbian ([`crate::sr`]): a word in either script, with installed patterns that know it. An
+/// exception word of the language's own pack comes first; then Cyrillic patterns (the language's
+/// pack's, then the `sr` pack's), a Latin word through its Cyrillic spelling; then Latin patterns
+/// (the language's pack's, then the `sr-latn` pack's), a Cyrillic word through its Latin spelling.
+/// None when no installed patterns know the word, or it isn't in Serbian letters (`WordCraft`):
+/// it goes on as in any other language.
+fn serbian_core_breaks(core: &[char], lang: ProofLang) -> Option<(Vec<usize>, Source)> {
+    // The word in each script, with the char of `core` each of its chars' breaks maps to.
+    let same = || (core.to_vec(), (0..core.len()).map(Some).collect::<Vec<_>>());
+    let (cyr, lat) = if core.iter().all(|&c| crate::ru::is_cyrillic(c)) {
+        (Some(same()), crate::sr::latin(core))
+    } else {
+        let (cyr, at) = crate::sr::cyrillic(core)?;
+        (Some((cyr, at.into_iter().map(Some).collect())), Some(same()))
+    };
+    let back = |pts: &[usize], map: &[Option<usize>]| pts.iter().filter_map(|&p| map.get(p).copied().flatten()).collect::<Vec<_>>();
+    let own = crate::packs::hyphenation(lang);
+    if let Some(p) = own.as_deref() {
+        for (word, map) in [&cyr, &lat].into_iter().flatten() {
+            if let Some(e) = p.exception(&word.iter().collect::<String>()) {
+                return Some((back(e, map), Source::Dictionary));
+            }
+        }
+    }
+    for (spelling, other) in [(&cyr, crate::sr::cyrillic_lang()), (&lat, crate::sr::latin_lang())] {
+        let Some((word, map)) = spelling else { continue };
+        if let Some(p) = [own.clone(), crate::packs::hyphenation(other)].into_iter().flatten().find(|p| pack_knows(p, word)) {
+            let (pts, src) = core_breaks_patterns(&p, word);
+            let pts = back(&pts, map);
+            // Compounds break at the join where the patterns found the breaks, never in an
+            // exception word.
+            let pts = if src == Source::Patterns { crate::sr::compound_breaks(core, pts, true) } else { pts };
+            return Some((pts, src));
+        }
+    }
+    None
 }
 
 /// `core` composed (NFC), with the index in `core` where each composed character's base starts
@@ -349,7 +397,8 @@ fn core_breaks_patterns(pats: &Patterns, core: &[char]) -> (Vec<usize>, Source) 
 /// margins and split punctuation. `None` lets the caller keep its existing fallback.
 /// `Some(vec![])` means the installed pack accepts the run but has no legal break points.
 /// In the Indic languages only a pack's exception words count: their akshara rules decide other
-/// words ([`hyphen_points_in`]), not the pack's patterns.
+/// words ([`hyphen_points_in`]), not the pack's patterns. A Serbian word may take its breaks from
+/// the pack of the other script ([`crate::sr`]).
 pub fn installed_run_breaks(run: &str, lang: ProofLang) -> Option<Vec<usize>> {
     use unicode_normalization::char::is_combining_mark;
 
@@ -364,16 +413,24 @@ pub fn installed_run_breaks(run: &str, lang: ProofLang) -> Option<Vec<usize>> {
         None if !chars.all(|c| c.is_alphabetic() || is_combining_mark(c)) => return None,
         _ => {}
     }
-    let patterns = crate::packs::hyphenation(lang)?;
     let lowered = run.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect::<Vec<_>>();
     let (core, starts) = composed_chars(&lowered);
+    let original =
+        |points: Vec<usize>| points.into_iter().filter(|&p| p > 0 && p < core.len()).filter_map(|p| starts.get(p).copied().flatten()).collect();
+    // A Serbian word takes the installed patterns of either script, as in [`word_breaks_in`].
+    if crate::sr::is_serbian(lang)
+        && let Some((points, _)) = serbian_core_breaks(&core, lang)
+    {
+        return Some(original(points));
+    }
+    let patterns = crate::packs::hyphenation(lang)?;
     let spelling = core.iter().collect::<String>();
     let points = match patterns.exception(&spelling) {
         Some(points) => points.to_vec(),
         None if pack_patterns_fit(lang.built_in(), &patterns, &core) => patterns.points(&core)?,
         None => return None,
     };
-    Some(points.into_iter().filter(|&p| p > 0 && p < core.len()).filter_map(|p| starts.get(p).copied().flatten()).collect())
+    Some(original(points))
 }
 
 /// Unrestricted break points of an English `word` ([`word_breaks_in`] with [`ProofLang::En`]).
@@ -417,7 +474,13 @@ pub fn word_breaks_in(word: &str, lang: ProofLang) -> (Vec<usize>, Source) {
             b -= 1;
         }
         let core: Vec<char> = chars[a..b].iter().map(|&c| if is_apostrophe(c) { '\'' } else { c.to_lowercase().next().unwrap_or(c) }).collect();
-        let (pts, s) = core_breaks(&core, lang);
+        let (mut pts, s) = core_breaks(&core, lang);
+        // Whatever found the breaks (the English fallback too), a Serbian word is never split
+        // inside a one-letter digraph. A compound's join comes only from Serbian patterns
+        // ([`serbian_core_breaks`]).
+        if crate::sr::is_serbian(lang) && matches!(s, Source::Patterns | Source::Heuristic) {
+            pts = crate::sr::compound_breaks(&core, pts, false);
+        }
         if src == Source::None {
             src = s;
         }
@@ -458,21 +521,6 @@ fn points_for_run(word: &str, lim: &Limits, lang: ProofLang, all_caps: bool) -> 
     }
     let min_before = lim.after_first.max(1);
     let min_after = lim.before_last.max(1);
-    // Counted once, so each point's checks take constant time however long the word: letters and
-    // uppercase letters before each char, and the letter run (trimmed of apostrophes) of each char.
-    let mut letters = Counted::new(Vec::with_capacity(chars.len() + 1));
-    let mut upper = Counted::new(Vec::with_capacity(chars.len() + 1));
-    let (mut l, mut u) = (0usize, 0usize);
-    for c in chars.iter() {
-        letters.push(l);
-        upper.push(u);
-        if c.is_alphabetic() {
-            l += 1;
-            u += usize::from(c.is_uppercase());
-        }
-    }
-    letters.push(l);
-    upper.push(u);
     let mut run_of: Vec<(usize, usize)> = vec![(0, 0); chars.len()];
     let mut i = 0;
     while i < chars.len() {
@@ -493,6 +541,42 @@ fn points_for_run(word: &str, lim: &Limits, lang: ProofLang, all_caps: bool) -> 
         i = j.max(i + 1);
     }
     let run_of = Counted::new(run_of);
+    // Serbian `lj`, `nj` and `dž` are one letter each (Pravopis, §186г): their second char isn't
+    // counted.
+    let mut second = vec![false; chars.len()];
+    if crate::sr::is_serbian(lang) {
+        let mut start = 0;
+        while let Some(&(a, b)) = run_of.get(start) {
+            let core: Vec<char> = (a..b).filter_map(|i| chars.get(i)).map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
+            // A decomposed run (`dz` + U+030C) is read composed, as its breaks are.
+            let (nfc, starts) = composed_chars(&core);
+            for (is, s) in crate::sr::second_letters(&nfc).into_iter().zip(starts) {
+                if let Some(flag) = s.and_then(|i| second.get_mut(a + i)) {
+                    *flag = is;
+                }
+            }
+            // Past the run, its apostrophes too (they share its bounds).
+            start = b.max(start + 1);
+            while run_of.get(start) == Some(&(a, b)) {
+                start += 1;
+            }
+        }
+    }
+    // Counted once, so each point's checks take constant time however long the word: letters and
+    // uppercase letters before each char, and the letter run (trimmed of apostrophes) of each char.
+    let mut letters = Counted::new(Vec::with_capacity(chars.len() + 1));
+    let mut upper = Counted::new(Vec::with_capacity(chars.len() + 1));
+    let (mut l, mut u) = (0usize, 0usize);
+    for (c, second) in chars.iter().zip(&second) {
+        letters.push(l);
+        upper.push(u);
+        if c.is_alphabetic() && !second {
+            l += 1;
+            u += usize::from(c.is_uppercase());
+        }
+    }
+    letters.push(l);
+    upper.push(u);
     let count = |v: &Counted<Vec<usize>>, a: usize, b: usize| v.get(b).zip(v.get(a)).map_or(0, |(y, x)| y.saturating_sub(*x));
     pts.into_iter()
         .filter(|&p| {

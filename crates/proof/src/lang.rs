@@ -170,8 +170,12 @@ impl ProofLang {
             } else {
                 ProofLang::De
             }
-        } else if tag.split_once('@').is_some_and(|(_, m)| m.eq_ignore_ascii_case("latin")) {
-            // POSIX `sr_RS@latin`: the Latin-script language (`sr-latn`).
+        } else if primary.eq_ignore_ascii_case("srp") {
+            // ISO 639-2 Serbian is the packs' `sr` (`srp-Latn` is `sr-latn`).
+            ProofLang::from_tag(Some(&format!("sr{}", tag.get(primary.len()..).unwrap_or_default())))
+        } else if tag.split_once('@').is_some_and(|(_, m)| m.to_ascii_lowercase().ends_with("latin")) {
+            // POSIX `sr_RS@latin` (KDE's `sr@ijekavianlatin` too): the Latin-script language
+            // (`sr-latn`).
             PackLocale::new(&format!("{primary}-latn")).map_or(ProofLang::Other, ProofLang::Pack)
         } else {
             PackLocale::new(tag).map_or(ProofLang::Other, ProofLang::Pack)
@@ -507,6 +511,20 @@ mod tests {
             assert_eq!(ProofLang::from_tag(Some(tag)), ProofLang::Pt, "{tag}");
         }
         assert_eq!((pt_pt.built_in(), ProofLang::Pt.built_in()), (ProofLang::Pt, ProofLang::Pt));
+    }
+
+    /// Serbian tags: POSIX `@latin` (KDE's `@ijekavianlatin` too) and a Latin script subtag read
+    /// the `sr-latn` pack; ISO 639-2 `srp` is `sr`.
+    #[test]
+    fn serbian_tags_resolve_by_script() {
+        let sr_latn = ProofLang::Pack(PackLocale::new("sr-latn").unwrap());
+        for tag in ["sr@latin", "sr_RS@latin", "sr_RS.UTF-8@latin", "sr-Latn", "srp-Latn", "srp_RS@latin", "sr@ijekavianlatin"] {
+            assert_eq!(ProofLang::from_tag(Some(tag)), sr_latn, "{tag}");
+        }
+        for tag in ["sr", "sr@cyrillic", "srp"] {
+            assert_eq!(ProofLang::from_tag(Some(tag)), ProofLang::Pack(PackLocale::new("sr").unwrap()), "{tag}");
+        }
+        assert_eq!(ProofLang::from_tag(Some("srp-Cyrl-RS")), ProofLang::Pack(PackLocale::new("sr-Cyrl-RS").unwrap()));
     }
 
     #[test]
