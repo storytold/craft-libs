@@ -326,9 +326,17 @@ impl PinWarp<'_> {
                 cx.propose(drag.value_at(drag.latest));
                 *cx.press_slot::<Drag>() = Some(drag);
             }
-            PressPhase::Release { pos, .. } => {
-                if let Some(Drag { began: false, kind: Kind::Move { deselect_on_click: Some(pin), .. }, .. }) = cx.press_slot::<Drag>() {
-                    self.report.select = Some(self.selection().iter().copied().filter(|i| *i != *pin).collect());
+            PressPhase::Release { start, pos, click, .. } => {
+                if let Some(Drag { began, kind: Kind::Move { deselect_on_click: Some(pin), .. }, .. }) = cx.press_slot::<Drag>()
+                    && !*began
+                {
+                    if click || pos == start.origin {
+                        self.report.select = Some(self.selection().iter().copied().filter(|i| *i != *pin).collect());
+                    } else {
+                        // After a stationary hold, movement and release can arrive together.
+                        *began = true;
+                        cx.begin();
+                    }
                 }
                 Self::finish_drag(cx, Some(space.view.to_doc(pos)));
             }
