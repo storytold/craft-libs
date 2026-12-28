@@ -36,6 +36,30 @@ fn every_row_that_can_take_a_shortcut_has_its_add_button() {
     }
 }
 
+/// Filter and Search share a line where they fit. In a narrow window they break onto lines of their own, nothing the
+/// dialog shows runs past its edge, and OK ends the footer's last line.
+#[trial]
+fn the_filter_shares_the_search_line_and_a_narrow_dialog_cuts_nothing() {
+    let mut options = fixture::options();
+    options.area_tabs = true;
+    let holds = HoldSetting::new(false, 0.25, 0.1..=1.0);
+    let mut rig = Rig::with_holds(fixture::keymap(Platform::Mac), options, holds);
+    let (filter, search) = (rig.find("Filter:").rect, rig.find("Search:").rect);
+    assert!((filter.center().y - search.center().y).abs() < 1.0 && filter.right() <= search.left(), "one line: {filter:?}, {search:?}");
+
+    rig.fixture.window(egui::vec2(420.0, 900.0));
+    rig.fixture.settle();
+    let (filter, search) = (rig.find("Filter:").rect, rig.find("Search:").rect);
+    assert!(filter.bottom() <= search.top(), "a line each: {filter:?}, {search:?}");
+    let ok = rig.find("OK").rect;
+    let past: Vec<_> = rig.fixture.texts().iter().filter(|run| run.rect.right() > ok.right() + 0.5).map(|run| (&run.text, run.rect)).collect();
+    assert!(past.is_empty(), "past the content's end edge at {}: {past:?}", ok.right());
+    let others = ["Undo", "Redo", "Reset All…", "Cancel"].map(|label| rig.find(label).rect);
+    let end = others.iter().map(|rect| rect.right()).fold(f32::NEG_INFINITY, f32::max);
+    assert!((ok.right() - end).abs() < 1.0, "OK stands at the end edge: {ok:?}, {others:?}");
+    assert!(others.iter().all(|rect| rect.bottom() < ok.bottom() + 0.5), "OK is on the last line: {ok:?}, {others:?}");
+}
+
 /// A query typed in capitals finds the row: the search folds the dotted capital İ to `i`, where a lowercase fold
 /// gives `i` plus a combining dot and finds nothing. The English alias finds it too.
 #[trial]
@@ -356,12 +380,13 @@ fn the_table_takes_its_share_of_the_dialog_under_a_few_short_tabs() {
         assert_eq!(rig.names_with(Role::TAB, "").len(), if tabs { count } else { 0 });
         (rig.named("Commands", Role::TABLE).rect, rig.fixture.by_role(Role::DIALOG).first().expect("the dialog").rect, rig)
     };
-    let (beside_select, ..) = table(false, 1, None);
     let long = "Tool Panel Commands and Their Hidden Tools";
     for (tabs, count, heading) in [(true, 1, None), (true, 2, None), (false, 1, Some(long))] {
         let (shown, dialog, rig) = table(tabs, count, heading);
         assert!(shown.width() > 0.55 * dialog.width(), "{count} areas, tabs {tabs}: the table takes its share: {shown:?} in {dialog:?}");
-        assert!((shown.width() - beside_select.width()).abs() < 1.0, "as under the Show select: {shown:?} against {beside_select:?}");
+        // The Show select stands in the header's line, so a dialog with it is wider than one with tabs.
+        let (plain, ..) = table(tabs, 1, None);
+        assert!((shown.width() - plain.width()).abs() < 1.0, "as with one plain entry: {shown:?} against {plain:?}");
         assert!(rig.has("Marquee Tool: M"), "the row has room for its shortcut");
         let add = rig.find("Add a shortcut to Marquee Tool").rect;
         assert!(shown.contains_rect(add) && add.width() >= 16.0, "and for its add button: {add:?} in {shown:?}");

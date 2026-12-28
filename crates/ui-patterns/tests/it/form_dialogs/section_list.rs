@@ -9,7 +9,7 @@ use craft_ui::list::ListRow;
 use craft_ui::patterns::form_dialogs::SectionList;
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Pos2, Rect, Vec2};
+use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -82,6 +82,110 @@ fn a_pick_returns_its_key_once_and_the_list_stays_put_while_the_body_scrolls() {
     fixture.click(&row).settle();
     assert_eq!(*picks.borrow(), vec![1], "the pick is reported once, in the pass of the pick");
     assert_eq!(shown.get(), 1, "the caller keeps the picked section");
+}
+
+/// `Names` with "Marks" a header over the entry after it and "Output" disabled.
+struct Grouped;
+
+impl DisplayOrder<usize> for Grouped {
+    fn len(&self) -> usize {
+        NAMES.len()
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+
+    fn is_section(&self, at: usize) -> bool {
+        at == 2
+    }
+
+    fn enabled(&self, at: usize) -> bool {
+        at != 3
+    }
+}
+
+impl ItemSource<usize> for Grouped {}
+
+/// Where the list leaves the body too little width, `select_when_narrow` shows a select over the body, with the foot
+/// between them; a pick in it is reported once, and a header or a disabled entry takes none. A wide room brings the list
+/// back.
+#[trial]
+fn a_narrow_room_shows_the_sections_as_a_select() {
+    let picks = Rc::new(RefCell::new(Vec::new()));
+    let picked = Rc::clone(&picks);
+    let mut fixture = Fixture::new(move |ui| {
+        let section = picked.borrow().last().copied().unwrap_or(0);
+        Stack::new().show(ui, |ui, _| {
+            let key = SectionList::new("Sections", &Grouped, section)
+                .foot(|ui| {
+                    Text::new("Foot").show(ui);
+                })
+                .select_when_narrow(|key| Label::from(NAMES[*key]))
+                .show(
+                    ui,
+                    |key| ListRow::new(NAMES[*key]),
+                    |ui| {
+                        Text::new(format!("{} body", NAMES[section])).show(ui);
+                    },
+                );
+            picked.borrow_mut().extend(key);
+        });
+    });
+    fixture.room(Vec2::new(360.0, 300.0)).settle();
+    assert!(rect_of(&fixture, "Compression").is_none(), "the other sections wait in the select's menu");
+    let select = fixture.by_label("Sections").expect("the select takes the list's name");
+    let (foot, body) = (rect_of(&fixture, "Foot").expect("the foot"), rect_of(&fixture, "General body").expect("the body"));
+    assert!(select.rect.bottom() <= foot.top() && foot.bottom() <= body.top(), "select, foot, body: {:?}, {foot:?}, {body:?}", select.rect);
+
+    fixture.click(&select).settle();
+    for closed in ["Marks", "Output"] {
+        let row = fixture.by_label(closed).expect("the menu shows every entry");
+        fixture.click(&row).settle();
+        assert!(picks.borrow().is_empty(), "{closed} takes no pick");
+    }
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert!(picks.borrow().is_empty(), "a move through the menu picks nothing");
+    let row = fixture.by_label("Compression").expect("the menu lists the sections");
+    fixture.click(&row).settle();
+    assert_eq!(*picks.borrow(), vec![1], "the pick is reported once");
+    assert!(rect_of(&fixture, "Compression body").is_some(), "the picked section shows");
+
+    let focused = fixture.focused().expect("the select keeps the keyboard focus");
+    fixture.room(Vec2::new(700.0, 300.0)).settle();
+    assert_eq!(fixture.focused(), Some(focused), "the list takes the focus over");
+    let (row, body) = (rect_of(&fixture, "Marks").expect("the list's rows"), rect_of(&fixture, "Compression body").expect("the body"));
+    assert!(row.right() <= body.left(), "the list stands beside the body again: {row:?}, {body:?}");
+    assert_eq!(*picks.borrow(), vec![1], "a change of room picks nothing");
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(*picks.borrow(), vec![1, 0], "the arrow keys move in the list");
+}
+
+/// A section picked in the select while the list was away has its row in view when a wide room brings the list back.
+#[trial]
+fn the_list_returns_with_the_shown_row_in_view() {
+    let shown = Rc::new(Cell::new(0_usize));
+    let at = Rc::clone(&shown);
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill().show(ui, |ui, _| {
+            let _ = SectionList::new("Sections", &Many, at.get()).select_when_narrow(|key| Label::from(format!("Section {}", key + 1))).show(
+                ui,
+                |key| ListRow::new(Label::from(format!("Section {}", key + 1))),
+                |ui| {
+                    Text::new("Body").show(ui);
+                },
+            );
+        });
+    });
+    let (wide, narrow) = (Vec2::new(700.0, 300.0), Vec2::new(360.0, 300.0));
+    let last = format!("Section {MANY}");
+    fixture.room(wide).settle();
+    assert!(!in_view(&fixture, &last, wide), "the last row starts out of view");
+    fixture.room(narrow).settle();
+    shown.set(MANY - 1);
+    fixture.settle();
+    fixture.room(wide).settle();
+    assert!(in_view(&fixture, &last, wide), "the shown row is in view: {:?}", rect_of(&fixture, &last));
 }
 
 /// The passes a frame may run in the scroll trial.

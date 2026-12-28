@@ -776,6 +776,29 @@ fn a_footer_bar_too_narrow_for_its_dialog_buttons_keeps_them_inside_it() {
     }
 }
 
+/// Dialog buttons that do not fit beside the leading control but fit one line of the bar move below it together, and
+/// buttons that take more lines end each line at the bar's end edge.
+#[trial]
+fn dialog_buttons_that_leave_the_leading_line_stay_together_at_the_end_edge() {
+    let (_, wide) = dialog_buttons(900.0, false);
+    let button = wide[0].width();
+    // Room for the four buttons and the space between them, and none for the control beside them.
+    let line = wide.iter().map(Rect::right).fold(f32::NEG_INFINITY, f32::max) - wide.iter().map(Rect::left).fold(f32::INFINITY, f32::min);
+    let (bar, buttons) = dialog_buttons(line + 4.0, true);
+    assert!(buttons.iter().all(|rect| (rect.center().y - buttons[0].center().y).abs() < 0.5), "one line below the control: {buttons:?}");
+    assert!(buttons.iter().all(|rect| bar.expand(0.5).contains_rect(*rect)), "inside {bar:?}: {buttons:?}");
+
+    for leading in [false, true] {
+        let (bar, buttons) = dialog_buttons(line - button / 2.0, leading);
+        let lines: Vec<f32> = buttons.iter().map(|rect| rect.top()).collect();
+        assert!(lines.iter().any(|top| (top - lines[0]).abs() > 0.5), "leading {leading}: more than one line: {buttons:?}");
+        for top in lines {
+            let end = buttons.iter().filter(|rect| (rect.top() - top).abs() < 0.5).map(Rect::right).fold(f32::NEG_INFINITY, f32::max);
+            assert!((end - bar.right()).abs() < 1.0, "leading {leading}: each line ends at the edge of {bar:?}: {buttons:?}");
+        }
+    }
+}
+
 /// A message leading a bar of actions, on one line or wrapped onto more, leaves the actions whole, in a bar given its
 /// width and in one that a dialog sizes from its content.
 #[trial]

@@ -47,7 +47,8 @@ pub enum TabLayout {
     /// A tab strip above the rows.
     #[default]
     Strip,
-    /// The tabs as a list of sections at the start edge.
+    /// The tabs as a list of sections at the start edge; in a window too narrow for the list and the rows, as a select
+    /// above the rows.
     List,
 }
 
@@ -511,8 +512,11 @@ impl<'a> PropertiesDialog<'a> {
             let title_of = |key: &usize| tabs.get(*key).map_or(Label::Empty, |tab| tab.title.clone());
             match (tabs.len() > 1, tab_layout) {
                 (true, TabLayout::List) => {
-                    let picked =
-                        SectionList::new(title.clone(), &titles, current).show(ui, |key| ListRow::new(title_of(key)), |ui| show_rows(ui, current));
+                    let picked = SectionList::new(title.clone(), &titles, current).select_when_narrow(title_of).show(
+                        ui,
+                        |key| ListRow::new(title_of(key)),
+                        |ui| show_rows(ui, current),
+                    );
                     current = picked.map_or(current, |key| key.min(last));
                 }
                 (true, TabLayout::Strip) => {

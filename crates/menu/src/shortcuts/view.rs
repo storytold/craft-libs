@@ -62,9 +62,12 @@ pub(crate) fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
     // bar that appears (the Delete Set question, a message) pushes the table up instead of running under the footer.
     // The dialog's body itself gives a filling child all the room left below it.
     // The least width, the dialog's own, has the dialog lay the column out across the width it shows at: its buttons
-    // can make it wider than the column, and the table would keep the width of its headings.
+    // can make it wider than the column, and the table would keep the width of its headings. In a window narrower than
+    // that the least is the room, so the column's end is not cut.
     let lists = env.options.layout == Layout::CommandLists;
-    Stack::new().fill().least_width(LeastWidth::Dialog).show(ui, |ui, cx| column(ui, cx, now, env, state));
+    let least = LeastWidth::Dialog.points(&craft_ui::runtime::env::Env::of(ui).tokens).min(ui.available_width());
+    let least = LeastWidth::Points(least.max(0.0) as u16);
+    Stack::new().fill().least_width(least).show(ui, |ui, cx| column(ui, cx, now, env, state));
     if !lists {
         // The request outlives every run of the table's body in this frame; the frame's last line spends it.
         state.reveal = false;
