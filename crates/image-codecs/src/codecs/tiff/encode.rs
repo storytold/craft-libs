@@ -725,7 +725,8 @@ fn strip_resources(resources: &[u8], metadata: bool, icc: bool) -> Result<Cow<'_
     let mut at = 0usize;
     while at < resources.len() {
         let tail = &resources[at..];
-        if tail.len() < 12 && tail.iter().all(|&b| b == 0) {
+        if tail.iter().all(|&b| b == 0) {
+            out.extend_from_slice(tail);
             break;
         }
         let len = resource_len(tail).ok_or_else(|| CodecError::encode(F, "malformed TIFF image resources"))?;
@@ -770,6 +771,8 @@ mod tests {
         let keep = r.clone();
         r.extend_from_slice(b"MIB8\x0f\x04\0\0\x02\0\0\0ab");
         assert_eq!(&*strip_resources(&r, true, false).unwrap(), keep.as_slice());
+        let padded = [r.as_slice(), &[0; 16]].concat();
+        assert_eq!(&*strip_resources(&padded, true, false).unwrap(), [keep.as_slice(), &[0; 16]].concat());
         r.pop();
         r.pop();
         assert!(strip_resources(&r, true, false).is_err());

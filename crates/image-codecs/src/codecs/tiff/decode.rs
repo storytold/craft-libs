@@ -940,13 +940,18 @@ fn refuse_oversized_jpeg_chunks(
     // Only chunks the tables hold: `expected` comes from the declared size and can be huge.
     let held = offsets.count.min(sizes.count);
     let mut room = f.b.len().saturating_mul(4);
+    let mut checked = std::collections::HashSet::new();
     for i in 0..expected.min(held) {
         let (Some(at), Some(n)) = (f.uint(offsets, i), f.uint(sizes, i)) else { continue };
         let chunk = usize::try_from(at).ok().and_then(|at| f.b.get(at..)).map(|b| &b[..b.len().min(usize::try_from(n).unwrap_or(usize::MAX))]);
-        let bytes = chunk.ok_or_else(|| err("missing JPEG strip or tile"))?;
-        // Repeated offsets must not make the complete header walks multiply without bound.
-        room = room.checked_sub(bytes.len()).ok_or_else(|| err("too much JPEG strip or tile data"))?;
-        let (jw, jh) = jpeg_frame_size(bytes).ok_or_else(|| err("missing JPEG frame header in a strip or tile"))?;
+        // The decoder reports absent chunks as truncated and keeps the earlier bands.
+        let Some(bytes) = chunk.filter(|bytes| !bytes.is_empty() || at < f.b.len() as u64) else { continue };
+        if !checked.insert((at, bytes.len())) {
+            continue;
+        }
+        let (jw, jh, header) = jpeg_frame_size(bytes).ok_or_else(|| err("missing JPEG frame header in a strip or tile"))?;
+        // Charge only the header, even if the tile includes a much larger entropy-coded scan.
+        room = room.checked_sub(header).ok_or_else(|| err("too much JPEG strip or tile data"))?;
         if u64::from(jw) > cw.next_multiple_of(16) || u64::from(jh) > ch.next_multiple_of(16) {
             return Err(err(format!("a JPEG strip or tile of {jw}x{jh} in a {cw}x{ch} chunk layout")));
         }
@@ -954,9 +959,9 @@ fn refuse_oversized_jpeg_chunks(
     Ok(())
 }
 
-/// The width and height in the first start-of-frame marker of a JPEG stream, or `None` when there
+/// The width, height and bytes through the first JPEG frame dimensions, or `None` when there
 /// is none before the scan (or the stream does not start with SOI).
-fn jpeg_frame_size(b: &[u8]) -> Option<(u32, u32)> {
+fn jpeg_frame_size(b: &[u8]) -> Option<(u32, u32, usize)> {
     if b.get(..2)? != [0xFF, 0xD8] {
         return None;
     }
@@ -971,7 +976,7 @@ fn jpeg_frame_size(b: &[u8]) -> Option<(u32, u32)> {
         if matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
             let h = u16::from_be_bytes(*b.get(at + 5..at + 7)?.first_chunk::<2>()?);
             let w = u16::from_be_bytes(*b.get(at + 7..at + 9)?.first_chunk::<2>()?);
-            return Some((u32::from(w), u32::from(h)));
+            return Some((u32::from(w), u32::from(h), at + 9));
         }
         if marker == 0xDA {
             return None;
@@ -990,12 +995,28 @@ mod tests {
     fn a_jpeg_chunk_gives_its_frame_size() {
         let mut j = vec![0xFF, 0xD8, 0xFF, 0xDB, 0x00, 0x04, 0, 0];
         j.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 8, 0x40, 0x00, 0x20, 0x00, 1, 1, 0x11, 0]);
-        assert_eq!(jpeg_frame_size(&j), Some((0x2000, 0x4000)));
+        assert_eq!(jpeg_frame_size(&j), Some((0x2000, 0x4000, 17)));
         assert_eq!(jpeg_frame_size(&j[..10]), None);
         j.splice(2..2, [0xff, 0xe1, 0, 2].repeat(300));
-        assert_eq!(jpeg_frame_size(&j), Some((0x2000, 0x4000)));
+        assert_eq!(jpeg_frame_size(&j), Some((0x2000, 0x4000, 1217)));
         assert_eq!(jpeg_frame_size(b"not a jpeg"), None);
     }
+    #[test]
+    fn shared_jpeg_tiles_are_checked_once_and_a_missing_last_tile_is_recoverable() {
+        let mut bytes = vec![18; 9];
+        bytes[8] = 255;
+        bytes.extend_from_slice(&[128; 9]);
+        bytes.extend_from_slice(&[0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 16, 0, 16, 1, 1, 0x11, 0]);
+        bytes.resize(146, 0);
+        let f = File { b: &bytes, le: true, big: false, first_ifd: 0 };
+        let offsets = ifd::Entry { tag: 324, ty: 1, count: 9, value_at: 0 };
+        let sizes = ifd::Entry { tag: 325, value_at: 9, ..offsets };
+        assert!(refuse_oversized_jpeg_chunks(&f, 7, (&offsets, &sizes), 9, (16, 16)).is_ok());
+        bytes[8] = 19;
+        let damaged = File { b: &bytes, le: true, big: false, first_ifd: 0 };
+        assert!(refuse_oversized_jpeg_chunks(&damaged, 7, (&offsets, &sizes), 9, (16, 16)).is_err());
+    }
+
     use crate::{EncodeOptions, ExtraSample, Format};
 
     /// `TiffBands::open` drops extra samples over the budget only on 32-bit targets (wasm32),

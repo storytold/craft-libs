@@ -29,8 +29,9 @@ const MAX_EXTENDED_XMP_SEGMENTS: usize = 4096;
 fn extended_xmp_segments(bytes: &[u8]) -> usize {
     const SIGNATURE: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
     let (mut at, mut found) = (2usize, 0usize);
-    while let Some(&[0xFF, marker, hi, lo]) = bytes.get(at..at + 4).and_then(|b| b.first_chunk::<4>()) {
-        if marker == 0xFF {
+    while let Some(&[prefix, marker, hi, lo]) = bytes.get(at..).and_then(|b| b.first_chunk::<4>()) {
+        // Match the decoder's search for the next marker past stray bytes and fill.
+        if prefix != 0xFF || matches!(marker, 0xFF | 0) {
             at += 1;
             continue;
         }
@@ -231,6 +232,12 @@ mod tests {
         let jpeg = make(MAX_EXTENDED_XMP_SEGMENTS + 1);
         assert_eq!(extended_xmp_segments(&jpeg), MAX_EXTENDED_XMP_SEGMENTS + 1);
         assert!(headers(&jpeg).is_none());
+        let mut padded = jpeg;
+        padded.insert(2, 0);
+        let second = padded.windows(2).enumerate().filter(|(_, p)| *p == [0xff, 0xe1]).nth(1).unwrap().0;
+        padded.insert(second, 0x42);
+        assert_eq!(extended_xmp_segments(&padded), MAX_EXTENDED_XMP_SEGMENTS + 1);
+        assert!(headers(&padded).is_none());
         assert_eq!(extended_xmp_segments(&minimal_jpeg()), 0);
     }
 
