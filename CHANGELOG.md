@@ -975,6 +975,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   did, when the system can't start another thread. The write failed with a "block writer panicked" error, and a program
   built with `panic = "abort"` ended.
 
+### craft-plotter: a nearly level line at a band edge is cut where it lies
+
+- `clip_band` took a line for level when half its height rounded to zero, which happens for a height next to the smallest
+  number above zero. It then left out a line that rises from a band's lower edge, or kept one that only touches a band
+  without height. A line is now level only when both its ends have the same y, and the points where such a line crosses
+  a band edge are measured without that rounding. Other lines are cut as before.
+
 ### craft-plotter: a long HP-GL path is written as several short instructions
 
 - `hpgl::encode`, `hpgl::encode_with` and `hpgl::write::write_hpgl` write a path as `PD` instructions of at most 255
