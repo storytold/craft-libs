@@ -213,6 +213,7 @@ fn the_underscore_variable_of_another_binary_is_not_used() {
 fn a_file_name_in_another_case_is_used_as_it_is() {
     let dir = scratch("a_file_name_in_another_case_is_used_as_it_is");
     let upper = file(&dir, "CLI_TOOL");
+    file(&dir, "cli-tool");
     let value = upper.clone().into_os_string();
     assert_eq!(resolve_binary_in("cli-tool", None, lookup(&[("NEXTEST_BIN_EXE_cli_tool", &value)])), Ok(upper));
 }
