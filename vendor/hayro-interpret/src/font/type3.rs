@@ -319,6 +319,7 @@ impl<'a> Type3<'a> {
         );
 
         if is_shape_glyph {
+            context.inherits_type3_soft_mask = true;
             let mut device =
                 Type3ShapeGlyphDevice::new(device, paint.clone(), blend_mode, alpha_is_shape);
             interpret(iter, &resources, &mut context, &mut device);

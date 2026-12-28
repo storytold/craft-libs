@@ -33,13 +33,19 @@ fn a_shape_glyph_fills_and_strokes_at_one_opacity() {
          2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
          3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 80 80] /Contents 4 0 R\n\
          /Resources << /Font << /T 5 0 R >> /ExtGState << /Half << /ca 0.5 /CA 0.5 >>\n\
-         /Multiply << /BM /Multiply >> /Coverage << /AIS true /ca 0.5 /CA 0.5 >> >> >> >> endobj\n\
+         /Multiply << /BM /Multiply >> /Coverage << /AIS true /ca 0.5 /CA 0.5 >>\n\
+         /HalfMask << /SMask << /S /Alpha /G 8 0 R >> >> >> >> >> endobj\n\
          4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
          5 0 obj << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000]\n\
          /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 6 0 R >>\n\
          /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000]\n\
-         /Resources << >> >> endobj\n\
+         /Resources << /ExtGState << /Hidden << /SMask << /S /Alpha /G 7 0 R >> >> /Unmasked << /SMask /None >> >> >> >> endobj\n\
          6 0 obj << /Length {} >> stream\n{glyph}\nendstream endobj\n\
+         7 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 80 80]\n\
+         /Group << /S /Transparency /CS /DeviceGray /I true >> /Length 3 >> stream\nq Q\nendstream endobj\n\
+         8 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 80 80]\n\
+         /Group << /S /Transparency /CS /DeviceGray /I true >> /Resources << /ExtGState << /H << /ca 0.5 >> >> >>\n\
+         /Length 20 >> stream\n/H gs 0 0 80 80 re f\nendstream endobj\n\
          trailer << /Root 1 0 R >>\n%%EOF",
             content.len(),
             glyph.len()
@@ -62,6 +68,13 @@ fn a_shape_glyph_fills_and_strokes_at_one_opacity() {
     let coverage = render(pdf("/Coverage gs 0 g BT /T 40 Tf 20 20 Td (a) Tj ET", glyph).as_bytes());
     let overlap = ((40 * coverage.width + 32) * 4) as usize;
     assert_rgb(coverage.rgba[overlap..overlap + 4].try_into().unwrap(), [64; 3], "alpha-as-shape retains partial coverage");
+
+    let local_mask = render(pdf(content, &glyph.replace("d1", "d1 /Hidden gs")).as_bytes());
+    assert_rgb(local_mask.rgba[center..center + 4].try_into().unwrap(), [128; 3], "a shape glyph ignores its local soft mask");
+
+    let masked = "/Half gs /HalfMask gs 0 g BT /T 40 Tf 20 20 Td (a) Tj ET";
+    let inherited_mask = render(pdf(masked, &glyph.replace("d1", "d1 /Unmasked gs")).as_bytes());
+    assert_rgb(inherited_mask.rgba[center..center + 4].try_into().unwrap(), [191; 3], "a shape glyph applies its inherited soft mask once");
 }
 
 /// An axial shading fills a pattern cell even when the page is rendered smaller than the cell
