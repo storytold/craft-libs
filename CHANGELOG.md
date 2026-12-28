@@ -4,20 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-contract: opt-in timing for control feedback, and drop marks a drag source paints itself
-
-- `RootEnv::control_motion` takes an optional `ControlMotion`: curves for gaining, losing and expanding a state
-  (`Transition`, a duration and the control points of a cubic Bézier) and a hover and press dwell. With it set and
-  motion at full, a control's hover, press, checked and focus looks, the button faces of a group, popup fades and
-  disclosures follow those curves, and a hover or press shorter than its dwell paints nothing. Hover, press and focus
-  themselves change at once; only what is painted waits. Menu items and list box options stay immediate, and so do
-  list items unless their scope sets `ListItemMotion::Control`. Reduced or no motion skips the curves and the dwell.
-  Without a profile nothing changes.
-- `ControlMotion::feedback` runs a part the app paints itself on the same clock.
-- With `CustomDropMark::for_payload::<P>()` in the env of the scope a drag starts in, the ghost layer leaves out its
-  outline of the target's mark while the primary payload is a `P`, so the source can paint its own. `drag::mark`, hit
-  testing, accessibility and the drop are unchanged.
-
 ### craft-memory, craft-dwg, craft-platform: mapped files count once in the memory a process can have on Linux
 
 - New `craft_memory::held_beyond_available()`: the part of the memory a process holds to add to `available()`. On Linux
@@ -25,6 +11,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - On Linux, `craft_dwg::LimitOptions::for_saving` and the `available` figure of `craft_platform::usage::sample` use it.
   Before, both were too high by the size of those pages. Where the limit of a cgroup gives less, `for_saving` still adds
   all the memory the process holds, because the usage of a cgroup counts those pages too.
+
+### craft-ui-contract: opt-in timing for control feedback, and drop marks a drag source paints itself
+
+- `RootEnv::control_motion` takes an optional `ControlMotion`: curves for gaining, losing and expanding a state
+  (`Transition`, a duration and the control points of a cubic Bézier) and a hover and press dwell. With it set and
+  motion at full, a control's hover, press, checked and focus looks, the button faces of a group, popup fades and
+  disclosures follow those curves, and a hover or press shorter than its dwell paints nothing. Hover, press and focus
+  themselves change at once; only what is painted waits. Menu items and list box options stay immediate, and so do
+  list items unless their scope sets `ListItemMotion::Control`. Reduced or no motion skips the dwell and all profile
+  transitions, including fades.
+  Without a profile nothing changes.
+- `ControlMotion::feedback` runs a part the app paints itself on the same clock.
+- With `CustomDropMark::for_payload::<P>()` in the env of the scope a drag starts in, the ghost layer leaves out its
+  outline and insertion lines while the primary payload is a `P`. Region fills, tab tints and the payload preview
+  remain visible. `drag::mark`, hit testing, accessibility and the drop are unchanged.
 
 ### craft-mesh-ops: tiny UV triangles are covered, and tiny charts and far views are refused cleanly
 

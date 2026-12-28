@@ -28,6 +28,7 @@ pub struct RootEnv {
     /// The motion choice; `System` follows the OS where it reports a preference, else full motion.
     pub motion: MotionChoice,
     /// Optional asymmetric control feedback. Omitting it keeps the theme timings.
+    /// With a profile, reduced and off motion show controls and overlays immediately, including fades.
     pub control_motion: Option<&'static crate::runtime::motion::ControlMotion>,
     /// Light, dark, or the OS's mode.
     pub mode: ModeChoice,

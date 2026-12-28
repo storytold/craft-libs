@@ -377,6 +377,13 @@ impl StateTweens {
     }
 }
 
+// Remember the origin of focus for each face until its painted focus has faded out.
+#[derive(Clone, Copy, PartialEq)]
+struct ChildFeedback {
+    tweens: StateTweens,
+    keyboard: bool,
+}
+
 /// Everything an `Animate` call needs from the context type that makes it.
 pub(crate) struct Driver<'a> {
     pub(crate) stage: &'a MemoryStage,
@@ -452,21 +459,28 @@ impl Driver<'_> {
 
     /// A face or member has no shown record. Its stage owns the tweens keyed by the child id, so removing
     /// the owner also drops them. Stable buttons only read their slot, and sizing never changes it.
-    pub(crate) fn child_feedback(&self, targets: [bool; 4], immediate: bool, open: bool) -> [f32; 4] {
+    pub(crate) fn child_feedback(&self, targets: [bool; 4], immediate: bool, open: bool, keyboard: bool) -> ([f32; 4], bool) {
         let ctx = self.stage.ctx();
-        let before = store::peek_copy::<StateTweens>(ctx, self.base);
-        let mut tweens = before;
+        let before = store::peek_copy::<ChildFeedback>(ctx, self.base);
+        // Snap an existing slot even while feedback is immediate. A newly seen immediate row
+        // needs neither a slot nor an owner, and a sizing pass never writes back.
+        if immediate && before.is_none() {
+            return (targets.map(|v| f32::from(u8::from(v))), keyboard);
+        }
+        let mut tweens = before.map(|feedback| feedback.tweens);
         let shown = self.state_anims(&mut tweens, targets, immediate, open);
+        let keyboard = if targets[3] { keyboard } else { shown[3] > 0.0 && before.is_some_and(|feedback| feedback.keyboard) };
+        let after = tweens.map(|tweens| ChildFeedback { tweens, keyboard });
         if !self.stage.is_peek()
-            && tweens != before
-            && let Some(tweens) = tweens
+            && before != after
+            && let Some(feedback) = after
         {
             if before.is_none() {
-                memory::adopt::<StateTweens>(ctx, self.stage.owner(), self.base);
+                memory::adopt::<ChildFeedback>(ctx, self.stage.owner(), self.base);
             }
-            store::put(ctx, self.base, tweens);
+            store::put(ctx, self.base, feedback);
         }
-        shown
+        (shown, keyboard)
     }
 
     /// A sizing pass evaluates a copy and stores nothing: it must not retarget a running tween or adopt a slot

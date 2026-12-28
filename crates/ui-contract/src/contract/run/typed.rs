@@ -1032,8 +1032,17 @@ pub(crate) fn paint_face<C: Show>(
     let state = if let Some(stage) = source.button_stage.filter(|_| C::ROLE == Role::BUTTON) {
         let driver = crate::runtime::motion::Driver { stage, base: id, policy: env.motion };
         let targets = [source.result.hovered, source.result.pressed() || flags.contains(Flags::OPEN), on, source.focus.is_some()];
-        let [hover, press, checked, focus] = driver.child_feedback(targets, part_state.is_disabled() || source.faded, flags.contains(Flags::OPEN));
-        StateSet::new(part_state.state, flags, crate::style::StateMix::new(hover, press, checked)).with_focus_mix(focus)
+        let ([hover, press, checked, focus], keyboard) = driver.child_feedback(
+            targets,
+            part_state.is_disabled() || source.faded,
+            flags.contains(Flags::OPEN),
+            flags.contains(Flags::FOCUS_VISIBLE),
+        );
+        StateSet::new(part_state.state, flags, crate::style::StateMix::new(hover, press, checked)).focus_paint(
+            focus,
+            part_state.ring_opacity(),
+            (keyboard, None),
+        )
     } else {
         StateSet::new(part_state.state, flags, crate::style::StateMix::new(part_state.t.hover, part_state.t.press, f32::from(u8::from(on))))
     };
@@ -1263,23 +1272,21 @@ pub(crate) fn member_show<C: Show>(
     let on = flags.intersects(Flags::ON);
     let mix = if env.motion.controls.is_some() && C::ROLE == Role::LIST_ITEM {
         let immediate = !enabled
+            || env.motion.mode != craft_behavior::MotionMode::Full
             || item.feedback_role() != Role::LIST_ITEM
             || env.get::<crate::runtime::env::ListItemMotion>() == crate::runtime::env::ListItemMotion::Immediate;
         let targets = [hovered, result.pressed(), on, false];
-        let [hover, press, checked, _] = if immediate || env.motion.mode != craft_behavior::MotionMode::Full {
-            targets.map(|v| f32::from(u8::from(v)))
+        // Only animated rows need their lifetime extended across gaps in virtual lists.
+        let row_stage;
+        let stage = if immediate || collection.is_peek() {
+            collection
         } else {
-            // Give the row its own lifetime. The normal eviction grace covers brief gaps in virtual lists.
-            let row_stage;
-            let stage = if collection.is_peek() {
-                collection
-            } else {
-                crate::runtime::memory::register_owner(&ctx, id);
-                row_stage = MemoryStage::open_after(&ctx, id, id);
-                &row_stage
-            };
-            crate::runtime::motion::Driver { stage, base: id, policy: env.motion }.child_feedback(targets, false, false)
+            crate::runtime::memory::register_owner(&ctx, id);
+            row_stage = MemoryStage::open_after(&ctx, id, id);
+            &row_stage
         };
+        let driver = crate::runtime::motion::Driver { stage, base: id, policy: env.motion };
+        let ([hover, press, checked, _], _) = driver.child_feedback(targets, immediate, false, false);
         crate::style::StateMix::new(hover, press, checked)
     } else {
         crate::style::StateMix::new(part_state.t.hover, part_state.t.press, f32::from(u8::from(on)))

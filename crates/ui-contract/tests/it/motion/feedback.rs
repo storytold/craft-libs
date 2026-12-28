@@ -169,7 +169,7 @@ impl Component for Choices<'_> {
         for index in 0..2 {
             let left = rect.left() + (index as f32) * half;
             let cell = egui::Rect::from_x_y_ranges(left..=left + half, rect.y_range());
-            let part = cx.part(CHOICE.at(index as u64), cell).sense(Sense::CLICK);
+            let part = cx.part(CHOICE.at(index as u64), cell).sense(Sense::CLICK).focusable();
             if index == self.checked {
                 part.flags(Flags::CHECKED);
             }
@@ -215,4 +215,34 @@ fn button_faces_keep_independent_paint_values_for_the_lifetime_of_the_group() {
     frames.idle(1, show);
     assert_eq!(seen[0].get().t.on, on);
     assert_eq!(seen[1].get().t.on, off);
+}
+
+#[trial]
+fn button_face_keeps_its_keyboard_look_while_focus_fades_out() {
+    let mut frames = setup(MotionMode::Full);
+    let seen: [Cell<StateSet>; 2] = Default::default();
+    let id = named_id("focus choices");
+    let mut show = |ui: &mut egui::Ui| {
+        Choices { common: Common::new(), checked: 0, seen: &seen }.id(id).show(ui);
+    };
+    let edge = Stateful::new(0.0_f32).when(Flags::FOCUSED | Flags::FOCUS_VISIBLE, 1.0);
+    let value = || seen[0].get().resolve(&edge);
+    frames.idle(2, &mut show);
+    let rest = value();
+    frames.frame(vec![craft_ui::testing::input::key_press(egui::Key::Tab, egui::Modifiers::NONE)], &mut show);
+    request(&frames.ctx, FocusTarget::Part(id, CHOICE.at(0)));
+    frames.idle(2, &mut show);
+    frames.advance(0.3);
+    frames.idle(1, &mut show);
+    let focused = value();
+    assert!(focused > rest);
+    request(&frames.ctx, FocusTarget::Part(id, CHOICE.at(1)));
+    frames.idle(2, &mut show);
+    assert!(!seen[0].get().flags.contains(Flags::FOCUSED));
+    frames.advance(0.3);
+    frames.idle(1, &mut show);
+    assert!(rest < value() && value() < focused);
+    frames.advance(0.6);
+    frames.idle(1, show);
+    assert_eq!(value(), rest);
 }

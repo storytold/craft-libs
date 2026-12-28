@@ -82,7 +82,9 @@ impl ControlMotion {
     }
 
     /// Drive an app-painted part on the same clock as its component. The caller owns the tween
-    /// and skips this method during measurement and when the motion policy is off.
+    /// and skips this method during measurement. Call it only for full motion. For reduced or off
+    /// motion, set the tween directly to the current value with [`Tween::at`] to avoid replaying
+    /// stale feedback when full motion resumes.
     pub fn feedback(self, ctx: &Context, tween: &mut Tween<f32>, active: bool, delay: u16) -> f32 {
         self.advance(ctx, tween, active, delay, frame::clock(ctx), false);
         tween.shown()
