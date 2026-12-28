@@ -14,6 +14,8 @@
 //! Merged from the readers of two applications: CADCraft's (`cadcraft-io`, `dxf_read`) and
 //! VectorCraft's (`vectorcraft-cad`, `import`). Written from Autodesk's published DXF Reference.
 
+use std::borrow::Cow;
+
 use crate::Tag;
 
 pub mod aci;
@@ -49,12 +51,15 @@ pub fn parse_handle(s: &str) -> Option<u64> {
 ///
 /// A missing number is `None` (or the default given); a value that is not a finite number reads
 /// as 0, as [`Tag::f64`] gives it.
+///
+/// The methods leave out application-defined groups ([`outside_app`]). To read one, take its tags
+/// from the slice.
 #[derive(Clone, Copy, Debug)]
 pub struct Groups<'a>(pub &'a [Tag]);
 
 impl<'a> Groups<'a> {
     fn first(&self, code: i32) -> Option<&'a Tag> {
-        self.0.iter().find(|t| t.code == code)
+        outside_app(self.0).find(|(_, t)| t.code == code).map(|(_, t)| t)
     }
     /// The first `code` as a number.
     pub fn f(&self, code: i32) -> Option<f64> {
@@ -82,6 +87,15 @@ impl<'a> Groups<'a> {
     pub fn handle(&self, code: i32) -> Option<u64> {
         self.first(code).and_then(|t| parse_handle(&t.str()))
     }
+    /// The handle an object gives in a group 330 of its own, which follows its owner's 330: the
+    /// first 330 of the groups after the object's subclass marker, or the last one of a record
+    /// that has no marker (`marked` is false) and is read whole.
+    fn own_330(&self, marked: bool) -> Option<u64> {
+        if marked {
+            return self.handle(330);
+        }
+        outside_app(self.0).filter(|(_, t)| t.code == 330).last().and_then(|(_, t)| parse_handle(&t.str()))
+    }
     /// The point at `code` (x), `code + 10` (y) and `code + 20` (z); 0 for what is missing.
     pub fn point(&self, code: i32) -> Point {
         [self.f_or(code, 0.0), self.f_or(code + 10, 0.0), self.f_or(code + 20, 0.0)]
@@ -92,14 +106,14 @@ impl<'a> Groups<'a> {
     }
     /// Every `code` as a number, in order.
     pub fn all_f(&self, code: i32) -> Vec<f64> {
-        self.0.iter().filter(|t| t.code == code).map(Tag::f64).collect()
+        outside_app(self.0).filter(|(_, t)| t.code == code).map(|(_, t)| t.f64()).collect()
     }
     /// The points a record repeats: each `code` (x) starts one, and the `code + 10` (y) and
     /// `code + 20` (z) before the next x belong to it. A point that leaves its y or z out has 0
     /// there, and does not take the next point's.
     pub fn points(&self, code: i32) -> Vec<Point> {
         let mut out: Vec<Point> = Vec::new();
-        for t in self.0 {
+        for (_, t) in outside_app(self.0) {
             if t.code == code {
                 out.push([t.f64(), 0.0, 0.0]);
             } else if let Some(p) = out.last_mut() {
@@ -115,18 +129,24 @@ impl<'a> Groups<'a> {
     /// The groups after the subclass marker `100 <marker>`, up to the next marker; empty when the
     /// record has no such marker (R12 files have none: read the whole record there).
     pub fn subclass(&self, marker: &str) -> Groups<'a> {
-        let Some(at) = self.0.iter().position(|t| t.code == 100 && t.str_ref().is_some_and(|s| s.trim() == marker)) else {
+        let Some(at) = subclass_at(self.0, marker) else {
             return Groups(&[]);
         };
         let rest = self.0.get(at + 1..).unwrap_or(&[]);
-        let end = rest.iter().position(|t| t.code == 100).unwrap_or(rest.len());
+        let end = outside_app(rest).find(|(_, t)| t.code == 100).map_or(rest.len(), |(i, _)| i);
         Groups(rest.get(..end).unwrap_or(&[]))
     }
 }
 
+/// The position of the subclass marker `100 <marker>`.
+fn subclass_at(tags: &[Tag], marker: &str) -> Option<usize> {
+    outside_app(tags).find(|(_, t)| t.code == 100 && t.str_ref().is_some_and(|s| s.trim() == marker)).map(|(i, _)| i)
+}
+
 /// The extended data of one application: the groups after its `1001` up to the next `1001`.
 pub fn xdata<'a>(tags: &'a [Tag], app: &str) -> &'a [Tag] {
-    let Some(start) = tags.iter().position(|t| t.code == 1001 && t.str_ref().is_some_and(|s| s.trim().eq_ignore_ascii_case(app))) else {
+    let is_app = |t: &Tag| t.code == 1001 && t.str_ref().is_some_and(|s| s.trim().eq_ignore_ascii_case(app));
+    let Some((start, _)) = outside_app(tags).find(|(_, t)| is_app(t)) else {
         return &[];
     };
     let rest = tags.get(start + 1..).unwrap_or(&[]);
@@ -158,16 +178,32 @@ pub fn xdata_list<'a>(x: &'a [Tag], name: &str) -> &'a [Tag] {
 }
 
 /// The tags outside application-defined groups (`102 {` to `102 }`, whose codes are the
-/// application's), with their positions in `tags`.
+/// application's), with their positions in `tags`. In a damaged record whose `102 {` nothing closes,
+/// the handles right after it (330 and 360: reactors and the extension dictionary) are the
+/// application's, and the tags after them are the record's own.
 pub fn outside_app(tags: &[Tag]) -> impl Iterator<Item = (usize, &Tag)> {
-    let mut in_app = false;
-    tags.iter().enumerate().filter(move |(_, t)| {
-        if t.code == 102 {
-            in_app = t.str_ref().is_some_and(|s| s.starts_with('{'));
+    let opens = |t: &Tag| t.str_ref().is_some_and(|s| s.starts_with('{'));
+    // Where the last application's tags end.
+    let mut close = 0;
+    tags.iter().enumerate().filter(move |&(i, t)| {
+        if t.code == 102 && opens(t) {
+            // Groups do not nest: the next 102 closes this one, or opens another and this one is unclosed.
+            let after = tags.get(i + 1..).unwrap_or(&[]);
+            let end = after.iter().position(|t| t.code == 102).filter(|n| after.get(*n).is_some_and(|t| !opens(t)));
+            close = i + 1 + end.unwrap_or_else(|| after.iter().take_while(|t| matches!(t.code, 330 | 360)).count());
         }
-        !in_app && t.code != 102
+        t.code != 102 && i >= close
     })
 }
+
+/// The tags without the application-defined groups among them, which may hold any code. Only tags
+/// that have such a group are copied.
+fn own_tags(tags: &[Tag]) -> Cow<'_, [Tag]> {
+    if tags.iter().any(|t| t.code == 102) { Cow::Owned(outside_app(tags).map(|(_, t)| t.clone()).collect()) } else { Cow::Borrowed(tags) }
+}
+
+/// How far a true color group is after its index group: 420 for 62, 421 for 63, 422 for 64.
+const TRUE_COLOR: i32 = 420 - 62;
 
 /// A colour as a record gives it: group 62 (index), overridden by 420 (true colour).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -195,13 +231,17 @@ impl Color {
         let [_, r, g, b] = u32::try_from(v & 0xff_ffff).unwrap_or(0).to_be_bytes();
         Color::Rgb([r, g, b])
     }
-    /// The colour of a record: its 420 when it has one, else its 62.
+    /// The record's color comes from group 420 if its value is a number.
+    /// Otherwise, it comes from group 62 if its value is a number.
+    /// If neither value is a number, the color is ByLayer.
     pub fn of(g: &Groups<'_>) -> Color {
-        match (g.i(420), g.i(62)) {
-            (Some(tc), _) => Color::from_true(tc),
-            (None, Some(v)) => Color::from_index(v),
-            (None, None) => Color::ByLayer,
-        }
+        Color::at(g, 62).unwrap_or_default()
+    }
+    /// The color of an index group and of its true color group, [`TRUE_COLOR`] codes after it. The
+    /// true color wins. A group whose value is not a number is skipped; `None` when neither is left.
+    fn at(g: &Groups<'_>, index: i32) -> Option<Color> {
+        let number = |code: i32| g.first(code).and_then(Tag::checked_i64);
+        number(index + TRUE_COLOR).map(Color::from_true).or_else(|| number(index).map(Color::from_index))
     }
 }
 

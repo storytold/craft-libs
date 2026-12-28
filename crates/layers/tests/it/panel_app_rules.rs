@@ -230,30 +230,6 @@ fn a_row_without_a_picture_or_a_mask_names_no_target() {
     }
 }
 
-/// With the lock column on, a locked row shows its lock there only, with the app's hint in its name. The cell is a
-/// switch, named "Lock …" and on while the layer is locked; the lock at the row's end is a button that unlocks. A spine
-/// has no cell in the column and keeps the lock at its end.
-#[trial]
-fn the_lock_column_replaces_the_lock_at_the_rows_end() {
-    for (kind, column, hint, shown) in [
-        (LayerKind::Layer, false, None, "Unlock Plate"),
-        (LayerKind::Layer, true, None, "Lock Plate"),
-        (LayerKind::Layer, false, Some("paintable"), "Unlock Plate: paintable"),
-        (LayerKind::Layer, true, Some("paintable"), "Lock Plate: paintable"),
-        (LayerKind::Spine, true, None, "Unlock Plate"),
-    ] {
-        let mut tree = FakeLayers::default();
-        let mut info = LayerInfo::new("Plate", kind);
-        info.locks.all = true;
-        info.lock_hint = hint.map(String::from);
-        tree.add(None, info, false);
-        let (fixture, _) = rig(tree, move |panel| panel.lock_column(column));
-        for label in ["Unlock Plate", "Lock Plate", "Unlock Plate: paintable", "Lock Plate: paintable"] {
-            assert_eq!(fixture.by_label(label).is_some(), label == shown, "{kind:?}, column {column}, hint {hint:?}: {label}");
-        }
-    }
-}
-
 /// `DragScope::Siblings` drags the selected layers of the grabbed layer's group; the default drags the selection.
 #[trial]
 fn a_sibling_drag_leaves_the_other_groups_layers() {
@@ -558,7 +534,7 @@ fn a_rename_opens_with_the_draft_and_clears_only_an_optional_name() {
 }
 
 /// After Shift+Enter the field stays open, and the next name is a rename where it differs from the last one reported, or
-/// from the text the field opened with when none was.
+/// from the text the field opened with when none was. Each is reported as typed, outer spaces included.
 #[trial]
 fn a_second_name_in_a_field_that_stayed_open_is_compared_with_the_first() {
     let mut tree = FakeLayers::default();
@@ -569,7 +545,7 @@ fn a_second_name_in_a_field_that_stayed_open_is_compared_with_the_first() {
     let (mut fixture, events) = rig(tree, |panel| panel.rename_on(RenameOn::Column));
     let at = name(&fixture, "<rectangle>");
     fixture.click_at(at).click_at(at).settle();
-    for (typed, reported) in [(" ", None), ("rectangle", None), ("Box ", Some("Box")), ("Box", None), ("<rectangle>", Some("<rectangle>"))] {
+    for (typed, reported) in [("rectangle", None), ("Box ", Some("Box ")), ("Box ", None), (" ", Some(" ")), ("<rectangle>", Some("<rectangle>"))] {
         fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::SHIFT).idle(2);
         assert!(field_open(&fixture));
         assert_eq!(renames(&events), Vec::from_iter(reported), "typed {typed:?}");

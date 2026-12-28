@@ -18,6 +18,22 @@ fn a_click_needs_the_center_in_view() {
     assert_eq!(picked(), 0);
 }
 
+/// A click or a move inside an assertion or in a printed value aims at the center like any other.
+#[trial]
+fn a_checked_click_needs_the_center_in_view() {
+    assert!(view.contains(row.rect.center()));
+    assert!(fixture.click(&row).settle().by_label("Opened").is_some());
+    assert!(view.contains(tab.center()));
+    assert_eq!(fixture.click_at(tab.center()).picked(), 1);
+    assert!(view.contains(link.center()));
+    dbg!(fixture.move_to(link.center()));
+    assert!(view.contains(icon.center()));
+    let at = dbg!(icon.center());
+    fixture.click_at(at);
+    assert!(view.contains(badge.center()));
+    rig.command(&format!("click {:?}", badge.center()));
+}
+
 /// The row is taller than the view, so its edges are outside.
 #[trial]
 fn the_middle_of_a_tall_row_is_in_view() {

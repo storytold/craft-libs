@@ -9,7 +9,7 @@ use egui::{Rect, Ui};
 use std::sync::Arc;
 
 use super::super::context::PanelContext;
-use super::super::drag::{LayersDrag, drop_event, host_drop_place, part_drop_event, reorderable};
+use super::super::drag::{LayersDrag, drop_event, host_drop_place, part_drop_event};
 use super::super::events::{ActivateOn, LayerColumn, LayerSelect, LayerToggle, LayersEvent, MenuTarget};
 use super::super::menu::{MenuAt, OpenMenu, shared_label};
 use super::super::row::{EYE, FX_BADGE, FX_PART, LOCK_PART, NAME, OPTIONS_PART, REMOVE_PART};
@@ -27,6 +27,7 @@ pub(super) fn map_events<T: LayerTree>(
     cx: &PanelContext<'_, T>,
     order: &[LayerRowKey<T::Id>],
     parent_of: &dyn Fn(&T::Id) -> Option<T::Id>,
+    gap: usize,
     relaxed: bool,
     filtered: bool,
     lock_name: &Label,
@@ -90,12 +91,21 @@ pub(super) fn map_events<T: LayerTree>(
                 }
                 let mut select = LayerSelect::new(mapped, part);
                 select.mods = mods;
-                // A pick by the pointer in a frame the primary button went down or up in is a row click; a right-click,
-                // a marquee and an access action pick by the pointer too, without that button.
+                // A pick by the pointer in a frame the primary button went down or up in is a row click; a right-click
+                // and a marquee pick by the pointer too, without that button.
                 select.click = by == LeadSource::Pointer && primary_click;
                 if named && let Some(row) = &row {
                     select = select.on_row(row);
                 }
+                events.push(LayersEvent::Select(select));
+            }
+            // A click that ends with Shift or Cmd/Ctrl held is no plain click, and a click on the row's thumbnail has its
+            // own event below.
+            CollectionEvent::Picked { key: row, by: LeadSource::Pointer, mods }
+                if cx.reselect_on_click && primary_click && !(mods.shift || mods.cmd) && !clicks.iter().any(|click| click.0 == row) =>
+            {
+                let mut select = LayerSelect::new(SelectionChange::Set(vec![row.layer().clone()]), None).on_row(&row).by_click();
+                select.mods = mods;
                 events.push(LayersEvent::Select(select));
             }
             // A double click on a thumbnail is reported once, by its own click.
@@ -144,7 +154,7 @@ pub(super) fn map_events<T: LayerTree>(
             CollectionEvent::EmptyContextMenu { at, .. } => {
                 session.menu = Some(OpenMenu::Row { target: MenuTarget::new(None), at: MenuAt::Point(at) });
             }
-            CollectionEvent::Reorder(edit) => events.extend(drop_event(edit, order, parent_of, &reorderable(tree), relaxed)),
+            CollectionEvent::Reorder(edit) => events.extend(drop_event(tree, edit, order, gap, relaxed)),
             CollectionEvent::Dropped { at, op, payload, .. } => match payload.get::<LayersDrag<T::Id>>() {
                 Some(drag) => events.extend(part_drop_event(cx.list, drag, &at, op, Arc::from(cx.words.list.as_str()))),
                 // Only the host's payload type is taken besides the panel's own drag.
@@ -169,16 +179,14 @@ pub(super) fn map_events<T: LayerTree>(
                     }
                     sub => sub_row_of(tree, sub).map(|row| (row.label, false)),
                 };
-                let text = after.name.trim();
-                // The typed name loses its outer spaces; one left as it was is no rename, whatever spaces it has.
                 if let Some((current, optional)) = current
-                    && (optional || !text.is_empty())
+                    && (optional || !after.name.is_empty())
                     && opened.is_none_or(|opened| after.name != opened)
-                    && text != current
+                    && after.name != current
                 {
                     // After Shift+Enter the field stays open, and the next name is compared with this one.
-                    session.rename_opened = Some(text.to_owned());
-                    events.push(LayersEvent::Rename { row: after.key.clone(), text: text.to_owned() });
+                    session.rename_opened = Some(after.name.clone());
+                    events.push(LayersEvent::Rename { row: after.key.clone(), text: after.name.clone() });
                 }
             }
             CollectionEvent::Item(row, RowEvent::LinkToggled { thumb, linked, .. }) => {

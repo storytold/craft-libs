@@ -87,14 +87,35 @@ fn layers_panel_color_bar(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     with_readout(data, shown)
 }
 
-/// An app's own rows: a hidden layer's eye cell is empty, in place of the outlined box.
+/// An app's own rows: a target at the end of each layer's row, the word "Hidden" after a hidden layer's name, and an empty
+/// cell for an unlocked layer in the lock column.
 #[story(LayersPanel<'static, FakeLayers>, covers = [], drive = Drive::Never)]
 fn layers_panel_app_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mut tree = selected();
     for layer in tree.layers.iter_mut().skip(1).step_by(2) {
         layer.info.visible = false;
     }
-    let shown = LayersPanel::new(&Tracked::new(tree)).row(|_, row| row.change_toggle(LayerColumn::Visibility.key(), ToggleCell::empty_off)).show(ui);
+    let panel = Tracked::new(tree);
+    let shown = LayersPanel::new(&panel)
+        .lock_column(true)
+        .row(|at, row| {
+            let row = row.change_toggle(LayerColumn::Lock.key(), ToggleCell::empty_off);
+            let row = if at.info.visible { row } else { row.detail("Hidden") };
+            row.trailing_field(Icon::new(IconSpec::svg(IconId::new("target"))), |_| {})
+        })
+        .show(ui);
+    with_readout(data, shown)
+}
+
+/// The looks of the lock column: a filled lock for Lock All, an outlined one for a partial lock and a dimmed one for an
+/// inherited lock, with no second lock at the row's end, so the host's cells line up. A hidden layer's eye cell is blank.
+#[story(LayersPanel<'static, FakeLayers>, covers = [], drive = Drive::Never)]
+fn layers_panel_lock_column(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let tree = FakeLayers::locks();
+    let target = |row: &LayerRowKey<u32>, _: &LayerInfo| row.is_layer().then(|| Icon::new(IconSpec::svg(IconId::new("target"))));
+    let panel = Tracked::new(tree);
+    let shown =
+        LayersPanel::new(&panel).row_look(LayerRowLook::ColorBar).lock_column(true).hidden_eye_box(false).trailing(target, |_, _| {}).show(ui);
     with_readout(data, shown)
 }
 

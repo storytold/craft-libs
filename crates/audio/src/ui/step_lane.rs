@@ -708,6 +708,11 @@ impl Component for StepLane<'_> {
         }
     }
 
+    /// A step that is on or off, as opposed to a bar's value.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<PartRef>) -> bool {
+        part.is_some_and(|part| part.key == STEP) && matches!(self.steps, StepCells::Toggles(_))
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if self.controls.is_none() {
             cx.join_roving();
@@ -730,6 +735,10 @@ impl Component for StepLane<'_> {
         if cx.resolved.label.is_empty() {
             access.role(Role::PASS_THROUGH);
         }
+        // The press acts on the step under the pointer, so a click on the whole lane would act on none: each toggle
+        // step offers the click that switches it, as Space on it does.
+        access.no_click();
+        let toggles = self.controls.is_none() && self.bars().is_none() && !cx.resolved.read_only;
         let (lo, hi) = self.range();
         let role = if self.bars().is_some() { Role::SLIDER } else { Role::SWITCH };
         for &n in &self.kept {
@@ -744,6 +753,9 @@ impl Component for StepLane<'_> {
             };
             node.automation_key(&format!("step{n}"));
             node.position = Some(SetPosition::new(n).of(self.len()));
+            if toggles {
+                node.click();
+            }
             if let Some(controls) = &self.controls {
                 if let Some(StepValue::Value(value)) = self.shown(n) {
                     let value = value.clamp(lo, hi);
