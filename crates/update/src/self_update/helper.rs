@@ -22,8 +22,9 @@ pub(super) enum Finish {
     /// copy ([`crate::msi_migrate`]). `quiet` hides the installer's progress window, only for a per-user
     /// copy that stays where it is.
     Msi { msi: PathBuf, sha256: String, quiet: bool },
-    /// Unpack the new portable zip into `tmp` and copy it over the launcher's folder.
-    Portable { zip: PathBuf, tmp: PathBuf },
+    /// Unpack the new portable zip into `tmp` if its SHA-256 is still `sha256`, and copy it over the
+    /// launcher's folder.
+    Portable { zip: PathBuf, sha256: String, tmp: PathBuf },
 }
 
 /// The helper's arguments: [`FINISH_FLAG`], the process id to wait for, the exe to start
@@ -33,7 +34,7 @@ pub(super) fn helper_args(pid: u32, exe: &Path, finish: &Finish) -> Vec<OsString
     let mut args: Vec<OsString> = vec![FINISH_FLAG.into(), pid.to_string().into(), exe.into()];
     match finish {
         Finish::Msi { msi, sha256, quiet } => args.extend([if *quiet { "msi-quiet" } else { "msi" }.into(), msi.into(), sha256.into()]),
-        Finish::Portable { zip, tmp } => args.extend(["portable".into(), zip.into(), tmp.into()]),
+        Finish::Portable { zip, sha256, tmp } => args.extend(["portable".into(), zip.into(), sha256.into(), tmp.into()]),
     }
     args
 }
@@ -46,12 +47,12 @@ pub(super) fn parse_helper_args(args: &[OsString]) -> Option<(u32, PathBuf, Fini
         return None;
     }
     let pid = pid.to_str()?.parse().ok()?;
+    let checksum = |text: &OsString| text.to_str().filter(|text| crate::release::is_hex64(text)).map(str::to_owned);
     let finish = match step {
         [kind, msi, sha256] if kind == "msi" || kind == "msi-quiet" => {
-            let sha256 = sha256.to_str().filter(|text| crate::release::is_hex64(text))?;
-            Finish::Msi { msi: msi.into(), sha256: sha256.into(), quiet: kind == "msi-quiet" }
+            Finish::Msi { msi: msi.into(), sha256: checksum(sha256)?, quiet: kind == "msi-quiet" }
         }
-        [kind, zip, tmp] if kind == "portable" => Finish::Portable { zip: zip.into(), tmp: tmp.into() },
+        [kind, zip, sha256, tmp] if kind == "portable" => Finish::Portable { zip: zip.into(), sha256: checksum(sha256)?, tmp: tmp.into() },
         _ => return None,
     };
     Some((pid, exe.into(), finish))
@@ -61,6 +62,12 @@ pub(super) fn parse_helper_args(args: &[OsString]) -> Option<(u32, PathBuf, Fini
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn msi_finish(download: &install::Checked, quiet: bool) -> Result<Finish, String> {
     Ok(Finish::Msi { msi: install::msi_path(&download.file)?, sha256: download.sha256.clone(), quiet })
+}
+
+/// The step that unpacks the portable zip `download` and copies it over the launcher's folder.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn portable_finish(download: &install::Checked, paths: &Paths) -> Finish {
+    Finish::Portable { zip: download.file.clone(), sha256: download.sha256.clone(), tmp: paths.cache.join(PORTABLE_STAGING) }
 }
 
 /// The cache folder the update helper is copied into.
@@ -443,7 +450,7 @@ pub(super) fn check_helper(app: &App, me: &Path, paths: &Paths, exe: &Path, step
     let in_downloads = |file: &Path| canonical(file).map(|f| f.parent() == Some(downloads.as_path()));
     let allowed = match (detect(app, &exe), step) {
         (Some(Install::Msi(installed)), Finish::Msi { msi, .. }) => installed == exe && in_downloads(msi)?,
-        (Some(Install::Portable(installed) | Install::Standalone(installed)), Finish::Portable { zip, tmp }) => {
+        (Some(Install::Portable(installed) | Install::Standalone(installed)), Finish::Portable { zip, tmp, .. }) => {
             installed == exe
                 && in_downloads(zip)?
                 && tmp.file_name().is_some_and(|n| n == PORTABLE_STAGING)
@@ -470,8 +477,8 @@ pub(super) struct Stepped {
 
 /// Calls `wait`, which says whether `pid` exited in time, does `step` once it has, and removes
 /// the download either way. The MSI, and every program in the portable zip, must be signed like
-/// `reference`. The MSI must also have the SHA-256 in `step`, and it can't be changed from that check
-/// until the installer has ended.
+/// `reference`. The download must also have the SHA-256 in `step`, and it can't be changed from that
+/// check until the installer has ended or the zip is unpacked.
 #[cfg(windows)]
 pub(super) fn step_after_wait(app: &App, reference: &Path, pid: u32, exe: &Path, step: &Finish, wait: &dyn Fn(u32) -> bool) -> Stepped {
     let waited = wait(pid);
@@ -481,8 +488,8 @@ pub(super) fn step_after_wait(app: &App, reference: &Path, pid: u32, exe: &Path,
                 signed_like(app, reference, msi.path())?;
                 crate::msi_migrate::windows::run_with_ui(&msi, &msi_step(app, exe)?, *quiet)
             }),
-            Finish::Portable { zip, tmp } => match (exe.parent(), exe.file_name()) {
-                (Some(dir), Some(executable)) => crate::portable::unpack_over(zip, tmp, dir, executable, &|file| {
+            Finish::Portable { zip, sha256, tmp } => match (exe.parent(), exe.file_name()) {
+                (Some(dir), Some(executable)) => crate::portable::unpack_over(zip, sha256, tmp, dir, executable, &|file| {
                     // The expected executable must be signed even when its contents aren't a PE file.
                     if file.file_name() == Some(executable) || is_program(file) { signed_like(app, reference, file) } else { Ok(()) }
                 }),

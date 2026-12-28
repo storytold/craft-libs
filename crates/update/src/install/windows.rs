@@ -22,6 +22,23 @@ fn explain(code: Option<i32>) -> Result<(), String> {
     }
 }
 
+/// Opens the file at `download`, shared for reading only, and compares it with `sha256` (64
+/// hexadecimal digits) through that handle. Until the returned file, which is at its start, is
+/// closed, other programs can read the download, but not write, rename or delete it.
+pub(crate) fn open_held(download: &Path, sha256: &str) -> Result<std::fs::File, String> {
+    use std::io::Seek;
+    use std::os::windows::fs::OpenOptionsExt;
+    /// `FILE_SHARE_READ`, without `FILE_SHARE_WRITE` and `FILE_SHARE_DELETE`.
+    const SHARE_READ: u32 = 0x1;
+    let failed = |e: std::io::Error| format!("couldn't read {} ({e})", download.display());
+    let mut file = std::fs::File::options().read(true).share_mode(SHARE_READ).open(download).map_err(failed)?;
+    if !crate::http::sha256_open(&mut file).map_err(failed)?.eq_ignore_ascii_case(sha256) {
+        return Err(CHANGED_ERROR.into());
+    }
+    file.rewind().map_err(failed)?;
+    Ok(file)
+}
+
 /// A downloaded MSI that matched its SHA-256 and stays that file: until this value is dropped, other
 /// programs can read it, but not write, rename or delete it.
 #[derive(Debug)]
@@ -34,16 +51,9 @@ impl HeldMsi {
     /// Opens `msi`, shared for reading only, and compares it with `sha256` (64 hexadecimal digits)
     /// through that handle. It doesn't check that the file is a package, or who signed it.
     pub fn open(msi: &Path, sha256: &str) -> Result<Self, String> {
-        use std::os::windows::fs::OpenOptionsExt;
-        /// `FILE_SHARE_READ`, without `FILE_SHARE_WRITE` and `FILE_SHARE_DELETE`.
-        const SHARE_READ: u32 = 0x1;
-        let failed = |e: std::io::Error| format!("couldn't read {} ({e})", msi.display());
-        let mut file = std::fs::File::options().read(true).share_mode(SHARE_READ).open(msi).map_err(failed)?;
-        if !crate::http::sha256_open(&mut file).map_err(failed)?.eq_ignore_ascii_case(sha256) {
-            return Err(CHANGED_ERROR.into());
-        }
+        let file = open_held(msi, sha256)?;
         // The path of the open file, not of `msi`, whose junctions and links can still be changed.
-        let path = winx::file::get_file_path(&file).map_err(failed)?;
+        let path = winx::file::get_file_path(&file).map_err(|e| format!("couldn't read {} ({e})", msi.display()))?;
         Ok(Self { path: dunce::simplified(&path).to_path_buf(), _file: file })
     }
 

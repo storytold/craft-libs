@@ -20,8 +20,11 @@ fn the_update_helper_reads_back_its_arguments() {
     let exe = Path::new(r"C:\Users\O'Brien\AppData\Local\Programs\ArtCraft Launcher\artcraft-launcher.exe");
     let msi = |path: &str, quiet| Finish::Msi { msi: path.into(), sha256: "a1".repeat(32), quiet };
     let visible = msi(r"C:\Users\O'Brien\AppData\Local\ArtCraft Launcher\cache\artcraft-launcher-0.7.0-windows-x64.msi", false);
-    let portable =
-        Finish::Portable { zip: PathBuf::from(r"D:\Tools\x 1.zip"), tmp: PathBuf::from(r"D:\Tools\ArtCraftLauncherData\cache\launcher-update") };
+    let portable = Finish::Portable {
+        zip: PathBuf::from(r"D:\Tools\x 1.zip"),
+        sha256: "b2".repeat(32),
+        tmp: PathBuf::from(r"D:\Tools\ArtCraftLauncherData\cache\launcher-update"),
+    };
     let quiet = msi(r"C:\Updates\a b.msi", true);
     for finish in [visible, quiet, portable] {
         let args = helper_args(4242, exe, &finish);
@@ -40,6 +43,8 @@ fn the_update_helper_reads_back_its_arguments() {
         os(&[FINISH_FLAG, "4242", "launcher.exe", "msi", "a.msi", "not a checksum"]),
         os(&[FINISH_FLAG, "4242", "launcher.exe", "msi", "a.msi", sha256, "extra"]),
         os(&[FINISH_FLAG, "4242", "launcher.exe", "portable", "a.zip"]),
+        os(&[FINISH_FLAG, "4242", "launcher.exe", "portable", "a.zip", "staging"]),
+        os(&[FINISH_FLAG, "4242", "launcher.exe", "portable", "a.zip", "not a checksum", "staging"]),
         os(&[FINISH_FLAG, "not a pid", "launcher.exe", "msi", "a.msi", sha256]),
         os(&[FINISH_FLAG, "4242", "launcher.exe", "script", "Remove-Item C:\\"]),
         os(&["--finish", "4242", "launcher.exe", "msi", "a.msi", sha256]),
@@ -57,7 +62,16 @@ fn the_update_helper_gets_the_published_checksum() {
     assert!(msi_finish(&download, false).is_err(), "the file is missing");
     std::fs::write(&file, "changed").unwrap();
     let msi = install::msi_path(&file).unwrap();
-    assert_eq!(msi_finish(&download, true), Ok(Finish::Msi { msi, sha256: download.sha256, quiet: true }));
+    assert_eq!(msi_finish(&download, true), Ok(Finish::Msi { msi, sha256: download.sha256.clone(), quiet: true }));
+    let paths = Paths::under(dir.path());
+    let tmp = paths.cache.join(PORTABLE_STAGING);
+    assert_eq!(portable_finish(&download, &paths), Finish::Portable { zip: file, sha256: download.sha256, tmp });
+}
+
+/// The step for the portable zip at `zip` as it is now, unpacked into `tmp`.
+#[cfg(windows)]
+fn portable_step(zip: &Path, tmp: &Path) -> Finish {
+    Finish::Portable { zip: zip.to_path_buf(), sha256: crate::http::sha256_file(zip).unwrap(), tmp: tmp.to_path_buf() }
 }
 
 /// The helper finishes only the launcher's own update: its own installation, with the
@@ -88,7 +102,7 @@ fn the_update_helper_refuses_anything_but_the_launchers_own_update() {
     let other_app = folder.join(format!("{}.exe", crate::suite::PHOTOCRAFT.id));
     std::fs::write(&other_app, "another Craft app").unwrap();
     let staging = cache.join(PORTABLE_STAGING);
-    let portable = |zip: &Path, tmp: &Path| Finish::Portable { zip: zip.to_path_buf(), tmp: tmp.to_path_buf() };
+    let portable = portable_step;
     let msi = Finish::Msi { msi: zip.clone(), sha256: crate::http::sha256_file(&zip).unwrap(), quiet: false };
 
     assert_eq!(check_helper(&crate::suite::LAUNCHER, &me, &paths, &exe, &portable(&zip, &staging)), Ok(()));
@@ -202,7 +216,7 @@ fn a_portable_update_requires_a_signed_launcher_even_without_an_mz_header() {
         }
         writer.finish().unwrap();
         let tmp = dir.path().join(PORTABLE_STAGING);
-        let step = Finish::Portable { zip: zip.clone(), tmp: tmp.clone() };
+        let step = portable_step(&zip, &tmp);
         let error =
             run_step(&crate::suite::LAUNCHER, &system_program("cmd.exe"), exited_pid(), &exe, &step, std::time::Duration::from_secs(5)).unwrap_err();
         assert!(error.contains(if launcher.is_some() { "isn't signed" } else { "doesn't contain" }), "{error}");
@@ -238,7 +252,7 @@ fn a_portable_update_that_fails_part_way_puts_the_old_files_back() {
     }
     writer.finish().unwrap();
     let tmp = dir.path().join("cache").join(PORTABLE_STAGING);
-    let step = Finish::Portable { zip: zip.clone(), tmp: tmp.clone() };
+    let step = portable_step(&zip, &tmp);
     let error =
         run_step(&crate::suite::LAUNCHER, &system_program("cmd.exe"), exited_pid(), &exe, &step, std::time::Duration::from_secs(5)).unwrap_err();
     assert!(error.contains("NOTICE"), "{error}");
@@ -1100,7 +1114,7 @@ fn the_helper_starts_nothing_while_the_old_app_runs() {
     std::fs::write(&exe, "0.1.0").unwrap();
     let zip = dir.path().join("artcraft-launcher-0.2.0-windows-x64-portable.zip");
     std::fs::write(&zip, "zip").unwrap();
-    let step = Finish::Portable { zip: zip.clone(), tmp: dir.path().join(PORTABLE_STAGING) };
+    let step = portable_step(&zip, &dir.path().join(PORTABLE_STAGING));
     let started = std::sync::Mutex::new(Vec::<PathBuf>::new());
     let start = |exe: &Path| {
         started.lock().unwrap().push(exe.to_path_buf());
@@ -1127,7 +1141,7 @@ fn the_helper_starts_the_old_app_after_a_failed_step() {
     // Not a zip, so the step fails.
     let zip = dir.path().join("artcraft-launcher-0.2.0-windows-x64-portable.zip");
     std::fs::write(&zip, "not a zip").unwrap();
-    let step = Finish::Portable { zip, tmp: dir.path().join(PORTABLE_STAGING) };
+    let step = portable_step(&zip, &dir.path().join(PORTABLE_STAGING));
     let started = std::sync::Mutex::new(Vec::<PathBuf>::new());
     let start = |exe: &Path| {
         started.lock().unwrap().push(exe.to_path_buf());
@@ -1156,7 +1170,7 @@ fn the_helper_starts_the_new_app_after_the_update() {
     writer.start_file("artcraft-launcher-0.2.0-windows-x64-portable/artcraft-launcher.exe", zip::write::SimpleFileOptions::default()).unwrap();
     writer.write_all(&signed_exe).unwrap();
     writer.finish().unwrap();
-    let step = Finish::Portable { zip, tmp: dir.path().join(PORTABLE_STAGING) };
+    let step = portable_step(&zip, &dir.path().join(PORTABLE_STAGING));
     let started = std::sync::Mutex::new(Vec::<(PathBuf, Vec<u8>)>::new());
     let start = |exe: &Path| {
         started.lock().unwrap().push((exe.to_path_buf(), std::fs::read(exe).unwrap()));
@@ -1188,7 +1202,7 @@ fn a_standalone_copy_that_becomes_portable_finds_the_outcome_beside_it() {
     writer.write_all(&std::fs::read(system_program("cmd.exe")).unwrap()).unwrap();
     writer.start_file("artcraft-launcher-0.2.0-windows-x64-portable/portable.txt", zip::write::SimpleFileOptions::default()).unwrap();
     writer.finish().unwrap();
-    let step = Finish::Portable { zip, tmp: dir.path().join(PORTABLE_STAGING) };
+    let step = portable_step(&zip, &dir.path().join(PORTABLE_STAGING));
     let release = Release { tag: "v0.2.0".into(), version: version::parse("0.2.0"), ..Release::default() };
     mark_installed(&paths, &release);
     let exited = |_pid| true;
@@ -1203,14 +1217,8 @@ fn a_standalone_copy_that_becomes_portable_finds_the_outcome_beside_it() {
     // A new app that cannot start is reported there too.
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::under(&dir.path().join("per-user"));
-    let (exe, step) = portable_update(dir.path());
-    if let Finish::Portable { zip, .. } = &step {
-        let mut writer = zip::ZipWriter::new(std::fs::File::create(zip).unwrap());
-        writer.start_file("artcraft-launcher-0.2.0-windows-x64-portable/artcraft-launcher.exe", zip::write::SimpleFileOptions::default()).unwrap();
-        writer.write_all(&std::fs::read(system_program("cmd.exe")).unwrap()).unwrap();
-        writer.start_file("artcraft-launcher-0.2.0-windows-x64-portable/portable.txt", zip::write::SimpleFileOptions::default()).unwrap();
-        writer.finish().unwrap();
-    }
+    let (exe, zip) = portable_update(dir.path());
+    let step = portable_step(&zip, &dir.path().join(PORTABLE_STAGING));
     mark_installed(&paths, &release);
     let denied = |_: &Path| Err("couldn't start the launcher (denied)".to_owned());
     assert!(finish_step(&crate::suite::LAUNCHER, &system_program("cmd.exe"), &paths, 4242, exe.clone(), &step, false, &exited, &denied).is_err());
@@ -1218,9 +1226,26 @@ fn a_standalone_copy_that_becomes_portable_finds_the_outcome_beside_it() {
     assert_eq!(take_outcome(&after, "0.2.0"), Some(Outcome::Failed("couldn't start the launcher (denied)".into())));
 }
 
-/// A portable update of the launcher to 0.2.0 in `dir`: its exe and the step.
+/// The helper unpacks a portable zip only when it is still the file the app checked, also when every
+/// program in the other file is signed.
 #[cfg(windows)]
-fn portable_update(dir: &Path) -> (PathBuf, Finish) {
+#[trial]
+fn a_portable_update_requires_the_checked_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (exe, zip) = portable_update(dir.path());
+    let tmp = dir.path().join(PORTABLE_STAGING);
+    let step = Finish::Portable { zip: zip.clone(), sha256: "a1".repeat(32), tmp: tmp.clone() };
+    let wait = std::time::Duration::from_secs(5);
+    let error = run_step(&crate::suite::LAUNCHER, &system_program("cmd.exe"), exited_pid(), &exe, &step, wait).unwrap_err();
+    assert_eq!(error, install::CHANGED_ERROR);
+    assert_eq!(std::fs::read(&exe).unwrap(), b"0.1.0");
+    assert!(!has_portable_marker(&exe));
+    assert!(!zip.exists() && !tmp.exists());
+}
+
+/// A portable update of the launcher to 0.2.0 in `dir`, with `portable.txt`: its exe and the zip.
+#[cfg(windows)]
+fn portable_update(dir: &Path) -> (PathBuf, PathBuf) {
     use std::io::Write;
     let folder = dir.join("ArtCraft Launcher");
     std::fs::create_dir_all(&folder).unwrap();
@@ -1230,8 +1255,9 @@ fn portable_update(dir: &Path) -> (PathBuf, Finish) {
     let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
     writer.start_file("artcraft-launcher-0.2.0-windows-x64-portable/artcraft-launcher.exe", zip::write::SimpleFileOptions::default()).unwrap();
     writer.write_all(&std::fs::read(system_program("cmd.exe")).unwrap()).unwrap();
+    writer.start_file("artcraft-launcher-0.2.0-windows-x64-portable/portable.txt", zip::write::SimpleFileOptions::default()).unwrap();
     writer.finish().unwrap();
-    (exe, Finish::Portable { zip, tmp: dir.join(PORTABLE_STAGING) })
+    (exe, zip)
 }
 
 /// Only `/usr/bin/<id>` is checked against the package databases, as before the launcher's

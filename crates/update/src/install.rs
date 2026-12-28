@@ -142,7 +142,7 @@ pub fn install_at(
         PackageKind::Msi => windows::run_msi(&checked, destination.as_deref(), job.stop, &mut *job.phase).map(|_| None),
         #[cfg(windows)]
         PackageKind::PortableZip => {
-            crate::portable::install(app, file, &version, previous, job.paths, destination.as_deref(), job.replace, &mut |record| {
+            crate::portable::install(app, &checked, &version, previous, job.paths, destination.as_deref(), job.replace, &mut |record| {
                 if release.version.is_some() && crate::detect::windows::executable_version(&record.path).as_ref() != release.version.as_ref() {
                     return Err("The portable executable does not match the selected version. The installation was rolled back.".into());
                 }
