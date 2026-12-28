@@ -16,6 +16,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A container with a band behind its header (`Panel::band`) no longer adds its side padding to the width of the band,
   which spans the padding already. A content-sized container whose header is its widest region is narrower by that
   padding.
+- `GridCursor::region` keeps the start edge of a cell in unbounded room finite in right-to-left layouts too, so a
+  memoized view in such a cell reports its least width and the grid stacks where it has to.
 
 ### craft-pbr: `uv_of` stays below 1 at the seam of an environment
 

@@ -382,13 +382,13 @@ impl GridCursor {
     }
 
     /// The rect the next child measures and is placed in: from its column's start edge and its row's top, as large
-    /// as `room()`.
+    /// as `room()`. A room with no bound along x is open toward the end of the line, so its start edge stays finite.
     pub fn region(&self) -> Rect {
         let (_, _, start, top) = self.next_place();
         let room = self.room();
-        // An unbounded cell is placed in the flow's rect; only its room has no bound.
-        let span = self.flow.span(start, if room.x.is_finite() { room.x } else { self.flow.rect().width() });
-        Rect::from_min_size(Pos2::new(span.min.x, self.flow.rect().top() + top), room)
+        let span = self.flow.span(start, room.x);
+        let top = self.flow.rect().top() + top;
+        Rect::from_min_max(Pos2::new(span.min.x, top), Pos2::new(span.max.x, top + room.y))
     }
 
     /// How far below its provisional region the next cell is for scroll visibility. Sizing uses
@@ -581,6 +581,18 @@ mod tests {
         cursor.cell(Vec2::new(10.0, 50.0));
         cursor.cell(Vec2::new(20.0, 40.0));
         assert_eq!(cursor.next_cull_offset(), 86.0, "new rows use their own measured height");
+    }
+
+    /// A probe's cell has no bound toward the end of its line, and starts at its column's start edge in both directions.
+    #[test]
+    fn a_cell_in_unbounded_room_keeps_a_finite_start_edge() {
+        for rtl in [false, true] {
+            let flow = flow(rtl);
+            let region = GridCursor::unbounded(flow, &[ColumnWidth::Content; 2], Vec2::ZERO).region();
+            let (start, end) = if rtl { (region.right(), region.left()) } else { (region.left(), region.right()) };
+            assert_eq!(start, flow.start_x(), "rtl {rtl}: the start edge");
+            assert!(end.is_infinite() && region.width() == f32::INFINITY, "rtl {rtl}: no bound at the end edge: {region:?}");
+        }
     }
 
     /// A grid of `Even` columns no pass has measured places each cell past the widest cell of the row so far, so the

@@ -247,38 +247,47 @@ fn a_memoized_container_reports_the_same_width_as_a_direct_container() {
             .rect
     }
 
-    let sample = |frames: &mut Frames, memo| {
+    let sample = |frames: &mut Frames, memo, direction| {
         let mut seen = (Rect::NOTHING, Rect::NOTHING);
         frames.frame(vec![], |ui| {
             let room = Rect::from_min_size(ui.available_rect_before_wrap().min, Vec2::new(ASKS + 10.0, 600.0));
             Stack::new().fill().show_at(ui, room, |ui, _| {
-                Grid::new(FILLS).fill_width().show(ui, |ui, _| {
-                    seen.0 = if memo {
-                        MemoView::new("wide stack", (), wide_stack).show(ui).expect("the cell is visible")
-                    } else {
-                        wide_stack(&mut (), ui)
-                    };
-                    seen.1 = Block::new(Vec2::new(20.0, 20.0)).show(ui).rect;
-                });
+                with_env(
+                    ui,
+                    |o| o.direction = Some(direction),
+                    |ui| {
+                        Grid::new(FILLS).fill_width().show(ui, |ui, _| {
+                            seen.0 = if memo {
+                                MemoView::new("wide stack", (), wide_stack).show(ui).expect("the cell is visible")
+                            } else {
+                                wide_stack(&mut (), ui)
+                            };
+                            seen.1 = Block::new(Vec2::new(20.0, 20.0)).show(ui).rect;
+                        });
+                    },
+                );
             });
         });
         seen
     };
 
-    let (mut direct, mut memo) = (Frames::new(), Frames::new());
-    let mut replayed = false;
-    for frame in 0..4 {
-        let (first, second) = sample(&mut direct, false);
-        let (memo_first, memo_second) = sample(&mut memo, true);
-        assert!(second.top() >= first.bottom() - SNAP, "frame {frame}: the direct grid stacks");
-        assert!(memo_second.top() >= memo_first.bottom() - SNAP, "frame {frame}: the memoized grid stacks");
-        assert!((memo_first.width() - first.width()).abs() <= SNAP, "frame {frame}: both containers take the same width");
-        assert!((memo_second.top() - second.top()).abs() <= SNAP, "frame {frame}: both grids place the second cell at the same height");
-        if frame > 0 {
-            replayed |= last_pass_memo_runs(&memo.ctx).iter().any(|run| run.2 == MemoRun::Replayed);
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let (mut direct, mut memo) = (Frames::new(), Frames::new());
+        let mut replayed = false;
+        for frame in 0..4 {
+            let what = format!("{direction:?}, frame {frame}");
+            let (first, second) = sample(&mut direct, false, direction);
+            let (memo_first, memo_second) = sample(&mut memo, true, direction);
+            assert!(second.top() >= first.bottom() - SNAP, "{what}: the direct grid stacks");
+            assert!(memo_second.top() >= memo_first.bottom() - SNAP, "{what}: the memoized grid stacks");
+            assert!((memo_first.width() - first.width()).abs() <= SNAP, "{what}: both containers take the same width");
+            assert!((memo_second.top() - second.top()).abs() <= SNAP, "{what}: both grids place the second cell at the same height");
+            if frame > 0 {
+                replayed |= last_pass_memo_runs(&memo.ctx).iter().any(|run| run.2 == MemoRun::Replayed);
+            }
         }
+        assert!(replayed, "{direction:?}: the memoized container replays on an idle frame");
     }
-    assert!(replayed, "the memoized container replays on an idle frame");
 }
 
 /// What a body scrolls along x past its column does not make the grid ask its columns for their least.
