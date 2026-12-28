@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-imaging: RAW Develop's Load Settings and Save Settings are in the settings menu
+
+- The "…" menu of `RawDevelopWorkspace` continues after Paste Edit Settings with Load Settings…, Save Settings… and,
+  while raws are being opened, the Save Image submenu. The footer has only Open (or OK), Cancel and Done, so the settings
+  pane is narrower and the picture larger. The app still gets `RawDevelopEvent::LoadSettings` and `SaveSettings`.
+- New commands `RawDevelopCommands::LoadSettings` and `SaveSettings`. The fields `save_settings` and `load_settings` of
+  `RawDevelopWords` are gone: the commands carry the labels.
+
 ### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
 
 - The fonts of a removal that was cut short are deleted only when the removal was saved. Before, a `manifest.json` that

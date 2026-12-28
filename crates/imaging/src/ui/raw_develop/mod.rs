@@ -354,8 +354,6 @@ enum RawTool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Footer {
     Finish(RawFinish),
-    Save,
-    Load,
     Cancel,
 }
 
@@ -404,7 +402,8 @@ enum Action {
 /// to Default (each tile's [`RawFilmItem::defaults`]), Apply Previous Settings (those
 /// [`remember_previous`](Self::remember_previous) kept), Sync Settings (⌥S, the ticked groups of the shown raw onto the
 /// others), Copy Edit Settings (⌘C, every group), Copy Selected Edit Settings (⌥⌘C, the ticked groups) and Paste Edit
-/// Settings (⌘V). A row that would change nothing is disabled.
+/// Settings (⌘V), then Load Settings and Save Settings, which ask the app for a file, and Save Image. A row that would
+/// change nothing is disabled.
 ///
 /// Save Images (the button beside the "…", and the filmstrip's right-click menu › Save Image) saves the selected raws as
 /// files, in the background, while the window stays open: Save Image… opens the Save Options window, Save as DNG and
@@ -1190,6 +1189,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             .iter()
             .map(|(_, command)| (*command, self.settings_enabled(*command)))
             .chain(SAVE_COMMANDS.map(|command| (command, self.save_enabled(command))))
+            .chain([(RawDevelopCommands::LoadSettings, true), (RawDevelopCommands::SaveSettings, true)])
             .collect();
         self.open_browse(&ctx);
 
@@ -1202,8 +1202,6 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         if self.target == RawTarget::OpenRaw {
             plan.push((Footer::Finish(RawFinish::Done), finishing(FooterButton::new(words.done.clone(), DialogRole::Other))));
         }
-        plan.push((Footer::Save, FooterButton::new(words.save_settings.clone(), DialogRole::Other).stays_open(true)));
-        plan.push((Footer::Load, FooterButton::new(words.load_settings.clone(), DialogRole::Other).stays_open(true)));
         plan.push((Footer::Cancel, FooterButton::new(common.cancel.clone(), DialogRole::Cancel)));
         let (kinds, buttons): (Vec<Footer>, Vec<FooterButton>) = plan.into_iter().unzip();
 
@@ -1234,7 +1232,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         if offers_save && save_images::save_button(ui, &save_words, save_on) {
                             actions.borrow_mut().push(Action::Save(RawDevelopCommands::SaveImages));
                         }
-                        sync::settings_button(ui, &words);
+                        sync::settings_button(ui, &words, offers_save.then_some(&*save_words));
                     });
                     if let Some(progress) = progress
                         && save_images::progress_row(ui, progress, &save_words)
@@ -1336,6 +1334,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                             let all: Vec<usize> = (0..w.filmstrip.len()).collect();
                             let _ = w.select(&all);
                         }
+                        (RawDevelopCommands::LoadSettings, FirePhase::Press) => w.queued.push(RawDevelopEvent::LoadSettings),
+                        (RawDevelopCommands::SaveSettings, FirePhase::Press) => w.queued.push(RawDevelopEvent::SaveSettings),
                         (command, FirePhase::Press) if SETTINGS_FIELDS.iter().any(|(_, settings)| *settings == command) => {
                             actions.borrow_mut().push(Action::Settings(command));
                         }
@@ -1640,11 +1640,6 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         self.announce_selection(&ctx, &words);
 
         let footer = output.picked.and_then(|index| kinds.get(index)).copied();
-        match footer {
-            Some(Footer::Save) => events.push(RawDevelopEvent::SaveSettings),
-            Some(Footer::Load) => events.push(RawDevelopEvent::LoadSettings),
-            _ => {}
-        }
         let finish = match footer {
             Some(Footer::Finish(finish)) => finish,
             _ => self.target.accept(),
