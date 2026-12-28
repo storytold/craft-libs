@@ -4,6 +4,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-owner-only, craft-win32, craft-ipc: private files on Windows are handled through the handle that is held
+
+- `create_private_file`, `create_private_file_unsynced` and `create_private_file_for_current_user` name, check and, after
+  a failure, remove the new file through the handle that created it. Before, the file was closed first and then found
+  again by its name. Until the call has checked the file under its final name, other programs are refused when they open
+  it.
+- `open_new_private_file` and `open_new_private_file_where_kept` keep a new file that fails its check when another
+  program already holds its lock, and the error says so. Before, a lock file could be deleted while a program held it.
+- `restrict_to_owner_where_kept` changes only the file or folder that it opened and checked. When the name leads to
+  another one as the call looks at it a last time, it fails and leaves the other one as it is, also when the first one
+  was private already or its volume keeps no access lists.
+- `craft_ipc::discovery::Discovery::scan` goes on past lock, record and temporary files that are deleted while another
+  program still has them open. Before, one such name made the whole scan fail with "Access is denied", so no running app
+  was found. `Discovery::remove` accepts such names too.
+- New in `craft_win32::security`: `rename_open_file`, `delete_open_file`, `set_access_list_and_owner_of` and
+  `check_name_of`. A file from `create_file` has DELETE access.
+
 ### craft-automation, craft-control, craft-ipc, craft-agent: a closed connection ends while a child process runs
 
 - On Windows, a child process that an app started while a local connection was open got a copy of its socket and kept
