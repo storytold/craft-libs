@@ -118,6 +118,29 @@ fn text_key(text: &str) -> Option<Key> {
     })
 }
 
+/// A held menu-focus shortcut still owns its text. Use the platform-aware repeat check so another
+/// Mac web tap with no key-up still toggles the menu.
+fn discard_focus_repeat(batch: &mut Batch, menu_keys: usize, repeated: bool, typed: Option<Key>, non_typing_cmd: bool, ime_next: bool) {
+    if !(repeated && matches!(batch.menu.get(menu_keys), Some(MenuKey::Focus))) {
+        return;
+    }
+    batch.menu.pop();
+    // The browser can deliver the character before its press. Match adjacent text by logical key.
+    // Only the last recorded press can already own the latest text. If this repeat claims it,
+    // clear last_press so the repeat cannot also claim the following text.
+    if !non_typing_cmd
+        && !ime_next
+        && batch.presses.last().and_then(|press| press.text).is_none_or(|index| index + 1 != batch.texts.len())
+        && let Some(text) = batch.texts.last_mut()
+        && !text.claimed
+        && text.place + 1 == batch.place
+        && typed.is_some_and(|key| text_key(&text.text) == Some(key) || (key == Key::Space && text.text == " "))
+    {
+        text.claimed = true;
+        batch.last_press = None;
+    }
+}
+
 /// The chord a clipboard event of `command` stands for with `mods` held: Cmd and the command's key, with the modifiers
 /// held beside Cmd (Cmd+Shift+V pastes in place). With Shift alone held the event came from Shift+Insert (a Paste) or
 /// Shift+Delete (a Cut): it is that chord when `bound` says the keymap binds it to a command at all (a disabled one
@@ -237,25 +260,7 @@ impl Strip<'_> {
                     digit_only,
                     repeat: repeats_here,
                 });
-                // A held menu-focus shortcut still owns its text. Use the platform-aware repeat check so another
-                // Mac web tap with no key-up still toggles the menu.
-                if repeats_here && matches!(batch.menu.get(menu_keys), Some(MenuKey::Focus)) {
-                    batch.menu.pop();
-                    // The browser can deliver the character before its press. Match adjacent text by logical key.
-                    // Only the last recorded press can already own the latest text. If this repeat claims it,
-                    // clear last_press so the repeat cannot also claim the following text.
-                    if !non_typing_cmd
-                        && !arrival.ime_next
-                        && batch.presses.last().and_then(|press| press.text).is_none_or(|index| index + 1 != batch.texts.len())
-                        && let Some(text) = batch.texts.last_mut()
-                        && !text.claimed
-                        && text.place + 1 == batch.place
-                        && input.typed.is_some_and(|key| text_key(&text.text) == Some(key) || (key == Key::Space && text.text == " "))
-                    {
-                        text.claimed = true;
-                        batch.last_press = None;
-                    }
-                }
+                discard_focus_repeat(batch, menu_keys, repeats_here, input.typed, non_typing_cmd, arrival.ime_next);
                 // The release key is kept for withheld presses too: the held-over rule matches repeats by it.
                 if let Some(press) = batch.presses.get_mut(pushed) {
                     press.release = input.physical.or(input.typed);
