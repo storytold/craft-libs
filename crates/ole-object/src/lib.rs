@@ -10,8 +10,9 @@
 //!   `\1Ole10Native` with its name.
 //!
 //! The README says where each part of the layout comes from. The storage is untrusted: a packaged
-//! file comes out whole or not at all, and never larger than its storage. The names are not made
-//! safe to save under. That is up to the app.
+//! file comes out at the length its stream gives for it or not at all, and never larger than its
+//! storage. A wrong length that fits in the stream is not noticed. The names are not made safe to
+//! save under. That is up to the app.
 
 use craft_cfb::CompoundFile;
 
@@ -49,7 +50,9 @@ impl OfficeProgram {
 }
 
 /// A file wrapped by the packager. The two names come from the document's author, and either can be
-/// empty. A part of a name that is not valid UTF-16 becomes U+FFFD.
+/// empty. They are the UTF-16 names when the stream has those in full, each unless it is empty, and
+/// otherwise the ones in the author's Windows code page, read as Windows-1252. A part of a name that
+/// is not valid UTF-16 becomes U+FFFD.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PackagedFile {
@@ -58,7 +61,7 @@ pub struct PackagedFile {
     /// The path the file was embedded from, usually a Windows path. It can hold the author's user
     /// name.
     pub source_path: String,
-    /// The file.
+    /// The file, at the length the stream gives for it.
     pub bytes: Vec<u8>,
 }
 
@@ -126,7 +129,7 @@ fn unpack(mut stream: Vec<u8>) -> Result<PackagedFile, Error> {
     const NAMED: u16 = 2;
     const EMBEDDED: u16 = 3;
     let mut r = Reader { bytes: &stream, at: 0 };
-    // Not checked: the file has a count of its own, which is.
+    // Not checked: the file has a count of its own, which has to fit in the stream.
     let _size = r.u32()?;
     if r.u16()? != NAMED {
         return Err(Error::Unknown);
@@ -187,7 +190,7 @@ impl<'a> Reader<'a> {
         Ok(text)
     }
 
-    /// The label and source path in UTF-16, when both are there. Either can be empty.
+    /// The label and source path in UTF-16, when both are there in full. Either can be empty.
     fn utf16_names(&mut self) -> Option<(String, String)> {
         let _temporary_path = self.counted(2).ok()?;
         Some((utf16(self.counted(2).ok()?), utf16(self.counted(2).ok()?)))

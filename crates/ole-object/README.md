@@ -14,16 +14,19 @@ match craft_ole_object::read(&storage)? {
 }
 ```
 
-- **Untrusted input.** A packaged file comes out whole or as an `Error`, and is never larger than its
-  storage. The size at the start of the stream is not compared with the rest.
+- **Untrusted input.** A packaged file comes out at the length its stream gives for it, or as an
+  `Error` when the stream ends before that. It is never larger than its storage. That length is
+  trusted: a wrong one that fits in the stream gives a file that is cut short, or that has other data
+  at its end. The size at the start of the stream is not compared with the rest.
 - **An Office document is told by its main stream's name.** A damaged document is still given: it is
   the author's file, and its program may be able to repair it. A Microsoft Graph chart has Excel's
   stream name but not its version number, and is `Unknown`.
 - **Names are not made safe.** They can hold folders, reserved or invisible characters, or a
   caption in place of a name, and the source path can hold the author's user name. The app decides
   what is safe to show and to save under.
-- Each name is the UTF-16 one when the stream has it and it is not empty. The first copy is in the
-  author's Windows code page, which the stream doesn't name. It is read as Windows-1252. Invalid
+- The UTF-16 names are used only when the stream has all of them in full, and each one only when it
+  is not empty. Otherwise the name is the first copy, which can have lost characters: it is in the
+  author's Windows code page, which the stream doesn't name, and is read as Windows-1252. Invalid
   UTF-16 becomes U+FFFD.
 
 Not read: objects that keep their data in other streams (`Package`, `CONTENTS`), Microsoft Graph

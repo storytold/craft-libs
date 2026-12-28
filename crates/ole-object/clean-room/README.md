@@ -36,8 +36,9 @@ One sample can't tell the last two 16-bit numbers from one 32-bit number of 0x00
 gives the same result either way for every stream it accepts, unless the reserved part is not 0.
 
 Reader policy, not format facts: a stream with other markers is refused, because no sample shows what
-follows them; the UTF-16 texts are optional, and are ignored when cut off, or one by one when empty;
-the ANSI texts are read as Windows-1252; the size is not checked against the stream.
+follows them; the UTF-16 texts are optional, and are all ignored when one is cut off, or one by one
+when empty; the ANSI texts are read as Windows-1252; the size is not checked against the stream; the
+file's count is trusted when that many bytes are there.
 
 ## The sample
 
