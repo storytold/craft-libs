@@ -186,6 +186,10 @@ fn head_and_no_content_have_no_body() {
         let mut text = String::new();
         stream.read_to_string(&mut text).unwrap();
         assert!(text.ends_with("\r\n\r\n"));
-        assert_eq!(text.contains("Content-Length:"), method == "HEAD");
+        if method == "HEAD" {
+            assert!(text.lines().any(|line| line == "Content-Length: 4"));
+        } else {
+            assert!(!text.contains("Content-Length:"));
+        }
     }
 }

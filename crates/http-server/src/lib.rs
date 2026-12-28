@@ -72,8 +72,9 @@ pub trait Handler: Send + Sync + 'static {
     /// Answer a whole request.
     fn respond(&self, request: &Request) -> Response;
 
-    /// Called once per connection with the reply's status just before it is written, with the
-    /// head when one was parsed. For an access log; request text is untrusted.
+    /// Called before writing a reply, with the head when one was parsed. For an access log;
+    /// request text is untrusted. Overload refusals are reported asynchronously and may
+    /// be dropped if the logging worker is unavailable or falls behind.
     fn finished(&self, head: Option<&Head>, status: u16) {
         let _ = (head, status);
     }
@@ -93,6 +94,15 @@ where
 pub fn serve<H: Handler>(listener: &TcpListener, limits: &Limits, handler: H) {
     let handler = Arc::new(handler);
     let open = Arc::new(AtomicUsize::new(0));
+    // Keep one bounded queue for overload notices. Refusing a connection must not wait
+    // for the handler or create another worker per refused connection.
+    let (overload, notices) = std::sync::mpsc::sync_channel::<()>(64);
+    let logger = Arc::clone(&handler);
+    let _ = std::thread::Builder::new().name("http-overload".into()).spawn(move || {
+        while notices.recv().is_ok() {
+            logger.finished(None, 503);
+        }
+    });
     for stream in listener.incoming() {
         let Ok(mut stream) = stream else {
             // Out of descriptors, say: wait a moment instead of spinning on the error.
@@ -100,7 +110,7 @@ pub fn serve<H: Handler>(listener: &TcpListener, limits: &Limits, handler: H) {
             continue;
         };
         let Some(slot) = Slot::take(&open, limits.max_connections) else {
-            handler.finished(None, 503);
+            let _ = overload.try_send(());
             // Never wait for a refused client to finish uploading on the accept thread.
             if stream.set_nonblocking(true).is_ok() {
                 let refusal = Response::error(503, "Too many connections");
