@@ -643,15 +643,14 @@ fn read_page_gradient(fill: &El, radial: bool, first: Option<Rgb>) -> Option<Fil
     let stop = |pos: f32, (color, transparency): (Rgb, f32)| GradStop { pos, color, transparency };
     let ending = [(c1, t1), (c2, t2)];
     let middle = fill.attr("focus").and_then(shape_style::vml_fraction).map(|f| f.clamp(-1.0, 1.0) * 100.0).unwrap_or(0.0);
+    let marked_stops = fill.attr("o:wordcraftStops").is_some_and(|v| v.eq_ignore_ascii_case("all"));
     let (listed, crate_stops): (Vec<GradStop>, bool) = match fill.attr("colors") {
         Some(raw) => {
-            // A crate-written list ends with `;`, marking it as the gradient's complete stops; a
-            // VML file's `colors` lists only intermediate stops between `color` (0%) and `color2`.
-            let every_stop = raw.trim_end().ends_with(';');
+            // A crate-written list carries an `o:wordcraftStops="all"` marker; a VML file's
+            // `colors` lists only intermediate stops between `color` (0%) and `color2`.
             // A hostile list is cut before it is split.
             let list: String = raw.chars().take(MAX_COLOR_LIST).collect();
-            let list = list.trim_end_matches(';');
-            let entries = split_color_list(list);
+            let entries = split_color_list(&list);
             let one = |s: &&str| {
                 let (pos, c) = s.trim().split_once(char::is_whitespace)?;
                 Some(stop(shape_style::vml_fraction(pos)? * 100.0, (gradient_color(c, c1)?, t1)))
@@ -666,12 +665,12 @@ fn read_page_gradient(fill: &El, radial: bool, first: Option<Rgb>) -> Option<Fil
             {
                 stops.push(last);
             }
-            (stops, every_stop)
+            (stops, marked_stops)
         }
         None => (Vec::new(), false),
     };
     // VML's `colors` holds only the stops between `Color` (0%) and `Color2` (100%); a crate-written
-    // list (marked with a trailing `;`) holds every stop. A VML list's two ends are added below.
+    // list (marked with `o:wordcraftStops`) holds every stop. A VML list's two ends are added below.
     let from_colors = !listed.is_empty();
     let every_stop = crate_stops
         && listed.len() >= 2

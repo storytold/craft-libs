@@ -178,9 +178,10 @@ fn gradient_background(w: &mut W, g: &Gradient, extra: &PageFillExtra) {
             } else {
                 g.stops.iter().map(|s| format!("{}f #{}", fraction(s.pos), s.color.hex())).collect()
             };
-            // A trailing `;` marks the list as every stop; a VML file's `colors` has only the
-            // intermediate stops between `color` and `color2`.
-            fa.push(("colors", format!("{};", list.join(";"))));
+            // Marks the list as every stop; a VML file's `colors` has only the intermediate
+            // stops between `color` and `color2`.
+            fa.push(("colors", list.join(";")));
+            fa.push(("o:wordcraftStops", "all".to_string()));
             // A file's own `method` (kept in the fill's extras) wins over the crate's, when
             // `write_fill` really writes it.
             if !writes_extra(extra, &fa, "method") {

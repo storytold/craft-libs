@@ -186,7 +186,8 @@ fn radial_gradient_stop_list_runs_from_edge_to_centre() {
     ));
     let xml = document_xml(&craft_docx::write(&d).expect("write"));
     let fill = xml.split("<v:fill ").nth(1).and_then(|f| f.split("/>").next()).unwrap_or_default();
-    assert!(fill.contains(r#"colors="0f #FF0000;32768f #00FF00;65536f #0000FF;""#), "{fill}");
+    assert!(fill.contains(r#"colors="0f #FF0000;32768f #00FF00;65536f #0000FF""#), "{fill}");
+    assert!(fill.contains(r#"o:wordcraftStops="all""#), "{fill}");
     let g = rt(&d).settings.page_gradient.expect("gradient kept");
     assert_eq!(
         g.stops.iter().map(|s| (s.pos, s.color)).collect::<Vec<_>>(),
@@ -486,17 +487,21 @@ fn a_transparent_solid_page_fill_keeps_its_opacity() {
 }
 
 /// A VML `colors` list holds intermediate stops between `color` and `color2`; colors matching
-/// the ends at 30%/70% are not the gradient's 0%/100% stops.
+/// the ends at 30%/70% are not the gradient's 0%/100% stops, even with a trailing `;`.
 #[test]
 fn vml_intermediate_stops_keep_endpoint_positions_and_opacity() {
-    let markup = r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" colors="30% #FF0000;70% #0000FF" opacity="1" o:opacity2="0.5"/></v:background></w:background>"#;
-    let g = read_markup(markup).settings.page_gradient.expect("gradient");
-    let stops: Vec<(f32, Rgb, f32)> = g.stops.iter().map(|s| (s.pos, s.color, s.transparency)).collect();
-    assert_eq!(stops.len(), 4, "{stops:?}");
-    assert!((stops[0].0 - 0.0).abs() < 0.01 && stops[0].1 == Rgb(0xFF, 0x00, 0x00) && stops[0].2.abs() < 0.01, "{stops:?}");
-    assert!((stops[1].0 - 30.0).abs() < 0.01 && stops[1].1 == Rgb(0xFF, 0x00, 0x00), "{stops:?}");
-    assert!((stops[2].0 - 70.0).abs() < 0.01 && stops[2].1 == Rgb(0x00, 0x00, 0xFF), "{stops:?}");
-    assert!((stops[3].0 - 100.0).abs() < 0.01 && stops[3].1 == Rgb(0x00, 0x00, 0xFF) && (stops[3].2 - 50.0).abs() < 0.01, "{stops:?}");
+    for colors in ["30% #FF0000;70% #0000FF", "30% #FF0000;70% #0000FF;"] {
+        let markup = format!(
+            r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" colors="{colors}" opacity="1" o:opacity2="0.5"/></v:background></w:background>"#
+        );
+        let g = read_markup(&markup).settings.page_gradient.expect("gradient");
+        let stops: Vec<(f32, Rgb, f32)> = g.stops.iter().map(|s| (s.pos, s.color, s.transparency)).collect();
+        assert_eq!(stops.len(), 4, "{colors}: {stops:?}");
+        assert!((stops[0].0 - 0.0).abs() < 0.01 && stops[0].1 == Rgb(0xFF, 0x00, 0x00) && stops[0].2.abs() < 0.01, "{colors}: {stops:?}");
+        assert!((stops[1].0 - 30.0).abs() < 0.01 && stops[1].1 == Rgb(0xFF, 0x00, 0x00), "{colors}: {stops:?}");
+        assert!((stops[2].0 - 70.0).abs() < 0.01 && stops[2].1 == Rgb(0x00, 0x00, 0xFF), "{colors}: {stops:?}");
+        assert!((stops[3].0 - 100.0).abs() < 0.01 && stops[3].1 == Rgb(0x00, 0x00, 0xFF) && (stops[3].2 - 50.0).abs() < 0.01, "{colors}: {stops:?}");
+    }
 }
 
 /// VML's own `opacity2` is read as `o:opacity2`, kept out of the extras, and written back in the

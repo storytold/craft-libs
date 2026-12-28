@@ -15,6 +15,8 @@ pub(crate) const MODELED_FILL_ATTRS: &[&str] = &[
     "o:opacity2",
     "angle",
     "colors",
+    // Marks the crate's `colors` list as holding every stop, not only VML's intermediate stops.
+    "o:wordcraftStops",
     "focus",
     "focusposition",
     "focussize",
