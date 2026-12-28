@@ -54,7 +54,8 @@ pub struct Limits {
     /// the input alone doesn't bound what parsing allocates: a small compressed entry could
     /// otherwise ask for tens of gigabytes.
     pub max_values: usize,
-    /// Layers of the document.
+    /// Visits to layers of the document, counting a shared layer once per link. Pixel mask
+    /// layers aren't counted.
     pub max_layers: usize,
     /// Nodes of one curve (anchors and handles), and the geometry work of one outline: its curve
     /// nodes, contours and segments, those of a compound's operands included.
@@ -66,10 +67,11 @@ pub struct Limits {
     /// Points of all strokes' pressure curves together (a stroke style may be shared by many layers).
     pub max_pressure_points: usize,
     /// Slots of object lists inspected, page rectangles produced, and outline segments of shapes
-    /// retained, in all (shared objects are visited once per link, so each visit is charged). The
-    /// document's own lists of spreads and master spreads and the outlines of vector masks and
-    /// artboards aren't counted. Real documents stay within a few times their layers. The default
-    /// is about 30 times the default of [`Limits::max_layers`].
+    /// retained, plus one unit per spread (including master spreads). Shared objects are visited
+    /// once per link, so each visit is charged. The document's own lists of spreads and master
+    /// spreads, the outlines of vector masks and artboards, and the rectangles of fill layers
+    /// aren't counted. Real documents stay within a few times their layers. The default is about
+    /// 30 times the default of [`Limits::max_layers`].
     pub max_work: usize,
     /// Characters of layer names kept in all (each visit of a shared object keeps its own copy).
     /// Each name keeps at most 1,024 characters regardless of this limit. Only hitting the

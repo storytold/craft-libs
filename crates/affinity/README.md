@@ -174,12 +174,12 @@ its fields for a large file. These are the defaults:
 | `max_record_name_bytes` | 16 MiB | the entry names of one archive |
 | `max_objects` | 8 000 000 | the objects of one stream |
 | `max_values` | 16 777 216 | the fields and array elements of one stream |
-| `max_layers` | 500 000 | all layers |
+| `max_layers` | 500 000 | layer visits, counting a shared layer once per link and excluding pixel mask layers |
 | `max_outline_nodes` | 4 000 000 | the nodes of one curve, and the geometry work of one outline |
 | `max_chars` | 16 777 216 | the characters of all stories |
 | `max_cells` | 262 144 | the cells of all tables |
 | `max_pressure_points` | 1 048 576 | the points of all pressure curves |
-| `max_work` | 16 777 216 | slots of object lists, page rectangles and outline segments of shapes |
+| `max_work` | 16 777 216 | slots of object lists, page rectangles, and outline segments of shapes, plus one unit per spread (including master spreads). Excludes the document's own lists of spreads and master spreads and the rectangles of fill layers. |
 | `max_layer_name_chars` | 16 777 216 | the characters of all layer names |
 
 Declared entry sizes, array lengths and value counts are checked before memory for them is

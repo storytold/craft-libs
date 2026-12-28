@@ -93,6 +93,7 @@ pub struct Object {
 const INDEXED_FIELDS: usize = 16;
 
 impl Object {
+    /// Creates an object from fields in stream order, building a lookup index if it has many fields.
     pub fn new(class: Tag, kind: Kind, chain: Vec<Tag>, fields: Vec<(Tag, Value)>) -> Self {
         let mut o = Self { class, kind, chain, fields, index: Vec::new() };
         o.index(usize::try_from(u32::MAX).unwrap_or(usize::MAX));

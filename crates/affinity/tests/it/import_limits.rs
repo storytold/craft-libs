@@ -307,6 +307,20 @@ fn text_and_table_cells_are_held_to_the_callers_limits() {
     assert_eq!(cells(7), (1, true));
 }
 
+#[test]
+fn truncated_text_still_warns_about_decreasing_run_ends() {
+    let invalid = |ends: [i32; 2]| {
+        let blk = block(utf8("abcdef"), ends.into_iter().map(|end| run(end, None)).collect(), &[]);
+        let story = F::Obj(tag(b"Stry"), vec![(tag(b"Blok"), F::Shared(vec![blk]))]);
+        let bytes = file(vec![artistic(story)], &[]);
+        let d = read(&bytes, Limits { max_chars: 3, ..Limits::default() }).unwrap();
+        assert!(warned(&d, "text beyond the characters one document may hold"), "{:?}", d.warnings);
+        warned(&d, "invalid text attribute range")
+    };
+    assert!(invalid([6, 5]));
+    assert!(!invalid([5, 6]));
+}
+
 /// Curve records of 18 bytes: x, y, a kind and a role (0 is an anchor).
 fn anchors(points: &[(f64, f64)]) -> F {
     let record = |&(x, y): &(f64, f64)| [x.to_le_bytes().as_slice(), &y.to_le_bytes(), &[0, 0]].concat();
@@ -373,4 +387,11 @@ fn a_caller_can_raise_a_limit_past_its_default() {
     };
     assert_eq!(kept(Limits::default()), (default, true));
     assert_eq!(kept(Limits { max_layer_name_chars: 2 * default, ..Limits::default() }), (links * 1024, false));
+}
+
+#[test]
+fn a_long_layer_name_is_cut_without_a_document_limit_warning() {
+    let d = open(vec![F::Obj(tag(b"Grup"), vec![(tag(b"Desc"), F::Str("é".repeat(1025)))])]);
+    assert_eq!(d.spreads[0].nodes[0].name.chars().count(), 1024);
+    assert!(!warned(&d, "layer names beyond the characters one document may hold"), "{:?}", d.warnings);
 }
