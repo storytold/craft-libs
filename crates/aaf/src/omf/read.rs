@@ -82,11 +82,12 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
     let md = r.refs(head, "OMFI:HEAD:MediaData");
     let md =
         if md.is_empty() { c.objects.keys().copied().filter(|&o| matches!(class_of(o).as_ref(), Some(b"WAVE" | b"AIFC"))).collect() } else { md };
+    let audio_bytes = std::cell::Cell::new(0);
     for m in md {
         let Some(id) = r.uid(m, "OMFI:MDAT:MobID") else { continue };
-        if let Some(d) = c.get(m, "OMFI:WAVE:Data") {
+        if let Some(d) = c.audio(m, "OMFI:WAVE:Data", &audio_bytes).map_err(perr)? {
             r.media.insert(id, d);
-        } else if let Some(d) = c.get(m, "OMFI:AIFC:Data") {
+        } else if let Some(d) = c.audio(m, "OMFI:AIFC:Data", &audio_bytes).map_err(perr)? {
             r.media.insert(id, d);
         }
     }
@@ -112,6 +113,9 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
         let comp = r.composition(m);
         r.doc.compositions.push(comp);
         r.budget = r.budget.saturating_sub(1);
+    }
+    if c.exhausted() {
+        return Err(perr("Bento metadata exceeds the total decoded-value budget".into()));
     }
     if r.doc.compositions.is_empty() {
         return Err(Error::Empty);
@@ -162,7 +166,7 @@ impl R<'_, '_> {
             return Vec::new();
         }
         let n = u16::from_be_bytes([v[0], v[1]]) as usize;
-        v[2..].as_chunks::<4>().0.iter().take(n).map(|k| self.c.resolve(o, u32::from_be_bytes([k[0], k[1], k[2], k[3]]))).collect()
+        self.c.resolve_all(o, v[2..].as_chunks::<4>().0.iter().take(n).map(|k| u32::from_be_bytes(*k)).collect())
     }
     fn data_kind(&self, o: u32) -> String {
         self.r#ref(o, "OMFI:CPNT:DataKind").and_then(|d| self.string(d, "OMFI:DDEF:DataKindID")).unwrap_or_default()

@@ -78,7 +78,7 @@ enum Seg {
 /// references cannot amplify a small OMF into an enormous allocation.
 const MAX_VALUE_BYTES: usize = 16 << 20;
 
-/// Most bytes of values one container hands out in all, counting each read. Each value is capped
+/// Most bytes of metadata one container hands out in all, counting each read. Each value is capped
 /// by [`MAX_VALUE_BYTES`], but objects can point at one large shared range, so without a total a
 /// small file's values add up to as much as it has references.
 const MAX_TOTAL_VALUE_BYTES: usize = 256 << 20;
@@ -351,6 +351,22 @@ impl<'a> Container<'a> {
 
     /// The bytes of a value.
     pub(crate) fn value(&self, p: &Prop) -> Result<Vec<u8>, String> {
+        self.copy_value(p, &self.read, MAX_TOTAL_VALUE_BYTES)
+    }
+
+    /// A failed aggregate check must not silently turn required properties into missing ones.
+    pub(super) fn exhausted(&self) -> bool {
+        self.read.get() > MAX_TOTAL_VALUE_BYTES
+    }
+
+    /// Charge embedded audio separately. Shared segments may not amplify the file's size.
+    pub(super) fn audio(&self, obj: u32, name: &str, copied: &std::cell::Cell<usize>) -> Result<Option<Vec<u8>>, String> {
+        let Some(pid) = self.id_of(name) else { return Ok(None) };
+        let Some(p) = self.objects.get(&obj).and_then(|props| props.iter().find(|p| p.prop == pid)) else { return Ok(None) };
+        self.copy_value(p, copied, self.data.len()).map(Some)
+    }
+
+    fn copy_value(&self, p: &Prop, spent: &std::cell::Cell<usize>, limit: usize) -> Result<Vec<u8>, String> {
         let total = p.segs.iter().try_fold(0usize, |total, s| {
             let len = match s {
                 Seg::Imm(b) => b.len(),
@@ -361,11 +377,11 @@ impl<'a> Container<'a> {
         if total > MAX_VALUE_BYTES {
             return Err("Bento value exceeds the decoded-value budget".into());
         }
-        let read = self.read.get().saturating_add(total);
-        if read > MAX_TOTAL_VALUE_BYTES {
+        let read = spent.get().saturating_add(total);
+        if read > limit {
+            spent.set(usize::MAX);
             return Err("Bento values exceed the total decoded-value budget".into());
         }
-        self.read.set(read);
         let mut out = Vec::new();
         out.try_reserve_exact(total).map_err(|_| "cannot allocate Bento value")?;
         for s in &p.segs {
@@ -379,6 +395,7 @@ impl<'a> Container<'a> {
                 }
             }
         }
+        spent.set(read);
         Ok(out)
     }
 
@@ -398,6 +415,29 @@ impl<'a> Container<'a> {
         let pid = self.id_of(name)?;
         let p = self.objects.get(&obj)?.iter().find(|p| p.prop == pid)?;
         self.value(p).ok()
+    }
+
+    /// Read the reference list once for a whole array. The first mapping for a key wins.
+    pub(super) fn resolve_all(&self, obj: u32, mut keys: Vec<u32>) -> Vec<u32> {
+        if keys.is_empty() {
+            return keys;
+        }
+        if let Some(p) = self.objects.get(&obj).and_then(|v| v.iter().find(|p| p.prop == OBJ_REFERENCES))
+            && let Ok(v) = self.value(p)
+        {
+            let mut wanted: HashMap<u32, u32> = keys.iter().copied().map(|k| (k, k)).collect();
+            for pair in v.as_chunks::<8>().0.iter().rev() {
+                if let Some(slot) = be32(pair, 0).and_then(|key| wanted.get_mut(&key))
+                    && let Some(value) = be32(pair, 4)
+                {
+                    *slot = value;
+                }
+            }
+            for key in &mut keys {
+                *key = wanted.get(key).copied().unwrap_or(*key);
+            }
+        }
+        keys
     }
 
     /// Resolve an object reference key of `obj` through its reference list.
@@ -443,10 +483,14 @@ mod tests {
         let data = vec![0u8; MAX_VALUE_BYTES];
         let c = Container { data: &data, objects: BTreeMap::new(), names: HashMap::new(), by_name: HashMap::new(), read: std::cell::Cell::new(0) };
         let p = Prop { prop: 1, ty: 1, segs: vec![Seg::At(0, MAX_VALUE_BYTES as u32)] };
+        let broken = Prop { prop: 1, ty: 1, segs: vec![Seg::At(data.len() as u64, 1)] };
+        assert!(c.value(&broken).is_err());
+        assert_eq!(c.read.get(), 0, "an invalid segment spends nothing");
         let fits = MAX_TOTAL_VALUE_BYTES / MAX_VALUE_BYTES;
         for _ in 0..fits {
             assert_eq!(c.value(&p).unwrap().len(), MAX_VALUE_BYTES);
         }
         assert!(c.value(&p).unwrap_err().contains("total"));
+        assert!(c.exhausted());
     }
 }
