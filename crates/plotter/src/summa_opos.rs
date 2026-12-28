@@ -166,14 +166,14 @@ pub fn encode(marks: &Marks, job: &Job, run: Run) -> Result<Program, Error> {
     if let Run::Roll { offset_mm, .. } = run {
         check_offset(offset_mm)?;
     }
-    let Some(prepared) = job.prepare()? else {
+    // `prepare` would shift the paths to the origin of `Job::registration`, which has no say here.
+    let unshifted = Job { registration: None, ..job.clone() };
+    let Some(prepared) = unshifted.prepare()? else {
         return Ok(Program::default());
     };
 
-    // `prepare` shifts the paths to the origin of `Job::registration`; take that back.
-    let (back_x, back_y) = job.registration.map_or((0.0, 0.0), |r| (r.origin_right_mm, r.origin_down_mm));
     let (ox, oy) = marks.origin;
-    let point = |&(x, y): &(f64, f64)| (units(oy - (y + back_y), UNITS_PER_MM), units(ox - (x + back_x), UNITS_PER_MM));
+    let point = |&(x, y): &(f64, f64)| (units(oy - y, UNITS_PER_MM), units(ox - x, UNITS_PER_MM));
 
     let mut data = String::from(";:ECN A");
     let mut top = 0;
@@ -214,10 +214,9 @@ pub fn encode(marks: &Marks, job: &Job, run: Run) -> Result<Program, Error> {
         lines.extend([ENCAPSULATION.to_string(), format!("RECUT {recuts}."), "END.".to_string()]);
     }
 
-    let (top_mm, left_mm, bottom_mm, right_mm) = prepared.bbox_mm;
     Ok(Program {
         commands: lines.into_iter().map(Command::Raw).collect(),
-        bbox_mm: Some((top_mm + back_y, left_mm + back_x, bottom_mm + back_y, right_mm + back_x)),
+        bbox_mm: Some(prepared.bbox_mm),
         framing: Framing::Newline,
         registration_wait: None,
     })
