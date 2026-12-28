@@ -1419,6 +1419,32 @@ fn text_set_in_a_way_the_reader_cannot_follow_is_noted() {
     assert!((1..=5).all(|kind| !marker(kind)));
 }
 
+/// The elements of the bundled attributes model are noted, wherever they set the picture's
+/// attributes, and change nothing that is drawn.
+#[test]
+fn elements_of_the_bundled_attributes_model_are_noted_and_not_applied() {
+    let line = [el(5, 2, &be(&[2])), el(4, 1, &be(&[0, 0, 100, 100]))];
+    let with =
+        |defaults: &[Vec<u8>], picture: &[Vec<u8>], body: &[Vec<u8>]| read(&cgm(defaults, &[&[extent()], picture].concat(), &[body, &line].concat()));
+    let plain = with(&[], &[], &[]);
+    assert!(!plain.notes.bundled_attributes, "{:?}", plain.notes);
+    // The representations of the line, marker, text, fill and edge bundles, then their indexes and
+    // ASPECT SOURCE FLAGS.
+    for (class, id) in [(2, 11), (2, 12), (2, 13), (2, 14), (2, 15), (5, 1), (5, 5), (5, 9), (5, 21), (5, 26), (5, 35)] {
+        let e = el(class, id, &be(&[1, 1]));
+        let places = [with(&[el(1, 12, &e)], &[], &[]), with(&[], std::slice::from_ref(&e), &[]), with(&[], &[], std::slice::from_ref(&e))];
+        for c in places {
+            assert!(c.notes.bundled_attributes, "{class}, {id}: {:?}", c.notes);
+            assert_eq!(c.picture, plain.picture, "{class}, {id}");
+        }
+    }
+    // The elements next to them are no part of the model.
+    for (class, id, data) in [(2, 16, be(&[1])), (5, 10, be(&[1])), (5, 22, be(&[1])), (5, 36, be(&[0, 1]))] {
+        let c = with(&[], &[], &[el(class, id, &data)]);
+        assert!(!c.notes.bundled_attributes, "{class}, {id}: {:?}", c.notes);
+    }
+}
+
 #[test]
 fn appended_text_after_a_change_of_path_alignment_or_orientation_is_noted() {
     let first = el(4, 4, &[be(&[100, 100, 0]), s("a")].concat());

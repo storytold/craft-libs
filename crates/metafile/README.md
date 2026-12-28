@@ -256,7 +256,8 @@ baseline (`text_alignment`), markers of a type the reader does not know drawn as
 of the text's attributes and was set in the attributes its text began with (`append_attributes`),
 font names past the first 256 of the font list (`fonts_cut`), text in a character set other than
 ASCII, Latin-1, UTF-8 and UTF-16, or with SHIFT OUT or an escape sequence, read as Latin-1
-(`unsupported_char_set`), and the drawing elements left out because their parameters are cut
+(`unsupported_char_set`), elements of the bundled attributes model, which WebCGM prohibits and the
+reader does not apply (`bundled_attributes`), and the drawing elements left out because their parameters are cut
 short, describe no shape, or overflow a stroke width or dash length, and the descriptor, control
 and attribute elements cut short or out of range (`damaged_elements`).
 `Picture::skipped_records` counts the primitives not played (connecting edges that follow no line

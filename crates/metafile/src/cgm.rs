@@ -86,6 +86,11 @@ pub struct CgmNotes {
     /// Text in a selected or alternate character set other than ASCII, Latin-1, UTF-8 and UTF-16,
     /// or text with SHIFT OUT or an escape sequence, was read as Latin-1.
     pub unsupported_char_set: bool,
+    /// The first picture or the metafile's defaults have elements of the bundled attributes model
+    /// (ASPECT SOURCE FLAGS, a bundle index or a bundle's representation), which WebCGM prohibits.
+    /// They were not applied: everything is drawn in its individual attributes, also where the file
+    /// asks for a bundle's.
+    pub bundled_attributes: bool,
     /// Drawing elements left out because their parameters are cut short, describe no shape or overflow a stroke width or dash length,
     /// and descriptor, control and attribute elements whose parameters are cut short or out of range.
     pub damaged_elements: u32,
@@ -1218,6 +1223,9 @@ impl Player {
     /// entries before the cut.
     fn set(&mut self, st: &mut State, class: u8, id: u8, params: &[u8]) -> Option<()> {
         let p = &mut Params::new(params);
+        // The representations of the line, marker, text, fill and edge bundles, their indexes and
+        // ASPECT SOURCE FLAGS (WebCGM 2.1, T.17.11 to T.17.15, T.20.1, .5, .9, .21, .26 and .35).
+        self.notes.bundled_attributes |= matches!((class, id), (2, 11..=15) | (5, 1 | 5 | 9 | 21 | 26 | 35));
         match (class, id) {
             (5, id) => return attribute(st, id, p),
             (1, 3) => st.vdc_real_type = p.e()? == 1,
