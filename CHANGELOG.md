@@ -4,15 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-design-lint: `file/private-mode` also checks macOS
+### craft-platform: a recovery copy that may not survive a power loss is reported
 
-- `test-lint` reports owner-only modes on macOS when neither the function nor any function it calls in the same
-  file uses the right `craft_owner_only` helper. `open_new_file_without_list` and `replace_if_listed` cover new files.
-  `create_private_dir*_where_kept` covers new folders. `remove_access_list*` and
-  `restrict_to_owner_where_kept` cover new folders and existing files or folders.
-- A comparison such as `meta.mode() & 0o077 == 0` also needs an existing-file helper on macOS. `has_access_list`
-  counts too. All callers in the file can supply the check for a function with no `pub`, other than a method.
-  The marker `// file/private-mode: allow(<reason>)` covers these findings.
+- `RecoveryStore::write` logs a warning when a copy and its sidecar are written, but the folder that holds them could not
+  be flushed. Before, nothing told of it. The copy still counts as written.
+- New `RecoveryStore::write_reported`, which returns that error to the caller and logs nothing.
 
 ### craft-metafile: a CGM file that uses bundled attributes is noted
 
@@ -365,6 +361,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `craft_ipc::cache::read_private` refuses a file that other accounts can use on Windows, as it does on Unix.
 - New `craft_platform::owner_only::open_new_private_file` and `sddl_of_file`, and
   `craft_win32::security::create_shared_file` and `delete_shared_file`.
+
+### craft-design-lint: `file/private-mode` also checks macOS
+
+- `test-lint` reports owner-only modes on macOS when neither the function nor any function it calls in the same
+  file uses the right `craft_owner_only` helper. `open_new_file_without_list` and `replace_if_listed` cover new files.
+  `create_private_dir*_where_kept` covers new folders. `remove_access_list*` and
+  `restrict_to_owner_where_kept` cover new folders and existing files or folders.
+- A comparison such as `meta.mode() & 0o077 == 0` also needs an existing-file helper on macOS. `has_access_list`
+  counts too. All callers in the file can supply the check for a function with no `pub`, other than a method.
+  The marker `// file/private-mode: allow(<reason>)` covers these findings.
 
 ### craft-design-lint: `file/private-mode` reports files that are private on Unix only
 
