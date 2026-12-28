@@ -550,7 +550,8 @@ impl WebPictures {
 }
 
 /// The Save for Web dialog: the view tabs over a row of preview panes that share one view, the zoom row, the
-/// animation row, and the settings column. It is a [`FormDialog`] over [`SaveForWebOptions`].
+/// animation row, and the settings. The settings sit below the previews in a narrow body and beside them in a wide
+/// body. It is a [`FormDialog`] over [`SaveForWebOptions`].
 ///
 /// - Keys: Tab walks the controls, Enter is Save… unless a field owns it, Escape cancels. Holding Alt turns Cancel
 ///   into Reset, which restores the settings and the size from when the dialog opened. Ctrl+Z steps the dialog's own
@@ -735,7 +736,8 @@ impl<'a> SaveForWebDialog<'a> {
             .ok_label(ok_label.unwrap_or_else(|| words.save.clone()))
             .ok_enabled(!saving)
             .extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other).stays_open(true)])
-            // The previews and the settings each scroll on their own, so the body does not.
+            // The content supplies scrolling: the shared body scrolls in a narrow layout, and the previews and
+            // settings scroll separately in a wide layout.
             .collection_body(true)
             .outer_gesture(true)
             .answers(answers)

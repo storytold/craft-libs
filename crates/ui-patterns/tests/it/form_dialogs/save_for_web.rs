@@ -1461,15 +1461,22 @@ fn row_rect(fixture: &Fixture, label: &str) -> Rect {
 /// Asserts that the first pane starts above the dialog's buttons, and that every pane and every settings row keeps
 /// within the width between the dialog's margin and the edge of its buttons, with the settings `below` or beside the
 /// panes.
-fn assert_columns(fixture: &Fixture, case: &str, below: bool) {
+fn assert_columns(fixture: &Fixture, case: &str, below: bool, expected_panes: usize) {
     let footer = row_rect(fixture, "Save…");
+    let right = footer.right().max(row_rect(fixture, "Cancel").right()).max(row_rect(fixture, "Done").right());
+    // The first view tab starts at the dialog's margin.
+    let left = row_rect(fixture, "Original").left();
     let panes = pane_rects(fixture);
+    assert_eq!(panes.len(), expected_panes, "{case}: the view shows all its panes");
+    for pane in &panes {
+        assert!(pane.left() >= left - 0.5 && pane.right() <= right + 0.5, "{case}: pane {pane:?} lies within {left}..={right}");
+    }
     let first = panes.iter().copied().reduce(|a, b| if b.top() < a.top() { b } else { a }).expect("a pane shows");
     assert!(first.top() < footer.top(), "{case}: the first pane {first:?} starts above the buttons {footer:?}");
     let all = panes.iter().copied().reduce(|a, b| a.union(b)).expect("a pane shows");
     for label in SETTINGS_ROWS {
         let row = row_rect(fixture, label);
-        assert!(row.left() >= all.left() - 0.5 && row.right() <= footer.right() + 0.5, "{case}: {label} {row:?} is cut at the side");
+        assert!(row.left() >= left - 0.5 && row.right() <= right + 0.5, "{case}: {label} {row:?} is cut at the side");
         if below {
             assert!(row.top() >= all.bottom(), "{case}: {label} {row:?} is below the panes {all:?}");
         } else {
@@ -1483,7 +1490,7 @@ fn assert_columns(fixture: &Fixture, case: &str, below: bool) {
 #[trial]
 fn the_settings_go_below_the_panes_in_a_small_window() {
     for room in [vec2(480.0, 360.0), vec2(640.0, 400.0)] {
-        for view in ["Original", "Optimized", "2-Up", "4-Up"] {
+        for (view, count) in [("Original", 1), ("Optimized", 1), ("2-Up", 2), ("4-Up", 4)] {
             let case = format!("{room:?} {view}");
             let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
             fixture.window(room).idle(4);
@@ -1491,7 +1498,7 @@ fn the_settings_go_below_the_panes_in_a_small_window() {
             fixture.key(Key::Tab, Modifiers::NONE).idle(2);
             let tab = fixture.by_label(view).expect("the view tab");
             fixture.click(&tab).idle(4);
-            assert_columns(&fixture, &case, true);
+            assert_columns(&fixture, &case, true, count);
 
             let footer = row_rect(&fixture, "Save…");
             let last = row_rect(&fixture, "Resample method");
@@ -1505,9 +1512,23 @@ fn the_settings_go_below_the_panes_in_a_small_window() {
             assert!(last.bottom() < footer.top(), "{case}: the wheel brings the last row {last:?} above the buttons {footer:?}");
 
             fixture.window(vec2(800.0, 500.0)).idle(4);
-            assert_columns(&fixture, &format!("{case}, then 800 by 500"), false);
+            assert_columns(&fixture, &format!("{case}, then 800 by 500"), false, count);
         }
     }
+}
+
+/// Page Down on a settings button that has no use for it scrolls the body when the settings are below the panes.
+#[trial]
+fn page_down_scrolls_the_body_from_a_settings_button_in_a_small_window() {
+    let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+    fixture.window(vec2(640.0, 400.0)).idle(4);
+    let new = fixture.by_label("New…").expect("the New… button");
+    fixture.access(AccessActionKind::Focus, &new).settle();
+    assert_eq!(fixture.focused().map(NodeKey::of), Some(new.node), "New… has focus before Page Down");
+
+    let before = row_rect(&fixture, "Format");
+    fixture.key(Key::PageDown, Modifiers::NONE).settle();
+    assert!(row_rect(&fixture, "Format").top() < before.top(), "Page Down moves the settings up");
 }
 
 /// The focused field keeps the focus when a change of the window's width moves the settings below the panes or back.
@@ -1522,7 +1543,7 @@ fn a_field_keeps_the_focus_when_the_settings_move() {
         for (room, below) in [(vec2(640.0, 400.0), true), (vec2(1000.0, 700.0), false)] {
             fixture.window(room).idle(4);
             let case = format!("{label} at {room:?}");
-            assert_columns(&fixture, &case, below);
+            assert_columns(&fixture, &case, below, 2);
             assert_eq!(fixture.focused(), focused, "{case}: the focus stays");
             assert_eq!(fixture.by_label(label).map(|field| field.node), Some(field.node), "{case}: the field keeps its id");
         }
@@ -1536,7 +1557,7 @@ fn the_width_that_moves_the_settings_follows_the_density() {
     for (density, below) in [(Size::Compact, false), (Size::Comfortable, true)] {
         let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
         fixture.density(density).window(vec2(800.0, 500.0)).idle(4);
-        assert_columns(&fixture, &format!("{density:?}"), below);
+        assert_columns(&fixture, &format!("{density:?}"), below, 2);
     }
 }
 

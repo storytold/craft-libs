@@ -1247,12 +1247,23 @@ impl BodyHooks<'_> {
             self.offset.y -= f64::from(share.scroll.y);
             self.moved = true;
         }
-        for (mv, _) in crate::contract::steps::scroll_moves(&ctx, id, quiet) {
-            let (visible, extent, offset, vertical) = if scroll.vertical_on() {
-                (view.y, self.last_extent.1, self.offset.y, true)
-            } else {
-                (view.x, self.last_extent.0, self.offset.x, false)
-            };
+        let moves = crate::contract::steps::scroll_moves(&ctx, id, quiet);
+        let vertical = scroll.vertical_on();
+        let (visible, extent) = if vertical { (view.y, self.last_extent.1) } else { (view.x, self.last_extent.0) };
+        // A body in flow whose content fits its room leaves the moves to the scrolling body around it. A layer's body
+        // keeps them, so its keys never move what lies behind it.
+        let around = env.view().page_keys().filter(|_| extent <= visible + 0.5 && overlay_of(props).is_none());
+        let moves = match around {
+            Some(around) => {
+                if !quiet && !moves.is_empty() {
+                    crate::contract::steps::scroll_owner::queue_moves(&ctx, around, moves);
+                }
+                Vec::new()
+            }
+            None => moves,
+        };
+        for (mv, _) in moves {
+            let offset = if vertical { self.offset.y } else { self.offset.x };
             let span = ScrollSpan::new(0.0..f64::from(extent).max(f64::from(visible)), offset..offset + f64::from(visible));
             if let Some(range) = craft_behavior::scroll::jump(&span, mv) {
                 if vertical {

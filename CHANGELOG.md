@@ -10,6 +10,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   dialog's buttons. When the dialog's body is narrower than 720 points (900 in the comfortable density), the settings
   now go below the panes and the body scrolls as one. In a wider dialog they stay beside the panes.
 
+### craft-ui-contract: page keys pass through a scrolling body whose content fits
+
+- Page Up, Page Down, Home and End that a control does not use now reach the scrolling body around an inner one whose
+  content fits its room. An inner body with content to scroll keeps the keys, also at its ends, and a layer's body never
+  passes them on.
+
 ### craft-control-protocol, craft-control, craft-win32: closing a connection on Windows ends its waiting reads and writes
 
 - On Windows, a connection that a server closed for a newer one, or because it stopped, kept its thread until its read
