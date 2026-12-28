@@ -14,6 +14,8 @@
 
 #[cfg(windows)]
 use craft_win32::security::{self, SecurityDescriptor};
+#[cfg(windows)]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(any(test, windows))]
 mod descriptor;
@@ -260,7 +262,7 @@ pub fn create_private_dir(dir: &std::path::Path, me: &str) -> std::io::Result<()
 /// creates the file, so the file never has its folder's access list, and write `contents` through
 /// that handle, opened unshared. The descriptor the file got is checked as [`restrict_to_owner`]
 /// does before anything is written, so nothing is written on a volume that keeps no access lists.
-/// The file is created beside `path` under a name of its own (`.<name>.<process id>.<count>.tmp`)
+/// The file is created beside `path` as `.craft-private.<process id>.<count>.tmp`
 /// and takes the name `path` only once `contents` are written, so `path` never holds a partly
 /// written file; then the descriptor is checked again. An existing `path` is an error of kind
 /// [`std::io::ErrorKind::AlreadyExists`] and is left as it is, and a missing folder one of kind
@@ -269,7 +271,16 @@ pub fn create_private_dir(dir: &std::path::Path, me: &str) -> std::io::Result<()
 #[cfg(windows)]
 pub fn create_private_file(path: &std::path::Path, me: &str, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
-    create_private_file_with(path, me, |file| file.write_all(contents))
+    create_private_file_with(path, me, &STAGED_FILE_COUNT, |file| file.write_all(contents).and_then(|()| file.sync_all()))
+}
+
+/// [`create_private_file_for_current_user`] without waiting until the disk has the contents: a
+/// power loss just after the call can leave the file without them. For a file written on the thread
+/// that draws the window, or one that only has to last as long as this process.
+#[cfg(windows)]
+pub fn create_private_file_unsynced(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    create_private_file_with(path, &current_user_sid()?, &STAGED_FILE_COUNT, |file| file.write_all(contents))
 }
 
 /// [`create_private_file`] with the current user as owner.
@@ -278,40 +289,51 @@ pub fn create_private_file_for_current_user(path: &std::path::Path, contents: &[
     create_private_file(path, &current_user_sid()?, contents)
 }
 
-/// [`create_private_file`], with `write` writing the contents to the new file.
+/// Numbers the staged files of this process.
 #[cfg(windows)]
-fn create_private_file_with(path: &std::path::Path, me: &str, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+static STAGED_FILE_COUNT: AtomicU64 = AtomicU64::new(0);
+/// How many staged names are tried when files left by an ended process have them.
+#[cfg(windows)]
+const STAGED_FILE_TRIES: u64 = 16;
+
+/// [`create_private_file`], with `write` writing the contents to the new file and `count` numbering
+/// the staged file.
+#[cfg(windows)]
+fn create_private_file_with(
+    path: &std::path::Path,
+    me: &str,
+    count: &AtomicU64,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     use std::os::windows::io::AsHandle as _;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    /// Numbers the staged files of this process.
-    static COUNT: AtomicU64 = AtomicU64::new(0);
     if std::fs::symlink_metadata(path).is_ok() {
         return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the file already exists"));
     }
     let own = owner_descriptor(me, false)?;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let staged = path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
-    let mut file = security::create_file(&staged, &own).map_err(|e| match e.kind() {
-        // A file an ended process left has the staged name; `path` itself is free.
-        std::io::ErrorKind::AlreadyExists => std::io::Error::other(format!("{}: {e}", staged.display())),
-        _ => e,
-    })?;
-    // From here on the staged file is this call's own, so removing it never removes another's.
-    let written = SecurityDescriptor::of_file(file.as_handle())
-        .and_then(|descriptor| described(&descriptor))
-        .and_then(|sddl| still_foreign(&sddl, me))
-        .and_then(|()| write(&mut file))
-        .and_then(|()| file.sync_all());
-    drop(file);
-    if let Err(e) = written.and_then(|()| security::rename_new(&staged, path)) {
-        let _ = std::fs::remove_file(&staged);
-        return Err(e);
+    for _ in 0..STAGED_FILE_TRIES {
+        let staged = path.with_file_name(format!(".craft-private.{}.{}.tmp", std::process::id(), count.fetch_add(1, Ordering::Relaxed)));
+        let mut file = match security::create_file(&staged, &own) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        // From here on the staged file is this call's own, so removing it never removes another's.
+        let written = SecurityDescriptor::of_file(file.as_handle())
+            .and_then(|descriptor| described(&descriptor))
+            .and_then(|sddl| still_foreign(&sddl, me))
+            .and_then(|()| write(&mut file));
+        drop(file);
+        if let Err(e) = written.and_then(|()| security::rename_new(&staged, path)) {
+            let _ = std::fs::remove_file(&staged);
+            return Err(e);
+        }
+        let checked = sddl_of(path).and_then(|sddl| still_foreign(&sddl, me));
+        if checked.is_err() {
+            let _ = std::fs::remove_file(path);
+        }
+        return checked;
     }
-    let checked = sddl_of(path).and_then(|sddl| still_foreign(&sddl, me));
-    if checked.is_err() {
-        let _ = std::fs::remove_file(path);
-    }
-    checked
+    Err(std::io::Error::other("an earlier temporary file is in the way"))
 }
 
 /// `Err` naming the problem when the descriptor read back after restricting still isn't `me`'s
@@ -784,6 +806,37 @@ $n = [CraftProbe.Console]::GetConsoleProcessList($ids, 256)
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_private_file_skips_occupied_staged_names() {
+        use std::io::Write as _;
+
+        let dir = std::env::temp_dir().join(format!("craft-owner-only-staged-collisions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("ctl.token");
+        let me = user();
+        let planted: Vec<_> = (0..STAGED_FILE_TRIES).map(|n| dir.join(format!(".craft-private.{}.{n}.tmp", std::process::id()))).collect();
+        for path in &planted {
+            std::fs::write(path, b"earlier contents").unwrap();
+        }
+
+        let count = AtomicU64::new(0);
+        let err = create_private_file_with(&file, &me, &count, |_| panic!("a file was created")).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Other);
+        assert_eq!(err.to_string(), "an earlier temporary file is in the way");
+        assert!(!file.exists());
+
+        let count = AtomicU64::new(STAGED_FILE_TRIES - 3);
+        create_private_file_with(&file, &me, &count, |file| file.write_all(b"new contents")).unwrap();
+        assert_eq!(foreign_access(&sddl_of(&file).unwrap(), &me), None);
+        assert_eq!(std::fs::read(&file).unwrap(), b"new contents");
+        for path in &planted {
+            assert_eq!(std::fs::read(path).unwrap(), b"earlier contents");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A write that fails after the file was created (a network drive that ran out of time) fails the
     /// call with its error, and the file it created is removed; nothing took the name. A file that is
     /// at the name, before the call or since, is another's, and it is left as it is.
@@ -795,7 +848,7 @@ $n = [CraftProbe.Console]::GetConsoleProcessList($ids, 256)
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("ctl.token");
         let entries = || std::fs::read_dir(&dir).unwrap().count();
-        let late = create_private_file_with(&file, &user(), |_| {
+        let late = create_private_file_with(&file, &user(), &STAGED_FILE_COUNT, |_| {
             assert_eq!(entries(), 1, "the file exists under its own name before it is written");
             assert!(!file.exists());
             Err(std::io::ErrorKind::TimedOut.into())
@@ -804,13 +857,41 @@ $n = [CraftProbe.Console]::GetConsoleProcessList($ids, 256)
         assert_eq!(late.kind(), std::io::ErrorKind::TimedOut, "{late}");
         assert_eq!(entries(), 0, "the file the call created is removed");
         // Another process puts its file at the name while this one is being written.
-        let beaten = create_private_file_with(&file, &user(), |_| std::fs::write(&file, b"other\n")).unwrap_err();
+        let beaten = create_private_file_with(&file, &user(), &STAGED_FILE_COUNT, |_| std::fs::write(&file, b"other\n")).unwrap_err();
         assert_eq!(beaten.kind(), std::io::ErrorKind::AlreadyExists, "{beaten}");
-        let refused = create_private_file_with(&file, &user(), |_| panic!("a file was created")).unwrap_err();
+        let refused = create_private_file_with(&file, &user(), &STAGED_FILE_COUNT, |_| panic!("a file was created")).unwrap_err();
         assert!(matches!(refused.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::AlreadyExists), "{refused}");
         assert_eq!(std::fs::read(&file).unwrap(), b"other\n");
         assert_eq!(entries(), 1, "the file the call created is removed");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder and files whose paths are longer than the 260 characters the Windows functions take
+    /// without the `\\?\` prefix are created, restricted and read like any others.
+    #[cfg(windows)]
+    #[test]
+    fn a_private_folder_and_its_files_may_have_long_paths() {
+        let top = std::env::temp_dir().join(format!("craft-owner-only-long-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let parent = (0..6).fold(top.clone(), |dir, n| dir.join(format!("{n}{}", "x".repeat(49))));
+        std::fs::create_dir_all(&parent).unwrap();
+        assert!(parent.as_os_str().len() > 260);
+        let me = user();
+        let dir = parent.join("runs");
+        create_private_dir(&dir, &me).unwrap();
+        assert_eq!(foreign_access(&sddl_of(&dir).unwrap(), &me), None);
+        let (synced, unsynced, opened) = (dir.join("x".repeat(255)), dir.join("unsynced.json"), dir.join("opened.token"));
+        create_private_file_for_current_user(&synced, b"synced").unwrap();
+        create_private_file_unsynced(&unsynced, b"unsynced").unwrap();
+        std::fs::write(&opened, b"opened").unwrap();
+        restrict_to_owner(&opened, &me).unwrap();
+        for (file, contents) in [(&synced, "synced"), (&unsynced, "unsynced"), (&opened, "opened")] {
+            let (sddl, bytes) = read_with_sddl(file, 64).unwrap();
+            assert_eq!(foreign_access(&sddl, &me), None, "{sddl}");
+            assert_eq!(bytes, contents.as_bytes());
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3, "no staged file is left");
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     /// A folder may give its user Modify but not Full control, so a file created there doesn't let
