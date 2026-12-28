@@ -389,12 +389,13 @@ fn the_paste_probe_asks_for_data_control_again_after_a_growing_wait() {
     let mut retry = DataControlRetry::default();
     let asked: Vec<u64> = (0..200).filter(|&second| retry.ask(Asker::Probe, at(second), unclear).is_some()).collect();
     assert_eq!(asked, [0, 1, 3, 7, 15, 31, 63, 123, 183]);
-    // A paste asks during the wait, and makes it no longer.
+    // A paste asks during the wait, and the probe's next question comes when it would have come without it.
     let mut retry = DataControlRetry::default();
     for second in [0, 0, 1] {
         assert!(retry.ask(Asker::User, at(second), unclear).is_some());
-        assert_eq!(retry.failed, Some((at(second)(), FIRST_WAIT)));
+        assert_eq!(retry.failed, Some((start, FIRST_WAIT)));
     }
+    assert!(retry.ask(Asker::Probe, at(1), unclear).is_some());
     // An answer ends the wait, also when nothing is copied or there is no data control.
     let missing = paste::Error::MissingProtocol { name: "data control", version: 1 };
     for answer in [Ok(Vec::new()), Err(paste::Error::ClipboardEmpty), Err(missing)] {
@@ -413,12 +414,15 @@ fn the_paste_probe_opens_no_connection_during_its_wait() {
     let mut state = State::new();
     assert!(!super::probe_offered(&mut state).wayland);
     assert_eq!(wait(&state), Some(FIRST_WAIT), "the compositor gave no answer");
-    // A question that gets no answer sets the time anew. This one is an hour ahead, so the wait can't end meanwhile.
+    // The last question is an hour ahead, so the wait can't end meanwhile.
     let waiting = Some((Instant::now() + Duration::from_secs(3600), MAX_WAIT));
     state.data_control_retry.failed = waiting;
+    let asked = state.data_control_retry.asked;
+    assert!(asked > 0, "the first probe asked");
     assert!(!super::probe_offered(&mut state).wayland);
     assert_eq!(super::probe_holds_encoded(&mut state, URI_LIST), Some(false));
-    assert_eq!(state.data_control_retry.failed, waiting);
+    assert_eq!(state.data_control_retry.asked, asked, "the probe asks nothing during its wait");
     assert_eq!(super::formats(&mut state), Vec::<String>::new());
-    assert_ne!(state.data_control_retry.failed, waiting, "a paste asks at once");
+    assert!(state.data_control_retry.asked > asked, "a paste asks at once");
+    assert_eq!(state.data_control_retry.failed, waiting, "a paste leaves the probe's wait as it is");
 }

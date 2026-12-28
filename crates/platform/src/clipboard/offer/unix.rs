@@ -218,14 +218,18 @@ pub(super) struct State {
 /// `WAYLAND_DISPLAY` that nothing listens on, for one.
 #[derive(Default)]
 struct DataControlRetry {
-    /// When the last question got such an error, and how long the probe waits from then on.
+    /// When the probe's last question got such an error, or the user's first one, and how long the probe waits from
+    /// then on.
     failed: Option<(Instant, Duration)>,
+    /// How many questions were asked.
+    #[cfg(test)]
+    asked: usize,
 }
 
 impl DataControlRetry {
     /// The answer of `ask`, or `None` when `asker` is the probe and its wait is not over. The wait starts at
     /// [`FIRST_WAIT`] and doubles each time the probe gets such an error, up to [`MAX_WAIT`]. A Copy or Paste of the
-    /// user's always asks. Any other answer ends the wait.
+    /// user's always asks, and such an error leaves a wait that is running as it is. Any other answer ends the wait.
     fn ask(
         &mut self,
         asker: Asker,
@@ -238,14 +242,17 @@ impl DataControlRetry {
         {
             return None;
         }
+        #[cfg(test)]
+        {
+            self.asked += 1;
+        }
         let answer = ask();
-        let wait = match self.failed {
-            None => FIRST_WAIT,
-            Some((_, wait)) if asker == Asker::Probe => (wait * 2).min(MAX_WAIT),
-            Some((_, wait)) => wait,
-        };
         let unclear = answer.as_ref().is_err_and(|error| has_data_control(error).is_none());
-        self.failed = unclear.then(|| (now(), wait));
+        self.failed = unclear.then(|| match self.failed {
+            None => (now(), FIRST_WAIT),
+            Some((_, wait)) if asker == Asker::Probe => (now(), (wait * 2).min(MAX_WAIT)),
+            Some(failed) => failed,
+        });
         Some(answer)
     }
 }
