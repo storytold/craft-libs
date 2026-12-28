@@ -587,10 +587,18 @@ impl Canvas {
 
     /// Stops the parse when the caller has no room for what the canvas and the player beside it hold.
     fn ask_room(&mut self) {
-        let items = self.items.len().saturating_mul(std::mem::size_of::<Raw>());
-        let path = self.path.capacity().saturating_mul(std::mem::size_of::<Op>());
+        self.ask_room_for(0);
+    }
+
+    /// [`Canvas::ask_room`] with `bytes` more, which a list is about to grow by. False when there is no
+    /// room.
+    fn ask_room_for(&mut self, bytes: usize) -> bool {
+        let items = limits::bytes_of::<Raw>(self.items.capacity());
+        let path = limits::bytes_of::<Op>(self.path.capacity());
         let held = self.used.saturating_add(self.held).saturating_add(items).saturating_add(path);
-        self.full |= !limits::may_hold(held);
+        let fits = limits::may_hold(held.saturating_add(bytes));
+        self.full |= !fits;
+        fits
     }
 
     /// Bytes retained outside the canvas that share its budget (see [`Canvas::hold`]).
@@ -698,8 +706,9 @@ impl Canvas {
             self.full = true;
         } else {
             self.used += cost;
-            self.items.push(raw);
-            self.ask_room();
+            if self.ask_room_for(limits::growth(&self.items, 1)) {
+                self.items.push(raw);
+            }
         }
     }
 
@@ -1543,9 +1552,12 @@ impl Canvas {
                 self.truncated_inside = true;
                 break;
             }
+            let growth = limits::growth(&self.path, 1);
+            if growth > 0 && !self.ask_room_for(growth) {
+                break;
+            }
             self.path.push(op);
         }
-        self.ask_room();
     }
 
     /// Draws logical-space ops with the current pen (`stroke`) and brush (`fill`), or appends them to
@@ -2164,6 +2176,51 @@ mod shared_clip_tests {
             draw(&mut cv);
             assert_eq!(cv.items.len(), 1, "drawn with the steps, and not without");
         }
+    }
+}
+
+#[cfg(test)]
+mod room_tests {
+    use super::*;
+    use crate::{Limits, LineStyle};
+
+    /// Whether `read` is refused memory when a picture has room for `room` bytes and the caller gives
+    /// no more.
+    fn refused(room: usize, read: impl Fn(&mut Canvas)) -> bool {
+        let limits = Limits::for_chunks(2.try_into().unwrap()).with_room(|_| false);
+        let out = limits.run(|| {
+            let mut cv = Canvas::new();
+            cv.hold(MAX_BYTES - room);
+            read(&mut cv);
+        });
+        out.is_err_and(|e| e.kind() == std::io::ErrorKind::OutOfMemory)
+    }
+
+    #[test]
+    fn an_item_asks_for_room_before_its_list_grows() {
+        let push = |cv: &mut Canvas| {
+            cv.items.reserve_exact(1);
+            for _ in 0..2 {
+                let (line, region) = (LineStyle::default(), RawClip::default());
+                cv.push_raw(Raw::Path { ops: Vec::new(), fill: None, stroke: None, line, even_odd: false, region });
+            }
+            assert_eq!(cv.items.len(), if limits::refused() { 1 } else { 2 });
+        };
+        // The list of one item grows to four.
+        let grown = limits::bytes_of::<Raw>(4);
+        assert!(!refused(grown, push));
+        assert!(refused(grown - 1, push));
+    }
+
+    #[test]
+    fn a_path_asks_for_room_before_its_list_grows() {
+        let push = |cv: &mut Canvas| {
+            cv.push_path_ops([Op::Z; 5]);
+            assert_eq!(cv.path.len(), if limits::refused() { 4 } else { 5 });
+        };
+        let grown = limits::bytes_of::<Op>(8);
+        assert!(!refused(grown, push));
+        assert!(refused(grown - 1, push));
     }
 }
 
