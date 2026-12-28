@@ -229,6 +229,37 @@ pub fn admits_until_the_connection_is_served(listener: &TcpListener, connections
         }
         refuse(stream);
     }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            serve(&stream);
+        }
+        if let Some(stream) = last_served() && ready(&stream) {
+            report(stream);
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            serve(&stream);
+        }
+        while let Some(stream) = next_served() {
+            report(stream);
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            serve(&stream);
+        }
+        match last_refused() {
+            Some(_) if let Some(stream) = last_served() => report(stream),
+            _ => continue,
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            serve(&stream);
+        }
+        let _ = TcpStream::shutdown(&stream, Shutdown::Both);
+    }
 }
 
 pub fn admits_by_path(listener: &TcpListener, connections: &Connections) {

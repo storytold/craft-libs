@@ -34,7 +34,7 @@ SHARED = re.compile(r"^    uses:\s*[\"']?\S*/\.github/workflows/([\w-]+)\.ya?ml"
 # The shared workflows that take the variables of their job from `env`, that run tests without it, and that run none.
 GATE, RUNS_TESTS, RUNS_NONE = "gate", {"sonarcloud"}, {"house-rules"}
 # `key: &name value` or `- &name`, and the alias `key: *name` or `- *name`.
-NODE = r"^(?P<lead> *(?:- +)*)(?:(?P<key>(?P<quote>[\"']?)[\w-]+(?P=quote):\s+)|(?<=- ))"
+NODE = r"^(?P<lead> *(?:- +)*)(?:(?P<key>(?P<quote>[\"']?)[\w-]+(?P=quote)\s*:\s+)|(?<=- ))"
 ANCHOR = re.compile(NODE + r"&(?P<name>[\w-]+)(?:\s+(?P<value>.*))?$")
 ALIAS = re.compile(NODE + r"\*(?P<name>[\w-]+)\s*(?:#.*)?$")
 # The name can stand in quotes as a YAML key, but not in `NAME=value`.
@@ -407,9 +407,17 @@ class PropertySeeds(unittest.TestCase):
             with self.subTest(alias):
                 self.assertEqual(with_aliases([alias], anchors), expected)
         # The text of a script is no YAML.
-        script = ["run: |", "  cat <<'END'", "  run: *block", "  key: &other value", "  END"]
+        script = ["run: |", "    cat <<'END'", "    run: *block", "    key: &other value", "    END"]
         self.assertEqual(with_aliases(script, anchors), script)
         self.assertEqual(anchors_of(script), {})
+        for key in ("- &step run: |", "run : |", "\"run\" : |"):
+            with self.subTest(key):
+                self.assertEqual(with_aliases([key] + script[1:], anchors), [key] + script[1:])
+                self.assertNotIn("other", anchors_of([key] + script[1:]))
+
+    def test_a_key_can_have_a_space_before_its_colon(self):
+        anchors = anchors_of(["command : &command cargo test"])
+        self.assertEqual(with_aliases(["command : *command", "\"run\" : *command"], anchors), ["command : cargo test", "\"run\" : cargo test"])
 
     def test_a_second_job_can_take_the_steps_of_the_first(self):
         for gap in ("", "\n", "      # The tests.\n", "    # The tests.\n"):

@@ -280,4 +280,29 @@ pub fn places_with_another_connection(listener: &TcpListener, connections: &Conn
         }
         serve(stream);
     }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) && let Some(stream) = last_served() {
+            serve(stream);
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Ok(_) if let Some(stream) = last_served() => report(stream),
+            _ => continue,
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Ok(_) => report(TcpStream::peer_addr(&stream)),
+            Err(_) => continue,
+        }
+    }
+    // The new value can be the same connection.
+    for stream in listener.incoming().flatten() {
+        let stream = match connections.admit_tcp(&stream) {
+            Ok(_) => stream.try_clone(),
+            Err(_) => continue,
+        };
+        serve(stream);
+    }
 }

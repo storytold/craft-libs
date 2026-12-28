@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use syn::visit::{self, Visit};
 use syn::{
-    Arm, BinOp, Block, Expr, ExprAssign, ExprCall, ExprForLoop, ExprIf, ExprLet, ExprMatch, ExprMethodCall, Ident, ImplItemFn, Item, Local, Pat,
-    PatIdent, PatTupleStruct, Stmt, TraitItemFn,
+    Arm, BinOp, Block, Expr, ExprAssign, ExprBinary, ExprCall, ExprForLoop, ExprIf, ExprLet, ExprMatch, ExprMethodCall, ExprWhile, Ident, ImplItemFn,
+    Item, Local, Pat, PatIdent, PatTupleStruct, Stmt, TraitItemFn,
 };
 
 use super::{WAITING_PLACES, evaluated_macro_args, finding, for_tests, peel};
@@ -185,10 +185,7 @@ impl Names {
 
     fn of_arm(arm: &Arm) -> Self {
         let mut names = Self::default();
-        if let Some((_, guard)) = &arm.guard {
-            names.visit_expr(guard);
-        }
-        names.visit_expr(&arm.body);
+        names.visit_guarded(arm);
         if leaves(&arm.body) {
             names.leave();
         }
@@ -201,6 +198,16 @@ impl Names {
         visit(&mut names);
         self.used.extend(names.used.into_iter().filter(|name| !shadowed.contains(name)));
         self.last.extend(names.last.into_iter().filter(|name| !shadowed.contains(name)));
+    }
+
+    /// Visits the guard and the body of an arm. The guard can give names to values too.
+    fn visit_guarded(&mut self, arm: &Arm) {
+        let mut given = HashSet::new();
+        if let Some((_, guard)) = &arm.guard {
+            self.visit_expr(guard);
+            given = bound_by(guard);
+        }
+        self.visit_within(&given, |names| names.visit_expr(&arm.body));
     }
 
     fn visit_closure_body(&mut self, closure: &syn::ExprClosure) {
@@ -249,7 +256,7 @@ fn bound(pat: &Pat) -> HashSet<String> {
     bound.0
 }
 
-/// The names that the condition of an `if` gives to values.
+/// The names that the condition of an `if`, a `while` or an arm gives to values.
 fn bound_by(cond: &Expr) -> HashSet<String> {
     match peel(cond) {
         Expr::Binary(both) if matches!(both.op, BinOp::And(_)) => &bound_by(&both.left) | &bound_by(&both.right),
@@ -291,8 +298,15 @@ impl<'ast> Visit<'ast> for Names {
 
     fn visit_arm(&mut self, arm: &'ast Arm) {
         if !for_tests(&arm.attrs) {
-            self.visit_within(&bound(&arm.pat), |names| visit::visit_arm(names, arm));
+            self.visit_within(&bound(&arm.pat), |names| names.visit_guarded(arm));
         }
+    }
+
+    fn visit_expr_binary(&mut self, e: &'ast ExprBinary) {
+        self.visit_expr(&e.left);
+        // In `let Some(stream) = next() && ready(&stream)`, the later condition has the new value.
+        let given = if matches!(e.op, BinOp::And(_)) { bound_by(&e.left) } else { HashSet::new() };
+        self.visit_within(&given, |names| names.visit_expr(&e.right));
     }
 
     fn visit_expr_if(&mut self, e: &'ast ExprIf) {
@@ -306,6 +320,11 @@ impl<'ast> Visit<'ast> for Names {
     fn visit_expr_for_loop(&mut self, e: &'ast ExprForLoop) {
         self.visit_expr(&e.expr);
         self.visit_within(&bound(&e.pat), |names| names.visit_block(&e.body));
+    }
+
+    fn visit_expr_while(&mut self, e: &'ast ExprWhile) {
+        self.visit_expr(&e.cond);
+        self.visit_within(&bound_by(&e.cond), |names| names.visit_block(&e.body));
     }
 
     fn visit_field_value(&mut self, field: &'ast syn::FieldValue) {
@@ -346,7 +365,8 @@ impl<'ast> Visit<'ast> for Names {
             Expr::Closure(closure) if closure.asyncness.is_none() => self.visit_closure_body(closure),
             func => self.visit_expr(func),
         }
-        for arg in &call.args {
+        let stream = usize::from(!self.settings && not_serving_call(call));
+        for arg in call.args.iter().skip(stream) {
             self.visit_expr(arg);
         }
     }
@@ -493,7 +513,10 @@ fn admits(body: &Block) -> bool {
         fn visit_condition(&mut self, cond: &Expr, later: Names) {
             match peel(cond) {
                 Expr::Binary(both) if matches!(both.op, BinOp::And(_)) => {
+                    let given = bound_by(&both.right);
                     let mut after_left = later.clone();
+                    after_left.used.retain(|name| !given.contains(name));
+                    after_left.last.retain(|name| !given.contains(name));
                     after_left.visit_expr(&both.right);
                     self.visit_condition(&both.left, after_left);
                     self.visit_condition(&both.right, later);
@@ -622,6 +645,15 @@ fn dropped(call: &ExprCall) -> Option<&Expr> {
     let Expr::Path(function) = peel(&call.func) else { return None };
     let drops = function.path.segments.last().is_some_and(|name| name.ident == "drop") && call.args.len() == 1;
     call.args.first().filter(|_| drops)
+}
+
+/// Whether a call names a method of [`NOT_SERVING`] with the stream's type, as in `TcpStream::shutdown(&stream, how)`.
+fn not_serving_call(call: &ExprCall) -> bool {
+    let Expr::Path(function) = peel(&call.func) else { return false };
+    let mut names = function.path.segments.iter().rev();
+    names.next().is_some_and(|name| NOT_SERVING.iter().any(|method| name.ident == method))
+        && names.next().is_some_and(|of| of.ident.to_string().ends_with("Stream"))
+        && call.args.first().is_some_and(|arg| matches!(peel(arg), Expr::Path(_)))
 }
 
 fn is_admit(method: &Ident) -> bool {
