@@ -71,8 +71,8 @@ pub(crate) use nodes::{
     mark_inert, mark_inert_in, redirect_node, register_disabled, register_expanded, register_expands_by_click, register_keeps_focus, register_node,
 };
 pub(crate) use route::{
-    activated_member, begin, focus_in_modal_dialog, layout_of, member_repeats, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to,
-    take_shortcuts,
+    activated_member, begin, claim_dropdown_keys, focus_in_modal_dialog, layout_of, member_repeats, note_fired, owner_at, pasted, pasted_text,
+    queue_edit, routed_to, take_shortcuts,
 };
 pub use route::{escape_mods, focus_holds, leftover_events, unclaimed_events};
 
@@ -302,6 +302,8 @@ struct Batch {
     texts: Vec<Typed>,
     /// Each release of a key that was down, in order, for the focused component's `Intent::Release`.
     releases: Vec<Released>,
+    /// Keys down before the batch, and the place of the first event that ended each hold.
+    previous_holds: Vec<(Key, Option<usize>)>,
     /// How many text events the strip left in egui's input.
     egui_texts: usize,
     /// Each clipboard command of the pass, with its place among the frame's events.
@@ -367,6 +369,12 @@ struct Released {
     pointer: Option<egui::Pos2>,
     /// The release's place among the frame's events ([`Batch::place`]).
     place: usize,
+}
+
+#[derive(Clone, Copy)]
+enum HeldAcross {
+    Modal,
+    Popup,
 }
 
 /// A key press a following text event may belong to.
@@ -595,9 +603,10 @@ pub(crate) struct Stage {
     last_open_edits: Vec<Id>,
     /// A modal layer was open at the previous pass.
     modal_open: bool,
-    /// The keys that were down when a modal layer opened or closed: their repeats reach neither layer until a fresh
-    /// press or the release.
-    held_over: Vec<Key>,
+    /// The popup that held or redirected the keyboard focus in the previous pass.
+    keyboard_popup: Option<Id>,
+    /// Keys held across a modal or popup transition, until their hold ends.
+    held_over: Vec<(Key, HeldAcross)>,
     /// The Space held down began as the canvas's, over the document canvas with a control focused elsewhere: its repeats
     /// are the canvas's too, whether or not its press fired a command that holds the key.
     canvas_space_down: bool,

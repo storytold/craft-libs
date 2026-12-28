@@ -4,7 +4,7 @@ use super::kit::Rig;
 use craft_behavior::Intent;
 use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::primitives::{Completer, Completion};
-use craft_ui::testing::focus::intents_of;
+use craft_ui::testing::focus::{intents_of, key_release};
 use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::text::{caret, painted};
 use craft_ui::testing::trial;
@@ -126,6 +126,7 @@ fn a_held_enter_reaches_the_completion_list_as_one_press() {
         let mut rig = Rig::new("");
         rig.focus();
         let presses = Cell::new(0);
+        let submits = Cell::new(0);
         let frame = |rig: &mut Rig, events: Vec<Event>| {
             let (text, seen) = (&mut rig.text, &mut rig.seen);
             let list = seen.id.with("completions");
@@ -137,6 +138,7 @@ fn a_held_enter_reaches_the_completion_list_as_one_press() {
                 }
                 let field = TextField::new("Name", Bind::bound(&mut *text)).complete(Prefixes).complete_on_enter().id_salt("name");
                 let out = field.show(ui);
+                submits.set(submits.get() + usize::from(out.submitted));
                 seen.rect = out.response.rect;
                 seen.id = out.response.id;
             });
@@ -146,8 +148,33 @@ fn a_held_enter_reaches_the_completion_list_as_one_press() {
             frame(&mut rig, vec![]);
         }
         let repeat = if marked { key_repeat(Key::Enter, Modifiers::NONE) } else { key_press(Key::Enter, Modifiers::NONE) };
-        frame(&mut rig, vec![key_press(Key::Enter, Modifiers::NONE), repeat]);
+        frame(&mut rig, vec![key_press(Key::Enter, Modifiers::NONE), repeat, key_press(Key::Space, Modifiers::NONE)]);
         assert_eq!(presses.get(), 1, "the list reads one press and no repeat, repeats marked: {marked}");
+        for _ in 0..4 {
+            frame(&mut rig, vec![]);
+        }
+        assert_eq!(rig.text, "alpha", "Enter picks the lead completion");
+
+        frame(&mut rig, vec![key_repeat(Key::Enter, Modifiers::SHIFT)]);
+        assert_eq!(submits.get(), 0, "adding Shift to the held completion key does not submit the field");
+        frame(&mut rig, vec![key_repeat(Key::Enter, Modifiers::ALT)]);
+        assert_eq!(submits.get(), 0, "adding Alt to the held completion key does not submit the field");
+
+        frame(
+            &mut rig,
+            vec![
+                key_repeat(Key::Enter, Modifiers::NONE),
+                key_release(Key::Enter, Modifiers::NONE),
+                key_repeat(Key::Space, Modifiers::NONE),
+                Event::Text(" ".into()),
+                key_release(Key::Space, Modifiers::NONE),
+            ],
+        );
+        assert_eq!(submits.get(), 0, "the held completion key does not submit the field before key-up");
+        assert_eq!(rig.text, "alpha ", "Space still types after the popup closes");
+
+        frame(&mut rig, vec![key_press(Key::Enter, Modifiers::SHIFT)]);
+        assert_eq!(submits.get(), 1, "a fresh Shift+Enter submits the field");
     }
 }
 

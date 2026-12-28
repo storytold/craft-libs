@@ -1265,6 +1265,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     crate::runtime::egui::access::hide_behind_modal(&ctx, &written);
     crate::runtime::sampler::end_pass(&ctx);
     focus::end(&ctx);
+    keys::claim_dropdown_keys(&ctx);
     let sweeps: Vec<fn(&Context)> = pass_state::with::<FrameState, _>(&ctx, |state| state.sweeps.values().copied().collect());
     for sweep in sweeps {
         sweep(&ctx);
