@@ -1047,13 +1047,13 @@ fn the_font_style_and_category_pickers_fit_in_a_narrow_glyphs_panel() {
 
 #[trial]
 fn the_font_and_style_lists_fill_the_panels_width() {
-    let [font, style, start, end] = font_line(274.0, ControlSize::Md, true, true);
+    let [font, style, start, end] = font_line(274.0, ControlSize::Md, true, true, ("Plain", "Regular"));
     assert!(font.bottom() <= style.top(), "no room for both: {font:?} {style:?}");
     for list in [font, style] {
         assert!(near(list.left(), start.left()) && near(list.right(), end.right()), "{list:?} between {start:?} and {end:?}");
     }
 
-    let [font, style, start, end] = font_line(700.0, ControlSize::Md, true, true);
+    let [font, style, start, end] = font_line(700.0, ControlSize::Md, true, true, ("Plain", "Regular"));
     assert!(beside(font, style), "one line: {font:?} {style:?}");
     assert!(near(font.left(), start.left()) && near(style.right(), end.right()), "the whole width: {font:?} {style:?}");
     assert!(near(font.width(), style.width()), "equal shares: {font:?} {style:?}");
@@ -1071,32 +1071,41 @@ fn small_font_and_style_lists_share_a_narrower_line_than_standard_ones() {
     });
     fx.in_room(Room::Window).settle();
     let width = fit.get();
-    let [font, style, ..] = font_line(width, ControlSize::Sm, true, true);
+    let [font, style, ..] = font_line(width, ControlSize::Sm, true, true, ("Plain", "Regular"));
     assert!(beside(font, style), "small lists in {width}: {font:?} {style:?}");
-    let [font, style, ..] = font_line(width, ControlSize::Md, true, true);
+    let [font, style, ..] = font_line(width, ControlSize::Md, true, true, ("Plain", "Regular"));
     assert!(font.bottom() <= style.top(), "standard lists in {width}: {font:?} {style:?}");
 }
 
 #[trial]
 fn a_font_or_style_without_a_list_takes_only_the_width_of_its_name() {
     // Two names stay on a line where a standard list alone would not fit.
-    let [font, style, ..] = font_line(150.0, ControlSize::Md, false, false);
+    let [font, style, ..] = font_line(150.0, ControlSize::Md, false, false, ("Plain", "Regular"));
     assert!(beside(font, style), "two names: {font:?} {style:?}");
-    let [font, style, start, end] = font_line(400.0, ControlSize::Md, true, false);
+    let [font, style, start, end] = font_line(400.0, ControlSize::Md, true, false, ("Plain", "Regular"));
     assert!(beside(font, style) && near(font.left(), start.left()) && near(style.right(), end.right()), "{font:?} {style:?}");
     assert!(font.width() > 2.0 * style.width(), "the font list takes the rest: {font:?} {style:?}");
-    let [font, style, start, end] = font_line(400.0, ControlSize::Md, false, true);
+    let [font, style, start, end] = font_line(400.0, ControlSize::Md, false, true, ("Plain", "Regular"));
     assert!(beside(font, style) && near(font.left(), start.left()) && near(style.right(), end.right()), "{font:?} {style:?}");
     assert!(style.width() > 2.0 * font.width(), "the style list takes the rest: {font:?} {style:?}");
+
+    let [font, style, start, end] = font_line(250.0, ControlSize::Md, true, false, ("Plain", "Extra Bold Extended Italic"));
+    assert!(font.bottom() <= style.top(), "the style name goes below the font list: {font:?} {style:?}");
+    assert!(near(font.left(), start.left()) && near(font.right(), end.right()), "the font list fills its row: {font:?}");
+
+    let [font, style, start, end] = font_line(250.0, ControlSize::Md, false, true, ("A particularly long font family name", "Regular"));
+    assert!(font.bottom() <= style.top(), "the style list goes below the font name: {font:?} {style:?}");
+    assert!(near(style.left(), start.left()) && near(style.right(), end.right()), "the style list fills its row: {style:?}");
 }
 
 /// Where a panel in a room of `width` with controls of `size` shows the font, the style, the category's caption and the
 /// category list. The caption starts at the panel's start edge and the list ends at its end edge. The font and the style
 /// are lists where `families` and `styles` are set, else names.
-fn font_line(width: f32, size: ControlSize, families: bool, styles: bool) -> [egui::Rect; 4] {
-    let family_list = ["Plain".to_owned(), "Other".to_owned()];
-    let style_list = ["Regular".to_owned(), "Bold".to_owned()];
-    let (mut family, mut style, mut settings) = ("Plain".to_owned(), "Regular".to_owned(), GlyphsPanelSettings::default());
+fn font_line(width: f32, size: ControlSize, families: bool, styles: bool, names: (&str, &str)) -> [egui::Rect; 4] {
+    let (family_name, style_name) = names;
+    let family_list = [family_name.to_owned(), "Other".to_owned()];
+    let style_list = [style_name.to_owned(), "Bold".to_owned()];
+    let (mut family, mut style, mut settings) = (family_name.to_owned(), style_name.to_owned(), GlyphsPanelSettings::default());
     let mut fx = Fixture::new(move |ui| {
         with_env(
             ui,
@@ -1110,7 +1119,7 @@ fn font_line(width: f32, size: ControlSize, families: bool, styles: bool) -> [eg
         );
     });
     fx.room(egui::vec2(width, 520.0)).settle();
-    let (font, style) = (if families { "Font" } else { "Plain" }, if styles { "Style" } else { "Regular" });
+    let (font, style) = (if families { "Font" } else { family_name }, if styles { "Style" } else { style_name });
     [font, style, "Show:", "Category"].map(|label| fx.by_label(label).unwrap_or_else(|| panic!("missing {label}")).rect)
 }
 

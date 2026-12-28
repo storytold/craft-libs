@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use craft_behavior::{ColumnWidth, EditEvent, IconId, Selection};
 use craft_host::Section;
-use craft_theme::ControlSize;
+use craft_theme::{ControlSize, TypeRole};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
     ActivateOn, Bind, BodyCx, CollectionEvent, CommandSet, Entry, LeastHeight, NoValue, Notch, Outcome, Pad, Pattern, Props, Remember as _, Scroll,
@@ -29,7 +29,7 @@ use craft_ui::primitives::ContentPainterCx;
 use craft_ui::primitives::textures::{Priority, Revision, ThumbPaint, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails};
 use craft_ui::runtime::commands::{CommandState, Commands as _};
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::style::{DataColor, SurfaceKind};
+use craft_ui::style::{DataColor, StyleCx, SurfaceKind};
 use craft_ui::tile_grid::{CaptionPlace, GridZoom, ThumbnailSlider, Tile, TileGrid, TilePartEvent, TileZoom, ZoomStep};
 use egui::{ColorImage, Context, Rect, Response, Ui};
 use serde::{Deserialize, Serialize};
@@ -453,10 +453,6 @@ const GLYPH_INSET_RATIO: f32 = 0.1;
 pub const GLYPH_SCALE: TileZoom = TileZoom::bounded(0.5, 1.25, 0.125, 1.0);
 /// The font list and the style list, which share a line where both have room and else stand one under the other.
 const FONT_COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
-/// A font list and the style's name, where only the family has a list.
-const LIST_AND_NAME: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::Content];
-/// The family's name and a style list, where only the style has a list.
-const NAME_AND_LIST: [ColumnWidth; 2] = [ColumnWidth::Content, ColumnWidth::fill(1.0)];
 /// The most columns the alternates popup lays its cells in.
 const ALTERNATE_COLUMNS: usize = 8;
 /// The icon of the cell's corner action.
@@ -1091,15 +1087,17 @@ impl<'a> GlyphsPanel<'a> {
             let mut from_recent = used_in_row;
 
             let fields = env.tokens.size.length.field;
-            let compact = ui.available_width() < fields.md;
-            // The lists share a line only where each has a field's width, so that a font's name stays readable.
+            let width = ui.available_width();
+            let compact = width < fields.md;
             let field = if env.size == ControlSize::Sm { fields.sm } else { fields.md };
-            let share = ui.available_width() >= 2.0 * field + env.tokens.space.gap.row;
-            let font_columns: &[ColumnWidth] = match (families.is_empty(), styles.is_empty()) {
-                (true, false) => &NAME_AND_LIST,
-                (false, true) => &LIST_AND_NAME,
-                _ if share => &FONT_COLUMNS,
-                _ => &FONT_COLUMNS[..1],
+            let gap = env.tokens.space.gap.row;
+            let name_fits = |name: &str| width >= StyleCx::of_env(ui.ctx(), &env).text_width(TypeRole::Body, name) + field + gap;
+            let list = ColumnWidth::fill_at_least(1.0, field);
+            let font_grid = match (families.is_empty(), styles.is_empty()) {
+                (true, false) if name_fits(&held_family) => Grid::of_columns(vec![ColumnWidth::Content, list]),
+                (false, true) if name_fits(&held_style) => Grid::of_columns(vec![list, ColumnWidth::Content]),
+                (false, false) if width >= 2.0 * field + gap => Grid::new(&FONT_COLUMNS),
+                _ => Grid::new(&FONT_COLUMNS[..1]),
             };
             let picker_ids = ui.scope_id().with("glyph-pickers");
             let mut font_controls = |ui: &mut Ui| {
@@ -1150,7 +1148,7 @@ impl<'a> GlyphsPanel<'a> {
                 // Two names with no list to pick from follow each other.
                 Row::new().id(picker_ids.with("font-controls")).fill_width().wrap(true).show(ui, |ui, _| font_controls(ui));
             } else {
-                Grid::new(font_columns).id(picker_ids.with("font-controls")).fill_width().show(ui, |ui, _| font_controls(ui));
+                font_grid.id(picker_ids.with("font-controls")).fill_width().show(ui, |ui, _| font_controls(ui));
             }
             if face_family != held_family {
                 write_bind(&mut family, cx, face_family.clone(), "Glyphs font");
