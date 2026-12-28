@@ -9,9 +9,9 @@ use windows_sys::Win32::System::IO::CancelIoEx;
 /// Cancels the reads and writes that wait on `socket`, on any thread and through any handle to it. Returns whether
 /// there was one to cancel.
 ///
-/// Shut the socket down first. A blocking read or write whose wait is canceled tries again: it then fails on a socket
-/// that is shut down, and waits again on an open one, up to its time limit. `shutdown` alone does not end a wait that
-/// has begun.
+/// Shut the socket down first. A blocking read or write whose wait is canceled fails with `WSAEINTR` on some versions
+/// of Windows. On others it tries again: it then fails on a socket that is shut down, and waits again on an open one,
+/// up to its time limit. `shutdown` alone does not end a wait that has begun.
 pub fn cancel_io(socket: &impl AsSocket) -> bool {
     let socket = socket.as_socket();
     // SAFETY: `socket` borrows an open socket, so the handle is valid during the call. A null `OVERLAPPED` names every
@@ -22,7 +22,7 @@ pub fn cancel_io(socket: &impl AsSocket) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
+    use std::io::{ErrorKind, Read};
     use std::net::{Shutdown, TcpListener, TcpStream};
     use std::time::Duration;
 
@@ -43,6 +43,10 @@ mod tests {
         }
         other.shutdown(Shutdown::Both).unwrap();
         cancel_io(&other);
-        assert_eq!(read.join().unwrap().unwrap(), 0);
+        // It ends with no bytes or with an error, by the version of Windows, but not at its time limit.
+        match read.join().unwrap() {
+            Ok(read) => assert_eq!(read, 0),
+            Err(error) => assert!(!matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock), "{error:?}"),
+        }
     }
 }
