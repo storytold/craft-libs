@@ -1345,9 +1345,9 @@ impl Styles {
     }
 
     /// The document's default East Asian and complex-script properties, and whether its text is
-    /// checked: the default style's, with the Standard style's languages and check over them, as [`document_lang`](Self::document_lang) does for
-    /// the Western one (#1836: LibreOffice keeps its untouched default on the default style and
-    /// the user's choice on Standard).
+    /// checked: the default style's, with the Standard style's over them, as
+    /// [`document_lang`](Self::document_lang) does for the Western language (#1836: LibreOffice
+    /// keeps its untouched default on the default style and the user's choice on Standard).
     pub(super) fn document_scripts(&self) -> craft_wordmodel::props::CharProps {
         let mut scripts = self.default_scripts.clone();
         if let Some(s) = self.map.get("Standard").filter(|s| !s.auto) {
@@ -1797,10 +1797,14 @@ impl Styles {
         // A parentless style must not take Standard's background when rebased on Normal.
         let shading =
             s.para_shading.or_else(|| (s.parent.is_none() && self.default_shading != self.doc_shading()).then_some(self.default_shading.flatten()));
-        // And its East Asian and complex-script languages, which the document's defaults take
-        // from Standard too (#1836).
+        // And its East Asian and complex-script languages, and whether it is checked, which the
+        // document's defaults take from Standard too (#1836).
         if s.parent.is_none() {
             let doc = self.document_scripts();
+            let checked = self.default_scripts.no_proof.unwrap_or(false);
+            if doc.no_proof.unwrap_or(false) != checked && fmt.extra.as_ref().is_none_or(|x| x.no_proof.is_none()) {
+                fmt.extra.get_or_insert_with(Default::default).no_proof = Some(checked);
+            }
             // The default style's language where the document's differs from it.
             let differs = |default: &Option<String>, doc: &Option<String>| default.clone().filter(|l| doc.as_ref() != Some(l));
             if let Some(l) = differs(&self.default_scripts.lang_ea, &doc.lang_ea)

@@ -1042,10 +1042,10 @@ fn the_default_style_is_unchecked_as_normal_is() {
 #[test]
 fn standard_says_whether_the_document_is_checked() {
     let styles = format!(
-        r#"<office:document-styles {NS_T}><office:styles><style:default-style style:family="paragraph"/><style:style style:name="Standard" style:family="paragraph"><style:text-properties fo:language="zxx" fo:country="none"/></style:style></office:styles></office:document-styles>"#
+        r#"<office:document-styles {NS_T}><office:styles><style:default-style style:family="paragraph"/><style:style style:name="Standard" style:family="paragraph"><style:text-properties fo:language="zxx" fo:country="none"/></style:style><style:style style:name="Own" style:family="paragraph"/></office:styles></office:document-styles>"#
     );
     let content = format!(
-        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="T1" style:family="text"><style:text-properties fo:language="und" fo:country="CH" style:language-asian="und"/></style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="Standard">plain <text:span text:style-name="T1">tagged</text:span></text:p></office:text></office:body></office:document-content>"#
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="T1" style:family="text"><style:text-properties fo:language="und" fo:country="CH" style:language-asian="und"/></style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="Standard">plain <text:span text:style-name="T1">tagged</text:span></text:p><text:p text:style-name="Own">own</text:p></office:text></office:body></office:document-content>"#
     );
     let d = import(&crate::text::tests::package(&content, Some(&styles))).unwrap();
     assert_eq!(d.styles.default_chr.no_proof, Some(true));
@@ -1053,4 +1053,7 @@ fn standard_says_whether_the_document_is_checked() {
     assert!(d.styles.resolve_char(p.props.style.as_deref(), p.props_of_char(0)).no_proof);
     let tagged = p.props_of_char(8);
     assert_eq!((tagged.lang.as_deref(), tagged.lang_ea.as_deref()), (Some("und-CH"), Some("und")));
+    // A style without a parent follows the default style, not Standard.
+    let own = d.body[1].as_para().unwrap();
+    assert!(own.props.style.is_some() && !d.styles.resolve_char(own.props.style.as_deref(), own.props_of_char(0)).no_proof);
 }
