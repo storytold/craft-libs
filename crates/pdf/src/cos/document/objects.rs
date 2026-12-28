@@ -435,13 +435,13 @@ impl Document {
     /// input parameter array.
     fn minimal_view<'s>(&self, s: &'s Stream, filter: Option<Object>, with_size: bool) -> Cow<'s, Stream> {
         let filter_changed = filter.is_some();
-        let filter_entry = filter.or_else(|| s.dict.get(b"Filter").cloned());
-        let made_parms = s.dict.get(b"DecodeParms").and_then(|p| self.direct_parms_for(filter_entry.as_ref(), p, filter_changed));
+        let filter_entry = filter.as_ref().or_else(|| s.dict.get(b"Filter"));
+        let made_parms = s.dict.get(b"DecodeParms").and_then(|p| self.direct_parms_for(filter_entry, p, filter_changed));
         if !filter_changed && made_parms.is_none() {
             return Cow::Borrowed(s);
         }
         let mut dict = Dict::new();
-        if let Some(f) = filter_entry {
+        if let Some(f) = filter.or_else(|| s.dict.get(b"Filter").cloned()) {
             dict.set(b"Filter".to_vec(), f);
         }
         if let Some(p) = made_parms {
