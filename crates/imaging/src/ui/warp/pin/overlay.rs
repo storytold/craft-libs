@@ -312,8 +312,12 @@ impl PinWarp<'_> {
     /// Follows or ends the drag of a press.
     fn track(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, phase: PressPhase) {
         match phase {
-            PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
+            PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => {
                 let Some(mut drag) = cx.press_slot::<Drag>().clone() else { return };
+                // A timeout can start a drag while the pointer is still over the press point.
+                if !drag.began && pos == start.origin && matches!(drag.kind, Kind::Move { deselect_on_click: Some(_), .. }) {
+                    return;
+                }
                 if !drag.began {
                     cx.begin();
                     drag.began = true;
@@ -323,9 +327,8 @@ impl PinWarp<'_> {
                 *cx.press_slot::<Drag>() = Some(drag);
             }
             PressPhase::Release { pos, .. } => {
-                if let Some(Drag { began: false, kind: Kind::Move { pins, deselect_on_click: Some(pin) }, .. }) = cx.press_slot::<Drag>() {
-                    pins.retain(|i| *i != *pin);
-                    self.report.select = Some(pins.clone());
+                if let Some(Drag { began: false, kind: Kind::Move { deselect_on_click: Some(pin), .. }, .. }) = cx.press_slot::<Drag>() {
+                    self.report.select = Some(self.selection().iter().copied().filter(|i| *i != *pin).collect());
                 }
                 Self::finish_drag(cx, Some(space.view.to_doc(pos)));
             }
