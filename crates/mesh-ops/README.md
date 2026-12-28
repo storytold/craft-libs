@@ -10,7 +10,17 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   the resulting positions.
   Subdivision preserves equal subnormal position, UV, and color components at edge midpoints.
   Midpoint normals and tangent directions are normalized before conversion to `f32`.
-- **Normals and tangents.** Smooth normals are area weighted. `flat_normals` and
+  `Mesh::extra_uvs` holds the UV layouts after the first one, one UV per vertex in each. Every
+  operation that adds, copies or drops vertices carries them along, and
+  `Mesh::remapped_extra_uvs` does the same for vertices a caller copies.
+  `validate` rejects UVs beyond `MAX_UV` (1e6) in any layout.
+  `uv_density` gives the mesh units per UV unit of a material, `bounds_of_material` its bounds,
+  and `missing_seam_edges` the hard edges that its UV layout does not split.
+  `same_paint_geometry` compares two meshes without their additional layouts.
+- **Normals and tangents.** `Mesh::compute_normals` gives each vertex the area-weighted normal of
+  its own triangles. `Mesh::smooth_normals` and `compute_smooth_normals` give it the normal of the
+  whole surface at its position, so UV and material seams do not show; a card with a back face
+  keeps one normal per side. `flat_normals` and
   `Mesh::try_flat_normals` give every triangle corner its own vertex with the triangle's unit
   normal, taken from the edge cross product in `f64`; glTF 2.0 asks clients to calculate flat
   normals when a mesh has none. A triangle without area gets +Z, which is this crate's own rule.
@@ -39,8 +49,12 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   empty or one per vertex; any other mesh gets the `compute_tangents` result. Corners whose copy
   would need an index above `u32::MAX` keep the first frame. Tangents
   are always finite; a non-finite normal counts as +Y.
+  Two consecutive triangles whose `Mesh::diagonals` mark their shared edge may go to MikkTSpace as
+  one face with four corners, so a warped quad gets the frames of the original quad. See
+  `Mesh::compute_tangents` for the attribute, geometry, UV gradient and work limits for joining.
 - **UV unwrapping.** `unwrap::auto_unwrap` makes a non-overlapping layout per material, splitting
-  vertices where charts meet. It checks the mesh against its size limits and its attribute data
+  vertices where charts meet. The new layout replaces `uvs`, and the additional layouts keep their
+  UVs. It checks the mesh against its size limits and its attribute data
   first and returns an error without changing the mesh when a check fails. Charts are projected
   and packed in `f64`. Overlapping projected interiors get separate charts. Stacked faces
   whose projected interiors overlap are moved apart into separate charts, and when a chart's overlap search runs out of its work
@@ -55,6 +69,9 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   tangent frame. `UvGBuffer::new` returns an error for a side of 0 or above `MAX_SIDE` (16,384),
   for more than `MAX_TEXELS` texels (8,192 × 8,192), when the triangles touch more than
   `MAX_BAND_ENTRIES` bands of 32 rows in all, and when the memory cannot be reserved.
+  `overlaps` counts the texels under overlapping triangles, each once. `shared_surfaces` is true
+  when a texel belongs to more than one surface, which includes parts that only touch without an
+  indexed edge or corner in common.
 - **Primitives.** Sphere, rounded box, cube, cylinder, torus and plane with UVs and tangents, and
   the built-in scenes in `primitives::BUILTINS`. `primitives::cube` and `primitives::rounded_box`
   return `Result<Mesh>`. They reject non-finite or nonpositive dimensions and dimensions whose
@@ -134,7 +151,10 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   the cutoff, and its distance and barycentrics are still the exact values rounded once to `f32`. That search checks at most `MAX_NEAREST_CONTENDERS` triangles with distinct
   corners exactly against the cutoff, plus one exact evaluation of the triangle it returns when that triangle was not among them, and then stops, so it can find nothing even when a triangle it did not check
   is closer than the cutoff.
-- **Camera.** `OrbitCamera` and `Ray` give an orbit view and picking rays. `frame` fits a square
+- **Camera.** `OrbitCamera` and `Ray` give an orbit view and picking rays. Constrained rotation
+  (the default) keeps the horizon level and stops at ±89° of pitch. `set_free(true)` switches to
+  free rotation, where `orbit` turns the camera about its own axes, and `set_angles` levels it
+  again. `project_with_view_projection` projects many points with one matrix. `frame` fits a square
   viewport and returns nothing: whenever framing fails, it leaves the camera unchanged without
   reporting it. `frame_with_aspect` fits a width-to-height aspect greater than 0.0001 and returns
   an error when the aspect or framed view is invalid; call it with aspect `1.0` to detect the
@@ -150,6 +170,7 @@ whose docs name it, and `Invalid` for every other failure. It is `#[non_exhausti
 | Part | Source |
 |---|---|
 | `mesh.rs`, `bvh.rs`, `primitives.rs`, `gbuffer.rs`, `unwrap.rs`, `camera.rs` and their tests | TextureCraft `crates/geom` at [386630e](https://github.com/storytold/texturecraft/commit/386630ee85cb22679295b24013575d1aecb39ad2) |
+| Additional UV layouts, `smooth_normals`, quad tangents, `missing_seam_edges`, `uv_density`, `bounds_of_material`, `same_paint_geometry`, free camera rotation, `shared_surfaces` and their tests | TextureCraft `crates/geom` at [b7ce09a](https://github.com/storytold/texturecraft/commit/b7ce09a047) |
 | `Mesh::subdivided` and `subdivision_shares_edge_midpoints` | MaterialCraft `crates/geom/src/mesh.rs` at [3133062](https://github.com/storytold/materialcraft/commit/3133062968b8a1566eda12a357cb06062db16687) |
 | `triangulate.rs`, `outline.rs`, `try_shape` and their moved tests | EffectCraft `crates/model/src/triangulate.rs`, `extrude.rs`, `prim.rs` and `tests.rs` at [fae7ad7](https://github.com/storytold/effectcraft/commit/fae7ad76412f29b104a4f070373020f70bd9b479) |
 

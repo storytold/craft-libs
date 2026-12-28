@@ -10,6 +10,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Traced::scaled` gives the shapes traced on a small copy of a picture at the full picture's size, with sharp edges. An
   app that traces at a fixed resolution draws the same shapes at every resolution.
 
+### craft-ui-contract, craft-window: focus and window order of windows that run their own passes
+
+- On Windows a palette that is shown again no longer gives the focus back to the window that had it when another window
+  has taken the focus since the palette's last pass. The new `WindowSystem::window_focused` asks the system, and
+  `FakeSystem::set_window_focused` sets the answer in a test. Other platforms do not tell.
+- A deferred window that takes the focus and in the same pass sends itself to the bottom and back, or raises another
+  window, is listed behind that window. The main window's next pass listed it in front.
+- A size limit counts at the scale it was sent at, as the backend keeps it in pixels. After a change of the interface
+  zoom, a window that the app sized past the limit no longer counts as resized by the user. Nor does one that comes to a
+  size or a corner the app sent right after the change.
+- A deferred window under a modal that loses and regains the focus between two of its passes hands it to the modal's
+  window again. A window system of an app's own needs no change.
+
 ### craft-design-lint: `test/wheel-focus` knows which fixture a test reads, and `test/system-unwrap` is new
 
 - `test/wheel-focus` no longer takes a read of another fixture for a check of the wheel when the read goes through a local
@@ -71,11 +84,33 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The record of the last self-update (4 KiB) and the menu entries on Linux and FreeBSD (1 MiB) are read the same way.
 - `sha256_file` returns an error for anything but a regular file.
 
+### craft-mesh-ops: additional UV layouts, welded normals, quad tangents and free camera rotation
+
+- `Mesh::extra_uvs` holds the UV layouts after the first one. `append`, `subdivided`, `try_flat_normals`,
+  `compute_tangents_split` and `unwrap::auto_unwrap` carry them along. `uv_set_count` counts the layouts, and
+  `remapped_extra_uvs` copies them for vertices a caller duplicates.
+- `Mesh`, `OrbitCamera` and `UvGBuffer` have new public fields. A `Mesh` or `OrbitCamera` written as a literal needs them
+  or `..Default::default()`; a `UvGBuffer` literal needs `shared_surfaces`.
+- `Mesh::smooth_normals` and `compute_smooth_normals` smooth over UV and material seams and keep the two sides of a card
+  apart.
+- `Mesh::compute_tangents` and `compute_tangents_split` give MikkTSpace a quad marked in `diagonals` as one face with four
+  corners. The tangents of a mesh with marked quads, the built-in ones included, change slightly.
+- `Mesh::missing_seam_edges`, `uv_density`, `bounds_of_material` and `same_paint_geometry` are new.
+- `Mesh::validate`, `from_parts`, `map_material_uvs` and `try_flat_normals` return an error for a UV beyond `MAX_UV` (1e6).
+  `unwrap::auto_unwrap` returns one for a UV beyond it in an additional layout, and replaces the first layout whatever it
+  holds. `from_parts` returns an error for a normal that is not finite, also when it replaces the array.
+- `OrbitCamera` ignores angles, turns and zoom amounts that are not finite, and `project` returns no coordinate that is
+  not finite.
+- `OrbitCamera` has free rotation: `set_free`, `set_angles`, `up` and the fields `free` and `orient`, which a stored camera
+  can lack. `OrbitCamera::project_with_view_projection` projects points with a matrix the caller keeps.
+- `UvGBuffer::shared_surfaces` tells whether a texel belongs to more than one surface. `UvGBuffer::new` takes less time per
+  texel inside a triangle and skips the texels of a row outside it.
+
 ### craft-mesh-ops: the check before MikkTSpace takes less exact arithmetic
 
 - `Mesh::compute_tangents` and `compute_tangents_split` check each triangle before MikkTSpace gets it. That check computes
-  the exact UV gradients only where rounding could change a direction. An ordinary triangle takes one exact sum there
-  instead of eight. The tangents are the same.
+  the exact UV gradients only where rounding could change a direction. An ordinary triangle takes no exact sum there. The
+  tangents are the same.
 
 ### craft-mesh-ops: best-effort extrusion, and shapes without tangents
 
