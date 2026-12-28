@@ -18,8 +18,8 @@ use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::Animate as _;
 use crate::runtime::text_budget::utf16_insert;
 use craft_behavior::{
-    CancelReason, Caret, Codec, EditCommand, EditEvent, EditRun, Ended, EscapeRule, Escaped, Gesture, Mixed, NotAValue, PartKey, PartRef, PressPhase,
-    Typed, TypingRun,
+    CancelReason, Caret, Codec, EditCommand, EditRun, Ended, EscapeRule, Escaped, Gesture, Mixed, NotAValue, PartKey, PartRef, PressPhase, Typed,
+    TypingRun,
 };
 use craft_keymap::Mods;
 use egui::{Rect, Ui};
@@ -1361,19 +1361,9 @@ pub(crate) fn refresh_target<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>, ste
     if !target_changed(cx.core, step) {
         return false;
     }
-    cx.core.block_wheel_run();
-    cx.cancel(CancelReason::HostChanged);
-    // Step 4 may already have canceled the gesture. Keep its reason, but never restore the old target's value.
-    for event in &mut cx.events {
-        if let EditEvent::Cancel { before, .. } = event {
-            *before = None;
-        }
-    }
+    cx.drop_edit(comp);
     clear_target_state(cx.core, decl.part.key);
     cx.core.memory.shown::<TextMemory>(state_id(cx.core.id)).text.edit_target = decl.part.options.edit_target;
-    let value = super::steps::value(comp, cx.core.memory, cx.core.id, cx.core.command.as_deref());
-    cx.shown = value.value;
-    cx.mixed = value.mixed;
     true
 }
 
