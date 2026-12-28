@@ -42,6 +42,18 @@ fn path_of(file: &File) -> io::Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_vec(rustix::fs::getpath(file)?.into_bytes())))
 }
 
+/// Whether `path` names the file or folder that `meta` describes. A link is not followed.
+fn is_at(path: &Path, meta: &Metadata) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|now| (now.dev(), now.ino()) == (meta.dev(), meta.ino()))
+}
+
+/// A path to the file or folder that `meta` describes and `path` names: its `/.vol/<volume>/<file>` path, which a rename
+/// does not lead to another file, or `path` on a volume without such paths (exFAT, FAT32, some network shares).
+fn by_id(path: &Path, meta: &Metadata) -> PathBuf {
+    let id = PathBuf::from(format!("/.vol/{}/{}", meta.dev(), meta.ino()));
+    if is_at(&id, meta) { id } else { path.to_path_buf() }
+}
+
 /// Create the file `path`, which must not exist yet, with mode `0600`, without an access control list, and open it for
 /// writing. The returned file never had a list. An empty file with the folder's list can be at `path` briefly before
 /// it is replaced.
@@ -60,11 +72,10 @@ pub fn open_new_file_without_list(path: &Path) -> io::Result<File> {
 pub fn replace_if_listed(dir: BorrowedFd<'_>, path: &Path, file: File) -> io::Result<File> {
     let ours = fstat(&file)?;
     let meta = file.metadata()?;
-    let file_id = (meta.dev(), meta.ino());
-    // The list is read by name, so the name must hold `file` before and after that.
+    // On a volume without paths by id the list is read by name, so the name must hold `file` before and after that.
     let listed = path_of(&file).and_then(|now| {
-        let holds_file = || std::fs::symlink_metadata(&now).is_ok_and(|meta| (meta.dev(), meta.ino()) == file_id);
-        Ok(!holds_file() || has_access_list(&now)? || !holds_file())
+        let now = by_id(&now, &meta);
+        Ok(!is_at(&now, &meta) || has_access_list(&now)? || !is_at(&now, &meta))
     });
     let still_empty = || {
         let now = statat(dir, path, AtFlags::SYMLINK_NOFOLLOW)?;
@@ -118,17 +129,13 @@ fn create_beside(dir: BorrowedFd<'_>, path: &Path, may_replace: impl Fn() -> io:
 /// Removes the list of `path`, which must be the file or folder that `meta` describes before and after the change.
 fn remove_from(path: &Path, meta: &Metadata) -> io::Result<()> {
     let still_there = || {
-        let now = std::fs::symlink_metadata(path)?;
-        if (now.dev(), now.ino()) == (meta.dev(), meta.ino()) {
-            Ok(())
-        } else {
-            Err(io::Error::other(format!("{} was replaced while its access was changed", path.display())))
-        }
+        if is_at(path, meta) { Ok(()) } else { Err(io::Error::other(format!("{} was replaced while its access was changed", path.display()))) }
     };
     still_there()?;
+    let file = by_id(path, meta);
     // A list that can't be read is removed too.
-    if has_access_list(path).unwrap_or(true) {
-        exacl::setfacl(&[path], &[], AclOption::SYMLINK_ACL)?;
+    if has_access_list(&file).unwrap_or(true) {
+        exacl::setfacl(&[&file], &[], AclOption::SYMLINK_ACL)?;
     }
     still_there()
 }
@@ -270,6 +277,23 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert_eq!(remove_access_list(&link).unwrap_err().kind(), io::ErrorKind::InvalidInput);
         assert!(shared(&target));
+    }
+
+    /// The path by id leads to the file itself, also while its name holds a file without a list.
+    #[test]
+    fn a_list_is_read_from_the_file_and_not_from_its_name() {
+        let root = shared_folder("access-list-by-id");
+        let (path, clean) = (root.path().join("file"), root.path().join("clean"));
+        std::fs::write(&path, b"work").unwrap();
+        open_new_file_without_list(&clean).unwrap();
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        let file = by_id(&path, &meta);
+        std::fs::rename(&path, root.path().join("moved")).unwrap();
+        std::fs::rename(&clean, &path).unwrap();
+        assert!(!shared(&path));
+        assert!(is_at(&file, &meta) && shared(&file));
+        assert!(remove_from(&path, &meta).is_err());
+        assert!(shared(&root.path().join("moved")));
     }
 
     #[test]
