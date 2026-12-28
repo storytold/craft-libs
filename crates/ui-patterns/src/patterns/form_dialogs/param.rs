@@ -810,6 +810,8 @@ pub(crate) struct RowOptions {
     help_link: Option<String>,
     /// The row's access key and the character of its label it sits on ([`Param::access_key`]).
     access_key: Option<(char, Option<usize>)>,
+    /// The row takes the focus as its dialog opens ([`Param::opening_focus`]).
+    opening_focus: bool,
 }
 
 /// How a section head draws: a fixed title, a disclosure over its rows, or a check box that switches its rows.
@@ -1951,6 +1953,24 @@ impl Param {
     pub fn access_key_at(mut self, letter: char, at: usize) -> Self {
         self.options.get_or_insert_default().access_key = Some((letter, Some(at)));
         self
+    }
+
+    /// The row takes the focus as its dialog opens, in place of the dialog's first text or number field: a dialog whose
+    /// most-used value is not its first (a Fade under two other sliders). The focus goes to the row's text or number
+    /// field with its whole text selected, so typing replaces it, or to the row's control where it has no field. The
+    /// dialog's own rule still decides whether it opens on a field at all: one that opens on nothing
+    /// (`DialogFocus::Unfocused`), or on a stop it names, does so with this too. A row that is hidden or disabled
+    /// as the dialog opens leaves the focus to the first field, and the rows nested under the row's options are not
+    /// part of it. Of several such rows, the first with a field takes the focus, else the first shown.
+    #[must_use]
+    pub fn opening_focus(mut self) -> Self {
+        self.options.get_or_insert_default().opening_focus = true;
+        self
+    }
+
+    /// Whether the row takes the focus as its dialog opens ([`Param::opening_focus`]).
+    pub(crate) fn takes_opening_focus(&self) -> bool {
+        self.options.as_deref().is_some_and(|options| options.opening_focus)
     }
 
     /// The row's access key and the character of its label it sits on ([`Param::access_key`]).
