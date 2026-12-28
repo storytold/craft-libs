@@ -419,6 +419,7 @@ impl<'a> PreferencesWindow<'a> {
             reset: false,
         });
         let mut dialog = Dialog::new(title.clone())
+            .id_source(crate::contract::IdSource::AutoFor(std::any::TypeId::of::<PreferencesWindow<'static>>()))
             .collection_body()
             .resizable(true)
             .overlay(|overlay| overlay.size(size).min_size(least))

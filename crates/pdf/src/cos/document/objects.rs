@@ -669,27 +669,27 @@ impl Document {
         // poisoned lock says nothing about the object. Clones share the cache, so a load that read
         // this document's edits (an edited object stream or `/Length`) is not kept.
         if overlay_reads() == edits_read && !matches!(loaded, Err(CosError::Poisoned)) {
-            // The editing cache is bounded like the scan reader's: re-parsing a file-backed view
-            // is cheap, and returned objects outlive eviction.
-            self.cache.lock().map_err(|_| CosError::Poisoned)?.insert(num, loaded.clone(), loaded_bytes(&loaded, &self.data), reads);
-            self.evict_editor_cache_if_over_budget(num)?;
+            let owned = loaded_bytes(&loaded, &self.data);
+            self.cache.lock().map_err(|_| CosError::Poisoned)?.insert(
+                num,
+                loaded.clone(),
+                owned,
+                reads,
+                Self::EDITOR_CACHE_OBJECTS,
+                Self::EDITOR_CACHE_BYTES,
+            );
         }
         loaded
     }
 
-    /// Bounds for the editing cache: roomier than the scan reader's (128 objects / 8 MB)
-    /// so interactive editing does not thrash, but still capped so touching a large
-    /// document cannot pin its whole object graph. Only owned (decrypted/copied) bytes
-    /// count; file-backed views re-parse for free.
+    /// The editing cache can hold the working set of a heavily annotated document. The count
+    /// also bounds cache bookkeeping and failed loads, which may hold few parsed bytes.
     ///
     /// Worst case per document: input bytes + `EDITOR_CACHE_BYTES` (32 MB) of owned object
     /// data + `EDITOR_OBJSTM_BYTES` (32 MB) + unsaved `overlay` edits. Each object is measured
     /// once, as it is cached ([`ObjectCache`](super::state::ObjectCache)), so both caps hold
     /// after every insertion.
-    /// Clones share these caches, so one clone's eviction drops another's hot set;
-    /// that only costs re-parsing, never correctness. Eviction keeps just the newcomer:
-    /// file-backed views re-parse cheaply and editor working sets stay far below 1024.
-    pub(super) const EDITOR_CACHE_OBJECTS: usize = 1024;
+    pub(super) const EDITOR_CACHE_OBJECTS: usize = 8192;
 
     pub(super) const EDITOR_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
@@ -697,16 +697,6 @@ impl Document {
     const EDITOR_OBJSTM_OBJECTS: usize = 256;
 
     const EDITOR_OBJSTM_BYTES: usize = 32 * 1024 * 1024;
-
-    fn evict_editor_cache_if_over_budget(&self, fresh_num: u32) -> Result<(), CosError> {
-        let mut cache = self.cache.lock().map_err(|_| CosError::Poisoned)?;
-        if cache.len() <= Self::EDITOR_CACHE_OBJECTS && cache.owned() <= Self::EDITOR_CACHE_BYTES {
-            return Ok(());
-        }
-        // Eviction keeps just the newcomer: file-backed views re-parse cheaply.
-        cache.retain(|n| *n == fresh_num);
-        Ok(())
-    }
 
     fn evict_editor_streams_if_over_budget(&self, current: u32) -> Result<(), CosError> {
         // The caller inserts `current` first, so retaining it keeps a live entry.

@@ -46,7 +46,7 @@ pub enum ToneClass {
     Gray,
 }
 
-/// Inspect PSD, PNG, JPEG, TIFF, GIF and BMP source headers without expanding pixel data.
+/// Inspect PSD, PNG, JPEG, TIFF, GIF, BMP and WebP source headers without expanding pixel data.
 pub fn inspect_raster(bytes: &[u8]) -> Result<Option<RasterInspection>, CodecError> {
     if bytes.starts_with(b"8BPS") {
         if bytes.len() < 26 || !matches!(u16::from_be_bytes([bytes[4], bytes[5]]), 1 | 2) {
@@ -139,6 +139,14 @@ pub fn inspect_raster(bytes: &[u8]) -> Result<Option<RasterInspection>, CodecErr
                 _ => RasterColorType::Other,
             };
             RasterInspection { width: w, height: h, channels, bits_per_sample: depth, color_type: color, palette: None, transparent_index: None }
+        }
+        #[cfg(feature = "webp")]
+        Format::WebP => {
+            // A complete header may be unavailable for a damaged animation even when
+            // a caller can still use its first decoded frame.
+            let Ok((width, height, layout)) = crate::codecs::webp::probe_layout(bytes, &Limits::default()) else { return Ok(None) };
+            let (channels, color_type) = if layout.has_alpha() { (4, RasterColorType::Rgba) } else { (3, RasterColorType::Rgb) };
+            RasterInspection { width, height, channels, bits_per_sample: 8, color_type, palette: None, transparent_index: None }
         }
         Format::Bmp | Format::Gif => {
             use image::ImageDecoder;

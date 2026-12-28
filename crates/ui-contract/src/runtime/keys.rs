@@ -45,6 +45,8 @@ pub use craft_behavior::{AccessRequest, Intent, MoveMods, NavMove, PartRef};
 pub use input::held_in;
 #[doc(hidden)]
 pub use input::keyed;
+#[doc(hidden)]
+pub use input::press_in;
 pub use input::textless_paste;
 pub use input::{HeldKeys, held, held_keys};
 pub(crate) use input::{
@@ -550,6 +552,8 @@ pub(crate) struct Stage {
     /// The keys down now, as the input hook read them before it withheld any press, each with the press that put it
     /// down: a held chord is matched against that press (`HeldKeys::holds`).
     down: Vec<(Key, KeyInput)>,
+    /// How many times each key went down ([`press_in`]): a key let go and pressed again is another press.
+    presses: HashMap<Key, u64>,
     /// The keys down now whose first press, not a repeat, the input hook read, each as its physical key (or typed key
     /// without one) and its typed key: only their releases are routed.
     pressed: Vec<(Key, Option<Key>)>,

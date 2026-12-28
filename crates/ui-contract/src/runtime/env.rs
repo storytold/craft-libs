@@ -752,6 +752,7 @@ impl Scoped {
         self.inherited_mut().values.set(EnterConfirms(false));
         self.inherited_mut().values.set(windows::OnMoveBand(false));
         self.inherited_mut().values.set(crate::style::PanelRules::Theme);
+        self.inherited_mut().values.set(crate::style::BarRules(None));
     }
 
     /// Keep the outermost fitting row in this strip view as the reveal target, in the view's layer.
@@ -1305,8 +1306,9 @@ impl Env {
     }
 
     /// This env for a body that starts a layout room of its own (a layer, a pane): the flow grid and the content
-    /// column of the room around it do not reach in. When opened inside a bar, it leaves the bar (`InBar(false)`) and
-    /// recomputes the env key so styles do not reuse the bar's cache entries.
+    /// column of the room around it do not reach in. When opened inside a bar or a tool rail, it leaves the bar
+    /// (`InBar(false)`) and the look of its rules (`BarRules(None)`) and recomputes the env key so styles do not reuse
+    /// the bar's cache entries.
     pub(crate) fn new_room(&self) -> Env {
         let reset = |scoped: &mut Scoped| {
             scoped.start_room();
@@ -1314,11 +1316,12 @@ impl Env {
             scoped.lazy = None;
             scoped.measure = None;
         };
-        if self.get::<InBar>().0 {
+        if self.get::<InBar>().0 || self.get::<crate::style::BarRules>().0.is_some() {
             self.derive(|scoped| {
                 reset(scoped);
                 // A pane opened from a bar is not the bar's line.
                 scoped.inherited_mut().values.set(InBar(false));
+                scoped.inherited_mut().values.set(crate::style::BarRules(None));
             })
         } else {
             self.derive_local(reset)

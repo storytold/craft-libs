@@ -1,12 +1,13 @@
 //! Illustrator's Pathfinder panel and Shape Builder regions, over an ordered stack of shapes
 //! (index 0 = back-most, last = front-most).
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use craft_geom::{FillRule, PathData};
 use kurbo::{BezPath, CubicBez, Line, ParamCurve, ParamCurveNearest, PathSeg, Point, Shape as _};
-use linesweeper::topology::{ContourIdx, Contours};
+use linesweeper::topology::{ContourIdx, Contours, HalfOutputSegVec};
 
 use crate::boolean::{
     Arrangement, DEFAULT_PRECISION, Multi, Seg, Tidy, all_contours_to_path, contours_to_path, eps_for, fill_bezpath, normalize_bez, segs_to_subpath,
@@ -215,17 +216,12 @@ pub fn pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Ve
         // topmost(m) == Some(i)
         PathfinderOp::Trim => {
             let mut subpaths = vec![Vec::new(); n];
-            each_classified_face(
-                &arr,
-                n,
-                |w| arr.covered(w).next_back(),
-                |i, c, group| {
-                    if let Some(sp) = subpaths.get_mut(i) {
-                        let p = contours_to_path(c, group.iter().copied(), &arr.tidy);
-                        sp.extend(p.subpaths);
-                    }
-                },
-            );
+            each_classified_face(&arr, n, &arr.top.map_sides(|w| arr.covered(w).next_back()), |i, c, group| {
+                if let Some(sp) = subpaths.get_mut(i) {
+                    let p = contours_to_path(c, group.iter().copied(), &arr.tidy);
+                    sp.extend(p.subpaths);
+                }
+            });
             subpaths.into_iter().zip(shapes).filter(|(sp, _)| !sp.is_empty()).flat_map(|(sp, s)| one(PathData::new(sp), s.key)).collect()
         }
         PathfinderOp::Merge => {
@@ -247,7 +243,7 @@ pub fn pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Ve
             each_classified_group(
                 &arr,
                 keys.len(),
-                |w| arr.covered(w).next_back().and_then(|t| class.get(t).copied()),
+                &arr.top.map_sides(|w| arr.covered(w).next_back().and_then(|t| class.get(t).copied())),
                 |c, owner| contour_trees(c, owner, false),
                 |i, c, group| {
                     if let Some(f) = faces.get_mut(i) {
@@ -265,10 +261,10 @@ pub fn pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Ve
             each_classified_face(
                 &arr,
                 n - 1,
-                |w| {
+                &arr.top.map_sides(|w| {
                     let mut c = arr.covered(w).rev();
                     if c.next() == Some(n - 1) { c.next() } else { None }
-                },
+                }),
                 |i, c, group| {
                     if let Some(sp) = subpaths.get_mut(i) {
                         let p = contours_to_path(c, group.iter().copied(), &arr.tidy);
@@ -298,11 +294,10 @@ fn regions_of(arr: &Arrangement) -> Vec<Region> {
 /// [`regions_of`] while there are at most `limit` faces: `None` as soon as one more is found,
 /// without building the faces after it.
 fn regions_of_within(arr: &Arrangement, limit: usize) -> Option<Vec<Region>> {
-    let masks = arr.distinct_masks();
-    let refs: Vec<&[usize]> = masks.iter().map(Vec::as_slice).collect();
+    let (masks, sides) = coverages(arr);
     let mut faces: Vec<Vec<PathData>> = vec![Vec::new(); masks.len()];
     let mut found = 0usize;
-    let walk = each_face_until(arr, &refs, |m, c, group| {
+    let walk = each_classified_group_until(arr, masks.len(), &sides, face_groups, |m, c, group| {
         #[cfg(test)]
         FACE_PATHS.with(|n| n.set(n.get() + 1));
         let path = contours_to_path(c, group.iter().copied(), &arr.tidy);
@@ -332,21 +327,50 @@ fn regions_of_within(arr: &Arrangement, limit: usize) -> Option<Vec<Region>> {
     Some(out)
 }
 
-/// Calls `f` with each face of `arr` classified by `classify: impl Fn(&Multi) -> Option<usize>`
-/// into `0..num_classes`: the index of its class, the contour pass it is in, and its contours,
-/// an outer contour and the holes of its class directly inside it ([`face_groups`]).
+/// The class of the face on the clockwise side of each half-edge of an arrangement
+/// ([`Topology::map_sides`](linesweeper::Topology::map_sides)), `None` for a face in no class. It
+/// is found once for all the contour passes: a class costs the number of inputs over the face, and
+/// each pass asks for it several times per edge.
+type Sides = HalfOutputSegVec<Option<usize>>;
+
+/// All distinct non-empty coverages that occur next to some edge of `arr`, each as the inputs it
+/// covers (ascending, as [`Arrangement::covered`] gives them), in the order of their masks sorted,
+/// and the index of the one on each side of every edge.
+fn coverages(arr: &Arrangement) -> (Vec<Vec<usize>>, Sides) {
+    let mut ids = CoverIds::new(vec![]);
+    let mut sides = arr.top.map_sides(|w| ids.add(arr, w));
+    // Masks sort by the first input only one of them covers: the one without it comes first. That
+    // input is the smaller of the first two entries that differ, or the next entry of the longer
+    // list where the shorter one ends.
+    let mut masks: Vec<(usize, Vec<usize>)> = ids.lists.into_iter().enumerate().collect();
+    masks.sort_unstable_by(|(_, a), (_, b)| a.iter().map(Reverse).cmp(b.iter().map(Reverse)));
+    let mut places = vec![None; masks.len()];
+    for (place, (found, _)) in masks.iter().enumerate() {
+        places[*found] = Some(place);
+    }
+    renumber(arr, &mut sides, &places);
+    (masks.into_iter().map(|(_, mask)| mask).collect(), sides)
+}
+
+/// Replaces each class in `sides` by its entry in `classes`.
+fn renumber(arr: &Arrangement, sides: &mut Sides, classes: &[Option<usize>]) {
+    for s in arr.top.segment_indices() {
+        for h in [s.first_half(), s.second_half()] {
+            sides[h] = sides[h].and_then(|i| classes.get(i).copied().flatten());
+        }
+    }
+}
+
+/// Calls `f` with each face of `arr` that `sides` puts in one of the classes `0..num_classes`: the
+/// index of its class, the contour pass it is in, and its contours, an outer contour and the holes
+/// of its class directly inside it ([`face_groups`]).
 ///
 /// A contour pass walks the whole arrangement, so one pass per class would cost classes × edges.
 /// Instead the classes go into batches whose faces share no vertex (so no edge either): one pass
 /// per batch walks each face's contours exactly as its own class's pass would, and the class a
 /// contour bounds is the one of its batch at its first point.
-fn each_classified_face(
-    arr: &Arrangement,
-    num_classes: usize,
-    classify: impl Fn(&Multi) -> Option<usize>,
-    f: impl FnMut(usize, &Contours, &[ContourIdx]),
-) {
-    each_classified_group(arr, num_classes, classify, face_groups, f);
+fn each_classified_face(arr: &Arrangement, num_classes: usize, sides: &Sides, f: impl FnMut(usize, &Contours, &[ContourIdx])) {
+    each_classified_group(arr, num_classes, sides, face_groups, f);
 }
 
 /// [`each_classified_face`] with each contour pass split into groups by `group` instead of
@@ -354,31 +378,21 @@ fn each_classified_face(
 fn each_classified_group(
     arr: &Arrangement,
     num_classes: usize,
-    classify: impl Fn(&Multi) -> Option<usize>,
+    sides: &Sides,
     group: impl Fn(&Contours, &[usize]) -> Vec<(usize, Vec<ContourIdx>)>,
     mut f: impl FnMut(usize, &Contours, &[ContourIdx]),
 ) {
-    let _ = each_classified_group_until(arr, num_classes, classify, group, |m, c, group| {
+    let _ = each_classified_group_until(arr, num_classes, sides, group, |m, c, group| {
         f(m, c, group);
         ControlFlow::Continue(())
     });
-}
-
-/// [`each_classified_face`] until `f` breaks: no face after that one is walked.
-fn each_classified_face_until(
-    arr: &Arrangement,
-    num_classes: usize,
-    classify: impl Fn(&Multi) -> Option<usize>,
-    f: impl FnMut(usize, &Contours, &[ContourIdx]) -> ControlFlow<()>,
-) -> ControlFlow<()> {
-    each_classified_group_until(arr, num_classes, classify, face_groups, f)
 }
 
 /// [`each_classified_group`] until `f` breaks: no group after that one is walked.
 fn each_classified_group_until(
     arr: &Arrangement,
     num_classes: usize,
-    classify: impl Fn(&Multi) -> Option<usize>,
+    sides: &Sides,
     group: impl Fn(&Contours, &[usize]) -> Vec<(usize, Vec<ContourIdx>)>,
     mut f: impl FnMut(usize, &Contours, &[ContourIdx]) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
@@ -389,11 +403,10 @@ fn each_classified_group_until(
     // The classes of the faces around each vertex.
     let mut around: HashMap<(u64, u64), Vec<usize>> = HashMap::new();
     for s in top.segment_indices() {
-        let h = s.first_half();
-        let sides = [classify(top.winding_clockwise(h)), classify(top.winding_counter_clockwise(h))];
-        for end in [h, s.second_half()] {
+        let beside = [sides[s.first_half()], sides[s.second_half()]];
+        for end in [s.first_half(), s.second_half()] {
             let at = around.entry(vertex_key(top.point(end).to_kurbo())).or_default();
-            for m in sides.into_iter().flatten() {
+            for m in beside.into_iter().flatten() {
                 if !at.contains(&m) {
                     at.push(m);
                 }
@@ -420,7 +433,7 @@ fn each_classified_group_until(
         batches = batches.max(batch[m] + 1);
     }
     for b in 0..batches {
-        let c = arr.contours_where(|w| classify(w).is_some_and(|m| batch[m] == b));
+        let c = arr.contours_by_side(|h| sides[h].is_some_and(|m| batch[m] == b));
         let owner: Option<Vec<usize>> = c
             .contours()
             .map(|ct| {
@@ -432,7 +445,7 @@ fn each_classified_group_until(
             // Not expected: every contour starts at a vertex of the arrangement. Fall back to a
             // pass per class for this batch.
             for m in (0..num_classes).filter(|m| batch[*m] == b) {
-                let c = arr.contours_where(|w| classify(w) == Some(m));
+                let c = arr.contours_by_side(|h| sides[h] == Some(m));
                 let owner = vec![m; c.contours().count()];
                 for (_, g) in group(&c, &owner) {
                     if f(m, &c, &g).is_break() {
@@ -462,21 +475,13 @@ fn each_classified_group_until(
 /// share no vertex (so no edge either): one pass per batch walks each face's contours exactly as
 /// its own mask's pass would, and the mask a contour bounds is the one of its batch at its first
 /// point.
-fn each_face(arr: &Arrangement, masks: &[&[usize]], mut f: impl FnMut(usize, &Contours, &[ContourIdx])) {
-    let _ = each_face_until(arr, masks, |m, c, group| {
-        f(m, c, group);
-        ControlFlow::Continue(())
-    });
-}
-
-/// [`each_face`] until `f` breaks: no face after that one is walked.
-fn each_face_until(arr: &Arrangement, masks: &[&[usize]], f: impl FnMut(usize, &Contours, &[ContourIdx]) -> ControlFlow<()>) -> ControlFlow<()> {
+fn each_face(arr: &Arrangement, masks: &[&[usize]], f: impl FnMut(usize, &Contours, &[ContourIdx])) {
     if masks.is_empty() {
-        return ControlFlow::Continue(());
+        return;
     }
     // Each mask is found by the inputs it covers.
     let ids = CoverIds::new(masks.iter().map(|m| m.to_vec()).collect());
-    each_classified_face_until(arr, masks.len(), |w| ids.of(arr, w), f)
+    each_classified_face(arr, masks.len(), &arr.top.map_sides(|w| ids.of(arr, w)), f);
 }
 
 /// Lists of inputs, each ascending as [`Arrangement::covered`] gives them, found by the inputs
@@ -498,6 +503,22 @@ impl CoverIds {
 
     fn hash(inputs: impl Iterator<Item = usize>) -> u64 {
         inputs.fold(0xcbf2_9ce4_8422_2325, |h, i| (h ^ i as u64).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(29))
+    }
+
+    /// [`Self::of`], with the list of the inputs that cover winding `w` added when it is not one of
+    /// them. `None` when no input covers it.
+    fn add(&mut self, arr: &Arrangement, w: &Multi) -> Option<usize> {
+        if let Some(i) = self.of(arr, w) {
+            return Some(i);
+        }
+        let list: Vec<usize> = arr.covered(w).collect();
+        if list.is_empty() {
+            return None;
+        }
+        let i = self.lists.len();
+        self.by_hash.entry(Self::hash(list.iter().copied())).or_default().push(i);
+        self.lists.push(list);
+        Some(i)
     }
 
     /// The index of the list of the inputs that cover winding `w`, if it is one of them.
@@ -1481,7 +1502,7 @@ fn mid_point(c: &[Seg]) -> Point {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boolean::CONTOUR_PASSES;
+    use crate::boolean::{CONTOUR_PASSES, COVERS_LISTED};
     use craft_geom::{Rect, SubPath, shapes};
     use proptest::prelude::*;
 
@@ -1517,12 +1538,18 @@ mod tests {
         set.into_iter().collect()
     }
 
-    /// [`Arrangement::distinct_masks`] lists the inputs of each of [`flag_masks`] in its order, and
-    /// [`regions_of`] finds the faces one contour pass per flag mask finds, in the same order.
+    /// [`coverages`] lists the inputs of each of [`flag_masks`] in its order, and [`regions_of`] finds the faces one contour pass per flag mask finds, in the same order.
     fn same_as_one_mask_at_a_time(shapes: &[Shape]) {
         let arr = arrangement(shapes, DEFAULT_PRECISION).expect("arrangement");
         let listed: Vec<Vec<usize>> = flag_masks(&arr).iter().map(|m| m.iter().enumerate().filter(|(_, b)| **b).map(|(i, _)| i).collect()).collect();
-        assert_eq!(arr.distinct_masks(), listed);
+        let (masks, sides) = coverages(&arr);
+        assert_eq!(masks, listed);
+        for s in arr.top.segment_indices() {
+            for h in [s.first_half(), s.second_half()] {
+                let covered: Vec<usize> = arr.covered(arr.top.winding_clockwise(h)).collect();
+                assert_eq!(sides[h].map_or(&[][..], |i| &masks[i]), covered);
+            }
+        }
         assert_eq!(regions_of(&arr), regions_one_mask_at_a_time(&arr));
     }
 
@@ -1855,6 +1882,32 @@ mod tests {
         assert_eq!(merged.subpaths.len(), 2, "{merged:?}");
         let area = crate::area(&merged, FillRule::NonZero);
         assert!((area - 490.0 * 40.0).abs() < 1e-6, "{area}");
+    }
+
+    /// The class of the face on each side of an edge is found once, however many contour passes the
+    /// batches of classes take.
+    #[test]
+    fn faces_are_classified_once_for_every_batch() {
+        let v: Vec<Shape> = (0..6)
+            .flat_map(|k| {
+                let at = 20.0 * f64::from(k);
+                [rect(at, 0.0, at + 15.0, 200.0), rect(0.0, at + 40.0, 200.0, at + 55.0)]
+            })
+            .map(|p| Shape::new(p, FillRule::NonZero, 1))
+            .collect();
+        let arr = arrangement(&v, DEFAULT_PRECISION).unwrap();
+        CONTOUR_PASSES.with(|n| n.set(0));
+        COVERS_LISTED.with(|n| n.set(0));
+        let faces = regions_of(&arr);
+        let passes = CONTOUR_PASSES.with(std::cell::Cell::get);
+        let listed = COVERS_LISTED.with(std::cell::Cell::get);
+        // The 36 crossings, and each of the 12 bars alone in the pieces between and beside them.
+        assert_eq!(faces.iter().filter(|r| r.sources.len() == 2).count(), 36);
+        assert!(passes > 1, "{passes}");
+        // Finding a coverage lists it once for its hash and once to compare it, and a new one once more.
+        let sides = 2 * arr.top.segment_indices().count();
+        let coverages = 48;
+        assert!(listed <= 2 * sides + 2 * coverages, "{listed} coverages listed for {sides} sides in {passes} passes");
     }
 
     /// The row of 49 rectangles makes 97 faces: within a limit of 97 or more they are [`regions`]'s
