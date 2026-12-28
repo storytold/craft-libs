@@ -789,7 +789,7 @@ fn report_wanted_width(p: &Pass<'_, '_, '_>, ctx: &Context, (at, place): (ShowAt
     let past = p.p.asked_past();
     let rejected = p.inert && !steps::guard(size, ShapeKind::Body, false);
     if past > 0.0 && !p.dropped && !rejected && matches!(at, ShowAt::Flow) {
-        crate::layout::report_asked_width(ctx, place, crate::layout::AskedWidth::of(p.measured.x + past, (past - counted).max(0.0)));
+        crate::layout::report_asked_width(ctx, place, crate::runtime::lazy::AskedWidth::of(p.measured.x + past, (past - counted).max(0.0)));
     }
 }
 
@@ -1041,7 +1041,7 @@ fn place_root(p: &Pass<'_, '_, '_>, ui: &mut Ui, (at, place): (ShowAt, &Env), en
         // The column's settled width, read before the child takes its place in it. A sizing or measuring run has no
         // settled width yet: there the child shows at its own size.
         let column = (!ui.is_sizing_pass() && !crate::runtime::measure::active(ui.ctx()))
-            .then(|| crate::layout::flow_room(ui, place).x)
+            .then(|| crate::layout::flow_fill_room(ui, place).x)
             .filter(|width| width.is_finite())
             .unwrap_or(0.0);
         let line = p.p.first_is_row_line();
@@ -2292,11 +2292,11 @@ fn measure_step(
             None => reads::note(ctx, key, id, measuring, &[ideal]),
         }
     }
-    // In the least measure of a body every leaf in flow takes its least. In a stack a leaf wider than the stack's room
-    // takes the room, down to its least.
+    // In the least measure of a body every leaf in flow takes its least, one that fills its room too. In a stack a leaf
+    // wider than the stack's room takes the room, down to its least.
     let leaf_in_flow = shape == ShapeKind::Leaf && in_flow;
     let least = |t: &mut dyn Erased| ask(t, Proposal::Min, None, Vec2::ZERO).0.x;
-    let cap = match leaf_in_flow && env.least {
+    let cap = match shape == ShapeKind::Leaf && matches!(at, ShowAt::Flow) && env.least {
         true => {
             let least = least(&mut *t);
             Some(cap.map_or(least, |cap| cap.min(least)))

@@ -2,7 +2,7 @@
 
 use super::apply::ValueEdit;
 use super::erased::ValueSteps;
-use super::scroll_owner::{Reveal, RevealTo, Reveals, reset_in_pass};
+use super::scroll_owner::{Reveal, RevealTo, Reveals, moves_queued, reset_in_pass};
 use crate::contract::{Component, Cx};
 use crate::runtime::egui::repaint;
 use crate::runtime::focus::{self};
@@ -26,7 +26,7 @@ fn settle_in(v: &mut dyn ValueSteps<'_>, in_flow: bool, overlays: bool) -> Value
         crate::contract::overlay::write_open(&mut *core.memory, id);
     }
     let mut focus_target = None;
-    if let Some((part, _)) = focus::take_reveal_of(&core.ctx, id, core.env.scroll_owner())
+    if let Some((part, _)) = focus::take_reveal_of(&core.ctx, id, core.env.scroll_owner(), moves_queued)
         && core.env.scroll_owner().is_none_or(|owner| !reset_in_pass(&core.ctx, owner))
     {
         // If a part took focus, keep its bounds on axes where the strip row cannot fit.

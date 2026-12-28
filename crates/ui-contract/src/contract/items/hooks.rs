@@ -1087,7 +1087,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     #[inline(never)]
     fn settle(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
         let id = cx.core.id;
-        if let Some((part, resized)) = focus::take_reveal_of(&cx.core.ctx, id, cx.core.env.scroll_owner()) {
+        let moves_queued = crate::contract::steps::scroll_owner::moves_queued;
+        if let Some((part, resized)) = focus::take_reveal_of(&cx.core.ctx, id, cx.core.env.scroll_owner(), moves_queued) {
             let rtl = cx.core.flow.is_rtl();
             if let Some(by) = part.filter(|_| self.scrolls).and_then(|part| self.header.reveal_x(part, rtl)) {
                 let max = self.max_offset_x(self.rows_rect(cx).width());

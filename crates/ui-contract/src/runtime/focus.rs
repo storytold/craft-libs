@@ -1917,9 +1917,14 @@ pub(crate) fn typing_in_field(ctx: &Context, viewport: ViewportId) -> bool {
     })
 }
 
-/// Takes the reveal for component `id`: its part and whether a resize asked for it. Resize reveals give way to scroll input.
-pub(crate) fn take_reveal_of(ctx: &Context, id: Id, target: Option<Id>) -> Option<(Option<PartRef>, bool)> {
-    use crate::contract::steps::scroll_owner::moves_queued;
+/// Takes the reveal for component `id`, which `target` scrolls: its part and whether a resize asked for it. A resize
+/// reveal gives way to scroll input, `moves_queued` telling whether a key move waits for a scroll body.
+pub(crate) fn take_reveal_of(
+    ctx: &Context,
+    id: Id,
+    target: Option<Id>,
+    moves_queued: impl Fn(&Context, Id) -> bool,
+) -> Option<(Option<PartRef>, bool)> {
     let (requested, resized) = with(ctx, |state| {
         let requested = state.revealed.take_if(|key| key.0 == id);
         let resized = state.revealed_again.take_if(|(key, _)| key.0 == id).filter(|_| target.is_none_or(|id| !state.scrolled_bodies.contains(&id)));
@@ -1939,7 +1944,7 @@ pub(crate) fn note_body_scroll(ctx: &Context, owner: Id) {
 
 /// Asks for a reveal of the focused stop, as a move of focus to it does, when the last pass showed its whole component
 /// inside `view`, in the resized scroll owner's `layer`. A native egui widget takes no reveal.
-pub(crate) fn reveal_again(ctx: &Context, owner: Id, layer: egui::LayerId, view: egui::Rect) {
+pub(crate) fn reveal_again(ctx: &Context, owner: Id, layer: areas::Layer, view: egui::Rect) {
     let Some(key) = focused_stop(ctx) else { return };
     let Some(record) = stop_rec(ctx, key).filter(|rec| !rec.stop.host) else { return };
     let root = record.stop.root;

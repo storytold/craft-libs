@@ -8,6 +8,7 @@ use crate::runtime::egui::{alloc, child, pass};
 use crate::runtime::env::{ColumnSweep, Env, RowLine, Scoped, Shrink, ViewCell, ViewLine};
 use crate::runtime::frame::{PerViewport, Stamped, Stored};
 use crate::runtime::layout_memory;
+use crate::runtime::lazy::AskedWidth;
 use crate::runtime::measure;
 use crate::runtime::memory::sub;
 use crate::runtime::pass_state;
@@ -2990,35 +2991,6 @@ pub(crate) fn report_overhang(ctx: &egui::Context, env: &Env, content: Rect) -> 
             _ => false,
         })
     })
-}
-
-/// What children cut to their room asked for past it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct AskedWidth {
-    /// The widest child at the full width it asked for; 0 where none asked for more than its room.
-    whole: f32,
-    /// The most one child asked for past the width it took.
-    past: f32,
-    /// What the children together asked for past the widths they took, for children beside each other.
-    past_in_row: f32,
-}
-
-impl AskedWidth {
-    /// The request of a child that asked for `whole`, `past` of it beyond the width its parent counts for it.
-    pub(crate) fn of(whole: f32, past: f32) -> Self {
-        Self { whole, past, past_in_row: past }
-    }
-
-    fn join(&mut self, other: Self) {
-        self.whole = self.whole.max(other.whole);
-        self.past = self.past.max(other.past);
-        self.past_in_row += other.past_in_row;
-    }
-
-    /// Whether it asks for a width: a finite one above zero.
-    fn asks(self) -> bool {
-        self.whole.is_finite() && self.past_in_row.is_finite() && self.whole > 0.0
-    }
 }
 
 /// What the children of each `Stack` or `Row` body asked for past their room in the body's sweep under way, by body id.

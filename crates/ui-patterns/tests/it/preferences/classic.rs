@@ -136,7 +136,7 @@ fn a_paged_window_at_twice_the_interface_scale_scrolls_its_categories() {
 fn a_narrow_window_lists_its_pages_in_a_select_the_search_field_steps() {
     let (mut fixture, _, state) = laid_out("general", PreferencesLayout::Paged);
     assert!(fixture.by_label("Tools").is_some(), "the list shows the pages in a wide window");
-    fixture.room(egui::vec2(360.0, 500.0)).settle();
+    fixture.window(egui::vec2(360.0, 500.0)).settle();
     assert!(fixture.by_label("Tools").is_none(), "the other pages wait in the select's menu");
     let select = fixture.by_role(Role::COMBO_BOX).into_iter().next().expect("the page select");
     let page = fixture.by_label("Snap").expect("the page's row").rect;

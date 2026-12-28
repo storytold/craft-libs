@@ -481,7 +481,7 @@ fn place_skipped(ui: &mut Ui, env: &Env, (id, memo): (egui::Id, bool), rect: Rec
     }
     let mut content_facts = lazy::content_facts(ui.ctx(), id, ui.is_sizing_pass());
     // The remembered minimum stands for the requested width.
-    content_facts.asked_width = crate::layout::AskedWidth::default();
+    content_facts.asked_width = lazy::AskedWidth::default();
     let took = place_view(ui, env, rect, (own, content_facts));
     if let Some(Shrink::Count(row)) = env.shrink {
         let width = rect.width();
