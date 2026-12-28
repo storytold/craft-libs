@@ -1,4 +1,4 @@
-use craft_jxl::{Error, ImageRef, Layout, Metadata, Samples};
+use craft_jxl::{Error, ImageRef, JxlColour, Layout, Metadata, Samples};
 
 use super::{ChannelLayout, CodecError, F, Image, JxlEffort, JxlOptions, Plan, SampleType};
 use crate::{EncodeOptions, resolution};
@@ -22,6 +22,7 @@ pub(super) fn encode(image: &Image, plan: Plan, opts: &EncodeOptions, jxl: &JxlO
 
     // jixel can only embed an ICC profile in Modular output. Never relabel
     // wide-gamut values as sRGB when writing a lossy image.
+    let mut colour = JxlColour::Srgb;
     let mut transform = None;
     if let Some(icc) = &image.icc {
         if !image.layout().is_rgb() {
@@ -39,6 +40,26 @@ pub(super) fn encode(image: &Image, plan: Plan, opts: &EncodeOptions, jxl: &JxlO
             transform = Some(
                 craft_cms::cached(&profile, craft_cms::builtin::srgb(), Default::default()).map_err(|e| CodecError::InvalidImage(e.to_string()))?,
             );
+        }
+    } else if let Some(cicp) = image.cicp {
+        if !image.layout().is_rgb() || cicp.matrix != 0 || !cicp.full_range {
+            return Err(CodecError::unsupported(F, "JPEG XL CICP export requires full-range RGB with an identity matrix"));
+        }
+        let source = match (cicp.primaries, cicp.transfer) {
+            (1, 13) => None,
+            (12, 13) => Some((JxlColour::DisplayP3, craft_cms::Builtin::DisplayP3)),
+            (9, 1 | 6 | 14 | 15) => Some((JxlColour::Rec2020, craft_cms::Builtin::Rec2020)),
+            _ => return Err(CodecError::unsupported(F, "unsupported JPEG XL CICP primaries or transfer function; convert to SDR sRGB first")),
+        };
+        if let Some((encoding, profile)) = source {
+            if jxl.lossless {
+                colour = encoding;
+            } else {
+                transform = Some(
+                    craft_cms::cached(profile.profile(), craft_cms::builtin::srgb(), Default::default())
+                        .map_err(|e| CodecError::InvalidImage(e.to_string()))?,
+                );
+            }
         }
     }
     let pixels = image.try_converted(plan.layout, plan.sample)?;
@@ -75,7 +96,7 @@ pub(super) fn encode(image: &Image, plan: Plan, opts: &EncodeOptions, jxl: &JxlO
         lossless: jxl.lossless,
         effort: jxl.effort.unwrap_or(JxlEffort::Normal).into(),
         progressive: jxl.progressive,
-        ..Default::default()
+        colour,
     };
     craft_jxl::encode(&ImageRef { width, height, layout, samples }, options, &metadata).map_err(|e| match e {
         Error::Malformed(message) => CodecError::malformed(F, message),

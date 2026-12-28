@@ -222,6 +222,65 @@ mod native {
     }
 
     #[test]
+    fn native_cicp_preserves_lossless_colour_and_converts_lossy_rgb() {
+        use craft_image_codecs::Cicp;
+
+        let mut img = Image::from_u8(4, 4, ChannelLayout::Rgb, [205, 110, 47].repeat(16)).unwrap();
+        let mut settings = JxlOptions::default();
+        settings.effort = Some(JxlEffort::Fast);
+        let write = |image: &Image, options: &JxlOptions| encode_jxl(image, &EncodeOptions::default(), options);
+        let srgb = Cicp { primaries: 1, transfer: 13, matrix: 0, full_range: true };
+        for lossless in [true, false] {
+            settings.lossless = lossless;
+            img.icc = None;
+            img.cicp = None;
+            let bare = write(&img, &settings).unwrap();
+            for unsupported in [
+                Cicp { full_range: false, ..srgb },
+                Cicp { matrix: 9, ..srgb },
+                Cicp { primaries: 2, ..srgb },
+                Cicp { primaries: 9, transfer: Cicp::TRANSFER_HLG, ..srgb },
+            ] {
+                img.cicp = Some(unsupported);
+                assert!(matches!(write(&img, &settings), Err(CodecError::Unsupported { .. })));
+            }
+            img.cicp = Some(srgb);
+            assert_eq!(write(&img, &settings).unwrap(), bare);
+            for (primaries, transfer, profile) in [(12, 13, craft_cms::Builtin::DisplayP3), (9, 1, craft_cms::Builtin::Rec2020)] {
+                img.cicp = Some(Cicp { primaries, transfer, ..srgb });
+                let encoded = write(&img, &settings).unwrap();
+                let decoder = read(&encoded);
+                if lossless {
+                    use jxl_oxide::color::{ColourEncoding, Primaries, TransferFunction, WhitePoint};
+                    let ColourEncoding::Enum(colour) = &decoder.image_header().metadata.colour_encoding else {
+                        panic!("expected an enumerated colour encoding");
+                    };
+                    assert_eq!(colour.white_point, WhitePoint::D65);
+                    let expected =
+                        if primaries == 12 { (Primaries::P3, TransferFunction::Srgb) } else { (Primaries::Bt2100, TransferFunction::Bt709) };
+                    assert_eq!((colour.primaries, colour.tf), expected);
+                    let mut pixels = [0u8; 48];
+                    decoder.render_frame(0).unwrap().stream().write_to_buffer(&mut pixels);
+                    assert_eq!(pixels, img.data());
+                } else {
+                    assert_ne!(encoded, bare);
+                    assert_eq!(decoder.rendered_cicp(), Some([1, 13, 0, 1]));
+                }
+                img.cicp = Some(Cicp { primaries: 9, transfer: Cicp::TRANSFER_PQ, ..srgb });
+                assert!(matches!(write(&img, &settings), Err(CodecError::Unsupported { .. })));
+                img.icc = Some(profile.profile().to_bytes().as_ref().clone());
+                let tagged = write(&img, &settings).unwrap();
+                if lossless {
+                    assert_eq!(read(&tagged).original_icc(), img.icc.as_deref());
+                } else {
+                    assert_eq!(tagged, encoded);
+                }
+                img.icc = None;
+            }
+        }
+    }
+
+    #[test]
     fn lossy_effort_and_progressive_each_change_the_stream() {
         let data = (0..128 * 96).flat_map(|i| [(i % 128 * 2) as u8, (i / 128 * 2) as u8, (i * 17) as u8, 255]).collect();
         let image = Image::from_u8(128, 96, ChannelLayout::Rgba, data).unwrap();
