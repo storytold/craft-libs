@@ -223,7 +223,7 @@ impl IccProfile<'_> {
     }
 
     fn tags(&self) -> impl Iterator<Item = RawTag<'_>> {
-        self.tag_bytes.chunks_exact(12).map(|raw_tag| {
+        self.tag_bytes.chunks_exact(12).map(move |raw_tag| {
             let range = tag_range(raw_tag);
             RawTag {
                 tag: [raw_tag[0], raw_tag[1], raw_tag[2], raw_tag[3]],

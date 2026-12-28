@@ -389,8 +389,13 @@ fn erf(x: f32) -> f32 {
 // Craft patch (tracked splines)
 #[cfg(test)]
 mod tests {
+    use jxl_bitstream::Bitstream;
+    use jxl_grid::AlignedGrid;
+    use jxl_image::ImageHeader;
+    use jxl_oxide_common::Bundle;
+
     use super::*;
-    use crate::Error;
+    use crate::{Error, ImageBuffer, Region};
 
     fn spline(points: [(f32, f32); 2]) -> Spline {
         Spline {
@@ -423,6 +428,40 @@ mod tests {
 
         let untracked = spline.get_samples(None).unwrap();
         assert!((5000..5010).contains(&untracked.samples.len()));
+    }
+
+    #[test]
+    fn rendering_accounts_for_the_point_buffers() {
+        let image = [0xff, 0x0a, 0x41, 0x06];
+        let image_header = ImageHeader::parse(&mut Bitstream::new(&image), ()).unwrap();
+        let frame_header = FrameHeader::parse(&mut Bitstream::new(&[1]), &image_header).unwrap();
+        // A single-symbol prefix code returns 1 for every context, giving two two-point splines.
+        let encoded = [0xf2, 0xe3, 0x7f, 0x04, 0, 0, 0, 0];
+        let splines = Splines::parse(&mut Bitstream::new(&encoded), &frame_header).unwrap();
+        assert!(
+            splines
+                .quant_splines
+                .iter()
+                .all(|spline| spline.quant_points.len() == 2)
+        );
+
+        let point_bytes = 2 * std::mem::size_of::<[Point; 18]>();
+        let sample_bytes = 16 * std::mem::size_of::<SplineArc>();
+        assert!(sample_bytes < point_bytes);
+        let tracker = AllocTracker::with_limit(point_bytes - 1);
+        let mut grid = ImageWithRegion::new(3, Some(&tracker));
+        for _ in 0..3 {
+            let channel = AlignedGrid::with_alloc_tracker(8, 8, None).unwrap();
+            grid.append_channel(ImageBuffer::F32(channel), Region::with_size(8, 8));
+        }
+
+        assert!(matches!(
+            render_spline(&frame_header, &mut grid, &splines, None),
+            Err(Error::Buffer(_))
+        ));
+        tracker.expand_limit(sample_bytes + 1);
+        render_spline(&frame_header, &mut grid, &splines, None).unwrap();
+        assert!(tracker.alloc::<u8>(point_bytes + sample_bytes).is_ok());
     }
 
     #[test]

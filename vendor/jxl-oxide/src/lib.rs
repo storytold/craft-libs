@@ -694,13 +694,13 @@ impl JxlImage {
         self.ctx.set_cms(cms);
     }
 
-    /// Requests the decoder to render in specific color encoding, described by an ICC profile.
+    // Craft patch (tracked ICC profile).
+    /// Requests the decoder to render in a specific color encoding described by an ICC profile.
     ///
     /// # Errors
-    /// This function will return an error if it cannot parse the ICC profile.
+    /// This function returns an error if parsing fails or the profile copy exceeds the memory limit.
     pub fn request_icc(&mut self, icc_profile: &[u8]) -> Result<()> {
-        self.ctx
-            .request_color_encoding(ColorEncodingWithProfile::with_icc(icc_profile)?);
+        self.ctx.request_icc(icc_profile)?;
         Ok(())
     }
 

@@ -22,6 +22,15 @@ pub struct Splines {
     pub(super) _alloc_handles: AllocHandles,
 }
 
+// Craft patch (tracked splines and patches). Keep the published parser available without tracking.
+impl Bundle<&FrameHeader> for Splines {
+    type Error = crate::Error;
+
+    fn parse(bitstream: &mut Bitstream, header: &FrameHeader) -> Result<Self> {
+        Self::parse(bitstream, (header, None))
+    }
+}
+
 impl Bundle<(&FrameHeader, Option<&AllocTracker>)> for Splines {
     type Error = crate::Error;
 

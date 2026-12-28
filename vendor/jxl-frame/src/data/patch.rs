@@ -6,8 +6,11 @@ use jxl_oxide_common::Bundle;
 use super::{AllocHandles, reserve_tracked};
 use crate::{FrameHeader, Result};
 
+// Craft patch (tracked splines and patches).
+/// Holds decoded patch references and retains the charges for parser-owned buffers when tracked.
 #[derive(Debug)]
 pub struct Patches {
+    /// The decoded patch references.
     pub patches: Vec<PatchRef>,
     // Craft patch (tracked splines and patches)
     _alloc_handles: AllocHandles,
@@ -91,6 +94,18 @@ fn too_many_patches(max_num_patches: u32) -> crate::Error {
     jxl_bitstream::Error::ProfileConformance("too many patches").into()
 }
 
+// Craft patch (tracked splines and patches). Keep the published parser available without tracking.
+impl Bundle<(&ImageHeader, &FrameHeader)> for Patches {
+    type Error = crate::Error;
+
+    fn parse(
+        bitstream: &mut Bitstream,
+        (image_header, frame_header): (&ImageHeader, &FrameHeader),
+    ) -> Result<Self> {
+        Self::parse(bitstream, (image_header, frame_header, None))
+    }
+}
+
 impl Bundle<(&ImageHeader, &FrameHeader, Option<&AllocTracker>)> for Patches {
     type Error = crate::Error;
 
@@ -141,8 +156,14 @@ impl Bundle<(&ImageHeader, &FrameHeader, Option<&AllocTracker>)> for Patches {
             }
             let x0 = decoder.read_varint(bitstream, 3)?;
             let y0 = decoder.read_varint(bitstream, 3)?;
-            let width = decoder.read_varint(bitstream, 2)? + 1;
-            let height = decoder.read_varint(bitstream, 2)? + 1;
+            // Craft patch (patch dimensions). Both dimensions are encoded minus one.
+            let mut read_dimension = || -> Result<u32> {
+                Ok(decoder.read_varint(bitstream, 2)?.checked_add(1).ok_or(
+                    jxl_bitstream::Error::ValidationFailed("patch dimension overflow"),
+                )?)
+            };
+            let width = read_dimension()?;
+            let height = read_dimension()?;
             let count = decoder.read_varint(bitstream, 7)?;
             tracing::trace!(ref_idx, x0, y0, width, height, count, "Patch target");
 

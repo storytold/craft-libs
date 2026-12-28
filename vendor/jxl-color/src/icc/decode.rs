@@ -19,9 +19,20 @@ pub(crate) fn track(tracker: Option<&AllocTracker>, bytes: usize) -> Result<Opti
 /// Returns an error if `len` more bytes would make the profile longer than its declared size.
 fn check_room(out: &[u8], output_size: u64, len: usize) -> Result<()> {
     if len as u64 > output_size.saturating_sub(out.len() as u64) {
-        return Err(Error::InvalidIccStream("decoded ICC profile size mismatch"));
+        return Err(Error::InvalidIccStream(
+            "ICC command exceeds declared output size",
+        ));
     }
     Ok(())
+}
+
+// Craft patch (ICC command bounds). Check the encoded length before narrowing it.
+fn read_data_len(commands: &mut Cursor<&[u8]>, data: &[u8]) -> Result<usize> {
+    let len = varint(commands)?;
+    if len > data.len() as u64 {
+        return Err(Error::InvalidIccStream("stream is too short"));
+    }
+    Ok(len as usize)
 }
 
 /// Reads the encoded ICC profile stream from the given bitstream.
@@ -284,8 +295,9 @@ pub fn decode_icc_with_tracker(
         check_room(&out, output_size, 4)?;
         out.extend_from_slice(&num_tags.to_be_bytes());
 
-        let mut prev_tagstart = num_tags * 12 + 128;
-        let mut prev_tagsize = 0u32;
+        // Craft patch (ICC command bounds). Keep offsets and sizes wide until checked.
+        let mut prev_tagstart = u64::from(num_tags) * 12 + 128;
+        let mut prev_tagsize = 0;
 
         loop {
             let mut command = 0u8;
@@ -293,7 +305,7 @@ pub fn decode_icc_with_tracker(
                 .read_exact(std::slice::from_mut(&mut command))
                 .is_err()
             {
-                return Ok((out, handle));
+                break;
             }
             let tagcode = command & 63;
             let tag = match tagcode {
@@ -313,19 +325,21 @@ pub fn decode_icc_with_tracker(
             let tagstart = if command & 64 == 0 {
                 prev_tagstart + prev_tagsize
             } else {
-                varint(&mut commands_stream)? as u32
+                varint(&mut commands_stream)?
             };
             let tagsize = match tag {
-                _ if command & 128 != 0 => varint(&mut commands_stream)? as u32,
+                _ if command & 128 != 0 => varint(&mut commands_stream)?,
                 b"rXYZ" | b"gXYZ" | b"bXYZ" | b"kXYZ" | b"wtpt" | b"bkpt" | b"lumi" => 20,
                 _ => prev_tagsize,
             };
-            if (tagstart as u64 + tagsize as u64) > output_size {
+            if tagstart > output_size || tagsize > output_size - tagstart {
                 return Err(Error::InvalidIccStream("ICC profile size mismatch"));
             }
 
             prev_tagstart = tagstart;
             prev_tagsize = tagsize;
+            let tagstart = tagstart as u32;
+            let tagsize = tagsize as u32;
 
             // Tag codes 2 and 3 write three tags of 12 bytes each.
             let entry_len = if matches!(tagcode, 2 | 3) { 36 } else { 12 };
@@ -360,20 +374,14 @@ pub fn decode_icc_with_tracker(
     {
         match command {
             1 => {
-                let num = varint(&mut commands_stream)? as usize;
-                if num > data.len() {
-                    return Err(Error::InvalidIccStream("stream is too short"));
-                }
+                let num = read_data_len(&mut commands_stream, data)?;
                 let (bytes, next_data) = data.split_at(num);
                 data = next_data;
                 check_room(&out, output_size, num)?;
                 out.extend_from_slice(bytes);
             }
             2 | 3 => {
-                let num = varint(&mut commands_stream)? as usize;
-                if num > data.len() {
-                    return Err(Error::InvalidIccStream("stream is too short"));
-                }
+                let num = read_data_len(&mut commands_stream, data)?;
                 let (bytes, next_data) = data.split_at(num);
                 data = next_data;
                 check_room(&out, output_size, num)?;
@@ -397,22 +405,20 @@ pub fn decode_icc_with_tracker(
                 }
 
                 let stride = if (flags & 16) == 0 {
-                    width
+                    width as u64
                 } else {
-                    let stride = varint(&mut commands_stream)? as usize;
-                    if stride < width {
+                    let stride = varint(&mut commands_stream)?;
+                    if stride < width as u64 {
                         return Err(Error::InvalidIccStream("stride < width"));
                     }
                     stride
                 };
-                if stride.saturating_mul(4) >= out.len() {
+                if stride.saturating_mul(4) >= out.len() as u64 {
                     return Err(Error::InvalidIccStream("stride * 4 >= out.len()"));
                 }
+                let stride = stride as usize;
 
-                let num = varint(&mut commands_stream)? as usize;
-                if data.len() < num {
-                    return Err(Error::InvalidIccStream("stream is too short"));
-                }
+                let num = read_data_len(&mut commands_stream, data)?;
                 let (bytes, next_data) = data.split_at(num);
                 data = next_data;
                 check_room(&out, output_size, num)?;
@@ -530,6 +536,14 @@ mod tests {
         stream
     }
 
+    /// Builds a stream declaring 128 to 255 output bytes with zeroed header and command data.
+    fn short_profile(output_size: u8, commands: &[u8], data_size: usize) -> Vec<u8> {
+        let mut stream = vec![output_size, 1, u8::try_from(commands.len()).unwrap()];
+        stream.extend_from_slice(commands);
+        stream.resize(stream.len() + 128 + data_size, 0);
+        stream
+    }
+
     #[test]
     fn encoded_profile_counts_against_the_limit() {
         let stream = long_encoded_profile();
@@ -593,5 +607,95 @@ mod tests {
             decode_icc(&stream),
             Err(Error::InvalidIccStream(_))
         ));
+    }
+
+    // Craft patch (ICC command bounds).
+    #[test]
+    fn tag_offsets_and_sizes_are_checked_before_narrowing() {
+        // Tag code 4 is cprt. Set its offset to 2^32 + 132 or its size to 2^32.
+        let oversized_offset = [2, 0x44, 0x84, 0x81, 0x80, 0x80, 0x10];
+        let oversized_size = [2, 0x84, 0x80, 0x80, 0x80, 0x80, 0x10];
+        for commands in [oversized_offset, oversized_size] {
+            let stream = short_profile(144, &commands, 0);
+            assert!(matches!(
+                decode_icc(&stream),
+                Err(Error::InvalidIccStream("ICC profile size mismatch"))
+            ));
+        }
+    }
+
+    // Craft patch (ICC command bounds).
+    #[test]
+    fn tag_commands_can_end_only_at_the_declared_size() {
+        assert_eq!(decode_icc(&short_profile(132, &[1], 0)).unwrap().len(), 132);
+        assert!(matches!(
+            decode_icc(&short_profile(133, &[1], 0)),
+            Err(Error::InvalidIccStream("decoded ICC profile size mismatch"))
+        ));
+    }
+
+    // Craft patch (ICC command bounds).
+    #[test]
+    fn main_command_lengths_and_stride_are_checked_before_narrowing() {
+        let wide = [0x81, 0x80, 0x80, 0x80, 0x10]; // Encodes 2^32 + 1.
+        for prefix in [&[0, 1][..], &[0, 2], &[0, 3], &[0, 4, 0]] {
+            let commands = [prefix, &wide].concat();
+            let stream = short_profile(129, &commands, 1);
+            assert!(matches!(
+                decode_icc(&stream),
+                Err(Error::InvalidIccStream("stream is too short"))
+            ));
+        }
+        let commands = [&[0, 4, 16][..], &wide, &[1]].concat();
+        let stream = short_profile(129, &commands, 1);
+        assert!(matches!(
+            decode_icc(&stream),
+            Err(Error::InvalidIccStream("stride * 4 >= out.len()"))
+        ));
+    }
+
+    #[test]
+    fn main_commands_cannot_exceed_the_declared_output_size() {
+        for (command, data_size) in [
+            (&[1, 2][..], 2),
+            (&[2, 2], 2),
+            (&[3, 2], 2),
+            (&[4, 1, 2], 2),
+            (&[10], 12),
+            (&[16], 0),
+        ] {
+            let commands = [&[0][..], command].concat();
+            let stream = short_profile(129, &commands, data_size);
+            let tracker = AllocTracker::with_limit(129);
+            assert!(
+                matches!(
+                    decode_icc_with_tracker(&stream, Some(&tracker)),
+                    Err(Error::InvalidIccStream(
+                        "ICC command exceeds declared output size"
+                    ))
+                ),
+                "command {}",
+                command[0]
+            );
+            assert!(tracker.alloc::<u8>(129).is_ok());
+        }
+    }
+
+    #[test]
+    fn predictor_shuffle_has_its_own_scratch_charge() {
+        let stream = short_profile(130, &[0, 4, 1, 2], 2);
+        let tracker = AllocTracker::with_limit(131);
+        assert!(matches!(
+            decode_icc_with_tracker(&stream, Some(&tracker)),
+            Err(Error::Buffer(_))
+        ));
+        assert!(tracker.alloc::<u8>(131).is_ok());
+
+        tracker.expand_limit(1);
+        let (profile, handle) = decode_icc_with_tracker(&stream, Some(&tracker)).unwrap();
+        assert_eq!(profile.len(), 130);
+        assert!(tracker.alloc::<u8>(2).is_ok());
+        drop(handle);
+        assert!(tracker.alloc::<u8>(132).is_ok());
     }
 }

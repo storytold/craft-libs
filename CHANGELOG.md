@@ -11,8 +11,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   allocation limit the caller sets. A file whose buffers do not fit returns an error.
 - In `craft-jxl`, a buffer that does not fit in `DecodeLimits::max_tracked_bytes` returns `Error::LimitExceeded`. It
   returned `Error::Malformed`.
-- A spline with a control point 8388608 pixels or more from the origin returns an error, and so does an ICC profile
-  whose tag count or tag range does not fit in 32 bits.
+- Each spline control point coordinate must be less than 2^23 in magnitude. A curve allows at most
+  `floor(2 × length) + 16` samples.
+- An ICC tag count or tag range that does not fit in 32 bits marks the profile as malformed. It could previously
+  cause a panic. The renderer substitutes sRGB or gray sRGB for a malformed embedded profile.
 - To get these changes, a workspace that takes craft-libs from git adds the four `[patch.crates-io]` entries in
   `vendor/README.craft-jxl.md`.
 

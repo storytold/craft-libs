@@ -8,7 +8,7 @@
   "upstream_revision": "1d4e4289737cfbc5b616835e559fd3f453f81a89",
   "upstream_directory": "crates/jxl-color",
   "local_patches": [
-    "In `src/icc.rs`, `src/icc/decode.rs` and `src/error.rs`, `read_icc_with_tracker` and `decode_icc_with_tracker` record the encoded profile, the decoded profile and the reordered copies in an allocation tracker, and a profile stops at its declared size. `Error` has the new variant `Buffer`. The tests `icc::decode::tests` cover it.",
+    "In `src/icc.rs`, `src/icc/decode.rs` and `src/error.rs`, `read_icc_with_tracker` and `decode_icc_with_tracker` record the encoded profile, the decoded profile and the reordered copies in an allocation tracker, offsets, sizes and lengths are checked before they are narrowed, and the profile must have its declared size on every path. `Error` has the new variant `Buffer`. The tests `icc::decode::tests` cover it.",
     "In `src/icc/parse.rs`, the tag list is read from the profile without a copy, and a tag count or a tag range that does not fit in 32 bits is an error. The tests `icc::parse::tests::tag_count_overflow` and `icc::parse::tests::tag_range_overflow` cover it.",
     "In `src/convert.rs`,`ColorEncodingWithProfile::with_icc_and_tracker` records the copy it makes of a profile. The tests in `jxl-render/src/lib.rs` cover it."
   ],
@@ -32,8 +32,8 @@
     { "path": "src/fastmath/rational_poly.rs", "source_sha256": "74aa33390e555252641b264b27ce07aa41fd6a8d632c2b89817ce125d8de0c72", "source_git_blob": null, "sha256": "74aa33390e555252641b264b27ce07aa41fd6a8d632c2b89817ce125d8de0c72" },
     { "path": "src/gamut.rs", "source_sha256": "ad81b223795880ab2306f8ebd4285179aabf0b95e847d3d8ab4346ba64150ed1", "source_git_blob": null, "sha256": "ad81b223795880ab2306f8ebd4285179aabf0b95e847d3d8ab4346ba64150ed1" },
     { "path": "src/icc.rs", "source_sha256": "e10a7a15f7a4c0c16c2c58d6bcda02ef1f1cf2f019cd2267ed1778687dba3c06", "source_git_blob": null, "sha256": "556fdb7b18a5a85faf47f36260ad247438fcf1408cea39c72fa6684ae14be27f" },
-    { "path": "src/icc/decode.rs", "source_sha256": "5d270547d552e01c21e4d1cdec38ee56998d1053b1245a52d9c527311e1f1947", "source_git_blob": null, "sha256": "bffd5da5b821351eab97337cc1df5ee1cc0b10534840a9aaa7a507947f738055" },
-    { "path": "src/icc/parse.rs", "source_sha256": "3be5c730a938423c130bc440771022fc9de21bf5a635bbcf16e1b2af052d6684", "source_git_blob": null, "sha256": "c57bed44d82fd1f7e09549274da9646b346da6fb8856a236ff241e37f4d0b71c" },
+    { "path": "src/icc/decode.rs", "source_sha256": "5d270547d552e01c21e4d1cdec38ee56998d1053b1245a52d9c527311e1f1947", "source_git_blob": null, "sha256": "6a9552a9599aa57ce87adb598c190da43f021a9a8bd077bb05bad8d70d9dbc44" },
+    { "path": "src/icc/parse.rs", "source_sha256": "3be5c730a938423c130bc440771022fc9de21bf5a635bbcf16e1b2af052d6684", "source_git_blob": null, "sha256": "567c3a8d915ba6dc08751794f7dcbeac332bdf4e4d723f5ed8e1f8b4bcdef337" },
     { "path": "src/icc/synthesize.rs", "source_sha256": "bf1811a1dfdb6c32c20ee055ef55e87c0954de712ddc0ec89af7dd18ba7cb768", "source_git_blob": null, "sha256": "bf1811a1dfdb6c32c20ee055ef55e87c0954de712ddc0ec89af7dd18ba7cb768" },
     { "path": "src/icc/test-profiles/gray-d65-linear-rel.icc", "source_sha256": "57363d9ec00043fe6e3f40b1c3e0cc4676773011fd0818710fb26545002ac27d", "source_git_blob": null, "sha256": "57363d9ec00043fe6e3f40b1c3e0cc4676773011fd0818710fb26545002ac27d" },
     { "path": "src/icc/test-profiles/gray-d65-srgb-rel.icc", "source_sha256": "48d006762d583f6e354a3223c0a5aeaff7f45a324e229d237d69630bcc170241", "source_git_blob": null, "sha256": "48d006762d583f6e354a3223c0a5aeaff7f45a324e229d237d69630bcc170241" },

@@ -7,7 +7,7 @@ use jxl_image::ImageHeader;
 use jxl_oxide_common::Bundle;
 
 use super::*;
-use crate::{Error, FrameHeader};
+use crate::{Error, Frame, FrameContext, FrameHeader};
 
 type Fields = Vec<(u64, usize)>;
 
@@ -25,25 +25,25 @@ fn pack(fields: &[(u64, usize)]) -> Vec<u8> {
     bytes
 }
 
-/// An entropy code in which every integer is `symbol` and takes no bits, except the integers of
-/// the context `wide`, which are `u32::MAX`.
-fn constant_code(contexts: usize, symbol: u64, wide: Option<usize>) -> Fields {
-    let clusters = 1 + usize::from(wide.is_some());
-    // No LZ77, a plain list of the cluster of each context
-    let mut fields = vec![(0, 1), (1, 1), (clusters as u64 - 1, 2)];
-    if let Some(wide) = wide {
-        fields.extend((0..contexts).map(|context| (u64::from(context == wide), 1)));
+/// Encodes a constant symbol with an optional hybrid integer token for one context.
+fn constant_code(contexts: usize, symbol: u64, hybrid: Option<(usize, u64)>) -> Fields {
+    let clusters = 1 + usize::from(hybrid.is_some());
+    // Disable LZ77 and use a plain list of cluster indices.
+    let mut fields = vec![(0, 1)];
+    if contexts > 1 {
+        fields.extend([(1, 1), (clusters as u64 - 1, 2)]);
     }
-    // Prefix code, integers below 32768 without extra bits, or a token for the count of extra bits
+    if let Some((hybrid_context, _)) = hybrid {
+        fields.extend((0..contexts).map(|context| (u64::from(context == hybrid_context), 1)));
+    }
+    // Use a prefix code with split exponents of 15 and, for the optional cluster, 0.
     fields.push((1, 1));
     fields.extend(&[(15, 4), (0, 4)][..clusters]);
-    // Alphabets of 512 symbols, each with one symbol in use
+    // Use alphabets of 512 symbols, each with one symbol in use.
     fields.extend([(1, 1), (8, 4), (255, 8)].repeat(clusters));
-    for symbol in &[symbol, 32][..clusters] {
-        fields.extend([(1, 2), (0, 2), (*symbol, 9)]);
-    }
-    if wide.is_some() {
-        fields.push((u64::MAX, 31));
+    fields.extend([(1, 2), (0, 2), (symbol, 9)]);
+    if let Some((_, token)) = hybrid {
+        fields.extend([(1, 2), (0, 2), (token, 9)]);
     }
     fields
 }
@@ -68,7 +68,11 @@ fn parse_splines(symbol: u64, size: u32, tracker: Option<&AllocTracker>) -> crat
 
 fn parse_patches(wide: Option<usize>, tracker: Option<&AllocTracker>) -> crate::Result<Patches> {
     let (image_header, header) = headers(256, 256);
-    let bytes = pack(&constant_code(10, 3, wide));
+    let mut fields = constant_code(10, 3, wide.map(|context| (context, 32)));
+    if wide.is_some() {
+        fields.push((u64::from(u32::MAX), 31));
+    }
+    let bytes = pack(&fields);
     Patches::parse(
         &mut Bitstream::new(&bytes),
         (&image_header, &header, tracker),
@@ -142,6 +146,22 @@ fn control_points_out_of_range_are_an_error() {
 }
 
 #[test]
+fn spline_start_point_must_be_inside_the_coordinate_limit() {
+    let (_, header) = headers(8, 8);
+    let limit = 1u64 << 23;
+    let parse = |token, extra_bits, num_extra_bits| {
+        let mut fields = constant_code(6, 0, Some((1, token)));
+        fields.extend([(extra_bits, num_extra_bits), (0, num_extra_bits)]);
+        let bytes = pack(&fields);
+        Splines::parse(&mut Bitstream::new(&bytes), &header)
+    };
+    let splines = parse(23, (limit >> 1) - 1, 22).unwrap();
+    assert_eq!(splines.quant_splines[0].quant_points[0].0, limit as i64 - 1);
+    let error = parse(24, 0, 23).unwrap_err();
+    assert!(error.to_string().contains("out of range"), "{error}");
+}
+
+#[test]
 fn spline_area_counts_splines_without_color() {
     let area = |quant_spline, quant_adjust| {
         let splines = Splines {
@@ -201,4 +221,197 @@ fn patch_count_does_not_wrap() {
     // Context 7 is the number of patches of one reference.
     let error = parse_patches(Some(7), None).unwrap_err();
     assert!(error.to_string().contains("too many patches"), "{error}");
+}
+
+#[test]
+fn patch_dimensions_do_not_wrap() {
+    let (image, frame) = headers(8, 6);
+    // Context 2 encodes both dimensions. The token supplies 31 extra bits for each.
+    for (width, height) in [(0x7fff_ffff, 0), (0, 0x7fff_ffff)] {
+        let mut fields = constant_code(10, 3, Some((2, 32)));
+        fields.extend([(width, 31), (height, 31)]);
+        let bytes = pack(&fields);
+        let error = Patches::parse(&mut Bitstream::new(&bytes), (&image, &frame)).unwrap_err();
+        assert!(
+            error.to_string().contains("patch dimension overflow"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn aggregate_patch_count_is_limited() {
+    // A 48-pixel frame allows three references with a total of twelve targets.
+    let (image, frame) = headers(8, 6);
+    let bytes = pack(&constant_code(10, 3, None));
+    let patches = Patches::parse(&mut Bitstream::new(&bytes), (&image, &frame)).unwrap();
+    assert_eq!(
+        patches
+            .patches
+            .iter()
+            .map(|patch| patch.patch_targets.len())
+            .sum::<usize>(),
+        12
+    );
+
+    // Token 3 and two zero bits give a count of five targets per reference.
+    let mut fields = constant_code(10, 3, Some((7, 3)));
+    fields.extend([(0, 2); 3]);
+    let bytes = pack(&fields);
+    let error = Patches::parse(&mut Bitstream::new(&bytes), (&image, &frame)).unwrap_err();
+    assert!(error.to_string().contains("too many patches"), "{error}");
+}
+
+// Craft patch (single-entry TOC memory errors).
+fn lf_global_fields(spline_symbol: u64) -> Fields {
+    let mut group = constant_code(6, spline_symbol, None);
+    // Use default LF dequantization, HF block context and LF correlation, with a small quantizer.
+    group.extend([(1, 1), (0, 15), (1, 1), (1, 1)]);
+    group.push((0, 1)); // Omit the global MA tree.
+    group
+}
+
+/// Encodes a modular image with a local MA tree and all samples zero.
+fn zero_modular_fields(use_global_tree: bool) -> Fields {
+    // Use default weights and no transforms.
+    let mut fields = vec![(u64::from(use_global_tree), 1), (1, 1), (0, 2)];
+    if !use_global_tree {
+        fields.extend(constant_code(6, 0, None));
+        fields.extend(constant_code(1, 0, None));
+    }
+    fields
+}
+
+/// Packs an 8×8 VarDCT frame with splines and a single TOC entry.
+fn single_entry_frame(fields: &[(u64, usize)], free_bytes: usize) -> (Frame, AllocTracker) {
+    let image_bytes = pack(&[(0x0aff, 16), (1, 1), (0, 5), (1, 3), (1, 1), (1, 1)]);
+    let image_header = ImageHeader::parse(&mut Bitstream::new(&image_bytes), ()).unwrap();
+    let group = pack(fields);
+    let tracker = AllocTracker::with_limit(group.len() + free_bytes);
+
+    let frame_bytes = pack(&[
+        // Write an explicit header for a regular VarDCT frame and set the spline flag.
+        (0, 4),
+        (1, 2),
+        (15, 4),
+        // Set upsampling, quantization, pass count, crop, blending and last-frame status.
+        (0, 2),
+        (3, 3),
+        (2, 3),
+        (0, 2),
+        (0, 1),
+        (0, 2),
+        (1, 1),
+        // Use default restoration and omit the name, extensions and TOC permutation.
+        (0, 2),
+        (1, 1),
+        (0, 2),
+        (0, 1),
+        // Pad to a byte boundary and write the size of the only TOC entry.
+        (0, 2),
+        (0, 2),
+        (group.len() as u64, 10),
+    ]);
+    let mut frame = Frame::parse(
+        &mut Bitstream::new(&frame_bytes),
+        FrameContext {
+            image_header: std::sync::Arc::new(image_header),
+            tracker: Some(&tracker),
+            pool: jxl_threadpool::JxlThreadPool::none(),
+        },
+    )
+    .unwrap();
+    assert!(frame.toc().is_single_entry());
+    assert!(frame.feed_bytes(&group).unwrap().is_empty());
+    assert!(frame.is_loading_done());
+    (frame, tracker)
+}
+
+#[test]
+fn single_entry_lf_global_retries_after_tracker_refusal() {
+    let (frame, tracker) = single_entry_frame(&lf_global_fields(0), 0);
+    for _ in 0..2 {
+        assert!(matches!(
+            frame.try_parse_lf_global::<i32>(),
+            Some(Err(Error::Buffer(_)))
+        ));
+    }
+    tracker.expand_limit(4096);
+    assert!(frame.try_parse_lf_global::<i32>().unwrap().is_ok());
+
+    let (malformed, _) = single_entry_frame(&lf_global_fields(16), 4096);
+    assert!(matches!(
+        malformed.try_parse_lf_global::<i32>(),
+        Some(Err(Error::Bitstream(_)))
+    ));
+    assert!(matches!(
+        malformed.try_parse_lf_global::<i32>(),
+        Some(Err(Error::HadError))
+    ));
+}
+
+#[test]
+fn single_entry_lf_group_retries_after_tracker_refusal() {
+    let frame_fields = |use_global_tree| {
+        let mut fields = lf_global_fields(0);
+        fields.push((0, 2)); // Use the default LF coefficient precision.
+        fields.extend(zero_modular_fields(use_global_tree));
+        fields
+    };
+    let (frame, tracker) = single_entry_frame(&frame_fields(false), 4096);
+    let mut lf_global = frame.try_parse_lf_global::<i32>().unwrap().unwrap();
+    let vardct = lf_global.vardct.take();
+    drop(lf_global);
+    let _held = tracker.alloc::<u8>(4096).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            frame.try_parse_lf_group::<i32>(vardct.as_ref(), None, None, 0),
+            Some(Err(Error::VarDct(jxl_vardct::Error::Modular(
+                jxl_modular::Error::Buffer(_)
+            ))))
+        ));
+    }
+    let (malformed, _) = single_entry_frame(&frame_fields(true), 4096);
+    let lf_global = malformed.try_parse_lf_global::<i32>().unwrap().unwrap();
+    let parse = || malformed.try_parse_lf_group::<i32>(lf_global.vardct.as_ref(), None, None, 0);
+    assert!(matches!(parse(), Some(Err(Error::VarDct(_)))));
+    assert!(matches!(parse(), Some(Err(Error::HadError))));
+}
+
+#[test]
+fn single_entry_hf_global_retries_after_tracker_refusal() {
+    let prepare = |use_global_tree| {
+        let mut fields = lf_global_fields(0);
+        fields.push((0, 2)); // Use the default LF coefficient precision.
+        fields.extend(zero_modular_fields(false)); // Encode the LF coefficients.
+        fields.extend(zero_modular_fields(false)); // Encode HF metadata for one 8×8 block.
+        // The first dequantization matrix is raw, with a denominator of one.
+        fields.extend([(0, 1), (7, 3), (0x3c00, 16)]);
+        fields.extend(zero_modular_fields(use_global_tree));
+
+        let (frame, tracker) = single_entry_frame(&fields, 4096);
+        let mut lf_global = frame.try_parse_lf_global::<i32>().unwrap().unwrap();
+        frame
+            .try_parse_lf_group::<i32>(lf_global.vardct.as_ref(), None, None, 0)
+            .unwrap()
+            .unwrap();
+        // HF global uses the LF dequantization state and does not need the spline buffers.
+        drop(lf_global.splines.take());
+        (frame, tracker, lf_global)
+    };
+    let (frame, tracker, lf_global) = prepare(false);
+    let _held = tracker.alloc::<u8>(4096).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            frame.try_parse_hf_global(Some(&lf_global)),
+            Some(Err(Error::VarDct(jxl_vardct::Error::Modular(
+                jxl_modular::Error::Buffer(_)
+            ))))
+        ));
+    }
+
+    let (malformed, _, lf_global) = prepare(true);
+    let parse = || malformed.try_parse_hf_global(Some(&lf_global));
+    assert!(matches!(parse(), Some(Err(Error::VarDct(_)))));
+    assert!(matches!(parse(), Some(Err(Error::HadError))));
 }

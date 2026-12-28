@@ -10,7 +10,7 @@
   "local_patches": [
     "In `src/features/spline.rs` and `src/features/mod.rs`, the points and samples of a spline are recorded in the allocation tracker, and a curve with more samples than twice its length is an error. The tests `features::spline::tests` cover it.",
     "In `src/features/noise.rs`, the lists of noise groups and convolution jobs are recorded in the allocation tracker. The test `features::noise::tests::group_lists_count_against_the_limit` covers it.",
-    "In `src/lib.rs`, the copies of the embedded profile in the render context and in a color transform being built are recorded in the allocation tracker. The tests `tests` in the same file cover it."
+    "In `src/lib.rs`, the copies of the embedded or requested profile in the render context and in a color transform being built are recorded in the allocation tracker. `RenderContext::request_icc` is new. The tests `tests` in the same file cover it."
   ],
   "files": [
     { "path": ".cargo_vcs_info.json", "source_sha256": "db18065e5fc816112b8ffc7d4e7f97e79713ed275f2b2698086255e9f519f079", "source_git_blob": null, "sha256": "db18065e5fc816112b8ffc7d4e7f97e79713ed275f2b2698086255e9f519f079" },
@@ -24,7 +24,7 @@
     { "path": "src/error.rs", "source_sha256": "225d294ab9830fe70d4acff1131a64051575132c8772fe7d9a11942f2c8ccdc6", "source_git_blob": null, "sha256": "225d294ab9830fe70d4acff1131a64051575132c8772fe7d9a11942f2c8ccdc6" },
     { "path": "src/features/mod.rs", "source_sha256": "854533a064f40657464ec4cc5673fe87da647f5c64c606f2e21bc850599f5000", "source_git_blob": null, "sha256": "c27e0ffe105b842e306de2a33459628341d6a4495cf5f4057c860134c6d254c4" },
     { "path": "src/features/noise.rs", "source_sha256": "5558a7b01e6791281ef59435a333da18ac5bebe67f8b4e5586015c9232a6f166", "source_git_blob": null, "sha256": "0ad9814c163ab8d0a032900db67b79861feff54f1fd27cf39a786bc87197644b" },
-    { "path": "src/features/spline.rs", "source_sha256": "816dd8fd599444f159008459dec2a398bde003b640eab83271165e03b7ef7a28", "source_git_blob": null, "sha256": "c8f54be7da9a6a2ed5df49ddc994179c43c3215130bbb01dc663606ae0e5cd7d" },
+    { "path": "src/features/spline.rs", "source_sha256": "816dd8fd599444f159008459dec2a398bde003b640eab83271165e03b7ef7a28", "source_git_blob": null, "sha256": "0cdc3ae0fa13081f395c7b2ed4eda873e073f139f1e1c4018001e4a7be9ed368" },
     { "path": "src/features/spot_colors.rs", "source_sha256": "56a2fdbd3473de8273adba1429ac06af225bb7b900236de2e386bd99fd679580", "source_git_blob": null, "sha256": "56a2fdbd3473de8273adba1429ac06af225bb7b900236de2e386bd99fd679580" },
     { "path": "src/features/upsampling.rs", "source_sha256": "17a84861be6c08fe71e32fb76198e9839a1549632dc99c5172c401dcf44ef63e", "source_git_blob": null, "sha256": "17a84861be6c08fe71e32fb76198e9839a1549632dc99c5172c401dcf44ef63e" },
     { "path": "src/filter/epf.rs", "source_sha256": "b8a8684a443763b93697e2fdbe81ce7ac086e3a09c79d3733d48768398a950cd", "source_git_blob": null, "sha256": "b8a8684a443763b93697e2fdbe81ce7ac086e3a09c79d3733d48768398a950cd" },
@@ -44,7 +44,7 @@
     { "path": "src/filter/mod.rs", "source_sha256": "0e374c61ed2a8e8030c63a4ca27795b28ea996756732db9ecad71c68fbf57777", "source_git_blob": null, "sha256": "0e374c61ed2a8e8030c63a4ca27795b28ea996756732db9ecad71c68fbf57777" },
     { "path": "src/filter/ycbcr.rs", "source_sha256": "a788a93096e210cc603b767a44975558d7046ebc846dcb17b7a2b213658aeb28", "source_git_blob": null, "sha256": "a788a93096e210cc603b767a44975558d7046ebc846dcb17b7a2b213658aeb28" },
     { "path": "src/image.rs", "source_sha256": "0ebc8f1437e665f86b49fc7c291c814d7d5815a655eae7ee1eaf7d2101719ad4", "source_git_blob": null, "sha256": "0ebc8f1437e665f86b49fc7c291c814d7d5815a655eae7ee1eaf7d2101719ad4" },
-    { "path": "src/lib.rs", "source_sha256": "04033e902786f7fda6a1a036a4b85210491a5db371befc0676a8c5d70aef0ef1", "source_git_blob": null, "sha256": "4055778de4e7aa39650175b866b4e26959c05e4e51daeef499503c5ecb55b831" },
+    { "path": "src/lib.rs", "source_sha256": "04033e902786f7fda6a1a036a4b85210491a5db371befc0676a8c5d70aef0ef1", "source_git_blob": null, "sha256": "4fc48016b46b07e5c155b6f216ee48089dbfa0c555e0ce3836792e7d43659eba" },
     { "path": "src/modular.rs", "source_sha256": "a73399270eb2a43d9f14e6f397bef347ff92483469330529f283cd65695b4039", "source_git_blob": null, "sha256": "a73399270eb2a43d9f14e6f397bef347ff92483469330529f283cd65695b4039" },
     { "path": "src/region.rs", "source_sha256": "75bfbb18a82dcac07cbc822b1554e472e1873461d6a3531fcdb4cd73e32f1950", "source_git_blob": null, "sha256": "75bfbb18a82dcac07cbc822b1554e472e1873461d6a3531fcdb4cd73e32f1950" },
     { "path": "src/render.rs", "source_sha256": "ed73532d915b446e66f72aa4d6c882e36cbb44d3451f29c0d84bad9510afe154", "source_git_blob": null, "sha256": "ed73532d915b446e66f72aa4d6c882e36cbb44d3451f29c0d84bad9510afe154" },

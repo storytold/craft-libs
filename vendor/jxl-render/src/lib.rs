@@ -53,7 +53,7 @@ pub struct RenderContext {
     embedded_icc: Vec<u8>,
     requested_color_encoding: ColorEncodingWithProfile,
     // Craft patch (tracked ICC profile)
-    /// Record of the copy of the embedded profile in `requested_color_encoding`.
+    /// Record of the ICC copy held by `requested_color_encoding`.
     requested_icc_handle: Option<AllocHandle>,
     cms: Box<dyn ColorManagementSystem + Send + Sync>,
     cached_transform: Mutex<Option<ColorTransform>>,
@@ -101,6 +101,12 @@ impl RenderContextBuilder {
         self
     }
 
+    // Craft patch (tracked ICC profile).
+    /// Builds a render context with the image's color encoding.
+    ///
+    /// Uses sRGB or gray sRGB for a malformed embedded profile, or for an XYB image whose
+    /// embedded profile cannot be represented by enum values. Returns an error if an embedded
+    /// profile copy exceeds the allocation limit or the profile and header disagree about grayscale.
     pub fn build(self, image_header: Arc<ImageHeader>) -> Result<RenderContext> {
         let color_encoding = &image_header.metadata.colour_encoding;
         let mut requested_icc_handle = None;
@@ -230,11 +236,28 @@ impl RenderContext {
         }
     }
 
+    // Craft patch (tracked ICC profile).
+    /// Sets a color encoding and invalidates the cached transform.
+    ///
+    /// Releases the charge for the previous ICC copy. The supplied encoding is untracked. Use
+    /// [`Self::request_icc`] to track a copy of a replacement profile.
     #[inline]
     pub fn request_color_encoding(&mut self, encoding: ColorEncodingWithProfile) {
         *self.cached_transform.get_mut().unwrap() = None;
         self.requested_color_encoding = encoding;
         self.requested_icc_handle = None;
+    }
+
+    // Craft patch (tracked ICC profile).
+    /// Requests a color encoding from an ICC profile and records any copy it needs.
+    ///
+    /// Keeps the current encoding and its charge if parsing or recording the new profile fails.
+    pub fn request_icc(&mut self, icc_profile: &[u8]) -> Result<()> {
+        let (encoding, handle) =
+            ColorEncodingWithProfile::with_icc_and_tracker(icc_profile, self.tracker.as_ref())?;
+        self.request_color_encoding(encoding);
+        self.requested_icc_handle = handle;
+        Ok(())
     }
 
     #[inline]
@@ -1117,6 +1140,39 @@ mod tests {
             result,
             Err(Error::Color(jxl_color::Error::Buffer(_)))
         ));
+    }
+
+    // Craft patch (tracked ICC profile).
+    #[test]
+    fn requesting_a_profile_tracks_the_copy_and_keeps_the_previous_one_on_error() {
+        let tracker = AllocTracker::with_limit(1999);
+        let mut context = context_within(&tracker).unwrap();
+        let original = profile_without_tags();
+        let mut replacement = original.clone();
+        replacement[999] = 1;
+
+        assert!(matches!(
+            context.request_icc(&replacement),
+            Err(Error::Color(jxl_color::Error::Buffer(_)))
+        ));
+        assert!(context.request_icc(&[]).is_err());
+        assert_eq!(
+            context.requested_color_encoding().icc_profile(),
+            original.as_slice()
+        );
+        assert!(tracker.alloc::<u8>(1000).is_err());
+        assert!(tracker.alloc::<u8>(999).is_ok());
+
+        tracker.expand_limit(1);
+        context.request_icc(&replacement).unwrap();
+        assert_eq!(
+            context.requested_color_encoding().icc_profile(),
+            replacement.as_slice()
+        );
+        assert!(tracker.alloc::<u8>(1001).is_err());
+        assert!(tracker.alloc::<u8>(1000).is_ok());
+        drop(context);
+        assert!(tracker.alloc::<u8>(2000).is_ok());
     }
 
     #[test]
