@@ -2545,7 +2545,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   `StackSectionsOutput::canceled` and `IconicColumnOutput::canceled` tell a host that shows these parts itself.
 - A host that takes only commits (`EditPolicy::OnCommit`) now takes such a drag at its release. When a dock action
   such as closing a panel runs during the drag, the gesture ends before that action, at the sizes the drag has reached,
-  while the button is still held.
+  while the button is still held. A resize of a floating window inside the main window ends before such an action too, and
+  goes on as another gesture when the pointer moves again.
 - When a change of the host ends such a drag, these dividers set no size until the button is released.
 - The events of dividers and in-app window moves hold the values the binding's check gave, and a `Set` the check refuses
   is not reported. The check runs once on each of them. It ran again as the binding was written, and the events held the

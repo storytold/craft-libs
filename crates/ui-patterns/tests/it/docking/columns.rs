@@ -2743,6 +2743,139 @@ fn a_canceled_window_resize_sizes_its_own_window_after_a_panel_left_it() {
     assert_eq!(widths(&window.replayed), [Some(90.0), None], "and so do the actions");
 }
 
+/// A dock action during a window's resize follows the resize's commit, so the workspace it is built on holds the size the
+/// resize has reached, also for a host that takes only commits, and an undo history gets a step for each. The resize goes
+/// on as another gesture, whose Escape takes back only its own part.
+#[trial]
+fn a_dock_action_during_a_window_resize_follows_its_commit() {
+    use craft_ui::docking::DockCommands;
+    use craft_ui::runtime::commands::{FireSource, fire};
+
+    let bound = |policy| [(policy, false), (policy, true)];
+    for (policy, moves) in [bound(EditPolicy::WriteThrough), bound(EditPolicy::OnCommit)].concat() {
+        let name = format!("{policy:?}, the pointer moves: {moves}");
+        let width = |workspace: &SharedWorkspace| workspace.layout().floating[0].column.iconic_width;
+        let collapsed = Column::new(vec![Group::new(vec![1, 2], 0)]).with_iconic(true);
+        let mut window = recorded_window(collapsed, policy);
+        let start = Arc::clone(&window.workspace.borrow());
+        let grip = window.grip.get().expect("the window shows its right grip").center();
+        let by = Vec2::new(40.0, 0.0);
+        window.fixture.drag_hold_at(grip, by);
+        assert!(fire(window.fixture.ctx(), DockCommands::ClosePanel, FireSource::Key), "{name}: a panel can close");
+        let to = if moves { grip + by + Vec2::new(10.0, 0.0) } else { grip + by };
+        window.fixture.frame(if moves { vec![pointer::moved(to)] } else { Vec::new() }).idle(2);
+
+        let events = std::mem::take(&mut *window.edits.borrow_mut());
+        let [gesture @ .., EditEvent::Set { before, after, .. }] = events.as_slice() else { panic!("{name}: the action comes last: {events:?}") };
+        let (began, reached) = only_gesture(gesture, &name);
+        assert_eq!(began, start, "{name}: the commit goes back to the resize's start");
+        assert!(width(&reached).is_some(), "{name}: the commit holds the width");
+        assert_eq!(*before, Mixed::Same(Arc::clone(&reached)), "{name}: the action starts from what the resize reached");
+        assert_eq!(width(after), width(&reached), "{name}: the action keeps the width");
+        assert_eq!(after.layout().panels().len(), 1, "{name}: a panel closed");
+        assert_eq!(*window.workspace.borrow(), *after, "{name}: the workspace holds both");
+        assert_eq!(*window.replayed.borrow(), *after, "{name}: and so do the actions");
+
+        // The button is still down.
+        let further = to + Vec2::new(20.0, 0.0);
+        window.fixture.frame(vec![pointer::moved(further)]);
+        assert!(width(&window.replayed.borrow()) > width(after), "{name}: the resize goes on");
+        window.fixture.key(egui::Key::Escape, Modifiers::NONE).release_at(further).settle();
+        assert_eq!(*window.workspace.borrow(), *after, "{name}: Escape goes back to the action");
+        assert_eq!(*window.replayed.borrow(), *after, "{name}: and so do the actions");
+    }
+}
+
+/// A resize by keys reports nothing between two keys, and a dock action that runs then still follows its commit.
+#[trial]
+fn a_dock_action_during_a_window_resize_by_keys_follows_its_commit() {
+    use craft_ui::docking::DockCommands;
+    use craft_ui::runtime::commands::{FireSource, WindowCommand, fire};
+
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        let name = format!("{policy:?}");
+        let mut window = recorded_window(Column::new(vec![Group::new(vec![1, 2], 0)]), policy);
+        let start = Arc::clone(&window.workspace.borrow());
+        let wide = |workspace: &SharedWorkspace| workspace.layout().floating[0].rect.width();
+        window.fixture.key(egui::Key::Tab, Modifiers::NONE).idle(2);
+        assert!(fire(window.fixture.ctx(), WindowCommand::Size, FireSource::Menu), "{name}: the window sizes by keys");
+        window.fixture.idle(2);
+        for _ in 0..3 {
+            window.fixture.key(egui::Key::ArrowRight, Modifiers::NONE).idle(1);
+        }
+        assert!(wide(&window.replayed.borrow()) > wide(&start), "{name}: the keys size the window");
+        assert!(fire(window.fixture.ctx(), DockCommands::ClosePanel, FireSource::Key), "{name}: a panel can close");
+        window.fixture.idle(2);
+
+        let events = std::mem::take(&mut *window.edits.borrow_mut());
+        let [gesture @ .., EditEvent::Set { before, after, .. }] = events.as_slice() else { panic!("{name}: the action comes last: {events:?}") };
+        let (began, reached) = only_gesture(gesture, &name);
+        assert_eq!(began, start, "{name}: the commit goes back to the resize's start");
+        assert!(wide(&reached) > wide(&start), "{name}: the commit holds the width");
+        assert_eq!(*before, Mixed::Same(Arc::clone(&reached)), "{name}: the action starts from what the resize reached");
+        assert_eq!(after.layout().panels().len(), 1, "{name}: a panel closed");
+        assert_eq!(*window.workspace.borrow(), *after, "{name}: the workspace holds both");
+        assert_eq!(*window.replayed.borrow(), *after, "{name}: and so do the actions");
+    }
+}
+
+/// The release of a resize that a dock action ended edits nothing where the pointer did not move since.
+#[trial]
+fn the_release_after_a_dock_action_ended_a_window_resize_edits_nothing() {
+    use craft_ui::docking::DockCommands;
+    use craft_ui::runtime::commands::{FireSource, fire};
+
+    // The second command expands the window, whose drag goes on from the width of the collapsed one.
+    let commands = [DockCommands::ClosePanel, DockCommands::CollapseToIcons];
+    let bound = |policy: EditPolicy| commands.map(|command| (policy, command));
+    for (policy, command) in [bound(EditPolicy::WriteThrough), bound(EditPolicy::OnCommit)].concat() {
+        let name = format!("{policy:?}, {command:?}");
+        let collapsed = Column::new(vec![Group::new(vec![1, 2], 0)]).with_iconic(true);
+        let mut window = recorded_window(collapsed, policy);
+        let grip = window.grip.get().expect("the window shows its right grip").center();
+        let by = Vec2::new(40.0, 0.0);
+        window.fixture.drag_hold_at(grip, by);
+        assert!(fire(window.fixture.ctx(), command, FireSource::Key), "{name}: the command runs");
+        window.fixture.idle(2);
+        let changed = Arc::clone(&window.workspace.borrow());
+        let floating = &changed.layout().floating[0];
+        let expected = if command == DockCommands::ClosePanel { (1, true) } else { (2, false) };
+        assert_eq!((floating.panels().count(), floating.column.iconic), expected, "{name}: the action took effect");
+        window.edits.borrow_mut().clear();
+        window.fixture.release_at(grip + by).settle();
+        assert_eq!(window.edits.borrow().len(), 0, "{name}: {:?}", window.edits.borrow());
+        assert_eq!(*window.workspace.borrow(), changed, "{name}");
+    }
+}
+
+/// A resize by keys that a dock action ends before the first key changed nothing, and leaves no edit of its own.
+#[trial]
+fn a_dock_action_ends_an_untouched_window_resize_without_an_edit() {
+    use craft_ui::docking::DockCommands;
+    use craft_ui::runtime::commands::{FireSource, WindowCommand, fire};
+
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        let collapsed = Column::new(vec![Group::new(vec![1, 2], 0)]).with_iconic(true);
+        let mut window = recorded_window(collapsed, policy);
+        let start = Arc::clone(&window.workspace.borrow());
+        window.fixture.key(egui::Key::Tab, Modifiers::NONE).idle(2);
+        assert!(fire(window.fixture.ctx(), WindowCommand::Size, FireSource::Menu), "{policy:?}: the window sizes by keys");
+        window.fixture.idle(2);
+        assert!(fire(window.fixture.ctx(), DockCommands::ClosePanel, FireSource::Key), "{policy:?}: a panel can close");
+        window.fixture.idle(2);
+        let events = std::mem::take(&mut *window.edits.borrow_mut());
+        let [EditEvent::Begin { id, .. }, EditEvent::Cancel { id: ended, reason, before: None, .. }, EditEvent::Set { before, after, .. }] =
+            events.as_slice()
+        else {
+            panic!("{policy:?}: the resize ends without an edit, then the panel closes: {events:?}")
+        };
+        assert_eq!((ended, *reason), (id, CancelReason::Unchanged), "{policy:?}");
+        assert_eq!(*before, Mixed::Same(start), "{policy:?}: the action starts from the workspace as it was");
+        assert_eq!(*window.workspace.borrow(), *after, "{policy:?}");
+        assert_eq!(*window.replayed.borrow(), *after, "{policy:?}");
+    }
+}
+
 /// A drag of a divider in a dock column or an accordion is one gesture of the area's edit, also for a host that takes
 /// the commit alone: the commit holds the sizes the release saves, and its `before` is the workspace the drag began
 /// with, whose sizes the user had not set.
