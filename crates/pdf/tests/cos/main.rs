@@ -9,6 +9,7 @@ mod encryption;
 mod file_identifier;
 mod generations;
 mod linearized;
+mod objstm_members;
 mod oracle;
 mod passwords;
 mod proptests;
