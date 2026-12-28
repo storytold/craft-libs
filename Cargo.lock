@@ -3382,6 +3382,7 @@ dependencies = [
  "craft-gpu",
  "craft-gpu-device",
  "craft-gpu-providers",
+ "craft-testkit",
  "craft-texture",
  "egui-wgpu",
  "pollster 0.4.0",
