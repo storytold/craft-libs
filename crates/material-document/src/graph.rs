@@ -77,7 +77,7 @@ pub struct GraphData {
     #[serde(default = "BaseParameters::default_pixel_size", deserialize_with = "deserialize_pixel_size")]
     pub pixel_size: [f32; 2],
     /// Whether the scale is absolute or multiplies an inherited pixel size.
-    #[serde(default)]
+    #[serde(default = "default_pixel_size_mode")]
     pub pixel_size_mode: crate::ParameterInheritance,
     #[serde(default)]
     pub pixel_ratio: i32,
@@ -155,7 +155,7 @@ impl Graph {
             seed_mode: crate::ParameterInheritance::default(),
             seed_function: None,
             pixel_size: BaseParameters::default_pixel_size(),
-            pixel_size_mode: crate::ParameterInheritance::default(),
+            pixel_size_mode: default_pixel_size_mode(),
             pixel_ratio: 0,
             pixel_ratio_mode: crate::ParameterInheritance::default(),
             tiling: [true, true],
@@ -422,6 +422,11 @@ impl Graph {
     }
 }
 
+// A graph inherits its sampling scale from its parent. Nodes can instead inherit from their primary input.
+fn default_pixel_size_mode() -> crate::ParameterInheritance {
+    crate::ParameterInheritance::RelativeToParent
+}
+
 fn deserialize_pixel_size<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<[f32; 2], D::Error> {
     BaseParameters::checked_pixel_size(Deserialize::deserialize(deserializer)?).map_err(serde::de::Error::custom)
 }
@@ -485,7 +490,9 @@ mod tests {
 
         let graph: Graph = serde_json::from_value(saved).unwrap();
         let parent = [0.5, 2.0];
-        let inherited = graph.pixel_size_mode.resolve([1.0; 2], None, parent);
+        let input = Some([4.0, 3.0]);
+        let inherited = graph.pixel_size_mode.resolve([1.0; 2], input, parent);
+        assert_eq!(Graph::new("new").pixel_size_mode, graph.pixel_size_mode);
         assert_eq!([inherited[0] * graph.pixel_size[0], inherited[1] * graph.pixel_size[1]], parent);
     }
 
