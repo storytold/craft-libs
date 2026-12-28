@@ -396,10 +396,12 @@ impl Client {
             // Direct child is already an unreaped zombie: terminating its process group kills any
             // remaining same-group helpers (even stdio-redirected ones) without signaling a
             // recycled PID, and `wait()` returns the child's original exit status.
-            Some(true) => return Some(stop_and_wait(child)),
-            Some(false) => return None,
-            None => {}
+            Some(true) => Some(stop_and_wait(child)),
+            // Keep `child` unreaped while it is still running or its state cannot be observed so
+            // `finish_with` polls until `EXIT_GRACE` and then stops the whole process group.
+            Some(false) | None => None,
         }
+        #[cfg(not(unix))]
         match child.try_wait() {
             Ok(Some(s)) => Some(Some(s)),
             Ok(None) => None,
