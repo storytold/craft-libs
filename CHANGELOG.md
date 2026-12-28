@@ -4,61 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-layers: an app changes the rows of the Layers panel itself
+### craft-design-lint: `server/waiting-places` and `test/wheel-focus` follow more code
 
-- `LayersPanel::row` hands the app each row as the panel built it, a plain `ListRow`, with the layer it stands for
-  (`ui::experimental::LayerRowAt`), and shows the row the app returns. It is experimental: it may change in any release.
-- `ListRow::change_toggle` changes the toggle cell a row already has. With `LayerColumn::key` an app gives the
-  eye or the lock of a layer another look or tooltip in its `row`.
-- `ListRow::no_icon` takes the icon off a row, such as the glyph of the layer's kind.
-
-### craft-layers: more of the Layers panel is the app's choice
-
-Each is off, or as before, unless the app sets it.
-
-- `drag_scope`: a drag carries the selection, the grabbed row, or with the new `DragScope::Siblings` the selected rows of
-  the grabbed row's group, which the stacking keys then move too. `List::drag_scope` takes the value as well; a list that
-  shows rows without their groups says which rows share one with `List::siblings`.
-- `drag_copies(false)`: Alt copies nothing, neither rows nor a mask by its thumbnail nor the effects by the `fx` badge.
-- `RenameOn::SlowClick`: a slow second click on the selected layer's name, or the free space after it, renames it, and a
-  double click activates it. In every list and grid that renames this way, `TileGrid` included, a press or key focus
-  that goes elsewhere in the double-click interval now ends the wait; the rename used to open and take the focus back.
-- `LayerInfo::rename_draft` is what the rename field opens with where that is not the shown name, and
-  `LayerInfo::name_optional` lets an emptied field take the name off. A typed name is reported as it is, outer spaces included.
-- `primary_picks(true)`: a right-click opens the menu for its row and leaves the selection as it is, also for the keys
-  pressed afterwards. `List::menu_moves_lead(false)` does the latter for any list.
-- `cell_menu(CellMenu::Row)`: a right-click on an eye or a lock opens the row's menu.
-- `type_ahead(true)` and `select_all(true)`: with the rows focused, typed letters move to a layer and Cmd/Ctrl+A selects
-  every shown one.
-- `LayersOutput::list` and `list_rect`: the rows' list, for a focus request, and where it shows.
-- `thumbnail_size`: the size of the rows' thumbnails, or none, for an app without Panel Options.
-- `tree_leaves(TreeLeaves::Aligned)`: an empty top-level layer's name lines up with the others'.
-- `LayerTree::top_level_only`: layers that never nest drop into the nearest gap between two top-level layers wherever they
-  are held, and a stacking key takes them past whole layers. `List::top_level_only` asks the same of any tree.
-- `LayerTree::drags_with`: which of the selected layers move along with the grabbed one, by a drag or a stacking key. An
-  app that highlights a closed group for something selected inside it leaves the group where it is. `List::drags_with` asks
-  the same of any list.
-
-### craft-layers, craft-ui-contract: four fixes for apps with rules of their own in the Layers panel
-
-- The stacking keys (Cmd/Ctrl+[ and ], with Shift all the way) keep a row that may not lie at the top level
-  (`LayerTree::top_level_takes`) in the layer or group that holds it. One place is past the next row there, all the way is
-  the top or bottom of that layer or group, and at its edge the key does nothing. The keys used to take an object into the
-  layer above or below. This changes VectorCraft's list, the one app with such rows so far; in its isolation
-  mode the rule covers sublayers too. Rows selected in several layers or groups do not move, and with a filter that hides
-  the layers a row moves only where it stays in its own. Illustrator's Arrange
-  commands work within an object's group or layer too, and InDesign's within its layer. A drag still moves a row to another
-  layer, and an app whose rows may all lie at the top level sees no change. `runtime::drag::judges_key` tells a
-  collection's `accepts_move` that a key, not a drop, asks.
-- A stacking key (Cmd/Ctrl+[ or ]) pressed while a drop is delivered is judged with the key's own modifiers.
-  `runtime::drag::drop_modifiers` used to give the drop's, so `LayerTree::accepts_drop` could refuse or take the move by
-  the wrong ones. `reorder::ItemMove::mods` has the key's.
-- A Shift range keeps its start when the app answers a pick at once with only part of it, such as its top-level
-  layers. The next Shift click used to start from the active layer, and still does once the app selects something itself
-  or the layer the range started at is hidden.
-- The description of an active layer no longer says "pixels targeted" where its row marks no picture and the layer has no
-  mask and no Smart Filters: a row without a thumbnail, and every row with `LayerRowLook::ColorBar`. A frame still does,
-  for its shape and its content.
+- `server/waiting-places` reports a loop that serves a connection after its place is gone in more cases: a `break` out
+  of a labeled block ended the code with the place, or that code gives the connection away only on one branch, on one arm,
+  in the body of a `while` or a `for`, or behind a further condition.
+- A `break` in the expression that an inner `for` loops over now leaves the accepting loop, so such a loop with a place is
+  no longer reported.
+- `test/wheel-focus` takes the control that a place function of the file finds, not the label that it gets. A wheel over
+  the focused field is no longer reported there, and a wheel over a field that the function names itself now is.
+- A label given to another function as `label.trim()`, `&label[..1]` or `format!("{}", label)` in the offset of a click
+  counts as a read, and `find` on the text of a control looks for no control. A function that gives its fixture to a local
+  of the same name still leaves its field focused.
 
 ### craft-testkit: `bin_path!` does not return another binary's file, and `wait_until` counts its limit from the call
 
@@ -175,6 +132,62 @@ Each is off, or as before, unless the app sets it.
   instead of without the objects of that stream.
 - An encrypted file that is read from its object headers keeps the objects in its object streams. Before, they were
   looked for without the key, and read as null.
+
+### craft-layers: an app changes the rows of the Layers panel itself
+
+- `LayersPanel::row` hands the app each row as the panel built it, a plain `ListRow`, with the layer it stands for
+  (`ui::experimental::LayerRowAt`), and shows the row the app returns. It is experimental: it may change in any release.
+- `ListRow::change_toggle` changes the toggle cell a row already has. With `LayerColumn::key` an app gives the
+  eye or the lock of a layer another look or tooltip in its `row`.
+- `ListRow::no_icon` takes the icon off a row, such as the glyph of the layer's kind.
+
+### craft-layers: more of the Layers panel is the app's choice
+
+Each is off, or as before, unless the app sets it.
+
+- `drag_scope`: a drag carries the selection, the grabbed row, or with the new `DragScope::Siblings` the selected rows of
+  the grabbed row's group, which the stacking keys then move too. `List::drag_scope` takes the value as well; a list that
+  shows rows without their groups says which rows share one with `List::siblings`.
+- `drag_copies(false)`: Alt copies nothing, neither rows nor a mask by its thumbnail nor the effects by the `fx` badge.
+- `RenameOn::SlowClick`: a slow second click on the selected layer's name, or the free space after it, renames it, and a
+  double click activates it. In every list and grid that renames this way, `TileGrid` included, a press or key focus
+  that goes elsewhere in the double-click interval now ends the wait; the rename used to open and take the focus back.
+- `LayerInfo::rename_draft` is what the rename field opens with where that is not the shown name, and
+  `LayerInfo::name_optional` lets an emptied field take the name off. A typed name is reported as it is, outer spaces included.
+- `primary_picks(true)`: a right-click opens the menu for its row and leaves the selection as it is, also for the keys
+  pressed afterwards. `List::menu_moves_lead(false)` does the latter for any list.
+- `cell_menu(CellMenu::Row)`: a right-click on an eye or a lock opens the row's menu.
+- `type_ahead(true)` and `select_all(true)`: with the rows focused, typed letters move to a layer and Cmd/Ctrl+A selects
+  every shown one.
+- `LayersOutput::list` and `list_rect`: the rows' list, for a focus request, and where it shows.
+- `thumbnail_size`: the size of the rows' thumbnails, or none, for an app without Panel Options.
+- `tree_leaves(TreeLeaves::Aligned)`: an empty top-level layer's name lines up with the others'.
+- `LayerTree::top_level_only`: layers that never nest drop into the nearest gap between two top-level layers wherever they
+  are held, and a stacking key takes them past whole layers. `List::top_level_only` asks the same of any tree.
+- `LayerTree::drags_with`: which of the selected layers move along with the grabbed one, by a drag or a stacking key. An
+  app that highlights a closed group for something selected inside it leaves the group where it is. `List::drags_with` asks
+  the same of any list.
+
+### craft-layers, craft-ui-contract: four fixes for apps with rules of their own in the Layers panel
+
+- The stacking keys (Cmd/Ctrl+[ and ], with Shift all the way) keep a row that may not lie at the top level
+  (`LayerTree::top_level_takes`) in the layer or group that holds it. One place is past the next row there, all the way is
+  the top or bottom of that layer or group, and at its edge the key does nothing. The keys used to take an object into the
+  layer above or below. This changes VectorCraft's list, the one app with such rows so far; in its isolation
+  mode the rule covers sublayers too. Rows selected in several layers or groups do not move, and with a filter that hides
+  the layers a row moves only where it stays in its own. Illustrator's Arrange
+  commands work within an object's group or layer too, and InDesign's within its layer. A drag still moves a row to another
+  layer, and an app whose rows may all lie at the top level sees no change. `runtime::drag::judges_key` tells a
+  collection's `accepts_move` that a key, not a drop, asks.
+- A stacking key (Cmd/Ctrl+[ or ]) pressed while a drop is delivered is judged with the key's own modifiers.
+  `runtime::drag::drop_modifiers` used to give the drop's, so `LayerTree::accepts_drop` could refuse or take the move by
+  the wrong ones. `reorder::ItemMove::mods` has the key's.
+- A Shift range keeps its start when the app answers a pick at once with only part of it, such as its top-level
+  layers. The next Shift click used to start from the active layer, and still does once the app selects something itself
+  or the layer the range started at is hidden.
+- The description of an active layer no longer says "pixels targeted" where its row marks no picture and the layer has no
+  mask and no Smart Filters: a row without a thumbnail, and every row with `LayerRowLook::ColorBar`. A frame still does,
+  for its shape and its content.
 
 ### craft-pdf: a damaged encrypted PDF opens when its catalog is in an object stream
 
