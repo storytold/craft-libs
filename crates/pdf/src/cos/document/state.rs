@@ -188,9 +188,15 @@ pub(super) fn loading() -> bool {
 /// What loading a file object gave, kept in the document's cache either way.
 pub(super) type Loaded = Result<Arc<Object>, CosError>;
 
-/// The bytes a load result holds of its own ([`held_bytes`]); a failure holds none.
+/// The bytes a load result holds, including any diagnostic string kept for a failed load.
 pub(super) fn loaded_bytes(loaded: &Loaded, data: &Arc<Vec<u8>>) -> usize {
-    loaded.as_ref().map_or(0, |o| held_bytes(o, data, 0))
+    match loaded {
+        Ok(object) => held_bytes(object, data, 0),
+        Err(CosError::Syntax { detail, .. } | CosError::Filter(detail) | CosError::Security(detail) | CosError::Io { message: detail, .. }) => {
+            detail.capacity()
+        }
+        Err(_) => 0,
+    }
 }
 
 impl Drop for LoadGuard {
@@ -431,13 +437,30 @@ impl ObjectCache {
         self.entries.contains_key(num)
     }
 
-    /// Keep what loading `num` gave, which holds `owned` bytes ([`loaded_bytes`]), and what it read.
-    pub(super) fn insert(&mut self, num: u32, object: Loaded, owned: usize, reads: Reads) {
+    /// Keep an object and its dependencies within both budgets.
+    pub(super) fn insert(&mut self, num: u32, object: Loaded, owned: usize, reads: Reads, max_objects: usize, max_owned: usize) {
         let owned = owned.saturating_add(reads.bytes());
-        if let Some((_, before, _)) = self.entries.insert(num, (object, owned, reads)) {
-            self.owned = self.owned.saturating_sub(before);
+        if max_objects == 0 || owned > max_owned {
+            return;
         }
-        self.owned = self.owned.saturating_add(owned);
+        if let Some((_, before, _)) = self.entries.remove(&num) {
+            self.owned -= before;
+        }
+        let budget = max_owned - owned;
+        if self.entries.len() >= max_objects || self.owned > budget {
+            // Leave space for a batch of new objects. Hash order avoids discarding exactly
+            // the first objects the editor will revisit on its next document-order pass.
+            let len = self.entries.len();
+            let mut count = len.div_ceil(4).max(len.saturating_sub(max_objects - 1));
+            let mut evicted = self.entries.extract_if(|_, _| true);
+            while count != 0 || self.owned > budget {
+                let Some((_, (_, bytes, _))) = evicted.next() else { break };
+                self.owned -= bytes;
+                count = count.saturating_sub(1);
+            }
+        }
+        self.entries.insert(num, (object, owned, reads));
+        self.owned += owned;
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -457,11 +480,6 @@ impl ObjectCache {
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
         self.owned = 0;
-    }
-
-    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&u32) -> bool) {
-        self.entries.retain(|num, _| keep(num));
-        self.owned = self.entries.values().fold(0usize, |n, (_, owned, _)| n.saturating_add(*owned));
     }
 
     #[cfg(test)]

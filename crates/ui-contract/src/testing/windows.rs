@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 pub use crate::runtime::egui::fixture::{FullOutput, RawInput, dragged_id, record_input_hooks};
 
-pub use craft_window::system::{FakeSystem, HeldButtons, NoWindows};
+pub use craft_window::system::{DesktopPointer, FakeSystem, HeldButtons, NoWindows};
 
 /// An install spec for the running build's shell and a system with no OS services, with the stories' command sets.
 /// Background work runs inline, so what a pass asks for lands in the next pass on every machine and a settled frame
@@ -22,6 +22,12 @@ pub fn install_spec() -> InstallSpec {
 /// the capabilities of a native build and egui's own OS all follow it.
 pub fn set_os(ctx: &egui::Context, os: craft_host::target::Os) {
     crate::runtime::windows::set_os(ctx, os);
+}
+
+/// Simulates an X11 main window whose window manager keeps its transient windows above it. As with an X server, a
+/// window gets the mark only while it reports its inner rect and its scale (`ViewportInfo::native_pixels_per_point`).
+pub fn own_windows_on_x11(ctx: &egui::Context) {
+    crate::runtime::windows::script_x11_root(ctx);
 }
 
 /// The window actions the platform applies out of reach of egui's commands (`SetOpacity`) since the last call.

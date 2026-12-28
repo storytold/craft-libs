@@ -176,13 +176,18 @@ impl Body<'_> {
             .enumerate()
             .map(|(at, color)| (labels.get(at).cloned().flatten().unwrap_or_else(|| Label::from(color.to_hex())), *color))
             .collect();
+        let drawn = self.inputs.recent_drawn;
         let mut current = self.color();
         // Small cells that wrap under the panel's controls: each applied color adds a cell, not panel width.
         let mut palette = SwatchPalette::new(self.words.recent_colors.clone(), Bind::bound(&mut current), &swatches)
             .spacing(SwatchSpacing::Spaced)
             .wells(false)
             .follow_width(true)
-            .room_for(room);
+            .room_for(room)
+            .drawn(move |cell| match cell {
+                PaletteCell::Swatch(at) => drawn.get(at).copied(),
+                PaletteCell::Recent(_) => None,
+            });
         if let Some(setup) = self.inputs.recent_setup {
             palette = setup(palette);
         }
