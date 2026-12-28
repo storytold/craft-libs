@@ -21,8 +21,17 @@
 //! black, red, green, blue, yellow, cyan and magenta, and line types 2 to 5 repeat at multiples of
 //! the line's width or of the nominal width, whichever is larger.
 //!
-//! A polygon set inside a figure adds its boundary to the figure, which is outlined as one shape:
-//! the edges the polygon set flags hidden are outlined with the rest.
+//! A figure is outlined where its boundary has edges:
+//!
+//! - Its lines and closed shapes, with the edge attributes at END FIGURE.
+//! - The edges a polygon set flags visible, with the edge attributes at the polygon set.
+//! - The straight line over the gap between two lines, or back to the start of the region, when
+//!   CONNECTING EDGE comes before it, with the edge attributes at that element.
+//!
+//! The other gaps, closing lines and hidden edges only bound the fill. A hollow figure shows them as
+//! part of its interior.
+
+mod outline;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -30,6 +39,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use std::io;
 use std::sync::Arc;
 
+use self::outline::{Edge, Outline, Stroke, dash_bytes, end_point};
 use crate::parts::{Body, Input};
 use crate::text::{Font, HAlign, Text, VAlign};
 use crate::{Cap, Item, Join, Limits, LineStyle, MAX_BITMAP_SIDE, MAX_BYTES, Picture, Seg, TruncationReason, limits};
@@ -85,7 +95,8 @@ pub struct CgmNotes {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cgm {
     /// In points, y down. `skipped_records` counts the drawing elements not played (connecting
-    /// edges, B-splines, hyperbolic and parabolic arcs, symbols, tiles, GDPs and segment copies).
+    /// edges that follow no line of a figure, B-splines, hyperbolic and parabolic arcs, symbols,
+    /// tiles, GDPs and segment copies).
     pub picture: Picture,
     pub notes: CgmNotes,
 }
@@ -128,6 +139,9 @@ const MAX_DASHES: usize = 64;
 /// The shortest length a defined line type may repeat at, as a fraction of the picture's longer
 /// side: a shorter one draws solid.
 const MIN_DASH_PERIOD: f64 = 1e-5;
+/// How far apart two ends of a figure's lines may be and still meet, as a fraction of the picture's
+/// longer side: about two steps of an `f32` there, which is as far as rounding moves an arc's ends.
+const MEETS: f64 = 2.5e-7;
 /// Points a millimeter.
 const PT_PER_MM: f64 = 72.0 / 25.4;
 /// The cap height as a fraction of the type size.
@@ -1011,7 +1025,9 @@ struct Player {
     in_picture: bool,
     seen_picture: bool,
     ended: bool,
+    /// The boundary of the figure being built, and which of it is outlined.
     figure: Option<Path>,
+    outline: Outline,
     text: Option<PendingText>,
     /// Path segments kept, and bytes of the items kept: their segments, pixels and text, the
     /// items themselves, their dashes and their clip regions.
@@ -1038,6 +1054,7 @@ impl Player {
             seen_picture: false,
             ended: false,
             figure: None,
+            outline: Outline::default(),
             text: None,
             segs: 0,
             kept: 0,
@@ -1314,8 +1331,20 @@ impl Player {
     /// the figure being built.
     fn remaining_segs(&self) -> usize {
         let held = self.figure.as_ref().map_or(0, |f| f.segs.len());
-        let by_bytes = limits::count(MAX_BYTES).saturating_sub(self.kept).saturating_sub(ITEM_RESERVE) / std::mem::size_of::<Seg>();
+        let by_bytes = self.bytes_left() / std::mem::size_of::<Seg>();
         limits::count(MAX_SEGS).saturating_sub(self.segs).min(by_bytes).saturating_sub(held)
+    }
+
+    /// Bytes still available for the figure being built and the items it becomes.
+    fn bytes_left(&self) -> usize {
+        limits::count(MAX_BYTES).saturating_sub(self.kept).saturating_sub(self.outline.bytes()).saturating_sub(ITEM_RESERVE)
+    }
+
+    /// Whether `bytes` more for the outline of the figure being built are within the picture's limit,
+    /// and the caller has room for them.
+    fn outline_fits(&self, bytes: usize) -> bool {
+        let held = self.figure.as_ref().map_or(0, |f| limits::bytes_of::<Seg>(f.segs.len()));
+        held.saturating_add(bytes) <= self.bytes_left() && self.has_room_for_bytes(bytes)
     }
 
     /// Whether the caller has room for `segs` segments more, beside the items kept and the figure
@@ -1327,7 +1356,7 @@ impl Player {
     /// [`Player::has_room`] for `bytes` more. The figure and the list of items count with the room they
     /// have allocated, also where nothing is in it yet.
     fn has_room_for_bytes(&self, bytes: usize) -> bool {
-        let figure = self.figure.as_ref().map_or(0, |f| limits::bytes_of::<Seg>(f.segs.capacity()));
+        let figure = self.figure.as_ref().map_or(0, |f| limits::bytes_of::<Seg>(f.segs.capacity())).saturating_add(self.outline.bytes());
         let unused = limits::bytes_of::<Item>(self.pic.items.capacity().saturating_sub(self.pic.items.len()));
         limits::may_hold(self.kept.saturating_add(unused).saturating_add(figure).saturating_add(bytes))
     }
@@ -1335,6 +1364,7 @@ impl Player {
     /// Stop before expanding a point list past the picture's remaining budget.
     fn segment_limit(&mut self) {
         self.figure = None;
+        self.outline = Outline::default();
         self.cut(TruncationReason::OpcodeLimitExceeded);
     }
 
@@ -1427,56 +1457,96 @@ impl Player {
         self.push(Item::Path { segs, fill: None, stroke: Some((c, w as f32)), line, even_odd: true, region, clips: Vec::new() });
     }
 
+    /// The color that the interior style fills with, if it fills.
+    fn fill(&mut self) -> Option<[u8; 4]> {
+        self.notes.fills_approximated |= matches!(self.st.interior, 2 | 3 | 5 | 6);
+        (!matches!(self.st.interior, 0 | 4)).then(|| self.st.rgba(self.st.fill_color))
+    }
+
+    /// The stroke of the edge attributes, while edges are visible.
+    fn edge_stroke(&self) -> Option<Stroke> {
+        let st = &self.st;
+        st.edge_visible.then(|| {
+            let w = self.size(st.edge_width, st.edge_spec, self.nominal());
+            Stroke { paint: (st.rgba(st.edge_color), w as f32), line: self.style(st.edge_type, w, st.edge_cap, st.edge_join) }
+        })
+    }
+
+    /// The stroke of a hollow interior, which draws its boundary in the fill color.
+    fn hollow_stroke(&self) -> Option<Stroke> {
+        (self.st.interior == 0).then(|| {
+            let w = self.nominal();
+            Stroke { paint: (self.st.rgba(self.st.fill_color), w as f32), line: self.style(1, w, Cap::Round, Join::Round) }
+        })
+    }
+
+    /// Keep `segs` with a fill, a stroke or both.
+    fn push_path(&mut self, segs: Vec<Seg>, fill: Option<[u8; 4]>, stroke: Option<Stroke>) {
+        if fill.is_none() && stroke.is_none() {
+            return;
+        }
+        let (stroke, line) = stroke.map_or_else(|| (None, LineStyle::default()), |s| (Some(s.paint), s.line));
+        let region = self.region();
+        self.push(Item::Path { segs, fill, stroke, line, even_odd: true, region, clips: Vec::new() });
+    }
+
     /// Fill `segs` by the interior style and outline `edges` (or `segs`) with the edge
     /// attributes while edges are visible.
     fn area(&mut self, segs: Vec<Seg>, edges: Option<Vec<Seg>>) {
-        let fill_color = self.st.rgba(self.st.fill_color);
-        let fill = match self.st.interior {
-            0 | 4 => None,
-            2 | 3 | 5 | 6 => {
-                self.notes.fills_approximated = true;
-                Some(fill_color)
-            }
-            _ => Some(fill_color),
-        };
-        let region = self.region();
-        let st = &self.st;
-        let (edge, line) = if st.edge_visible {
-            let w = self.size(st.edge_width, st.edge_spec, self.nominal());
-            (Some((st.rgba(st.edge_color), w as f32)), self.style(st.edge_type, w, st.edge_cap, st.edge_join))
-        } else if st.interior == 0 {
-            // A hollow interior draws its boundary in the fill color.
-            let w = self.nominal();
-            (Some((fill_color, w as f32)), self.style(1, w, Cap::Round, Join::Round))
-        } else {
-            (None, LineStyle::default())
-        };
-        match (edges, edge) {
-            (Some(edges), Some(stroke)) => {
-                if fill.is_some() {
-                    self.push(Item::Path {
-                        segs,
-                        fill,
-                        stroke: None,
-                        line: LineStyle::default(),
-                        even_odd: true,
-                        region: region.clone(),
-                        clips: Vec::new(),
-                    });
-                }
+        let fill = self.fill();
+        let stroke = self.edge_stroke().or_else(|| self.hollow_stroke());
+        match edges {
+            Some(edges) if stroke.is_some() => {
+                self.push_path(segs, fill, None);
                 if edges.len() > 1 {
-                    self.push(Item::Path { segs: edges, fill: None, stroke: Some(stroke), line, even_odd: true, region, clips: Vec::new() });
+                    self.push_path(edges, None, stroke);
                 }
             }
-            (_, stroke) if fill.is_some() || stroke.is_some() => {
-                self.push(Item::Path { segs, fill, stroke, line, even_odd: true, region, clips: Vec::new() });
-            }
-            _ => {}
+            _ => self.push_path(segs, fill, stroke),
+        }
+    }
+
+    /// How far apart two ends of a figure's lines may be and still meet, points.
+    fn near(&self) -> f32 {
+        self.map.map_or(0.0, |m| (m.side * MEETS) as f32)
+    }
+
+    /// The edge that the edge attributes in effect now give to the figure being built. `None` when
+    /// their stroke is past the picture's limits, which stops the parse and drops the figure.
+    fn own_edge(&mut self) -> Option<Edge> {
+        let Some(stroke) = self.edge_stroke() else { return Some(Edge::Hidden) };
+        if self.outline.strokes.last() == Some(&stroke) {
+            return Some(Edge::Own(self.outline.strokes.len() - 1));
+        }
+        let bytes = limits::growth(&self.outline.strokes, 1).saturating_add(dash_bytes(&stroke));
+        if !self.outline_fits(bytes) {
+            self.segment_limit();
+            return None;
+        }
+        Some(self.outline.own(stroke))
+    }
+
+    /// Outline the last shape added to the figure, whose boundary starts at `at`, with `edge` where
+    /// `flags` say so. Each flag holds from its segment, counted from `at`, up to the next flag's.
+    fn flag_edges(&mut self, at: usize, flags: &[(usize, bool)], edge: Edge) {
+        if self.figure.is_none() {
+            return;
+        }
+        let growth = limits::growth(&self.outline.runs, flags.len());
+        // The flags are still held while the runs are made from them.
+        if growth > 0 && !self.outline_fits(growth.saturating_add(std::mem::size_of_val(flags))) {
+            self.segment_limit();
+            return;
+        }
+        self.outline.runs.reserve(flags.len());
+        for &(from, visible) in flags {
+            self.outline.mark(at + from, if visible { edge } else { Edge::Hidden });
         }
     }
 
     /// Add `segs` to the figure being built (a line going on from where its boundary is with
     /// `join`; a closed shape, with none, after the boundary open before it is closed). The
+    /// straight line over a gap has the edge of the CONNECTING EDGE before it, or none. The
     /// figure counts against the segments a picture may keep: past them the parse
     /// stops and the figure is dropped. Does nothing when no figure is being built.
     fn add_to_figure(&mut self, segs: Vec<Seg>, join: bool) {
@@ -1484,27 +1554,41 @@ impl Player {
             return;
         }
         // A closed shape is a region of its own: the boundary open before it is closed, as
-        // NEW REGION closes it, so its closing edge is outlined too.
+        // NEW REGION closes it.
         let closes = !join && self.figure.as_ref().is_some_and(|f| f.segs.last().is_some_and(|s| !matches!(s, Seg::Close)));
         let more = segs.len() + usize::from(closes);
-        let growth = self.figure.as_ref().map_or(0, |f| limits::growth(&f.segs, more));
-        if more > self.remaining_segs() || !self.has_room_for_bytes(growth) {
+        // The edge can change at the closing line, after it, and on both sides of each gap.
+        let gaps = if join { segs.iter().filter(|s| matches!(s, Seg::Move(..))).count() } else { 0 };
+        let runs = 2 * gaps + usize::from(closes) + usize::from(closes || self.outline.last() != Edge::AtEnd);
+        let runs_growth = limits::growth(&self.outline.runs, runs);
+        let growth = self.figure.as_ref().map_or(0, |f| limits::growth(&f.segs, more)).saturating_add(runs_growth);
+        if more > self.remaining_segs() || (runs_growth > 0 && !self.outline_fits(runs_growth)) || !self.has_room_for_bytes(growth) {
             self.segment_limit();
             return;
         }
+        self.outline.runs.reserve(runs);
         if let Some(fig) = self.figure.as_mut() {
             fig.segs.reserve(more);
         }
         if closes {
             self.new_region();
         }
+        let near = self.near();
         let Some(fig) = self.figure.as_mut() else { return };
-        let joined = join && fig.segs.last().is_some_and(|s| !matches!(s, Seg::Close));
-        for (i, s) in segs.into_iter().enumerate() {
+        let mut joined = join && fig.segs.last().is_some_and(|s| !matches!(s, Seg::Close));
+        self.outline.mark(fig.segs.len(), Edge::AtEnd);
+        for s in segs {
             match s {
-                Seg::Move(x, y) if i == 0 && joined => fig.segs.push(Seg::Line(x, y)),
+                Seg::Move(x, y) if joined => {
+                    let edge = self.outline.gap(fig.segs.last().and_then(end_point), Some((x, y)), near);
+                    self.outline.mark(fig.segs.len(), edge);
+                    fig.segs.push(Seg::Line(x, y));
+                    self.outline.mark(fig.segs.len(), Edge::AtEnd);
+                }
                 s => fig.segs.push(s),
             }
+            // The lines of one element are joined like those of several.
+            joined = join;
         }
     }
 
@@ -1530,25 +1614,85 @@ impl Player {
         Some(())
     }
 
+    /// Close the region that is open in the figure being built, if one is. The closing line has the
+    /// edge of the CONNECTING EDGE before it, or none.
     fn new_region(&mut self) {
+        let near = self.near();
         let Some(fig) = self.figure.as_ref().filter(|f| f.segs.last().is_some_and(|s| !matches!(s, Seg::Close))) else { return };
-        let growth = limits::growth(&fig.segs, 1);
+        let start = fig.segs.iter().rev().find(|s| matches!(s, Seg::Move(..))).and_then(end_point);
+        let edge = self.outline.gap(fig.segs.last().and_then(end_point), start, near);
+        let runs = usize::from(self.outline.last() != edge);
+        let growth = limits::growth(&fig.segs, 1).saturating_add(limits::growth(&self.outline.runs, runs));
         if growth > 0 && !self.has_room_for_bytes(growth) {
             self.segment_limit();
         }
         if let Some(fig) = &mut self.figure {
+            self.outline.mark(fig.segs.len(), edge);
             fig.close();
         }
     }
 
     fn end_figure(&mut self) {
         self.new_region();
-        if let Some(fig) = self.figure.take() {
-            match fig.done() {
-                Ok(Some(segs)) => self.area(segs, None),
-                Ok(None) => {}
-                Err(()) => self.notes.damaged_elements = self.notes.damaged_elements.saturating_add(1),
+        if self.outline.runs.is_empty() {
+            // Every segment has the same edge.
+            if let Some(fig) = self.figure.take() {
+                match fig.done() {
+                    Ok(Some(segs)) => self.area(segs, None),
+                    Ok(None) => {}
+                    Err(()) => self.damaged(),
+                }
             }
+        } else {
+            self.end_outlined_figure();
+        }
+        self.outline = Outline::default();
+    }
+
+    /// Fill the figure being built, and outline the segments that have edges. Consecutive edges that
+    /// look the same are one item. The outline counts against the picture's limits beside the
+    /// boundary, and past them the parse stops and the figure is dropped.
+    fn end_outlined_figure(&mut self) {
+        let Some(end) = self.own_edge() else { return };
+        let Some(fig) = self.figure.as_ref() else { return };
+        let (mut last, mut items, mut count, mut dashes) = (None, 0usize, 0usize, 0usize);
+        let hidden = self.outline.walk(&fig.segs, end, |stroke, _| {
+            if last.is_none() || !self.outline.same(last, Some(stroke)) {
+                items += 1;
+                dashes = dashes.saturating_add(self.outline.strokes.get(stroke).map_or(0, dash_bytes));
+            }
+            count += 1;
+            last = Some(stroke);
+        });
+        let whole = !hidden && items <= 1;
+        let mut edges = Vec::new();
+        if !whole {
+            // The item with the fill or the hollow boundary comes first.
+            let first = match self.st.interior {
+                0 => hidden,
+                interior => interior != 4,
+            };
+            // Each item has a clip rectangle, a copy of its dashes and, until it is kept, an entry in `edges`.
+            let item = std::mem::size_of::<Item>() + std::mem::size_of::<[f32; 4]>() + std::mem::size_of::<(usize, Vec<Seg>)>();
+            let bytes = limits::bytes_of::<Seg>(count).saturating_add(items.saturating_mul(item)).saturating_add(dashes);
+            let kept = self.pic.items.len().saturating_add(items).saturating_add(usize::from(first));
+            if count > self.remaining_segs() || kept > limits::count(MAX_ITEMS) || !self.outline_fits(bytes) {
+                self.segment_limit();
+                return;
+            }
+            edges = self.outline.edges(&fig.segs, end, items);
+        }
+        let Some(Ok(Some(segs))) = self.figure.take().map(Path::done) else { return };
+        let strokes = std::mem::take(&mut self.outline).strokes;
+        let fill = self.fill();
+        if whole {
+            // The boundary is its own outline.
+            return self.push_path(segs, fill, last.and_then(|at| strokes.get(at)).cloned());
+        }
+        let interior = if hidden { self.hollow_stroke() } else { None };
+        self.push_path(segs, fill, interior);
+        for (at, segs) in edges {
+            self.push_path(segs, None, strokes.get(at).cloned());
         }
     }
 
@@ -1686,7 +1830,11 @@ impl Player {
                 }
                 self.open(path)?;
             }
-            // GDP, connecting edges, hyperbolic and parabolic arcs, B-splines, symbols and tiles.
+            // CONNECTING EDGE, after a line of a figure
+            21 if self.figure.as_ref().is_some_and(|f| f.segs.last().is_some_and(|s| !matches!(s, Seg::Close))) => {
+                self.outline.link = Some(self.own_edge()?);
+            }
+            // GDP, other connecting edges, hyperbolic and parabolic arcs, B-splines, symbols and tiles.
             10 | 21..=25 | 27..=29 => self.pic.skipped_records += 1,
             _ => {}
         }
@@ -1771,6 +1919,10 @@ impl Player {
         let mut contour_at = 0usize;
         let mut first_run: Option<usize> = None;
         let mut starts_visible = false;
+        // In a figure, where the edges change between visible and hidden: the segment that follows
+        // each point has the point's flag.
+        let flagged = self.st.edge_visible && self.figure.is_some();
+        let mut flags: Vec<(usize, bool)> = Vec::new();
         while p.left() > 0 {
             // Reserve this point, any preceding closure, and the final closing edge before
             // decoding the next record, even if its coordinates or flag are damaged.
@@ -1785,7 +1937,9 @@ impl Player {
             let connected = matches!(prev, Some((_, 1))) && draw_edges;
             let last_edge = if draw_edges && matches!(flag, 1 | 3) { 1 + usize::from(!connected) } else { 0 };
             let room = limits::grown(&fill.segs, 2 + closing).saturating_add(limits::grown(&edges.segs, edge + last_edge));
-            if needed + last_edge > budget || !self.has_room(room) {
+            let turns = flagged && flags.last().is_none_or(|f| f.1 != matches!(flag, 1 | 3));
+            let flag_room = limits::bytes_of::<(usize, bool)>(limits::grown(&flags, usize::from(turns))).div_ceil(std::mem::size_of::<Seg>());
+            if needed + last_edge > budget || !self.has_room(room.saturating_add(flag_room)) {
                 self.segment_limit();
                 return None;
             }
@@ -1833,6 +1987,9 @@ impl Player {
             } else {
                 fill.line_to(q);
             }
+            if turns {
+                flags.push((fill.segs.len(), matches!(flag, 1 | 3)));
+            }
             prev = Some((q, flag));
         }
         if let (Some((a, flag)), Some(s)) = (prev, start) {
@@ -1851,11 +2008,15 @@ impl Player {
         }
         let Some(segs) = fill.done().ok()? else { return Some(()) };
         let edges = edges.done().ok()?.unwrap_or_default();
-        if self.figure.is_some() {
-            self.add_to_figure(segs, false);
-        } else {
+        if self.figure.is_none() {
             self.area(segs, Some(edges));
+            return Some(());
         }
+        let edge = if flagged { self.own_edge()? } else { Edge::Hidden };
+        let len = segs.len();
+        self.add_to_figure(segs, false);
+        let at = self.figure.as_ref().map_or(0, |f| f.segs.len().saturating_sub(len));
+        self.flag_edges(at, if flagged { &flags } else { &[(0, false)] }, edge);
         Some(())
     }
 
@@ -2962,9 +3123,85 @@ mod tests {
             player.new_region();
             assert_eq!(player.figure.is_some(), !limits::refused());
         };
-        let seg = std::mem::size_of::<Seg>();
-        assert!(!refused(8 * seg, 4, close));
-        assert!(refused(8 * seg - 1, 4, close));
+        // The closing line is no edge, which starts the list of the outline's runs.
+        let room = 8 * std::mem::size_of::<Seg>() + 4 * std::mem::size_of::<(usize, Edge)>();
+        assert!(!refused(room, 4, close));
+        assert!(refused(room - 1, 4, close));
+    }
+
+    /// A player in the body of a picture with visible edges, and an open figure of one line.
+    fn figure_of_a_line() -> Player {
+        let mut player = Player::new(576.0);
+        player.begin_body();
+        player.st.interior = 1;
+        player.st.edge_visible = true;
+        player.figure = Some(Path::default());
+        player.primitive(1, &ints(&[0, 0, 10, 0, 10, 10]), &[]);
+        player
+    }
+
+    #[test]
+    fn the_outline_of_a_figure_counts_against_the_segments_beside_its_boundary() {
+        // The boundary takes four segments with its closing line, and the outline three.
+        for (budget, items) in [(7, 2), (6, 0)] {
+            let mut player = figure_of_a_line();
+            player.segs = MAX_SEGS - budget;
+            player.end_figure();
+            assert_eq!((player.pic.items.len(), player.pic.truncated), (items, items == 0), "{budget}");
+            assert!(player.figure.is_none() && player.outline.runs.is_empty(), "{budget}");
+        }
+    }
+
+    #[test]
+    fn a_figure_is_kept_with_its_outline_or_not_at_all() {
+        let item =
+            || Item::Path { segs: Vec::new(), fill: None, stroke: None, line: LineStyle::default(), even_odd: true, region: None, clips: Vec::new() };
+        // The fill and the outline are two items.
+        for (left, kept) in [(2, 2), (1, 0)] {
+            let mut player = figure_of_a_line();
+            player.pic.items.resize_with(MAX_ITEMS - left, item);
+            player.end_figure();
+            assert_eq!((player.pic.items.len(), player.pic.truncated), (MAX_ITEMS - left + kept, kept == 0), "{left}");
+        }
+        let mut player = figure_of_a_line();
+        player.end_figure();
+        let [_, Item::Path { segs, .. }] = player.pic.items.as_slice() else { panic!("a fill and its outline") };
+        assert_eq!((segs.len(), segs.capacity()), (3, 3));
+    }
+
+    #[test]
+    fn the_flags_of_a_polygon_set_count_beside_the_runs_made_from_them() {
+        let flags: Vec<(usize, bool)> = (0..100).map(|i| (i, i % 2 == 0)).collect();
+        let flag = |player: &mut Player| player.flag_edges(0, &flags, Edge::AtEnd);
+        // The figure has one segment allocated, and each flag is kept twice for a while.
+        let room = std::mem::size_of::<Seg>() + 100 * (std::mem::size_of::<(usize, bool)>() + std::mem::size_of::<(usize, Edge)>());
+        assert!(!refused(room, 1, flag));
+        assert!(refused(room - 1, 1, flag));
+    }
+
+    #[test]
+    fn the_strokes_of_a_figure_count_against_its_bytes() {
+        let connect = |player: &mut Player| {
+            player.st.edge_type = 2;
+            player.primitive(21, &[], &[]);
+            player.pic.truncated
+        };
+        let mut player = figure_of_a_line();
+        // The list of strokes starts with room for four, and a dash has two lengths. The figure's
+        // three segments and the runs reserved for the line count too.
+        let stroke = 4 * std::mem::size_of::<Stroke>() + 2 * std::mem::size_of::<f32>();
+        let room = stroke + 3 * std::mem::size_of::<Seg>() + player.outline.bytes() + ITEM_RESERVE;
+        player.kept = MAX_BYTES - room;
+        assert!(!connect(&mut player));
+        assert_eq!(player.outline.link, Some(Edge::Own(0)));
+        // The same attributes keep one stroke.
+        assert!(!connect(&mut player));
+        assert_eq!(player.outline.strokes.len(), 1);
+        let mut player = figure_of_a_line();
+        player.kept = MAX_BYTES - room + 1;
+        assert!(connect(&mut player));
+        assert!(player.figure.is_none() && player.outline.strokes.is_empty());
+        assert_eq!(player.notes.damaged_elements, 0);
     }
 
     #[test]
