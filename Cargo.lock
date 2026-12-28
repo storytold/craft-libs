@@ -2117,6 +2117,7 @@ dependencies = [
  "craft-control-protocol",
  "craft-jsonrpc",
  "craft-mcp",
+ "craft-platform",
  "craft-theme",
  "craft-ui",
  "egui",
