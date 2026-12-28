@@ -117,8 +117,10 @@ fn a_lower_limit_holds_at_its_boundary() {
     assert_eq!(item.decoded_mask_within(PLANE).unwrap().unwrap(), item.decoded_mask().unwrap());
     assert!(over(item.decoded_mask_within(PLANE - 1).unwrap()));
 
-    item.depth = 1 << 16;
-    assert!(matches!(item.decoded_mask_within(PLANE), Some(Err(PsdError::Unsupported(_)))));
+    for depth in [12, 1 << 16] {
+        item.depth = depth;
+        assert!(matches!(item.decoded_mask_within(PLANE), Some(Err(PsdError::Unsupported(_)))));
+    }
     item.depth = 8;
     item.mask.as_mut().unwrap().0.right = -1;
     assert!(matches!(item.decoded_mask_within(PLANE), Some(Err(PsdError::Invalid(_)))));
@@ -188,6 +190,37 @@ impl ReadAt for Counted {
     }
 }
 
+#[test]
+fn raw_merged_decode_reads_only_the_planes() {
+    let mut bytes = PsdBuilder::new(4, 4).compression(Compression::Raw).to_bytes().unwrap();
+    let trailing = [42; 7];
+    bytes.extend(trailing);
+    let counted = Arc::new(Counted { bytes, read: AtomicU64::new(0) });
+    let file = PsdFile::from_source(Source::new(counted.clone())).unwrap();
+    let total = PLANE * u64::from(file.header.channels);
+    assert_eq!(file.image_data.stored.as_ref().unwrap().len, total + trailing.len() as u64);
+    let before = counted.read.load(Ordering::Relaxed);
+    let decoded = file.decode_merged_within(total).unwrap();
+    assert_eq!(decoded, [255; 48]);
+    assert_eq!(counted.read.load(Ordering::Relaxed) - before, total);
+}
+
+#[test]
+fn raw_merged_row_decoder_limits_source_reads_by_band() {
+    let bytes = PsdBuilder::new(4, 4).compression(Compression::Raw).to_bytes().unwrap();
+    let counted = Arc::new(Counted { bytes, read: AtomicU64::new(0) });
+    let file = PsdFile::from_source(Source::new(counted.clone())).unwrap();
+    assert!(file.image_data.stored.is_some());
+    assert!(file.image_data.encoded_len() > 8);
+    let before = counted.read.load(Ordering::Relaxed);
+    let decoder = file.image_data.row_decoder_within(&file.header, 8).unwrap();
+    assert_eq!(counted.read.load(Ordering::Relaxed), before);
+    assert_eq!(decoder.rows(1, 3).unwrap(), [255; 8]);
+    assert_eq!(counted.read.load(Ordering::Relaxed) - before, 8);
+    assert!(over(decoder.rows(1, 4)));
+    assert_eq!(counted.read.load(Ordering::Relaxed) - before, 8);
+}
+
 /// A plane over the limit is refused before its bytes are read from the source.
 #[test]
 fn an_over_limit_plane_left_in_the_source_is_not_read() {
@@ -221,6 +254,80 @@ fn every_float_limit_is_used_for_layers() {
     for less in [limits(15, memory, PLANE), limits(16, memory - 1, PLANE), limits(16, memory, PLANE - 1)] {
         assert!(over(file.layer_f32_with_limits(0, false, &less)), "{less:?}");
     }
+}
+
+#[test]
+fn canvas_decode_checks_the_larger_layer_pixel_count() {
+    let mut b = PsdBuilder::new(2, 2);
+    b.push_layer(LayerSpec::new("l", 0, 0, 4, 4, PixelData::Rgba8(vec![255; 64])));
+    let file = PsdFile::from_bytes(&b.to_bytes().unwrap()).unwrap();
+    assert!(file.layer_f32_with_limits(0, true, &limits(16, 256, PLANE)).is_ok());
+    assert!(over(file.layer_f32_with_limits(0, true, &limits(8, 256, PLANE))));
+}
+
+#[test]
+fn solid_color_fill_does_not_count_the_transparency_channel() {
+    use craft_psd::descriptor::Value;
+    use craft_psd::{Descriptor, TaggedBlock, VersionedDescriptor};
+
+    let mut file = small();
+    let layer = &mut file.layers_mut()[0];
+    layer.channels.retain(|c| c.id == -1);
+    assert_eq!(layer.channels.len(), 1);
+    let color = Descriptor::new("RGBC").with("Rd  ", Value::Double(255.0)).with("Grn ", Value::Double(0.0)).with("Bl  ", Value::Double(0.0));
+    let fill = VersionedDescriptor::new(Descriptor::new("null").with("Clr ", Value::Descriptor(color)));
+    layer.blocks.push(TaggedBlock::new(*b"SoCo", fill.to_bytes()));
+
+    let image = file.layer_f32_with_limits(0, false, &limits(16, 16 * 16, 0)).unwrap();
+    assert_eq!(image.data, [[1.0, 0.0, 0.0, 1.0]; 16]);
+}
+
+fn masked_layer_bytes(disabled: bool) -> Vec<u8> {
+    let mut b = PsdBuilder::new(4, 4).compression(Compression::Raw);
+    let mut layer = LayerSpec::new("l", 0, 0, 4, 4, PixelData::Rgba8([255, 0, 0, 255].repeat(16)));
+    layer.mask = Some(MaskSpec { rect: Rect::from_xywh(0, 0, 8, 8), data: vec![0; 64], default_color: 0, disabled });
+    b.push_layer(layer);
+    b.to_bytes().unwrap()
+}
+
+#[test]
+fn a_disabled_mask_does_not_count_toward_layer_limits() {
+    let file = PsdFile::from_bytes(&masked_layer_bytes(true)).unwrap();
+    let image = file.layer_f32_with_limits(0, false, &limits(16, 16 * (16 + 5), PLANE)).unwrap();
+    assert_eq!(image.data, [[1.0, 0.0, 0.0, 1.0]; 16]);
+}
+
+#[test]
+fn an_oversized_source_mask_is_refused_before_any_channel_read() {
+    let counted = Arc::new(Counted { bytes: masked_layer_bytes(false), read: AtomicU64::new(0) });
+    let file = PsdFile::from_source(Source::new(counted.clone())).unwrap();
+    let layer = &file.layers()[0];
+    assert_eq!(layer.channel(0).unwrap().stored.as_ref().unwrap().len, PLANE);
+    assert_eq!(layer.channel(-2).unwrap().stored.as_ref().unwrap().len, 64);
+    let before = counted.read.load(Ordering::Relaxed);
+    assert!(over(file.layer_f32_with_limits(0, false, &limits(64, 512, PLANE))));
+    assert_eq!(counted.read.load(Ordering::Relaxed), before);
+}
+
+#[test]
+fn a_pat_file_keeps_charges_when_a_later_pattern_fails() {
+    use craft_psd::patterns::{PatternBudget, PsdPattern, parse_pat_file_with, write_pat_file};
+
+    let pattern = PsdPattern {
+        mode: 1,
+        width: 2,
+        height: 2,
+        name: "Gray".into(),
+        id: "gray".into(),
+        palette: None,
+        depth: 8,
+        channels: vec![vec![7; 4]],
+        alpha: None,
+    };
+    let bytes = write_pat_file(&[pattern.clone(), pattern]).unwrap();
+    let mut budget = PatternBudget::with_limits(5, 0);
+    assert!(over(parse_pat_file_with(&bytes, &mut budget)));
+    assert_eq!(budget.decoded_left(), 1);
 }
 
 #[test]

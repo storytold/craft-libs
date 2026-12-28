@@ -6,7 +6,7 @@
 //! D50 to sRGB, and 32-bit documents, which are linear, are encoded to sRGB. A layer's raster
 //! mask is applied to its alpha, and a solid colour fill layer without pixels is filled.
 //!
-//! Sizes read from a file are untrusted. One image holds at most [`MAX_DECODE_PIXELS`], and a
+//! Sizes read from a file are untrusted. One image holds at most [`MAX_DECODE_PIXELS`] by default, and a
 //! decode works out everything it will hold at once (the result, the CMYK black plane, the
 //! decoded planes, the mask) and refuses with [`PsdError::LimitExceeded`] before allocating
 //! when that is over its budget ([`DECODE_BUDGET`], or the limit passed to the `_within`

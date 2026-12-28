@@ -457,14 +457,7 @@ impl ChannelData {
         let layout = PlaneLayout { planes: 1, width, height, depth, version };
         let total = layout.decoded_len_within(max_bytes)?;
         match (self.compression, &self.stored) {
-            (Some(Compression::Raw), Some(s)) => {
-                if s.len < total as u64 {
-                    // The error `decode_planes` gives for a channel shorter than its plane.
-                    let have = s.len as usize;
-                    return Err(PsdError::UnexpectedEof { offset: have, needed: total - have });
-                }
-                s.read_part(0, total as u64)
-            }
+            (Some(Compression::Raw), Some(s)) => s.read_prefix(total),
             (Some(c), _) => decode_planes_within(c, &self.encoded()?, &layout, max_bytes),
             (None, _) => {
                 if total == 0 {

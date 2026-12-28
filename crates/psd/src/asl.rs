@@ -211,13 +211,16 @@ mod tests {
     /// The styles still load when the patterns are over the caller's budget.
     #[test]
     fn patterns_are_read_within_the_callers_budget() {
-        let f = sample();
+        let mut f = sample();
+        f.patterns.push(pattern());
         let b = write(&f).unwrap();
-        // Three planes of 3 × 2 samples.
-        assert_eq!(parse_with(&b, &mut PatternBudget::with_limits(18, 0)).unwrap(), f);
-        let short = parse_with(&b, &mut PatternBudget::with_limits(17, 0)).unwrap();
+        // Two patterns of three 3 × 2 planes each.
+        assert_eq!(parse_with(&b, &mut PatternBudget::with_limits(36, 0)).unwrap(), f);
+        let mut budget = PatternBudget::with_limits(35, 0);
+        let short = parse_with(&b, &mut budget).unwrap();
         assert!(short.patterns.is_empty() && short.pattern_error.is_some());
         assert_eq!(short.styles, f.styles);
+        assert_eq!(budget.decoded_left(), 5);
     }
 
     #[test]

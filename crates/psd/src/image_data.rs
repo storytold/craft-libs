@@ -92,7 +92,10 @@ impl ImageData {
     pub fn decode_within(&self, header: &Header, max_bytes: u64) -> Result<Vec<u8>> {
         let layout = Self::layout(header);
         // Refused before bytes left in the source are read.
-        layout.decoded_len_within(max_bytes)?;
+        let total = layout.decoded_len_within(max_bytes)?;
+        if let (Compression::Raw, Some(s)) = (self.compression, &self.stored) {
+            return s.read_prefix(total);
+        }
         decode_planes_within(self.compression, &self.encoded()?, &layout, max_bytes)
     }
 

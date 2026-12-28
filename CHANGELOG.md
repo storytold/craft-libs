@@ -11,8 +11,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   default, for example in proportion to the size of the file.
 - `PsdFile::composite_f32_with_limits` and `layer_f32_with_limits` take a new `FloatLimits`: the pixels, the memory and
   the decoded bytes.
-- `PatternBudget::with_limits` sets the decoded bytes and the zero padding of all patterns together. New
+- `PatternBudget::with_limits` sets the decoded bytes of all patterns together, and how many of them may be in planes
+  that are padded with zeros. New
   `parse_pat_file_with` and `asl::parse_with` take a budget. `MAX_PADDED_PATTERN_BYTES` is public.
+- A plane over its limit is refused before its bytes are read from the source, and an uncompressed merged image left in
+  the source reads only the bytes of its planes.
+- `PsdFile::layer_f32_within` also counts a transparency channel without color channels and one row of the mask as
+  floats, and no longer counts channels that it does not decode. `FilterEffectsItem::decoded_mask` returns `None` for a
+  depth other than 1, 8, 16 and 32.
 - The defaults and the functions that existed before keep their limits. The texts of these `PsdError::LimitExceeded`
   errors no longer name a constant.
 

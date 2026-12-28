@@ -102,8 +102,10 @@ impl FilterEffectsItem {
         let (r, p) = self.mask.as_ref()?;
         Some((|| {
             let (w, h) = r.size()?;
-            let depth = u16::try_from(self.depth).map_err(|_| PsdError::Unsupported(format!("filter mask depth {}", self.depth)))?;
-            Ok((*r, p.decode_within(w, h, depth, max_bytes)?))
+            if !matches!(self.depth, 1 | 8 | 16 | 32) {
+                return Err(PsdError::Unsupported(format!("filter mask depth {}", self.depth)));
+            }
+            Ok((*r, p.decode_within(w, h, self.depth as u16, max_bytes)?))
         })())
     }
 }

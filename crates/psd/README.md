@@ -159,8 +159,8 @@ testgen::{all_cases, merged_only, layered, small, sample_descriptor, pattern_pla
 
 Pattern channel subrectangles are padded with zeroes to the tile rectangle. All channel
 metadata is checked before any plane is decoded, against one `PatternBudget` shared by every
-pattern of a parse (a block, a `.pat` file): `MAX_DECODED_BYTES` decoded and 512 MiB of zero
-padding in total. `parse_pattern_block_with` lets several blocks of one document share a budget;
+pattern of a parse (a block, a `.pat` file): `MAX_DECODED_BYTES` decoded in total, of
+which 512 MiB in planes that need padding (each counts whole). `parse_pattern_block_with` lets several blocks of one document share a budget;
 `PatternBudget::with_limits` sets both numbers, above or below these defaults, and
 `parse_pat_file_with` and `asl::parse_with` take a budget too. `.abr` patterns are charged to the file's sample budget. All channels of a pattern must have the
 same depth. Fully populated channels reuse their decoded buffer without a second copy;

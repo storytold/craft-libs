@@ -81,7 +81,8 @@ fn unpack_bits_with(bytes: &[u8], width: usize, height: usize, max_bytes: u64, m
 /// At depth 1 this errors as [`unpack_bits`] does: [`PsdError::Invalid`] when `bytes` is shorter
 /// than the packed plane, and [`PsdError::LimitExceeded`] when the expanded plane is over
 /// [`MAX_DECODED_BYTES`]. The other depths have no limit. A plane that cannot be allocated is
-/// [`PsdError::OutOfMemory`], and an unsupported depth is [`PsdError::Unsupported`].
+/// [`PsdError::OutOfMemory`], and an unsupported depth is [`PsdError::Unsupported`]. Only depth 1
+/// checks `width` and `height`: the others convert the whole samples that `bytes` holds.
 pub fn plane_to_u8(bytes: &[u8], depth: u16, width: usize, height: usize) -> Result<Vec<u8>> {
     let max_bytes = if depth == 1 { MAX_DECODED_BYTES } else { u64::MAX };
     plane_to_u8_within(bytes, depth, width, height, max_bytes)
@@ -311,9 +312,9 @@ impl<'a> Layer<'a> {
         self.rgba8_within(MAX_DECODED_BYTES)
     }
 
-    /// [`Self::rgba8`] with the caller's limit in place of [`MAX_DECODED_BYTES`]. The limit is on
-    /// the RGBA output and the 8-bit planes it is made from, together, and on each decoded
-    /// channel.
+    /// [`Self::rgba8`] with the caller's limit in place of [`MAX_DECODED_BYTES`].
+    /// The RGBA output and 8-bit planes count as (color channels + 6) bytes per pixel, even
+    /// without alpha. The limit also applies to each decoded channel.
     pub fn rgba8_within(&self, max_bytes: u64) -> Result<RgbaImage> {
         let rect = self.record.rect;
         let (w, h) = rect.size()?;
@@ -435,8 +436,9 @@ impl PsdFile {
         self.composite_rgba8_within(MAX_DECODED_BYTES)
     }
 
-    /// [`Self::composite_rgba8`] with the caller's limit in place of [`MAX_DECODED_BYTES`]. The
-    /// limit is on the RGBA output and on the decoded channels, each on its own.
+    /// [`Self::composite_rgba8`] with the caller's limit in place of [`MAX_DECODED_BYTES`].
+    /// The limit applies separately to the RGBA output and to all decoded merged channels
+    /// combined, including extra channels.
     pub fn composite_rgba8_within(&self, max_bytes: u64) -> Result<RgbaImage> {
         let h = &self.header;
         h.validate()?;

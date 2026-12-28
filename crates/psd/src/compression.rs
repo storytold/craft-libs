@@ -7,7 +7,7 @@
 use std::io::{Read, Write};
 
 use crate::error::{PsdError, Result};
-use crate::header::{Version, row_bytes};
+use crate::header::{Version, checked_row_bytes, row_bytes};
 use crate::io::Reader;
 
 /// An incremental zlib encoder for PSD/PSB channel streams.
@@ -350,9 +350,8 @@ impl PlaneLayout {
     }
     /// Total decoded bytes without the [`MAX_DECODED_BYTES`] cap.
     pub fn total_bytes(&self) -> Result<u64> {
-        (self.planes as u64)
-            .checked_mul(self.height as u64)
-            .and_then(|v| v.checked_mul(self.row_bytes() as u64))
+        checked_row_bytes(self.width, self.depth)
+            .and_then(|row| (self.planes as u64).checked_mul(self.height as u64)?.checked_mul(row as u64))
             .ok_or(PsdError::LimitExceeded("decoded size overflow"))
     }
 

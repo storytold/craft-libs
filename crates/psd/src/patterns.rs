@@ -289,7 +289,7 @@ fn read_pattern_with(r: &mut Rd, budget: &mut PatternBudget, decode: bool, visit
             budget.padded_left =
                 budget.padded_left.checked_sub(plane_bytes).ok_or(PsdError::LimitExceeded("padded pattern channels exceed the padding limit"))?;
         }
-        let _ = layout.decoded_len_within(plane_bytes)?;
+        let _ = layout.decoded_len_within(isize::MAX as u64)?;
         let compression = if comp == 1 {
             Compression::Rle
         } else if comp == 0 {
