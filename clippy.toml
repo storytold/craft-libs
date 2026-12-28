@@ -6,6 +6,7 @@ cognitive-complexity-threshold = 30
 disallowed-methods = [
     { path = "jxl_oxide::Render::image_all_channels", reason = "read rows from Render::stream: this copies every extra channel into a buffer the AllocTracker does not count" },
     { path = "jxl_oxide::Render::image_planar", reason = "read rows from Render::stream: this copies every extra channel into buffers the AllocTracker does not count" },
+    { path = "std::net::TcpStream::try_clone", reason = "read and write through one handle (`&TcpStream`, or an `Arc` of it): child processes inherit the copy on Windows (rust-lang/rust#70719) and hold the connection open after it is closed" },
 ]
 disallowed-types = [
     { path = "egui::ComboBox", reason = "use craft_ui::controls::Select: egui's combo box menu can't grow back while open (egui#5225)" },
