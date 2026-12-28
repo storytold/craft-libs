@@ -77,16 +77,24 @@ artcraft_rpm() {
 
 artcraft_arch() {
     [ -f /etc/pacman.conf ] && command -v pacman-key >/dev/null 2>&1 || return 0
-    pacman-conf --repo-list 2>/dev/null | grep -qx artcraft && return 0
-    # Added under another name: leave it. Our own artcraft.conf without its Include line (a
-    # setup someone stopped half-way) still gets the line.
-    artcraft_mentions 'getartcraft\.com/arch' /etc/pacman.conf /etc/pacman.d/*.conf && ! [ -f /etc/pacman.d/artcraft.conf ] && return 0
+    pending=/var/lib/artcraft/pacman-setup-pending
+    if pacman-conf --repo-list 2>/dev/null | grep -qx artcraft; then
+        rm -f "$pending"
+        return 0
+    fi
+    # Retry a missing Include only when we know we interrupted setup. An existing
+    # descriptor without this marker may have been disabled by its administrator.
+    if [ ! -f "$pending" ]; then
+        [ -e /etc/pacman.d/artcraft.conf ] && return 0
+        artcraft_mentions 'getartcraft\.com/arch' /etc/pacman.conf /etc/pacman.d/*.conf && return 0
+    fi
     # The key goes into pacman's keyring first: an [artcraft] section pacman can't verify would
     # stop every `pacman -Syu` on this machine.
     key=$(mktemp) || return 1
     printf '%s' "$ARTCRAFT_KEY_ASC" > "$key" && pacman-key --add "$key" >/dev/null 2>&1 \
         && pacman-key --lsign-key "$ARTCRAFT_FINGERPRINT" >/dev/null 2>&1 || { rm -f "$key"; return 1; }
     rm -f "$key"
+    mkdir -p /var/lib/artcraft && : > "$pending" || return 1
     [ -e /etc/pacman.d/artcraft.conf ] || artcraft_put /etc/pacman.d/artcraft.conf "$ARTCRAFT_PACMAN_CONF" || return 1
     [ -e /etc/pacman.conf.artcraft-backup ] || cp -p /etc/pacman.conf /etc/pacman.conf.artcraft-backup || return 1
     conf=$(mktemp /etc/pacman.conf.XXXXXX) || return 1
@@ -94,7 +102,7 @@ artcraft_arch() {
         && chmod 644 "$conf" || { rm -f "$conf"; return 1; }
     # Only a pacman.conf pacman still reads, with the new repository in it, replaces the old one.
     if pacman-conf --config "$conf" --repo-list 2>/dev/null | grep -qx artcraft; then
-        mv -f "$conf" /etc/pacman.conf
+        mv -f "$conf" /etc/pacman.conf && rm -f "$pending"
     else
         rm -f "$conf"
         return 1
@@ -115,7 +123,13 @@ artcraft_hold_rpm() {
         zypper -n -q addlock "$1" >/dev/null
     else
         locks=$(dnf -q versionlock list 2>/dev/null) || return 1
-        printf '%s\n' "$locks" | awk -v pkg="$1" '$1 == pkg || index($1, pkg "-") == 1 { found=1 } END { exit !found }' && return 2
+        # DNF 4 lists name-epoch:version-release.arch. DNF 5 lists a package name
+        # followed by its conditions. Strip only the NEVRA suffix, never a sibling name.
+        printf '%s\n' "$locks" | awk -v pkg="$1" '
+            { name=$1; sub(/-[^-]+-[^-]+[.][^.]+$/, "", name) }
+            $1 == pkg || name == pkg || ($1 == "Package" && $2 == "name:" && $3 == pkg) { found=1 }
+            END { exit !found }
+        ' && return 2
         dnf -q versionlock add "$1" >/dev/null 2>&1
     fi
 }
