@@ -163,6 +163,7 @@ impl Hub {
                     continue;
                 }
                 let id = shared.next.fetch_add(1, Ordering::Relaxed);
+                shared.serving_started();
                 // The thread starts first and is then given the connection and its place, so when it
                 // can't start, the connection is still here to refuse and has closed no other one.
                 let (give, given) = channel::<(TcpStream, ConnectionSeat)>();
@@ -173,8 +174,10 @@ impl Hub {
                         hub.serve_seated(stream, &token, tx, patient, Some(&mut seat));
                     }
                     shared.lock().retain(|(i, _)| *i != id);
+                    shared.serving_ended();
                 }));
                 if started.is_err() {
+                    shared.serving_ended();
                     refuse(stream, "no thread can start for this connection");
                     continue;
                 }
@@ -209,6 +212,11 @@ struct Accepted {
     stopped: AtomicBool,
     next: AtomicU64,
     streams: Mutex<Vec<(u64, TcpStream)>>,
+    /// Serving threads that have not ended yet, and a wakeup when the last one does. Shutting a
+    /// connection down does not drop its socket until its serving thread ends, and until then
+    /// the port can still refuse a rebind, so stopping waits for the threads themselves.
+    serving: Mutex<usize>,
+    served: Condvar,
 }
 
 impl Accepted {
@@ -219,6 +227,30 @@ impl Accepted {
     fn close_all(&self) {
         for (_, stream) in self.lock().drain(..) {
             close_tcp(&stream);
+        }
+    }
+
+    fn serving_started(&self) {
+        *self.serving.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+    }
+
+    fn serving_ended(&self) {
+        let mut serving = self.serving.lock().unwrap_or_else(PoisonError::into_inner);
+        *serving = serving.saturating_sub(1);
+        if *serving == 0 {
+            self.served.notify_all();
+        }
+    }
+
+    /// Waits until every serving thread has ended, at most `bound`: a connection whose request
+    /// is still being answered elsewhere must not hold stopping open without limit.
+    fn wait_served(&self, bound: Duration) {
+        let deadline = Instant::now() + bound;
+        let mut serving = self.serving.lock().unwrap_or_else(PoisonError::into_inner);
+        while *serving > 0 {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else { return };
+            let (guard, _) = self.served.wait_timeout(serving, left).unwrap_or_else(PoisonError::into_inner);
+            serving = guard;
         }
     }
 }
@@ -249,6 +281,7 @@ impl Stop {
             let _ = self.closed.recv_timeout(Duration::from_secs(2));
         }
         self.shared.close_all();
+        self.shared.wait_served(Duration::from_secs(2));
     }
 }
 
