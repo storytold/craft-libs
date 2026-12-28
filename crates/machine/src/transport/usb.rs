@@ -26,7 +26,9 @@ fn location(d: &nusb::DeviceInfo) -> String {
 }
 
 fn is_cutter(d: &nusb::DeviceInfo) -> bool {
-    is_cutter_usb(d.vendor_id(), d.product_id(), d.interfaces().map(nusb::InterfaceInfo::class))
+    // Interface 0 is the one `UsbTransport::open` claims, so only its class counts.
+    let claimed = d.interfaces().filter(|i| i.interface_number() == 0).map(nusb::InterfaceInfo::class);
+    is_cutter_usb(d.vendor_id(), d.product_id(), claimed)
 }
 
 /// Every USB device from the cutter vendor ids (catalogued or not), catalogued
