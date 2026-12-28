@@ -17,6 +17,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   returns the socket for the replies.
 - Clippy reports `TcpStream::try_clone` in this workspace.
 
+### craft-design-lint: `http/logged-credential` reports credentials sent without a question about the log
+
+- `craft-design-lint test-lint` reports a header, form field or query parameter that holds a credential in a request of
+  `ureq`, when the function that adds it does not call `craft_http_log::records_bytes()`. A credential in a query needs
+  `records_addresses()` too. A call in a helper in the same file counts if the helper adds no credentials. Calls in
+  every caller of a private function in the same file also count.
+
 ### craft-cloud-ui: every signature request has its own random number
 
 - The idempotency key of a request that the e-sign dialog sends holds a number from the system or, on the web, from
@@ -151,6 +158,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   configured press policy.
 - A keyed mixed `Slider` has no `<key>.thumb` node. A script uses `<key>.track` until the `<key>.thumb` node appears.
 - `Slider` does not declare its `Slider::THUMB` part while the value is mixed. Read it with `Pointer::part_if_declared`.
+- The popup slider of a `NumberField` shows a bare track for a mixed value, a blank, a name, or a non-finite number.
+  The first arrow step, wheel step or fine drag counts from the middle of the range given to `popup_slider`,
+  clamped to the field's range.
+- With `popup_slider_escape_undoes_step`, Escape after the first step from a mixed value keeps that step. It wrote the
+  middle of the range before. Escape during a drag still puts the mixed value back. Escape after a step from a blank,
+  a name, or a non-finite number restores that value.
 
 ### craft-cutout: transparent pixels, and the traced shapes at another size
 

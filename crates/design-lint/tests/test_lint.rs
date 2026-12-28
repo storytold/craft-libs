@@ -9,9 +9,9 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, RANDOM_SEED, RANDOM_SOURCE, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT,
-    TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests,
-    check_tests,
+    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT, NO_ASSERTION, RANDOM_SEED, RANDOM_SOURCE, SAVE_KEY, SLEEP,
+    SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES,
+    WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
@@ -455,10 +455,73 @@ fn a_server_without_places_for_waiting_connections_is_found() {
     assert_eq!(hits(&fixture("reject", "waiting-places.rs"), &[]), []);
 }
 
-/// Files that test support declares are left out of the `thread/spawn` rule: the rules for tests still take them as product code.
+/// The rule reads the same code as `thread/spawn`, in files that name the HTTP client.
 #[test]
-fn a_file_of_test_support_may_start_threads() {
-    let src = "pub fn start() {\n    std::thread::spawn(read);\n    std::thread::sleep(WAIT);\n}\n";
+fn a_credential_sent_without_a_question_about_the_log_is_found() {
+    let found = |dir: &str, path: &str| analyze_tests(&fixture(dir, "logged-credential.rs"), Path::new(path), false, &|_| true);
+    let lines = [
+        8, 12, 13, 13, 19, 25, 30, 34, 43, 59, 70, 83, 89, 97, 103, 112, 118, 124, 138, 143, 146, 158, 164, 165, 170, 171, 172, 178, 179, 180, 190,
+        195, 213, 222, 232, 241, 248, 256, 261, 261, 265, 278, 294, 301, 308, 313, 322, 328, 335, 340, 358, 374, 383,
+    ];
+    let rejected = found("reject", "crates/x/src/lib.rs");
+    assert_eq!(rejected.iter().map(|f| (f.rule, f.line)).collect::<Vec<_>>(), lines.map(|line| (LOGGED_CREDENTIAL, line)));
+    for (line, field, checks) in [
+        (34, "access_token", "`craft_http_log::records_bytes()` and `records_addresses()`"),
+        (97, "token", "`craft_http_log::records_addresses()`"),
+        (248, "access_token", "`craft_http_log::records_bytes()`"),
+    ] {
+        let query = rejected.iter().find(|f| f.line == line).unwrap();
+        assert_eq!(
+            query.message,
+            format!(
+                "the credential in the field `{field}` is sent without asking {checks} first; \
+                 at trace level the HTTP client writes the bytes of requests to the log"
+            )
+        );
+    }
+    assert!(found("accept", "crates/x/src/lib.rs").is_empty());
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert!(found("reject", path).is_empty(), "{path}");
+    }
+    assert_eq!(hits(&fixture("reject", "logged-credential.rs"), &[]), []);
+    let another_client = "// Not sent by ureq.\nfn f(request: Request) -> Request { request.header(\"Authorization\", TOKEN) }\n";
+    assert_eq!(hits_at("crates/x/src/lib.rs", another_client), []);
+}
+
+#[test]
+fn a_logged_credential_marker_needs_a_reason_and_a_finding() {
+    let function = |check: &str, marker: &str| {
+        format!(
+            "fn f(agent: &ureq::Agent) {{\n{check}\n// http/logged-credential: allow({marker})\nagent.get(URL).header(\"Cookie\", ID).call();\n}}\n"
+        )
+    };
+    let found = |check: &str, marker: &str| hits_at("crates/x/src/lib.rs", &function(check, marker));
+    assert_eq!(found("", "the server is on this computer"), []);
+    assert_eq!(found("", ""), [(TEST_MARKER, 3), (LOGGED_CREDENTIAL, 4)]);
+    assert_eq!(found("if craft_http_log::records_bytes() { return; }", "the server is on this computer"), [(TEST_MARKER, 3)]);
+}
+
+#[test]
+fn a_logged_credential_marker_above_a_function_covers_no_body() {
+    let src = r#"// http/logged-credential: allow(the server is on this computer)
+fn f(agent: &ureq::Agent, path: &std::path::Path) -> std::io::Result<()> {
+    agent.get(URL).header("Cookie", ID).call();
+    craft_atomic::atomic_write(path, b"")
+}
+"#;
+    assert_eq!(hits_at("crates/x/src/lib.rs", src), [(TEST_MARKER, 1), (LOGGED_CREDENTIAL, 3), (UNFLUSHED, 4)]);
+}
+
+/// Files that test support declares are left out of the `thread/spawn` and `http/logged-credential` rules. The rules for
+/// tests still check test functions declared by test support.
+#[test]
+fn a_file_of_test_support_may_start_threads_and_send_credentials() {
+    let src = "pub fn start(agent: &ureq::Agent) {
+    std::thread::spawn(read);
+    std::thread::sleep(WAIT);
+    agent.get(URL).header(\"Authorization\", TOKEN).call();
+}
+";
     let tree = Tree::new(
         "test-support",
         &[
@@ -480,7 +543,9 @@ fn a_file_of_test_support_may_start_threads() {
         [
             ("crates/a/src/kit/checks.rs".to_owned(), SLEEP, 3),
             ("crates/a/src/windows.rs".to_owned(), THREAD_SPAWN, 2),
+            ("crates/a/src/windows.rs".to_owned(), LOGGED_CREDENTIAL, 4),
             ("crates/a/src/worker.rs".to_owned(), THREAD_SPAWN, 2),
+            ("crates/a/src/worker.rs".to_owned(), LOGGED_CREDENTIAL, 4),
         ]
     );
 }
@@ -514,11 +579,14 @@ fn thread_spawns(tree: &Tree) -> Vec<(String, usize)> {
 
 #[test]
 fn a_file_that_ships_is_checked_when_a_test_declares_it_too() {
-    let plain = "pub fn start() {\n    std::thread::spawn(read);\n}\n";
-    let worker = "pub fn start() {
+    let plain = "pub fn start(agent: &ureq::Agent) {
     std::thread::spawn(read);
+    agent.get(URL).header(\"Authorization\", TOKEN).call();
 }
-// thread/spawn: allow(the caller catches the panic)
+";
+    let worker = [
+        plain,
+        "// thread/spawn: allow(the caller catches the panic)
 pub fn run() {
     std::thread::spawn(read);
     std::thread::spawn(read);
@@ -530,7 +598,9 @@ trait Runs {
         std::thread::spawn(read);
     }
 }
-";
+",
+    ]
+    .concat();
     let tree = Tree::new(
         "shared-file",
         &[
@@ -544,16 +614,19 @@ trait Runs {
                 "mod worker;\n#[cfg(test)]\n#[path = \"worker.rs\"]\nmod test_worker;\nmod shared;\n#[cfg(test)]\nmod helper;\n#[path = \"../tests/server.rs\"]\nmod server;\n",
             ),
             ("crates/a/tests/server.rs", plain),
-            ("crates/a/src/worker.rs", worker),
+            ("crates/a/src/worker.rs", &worker),
             ("crates/a/src/shared.rs", "mod inner;\n"),
-            ("crates/a/src/shared/inner.rs", worker),
+            ("crates/a/src/shared/inner.rs", &worker),
             ("crates/a/src/inner.rs", plain),
             ("crates/a/src/helper.rs", plain),
             ("crates/a/tests/it.rs", "#[path = \"../src/shared.rs\"]\nmod shared;\n#[path = \"../src/helper.rs\"]\nmod helper;\n"),
         ],
     );
     let found = ["crates/a/src/shared/inner.rs", "crates/a/src/worker.rs", "crates/a/tests/server.rs", "crates/a/tools/run.rs"];
-    assert_eq!(thread_spawns(&tree), found.map(|path| (path.to_owned(), 2)));
+    let report = check_tests(&tree.0).unwrap();
+    let actual: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
+    let expected: Vec<_> = found.into_iter().flat_map(|path| [(path.to_owned(), THREAD_SPAWN, 2), (path.to_owned(), LOGGED_CREDENTIAL, 3)]).collect();
+    assert_eq!(actual, expected);
 }
 
 #[test]

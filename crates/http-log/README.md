@@ -11,6 +11,10 @@ The HTTP client `ureq` writes two things to the `log` crate at trace level that 
 
 Call `records_bytes()` right before each request that carries a token, a password or a secret, and do not send it when
 the answer is `true`. When the address itself is a secret, such as an upload session, call `records_addresses()` too.
+`craft-design-lint test-lint` checks each function that adds a credential to a request of `ureq` for a call to
+`records_bytes()` (`http/logged-credential`). A credential in a query needs `records_addresses()` too.
+A call in a helper in the same file counts if the helper adds no credentials. Calls in every caller of a private
+function in the same file also count.
 
 Both functions ask the installed logger's `enabled`. They cannot see a level that is raised while an answer is on its
 way, or a logger that writes records its `enabled` refuses.
