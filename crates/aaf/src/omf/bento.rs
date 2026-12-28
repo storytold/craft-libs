@@ -179,6 +179,14 @@ impl Writer {
         self.entries.push((obj, OBJ_REFERENCES, TYPE_7BIT_ASCII, vec![seg]));
     }
 
+    /// Gives `obj` every value of `from`. Values of more than 4 bytes are stored once in the file for
+    /// both; shorter ones are in the TOC entry of each.
+    #[cfg(test)]
+    pub(crate) fn share_values(&mut self, obj: u32, from: u32) {
+        let shared: Vec<_> = self.entries.iter().filter(|e| e.0 == from).map(|(_, p, t, segs)| (obj, *p, *t, segs.clone())).collect();
+        self.entries.extend(shared);
+    }
+
     /// Finishes the container and returns its bytes.
     pub fn finish(mut self) -> Vec<u8> {
         let seed = self.next;
@@ -450,6 +458,8 @@ impl<'a> Container<'a> {
         let Ok(segs) = p.segs.iter().map(|s| self.segment(s)).collect::<Result<Vec<&[u8]>, String>>() else { return Ok(None) };
         let bytes = segs.iter().fold(0usize, |total, s| total.saturating_add(s.len()));
         *left = left.checked_sub(bytes).ok_or("Bento reference lists exceed the reference budget")?;
+        #[cfg(test)]
+        crate::growth_tests::count(bytes);
         let mut list = HashMap::new();
         // a pair may continue in the next segment
         let (mut pair, mut filled) = ([0u8; 8], 0);
@@ -515,6 +525,8 @@ impl<'a> Container<'a> {
         for s in &p.segs {
             out.extend_from_slice(self.segment(s)?);
         }
+        #[cfg(test)]
+        crate::growth_tests::count(out.len());
         Ok(out)
     }
 
@@ -555,6 +567,8 @@ impl<'a> Container<'a> {
             let bytes = self.segment(s).ok()?;
             out.extend_from_slice(&bytes[..bytes.len().min(max - out.len())]);
         }
+        #[cfg(test)]
+        crate::growth_tests::count(out.len());
         Some(out)
     }
 
