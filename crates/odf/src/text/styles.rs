@@ -238,7 +238,8 @@ fn extra_text_properties(a: &Attrs, d: &mut FmtDelta) {
 
 /// The language `fo:language`, `fo:script` and `fo:country` state: see [`language_tag`].
 fn language(a: &Attrs) -> Option<String> {
-    language_tag(a, "fo:language", "fo:script", "fo:country")
+    // `und` alone is what checked text without a language is written with.
+    language_tag(a, "fo:language", "fo:script", "fo:country").filter(|l| l != "und")
 }
 
 /// The language the attributes `language`, `script` and `country` state, as a tag (`de-DE`,
@@ -248,7 +249,7 @@ fn language_tag(a: &Attrs, language: &str, script: &str, country: &str) -> Optio
     fn tag(v: Option<&str>) -> Option<&str> {
         v.map(str::trim).filter(|v| (1..=8).contains(&v.len()) && v.chars().all(|c| c.is_ascii_alphanumeric()) && *v != "none")
     }
-    let language = tag(get(a, language)).filter(|l| !matches!(*l, "zxx" | "und"))?;
+    let language = tag(get(a, language)).filter(|l| *l != "zxx")?;
     let script = tag(get(a, script)).filter(|s| super::writer::is_script(s));
     Some([Some(language), script, tag(get(a, country))].into_iter().flatten().collect::<Vec<_>>().join("-"))
 }
@@ -1343,13 +1344,14 @@ impl Styles {
         self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.fmt.extra.lang.clone()).or_else(|| self.default_lang.clone())
     }
 
-    /// The document's default East Asian and complex-script properties: the default style's, with
-    /// the Standard style's languages over them, as [`document_lang`](Self::document_lang) does for
+    /// The document's default East Asian and complex-script properties, and whether its text is
+    /// checked: the default style's, with the Standard style's languages and check over them, as [`document_lang`](Self::document_lang) does for
     /// the Western one (#1836: LibreOffice keeps its untouched default on the default style and
     /// the user's choice on Standard).
     pub(super) fn document_scripts(&self) -> craft_wordmodel::props::CharProps {
         let mut scripts = self.default_scripts.clone();
         if let Some(s) = self.map.get("Standard").filter(|s| !s.auto) {
+            scripts.no_proof = s.fmt.extra.no_proof.or(scripts.no_proof);
             if let Some(l) = &s.fmt.extra.lang_ea {
                 scripts.lang_ea = Some(l.clone());
             }
