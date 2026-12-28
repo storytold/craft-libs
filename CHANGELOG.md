@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui: an app sets the look of the rules in a bar and a tool rail
+
+- `Bar::rules` sets the look of the dividers between a bar's groups, and `ToolRail::rules` the look of the rule above a
+  rail's footer. Both take a `contract::PanelRules`. The lines stand out from the bar's own surface and do not glow:
+  `AccentGlow` gives them the line of `Accent`. Without the setting, bars and rails keep the theme's divider. Menus and
+  popovers opened from a bar, a bar over a picture and the high contrast setting keep it too.
+- `style::bar_rule_look` gives the same line for a component of an app.
+
 ### vendor/usvg: an app sets how many elements a drawing may have
 
 - The copy of usvg has a new option, `usvg::Options::max_elements`: the most elements a drawing may have, those that

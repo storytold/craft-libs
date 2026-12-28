@@ -38,9 +38,11 @@ pub use look::{
     ComponentStyle, Corners, DataChannel, DataColor, DisabledSolidLook, FieldLook, FocusLook, HandleHover, Hue, IconLook, InlineHover, ModalBackdrop,
     ScrollBarRest, ScrollBarSize, ScrollFades, StyleColor, SurfaceKind, SurfaceLook, TextLook, TrackFill, TrackLook, ZoomEnds,
 };
+#[doc(hidden)]
+pub use paint::BarRules;
 pub use paint::{
     AutoScrollMarkLook, HandleLook, MarkerLook, PanelRuleLook, PanelRules, RULE_GLOW_REACH, ResetMarkLook, ResizeLineLook, RuleGlow, RuleKind,
-    RuleLook, RuleWidth, ScrollBarKind, ScrollBarLook, panel_rule_look, resize_line_look,
+    RuleLook, RuleWidth, ScrollBarKind, ScrollBarLook, bar_rule_look, panel_rule_look, resize_line_look,
 };
 pub(crate) use paint::{auto_scroll_mark_look, min_thumb, scroll_bar_look, scroll_bar_look_at, scroll_bar_thickness};
 pub use replacements::{DuplicateStyle, StyleReplacements};

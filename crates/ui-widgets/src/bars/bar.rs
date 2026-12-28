@@ -4,14 +4,14 @@ use super::words::BarWords;
 use crate::buttons::IconButton;
 use crate::contract::{
     Access, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, EndRegion, Gap, HeaderRegion, InBar, NoValue, Outcome, Pad,
-    PadEdges, Politeness, PressKeepsFocus, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
+    PadEdges, PanelRules, Politeness, PressKeepsFocus, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::layout::RowAlign;
 use crate::layout_components::Row;
 use crate::runtime::access::Name;
 use crate::runtime::commands::{CommandSet as _, Commands as _};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, GlyphRole, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
+use crate::style::{BarRules, ComponentStyle, GlyphRole, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::{IconId, Metrics, NavShape, Roving, Sense};
 use craft_theme::ControlSize;
 use egui::{Response, Ui};
@@ -169,6 +169,12 @@ pub struct Bar<'a> {
     /// Whether empty bar space owns background presses through drag and release.
     #[prop]
     background_press: BarBackgroundPress,
+    /// The look of the rules between the bar's groups, upright and level ones alike, on the bar's own surface: the
+    /// theme's divider unless set. No line of a bar glows: with [`PanelRules::AccentGlow`] the rules look as with
+    /// [`PanelRules::Accent`]. Layers opened from the bar and a bar [`over_picture`](Bar::over_picture) keep the
+    /// theme's divider, and so does every bar with the high contrast setting.
+    #[prop]
+    rules: PanelRules,
     commit_cancel: Option<(Label, Label)>,
     committed: bool,
     cancelled: bool,
@@ -226,6 +232,7 @@ impl<'a> Bar<'a> {
             chrome_surface: SurfaceKind::Chrome,
             edge: BarEdge::Surface,
             background_press: BarBackgroundPress::PassThrough,
+            rules: PanelRules::Theme,
             commit_cancel: None,
             committed: false,
             cancelled: false,
@@ -482,8 +489,12 @@ impl Component for Bar<'_> {
         }
     }
 
-    fn content_env(&self, _: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
+    fn content_env(&self, cx: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
         values.set(InBar(true));
+        let rules = if self.look == BarLook::OverPicture { PanelRules::Theme } else { self.rules };
+        // A frame has no fill, so its rules stand on what is around the bar.
+        let ground = if self.chrome_surface == SurfaceKind::Frame { cx.env.surface() } else { self.chrome_surface };
+        values.set(BarRules::new(rules, ground));
         if self.kind == BarKind::Tool {
             values.set(PressKeepsFocus::new(true));
         }

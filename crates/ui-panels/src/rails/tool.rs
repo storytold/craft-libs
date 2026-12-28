@@ -6,7 +6,7 @@ use super::words::RailWords;
 use crate::buttons::{ActiveLook, IconButton};
 use crate::contract::{
     Access, Common, Component, Container, ContainerProps, Cx, FooterPlace, FooterRegion, FooterSlot, Gap, LeastWidth, NoValue, Outcome, Pad,
-    Pointer as _, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
+    PanelRules, Pointer as _, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::contract::{BodyCx, BodyLayout, MemoProps, MemoView, Outbox, PlainData, ThemeScope, Tracked};
 use crate::display::{Divider, Elide, Shade, TargetMark, Text};
@@ -17,7 +17,7 @@ use crate::layout_components::{Row, Stack};
 use crate::runtime::access::{Name, part_key};
 use crate::runtime::commands::{self, ResolvedCommand, resolver_in};
 use crate::runtime::env::{AppValues, Env, EnvValue, Label, with_env};
-use crate::style::{ComponentStyle, GlyphRole, StyleCx, SurfaceKind, TypeRole, UiTokens};
+use crate::style::{BarRules, ComponentStyle, GlyphRole, StyleCx, SurfaceKind, TypeRole, UiTokens};
 use crate::tabs::TornOff;
 use craft_behavior::overlay::Side;
 use craft_behavior::{IconId, Metrics, NavShape, Proposal, Roving, Sense, Value};
@@ -292,6 +292,12 @@ pub struct ToolRail<'a, T: Value + MemoProps + PlainData + 'static> {
     /// How the button of the current tool shows it is on.
     #[prop]
     active_look: ActiveLook,
+    /// The look of the rules between the rail's parts, on the rail's own surface: the rule above the host's footer and
+    /// the dividers the footer holds. Unless set, the rules are the theme's. They do not glow: with
+    /// [`PanelRules::AccentGlow`] they look as with [`PanelRules::Accent`]. Layers opened from the rail keep the theme's
+    /// divider, and so does every rail with the high contrast setting.
+    #[prop]
+    rules: PanelRules,
     /// The host's footer stands under the slots inside the scroll region, so in a rail too short for its rows and
     /// footer it scrolls with the slots instead of staying in view. Its controls, unless they are counted
     /// ([`footer_cells`](ToolRail::footer_cells)), join the buttons' roving group: Up and Down go to the nearest member
@@ -371,6 +377,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             tips: None,
             density: RailDensity::Regular,
             active_look: ActiveLook::Accent,
+            rules: PanelRules::Theme,
             footer_scrolls: false,
             footer_cells: 0,
             footer_in_row: false,
@@ -1159,10 +1166,13 @@ impl<T: Value + MemoProps + PlainData + 'static> Component for ToolRail<'_, T> {
         }
     }
 
-    /// The rail's density and active look reach its buttons.
+    /// The rail's density and active look reach its buttons, and the look of its rules the rule above its footer.
     fn content_env(&self, _: &Cx<'_, Self>, values: &mut AppValues) {
         values.set(self.density);
         values.set(self.active_look);
+        // Not the look of a panel around the rail.
+        values.set(PanelRules::Theme);
+        values.set(BarRules::new(self.rules, SurfaceKind::Chrome));
     }
 
     /// While the toolbar is edited the rail takes the drops its buttons do not: a blank toolbar's, and those in the room
