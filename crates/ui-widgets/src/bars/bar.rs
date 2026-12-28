@@ -1,7 +1,7 @@
 //! `Bar`: the container of a toolbar, an options bar or a status bar.
 
 use super::words::BarWords;
-use crate::buttons::IconButton;
+use crate::buttons::{ControlPlace, IconButton};
 use crate::contract::{
     Access, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, EndRegion, Gap, HeaderRegion, InBar, NoValue, Outcome, Pad,
     PadEdges, PanelRules, Politeness, PressKeepsFocus, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
@@ -489,17 +489,20 @@ impl Component for Bar<'_> {
         }
     }
 
+    /// Sets the look of the bar's dividers. Dividers on a picture scrim use the theme's look.
     fn content_env(&self, cx: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
         values.set(InBar(true));
-        let rules = if self.look == BarLook::OverPicture { PanelRules::Theme } else { self.rules };
+        let framed = self.chrome_surface == SurfaceKind::Frame;
+        let on_scrim = self.look == BarLook::OverPicture || (framed && cx.env.get::<ControlPlace>() == ControlPlace::OverPicture);
+        let rules = if on_scrim { PanelRules::Theme } else { self.rules };
         // A frame has no fill, so its rules stand on what is around the bar.
-        let ground = if self.chrome_surface == SurfaceKind::Frame { cx.env.surface() } else { self.chrome_surface };
+        let ground = if framed { cx.env.surface() } else { self.chrome_surface };
         values.set(BarRules::new(rules, ground));
         if self.kind == BarKind::Tool {
             values.set(PressKeepsFocus::new(true));
         }
         if self.look == BarLook::OverPicture {
-            values.set(crate::buttons::ControlPlace::OverPicture);
+            values.set(ControlPlace::OverPicture);
             // A track over a picture fills in the accent, as a player's progress does, so it reads on the scrim.
             values.set(crate::style::TrackFill::Accent);
         }

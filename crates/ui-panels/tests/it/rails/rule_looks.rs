@@ -2,7 +2,7 @@
 
 use super::{CUT, REDO, UNDO, tools};
 use craft_ui::bars::{Bar, BarKind};
-use craft_ui::contract::{Bind, PanelRules, Scroll, Show as _, ShowContainer as _, Tracked};
+use craft_ui::contract::{Bind, ContainerProps, Mount, PanelRules, Scroll, ShellPane, Show as _, ShowContainer as _, Tracked};
 use craft_ui::display::{Divider, Text};
 use craft_ui::layout_components::Row;
 use craft_ui::menu::Menu;
@@ -11,7 +11,8 @@ use craft_ui::rails::{LastUsed, ToolRail, ToolSlot};
 use craft_ui::runtime::env::{AppValues, Env, with_values};
 use craft_ui::style::{SurfaceKind, bar_rule_look, panel_rule_look};
 use craft_ui::testing::{Fixture, trial};
-use egui::{Color32, Shape, Ui};
+use craft_ui_test_kit::body::Slab;
+use egui::{Color32, Rect, Shape, Ui, vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -124,6 +125,41 @@ fn a_framed_bars_dividers_stand_on_the_surface_around_it() {
         look(ui, PanelRules::Neutral, SurfaceKind::Sunken)
     });
     assert_eq!(colors, [expected; 2]);
+}
+
+/// A framed bar on a picture scrim uses the theme's divider. A bar with its own fill uses its own divider look.
+#[trial]
+fn a_framed_bar_on_a_picture_scrim_keeps_the_themes_divider() {
+    for surface in [SurfaceKind::Frame, SurfaceKind::Raised] {
+        let (colors, _, expected) = lines(move |ui| {
+            Bar::new("Outer", BarKind::Options).over_picture().show(ui, |ui, _| {
+                Bar::new("Inner", BarKind::Options).surface(surface).rules(PanelRules::Accent).show(ui, |ui, _| members(ui));
+            });
+            if surface == SurfaceKind::Frame { theme(ui) } else { look(ui, PanelRules::Accent, surface) }
+        });
+        assert_eq!(colors, [expected; 2], "{surface:?}");
+    }
+}
+
+/// A pane at a fixed rect inside a tool rail keeps the theme's divider.
+#[trial]
+fn a_fixed_pane_in_a_rail_keeps_the_themes_divider() {
+    let slots = Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO]))]);
+    let last = Tracked::new(LastUsed::default());
+    let (colors, _, theme_color) = lines(move |ui| {
+        ToolRail::new("Tools", &slots, &UNDO, &last).rules(PanelRules::Accent).show_rail(ui, |ui, _| {
+            let rect = Rect::from_min_size(ui.max_rect().min, vec2(120.0, 80.0));
+            let props = ContainerProps::new().mount(Mount::Pane(ShellPane::new("stroke").at(rect))).fixed_extent();
+            Slab::new(props).show(ui, |ui, _| {
+                Text::new("Weight").show(ui);
+                Divider::horizontal().show(ui);
+                Text::new("Cap").show(ui);
+            });
+            Text::new("Fill").show(ui);
+        });
+        theme(ui)
+    });
+    assert_eq!(colors.iter().filter(|color| **color == theme_color).count(), 1, "{colors:?}");
 }
 
 /// A popover opened from a bar has the theme's divider.
