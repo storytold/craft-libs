@@ -2499,7 +2499,13 @@ impl Renderer {
     /// composited with `Compose::DestOut`, clears its shape; then, when `paint_it`, the shading
     /// is painted over the cleared area. A shading that paints nothing clears nothing. The
     /// caller paints nothing more.
+    ///
+    /// Craft patch (image masks and the soft mask): nothing is cleared when the scene's coverage has
+    /// no room for the paint after the clear.
     fn knockout_shading(&mut self, paint: &Paint<'_>, path: &BezPath, is_stroke: bool, paint_it: bool) {
+        if paint_it && !self.ctx.room_for_paths(2) {
+            return;
+        }
         let PaintSetup::Clip(clip) = self.paint_setup(&shape_of(paint), path, is_stroke) else { return };
         if let Some(clip) = clip.as_ref() {
             self.push_clip_path_inner(clip, FillRule::NonZero);
@@ -3339,6 +3345,11 @@ impl<'a> Device<'a> for Renderer {
         // Before the clear shares the pixels of a colour keyed image: shared ones are not counted.
         if self.erasing {
             self.record_erased_image(image_placement(image, transform), prepared.as_mut());
+        }
+        // The clear and the draw take a path each. An image is left out when the scene's coverage has
+        // no room for both, or the clear could take the room of the draw.
+        if prepared.is_some() && !self.ctx.room_for_paths(2) {
+            prepared = None;
         }
         if let Some(prepared) = &mut prepared {
             // The rectangle and edges the image is drawn with, so a pixel it doesn't paint, such as

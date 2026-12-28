@@ -51,12 +51,18 @@ fn jpeg_2000(components: u8, keys: &str) -> (String, Vec<u8>) {
 /// page over white that runs `before` and draws `image` over all of it: on the page, or inside a
 /// form with the keys `form`. `/Masked gs` sets a soft mask of 50 % on the left half and nothing on
 /// the right, `/Half gs` a fill opacity of 50 %, `/Shape gs` that alpha is shape, and `/Multiply gs`
-/// that blend mode. `/In Do` draws `image` through `/Masked gs` in a transparency group of its own.
+/// that blend mode. `/Red sh` paints a red shading, and `/In Do` draws `image` through `/Masked gs` in a transparency group of its own.
 fn draw(before: &str, image: &(String, Vec<u8>), form: Option<&str>) -> [[u8; 3]; 4] {
+    draw_within(None, before, image, form).0
+}
+
+/// [`draw`] with the render budget `max_coverage`, and whether it left something out.
+fn draw_within(max_coverage: Option<usize>, before: &str, image: &(String, Vec<u8>), form: Option<&str>) -> ([[u8; 3]; 4], bool) {
     let pdf = open_slice(&page(before, image, form), None).unwrap();
-    let options = Options { background: [255; 4], ..Default::default() };
+    let options = Options { background: [255; 4], max_coverage, ..Default::default() };
     let page = raster::render(&pdf.pages()[0], &RenderCache::new(), &Default::default(), &options).unwrap();
-    [(10, 10), (30, 10), (10, 30), (30, 30)].map(|(x, y)| page.bytes()[(y * 40 + x) * 4..][..3].try_into().unwrap())
+    let corners = [(10, 10), (30, 10), (10, 30), (30, 30)].map(|(x, y)| page.bytes()[(y * 40 + x) * 4..][..3].try_into().unwrap());
+    (corners, page.diagnostics.content_truncated)
 }
 
 /// The file that `draw` renders.
@@ -64,7 +70,9 @@ fn page(before: &str, (keys, data): &(String, Vec<u8>), form: Option<&str>) -> V
     let content = format!("{before} q 40 0 0 40 0 0 cm /Im Do Q");
     let masked = "/Masked << /SMask << /S /Luminosity /G 5 0 R >> >>";
     let states = format!("/ExtGState << {masked} /Half << /ca 0.5 >> /Shape << /AIS true >> /Multiply << /BM /Multiply >> >>");
-    let resources = format!("/Resources << {states} /XObject << /Im 6 0 R /Fm 9 0 R /In 10 0 R >> >>");
+    let red = "/FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [1 0 0] /N 1";
+    let shading = format!("/Red << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 40 0] /Extend [true true] /Function << {red} >> >>");
+    let resources = format!("/Resources << {states} /Shading << {shading} >> /XObject << /Im 6 0 R /Fm 9 0 R /In 10 0 R >> >>");
     Pdf::new()
         .obj("<< /Type /Catalog /Pages 2 0 R >>")
         .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
@@ -152,6 +160,48 @@ fn a_faded_color_keyed_image_knocks_out_what_is_under_its_other_colors() {
         let nested = "0 1 0 rg 0 0 40 40 re f /In Do 50 50 1 1 re W n";
         assert_eq!(draw(nested, &keyed, form), [masked, WHITE, GREEN, GREEN], "{form:?}");
     }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_render_budget_leaves_out_the_clear_with_the_image_or_shading() {
+    let green = "0 1 0 rg 0 0 40 40 re f";
+    let cases = [
+        (two_rows("/Mask [0 0 0 0 255 255]"), format!("{green} /Half gs")),
+        (two_rows(""), format!("{green} /Half gs")),
+        // The clip leaves out the image that is drawn after the shading.
+        (two_rows(""), format!("{green} /Red sh 50 50 1 1 re W n")),
+    ];
+    for (image, before) in cases {
+        let whole = draw(&before, &image, KNOCKOUT);
+        assert!(whole[0] != GREEN && whole[0] != WHITE, "{before}");
+        // As the budget grows, first the white page fits, then the green and then what replaces it.
+        let mut seen = vec![];
+        for max_coverage in (3_000..8_000).step_by(20) {
+            let (corners, truncated) = draw_within(Some(max_coverage), &before, &image, KNOCKOUT);
+            assert!(truncated || corners == whole, "{before} {max_coverage}");
+            if seen.last() != Some(&corners) {
+                seen.push(corners);
+            }
+        }
+        assert_eq!(seen, [[[0; 3]; 4], [WHITE; 4], [GREEN; 4], whole], "{}{before}", image.0);
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn opacity_in_the_data_replaces_the_masks_of_jpeg_2000_images_only() {
+    let green = "0 1 0 rg 0 0 40 40 re f /Half gs";
+    for mask in ["/Mask [0 0 0 0 255 255]", "/SMask 8 0 R", "/Mask 7 0 R"] {
+        let (image, plain) = (two_rows(&format!("/SMaskInData 1 {mask}")), two_rows(mask));
+        let own = draw("", &plain, None);
+        assert!(own[0] != WHITE && own[3] == WHITE, "{mask}");
+        assert_eq!(draw("", &image, None), own, "{mask}");
+        assert_eq!(draw(green, &image, KNOCKOUT), draw(green, &plain, KNOCKOUT), "{mask}");
+    }
+    // The key would leave out every sample.
+    let image = jpeg_2000(4, "/SMaskInData 1 /Mask [128 128 128 128 128 128]");
+    assert_eq!(draw("", &image, None), draw("", &jpeg_2000(4, "/SMaskInData 1"), None));
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]

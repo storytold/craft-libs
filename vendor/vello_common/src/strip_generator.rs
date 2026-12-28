@@ -80,8 +80,21 @@ impl StripStorage {
     /// [`room_for_path`](Self::room_for_path) with a scene kept to `max_alphas` coverage values
     /// (never more than a strip's index can reach).
     pub fn room_for_path_within(&self, width: u16, height: u16, max_alphas: usize) -> bool {
+        self.room_for_paths_within(width, height, 1, max_alphas)
+    }
+
+    /// Craft patch (image masks and the soft mask):
+    /// [`room_for_path_within`](Self::room_for_path_within) for `paths` more paths.
+    pub fn room_for_paths_within(
+        &self,
+        width: u16,
+        height: u16,
+        paths: usize,
+        max_alphas: usize,
+    ) -> bool {
         let surface = usize::from(width) * usize::from(height);
-        self.alphas.len().saturating_add(surface.saturating_mul(2)) < max_alphas.min(MAX_ALPHAS)
+        let most = surface.saturating_mul(2).saturating_mul(paths);
+        self.alphas.len().saturating_add(most) < max_alphas.min(MAX_ALPHAS)
     }
 
     /// Extend the current strip storage with the data from another storage.

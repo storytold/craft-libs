@@ -590,6 +590,14 @@ impl RenderContext {
         self.dispatcher.coverage_full()
     }
 
+    /// Craft patch (image masks and the soft mask): whether the scene has room for the coverage of
+    /// `paths` more paths, for a caller that must draw all of them or none. Once it hasn't, every
+    /// later path is left out and [`coverage_full`](Self::coverage_full) says so. Always `true`
+    /// with worker threads, which keep no count.
+    pub fn room_for_paths(&mut self, paths: usize) -> bool {
+        self.dispatcher.room_for_paths(paths)
+    }
+
     /// PdfCraft patch (1): keep the scene to `max` coverage (alpha) values, fewer than the
     /// 2^31 a strip's index reaches, after which [`coverage_full`](Self::coverage_full) says
     /// paths were left out. Kept across [`reset`](Self::reset).

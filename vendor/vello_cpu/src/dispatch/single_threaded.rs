@@ -93,14 +93,7 @@ impl SingleThreadedDispatcher {
     /// ([`StripStorage::room_for_path`]). Once it hasn't, the path and every later one are left
     /// out, and [`Dispatcher::coverage_full`] says so.
     fn room_for_path(&mut self) -> bool {
-        let (width, height) = (self.strip_generator.width(), self.strip_generator.height());
-        let room = self
-            .strip_storage
-            .room_for_path_within(width, height, self.max_coverage);
-        if !room {
-            self.coverage_full = true;
-        }
-        room
+        self.room_for_paths(1)
     }
 
     /// Rasterizes the scene using f32 precision (high quality).
@@ -731,6 +724,16 @@ impl Dispatcher for SingleThreadedDispatcher {
 
     fn coverage_full(&self) -> bool {
         self.coverage_full
+    }
+
+    fn room_for_paths(&mut self, paths: usize) -> bool {
+        let (width, height) = (self.strip_generator.width(), self.strip_generator.height());
+        // Full stays full: a single path may still fit where `paths` of them did not.
+        self.coverage_full = self.coverage_full
+            || !self
+                .strip_storage
+                .room_for_paths_within(width, height, paths, self.max_coverage);
+        !self.coverage_full
     }
 
     fn set_max_coverage(&mut self, max: usize) {

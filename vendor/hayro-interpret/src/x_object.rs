@@ -945,12 +945,19 @@ impl<'a> ImageXObject<'a> {
     }
 
     /// PdfCraft patch (review on #3884): whether `resolve_alpha` takes this image's alpha from
-    /// a colour-key `/Mask` array: no `/SMaskInData 1` and no `/SMask` stream before it.
+    /// a colour-key `/Mask` array: no opacity in the data and no `/SMask` stream before it.
     pub(crate) fn has_colour_key_mask(&self) -> bool {
         let dict = self.stream.dict();
-        dict.get::<u8>(SMASK_IN_DATA) != Some(1)
+        !self.takes_alpha_from_data()
             && dict.get::<Stream<'_>>(SMASK).is_none()
             && dict.get::<SmallVec<[u16; 4]>>(MASK).is_some()
+    }
+
+    /// Craft patch (image masks and the soft mask): whether `resolve_alpha` takes this image's alpha
+    /// from its JPEG 2000 data, which `/SMaskInData 1` selects. On other data the key has no meaning
+    /// (ISO 32000-1 Table 89), so the image keeps its `/SMask` or `/Mask`.
+    fn takes_alpha_from_data(&self) -> bool {
+        self.stream.dict().get::<u8>(SMASK_IN_DATA) == Some(1) && uses_jpx(&self.stream)
     }
 
     /// Craft patch (image masks and the soft mask): whether `/SMaskInData` selects opacity in the
@@ -1813,7 +1820,7 @@ fn resolve_alpha(
 ) -> Option<Option<LumaData>> {
     let dict = obj.stream.dict();
 
-    let alpha = if let Some(1) = dict.get::<u8>(SMASK_IN_DATA) {
+    let alpha = if obj.takes_alpha_from_data() {
         let smask_data = decoded.image_data.as_mut().and_then(|i| i.alpha.take());
 
         if let Some(mut data) = smask_data {
