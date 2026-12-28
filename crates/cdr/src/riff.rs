@@ -4,11 +4,11 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, Read as _};
+use std::io;
 use std::ops::Range;
 
 use crate::bytes::{Rd, u32_at};
-use crate::input::{Bytes, Cached};
+use crate::input::{Bytes, Cached, Stop};
 use crate::layout;
 use crate::limits::Budget;
 use crate::package::{Reads, Streams};
@@ -23,15 +23,16 @@ const CPNG_HEAD: [u8; 4] = [1, 0, 4, 0];
 const REDIRECT: usize = 16;
 const INLINE: u32 = u32::MAX;
 
-/// One chunk: 28 bytes. `start` and `len` give the payload (after a list's form type) in its
-/// source: 0 is the RIFF stream followed by the inflated bytes, `s + 1` is data stream `s`.
+/// One chunk: 32 bytes, 28 where a `usize` has 4. `start` and `len` give the payload (after a list's
+/// form type) in its source: 0 is the RIFF stream followed by the inflated bytes, which together can
+/// be longer than a u32 counts; `s + 1` is data stream `s`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Chunk {
     pub(crate) id: [u8; 4],
     /// A list's form type; zeros for other chunks.
     pub(crate) form: [u8; 4],
     src: u32,
-    start: u32,
+    start: usize,
     len: u32,
     first: u32,
     count: u32,
@@ -66,7 +67,7 @@ pub(crate) struct Index<'a> {
     streams: Option<Streams<'a>>,
     /// Bytes that inflating may still produce.
     left: Cell<usize>,
-    /// Bytes that inflating data streams for the blends alone may still produce.
+    /// Bytes that inflating data streams needed only by blends and live drop shadows may still produce.
     blends_left: Cell<usize>,
     /// The bytes redirected lists have taken: (package member, start) to end.
     lists: Cell<BTreeMap<(usize, usize), usize>>,
@@ -79,18 +80,18 @@ pub(crate) struct Index<'a> {
     vrsn: Option<Option<u16>>,
     /// The lists past the depth limit that hold bytes, by source and start; their chunks were not
     /// read.
-    cut: BTreeSet<(u32, u32)>,
+    cut: BTreeSet<(u32, usize)>,
     /// The lists that lost chunks to damage or a limit.
     lossy: BTreeSet<Owner>,
     /// The lists that lost chunks to damage or a limit, objects perhaps among them, by source and
     /// start. Those past the depth limit are in `cut` alone.
-    lost_lists: BTreeSet<(u32, u32)>,
+    lost_lists: BTreeSet<(u32, usize)>,
 }
 
 /// The list that counts as having lost a chunk, by source and start, and whether the chunk was one
 /// of those it keeps for itself. A `lgob` or `trfl` list holds what the list around it keeps for
 /// itself, so that list is the one that lost it.
-type Owner = ((u32, u32), bool);
+type Owner = ((u32, usize), bool);
 
 /// A list still to be split into its children.
 struct Pending {
@@ -164,9 +165,6 @@ impl<'a> Index<'a> {
         warn: &mut Vec<Warning>,
     ) -> Result<Self, Error> {
         let input = Cached::new(input);
-        if input.len() > budget.limits.input {
-            return Err(Error::Limit("input size"));
-        }
         let mut r = Rd::new(input.get(0..HEAD).ok_or(Error::NotCdr)?);
         if r.fourcc() != Some(*b"RIFF") {
             return Err(Error::NotCdr);
@@ -191,10 +189,10 @@ impl<'a> Index<'a> {
             form_version: version,
             streams,
             left,
-            blends_left: Cell::new(budget.limits.member.min(budget.limits.inflated)),
+            blends_left: Cell::new(budget.limits.blend_bytes.min(budget.limits.inflated)),
             lists: Cell::default(),
             leaves: Cell::default(),
-            shared_left: Cell::new(budget.limits.member),
+            shared_left: Cell::new(budget.limits.shared_bytes),
             vrsn: None,
             cut: BTreeSet::new(),
             lossy: BTreeSet::new(),
@@ -203,9 +201,23 @@ impl<'a> Index<'a> {
         ix.chunks.push(Chunk { id: *b"RIFF", form, src: 0, start: 12, len: 0, first: 0, count: 0 });
         let mut queue = vec![Pending { entry: 0, owner: ((0, 12), false), src: 0, start: 12, end, pool: None, depth: 0 }];
         while let Some(p) = queue.pop() {
+            ix.check_source()?;
             ix.split(p, &mut queue, budget, warn)?;
         }
+        ix.check_source()?;
         Ok(ix)
+    }
+
+    /// An error once the source of a file that is read in ranges gave one. The read then ends with
+    /// the source's own error.
+    pub(crate) fn check_source(&self) -> Result<(), Error> {
+        if self.input.uncached().has_failed() { Err(Error::Limit("memory")) } else { Ok(()) }
+    }
+
+    /// Whether a picture of `bytes` bytes may be decoded: the source of a file that is read in ranges
+    /// decides ([`ReadAt::check_memory`](crate::ReadAt::check_memory)).
+    pub(crate) fn has_room(&self, bytes: usize) -> bool {
+        self.input.uncached().has_room(bytes)
     }
 
     /// The bytes `start..end` of source `src`, or `None` when the range crosses its end. A data
@@ -216,6 +228,10 @@ impl<'a> Index<'a> {
 
     /// [`Index::span`], with what `reads` may inflate for a data stream.
     fn span_for(&self, reads: Reads, src: u32, start: usize, end: usize) -> Option<&[u8]> {
+        // The read ends with the error of the source, so nothing more is made of the bytes it has.
+        if self.input.uncached().has_failed() {
+            return None;
+        }
         if src > 0 {
             let s = self.streams.as_ref()?;
             let left = match reads {
@@ -252,15 +268,14 @@ impl<'a> Index<'a> {
         if (c.len as usize) < N {
             return None;
         }
-        let start = c.start as usize;
+        let start = c.start;
         let end = start.checked_add(N)?;
         if end <= self.input.len() { self.input.array(start) } else { self.span(0, start, end)?.try_into().ok() }
     }
 
     /// [`Index::data`], with what `reads` may inflate for a data stream.
     pub(crate) fn data_for(&self, reads: Reads, c: &Chunk) -> &[u8] {
-        let start = c.start as usize;
-        match self.span_for(reads, c.src, start, start + c.len as usize) {
+        match self.span_for(reads, c.src, c.start, c.start + c.len as usize) {
             Some(b) => b,
             None => {
                 if let Some(s) = &self.streams
@@ -396,7 +411,7 @@ impl<'a> Index<'a> {
                 self.lose_objects(owner(&chunk));
             }
             if p.entry == 0 && chunk.id == *b"vrsn" && self.vrsn.is_none() {
-                let at = chunk.start as usize;
+                let at = chunk.start;
                 self.vrsn = Some(self.span(chunk.src, at, at + chunk.len as usize).and_then(|b| Rd::new(b).u16()));
             }
             if chunk.id == LIST {
@@ -417,9 +432,9 @@ impl<'a> Index<'a> {
                 self.lossy.insert((p.owner.0, true));
             }
         }
-        let count = (self.chunks.len() - first) as u32;
+        let (start, count) = (chunk_place(first)?, chunk_place(self.chunks.len() - first)?);
         if let Some(parent) = self.chunks.get_mut(p.entry) {
-            parent.first = first as u32;
+            parent.first = start;
             parent.count = count;
         }
         for i in lists {
@@ -438,7 +453,7 @@ impl<'a> Index<'a> {
                 }
                 continue;
             }
-            let (start, end) = (c.start as usize, c.start as usize + c.len as usize);
+            let (start, end) = (c.start, c.start + c.len as usize);
             if c.form == CMPR && p.pool.is_none() {
                 match self.inflate_cmpr(c.src, start, end) {
                     Ok((s, e, pool)) => {
@@ -508,7 +523,7 @@ impl<'a> Index<'a> {
             ([0; 4], body)
         };
         let len = len - (start - body);
-        Some(Chunk { id, form, src, start: u32::try_from(start).ok()?, len: u32::try_from(len).ok()?, first: 0, count: 0 })
+        Some(Chunk { id, form, src, start, len: u32::try_from(len).ok()?, first: 0, count: 0 })
     }
 
     /// The chunk the redirect record at `body` of `src` stands for (R27): stream, length, offset
@@ -518,9 +533,8 @@ impl<'a> Index<'a> {
     ///
     /// A redirected list whose bytes overlap those of an earlier redirected list, in any stream of
     /// the same package member, is left out, so that no list is split twice. Other chunks may
-    /// share bytes: each one after the first to read them takes their length from the
-    /// shared-bytes limit (the member limit), so that many redirects to one body can't decode it
-    /// without end.
+    /// share bytes. A chunk that overlaps an earlier chunk that took its bytes without sharing
+    /// them takes its full length from the shared-bytes limit.
     fn redirect(&self, id: [u8; 4], src: u32, body: usize) -> Option<Read> {
         let mut r = Rd::new(self.span(src, body, body + REDIRECT)?);
         let stream = r.u32()?;
@@ -592,7 +606,11 @@ impl<'a> Index<'a> {
         if src == 0 && at.end <= self.input.len() {
             return self.inflate_from(self.input.uncached().part(at).ok_or(damaged)?);
         }
-        let data = self.span(src, at.start, at.end).ok_or(damaged)?.to_vec();
+        let data = self.span(src, at.start, at.end).ok_or(damaged)?;
+        if !self.has_room(data.len()) {
+            return Err(Error::Limit("memory"));
+        }
+        let data = data.to_vec();
         self.inflate_from(data.as_slice())
     }
 
@@ -603,9 +621,10 @@ impl<'a> Index<'a> {
         let left = self.left.get();
         let reader = flate2::read::ZlibDecoder::new(data);
         // One byte past what is left tells a stream that is too long from one that just fits.
-        let got = match reader.take((left as u64).saturating_add(1)).read_to_end(&mut self.inflated) {
+        let got = match self.input.uncached().unpack(reader, &mut self.inflated, left.saturating_add(1)) {
             Ok(n) => n,
-            Err(_) => {
+            Err(Stop::Memory) => return Err(Error::Limit("memory")),
+            Err(Stop::Damaged) => {
                 // What a stream inflated before it failed counts toward the limit too, so that
                 // streams that fail late can't inflate past it again and again.
                 let produced = self.inflated.len().saturating_sub(at);
@@ -619,11 +638,13 @@ impl<'a> Index<'a> {
             return Err(Error::Limit("inflated size"));
         }
         self.left.set(left - got);
-        if self.input.len().saturating_add(self.inflated.len()) > u32::MAX as usize {
-            return Err(Error::Limit("inflated size"));
-        }
         Ok((at, at + got))
     }
+}
+
+/// Places in the chunk table must fit in a `u32`.
+fn chunk_place(n: usize) -> Result<u32, Error> {
+    u32::try_from(n).map_err(|_| Error::Limit("chunk count"))
 }
 
 /// Take bytes `start..end` of package member `member` in `claimed`, or `false` when an earlier
@@ -647,5 +668,66 @@ fn claim(claimed: &Cell<BTreeMap<(usize, usize), usize>>, member: usize, start: 
 pub(crate) fn push(warn: &mut Vec<Warning>, w: Warning) {
     if !warn.contains(&w) {
         warn.push(w);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::File;
+    use crate::limits::Limits;
+    use crate::{ReadAt, synth};
+
+    /// A source without memory for more than `BLOCK` bytes at a time.
+    struct Small<'a>(&'a [u8]);
+
+    const BLOCK: usize = 16 << 10;
+
+    impl ReadAt for Small<'_> {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+
+        fn read_at(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
+            let at = usize::try_from(offset).unwrap();
+            out.copy_from_slice(&self.0[at..at + out.len()]);
+            Ok(())
+        }
+
+        fn check_memory(&self, bytes: usize) -> io::Result<()> {
+            if bytes > BLOCK { Err(io::ErrorKind::OutOfMemory.into()) } else { Ok(()) }
+        }
+    }
+
+    #[test]
+    fn splitting_lists_fails_when_the_source_refuses_an_allocation() {
+        // The header fits in the cache block. Reading the full version chunk needs more room.
+        let stream = synth::riff(1500, &[synth::chunk(b"vrsn", vec![0; BLOCK + 1])]);
+        let source = Small(&stream);
+        let file = File::new(&source, stream.len());
+        assert!(matches!(Index::build(Bytes::File(&file), None, &mut Budget::new(Limits::default()), &mut Vec::new()), Err(Error::Limit("memory"))));
+        assert_eq!(file.into_error().unwrap().kind(), io::ErrorKind::OutOfMemory);
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn chunk_places_must_fit_in_u32() {
+        let last = u32::MAX as usize;
+        assert_eq!(chunk_place(last), Ok(u32::MAX));
+        assert_eq!(chunk_place(last + 1), Err(Error::Limit("chunk count")));
+    }
+
+    #[test]
+    fn chunks_of_an_unpacked_stream_read_as_empty_after_a_refused_allocation() {
+        let stream = synth::riff(1500, &[synth::chunk(b"vrsn", 1500u16.to_le_bytes().to_vec())]);
+        let file = File::new(&Small(&[]), 0);
+        let mut warn = Vec::new();
+        let ix = Index::build(Bytes::Unpacked(&stream, &file), None, &mut Budget::new(Limits::default()), &mut warn).unwrap();
+        let [vrsn] = ix.children(ix.root().unwrap()) else { panic!("one chunk") };
+        assert!(ix.has_room(BLOCK));
+        assert_eq!(ix.data(vrsn), 1500u16.to_le_bytes());
+        assert!(!ix.has_room(BLOCK + 1));
+        assert!(!ix.has_room(1));
+        assert!(ix.data(vrsn).is_empty());
     }
 }
