@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-mesh-ops: narrow UV overlaps count, overlapping charts split into fewer pieces, `try_weld_ids`
+
+- `UvGBuffer::overlaps` counts a texel whose center lies on the edges or corners of two triangles that overlap there by
+  any width. An overlap narrower than 1e-7 radians was taken for a touch, and so was one between two corners whose edges
+  round to neighboring angles. `shared_surfaces` was true for these texels when the triangles do not share the edge or
+  corner, and is now true for all of them.
+- `unwrap::auto_unwrap` cuts a chart whose layers overlap into fewer charts when the faces of the layers are listed in
+  turn. It cut both layers into single faces.
+- When a chart's overlap search runs out of work, the parts that it already checked stay whole. Each of their faces became
+  a chart of its own.
+- `unwrap::try_weld_ids` returns `GeomError::OutOfMemory` when the memory cannot be reserved, and `auto_unwrap` uses it.
+  `unwrap::weld_ids` is deprecated and keeps its result.
+
 ### craft-platform: a Wayland compositor that never answers no longer blocks a Copy or Paste
 
 - On Linux and the BSDs, `SystemClipboard` waits up to 2 s for the compositor's answer about the data-control
