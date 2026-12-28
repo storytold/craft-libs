@@ -2,7 +2,6 @@
 //! read from tokens.
 
 use super::tokens::UiTokens;
-use crate::contract::PanelRules;
 use craft_theme::{Rgba, Stateful, contrast_ratio, ensure_contrast, non_text_contrast_min, over, relative_luminance};
 use egui::Color32;
 
@@ -84,6 +83,30 @@ pub(crate) fn rule_look(tokens: &UiTokens, kind: RuleKind) -> RuleLook {
         RuleKind::Grid => RuleLook { color: color(c.overlay.grid), width: RuleWidth::Hairline },
         RuleKind::DropMark => RuleLook { color: color(c.accent.indicator), width: RuleWidth::Points(tokens.stroke.thick) },
     }
+}
+
+/// The look of the rules between the parts of a panel: the rule above a header
+/// ([`HeaderRegion::rule_above`](crate::contract::HeaderRegion::rule_above)) and a `Divider`. In bars and menus both keep
+/// `Theme`. An app sets it around a panel's body (`with_values`); a layer opened from there (a menu, a popover, a dialog)
+/// starts with `Theme`. The colors come from the theme's panel, text and accent colors. With the high contrast setting
+/// every look is `Theme`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum PanelRules {
+    /// The theme's divider color, `line.divider`.
+    #[default]
+    Theme,
+    /// A line that stands out from the panel without the accent: `text.normal` toned toward the panel, which is gray
+    /// unless the theme tints them.
+    Neutral,
+    /// A line in the accent, toned toward the panel.
+    Accent,
+    /// A line in the accent that is strongest in its middle, with a soft glow above and below it. The glow takes no room
+    /// of its own and stays within the gap the line stands in: a line with no gap beside it, such as the rule above a
+    /// header under `SectionRhythm::Tight` or a `Divider` shown at a rect (`show_at`), has no glow. An upright line looks
+    /// as with `Accent`.
+    AccentGlow,
 }
 
 /// How far the glow of [`PanelRules::AccentGlow`] reaches above and below its line, in points.
