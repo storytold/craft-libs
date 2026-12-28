@@ -2251,15 +2251,19 @@ fn a_floating_embedded_object_keeps_its_stacking_order() {
     assert!(styles[0].contains("z-index:251660288") && styles[1].contains("z-index:251659264"), "{styles:?}");
     assert_eq!(z(&craft_docx::read(&saved).unwrap()), read);
 
-    // Sent behind the other one, in the document alone.
-    let mut moved = d.clone();
-    if let Some(craft_wordmodel::Block::Para(p)) = moved.body.first_mut().map(std::sync::Arc::make_mut)
-        && let Some(f) = p.objects.first_mut().and_then(|o| o.float_mut())
-    {
-        f.z = read[1] - 1;
-    }
-    let back = z(&craft_docx::read(&craft_docx::write(&moved).unwrap()).unwrap());
-    assert!(back[0] < back[1], "{back:?}");
+    // Given another order in the document alone: behind the other one, and with none, which is
+    // above every other.
+    let ordered = |i: usize, order: u32| {
+        let mut moved = d.clone();
+        if let Some(craft_wordmodel::Block::Para(p)) = moved.body.get_mut(i).map(std::sync::Arc::make_mut)
+            && let Some(f) = p.objects.first_mut().and_then(|o| o.float_mut())
+        {
+            f.z = order;
+        }
+        z(&craft_docx::read(&craft_docx::write(&moved).unwrap()).unwrap())
+    };
+    let (behind, unset) = (ordered(0, read[1] - 1), ordered(1, 0));
+    assert!(behind[0] < behind[1] && unset[0] < unset[1], "{behind:?} {unset:?}");
 }
 
 #[test]

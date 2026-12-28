@@ -357,14 +357,14 @@ impl super::Writer<'_> {
     /// written by the caller). `None` when it can't be written back (its parts are gone).
     pub(super) fn embedded_xml(&mut self, src: &Embedded, rels: &mut PartRels, resize: Option<(f32, f32, &Float, &str)>) -> Option<String> {
         let mut root = self.embedded_tree(src, rels, resize)?;
-        // read_object prefers a direct VML preview: the model's order is its `z-index`. Without one
-        // there is no order to give it, nor a retained DrawingML frame beside it.
+        // read_object prefers a direct VML preview: the model's order is its `z-index`, and a
+        // retained DrawingML frame beside it has none to take.
         let is_preview = |e: &El| e.name.starts_with("v:") && e.local() != "shapetype";
         let vml_preview = root.els().any(is_preview);
         if let Some((_, _, float, _)) = resize {
             if !vml_preview {
                 self.retained_anchor_order(&mut root, float, &mut None, 0);
-            } else if float.z > 0 {
+            } else if float.wrap != Wrap::Inline {
                 let order = self.drawing_order(float);
                 // All of them, if there are several: which one was read depends on its picture.
                 let shapes = root.kids.iter_mut().filter_map(|kid| if let xml::Node::El(e) = kid { Some(e) } else { None });
