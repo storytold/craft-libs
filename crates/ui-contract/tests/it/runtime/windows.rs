@@ -9264,6 +9264,74 @@ fn a_level_set_as_the_builder_changes_it_counts_from_the_builders_level() {
     }
 }
 
+/// Two windows that stop staying on top in one output come in front in the order the output lists them in, also where the
+/// builder of the later one makes it ordinary together with `SetLevel`.
+#[trial]
+fn a_level_that_the_builder_and_set_level_change_keeps_the_outputs_order() {
+    let mut ids = ["one", "other"].map(ViewportId::from_hash_of);
+    ids.sort();
+    let [first, last] = ids;
+    let at = |level| ViewportBuilder::default().with_window_level(level);
+    for os in [Os::Windows, Os::Mac] {
+        let windows = windows_on(os);
+        windows.root_info(square(0.0, 600.0));
+        windows.child_info(square(0.0, 300.0));
+        let shown = |builder: ViewportBuilder| {
+            windows.frame(vec![], vec![], |ui| {
+                ui.ctx().show_viewport_deferred(first, at(egui::WindowLevel::AlwaysOnTop), |_, _| {});
+                ui.ctx().show_viewport_deferred(last, builder.clone(), |_, _| {});
+            });
+            WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0))
+        };
+        // The windows report their places in passes of their own, which only windows shown inside the main one's run here.
+        opened_under(&windows, &[first, last].map(|window| (window, at(egui::WindowLevel::AlwaysOnTop))), None);
+        shown(at(egui::WindowLevel::AlwaysOnTop));
+        for window in [last, first] {
+            assert!(WindowHost::of(&windows.ctx).act(window, WindowAction::SetLevel(WindowLevel::Normal)), "the level is set on {os:?}");
+        }
+        assert_eq!(shown(at(egui::WindowLevel::Normal)), [last, first, ViewportId::ROOT], "the later one in front on {os:?}");
+    }
+}
+
+/// A command sent to a deferred window in the frame that replaces its owner on Windows reaches the window that goes, so
+/// its replacement has the level and the pointer passthrough its builder names. The commands of the next frame, and those
+/// of a window shown inside its owner's pass, which is replaced before them, reach the new window.
+#[trial]
+fn a_command_sent_as_the_owner_is_replaced_reaches_the_old_deferred_window() {
+    let (owner, owned) = (ViewportId::from_hash_of("owner"), ViewportId::from_hash_of("owned"));
+    for command in [ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop), ViewportCommand::MousePassthrough(true)] {
+        for (deferred, kept) in [(true, false), (false, true)] {
+            let windows = windows_on(Os::Windows);
+            windows.root_info(ViewportInfo { focused: Some(true), ..square(0.0, 600.0) });
+            windows.child_info(square(0.0, 300.0));
+            let ordinary = |taskbar: bool, command: Option<ViewportCommand>| {
+                windows.frame(vec![], vec![], |ui| {
+                    ui.ctx().show_viewport_immediate(owner, ViewportBuilder::default().with_taskbar(taskbar), |_, _| {});
+                    let builder = ViewportBuilder::default().with_owner(owner);
+                    if deferred {
+                        ui.ctx().show_viewport_deferred(owned, builder, |_, _| {});
+                    } else {
+                        ui.ctx().show_viewport_immediate(owned, builder, |_, _| {});
+                    }
+                    if let Some(command) = command.clone() {
+                        ui.ctx().send_viewport_cmd_to(owned, command);
+                    }
+                });
+                let under = WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0));
+                under.first() == Some(&ViewportId::ROOT) && under.contains(&owned)
+            };
+            // The windows report their places in passes of their own, which only windows shown inside the main one's run here.
+            let opened = [(owner, ViewportBuilder::default().with_taskbar(true)), (owned, ViewportBuilder::default().with_owner(owner))];
+            opened_under(&windows, &opened, None);
+            assert!(ordinary(true, None), "an ordinary window, deferred: {deferred}");
+            ordinary(false, Some(command.clone()));
+            assert_eq!(ordinary(false, None), !kept, "{command:?} as the owner is replaced, deferred: {deferred}");
+            ordinary(false, Some(command.clone()));
+            assert!(!ordinary(false, None), "{command:?} in a later frame, deferred: {deferred}");
+        }
+    }
+}
+
 /// On Windows a focused window sent to the bottom and back to the ordinary level lies behind the others until it is
 /// pressed or takes the focus again. On macOS it comes back in front of them.
 #[trial]
@@ -9396,8 +9464,12 @@ struct RaisedOver {
 
 impl RaisedOver {
     fn new(builder: ViewportBuilder) -> Self {
+        Self::on(Os::Linux, builder)
+    }
+
+    fn on(os: Os, builder: ViewportBuilder) -> Self {
         let (focused, raised) = (ViewportId::from_hash_of("focused"), ViewportId::from_hash_of("raised"));
-        let over = Self { windows: windows_on(Os::Linux), focused, raised, builder, root: RootEnv::new() };
+        let over = Self { windows: windows_on(os), focused, raised, builder, root: RootEnv::new() };
         over.windows.root_info(square(0.0, 600.0));
         over.windows.child_info(square(0.0, 300.0));
         let opened = [(focused, over.builder.clone()), (raised, ViewportBuilder::default())];
@@ -9415,13 +9487,18 @@ impl RaisedOver {
 
     /// A pass of the main window that sends the focused one `command`.
     fn main_pass(&self, command: Option<ViewportCommand>) {
+        self.main_pass_of(command.as_slice());
+    }
+
+    /// A pass of the main window that sends the focused one `commands`, in order.
+    fn main_pass_of(&self, commands: &[ViewportCommand]) {
         // The fake window system gives every child the place of a command to one. The raised window keeps its own.
         self.windows.child_info(square(0.0, 300.0));
         self.windows.frame(vec![], vec![], |ui| {
             ui.ctx().show_viewport_deferred(self.focused, self.builder.clone(), |_, _| {});
             ui.ctx().show_viewport_immediate(self.raised, ViewportBuilder::default(), |_, _| {});
-            if let Some(command) = command.clone() {
-                ui.ctx().send_viewport_cmd_to(self.focused, command);
+            for command in commands {
+                ui.ctx().send_viewport_cmd_to(self.focused, command.clone());
             }
         });
     }
@@ -9919,6 +9996,50 @@ fn a_limit_that_comes_after_a_user_move_gives_a_refused_size_no_more_time() {
     }
 }
 
+/// A corner or size that a focused window has not come to two seconds after its first report since the app sent it was
+/// refused, also when the user moved nothing, and also a corner sent before a size the window came to. After that the user
+/// can take the window there, and it comes in front of a window raised over it. A place sent again has its time again, and
+/// a window that reports nothing for longer than that can still come to the place in its first report.
+#[trial]
+fn a_place_refused_without_a_user_move_is_forgotten() {
+    let corner = ViewportCommand::OuterPosition(Pos2::new(40.0, 40.0));
+    let inner = ViewportCommand::InnerSize(Vec2::splat(200.0));
+    let sent = |commands: &[ViewportCommand]| {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.raise();
+        for command in commands {
+            over.main_pass(Some(command.clone()));
+        }
+        over
+    };
+    // What the app sends, the size the window reports after that, and the place it reports last.
+    for (commands, size, last) in
+        [(vec![corner.clone()], 300.0, (40.0, 300.0)), (vec![inner.clone()], 300.0, (0.0, 200.0)), (vec![corner, inner], 200.0, (40.0, 200.0))]
+    {
+        for (time, again, stays) in [(3.0, false, true), (3.2, false, false), (3.2, true, true)] {
+            let over = sent(&commands);
+            over.own_pass(1.1, 0.0, size);
+            assert_eq!(over.front(), Some(over.raised), "{size} wide after {commands:?}");
+            if again {
+                over.main_pass(commands.first().cloned());
+            }
+            over.own_pass(time, last.0, last.1);
+            let expected = if stays { over.raised } else { over.focused };
+            assert_eq!(over.front(), Some(expected), "at {last:?} at {time} seconds after {commands:?}, sent again: {again}");
+        }
+        let over = sent(&commands);
+        over.own_pass(9.0, last.0, last.1);
+        assert_eq!(over.front(), Some(over.raised), "at {last:?} in the first report after {commands:?}");
+    }
+    // A report that does not tell the corner of the window's frame starts no time for a sent corner.
+    let over = sent(&[ViewportCommand::OuterPosition(Pos2::new(40.0, 40.0))]);
+    over.own_pass_of(1.1, ViewportInfo { outer_rect: None, ..square(0.0, 300.0) });
+    over.own_pass(3.2, 40.0, 300.0);
+    assert_eq!(over.front(), Some(over.raised), "at the corner in the first report that tells one");
+}
+
 /// A focused window that the app moves to a display of another scale stays behind a window raised over it, also where the
 /// lower title bar there leaves its content where it was on the desktop.
 #[trial]
@@ -9991,6 +10112,119 @@ fn small_user_moves_add_up_across_the_end_of_a_sent_size() {
         assert_eq!(over.front(), Some(over.raised), "after the first step, with {commands:?}");
         over.own_pass(time, 0.6, 299.8);
         assert_eq!(over.front(), Some(over.focused), "after the second step at {time} seconds, with {commands:?}, sent again: {again}");
+    }
+}
+
+/// AppKit keeps the bottom-left corner of a window that gets a size, so a focused window that the app moves and then sizes
+/// comes to a corner the app never sent. It stays behind the window raised over it. A window the user moved elsewhere as
+/// it got that size comes in front, and so does one at that corner where a window keeps its top-left corner.
+#[trial]
+fn a_window_moved_and_then_sized_from_its_foot_stays_behind_a_raised_one() {
+    let cases = [(Os::Mac, 250.0, 60.0, true), (Os::Mac, 350.0, -40.0, true), (Os::Mac, 250.0, 80.0, false), (Os::Windows, 250.0, 60.0, false)];
+    for (os, size, top, raised_stays) in cases {
+        let over = RaisedOver::on(os, ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.raise();
+        over.main_pass(Some(ViewportCommand::OuterPosition(Pos2::new(10.0, 10.0))));
+        over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(size))));
+        let rect = Some(Rect::from_min_size(Pos2::new(10.0, top), Vec2::splat(size)));
+        over.own_pass_of(1.1, ViewportInfo { inner_rect: rect, outer_rect: rect, ..square(0.0, size) });
+        let front = if raised_stays { over.raised } else { over.focused };
+        assert_eq!(over.front(), Some(front), "{size} wide, with its top at {top} on {os:?}");
+        over.own_pass(1.2, 10.0, size);
+        assert_eq!(over.front(), Some(over.focused), "{size} wide on {os:?}, once the user moves it to the corner the app sent it to");
+    }
+    // Sized first and then sent back to the corner it had, the window reports the size before it moves.
+    let over = RaisedOver::on(Os::Mac, ViewportBuilder::default());
+    over.main_pass(None);
+    over.own_pass(1.0, 0.0, 300.0);
+    over.raise();
+    over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(250.0))));
+    over.main_pass(Some(ViewportCommand::OuterPosition(Pos2::ZERO)));
+    let rect = Some(Rect::from_min_size(Pos2::new(0.0, 50.0), Vec2::splat(250.0)));
+    over.own_pass_of(1.1, ViewportInfo { inner_rect: rect, outer_rect: rect, ..square(0.0, 250.0) });
+    assert_eq!(over.front(), Some(over.raised), "sized from its foot");
+    over.own_pass(1.2, 0.0, 250.0);
+    assert_eq!(over.front(), Some(over.raised), "then moved back by the app");
+}
+
+/// AppKit moves the top edge of a window only for a size that comes after the move, by how much it changes the height the
+/// window had then. A focused window that lies elsewhere was moved by the user, so it comes in front of the raised one.
+#[trial]
+fn a_window_sized_from_its_foot_is_the_users_where_the_order_of_the_commands_does_not_put_it() {
+    let moved = || ViewportCommand::OuterPosition(Pos2::new(10.0, 10.0));
+    let sized = |size: f32| ViewportCommand::InnerSize(Vec2::splat(size));
+    let at_most = |size: f32| ViewportCommand::MaxInnerSize(Vec2::splat(size));
+    // The commands of each output, with the size of the window at the end and the tops where the app and the user put it.
+    let cases = [
+        (vec![vec![moved()], vec![sized(250.0)]], 250.0, 60.0, 80.0),
+        (vec![vec![moved(), sized(250.0)]], 250.0, 60.0, 80.0),
+        (vec![vec![sized(250.0)], vec![moved()]], 250.0, 10.0, 60.0),
+        (vec![vec![sized(250.0), moved()]], 250.0, 10.0, 60.0),
+        (vec![vec![sized(250.0)], vec![moved()], vec![sized(240.0)]], 240.0, 20.0, 70.0),
+        // A limit after the move counts where it resizes the window.
+        (vec![vec![moved(), at_most(250.0)]], 250.0, 60.0, 80.0),
+        (vec![vec![sized(250.0), moved(), at_most(400.0)]], 250.0, 10.0, 60.0),
+        // The corner sent again does not take back that the window can have been sized from it.
+        (vec![vec![moved()], vec![sized(250.0)], vec![moved()]], 250.0, 60.0, 80.0),
+    ];
+    for (outputs, size, by_app, by_user) in cases {
+        for (top, by_app) in [(by_app, true), (by_user, false)] {
+            let over = RaisedOver::on(Os::Mac, ViewportBuilder::default());
+            over.main_pass(None);
+            over.own_pass(1.0, 0.0, 300.0);
+            over.raise();
+            for commands in &outputs {
+                over.main_pass_of(commands);
+            }
+            let rect = Some(Rect::from_min_size(Pos2::new(10.0, top), Vec2::splat(size)));
+            over.own_pass_of(1.1, ViewportInfo { inner_rect: rect, outer_rect: rect, ..square(0.0, size) });
+            let front = if by_app { over.raised } else { over.focused };
+            assert_eq!(over.front(), Some(front), "{outputs:?}, then the top at {top}");
+        }
+    }
+}
+
+/// What a window's builder and a command of the same output give it is one place, the command's: a focused window that the
+/// user moves or resizes to the builder's comes in front of a window raised over it.
+#[trial]
+fn a_place_from_the_builder_that_a_command_replaces_is_the_users() {
+    let placed = ViewportBuilder::default().with_position([0.0, 0.0]).with_inner_size([300.0, 300.0]);
+    let cases = [
+        (placed.clone().with_position([50.0, 50.0]), ViewportCommand::OuterPosition(Pos2::ZERO), (50.0, 300.0)),
+        (placed.clone().with_inner_size([200.0, 200.0]), ViewportCommand::InnerSize(Vec2::splat(300.0)), (0.0, 200.0)),
+    ];
+    for (builder, command, (at, size)) in cases {
+        let mut over = RaisedOver::new(placed.clone());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.raise();
+        over.builder = builder;
+        over.main_pass(Some(command.clone()));
+        over.own_pass(1.1, 0.0, 300.0);
+        assert_eq!(over.front(), Some(over.raised), "{command:?} leaves the window where it was");
+        over.own_pass(1.2, at, size);
+        assert_eq!(over.front(), Some(over.focused), "{command:?}, then the user goes to the builder's place");
+    }
+    // A command from the app's logic after that output comes after it, so the window goes to both places.
+    let mut over = RaisedOver::new(placed.clone());
+    over.main_pass(None);
+    over.own_pass(1.0, 0.0, 300.0);
+    over.raise();
+    over.builder = placed.with_position([50.0, 50.0]);
+    over.main_pass(None);
+    let own = ViewportInfo { focused: Some(true), ..square(0.0, 300.0) };
+    let viewports = [(ViewportId::ROOT, square(0.0, 600.0)), (over.focused, own), (over.raised, square(0.0, 300.0))].into_iter().collect();
+    let later = ViewportCommand::OuterPosition(Pos2::new(20.0, 20.0));
+    let output = over.windows.ctx.run_logic(&egui::RawInput { viewports, ..egui::RawInput::default() }, |ctx| {
+        ctx.send_viewport_cmd_to(over.focused, later.clone());
+        craft_ui::runtime::windows::logic(ctx);
+    });
+    assert_eq!(output.viewport_commands.get(&over.focused).map(Vec::as_slice), Some([later].as_slice()), "the command reaches the window");
+    for (time, at) in [(1.1, 50.0), (1.2, 20.0)] {
+        over.own_pass(time, at, 300.0);
+        assert_eq!(over.front(), Some(over.raised), "the app moved the window to {at}");
     }
 }
 

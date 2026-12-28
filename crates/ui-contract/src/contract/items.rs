@@ -183,6 +183,10 @@ struct Renaming<K> {
     held: bool,
     /// The field opened with a draft the collection proposed that differs from the row's text.
     proposed: bool,
+    /// The collection's label, which a rename's begin event carries.
+    label: Arc<str>,
+    /// The rename goes on after a Shift+Enter commit and its name has not changed since: its begin event is not reported.
+    unbegun: bool,
     /// Whether the rename began from the keyboard, or with the focus ring showing (`focus::request_rings`): with
     /// `Some(false)` its end leaves the ring hidden, whatever was typed in the field. With no `key` it is the answer of
     /// the rename that ended, for the one that continues it. A start that replaces an open rename continues it too: the
@@ -201,6 +205,8 @@ impl<K> Default for Renaming<K> {
             focused: false,
             held: false,
             proposed: false,
+            label: Arc::default(),
+            unbegun: false,
             ring: None,
         }
     }
@@ -316,6 +322,9 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     /// run, the width in every run except the real run of a collection held in a content-sized column, which shows
     /// across the width the column settles on.
     from_content: (bool, bool),
+    /// The largest row and the rows side by side as this run measured them, for a probe, which reads no record
+    /// (`ItemsHooks::largest`).
+    rows_measured: Option<(Vec2, super::collection::Line)>,
     scrolls: bool,
     /// The collection senses the wheel itself (a tab strip stepping its tabs): the wheel is its own, not the rows'
     /// scroll.
@@ -448,6 +457,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             room: Vec2::ZERO,
             indent_step: 0.0,
             from_content: (false, false),
+            rows_measured: None,
             scrolls: true,
             own_wheel: false,
             in_view: false,

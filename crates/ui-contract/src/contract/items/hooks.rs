@@ -1631,7 +1631,8 @@ fn middle_scroll(core: &mut CxCore<'_>, props: &CollectionProps, offset: &mut f6
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// Goes on renaming after a Shift+Enter commit: the field `field` keeps the focus and holds the applied name `name`,
-    /// selected as when the rename opened, so typing replaces it, and the next commit is its own undo step.
+    /// selected as when the rename opened, so typing replaces it, and the next commit is its own undo step. That step
+    /// begins at the first change of the name (`begin_continued`).
     fn continue_rename(&mut self, ctx: &Context, field: Id, name: String) {
         crate::contract::text::arrive_again(ctx, field);
         self.renaming.original = Some(name.clone());
@@ -1639,7 +1640,21 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.renaming.focused = false;
         self.renaming.proposed = false;
         self.renaming.gesture = crate::runtime::edit::next_gesture_id(ctx);
+        self.renaming.unbegun = true;
         self.refocus = false;
+    }
+
+    /// Reports the begin of the rename of `key` that goes on after a Shift+Enter commit, once its name is no longer the
+    /// applied one: the name `accepted` that the editor reports in this pass, else the draft.
+    fn begin_continued(&mut self, key: &C::Key, accepted: Option<&str>) {
+        let renaming = &mut self.renaming;
+        if !renaming.unbegun || renaming.original.as_deref() == Some(accepted.unwrap_or(&renaming.draft)) {
+            return;
+        }
+        renaming.unbegun = false;
+        let before = Rename { key: key.clone(), name: renaming.original.clone().unwrap_or_default() };
+        let begin = EditEvent::begin(renaming.gesture, Mixed::Same(before), Arc::clone(&renaming.label), None);
+        self.events.push(CollectionEvent::Rename(begin));
     }
 
     /// A rename left by Tab continues on the next renamable row that is shown, past the rows of a closed group; past
@@ -1689,6 +1704,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after.as_str()),
                 _ => None,
             });
+            self.begin_continued(key, accepted_name);
             if let Some(proposal) = accepted_name.or_else(|| editor.submitted.then_some(self.renaming.draft.as_str()))
                 && (self.renaming.proposed || self.renaming.original.as_deref() != Some(proposal))
                 && let Some(message) = comp.rename_problem(key, proposal)
@@ -2059,7 +2075,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.header.measure(scx, comp.column_lead(scx));
         self.header.read_content(ui.ctx(), id);
         let bounded = room.x.is_finite();
-        let item = comp.measures_items().then(|| layout_memory::measured(ui.ctx(), sub(id, "largest")).map(|measured| measured.took)).flatten();
+        let item = comp.measures_items().then(|| self.largest(ui.ctx(), id)).flatten();
         // Under a body that does not give the width, the measuring run lays the rows out at the width the collection
         // asks for, so the height it reports is the one it has at that width (a grid's rows at its columns).
         let from_content = self.from_content.0 && !self.content_sized(comp);
@@ -2068,7 +2084,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             // Unwrapped rows are as wide as the widest row (`record_largest` measures it for them), so a long row runs
             // past the room and the collection scrolls sideways to it.
             (true, false) if comp.items().unwrapped_rows => {
-                let widest = layout_memory::measured(ui.ctx(), sub(id, "largest")).map_or(0.0, |measured| measured.took.x);
+                let widest = self.largest(ui.ctx(), id).map_or(0.0, |largest| largest.x);
                 asked.unwrap_or(room.x).max(widest)
             }
             (true, false) => asked.unwrap_or(room.x),
@@ -2087,11 +2103,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             // An unbounded room (a horizontally scrolling body) takes the widest row, as a content-sized collection does.
             (_, _) => {
                 let floor = env.get::<crate::contract::overlay::LayerFloor>().0;
-                let widest = layout_memory::measured(ui.ctx(), sub(id, "largest")).map_or(0.0, |measured| measured.took.x);
+                let widest = self.largest(ui.ctx(), id).map_or(0.0, |largest| largest.x);
                 // Columns side by side at their own widths: a `Content` column takes its widest cell, not the share of
                 // the widest row it would get.
                 let columns = if self.header.has_columns() { self.header.content_width() } else { 0.0 };
-                widest.max(columns).max(comp.ideal_width(item, Self::line(ui.ctx(), id), scx)).max(floor).min(room.x)
+                widest.max(columns).max(comp.ideal_width(item, self.line(ui.ctx(), id), scx)).max(floor).min(room.x)
             }
         };
         let previous = self
@@ -2184,11 +2200,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.least_height = floor + self.header.height + 2.0 * Self::props_pad(comp, scx.tokens);
         self.layout = Some(layout);
         let height = cap.map_or(taken, |cap| taken.min(cap)) + fixed;
-        // In a room with no bound a collection that scrolls its rows, with no `max_rows` of its own, takes at most an
-        // eighth of `MAX_EXTENT`, taller than a window, or its `min_rows`: past `MAX_EXTENT` it, or a body that stacks
-        // it with others, would show nothing (`steps::guard`).
+        // In a room with no bound a collection that scrolls its rows, with no `max_rows` of its own, takes at most
+        // `unbounded_height`, or its `min_rows`: past `MAX_EXTENT` it, or a body that stacks it with others, would show
+        // nothing (`steps::guard`).
         let height = if self.scrolls && !self.in_view && cap.is_none() && !room.y.is_finite() {
-            height.min((crate::contract::MAX_EXTENT / 8.0).max(floor + fixed))
+            height.min(unbounded_height(ctx).max(floor + fixed))
         } else {
             height
         };
@@ -2249,6 +2265,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         if fit > 0.0 { (fit + fixed).min(room) } else { room }
     }
+}
+
+/// The most height a collection that scrolls its rows takes in a room with no bound: an eighth of `MAX_EXTENT`, or the
+/// height of a taller window, so a list measured for a dock's flyout can fill the dock on an 8K screen (4,320 points).
+/// The window counts up to 4,369 points: seven such collections, as many as at an eighth, and the gaps between them then
+/// still fit in `MAX_EXTENT`.
+fn unbounded_height(ctx: &egui::Context) -> f32 {
+    let most = crate::contract::MAX_EXTENT;
+    (most / 8.0).max(ctx.content_rect().height().min(most / 7.5))
 }
 
 /// Whether a body around the collection, as its scope `env` names it, scrolls along the rows' overflow axis too: the

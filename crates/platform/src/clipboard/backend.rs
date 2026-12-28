@@ -327,7 +327,9 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
 /// answers [`ClipboardError::Unavailable`] and [`unreadable`](Self::unreadable) turns true; a read of
 /// copied files that finds no list on offer is one of them. After a failure the handle is opened
 /// again at most once a second ([`Reopen`], asked as [`Asker::User`]), and the outage is logged once
-/// for every `SystemClipboard` in the process. On Wayland a
+/// for every `SystemClipboard` in the process. When a Wayland compositor leaves a question
+/// without an answer for 2 s, the calls that need the handle answer [`ClipboardError::Unavailable`] until it answers,
+/// and ask it nothing more. On Wayland a
 /// bitmap arboard can't read (it asks for `image/png` only; a screenshot tool may offer only
 /// `image/jpeg` or `image/bmp`, storytold/photocraft#2546) reads as `None`.
 ///
@@ -400,6 +402,7 @@ pub(crate) fn owner_token() -> &'static [u8; 16] {
     TOKEN.get_or_init(new_owner_token)
 }
 
+// random/source: allow(the system seeds the keys of `RandomState` on every target this function is built for)
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 fn new_owner_token() -> [u8; 16] {
     use std::hash::{BuildHasher, Hash, Hasher};
@@ -651,9 +654,21 @@ impl SystemClipboard {
         Ok(written.index)
     }
 
+    /// The open handle, for a call that can ask the compositor. [`ClipboardError::Unavailable`] when none opens, or while
+    /// a Wayland compositor still owes the answer to an earlier question: the call could wait for good.
     fn open(&mut self) -> Result<&mut arboard::Clipboard, ClipboardError> {
-        let open = || arboard::Clipboard::new().map_err(|error| error.to_string());
-        self.handle.get(Asker::User, Instant::now, open, |_| "arboard").ok_or(ClipboardError::Unavailable)
+        if self.handle.opened().is_some() && offer::compositor_silent(&self.offer) {
+            return Err(ClipboardError::Unavailable);
+        }
+        let Self { handle, offer, .. } = self;
+        handle.get(Asker::User, Instant::now, || offer::open_arboard(offer), |_| "arboard").ok_or(ClipboardError::Unavailable)
+    }
+
+    /// Sets how long a question to the Wayland compositor waits for its answer.
+    #[cfg(test)]
+    #[cfg(target_os = "linux")]
+    pub(in crate::clipboard) fn set_compositor_wait(&mut self, wait: std::time::Duration) {
+        self.offer.set_compositor_wait(wait);
     }
 
     /// The copied files from the URI list on Linux and the BSDs, or arboard on Windows and macOS.

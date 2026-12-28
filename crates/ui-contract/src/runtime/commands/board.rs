@@ -156,6 +156,8 @@ pub type FollowHeld = fn(&Context, Id, &CommandChain, Option<&HeldDown>, HeldRun
 pub struct HeldDown {
     /// The key that is down, as its release names it.
     pub key: craft_keymap::Key,
+    /// Which press of the key it is ([`keys::press_in`]), `None` for one that is already over.
+    pub press: Option<u64>,
     /// The window the key went down in: the command can go to an instance in another one.
     pub viewport: ViewportId,
     /// The key of the binding the press matched: on some layouts not `key`, which is the physical key.
@@ -821,10 +823,16 @@ impl Board {
         }
     }
 
+    /// Whether the instance that took the press of `held` still shows, or the application took it. A hold of an instance
+    /// that went away acts on nothing until the instance is back.
+    fn reaches_holder(&self, held: &Held) -> bool {
+        held.target.is_none_or(|id| self.instances.contains(id))
+    }
+
     /// The scopes whose keys work now: those of the momentary commands whose key is held, and of the command each key
     /// runs since the modifiers changed. The scopes that the key `but` holds are left out.
     fn held_scopes(&self, but: Option<craft_keymap::Key>) -> Vec<&'static str> {
-        let others = self.held.iter().filter(|held| Some(held.down.key) != but);
+        let others = self.held.iter().filter(|held| Some(held.down.key) != but && self.reaches_holder(held));
         let ids = others.flat_map(|held| [Some(held.command.id.as_str()), held.runs.and_then(|(_, id)| id)]);
         ids.flatten().filter_map(|id| self.registry.held_scope(id)).collect()
     }
@@ -2546,8 +2554,8 @@ pub fn take_around<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain) 
 /// The press that holds down `command` of set `S` routed to the instance `take_around` takes from for `at` inside
 /// `around`: it fired there and its release has not. The latest such press wins; `None` when no key holds it. A
 /// canvas reads it to note the press that started its momentary tool, and to end a tool whose release never reached it
-/// (the canvas did not run when the key went up, so the queue dropped the release, or the instance ended and its hold
-/// with it).
+/// (the canvas did not run when the key went up, so nothing told it). An instance that shows again while the key is still
+/// down has its hold back.
 #[doc(hidden)]
 pub fn held_down<S: CommandSet + PartialEq>(ctx: &Context, at: Id, around: &CommandChain, command: &S) -> Option<HeldDown> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keys);
@@ -2644,9 +2652,10 @@ fn pass_hold_on(ctx: &Context, up: &Held, mods: craft_keymap::Mods) {
     });
 }
 
-/// Whether `key` holds down a momentary or tool command: its press fired one and its release has not come yet.
+/// Whether `key` holds down a momentary or tool command of an instance that still shows, or of the application: its press
+/// fired one and its release has not come yet.
 pub(crate) fn holds_key(ctx: &Context, key: craft_keymap::Key) -> bool {
-    with(ctx, |board| board.held.iter().any(|held| held.down.key == key))
+    with(ctx, |board| board.held.iter().any(|held| held.down.key == key && board.reaches_holder(held)))
 }
 
 /// Whether the press `shortcut` with the current focus runs an enabled momentary command at the canvas instance `at`:
@@ -2809,11 +2818,53 @@ fn release_fired(held: Held, mods: craft_keymap::Mods, time: f64, place: Option<
     }
 }
 
+/// Drops the holds of instances that went away once the press that began them is over. Its release can reach another
+/// component (a shortcut recorder keeps every key), so the board does not always hear of it.
+fn drop_ended_holds(ctx: &Context) {
+    let away: Vec<HeldDown> = with(ctx, |board| board.held.iter().filter(|held| !board.reaches_holder(held)).map(|held| held.down.clone()).collect());
+    let over = |down: &HeldDown| down.press.is_none() || keys::press_in(ctx, down.viewport, down.key) != down.press;
+    let ended: Vec<craft_keymap::Key> = away.into_iter().filter(over).map(|down| down.key).collect();
+    if !ended.is_empty() {
+        with(ctx, |board| {
+            let instances = &board.instances;
+            board.held.retain(|held| held.target.is_none_or(|id| instances.contains(id)) || !ended.contains(&held.down.key));
+        });
+    }
+}
+
+/// Ends the holds of the keys of `viewport` whose press is over although no release came to the board, for an instance
+/// that shows or the application: another component kept the release, as in [`drop_ended_holds`]. Returns their
+/// releases, to fire once the pass's own keys have run.
+fn missed_releases(ctx: &Context, viewport: ViewportId, now: f64) -> Vec<Fired> {
+    let shown: Vec<HeldDown> = with(ctx, |board| {
+        let here = board.held.iter().filter(|held| held.down.viewport == viewport && board.reaches_holder(held));
+        here.map(|held| held.down.clone()).collect()
+    });
+    // A press the board never numbered (a clipboard event stands for its chord) ends with its release only.
+    let over = |down: &HeldDown| down.press.is_some() && keys::press_in(ctx, viewport, down.key) != down.press;
+    let ended: Vec<craft_keymap::Key> = shown.into_iter().filter(over).map(|down| down.key).collect();
+    if ended.is_empty() {
+        return Vec::new();
+    }
+    let missed: Vec<Held> = with(ctx, |board| {
+        let (missed, held) = std::mem::take(&mut board.held).into_iter().partition(|held| ended.contains(&held.down.key));
+        board.held = held;
+        missed
+    });
+    let mods = crate::runtime::pointer::mods_in(ctx, viewport);
+    let release = |held: Held| {
+        pass_hold_on(ctx, &held, mods);
+        release_fired(held, mods, now, None)
+    };
+    missed.into_iter().map(release).collect()
+}
+
 /// H7: the key stage's shortcut events, matched against the keymap in the scopes around the focused component,
 /// through the gate, to their commands. A key with a hold binding waits (`HoldWait`) for its release, the next event
 /// or its deadline.
 pub(crate) fn begin(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
+    drop_ended_holds(ctx);
     let focused = focus::record(ctx, viewport).focused;
     let shortcuts = keys::take_shortcuts(ctx);
     let now = pass::now(ctx);
@@ -2922,7 +2973,13 @@ pub(crate) fn begin(ctx: &Context) {
     if pass::pass_nr(ctx, viewport).is_multiple_of(100) {
         check_kept(ctx, viewport);
     }
-    let Some((keys, mut matcher)) = taken else { return };
+    let Some((keys, mut matcher)) = taken else {
+        // A release that another component kept is no shortcut of this pass.
+        for fired in missed_releases(ctx, viewport, now) {
+            queue(ctx, fired);
+        }
+        return;
+    };
     let repeat_ids = frame::shortcut_repeat_ids(ctx, viewport);
     let repeats = repeat_ids.as_deref().map_or_else(|| Env::root_for(ctx, viewport).is_some_and(|env| env.shortcuts_repeat), |ids| !ids.is_empty());
     let modal_at_start = overlay::any_open(ctx, overlay::OpenFilter::Modal);
@@ -2977,11 +3034,13 @@ pub(crate) fn begin(ctx: &Context) {
         }
         // A command a modal layer's instance declares is delivered to that instance, whichever scope it is of.
         let target = resolved.instance;
+        let nth = key.and_then(|(key, _)| keys::press_in(ctx, viewport, key));
         let pasted = with(ctx, |board| {
             if let Some((key, keymap)) = key.filter(|_| holds_key) {
                 board.held.retain(|held| held.down.key != key);
                 let down = HeldDown {
                     key,
+                    press: nth,
                     viewport,
                     bound: hit.trigger.chord().map_or(key, |chord| chord.key),
                     mods: hit.trigger.mods(),
@@ -3057,8 +3116,12 @@ pub(crate) fn begin(ctx: &Context) {
                 if wait.as_ref().is_some_and(|wait| Some(wait.key) == key) {
                     fired.extend(settle(wait.take(), time, Some(shortcut.place)));
                 }
-                let held =
-                    with(ctx, |board| key.and_then(|key| board.held.iter().position(|held| held.down.key == key)).map(|at| board.held.remove(at)));
+                let held = with(ctx, |board| {
+                    let at = key.and_then(|key| board.held.iter().position(|held| held.down.key == key))?;
+                    let up = board.held.remove(at);
+                    // An instance that does not show has nobody to take the release.
+                    board.reaches_holder(&up).then_some(up)
+                });
                 if let Some(held) = &held {
                     pass_hold_on(ctx, held, shortcut.input.mods);
                 }
@@ -3086,12 +3149,25 @@ pub(crate) fn begin(ctx: &Context) {
                     with(ctx, |board| {
                         !board.held.iter().any(|held| {
                             Some(held.down.key) == key
+                                && board.reaches_holder(held)
                                 && held.command != hit.command
                                 && board.def(&held.command).is_some_and(|def| matches!(def.kind, CommandKind::Momentary))
                         })
                     })
                 });
-                if let Some(repeated) = tap.and_then(|tap| press(tap, None, time, Some(shortcut.place))) {
+                // A momentary command that only a repeat fired (its instance showed once the key was down already) is held by
+                // the key from here on, so its release ends it.
+                let starts = |hit: &Hit| {
+                    key.filter(|key| {
+                        !holds_key(ctx, *key)
+                            && with(ctx, |board| board.def(&hit.command).is_some_and(|def| matches!(def.kind, CommandKind::Momentary)))
+                    })
+                };
+                let repeated = tap.and_then(|tap| {
+                    let started = starts(&tap).map(|key| (key, &keys.keymap));
+                    press(tap, started, time, Some(shortcut.place))
+                });
+                if let Some(repeated) = repeated {
                     // A host that reads the keys nothing took (`keys::leftover_events`) leaves this repeat to the command. A
                     // repeat that fires nothing goes the way of its press: the command's while a fired press holds the
                     // key, else left over, as a declined press is.
@@ -3152,9 +3228,13 @@ pub(crate) fn begin(ctx: &Context) {
     // The key's release goes to another window: a momentary command ends and a wait drops.
     if shortcuts.focus_lost {
         wait = None;
-        let held = with(ctx, |board| std::mem::take(&mut board.held));
+        let held: Vec<Held> = with(ctx, |board| {
+            let held = std::mem::take(&mut board.held);
+            held.into_iter().filter(|held| board.reaches_holder(held)).collect()
+        });
         fired.extend(held.into_iter().map(|held| release_fired(held, craft_keymap::Mods::NONE, now, None)));
     }
+    fired.extend(missed_releases(ctx, viewport, now));
     // The deadline is a time event: only the first pass of a frame, which has elapsed time, fires it.
     if let Some(due) = wait.as_ref().map(|wait| wait.since + wait.delay) {
         if now < due {
@@ -3229,8 +3309,8 @@ pub(crate) fn end(ctx: &Context) {
         let instances = &board.instances;
         let ids = |id: Id| instances.contains(id);
         board.queue.retain(|fired| fired.target.is_some_and(ids));
-        // A window that closed with a key down sends no release.
-        board.held.retain(|held| held.target.is_none_or(ids) && live.contains(&held.down.viewport));
+        // A window that closed with a key down sends no release. A hold outlasts the instance that took it (`Board::reaches_holder`).
+        board.held.retain(|held| live.contains(&held.down.viewport));
         board.followers.retain(|id, _| ids(*id));
         if board.hold_wait.as_ref().is_some_and(|wait| !live.contains(&wait.viewport)) {
             board.hold_wait = None;

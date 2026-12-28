@@ -228,6 +228,8 @@ pub use craft_heif as heif;
 pub use craft_host as host;
 #[cfg(feature = "html")]
 pub use craft_html as html;
+#[cfg(feature = "http-log")]
+pub use craft_http_log as http_log;
 #[cfg(feature = "http-server")]
 pub use craft_http_server as http_server;
 #[cfg(feature = "http-url")]
@@ -309,6 +311,8 @@ pub use craft_media as media;
 pub use craft_media_catalog as media_catalog;
 #[cfg(feature = "media-source")]
 pub use craft_media_source as media_source;
+#[cfg(feature = "memory")]
+pub use craft_memory as memory;
 #[cfg(feature = "menu")]
 pub use craft_menu as menu;
 #[cfg(feature = "mesh")]

@@ -14,6 +14,7 @@ use craft_behavior::{EditCommand, OwnerClass};
 use craft_host::target::{Os, Runtime};
 use craft_keymap::{Chord, Key, KeyInput, Layout, Mods};
 use egui::{Context, Event, Id, ViewportId};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// What the strip of one event decided.
@@ -118,6 +119,29 @@ fn text_key(text: &str) -> Option<Key> {
     })
 }
 
+/// A held menu-focus shortcut still owns its text. Use the platform-aware repeat check so another
+/// Mac web tap with no key-up still toggles the menu.
+fn discard_focus_repeat(batch: &mut Batch, menu_keys: usize, repeated: bool, typed: Option<Key>, non_typing_cmd: bool, ime_next: bool) {
+    if !(repeated && matches!(batch.menu.get(menu_keys), Some(MenuKey::Focus))) {
+        return;
+    }
+    batch.menu.pop();
+    // The browser can deliver the character before its press. Match adjacent text by logical key.
+    // Only the last recorded press can already own the latest text. If this repeat claims it,
+    // clear last_press so the repeat cannot also claim the following text.
+    if !non_typing_cmd
+        && !ime_next
+        && batch.presses.last().and_then(|press| press.text).is_none_or(|index| index + 1 != batch.texts.len())
+        && let Some(text) = batch.texts.last_mut()
+        && !text.claimed
+        && text.place + 1 == batch.place
+        && typed.is_some_and(|key| text_key(&text.text) == Some(key) || (key == Key::Space && text.text == " "))
+    {
+        text.claimed = true;
+        batch.last_press = None;
+    }
+}
+
 /// The chord a clipboard event of `command` stands for with `mods` held: Cmd and the command's key, with the modifiers
 /// held beside Cmd (Cmd+Shift+V pastes in place). With Shift alone held the event came from Shift+Insert (a Paste) or
 /// Shift+Delete (a Cut): it is that chord when `bound` says the keymap binds it to a command at all (a disabled one
@@ -220,6 +244,7 @@ impl Strip<'_> {
                 let ctrl_alt = input.mods.alt && (input.mods.ctrl || (self.os != Os::Mac && input.mods.cmd));
                 let non_typing_cmd = (input.mods.cmd || input.mods.ctrl) && !ctrl_alt && !arrival.ime_next;
                 let claimed = batch.claimed.len() > claims || canvas || batch.menu.len() > menu_keys;
+                let repeats_here = batch.repeats.last() == Some(&batch.place);
                 // The raw fold already takes a digit hold's own digit. Other text it leaves beside the press
                 // remains typing, including after a hold becomes disabled and a paired single binding stays enabled.
                 let digit_only = !claimed
@@ -234,8 +259,9 @@ impl Strip<'_> {
                     // A mnemonic's text (a plain letter on the focused bar) is no field's typing.
                     claimed: claimed || shortcut_text,
                     digit_only,
-                    repeat: batch.repeats.last() == Some(&batch.place),
+                    repeat: repeats_here,
                 });
+                discard_focus_repeat(batch, menu_keys, repeats_here, input.typed, non_typing_cmd, arrival.ime_next);
                 // The release key is kept for withheld presses too: the held-over rule matches repeats by it.
                 if let Some(press) = batch.presses.get_mut(pushed) {
                     press.release = input.physical.or(input.typed);
@@ -1233,6 +1259,7 @@ pub(crate) fn input_hook(
                 batch.repeats.push(batch.place);
             }
             note_pressed(&mut stage.pressed, &arrived.event, &read);
+            count_press(&mut stage.presses, &stage.down, &read);
             // The right Alt key's own release lets go of no other key; a lost focus (read as the same event) lets go of
             // them all.
             if !matches!(arrived.event, egui::Event::Key { physical_key: Some(egui::Key::AltRight), pressed: false, .. }) {
@@ -1532,6 +1559,24 @@ pub fn held_in(ctx: &Context, viewport: ViewportId) -> Vec<Key> {
         }
     }
     keys
+}
+
+/// Counts the press of a key that was up. Called before `Stage::down` notes the key, so a repeat counts nothing.
+fn count_press(presses: &mut HashMap<Key, u64>, down: &[(Key, KeyInput)], read: &KeyEvent) {
+    if let KeyEvent::Press { input, .. } = read
+        && let Some(key) = input.physical.or(input.typed)
+        && !down.iter().any(|(held, _)| *held == key)
+    {
+        *presses.entry(key).or_default() += 1;
+    }
+}
+
+/// Which press of `key` holds it down in `viewport`: a number that changes when the key is let go and pressed again, and
+/// not with its repeats. `None` while the key is up, or while only automation holds it.
+#[doc(hidden)]
+pub fn press_in(ctx: &Context, viewport: ViewportId, key: Key) -> Option<u64> {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keys);
+    with(ctx, viewport, |stage| stage.down.iter().any(|(held, _)| *held == key).then(|| stage.presses.get(&key).copied().unwrap_or(0)))
 }
 
 /// The keys down in the running viewport this pass, as [`held`] lists them, with what a held chord is matched against:

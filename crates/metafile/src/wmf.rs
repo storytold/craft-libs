@@ -8,6 +8,7 @@ use crate::canvas::{BS_HATCHED, Brush, Canvas, LogFont, MAX_TILE_SIDE, Obj, Pen,
 use crate::combine::MAX_REGION_RECTS;
 use crate::dib::{self, Rgba};
 use crate::geom::{self, ArcKind, P};
+use crate::parts::Input;
 use crate::text::{ETO_CLIPPED, ETO_OPAQUE, Font, MAX_CHARS, decode_bytes};
 use crate::{Error, Frame, MAX_PATH_OPS};
 
@@ -151,20 +152,22 @@ pub(crate) fn is_wmf(b: Bytes) -> bool {
 
 /// Reads all records. Returns the drawing state, picture frame, and any complete embedded EMF
 /// reassembled from `META_ESCAPE_ENHANCED_METAFILE`, or an error when no record could be read.
-pub(crate) fn parse(input: Bytes) -> Result<ParsedWmf, Error> {
-    let placeable = input.u32(0) == Some(PLACEABLE_KEY);
+pub(crate) fn parse(input: Input<'_>) -> Result<ParsedWmf, Error> {
+    let head = Bytes(input.head);
+    let mut input = input.body;
+    let placeable = head.u32(0) == Some(PLACEABLE_KEY);
     // Placeable bounds: logical corners (left, top, right, bottom) and their size in points.
     let (hdr, bounds) = if placeable {
-        let [l, t, r, b] = [6, 8, 10, 12].map(|o| input.i16(o).map(f64::from));
+        let [l, t, r, b] = [6, 8, 10, 12].map(|o| head.i16(o).map(f64::from));
         let (Some(l), Some(t), Some(r), Some(b)) = (l, t, r, b) else { return Err(Error::BadHeader) };
-        let inch = input.u16(14).filter(|v| *v > 0).map_or(DEFAULT_INCH, f64::from);
+        let inch = head.u16(14).filter(|v| *v > 0).map_or(DEFAULT_INCH, f64::from);
         let (w, h) = (r - l, b - t);
         let bounds = (w > 0.0 && h > 0.0).then_some(([l, t, r, b], (w * 72.0 / inch, h * 72.0 / inch)));
         (22, bounds)
     } else {
         (0, None)
     };
-    let hsize = input.u16(hdr + 2).ok_or(Error::BadHeader)? as usize;
+    let hsize = head.u16(hdr + 2).ok_or(Error::BadHeader)? as usize;
     if hsize < 9 {
         return Err(Error::BadHeader);
     }
@@ -184,13 +187,18 @@ pub(crate) fn parse(input: Bytes) -> Result<ParsedWmf, Error> {
     while !cv.full() {
         let (Some(words), Some(func)) = (input.u32(pos), pos.checked_add(4).and_then(|o| input.u16(o))) else { break };
         let Some(len) = (words as usize).checked_mul(2).filter(|l| *l >= 6) else { break };
-        let Some(rec) = input.slice(pos, len) else { break };
+        let Some(next) = pos.checked_add(len).filter(|next| *next <= input.len()) else { break };
         if func == 0 {
             break;
         }
+        // A record that draws nothing is passed over without reading it.
         if func == META_ESCAPE {
-            emf_collector.push(Bytes(rec));
-        } else {
+            if len >= 8 && input.u16(pos + 6) == Some(META_ESCAPE_ENHANCED_METAFILE) {
+                let Some(rec) = input.slice(pos, len) else { break };
+                emf_collector.push(Bytes(rec));
+            }
+        } else if !IGNORED.contains(&func) {
+            let Some(rec) = input.slice(pos, len) else { break };
             record(&mut cv, func, Bytes(rec));
         }
         if func == 0x020C && cv.window_set && player_target.is_none() && !cv.viewport_set {
@@ -203,7 +211,6 @@ pub(crate) fn parse(input: Bytes) -> Result<ParsedWmf, Error> {
             player_target = Some(target);
         }
         parsed += 1;
-        let Some(next) = pos.checked_add(len) else { break };
         pos = next;
     }
     if parsed == 0 {
@@ -352,7 +359,6 @@ fn record(cv: &mut Canvas, func: u16, r: Bytes) {
         }
         0x0B41 => dib_stretchblt(cv, r),
         0x0940 => dib_bitblt(cv, r),
-        f if IGNORED.contains(&f) => Some(()),
         _ => {
             cv.skip();
             Some(())

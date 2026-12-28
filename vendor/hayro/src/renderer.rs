@@ -994,6 +994,8 @@ pub(crate) struct Renderer {
     /// PdfCraft patch (22): one entry per transparency group pushed, whether it is a knockout
     /// group (`Device::set_knockout`).
     knockout: Vec<bool>,
+    /// Raster paint modes saved by implicit fill-and-stroke groups, innermost last.
+    fill_stroke_blend_stack: Vec<peniko::BlendMode>,
     /// PdfCraft patch (22): inside a knockout erase pass (`Device::begin_knockout_erase`), and
     /// how many transparency groups were skipped in it (nothing is layered while erasing).
     erasing: bool,
@@ -1001,7 +1003,7 @@ pub(crate) struct Renderer {
     /// PdfCraft patch (26): the knockout groups drawn in blend-mode passes
     /// (`Device::begin_knockout_pass`), innermost last.
     knockout_passes: Vec<KnockoutPass>,
-    /// Craft patch (skipped images): what `Device::knockout_image` prepared for the `draw_image`
+    /// Craft patch (skipped images): what `Device::knockout_image_shape` prepared for the `draw_image`
     /// call that follows it, `Some(None)` for an image that is left out. The draw takes it, so the
     /// clear and the draw agree on whether the image could be prepared.
     prepared_image: Option<Option<PreparedImage>>,
@@ -1194,6 +1196,15 @@ struct PreparedImage {
     kept: bool,
 }
 
+impl PreparedImage {
+    /// The rectangle of the pixels on the device, without the `frame` outermost ones.
+    fn outline(&self, frame: f64) -> BezPath {
+        let (width, height) = (self.pixels.width(), self.pixels.height());
+        let pixels = Rect::new(0.0, 0.0, f64::from(width), f64::from(height)).inflate(-frame, -frame);
+        self.transform * pixels.to_path(0.1)
+    }
+}
+
 /// Craft patch (skipped images): an image and the bits of its transform's coefficients.
 type ImagePlacement = (u128, [u64; 6]);
 
@@ -1201,7 +1212,8 @@ fn image_placement(image: &hayro_interpret::RasterImage<'_>, transform: Affine) 
     (image.cache_key(), transform.as_coeffs().map(f64::to_bits))
 }
 
-/// Craft patch (skipped images): what an erase pass did for one drawing of an unmasked image.
+/// Craft patch (skipped images): what an erase pass did for one drawing of an image that is unmasked
+/// or colour keyed.
 #[derive(Clone)]
 enum ErasedImage {
     /// The image could not be prepared, so nothing was cleared for it.
@@ -1231,10 +1243,10 @@ fn max_kept_image_bytes() -> usize {
     MAX_KEPT_IMAGE_BYTES
 }
 
-/// Craft patch (skipped images): the unmasked images the erase pass of a group met. The group is
-/// drawn after its erase pass and meets the same images in the same order. Each is drawn only if
-/// the pass cleared what is under it, or it would be drawn over the artwork it should have
-/// replaced. One image can be drawn several times in one place, under different clips.
+/// Craft patch (skipped images): the unmasked and colour keyed images the erase pass of a group met.
+/// The group is drawn after its erase pass and meets the same images in the same order. Each is
+/// drawn only if the pass cleared what is under it, or it would be drawn over the artwork it should
+/// have replaced. One image can be drawn several times in one place, under different clips.
 struct ErasedImages {
     /// The length of `Renderer::knockout` while the group is drawn.
     depth: usize,
@@ -1392,6 +1404,7 @@ impl Renderer {
             color_replacement,
             in_annotations: false,
             knockout: Vec::new(),
+            fill_stroke_blend_stack: Vec::new(),
             erasing: false,
             knockout_passes: Vec::new(),
             erase_groups: 0,
@@ -1554,6 +1567,7 @@ impl Renderer {
                 color_replacement: None,
                 in_annotations: false,
                 knockout: Vec::new(),
+                fill_stroke_blend_stack: Vec::new(),
                 erasing: false,
                 knockout_passes: Vec::new(),
                 erase_groups: 0,
@@ -1912,6 +1926,31 @@ impl Renderer {
         }
     }
 
+    /// Craft patch (image masks and the soft mask): `mask` drawn for this canvas, from the cache
+    /// when it was drawn before.
+    fn drawn_soft_mask(&mut self, mask: &SoftMask<'_>) -> Mask {
+        let settings = *self.ctx.render_settings();
+        let edges = self.edges.soft_mask();
+        let (width, height) = (self.ctx.width(), self.ctx.height());
+        self.soft_mask_cache
+            .entry(mask.cache_key())
+            .or_insert_with(|| draw_soft_mask(mask, settings, width, height, self.preview, edges, &self.warning_sink))
+            .clone()
+    }
+
+    /// Craft patch (image masks and the soft mask): fills `shape` (device space) with `color` in the
+    /// current blend mode.
+    fn fill_device_shape(&mut self, shape: &BezPath, color: AlphaColor<Srgb>) {
+        let old_transform = *self.ctx.transform();
+        let old_rule = *self.ctx.fill_rule();
+        self.ctx.set_transform(Affine::IDENTITY);
+        self.ctx.set_fill_rule(Fill::NonZero);
+        self.ctx.set_paint(color);
+        self.ctx.fill_path(shape);
+        self.ctx.set_fill_rule(old_rule);
+        self.ctx.set_transform(old_transform);
+    }
+
     /// Craft patch (skipped images): draws what `prepare_image` made. The limits and buffers are
     /// checked there; only the canvas's `max_coverage` can still leave the image out.
     fn draw_prepared_image(&mut self, mut image: PreparedImage) {
@@ -2239,6 +2278,7 @@ impl Renderer {
             color_replacement: None,
             in_annotations: false,
             knockout: Vec::new(),
+            fill_stroke_blend_stack: Vec::new(),
             erasing: false,
             knockout_passes: Vec::new(),
             erase_groups: 0,
@@ -2336,6 +2376,7 @@ impl Renderer {
             edges: self.edges,
             warning_sink: self.warning_sink.clone(),
             knockout: Vec::new(),
+            fill_stroke_blend_stack: Vec::new(),
             erasing: false,
             erase_groups: 0,
             knockout_passes: Vec::new(),
@@ -2473,21 +2514,47 @@ impl Renderer {
     /// composited with `Compose::DestOut`, clears its shape; then, when `paint_it`, the shading
     /// is painted over the cleared area. A shading that paints nothing clears nothing. The
     /// caller paints nothing more.
+    ///
+    /// Craft patch (image masks and the soft mask): nothing is cleared when the scene's coverage has
+    /// no room for the paint after the clear. That ends the drawing of the scene, unless the shading
+    /// has nothing inside the clip.
     fn knockout_shading(&mut self, paint: &Paint<'_>, path: &BezPath, is_stroke: bool, paint_it: bool) {
+        // Once a path was refused nothing more is drawn, so the shading needn't be sampled.
+        if paint_it && self.ctx.coverage_full() {
+            return;
+        }
         let PaintSetup::Clip(clip) = self.paint_setup(&shape_of(paint), path, is_stroke) else { return };
         if let Some(clip) = clip.as_ref() {
             self.push_clip_path_inner(clip, FillRule::NonZero);
         }
-        self.ctx.set_blend_mode(peniko::BlendMode::new(Mix::Normal, Compose::DestOut));
-        self.draw_shape(path, is_stroke);
-        if paint_it && let PaintSetup::Clip(_) = self.paint_setup(paint, path, is_stroke) {
-            self.ctx.set_blend_mode(peniko::BlendMode::new(Mix::Normal, Compose::SrcOver));
+        if !paint_it || self.ctx.room_to_draw_twice(path, is_stroke) {
+            self.ctx.set_blend_mode(peniko::BlendMode::new(Mix::Normal, Compose::DestOut));
             self.draw_shape(path, is_stroke);
+            if paint_it && let PaintSetup::Clip(_) = self.paint_setup(paint, path, is_stroke) {
+                self.ctx.set_blend_mode(peniko::BlendMode::new(Mix::Normal, Compose::SrcOver));
+                self.draw_shape(path, is_stroke);
+            }
         }
         if clip.is_some() {
             self.ctx.pop_clip_path();
         }
         self.ctx.set_blend_mode(knockout_blend_mode());
+    }
+
+    /// Craft patch (image masks and the soft mask): whether the scene's coverage has room to clear the
+    /// rectangle of `image` and to draw the image after that. Without it the drawing of the scene ends,
+    /// unless the image has nothing inside the clip.
+    fn room_for_cleared_image(&mut self, image: &PreparedImage) -> bool {
+        let old_transform = *self.ctx.transform();
+        let old_rule = *self.ctx.fill_rule();
+        self.ctx.set_transform(Affine::IDENTITY);
+        self.ctx.set_fill_rule(Fill::NonZero);
+        self.ctx.set_aliasing_threshold(IMAGE_ALIASING_THRESHOLD);
+        let room = self.ctx.room_to_draw_twice(&image.outline(0.0), false);
+        self.ctx.set_aliasing_threshold(self.edges.threshold);
+        self.ctx.set_fill_rule(old_rule);
+        self.ctx.set_transform(old_transform);
+        room
     }
 
     fn draw_shape(&mut self, path: &BezPath, is_stroke: bool) {
@@ -2893,8 +2960,9 @@ impl<'a> Device<'a> for Renderer {
             self.ink.unsupported = true;
             return;
         }
-        // PdfCraft patch (22): an erase pass paints nothing; an unmasked image's rectangle was
-        // cleared by `knockout_shape`, and a masked image's shape is left alone.
+        // PdfCraft patch (22): an erase pass paints nothing; the shape of an unmasked or colour
+        // keyed image was cleared by `knockout_image_shape`, and that of another masked image is left
+        // alone.
         if self.erasing {
             return;
         }
@@ -3153,14 +3221,20 @@ impl<'a> Device<'a> for Renderer {
         // PdfCraft patch (26): an image or group of another pass than the current one clears
         // what is under its shape instead of painting: its layer, drawn at full opacity with no
         // soft mask, composites with `Compose::DestOut`. That clears the coverage of a masked
-        // image's or a stencil's mask too, which `knockout_image` leaves alone.
+        // image's or a stencil's mask too, which `knockout_image_shape` isn't called for.
+        // Craft patch (image masks and the soft mask): what is under the image prepared in
+        // `knockout_image_shape` was cleared by its shape there, which the soft mask may bound, so
+        // its layer clears nothing.
         let (opacity, mask, layer_blend) = if self.knockout_pass_skips(blend_mode) {
-            (1.0, None, peniko::BlendMode::new(Mix::Normal, Compose::DestOut))
+            let opacity = if self.prepared_image.is_some() { 0.0 } else { 1.0 };
+            (opacity, None, peniko::BlendMode::new(Mix::Normal, Compose::DestOut))
+        } else if self.in_knockout() {
+            // The element blends with the group's backdrop, which its layer doesn't hold (see
+            // `set_knockout`), not with what the group drew before it.
+            (opacity, mask, peniko::BlendMode::default())
         } else {
             (opacity, mask, convert_blend_mode(blend_mode))
         };
-        let settings = *self.ctx.render_settings();
-        let edges = self.edges.soft_mask();
         let force_images_may_have_transparency = mask.is_some()
             || blend_mode != BlendMode::Normal
             || self
@@ -3168,25 +3242,26 @@ impl<'a> Device<'a> for Renderer {
                 .last()
                 .copied()
                 .unwrap_or(false);
-        self.ctx.push_layer(
-            None,
-            Some(layer_blend),
-            Some(opacity),
-            // TODO: Deduplicate
-            mask.map(|m| {
-                let width = self.ctx.width();
-                let height = self.ctx.height();
-
-                self.soft_mask_cache
-                    .entry(m.cache_key())
-                    .or_insert_with(|| draw_soft_mask(&m, settings, width, height, self.preview, edges, &self.warning_sink))
-                    .clone()
-            }),
-            None,
-        );
+        let mask = mask.map(|mask| self.drawn_soft_mask(&mask));
+        self.ctx.push_layer(None, Some(layer_blend), Some(opacity), mask, None);
         self.image_transparency_stack
             .push(force_images_may_have_transparency);
         self.knockout.push(false);
+    }
+
+    fn push_fill_stroke_group(&mut self, mask: Option<SoftMask<'a>>, blend_mode: BlendMode) {
+        // The layer's composition blend can differ from the active raster paint blend
+        // when a Type 3 glyph procedure runs with its own graphics state.
+        self.fill_stroke_blend_stack.push(self.ctx.blend_mode());
+        self.push_transparency_group(1.0, mask, blend_mode);
+        self.set_knockout();
+    }
+
+    fn pop_fill_stroke_group(&mut self) {
+        self.pop_transparency_group();
+        if let Some(mode) = self.fill_stroke_blend_stack.pop() {
+            self.ctx.set_blend_mode(mode);
+        }
     }
 
     fn pop_clip_path(&mut self) {
@@ -3284,11 +3359,32 @@ impl<'a> Device<'a> for Renderer {
         self.in_knockout()
     }
 
-    fn knockout_image(&mut self, image: &hayro_interpret::RasterImage<'_>, transform: Affine) {
+    fn knockout_image_shape(
+        &mut self,
+        image: &hayro_interpret::RasterImage<'_>,
+        transform: Affine,
+        opacity: f32,
+        soft_mask: Option<&SoftMask<'_>>,
+        blend_mode: BlendMode,
+    ) {
         // An ink pass draws no image: `draw_image` ends it, and its group is drawn without passes.
         if !self.in_knockout() || self.ink.pass.is_some() {
             return;
         }
+        // Craft patch (image masks and the soft mask): the shape of an image is its rectangle or
+        // what its colour key leaves, and with `AIS` also its soft mask and opacity.
+        let keyed = image.is_color_keyed();
+        let faded = opacity < 1.0 || soft_mask.is_some();
+        let alpha_shape = faded && image.alpha_is_shape();
+        // What an erase pass meets has its blend modes in a group of its own, not in this one.
+        let skips = !self.erasing && self.knockout_pass_skips(blend_mode);
+        // Where all of an image's alpha is shape, painting it over the group replaces what is under
+        // it exactly. An erase pass can't tell: the group around the image may be faded.
+        if (alpha_shape || (keyed && !faded)) && !self.erasing && !skips {
+            return;
+        }
+        // The mask of the last path must not hold back the clear. `draw_image` draws without it too.
+        self.set_soft_mask(None);
         // Only an image `draw_image` will draw. Craft patch (skipped images): it is prepared here
         // and `draw_image` draws what was prepared, so an image past the renderer's limits, or
         // whose buffers can't be allocated, clears nothing.
@@ -3296,7 +3392,14 @@ impl<'a> Device<'a> for Renderer {
             return;
         };
         let mut prepared = self.prepare_drawn_raster(image, transform, size);
-        if let Some(prepared) = &prepared {
+        // Before the clear shares the pixels of a colour keyed image: shared ones are not counted.
+        if self.erasing {
+            self.record_erased_image(image_placement(image, transform), prepared.as_mut());
+        }
+        // The clear and the draw take a path each. An image is left out when the scene's coverage has
+        // no room for both, or the clear could take the room of the draw.
+        prepared = prepared.filter(|image| self.room_for_cleared_image(image));
+        if let Some(prepared) = &mut prepared {
             // The rectangle and edges the image is drawn with, so a pixel it doesn't paint, such as
             // one it was snapped away from, isn't cleared. A glyph's image fades into a transparent
             // frame instead: its frame isn't cleared, and its edges are cleared as a path's are.
@@ -3305,15 +3408,31 @@ impl<'a> Device<'a> for Renderer {
             } else {
                 (0.0, IMAGE_ALIASING_THRESHOLD)
             };
-            let (width, height) = (prepared.pixels.width(), prepared.pixels.height());
-            let pixels = Rect::new(0.0, 0.0, f64::from(width), f64::from(height)).inflate(-frame, -frame);
-            let shape = prepared.transform * pixels.to_path(0.1);
-            self.ctx.set_aliasing_threshold(threshold);
-            self.knockout_shape(&shape);
+            let shape = prepared.outline(frame);
+            self.ctx.set_aliasing_threshold(if keyed { IMAGE_ALIASING_THRESHOLD } else { threshold });
+            if keyed || alpha_shape {
+                let (opacity, mask) = if alpha_shape { (opacity, soft_mask) } else { (1.0, None) };
+                let mask = mask.map(|mask| self.drawn_soft_mask(mask));
+                let clear = peniko::BlendMode::new(Mix::Normal, Compose::DestOut);
+                self.ctx.push_layer(None, Some(clear), Some(opacity), mask, None);
+                self.ctx.set_blend_mode(peniko::BlendMode::default());
+                if keyed {
+                    // Before the pixels are shared, or marking them would copy them.
+                    if let Some(pixels) = Arc::get_mut(&mut prepared.pixels) {
+                        pixels.set_may_have_transparency(true);
+                    }
+                    self.ctx.set_paint_transform(Affine::IDENTITY);
+                    // The draw logs that an image kept its resolution.
+                    self.draw_prepared_image(PreparedImage { kept: false, ..prepared.clone() });
+                } else {
+                    self.fill_device_shape(&shape, AlphaColor::<Srgb>::new([0.0, 0.0, 0.0, 1.0]));
+                }
+                self.ctx.pop_layer();
+                self.ctx.set_blend_mode(knockout_blend_mode());
+            } else {
+                self.knockout_shape(&shape);
+            }
             self.ctx.set_aliasing_threshold(self.edges.threshold);
-        }
-        if self.erasing {
-            self.record_erased_image(image_placement(image, transform), prepared.as_mut());
         }
         self.prepared_image = Some(prepared);
     }
@@ -3322,29 +3441,12 @@ impl<'a> Device<'a> for Renderer {
         if !self.in_knockout() {
             return;
         }
-        let old_transform = *self.ctx.transform();
-        let old_rule = *self.ctx.fill_rule();
-        self.ctx.set_transform(Affine::IDENTITY);
-        self.ctx.set_fill_rule(Fill::NonZero);
         self.ctx.set_blend_mode(knockout_blend_mode());
-        self.ctx.set_paint(AlphaColor::<Srgb>::new([0.0, 0.0, 0.0, 0.0]));
-        self.ctx.fill_path(shape);
-        self.ctx.set_fill_rule(old_rule);
-        self.ctx.set_transform(old_transform);
+        self.fill_device_shape(shape, AlphaColor::<Srgb>::new([0.0, 0.0, 0.0, 0.0]));
     }
 
     fn set_soft_mask(&mut self, mask: Option<SoftMask<'_>>) {
-        let settings = *self.ctx.render_settings();
-        let edges = self.edges.soft_mask();
-        self.cur_mask = mask.map(|m| {
-            let width = self.ctx.width();
-            let height = self.ctx.height();
-
-            self.soft_mask_cache
-                .entry(m.cache_key())
-                .or_insert_with(|| draw_soft_mask(&m, settings, width, height, self.preview, edges, &self.warning_sink))
-                .clone()
-        });
+        self.cur_mask = mask.map(|mask| self.drawn_soft_mask(&mask));
         if let Some(mask) = self.cur_mask.clone() {
             self.ctx.set_mask(mask);
         } else {
@@ -3550,6 +3652,7 @@ fn soft_mask_renderer(
         color_replacement: None,
         in_annotations: false,
         knockout: Vec::new(),
+        fill_stroke_blend_stack: Vec::new(),
         erasing: false,
         knockout_passes: Vec::new(),
         erase_groups: 0,

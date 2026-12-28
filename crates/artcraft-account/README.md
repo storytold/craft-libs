@@ -198,7 +198,8 @@ match generator.submit(approval, &cancel)? {
 - Drop the log target `ureq_proto::util` in the app's logger. The HTTP client writes raw bytes there at trace
   level. The crate sends nothing while that target is recorded.
 - Keep the log target `ureq::util` below trace level. While it is on, the HTTP client writes whole web addresses
-  to the log, and the crate downloads and makes no pictures.
+  to the log, and the crate downloads and makes no pictures. `craft_http_log::level_for` gives the level for both
+  targets, and the log of `craft-platform` uses it.
 - Buying credits, plans and account settings are pages on the website. `WebPage` has their addresses.
 
 ## Where the sign-in is kept

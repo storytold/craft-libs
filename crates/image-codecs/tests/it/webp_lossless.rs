@@ -66,6 +66,33 @@ fn image(w: u32, h: u32, layout: ChannelLayout, content: Content, alpha: Alpha) 
     rgba.convert(layout, SampleType::U8)
 }
 
+#[test]
+fn raster_inspection_reports_webp_dimensions_and_alpha_channels() {
+    for (width, height, layout, alpha, color_type) in [
+        (13, 7, ChannelLayout::Rgb, Alpha::Opaque, RasterColorType::Rgb),
+        (13, 7, ChannelLayout::Rgba, Alpha::Translucent, RasterColorType::Rgba),
+        (16_384, 1, ChannelLayout::Rgb, Alpha::Opaque, RasterColorType::Rgb),
+        (1, 16_384, ChannelLayout::Rgb, Alpha::Opaque, RasterColorType::Rgb),
+    ] {
+        let source = image(width, height, layout, Content::Gradient, alpha);
+        let encoded = encode(&source, Format::WebP, &EncodeOptions::default()).unwrap();
+        let header = inspect_raster(&encoded).unwrap().expect("WebP raster inspection");
+        assert_eq!((header.width, header.height), source.dimensions());
+        assert_eq!(usize::from(header.channels), source.layout().channels());
+        assert_eq!(header.color_type, color_type);
+        assert_eq!(header.bits_per_sample, 8);
+    }
+}
+
+#[test]
+fn raster_inspection_rejects_a_webp_with_truncated_image_data() {
+    let source = image(13, 7, ChannelLayout::Rgb, Content::Noise, Alpha::Opaque);
+    let mut bytes = encode(&source, Format::WebP, &EncodeOptions::default()).unwrap();
+    assert_eq!(bytes.get(12..16), Some(b"VP8L".as_slice()));
+    bytes.truncate(25);
+    assert!(inspect_raster(&bytes).unwrap().is_none());
+}
+
 fn check_exact(img: &Image, what: &str) {
     let bytes = encode(img, Format::WebP, &EncodeOptions::default()).unwrap_or_else(|e| panic!("{what}: {e}"));
     let back = decode(&bytes).unwrap_or_else(|e| panic!("{what}: {e}"));

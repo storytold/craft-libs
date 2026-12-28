@@ -52,6 +52,7 @@ craft-jpeg = { workspace = true, optional = true }
 craft-keymap = { workspace = true, optional = true }
 craft-layers = { workspace = true, optional = true }
 craft-media = { workspace = true, optional = true }
+craft-memory = { workspace = true, optional = true }
 craft-menu = { workspace = true, optional = true }
 craft-pcraft-format = { workspace = true, optional = true }
 craft-pdf = { workspace = true, optional = true }
@@ -189,6 +190,7 @@ craft-deckcraft-format = { workspace = true, optional = true }
 craft-fcproj-format = { workspace = true, optional = true }
 craft-gridcraft-format = { workspace = true, optional = true }
 craft-gzip = { workspace = true, optional = true }
+craft-http-log = { workspace = true, optional = true }
 craft-http-url = { workspace = true, optional = true }
 craft-image-codecs = { workspace = true, optional = true }
 craft-jsonrpc = { workspace = true, optional = true }
@@ -704,6 +706,8 @@ html = ["dep:craft-html"]
 html-flow = ["html", "craft-html/flow"]
 html-standalone = ["html", "craft-html/standalone"]
 
+http-log = ["dep:craft-http-log"]
+
 http-server = ["dep:craft-http-server"] # native only: TCP sockets and getrandom without wasm support
 
 http-url = ["dep:craft-http-url"]
@@ -767,6 +771,7 @@ jsonrpc = ["dep:craft-jsonrpc"]
 jsonrpc-async-lines = ["jsonrpc", "craft-jsonrpc/async-lines"]
 
 jxl = ["dep:craft-jxl"]
+jxl-container = ["jxl", "craft-jxl/container"]
 jxl-decode = ["jxl", "craft-jxl/decode"]
 jxl-encode = ["jxl", "craft-jxl/encode"]
 
@@ -833,6 +838,8 @@ media-catalog = ["dep:craft-media-catalog"]
 
 media-source = ["dep:craft-media-source"]
 media-source-y4m = ["media-source", "craft-media-source/y4m"]
+
+memory = ["dep:craft-memory"]
 
 menu = ["dep:craft-menu"]
 
