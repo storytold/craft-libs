@@ -741,7 +741,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let outline = Outline::new(&*self.source);
         let gap = reorder::sibling_gap_at(&outline, grabbed, |row| self.screen(layout, rect, row, offset, rtl), rtl, step, at)?;
         // Acceptance describes the resolved sibling rather than an unrelated row under the pointer.
-        let over = (gap.insert..self.source.len()).find(|&row| reorder::parent_of(&outline, row) == gap.parent).unwrap_or(grabbed);
+        let next = Some(gap.insert).filter(|&row| row < self.source.len() && reorder::parent_of(&outline, row) == gap.parent);
+        let over = next.unwrap_or(grabbed);
         Some(Spot { over, insert: gap.insert, parent: gap.parent, mark: gap.mark.mapped(|point| self.on_screen(point)) })
     }
 

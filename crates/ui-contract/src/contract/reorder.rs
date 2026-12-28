@@ -175,7 +175,8 @@ fn siblings_of(outline: &dyn NavOutline, at: usize) -> (Vec<usize>, usize) {
     let start = parent.map_or(0, |row| row + 1);
     let end =
         parent.map_or(outline.len(), |row| (start..outline.len()).find(|&below| outline.depth(below) <= outline.depth(row)).unwrap_or(outline.len()));
-    ((start..end).filter(|&row| outline.depth(row) == depth && parent_of(outline, row) == parent).collect(), end)
+    // A shallower row in the run holds the rows of `depth` below it, so the siblings end there.
+    ((start..end).take_while(|&row| outline.depth(row) >= depth).filter(|&row| outline.depth(row) == depth).collect(), end)
 }
 
 /// The row past the subtree at `row`, at most `end`.
