@@ -787,11 +787,24 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     /// names. Change the cell it gets and return it: its name and state go with it. What a press or a sweep does stays the
     /// panel's.
     ///
+    /// **What a screen reader says.** The row comes with the panel's description of the layer in place: its kind, state and
+    /// locks, with the app's [`LayerInfo::description`]. `ListRow::description` replaces all of it, so add words through
+    /// [`LayerInfo::description`].
+    ///
     /// Experimental: it may change in any release.
     ///
     /// ```ignore
-    /// // A hidden layer's eye cell is empty, in place of the outlined box.
-    /// LayersPanel::new(&tree).row(|_, row| row.change_toggle(LayerColumn::Visibility.key(), ToggleCell::empty_off))
+    /// // A square at the row's end selects what is on the layer.
+    /// let clicked = RefCell::new(None);
+    /// let clicks = &clicked;
+    /// LayersPanel::new(&tree).row(|at, row| {
+    ///     let id = at.key.layer().clone();
+    ///     row.trailing_field(square(at.info), move |response: Response| {
+    ///         if response.clicked() {
+    ///             *clicks.borrow_mut() = Some(id);
+    ///         }
+    ///     })
+    /// })
     /// ```
     pub fn row(mut self, change: impl for<'k, 'r> Fn(LayerRowAt<'k, 'r, 'a, T::Id>, ListRow<'r>) -> ListRow<'r> + 'a) -> Self {
         self.row = Some(Box::new(RowHook { change, lends: PhantomData }));
