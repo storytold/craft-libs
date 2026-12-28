@@ -90,6 +90,41 @@ fn installed_exceptions_match_canonically_equivalent_spellings() {
     assert_eq!(word_breaks_in(marked_turkish, ProofLang::Tr), (vec![2], Source::Dictionary));
 }
 
+/// A capital whose lowercase letter depends on the language or on its place in the word still finds the exception
+/// word: the Turkish I with and without a dot, and a Greek sigma at the end. An entry written with the capital wins.
+#[test]
+fn installed_exceptions_match_capitals_with_a_special_lowercase() {
+    let _lock = crate::packs_lock();
+    let root = std::env::temp_dir().join(format!("craft-special-case-exception-packs-{}", std::process::id()));
+    let _packs = Packs(root.clone());
+    pack(&root.join("tr"), "tr", "1i \\hyphenation{is-tanbul i\u{0331}s-tan ırm-ak İz-mir izm-ir}");
+    pack(&root.join("el"), "el", "1λ \\hyphenation{οδ-ος οδ-ος\u{0331} σα-σμος}");
+    pack(&root.join("de"), "de", "1s \\hyphenation{str-aße}");
+    craft_proof::packs::set_packs_dir(Some(root));
+
+    let greek = ProofLang::from_tag(Some("el"));
+    let cases = [
+        ("istanbul", ProofLang::Tr, 2),
+        ("İstanbul", ProofLang::Tr, 2),
+        ("İSTANBUL", ProofLang::Tr, 2),
+        ("I\u{0307}stanbul", ProofLang::Tr, 3),
+        ("İ\u{0331}stan", ProofLang::Tr, 3),
+        ("I\u{0331}\u{0307}stan", ProofLang::Tr, 4),
+        ("Irmak", ProofLang::Tr, 3),
+        ("IRMAK", ProofLang::Tr, 3),
+        ("İzmir", ProofLang::Tr, 2),
+        ("izmir", ProofLang::Tr, 3),
+        ("ΟΔΟΣ", greek, 2),
+        ("ΟΔΟΣ\u{0331}", greek, 2),
+        ("ΣΑΣΜΟΣ", greek, 2),
+        ("STRAẞE", ProofLang::De, 3),
+    ];
+    for (word, lang, after) in cases {
+        assert_eq!(installed_run_breaks(word, lang), Some(vec![after]), "{word}");
+        assert_eq!(word_breaks_in(word, lang), (vec![after], Source::Dictionary), "{word}");
+    }
+}
+
 #[test]
 fn installed_patterns_preserve_non_nfc_matches() {
     let _lock = crate::packs_lock();
