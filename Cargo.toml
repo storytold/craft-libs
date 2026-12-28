@@ -50,6 +50,7 @@ craft-aep = { path = "crates/aep" }
 craft-agent = { path = "crates/agent" }
 craft-affinity = { path = "crates/affinity" }
 craft-win32 = { path = "crates/win32" }
+craft-owner-only = { path = "crates/owner-only" }
 craft-appkit = { path = "crates/appkit" }
 craft-wayland = { path = "crates/wayland" }
 craft-cdr = { path = "crates/cdr" }

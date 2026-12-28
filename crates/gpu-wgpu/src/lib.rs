@@ -235,8 +235,7 @@ impl DeviceBacking {
     fn collect_mapped_reads(&mut self, outcomes: &mut Vec<ReadOutcome>) {
         let mut remaining = Vec::with_capacity(self.pending.len());
         for pending in std::mem::take(&mut self.pending) {
-            let mapped = !self.health.has_non_oom_error() && pending.state.lock().map(|state| matches!(*state, Some(Ok(())))).unwrap_or(false);
-            if mapped {
+            if pending.is_mapped() && !self.health.has_non_oom_error() {
                 outcomes.push(resolve_pending(&pending));
             } else {
                 remaining.push(pending);
@@ -248,8 +247,7 @@ impl DeviceBacking {
     fn collect_readable_mapped_reads(&mut self, outcomes: &mut Vec<ReadOutcome>) {
         let mut remaining = Vec::with_capacity(self.pending.len());
         for pending in std::mem::take(&mut self.pending) {
-            let mapped = !self.health.has_non_oom_error() && pending.state.lock().map(|state| matches!(*state, Some(Ok(())))).unwrap_or(false);
-            if mapped {
+            if pending.is_mapped() && !self.health.has_non_oom_error() {
                 let outcome = resolve_pending(&pending);
                 if outcome.result.is_ok() {
                     outcomes.push(outcome);
@@ -261,6 +259,102 @@ impl DeviceBacking {
         self.pending = remaining;
     }
 
+    /// Polls the device and moves every read that completed or failed to `outcomes`.
+    /// `lost_before_call` says that the device was lost before the caller's call started; the rule
+    /// is on [`WgpuContext`]'s `poll_reads`.
+    fn poll_pending(&mut self, lost_before_call: bool, outcomes: &mut Vec<ReadOutcome>) {
+        // The first pass polls and collects completed reads. A validity check runs on the first
+        // pass when nothing is pending or the device was already lost, and on a second pass for
+        // reads still waiting. A third pass runs only when a map error probe on the second pass
+        // recorded a fault, so the reads still waiting fail in this call.
+        for pass in 0..3 {
+            if pass == 2 && self.health.polling_fault().is_none() {
+                break;
+            }
+            let check_validity = match pass {
+                0 => lost_before_call || self.pending.is_empty(),
+                1 => true,
+                _ => false,
+            };
+            let validity = if check_validity {
+                self.check_device_valid()
+            } else {
+                self.health.probe(&self.device);
+                Ok(())
+            };
+            if let Some(fault) = self.health.polling_fault().map(GpuFault::from).or_else(|| validity.err()) {
+                let fault = self.prefer_device_loss(fault);
+                self.fail_pending(&fault, lost_before_call, outcomes);
+                return;
+            }
+            if self.collect_ready_reads(outcomes) || self.pending.is_empty() {
+                return;
+            }
+        }
+    }
+
+    /// Moves the reads whose map finished to `outcomes`, and checks the device again for each one
+    /// whose map failed. Returns true when such a check found a loss; then no read is pending.
+    fn collect_ready_reads(&mut self, outcomes: &mut Vec<ReadOutcome>) -> bool {
+        loop {
+            let mut remaining: Vec<PendingRead> = Vec::with_capacity(self.pending.len());
+            let outcomes_start = outcomes.len();
+            for pending in std::mem::take(&mut self.pending) {
+                let is_ready = pending.state.lock().map(|g| g.is_some()).unwrap_or(false);
+                // A mapped read is not copied once the device has recorded an error other than out
+                // of memory; it stays pending and the fault handling fails it.
+                if is_ready && !(pending.is_mapped() && self.health.has_non_oom_error()) {
+                    outcomes.push(resolve_pending(&pending));
+                } else {
+                    remaining.push(pending);
+                }
+            }
+            self.pending = remaining;
+            let mut probed = false;
+            let mut outcome_index = outcomes_start;
+            while outcome_index < outcomes.len() {
+                if let Err(fault) = &mut outcomes[outcome_index].result {
+                    probed = true;
+                    *fault = self.prefer_device_loss(fault.clone());
+                    let loss = matches!(fault, GpuFault::DeviceLost(_)).then(|| fault.clone());
+                    // The probe can run a map callback, so reads that mapped are collected before a
+                    // loss fails the rest.
+                    self.collect_mapped_reads(outcomes);
+                    if let Some(fault) = loss {
+                        for outcome in outcomes.iter_mut().skip(outcome_index + 1) {
+                            if outcome.result.is_err() {
+                                outcome.result = Err(fault.clone());
+                            }
+                        }
+                        self.fail_pending(&fault, false, outcomes);
+                        return true;
+                    }
+                }
+                outcome_index += 1;
+            }
+            if !probed || self.pending.is_empty() || self.health.polling_fault().is_some() {
+                return false;
+            }
+        }
+    }
+
+    /// Ends every pending read with `fault`. When the fault is a loss that happened during the
+    /// call, the map result of each read is looked at once more, because a poll on another thread
+    /// can store it at any time, and a mapped read returns its bytes. Health is read before each
+    /// copy: a loss hides an error other than out of memory from `polling_fault`, and such an
+    /// error stops the copies.
+    fn fail_pending(&mut self, fault: &GpuFault, lost_before_call: bool, outcomes: &mut Vec<ReadOutcome>) {
+        let keeps_mapped = !lost_before_call && matches!(fault, GpuFault::DeviceLost(_));
+        for pending in self.pending.drain(..) {
+            let result = if keeps_mapped && pending.is_mapped() && !self.health.has_non_oom_error() {
+                resolve_pending(&pending).result.map_err(|_| fault.clone())
+            } else {
+                Err(fault.clone())
+            };
+            outcomes.push(ReadOutcome { request: pending.request, handle: pending.handle, result });
+        }
+    }
+
     fn allocation_fault(&self, error: wgpu::Error, operation: &str) -> GpuFault {
         self.health.caught(&self.device, &error);
         if let Err(fault) = self.health.device_status() {
@@ -269,7 +363,12 @@ impl DeviceBacking {
         self.prefer_device_loss(GpuFault::Operation(format!("{operation}: {error}")))
     }
 
+    /// The device's loss when it has one, else `fault`. A loss already recorded is returned without
+    /// a poll, which would free the mapped buffers of a destroyed device.
     fn prefer_device_loss(&self, fault: GpuFault) -> GpuFault {
+        if let Err(loss) = self.health.device_status() {
+            return loss;
+        }
         if !matches!(fault, GpuFault::DeviceLost(_))
             && let Err(loss @ GpuFault::DeviceLost(_)) = self.check_device_valid()
         {
@@ -296,14 +395,14 @@ impl DeviceBacking {
         Ok(submission)
     }
 
-    fn check_device_valid(&self) -> Result<(), GpuFault> {
-        self.health.probe(&self.device);
-        self.health.device_status()?;
+    /// Asks the device whether it is valid without a poll, so no callback runs. `Ok(Some(_))` is
+    /// the answer of a valid device, `Ok(None)` of a lost one; `Err` means wgpu panicked.
+    fn ask_validity(&self) -> std::thread::Result<Option<wgpu::Error>> {
         // wgpu-core 30.0.1 checks device validity before rejecting empty buffer usage.
         // A valid device produces a scoped validation error; device loss bypasses the scope.
         // Both paths return before HAL allocation or fence waits.
         // Device owners must synchronize concurrent destroy calls with uploads.
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
             drop(self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
@@ -312,15 +411,32 @@ impl DeviceBacking {
                 mapped_at_creation: false,
             }));
             pollster::block_on(scope.pop())
-        }));
-        match result {
+        }))
+    }
+
+    /// Whether the device is lost right now, also when its device-lost callback has not run yet.
+    /// Runs no callback and records nothing, so the loss keeps the text its callback brings.
+    fn is_already_lost(&self) -> bool {
+        self.health.device_status().is_err() || !matches!(self.ask_validity(), Ok(Some(_)))
+    }
+
+    /// Records and returns a loss of the device, also when its device-lost callback has not run
+    /// yet. Without a poll, because wgpu frees the mapped buffers of a destroyed device in a poll.
+    fn check_lost_without_poll(&self) -> Result<(), GpuFault> {
+        self.health.device_status()?;
+        match self.ask_validity() {
             Ok(None) => {
                 self.health.confirm_device_lost("the device was destroyed or lost".into());
             }
             Err(_) => self.health.record_device_loss("the device stopped responding".into()),
             Ok(Some(_)) => {}
         }
-        self.health.device_status()?;
+        self.health.device_status()
+    }
+
+    fn check_device_valid(&self) -> Result<(), GpuFault> {
+        self.health.probe(&self.device);
+        self.check_lost_without_poll()?;
         if let Some(fault) = self.health.polling_fault() {
             return Err(fault.into());
         }
@@ -345,7 +461,19 @@ struct PendingRead {
     submission: wgpu::SubmissionIndex,
     /// True length to truncate the mapped (padded) bytes back down to.
     true_len: u64,
-    state: std::sync::Arc<std::sync::Mutex<Option<Result<(), String>>>>,
+    state: MapState,
+}
+
+/// What a read's map callback stored: `None` until it ran, and again once the read was resolved.
+#[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
+type MapState = std::sync::Arc<std::sync::Mutex<Option<Result<(), String>>>>;
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
+impl PendingRead {
+    /// Whether the map callback stored a success that was not taken yet.
+    fn is_mapped(&self) -> bool {
+        self.state.lock().map(|state| matches!(*state, Some(Ok(())))).unwrap_or(false)
+    }
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
@@ -471,12 +599,39 @@ impl WgpuContext {
         None
     }
 
+    /// The rest of `read_buffer` once `request_read` accepted `request` on a valid device, so a
+    /// loss seen here happened during the call. Completions of other requests stay queued for the
+    /// caller's next `poll_reads`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn finish_read(&mut self, request: ReadRequest) -> Result<Vec<u8>, GpuFault> {
+        loop {
+            #[cfg(feature = "adapter-probe")]
+            if let Backing::Device(d) = &mut self.backing {
+                // A loss from before this poll, or one the wait found, settles the pending reads
+                // first: the poll would free the mapped buffers.
+                match d.check_lost_without_poll() {
+                    Ok(()) => d.poll_pending(false, &mut self.ready),
+                    Err(loss) => d.fail_pending(&loss, false, &mut self.ready),
+                }
+            }
+            if let Some(index) = self.ready.iter().position(|outcome| outcome.request == request) {
+                return self.ready.remove(index).result;
+            }
+            // Block on the GPU between polls instead of busy-spinning the CPU. A no-op when
+            // `backing` is `Staging` (nothing to wait for; the request already resolved above)
+            // or when wgpu is itself WebGPU under the hood, which self-polls.
+            if let Some(fault) = self.wait_between_reads(request) {
+                return Err(fault);
+            }
+        }
+    }
+
     /// `read_buffer` waits for the requested read's copy submission between polls.
     /// `DeviceHealth::wait` does not wait once the device reported an error other than out of
     /// memory, stops after its current 100 ms slice when another user of the device records
     /// such an error, and fails when its poll fails. Then the read of `request` is dropped and
     /// fails with that error, instead of polling in a loop until a map that may never complete;
-    /// a loss is left to the next `poll_reads`, which fails every pending read with it.
+    /// a loss is left to `finish_read`, which settles every pending read.
     #[cfg(not(target_arch = "wasm32"))]
     #[cfg_attr(not(feature = "adapter-probe"), allow(unused_variables, clippy::unused_self))]
     fn wait_between_reads(&mut self, request: ReadRequest) -> Option<GpuFault> {
@@ -515,7 +670,8 @@ impl WgpuContext {
                     *fault = d.prefer_device_loss(fault.clone());
                 }
             }
-            if self.ready.iter().any(|outcome| outcome.request == request) || !failed {
+            // No poll after a loss: it would free the mapped buffers that `finish_read` still reads.
+            if self.ready.iter().any(|outcome| outcome.request == request) || !failed || d.check_lost_without_poll().is_err() {
                 return None;
             }
             d.health.probe(&d.device);
@@ -795,141 +951,33 @@ impl GpuContext for WgpuContext {
         Ok(())
     }
 
-    #[cfg_attr(not(all(not(target_arch = "wasm32"), feature = "adapter-probe")), allow(unused_mut))]
+    /// The state of the device when the call starts decides what a loss does to the pending reads:
+    ///
+    /// - The device was already lost or destroyed: every pending read fails with
+    ///   [`GpuFault::DeviceLost`], also one whose map succeeded, and also when the device-lost
+    ///   callback has not run yet.
+    /// - The device is lost during the call: a read whose map callback stored a success before
+    ///   the call fails that read returns its bytes, whichever thread ran the callback, unless a
+    ///   poll after the loss already freed its mapped range. The other pending reads fail with the
+    ///   loss.
+    ///
+    /// No mapped read is copied once the device's health holds an error other than out of memory.
+    /// Results an earlier call already collected are returned as they are. For this rule
+    /// [`read_buffer`](GpuContext::read_buffer) is one call, which starts with a valid device
+    /// because `request_read` refuses a lost one.
     fn poll_reads(&mut self) -> Vec<ReadOutcome> {
-        let mut outcomes = std::mem::take(&mut self.ready);
         #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
         if let Backing::Device(d) = &mut self.backing {
-            let mut disqualified = false;
-            // A loss recorded before this call fails every pending read. A loss first seen by
-            // this call's polls keeps the bytes of reads whose map already succeeded.
-            let lost_at_entry = d.health.device_status().is_err();
-            // The first pass polls and collects completed reads. A validity check runs on the
-            // first pass when nothing is pending, and on a second pass for reads still waiting.
-            // A third pass runs only when a map error probe on the second pass recorded a fault,
-            // so the reads still waiting fail in this call.
-            for pass in 0..3 {
-                if pass == 2 && d.health.polling_fault().is_none() {
-                    break;
-                }
-                let check_validity = match pass {
-                    0 => d.pending.is_empty(),
-                    1 => true,
-                    _ => false,
-                };
-                let validity = if check_validity {
-                    d.check_device_valid()
-                } else {
-                    d.health.probe(&d.device);
-                    Ok(())
-                };
-                // The error slot is never cleared, so reading it first means an error recorded
-                // between the two reads is also seen by `polling_fault`.
-                disqualified |= d.health.has_non_oom_error();
-                let polling_fault = d.health.polling_fault();
-                let fault = polling_fault.map(GpuFault::from).or_else(|| validity.err());
-                if let Some(fault) = fault {
-                    let fault = d.prefer_device_loss(fault);
-                    // A validation error recorded after the first read and before the loss is
-                    // hidden by `polling_fault`, so the flag is read again before each copy.
-                    for pending in d.pending.drain(..) {
-                        disqualified |= d.health.has_non_oom_error();
-                        let completed = !lost_at_entry
-                            && !disqualified
-                            && matches!(&fault, GpuFault::DeviceLost(_))
-                            && pending.state.lock().map(|state| matches!(*state, Some(Ok(())))).unwrap_or(false);
-                        if completed {
-                            let mut outcome = resolve_pending(&pending);
-                            outcome.result = outcome.result.map_err(|_| fault.clone());
-                            outcomes.push(outcome);
-                        } else {
-                            outcomes.push(ReadOutcome { request: pending.request, handle: pending.handle, result: Err(fault.clone()) });
-                        }
-                    }
-                    return outcomes;
-                }
-                loop {
-                    let mut remaining: Vec<PendingRead> = Vec::with_capacity(d.pending.len());
-                    let outcomes_start = outcomes.len();
-                    for pending in std::mem::take(&mut d.pending) {
-                        let is_ready = pending.state.lock().map(|g| g.is_some()).unwrap_or(false);
-                        // A mapped read is not copied once the device has recorded an error other
-                        // than out of memory; it stays pending and the fault handling fails it.
-                        let mapped = pending.state.lock().map(|g| matches!(*g, Some(Ok(())))).unwrap_or(false);
-                        if is_ready && !(mapped && d.health.has_non_oom_error()) {
-                            outcomes.push(resolve_pending(&pending));
-                        } else {
-                            remaining.push(pending);
-                        }
-                    }
-                    d.pending = remaining;
-                    let mut probed = false;
-                    let mut outcome_index = outcomes_start;
-                    while outcome_index < outcomes.len() {
-                        if let Err(fault) = &mut outcomes[outcome_index].result {
-                            probed = true;
-                            *fault = d.prefer_device_loss(fault.clone());
-                            let loss = matches!(fault, GpuFault::DeviceLost(_)).then(|| fault.clone());
-                            disqualified |= d.health.has_non_oom_error();
-                            // The probe can run a map callback, so reads that mapped are collected
-                            // before a loss fails the rest.
-                            if !disqualified {
-                                d.collect_mapped_reads(&mut outcomes);
-                            }
-                            if let Some(fault) = loss {
-                                for outcome in outcomes.iter_mut().skip(outcome_index + 1) {
-                                    if outcome.result.is_err() {
-                                        outcome.result = Err(fault.clone());
-                                    }
-                                }
-                                outcomes.extend(d.pending.drain(..).map(|pending| ReadOutcome {
-                                    request: pending.request,
-                                    handle: pending.handle,
-                                    result: Err(fault.clone()),
-                                }));
-                                return outcomes;
-                            }
-                        }
-                        outcome_index += 1;
-                    }
-                    if !probed || d.pending.is_empty() || d.health.polling_fault().is_some() {
-                        break;
-                    }
-                }
-                if d.pending.is_empty() {
-                    break;
-                }
-            }
+            let lost_before_call = !d.pending.is_empty() && d.is_already_lost();
+            d.poll_pending(lost_before_call, &mut self.ready);
         }
-        outcomes
+        std::mem::take(&mut self.ready)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn read_buffer(&mut self, handle: HandleId) -> Result<Vec<u8>, GpuFault> {
         let request = self.request_read(handle)?;
-        loop {
-            let mut matched = None;
-            let mut others = Vec::new();
-            for outcome in self.poll_reads() {
-                if outcome.request == request {
-                    matched = Some(outcome.result);
-                } else {
-                    others.push(outcome);
-                }
-            }
-            // Completions belonging to other outstanding requests go back on the queue for the
-            // caller's next poll_reads instead of being dropped.
-            self.ready.extend(others);
-            if let Some(result) = matched {
-                return result;
-            }
-            // Block on the GPU between polls instead of busy-spinning the CPU. A no-op when
-            // `backing` is `Staging` (nothing to wait for; the request already resolved above)
-            // or when wgpu is itself WebGPU under the hood, which self-polls.
-            if let Some(fault) = self.wait_between_reads(request) {
-                return Err(fault);
-            }
-        }
+        self.finish_read(request)
     }
 
     /// On `wasm32` the backing is always the in-memory staging store today (real device
