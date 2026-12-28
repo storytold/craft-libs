@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-mesh-ops: tiny UV triangles are covered, and tiny charts and far views are refused cleanly
+
+- `UvGBuffer` skipped a triangle of less than 5e-13 texels in area even where it held a texel center. It now skips only
+  triangles whose UVs lie exactly on one line, so such a triangle covers its texel and counts in `overlaps`.
+- `auto_unwrap` returns an error, with the mesh unchanged, when a chart is so small next to the others that its stored
+  UVs round to a short line. Before, only a chart that rounded to a point was refused.
+- `OrbitCamera::frame`, `frame_with_aspect`, `zoom` and the other camera moves no longer panic in an app that turns on
+  glam's assertions when the new view has no direction. They leave the camera unchanged, as they do without assertions.
+- A `Bvh` that keeps none of the triangles it was given releases the memory it reserved for them.
+
 ### vendor/simplecss, vendor/usvg: an app sets how many rules and declarations a drawing's styles may have
 
 - The new `simplecss::StyleSheet::with_limit` makes a style sheet that keeps up to the given number of rules and
