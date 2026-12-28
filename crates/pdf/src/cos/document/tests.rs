@@ -2520,6 +2520,184 @@ fn the_chain_row_limit_counts_disjoint_and_relisted_rows() {
     }
 }
 
+/// Opening with the same credentials preserves the row limit. Reopening after a full rewrite
+/// allows the rows the writer added.
+#[test]
+fn a_caller_sets_how_many_cross_reference_rows_a_file_may_list() {
+    let bytes = Arc::new(three_table_chain(false).0);
+    let open = |xref_rows| Document::open_with_limits(bytes.clone(), None, &OpenLimits { xref_rows, ..OpenLimits::default() }).unwrap();
+    let doc = open(4);
+    assert_eq!(doc.revisions().len(), 3, "{:?}", doc.repair_log());
+    assert!(matches!(&*doc.entries, XrefIndex::Compact { .. }));
+    let refused = open(3);
+    for doc in [&refused, &refused.open_with_same_credentials(bytes.clone()).unwrap()] {
+        assert!(doc.reconstructed());
+        assert!(doc.repair_log().iter().any(|l| l.contains("more than 3 entries")), "{:?}", doc.repair_log());
+    }
+    let refused = open(1);
+    assert!(refused.reconstructed());
+    let saved = crate::cos::write_incremental(&refused, &crate::cos::SaveOptions::default()).unwrap();
+    let reopened = refused.reopen_after_save(Arc::new(saved)).unwrap();
+    assert!(!reopened.reconstructed(), "{:?}", reopened.repair_log());
+}
+
+/// Rows past `compact_xref_rows` open the same file through a map of its objects.
+#[test]
+fn a_caller_sets_how_many_cross_reference_rows_are_looked_up_in_place() {
+    let bytes = Arc::new(three_table_chain(false).0);
+    let doc = Document::open_with_limits(bytes, None, &OpenLimits { compact_xref_rows: 3, ..OpenLimits::default() }).unwrap();
+    assert_eq!(doc.revisions().len(), 3, "{:?}", doc.repair_log());
+    assert!(matches!(&*doc.entries, XrefIndex::Materialized(..)));
+}
+
+/// A file with more sections than the caller allows is rebuilt from its object headers, so what only
+/// the oldest section locates (object 4) is still there.
+#[test]
+fn a_caller_sets_how_many_cross_reference_sections_a_file_may_have() {
+    let bytes = Arc::new(three_table_chain(false).0);
+    for compact_xref_rows in [100, 0] {
+        let open = |xref_sections| {
+            let limits = OpenLimits { xref_sections, xref_rows: 4, compact_xref_rows, ..OpenLimits::default() };
+            Document::open_with_limits(bytes.clone(), None, &limits).unwrap()
+        };
+        let whole = open(3);
+        assert_eq!((whole.revisions().len(), whole.repair_log().len()), (3, 0), "{:?}", whole.repair_log());
+        let cut = open(2);
+        assert!(cut.reconstructed());
+        assert!(cut.repair_log().iter().any(|l| l.contains("more than 2 sections")), "{:?}", cut.repair_log());
+        assert_eq!(cut.get(ObjRef::new(4, 0)).as_dict().and_then(|d| d.int(b"Value")), Some(4));
+        // An incremental save adds a section and its rows to a file that is at both limits.
+        let mut edited = open(3);
+        edited.set(ObjRef::new(4, 0), Object::Int(5));
+        let saved = crate::cos::write_incremental(&edited, &crate::cos::SaveOptions::default()).unwrap();
+        assert_eq!(edited.reopen_after_save(Arc::new(saved)).unwrap().revisions().len(), 4);
+    }
+}
+
+/// The byte a PNG predictor puts before each row is no part of the rows: a compressed stream with
+/// exactly as many rows as the caller allows is read, and one row fewer refuses it.
+#[test]
+fn a_predictor_takes_nothing_from_the_row_limit() {
+    let bytes = Arc::new(crate::cos::write_full(&Document::new_empty(), &crate::cos::SaveOptions::default()).unwrap());
+    let doc = Document::open(bytes.clone()).unwrap();
+    let XrefIndex::Compact { revisions, .. } = &*doc.entries else { panic!("a compact index") };
+    let rows = revisions[0].primary.row_count;
+    assert!(String::from_utf8_lossy(&bytes).contains("/Predictor"), "the stream has a predictor");
+    for compact_xref_rows in [rows, 0] {
+        let open = |xref_rows| {
+            let limits = OpenLimits { xref_rows, compact_xref_rows, ..OpenLimits::default() };
+            Document::open_with_limits(bytes.clone(), None, &limits).unwrap()
+        };
+        assert!(!open(rows).reconstructed(), "{:?}", open(rows).repair_log());
+        assert!(open(rows - 1).reconstructed());
+    }
+}
+
+/// A hybrid stream past the row limit refuses the chain, whether it decodes or not: the table alone
+/// would leave out the objects only the stream locates.
+#[test]
+fn a_hybrid_stream_past_the_row_limit_is_not_left_out() {
+    // The newer section has a two-row table and a stream of 20,000 four-byte rows.
+    let mut bytes = object_stream_file("3 0 ", "<< /Hidden (yes) >>", 0);
+    let prev = rfind(&bytes, b"\nxref\n", 0).unwrap() + 1;
+    let stream = bytes.len();
+    let mut rows = vec![2u8, 0, 4, 0];
+    rows.resize(80_000, 0);
+    let rows = crate::filters::encode_flate(&rows);
+    bytes.extend_from_slice(
+        format!("7 0 obj\n<< /Type /XRef /Size 20009 /W [1 2 1] /Index [3 1 10 19999] /Filter /FlateDecode /Length {} >>\nstream\n", rows.len())
+            .as_bytes(),
+    );
+    bytes.extend_from_slice(&rows);
+    bytes.extend_from_slice(b"\nendstream\nendobj\n");
+    let at = bytes.len();
+    bytes.extend_from_slice(
+        format!(
+            "xref\n8 2\n0000000000 00000 f \n0000000000 00000 f \ntrailer << /Size 20009 /Root 1 0 R /XRefStm {stream} /Prev {prev} >>\nstartxref\n{at}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+    let bytes = Arc::new(bytes);
+    assert_eq!(Document::open(bytes.clone()).unwrap().revisions().len(), 2);
+    // At 9 rows, all that the two tables list, the stream decodes to more bytes than are allowed. At
+    // 19,999 it does not.
+    for xref_rows in [9, 19_999] {
+        let doc = Document::open_with_limits(bytes.clone(), None, &OpenLimits { xref_rows, ..OpenLimits::default() }).unwrap();
+        assert!(doc.reconstructed(), "{xref_rows}: {:?}", doc.repair_log());
+    }
+    // Both sections of the hybrid update fit individually, and the stream exceeds the byte limit.
+    for compact_xref_rows in [OpenLimits::default().compact_xref_rows, 0] {
+        let limits = OpenLimits { xref_rows: 20_001, stream_bytes: 4, compact_xref_rows, ..OpenLimits::default() };
+        let doc = Document::open_with_limits(bytes.clone(), None, &limits).unwrap();
+        assert!(doc.reconstructed(), "{compact_xref_rows}: {:?}", doc.repair_log());
+        assert!(doc.repair_log().iter().any(|l| l.contains("more than 20001 entries")), "{:?}", doc.repair_log());
+    }
+}
+
+/// A cross-reference stream with more rows than the default limit is refused, and read when the
+/// caller raises the limits.
+#[test]
+fn a_caller_can_raise_the_cross_reference_limits_past_the_defaults() {
+    const FREE: usize = 8_400_000;
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for body in ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>"] {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", offsets.len()).as_bytes());
+    }
+    // One-byte rows, all free, in the older section; the newer table places objects 1 and 2.
+    let older = bytes.len();
+    let free = crate::filters::encode_flate(&vec![0u8; FREE]);
+    let size = 4 + FREE;
+    bytes.extend_from_slice(
+        format!("3 0 obj\n<< /Type /XRef /Size {size} /W [1 0 0] /Index [4 {FREE}] /Filter /FlateDecode /Length {} >>\nstream\n", free.len())
+            .as_bytes(),
+    );
+    bytes.extend_from_slice(&free);
+    bytes.extend_from_slice(b"\nendstream\nendobj\n");
+    let newer = bytes.len();
+    bytes.extend_from_slice(
+        format!(
+            "xref\n1 2\n{:010} 00000 n \n{:010} 00000 n \ntrailer << /Size {size} /Root 1 0 R /Prev {older} >>\nstartxref\n{newer}\n%%EOF\n",
+            offsets[0], offsets[1],
+        )
+        .as_bytes(),
+    );
+    let bytes = Arc::new(bytes);
+    assert!(Document::open(bytes.clone()).unwrap().reconstructed());
+    let limits = OpenLimits { xref_rows: size, compact_xref_rows: size, ..OpenLimits::default() };
+    let doc = Document::open_with_limits(bytes, None, &limits).unwrap();
+    assert_eq!(doc.revisions().len(), 2, "{:?}", doc.repair_log());
+    assert!(matches!(&*doc.entries, XrefIndex::Compact { .. }));
+}
+
+/// One subsection of a table may list 10,000,000 rows, or as many as the caller allows the file.
+#[test]
+fn a_table_subsection_may_list_as_many_rows_as_the_caller_allows() {
+    let mut bytes = three_table_chain(false).0;
+    let at = bytes.len();
+    bytes.extend_from_slice(format!("xref\n0 10000001\ntrailer << /Size 5 /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n").as_bytes());
+    let bytes = Arc::new(bytes);
+    for (xref_rows, refusal) in [(8_388_607, "invalid xref object range"), (10_000_001, "bad xref entry")] {
+        let doc = Document::open_with_limits(bytes.clone(), None, &OpenLimits { xref_rows, ..OpenLimits::default() }).unwrap();
+        assert!(doc.repair_log().iter().any(|l| l.contains(refusal)), "{:?}", doc.repair_log());
+    }
+}
+
+/// What the compact reader keeps of cross-reference streams grows with its rows, from the default
+/// of 64 MiB, and a stream limit above the highest one counts as that.
+#[test]
+fn limits_follow_from_the_fields_the_caller_sets() {
+    let defaults = OpenLimits::default();
+    assert_eq!((defaults.compact_rows(), defaults.compact_bytes()), (2_000_000, 64 << 20));
+    let raised = OpenLimits { compact_xref_rows: 4_000_000, stream_bytes: usize::MAX, ..defaults };
+    assert_eq!(raised.compact_bytes(), 128_000_000);
+    let bytes = Arc::new(three_table_chain(false).0);
+    let doc = Document::open_with_limits(bytes, None, &raised).unwrap();
+    assert_eq!(doc.limits, OpenLimits { stream_bytes: MAX_DECODED, ..raised });
+    assert!(!doc.stream_limited());
+}
+
 /// Rows set aside count against the chain's row limit (#5082): a hybrid file whose table puts
 /// object 3 at an offset while its /XRefStm puts it in an object stream merges six rows and sets
 /// one aside, so a limit of 7 passes and a limit of 6 refuses it.

@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pdf: an app sets the limits for the cross-reference data of a PDF
+
+- `cos::Document::open_with_limits` opens a file with the caller's `cos::OpenLimits`: the rows and the sections of its
+  cross-reference data, the rows that are looked up in place, the references followed in a rebuilt file, and the bytes
+  one object stream decodes to. The defaults are the numbers that were fixed before. An app that opens larger files
+  raises them after it has checked the size of the file and the free memory.
+- `reopen_after_save` and `open_with_same_credentials` use the limits the document was opened with.
+- A file with more cross-reference sections than the limit (10,000 by default) is read from its object headers. Before,
+  the older sections were left out, and objects that only they located read as null.
+- A hybrid file whose cross-reference stream takes it past the row limit is read from its object headers as well,
+  instead of without the objects of that stream.
+
 ### vendor/usvg: an app sets how many elements a drawing may have
 
 - The copy of usvg has a new option, `usvg::Options::max_elements`: the most elements a drawing may have, those that

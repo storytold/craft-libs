@@ -44,10 +44,6 @@ pub(super) enum XrefIndex {
     Materialized(Arc<BTreeMap<u32, XrefEntry>>, Arc<Vec<String>>),
 }
 
-pub(super) const MAX_COMPACT_XREF_ROWS: usize = 2_000_000;
-
-pub(super) const MAX_COMPACT_XREF_BYTES: usize = 64 * 1024 * 1024;
-
 impl XrefSection {
     pub(super) fn has_any_entry(&self) -> bool {
         match &self.data {

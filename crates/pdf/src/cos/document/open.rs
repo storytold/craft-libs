@@ -1,7 +1,7 @@
 use super::reader::find;
 use super::state::{Credentials, Slot};
 use super::xref::XrefIndex;
-use super::{Arc, BTreeMap, CosError, Dict, Document, HashSet, ObjRef, Object};
+use super::{Arc, BTreeMap, CosError, Dict, Document, HashSet, ObjRef, Object, OpenLimits};
 
 /// More objects than `/Encrypt` and `/ID` refer to in any file, so that one which refers to the page
 /// tree, say, doesn't have a whole document read to open it.
@@ -27,7 +27,7 @@ impl Document {
             objstms: Arc::default(),
             object_notes: Arc::default(),
             jbig2_globals: Arc::default(),
-            stream_limit: crate::cos::object::MAX_DECODED,
+            limits: OpenLimits::default(),
             overlay: BTreeMap::new(),
             next_num: 1,
             header_offset: 0,
@@ -66,7 +66,15 @@ impl Document {
     /// Parse a document, authenticating encrypted ones with `password` (owner or user; `None`
     /// tries the empty password). Fails with `NeedsPassword` / `WrongPassword` as appropriate.
     pub fn open_with_password(data: Arc<Vec<u8>>, password: Option<&str>) -> Result<Self, CosError> {
-        Self::open_with_stream_limit(data, password, crate::cos::object::MAX_DECODED)
+        Self::open_with_limits(data, password, &OpenLimits::default())
+    }
+
+    /// [`open_with_password`](Self::open_with_password) with the caller's limits instead of the
+    /// default ones: an app that opens larger files raises them with the size of the file.
+    /// [`open_with_same_credentials`](Self::open_with_same_credentials) and
+    /// [`reopen_after_save`](Self::reopen_after_save) use the same limits.
+    pub fn open_with_limits(data: Arc<Vec<u8>>, password: Option<&str>, limits: &OpenLimits) -> Result<Self, CosError> {
+        Self::open_as(data, Credentials::Password(password), limits)
     }
 
     /// Open with a tighter decompression bound for object and cross-reference streams.
@@ -74,7 +82,7 @@ impl Document {
     /// document is read-only: objects in a larger object stream read as missing, so the
     /// writers refuse to save it ([`CosError::ReadOnlyLimit`]).
     pub fn open_with_stream_limit(data: Arc<Vec<u8>>, password: Option<&str>, stream_limit: usize) -> Result<Self, CosError> {
-        Self::open_as(data, Credentials::Password(password), stream_limit)
+        Self::open_with_limits(data, password, &OpenLimits { stream_bytes: stream_limit, ..OpenLimits::default() })
     }
 
     /// Open `data`, an earlier revision of this file (the bytes a signature covers) or another
@@ -87,10 +95,10 @@ impl Document {
             Some(handler) => Credentials::Handler { handler, id0: self.first_id() },
             None => Credentials::Password(None),
         };
-        Self::open_as(data, credentials, self.stream_limit)
+        Self::open_as(data, credentials, &self.limits)
     }
 
-    fn open_as(data: Arc<Vec<u8>>, credentials: Credentials<'_>, stream_limit: usize) -> Result<Self, CosError> {
+    fn open_as(data: Arc<Vec<u8>>, credentials: Credentials<'_>, limits: &OpenLimits) -> Result<Self, CosError> {
         // Viewers accept files whose header is missing or damaged as long as the body looks
         // like PDF; so do we (a note goes to the repair log).
         let header = find(&data, b"%PDF-", 0, 1024);
@@ -119,7 +127,7 @@ impl Document {
             objstms: Arc::default(),
             object_notes: Arc::default(),
             jbig2_globals: Arc::default(),
-            stream_limit: stream_limit.min(crate::cos::object::MAX_DECODED),
+            limits: OpenLimits { stream_bytes: limits.stream_bytes.min(crate::cos::object::MAX_DECODED), ..*limits },
             overlay: BTreeMap::new(),
             next_num: 1,
             header_offset,
