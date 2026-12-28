@@ -446,6 +446,8 @@ struct References {
     /// A use passes its effective paints to the target. Other references use
     /// the target's own context, including the styles of its original parents.
     links: Vec<(Id, bool)>,
+    hidden: bool,
+    empty_tile: bool,
     local: Declarations,
     parent: Paints,
 }
@@ -467,6 +469,9 @@ fn expanded_work(xml: &roxmltree::Document<'_>, references: &HashMap<Id, Referen
         let (cost, complete) = match visit {
             Visit::Enter(id, copies, parent) => {
                 let refs = references.get(&id);
+                if refs.is_some_and(|r| r.hidden) {
+                    continue;
+                }
                 let paints = refs.map_or(parent, |r| resolve(parent, &r.local));
                 if let Some(&cost) = memo.get(&(id, paints)) {
                     (cost.saturating_mul(copies), true)
@@ -496,7 +501,10 @@ fn expanded_work(xml: &roxmltree::Document<'_>, references: &HashMap<Id, Referen
                         "path" | "line" | "rect" | "circle" | "ellipse" | "polygon" | "polyline" | "text" | "tspan" | "textPath"
                     ) {
                         for target in [fill, stroke].into_iter().flatten() {
-                            stack.push(Visit::Enter(target, 1, original(target)));
+                            // A zero-sized tile can still supply children to a sized pattern via href.
+                            if !references.get(&target).is_some_and(|r| r.empty_tile) {
+                                stack.push(Visit::Enter(target, 1, original(target)));
+                            }
                         }
                     }
                     if (start.is_some() || mid.is_some() || end.is_some()) && !n.ancestors().any(|ancestor| ancestor.tag_name().name() == "clipPath")
@@ -561,8 +569,8 @@ pub fn height(xml: &roxmltree::Document<'_>, most: usize) -> Result<Option<usize
         }
     }
     let mut warnings = Vec::new();
-    let rules =
-        parse_stylesheets(xml.root_element(), &MARKERS, "", &mut warnings).map_err(|e| Error::Stylesheet(e.0.trim_start_matches(": ").to_string()));
+    let rules = parse_stylesheets(xml.root_element(), &MARKERS, "", &mut warnings, true)
+        .map_err(|e| Error::Stylesheet(e.0.trim_start_matches(": ").to_string()));
     let sheets = || elements().filter(|n| n.tag_name().name() == "style");
     let names_elements = sheets().any(|n| n.text().is_some_and(|t| t.contains("url(")));
     let rules = match rules {
@@ -598,7 +606,13 @@ pub fn height(xml: &roxmltree::Document<'_>, most: usize) -> Result<Option<usize
                 uses.links.push((t.id(), n.tag_name().name() == "use"));
             }
         }
-        for (name, value) in computed_style(n, &nothing, &rules, &MARKERS, &mut checks) {
+        for (name, value) in computed_style(n, &nothing, &rules, &MARKERS, &mut checks, true) {
+            if name == "display"
+                && value.trim() == "none"
+                && matches!(n.tag_name().name(), "g" | "use" | "path" | "rect" | "line" | "polyline" | "polygon" | "circle" | "ellipse" | "text")
+            {
+                uses.hidden = true;
+            }
             let slot = INHERITED.iter().position(|&s| s == name);
             if let Some(index) = slot
                 && value.trim() != "inherit"
@@ -622,7 +636,15 @@ pub fn height(xml: &roxmltree::Document<'_>, most: usize) -> Result<Option<usize
         if !refs.is_empty() {
             references.insert(n.id(), refs);
         }
-        if !uses.links.is_empty() || uses.local.iter().any(Option::is_some) || parent.iter().any(Option::is_some) {
+        // A missing pattern extent defaults to zero. A linked pattern can instead
+        // inherit its dimensions, so only skip a known empty standalone tile.
+        if n.tag_name().name() == "pattern"
+            && !n.attributes().any(|a| a.name() == "href")
+            && ["width", "height"].iter().any(|&axis| n.attribute(axis).is_none_or(|v| v.trim().parse::<f64>().is_ok_and(|n| n <= 0.0)))
+        {
+            uses.empty_tile = true;
+        }
+        if uses.empty_tile || uses.hidden || !uses.links.is_empty() || uses.local.iter().any(Option::is_some) || parent.iter().any(Option::is_some) {
             costs.insert(n.id(), uses);
         }
     }

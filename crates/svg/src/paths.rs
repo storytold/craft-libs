@@ -520,7 +520,7 @@ pub fn import<K: Kind>(svg: &str, name: &str) -> Result<Imported<K>, Error> {
         }
     }
     let mut warnings = Vec::new();
-    let css_rules = parse_stylesheets(root, K::PROPERTIES, path_name, &mut warnings)?;
+    let css_rules = parse_stylesheets(root, K::PROPERTIES, path_name, &mut warnings, false)?;
     let mut context = ImportContext {
         visited: 0,
         path_name,
@@ -745,7 +745,7 @@ fn import_element<'a, 'input, K: Kind>(
         state.layer = Some(name.chars().take(MAX_LAYER_NAME).collect::<String>().into());
     }
     context.charge_cascade()?;
-    let style = computed_style(node, &state.inherited_style, &context.css_rules, K::PROPERTIES, &mut context.selector_checks);
+    let style = computed_style(node, &state.inherited_style, &context.css_rules, K::PROPERTIES, &mut context.selector_checks, false);
     context.check_selector_budget()?;
     state.inherited_style = inheritable(&style);
     if let Some(kind) = K::of(&style, node.attribute("class").unwrap_or("")) {
@@ -894,7 +894,7 @@ fn import_symbol<'a, 'input, K: Kind>(
         state.transform = compose(state.transform, local);
     }
     context.charge_cascade()?;
-    let style = computed_style(symbol, &state.inherited_style, &context.css_rules, K::PROPERTIES, &mut context.selector_checks);
+    let style = computed_style(symbol, &state.inherited_style, &context.css_rules, K::PROPERTIES, &mut context.selector_checks, false);
     context.check_selector_budget()?;
     if style.get("display").is_some_and(|value| value == "none") {
         return Ok(());
@@ -1464,6 +1464,7 @@ pub(crate) fn parse_stylesheets(
     extra: &[&str],
     path_name: &str,
     warnings: &mut Vec<String>,
+    tree: bool,
 ) -> Result<Vec<CssRule>, Error> {
     let mut rules = Vec::new();
     let mut dropped = 0usize;
@@ -1519,7 +1520,7 @@ pub(crate) fn parse_stylesheets(
             if selector_text.is_empty() {
                 continue;
             }
-            let (declarations, important) = parse_declarations(raw_declarations, extra, path_name)?;
+            let (declarations, important) = parse_declarations(raw_declarations, extra, path_name, tree)?;
             for selector in split_selector_list(selector_text) {
                 let Some(parsed) = parse_selector(selector.trim()) else {
                     warn(format!("unsupported CSS selector {:?}; its rule is not applied", selector.chars().take(64).collect::<String>()));
@@ -1753,7 +1754,7 @@ fn longhands<'a>(property: &'a str, extra: &[&str]) -> impl Iterator<Item = &'a 
     markers.into_iter().filter(move |_| shorthand).chain((!shorthand).then_some(property))
 }
 
-fn parse_declarations(raw: &str, extra: &[&str], path_name: &str) -> Result<(StyleMap, std::collections::HashSet<String>), Error> {
+fn parse_declarations(raw: &str, extra: &[&str], path_name: &str, tree: bool) -> Result<(StyleMap, std::collections::HashSet<String>), Error> {
     let mut declarations = StyleMap::new();
     let mut important = std::collections::HashSet::new();
     for declaration in strip_css_comments(raw).split(';') {
@@ -1772,7 +1773,7 @@ fn parse_declarations(raw: &str, extra: &[&str], path_name: &str) -> Result<(Sty
         }
         let (value, is_important) = strip_important(value.trim());
         for key in longhands(&property, extra) {
-            if important.contains(key) {
+            if important.contains(key) && (tree || !is_important) {
                 continue;
             }
             if is_important {
@@ -1784,7 +1785,14 @@ fn parse_declarations(raw: &str, extra: &[&str], path_name: &str) -> Result<(Sty
     Ok((declarations, important))
 }
 
-pub(crate) fn computed_style(node: roxmltree::Node<'_, '_>, inherited: &StyleMap, rules: &[CssRule], extra: &[&str], checks: &mut usize) -> StyleMap {
+pub(crate) fn computed_style(
+    node: roxmltree::Node<'_, '_>,
+    inherited: &StyleMap,
+    rules: &[CssRule],
+    extra: &[&str],
+    checks: &mut usize,
+    tree: bool,
+) -> StyleMap {
     let mut result = inherited.clone();
     result.remove("display");
     let mut winners = CascadeWinners::new();
@@ -1798,7 +1806,11 @@ pub(crate) fn computed_style(node: roxmltree::Node<'_, '_>, inherited: &StyleMap
                 let (ids, classes, tags) = selector.specificity;
                 for (property, value) in &rule.declarations {
                     let priority = (rule.important.contains(property), ids, classes, tags, rule.order);
-                    if winners.get(property).is_none_or(|(old_priority, _)| priority >= *old_priority) {
+                    // usvg processes rules in ascending specificity and keeps the first
+                    // important declaration. The public geometry importer keeps the last.
+                    if winners.get(property).is_none_or(|(old_priority, _)| {
+                        if tree && priority.0 && old_priority.0 { priority < *old_priority } else { priority >= *old_priority }
+                    }) {
                         winners.insert(property.clone(), (priority, value.clone()));
                     }
                 }
@@ -1824,14 +1836,14 @@ pub(crate) fn computed_style(node: roxmltree::Node<'_, '_>, inherited: &StyleMap
             }
             let (value, important) = strip_important(value.trim());
             for key in longhands(&property, extra) {
-                if inline_winners.get(key).is_none_or(|(old_important, _)| !old_important) {
+                if inline_winners.get(key).is_none_or(|(old_important, _)| !old_important || important && !tree) {
                     inline_winners.insert(key.to_owned(), (important, value.to_string()));
                 }
             }
         }
     }
     for (property, (important, value)) in inline_winners {
-        if important || !important_winners.contains(&property) {
+        if important && !tree || !important_winners.contains(&property) {
             result.insert(property, value);
         }
     }
@@ -2511,6 +2523,18 @@ mod tests {
         assert!(near(px.width_mm, 25.4) && near(px.height_mm, 12.7));
         let b = bounds(&px, 0);
         assert!(near(b.x0, 10.0 * 25.4 / 96.0) && near(b.width(), 8.0 * 25.4 / 96.0), "{b:?}");
+    }
+
+    #[test]
+    fn geometry_keeps_the_last_important_declaration() {
+        let got = read(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+          <style>rect {display:none!important;display:inline!important}</style>
+          <rect width="4" height="4"/>
+          <path style="display:none!important;display:inline!important" d="M0 0L1 1"/>
+        </svg>"#,
+        );
+        assert_eq!(got.shapes.len(), 2);
     }
 
     #[test]
