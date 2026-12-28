@@ -198,10 +198,14 @@ fn a_damaged_foreign_or_stale_connection_file_counts_as_none() {
     write_connection(dir, &Connection { pid: 1, ..Connection::new(port, dir.join(TOKEN_FILE), "x") }).unwrap();
     remove_stale_connection(dir);
     assert!(dir.join(CONNECTION_FILE).is_file(), "something listens on {port}");
-    // Removal once the port stops answering is covered deterministically in the connection
-    // unit tests: a dropped listener's port can keep answering briefly on macOS, so asserting
-    // removal here would guard socket settling timing rather than stale-file semantics.
     drop(live);
+    // A valid record whose port nothing listens on is removed end to end through the public
+    // probe. The reserved port is never listened on, so this does not depend on how a dropped
+    // listener's port settles, which can keep answering briefly on macOS.
+    let dead = craft_testkit::port::ReservedPort::new().unwrap();
+    write_connection(dir, &Connection { pid: 1, ..Connection::new(dead.port(), dir.join(TOKEN_FILE), "x") }).unwrap();
+    remove_stale_connection(dir);
+    assert!(!dir.join(CONNECTION_FILE).exists(), "nothing listens on {}", dead.port());
 }
 
 // ---- The CLI's side -----------------------------------------------------------------------------
