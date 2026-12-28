@@ -18,7 +18,7 @@ use super::Reader;
 use crate::package::{
     CUSTOM_XML_ROOTS, ContentTypes, MAX_EMBEDDED_PARTS, MAX_EMBEDDED_RELS, MAX_EMBEDDED_XML, Rel, Rels, manifest_field_ok, rel_is, rt,
 };
-use crate::xml::{El, MAX_DEPTH, NAMESPACES, esc, is_rel_attr};
+use crate::xml::{El, MAX_DEPTH, NAMESPACES, esc, is_rel_attr, transitional, transitional_xml};
 
 /// Relationship types (last path segment) the reader models or the writer produces itself, so
 /// they are never carried verbatim: carrying them would duplicate or contradict the written part.
@@ -199,6 +199,12 @@ impl Reader<'_> {
                 refs.push(EmbeddedRef { id: id.clone(), kind: rel.kind.clone(), target: rel.target.clone(), external: false });
             }
         }
+        // The object is written into a Transitional package (its parts: `write::embed`).
+        for r in &mut refs {
+            if let Some(kind) = transitional(&r.kind) {
+                r.kind = kind;
+            }
+        }
         let xml = standalone_xml(el)?;
         Some(Arc::new(Embedded { xml, refs }))
     }
@@ -299,6 +305,10 @@ fn standalone_xml(e: &El) -> Option<String> {
         s.push_str(&format!(" xmlns:{p}=\"{}\"", esc(u)));
     }
     s.push_str(rest);
+    // Names are already canonical; an `a:graphicData/@uri` is a value, still as the file had it.
+    if let Some(t) = transitional_xml(s.as_bytes()).and_then(|t| String::from_utf8(t).ok()) {
+        s = t;
+    }
     (s.len() <= MAX_EMBEDDED_XML).then_some(s)
 }
 

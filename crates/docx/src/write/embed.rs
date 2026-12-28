@@ -39,6 +39,8 @@ pub(crate) struct EmbedWriter<'d> {
     next: HashMap<String, u32>,
     /// Original part name → name written, for parts written by an object's first copy.
     first: HashMap<String, String>,
+    /// Names written of parts whose Strict namespaces became Transitional.
+    converted: HashSet<String>,
     /// Budget left for copies.
     copy_bytes: u64,
     /// Budget left for kept markup.
@@ -103,6 +105,7 @@ impl<'d> EmbedWriter<'d> {
             taken,
             next: HashMap::new(),
             first: HashMap::new(),
+            converted: HashSet::new(),
             copy_bytes: MAX_COPY_BYTES,
             markup_bytes: MAX_MARKUP_BYTES,
             parts: Vec::new(),
@@ -227,6 +230,9 @@ impl<'d> EmbedWriter<'d> {
     pub fn unmodelled_rels(&mut self, owner: &str, rels: &mut PartRels) {
         let Some(roots) = self.passthrough.get(crate::package::UNMODELLED_ROOTS).cloned() else { return };
         let mut memo = std::mem::take(&mut self.first);
+        // These parts are written as the file had them, so one that a drawing of the document uses
+        // too, made Transitional there, is written again.
+        memo.retain(|_, name| !self.converted.contains(name));
         let mut written = Vec::new();
         for line in String::from_utf8_lossy(&roots).lines().take(MAX_EMBEDDED_RELS * 2) {
             let fields: Vec<&str> = line.split('\t').collect();
@@ -413,11 +419,20 @@ impl super::Writer<'_> {
             log::warn!("docx: an embedded object lost a part; it is left out");
             return None;
         }
-        // A SmartArt data part names its drawing's relationship (of the story part) by id.
+        // The document is written as Transitional, so what a drawing brings along is as well. A kept
+        // glossary or custom XML isn't written here: those stay as the file had them.
+        let drawing = root.name != "w:object";
         for i in written {
-            if let Some((_, bytes, ct, _)) = self.embeds.parts.get_mut(i)
-                && ct.contains("diagramData")
-            {
+            let Some((name, bytes, ct, part_rels)) = self.embeds.parts.get_mut(i) else { continue };
+            if drawing && ct.ends_with("xml") {
+                part_rels.make_transitional();
+                if let Some(t) = xml::transitional_xml(bytes) {
+                    *bytes = t;
+                    self.embeds.converted.insert(name.clone());
+                }
+            }
+            // A SmartArt data part names its drawing's relationship (of the story part) by id.
+            if ct.contains("diagramData") {
                 *bytes = patch_rel_ids(bytes, &ids);
             }
         }
