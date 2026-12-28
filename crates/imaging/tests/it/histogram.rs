@@ -184,3 +184,50 @@ fn a_drag_selects_a_level_range_and_a_click_clears_it() {
     pointer::click(&mut frames, rect.center(), &mut show);
     assert_eq!(*selection.borrow(), None, "a click clears the selection the plot shows");
 }
+
+// storytold/photocraft#26666: a bar look gives the first and the last level a whole slot each, where the area look
+// gives each of them half a slot before it slopes to its neighbour.
+#[trial]
+fn the_bar_look_draws_the_first_and_last_bins_as_wide_as_any_other() {
+    let rect = rect();
+    let mut counts = [0u32; 256];
+    (counts[0], counts[100], counts[255]) = (50, 50, 50);
+    let data = HistogramData::tone(&counts, ChannelColor::Channel(DataChannel::Luma));
+    let slot = rect.width() / 256.0;
+    // Just under the top of the bars, a tenth of a slot inside each edge of the slots of levels 0, 100 and 255.
+    let y = rect.bottom() - 0.9 * tone_heights(&counts.map(|count| count as f32), HistogramScale::Peak)[0] * rect.height();
+    let edges = |level: f32| [pos2(rect.left() + (level + 0.1) * slot, y), pos2(rect.left() + (level + 0.9) * slot, y)];
+    Frames::new().idle(1, |ui: &mut Ui| {
+        let env = Env::of(ui);
+        let inks = HistogramInks::new(&StyleCx::of_env(ui.ctx(), &env));
+        let mesh_of = |look: HistogramLook| match plot_shapes(rect, &data, look, &inks, PlotOrientation::default()).as_slice() {
+            [Shape::Mesh(mesh)] => Mesh::clone(mesh),
+            other => panic!("the plot is one mesh: {other:?}"),
+        };
+        let bars = mesh_of(HistogramLook::Bars);
+        for level in [0.0, 100.0, 255.0] {
+            for point in edges(level) {
+                assert!(color_at(&bars, point).is_some(), "the bar of level {level} fills its slot at {point:?}");
+            }
+        }
+        for outside in [edges(1.0)[0], edges(99.0)[1], edges(101.0)[0], edges(254.0)[1]] {
+            assert!(color_at(&bars, outside).is_none(), "an empty level beside a bar stays empty at {outside:?}");
+        }
+        let area = mesh_of(HistogramLook::Tone);
+        assert!(color_at(&area, edges(0.0)[1]).is_none() && color_at(&area, edges(255.0)[0]).is_none(), "the area look slopes inside the end slots");
+    });
+}
+
+// The full scale stands the tallest bin at the top of the plot; the peak scale leaves it short of the top.
+#[trial]
+fn the_full_scale_stands_the_tallest_bin_at_the_top() {
+    let mut bins = flat(256, 10.0);
+    bins[255] = 400.0;
+    let full = tone_heights(&bins, HistogramScale::Full);
+    let peak = tone_heights(&bins, HistogramScale::Peak);
+    assert_eq!(full[255], 1.0, "the tallest bin reaches the top");
+    assert!(peak[255] < full[255], "the peak scale keeps headroom over the tallest bin: {}", peak[255]);
+    assert!(full[10] > peak[10] && full[10] < full[255], "the other bins keep their proportion: {} of {}", full[10], full[255]);
+    let rgb = rgb_heights(&[bins.clone(), flat(256, 5.0), flat(256, 5.0)], HistogramScale::Full);
+    assert_eq!(rgb[0][100], 1.0, "ribbons stand their tallest interior bin at the top");
+}

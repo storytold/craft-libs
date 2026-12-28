@@ -1043,6 +1043,10 @@ pub struct ThumbRow<'a, const N: usize> {
     /// The change of one arrow press; the default is a hundredth of the range.
     #[prop(quantity = "step")]
     step: Option<f64>,
+    /// Let the wheel step the sole unlocked thumb without focus where the wheel scope permits.
+    /// Rows with multiple thumbs always require a focused thumb.
+    #[prop(flag)]
+    wheel_on_hover: bool,
     /// Values wrap at the length of the range (a hue bar): a thumb dragged or stepped past the end appears at the
     /// start. Distances between thumbs are measured the short way round.
     #[prop(flag)]
@@ -1105,6 +1109,7 @@ impl<'a, const N: usize> ThumbRow<'a, N> {
             range,
             thumbs: std::array::from_fn(|_| Thumb::new("")),
             step: None,
+            wheel_on_hover: false,
             wrap: false,
             anchor: None,
             neighbours: Neighbours::Stop,
@@ -1198,10 +1203,9 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         Some(craft_behavior::Axis::X)
     }
 
-    /// The vertical wheel only while focused or armed (`Sense::WHEEL_Y_FOCUSED`), which no scope frees, since a wheel
-    /// over the track has no one thumb to step: it steps the focused one.
+    /// A wheel over a multi-thumb track needs focus to identify the thumb to step.
     fn sense(&self) -> Sense {
-        Sense::WHEEL_Y_FOCUSED
+        if self.wheel_on_hover && N == 1 && !self.thumbs[0].locked { Sense::WHEEL_Y } else { Sense::WHEEL_Y_FOCUSED }
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
@@ -1364,6 +1368,24 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             .and_then(|part| part.index)
             .map(|i| i as usize)
             .filter(|i| *i < N && !rules.thumbs[*i].locked);
+        if let Some(thumb) = focused.or_else(|| (self.wheel_on_hover && N == 1 && !rules.thumbs[0].locked).then_some(0)) {
+            let wheel = if running {
+                let _ = cx.take_wheel();
+                None
+            } else {
+                cx.take_value_wheel()
+            };
+            // A share without scroll (part of a notch, or a gesture's end) leaves the row, a mixed thumb included.
+            if let Some(mut wheel) = wheel.filter(|wheel| wheel.scroll.x != 0.0 || wheel.scroll.y != 0.0) {
+                // A falling thumb moves the way the wheel points, so its value goes the other way; the share keeps its
+                // notches.
+                if rules.thumbs[thumb].falling {
+                    wheel.scroll = -wheel.scroll;
+                }
+                cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Wheel(wheel, rtl)), &current(&*cx)));
+                pressed = Some(Press::Grab(thumb));
+            }
+        }
         let Some(thumb) = focused else {
             self.opened = opened;
             self.pressed = pressed;
@@ -1376,22 +1398,6 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Move(direction(mv), mods)), &current(&*cx)));
                 pressed = Some(Press::Grab(thumb));
             }
-        }
-        let wheel = if running {
-            let _ = cx.take_wheel();
-            None
-        } else {
-            cx.take_value_wheel()
-        };
-        // A share without scroll (part of a notch, or a gesture's end) leaves the row, a mixed thumb included.
-        if let Some(mut wheel) = wheel.filter(|wheel| wheel.scroll.x != 0.0 || wheel.scroll.y != 0.0) {
-            // A falling thumb moves the way the wheel points, so its value goes the other way; the share keeps its
-            // notches.
-            if falling {
-                wheel.scroll = -wheel.scroll;
-            }
-            cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Wheel(wheel, rtl)), &current(&*cx)));
-            pressed = Some(Press::Grab(thumb));
         }
         // Enter reaches the row only on an `opens` thumb, whose part declares it; on any other thumb it stays for the
         // host. The pass has already turned its `Activate` intent into the keyed activation.

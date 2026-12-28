@@ -224,6 +224,9 @@ pub fn plot_shapes(rect: Rect, data: &HistogramData, look: HistogramLook, inks: 
             let color = if look == HistogramLook::Backdrop { inks.backdrop } else { inks.tone(*channel) };
             vec![Shape::mesh(tone_mesh(rect, &tone_heights(bins, data.scale), color, axis))]
         }
+        (Plot::Tone { bins, channel }, HistogramLook::Bars) => {
+            vec![Shape::mesh(bars_mesh(rect, &tone_heights(bins, data.scale), inks.tone(*channel), axis))]
+        }
         (Plot::Channels { channels, blend }, HistogramLook::Rgb) => {
             let colors: Vec<Color32> = channels.iter().map(|(_, channel)| inks.ink(*channel)).collect();
             let bins: Vec<Vec<f32>> = channels.iter().map(|(bins, _)| bins.clone()).collect();
@@ -429,6 +432,12 @@ pub fn tone_heights(bins: &[f32], scale: HistogramScale) -> Vec<f32> {
     normalized(bins, tone_top(bins, scale), scale)
 }
 
+/// How many times the tallest bin's count the top of the plot stands for: the tallest bin stops short of the top, and
+/// reaches it in [`HistogramScale::Full`].
+fn headroom(scale: HistogramScale) -> f32 {
+    if scale == HistogramScale::Full { 1.0 } else { 1.1 }
+}
+
 /// The count at the top of the plot for one channel's bins.
 fn tone_top(bins: &[f32], scale: HistogramScale) -> f32 {
     let tallest = if scale == HistogramScale::ClipSpikes {
@@ -447,7 +456,7 @@ fn tone_top(bins: &[f32], scale: HistogramScale) -> f32 {
     } else {
         bins.iter().copied().fold(0.0f32, f32::max)
     };
-    let mut top = tallest.max(1.0) * 1.1;
+    let mut top = tallest.max(1.0) * headroom(scale);
     if scale == HistogramScale::Typical {
         let typical = typical(interior(bins).iter().copied());
         if typical > 0.0 {
@@ -482,7 +491,7 @@ pub fn rgb_heights(channels: &[Vec<f32>], scale: HistogramScale) -> Vec<Vec<f32>
     let curves: Vec<Vec<f32>> = channels.iter().map(|c| smooth(c)).collect();
     let interior_peak = curves.iter().flat_map(|c| interior(c).iter().copied()).fold(0.0f32, f32::max);
     let peak = if interior_peak > 0.0 { interior_peak } else { curves.iter().flatten().copied().fold(0.0f32, f32::max) };
-    let mut top = if peak > 0.0 { peak * 1.1 } else { 1.0 };
+    let mut top = if peak > 0.0 { peak * headroom(scale) } else { 1.0 };
     if scale == HistogramScale::Typical {
         let n = curves.first().map_or(0, Vec::len);
         let columns = (1..n.saturating_sub(1)).map(|i| curves.iter().map(|c| c.get(i).copied().unwrap_or(0.0)).fold(0.0f32, f32::max));
@@ -527,6 +536,19 @@ pub fn tone_mesh(rect: Rect, heights: &[f32], color: Color32, axis: HistogramAxi
         }
         mesh.add_triangle(i, i + 1, i + 2);
         mesh.add_triangle(i, i + 2, i + 3);
+    }
+    mesh
+}
+
+/// One mesh of a bar per bin of `heights`, each over its whole slot: bin `i` of `n` from `i / n` to `(i + 1) / n` of
+/// the plot. An empty bin has no bar.
+pub fn bars_mesh(rect: Rect, heights: &[f32], color: Color32, axis: HistogramAxis) -> Mesh {
+    let mut mesh = Mesh::default();
+    let n = heights.len() as f32;
+    for (i, &height) in heights.iter().enumerate() {
+        if height > 0.0 {
+            quad(&mut mesh, rect, [i as f32 / n, (i as f32 + 1.0) / n], [0.0; 2], [height; 2], color, axis);
+        }
     }
     mesh
 }
