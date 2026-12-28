@@ -3,7 +3,8 @@
 //! DXF is a sequence of (group code, value) pairs. This crate parses ASCII and binary DXF into a
 //! flat list of [`Tag`]s, splits them into sections and entities, and writes tags back. [`model`]
 //! reads the tags as a drawing (header variables, tables, blocks, entities, objects); mapping
-//! that onto an application's own document is left to the caller. [`drawing`] writes an ASCII
+//! that onto an application's own document is left to the caller. [`parts`] reads a large file
+//! piece by piece instead of as one list. [`drawing`] writes an ASCII
 //! file around a pre-built `ENTITIES` section (VectorCraft's writer). [`acis`] reads a REGION's
 //! solid-modeler data as its outline (moved from `vectorcraft-cad`: `crates/cad/src/import/acis.rs`,
 //! and `region_data` and `hex_bytes` in `reader.rs`). Written from Autodesk's published DXF
@@ -19,6 +20,7 @@ pub mod lin_pat;
 pub mod model;
 pub mod mtext;
 pub mod mtext_tokens;
+pub mod parts;
 pub mod paths;
 mod version;
 pub use version::Version;
@@ -250,22 +252,35 @@ const BINARY_SENTINEL: &[u8] = b"AutoCAD Binary DXF\r\n\x1a\0";
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 /// Most group codes read from one file by default. A `Tag` takes 40 bytes plus its text, so this
 /// bounds the tag list to about 4 GB plus text. 50 million rejected large DWGs that converted fine
-/// (a 172 MB drawing has 56 million, issue #1948). The file-size limits bound memory too: 512 MB
-/// for a DXF opened directly, 1 GB for a DWG's DXF rendition. Set `CADCRAFT_MAX_DXF_TAGS` to
-/// raise or lower it.
+/// (a 172 MB drawing has 56 million, issue #1948). The file-size limit bounds memory too: 512 MB
+/// for a DXF opened directly. This default is unchanged: [`parse`] and [`parse_recovering`] still
+/// stop at it, and it is not raised for a DWG's rendition. A caller that converts a DWG with the
+/// limits-aware options of `craft_dwg` reads the rendition with [`parse_with_limit`] at the group-code
+/// budget those options give (`LimitOptions::max_tags`). That budget is set by a valid
+/// `CADCRAFT_MAX_DXF_TAGS` when one is present, and otherwise scales with the DXF byte limit: it
+/// stays at this default up to the default byte limit and grows in proportion above it. The byte
+/// limit and the tag budget are independent ceilings.
 pub const MAX_TAGS: usize = 100_000_000;
 
 /// Environment variable overriding [`MAX_TAGS`] (a positive integer).
 pub const MAX_TAGS_ENV: &str = "CADCRAFT_MAX_DXF_TAGS";
 
-/// The group-code limit in effect: [`MAX_TAGS_ENV`] when set to a positive integer, else
+/// The group-code limit `CADCRAFT_MAX_DXF_TAGS` sets: [`configured_max_tags`] when it is set, else
 /// [`MAX_TAGS`].
 pub fn max_tags() -> usize {
-    max_tags_from(std::env::var(MAX_TAGS_ENV).ok().as_deref())
+    configured_max_tags().unwrap_or(MAX_TAGS)
 }
 
-fn max_tags_from(v: Option<&str>) -> usize {
-    v.and_then(|s| s.trim().replace('_', "").parse::<usize>().ok()).filter(|&n| n > 0).unwrap_or(MAX_TAGS)
+/// The group-code limit that [`MAX_TAGS_ENV`] sets, when it is set to a positive integer (underscores
+/// allowed). `None` when the variable is unset, empty, zero, negative, or not a number, so a caller
+/// can tell an operator's valid choice from the default, including one equal to [`MAX_TAGS`]. A
+/// valid value is used as it is, higher or lower than [`MAX_TAGS`].
+pub fn configured_max_tags() -> Option<usize> {
+    configured_max_tags_from(std::env::var(MAX_TAGS_ENV).ok().as_deref())
+}
+
+fn configured_max_tags_from(v: Option<&str>) -> Option<usize> {
+    v.and_then(|s| s.trim().replace('_', "").parse::<usize>().ok()).filter(|&n| n > 0)
 }
 
 mod codepage;
@@ -544,6 +559,21 @@ fn unescape_invalid(code: i32, s: String) -> String {
     if becomes_valid_numeric { s } else { unescaped }
 }
 
+/// The value of a group from its line in an ASCII file.
+fn ascii_value(code: i32, line: &str) -> Value {
+    match typed(code, line) {
+        // Only text with a backslash can hold an escape; the rest moves in as it is.
+        Value::Str(s) => Value::Str(unescape_owned(s)),
+        Value::Invalid(s) => Value::Invalid(unescape_invalid(code, s)),
+        o => o,
+    }
+}
+
+/// Whether a group is the `EOF` record that ends a file.
+fn is_eof(code: i32, value: &Value) -> bool {
+    code == 0 && matches!(value, Value::Str(s) if s.trim_end() == "EOF")
+}
+
 /// The tags of ASCII DXF text. With `recover`, a line that is no group code, or a group code
 /// with no value after it, ends the reading instead of failing it: the tags before it are
 /// returned with the 1-based number of that line.
@@ -582,13 +612,8 @@ fn visit_ascii_tags(text: &str, max_tags: usize, recover: bool, mut visit: impl 
             }
             return Err(DxfError::Eof);
         };
-        let v = match typed(code, val) {
-            // Only text with a backslash can hold an escape; the rest moves in as it is.
-            Value::Str(s) => Value::Str(unescape_owned(s)),
-            Value::Invalid(s) => Value::Invalid(unescape_invalid(code, s)),
-            o => o,
-        };
-        let eof = code == 0 && matches!(&v, Value::Str(s) if s.trim_end() == "EOF");
+        let v = ascii_value(code, val);
+        let eof = is_eof(code, &v);
         visit(Tag { code, value: v })?;
         count += 1;
         if count > max_tags {
@@ -701,6 +726,31 @@ fn parse_binary_pass(b: &[u8], max_tags: usize, text: &mut codepage::BinaryText)
     Ok(tags)
 }
 
+/// The value of a binary group at `c`; `text` learns the file's code page from the header strings.
+fn binary_value(code: i32, c: &mut Cur, text: &mut codepage::BinaryText) -> Result<Value> {
+    Ok(match kind_of(code) {
+        Kind::Str => Value::Str(unescape_unicode(&text.string(code, c.cstr()?))),
+        Kind::Real => {
+            let r = c.f64()?;
+            if r.is_finite() { Value::Real(r) } else { Value::Invalid(r.to_string()) }
+        }
+        Kind::Int16 => Value::Int(i64::from(c.i16()?)),
+        Kind::Int32 => Value::Int(i64::from(c.i32()?)),
+        Kind::Int64 => Value::Int(c.i64()?),
+        Kind::Bool => Value::Bool(c.u8()? != 0),
+        Kind::Hex => {
+            let n = usize::from(c.u8()?);
+            let bytes = c.take(n)?;
+            let mut s = String::with_capacity(n * 2);
+            for &x in bytes {
+                s.push(char::from(HEX_DIGITS[usize::from(x >> 4)]));
+                s.push(char::from(HEX_DIGITS[usize::from(x & 15)]));
+            }
+            Value::Hex(s)
+        }
+    })
+}
+
 fn visit_binary_pass(b: &[u8], max_tags: usize, text: &mut codepage::BinaryText, mut visit: impl FnMut(Tag) -> Result<()>) -> Result<()> {
     let mut c = Cur { b, p: 0 };
     let mut count = 0;
@@ -715,28 +765,8 @@ fn visit_binary_pass(b: &[u8], max_tags: usize, text: &mut codepage::BinaryText,
         } else {
             i32::from(c.i16()?)
         };
-        let v = match kind_of(code) {
-            Kind::Str => Value::Str(unescape_unicode(&text.string(code, c.cstr()?))),
-            Kind::Real => {
-                let r = c.f64()?;
-                if r.is_finite() { Value::Real(r) } else { Value::Invalid(r.to_string()) }
-            }
-            Kind::Int16 => Value::Int(i64::from(c.i16()?)),
-            Kind::Int32 => Value::Int(i64::from(c.i32()?)),
-            Kind::Int64 => Value::Int(c.i64()?),
-            Kind::Bool => Value::Bool(c.u8()? != 0),
-            Kind::Hex => {
-                let n = usize::from(c.u8()?);
-                let bytes = c.take(n)?;
-                let mut s = String::with_capacity(n * 2);
-                for &x in bytes {
-                    s.push(char::from(HEX_DIGITS[usize::from(x >> 4)]));
-                    s.push(char::from(HEX_DIGITS[usize::from(x & 15)]));
-                }
-                Value::Hex(s)
-            }
-        };
-        let eof = code == 0 && matches!(&v, Value::Str(s) if s.trim_end() == "EOF");
+        let v = binary_value(code, &mut c, text)?;
+        let eof = is_eof(code, &v);
         visit(Tag { code, value: v })?;
         count += 1;
         if count > max_tags {
@@ -1189,6 +1219,21 @@ pub fn record_slices(tags: &[Tag]) -> Vec<(String, &[Tag])> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a positive integer is an operator's configured budget; anything else (unset, zero,
+    /// negative, not a number) is no configuration, so the default applies. A valid value is kept
+    /// whether it is above or below the default, and underscores are allowed.
+    #[test]
+    fn a_configured_tag_budget_is_only_a_valid_positive_integer() {
+        assert_eq!(configured_max_tags_from(None), None);
+        for invalid in ["", "0", "-5", "abc", "1.5", " "] {
+            assert_eq!(configured_max_tags_from(Some(invalid)), None, "{invalid:?}");
+        }
+        assert_eq!(configured_max_tags_from(Some("500")), Some(500), "a lower budget is kept");
+        assert_eq!(configured_max_tags_from(Some(" 1_000 ")), Some(1000), "spaces and underscores");
+        let default = MAX_TAGS.to_string();
+        assert_eq!(configured_max_tags_from(Some(default.as_str())), Some(MAX_TAGS), "an explicit default is still configured");
+    }
 
     /// The writer's own code and real formatting gives the text `format!` gave.
     #[test]

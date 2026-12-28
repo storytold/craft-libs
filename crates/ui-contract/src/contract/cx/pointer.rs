@@ -7,7 +7,7 @@ pub use crate::runtime::drag::DragEnd;
 use crate::runtime::drag::{self, DragPreview, DropTarget, DropZone, Typed, WindowDropTarget};
 use crate::runtime::egui::areas;
 use crate::runtime::{cursor, frame, pointer, wheel};
-use craft_behavior::{Cursor, CursorPriority, MultiTap, PartKey, PartRef, PressCancel, PressState, Wheel, WheelPhase};
+use craft_behavior::{Cursor, CursorPriority, MultiTap, PartKey, PartRef, PointerButton, PressCancel, PressState, Sense, Wheel, WheelPhase};
 use egui::{Id, Pos2, Vec2};
 use std::any::{Any, TypeId};
 use std::ops::Range;
@@ -20,13 +20,20 @@ pub trait Pointer {
     fn part(&self, part: impl Into<PartRef>) -> &PartResult;
     /// The result of `part` this pass, `None` when `parts` did not declare it: for parts that exist only under a
     /// condition. A part an open press is on reads that press until it ends, declared or not, so a drag whose part
-    /// scrolls out of view or stops being declared still sees its release or cancel.
+    /// scrolls out of view or stops being declared still sees its release or cancel. A scroll bar's parts answer it
+    /// too: the track `key`, the thumb `key.at(THUMB)` and, when the span resizes its ends, `key.at(THUMB_START)` and
+    /// `key.at(THUMB_END)` (`PartsCx::scroll`).
     fn part_if_declared(&self, part: impl Into<PartRef>) -> Option<&PartResult>;
     /// Where the pointer is over `part` this pass, in the component's layer space; `None` when `part` is not hovered.
     /// The read marks the part as following the pointer (`pointer::follows_pointer`): a memoized view around the
     /// component runs on each move over the part, and the pointer-move gate runs a pass for it. A component that only
     /// asks whether the part is hovered reads `PartResult::hovered`.
     fn hover_pos(&self, part: impl Into<PartRef>) -> Option<Pos2>;
+    /// Where the pointer is over whichever of the component's declared parts it is over this pass, as
+    /// [`hover_pos`](Self::hover_pos) gives it for that part (which it marks as following the pointer); `None` when no
+    /// part is hovered. For a component whose parts tile one surface that reports the pointer's place on it (a lane's
+    /// time and level readout), whatever part the pointer is on.
+    fn parts_hover_pos(&self) -> Option<Pos2>;
     /// The component's own press.
     fn press(&self) -> &PressState;
     /// The pointer is over the component's own shapes.
@@ -45,7 +52,8 @@ pub trait Pointer {
     /// [`take_wheel`](Self::take_wheel) for a value control that steps once per notch: part notches carry across the
     /// shares of a gesture ([`WheelCarry`](craft_behavior::nav::WheelCarry)), so the share comes with `lines` set to the
     /// whole notches it completes, and without scroll when it completes none. Point and page scroll count in the
-    /// control's notch.
+    /// control's notch. The notches of gestures that end and begin in one pass come in a share each, one per pass, when
+    /// they go different ways or have different modifiers.
     fn take_value_wheel(&mut self) -> Option<Wheel>;
     /// This pass's tap, once, when it lies in this component's rect and this component (an arena root with its members)
     /// wins a press there.
@@ -99,7 +107,7 @@ impl Pointer for CxCore<'_> {
         if !self.stated || self.face_mode {
             return Hover::default();
         }
-        self.memory.recall::<Hover>(crate::contract::steps::ShownState::hover_slot(self.id))
+        self.hover_report
     }
 
     fn part(&self, part: impl Into<PartRef>) -> &PartResult {
@@ -129,6 +137,13 @@ impl Pointer for CxCore<'_> {
         Some(at)
     }
 
+    fn parts_hover_pos(&self) -> Option<Pos2> {
+        // The pointer hovers one part of a component at most: the one that won its hit.
+        let result = self.results.values().find(|result| result.hover_pos.is_some())?;
+        pointer::follows_part(&self.ctx, self.response.layer_id, result.rect);
+        result.hover_pos
+    }
+
     fn press(&self) -> &PressState {
         &self.press
     }
@@ -147,8 +162,9 @@ impl Pointer for CxCore<'_> {
 
     fn take_wheel(&mut self) -> Option<Wheel> {
         let mut wheel = wheel::take(&self.ctx, self.id)?;
-        if let (Some(at), Some(map)) = (wheel.at, areas::layer_map(&self.ctx, self.response.layer_id)) {
-            wheel.at = Some(map.to_layer(at));
+        if let Some(map) = areas::layer_map(&self.ctx, self.response.layer_id) {
+            wheel.at = wheel.at.map(|at| map.to_layer(at));
+            wheel.touch_center = wheel.touch_center.map(|center| map.to_layer(center));
         }
         if !self.wheel_blocked() {
             return Some(wheel);
@@ -237,7 +253,8 @@ impl Pointer for CxCore<'_> {
             return None;
         }
         // A target under the pointer in another window takes the drop of a drag that left this one.
-        let payload = drag::active::<P>(&self.ctx).filter(|_| !drag::moves_viewport(&self.ctx) && !drag::held_elsewhere(&self.ctx))?;
+        let payload = drag::active::<P>(&self.ctx)
+            .filter(|_| !drag::moves_viewport(&self.ctx) && !drag::held_elsewhere(&self.ctx) && drag::reaches_window(&self.ctx))?;
         let op = drag::current_operation(&self.ctx, craft_behavior::CopyKeys::Alt);
         let drop = target.accept(&payload, op)?;
         let reach = drag::TargetReach { window: true, under_modal: target.under_modal() };
@@ -259,10 +276,20 @@ impl Pointer for CxCore<'_> {
 }
 
 impl CxCore<'_> {
-    /// Whether the held press that opened this component's popup is over the visible part of the component.
+    /// For a field that took both scroll axes, the pass's ordered vertical turns
+    /// in lines and whether each used Shift. A horizontal Shift turn counts too.
+    /// A blocked, empty or off-field share contributes no changes.
+    pub fn field_wheel_turns(&self, wheel: &Wheel, page_lines: f32) -> Vec<(f64, bool)> {
+        if wheel.scroll == Vec2::ZERO || !wheel.at.is_some_and(|at| self.visible.contains(at)) {
+            return Vec::new();
+        }
+        crate::runtime::egui::input::field_turns(&self.ctx, page_lines)
+    }
+
+    /// Whether the held press that opened the popup this component is in, dragged since, is over the component, enabled
+    /// or not, and nothing covers it there (a submenu over its parent menu's rows).
     pub fn opening_drag_over(&self) -> bool {
-        let screen = areas::layer_to_screen(&self.ctx, self.response.layer_id) * self.visible;
-        crate::contract::steps::takes_activation(self.resolved) && crate::runtime::overlay::opening_drag_inside(&self.ctx, screen)
+        crate::runtime::overlay::opening_drag(&self.ctx) && crate::runtime::pointer::hovers_under_press(&self.ctx, self.id)
     }
 
     /// The active drag payload whose type is `payload` and the pointer in this component's egui layer space.
@@ -293,6 +320,10 @@ impl<C: Component> Pointer for Cx<'_, C> {
 
     fn hover_pos(&self, part: impl Into<PartRef>) -> Option<Pos2> {
         self.core.hover_pos(part)
+    }
+
+    fn parts_hover_pos(&self) -> Option<Pos2> {
+        self.core.parts_hover_pos()
     }
 
     fn press(&self) -> &PressState {
@@ -378,17 +409,46 @@ impl<C: Component> Pointer for Cx<'_, C> {
 }
 
 impl<C: Component> Cx<'_, C> {
-    /// The value a primary-button sweep sets on this toggle. Only siblings in the same layout
-    /// participate. A control that uses this must sense both clicks and drags.
+    /// Whether the primary press that goes down on one of this component's parts in this pass (`press` reads
+    /// `PressPhase::Down`) is the component's alone: no other component wins its click or its drag, and egui gives it
+    /// to no widget of the app's own. A part under controls that others show asks this, as a press whose drag a control
+    /// on top wins still gives the part its click. For a component on a layer with no transform; it resolves the press
+    /// among last pass's shapes, so a later pass of the press may answer otherwise.
+    #[doc(hidden)]
+    pub fn press_is_own(&self, press: &PressState) -> bool {
+        let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { return false };
+        let targets = pointer::pass_pointer(&self.ctx).press_targets;
+        let under = pointer::under_at(&self.ctx, start.origin, targets).press;
+        [under.click, under.drag].into_iter().flatten().all(|(winner, _)| winner.owner == self.id)
+            && ![targets.click, targets.drag].into_iter().flatten().any(|widget| pointer::foreign_target(&self.ctx, widget))
+    }
+
+    /// Whether another component's shape that hovers and takes no press lies on top where `press` went down: a disabled
+    /// or loading control, a disabled segment, a label with a tooltip. Read in the pass and on the layers
+    /// [`press_is_own`](Self::press_is_own) names. A layout container that only places children is no such shape.
+    #[doc(hidden)]
+    pub fn press_under_hover(&self, press: &PressState) -> bool {
+        let Some(start) = press.phase.start() else { return false };
+        let targets = pointer::pass_pointer(&self.ctx).press_targets;
+        let top = pointer::under_at(&self.ctx, start.origin, targets).hover_top;
+        top.is_some_and(|(winner, _)| winner.owner != self.id && winner.sense.contains(Sense::HOVER))
+    }
+
+    /// The value a primary-button sweep sets on this toggle. Only the toggles of its group participate: those in the
+    /// same layout, where a labeled row counts as the toggle it shows, or all those under a container with
+    /// `ContainerProps::toggle_sweep`. A control that uses this must sense both clicks and drags.
     ///
     /// A drag that starts on this toggle sets it only once it is a sweep: the pointer has crossed another
-    /// toggle of the layout, or the button goes up over this one. A drag that does neither is a press released
+    /// toggle of the group, or the button goes up over this one. A drag that does neither is a press released
     /// outside the control and leaves the value as it was.
     pub fn swept_toggle(&self, on: Option<bool>) -> Option<bool> {
         let group = self.pointer_group?;
+        let (id, layer) = (self.id, self.response.layer_id);
+        let rect = self.rect.expand(C::paint_outset(&self.env.shared_tokens()));
+        crate::runtime::replay::note_swept_toggle(&self.ctx, crate::runtime::toggle_sweep::SweptToggle { id, group, layer, rect });
         let target = crate::runtime::toggle_sweep::ToggleTarget {
-            id: self.id,
-            layer: self.response.layer_id,
+            id,
+            layer,
             visible: self.visible,
             enabled: self.resolved.enabled && !self.resolved.read_only,
             press: self.press().phase,

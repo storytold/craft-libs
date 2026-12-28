@@ -2,6 +2,7 @@
 //! and Standard-14 font metrics.
 
 pub mod encodings;
+pub mod indic_clusters;
 mod std14;
 mod std14_metrics;
 #[cfg(feature = "cos")]

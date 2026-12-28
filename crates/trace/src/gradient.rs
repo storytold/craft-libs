@@ -155,19 +155,22 @@ pub(crate) fn detect(img: &Raster) -> (Vec<u32>, Vec<TracedGradient>) {
         let rim = far as usize + 2;
         let unknown = u16::MAX;
         members.iter().for_each(|&i| depth[i] = unknown);
-        let mut front: Vec<usize> = members.iter().copied().filter(|&i| beside(i, w, h).any(|j| depth.get(j).copied() == Some(0))).collect();
-        front.iter().for_each(|&i| depth[i] = 1);
-        for d in 2..=rim as u16 {
+        {
+            let mut front: Vec<usize> = members.iter().copied().filter(|&i| beside(i, w, h).any(|j| depth.get(j).copied() == Some(0))).collect();
             let mut next = vec![];
-            for &i in &front {
-                for j in beside(i, w, h) {
-                    if let Some(slot) = depth.get_mut(j).filter(|s| **s == unknown) {
-                        *slot = d;
-                        next.push(j);
+            front.iter().for_each(|&i| depth[i] = 1);
+            for d in 2..=rim as u16 {
+                next.clear();
+                for &i in &front {
+                    for j in beside(i, w, h) {
+                        if let Some(slot) = depth.get_mut(j).filter(|s| **s == unknown) {
+                            *slot = d;
+                            next.push(j);
+                        }
                     }
                 }
+                std::mem::swap(&mut front, &mut next);
             }
-            front = next;
         }
         let inside: Vec<usize> = members.iter().copied().filter(|&i| depth.get(i).copied() == Some(unknown)).collect();
         let fitted = fit(img, w, if inside.len() >= MIN_PIXELS { &inside } else { &members }, &members, rim);

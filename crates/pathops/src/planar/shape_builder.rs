@@ -241,8 +241,21 @@ fn builder_from_gaps_impl(
     let filled = if has_open || bridged {
         None
     } else {
-        // Where an outline crosses itself its edges run through filled areas too.
-        crate::pathfinder::undivided_regions(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES).or_else(|| filled_faces(&inputs, precision))
+        // Where an outline crosses itself its edges run through filled areas too, and where
+        // outlines touch inside another shape only the map parts the areas on either side.
+        let parted = |regions: &[Region]| {
+            let mut spare: HashMap<&[usize], isize> = HashMap::new();
+            for r in regions {
+                *spare.entry(&r.sources).or_default() += 1;
+            }
+            for f in faces.iter().filter(|f| !f.sources.is_empty()) {
+                *spare.entry(&f.sources).or_default() -= 1;
+            }
+            spare.values().any(|&n| n < 0)
+        };
+        crate::pathfinder::undivided_regions(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES)
+            .filter(|r| !parted(r))
+            .or_else(|| filled_faces(&inputs, precision))
     };
     let regions = match filled {
         // The filled areas, then the gaps.
@@ -283,7 +296,11 @@ fn filled_regions(shapes: &[Shape], precision: f64) -> Vec<crate::Region> {
         .unwrap_or_default()
         .into_iter()
         .map(|mut r| {
-            r.sources = r.sources.iter().filter_map(|&s| keep.get(s).copied()).collect();
+            r.sources.retain_mut(|s| {
+                let Some(&original) = keep.get(*s) else { return false };
+                *s = original;
+                true
+            });
             r
         })
         .collect()
@@ -478,6 +495,7 @@ fn run_end(sp: &SubPath, p: Point, from: f64, ahead: bool, tol: f64) -> Option<f
         }
         // One curve can pass `p` twice, so look again before each pass found.
         let mut found = None;
+        #[expect(clippy::while_float, reason = "each turn but the last takes a pass by `p`, 1e-9 or more, off the stretch")]
         while hi - lo > 1e-12 {
             let near = seg.subsegment(lo - k as f64..hi - k as f64).nearest(p, 1e-9);
             if near.distance_sq.sqrt() > tol {
@@ -542,19 +560,16 @@ pub fn run_around(piece: &SubPath, stops: &[Point], at: Point, tol: f64) -> Opti
     // A folded piece can pass the same stop on many segments. Its distance to the whole piece
     // stays the same throughout this walk, so measure each reached stop only once.
     let mut nearest_distances = vec![None; by_x.len()];
-    // The parameters of the stops within `tol` of segment `j` whose nearest point on the whole
-    // piece lies on it (a ring's segments repeat past either end, `len` apart).
-    let mut on = |j: isize| -> Vec<f64> {
+    // The nearest stop in the search direction within `tol` of segment `j` whose nearest
+    // point on the whole piece lies on it (a ring's segments repeat past either end, `len` apart).
+    let mut on = |j: isize, bound: f64, before: bool| -> Option<f64> {
         use kurbo::ParamCurveNearest;
         let seg = piece.segment(j.rem_euclid(n as isize) as usize);
         let b = kurbo::Shape::bounding_box(&seg).inflate(tol, tol);
         let first = by_x.partition_point(|s| s.x < b.x0);
         let near = by_x.get(first..).unwrap_or_default();
-        near.iter()
-            .enumerate()
-            .take_while(|(_, s)| s.x <= b.x1)
-            .filter(|(_, s)| s.y >= b.y0 && s.y <= b.y1)
-            .filter_map(|(offset, s)| {
+        let positions =
+            near.iter().enumerate().take_while(|(_, s)| s.x <= b.x1).filter(|(_, s)| s.y >= b.y0 && s.y <= b.y1).filter_map(|(offset, s)| {
                 let m = seg.nearest(*s, 1e-9);
                 let d = m.distance_sq.sqrt();
                 (d <= tol
@@ -562,21 +577,21 @@ pub fn run_around(piece: &SubPath, stops: &[Point], at: Point, tol: f64) -> Opti
                         .get_or_insert_with(|| nearest_u(piece, *s).map(|(_, distance)| distance))
                         .is_some_and(|distance| d <= distance + 1e-9))
                 .then_some(j as f64 + m.t)
-            })
-            .collect()
+            });
+        if before { positions.filter(|&x| x <= bound).max_by(f64::total_cmp) } else { positions.filter(|&x| x > bound).min_by(f64::total_cmp) }
     };
     // From the segment under `at`, the walk goes back to the nearest stop at or before it and on
     // to the nearest stop after it; an open piece's ends bound it.
     let k0 = (u.floor().max(0.0) as isize).min(n as isize - 1);
     let (first, last) = if piece.closed { (k0 - n as isize, k0 + n as isize) } else { (0, n as isize - 1) };
-    let lo = (first..=k0).rev().find_map(|j| on(j).into_iter().filter(|&x| x <= u).max_by(f64::total_cmp));
+    let lo = (first..=k0).rev().find_map(|j| on(j, u, true));
     let lo = match lo {
         Some(lo) => lo,
         None if !piece.closed => 0.0,
         None => return None,
     };
     let after = u.max(lo + 1e-9);
-    let hi = (k0..=last).find_map(|j| on(j).into_iter().filter(|&x| x > after).min_by(f64::total_cmp));
+    let hi = (k0..=last).find_map(|j| on(j, after, false));
     let hi = match hi {
         Some(hi) => hi,
         None if !piece.closed => len,

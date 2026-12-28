@@ -80,9 +80,11 @@ fn sweep(pts: &[Point], c: Point) -> Option<(f64, f64)> {
     for p in pts.iter().skip(1) {
         let a = ang(p);
         let mut d = a - prev;
+        #[expect(clippy::while_float, reason = "the difference of two `atan2` angles is at most a turn")]
         while d > std::f64::consts::PI {
             d -= std::f64::consts::TAU;
         }
+        #[expect(clippy::while_float, reason = "the difference of two `atan2` angles is at most a turn")]
         while d < -std::f64::consts::PI {
             d += std::f64::consts::TAU;
         }
@@ -210,19 +212,20 @@ fn styled_fit(p: &[Point], st: &Style, stats: &mut Stats) -> Option<Vec<Cubic>> 
     let (mut r, step) = resample_closed(p, st.step)?;
     let sg = st.sigma / step;
     let light = (0.18 / step).max(1.0);
-    let mut s0 = smooth_closed(&r, light);
+    let s0 = smooth_closed(&r, light);
     let mut forced: Vec<usize> = Vec::new();
     if let Some(rp) = &st.restore {
         let (nr, f) = restore_corners(&r, &s0, step, rp);
         if !f.is_empty() {
             stats.restored += f.len();
-            s0 = nr.clone();
             r = nr;
             forced = f;
         }
     }
     let w = ((st.corner_win / step).round() as usize).max(2);
-    let mut corners = find_corners(&s0, w, st.corner_deg);
+    let corner_samples = if forced.is_empty() { &s0 } else { &r };
+    let mut corners = find_corners(corner_samples, w, st.corner_deg);
+    drop(s0);
     corners.extend(forced);
     corners.sort_unstable();
     corners.dedup();

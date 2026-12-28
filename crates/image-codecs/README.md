@@ -251,8 +251,13 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   PQ and HLG open as linear light in F32, as HEIF does. Image sequences (animated AVIF), depth and
   gain-map auxiliary images and layered progressive images aren't read. It is bounded like the
   other decoders: the `Limits` are checked against the declared size before any picture decodes,
-  against every picture and every output buffer, `max_alloc` caps the AV1 decoder's picture store,
-  box, item and extent counts are capped, item data can't exceed the file, and a decoder panic is
+  against every picture and every output buffer, the grid tiles that reach the canvas can't hold
+  more than four times `max_pixels` together (the others aren't decoded), tiles with the same coded
+  data are decoded once, only the first picture of an item is decoded, all the AV1 frames of an image
+  (hidden ones too) are held to eight times the pixels of its pictures (or of 16 megapixels, in a
+  smaller image; the alpha plane is counted apart), `max_alloc` caps the AV1 decoder's picture store,
+  box, item and extent counts are capped, item data can't exceed the file, the coded data of a grid's
+  distinct tiles can't exceed four times the file, and a decoder panic is
   `CodecError::Malformed`. wasm32 builds leave AVIF unreadable, since a panic there aborts. In a
   default build AVIF is neither readable nor writable, so the symmetric guarantee holds; a build
   with only one of the two features is listed in `ASYMMETRIC_EXCEPTIONS`.
@@ -337,8 +342,13 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   * Every directory is reachable: `tiff_info` lists the main IFD chain and its SubIFDs (tag 330)
     with each page's size, kind (page, reduced-resolution copy, mask), storage, InkSet and
     ExtraSamples, walked with a seen-set, a depth limit and a 10 000-directory cap;
-    `decode_tiff_page` opens any of them.
+    `decode_tiff_page` opens any of them. The ExtraSamples listed for all pages together are
+    limited to the file's length in bytes plus 4 194 304; a page whose values do not fit in what is
+    left is listed without them and `complete` is `false`.
     `decode` opens the first full-resolution page, like Photoshop (thumbnails are skipped).
+    `tiff_default_page` gives that page's index and directory offset without reading the
+    directories after it, or the first directory's when `tiff_info` lists no full-resolution page
+    with a size. `tiff_directory_resolution` reads the resolution of the directory at an offset.
   * Banded decoding: the image is allocated once at its final size and each strip or row of
     tiles is decoded straight into it, in parallel on native targets, with at most one
     strip/tile-sized scratch buffer per worker (30 MP RGB8: Deflate 345 → 32 ms, LZW 428 → 43
@@ -395,6 +405,9 @@ including chunks after IDAT. This budget is separate from pixels, not a total pr
 `Image::try_to_rgba8(&limits)` and `Image::try_to_rgba16(&limits)` do the same for the 8-bit and
 16-bit RGBA copies. `Image::into_rgba8(&limits)` consumes the image and returns the pixel buffer of
 an RGBA8 image without copying it; other images are converted with the same check.
+JPEG decoding, `decode_jpeg_inks`, `convert_samples` and TIFF encoding also return
+`CodecError::LimitExceeded`, with a message that starts with "cannot allocate", when the system has no
+memory for the picture's buffers.
 PNG `cICP` and `cLLI` values are retained as image color metadata. `encode_png_pq` writes linear-light
 Rec. 2020 RGB as 16-bit BT.2100 PQ, with measured content-light levels and the required chunks.
 

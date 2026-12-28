@@ -956,7 +956,7 @@ fn source_rows(inputs: &SwatchInputs<'_>, env: &Env) -> Vec<PresetRow<SwatchKey>
             .groups
             .iter()
             .filter(|g| g.name == open)
-            .flat_map(|g| visible_entries(g, inputs.include_none).map(|e| swatch_row(e, &words, 0, inputs.labels)))
+            .flat_map(|g| group_swatch_rows(g, &words, 0, inputs.include_none, inputs.labels))
             .collect(),
         GroupView::Folders => {
             let preset = env.words::<PresetWords>();
@@ -1034,9 +1034,25 @@ fn inline_rows(
             }
             rows.push(row);
         }
-        rows.extend(entries.map(|e| swatch_row(e, words, depth, labels)));
+        rows.extend(group_swatch_rows(group, words, depth, include_none, labels));
     }
     rows
+}
+
+/// A search for a color group also matches the swatches it contains, in inline lists and open folders.
+fn group_swatch_rows<'a>(
+    group: &'a SwatchGroup,
+    words: &'a SwatchesWords,
+    depth: usize,
+    include_none: bool,
+    labels: Option<&'a BTreeMap<SwatchKey, String>>,
+) -> impl Iterator<Item = PresetRow<SwatchKey>> + 'a {
+    let stored = group.name.as_str();
+    let label = shown_label(labels, &SwatchKey::Group(group.name.clone()), stored);
+    visible_entries(group, include_none).map(move |entry| {
+        let row = swatch_row(entry, words, depth, labels);
+        if stored.is_empty() { row } else { row.keywords(std::iter::once(stored).chain((label != stored).then_some(label))) }
+    })
 }
 
 fn swatch_row(entry: &SwatchEntry, words: &SwatchesWords, depth: usize, labels: Option<&BTreeMap<SwatchKey, String>>) -> PresetRow<SwatchKey> {

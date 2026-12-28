@@ -5,8 +5,8 @@
 //! handshake, which never sends the token, or with the one-frame
 //! `{"id": 1, "method": "auth", "params": {"token": "<64 hex>"}}`. Until then nothing else is
 //! answered. Before authentication, a request line stays capped at [`MAX_REQUEST_BYTES`]; afterwards
-//! `ServerLimits::max_request` sets the cap, with the same default. A transport serves at most [`MAX_CONNECTIONS`] at once; a connection
-//! idle for [`IO_TIMEOUT`] is closed. The tokens this module makes and reads are 64 hex characters in either case,
+//! `ServerLimits::max_request` sets the cap, with the same default. A transport serves at most [`MAX_CONNECTIONS`]
+//! authenticated clients at once; a connection idle for [`IO_TIMEOUT`] is closed. The tokens this module makes and reads are 64 hex characters in either case,
 //! kept lower-cased, and compared with hex letters folded; an app may serve any other token it accepts, which is
 //! compared exactly as given ([`token_matches`]). Every comparison runs in constant time. None of this depends on the
 //! transport: the TCP server and a test channel share it.
@@ -32,7 +32,7 @@ pub const CHALLENGE_METHOD: &str = "auth.challenge";
 /// Default `ServerLimits::max_request` and the fixed pre-authentication cap, in bytes including the newline.
 /// A longer line gets an error reply and the connection closes.
 pub const MAX_REQUEST_BYTES: usize = 1 << 20;
-/// Connections served at once; the next one gets `connection limit reached` and is closed.
+/// Authenticated clients served at once; the next connection gets `connection limit reached` and is closed.
 pub const MAX_CONNECTIONS: usize = 16;
 /// Steps a `batch` request may carry.
 pub const MAX_BATCH_STEPS: usize = 256;
@@ -424,8 +424,9 @@ pub fn given_server_token(supplied: Option<&str>, token_file: Option<&Path>) -> 
 /// validated. A missing one is created with a generated token (parent directories created,
 /// `create_new`, mode 0600 on Unix, the user and SYSTEM only on Windows, the token and a
 /// newline); losing that create race to another process reads the winner's file instead. On
-/// Windows a create that does not finish in time fails (`I/O: <path>: cannot create the control
-/// token file for its owner only: <why>`), and a file it left at the path is not read as a winner's.
+/// Windows a create that the system ends with a timeout (a network drive that gave up) fails
+/// (`I/O: <path>: cannot create the control token file for its owner only: <why>`), and a file it
+/// left at the path is not read as a winner's. The file operations have no time limit of their own.
 pub fn server_token(supplied: Option<&str>, token_file: Option<&Path>) -> Result<String, AutomationError> {
     server_token_with(supplied, token_file, create_token_file)
 }
@@ -504,8 +505,8 @@ fn given_token(supplied: Option<&str>, token_file: Option<&Path>) -> Result<Opti
     }
 }
 
-/// Counts live connections against [`MAX_CONNECTIONS`]; a [`ConnectionPermit`] releases one when
-/// released or dropped.
+/// Counts live connections against a limit; a [`ConnectionPermit`] releases one when released or
+/// dropped. The server bounds the drains of refused connections with it.
 #[derive(Debug, Default)]
 pub struct ConnectionLimiter {
     live: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -545,8 +546,7 @@ pub struct ConnectionPermit {
 impl ConnectionPermit {
     /// Frees the slot once, atomically, without `Drop` freeing it again; answers whether this was
     /// the last live connection. One atomic decrement decides it, so of two connections ending
-    /// together exactly one sees itself as the last. A connection admitted between the decrement and
-    /// `end_injection` may lose input it sends before authenticating; it sends none.
+    /// together exactly one sees itself as the last.
     pub fn release(mut self) -> bool {
         self.released = true;
         self.live.fetch_sub(1, Ordering::AcqRel) == 1

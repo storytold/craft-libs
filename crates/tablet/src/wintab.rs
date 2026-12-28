@@ -9,7 +9,8 @@
 //! Devices without orientation axes (pressure-only tablets) are opened with a packet that asks
 //! only for the fields the driver reports; their tilt is neutral rather than a made-up value. The
 //! tangential pressure (the airbrush wheel) is asked for only when the device has that axis, and
-//! read only for a cursor the driver reports as an airbrush.
+//! read only for a cursor the driver reports as an airbrush. A cursor the driver reports as a tablet
+//! mouse or a puck is no pen: it takes over from a pen that is not pressing the tablet.
 //!
 //! The context is a system context (`CXO_SYSTEM`): with Windows Ink off, a context on top of the
 //! driver's overlap order that is not one would stop the system cursor following the pen, and the
@@ -45,7 +46,7 @@ use windows::Win32::Foundation::HWND;
 #[cfg(feature = "egui")]
 use crate::pen_path::{Move, PenPath, Place};
 use crate::w3c::Degrees;
-use crate::wintab_feed::{Feed, Notices, due, is_airbrush, is_wintab, notice, wheel};
+use crate::wintab_feed::{Feed, Notices, due, is_airbrush, is_puck, is_wintab, notice, wheel};
 use crate::{Error, Sample};
 
 wintab::packet! {
@@ -153,6 +154,8 @@ trait Context {
     /// Reads the context's settings again, after the driver changed them.
     #[cfg(feature = "egui")]
     fn refresh(&self);
+    /// Lets go of a context the driver already closed: its handle is no longer valid, so it is not closed again.
+    fn abandon(self: Box<Self>);
 }
 
 impl<P: wintab::Packet> Context for wintab::Context<P>
@@ -182,6 +185,11 @@ where
     fn refresh(&self) {
         wintab::Context::refresh(self);
     }
+
+    fn abandon(self: Box<Self>) {
+        // Its destructor would close the handle; the rest it owns is kept with it.
+        let _ = std::mem::ManuallyDrop::new(*self);
+    }
 }
 
 /// The open context with the device's axes.
@@ -193,8 +201,17 @@ struct Open {
     orientation: Option<[wintab::Axis; 3]>,
     /// Present when the context's packets carry tangential pressure.
     tangent: Option<wintab::Axis>,
-    /// Whether each cursor seen is an airbrush whose packets carry the wheel, as the driver reported it.
-    airbrushes: Vec<(u32, bool)>,
+    /// What each cursor seen is, as the driver reported it.
+    cursors: Vec<(u32, Cursor)>,
+}
+
+/// What the reader needs to know of a cursor.
+#[derive(Clone, Copy, Debug)]
+struct Cursor {
+    /// A tablet mouse or puck, whose packets are no pen's.
+    puck: bool,
+    /// An airbrush whose packets carry the wheel.
+    airbrush: bool,
 }
 
 /// A packet must carry an orientation whose twist axis can actually be converted; a fallback numeric zero is not evidence.
@@ -226,19 +243,25 @@ impl Open {
 
     fn wheel(&mut self, packet: &Raw) -> Option<f32> {
         let (axis, raw) = (self.tangent?, packet.tangent?);
-        let airbrush = match self.airbrushes.iter().find(|(cursor, _)| *cursor == packet.cursor) {
-            Some(&(_, airbrush)) => airbrush,
-            None => {
-                let airbrush =
-                    self.wintab.cursor(packet.cursor).is_some_and(|c| is_airbrush(c.kind) && c.packet_data & wintab::sys::PK_TANGENT_PRESSURE != 0);
-                if self.airbrushes.len() >= MAX_CURSORS {
-                    self.airbrushes.remove(0);
-                }
-                self.airbrushes.push((packet.cursor, airbrush));
-                airbrush
-            }
-        };
-        airbrush.then(|| wheel(axis.min, axis.max, raw)).flatten()
+        self.cursor(packet.cursor).airbrush.then(|| wheel(axis.min, axis.max, raw)).flatten()
+    }
+
+    /// What `cursor` is, asked of the driver the first time it is seen since a tool left the tablet. A cursor the driver does not describe is a pen
+    /// without a wheel.
+    fn cursor(&mut self, cursor: u32) -> Cursor {
+        if let Some(&(_, known)) = self.cursors.iter().find(|(seen, _)| *seen == cursor) {
+            return known;
+        }
+        let reported = self
+            .wintab
+            .cursor(cursor)
+            .map(|c| Cursor { puck: is_puck(c.kind), airbrush: is_airbrush(c.kind) && c.packet_data & wintab::sys::PK_TANGENT_PRESSURE != 0 });
+        let known = reported.unwrap_or(Cursor { puck: false, airbrush: false });
+        if self.cursors.len() >= MAX_CURSORS {
+            self.cursors.remove(0);
+        }
+        self.cursors.push((cursor, known));
+        known
     }
 }
 
@@ -257,7 +280,7 @@ fn open(hwnd: HWND, name: &str) -> Result<Open, String> {
         (false, false) => Box::new(wintab.open::<PressurePacket>(hwnd, &options).map_err(|e| e.to_string())?),
         (false, true) => Box::new(wintab.open::<PressureWheelPacket>(hwnd, &options).map_err(|e| e.to_string())?),
     };
-    Ok(Open { wintab, context, pressure, orientation: device.orientation, tangent, airbrushes: Vec::new() })
+    Ok(Open { wintab, context, pressure, orientation: device.orientation, tangent, cursors: Vec::new() })
 }
 
 struct State {
@@ -353,13 +376,14 @@ pub fn install(hwnd: isize, options: Options) -> Result<(), Error> {
     Ok(())
 }
 
-/// Drains queued packets and reports each one, oldest first.
+/// Drains queued packets and reports each one of a pen, oldest first.
 ///
 /// Reports `Some` while a pen is in use, `None` once the pen has left the tablet. Leaving is the
 /// packet's proximity status or the driver's `WT_PROXIMITY` message, not a quiet period: a pen
 /// held still may send no packets for a while, and treating that as left painted a held airbrush
 /// build-up at mouse pressure. A long timeout remains only for drivers that have never reported a
-/// leave. A closed context also reports `None`.
+/// leave. A closed context also reports `None`. So does a tablet mouse or puck, unless the
+/// pen is pressing the tablet.
 ///
 /// With Windows Ink off, the vendor driver moves the normal cursor, and the app's pointer path
 /// supplies the position. Windows merges the cursor's moves while the app is busy, about one a
@@ -444,8 +468,7 @@ impl State {
             && let Some(open) = self.open.take()
         {
             CONTEXT.set(None);
-            // The driver closed the context: its handle is no longer valid, so it is not closed again.
-            std::mem::forget(open.context);
+            open.context.abandon();
             reports.extend(self.feed.closed().map(|sample| sample.map(crate::Reading::from)));
         }
         if notices.info_changed {
@@ -489,9 +512,18 @@ impl State {
             }
         });
         for packet in packets {
+            if open.cursor(packet.cursor).puck {
+                reports.extend(self.feed.puck().map(|sample| sample.map(crate::Reading::from)));
+                continue;
+            }
             let sample = (!packet.status.out_of_context()).then(|| open.reading(&packet));
             self.buttons = if sample.is_some() { packet.buttons.0 } else { 0 };
             reports.extend(self.feed.packet(sample.map(|reading| reading.sample), now).map(|reported| reported.and(sample)));
+        }
+        if notices.left {
+            // The next tool on the tablet can be another one under the same cursor number. The packets above were
+            // queued by the tool that left.
+            open.cursors.clear();
         }
         reports.extend(self.feed.settle(now).map(|sample| sample.map(crate::Reading::from)));
         reports
@@ -604,7 +636,7 @@ pub fn uninstall() {
     if NOTICES.take().closed
         && let Some(open) = state.as_mut().and_then(|s| s.open.take())
     {
-        std::mem::forget(open.context);
+        open.context.abandon();
     }
     drop(state);
     WAKE.with_borrow_mut(|w| *w = None);

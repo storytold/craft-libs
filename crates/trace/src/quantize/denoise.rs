@@ -170,10 +170,11 @@ pub(crate) fn denoise_nearest(labels: &mut [u16], w: usize, h: usize, min_area: 
             && let Some(mean) = mean_lab(head[id as usize], &next, source)
         {
             let to = |c: u16| distance(&mean, source.labs.get(c as usize));
-            if let Some(&(nearest, _)) = by_colour
+            if let Some((nearest, _, _)) = by_colour
                 .iter()
                 .filter(|&&(_, border)| border as f64 >= NEAREST_BORDER * longest as f64)
-                .min_by(|a, b| to(a.0).total_cmp(&to(b.0)).then(b.1.cmp(&a.1)))
+                .map(|&(label, border)| (label, border, to(label)))
+                .min_by(|a, b| a.2.total_cmp(&b.2).then(b.1.cmp(&a.1)))
             {
                 chosen = nearest;
             }

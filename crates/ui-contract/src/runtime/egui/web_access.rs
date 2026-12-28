@@ -1,6 +1,6 @@
 //! Expose the settled egui accessibility tree beside its web canvas. Stable DOM elements keep
 //! assistive-technology focus across incremental updates. The canvas remains the visual surface.
-use accesskit::{Action, ActionData, ActionRequest, Live, Node, NodeId, Role, Toggled, TreeId, TreeUpdate};
+use accesskit::{Action, ActionData, ActionRequest, AriaCurrent, HasPopup, Invalid, Live, Node, NodeId, Role, Toggled, TreeId, TreeUpdate};
 use egui::{Context, RawInput};
 use std::{
     cell::RefCell,
@@ -358,24 +358,52 @@ impl Mirror {
         format!("craft-access-{}-{}", self.id, id.0)
     }
     fn semantics(&self, e: &Element, n: &Node, input: Option<&str>) {
-        attr(e, "role", role(n.role()));
-        attr(e, "aria-label", n.label());
-        attr(e, "aria-description", n.description());
+        let mut kind = role(n.role());
+        let (mut now, mut min, mut max) = (n.numeric_value(), n.min_numeric_value(), n.max_numeric_value());
+        if n.role() == Role::Meter {
+            // Audio peaks can be below the floor of their lane. Expose the displayed range.
+            // A meter waiting for its first reading has no current value to announce.
+            match (now, min, max) {
+                (Some(value), Some(lo), Some(hi)) if value.is_finite() && lo.is_finite() && hi.is_finite() && lo <= hi => {
+                    now = Some(value.clamp(lo, hi));
+                }
+                _ => {
+                    kind = Some("group");
+                    (now, min, max) = (None, None, None);
+                }
+            }
+        }
+        attr(e, "role", kind);
+        // ARIA gives a button no value, and `aria-label` hides its text, so a button's text value leads its description.
+        // A valid `aria-describedby` reference overrides `aria-description` (an open tooltip adds one), so then the
+        // value follows the name instead. A button without a label is named by its text, which is its value, so it
+        // has nothing to add.
+        let value = n.value().filter(|_| kind == Some("button") && now.is_none() && n.label().is_some());
+        let referenced = !n.described_by().is_empty();
+        match (n.label(), value.filter(|_| referenced)) {
+            (Some(label), Some(value)) => attr(e, "aria-label", Some(&format!("{label}. {value}"))),
+            (label, _) => attr(e, "aria-label", label),
+        }
+        let value = value.filter(|_| !referenced);
+        match (value, n.description()) {
+            (Some(value), Some(description)) => attr(e, "aria-description", Some(&format!("{value}. {description}"))),
+            (value, description) => attr(e, "aria-description", value.or(description)),
+        }
         attr(e, "inert", n.is_hidden().then_some(""));
         attr(e, "aria-hidden", n.is_hidden().then_some("true"));
         attr(e, "aria-disabled", n.is_disabled().then_some("true"));
         attr(e, "aria-readonly", n.is_read_only().then_some("true"));
         attr(e, "aria-selected", n.is_selected().map(boolean));
         attr(e, "aria-expanded", n.is_expanded().map(boolean));
-        attr(
-            e,
-            "aria-checked",
-            n.toggled().map(|s| match s {
-                Toggled::False => "false",
-                Toggled::True => "true",
-                Toggled::Mixed => "mixed",
-            }),
-        );
+        states(e, n);
+        // Buttons expose a pressed state. Clear the other attribute too when a DOM element changes roles.
+        let toggled = n.toggled().map(|s| match s {
+            Toggled::False => "false",
+            Toggled::True => "true",
+            Toggled::Mixed => "mixed",
+        });
+        attr(e, "aria-pressed", toggled.filter(|_| kind == Some("button")));
+        attr(e, "aria-checked", toggled.filter(|_| kind != Some("button")));
         attr(
             e,
             "aria-live",
@@ -390,11 +418,10 @@ impl Mirror {
             attr(e, name, (!ids.is_empty()).then_some(&ids));
         }
         attr(e, "aria-placeholder", n.placeholder());
-        for (name, num) in [("aria-valuenow", n.numeric_value()), ("aria-valuemin", n.min_numeric_value()), ("aria-valuemax", n.max_numeric_value())]
-        {
+        for (name, num) in [("aria-valuenow", now), ("aria-valuemin", min), ("aria-valuemax", max)] {
             attr(e, name, num.map(|v| v.to_string()).as_deref());
         }
-        attr(e, "aria-valuetext", n.value().filter(|_| n.numeric_value().is_some()));
+        attr(e, "aria-valuetext", n.value().filter(|_| now.is_some()));
         attr(e, "tabindex", n.supports_action(Action::Focus).then_some("0"));
         for action in [
             Action::Focus,
@@ -532,6 +559,44 @@ fn attr(e: &Element, k: &str, v: Option<&str>) {
         let _ = e.remove_attribute(k);
     }
 }
+/// The kind of popup a node opens, and whether it is required, busy, invalid or the current one of its set.
+fn states(e: &Element, n: &Node) {
+    attr(
+        e,
+        "aria-haspopup",
+        n.has_popup().map(|kind| match kind {
+            HasPopup::Menu => "menu",
+            HasPopup::Listbox => "listbox",
+            HasPopup::Tree => "tree",
+            HasPopup::Grid => "grid",
+            HasPopup::Dialog => "dialog",
+        }),
+    );
+    attr(e, "aria-required", n.is_required().then_some("true"));
+    attr(e, "aria-busy", n.is_busy().then_some("true"));
+    attr(
+        e,
+        "aria-invalid",
+        n.invalid().map(|kind| match kind {
+            Invalid::True => "true",
+            Invalid::Grammar => "grammar",
+            Invalid::Spelling => "spelling",
+        }),
+    );
+    attr(
+        e,
+        "aria-current",
+        n.aria_current().map(|kind| match kind {
+            AriaCurrent::False => "false",
+            AriaCurrent::True => "true",
+            AriaCurrent::Page => "page",
+            AriaCurrent::Step => "step",
+            AriaCurrent::Location => "location",
+            AriaCurrent::Date => "date",
+            AriaCurrent::Time => "time",
+        }),
+    );
+}
 fn boolean(v: bool) -> &'static str {
     if v { "true" } else { "false" }
 }
@@ -589,6 +654,7 @@ fn role(r: Role) -> Option<&'static str> {
         Role::AlertDialog => "alertdialog",
         Role::Alert => "alert",
         Role::Status => "status",
+        Role::Meter => "meter",
         Role::ProgressIndicator => "progressbar",
         Role::Splitter => "separator",
         Role::Tooltip => "tooltip",

@@ -624,7 +624,7 @@ impl Container for PaneFrame<'_> {
         let shown = TitleRow::new(cx.label()).strength(HeaderStrength::Strong).actions(self.actions.iter().copied()).show(ui);
         self.taken = shown.action.or(self.taken);
         if let Some(rows) = self.menu.as_mut() {
-            self.menu_opener = rows.hang(ui, &shown, cx.words::<DockWords>().pane_menu.clone());
+            self.menu_opener = rows.hang(ui, &shown, cx.words::<DockWords>().pane_menu.clone(), None);
         }
     }
 

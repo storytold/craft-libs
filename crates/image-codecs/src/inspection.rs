@@ -1,5 +1,6 @@
 //! Bounded source-header and tone inspection for raster documents.
 
+use crate::codecs::tiff_ifd;
 use crate::error::CodecError;
 use crate::{ChannelLayout, DecodeOptions, Format, Limits, SampleType, decode_with};
 
@@ -108,8 +109,7 @@ pub fn inspect_raster(bytes: &[u8]) -> Result<Option<RasterInspection>, CodecErr
             }
         }
         Format::Tiff => {
-            let info = crate::tiff_info(bytes)?;
-            let Some(p) = info.default_page().and_then(|n| info.pages.get(n)) else { return Ok(None) };
+            let (_, p) = tiff_ifd::find_page(&tiff_ifd::parse(bytes)?, None)?;
             let color = match (p.photometric, p.bits_per_sample) {
                 (Some(0 | 1), 1) => RasterColorType::Bitmap,
                 (Some(0 | 1), _) => RasterColorType::Gray,

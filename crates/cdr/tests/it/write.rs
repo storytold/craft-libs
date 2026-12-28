@@ -40,6 +40,7 @@ fn one_layer(objects: Vec<Object>) -> Drawing {
     Drawing {
         version: WRITTEN_VERSION,
         page_size: None,
+        open_curves_filled: None,
         pages: vec![Page { size: None, layers: vec![layer("A", objects)] }],
         master: Vec::new(),
         guides: Vec::new(),
@@ -54,6 +55,7 @@ fn text_is_refused() {
     let text = craft_cdr::model::Text {
         frame: Some((100.0, 50.0)),
         matrix: Matrix::IDENTITY,
+        on_path: None,
         paragraphs: Vec::new(),
         opacity: 1.0,
         blend: Blend::Normal,
@@ -128,6 +130,7 @@ fn everything() -> Drawing {
     Drawing {
         version: WRITTEN_VERSION,
         page_size: Some((u(2_159_000), u(2_794_000))),
+        open_curves_filled: Some(false),
         pages: vec![
             Page { size: Some((u(2_159_000), u(2_794_000))), layers: vec![art, back] },
             Page { size: Some((u(1_000_000), u(500_000))), layers: vec![layer("Second", vec![rect(7000, 8000, None)])] },
@@ -290,6 +293,24 @@ fn a_written_drawing_reads_back_as_written() {
     let back = read(&file, Limits::default()).unwrap();
     assert!(back.warnings.is_empty(), "{:?}", back.warnings);
     assert_eq!(rounded(back), as_read(d));
+}
+
+/// The setting for the fills of open curves is a pair in the `pref` chunk (R119), which a drawing
+/// without the setting is written without. It counts toward the layers' ids.
+#[test]
+fn the_setting_for_open_curves_is_written_as_a_preference() {
+    let written = |open_curves_filled| {
+        let d = Drawing { open_curves_filled, ..one_layer(Vec::new()) };
+        riff_of(&write(&d, Limits::default()).unwrap())
+    };
+    for (filled, value) in [(true, "1"), (false, "0")] {
+        let body: Vec<u8> = format!("Display Settings/FillOpenCurve\0{value}\0").encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let pref = [&b"pref"[..], &(body.len() as u32).to_le_bytes(), &body].concat();
+        assert_eq!(count(&written(Some(filled)), &pref), 1, "{filled}");
+    }
+    assert_eq!(count(&written(None), b"pref"), 0);
+    let id = |filled| layer_entries(&written(filled))[0].4.clone();
+    assert_ne!(id(Some(true)), id(Some(false)));
 }
 
 #[test]

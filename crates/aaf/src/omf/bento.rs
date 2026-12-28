@@ -78,6 +78,11 @@ enum Seg {
 /// references cannot amplify a small OMF into an enormous allocation.
 const MAX_VALUE_BYTES: usize = 16 << 20;
 
+/// Bytes of reference lists one container may read beyond the length of its file. Lists that do not
+/// share bytes always fit in the length; without a cap, many objects naming one large shared range
+/// would each keep their own list.
+const EXTRA_REFERENCE_BYTES: usize = 16 << 20;
+
 /// Most bytes of global names (property and type names) kept for one container. Real files name a
 /// few hundred short strings; without a cap, many objects naming one large shared range would each
 /// retain their own copy.
@@ -235,6 +240,8 @@ pub struct Container<'a> {
     pub(crate) objects: BTreeMap<u32, Vec<Prop>>,
     names: HashMap<u32, String>,
     by_name: HashMap<String, u32>,
+    /// The reference list of each object that has one: reference key to object id.
+    references: HashMap<u32, HashMap<u32, u32>>,
 }
 
 fn be32(b: &[u8], at: usize) -> Option<u32> {
@@ -252,7 +259,12 @@ impl<'a> Container<'a> {
         self.objects.keys().copied()
     }
 
-    /// Opens `data` as a Bento container, or says why it is not one.
+    /// Opens `data` as a Bento container, or says why it cannot be read: it is not a container, its
+    /// table of contents is damaged, or its global names or reference lists are past their limits.
+    /// It also fails if a reference list cannot be allocated.
+    /// The names may add up to 4 MiB, and the lists to the length of `data` plus 16 MiB.
+    /// A list outside the file is skipped and does not count. Only lists that repeat file bytes,
+    /// within one list or across lists, can exceed the list limit.
     pub fn open(data: &'a [u8]) -> Result<Container<'a>, String> {
         if !sniff(data) {
             return Err("no Bento label at the end of the file".into());
@@ -262,7 +274,7 @@ impl<'a> Container<'a> {
         let toc_at = be32(l, 16).unwrap_or(0) as usize;
         let toc_len = be32(l, 20).unwrap_or(0) as usize;
         let toc = data.get(toc_at..toc_at.checked_add(toc_len).ok_or("bad TOC size")?).ok_or("the TOC lies outside the file")?;
-        let mut c = Container { data, objects: BTreeMap::new(), names: HashMap::new(), by_name: HashMap::new() };
+        let mut c = Container { data, objects: BTreeMap::new(), names: HashMap::new(), by_name: HashMap::new(), references: HashMap::new() };
         let (mut obj, mut prop) = (0u32, 0u32);
         let mut i = 0;
         while i < toc.len() {
@@ -330,7 +342,49 @@ impl<'a> Container<'a> {
                 c.names.insert(id, s);
             }
         }
+        c.references = c.read_references()?;
         Ok(c)
+    }
+
+    /// The reference list of every object, each read once. A list that lies outside the file is left
+    /// out, so its keys resolve to themselves.
+    fn read_references(&self) -> Result<HashMap<u32, HashMap<u32, u32>>, String> {
+        let mut left = self.data.len().saturating_add(EXTRA_REFERENCE_BYTES);
+        let mut lists = HashMap::new();
+        for (&obj, props) in &self.objects {
+            let Some(p) = props.iter().find(|p| p.prop == OBJ_REFERENCES) else { continue };
+            let Ok(segs) = p.segs.iter().map(|s| self.segment(s)).collect::<Result<Vec<&[u8]>, String>>() else { continue };
+            let bytes = segs.iter().fold(0usize, |total, s| total.saturating_add(s.len()));
+            left = left.checked_sub(bytes).ok_or("Bento reference lists exceed the reference budget")?;
+            let mut list = HashMap::new();
+            // a pair may continue in the next segment
+            let (mut pair, mut filled) = ([0u8; 8], 0);
+            for &b in segs.into_iter().flatten() {
+                pair[filled] = b;
+                filled += 1;
+                if filled == pair.len() {
+                    let [k0, k1, k2, k3, i0, i1, i2, i3] = pair;
+                    list.try_reserve(1).map_err(|_| "cannot allocate a Bento reference list")?;
+                    // the first pair of a repeated key counts
+                    list.entry(u32::from_be_bytes([k0, k1, k2, k3])).or_insert(u32::from_be_bytes([i0, i1, i2, i3]));
+                    filled = 0;
+                }
+            }
+            lists.insert(obj, list);
+        }
+        Ok(lists)
+    }
+
+    /// The bytes of one value segment, in place.
+    fn segment<'s>(&'s self, s: &'s Seg) -> Result<&'s [u8], String> {
+        match s {
+            Seg::Imm(b) => Ok(b),
+            Seg::At(off, len) => {
+                let start = usize::try_from(*off).map_err(|_| "value offset too large")?;
+                let end = start.checked_add(*len as usize).ok_or("bad value length")?;
+                Ok(self.data.get(start..end).ok_or("a value lies outside the file")?)
+            }
+        }
     }
 
     fn push_seg(&mut self, obj: u32, seg: Seg) -> Result<(), String> {
@@ -357,15 +411,7 @@ impl<'a> Container<'a> {
         let mut out = Vec::new();
         out.try_reserve_exact(total).map_err(|_| "cannot allocate Bento value")?;
         for s in &p.segs {
-            match s {
-                Seg::Imm(b) => out.extend_from_slice(b),
-                Seg::At(off, len) => {
-                    let start = usize::try_from(*off).map_err(|_| "value offset too large")?;
-                    let b =
-                        self.data.get(start..start.checked_add(*len as usize).ok_or("bad value length")?).ok_or("a value lies outside the file")?;
-                    out.extend_from_slice(b);
-                }
-            }
+            out.extend_from_slice(self.segment(s)?);
         }
         Ok(out)
     }
@@ -388,18 +434,12 @@ impl<'a> Container<'a> {
         self.value(p).ok()
     }
 
-    /// Resolve an object reference key of `obj` through its reference list.
+    /// Resolve an object reference key of `obj` through the reference list stored in its own
+    /// property 22. A key that is not in the list, or an object without a readable list, gives the
+    /// key itself. Lists that a value names by a ReferenceListID entry are not read.
+    /// The first complete pair for a repeated key counts. Bytes after the last complete pair are ignored.
     pub fn resolve(&self, obj: u32, key: u32) -> u32 {
-        if let Some(p) = self.objects.get(&obj).and_then(|v| v.iter().find(|p| p.prop == OBJ_REFERENCES))
-            && let Ok(v) = self.value(p)
-        {
-            for pair in v.as_chunks::<8>().0 {
-                if be32(pair, 0) == Some(key) {
-                    return be32(pair, 4).unwrap_or(key);
-                }
-            }
-        }
-        key
+        self.references.get(&obj).and_then(|list| list.get(&key)).copied().unwrap_or(key)
     }
 }
 
@@ -422,7 +462,75 @@ mod tests {
     #[test]
     fn repeated_segments_cannot_expand_a_value_past_its_budget() {
         let p = Prop { prop: 1, ty: 1, segs: vec![Seg::At(0, MAX_VALUE_BYTES as u32), Seg::Imm(vec![0])] };
-        let c = Container { data: &[], objects: BTreeMap::new(), names: HashMap::new(), by_name: HashMap::new() };
+        let c = Container { data: &[], objects: BTreeMap::new(), names: HashMap::new(), by_name: HashMap::new(), references: HashMap::new() };
         assert!(c.value(&p).unwrap_err().contains("budget"));
+    }
+
+    fn pairs(list: &[(u32, u32)]) -> Vec<u8> {
+        list.iter().flat_map(|&(key, id)| [key.to_be_bytes(), id.to_be_bytes()].concat()).collect()
+    }
+
+    /// The first list names the same 1 MiB range twice. The next 15 lists name it once each.
+    /// One more list has length `last`, and one is outside the file.
+    fn shared_list(last: u32) -> (Vec<u8>, Vec<u32>) {
+        let mut w = Writer::new();
+        w.data = pairs(&(0..1 << 17).map(|k| (k, k + 7)).collect::<Vec<_>>());
+        let first = w.new_object();
+        w.entries.push((first, OBJ_REFERENCES, TYPE_7BIT_ASCII, vec![Seg::At(0, 1 << 20); 2]));
+        let mut ids = vec![first];
+        for len in [1 << 20; 15].into_iter().chain([last]) {
+            let id = w.new_object();
+            w.entries.push((id, OBJ_REFERENCES, TYPE_7BIT_ASCII, vec![Seg::At(0, len)]));
+            ids.push(id);
+        }
+        let id = w.new_object();
+        w.entries.push((id, OBJ_REFERENCES, TYPE_7BIT_ASCII, vec![Seg::At(1 << 30, 1 << 30)]));
+        (w.finish(), ids)
+    }
+
+    #[test]
+    fn reference_lists_past_their_budget_refuse_the_file() {
+        // The TOC length stays the same when the list length changes.
+        let (file, _) = shared_list(0);
+        let last = (file.len() + EXTRA_REFERENCE_BYTES - (17 << 20)) as u32;
+        let (file, ids) = shared_list(last);
+        let c = Container::open(&file).unwrap();
+        assert!(ids.iter().all(|&id| c.resolve(id, 40) == 47));
+        let (file, _) = shared_list(last + 1);
+        assert!(Container::open(&file).err().is_some_and(|e| e.contains("reference budget")));
+        let read = crate::omf::read(&file, &mut crate::Report::default());
+        assert!(matches!(read, Err(crate::Error::Parse { format: "OMF", message }) if message.contains("reference budget")));
+    }
+
+    #[test]
+    fn a_reference_list_larger_than_one_value_resolves() {
+        let mut w = Writer::new();
+        let n = (MAX_VALUE_BYTES / 8) as u32 + 1;
+        w.data = pairs(&(0..n).map(|k| (k, n - k)).collect::<Vec<_>>());
+        let id = w.new_object();
+        w.entries.push((id, OBJ_REFERENCES, TYPE_7BIT_ASCII, vec![Seg::At(0, n * 8)]));
+        let file = w.finish();
+        let c = Container::open(&file).unwrap();
+        assert_eq!([c.resolve(id, 0), c.resolve(id, n - 1)], [n, 1]);
+    }
+
+    #[test]
+    fn references_resolve_across_segments_and_to_the_first_of_a_repeated_key() {
+        let mut w = Writer::new();
+        let [id, outside, overflowing, without] = [(); 4].map(|()| w.new_object());
+        // three pairs split inside a key and inside an id, then half a pair
+        let mut bytes = pairs(&[(9, 500), (3, 600), (9, 700)]);
+        bytes.extend_from_slice(&5u32.to_be_bytes());
+        w.data = bytes.clone();
+        let segs = vec![Seg::At(0, 10), Seg::Imm(bytes[10..14].to_vec()), Seg::At(14, 14)];
+        w.entries.push((id, OBJ_REFERENCES, TYPE_7BIT_ASCII, segs));
+        w.entries.push((outside, OBJ_REFERENCES, TYPE_7BIT_ASCII, vec![Seg::At(0, 8), Seg::At(1 << 30, 8)]));
+        w.entries.push((overflowing, OBJ_REFERENCES, TYPE_7BIT_ASCII, vec![Seg::At(u64::MAX, 8)]));
+        w.set(without, "Test:Value", "test:Bytes", &[1]);
+        let file = w.finish();
+        let c = Container::open(&file).unwrap();
+        assert_eq!([9, 3, 5].map(|key| c.resolve(id, key)), [500, 600, 5]);
+        // lists outside the file, an object without a list and an unknown object give the key itself
+        assert_eq!([outside, overflowing, without, 9999].map(|obj| c.resolve(obj, 9)), [9; 4]);
     }
 }
