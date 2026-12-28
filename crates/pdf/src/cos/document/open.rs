@@ -1,6 +1,6 @@
-use super::reader::find;
+use super::reader::{find, is_past_limit};
 use super::state::{Credentials, Slot};
-use super::xref::XrefIndex;
+use super::xref::{XrefEntry, XrefIndex};
 use super::{Arc, BTreeMap, CosError, Dict, Document, HashSet, ObjRef, Object, OpenLimits};
 
 /// More objects than `/Encrypt` and `/ID` refer to in any file, so that one which refers to the page
@@ -22,6 +22,7 @@ impl Document {
             located: Arc::default(),
             repair_log: Arc::new(Vec::new()),
             unlinked_update: false,
+            rebuilt_at_limit: false,
             unsettled_generations: false,
             cache: Arc::default(),
             objstms: Arc::default(),
@@ -123,6 +124,7 @@ impl Document {
             located: Arc::default(),
             repair_log: Arc::new(Vec::new()),
             unlinked_update: false,
+            rebuilt_at_limit: false,
             unsettled_generations: false,
             cache: Arc::default(),
             objstms: Arc::default(),
@@ -171,6 +173,7 @@ impl Document {
                 catalog && !cut_off
             }
             Err(e) => {
+                doc.rebuilt_at_limit = is_past_limit(&e);
                 log.push(format!("cross-reference data unreadable ({e}); rebuilding from object headers"));
                 false
             }
@@ -254,15 +257,67 @@ impl Document {
         }
     }
 
+    /// The encryption dictionary that a trailer's `/Encrypt`, given as `enc`, is or refers to. `None`
+    /// when it doesn't exist: [`Self::authenticate`] then reads the file as unencrypted.
+    fn encryption_dictionary(&self, enc: &Object) -> Option<Dict> {
+        #[cfg(test)]
+        super::tests::ENCRYPTION_COPIES.with(|copies| copies.set(copies.get() + 1));
+        match enc {
+            Object::Ref(r) => self.get(*r).as_dict().cloned(),
+            Object::Dict(d) => Some(d.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether [`Self::encryption_dictionary`] finds a dictionary, without a copy of it: a rebuild asks
+    /// this for every trailer in the file.
+    pub(super) fn names_encryption_dictionary(&self, enc: &Object) -> bool {
+        match enc {
+            Object::Ref(r) => self.get(*r).as_dict().is_some(),
+            Object::Dict(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether the `/Root` of `trailer` is in an object stream that is encrypted. Its data reads as nothing
+    /// without the right key.
+    fn root_was_decoded_with_the_key(&self, trailer: &Dict) -> bool {
+        let Some(XrefEntry::InStream { stream, .. }) = trailer.reference(b"Root").and_then(|r| self.xref_entry(r.num)) else { return false };
+        let (Some(handler), Ok(object)) = (self.security.as_deref(), self.try_get(stream)) else { return false };
+        matches!(&*object, Object::Stream(s) if crate::cos::security::stream_is_encrypted(self, handler, Some(stream), s))
+    }
+
+    /// Give `trailer`, which a rebuild chose with the key known, the `/Encrypt` and `/ID` of the trailer in
+    /// use so far, which the key is from. Without them a save would write encrypted objects and not say
+    /// so. A trailer that names another encryption dictionary (`named`: its `/Encrypt` is one) keeps its
+    /// own, unless its catalog was decoded with this key: another one would make it unreadable.
+    pub(super) fn keep_the_encryption_of_the_key(&self, trailer: &mut Dict, named: bool) {
+        let Some(key) = self.trailer.get(b"Encrypt") else { return };
+        let same = trailer.get(b"Encrypt") == Some(key);
+        let own_stays = if same { self.first_id_of(trailer) == self.first_id() } else { named && !self.root_was_decoded_with_the_key(trailer) };
+        if own_stays {
+            return;
+        }
+        for k in [&b"Encrypt"[..], b"ID"] {
+            match self.trailer.get(k) {
+                Some(value) => trailer.set(k.to_vec(), value.clone()),
+                None => {
+                    trailer.remove(k);
+                }
+            }
+        }
+    }
+
     fn authenticate(&mut self, enc: &Object, credentials: &Credentials<'_>) -> Result<(), CosError> {
         // Authentication can change how the same input is decoded.
         self.source_identity = Arc::new(());
-        let (num, dict) = match enc {
-            Object::Ref(r) => (Some(r.num), self.get(*r).as_dict().cloned()),
-            Object::Dict(d) => (None, Some(d.clone())),
-            _ => (None, None),
-        };
-        let Some(dict) = dict else {
+        // A rebuild can choose a trailer with another dictionary than that of the key in use, which would
+        // decrypt its strings. They are not encrypted.
+        if self.security.take().is_some() {
+            self.cache = Arc::default();
+        }
+        let num = enc.as_ref().map(|r| r.num);
+        let Some(dict) = self.encryption_dictionary(enc) else {
             // A dangling /Encrypt: viewers treat the file as unencrypted, and so do we.
             let mut log = self.repair_log.as_ref().clone();
             log.push("the trailer names an /Encrypt dictionary that does not exist; reading the file as unencrypted".into());
@@ -444,7 +499,12 @@ impl Document {
 
     /// The first file identifier, part of the encryption key (empty when there is none).
     fn first_id(&self) -> Vec<u8> {
-        let id = self.trailer.get(b"ID").map(|id| self.resolve(id));
+        self.first_id_of(&self.trailer)
+    }
+
+    /// [`Self::first_id`] of `trailer`.
+    fn first_id_of(&self, trailer: &Dict) -> Vec<u8> {
+        let id = trailer.get(b"ID").map(|id| self.resolve(id));
         let first = id.as_deref().and_then(Object::as_array).and_then(|a| a.first()).map(|s| self.resolve(s));
         first.as_deref().and_then(Object::as_string).map(|s| s.bytes.clone()).unwrap_or_default()
     }
