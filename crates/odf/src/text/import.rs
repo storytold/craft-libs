@@ -1364,6 +1364,9 @@ fn read_pages(xml: &[u8], paper: (f32, f32)) -> Pages {
     let mut layouts: HashMap<String, Layout> = HashMap::new();
     let mut fill_images: HashMap<String, String> = HashMap::new();
     let mut cur: Option<String> = None;
+    // Inside a layout's `style:page-layout-properties` (not its header/footer styles): only there
+    // is `style:background-image` the page background.
+    let mut in_layout_properties = false;
     // Inside a layout's footer style (else its header style).
     let mut in_footer = false;
     // Master pages: name, layout, whether a header and a footer show.
@@ -1389,6 +1392,7 @@ fn read_pages(xml: &[u8], paper: (f32, f32)) -> Pages {
             }
             "page-layout" if q.starts_with("style:") => {
                 cur = get(&a, "style:name").map(String::from);
+                in_layout_properties = false;
                 // A layout stating nothing is still one: the defaults' page.
                 if let Some(n) = &cur
                     && layouts.len() < MAX_SECTIONS
@@ -1399,7 +1403,7 @@ fn read_pages(xml: &[u8], paper: (f32, f32)) -> Pages {
             // A page background picture (§17.3, in `style:page-layout-properties`): §20.249
             // `style:repeat` (repeat is the default) as WordCraft's tile, stretch, or centre.
             // Preserved as a fallback when modern `draw:fill="bitmap"` is missing or non-image.
-            "background-image" if q.starts_with("style:") => {
+            "background-image" if q.starts_with("style:") && in_layout_properties => {
                 if let Some(l) = cur.as_ref().and_then(|n| layouts.get_mut(n)) {
                     l.legacy_image = legacy_background_fill(&a);
                     l.legacy_opacity = draw_opacity(&a);
@@ -1419,6 +1423,7 @@ fn read_pages(xml: &[u8], paper: (f32, f32)) -> Pages {
                 }
             }
             "page-layout-properties" => {
+                in_layout_properties = true;
                 if let Some(l) = cur.as_ref().and_then(|n| layouts.get_mut(n)) {
                     if let Some((img, name)) = page_layout_fill(&a, &fill_images) {
                         l.image = Some(img);
@@ -1470,7 +1475,11 @@ fn read_pages(xml: &[u8], paper: (f32, f32)) -> Pages {
             _ => {}
         },
         Ev::End(q) => match local(&q) {
-            "page-layout" => cur = None,
+            "page-layout" => {
+                cur = None;
+                in_layout_properties = false;
+            }
+            "page-layout-properties" => in_layout_properties = false,
             "master-page" => in_master = false,
             _ => {}
         },

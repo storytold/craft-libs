@@ -181,7 +181,7 @@ fn gradient_background(w: &mut W, g: &Gradient, extra: &PageFillExtra) {
             fa.push(("colors", list.join(";")));
             // A file's own `method` (kept in the fill's extras) wins over the crate's, when
             // `write_fill` really writes it.
-            if !writes_extra(extra, "method") {
+            if !writes_extra(extra, &fa, "method") {
                 fa.push(("method", "none".to_string()));
             }
         }
@@ -232,16 +232,26 @@ enum Tile {
     Kept(String),
 }
 
-/// Whether `write_fill` writes the extra attribute `name`: it takes the first
-/// [`MAX_FILL_EXTRA_ATTRS`] of the fill's extras and skips a name it cannot write, an oversized
-/// value or a relationship attribute, so a `method` past that or too long is not the one written.
-fn writes_extra(extra: &PageFillExtra, name: &str) -> bool {
-    extra
-        .attrs
-        .iter()
-        .filter(|(n, v)| PageFillExtra::writable_name(n) && v.len() <= MAX_FILL_EXTRA_VALUE && !crate::xml::is_rel_attr("v:fill", n))
-        .take(MAX_FILL_EXTRA_ATTRS)
-        .any(|(n, _)| n == name)
+/// Whether `write_fill` writes the extra attribute `name`: both walk the fill's extras in the same
+/// order, skipping a name the modelled `attrs` already set, a duplicate, a name it cannot write,
+/// an oversized value or a relationship attribute, and the limit counts only what is written.
+fn writes_extra(extra: &PageFillExtra, attrs: &[(&str, String)], name: &str) -> bool {
+    let mut seen: Vec<&str> = attrs.iter().map(|(k, _)| *k).collect();
+    let mut written = 0usize;
+    for (n, v) in &extra.attrs {
+        if written >= MAX_FILL_EXTRA_ATTRS {
+            break;
+        }
+        if seen.contains(&n.as_str()) || !PageFillExtra::writable_name(n) || v.len() > MAX_FILL_EXTRA_VALUE || crate::xml::is_rel_attr("v:fill", n) {
+            continue;
+        }
+        seen.push(n.as_str());
+        written += 1;
+        if n == name {
+            return true;
+        }
+    }
+    false
 }
 
 /// Write `v:fill` with its modelled `attrs` and what the file said beyond them: its other

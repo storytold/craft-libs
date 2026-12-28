@@ -666,6 +666,15 @@ fn a_method_extra_the_writer_does_not_write_keeps_the_generated_method() {
     let f = fill(&d);
     assert!(f.contains(r#"method="none""#), "an oversized `method` does not suppress the default: {f}");
 
+    // 32 duplicate extras do not use up the attribute limit: the distinct `method` after them is
+    // still written, and the writer's own default is not emitted in its place.
+    d.settings.page_fill_extra.attrs = (0..craft_wordmodel::MAX_FILL_EXTRA_ATTRS)
+        .map(|_| ("o:k".to_string(), "v".to_string()))
+        .chain(std::iter::once(("method".to_string(), "linear sigma".to_string())))
+        .collect();
+    let f = fill(&d);
+    assert!(f.contains(r#"method="linear sigma""#) && !f.contains(r#"method="none""#), "duplicate extras do not consume the limit: {f}");
+
     d.settings.page_fill_extra.attrs = vec![("method".to_string(), "linear sigma".to_string())];
     let f = fill(&d);
     assert!(f.contains(r#"method="linear sigma""#) && !f.contains(r#"method="none""#), "a written `method` still wins: {f}");

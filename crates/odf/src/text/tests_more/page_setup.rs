@@ -1090,6 +1090,37 @@ fn a_page_background_picture_opacity_is_read_and_written() {
     }
 }
 
+/// A header/footer background image is not the page background: only `style:background-image`
+/// under `style:page-layout-properties` is captured as the page picture and its opacity.
+#[test]
+fn a_header_background_image_does_not_replace_the_page_background() {
+    let png = |rgb: [u8; 3]| {
+        let img = image::RgbImage::from_pixel(4, 4, image::Rgb(rgb));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let (page_png, header_png) = (png([200, 30, 30]), png([30, 200, 30]));
+    let ns = crate::text::tests::NS_T;
+    let nsd = r#"xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink""#;
+    let content = format!(
+        r#"<office:document-content {ns}><office:body><office:text><text:p>x</text:p></office:text></office:body></office:document-content>"#
+    );
+    let styles = format!(
+        r#"<office:document-styles {ns} {nsd}><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"><style:background-image xlink:href="Pictures/page.png" xlink:type="simple" xlink:actuate="onLoad" style:repeat="stretch"/></style:page-layout-properties><style:header-style><style:header-footer-properties fo:min-height="1cm"><style:background-image xlink:href="Pictures/header.png" xlink:type="simple" xlink:actuate="onLoad" style:repeat="stretch" draw:opacity="50%"/></style:header-footer-properties></style:header-style></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>"#
+    );
+    let source = crate::text::tests::zip_of(&[
+        ("content.xml", content.as_bytes()),
+        ("styles.xml", styles.as_bytes()),
+        ("Pictures/page.png", &page_png),
+        ("Pictures/header.png", &header_png),
+    ]);
+    let d = import(&source).unwrap();
+    let pic = d.settings.page_picture.as_ref().expect("page picture");
+    assert_eq!(d.media.get(&pic.media).map(|b| b.as_slice()), Some(page_png.as_slice()), "the header image must not replace the page background");
+    assert_eq!(pic.transparency, 0.0, "the header opacity must not apply to the page background");
+}
+
 /// Changing a page gradient or pattern invalidates the file's kept page layout: the export writes
 /// the generated layout with the new fallback colour instead of restoring the original.
 #[test]
