@@ -744,13 +744,24 @@ fn place_unit(
 /// starts a layout room of its own and takes none; elsewhere the flow moves past `rect`, and in a wrapping `Row` the view
 /// counts on its line (`layout::take_view_in_flow`), where a memoized view whose content holds it counts it `own` tall.
 /// Once placed, it forwards the width its direct children asked for to the body or the view that holds it. A view whose
-/// direct children all fill a content column fills its cell, as such a child shown there directly does.
+/// direct children all fill a content column fills its cell, as such a child shown there directly does: in a real run what
+/// its content needs past the settled column runs past the cell and does not widen the column.
 fn place_view(ui: &mut Ui, env: &Env, rect: Rect, (own, content): (f32, lazy::ContentFacts)) -> Rect {
+    let mut cell = rect.size();
     if let Some(width) = content.fills_cell {
         crate::layout::fills_next_cell(ui.ctx(), env, width);
+        let real = !ui.is_sizing_pass() && !crate::runtime::measure::active(ui.ctx());
+        if real && crate::layout::in_grid_content_column(ui.ctx(), env) {
+            let column = crate::layout::flow_fill_room(ui, env).x;
+            if column > 0.0 {
+                cell.x = cell.x.min(column);
+            }
+        }
     }
-    if take_cell(ui, env, rect.size()).is_none() {
+    if take_cell(ui, env, cell).is_none() {
         crate::layout::take_view_in_flow(ui, env, rect, own, content.centered);
+    } else if cell.x < rect.width() && !crate::layout::report_overhang(ui.ctx(), env, rect) {
+        ui.expand_to_include_x(if ui.layout().prefer_right_to_left() { rect.min.x } else { rect.max.x });
     }
     crate::layout::report_asked_width(ui.ctx(), env, content.asked_width);
     rect

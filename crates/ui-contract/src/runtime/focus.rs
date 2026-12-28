@@ -1927,7 +1927,9 @@ pub(crate) fn take_reveal_of(
 ) -> Option<(Option<PartRef>, bool)> {
     let (requested, resized) = with(ctx, |state| {
         let requested = state.revealed.take_if(|key| key.0 == id);
-        let resized = state.revealed_again.take_if(|(key, _)| key.0 == id).filter(|_| target.is_none_or(|id| !state.scrolled_bodies.contains(&id)));
+        let resized = state.revealed_again.take_if(|(key, _)| key.0 == id);
+        let scrolled = |id: &Id| state.scrolled_bodies.contains(id);
+        let resized = resized.filter(|(_, owner)| !scrolled(owner) && !target.is_some_and(|id| scrolled(&id)));
         (requested, resized)
     });
     requested.map(|key| (key.1, false)).or_else(|| {
@@ -1940,6 +1942,16 @@ pub(crate) fn take_reveal_of(
 /// Marks a scroll move already read by a body or a collection, before its children settle.
 pub(crate) fn note_body_scroll(ctx: &Context, owner: Id) {
     with(ctx, |state| state.scrolled_bodies.insert(owner));
+}
+
+/// Marks the scroll body `inner` when `around`, the scroll owner that holds it, is marked: a resize reveal in `inner`
+/// goes on to `around` and would undo its scroll move.
+pub(crate) fn note_scroll_around(ctx: &Context, inner: Id, around: Id) {
+    with(ctx, |state| {
+        if state.scrolled_bodies.contains(&around) {
+            state.scrolled_bodies.insert(inner);
+        }
+    });
 }
 
 /// Asks for a reveal of the focused stop, as a move of focus to it does, when the last pass showed its whole component

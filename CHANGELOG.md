@@ -19,7 +19,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Field::trailing` under a label above the control is centered on the control. Before, it was centered on the label and
   the control together.
 - `SwatchTable::per_row` wraps the cells in a room too narrow for that many, unless they `span` it. In Save for Web the
-  last colors of the Color Table were cut off in a narrow window.
+  last colors of the Color Table were cut off in a narrow window. The keys reach only the cells that
+  `SwatchTable::max_rows` shows.
 - `List::lead_to` moves the keyboard lead to a row without scrolling. A `SectionList` in a scrolling body uses it, so the
   arrow keys start from the section the app shows.
 - The print dialog with sections and the preferences window show their list as a select above the page where the list

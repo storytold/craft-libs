@@ -1432,9 +1432,13 @@ impl BodyHooks<'_> {
         self.window_placed(props, core);
     }
 
-    /// A resized view reveals a focused control the last pass showed whole. A scroll move keeps its priority.
+    /// A resized view reveals a focused control the last pass showed whole. A scroll move keeps its priority, also that
+    /// of a scroll owner around.
     fn note_seen_view(&mut self, core: &CxCore<'_>, seen: Rect, scrolled: bool) {
         self.seen = Some([seen.min.x, seen.min.y, seen.max.x, seen.max.y]);
+        if let Some(around) = core.env.scroll_owner() {
+            crate::runtime::focus::note_scroll_around(&core.ctx, core.id, around);
+        }
         if !scrolled
             && let Some(last) = self.last.seen.map(super::regions::rect_of)
             && (seen.size() - last.size()).abs().max_elem() > 0.5

@@ -54,13 +54,14 @@ fn a_shorter_scrolling_body_reveals_the_focused_lists_lead() {
 }
 
 /// A body that scrolls, `room` tall at first, around a list of twenty rows capped at four, with its lead at row `lead`.
-/// Each row has a button; `button` takes the id of the one in row 0.
-fn capped_list_in_a_body(owner: Id, list: Id, button: Rc<std::cell::Cell<Id>>, lead: usize, room: f32) -> Fixture {
-    use craft_ui::buttons::Button;
-    use craft_ui::contract::{Bind, Scroll, Show as _, ShowContainer as _, Sizing};
+/// Each row has a segmented control, whose segments are named by the row ("Small 0", "Large 0").
+fn capped_list_in_a_body(owner: Id, list: Id, lead: usize, room: f32) -> Fixture {
+    use craft_ui::choice::Segmented;
+    use craft_ui::contract::{Bind, Entry, Scroll, Show as _, ShowContainer as _, Sizing};
     use craft_ui::layout_components::Stack;
     use craft_ui::testing::layout::Block;
 
+    let sizes: Vec<Vec<Entry<u8>>> = (0..20).map(|key| vec![Entry::new(1, format!("Small {key}")), Entry::new(2, format!("Large {key}"))]).collect();
     let mut fixture = Fixture::new(move |ui| {
         Stack::new().id(owner).fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
             Block::new(Vec2::new(100.0, 240.0)).show(ui);
@@ -70,12 +71,8 @@ fn capped_list_in_a_body(owner: Id, list: Id, button: Rc<std::cell::Cell<Id>>, l
                 ui,
                 &source,
                 &mut |key, _| {
-                    let (first, button) = (*key == 0, Rc::clone(&button));
-                    ListRow::new(format!("Layer {key}")).trailing_field(Button::new("Action"), move |out| {
-                        if first {
-                            button.set(out.response.id);
-                        }
-                    })
+                    let size = Segmented::new(format!("Size {key}"), Bind::given(1_u8), &sizes[*key]);
+                    ListRow::new(format!("Layer {key}")).trailing_field(size, |_| {})
                 },
             );
             Block::new(Vec2::new(100.0, 450.0)).show(ui);
@@ -94,24 +91,24 @@ fn a_shorter_scrolling_body_reveals_the_lead_of_a_capped_list() {
     use craft_ui::testing::pointer;
 
     let tall = 450.0;
-    for (lead, away) in [(2, false), (12, false), (2, true)] {
+    for (lead, scrolled, away) in [(2, 0.0, false), (12, 10.0, false), (2, 6.0, true)] {
         let (owner, list) = (Id::unique("scrolling body"), Id::unique("capped list"));
-        let mut fixture = capped_list_in_a_body(owner, list, Rc::new(std::cell::Cell::new(Id::NULL)), lead, tall);
+        let mut fixture = capped_list_in_a_body(owner, list, lead, tall);
         request(fixture.ctx(), FocusTarget::Id(list));
         fixture.settle();
         assert_eq!(fixture.focused_stop(), Some((list, None)));
         let around = fixture.node_of(list).expect("the list").rect;
         assert!(around.top() >= 0.0 && around.bottom() <= tall, "the list starts wholly in view: {around:?}");
         let name = format!("Layer {lead}");
-        let row = fixture.by_label(&name).expect("the lead row shows").rect;
-        assert!(around.expand(0.5).contains_rect(row), "the list shows its whole lead row: {row:?} in {around:?}");
-        if away {
-            fixture.frame(vec![pointer::moved(around.center()), pointer::wheel(-6.0 * row.height())]).settle();
-            assert!(fixture.by_label("Layer 6").is_some(), "the wheel scrolls the list");
+        let first = fixture.by_label("Layer 0").expect("the first row shows").rect;
+        if scrolled > 0.0 {
+            fixture.frame(vec![pointer::moved(around.center()), pointer::wheel(-scrolled * first.height())]).settle();
         }
+        let row = fixture.by_label(&name).expect("the lead row is reported").rect;
+        assert_eq!(around.expand(0.5).contains_rect(row), !away, "the list shows its lead row {lead}: {row:?} in {around:?}");
         assert_eq!(scroll_position(fixture.ctx(), owner).y, 0.0);
 
-        let short = row.top() - 40.0;
+        let short = if away { around.top() + 8.0 } else { row.top() - 40.0 };
         fixture.room(Vec2::new(400.0, short)).settle();
         let offset = scroll_position(fixture.ctx(), owner).y;
         let expected = if away { 0.0 } else { f64::from(row.bottom() - short) };
@@ -124,7 +121,8 @@ fn a_shorter_scrolling_body_reveals_the_lead_of_a_capped_list() {
 /// control in a row was in view before. Regression: the resize scrolled the control back in.
 #[trial]
 fn a_shorter_scrolling_body_leaves_the_scrolling_of_a_capped_list() {
-    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::access::focused_key;
+    use craft_ui::testing::focus::AccessActionKind;
     use craft_ui::testing::{input, pointer};
     use egui::{Key, Modifiers};
 
@@ -134,12 +132,12 @@ fn a_shorter_scrolling_body_leaves_the_scrolling_of_a_capped_list() {
         Page,
     }
     for by in [By::Wheel, By::Page] {
-        let (owner, list, shown) = (Id::unique("scrolling body"), Id::unique("capped list"), Rc::new(std::cell::Cell::new(Id::NULL)));
-        let mut fixture = capped_list_in_a_body(owner, list, Rc::clone(&shown), 0, 450.0);
-        let button = shown.get();
-        request(fixture.ctx(), FocusTarget::Id(button));
-        fixture.settle();
-        assert_eq!(fixture.focused(), Some(button));
+        let (owner, list) = (Id::unique("scrolling body"), Id::unique("capped list"));
+        let mut fixture = capped_list_in_a_body(owner, list, 0, 450.0);
+        let segment = fixture.by_label("Small 0").expect("the first row's segment");
+        fixture.access(AccessActionKind::Focus, &segment).settle();
+        let focused = fixture.focused_stop();
+        assert_eq!(focused_key(fixture.tree()), segment.node, "the first row's segment takes the focus");
         let around = fixture.node_of(list).expect("the list").rect;
         let row = fixture.by_label("Layer 0").expect("the first row shows").rect;
         fixture.frame(vec![pointer::moved(around.center())]).settle();
@@ -151,9 +149,12 @@ fn a_shorter_scrolling_body_leaves_the_scrolling_of_a_capped_list() {
             By::Page => fixture.frame(vec![input::key_press(Key::PageDown, Modifiers::NONE)]).room(short).frame(vec![]),
         };
         fixture.settle();
-        assert!(fixture.by_label("Layer 0").is_none(), "{by:?}: the first row stays scrolled out");
-        assert!(fixture.by_label("Layer 5").is_some(), "{by:?}: the list keeps its offset");
-        assert_eq!(fixture.focused(), Some(button), "{by:?}: the control keeps the focus");
+        // The list may report the row with the focus while it is scrolled out.
+        let first = fixture.by_label("Layer 0").map(|row| row.rect);
+        assert!(first.is_none_or(|row| row.bottom() <= around.top() + 0.5), "{by:?}: the first row stays scrolled out: {first:?}");
+        let later = fixture.by_label("Layer 6").expect("a later row shows").rect;
+        assert!(around.expand(0.5).contains_rect(later), "{by:?}: the list keeps its offset: {later:?} in {around:?}");
+        assert_eq!(fixture.focused_stop(), focused, "{by:?}: the control keeps the focus");
     }
 }
 

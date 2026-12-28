@@ -2755,17 +2755,22 @@ pub(crate) fn next_grid_row(ctx: &egui::Context, env: &Env) -> Option<egui::Rang
 }
 
 /// The width, content sizing, and row of the `Grid` cell the memoized view `id` takes at the extent its last run
-/// took (`lazy::last_extent`), at no extent before a run measured it; a view that is a direct child of the content of a
-/// view in a cell takes that view's (`Scoped::view_cell`). `None` outside a grid.
+/// took (`lazy::last_extent`), at no extent before a run measured it or where its content fills the column; a view that
+/// is a direct child of the content of a view in a cell takes that view's (`Scoped::view_cell`). `None` outside a grid.
 pub(crate) fn view_cell(ui: &Ui, env: &Env, id: Id) -> Option<ViewCell> {
     if env.grid.is_none() && env.view_cell.is_none() {
         return None;
     }
     let ctx = ui.ctx();
-    let size = crate::runtime::lazy::last_extent(ctx, id).unwrap_or(Vec2::ZERO);
+    let mut size = crate::runtime::lazy::last_extent(ctx, id).unwrap_or(Vec2::ZERO);
+    let facts = crate::runtime::lazy::content_facts(ctx, id, ui.is_sizing_pass());
+    if facts.fills_cell.is_some() {
+        // Content that fills its column takes the column's width and does not widen it (`flow_fill_room`).
+        size.x = 0.0;
+    }
     next_grid_cell(ctx, env, size)
         .map(|cell| {
-            let fill = crate::runtime::lazy::content_facts(ctx, id, ui.is_sizing_pass()).single_grid_fill;
+            let fill = facts.single_grid_fill;
             let row = fill.then(|| next_grid_row(ctx, env)).flatten();
             ViewCell { view: id, width: cell.width(), content: in_grid_content_column(ctx, env), fill, row }
         })

@@ -575,6 +575,51 @@ fn resizing_the_outer_view_leaves_the_inner_scroll_in_place() {
     }
 }
 
+/// The outer view keeps the offset the wheel gives it when the inner view with the focused control gets shorter in the
+/// same pass, as when the inner view keeps its height.
+#[trial]
+fn resizing_the_inner_view_leaves_the_outer_scroll_in_place() {
+    let top = Pos2::new(10.0, 10.0);
+    let offset_with = |inner_height: f32| {
+        let mut frames = Frames::new();
+        let outer = Id::unique("scrolled outer body");
+        let inner = Id::unique("resized inner body");
+        let control = Id::unique("focused inner control");
+        let height = Cell::new(180.0);
+        let seen = RefCell::new(Seen::default());
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(top, vec2(300.0, 400.0)), |ui| {
+                let props = || ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical());
+                Slab::new(props()).id(outer).show(ui, |ui, _| {
+                    let view = Rect::from_min_size(ui.available_rect_before_wrap().min, vec2(200.0, height.get()));
+                    Slab::new(props()).id(inner).show_at_taking_room(ui, view, |ui, _| {
+                        Block::new(vec2(100.0, 120.0)).show(ui);
+                        Probe::new(&seen).id(control).show(ui);
+                        Block::new(vec2(100.0, 800.0)).show(ui);
+                    });
+                    Block::new(vec2(100.0, 1200.0)).show(ui);
+                });
+            });
+        };
+        frames.idle(3, &mut show);
+        request(&frames.ctx, FocusTarget::Id(control));
+        frames.idle(3, &mut show);
+        assert!(is_focused(&frames.ctx, control));
+        assert_eq!(scroll_position(&frames.ctx, outer), ScrollPos::default());
+        // Beside the inner view, so the outer one takes the wheel.
+        frames.frame(vec![pointer::moved(top + vec2(250.0, 50.0))], &mut show);
+        height.set(inner_height);
+        frames.frame(vec![pointer::wheel(-300.0)], &mut show);
+        frames.idle(30, &mut show);
+        assert!(is_focused(&frames.ctx, control));
+        scroll_position(&frames.ctx, outer).y
+    };
+    let kept = offset_with(180.0);
+    assert!(kept > 180.0, "the wheel scrolls the inner view out of the outer one: {kept}");
+    let resized = offset_with(100.0);
+    assert!((resized - kept).abs() <= 0.5, "the outer view keeps its offset: {resized} against {kept}");
+}
+
 #[trial]
 fn a_shorter_transformed_view_keeps_the_focused_control_in_view() {
     let mut frames = Frames::new();
