@@ -457,6 +457,21 @@ mod tests {
         assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Item(0, 36.0), Num(0, 36.0)]), [Some(0), Some(0)]);
         assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Num(1, 72.0), Num(0, 36.0)]), [Some(0)]);
         assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Other(0, 36.0)]), [Some(0)]);
+        // Between a header and its list, a paragraph further out than the list's text is no header of it,
+        // and what is before that one isn't either.
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Item(0, 0.0), Num(0, 36.0)]), [None, None]);
+        // One after it is a header again, also after one further out than a deeper list.
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Item(0, 0.0), Item(0, 36.0), Num(0, 36.0)]), [None, None, Some(0)]);
+        let deeper = [Num(0, 72.0), Num(1, 108.0), Table, Item(0, 36.0), Item(1, 0.0), Item(0, 36.0), Num(1, 72.0), Num(0, 36.0)];
+        assert_eq!(members(&deeper), [None, None, Some(0)]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Num(1, 72.0), Item(0, 0.0), Num(0, 36.0)])[0], None);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Item(1, 0.0), Num(0, 36.0)])[0], None);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Item(1, 0.0), Num(1, 72.0), Num(0, 36.0)])[0], None);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Item(0, 0.0), Num(0, 0.0)]), [Some(0), Some(0)]);
+        // A deeper list's header is compared with that list, which can be further out than the outer one.
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Item(1, 18.0), Num(1, 18.0), Num(0, 36.0)]), [Some(0), Some(1)]);
+        // That list can have no numbered item of its own, only one deeper still.
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Item(1, 18.0), Num(2, 18.0), Num(0, 36.0)]), [Some(0), Some(1)]);
         // A deeper item's own further paragraph stays in it, and one moved out of it ends the search.
         assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Num(1, 72.0), Item(1, 72.0), Num(0, 36.0)]), [Some(0), Some(1)]);
         assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Num(1, 72.0), Item(1, 0.0), Num(0, 36.0)]), [None, None]);
