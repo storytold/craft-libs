@@ -371,6 +371,26 @@ fn an_open_path_has_an_interior_point() {
     }
 }
 
+/// Pieces so small and so far apart that the lines across the whole path all pass between them: the
+/// point is in the largest that is filled.
+#[test]
+fn small_pieces_far_apart_have_an_interior_point() {
+    let piece = |y: f64, size: f64| rect(0.0, y, size, y + size, 0).path.subpaths;
+    let two = PathData::new([piece(0.0, 1.0), piece(100.0, 2.0)].concat());
+    let p = interior_point(&two).expect("a point in a piece");
+    assert!(0.0 < p.x && p.x < 2.0 && 100.0 < p.y && p.y < 102.0, "{p:?}");
+    // A larger square is there many times, as often in one direction as in the other, so nothing is
+    // filled in it.
+    let mut back = piece(0.0, 3.0);
+    for sp in &mut back {
+        sp.reverse();
+    }
+    let pair = [piece(0.0, 3.0), back].concat();
+    let hollow = PathData::new([vec![pair; 40].concat(), piece(100.0, 2.0)].concat());
+    let p = interior_point(&hollow).expect("a point in the filled piece");
+    assert!(0.0 < p.x && p.x < 2.0 && 100.0 < p.y && p.y < 102.0, "{p:?}");
+}
+
 /// A path that encloses nothing has no interior point.
 #[test]
 fn a_path_without_an_inside_has_no_interior_point() {
@@ -912,7 +932,7 @@ fn a_looping_curve_closes_a_gap_from_its_second_pass() {
 fn gap_end_matching_costs_one_unit_per_place_on_a_shared_path() {
     // Places here are lengths along their path, and the way between two is their difference.
     let joined = |from: &[(usize, f64)], to: &[(usize, f64)], reach: f64, left: &mut usize| {
-        joined(from, to, reach, f64::total_cmp, |_, a: f64, b: f64, _: &mut usize| Ok((a - b).abs()), left)
+        joined(from, &mut to.to_vec(), reach, f64::total_cmp, |_, a: &f64, b: &f64, _: &mut usize| Ok((a - b).abs()), left)
     };
     // 20,000 places at each end, each on a path of its own: no work and no match.
     let from: Vec<(usize, f64)> = (0..20_000).map(|j| (j, 0.0)).collect();
@@ -932,6 +952,46 @@ fn gap_end_matching_costs_one_unit_per_place_on_a_shared_path() {
         let mut left = 20_000;
         assert_eq!(joined(&from, &[to], 3.0, &mut left), Ok(found), "{to:?}");
     }
+}
+
+/// An open path traced 50 times round a tall loop passes both ends of a gap on each round, with a
+/// way of 21 pt between them where 8 pt would close it. Each pass of one end is compared with the
+/// passes of the other before and after it, and the lengths round each pass are measured once.
+#[test]
+fn gap_end_matching_measures_each_place_once() {
+    let mut points = [(0.0, -10.0), (0.0, 10.0), (1.0, 10.0), (1.0, -10.0)].repeat(50);
+    points.push((0.0, -10.0));
+    let gap = [Point::ZERO, Point::new(1.0, 0.0)];
+    let (spans, places, measured) = spanned_marks(&[open(&points, 0)], gap, 1.0).expect("within the work budget");
+    assert!(!spans, "every way round the loop is too long");
+    assert_eq!(places, 100, "the path passes each end 50 times");
+    assert_eq!(measured, places);
+}
+
+/// The crossings of a zigzag with a line are handed over one at a time as they are found, so the
+/// search keeps no list of them: when the caller stops at the first, only the walk along the 1,000
+/// segments and one comparison have been charged.
+#[test]
+fn gap_search_hands_over_each_crossing_as_it_is_found() {
+    let zigzag: Vec<(f64, f64)> = (0..=1_000).map(|i| (f64::from(i), if i % 2 == 0 { -1.0 } else { 1.0 })).collect();
+    let s = [open(&zigzag, 0), line((-1.0, 0.0), (1_001.0, 0.0), 1)];
+    let (all, whole) = first_crossings(&s, 1e-6, usize::MAX);
+    assert_eq!(all.len(), 1_000, "each segment crosses the line once");
+    let (first, stopped) = first_crossings(&s, 1e-6, 1);
+    assert_eq!(first, all[..1]);
+    assert_eq!(whole - stopped, 999, "the other comparisons have not been made");
+}
+
+/// A line crosses the diagonal of another line 7e-10 pt beyond its end. That crossing counts, at
+/// the end, when points that far apart are one, and does not count when they are not.
+#[test]
+fn gap_search_keeps_a_crossing_just_past_an_end_within_the_tolerance() {
+    let far = 2.0 * (1.0 + 5e-10);
+    let s = [line((0.0, far), (far, 0.0), 0), line((0.0, 0.0), (1.0, 1.0), 1)];
+    let (kept, _) = first_crossings(&s, 1e-6, usize::MAX);
+    assert!(matches!(kept.as_slice(), [((0, t), (0, u))] if (t - 0.5).abs() < 1e-9 && *u == 1.0), "{kept:?}");
+    let (kept, _) = first_crossings(&s, 1e-10, usize::MAX);
+    assert!(kept.is_empty(), "{kept:?}");
 }
 
 /// An open path that starts 1e16 pt away, where a float steps by 2, and then runs from one end of
@@ -1025,8 +1085,10 @@ fn gap_search_work_grows_by_the_same_amount_for_each_curve_through_a_gap_end() {
     assert!(loose >= 2 * 200 * 200, "each of the 400 ends reads every curve: {loose}");
     let shapes = with(3_000);
     let (found, [closed_3000, _]) = gap_search_work(&shapes, 0.05);
-    // Each curve adds its own work at `a`, and the far end of the gap a unit for listing it.
-    assert_eq!(closed_3000 - closed_200, 2_800 * (units + 1), "the same work for each curve");
+    // Each curve adds its own work at `a`, and the far end of the gap, which no curve comes near,
+    // a fraction of a unit for reading the cells that list it.
+    let added = closed_3000 - closed_200;
+    assert!((2_800 * units..2_800 * units + 2_800 / 8).contains(&added), "the same work for each curve: {added}, {units} each");
     assert!(closed_200 + 19_800 * (units + 1) < 1 << 20, "20,000 curves fit the closed-contour budget");
     assert_eq!(found, Err(TooManyPieces), "the loose-end search reports its limit");
     assert_eq!(try_find_gaps(&shapes, 0.05), Err(TooManyPieces));
@@ -1107,6 +1169,22 @@ fn gap_search_grid_charges_each_segment_of_the_finest_cells_once() {
     let (_, [listings, levels, _, read]) = gap_grid(&lines, 1.0, 1 << 20, Point::ZERO);
     assert_eq!(levels, 1, "{listings} listings in {levels} levels");
     assert_eq!(read, 200);
+}
+
+/// An open path that runs 1,000 times along a 250 pt line takes cells 4 pt wide when the grid may
+/// hold 70,000 listings, so the cells near a row of short lines above it list all of its segments
+/// though none is within range. A lookup there costs a small part of a unit for each one it reads,
+/// and so does the whole search, which finds the 99 gaps along the row.
+#[test]
+fn gap_search_grid_charges_little_for_segments_of_wider_cells_out_of_range() {
+    let retraced: Vec<(f64, f64)> = (0..=1_000).map(|i| (if i % 2 == 0 { 0.0 } else { 250.0 }, 0.0)).collect();
+    let mut shapes = vec![open(&retraced, 0)];
+    shapes.extend((0..100u32).map(|i| line((1.0 + 2.0 * f64::from(i), 9.5), (2.5 + 2.0 * f64::from(i), 9.5), 1)));
+    let (found, [listings, levels, loose, read]) = gap_grid(&shapes, 1.0, 70_000, Point::new(100.0, 3.0));
+    assert!(listings <= 70_000 && levels > 1, "{listings} listings in {levels} levels");
+    assert_eq!(found.map(|g| g.len()), Ok(99), "{loose} units of loose-end work");
+    assert!((1_000 / 64..1_000 / 8).contains(&read), "{read} units to read 1,000 segments 3 pt away");
+    assert!(loose < 200 * 1_000 / 4, "{loose} units for 200 ends and 1,000 segments");
 }
 
 /// 100 open diagonals from just under (1, 1) to (2, 2) measure one cell wide and high after
@@ -1489,6 +1567,25 @@ fn a_map_past_its_edge_cap_is_not_built() {
     assert!(crate::pathfinder::regions_capped(&bars, DEFAULT_PRECISION, 1000).is_none());
 }
 
+/// Filled areas cut into more pieces than the limit are given up before the points of the pieces
+/// are gathered, and those cut into as many as the limit are not given up.
+#[test]
+fn filled_areas_past_their_edge_cap_are_not_welded() {
+    use crate::pathfinder::{regions_capped, regions_with, undivided_regions};
+    let bars = bar_grid(20);
+    let welded = |run: &dyn Fn() -> Option<Vec<crate::Region>>| {
+        crate::weld::WELDED_PIECES.with(|n| n.set(0));
+        let regions = run();
+        (regions, crate::weld::WELDED_PIECES.with(std::cell::Cell::get))
+    };
+    let (all, pieces) = welded(&|| Some(regions_with(&bars, DEFAULT_PRECISION)));
+    assert!(pieces > 1000, "{pieces} pieces");
+    assert_eq!(welded(&|| regions_capped(&bars, DEFAULT_PRECISION, pieces)), (all.clone(), pieces));
+    assert_eq!(welded(&|| undivided_regions(&bars, DEFAULT_PRECISION, pieces)), (all, pieces));
+    assert_eq!(welded(&|| regions_capped(&bars, DEFAULT_PRECISION, pieces - 1)), (None, 0));
+    assert_eq!(welded(&|| undivided_regions(&bars, DEFAULT_PRECISION, pieces - 1)), (None, 0));
+}
+
 #[test]
 fn divide_and_live_paint_report_the_edge_cap() {
     // A filled square under 300 lines each way crosses the production edge cap.
@@ -1686,6 +1783,89 @@ fn rect_index_counts_each_entry_it_reads() {
     assert_eq!(index.at(Point::new(500.0, 0.0), 300.0).count(), 10);
     let work = work_done() - started;
     assert!(work >= 50, "{work} reads");
+}
+
+/// Finding the input anchor each result anchor lands on reads a few anchors a lookup, however many
+/// share one x or one place, and also where rounding has moved them off it.
+#[test]
+fn input_anchors_on_one_upright_line_or_at_one_point_are_not_all_read() {
+    let n = 20_000usize;
+    for (name, step, jitter) in [("one x", 0.01, 0.0), ("almost one x", 0.01, 1e-12), ("one point", 0.0, 0.0), ("almost one point", 0.0, 1e-12)] {
+        let place = |k: usize| Point::new(100.0 + jitter * ((k * 7919) % n) as f64, step * k as f64);
+        let anchors = InputAnchors::new((0..n).map(place), 1e-6);
+        let started = work_done();
+        for k in 0..n {
+            let found = anchors.near(place(k) + kurbo::Vec2::new(3e-7, -3e-7)).expect("an anchor within the tolerance");
+            assert_eq!(found.y, place(k).y, "{name}: anchor {k}");
+        }
+        let work = work_done() - started;
+        assert!(work <= 8 * n as u64, "{name}: {work} reads for {n} lookups");
+    }
+    // Anchors in a cell the lookup reads, but all too far to its right or to its left.
+    let anchors = InputAnchors::new((0..n).map(|k| Point::new(100.0 + 1e-7 + 1e-12 * k as f64, 0.0)), 1e-6);
+    for x in [100.0 - 0.95e-6, 100.0 + 1.6e-6] {
+        let started = work_done();
+        assert_eq!(anchors.near(Point::new(x, 0.0)), None);
+        let work = work_done() - started;
+        assert!((1..=8).contains(&work), "at {x}: {work} reads");
+    }
+    // An anchor in reach, with many above, below and to the right of it that are not.
+    let around = (0..n).flat_map(|k| [0.3, 2.6].map(|y| Point::new(0.25, y + 1e-6 * k as f64)));
+    let anchors = InputAnchors::new(around.chain([Point::new(0.0, 1.5)]), 1.0);
+    let started = work_done();
+    assert_eq!(anchors.near(Point::new(0.0, 1.5)), Some(Point::new(0.0, 1.5)));
+    let work = work_done() - started;
+    assert!((1..=8).contains(&work), "{work} reads past the anchor");
+    // The same with many at one x above and below, all to the left of the anchor in reach.
+    let around = (0..n).flat_map(|k| [-1.2, 1.1].map(|y| Point::new(0.0, y + 5e-6 * k as f64)));
+    let anchors = InputAnchors::new(around.chain([Point::new(0.5, 0.0)]), 1.0);
+    let started = work_done();
+    assert_eq!(anchors.near(Point::new(0.0, 0.0)), Some(Point::new(0.5, 0.0)));
+    let work = work_done() - started;
+    assert!((1..=8).contains(&work), "{work} reads up to the anchor");
+}
+
+/// A long list is not searched when its first item stays, as for a run of anchors that all have
+/// their own x.
+#[test]
+fn past_leading_looks_at_one_item_when_it_skips_none() {
+    let items: Vec<usize> = (0..20_000).collect();
+    for (skipped, most) in [(0, 1), (1, 32), (12_345, 32), (items.len(), 32)] {
+        let looks = std::cell::Cell::new(0);
+        let left = past_leading(&items, |&k| {
+            looks.set(looks.get() + 1);
+            k < skipped
+        });
+        assert_eq!(left, &items[skipped..]);
+        assert!((1..=most).contains(&looks.get()), "{} looks to skip {skipped}", looks.get());
+    }
+    assert!(past_leading(&items[..0], |_| true).is_empty());
+}
+
+/// The anchor found is the first by x and then by y of those within the tolerance, as a search
+/// through all of them finds it, also for anchors on the tolerance's edge and at negative places.
+#[test]
+fn the_nearby_input_anchor_is_the_first_of_all_within_the_tolerance() {
+    let mut seed = 11u64;
+    let mut place = || {
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 40) % 81) as f64 * 0.25 - 10.0
+        };
+        Point::new(next(), next())
+    };
+    let mut inputs: Vec<Point> = (0..150).map(|_| place()).collect();
+    inputs.extend([Point::new(f64::NAN, 0.0), Point::new(f64::INFINITY, 0.0)]);
+    let anchors = InputAnchors::new(inputs.iter().copied(), 1.0);
+    inputs.sort_by(|p, q| p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y)));
+    let mut missed = 0;
+    for _ in 0..4000 {
+        let p = place();
+        let first = inputs.iter().copied().find(|q| (q.x - p.x).abs() <= 1.0 && (q.y - p.y).abs() <= 1.0);
+        assert_eq!(anchors.near(p), first, "at {p:?}");
+        missed += usize::from(first.is_none());
+    }
+    assert!((1..4000).contains(&missed), "lookups with and without an anchor nearby: {missed} without");
 }
 
 /// The grid's memory stays linear in the item count: pieces of one segment falling in the same
@@ -2681,6 +2861,291 @@ fn contours_that_cross_cleanly_cost_the_gap_search_little() {
         assert!(gaps.is_ok(), "scale {scale}, gap {gap}");
         // Each of the 91 pairs of circles measured whole, 16 pairs of quarters at 512, costs 750,000.
         assert!(closed <= 600_000, "scale {scale}, gap {gap}: {closed}");
+    }
+}
+
+/// An open path of one curve from `p[0]` to `p[3]`.
+fn curve(p: [(f64, f64); 4], key: u64) -> Shape {
+    let [a, b, c, d] = p.map(Point::from);
+    let mut bp = BezPath::new();
+    bp.move_to(a);
+    bp.curve_to(b, c, d);
+    Shape::new(PathData::from_bezpath(&bp), FillRule::NonZero, key)
+}
+
+/// The areas of the pieces of a 20 x 80 rectangle that the open paths `cutters` cut, both turned by
+/// `turn`: as Pathfinder Divide, Shape Builder and Live Paint find them, the smaller piece first,
+/// in units of the rectangle before it is turned.
+fn cut_areas(cutters: &[Shape], turn: Affine) -> [Vec<f64>; 3] {
+    let turned = |s: &Shape| Shape::new(s.path.transformed(turn), s.rule, s.key);
+    let mut s = vec![turned(&rect(40.0, 10.0, 60.0, 90.0, 0))];
+    s.extend(cutters.iter().map(turned));
+    let divided = crate::pathfinder(crate::PathfinderOp::Divide, &s);
+    let sizes: [Vec<f64>; 3] = [
+        divided.iter().map(|p| p.path.to_bezpath().area()).collect(),
+        shape_builder(&s, false).regions.iter().map(area).collect(),
+        live_paint(&s).0.iter().map(area).collect(),
+    ];
+    sizes.map(|v| {
+        let mut v: Vec<f64> = v.iter().map(|a| a.abs() / turn.determinant().abs()).collect();
+        v.sort_by(f64::total_cmp);
+        v
+    })
+}
+
+fn turn_edge(points: &[Point], ends: [usize; 2], source: usize) -> graph::Edge {
+    graph::Edge { segs: vec![Seg::line(points[ends[0]], points[ends[1]])], ends, sources: vec![source], pinned: [kurbo::Vec2::ZERO; 2] }
+}
+
+#[test]
+fn joining_turns_keeps_input_anchors() {
+    let points = [Point::ZERO, Point::new(1.0, 0.0), Point::new(2.0, 1.0)];
+    let mut edges = vec![turn_edge(&points, [0, 1], 0), turn_edge(&points, [1, 2], 0)];
+    let mut input = BezPath::new();
+    input.move_to(points[0]);
+    input.line_to(points[1]);
+    input.line_to(points[2]);
+    map::join_turns(&mut edges, &points, &[(input, 0)], 0.1, 0.1);
+    assert_eq!(edges.iter().map(|e| e.ends).collect::<Vec<_>>(), [[0, 1], [1, 2]]);
+}
+
+#[test]
+fn joining_turns_keeps_a_junction() {
+    let points = [Point::ZERO, Point::new(1.0, 0.0), Point::new(2.0, 1.0), Point::new(2.0, -1.0)];
+    let ends = [[0, 1], [1, 2], [1, 3]];
+    let mut edges = Vec::from(ends.map(|pair| turn_edge(&points, pair, 0)));
+    map::join_turns(&mut edges, &points, &[], 0.1, 0.1);
+    assert_eq!(edges.iter().map(|e| e.ends).collect::<Vec<_>>(), ends);
+}
+
+#[test]
+fn joining_turns_keeps_different_sources_apart() {
+    let points = [Point::ZERO, Point::new(1.0, 0.0), Point::new(2.0, 1.0)];
+    let mut edges = vec![turn_edge(&points, [0, 1], 0), turn_edge(&points, [1, 2], 1)];
+    map::join_turns(&mut edges, &points, &[], 0.1, 0.1);
+    assert_eq!(edges.iter().map(|e| (e.ends, e.sources.as_slice())).collect::<Vec<_>>(), [([0, 1], &[0][..]), ([1, 2], &[1][..])]);
+}
+
+#[test]
+fn joining_turns_clears_both_cuts_of_a_level_piece() {
+    let points = [Point::ZERO, Point::new(1.0, 0.2), Point::new(2.0, 0.2), Point::new(3.0, 0.4)];
+    // Only B-C is nearly level. D-A follows the chain within the copy tolerance.
+    let mut edges = vec![turn_edge(&points, [0, 1], 0), turn_edge(&points, [1, 2], 0), turn_edge(&points, [2, 3], 0), turn_edge(&points, [3, 0], 1)];
+    map::join_turns(&mut edges, &points, &[], 0.1, 0.1);
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].ends, [3, 0]);
+    assert_eq!(edges[0].sources, [0, 1]);
+}
+
+#[test]
+fn joining_turns_clears_a_cut_that_loses_its_third_edge() {
+    // B-D-C is a copy of B-C. B is looked at first, while three edges meet there. C is an anchor.
+    let points = [Point::ZERO, Point::new(1.0, 0.0), Point::new(3.0, 0.0), Point::new(2.0, 0.0)];
+    let mut edges = Vec::from([[3, 2], [1, 3], [1, 2], [0, 1]].map(|pair| turn_edge(&points, pair, 0)));
+    let mut anchor = BezPath::new();
+    anchor.move_to(points[2]);
+    map::join_turns(&mut edges, &points, &[(anchor, 0)], 0.1, 0.1);
+    assert_eq!(edges.len(), 1);
+    let mut ends = edges[0].ends;
+    ends.sort_unstable();
+    assert_eq!(ends, [0, 2]);
+}
+
+#[test]
+fn joining_turns_keeps_pins_at_the_far_ends() {
+    let points = [Point::ZERO, Point::new(1.0, 0.0), Point::new(2.0, 1.0)];
+    let pins = points.map(|p| p.to_vec2());
+    for a in [[0, 1], [1, 0]] {
+        for b in [[1, 2], [2, 1]] {
+            let mut edges = vec![turn_edge(&points, a, 0), turn_edge(&points, b, 0)];
+            for e in &mut edges {
+                e.pinned = e.ends.map(|v| pins[v]);
+            }
+            map::join_turns(&mut edges, &points, &[], 0.1, 0.1);
+            assert_eq!(edges.len(), 1);
+            let e = &edges[0];
+            assert_eq!(e.ends, [0, 2]);
+            assert_eq!(e.pinned, [pins[0], pins[2]]);
+            assert_eq!(e.segs.iter().map(|s| (s.c.p0, s.c.p3)).collect::<Vec<_>>(), [(points[0], points[1]), (points[1], points[2])]);
+        }
+    }
+}
+
+#[test]
+fn joining_turns_keeps_both_edges_of_a_loop() {
+    let points = [Point::ZERO, Point::new(1.0, 0.0)];
+    let ends = [[0, 1], [1, 0]];
+    let mut edges = Vec::from(ends.map(|pair| turn_edge(&points, pair, 0)));
+    edges[1].segs[0] = Seg { c: CubicBez::new(points[1], Point::new(1.0, 1.0), Point::new(0.0, 1.0), points[0]), line: false };
+    map::join_turns(&mut edges, &points, &[], 0.1, 0.1);
+    assert_eq!(edges.iter().map(|e| e.ends).collect::<Vec<_>>(), ends);
+}
+
+#[test]
+fn follows_checks_an_extreme_between_samples() {
+    // The cubic reaches x = 400/9 at t = 1/3.
+    let cubic = [Seg { c: CubicBez::new(Point::ZERO, Point::new(100.0, 0.0), Point::ZERO, Point::ZERO), line: false }];
+    let line_to = |x| [Seg::line(Point::ZERO, Point::new(x, 0.0))];
+    assert!(!map::follows(&cubic, &line_to(44.0), 0.1));
+    assert!(map::follows(&cubic, &line_to(45.0), 0.1));
+}
+
+#[test]
+fn an_open_curve_that_turns_around_inside_a_shape_cuts_it() {
+    let curves = [
+        [(10.0, 90.0), (90.0, 10.0), (50.0, 40.0), (30.0, 45.0)],
+        [(12.0, 88.0), (92.0, 10.0), (50.0, 41.0), (30.0, 46.0)],
+        [(10.0, 90.0), (90.0, 10.0), (50.0, 40.0), (30.0, 50.0)],
+        [(0.0, 80.0), (80.0, 0.0), (40.0, 30.0), (20.0, 40.0)],
+        [(10.0, 90.0), (90.0, 10.0), (50.0, 40.0), (20.0, 35.5)],
+        [(10.0, 90.0), (90.0, 10.0), (50.0, 40.0), (30.0, 46.0)],
+    ];
+    let inputs = [rect(40.0, 10.0, 60.0, 90.0, 0), curve(curves[0], 1)];
+    let divided = crate::pathfinder_with(crate::PathfinderOp::Divide, &inputs, 1e-5);
+    assert_eq!(divided.len(), 2);
+    let total_area: f64 = divided.iter().map(|p| p.path.to_bezpath().area().abs()).sum();
+    assert!((total_area - 1600.0).abs() < 0.1, "{total_area}");
+
+    let turns = [
+        Affine::IDENTITY,
+        Affine::FLIP_X,
+        Affine::FLIP_Y,
+        Affine::rotate(0.5),
+        Affine::rotate(std::f64::consts::FRAC_PI_2),
+        Affine::scale(0.05),
+        Affine::scale(40.0),
+    ];
+    for c in curves {
+        let there = curve(c, 1);
+        let back = curve([c[3], c[2], c[1], c[0]], 1);
+        // The same course drawn with short straight segments.
+        let steps = there.path.to_bezpath().segments().next().unwrap();
+        let points: Vec<(f64, f64)> = (0..=400).map(|k| steps.eval(f64::from(k) / 400.0)).map(|p| (p.x, p.y)).collect();
+        let [flat, ..] = cut_areas(&[open(&points, 1)], Affine::IDENTITY);
+        assert_eq!(flat.len(), 2, "{c:?}: {flat:?}");
+        for turn in turns {
+            for cutters in [vec![there.clone()], vec![back.clone()], vec![there.clone(), back.clone()]] {
+                for areas in cut_areas(&cutters, turn) {
+                    assert_eq!(areas.len(), 2, "{c:?} {turn:?}: {areas:?}");
+                    assert!((areas[0] + areas[1] - 1600.0).abs() < 0.1, "{c:?} {turn:?}: {areas:?}");
+                    // Results at a twentieth of the size are refit more coarsely for their size.
+                    assert!((areas[0] - flat[0]).abs() < 4.0, "{c:?} {turn:?}: {areas:?} vs {flat:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_open_path_that_turns_and_meets_nothing_keeps_its_loop() {
+    // An ellipse drawn as an open path that ends where it starts, there twice.
+    let mut path = shapes::ellipse(Rect::new(42.0, 20.0, 58.0, 50.0));
+    let first = path.subpaths[0].anchors[0];
+    path.subpaths[0].closed = false;
+    path.subpaths[0].anchors.push(first);
+    let loops = [Shape::new(path.clone(), FillRule::NonZero, 1), Shape::new(path, FillRule::NonZero, 2)];
+    for areas in cut_areas(&loops, Affine::IDENTITY) {
+        assert_eq!(areas.len(), 2, "{areas:?}");
+        assert!((areas[0] - std::f64::consts::PI * 8.0 * 15.0).abs() < 0.5, "{areas:?}");
+    }
+}
+
+#[test]
+fn a_nearly_level_curve_that_runs_out_and_back_keeps_its_length() {
+    // It ends 1e-4 from its start and rises 2e-6 in the sweep's frame: as short as a stub from end to
+    // end, but 30 out at its middle.
+    let out = [(0.0, 0.0), (40.0, 0.0), (40.0, 2e-6), (1e-4, 2e-6)].map(|(x, y)| (x, y - x / 32.0));
+    // Another path's line that starts where the curve does and runs along it is not its copy.
+    let along = line((0.0, 0.0), (100.0, -100.0 / 32.0), 1);
+    for other in [line((100.0, -10.0), (100.0, 10.0), 1), along] {
+        let (_, edges) = live_paint(&[other, curve(out, 0)]);
+        let length: f64 = edges.iter().filter(|e| e.key == 0).map(|e| e.path.length()).sum();
+        assert!(length > 50.0, "{length}: {edges:?}");
+    }
+}
+
+#[test]
+fn a_large_ellipse_over_a_rectangle_keeps_its_whole_outline() {
+    for (x1, y1, scale) in [(66.7, 30.0, 400.0), (56.9, 36.3, 1000.0)] {
+        let scaled = |x0, y0, x1, y1| Rect::new(x0 * scale, y0 * scale, x1 * scale, y1 * scale);
+        let s = [
+            Shape::new(shapes::rectangle(scaled(20.0, 15.0, 120.0, 130.0)), FillRule::NonZero, 0),
+            Shape::new(shapes::ellipse(scaled(5.0, 7.0, x1, y1)), FillRule::NonZero, 1),
+        ];
+        let mut sources: Vec<_> = live_paint(&s).0.into_iter().map(|f| f.sources).collect();
+        sources.sort();
+        assert_eq!(sources, [vec![0], vec![0, 1], vec![1]], "Live Paint at {scale}");
+        let mut sources: Vec<_> = shape_builder(&s, false).regions.into_iter().map(|r| r.sources).collect();
+        sources.sort();
+        assert_eq!(sources, [vec![0], vec![0, 1], vec![1]], "Shape Builder at {scale}");
+    }
+}
+
+/// A quarter of an ellipse 197,440 wide, and points on it with their parameters. An accuracy of 1e-9
+/// in the curve's parameter finds some of them about 1e-4 off the curve.
+fn long_curve() -> (CubicBez, Vec<(f64, Point)>) {
+    let c = shapes::ellipse(Rect::new(16_000.0, 22_400.0, 213_440.0, 96_000.0)).subpaths[0].segment(0);
+    let on = (1..100).map(|k| f64::from(k) / 100.0).map(|t| (t, c.eval(t))).collect();
+    (c, on)
+}
+
+#[test]
+fn a_point_on_a_long_curve_is_found_on_it() {
+    let (c, on) = long_curve();
+    for (t, p) in on {
+        for tol in [1e-6, 1.6e-5, 0.1] {
+            let near = graph::nearest_for(&PathSeg::Cubic(c), p, tol);
+            assert!(near.distance_sq.sqrt() <= tol / 16.0, "{} from the point at {t} for {tol}", near.distance_sq.sqrt());
+        }
+    }
+    // A curve of no length has its one point nearest.
+    let dot = PathSeg::Cubic(CubicBez::new((3.0, 4.0), (3.0, 4.0), (3.0, 4.0), (3.0, 4.0)));
+    assert_eq!(graph::nearest_for(&dot, Point::ZERO, 1e-6).distance_sq, 25.0);
+}
+
+#[test]
+fn a_quadratic_curve_is_measured_to_its_nearest_point() {
+    let q = PathSeg::Quad(kurbo::QuadBez::new((0.0, 0.0), (10.0, 20.0), (20.0, 0.0)));
+    // Its top is at (10, 10).
+    let distance = |y: f64| graph::nearest_for(&q, Point::new(10.0, y), 1e-6).distance_sq.sqrt();
+    assert!(distance(10.0 + 5e-7) <= 1e-6, "{}", distance(10.0 + 5e-7));
+    assert!(distance(10.0 + 2e-6) > 1e-6, "{}", distance(10.0 + 2e-6));
+}
+
+#[test]
+fn a_part_of_a_long_curve_follows_it() {
+    let (c, on) = long_curve();
+    for (t, _) in on {
+        let part = Seg { c: c.subsegment(0.0..t), line: false };
+        assert!(map::follows(&[part], &[Seg { c, line: false }], 1.6e-5), "the part up to {t}");
+    }
+}
+
+#[test]
+fn a_part_of_a_long_curve_lies_along_it() {
+    let (c, on) = long_curve();
+    for (t, _) in on {
+        assert!(live_paint::lies_along(PathSeg::Cubic(c.subsegment(0.0..t)), PathSeg::Cubic(c), 1e-6), "the part up to {t}");
+    }
+}
+
+#[test]
+fn a_line_that_ends_on_a_long_curve_leaves_no_gap() {
+    let (c, on) = long_curve();
+    let long = curve([c.p0, c.p1, c.p2, c.p3].map(|p| (p.x, p.y)), 0);
+    for (t, p) in on {
+        let ends_on_it = line((p.x, p.y), (p.x + 500.0, p.y - 9000.0), 1);
+        assert_eq!(find_gaps(&[long.clone(), ends_on_it], 0.01), Vec::<[Point; 2]>::new(), "the line that ends at {t}");
+    }
+}
+
+#[test]
+fn a_long_curve_passes_its_own_points() {
+    let (c, on) = long_curve();
+    let long = curve([c.p0, c.p1, c.p2, c.p3].map(|p| (p.x, p.y)), 0);
+    for (t, p) in on {
+        let (places, _) = contact_work(std::slice::from_ref(&long), p, 0.01).expect("one curve");
+        assert!(places >= 1, "the curve passes its own point at {t}");
     }
 }
 

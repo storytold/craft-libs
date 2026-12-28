@@ -231,6 +231,10 @@ pub(crate) struct FrameState {
     toggles: Vec<PendingToggle>,
     /// Passes between their begin and end hooks: nested viewport passes count.
     passes_open: u32,
+    /// How many frames began that ran nested in no other viewport's pass ([`outermost_frames`]).
+    outermost_frames: u64,
+    /// Whether the outermost open pass is a deferred viewport's ([`runs_outside_root`]).
+    outside_root: bool,
     /// How many root-viewport passes the begin hook has run for: egui counts a pass when it ends.
     root_passes_hooked: u64,
     sweeps: HashMap<TypeId, fn(&Context)>,
@@ -580,6 +584,11 @@ pub(crate) fn root_input(ctx: &Context) -> RootInput {
         .unwrap_or_else(|| RootInput::of(&RootEnv::default()))
 }
 
+/// The modifiers the app latches beyond the window's input (`FrameInput::latched`).
+pub(crate) fn latched(ctx: &Context) -> Mods {
+    pass_state::with::<FrameState, _>(ctx, |state| state.input.as_ref().map_or(Mods::NONE, |input| input.latched))
+}
+
 /// The command repeat override for the viewport receiving this pass's shortcuts.
 pub(crate) fn shortcut_repeat_ids(ctx: &Context, viewport: ViewportId) -> Option<Arc<[String]>> {
     pass_state::with::<FrameState, _>(ctx, |state| {
@@ -620,6 +629,23 @@ pub(crate) fn seed_hooked_passes(ctx: &Context) {
 /// Whether a pass is between its begin and end hooks.
 pub(crate) fn in_pass(ctx: &Context) -> bool {
     pass_state::with::<FrameState, _>(ctx, |state| state.passes_open > 0)
+}
+
+/// Whether the running pass is nested in none: every pass before it has put its commands out.
+pub(crate) fn in_outermost_pass(ctx: &Context) -> bool {
+    pass_state::with::<FrameState, _>(ctx, |state| state.passes_open == 1)
+}
+
+/// Whether the running pass is a deferred viewport's or nested in one, and so ends in no root pass.
+pub(crate) fn runs_outside_root(ctx: &Context) -> bool {
+    pass_state::with::<FrameState, _>(ctx, |state| state.passes_open > 0 && state.outside_root)
+}
+
+/// The count of the frames that ran nested in no other viewport's pass: the root's and those of deferred viewports. A
+/// frame's passes share its number, as their commands reach the windows only after the last of them, and so do the passes
+/// nested in it.
+pub(crate) fn outermost_frames(ctx: &Context) -> u64 {
+    pass_state::with::<FrameState, _>(ctx, |state| state.outermost_frames)
 }
 
 /// Records that the running pass refused its input (the text part refusing a Tab); the next `take_output` reports it
@@ -801,6 +827,16 @@ pub fn shell_root(ctx: &Context, viewport: ViewportId) -> Option<Id> {
     pass_state::with::<FrameState, _>(ctx, |state| {
         state.shells.iter().filter(|shell| shell.viewport == viewport).max_by_key(|shell| shell.pass).map(|shell| shell.root)
     })
+}
+
+/// Whether the shell of `window` that noted itself in `viewport` ([`note_shell`]) ran in the latest pass of `viewport`;
+/// during a pass of it, also when it ran in the pass before. An embedded shell can go while its viewport stays open.
+#[doc(hidden)]
+pub fn shell_shows(ctx: &Context, viewport: ViewportId, window: &WindowKey) -> bool {
+    let root = pass_state::with::<FrameState, _>(ctx, |state| {
+        state.shells.iter().find(|shell| shell.viewport == viewport && shell.window == *window).map(|shell| shell.root)
+    });
+    root.is_some_and(|root| commands::instance_shows(ctx, root))
 }
 
 /// Adds a chrome toggle of `viewport` to the next `FrameOutput` and aims it at the window of the viewport that holds
@@ -1076,12 +1112,10 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     // H0: one press per pass.
     let frame = pass::frame_nr(ctx, viewport);
     let pass_nr = pass::pass_nr(ctx, viewport);
-    let (held_back, restarted, carried_zooms) = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| {
-        let carried_zooms = record.held.zooms();
+    let (held_back, restarted) = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| {
         let held_back = raw_input::hold_back_presses(&mut events, frame, &mut record.held);
-        (held_back, record.began.is_some_and(|began| pass_nr <= began), carried_zooms)
+        (held_back, record.began.is_some_and(|began| pass_nr <= began))
     });
-    raw_input::note_carried_zooms(ctx, viewport, carried_zooms);
     // The key stage probes captured text presses before the begin hook can clear restarted viewport records.
     if restarted {
         pointer::clear_text_presses(ctx, viewport);
@@ -1110,10 +1144,12 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     }
     // H3b: a press outside the top menu family closes the menu; a primary one goes no further than its dismissal.
     // Keep provenance on the remaining events until egui receives them.
+    // The window system brings the window forward for an absorbed press too.
+    let physical_press = events.iter().any(Arrived::physical_press);
     let absorbed = overlay::absorb_presses(ctx, viewport, &mut events);
     Arrived::into_input(ctx, events, input);
     // H4: release after an OS resize.
-    let (released, caption_pointed) = windows::input_hook(ctx, input);
+    let (released, caption_pointed) = windows::input_hook(ctx, input, physical_press);
     if caption_pointed {
         crate::runtime::egui::input::note_physical_pointer(ctx, viewport);
     }
@@ -1128,8 +1164,13 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     // The pass this hook begins is not on the running stack yet.
     let viewport = ctx.viewport_id();
     let root_pass = (viewport == ViewportId::ROOT).then(|| pass::pass_nr(&ctx, viewport));
+    let first_of_frame = pass::first_of_frame(&ctx);
     let frame_input = pass_state::with::<FrameState, _>(&ctx, |state| {
         state.passes_open += 1;
+        if state.passes_open == 1 {
+            state.outermost_frames += u64::from(first_of_frame);
+            state.outside_root = root_pass.is_none();
+        }
         if let Some(nr) = root_pass {
             state.root_passes_hooked = nr + 1;
         }
@@ -1234,6 +1275,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     crate::runtime::egui::access::hide_behind_modal(&ctx, &written);
     crate::runtime::sampler::end_pass(&ctx);
     focus::end(&ctx);
+    access::end_live_focus(&ctx);
     let sweeps: Vec<fn(&Context)> = pass_state::with::<FrameState, _>(&ctx, |state| state.sweeps.values().copied().collect());
     for sweep in sweeps {
         sweep(&ctx);

@@ -463,7 +463,8 @@ fn a_flyout_the_host_ends_stays_closed_while_the_column_refuses_the_clear() {
 /// `rail` or takes no edits (`locked`, by `disabled` or read-only), the panel whose flyout content `fails`, whether the
 /// rows of an icon's menu fail (`menu_fails`), whether a panel's spec fails once in the rest of the run that finds a
 /// flyout ended, after which the column takes edits (`spec_fails`), whether one fails once after the column took its value
-/// and before a flyout shows (`fails_late`), the panels whose content ran and how many panics were caught.
+/// and before a flyout shows (`fails_late`), the panels whose content ran, how many panics were caught and whether the
+/// column `took` its value.
 #[derive(Clone, Default)]
 struct Ending {
     panels: Rc<RefCell<Vec<u8>>>,
@@ -478,17 +479,18 @@ struct Ending {
     fails_late: Rc<Cell<bool>>,
     ran: Rc<RefCell<Vec<u8>>>,
     caught: Rc<Cell<usize>>,
+    took: TookValue,
 }
 
-thread_local! {
-    /// Whether the column of the running [`Ending`] took its value in this run.
-    static TOOK_VALUE: Cell<bool> = const { Cell::new(false) };
-}
+/// Whether the column of an [`Ending`] took its value in this run.
+#[derive(Clone, Default, crate::contract::MemoProps)]
+#[memo_props(every_pass = "a handle to a flag that the column's check writes during the pass")]
+struct TookValue(Rc<Cell<bool>>);
 
 /// A check that takes every value. The column asks it about an empty value as it takes its own.
-fn notes_the_column(open: &Option<u8>) -> Validity<Option<u8>> {
+fn notes_the_column(took: &TookValue, open: &Option<u8>) -> Validity<Option<u8>> {
     if open.is_none() {
-        TOOK_VALUE.set(true);
+        took.0.set(true);
     }
     Validity::Ok
 }
@@ -541,13 +543,13 @@ impl Ending {
                 self.locked.set(false);
                 resume_unwind(Box::new("the panel's spec fails"));
             }
-            if self.fails_late.get() && TOOK_VALUE.get() {
+            if self.fails_late.get() && self.took.0.get() {
                 self.fails_late.set(false);
                 resume_unwind(Box::new("the panel's spec fails before the flyout shows"));
             }
             named(panel)
         };
-        TOOK_VALUE.set(false);
+        self.took.0.set(false);
         let locked = self.locked.get();
         with_env(
             ui,
@@ -556,7 +558,8 @@ impl Ending {
                 overrides.enabled = Some(!(locked && self.disabled));
             },
             |ui| {
-                IconicColumn::new("Panels", global("iconic column", "ending"), column, Bind::bound(open).check(notes_the_column), &spec)
+                let open = Bind::bound(open).check_with(self.took.clone(), notes_the_column);
+                IconicColumn::new("Panels", global("iconic column", "ending"), column, open, &spec)
                     .within(screen())
                     .mode(if self.rail.get() { IconicMode::Rail } else { IconicMode::Flyouts })
                     .icon_menu(&rows)

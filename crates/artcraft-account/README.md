@@ -147,7 +147,8 @@ match generator.submit(approval, &cancel)? {
 ```
 
 - `submit` asks again for the account, the price and the balance, writes the record of the picture to the disk, and
-  sends one request. `NotSent` means that no request went out.
+  sends one request. `NotSent` means that no request went out. A cancel while the
+  connection for that request is opened is seen as soon as it is open, and the request is not sent.
 - An approval works once, for 60 seconds, and for the price, the account and the settings of its quote.
 - `Submitted::Unsure` means that the answer was lost or says nothing about the credits. No other picture can start
   until the person says which job it is (`Generator::adopt`) or goes on without it (`Records::allow_new_try`).
@@ -165,6 +166,10 @@ match generator.submit(approval, &cancel)? {
   marked private before it is downloaded. When marking fails, the picture is saved and `Job::private` is `Failed`.
   When ArtCraft asks for a long pause before the next try to mark it, the picture is saved first and `Job::private` is
   `NotYet`. Until it is `Private`, other people may see the picture at ArtCraft. `follow` goes on with the marking.
+- `Records::unfinished` gives the same list without a session, so an app can ask at its start whether to open one.
+  `Records::jobs` does not say that: it leaves out the rows the person removed, and those can have work left.
+- `Records::open` deletes the record of a removed row that did not change for 30 days. One with work left stays, with
+  its description, until the work is done or `Records::erase` deletes it.
 - One picture is made at a time, across all windows of the app. After `Records::stop_waiting` another one can start,
   and the first is still saved.
 - `download_again` and `make_private` cost no credits.
@@ -193,7 +198,8 @@ match generator.submit(approval, &cancel)? {
 - Drop the log target `ureq_proto::util` in the app's logger. The HTTP client writes raw bytes there at trace
   level. The crate sends nothing while that target is recorded.
 - Keep the log target `ureq::util` below trace level. While it is on, the HTTP client writes whole web addresses
-  to the log, and the crate downloads and makes no pictures.
+  to the log, and the crate downloads and makes no pictures. `craft_http_log::level_for` gives the level for both
+  targets, and the log of `craft-platform` uses it.
 - Buying credits, plans and account settings are pages on the website. `WebPage` has their addresses.
 
 ## Where the sign-in is kept

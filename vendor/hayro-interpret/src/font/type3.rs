@@ -2,7 +2,7 @@ use crate::CMapResolverFn;
 use crate::context::{
     Context, HeldContent, MAX_CACHED_TYPE3_PROCS, Type3Procs, content_left, hold_content,
 };
-use crate::device::Device;
+use crate::device::{Device, TextShow};
 use crate::font::glyph_simulator::GlyphSimulator;
 use crate::font::true_type::{Width, read_encoding, read_widths};
 use crate::font::{
@@ -265,6 +265,8 @@ impl<'a> Type3<'a> {
             return None;
         }
         let mut state = glyph.state.clone();
+        let blend_mode = state.graphics_state.blend_mode;
+        let alpha_is_shape = state.graphics_state.alpha_is_shape;
         let root_transform =
             transform * glyph_transform * self.matrix * Affine::scale(UNITS_PER_EM as f64);
         state.ctm = root_transform;
@@ -317,7 +319,9 @@ impl<'a> Type3<'a> {
         );
 
         if is_shape_glyph {
-            let mut device = Type3ShapeGlyphDevice::new(device, paint.clone());
+            context.inherits_type3_soft_mask = true;
+            let mut device =
+                Type3ShapeGlyphDevice::new(device, paint.clone(), blend_mode, alpha_is_shape);
             interpret(iter, &resources, &mut context, &mut device);
         } else {
             interpret(iter, &resources, &mut context, device);
@@ -336,13 +340,25 @@ impl CacheKey for Type3<'_> {
 struct Type3ShapeGlyphDevice<'a, 'b, T: Device<'a>> {
     inner: &'b mut T,
     paint: Paint<'a>,
+    blend_mode: BlendMode,
+    group_fill_stroke: bool,
 }
 
 impl<'a, 'b, T: Device<'a>> Type3ShapeGlyphDevice<'a, 'b, T> {
-    pub(crate) fn new(device: &'b mut T, paint: Paint<'a>) -> Self {
+    pub(crate) fn new(
+        device: &'b mut T,
+        paint: Paint<'a>,
+        blend_mode: BlendMode,
+        alpha_is_shape: bool,
+    ) -> Self {
+        let group_fill_stroke = !alpha_is_shape
+            && !device.collects_type3_glyph_shapes()
+            && !device.in_knockout_group();
         Self {
             inner: device,
             paint,
+            blend_mode,
+            group_fill_stroke,
         }
     }
 }
@@ -370,6 +386,20 @@ impl<'a, T: Device<'a>> Device<'a> for Type3ShapeGlyphDevice<'a, '_, T> {
 
     fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
 
+    fn push_fill_stroke_group(&mut self, mask: Option<SoftMask<'a>>, _: BlendMode) {
+        // Keep the glyph's inherited paint atomic when one operator paints it twice.
+        // When alpha is coverage, preserve the partial replacement of the fill by the stroke.
+        if self.group_fill_stroke {
+            self.inner.push_fill_stroke_group(mask, self.blend_mode);
+        }
+    }
+
+    fn pop_fill_stroke_group(&mut self) {
+        if self.group_fill_stroke {
+            self.inner.pop_fill_stroke_group();
+        }
+    }
+
     fn draw_glyph(
         &mut self,
         g: &Glyph<'a>,
@@ -380,6 +410,23 @@ impl<'a, T: Device<'a>> Device<'a> for Type3ShapeGlyphDevice<'a, '_, T> {
     ) {
         self.inner
             .draw_glyph(g, transform, glyph_transform, p, draw_mode);
+    }
+
+    // Craft patch (text operators): text in the procedure is the inner device's to group too.
+    fn begin_text_object(&mut self) {
+        self.inner.begin_text_object();
+    }
+
+    fn end_text_object(&mut self) {
+        self.inner.end_text_object();
+    }
+
+    fn begin_text_show(&mut self, show: TextShow) {
+        self.inner.begin_text_show(show);
+    }
+
+    fn end_text_show(&mut self) {
+        self.inner.end_text_show();
     }
 
     fn pop_clip_path(&mut self) {

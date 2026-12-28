@@ -52,7 +52,8 @@ pub trait Pointer {
     /// [`take_wheel`](Self::take_wheel) for a value control that steps once per notch: part notches carry across the
     /// shares of a gesture ([`WheelCarry`](craft_behavior::nav::WheelCarry)), so the share comes with `lines` set to the
     /// whole notches it completes, and without scroll when it completes none. Point and page scroll count in the
-    /// control's notch.
+    /// control's notch. The notches of gestures that end and begin in one pass come in a share each, one per pass, when
+    /// they go different ways or have different modifiers.
     fn take_value_wheel(&mut self) -> Option<Wheel>;
     /// This pass's tap, once, when it lies in this component's rect and this component (an arena root with its members)
     /// wins a press there.

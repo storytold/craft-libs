@@ -166,6 +166,8 @@ pub(super) struct RowsOut {
     pub pick_color: Option<ColorRequest>,
     /// The page shows the description of one row in a line of its own ([`RowSpec::description`]).
     pub describe: bool,
+    /// The row that line names, by key, and the id its text's Tab stop has: the stop comes after the row's controls.
+    pub line_after: Option<(String, egui::Id)>,
     /// The row with focus and whether its ring shows.
     pub focused: Option<(Described, bool)>,
     /// The row under the pointer.
@@ -176,11 +178,13 @@ pub(super) struct RowsOut {
 
 impl RowsOut {
     /// The line names the row with a visible focus ring or the row under the pointer, in that order. It keeps naming
-    /// `last` while that row is still drawn and neither condition applies.
-    pub fn described(&self, last: Option<&str>) -> Option<Described> {
+    /// `last` while that row is still drawn and neither condition applies, or whatever the pointer is on while the user
+    /// is `reading` the line, which then has the focus.
+    pub fn described(&self, last: Option<&str>, reading: bool) -> Option<Described> {
         let kept = || last.and_then(|last| self.drawn.iter().find(|(key, _)| key == last));
         let ringed = self.focused.as_ref().and_then(|(row, ring)| ring.then_some(row));
-        ringed.or(self.hovered.as_ref()).or_else(kept).cloned()
+        let read = reading.then(kept).flatten();
+        ringed.or(read).or(self.hovered.as_ref()).or_else(kept).cloned()
     }
 
     /// The focused row for the live region, regardless of whether its ring shows.
@@ -309,6 +313,9 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
     // A measuring run of the page reports nothing.
     if ui.is_sizing_pass() || !ui.is_visible() {
         return;
+    }
+    if let Some((_, line)) = out.line_after.as_ref().filter(|(key, _)| *key == row.key) {
+        crate::runtime::focus::reserve_slot(&ctx, *line);
     }
     let bottom = ui.min_rect().bottom().max(top);
     let rect = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=bottom);

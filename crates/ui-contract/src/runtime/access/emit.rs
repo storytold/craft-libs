@@ -51,8 +51,13 @@ pub(crate) struct Own<'a> {
     /// text part is declared disabled.
     pub input_disabled: bool,
     pub read_only: bool,
+    /// The component is a collection's item: the collection takes the requests on its node, read-only or not.
+    pub item: bool,
     pub focusable: bool,
     pub clickable: bool,
+    /// A click on the node can do something that is no edit, so a read-only component takes it too: its text reports the
+    /// click, or a part that takes the focus selects by it.
+    pub reads_click: bool,
     /// A `Trigger::Context` opener on the component this pass: the node declares the context menu action.
     pub context_menu: bool,
     pub keeps_name: bool,
@@ -384,10 +389,16 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     spec.ltr_axis = own.ltr_axis;
     spec.state = own.state.map(str::to_owned);
     spec.busy |= access.busy;
-    if let Some(expanded) = expanded.filter(|_| own.enabled) {
+    let submenu = own.role == NodeRole::MenuItem && access.has_popup == Some(PopupKind::Menu) && own.toggle.is_none();
+    // Expand and Collapse on the component's own node are its activation, which a read-only component refuses. A
+    // submenu row, a part that opens the popup and an item's collection get the request itself.
+    let expands = own.enabled && (!own.read_only || submenu || own.toggle.is_some() || own.item);
+    if let Some(expanded) = expanded.filter(|_| expands) {
         spec.actions.push(if expanded { NodeAction::Collapse } else { NodeAction::Expand });
     }
-    declare_actions(&mut spec, own.focusable, own.clickable, own.context_menu, numeric, access.variable_steps);
+    // So is Click, which a submenu row and a part that opens the popup do not get.
+    let clickable = own.clickable && (!own.read_only || own.item || own.reads_click);
+    declare_actions(&mut spec, own.focusable, clickable, own.context_menu, numeric, access.variable_steps);
     declare_scroll_actions(&mut spec, (own.scrolls.0 || access.pans.0, own.scrolls.1 || access.pans.1));
     custom_actions(&mut spec, &access.custom_actions);
     // Assistive technology passes over a generic container, so it offers no action: the parts under it carry theirs.
@@ -422,7 +433,6 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
         true,
     );
     keys::register_node(ctx, own.id, own.id, None, own.focusable, numeric.is_some());
-    let submenu = own.role == NodeRole::MenuItem && access.has_popup == Some(PopupKind::Menu) && own.toggle.is_none();
     keys::register_expanded(ctx, own.id, expanded, own.toggle, submenu);
     if !own.enabled {
         keys::register_disabled(ctx, own.id);
@@ -504,7 +514,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     spec.url = node.url.clone();
     spec.has_popup = node.has_popup;
     spec.current = node.current || flags.contains(Flags::CURRENT);
-    if let Some(expanded) = expanded.filter(|_| decl.enabled) {
+    if let Some(expanded) = expanded.filter(|_| decl.enabled && !node.refuses_expand) {
         spec.actions.push(if expanded { NodeAction::Collapse } else { NodeAction::Expand });
     }
     write_position(&mut spec, node.position, node.level);
@@ -537,6 +547,9 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     );
     keys::register_node(ctx, id, decl.owner, Some(node.part), decl.focusable, numeric.is_some());
     keys::register_expanded(ctx, id, expanded, None, false);
+    if node.expands_by_click {
+        keys::register_expands_by_click(ctx, id);
+    }
     if !decl.enabled {
         keys::register_disabled(ctx, id);
     }

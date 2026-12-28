@@ -22,7 +22,11 @@
 #![warn(missing_docs)]
 
 pub mod aaf;
+mod grouped;
+#[cfg(test)]
+mod growth_tests;
 pub mod model;
+mod names;
 pub mod omf;
 mod pcm;
 #[cfg(test)]

@@ -24,6 +24,12 @@ pub fn set_os(ctx: &egui::Context, os: craft_host::target::Os) {
     crate::runtime::windows::set_os(ctx, os);
 }
 
+/// Simulates an X11 main window whose window manager keeps its transient windows above it. As with an X server, a
+/// window gets the mark only while it reports its inner rect and its scale (`ViewportInfo::native_pixels_per_point`).
+pub fn own_windows_on_x11(ctx: &egui::Context) {
+    crate::runtime::windows::script_x11_root(ctx);
+}
+
 /// The window actions the platform applies out of reach of egui's commands (`SetOpacity`) since the last call.
 pub fn applied_actions(ctx: &egui::Context) -> Vec<(egui::ViewportId, crate::runtime::windows::WindowAction)> {
     crate::runtime::windows::take_sent(ctx)
@@ -69,7 +75,10 @@ fn a_dialog_opens_on_its_owners_monitor() {
     let monitor = Rect::from_min_size(pos2(-1600.0, 0.0), vec2(1600.0, 900.0));
     let owner = Rect::from_min_size(pos2(-1500.0, 80.0), vec2(1000.0, 700.0));
     let size = vec2(600.0, 480.0);
-    let place = |saved| crate::runtime::windows::dialog_position(Some(owner), Some(monitor), Some(size), saved);
+    let place = |saved: Option<egui::Pos2>| {
+        let saved = saved.map(|at| Rect::from_min_size(at, size));
+        crate::runtime::windows::dialog_position(Some(owner), Some(monitor), Some(size), egui::Vec2::ZERO, saved)
+    };
     assert_eq!(place(None), Some(pos2(-1300.0, 190.0)));
     assert_eq!(place(Some(pos2(200.0, 120.0))), place(None));
     assert_eq!(place(Some(pos2(-1500.0, 90.0))), Some(pos2(-1500.0, 90.0)));
@@ -82,7 +91,10 @@ fn a_saved_dialog_that_reopens_past_its_display_edge_moves_back_onto_it() {
 
     let monitor = Rect::from_min_size(pos2(-1600.0, 0.0), vec2(1600.0, 900.0));
     let owner = Rect::from_min_size(pos2(-1500.0, 80.0), vec2(1000.0, 700.0));
-    let place = |size, saved| crate::runtime::windows::dialog_position(Some(owner), Some(monitor), Some(size), Some(saved));
+    let place = |size, saved| {
+        let saved = Rect::from_min_size(saved, size);
+        crate::runtime::windows::dialog_position(Some(owner), Some(monitor), Some(size), egui::Vec2::ZERO, Some(saved))
+    };
     // Saved near the bottom-right corner, the dialog now runs 80 points past the bottom edge: it moves up by that much.
     assert_eq!(place(vec2(600.0, 480.0), pos2(-700.0, 500.0)), Some(pos2(-700.0, 420.0)));
     // With its middle below the display, it still keeps its horizontal place.

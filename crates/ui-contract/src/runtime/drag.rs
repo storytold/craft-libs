@@ -78,6 +78,22 @@ pub enum DragBadgeLook {
     Status,
 }
 
+/// A source that draws its own target outline and insertion lines for one payload type.
+/// Only marks in the source window are replaced. The ghost draws the standard outline
+/// in other windows because the source paints in its own window's coordinates.
+/// The ghost keeps region fills, tab tints and the payload preview. The target's mark
+/// remains available for hit testing, accessibility and [`mark`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+pub struct CustomDropMark(#[memo_props(hash = "the primary drag payload type")] Option<TypeId>);
+
+impl CustomDropMark {
+    /// Use the source's own feedback when the primary payload is `P`.
+    pub fn for_payload<P: Send + Sync + 'static>() -> Self {
+        Self(Some(TypeId::of::<P>()))
+    }
+}
+
 /// Where a drop would land, as geometry in the target's egui layer space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -100,6 +116,26 @@ pub enum DropMark {
         /// Where in it the payload goes in, such as the tab position of a panel joining a group.
         line: Option<[Pos2; 2]>,
     },
+    /// The payload will occupy this area once dropped, as with [`DropMark::Region`], but the area itself is not painted:
+    /// only the line is. Without a line nothing is marked, such as for a panel that will float; the payload's name
+    /// still shows in the area.
+    #[non_exhaustive]
+    Slot {
+        /// The rect the payload takes, or the room of the target where the payload's own rect is not known before the drop.
+        area: Rect,
+        /// The edge the payload goes in at, such as the side of the window a panel docks to.
+        line: Option<[Pos2; 2]>,
+    },
+    /// The payload joins the tabs of a group: a frame around the group and a tint over its tab strip.
+    #[non_exhaustive]
+    Tabs {
+        /// The rect of the group.
+        area: Rect,
+        /// The group's tab strip.
+        strip: Rect,
+        /// Where in the strip the payload's tab goes in.
+        line: Option<[Pos2; 2]>,
+    },
     /// No mark: the target takes the drop but the ghost layer draws nothing and reports no mark node, as a window
     /// that takes OS files where the app shows no veil (L-92).
     None,
@@ -115,18 +151,24 @@ impl crate::runtime::Shift for DropMark {
     fn snapped(&self, to: &Self, within: f32) -> Self {
         let pos = |value: Pos2, to: Pos2| crate::runtime::Shift::snapped(&value, &to, within);
         let rect = |value: Rect, to: Rect| Rect::from_min_max(pos(value.min, to.min), pos(value.max, to.max));
+        let line = |value: Option<[Pos2; 2]>, to: Option<[Pos2; 2]>| match (value, to) {
+            (Some([a, b]), Some([to_a, to_b])) => Some([pos(a, to_a), pos(b, to_b)]),
+            _ => value,
+        };
         match (self, to) {
             (DropMark::Line { from, to: end }, DropMark::Line { from: to_from, to: to_end }) => {
                 DropMark::Line { from: pos(*from, *to_from), to: pos(*end, *to_end) }
             }
             (DropMark::Into(target), DropMark::Into(to_target)) => DropMark::Into(rect(*target, *to_target)),
-            (DropMark::Region { area, line }, DropMark::Region { area: to_area, line: to_line }) => DropMark::Region {
-                area: rect(*area, *to_area),
-                line: match (line, to_line) {
-                    (Some([a, b]), Some([to_a, to_b])) => Some([pos(*a, *to_a), pos(*b, *to_b)]),
-                    _ => *line,
-                },
-            },
+            (DropMark::Region { area, line: at }, DropMark::Region { area: to_area, line: to_at }) => {
+                DropMark::Region { area: rect(*area, *to_area), line: line(*at, *to_at) }
+            }
+            (DropMark::Slot { area, line: at }, DropMark::Slot { area: to_area, line: to_at }) => {
+                DropMark::Slot { area: rect(*area, *to_area), line: line(*at, *to_at) }
+            }
+            (DropMark::Tabs { area, strip, line: at }, DropMark::Tabs { area: to_area, strip: to_strip, line: to_at }) => {
+                DropMark::Tabs { area: rect(*area, *to_area), strip: rect(*strip, *to_strip), line: line(*at, *to_at) }
+            }
             _ => *self,
         }
     }
@@ -148,6 +190,16 @@ impl DropMark {
         DropMark::Region { area, line: Some([from, to]) }
     }
 
+    /// The payload will occupy `area`, of which only `line` is painted.
+    pub const fn slot(area: Rect, line: Option<[Pos2; 2]>) -> Self {
+        DropMark::Slot { area, line }
+    }
+
+    /// The payload joins the tabs of the group at `area`, whose tab strip is `strip`, at `line`.
+    pub const fn tabs(area: Rect, strip: Rect, line: Option<[Pos2; 2]>) -> Self {
+        DropMark::Tabs { area, strip, line }
+    }
+
     /// The mark with every point passed through `map`.
     pub(crate) fn mapped(self, map: impl Fn(Pos2) -> Pos2) -> Self {
         let rect = |rect: Rect| Rect::from_two_pos(map(rect.min), map(rect.max));
@@ -155,6 +207,8 @@ impl DropMark {
             DropMark::Line { from, to } => DropMark::Line { from: map(from), to: map(to) },
             DropMark::Into(target) => DropMark::Into(rect(target)),
             DropMark::Region { area, line } => DropMark::Region { area: rect(area), line: line.map(|line| line.map(&map)) },
+            DropMark::Slot { area, line } => DropMark::Slot { area: rect(area), line: line.map(|line| line.map(&map)) },
+            DropMark::Tabs { area, strip, line } => DropMark::Tabs { area: rect(area), strip: rect(strip), line: line.map(|line| line.map(&map)) },
             DropMark::None => DropMark::None,
         }
     }
@@ -797,8 +851,8 @@ pub(crate) fn state(ctx: &Context) -> DragState {
     })
 }
 
-/// The mark of the target that would take a drop now, in screen space: `None` while no target accepts the payload, and
-/// once the release was seen and the drop only waits to be delivered.
+/// The mark of the target that would take a drop now, in the target window's screen space. Returns `None`
+/// when no target accepts the payload or when the release has been seen and delivery is pending.
 pub fn mark(ctx: &Context) -> Option<DropMark> {
     if delivering(ctx) {
         return None;
@@ -1412,7 +1466,7 @@ fn report_mark_node(ui: &egui::Ui, owner: Id, layer: Layer, mark: DropMark, key:
     let mark = areas::layer_map(ctx, layer).map_or(mark, |map| mark.mapped(|point| map.to_screen(point)));
     let rect = match mark {
         DropMark::Line { from, to } => Rect::from_two_pos(from, to),
-        DropMark::Into(rect) | DropMark::Region { area: rect, .. } => rect,
+        DropMark::Into(rect) | DropMark::Region { area: rect, .. } | DropMark::Slot { area: rect, .. } | DropMark::Tabs { area: rect, .. } => rect,
         DropMark::None => return,
     };
     let mut node = SubNode::new(MARK_NODE.at(crate::runtime::memory::key_salt(&key)), Role::GRAPHICS_OBJECT);
@@ -1784,6 +1838,8 @@ pub(crate) struct Ghost {
     pub env: Option<Env>,
     /// What the target that would take a drop shows, and the tokens of the target's region.
     pub mark: Option<(Marked, Arc<UiTokens>)>,
+    /// The source paints the outline, while the ghost still needs the target for its preview.
+    pub custom_outline: bool,
     /// A drop here would be taken: the verdict the cursor shows, which the item ghost's mark shows too.
     pub would_take: bool,
 }
@@ -1796,11 +1852,22 @@ pub(crate) fn ghost(ctx: &Context) -> Option<Ghost> {
         return None;
     }
     let viewport = pass::current_viewport(ctx);
-    let (preview, env, mark, moves_this, would_take) = board(ctx, |board| {
+    let (preview, env, mark, moves_this, would_take, source, payload) = board(ctx, |board| {
         board.session.as_ref().map(|session| {
-            (session.preview.clone(), session.env.clone(), session.mark.clone(), session.moving.viewport == Some(viewport), session.would_take)
+            (
+                session.preview.clone(),
+                session.env.clone(),
+                session.mark.clone(),
+                session.moving.viewport == Some(viewport),
+                session.would_take,
+                session.viewport,
+                Any::type_id(&*session.payload),
+            )
         })
     })?;
+    let custom_outline = source == viewport
+        && mark.as_ref().is_some_and(|mark| mark.viewport == viewport)
+        && env.as_ref().is_some_and(|env| env.view().get::<CustomDropMark>().0 == Some(payload));
     let mark = mark.and_then(|mark| {
         let shown = if mark.viewport == viewport {
             mark.shown
@@ -1813,5 +1880,5 @@ pub(crate) fn ghost(ctx: &Context) -> Option<Ghost> {
         };
         Some((shown, mark.tokens))
     });
-    Some(Ghost { preview, env, mark, would_take })
+    Some(Ghost { preview, env, mark, custom_outline, would_take })
 }

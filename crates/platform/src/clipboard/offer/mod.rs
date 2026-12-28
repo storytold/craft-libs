@@ -60,6 +60,8 @@ pub use self::windows::ClipboardSession;
 #[cfg(windows)]
 pub(super) use self::windows::in_session;
 
+#[cfg(all(test, unix, not(target_os = "macos")))]
+pub(super) use self::unix::FakeOffer;
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) use platform::sequence;
 
@@ -95,6 +97,13 @@ impl Offer {
     /// An offer with nothing cached.
     pub(super) fn new() -> Self {
         Self { state: platform::State::new() }
+    }
+
+    /// Sets how long a question to the Wayland compositor waits for its answer.
+    #[cfg(test)]
+    #[cfg(target_os = "linux")]
+    pub(super) fn set_compositor_wait(&mut self, wait: std::time::Duration) {
+        self.state.set_compositor_wait(wait);
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -141,6 +150,12 @@ impl Offer {
         self.state.set_deferred(deferred);
         #[cfg(not(all(unix, not(target_os = "macos"))))]
         let _ = deferred;
+    }
+
+    /// Makes reads see `fake` instead of the OS clipboard.
+    #[cfg(all(test, unix, not(target_os = "macos")))]
+    pub(super) fn set_fake(&mut self, fake: unix::FakeOffer) {
+        self.state.set_fake(fake);
     }
 
     pub(super) fn begin_read(&mut self) {
@@ -244,6 +259,28 @@ pub(super) fn write(
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     let index = platform::write(&mut offer.state, &plan, owner)?;
     Ok(plan.written(index))
+}
+
+/// Opens arboard's clipboard; on Linux and the BSDs a Wayland compositor that does not answer can't hold the caller.
+pub(super) fn open_arboard(offer: &Offer) -> Result<arboard::Clipboard, String> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return offer.state.open_arboard();
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = offer;
+        arboard::Clipboard::new().map_err(|error| error.to_string())
+    }
+}
+
+/// Whether a Wayland compositor still owes an answer, so a call through an open arboard clipboard could wait for good.
+pub(super) fn compositor_silent(offer: &Offer) -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::compositor_silent(&offer.state);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = offer;
+        false
+    }
 }
 
 /// Whether the regular Wayland `wl_data_device` backend is active on this offer.
@@ -531,7 +568,7 @@ pub(super) type Offered = unix::Offered;
 pub(super) type Offered = Vec<String>;
 
 /// Whether the offer holds one of `mimes`, each looked up as [`holds`] does. This is the paste
-/// probe's check: on Linux and the BSDs a failed X11 connection is retried after a growing wait.
+/// probe's check: on Linux and the BSDs a failed X11 or data-control connection is retried after a growing wait.
 pub(super) fn has(offer: &mut Offer, mimes: &[&str]) -> bool {
     let mut offered = None;
     mimes.iter().any(|&mime| {

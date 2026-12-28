@@ -10,13 +10,14 @@ repository.workspace = true
 [lints]
 workspace = true
 
-# Every dependency here is MIT OR Apache-2.0 (RustCrypto, base64, chrono, thiserror), except
-# ed25519-dalek (BSD-3-Clause) and aws-lc-rs (ISC AND (Apache-2.0 OR ISC)), all on the allowlist.
+# Every dependency here is MIT OR Apache-2.0 (RustCrypto, base64, thiserror), except
+# ed25519-dalek (BSD-3-Clause), jiff (Unlicense OR MIT) and aws-lc-rs (ISC AND (Apache-2.0 OR ISC)),
+# all on the allowlist.
 [dependencies]
 thiserror = { workspace = true }
 zeroize = "1"
-# ASN.1 UTCTime/GeneralizedTime conversion goes through chrono (no hand-rolled calendar code).
-chrono = { workspace = true }
+# ASN.1 UTCTime/GeneralizedTime conversion goes through jiff (no hand-rolled calendar code beyond the 400-year cycle).
+jiff ={ workspace = true }
 base64 = "0.23"
 sha1 = "0.11"
 sha2 = "0.11"
