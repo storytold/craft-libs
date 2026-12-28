@@ -105,6 +105,24 @@ pub(crate) mod facts_tests {
     use craft_theme::{Contrast, Mode, TypeRole};
     use egui::{Context, FontFamily};
 
+    #[trial]
+    fn a_provider_reload_preserves_a_pending_family_replacement() {
+        use crate::runtime::egui::fonts::{reload_providers, set_definitions};
+        let mut frames = crate::testing::Frames::new();
+        set_definitions(&frames.ctx, deflated_default_definitions());
+        let family = FontFamily::Name("replacement".into());
+        frames.frame(vec![], |ui| {
+            ui.label("lay out the current stack");
+            let mut replacement = deflated_default_definitions();
+            replacement.families.insert(family.clone(), Vec::new());
+            set_definitions(ui.ctx(), replacement);
+            reload_providers(ui.ctx());
+        });
+        frames.frame(vec![], |ui| {
+            assert!(ui.ctx().fonts(|fonts| fonts.definitions().families.contains_key(&family)));
+        });
+    }
+
     /// Definitions an app gives in place of the stack's carry what text layout reads: without the semibold family, a
     /// framework title draws in a family the definitions have.
     #[trial]

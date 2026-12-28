@@ -141,6 +141,28 @@ fn a_stack_without_candidates_replaces_the_previous_loader() {
 }
 
 #[trial]
+fn a_stack_without_candidates_discards_queued_fallback_copies() {
+    let files = Files::new(vec![("Hani", vec![write("retired-cjk.otf", CJK)])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    frames.frame(vec![], |_| {});
+    frames.frame(vec![], |ui| {
+        ui.label("中");
+    });
+    let (name, ..) = registered_names(&frames).pop().expect("the loader queued a CJK fallback");
+    assert!(!frames.ctx.fonts(|fonts| fonts.definitions().font_data.contains_key(&name)));
+    let mut replacement = egui_face("Ubuntu-Light");
+    replacement.tweak.scale = 0.5;
+    UiFonts::new(&I18nScripts).app_face("ui", replacement, &[FontRef::proportional()]).system_fonts(SystemFonts::Off).install(&frames.ctx);
+    frames.frame(vec![], |ui| {
+        ui.ctx().fonts(|fonts| {
+            assert!(!fonts.definitions().font_data.contains_key(&name));
+            assert!(fonts.definitions().families.values().all(|chain| !chain.contains(&name)));
+        });
+    });
+}
+
+#[trial]
 fn a_candidate_is_read_once_per_install() {
     // A file is read once and its bytes are shared with egui.
     let missing = std::env::temp_dir().join("craft-on-demand-missing.ttf");

@@ -39,7 +39,19 @@ pub(crate) fn set_definitions(ctx: &Context, definitions: FontDefinitions) {
     refresh_system_rows(ctx, &definitions);
     let queued = crate::fonts::on_demand::queued_name(ctx);
     served.interface.write().unwrap_or_else(PoisonError::into_inner).seed(&definitions, queued.as_deref());
-    ctx.set_fonts(definitions);
+    // egui ignores an identical stack and applies a change immediately before
+    // layout. Only a change deferred until the next pass needs protection.
+    let pending = (ctx.cumulative_pass_nr() > 0 || frame::in_pass(ctx)) && ctx.fonts(|fonts| fonts.definitions() != &definitions);
+    if pending {
+        ensure_plugin(ctx);
+        memory::with::<Providers, _>(ctx, |providers| providers.pending_stack = true);
+        ctx.set_fonts(definitions.clone());
+        if ctx.fonts(|fonts| fonts.definitions() == &definitions) {
+            memory::with::<Providers, _>(ctx, |providers| providers.pending_stack = false);
+        }
+    } else {
+        ctx.set_fonts(definitions);
+    }
     if let Some(action) = action {
         apply_provider_action(ctx, action);
     }
@@ -123,6 +135,8 @@ struct Providers {
     /// Whether [`set_providers`] has taken ownership of the context's provider list. While false, pre-existing
     /// context providers (such as eframe's system font provider) are preserved by appending instead of replacing.
     replaced: bool,
+    /// A stack queued after layout will rebuild the provider cache at the next pass.
+    pending_stack: bool,
 }
 
 /// How to update egui's font providers on the context.
@@ -141,7 +155,9 @@ fn apply_provider_action(ctx: &Context, action: ProviderAction) {
             // Before the first pass no face has been cached. Thereafter toggling one empty
             // family schedules the rebuild for the next layout without replacing or
             // extending the host's provider list.
-            if ctx.cumulative_pass_nr() > 0 || frame::in_pass(ctx) {
+            // A pending replacement already invalidates the cache. Cloning the
+            // applied fonts here would overwrite that replacement in egui.
+            if (ctx.cumulative_pass_nr() > 0 || frame::in_pass(ctx)) && !memory::with::<Providers, _>(ctx, |providers| providers.pending_stack) {
                 let mut definitions = ctx.fonts(|fonts| fonts.definitions().clone());
                 let marker = FontFamily::Name("craft_ui.internal.reload".into());
                 if definitions.families.remove(&marker).is_none() {
@@ -379,6 +395,7 @@ impl Plugin for FontsPlugin {
     }
 
     fn on_begin_pass(&mut self, ui: &mut Ui) {
+        memory::with::<Providers, _>(ui.ctx(), |providers| providers.pending_stack = false);
         crate::fonts::on_demand::before_pass(ui.ctx());
         let steps = memory::with::<Steps, _>(ui.ctx(), |steps| steps.0.clone());
         for step in steps {

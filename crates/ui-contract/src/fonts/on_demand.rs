@@ -414,13 +414,19 @@ impl OnDemandFonts {
 struct Loader {
     active: Option<OnDemandFonts>,
     disabled: bool,
+    /// Copies queued by a retired loader that egui will insert after changing stacks.
+    discard: Vec<String>,
 }
 
 /// A new stack without candidates supersedes any loader the shell supplied.
 pub(super) fn uninstall(ctx: &Context) {
     let old = memory::with::<Loader, _>(ctx, |loader| {
         loader.disabled = true;
-        loader.active.take()
+        let old = loader.active.take();
+        if let Some(face) = old.as_ref().filter(|active| active.adding).and_then(|active| active.registered.last()) {
+            loader.discard.clone_from(&face.copies);
+        }
+        old
     });
     drop(old);
 }
@@ -437,6 +443,19 @@ fn with_loader(ctx: &Context, run: impl FnOnce(&mut OnDemandFonts)) {
 
 /// Refits stale CJK copies before layout using the registered faces' baseline data, preserving their fallback order.
 pub(crate) fn before_pass(ctx: &Context) {
+    // egui has no cancellation API for add_font. Remove the retired copies as soon
+    // as egui installs them, before layout can use their previous row metrics.
+    let discard = memory::with::<Loader, _>(ctx, |slot| std::mem::take(&mut slot.discard));
+    if !discard.is_empty() {
+        let mut definitions = ctx.fonts(|fonts| fonts.definitions().clone());
+        for name in &discard {
+            definitions.font_data.remove(name);
+        }
+        for chain in definitions.families.values_mut() {
+            chain.retain(|name| !discard.contains(name));
+        }
+        egui_fonts::set_definitions(ctx, definitions);
+    }
     with_loader(ctx, |loader| {
         // egui applies queued insertions before the begin-pass hook.
         loader.adding = false;
