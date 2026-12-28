@@ -1,6 +1,7 @@
 //! Composition model → AAF objects.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use craft_timeline::{FrameRate, Tick};
 
@@ -312,14 +313,25 @@ fn add_master_markers(doc: &Document, members: &[usize], w: &mut W<'_>, master_s
     let first = &doc.sources[members[0]];
     let marker_rate =
         members.iter().map(|&i| &doc.sources[i]).find(|source| source.kind == CKind::Picture).map(source_rate).unwrap_or_else(|| source_rate(first));
-    let markers: Vec<&CMarker> = members.iter().flat_map(|&i| doc.sources[i].markers.iter()).collect();
+    let mut markers = unique_markers(members.iter().map(|&i| &doc.sources[i].markers));
     if markers.is_empty() {
         return;
     }
-    let mut unique: Vec<CMarker> = markers.into_iter().cloned().collect();
-    unique.sort_by(|a, b| (a.start, &a.name).cmp(&(b.start, &b.name)));
-    unique.dedup();
-    master_slots.push(event_slot(w, members.len() as u32 + 1, marker_rate, &unique));
+    markers.sort_by(|a, b| (a.start, &a.name).cmp(&(b.start, &b.name)));
+    master_slots.push(event_slot(w, members.len() as u32 + 1, marker_rate, markers));
+}
+
+/// The markers in `lists`, each one once. A list that several sources share is gone through once.
+fn unique_markers<'a>(lists: impl Iterator<Item = &'a Arc<[CMarker]>>) -> Vec<&'a CMarker> {
+    let mut lists_seen = HashSet::new();
+    let mut seen = HashSet::new();
+    let mut unique = Vec::new();
+    for list in lists.filter(|list| lists_seen.insert(Arc::as_ptr(list))) {
+        #[cfg(test)]
+        crate::growth_tests::count(size_of_val(&list[..]));
+        unique.extend(list.iter().filter(|m| seen.insert((m.start, m.duration, &m.name, &m.comment, &m.color))));
+    }
+    unique
 }
 
 fn add_file_mobs(doc: &Document, files: Vec<FileMob>, w: &mut W<'_>, output: &mut MediaOutput) {
@@ -732,9 +744,9 @@ fn source_clip(kind: CKind, len: i64, source: [u8; 32], slot: u32, start: i64) -
         .data_prop(pid::START_TIME, start.to_le_bytes().to_vec())
 }
 
-fn event_slot(w: &mut W, id: u32, rate: (i64, i64), markers: &[CMarker]) -> Obj {
+fn event_slot<'a>(w: &mut W, id: u32, rate: (i64, i64), markers: impl IntoIterator<Item = &'a CMarker>) -> Obj {
     let comps = markers
-        .iter()
+        .into_iter()
         .map(|m| {
             let pos = w.u(m.start, rate);
             let len = w.u(m.start + m.duration, rate) - pos;

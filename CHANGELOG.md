@@ -80,6 +80,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   an AAF master mob have no edit rate, the markers are read again for each edit rate of its other slots. These further
   lists may take 16 MiB, and sources past that have no markers, with a warning.
 
+### craft-aaf: long edits of files with many slots or shared markers take less work
+
+- `aaf::read`, `aaf::preview` and `aaf::turnover` look up the slots of a mob once. They used to go through its slot
+  list again for every clip or source, so a file with many clips and many slots took very long. The other properties of
+  a mob that `aaf::read` needs are also read once.
+- `aaf::write` goes through a marker list that several sources share once, and no longer copies it.
+- `aaf::write` writes a marker that several sources of a media item have only once, also when another marker with the same
+  place and name comes between. Such markers used to be written once for each source.
+
 ### craft-aaf: lengths stay exact with very long items, and repeated names take limited memory
 
 - `aaf::read` gives a nested composition its true length when very long items and transitions cancel out. The sum used to
