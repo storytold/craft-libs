@@ -303,6 +303,8 @@ pub struct Turn<'a> {
     pub kind: CliKind,
     pub program: &'a Path,
     pub model: &'a str,
+    /// The reasoning or thinking effort to ask for (`None`: the program's default).
+    pub reasoning: Option<&'a str>,
     /// The conversation to continue, from the last turn.
     pub session: Option<&'a str>,
     pub prompt: &'a str,
@@ -382,6 +384,7 @@ pub fn command(turn: &Turn<'_>, files: &[PathBuf], mcp_config: &Path, standalone
     own_group(hidden(&mut cmd));
     cmd.current_dir(turn.workdir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let server = server_name(turn.app);
+    let effort = turn.reasoning.map(str::trim).filter(|s| !s.is_empty());
     match turn.kind {
         CliKind::ClaudeCode => {
             cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
@@ -391,6 +394,9 @@ pub fn command(turn: &Turn<'_>, files: &[PathBuf], mcp_config: &Path, standalone
             cmd.arg("--append-system-prompt").arg(turn.system);
             if !turn.model.trim().is_empty() {
                 cmd.arg("--model").arg(turn.model.trim());
+            }
+            if let Some(level) = effort {
+                cmd.arg("--effort").arg(level);
             }
             if let Some(s) = turn.session {
                 cmd.arg("--resume").arg(s);
@@ -409,6 +415,9 @@ pub fn command(turn: &Turn<'_>, files: &[PathBuf], mcp_config: &Path, standalone
             cmd.arg("-c").arg(format!("mcp_servers.{codex}.bearer_token_env_var={}", toml_string(TOKEN_ENV)));
             if !turn.model.trim().is_empty() {
                 cmd.arg("--model").arg(turn.model.trim());
+            }
+            if let Some(level) = effort {
+                cmd.arg("-c").arg(format!("model_reasoning_effort={}", toml_string(level)));
             }
             if let Some(s) = turn.session {
                 cmd.args(["resume", s]);
@@ -443,8 +452,15 @@ pub fn command(turn: &Turn<'_>, files: &[PathBuf], mcp_config: &Path, standalone
                 cmd.arg("--standalone");
             }
             cmd.args(["--format", "json", "--agent"]).arg(&server);
-            if !turn.model.trim().is_empty() {
-                cmd.arg("--model").arg(turn.model.trim());
+            let model = turn.model.trim();
+            if !model.is_empty() {
+                if let Some(level) = effort
+                    && !model.contains('#')
+                {
+                    cmd.arg("--model").arg(format!("{model}#{level}"));
+                } else {
+                    cmd.arg("--model").arg(model);
+                }
             }
             if let Some(s) = turn.session {
                 cmd.arg("--session").arg(s);
@@ -1066,6 +1082,7 @@ mod tests {
             kind: CliKind::ClaudeCode,
             program: Path::new("claude"),
             model: "",
+            reasoning: None,
             session: Some("s-1"),
             prompt: "--dangerous-looking prompt",
             system: "rules",
@@ -1100,6 +1117,7 @@ mod tests {
                 kind,
                 program: Path::new("program"),
                 model: "",
+                reasoning: None,
                 session: Some("s-1"),
                 prompt: &prompt,
                 system: "rules",
@@ -1124,6 +1142,7 @@ mod tests {
             kind: CliKind::Codex,
             program: Path::new("codex"),
             model: "",
+            reasoning: None,
             session: Some("th-1"),
             prompt: "again",
             system: "rules",
@@ -1150,6 +1169,7 @@ mod tests {
             kind: CliKind::Codex,
             program: Path::new("codex"),
             model: "",
+            reasoning: None,
             session: None,
             prompt: "hi",
             system: "rules",
@@ -1165,6 +1185,57 @@ mod tests {
         assert!(set.iter().all(|s| !s.starts_with("mcp_servers.figcraft.")), "{set:?}");
         assert!(set.contains(&&format!("mcp_servers.{}.url=\"http://127.0.0.1:1/mcp\"", codex_server("figcraft"))), "{set:?}");
         assert!(set.contains(&&format!("mcp_servers.{}.bearer_token_env_var=\"{TOKEN_ENV}\"", codex_server("figcraft"))), "{set:?}");
+    }
+
+    #[test]
+    fn reasoning_effort_is_forwarded_only_when_set() {
+        let dir = std::env::temp_dir();
+        let args_for = |kind, model, reasoning, session| {
+            let turn = Turn {
+                kind,
+                program: Path::new(kind.program()),
+                model,
+                reasoning,
+                session,
+                prompt: "hi",
+                system: "rules",
+                app: "figcraft",
+                app_name: "FigCraft",
+                mcp_url: "http://127.0.0.1:1/mcp",
+                mcp_token: "t",
+                workdir: &dir,
+                images: &[],
+            };
+            command(&turn, &[], Path::new("mcp.json"), false).get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
+        };
+
+        for unset in [None, Some("   ")] {
+            let claude = args_for(CliKind::ClaudeCode, "", unset, None);
+            assert!(!claude.contains(&"--effort".to_string()), "{claude:?}");
+
+            let codex = args_for(CliKind::Codex, "", unset, Some("th-1"));
+            assert!(codex.iter().all(|a| !a.starts_with("model_reasoning_effort=")), "{codex:?}");
+
+            let opencode = args_for(CliKind::OpenCode, "provider/model", unset, None);
+            assert!(opencode.windows(2).any(|w| w == ["--model", "provider/model"]), "{opencode:?}");
+        }
+
+        let claude = args_for(CliKind::ClaudeCode, "", Some("  high  "), None);
+        assert!(claude.windows(2).any(|w| w == ["--effort", "high"]), "{claude:?}");
+
+        let codex = args_for(CliKind::Codex, "", Some("high"), Some("th-1"));
+        let resume = codex.iter().position(|a| a == "resume").expect("resumes");
+        let effort = codex.windows(2).position(|w| w == ["-c", "model_reasoning_effort=\"high\""]).expect("effort option");
+        assert!(effort < resume, "{codex:?}");
+
+        let opencode = args_for(CliKind::OpenCode, "provider/model", Some("high"), None);
+        assert!(opencode.windows(2).any(|w| w == ["--model", "provider/model#high"]), "{opencode:?}");
+
+        let kept = args_for(CliKind::OpenCode, "provider/model#low", Some("high"), None);
+        assert!(kept.windows(2).any(|w| w == ["--model", "provider/model#low"]), "{kept:?}");
+
+        let default_model = args_for(CliKind::OpenCode, "", Some("high"), None);
+        assert!(!default_model.contains(&"--model".to_string()), "{default_model:?}");
     }
 
     /// Lines a program could send that are not what its stream should carry: none may panic the
@@ -1292,6 +1363,7 @@ mod tests {
                 kind: *kind,
                 program: &program,
                 model: "",
+                reasoning: None,
                 session: None,
                 prompt: "add a layer",
                 system: "rules",
@@ -1340,6 +1412,7 @@ mod tests {
             kind: CliKind::ClaudeCode,
             program: Path::new("claude"),
             model: "",
+            reasoning: None,
             session: None,
             prompt: "like this",
             system: "rules",
@@ -1401,6 +1474,7 @@ mod tests {
             kind: CliKind::OpenCode,
             program: Path::new("opencode"),
             model: "deepseek/deepseek-flash",
+            reasoning: None,
             session: Some("ses_1"),
             prompt: "hi",
             system: "rules",
@@ -1519,6 +1593,7 @@ mod tests {
                 kind,
                 program,
                 model: "",
+                reasoning: None,
                 session: None,
                 prompt: "hi",
                 system: "rules",
@@ -1562,6 +1637,7 @@ mod tests {
             kind: CliKind::Codex,
             program: &program,
             model: "",
+            reasoning: None,
             session: None,
             prompt: "hi",
             system: "rules",
@@ -1590,6 +1666,7 @@ mod tests {
             kind: CliKind::OpenCode,
             program: &program,
             model: "",
+            reasoning: None,
             session: None,
             prompt: "hi",
             system: "rules",
@@ -1683,6 +1760,7 @@ $w = [N.W]::GetConsoleWindow()
             kind: CliKind::OpenCode,
             program: Path::new("C:/pnpm/opencode.cmd"),
             model: "",
+            reasoning: None,
             session: None,
             prompt: "first line\nsecond line",
             system: "rules",
@@ -1709,6 +1787,7 @@ $w = [N.W]::GetConsoleWindow()
             kind: CliKind::Codex,
             program: Path::new("C:/pnpm/codex.cmd"),
             model: "",
+            reasoning: None,
             session: None,
             prompt: "first line\nsecond line",
             system: "rules\nmore rules",
@@ -1762,6 +1841,7 @@ $w = [N.W]::GetConsoleWindow()
             kind: CliKind::Codex,
             program: &program,
             model: "",
+            reasoning: None,
             session: None,
             prompt,
             system: "rules\nmore rules",
@@ -1794,6 +1874,7 @@ $w = [N.W]::GetConsoleWindow()
             kind: CliKind::Codex,
             program: &program,
             model: "",
+            reasoning: None,
             session: None,
             prompt: "hi",
             system: "rules",
@@ -1822,6 +1903,7 @@ $w = [N.W]::GetConsoleWindow()
             kind: CliKind::OpenCode,
             program: &program,
             model: "",
+            reasoning: None,
             session: None,
             prompt: &prompt,
             system: "rules",
@@ -1852,6 +1934,7 @@ $w = [N.W]::GetConsoleWindow()
             kind: CliKind::OpenCode,
             program: &program,
             model: "",
+            reasoning: None,
             session: None,
             prompt: "go",
             system: "rules",
@@ -1894,6 +1977,7 @@ $w = [N.W]::GetConsoleWindow()
             kind: CliKind::OpenCode,
             program: &program,
             model: "",
+            reasoning: None,
             session: None,
             prompt: "go",
             system: "rules",
@@ -1932,6 +2016,7 @@ $w = [N.W]::GetConsoleWindow()
             kind: CliKind::Codex,
             program: &program,
             model: "",
+            reasoning: None,
             session: None,
             prompt: "Reply with the two words on the next two lines, joined by one space, and nothing else:\nALPHA\nBRAVO",
             system: "This is a test of a Craft app.\nAnswer briefly; \"quotes\" & 100% stay as they are.",
