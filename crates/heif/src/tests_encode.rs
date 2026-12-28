@@ -91,26 +91,37 @@ fn quality_trades_size_for_precision() {
 }
 
 /// Colour stays where it was: chroma is sited as HEVC's default says, so the decoder that reads it there (`Chroma::Apple`)
-/// puts a colour ramp back without a shift to either side.
+/// puts a colour ramp back without a shift to either side, inside a tile and across the edge of one.
 #[test]
 fn colour_is_not_shifted_sideways() {
-    let (w, h) = (128u32, 32u32);
-    // red against cyan of the same luma, in a triangle wave: a shift shows as an error of one sign on each slope
-    let source: Vec<u16> = (0..h)
-        .flat_map(|_| {
-            (0..w).flat_map(|x| {
-                let t = f64::from(if x % 64 < 32 { x % 32 } else { 31 - x % 32 }) / 31.0;
-                [0.2 + 0.6 * t, 0.7 - 0.6 * t * 0.299 / 0.701, 0.7 - 0.6 * t * 0.299 / 0.701].map(|v| (v * 65535.0) as u16)
+    for (w, start) in [(128u32, 0), (TILE * 2, TILE - 16)] {
+        let h = 32u32;
+        // red against cyan of the same luma, in a triangle wave: a shift shows as an error of one sign on each slope
+        let ramp = |x: u32| f64::from(if x % 64 < 32 { x % 32 } else { 31 - x % 32 }) / 31.0;
+        let row: Vec<u16> = (0..w)
+            .flat_map(|x| {
+                let t = ramp(x + 16 * u32::from(start > 0));
+                let cyan = 0.7 - 0.6 * t * 0.299 / 0.701;
+                [0.2 + 0.6 * t, cyan, cyan].map(|v| (v * 65535.0) as u16)
             })
-        })
-        .collect();
-    let file = encode(w, h, Pixels::Rgb16(&source), &options(100, Depth::Ten)).unwrap();
-    let d = decode(&file, &Options { chroma: crate::Chroma::Apple, ..Options::default() }).unwrap();
-    let red = |x: u32| (f64::from(d.data[((16 * w + x) * 3) as usize]) - f64::from(source[((16 * w + x) * 3) as usize])) / 65535.0;
-    // the middle of a rising and of a falling slope; half a pixel is 0.0097 there
-    let slope = |from: u32| (from + 8..from + 24).map(red).sum::<f64>() / 16.0;
-    let shift = (slope(0) - slope(32)).abs() / 2.0;
-    assert!(shift < 0.003, "off by {shift}");
+            .collect();
+        let source = row.repeat(h as usize);
+        let file = encode(w, h, Pixels::Rgb16(&source), &options(100, Depth::Ten)).unwrap();
+        let d = decode(&file, &Options { chroma: crate::Chroma::Apple, ..Options::default() }).unwrap();
+        let red = |x: u32| {
+            let i = ((16 * w + x) * 3) as usize;
+            (f64::from(d.data[i]) - f64::from(source[i])) / 65535.0
+        };
+        // the middle of a rising and of a falling slope; half a pixel is 0.0097 there
+        let slope = |from: u32| (from + 8..from + 24).map(red).sum::<f64>() / 16.0;
+        let shift = (slope(start) - slope(start + 32)).abs() / 2.0;
+        assert!(shift < 0.003, "{w} wide, from {start}: off by {shift}");
+        // and no jump where a tile begins
+        if start > 0 {
+            let seam = (red(TILE - 1) - red(TILE)).abs();
+            assert!(seam < 0.01, "the tiles' edge jumps by {seam}");
+        }
+    }
 }
 
 /// Sizes and buffers that can't be written are errors.
