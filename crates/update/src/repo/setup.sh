@@ -56,7 +56,7 @@ artcraft_record() { # path text...: writes down, on the disk, what this run is a
     record=$1
     shift
     mkdir -p "$artcraft_state" && artcraft_put "$record" "$$ $*" || return 1
-    sync "$record" "$artcraft_state" 2>/dev/null
+    sync "$record" "$artcraft_state" 2>/dev/null || true
 }
 artcraft_running() { # pid: whether another run of this script, which will undo its own changes, has it
     [ "$1" != "$$" ] && grep -aq ARTCRAFT_FINGERPRINT "/proc/$1/cmdline" 2>/dev/null
@@ -127,7 +127,7 @@ artcraft_trust_rpm_key() {
     [ -e "$artcraft_rpm_key" ] || add='file'
     artcraft_trusted_keys >/dev/null || add="$add trusted"
     [ -n "$add" ] || return 0
-    artcraft_record "$artcraft_key_added" "$add" || true
+    artcraft_record "$artcraft_key_added" "$add" || return 1
     key_added=$add
     case "$add" in
         file*) mkdir -p /etc/pki/rpm-gpg && artcraft_put "$artcraft_rpm_key" "$ARTCRAFT_KEY_ASC" || return 1 ;;
@@ -303,9 +303,11 @@ artcraft_has_version() { # package version: false when the package has another v
     printf '%s\n' "$current" | grep -Fxq -- "$2"
 }
 
-artcraft_restore() { # package want version: makes a released hold again
-    if [ "$2" != hold ] && [ -n "$3" ] && ! "artcraft_version_$artcraft_format" "$1" | grep -Fxq -- "$3"; then
-        # The held version is gone, and nobody picked what is there now.
+# Makes a released hold again, on the version that was held or the one the command was to install and
+# hold. `-` for a version that isn't known, or that wasn't picked.
+artcraft_restore() { # package held picked
+    if [ -n "${2#-}" ] && ! "artcraft_version_$artcraft_format" "$1" | grep -Fxq -e "$2" -e "$3"; then
+        # Another package tool put a version in that nobody picked.
         rm -f "$artcraft_held-$1"
     else
         "artcraft_hold_$artcraft_format" "$1"
@@ -324,7 +326,10 @@ artcraft_restore() { # package want version: makes a released hold again
 
 artcraft_undo() { # at the end of the script: whatever it changed before a command that didn't work
     trap '' HUP INT PIPE TERM
-    for entry in $released; do artcraft_restore "${entry%%=*}" "$artcraft_want" "${entry#*=}"; done
+    for entry in $released; do
+        versions=${entry#*=}
+        artcraft_restore "${entry%%=*}" "${versions%%=*}" "${versions#*=}"
+    done
     for package in $held_early; do
         artcraft_free_arch "$package"
         rm -f "$artcraft_held-$package"
@@ -338,9 +343,9 @@ artcraft_repair() { # what a run that was killed left, from its records
     for record in "$artcraft_released"-*; do
         [ -f "$record" ] || continue
         package=${record#"$artcraft_released"-}
-        read -r pid want version < "$record"
+        read -r pid version picked < "$record"
         artcraft_running "$pid" && continue
-        if [ -e "$artcraft_held-$package" ]; then artcraft_restore "$package" "$want" "$version"; fi
+        if [ -e "$artcraft_held-$package" ]; then artcraft_restore "$package" "$version" "${picked:--}"; fi
         rm -f "$artcraft_released-$package"
     done
     if [ "$artcraft_format" = rpm ] && [ -f "$artcraft_key_added" ]; then
@@ -372,9 +377,12 @@ for entry in $packages; do
         fi
     elif [ -e "$artcraft_held-$package" ]; then
         version=$("artcraft_version_$artcraft_format" "$package" | sed 1q)
-        artcraft_record "$artcraft_released-$package" "$artcraft_want" "$version" || true
-        if "artcraft_free_$artcraft_format" "$package"; then
-            released="$released $package=$version"
+        picked=
+        [ "$artcraft_want" != hold ] || picked=${entry#*=}
+        if ! artcraft_record "$artcraft_released-$package" "${version:--}" "${picked:--}"; then
+            echo "Couldn't write to $artcraft_state, so the hold on $package stays." >&2
+        elif "artcraft_free_$artcraft_format" "$package"; then
+            released="$released $package=${version:--}=${picked:--}"
         else
             rm -f "$artcraft_released-$package"
         fi

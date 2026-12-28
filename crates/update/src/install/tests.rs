@@ -2361,7 +2361,9 @@ fn the_next_run_puts_right_what_a_killed_one_left() {
     };
     let next = ["deb", "stay", "free", "true", "/x/two_1.deb"];
     // The version installed when the next run starts, and whether the hold comes back.
-    for (want, installed, back) in [("free", "1\n", true), ("free", "2\n", false), ("hold", "2\n", true)] {
+    // The killed run was installing version 2, so nobody picked 3.
+    let cases = [("free", "1\n", true), ("free", "2\n", false), ("hold", "1\n", true), ("hold", "2\n", true), ("hold", "3\n", false)];
+    for (want, installed, back) in cases {
         let machine = held();
         killed(&machine, "deb", want);
         assert_eq!(machine.read("holds"), "", "{want}");
@@ -2426,6 +2428,31 @@ fn a_version_another_package_tool_replaced_is_not_held() {
     std::fs::write(machine.path("version-one"), "1\n").unwrap();
     assert_eq!(machine.run(&install), 0);
     assert_eq!(machine.read("holds"), "one\n");
+
+    // Version 3 goes in while the hold is released, and then the install of version 2 fails.
+    let fails = format!("echo 3 > '{}'; exit 7", machine.path("version-one").display());
+    assert_eq!(machine.run(&["deb", "stay", "hold", "/bin/sh", "-c", &fails, "sh", "/x/one_2.deb"]), 7);
+    assert_eq!(machine.read("holds"), "");
+    assert!(!machine.path("var/lib/artcraft/held/deb-one").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn nothing_changes_before_the_install_without_a_record_of_it() {
+    let machine = Machine::new(SUSE);
+    assert_eq!(machine.run(&["deb", "stay", "hold", "true", "/x/one_1.deb"]), 0);
+    machine.tool("mktemp", "case \"$1\" in */released-* | */key-added*) exit 1 ;; esac\nPATH=${PATH#*:} exec mktemp \"$@\"");
+    let held = format!("grep -qx one '{}'", machine.path("holds").display());
+    let output = machine.command(&["deb", "stay", "free", "/bin/sh", "-c", &held, "sh", "/x/one_2.deb"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("the hold on one stays"), "{output:?}");
+    assert_eq!(machine.read("holds"), "one\n");
+    assert!(machine.path("var/lib/artcraft/held/deb-one").exists());
+
+    let before = machine.etc();
+    assert_eq!(machine.run(&["rpm", "stay", "free", "true"]), 0);
+    assert!(!machine.path("keys").exists());
+    assert_eq!(machine.etc(), before);
 }
 
 #[cfg(target_os = "linux")]
