@@ -167,15 +167,19 @@ the route does not suit cutters, engravers or plotters, which follow vector path
 `SheetPainter`: `open` gets the PDF as it will print, and `paint` draws one sheet into the page
 through `rgb::Document`, as an enhanced metafile (`play_metafile`) or as pixels. The driver gets the
 metafile's lines and curves as vector calls, so an engraver, cutter or plotter can follow them. The
-job uses the driver's DEVMODE and no PrintTicket. craft-print starts from the settings chosen in the
+job is sent with the driver's DEVMODE, not a PrintTicket. craft-print starts from the settings chosen in the
 driver's dialog, or else from the user's own settings for the printer, and sets the public fields
 for the paper, orientation, sides and color of the job. It also sets a scale of 100% and one page
 per sheet where the settings have those fields. The driver completes them before anything is sent. The job is refused when no paper of the sheet's
 size (to one point) comes back, when the driver drops the two-sided or color setting, or when it
 scales the job; with shrink-to-fit the user's own paper is used when no paper of the sheet's size
 does. A driver can keep options such as a booklet or several pages on a sheet in its private
-settings. craft-print cannot read those, so they stay as the user chose them. The application draws
-every copy, so the driver is asked for one. `submit_drawn` returns once the spooler has the job. An
+settings. Those stay as the user chose them. The application draws
+every copy, so the driver is asked for one. Several pages on a sheet, binding or stapling would then
+join the copies. For more than one copy craft-print has the driver convert the settings to a
+PrintTicket, and refuses the job when the ticket has one of these options, when it does not say
+clearly which sides print, or when it cannot be read. An option that the driver reports only under
+a name of its own is not found. `submit_drawn` returns once the spooler has the job. An
 error before the spooler job exists is `Failure::NotSubmitted`; every later one is
 `Failure::OutcomeUnknown` with the job's ID.
 

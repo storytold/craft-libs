@@ -72,6 +72,22 @@ struct Engraver {
     margin: f64,
 }
 
+/// The choices the stand-in driver keeps in the last private byte of its settings, which only its
+/// ticket names. Any other value is no choice.
+const STAPLED: u8 = 1;
+const BOOKLET: u8 = 2;
+const TWO_PAGES_A_SHEET: u8 = 3;
+const NOTHING_JOINED: u8 = 4;
+const BOTH_SIDES: u8 = 5;
+const NO_TICKET: u8 = 6;
+
+/// `settings` with the private choice `choice`.
+fn choosing(settings: &rgb::DevMode, choice: u8) -> rgb::DevMode {
+    let mut bytes = settings.as_bytes().to_vec();
+    *bytes.last_mut().unwrap() = choice;
+    rgb::DevMode::from_bytes(bytes).unwrap()
+}
+
 const ENGRAVER: Engraver =
     Engraver { custom: true, forced: None, unforced_on: -1, refuses: &[], papers: &[rgb::Paper { number: 1, size: (2159, 2794) }], margin: 18.0 };
 
@@ -107,6 +123,26 @@ impl Driver for Engraver {
     }
     fn papers(&self) -> rgb::Result<Vec<rgb::Paper>> {
         if self.papers.is_empty() { Err(rgb::PrintError::Unsupported) } else { Ok(self.papers.to_vec()) }
+    }
+    fn ticket(&self, settings: &rgb::DevMode) -> Result<String, Error> {
+        let feature = |name: &str, option: &str| format!(r#"<psf:Feature name="psk:{name}"><psf:Option name="psk:{option}"/></psf:Feature>"#);
+        let features = match settings.as_bytes().last().copied() {
+            Some(STAPLED) => feature("JobStapleAllDocuments", "StapleTopLeft"),
+            Some(BOOKLET) => feature("JobBindAllDocuments", "Booklet"),
+            Some(TWO_PAGES_A_SHEET) => {
+                let pages = r#"<psf:ScoredProperty name="psk:PagesPerSheet"><psf:Value xsi:type="xsd:integer">2</psf:Value></psf:ScoredProperty>"#;
+                format!(r#"<psf:Feature name="psk:JobNUpAllDocumentsContiguously"><psf:Option>{pages}</psf:Option></psf:Feature>"#)
+            }
+            Some(NOTHING_JOINED) => feature("JobStapleAllDocuments", "None") + &feature("JobBindAllDocuments", "None"),
+            Some(BOTH_SIDES) => feature("JobDuplexAllDocumentsContiguously", "TwoSidedLongEdge"),
+            Some(NO_TICKET) => return Err(Error::Spool("the driver gave no ticket".into())),
+            _ => String::new(),
+        };
+        Ok(format!(
+            r#"<psf:PrintTicket version="1" xmlns:psf="{}" xmlns:psk="{}" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">{features}</psf:PrintTicket>"#,
+            crate::ticket::NS_PSF,
+            crate::ticket::NS_PSK
+        ))
     }
 }
 
@@ -358,6 +394,46 @@ fn copies_are_drawn_in_order_with_blank_backs_between_two_sided_ones() {
     assert_eq!(drawn(false, false), [0, 0, 1, 1, 2, 2].map(Some));
     assert_eq!(drawn(true, true), [Some(0), Some(1), Some(2), None, Some(0), Some(1), Some(2)]);
     assert_eq!(drawn(true, false), [Some(0), Some(1), Some(0), Some(1), Some(2), None, Some(2)]);
+}
+
+#[trial]
+fn copies_the_drivers_private_settings_would_join_are_refused() {
+    let job = |copies, choice| Job {
+        copies,
+        printer: Some("Engraver".into()),
+        driver_settings: Some(DriverSettings::new("Engraver", choosing(&settings(0, &[]), choice))),
+        ..Job::default()
+    };
+    let two_sided = |copies, choice| ready(&[LETTER], &job(copies, choice), &ENGRAVER).unwrap().copies.two_sided;
+    for choice in [STAPLED, BOOKLET, TWO_PAGES_A_SHEET] {
+        assert_eq!(refusal(ready(&[LETTER], &job(2, choice), &ENGRAVER)), JOINED_COPIES, "choice {choice}");
+        assert!(!two_sided(1, choice), "one copy prints as the user set it");
+    }
+    let message = refusal(ready(&[LETTER], &job(2, NO_TICKET), &ENGRAVER));
+    assert!(message.contains("could not be read; nothing was sent") && message.contains("the driver gave no ticket"), "{message}");
+    assert!(!two_sided(1, NO_TICKET), "one copy needs no ticket");
+    assert!(!two_sided(2, NOTHING_JOINED));
+    assert!(two_sided(2, BOTH_SIDES), "each copy starts on a new sheet");
+}
+
+#[trial]
+fn copies_are_refused_when_the_driver_joins_them_in_its_last_settings() {
+    let start_with = |copies, choice| {
+        let mut log = Log::default();
+        let document = Job7 { log: &mut log, fails_at: None, end_error: None };
+        let start = |ready: &Ready, check: Check<'_>| {
+            let settings = choosing(&ready.settings, choice);
+            check(&settings, &ENGRAVER.page(&settings)?).map(|()| document)
+        };
+        let job = Job { copies, ..Job::default() };
+        let outcome = draw_on(&ENGRAVER, "Engraver", &pdf(&[LETTER]), &job, &mut Painter(Ok(())), &Cancel::new(), start, &mut |_, _| {});
+        (outcome.map(|receipt| receipt.job_id), log.pages.len())
+    };
+    let refused = |message: &str| (Err(not_sent(rgb::PrintError::Invalid(message.to_owned()))), 0);
+    assert_eq!(start_with(2, STAPLED), refused(JOINED_COPIES));
+    assert_eq!(start_with(2, BOTH_SIDES), refused(CHANGED), "the copies were ordered for one side");
+    assert_eq!(start_with(2, NOTHING_JOINED), (Ok(Some(JobId::Windows(7))), 2));
+    assert_eq!(start_with(1, STAPLED), (Ok(Some(JobId::Windows(7))), 1));
 }
 
 #[trial]

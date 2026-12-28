@@ -326,6 +326,16 @@ pub(crate) fn form_from_driver_settings(settings: &crate::DriverSettings) -> Opt
     ticket::selected_paper_form(std::str::from_utf8(ticket.get_xml()).ok()?).ok()?
 }
 
+/// The PrintTicket XML the driver of the queue named `printer` converts `settings` to.
+pub(crate) fn settings_ticket(printer: &str, settings: &rgb::DevMode) -> Result<String, Error> {
+    let device = select_device(PrinterDevice::all().map_err(spool_error)?, Some(printer), None)?;
+    let ticket = {
+        let _provider = print_ticket_provider();
+        PrintTicket::from_dev_mode(&device, settings.as_bytes()).map_err(spool_error)?
+    };
+    std::str::from_utf8(ticket.get_xml()).map(str::to_owned).map_err(spool_error)
+}
+
 /// The ticket the driver accepted: [`ticket::ticket_xml_with`] with the driver's own paper option for
 /// `sheet` (its exact option, so a vendor's sizes survive; a ticket with dimensions only can come
 /// back as Letter) and its own "no scaling" option, merged and validated against the printer's

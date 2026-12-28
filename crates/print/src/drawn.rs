@@ -6,12 +6,15 @@
 //! resolution. A printer whose driver follows vector paths, such as an engraver or a cutter, gets
 //! them that way.
 //!
-//! The job's settings are the driver's own (a DEVMODE), with no PrintTicket. The driver completes
+//! The job is sent with the driver's own settings (a DEVMODE), not a PrintTicket. The driver completes
 //! them before anything is sent, and the job is refused when it does not keep the paper, the
 //! two-sided choice or the color the job asks for, or scales it. Sheets are turned and shrunk onto
 //! the paper as on the other routes. The application draws the copies, so the driver is asked for
-//! one. A choice a driver keeps only in its private settings, such as a booklet or several pages on
-//! a sheet, cannot be read, so it stays as the user set it in the driver's dialog.
+//! one. A choice a driver keeps in its private settings, such as a booklet or several pages on a
+//! sheet, stays as the user set it in the driver's dialog. It would join the copies, so for more
+//! than one copy the driver converts the settings to a PrintTicket, and the job is refused when
+//! the ticket has such a choice or cannot be read. A choice the ticket does not name in the Print
+//! Schema's own terms is not seen.
 
 #[cfg(any(test, windows))]
 use crate::sheets::{self, Fit, Repeat, SAME};
@@ -196,7 +199,11 @@ fn draw_on<P: Pages>(
         let (now, then) = (page.printable, ready.page.printable);
         let margins = job.scaling == Scaling::Exact || same_paper((now.0, now.1), (then.0, then.1)) && same_paper((now.2, now.3), (then.2, then.3));
         if !margins || !same_paper(page.paper, ready.page.paper) || dev_mode::duplex(settings) != dev_mode::duplex(&ready.settings) {
-            return Err(refused("the printer's driver changed the job's paper, margins or sides after it accepted them; nothing was sent"));
+            return Err(refused(CHANGED));
+        }
+        // Asking for a ticket is slow on some drivers; the settings it was read from need no other.
+        if settings.as_bytes() != ready.settings.as_bytes() && copy_sides(job, settings, driver).map_err(|e| refused(&e))? != ready.copies.two_sided {
+            return Err(refused(CHANGED));
         }
         grey.set(dev_mode::grey(settings));
         cancel.start_sending().map_err(|e| refused(&e.to_string()))
@@ -207,6 +214,32 @@ fn draw_on<P: Pages>(
         receipt.message.push_str(COLOR_MODE_KEPT);
     }
     Ok(receipt)
+}
+
+/// The refusal of settings that no longer fit the sheets as they were placed and ordered.
+#[cfg(any(test, windows))]
+const CHANGED: &str = "the printer's driver changed the job's paper, margins or sides after it accepted them; nothing was sent";
+
+/// The refusal of several copies in one job when the driver's settings would join them.
+#[cfg(any(test, windows))]
+const JOINED_COPIES: &str = "the printer's driver settings print several pages per sheet, bind or staple, or do not say clearly which sides they print on, so the copies could come out joined; nothing was sent (print one copy at a time, or change the settings in the printer's Properties)";
+
+/// Whether the driver's `settings` print the copies of `job` on both sides, so that each copy
+/// starts on a new sheet. For several copies the driver's ticket of the settings is read too,
+/// since it also names choices the driver keeps in its private settings. Two sides in either one
+/// count: a blank page too many is better than a copy that starts on the back of another. The
+/// error says why the copies cannot share one job.
+#[cfg(any(test, windows))]
+fn copy_sides(job: &Job, settings: &rgb::DevMode, driver: &impl Driver) -> Result<bool, String> {
+    let two_sided = matches!(dev_mode::duplex(settings), Some(Duplex::LongEdge | Duplex::ShortEdge));
+    if job.copies <= 1 {
+        return Ok(two_sided);
+    }
+    let ticket = driver.ticket(settings).map_err(|e| {
+        format!("whether the printer's driver settings would join the copies could not be read; nothing was sent (print one copy at a time): {e}")
+    })?;
+    let sides = crate::ticket::one_job_sides(&ticket, false).ok_or(JOINED_COPIES)?;
+    Ok(two_sided || sides)
 }
 
 /// Whether the driver's `settings` keep what `job` asks for: its sides and color, at full size.
@@ -250,6 +283,8 @@ trait Driver {
     fn page(&self, settings: &rgb::DevMode) -> rgb::Result<rgb::Page>;
     /// The papers the driver offers by number.
     fn papers(&self) -> rgb::Result<Vec<rgb::Paper>>;
+    /// The PrintTicket the driver converts `settings` to, its private choices included.
+    fn ticket(&self, settings: &rgb::DevMode) -> Result<String, Error>;
 }
 
 /// The installed printer of this name.
@@ -269,6 +304,9 @@ impl Driver for Queue<'_> {
     }
     fn papers(&self) -> rgb::Result<Vec<rgb::Paper>> {
         rgb::papers(self.0)
+    }
+    fn ticket(&self, settings: &rgb::DevMode) -> Result<String, Error> {
+        crate::windows::settings_ticket(self.0, settings)
     }
 }
 
@@ -311,7 +349,7 @@ fn prepare(pdf: &[u8], job: &Job, printer: &str, driver: &impl Driver) -> Result
         settings = dev_mode::with_color(&settings, color);
     }
     let (settings, page) = on_paper(&settings, first, job, driver)?;
-    let two_sided = matches!(dev_mode::duplex(&settings), Some(Duplex::LongEdge | Duplex::ShortEdge));
+    let two_sided = copy_sides(job, &settings, driver).map_err(Failure::not_submitted)?;
     let fit = match job.scaling {
         Scaling::Exact => Fit::Exact,
         Scaling::ShrinkToFit => {
