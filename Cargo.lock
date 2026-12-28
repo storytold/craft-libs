@@ -3066,6 +3066,8 @@ dependencies = [
  "encoding_rs",
  "fontique",
  "harfrust 0.13.3",
+ "icu_normalizer",
+ "icu_properties",
  "kurbo",
  "notify",
  "rustix 1.1.6",
