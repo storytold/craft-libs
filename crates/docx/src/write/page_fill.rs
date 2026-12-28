@@ -49,11 +49,10 @@ pub(super) fn background(w: &mut W, doc: &Document, wr: &mut Writer<'_>, rels: &
         // A pattern with neither a known preset nor a picture this save can carry.
         pattern = None;
     }
-    // The page colour older readers show for a gradient or a pattern fill.
-    let color = doc
-        .settings
-        .page_color
-        .or(solid)
+    // The page colour older readers show for a gradient or a pattern fill. A one-stop gradient
+    // reduced to a solid is the page's fill itself, so it wins over the page colour.
+    let color = solid
+        .or(doc.settings.page_color)
         .or_else(|| gradient.as_ref().and_then(|g| g.stops.first()).map(|s| s.color))
         .or_else(|| pattern.as_ref().map(|p| p.back));
     if picture.is_none()
@@ -131,18 +130,31 @@ pub(super) fn background(w: &mut W, doc: &Document, wr: &mut Writer<'_>, rels: &
 /// rotation, and its ends' transparency.
 fn gradient_background(w: &mut W, g: &Gradient, extra: &PageFillExtra) {
     let (first, last) = (g.stops.first(), g.stops.last());
+    let radial = matches!(g.kind, GradientKind::Path { .. });
     // A `focus`-bent two-colour gradient — a colour at 0%, the other at the focus, the first
     // again at 100%, both ends at the same transparency — is VML's `focus` form, the only one
     // that keeps the middle stop's own opacity (the `colors` list has no per-stop opacity). The
-    // ends must span the whole gradient: any other position belongs in `colors`.
+    // ends must span the whole gradient: any other position belongs in `colors`. A radial fill
+    // places `color2` at the centre and `color` at the edge, so only a linear gradient uses it.
     let bent = match g.stops.as_slice() {
-        [a, m, b] if a.pos == 0.0 && b.pos == 100.0 && a.color == b.color && a.transparency == b.transparency && m.pos > 0.0 && m.pos < 100.0 => {
+        [a, m, b]
+            if !radial
+                && a.pos == 0.0
+                && b.pos == 100.0
+                && a.color == b.color
+                && a.transparency == b.transparency
+                && m.pos > 0.0
+                && m.pos < 100.0 =>
+        {
             Some((a.color, m.color, m.pos, a.transparency, m.transparency))
         }
         _ => None,
     };
+    // VML's `color` is the linear gradient's 0% end and its radial fill's outer edge; `color2` is
+    // the linear 100% end and the radial fill's centre.
     let (c1, c2) = match bent {
         Some((end, middle, ..)) => (end, middle),
+        None if radial => (last.map_or(Rgb::WHITE, |s| s.color), first.map_or(Rgb::WHITE, |s| s.color)),
         None => (first.map_or(Rgb::WHITE, |s| s.color), last.map_or(Rgb::WHITE, |s| s.color)),
     };
     let fillcolor = format!("#{}", c1.hex());
@@ -155,9 +167,15 @@ fn gradient_background(w: &mut W, g: &Gradient, extra: &PageFillExtra) {
         // leave `colors` out.
         let ends_only = matches!(g.stops.as_slice(), [a, b] if a.pos == 0.0 && b.pos == 100.0);
         if !ends_only {
-            // Every stop, as `position colour` pairs (1/65536ths, VML §6.1.2.5).
-            let list: Vec<String> =
-                g.stops.iter().map(|s| format!("{}f #{}", (s.pos.clamp(0.0, 100.0) / 100.0 * 65_536.0).round() as i64, s.color.hex())).collect();
+            // Every stop, as `position colour` pairs (1/65536ths, VML §6.1.2.5). VML runs from
+            // `color` (0%) to `color2` (100%): for a radial fill that is edge to centre, the
+            // reverse of the model's centre-to-edge stops.
+            let fraction = |pos: f32| (pos.clamp(0.0, 100.0) / 100.0 * 65_536.0).round() as i64;
+            let list: Vec<String> = if radial {
+                g.stops.iter().rev().map(|s| format!("{}f #{}", fraction(100.0 - s.pos), s.color.hex())).collect()
+            } else {
+                g.stops.iter().map(|s| format!("{}f #{}", fraction(s.pos), s.color.hex())).collect()
+            };
             fa.push(("colors", list.join(";")));
             // A file's own `method` (kept in the fill's extras) wins over the crate's, when
             // `write_fill` really writes it.
@@ -168,7 +186,10 @@ fn gradient_background(w: &mut W, g: &Gradient, extra: &PageFillExtra) {
     }
     match g.kind {
         GradientKind::Linear { angle, .. } => {
-            fa.push(("angle", number((90.0 - angle).rem_euclid(360.0))));
+            // VML's angle is the gradient vector's counter-clockwise rotation from left to right
+            // (0 runs bottom to top, this crate's 270°); this crate's angle is clockwise from
+            // left to right.
+            fa.push(("angle", number((270.0 - angle).rem_euclid(360.0))));
             fa.push(("type", "gradient".to_string()));
         }
         GradientKind::Path { focus, .. } => {
@@ -188,6 +209,7 @@ fn gradient_background(w: &mut W, g: &Gradient, extra: &PageFillExtra) {
     }
     let (t1, t2) = match bent {
         Some((_, _, _, ends, middle)) => (ends, middle),
+        None if radial => (last.map_or(0.0, |s| s.transparency), first.map_or(0.0, |s| s.transparency)),
         None => (first.map_or(0.0, |s| s.transparency), last.map_or(0.0, |s| s.transparency)),
     };
     if t1 > 0.0 {

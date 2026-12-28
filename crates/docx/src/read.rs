@@ -584,10 +584,13 @@ fn read_page_background(r: &mut Reader<'_>, root: &El, rels: &Rels) {
 
 /// A gradient page fill from its VML `v:fill`, or the solid fill it comes to with one stop.
 ///
-/// VML's `angle` runs counter-clockwise from a top-to-bottom blend (0 is vertical, which this
-/// crate's gradients call 90°); `focus` bends a two-colour gradient into one that returns to its
-/// first colour; `colors` adds stops as `position colour` pairs (VML §6.1.2.5). `opacity` and
-/// `o:opacity2` are the ends' transparency ([MS-ODRAWXML] §2.2); interior stops share the first's.
+/// VML's `angle` is the gradient vector's counter-clockwise rotation from left to right, and the
+/// blend runs perpendicular to it: 0° runs from `color` at the bottom to `color2` at the top
+/// (this crate's 270°), 90° from right to left (180°), while this crate's angle is clockwise
+/// from left to right. A radial fill runs from `color2` at the centre to `color` at the edge.
+/// `focus` bends a two-colour gradient into one that returns to its first colour; `colors` adds
+/// stops as `position colour` pairs (VML §6.1.2.5). `opacity` and `o:opacity2` are the ends'
+/// transparency ([MS-ODRAWXML] §2.2); interior stops share the first's.
 fn read_page_gradient(fill: &El, radial: bool, first: Option<Rgb>) -> Option<Fill> {
     let c1 = fill.attr("color").and_then(|v| gradient_color(v, first.unwrap_or(Rgb::WHITE))).or(first).unwrap_or(Rgb::WHITE);
     let c2 = fill.attr("color2").and_then(|v| gradient_color(v, c1)).unwrap_or(Rgb::WHITE);
@@ -671,6 +674,14 @@ fn read_page_gradient(fill: &El, radial: bool, first: Option<Rgb>) -> Option<Fil
             first.transparency = t1;
         }
     }
+    // VML's radial gradient runs from `color2` at the centre (100%) to `color` at the edge (0%);
+    // the model's path stops run from the focus (0%) out to the edge (100%).
+    if radial {
+        for stop in &mut stops {
+            stop.pos = 100.0 - stop.pos;
+        }
+        stops.reverse();
+    }
     let kind = if radial {
         // `focusposition` is the inner rectangle's centre, as fractions of the page; the model's
         // focus is its insets from the edges (ECMA-376 §20.1.8.33's `a:fillToRect`).
@@ -686,7 +697,7 @@ fn read_page_gradient(fill: &El, radial: bool, first: Option<Rgb>) -> Option<Fil
         GradientKind::Path { shape: PathShape::Circle, focus: [x - w / 2.0, y - h / 2.0, 100.0 - x - w / 2.0, 100.0 - y - h / 2.0] }
     } else {
         let vml = fill.attr("angle").and_then(|a| a.trim().parse::<f32>().ok()).filter(|a| a.is_finite()).unwrap_or(0.0);
-        GradientKind::Linear { angle: (90.0 - vml).rem_euclid(360.0), scaled: false }
+        GradientKind::Linear { angle: (270.0 - vml).rem_euclid(360.0), scaled: false }
     };
     let gradient = Gradient {
         stops,
@@ -752,11 +763,14 @@ fn split_color_list(list: &str) -> Vec<&str> {
 
 /// VML `opacity` as percent transparent: `"0.75"`, `"75%"` and its 1/65536ths form (`"49152f"`)
 /// are three quarters opaque (a quarter transparent), `"1"` (or nothing) fully opaque and `"0"`
-/// fully transparent. A bare number above 1 is a percentage, as some writers give it.
+/// fully transparent. A bare number above 1 is a percentage, as some writers give it; a
+/// suffixed form (`%` or `f`) is a fraction and is clamped to opaque/transparent, so `"150%"`
+/// and `"98304f"` are fully opaque.
 fn transparency_percent(v: Option<&str>) -> f32 {
-    let Some(n) = v.and_then(shape_style::vml_fraction).filter(|n| n.is_finite()) else { return 0.0 };
-    let transparent = if n > 1.0 { 100.0 - n } else { 100.0 * (1.0 - n) };
-    transparent.clamp(0.0, 100.0)
+    let Some(raw) = v.map(str::trim) else { return 0.0 };
+    let Some(n) = shape_style::vml_fraction(raw).filter(|n| n.is_finite()) else { return 0.0 };
+    let fraction = if !raw.ends_with('%') && !raw.ends_with('f') && n > 1.0 { (n / 100.0).clamp(0.0, 1.0) } else { n.clamp(0.0, 1.0) };
+    (100.0 * (1.0 - fraction)).clamp(0.0, 100.0)
 }
 
 /// Drop the drawing ids read with shapes, except those connectors are glued to (so a shape

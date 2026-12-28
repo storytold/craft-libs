@@ -1017,3 +1017,103 @@ fn a_fractional_page_background_opacity_keeps_its_decimals() {
     assert_eq!(styles.matches(r#"draw:opacity="0.25%""#).count(), 2, "the fractional opacity is kept: {styles}");
     assert!(!styles.contains(r#"draw:opacity="0%""#), "it must not round to 0%: {styles}");
 }
+
+/// `draw:opacity` on the page background (modern `draw:fill="bitmap"` or legacy
+/// `style:background-image`) is read as the picture's transparency and written back unchanged.
+#[test]
+fn a_page_background_picture_opacity_is_read_and_written() {
+    let png = {
+        let img = image::RgbImage::from_pixel(8, 4, image::Rgb([200, 30, 30]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let ns = crate::text::tests::NS_T;
+    let nsd = r#"xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink""#;
+    let content = format!(
+        r#"<office:document-content {ns}><office:body><office:text><text:p>x</text:p></office:text></office:body></office:document-content>"#
+    );
+    let modern = format!(
+        r#"<office:document-styles {ns} {nsd}><office:styles><draw:fill-image draw:name="Bg1" xlink:href="Pictures/map.png" xlink:type="simple"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in" draw:fill="bitmap" draw:fill-image-name="Bg1" style:repeat="stretch" draw:opacity="25.5%"><style:background-image xlink:href="Pictures/map.png" xlink:type="simple" xlink:actuate="onLoad" style:repeat="stretch" draw:opacity="25.5%"/></style:page-layout-properties></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>"#
+    );
+    let source = crate::text::tests::zip_of(&[("content.xml", content.as_bytes()), ("styles.xml", modern.as_bytes()), ("Pictures/map.png", &png)]);
+    let d = import(&source).unwrap();
+    let pic = d.settings.page_picture.as_ref().expect("page picture");
+    assert!((pic.transparency - 74.5).abs() < 0.01, "opacity 25.5% is 74.5% transparent: {}", pic.transparency);
+    let saved = export(&d).unwrap();
+    let styles = crate::text::tests::entry(&saved, "styles.xml");
+    assert!(styles.contains(r#"draw:opacity="25.5%""#), "the opacity is carried: {styles}");
+    let back = import(&saved).unwrap();
+    assert!((back.settings.page_picture.as_ref().expect("picture").transparency - 74.5).abs() < 0.01);
+
+    // Legacy `style:background-image` carries the opacity too.
+    let legacy = format!(
+        r#"<office:document-styles {ns} {nsd}><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"><style:background-image xlink:href="Pictures/map.png" xlink:type="simple" xlink:actuate="onLoad" style:repeat="stretch" draw:opacity="0.25%"/></style:page-layout-properties></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>"#
+    );
+    let source = crate::text::tests::zip_of(&[("content.xml", content.as_bytes()), ("styles.xml", legacy.as_bytes()), ("Pictures/map.png", &png)]);
+    let d = import(&source).unwrap();
+    assert!((d.settings.page_picture.as_ref().expect("picture").transparency - 99.75).abs() < 0.01);
+    let saved = export(&d).unwrap();
+    let styles = crate::text::tests::entry(&saved, "styles.xml");
+    assert!(styles.contains(r#"draw:opacity="0.25%""#), "the fractional opacity survives a save: {styles}");
+
+    // An unreadable opacity leaves the picture opaque; out-of-range values clamp.
+    for (bad, want) in [("not-a-percent", 0.0), ("-5%", 100.0), ("1e99%", 0.0)] {
+        let styles = legacy.replace(r#"draw:opacity="0.25%""#, &format!(r#"draw:opacity="{bad}""#));
+        let source =
+            crate::text::tests::zip_of(&[("content.xml", content.as_bytes()), ("styles.xml", styles.as_bytes()), ("Pictures/map.png", &png)]);
+        let d = import(&source).unwrap();
+        let got = d.settings.page_picture.as_ref().expect("picture").transparency;
+        assert!((got - want).abs() < 0.01, "{bad}: {got}");
+    }
+}
+
+/// Changing a page gradient or pattern invalidates the file's kept page layout: the export writes
+/// the generated layout with the new fallback colour instead of restoring the original.
+#[test]
+fn a_gradient_or_pattern_change_replaces_the_kept_page_layout() {
+    use craft_wordmodel::PagePattern;
+    use craft_wordmodel::fill::{Gradient, GradientFlip, GradientKind};
+    use craft_wordmodel::wordart::GradStop;
+
+    let ns = crate::text::tests::NS_T;
+    let styles = format!(
+        r#"<office:document-styles {ns}><office:automatic-styles><style:page-layout style:name="pm1" style:page-usage="mirrored"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in" fo:margin-top="1in" fo:margin-bottom="1in" fo:margin-left="1in" fo:margin-right="1in"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {ns}><office:body><office:text><text:p>x</text:p></office:text></office:body></office:document-content>"#
+    );
+    let plain = package(&content, Some(&styles));
+    let base = import(&plain).unwrap();
+    let s = crate::text::tests::entry(&export(&base).unwrap(), "styles.xml");
+    assert!(s.contains(r#"style:page-usage="mirrored""#), "unchanged page layout stays as read: {s}");
+
+    let mut d = import(&plain).unwrap();
+    d.settings.page_gradient = Some(Gradient {
+        stops: vec![
+            GradStop { pos: 0.0, color: Rgb(0x12, 0x34, 0x56), transparency: 0.0 },
+            GradStop { pos: 100.0, color: Rgb(0xAA, 0xBB, 0xCC), transparency: 0.0 },
+        ],
+        kind: GradientKind::Linear { angle: 90.0, scaled: false },
+        tile: None,
+        rot_with_shape: false,
+        flip: GradientFlip::None,
+    });
+    let s = crate::text::tests::entry(&export(&d).unwrap(), "styles.xml");
+    assert!(s.contains(r##"fo:background-color="#123456""##), "the gradient fallback is written: {s}");
+    assert!(!s.contains(r#"style:page-usage="mirrored""#), "the kept page layout is replaced: {s}");
+
+    let mut d = import(&plain).unwrap();
+    let png = {
+        let img = image::RgbImage::from_pixel(8, 4, image::Rgb([200, 30, 30]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let media = d.add_media(png, "png");
+    d.settings.page_pattern =
+        Some(PagePattern { preset: "Fancy weave".into(), fore: Rgb(0x33, 0x66, 0x99), back: Rgb(0xEE, 0xE8, 0xD8), transparency: 0.0, media });
+    let s = crate::text::tests::entry(&export(&d).unwrap(), "styles.xml");
+    assert!(s.contains(r##"fo:background-color="#eee8d8""##), "the pattern fallback is written: {s}");
+    assert!(!s.contains(r#"style:page-usage="mirrored""#), "the kept page layout is replaced: {s}");
+}

@@ -828,8 +828,8 @@ struct Parsed {
     kept: super::parts::Kept,
     /// Hidden form controls, kept for the next save.
     hidden_controls: Vec<String>,
-    /// The page background picture's bytes, fill, and optional fill image name.
-    page_image: Option<(Vec<u8>, &'static str, Option<String>)>,
+    /// The page background picture's bytes, fill, optional fill image name, and transparency.
+    page_image: Option<(Vec<u8>, &'static str, Option<String>, f32)>,
 }
 
 /// Hyphenation is a paragraph's in ODF (`fo:hyphenate`) and the document's in WordCraft (as in
@@ -926,14 +926,15 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
     // The page background picture's bytes: modern draw:fill="bitmap" preferred when valid,
     // falling back to legacy style:background-image if modern is missing or not an image.
     let page_image = {
+        let transparency = pages.doc.page_transparency;
         let modern = pages.doc.page_image.clone().and_then(|(href, fill, name)| {
             let bytes = fetch(&href)?;
-            if model::sniff_image(&bytes).is_some() { Some((bytes, fill, name)) } else { None }
+            if model::sniff_image(&bytes).is_some() { Some((bytes, fill, name, transparency)) } else { None }
         });
         modern.or_else(|| {
             let (href, fill) = pages.doc.legacy_image.clone()?;
             let bytes = fetch(&href)?;
-            if model::sniff_image(&bytes).is_some() { Some((bytes, fill, None)) } else { None }
+            if model::sniff_image(&bytes).is_some() { Some((bytes, fill, None, transparency)) } else { None }
         })
     };
     let objects = (entries.as_slice(), &manifest);
@@ -1127,7 +1128,7 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
     doc.settings.odf = Some(craft_wordmodel::OdfLayout { tabs_from_indent });
     doc.settings.sum_paragraph_spacing = sum_spacing;
     // The page background picture (Design › Page Color › Fill Effects › Picture).
-    if let Some((bytes, fill, name)) = page_image
+    if let Some((bytes, fill, name, transparency)) = page_image
         && let Some(ext) = model::sniff_image(&bytes)
     {
         let media = doc.add_media(bytes, ext);
@@ -1135,7 +1136,7 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
             media,
             fill_type: fill.to_string(),
             title: name.map(|n| n.chars().take(255).collect()).unwrap_or_default(),
-            transparency: 0.0,
+            transparency,
         });
     }
     if let Some((fmt, props)) = page_doc.notes[0] {
@@ -1222,6 +1223,8 @@ pub(super) struct PageDoc {
     pub(super) page_image: Option<(String, &'static str, Option<String>)>,
     /// Legacy fallback background picture from §17.3 `style:background-image`.
     pub(super) legacy_image: Option<(String, &'static str)>,
+    /// The background picture's transparency, percent (0 = opaque), from `draw:opacity`.
+    pub(super) page_transparency: f32,
     /// Footnotes', then endnotes', number format and options.
     pub(super) notes: [Option<(craft_wordmodel::section::NumFormat, craft_wordmodel::section::NoteProps)>; 2],
 }
@@ -1299,6 +1302,8 @@ struct Layout {
     image_name: Option<String>,
     /// Its legacy background picture: package path and fill (§17.3 `style:background-image`).
     legacy_image: Option<(String, &'static str)>,
+    /// Its background picture's `draw:opacity` (percent opaque, 0–100).
+    opacity: Option<f32>,
     columns: Option<Columns>,
     column_specs: Vec<super::styles::ColumnSpec>,
     header: Band,
@@ -1319,6 +1324,13 @@ fn page_layout_fill(a: &super::xml::Attrs, fill_images: &HashMap<String, String>
         _ => "tile",
     };
     Some(((href.clone(), fill), name.to_string()))
+}
+
+/// `draw:opacity` (§19.202) as percent opaque (0–100), clamped: `"25%"` is a quarter opaque.
+/// `None` when absent or unreadable.
+fn draw_opacity(a: &super::xml::Attrs) -> Option<f32> {
+    let v = get(a, "draw:opacity")?.trim().strip_suffix('%')?.trim().parse::<f32>().ok()?;
+    v.is_finite().then(|| v.clamp(0.0, 100.0))
 }
 
 /// The page background picture and fill from legacy `background-image` attributes `a` (§17.3).
@@ -1393,6 +1405,9 @@ fn read_pages(xml: &[u8], paper: (f32, f32)) -> Pages {
                         l.image = leg.clone();
                     }
                     l.legacy_image = leg;
+                    if let Some(o) = draw_opacity(&a) {
+                        l.opacity = Some(o);
+                    }
                 }
             }
             // A band whose height isn't stated is LibreOffice's default, 0.5 cm (measured; see
@@ -1413,6 +1428,9 @@ fn read_pages(xml: &[u8], paper: (f32, f32)) -> Pages {
                     if let Some((img, name)) = page_layout_fill(&a, &fill_images) {
                         l.image = Some(img);
                         l.image_name = Some(name);
+                    }
+                    if let Some(o) = draw_opacity(&a) {
+                        l.opacity = Some(o);
                     }
                     l.attrs = a;
                 }
@@ -1467,7 +1485,8 @@ fn read_pages(xml: &[u8], paper: (f32, f32)) -> Pages {
     });
     let mut pages = Pages { doc, next: nexts, ..Default::default() };
     for (name, layout, header, footer) in masters {
-        let Some(Layout { attrs: a, columns: cols, column_specs, header: hb, footer: fb, image, image_name, legacy_image }) = layouts.get(&layout)
+        let Some(Layout { attrs: a, columns: cols, column_specs, header: hb, footer: fb, image, image_name, legacy_image, opacity }) =
+            layouts.get(&layout)
         else {
             continue;
         };
@@ -1479,6 +1498,7 @@ fn read_pages(xml: &[u8], paper: (f32, f32)) -> Pages {
             pages.doc.page_color = get(a, "fo:background-color").and_then(model::parse_color);
             pages.doc.page_image = image.as_ref().map(|(href, fill)| (href.clone(), *fill, image_name.clone()));
             pages.doc.legacy_image.clone_from(legacy_image);
+            pages.doc.page_transparency = opacity.map_or(0.0, |o| (100.0 - o).clamp(0.0, 100.0));
         }
         // ODF starts a header at the page margin and the text after the header's band; Word
         // measures the header's distance and the text's margin from the edge. How the band's

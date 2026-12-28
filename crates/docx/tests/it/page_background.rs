@@ -110,7 +110,7 @@ fn gradient_page_background_round_trips() {
     assert!(fill.contains(r#"type="gradient""#), "{fill}");
     assert!(fill.contains(r##"color="#100030""##) && fill.contains(r##"color2="#FAFBFC""##), "{fill}");
     assert_eq!(fill.matches("f #").count(), 3, "every stop is a `colors` pair: {fill}");
-    assert!(fill.contains(r#"angle="315""#), "VML's angle is counter-clockwise from vertical: {fill}");
+    assert!(fill.contains(r#"angle="135""#), "VML angle 135 is a down-left blend (color at top-right): {fill}");
     assert!(fill.contains(r#"opacity="0.8""#) && fill.contains(r#"o:opacity2="0.6""#), "{fill}");
     // The page colour Word's older readers show is the first stop, not an explicit page colour.
     assert!(xml.contains(r#"w:color="100030""#), "{xml}");
@@ -127,6 +127,56 @@ fn gradient_page_background_round_trips() {
     assert_eq!(r.settings.page_color, None, "the fallback colour belongs to the gradient");
     assert!(r.settings.page_pattern.is_none() && r.settings.page_picture.is_none());
     assert!(rt(&r).settings.page_gradient.is_some());
+}
+
+/// A radial fill's VML ends run from `color` at the outer edge to `color2` at the centre, while
+/// the model's path stops run from its focus out to the edge, each keeping its own opacity.
+#[test]
+fn radial_gradient_endpoints_map_between_vml_and_the_model() {
+    // Import: `color` red is the edge (100%), `color2` blue the centre (0%).
+    let markup = r#"<w:background><v:background><v:fill type="gradientRadial" color="FF0000" color2="0000FF" opacity="0.75" o:opacity2="0.5"/></v:background></w:background>"#;
+    let g = read_markup(markup).settings.page_gradient.expect("gradient");
+    let stops: Vec<(f32, Rgb, f32)> = g.stops.iter().map(|s| (s.pos, s.color, s.transparency)).collect();
+    assert_eq!(stops.len(), 2, "{stops:?}");
+    assert!(
+        (stops[0].0 - 0.0).abs() < 0.01 && stops[0].1 == Rgb(0x00, 0x00, 0xFF) && (stops[0].2 - 50.0).abs() < 0.01,
+        "the centre is `color2` with its own opacity: {stops:?}"
+    );
+    assert!(
+        (stops[1].0 - 100.0).abs() < 0.01 && stops[1].1 == Rgb(0xFF, 0x00, 0x00) && (stops[1].2 - 25.0).abs() < 0.01,
+        "the edge is `color` with its own opacity: {stops:?}"
+    );
+
+    // Export: the centre stop becomes `color2`, the edge `color`, with each end's opacity.
+    let mut d = Document::new();
+    d.settings.page_gradient = Some(gradient(
+        vec![stop(0.0, Rgb(0x00, 0x00, 0xFF), 50.0), stop(100.0, Rgb(0xFF, 0x00, 0x00), 25.0)],
+        GradientKind::Path { shape: PathShape::Circle, focus: [50.0, 50.0, 50.0, 50.0] },
+    ));
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    let fill = xml.split("<v:fill ").nth(1).and_then(|f| f.split("/>").next()).unwrap_or_default();
+    assert!(fill.contains(r#"type="gradientRadial""#), "{fill}");
+    assert!(fill.contains(r##"color="#FF0000""##) && fill.contains(r##"color2="#0000FF""##), "{fill}");
+    assert!(fill.contains(r#"opacity="0.75""#) && fill.contains(r#"o:opacity2="0.5""#), "{fill}");
+}
+
+/// A radial fill's intermediate stops are listed from `color` (edge) to `color2` (centre), as
+/// VML's list always runs from 0% (`color`) to 100% (`color2`), and read back centre first.
+#[test]
+fn radial_gradient_stop_list_runs_from_edge_to_centre() {
+    let mut d = Document::new();
+    d.settings.page_gradient = Some(gradient(
+        vec![stop(0.0, Rgb(0x00, 0x00, 0xFF), 0.0), stop(50.0, Rgb(0x00, 0xFF, 0x00), 0.0), stop(100.0, Rgb(0xFF, 0x00, 0x00), 0.0)],
+        GradientKind::Path { shape: PathShape::Circle, focus: [50.0, 50.0, 50.0, 50.0] },
+    ));
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    let fill = xml.split("<v:fill ").nth(1).and_then(|f| f.split("/>").next()).unwrap_or_default();
+    assert!(fill.contains(r#"colors="0f #FF0000;32768f #00FF00;65536f #0000FF""#), "{fill}");
+    let g = rt(&d).settings.page_gradient.expect("gradient kept");
+    assert_eq!(
+        g.stops.iter().map(|s| (s.pos, s.color)).collect::<Vec<_>>(),
+        [(0.0, Rgb(0x00, 0x00, 0xFF)), (50.0, Rgb(0x00, 0xFF, 0x00)), (100.0, Rgb(0xFF, 0x00, 0x00))]
+    );
 }
 
 /// A radial gradient keeps its whole focus rectangle: `focusposition` is its centre and
@@ -198,6 +248,19 @@ fn single_stop_gradient_writes_a_solid_page_background() {
     assert!(xml.contains(r#"<w:background w:color="FF0000">"#), "{xml}");
     assert!(!xml.contains("<v:background"), "a one-stop gradient is a solid: {xml}");
     assert_eq!(craft_docx::read(&bytes).expect("read").settings.page_color, Some(Rgb(0xFF, 0x00, 0x00)));
+
+    // A one-stop gradient reduced to a solid is the page's fill even over an explicit page colour.
+    d.settings.page_color = Some(Rgb(0x00, 0xFF, 0x00));
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    assert!(xml.contains(r#"<w:background w:color="FF0000">"#), "the reduced solid wins over the page colour: {xml}");
+
+    // A multi-stop gradient keeps the page colour as the older-reader fallback.
+    d.settings.page_gradient = Some(gradient(
+        vec![stop(0.0, Rgb(0xFF, 0x00, 0x00), 0.0), stop(100.0, Rgb(0x00, 0x00, 0xFF), 0.0)],
+        GradientKind::Linear { angle: 90.0, scaled: false },
+    ));
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    assert!(xml.contains(r#"<w:background w:color="00FF00">"#), "a multi-stop gradient keeps the page colour fallback: {xml}");
 
     assert!(!document_xml(&craft_docx::write(&Document::new()).expect("write")).contains("<w:background"), "no fill, no background");
 }
@@ -711,7 +774,7 @@ fn unknown_fill_attributes_and_children_survive_a_round_trip() {
     let d = read_markup(markup);
     let g = d.settings.page_gradient.as_ref().expect("gradient read past the unknown children");
     assert_eq!(g.stops.iter().map(|s| s.color).collect::<Vec<_>>(), [Rgb(255, 0, 0), Rgb(0, 0, 255)]);
-    assert!(matches!(g.kind, GradientKind::Linear { angle, .. } if (angle - 90.0).abs() < 0.01), "{:?}", g.kind);
+    assert!(matches!(g.kind, GradientKind::Linear { angle, .. } if (angle - 270.0).abs() < 0.01), "{:?}", g.kind);
     let extra = &d.settings.page_fill_extra;
     assert!(extra.attrs.contains(&("o:detectmouseclick".to_string(), "t".to_string())), "{:?}", extra.attrs);
     assert!(extra.attrs.iter().all(|(name, _)| name != "x:y"), "a namespace the document doesn't declare is not written: {:?}", extra.attrs);
@@ -732,8 +795,9 @@ fn unknown_fill_attributes_and_children_survive_a_round_trip() {
     assert!(r.settings.page_fill_extra.attrs.contains(&("o:detectmouseclick".to_string(), "t".to_string())));
 }
 
-/// VML's `angle` runs counter-clockwise from a top-to-bottom blend, so an explicit 0 is the
-/// model's 90° and saving gives VML's angle back.
+/// VML's `angle` 0 runs from `color` at the bottom to `color2` at the top (the model's 270°);
+/// positive angles rotate counter-clockwise, so VML 90 is the model's 180°; saving gives VML's
+/// angle back.
 #[test]
 fn vml_gradient_angle_is_read_and_written_back() {
     let base = r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" angle="ANGLE"/></v:background></w:background>"#;
@@ -743,12 +807,22 @@ fn vml_gradient_angle_is_read_and_written_back() {
             _ => f32::NAN,
         })
     };
-    assert_eq!(angle("0"), Some(90.0));
-    assert_eq!(angle("315"), Some(135.0));
-    assert_eq!(angle("not a number"), Some(90.0), "an unreadable angle is VML's default");
+    assert_eq!(angle("0"), Some(270.0));
+    assert_eq!(angle("90"), Some(180.0));
+    assert_eq!(angle("315"), Some(315.0));
+    assert_eq!(angle("not a number"), Some(270.0), "an unreadable angle is VML's default");
     let d = read_markup(&base.replace("ANGLE", "0"));
     let xml = document_xml(&craft_docx::write(&d).expect("write"));
-    assert!(xml.contains(r#"angle="0""#), "the blend is still top to bottom: {xml}");
+    assert!(xml.contains(r#"angle="0""#), "the blend is still bottom to top: {xml}");
+
+    // A model gradient from top to bottom (90°, red at the top) is VML 180°.
+    let mut d = Document::new();
+    d.settings.page_gradient = Some(gradient(
+        vec![stop(0.0, Rgb(0xFF, 0x00, 0x00), 0.0), stop(100.0, Rgb(0x00, 0x00, 0xFF), 0.0)],
+        GradientKind::Linear { angle: 90.0, scaled: false },
+    ));
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    assert!(xml.contains(r#"angle="180""#), "top to bottom is VML 180°: {xml}");
 }
 
 /// `focus` bends a two-colour gradient: 50 % puts the second colour in the middle and the first
@@ -777,6 +851,9 @@ fn vml_opacity_forms_are_read() {
     };
     for form in ["0.75", "75%", "49152f", "75"] {
         assert!((transparency(form) - 25.0).abs() < 0.01, "{form} is three quarters opaque");
+    }
+    for form in ["150%", "98304f", "150"] {
+        assert_eq!(transparency(form), 0.0, "{form} saturates to fully opaque");
     }
     assert_eq!(transparency("0"), 100.0);
     assert_eq!(transparency("1"), 0.0);
