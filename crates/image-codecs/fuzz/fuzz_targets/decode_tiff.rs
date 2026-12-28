@@ -1,7 +1,10 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use craft_image_codecs::{decode_as_with, decode_tiff_page, exif_orientation, tiff_info, tiff_orientation, DecodeOptions, Format, Limits};
+use craft_image_codecs::{
+    decode_as_with, decode_tiff_page, exif_orientation, tiff_default_page, tiff_directory_resolution, tiff_info, tiff_orientation, DecodeOptions,
+    Format, Limits,
+};
 
 fuzz_target!(|data: &[u8]| {
     let opts = DecodeOptions {
@@ -11,6 +14,9 @@ fuzz_target!(|data: &[u8]| {
     let _ = decode_as_with(Format::Tiff, data, &opts);
     let _ = exif_orientation(data);
     let _ = tiff_orientation(data);
+    if let Ok(page) = tiff_default_page(data) {
+        let _ = tiff_directory_resolution(data, page.ifd_offset);
+    }
     // Every directory of the chain and its SubIFDs (BigTIFF too), not only the default page.
     if let Ok(info) = tiff_info(data) {
         for page in 0..info.pages.len().min(16) {

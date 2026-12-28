@@ -150,6 +150,58 @@ impl Component for Slot<'_> {
     }
 }
 
+// The slot itself paints nothing. Look for a band across it, away from the pointer.
+fn slot_outline(shapes: &[Shape]) -> bool {
+    shapes.iter().any(|shape| {
+        matches!(shape, Shape::Rect(r) if SLOT.contains(r.rect.center()) && r.rect.width() > SLOT.width() / 2.0 && !r.rect.contains(SLOT.center()))
+    })
+}
+
+/// A source that draws its own target still needs to read the mark and deliver the drop.
+#[trial]
+fn a_custom_drop_mark_replaces_only_the_matching_payloads_outline() {
+    for (custom, expect_outline) in [(drag::CustomDropMark::for_payload::<Payload>(), false), (drag::CustomDropMark::for_payload::<u32>(), true)] {
+        let mut root = RootEnv::default();
+        root.values.set(custom);
+        let mut frames = Frames::new();
+        frames.root(root);
+        let seen = RefCell::new(Seen::default());
+        let mark = DropMark::Into(SLOT);
+        let mut show = |ui: &mut Ui| {
+            Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+            Slot { common: Common::new(), seen: &seen, mark }.id_salt("slot").show_at(ui, SLOT);
+        };
+        drag_chip_to(&mut frames, SLOT.center(), &mut show);
+        let shapes = frames.frame_shapes(&mut show);
+        assert_eq!(drag::mark(&frames.ctx), Some(mark));
+        assert_eq!(slot_outline(&shapes), expect_outline);
+        frames.frame(vec![release(SLOT.center())], &mut show);
+        frames.idle(2, &mut show);
+        assert_eq!(seen.borrow().dropped, [(7, DropOperation::Move)]);
+    }
+}
+
+#[trial]
+fn custom_drop_outlines_keep_named_and_badge_previews() {
+    for preview in [DragPreview::Named(Label::Static(NAME)), DragPreview::Badge(Label::Static(BADGE))] {
+        let mut root = RootEnv::default();
+        root.values.set(drag::CustomDropMark::for_payload::<Payload>());
+        let mut frames = Frames::new();
+        frames.root(root);
+        let seen = RefCell::new(Seen::default());
+        let mut show = |ui: &mut Ui| {
+            Chip { common: Common::new(), seen: &seen, preview: preview.clone() }.id_salt("chip").show_at(ui, CHIP);
+            Slot { common: Common::new(), seen: &seen, mark: DropMark::region(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+        };
+        drag_chip_to(&mut frames, SLOT.center(), &mut show);
+        let shapes = frames.frame_shapes(&mut show);
+        assert!(!texts(&shapes).is_empty());
+        assert!(shapes.iter().any(|shape| matches!(shape, Shape::Rect(r) if r.rect == SLOT && r.fill.a() > 0)), "the region keeps its fill");
+        assert!(!slot_outline(&shapes), "the source replaces the outline");
+        assert!(matches!(drag::mark(&frames.ctx), Some(DropMark::Region { .. })));
+    }
+}
+
 /// A drag whose preview names its payload shows nothing away from every target, and its name once, inside the region a
 /// target marks.
 #[trial]
@@ -1016,8 +1068,20 @@ fn texts(shapes: &[Shape]) -> Vec<Rect> {
 /// operation in the frame after that.
 #[trial]
 fn a_drag_crosses_windows_and_the_target_in_the_other_window_takes_the_drop() {
+    cross_window_drop(RootEnv::default());
+}
+
+#[trial]
+fn a_custom_drop_mark_keeps_the_outline_in_another_window() {
+    let mut root = RootEnv::default();
+    root.values.set(drag::CustomDropMark::for_payload::<Payload>());
+    cross_window_drop(root);
+}
+
+fn cross_window_drop(root: RootEnv) {
     let seen = RefCell::new(Seen::default());
     let windows = Windows::new();
+    windows.root_env(root);
     let other = ViewportId::from_hash_of("other");
     let at = |min: Pos2, size: Vec2| ViewportInfo { inner_rect: Some(Rect::from_min_size(min, size)), ..ViewportInfo::default() };
     windows.root_info(at(Pos2::ZERO, Vec2::new(800.0, 600.0)));
@@ -1028,7 +1092,7 @@ fn a_drag_crosses_windows_and_the_target_in_the_other_window_takes_the_drop() {
             ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
                 Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(other_ui, SLOT);
             });
-        });
+        })
     };
     // The slot's centre in the other window is (250, 35); that window sits at (100, 100) on the desktop, so the
     // source window's pointer is at (350, 135).
@@ -1042,7 +1106,8 @@ fn a_drag_crosses_windows_and_the_target_in_the_other_window_takes_the_drop() {
     for to in [from + Vec2::new(30.0, 0.0), from + Vec2::new(100.0, 0.0), over] {
         frame(vec![moved(to)]);
     }
-    frame(vec![]);
+    let out = frame(vec![]);
+    assert!(out.shapes.iter().any(|(id, shapes)| *id == other && slot_outline(shapes)), "the source cannot paint in the target window");
     assert!(seen.borrow().dropped.is_empty(), "nothing drops while the button is down");
     frame(vec![release(over)]);
     for _ in 0..3 {

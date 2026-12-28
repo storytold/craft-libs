@@ -117,7 +117,9 @@ pub enum PopupSliderPlace {
     #[default]
     FieldAligned,
     /// An unframed strip below the chevron, with the thumb under it at the value shown when the slider opened. The strip
-    /// stays there while the value changes.
+    /// stays there while the value changes. When the field has no finite number, the middle of the range is under
+    /// the chevron and the strip has no thumb. The strip stays on screen, so near an edge the middle or the thumb
+    /// can be offset from the chevron.
     UnderThumb,
 }
 
@@ -459,7 +461,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     #[prop]
     preset_click: PresetClick,
     /// A chevron after the field opens a slider over `range` below it; pressing the chevron and dragging moves the
-    /// value at once, as far as the slider would, and the release closes the slider.
+    /// value at once, as far as the slider would, and the release closes the slider. While the field has no finite
+    /// number (mixed, blank or a name) the slider has no thumb, and its first arrow or wheel step counts from the
+    /// middle of `range`, kept within the field's own range.
     #[prop]
     popup_slider: Option<RangeInclusive<f64>>,
     /// Where the popup slider opens: aligned to the field (the default) or as a strip with its opening thumb under
@@ -476,12 +480,13 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// back the value from before it opened ([`PopupSliderEscape::Restore`]).
     #[prop]
     popup_slider_escape: PopupSliderEscape,
-    /// The tooltip of the popup slider's thumb; none by default.
+    /// The tooltip of the popup slider's thumb; none by default. A slider without a thumb shows no tooltip.
     #[prop(into)]
     popup_slider_tooltip: Option<Tooltip>,
     /// Escape in the popup slider closes it and puts back the value from before the last drag or arrow step on the
     /// slider, keeping the steps before it; with no step since it opened the value stays. Without it, Escape keeps
-    /// every step. Only for a slider that keeps the last value ([`PopupSliderEscape::KeepLast`]).
+    /// every step. A finished step that gave a mixed field its value stays too, because an edit cannot make the value
+    /// mixed again. Only for a slider that keeps the last value ([`PopupSliderEscape::KeepLast`]).
     #[prop(flag)]
     popup_slider_escape_undoes_step: bool,
     /// The popup slider's chevron is a focus stop of its own after the field, named after the field ("Opacity slider"),
@@ -722,6 +727,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     step_ran: bool,
     /// The popup slider made this pass's edit ([`NumberOutput::slid`]).
     slid: bool,
+    /// A drag of the popup slider's arrow, which went with the slider, was committed in this pass
+    /// ([`NumberOutput::arrow_dragged`]).
+    arrow_dragged: bool,
     /// The text a step of this pass put in, in the shown unit, for a field that applies on commit: the next step of
     /// the same pass starts from it, as the draft changes only in the next pass.
     drafted: Option<f64>,
@@ -883,6 +891,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             stepped: false,
             step_ran: false,
             slid: false,
+            arrow_dragged: false,
             drafted: None,
             leading: Vec::new(),
             trailing: Vec::new(),
@@ -2306,7 +2315,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // The cut goes toward where the scrub started, so a fine drag away from the start in either direction, from a
         // positive or a negative value, drops the fraction of a step instead of moving a whole one.
         let write = Arc::new(move |start: f64, number: f64| {
-            V::of_number(if exact {
+            if exact {
                 in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
             } else if let OffsetPrecision::Stored(places) = offset_precision {
                 let from = truncate.then_some(start);
@@ -2325,15 +2334,15 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             } else {
                 let shown = field_rule.settle(if truncate { truncate_toward(start, number, decimals) } else { round_to(number, decimals) });
                 stored_rule.store_shown(shown, scale)
-            })
+            }
         });
-        let plain = Arc::clone(&write);
+        let (plain, part_write) = (Arc::clone(&write), Arc::clone(&write));
         let mut scrub = Scrub::new(
             drag,
             move |value: &V| shown_rule.displayed(value.number().unwrap_or(0.0) * scale, clamp_display),
-            move |number| plain(number, number),
+            move |number| V::of_number(plain(number, number)),
         )
-        .write_from_start(move |start, number| write(start, number));
+        .write_from_start(move |start, number| V::of_number(write(start, number)));
         if !self.label_scrub_only {
             scrub = scrub.on_field();
         }
@@ -2352,6 +2361,16 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             }
             let rate = (shown.end() - shown.start()) / f64::from(self.track);
             scrub = scrub.part(SLIDER, ValueDrag::relative(rate, shown).modifiers(self.pointer_modifiers));
+            // The field can hold a wider range than the slider's track: rounding a drag of the arrow stops at the track's end.
+            // A whole track is cut to whole numbers above, and an exact f32 is not rounded to decimals. A track outside the
+            // field's range holds nothing, as the range comes first. The stored bounds decide that: two that differ can be the
+            // same number in the shown unit.
+            let (low, high) = (range.start().min(*range.end()), range.start().max(*range.end()));
+            let stored = Rule::new(self.range.as_ref(), None);
+            let on_track = low <= stored.high && high >= stored.low;
+            if !whole_only && !exact && on_track {
+                scrub = scrub.part_write(move |start, number| V::of_number(part_write(start, number).max(low).min(high)));
+            }
         }
         Some(scrub)
     }
@@ -2581,9 +2600,15 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             .then(|| edit.events.iter().find_map(emptied_from))
             .flatten()
             .map(|before| self.range_alert(before, Some(before)));
+        // A step or text committed beside a drag of the arrow is not the drag's.
+        let arrow_moves =
+            |phase: PressPhase| matches!(phase, PressPhase::DragStart { .. } | PressPhase::Drag { .. } | PressPhase::Release { click: false, .. });
+        let arrow_dragged = self.arrow_dragged
+            || (committed.is_none() && !self.stepped && cx.part_if_declared(SLIDER).is_some_and(|arrow| arrow_moves(arrow.press.phase)));
         NumberOutput {
             // The slider's gesture can stay open over passes in which it edits nothing.
             slid: self.slid && !edit.events.is_empty(),
+            arrow_dragged: arrow_dragged && !edit.events.is_empty(),
             edit,
             stepped: self.step_ran,
             preset: self.picked,

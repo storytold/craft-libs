@@ -156,6 +156,8 @@ pub type FollowHeld = fn(&Context, Id, &CommandChain, Option<&HeldDown>, HeldRun
 pub struct HeldDown {
     /// The key that is down, as its release names it.
     pub key: craft_keymap::Key,
+    /// Which press of the key it is ([`keys::press_in`]), `None` for one that is already over.
+    pub press: Option<u64>,
     /// The window the key went down in: the command can go to an instance in another one.
     pub viewport: ViewportId,
     /// The key of the binding the press matched: on some layouts not `key`, which is the physical key.
@@ -821,10 +823,16 @@ impl Board {
         }
     }
 
+    /// Whether the instance that took the press of `held` still shows, or the application took it. A hold of an instance
+    /// that went away acts on nothing until the instance is back.
+    fn reaches_holder(&self, held: &Held) -> bool {
+        held.target.is_none_or(|id| self.instances.contains(id))
+    }
+
     /// The scopes whose keys work now: those of the momentary commands whose key is held, and of the command each key
     /// runs since the modifiers changed. The scopes that the key `but` holds are left out.
     fn held_scopes(&self, but: Option<craft_keymap::Key>) -> Vec<&'static str> {
-        let others = self.held.iter().filter(|held| Some(held.down.key) != but);
+        let others = self.held.iter().filter(|held| Some(held.down.key) != but && self.reaches_holder(held));
         let ids = others.flat_map(|held| [Some(held.command.id.as_str()), held.runs.and_then(|(_, id)| id)]);
         ids.flatten().filter_map(|id| self.registry.held_scope(id)).collect()
     }
@@ -915,6 +923,21 @@ impl Board {
 
     fn is_modal_root(&self, id: Id) -> bool {
         self.modal_roots.values().any(|root| *root == id)
+    }
+
+    /// The vantage of a key in `viewport` before `begin` has refreshed `here`: the focus is in the instances `chain`,
+    /// outermost first, `external_modal` tells whether a system dialog is open now, and `dialog_keys` whether a dialog
+    /// owns the keys at the recorded focus (`FocusedRecord::dialog`; the viewport's own flag is the last `begin`'s, from
+    /// before that pass moved the focus).
+    fn vantage_at(&self, viewport: ViewportId, chain: Vec<Id>, external_modal: bool, dialog_keys: bool) -> Vantage {
+        // `here` holds the running pass's; `modal_open` stays, a modal layer in any window blocks them all.
+        let mut from = Vantage { viewport: Some(viewport), external_modal, dialog_keys, ..self.here.clone() };
+        from.inside_modal = Board::inside_modal_of(&chain, |id| self.is_modal_root(id));
+        match from.focused.iter_mut().find(|(at, _)| *at == viewport) {
+            Some((_, focused)) => *focused = chain,
+            None => from.focused.push((viewport, chain)),
+        }
+        from
     }
 
     /// Where `command` goes when a source with no component of its own fires it: `None` for an app-scope command,
@@ -1637,7 +1660,7 @@ pub(crate) fn hold_runs_now(ctx: &Context, viewport: ViewportId, layout: &Layout
 
 fn key_scopes_at_focus(ctx: &Context, viewport: ViewportId) -> Option<(KeyScopes, Vantage)> {
     let external_modal = frame::external_modal_open(ctx);
-    let focused = focus::record(ctx, viewport).focused;
+    let focus::FocusedRecord { focused, dialog, .. } = focus::record(ctx, viewport);
     let unfocused = focused.is_none().then(|| {
         let layer = with(ctx, |board| board.key_layers.get(&viewport).copied()).filter(|&layer| overlay::is_open(ctx, layer));
         (frame::shell_root(ctx, viewport), layer)
@@ -1664,17 +1687,7 @@ fn key_scopes_at_focus(ctx: &Context, viewport: ViewportId) -> Option<(KeyScopes
         } else {
             recorded.unwrap_or_else(|| board.here.focused.iter().find(|(at, _)| *at == viewport).map(|(_, chain)| chain.clone()).unwrap_or_default())
         };
-        let keys = board.key_scopes(&chain)?;
-        let mut from = Vantage { viewport: Some(viewport), ..board.here.clone() };
-        from.external_modal = external_modal;
-        // `here` holds the running pass's; `modal_open` stays, a modal layer in any window blocks them all.
-        from.dialog_keys = board.views.get(&viewport).is_some_and(|view| view.dialog_keys);
-        match from.focused.iter_mut().find(|(at, _)| *at == viewport) {
-            Some((_, focused)) => focused.clone_from(&chain),
-            None => from.focused.push((viewport, chain.clone())),
-        }
-        from.inside_modal = Board::inside_modal_of(&chain, |id| board.is_modal_root(id));
-        Some((keys, from))
+        Some((board.key_scopes(&chain)?, board.vantage_at(viewport, chain, external_modal, dialog)))
     })
 }
 
@@ -1787,6 +1800,12 @@ pub(crate) fn take_dimmed(ctx: &Context) -> Vec<Fired> {
 pub fn focus_within(ctx: &Context, id: Id) -> bool {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Focus);
     with(ctx, |board| board.here.focused.iter().any(|(_, chain)| chain.contains(&id)))
+}
+
+/// Whether the container instance `id` ran, or was replayed, in the latest pass of its viewport; during a pass of that
+/// viewport, also when it ran in the pass before.
+pub(crate) fn instance_shows(ctx: &Context, id: Id) -> bool {
+    with(ctx, |board| board.instances.get(id).is_some_and(|instance| board.live(ctx, instance)))
 }
 
 /// Simulates a focus change after the command board's previous begin hook.
@@ -2546,8 +2565,8 @@ pub fn take_around<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain) 
 /// The press that holds down `command` of set `S` routed to the instance `take_around` takes from for `at` inside
 /// `around`: it fired there and its release has not. The latest such press wins; `None` when no key holds it. A
 /// canvas reads it to note the press that started its momentary tool, and to end a tool whose release never reached it
-/// (the canvas did not run when the key went up, so the queue dropped the release, or the instance ended and its hold
-/// with it).
+/// (the canvas did not run when the key went up, so nothing told it). An instance that shows again while the key is still
+/// down has its hold back.
 #[doc(hidden)]
 pub fn held_down<S: CommandSet + PartialEq>(ctx: &Context, at: Id, around: &CommandChain, command: &S) -> Option<HeldDown> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keys);
@@ -2644,9 +2663,10 @@ fn pass_hold_on(ctx: &Context, up: &Held, mods: craft_keymap::Mods) {
     });
 }
 
-/// Whether `key` holds down a momentary or tool command: its press fired one and its release has not come yet.
+/// Whether `key` holds down a momentary or tool command of an instance that still shows, or of the application: its press
+/// fired one and its release has not come yet.
 pub(crate) fn holds_key(ctx: &Context, key: craft_keymap::Key) -> bool {
-    with(ctx, |board| board.held.iter().any(|held| held.down.key == key))
+    with(ctx, |board| board.held.iter().any(|held| held.down.key == key && board.reaches_holder(held)))
 }
 
 /// Whether the press `shortcut` with the current focus runs an enabled momentary command at the canvas instance `at`:
@@ -2719,35 +2739,50 @@ pub fn bound_around<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain,
 /// Whether the keymap binds `chord` to an enabled scoped command of the focused component's command chain, matched
 /// as the key stage matches the press. A key the focused stop would activate with is left to that command, and a
 /// component that takes a key of its own only while no panel command takes it (a timeline stack's Insert) claims the
-/// key only while this is `false`. The chain is the one the focused component recorded in its last pass.
+/// key only while this is `false`. As in the key stage, a disabled command leaves the chord to the next binding of it, in
+/// a scope further out. The chain is the one the focused component recorded in its last pass.
 pub fn binds_scoped(ctx: &Context, chord: &Chord) -> bool {
     let viewport = pass::current_viewport(ctx);
-    let focused = focus::record(ctx, viewport).focused;
+    let focus::FocusedRecord { focused, dialog, .. } = focus::record(ctx, viewport);
     let layout = keys::layout_of(ctx);
+    let external_modal = frame::external_modal_open(ctx);
     let found = with(ctx, |board| {
         let chain = board.chains.get(&viewport).filter(|(id, _)| Some(*id) == focused).map(|(_, chain)| chain.clone())?;
         let ids: Vec<Id> = chain.ids().collect();
-        let keys = board.key_scopes(&ids)?;
-        let hit = keys.press(&layout, &chord_input(chord), false, None)?;
-        // The lookup also ranks panels that share with the focused one and, with fallthrough, every other panel: only a
-        // binding that holds in a scope around the focus counts. That is the command's own scope, or the scope the
-        // binding names: an app command the app binds in a panel's scope (a Script panel's Shift+Right).
-        let platform = keys.keymap.platform();
-        let trigger = hit.trigger.effective(platform);
-        let bound_around = |command: &CommandRef| {
+        Some((board.key_scopes(&ids)?, chain, board.vantage_at(viewport, ids, external_modal, dialog)))
+    });
+    let Some((keys, chain, from)) = found else { return false };
+    let platform = keys.keymap.platform();
+    // The lookup also ranks panels that share with the focused one and, with fallthrough, every other panel: only a
+    // binding that holds in a scope around the focus counts. That is the command's own scope, or the scope the
+    // binding names: an app command the app binds in a panel's scope (a Script panel's Shift+Right).
+    let bound_around = |command: &CommandRef, trigger: &Trigger| {
+        with(ctx, |board| {
             let home = board.scope_of(command);
             keys.keymap.bindings(command).iter().any(|binding| {
                 let scope = binding.scope.as_ref().map_or(home, |scope| scope.as_str());
-                binding.trigger.effective(platform) == trigger && keys.scopes.contains(&scope)
+                binding.trigger.effective(platform) == *trigger && keys.scopes.contains(&scope)
             })
-        };
-        let command = std::iter::once(&hit.command).chain(&hit.cycle).find(|command| bound_around(command))?.clone();
-        let instance = board.innermost(&chain, board.scope_of(&command));
-        Some((command, instance, chain))
-    });
+        })
+    };
     // Key routing runs before the command board refreshes its focus vantage for this pass. Check the actual focused
     // chain, so a focus that just entered a modal can reach its own commands without opening the modal to outsiders.
-    found.is_some_and(|(command, instance, chain)| resolve_once(ctx, &command, instance, Reach::Chain(&chain), None).enabled)
+    // The match itself passes over a disabled command, as the key stage's does: a disabled one that has no Alt variant
+    // would otherwise hide a command further out that has one.
+    let accept = |command: &CommandRef| {
+        let reached = with(ctx, |board| {
+            let instance = || board.innermost(&chain, board.scope_of(command)).or_else(|| board.target_of(ctx, command, &from).1);
+            keys.reaches(board, command).then(instance)
+        });
+        reached.is_some_and(|instance| resolve_once(ctx, command, instance, Reach::Chain(&chain), Some(&from)).enabled)
+    };
+    let press = keys.press(&layout, &chord_input(chord), false, Some((&mut Matcher::new(), pass::now(ctx), false, &accept)));
+    let Some(hit) = press else { return false };
+    // An Alt variant runs the command bound to the chord without Alt.
+    let variant = hit.trigger.chord().filter(|_| hit.alt_variant);
+    let bound = variant.map_or(hit.trigger, |chord| Trigger::single(Chord::new(craft_keymap::Mods { alt: false, ..chord.mods }, chord.key)));
+    let trigger = bound.effective(platform);
+    std::iter::once(&hit.command).chain(&hit.cycle).any(|command| bound_around(command, &trigger))
 }
 
 /// Where a shortcut pressed with focus in a menu or on a menu bar matches, and where a hit gives the focus back. The
@@ -2809,11 +2844,53 @@ fn release_fired(held: Held, mods: craft_keymap::Mods, time: f64, place: Option<
     }
 }
 
+/// Drops the holds of instances that went away once the press that began them is over. Its release can reach another
+/// component (a shortcut recorder keeps every key), so the board does not always hear of it.
+fn drop_ended_holds(ctx: &Context) {
+    let away: Vec<HeldDown> = with(ctx, |board| board.held.iter().filter(|held| !board.reaches_holder(held)).map(|held| held.down.clone()).collect());
+    let over = |down: &HeldDown| down.press.is_none() || keys::press_in(ctx, down.viewport, down.key) != down.press;
+    let ended: Vec<craft_keymap::Key> = away.into_iter().filter(over).map(|down| down.key).collect();
+    if !ended.is_empty() {
+        with(ctx, |board| {
+            let instances = &board.instances;
+            board.held.retain(|held| held.target.is_none_or(|id| instances.contains(id)) || !ended.contains(&held.down.key));
+        });
+    }
+}
+
+/// Ends the holds of the keys of `viewport` whose press is over although no release came to the board, for an instance
+/// that shows or the application: another component kept the release, as in [`drop_ended_holds`]. Returns their
+/// releases, to fire once the pass's own keys have run.
+fn missed_releases(ctx: &Context, viewport: ViewportId, now: f64) -> Vec<Fired> {
+    let shown: Vec<HeldDown> = with(ctx, |board| {
+        let here = board.held.iter().filter(|held| held.down.viewport == viewport && board.reaches_holder(held));
+        here.map(|held| held.down.clone()).collect()
+    });
+    // A press the board never numbered (a clipboard event stands for its chord) ends with its release only.
+    let over = |down: &HeldDown| down.press.is_some() && keys::press_in(ctx, viewport, down.key) != down.press;
+    let ended: Vec<craft_keymap::Key> = shown.into_iter().filter(over).map(|down| down.key).collect();
+    if ended.is_empty() {
+        return Vec::new();
+    }
+    let missed: Vec<Held> = with(ctx, |board| {
+        let (missed, held) = std::mem::take(&mut board.held).into_iter().partition(|held| ended.contains(&held.down.key));
+        board.held = held;
+        missed
+    });
+    let mods = crate::runtime::pointer::mods_in(ctx, viewport);
+    let release = |held: Held| {
+        pass_hold_on(ctx, &held, mods);
+        release_fired(held, mods, now, None)
+    };
+    missed.into_iter().map(release).collect()
+}
+
 /// H7: the key stage's shortcut events, matched against the keymap in the scopes around the focused component,
 /// through the gate, to their commands. A key with a hold binding waits (`HoldWait`) for its release, the next event
 /// or its deadline.
 pub(crate) fn begin(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
+    drop_ended_holds(ctx);
     let focused = focus::record(ctx, viewport).focused;
     let shortcuts = keys::take_shortcuts(ctx);
     let now = pass::now(ctx);
@@ -2922,7 +2999,13 @@ pub(crate) fn begin(ctx: &Context) {
     if pass::pass_nr(ctx, viewport).is_multiple_of(100) {
         check_kept(ctx, viewport);
     }
-    let Some((keys, mut matcher)) = taken else { return };
+    let Some((keys, mut matcher)) = taken else {
+        // A release that another component kept is no shortcut of this pass.
+        for fired in missed_releases(ctx, viewport, now) {
+            queue(ctx, fired);
+        }
+        return;
+    };
     let repeat_ids = frame::shortcut_repeat_ids(ctx, viewport);
     let repeats = repeat_ids.as_deref().map_or_else(|| Env::root_for(ctx, viewport).is_some_and(|env| env.shortcuts_repeat), |ids| !ids.is_empty());
     let modal_at_start = overlay::any_open(ctx, overlay::OpenFilter::Modal);
@@ -2977,11 +3060,13 @@ pub(crate) fn begin(ctx: &Context) {
         }
         // A command a modal layer's instance declares is delivered to that instance, whichever scope it is of.
         let target = resolved.instance;
+        let nth = key.and_then(|(key, _)| keys::press_in(ctx, viewport, key));
         let pasted = with(ctx, |board| {
             if let Some((key, keymap)) = key.filter(|_| holds_key) {
                 board.held.retain(|held| held.down.key != key);
                 let down = HeldDown {
                     key,
+                    press: nth,
                     viewport,
                     bound: hit.trigger.chord().map_or(key, |chord| chord.key),
                     mods: hit.trigger.mods(),
@@ -3057,8 +3142,12 @@ pub(crate) fn begin(ctx: &Context) {
                 if wait.as_ref().is_some_and(|wait| Some(wait.key) == key) {
                     fired.extend(settle(wait.take(), time, Some(shortcut.place)));
                 }
-                let held =
-                    with(ctx, |board| key.and_then(|key| board.held.iter().position(|held| held.down.key == key)).map(|at| board.held.remove(at)));
+                let held = with(ctx, |board| {
+                    let at = key.and_then(|key| board.held.iter().position(|held| held.down.key == key))?;
+                    let up = board.held.remove(at);
+                    // An instance that does not show has nobody to take the release.
+                    board.reaches_holder(&up).then_some(up)
+                });
                 if let Some(held) = &held {
                     pass_hold_on(ctx, held, shortcut.input.mods);
                 }
@@ -3086,12 +3175,25 @@ pub(crate) fn begin(ctx: &Context) {
                     with(ctx, |board| {
                         !board.held.iter().any(|held| {
                             Some(held.down.key) == key
+                                && board.reaches_holder(held)
                                 && held.command != hit.command
                                 && board.def(&held.command).is_some_and(|def| matches!(def.kind, CommandKind::Momentary))
                         })
                     })
                 });
-                if let Some(repeated) = tap.and_then(|tap| press(tap, None, time, Some(shortcut.place))) {
+                // A momentary command that only a repeat fired (its instance showed once the key was down already) is held by
+                // the key from here on, so its release ends it.
+                let starts = |hit: &Hit| {
+                    key.filter(|key| {
+                        !holds_key(ctx, *key)
+                            && with(ctx, |board| board.def(&hit.command).is_some_and(|def| matches!(def.kind, CommandKind::Momentary)))
+                    })
+                };
+                let repeated = tap.and_then(|tap| {
+                    let started = starts(&tap).map(|key| (key, &keys.keymap));
+                    press(tap, started, time, Some(shortcut.place))
+                });
+                if let Some(repeated) = repeated {
                     // A host that reads the keys nothing took (`keys::leftover_events`) leaves this repeat to the command. A
                     // repeat that fires nothing goes the way of its press: the command's while a fired press holds the
                     // key, else left over, as a declined press is.
@@ -3152,9 +3254,13 @@ pub(crate) fn begin(ctx: &Context) {
     // The key's release goes to another window: a momentary command ends and a wait drops.
     if shortcuts.focus_lost {
         wait = None;
-        let held = with(ctx, |board| std::mem::take(&mut board.held));
+        let held: Vec<Held> = with(ctx, |board| {
+            let held = std::mem::take(&mut board.held);
+            held.into_iter().filter(|held| board.reaches_holder(held)).collect()
+        });
         fired.extend(held.into_iter().map(|held| release_fired(held, craft_keymap::Mods::NONE, now, None)));
     }
+    fired.extend(missed_releases(ctx, viewport, now));
     // The deadline is a time event: only the first pass of a frame, which has elapsed time, fires it.
     if let Some(due) = wait.as_ref().map(|wait| wait.since + wait.delay) {
         if now < due {
@@ -3229,8 +3335,8 @@ pub(crate) fn end(ctx: &Context) {
         let instances = &board.instances;
         let ids = |id: Id| instances.contains(id);
         board.queue.retain(|fired| fired.target.is_some_and(ids));
-        // A window that closed with a key down sends no release.
-        board.held.retain(|held| held.target.is_none_or(ids) && live.contains(&held.down.viewport));
+        // A window that closed with a key down sends no release. A hold outlasts the instance that took it (`Board::reaches_holder`).
+        board.held.retain(|held| live.contains(&held.down.viewport));
         board.followers.retain(|id, _| ids(*id));
         if board.hold_wait.as_ref().is_some_and(|wait| !live.contains(&wait.viewport)) {
             board.hold_wait = None;
@@ -3263,7 +3369,7 @@ pub(crate) fn end(ctx: &Context) {
 pub(crate) mod raw_focus_tests {
     use super::{
         AppCatalog, Chord, CommandChain, CommandDef, CommandInput, CommandRef, CommandScope, CommandState, Context, Dispatch, FireSource, Instance,
-        Layout, ModalRule, Trigger, ViewportId, app_runs_now, chord_input, fire_from, focus, hold_runs_now, install, register_instance,
+        Layout, ModalRule, Trigger, ViewportId, app_runs_now, binds_scoped, chord_input, fire_from, focus, hold_runs_now, install, register_instance,
         resolve_global, runs_now, set_input, with,
     };
     use crate::testing::trial;
@@ -3407,6 +3513,8 @@ pub(crate) mod raw_focus_tests {
                 runs_now(&ctx, ViewportId::ROOT, &chord)
             };
             assert_eq!(actual, enabled, "eligibility follows the recorded instance, hold={hold}");
+            // The keymap gives a scoped key to a command only for a press, and not for one the app runs itself.
+            assert_eq!(binds_scoped(&ctx, &chord), enabled && !hold && !app, "a control yields its key by the recorded instance");
         }
         // The raw hook sees the new frame input before `begin` refreshes the board.
         for (stale, open) in [(true, false), (false, true), (false, false)] {
@@ -3423,6 +3531,7 @@ pub(crate) mod raw_focus_tests {
                 runs_now(&ctx, ViewportId::ROOT, &chord)
             };
             assert_eq!(actual, !open, "the current external modal controls eligibility, hold={hold}");
+            assert_eq!(binds_scoped(&ctx, &chord), !open && !hold && !app, "a control keeps its key under a system dialog");
         }
         focus::with_viewport(&ctx, ViewportId::ROOT, |state| state.record.keys = Some(focus::KeyUse::of(crate::contract::Input::Editor)));
         assert!(!hold_runs_now(&ctx, ViewportId::ROOT, &Layout::default(), &chord_input(&chord)), "typing keeps its digits");
@@ -3467,10 +3576,9 @@ pub(crate) mod raw_focus_tests {
         // A dialog that owns the keys of one window: only that window's keys stay in it.
         with(&ctx, |board| board.here.dialog_keys = true);
         assert!(runs(), "the parent's dialog does not take the child window's keys, hold={hold}");
-        with(&ctx, |board| {
-            board.here.dialog_keys = false;
-            board.views.entry(child).or_default().dialog_keys = true;
-        });
+        // The focus record tells it, before `begin` copies the owner of the keys to the board.
+        with(&ctx, |board| board.here.dialog_keys = false);
+        focus::with_viewport(&ctx, child, |state| state.record.dialog = true);
         assert!(!runs(), "the child window's own dialog does, hold={hold}");
         Ok(())
     }

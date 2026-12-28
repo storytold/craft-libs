@@ -735,7 +735,7 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
 - `craft_behavior::dock::WorkspaceChrome`: `pub struct WorkspaceChrome { pub menu_bar: bool, pub tool_rail: bool, pub options_bar: bool, pub status_bar: bool }`. Chrome a workspace remembers beside the dock layout: which bars show.
 - `craft_behavior::dock::WorkspaceDeletes`: `pub enum WorkspaceDeletes { NotCurrent, Current }`. Which saved workspaces Delete removes.
 - `craft_behavior::dock::WorkspaceEdits`: `pub enum WorkspaceEdits { Kept, UntilSaved }`. How long a workspace keeps the edits made to its layout.
-- `craft_behavior::dock::WorkspaceError`: `pub enum WorkspaceError { UnknownId, NameTaken, EmptyName, CurrentCannotBeDeleted, BuiltinKeepsName }`. Why a [`WorkspaceSet`] edit was refused.
+- `craft_behavior::dock::WorkspaceError`: `pub enum WorkspaceError { UnknownId, NameTaken, EmptyName, SpecialCharacters, Period, CurrentCannotBeDeleted, BuiltinKeepsName }`. Why a [`WorkspaceSet`] edit was refused.
 - `craft_behavior::dock::WorkspaceKeeps`: `pub struct WorkspaceKeeps { pub shortcuts: bool, pub menus: bool, pub toolbar: bool }`. What a saved workspace captures beside the panel layout (the Capture boxes of New Workspace).
   - `pub const NONE: WorkspaceKeeps`. Captures nothing beside the layout.
   - `pub const ALL: WorkspaceKeeps`. Captures shortcuts, menus and toolbar.
@@ -755,8 +755,9 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
   - `pub fn find(&self, id: &str) -> Option<&NamedWorkspace<P>>`. The workspace with this id.
   - `pub fn layout(&self) -> Option<&Workspace<P>>`. The layout the current workspace shows: what it was left with, else a built-in's override, else its stored one.
   - `pub fn select(&mut self, id: &str, live: &mut Workspace<P>) -> Result<(), WorkspaceError>`. Switch to `id` and replace `live` with the layout it shows.
-  - `pub fn check_name<'n>(&self, name: &'n str) -> Result<(&'n str, Option<&str>), WorkspaceError>`. Whether `name` can be saved: the trimmed name, and the id of the saved workspace it would replace (any case), if any.
+  - `pub fn check_name<'n>(&self, name: &'n str) -> Result<(&'n str, Option<&str>), WorkspaceError>`. Whether `name` can be saved: the name with the spaces around it but no line break or tab there, and the id of the saved workspace it would replace (any case), if any.
   - `pub fn save(&mut self, name: &str, live: Workspace<P>, chrome: WorkspaceChrome, keeps: WorkspaceKeeps) -> Result<String, WorkspaceError>`. Save `live` under `name`, capturing `keeps`, and make it current; [`check_name`] refuses the name or names the saved workspace it replaces.
+  - `pub fn save_stored(&mut self, name: &str, live: Workspace<P>, chrome: WorkspaceChrome, keeps: WorkspaceKeeps) -> Result<String, WorkspaceError>`. [`save`] for a workspace an earlier version of the app stored: it keeps a name whose characters [`check_name`] refuses today, and a [`reserved`] one.
   - `pub fn delete(&mut self, id: &str) -> Result<(), WorkspaceError>`. Delete a saved workspace other than the current one; the current one can't be deleted (Photoshop greys it), whatever [`WorkspaceDeletes`] says. [`delete_live`] follows [`WorkspaceDeletes::Current`].
   - `pub fn delete_live(&mut self, id: &str, live: &mut Workspace<P>) -> Result<(), WorkspaceError>`. Delete a saved workspace.
   - `pub fn reset(&mut self, live: &mut Workspace<P>) -> Result<(), WorkspaceError>`. Reset the current workspace: drop what it was left with and replace `live` with the layout saved over it (a built-in's override), else its stored layout (a built-in's code layout, or the layout it was saved with).
@@ -1243,7 +1244,7 @@ The `Grid` cursor: columns resolved from last pass's measurements, and the cell 
   - `pub fn unbounded(flow: Flow, columns: &[ColumnWidth], gap: Vec2) -> Self`. A cursor for the sweep that asks each column for its least: the cells of every `Content` and `Fill` column measure in no bound along x, so each column measures its widest cell.
   - `pub fn with_cull_rows(mut self, heights: &[f32]) -> Self`. Use the ordinary row heights for visibility while measuring minimum widths.
   - `pub fn each_alone(mut self) -> Self`. The cursor with each `Content` column measuring in the room the other columns leave at their least, whatever the columns before it took: each column asks for what it would take alone, so `short` tells whether the columns fit beside each other.
-  - `pub fn short(&self) -> bool`. Whether the columns, as this sweep measured them, do not fit beside each other: the columns that do not share the room left take more than the room, or a cell of a `Fill` column took more than its share.
+  - `pub fn short(&self) -> bool`. Whether the columns, as this sweep measured them, do not fit beside each other: the columns that do not share the room left take more than the room, the widths the app declared (a `Fixed` width, a `Fill` column's least) do not fit the room beside the others, or a cell of a `Fill` column took more than its share.
   - `pub fn cell(&mut self, size: Vec2) -> Rect`. The cell of the next child, whose measured size is `size`.
   - `pub fn next_cell(&self, size: Vec2) -> Rect`. The cell `cell` gives the next child, whose measured size is `size`, without taking it: the cursor does not move.
   - `pub fn room(&self) -> Vec2`. The room the next child measures in: as wide as its column, or for a `Content` column as wide as the columns that do not fill leave, and as tall as the grid below its row's top.
@@ -1990,7 +1991,7 @@ The value core of chapter 10: the bound every value type meets, `Mixed`, edit ev
   - `pub fn map<U>(self, f: impl Fn(T) -> U) -> EditEvents<U>`. Maps the carried values of every event.
   - `pub fn filter_map<U>(self, f: impl Fn(T) -> Option<U>) -> EditEvents<U>`. Maps the carried values of every event, dropping the events `f` has no value for.
 - `craft_behavior::value::EditPolicy`: `pub enum EditPolicy { WriteThrough, OnCommit }`. When a write-through source is written: on every proposal of a gesture or only on its commit.
-- `craft_behavior::value::Gesture`: `pub struct Gesture<V> { pub id: GestureId, pub before: Option<Mixed<V>>, pub proposal: Option<V>, pub last_given: Option<V>, pub emitted: Option<V>, pub reported: Option<V>, pub dead: bool, pub cancel_seen: u64, pub watched: bool, pub wheel: bool, pub note: Option<GestureNote> }`. The running gesture of a value component, kept in shown memory under the component.
+- `craft_behavior::value::Gesture`: `pub struct Gesture<V> { pub id: GestureId, pub before: Option<Mixed<V>>, pub proposal: Option<V>, pub last_given: Option<Mixed<V>>, pub emitted: Option<Mixed<V>>, pub reported: Option<V>, pub dead: bool, pub cancel_seen: u64, pub watched: bool, pub wheel: bool, pub note: Option<GestureNote> }`. The running gesture of a value component, kept in shown memory under the component.
   - `pub fn ended(&self, dead: bool) -> Gesture<V>`. The gesture after it ended: no value, the id kept, and `dead` while the press that carried it is held.
   - `pub fn is_running(&self) -> bool`. A gesture is running.
 - `craft_behavior::value::GestureId`: `pub struct GestureId(pub u64)`. Names a gesture; ids grow in the order the gestures begin.
@@ -3015,6 +3016,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn gesture_running(&self) -> bool`. The component's value gesture runs: begun in an earlier pass and not yet committed or cancelled.
   - `pub fn press_slot<T: Slot>(&self) -> Option<T>`. A copy of the component's press slot as `update` left it (`Remember::press_slot`), so the parts can follow the open press as its handling does. `None` with nothing held, and for a collection's member.
   - `pub fn recall<T: Slot>(&self) -> T`. A copy of the component's shown slot as `update` left it (`Remember::recall`), so a part can follow what the memory holds: the item a stepped strip's tile shows names the tile's tooltip.
+  - `pub fn painted_lines(&self, layout: &TextLayout) -> Vec<(String, Rect, Vec<LayoutRun>)>`. The rows of `layout` as `Draw::galley` paints them on this layer, for parts that lie on its words: `TextLayout::row_lines`, but where the zoom of the layer puts the letters. The rows of a turned run are given as they lie before the turn.
   - `pub fn part(&mut self, part: impl Into<PartRef>, shape: impl Into<HitShape>) -> PartBuilder<'_>`. Declares a part; a repeated part is named with its index: `cx.part(POINT.at(id), shape)`.
   - `pub fn label_part(&mut self, rect: Rect)`. Declares `rect`, the slot where the component shows its inside label (`EnvView::inside_label`), as the label's part (`InsideLabel::PART`): it shows the label's tooltip and, for a scrubbing label, takes the press a `Scrub::by_label` scrubs with, in edit too.
   - `pub fn roving(&mut self, roving: Roving)`. Declares a roving group over part and child keys.
@@ -3131,6 +3133,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn write_from_start(mut self, write: impl Fn(f64, f64) -> V + Send + Sync + 'static) -> Self`. Makes a value of a number with `write`, which also gets the number the drag started from as its first argument, in place of the `write` given to `new`.
   - `pub fn by_label(mut self) -> Self`. A drag on the control's side label scrubs, with or without the focus in the control; the label senses the drag from the pass after the control first declared it.
   - `pub fn part(mut self, part: impl Into<PartRef>, drag: ValueDrag) -> Self`. A drag on the part `part` scrubs by `drag`, with or without the focus in the control: a scrub handle, or an opener whose drag moves the value as far as its popup's control would.
+  - `pub fn part_write(mut self, write: impl Fn(f64, f64) -> V + Send + Sync + 'static) -> Self`. Makes a value of a number a drag on a [`part`] reached with `write`, which gets the number the drag started from and the one it reached; the other sources keep the scrub's own write. For a part whose drag has a narrower range than the control, so that rounding does not take the value past that range.
   - `pub fn on_field(mut self) -> Self`. A drag on the control's body scrubs while its text part does not take the pointer: a field that is not in edit.
 - `craft_ui::contract::SectionRhythm`: `pub enum SectionRhythm { Tight, Spaced }`. The room around the rule above a header ([`HeaderRegion::rule_above`]), as a `Section` has.
 - `craft_ui::contract::SelectMode`: `pub enum SelectMode { None, Single, Multi, Cells }`. What a collection lets the user select.
@@ -5041,6 +5044,7 @@ The IME engine (18.4): who owns the IME this frame, the composing flag, preedit 
   - `pub const fn text(text: &'a str, cursor: usize, anchor: usize) -> Self`. The text around the caret, with byte offsets of the cursor and the selection anchor into `text`.
   - `pub const fn unavailable(revision: Option<u64>) -> Self`. No text to report, at `revision` if the editor keeps one.
 - `craft_ui::runtime::ime::adopt_composition`: `pub fn adopt_composition(ctx: &Context, id: Id, key: PartKey, marked: &str)`. Declares the existing marked text of component `id`'s editor part `key` before it reads this pass's input.
+- `craft_ui::runtime::ime::is_composing`: `pub fn is_composing(ctx: &Context) -> bool`. Whether the editor that owns the input method in this viewport is composing. Call it after the owning editor has run in the pass.
 
 ## `craft_ui::runtime::inspect`
 

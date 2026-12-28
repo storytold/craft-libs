@@ -89,6 +89,7 @@ pub(crate) type LineCut<'a> =
 /// What the widget did in one pass.
 pub(crate) struct Shown {
     pub edits: Vec<(usize, usize, usize)>,
+    /// Input changed the text; never set for a read-only text.
     pub changed: bool,
     pub focused: bool,
     pub lost_focus: bool,
@@ -224,7 +225,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         room.set(width);
         let (galley, cut) = cut_line(&job, width, rtl, &lay);
         elided.set(cut);
-        galley
+        // The adapter notes the full text of the cut line it is given back (`painted::note_elided`).
+        if cut { super::painted::own_run(&galley) } else { galley }
     };
     let hint_text = hint.map(|hint| egui::RichText::new(hint).font(FontId::proportional(font_id.size)));
     // A single-line edit runs in a rect one text row tall, or the part's height when that is taller, placed so the
@@ -406,7 +408,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     });
     Shown {
         edits,
-        changed: output.response.changed(),
+        // egui reports a change for keys it handled over a read-only buffer too, though the text stays as it was.
+        changed: !read_only && output.response.changed(),
         focused,
         lost_focus: output.response.lost_focus() || (had_focus && !focused),
         entered,

@@ -6,8 +6,11 @@ use std::ops::Range;
 use craft_geom::{FillRule, PathData, Rect};
 use kurbo::{BezPath, ParamCurve, ParamCurveExtrema, PathSeg, Point};
 
-use super::{CoverIds, PathfinderOp, Region, Shape, arrangement_of, contour_trees, each_classified_face, each_classified_group, one, regions_with};
-use crate::boolean::{Arrangement, DEFAULT_PRECISION, Multi, contours_to_path, eps_for, fill_bezpath};
+use super::{
+    PathfinderOp, Region, Shape, Sides, arrangement_of, arrangement_within, contour_trees, coverages, each_classified_face, each_classified_group,
+    one, outlines, regions_with, renumber,
+};
+use crate::boolean::{Arrangement, DEFAULT_PRECISION, contours_to_path, eps_for, fill_bezpath};
 
 /// A run of a Pathfinder stack whose parts pass over and under each other. Outside the areas of
 /// `raised`, the parts lie in their order in the stack. Shapes of the stack before and after the run
@@ -79,16 +82,16 @@ impl<'a> Woven<'a> {
 
     /// The arrangement of `shapes`, which are this stack's, and the areas.
     fn arrangement(&self, shapes: &[Shape], precision: f64) -> Option<Arrangement> {
-        self.arrangement_with(shapes.iter().map(|s| (fill_bezpath(&s.path), s.rule)).collect(), 0..self.areas.len(), precision)
+        arrangement_of(self.with_areas(outlines(shapes), 0..self.areas.len()), precision)
     }
 
-    /// The arrangement of `outlines`, which are closed, and `areas` after them. The areas are cut off
-    /// where they would widen the sweep's tolerance, which grows with the farthest coordinate.
-    fn arrangement_with(&self, mut outlines: Vec<(BezPath, FillRule)>, areas: impl Iterator<Item = usize>, precision: f64) -> Option<Arrangement> {
+    /// `outlines`, which are closed, and `areas` after them. The areas are cut off where they would
+    /// widen the sweep's tolerance, which grows with the farthest coordinate.
+    fn with_areas(&self, mut outlines: Vec<(BezPath, FillRule)>, areas: impl Iterator<Item = usize>) -> Vec<(BezPath, FillRule)> {
         let limit = outlines.iter().map(|(p, _)| reach(p)).fold(AREA_REACH, f64::max);
         let handles = limit.max(TOLERANCE_REACH);
         outlines.extend(areas.filter_map(|a| self.raised(a)).map(|r| (held_within(&r.area, limit, handles), r.rule)));
-        arrangement_of(outlines, precision)
+        outlines
     }
 
     /// The shapes of `cover` back to front as they lie where it covers. `cover` lists the inputs
@@ -123,22 +126,13 @@ impl<'a> Woven<'a> {
     }
 }
 
-/// The class of each face of `arr`, found by the inputs that cover it.
-struct Classes {
-    ids: CoverIds,
-    classes: Vec<Option<usize>>,
-}
-
-impl Classes {
-    fn new(arr: &Arrangement, class: impl FnMut(&Vec<usize>) -> Option<usize>) -> Self {
-        let covers = arr.distinct_masks();
-        let classes = covers.iter().map(class).collect();
-        Self { ids: CoverIds::new(covers), classes }
-    }
-
-    fn of(&self, arr: &Arrangement, w: &Multi) -> Option<usize> {
-        self.classes.get(self.ids.of(arr, w)?).copied().flatten()
-    }
+/// The class of the face on each side of every edge of `arr`, which `class` gives for the inputs that
+/// cover it.
+fn classes(arr: &Arrangement, class: impl FnMut(&Vec<usize>) -> Option<usize>) -> Sides {
+    let (covers, mut sides) = coverages(arr);
+    let classes: Vec<Option<usize>> = covers.iter().map(class).collect();
+    renumber(arr, &mut sides, &classes);
+    sides
 }
 
 fn positive(precision: f64) -> f64 {
@@ -222,7 +216,7 @@ fn keyed(regions: Vec<Region>, shapes: &[Shape]) -> Vec<Shape> {
 fn regions_of(woven: &Woven, arr: &Arrangement, split: WovenSplit) -> Vec<Region> {
     let mut sources: Vec<Vec<usize>> = vec![];
     let mut index: HashMap<Vec<usize>, usize> = HashMap::new();
-    let classes = Classes::new(arr, |cover| {
+    let classes = classes(arr, |cover| {
         let mut order = woven.order(cover);
         let front = order.pop()?;
         if split == WovenSplit::Front {
@@ -235,35 +229,25 @@ fn regions_of(woven: &Woven, arr: &Arrangement, split: WovenSplit) -> Vec<Region
         }))
     });
     let mut faces: Vec<Vec<PathData>> = vec![vec![]; sources.len()];
-    each_classified_face(
-        arr,
-        sources.len(),
-        |w| classes.of(arr, w),
-        |i, c, group| {
-            let path = contours_to_path(c, group.iter().copied(), &arr.tidy);
-            if let Some(f) = faces.get_mut(i).filter(|_| !path.is_empty()) {
-                f.push(path);
-            }
-        },
-    );
+    each_classified_face(arr, sources.len(), &classes, |i, c, group| {
+        let path = contours_to_path(c, group.iter().copied(), &arr.tidy);
+        if let Some(f) = faces.get_mut(i).filter(|_| !path.is_empty()) {
+            f.push(path);
+        }
+    });
     sources.into_iter().zip(faces).flat_map(|(sources, f)| f.into_iter().map(move |path| Region { path, sources: sources.clone() })).collect()
 }
 
 /// For each of `shapes` that `front` gives for a face of `arr`, found by the inputs that cover it, one
 /// shape of its faces.
 fn visible_parts(arr: &Arrangement, shapes: &[Shape], front: impl Fn(&[usize]) -> Option<usize>) -> Vec<Shape> {
-    let classes = Classes::new(arr, |cover| front(cover));
+    let classes = classes(arr, |cover| front(cover));
     let mut subpaths = vec![vec![]; shapes.len()];
-    each_classified_face(
-        arr,
-        shapes.len(),
-        |w| classes.of(arr, w),
-        |i, c, group| {
-            if let Some(sp) = subpaths.get_mut(i) {
-                sp.extend(contours_to_path(c, group.iter().copied(), &arr.tidy).subpaths);
-            }
-        },
-    );
+    each_classified_face(arr, shapes.len(), &classes, |i, c, group| {
+        if let Some(sp) = subpaths.get_mut(i) {
+            sp.extend(contours_to_path(c, group.iter().copied(), &arr.tidy).subpaths);
+        }
+    });
     subpaths.into_iter().zip(shapes).flat_map(|(sp, s)| one(PathData::new(sp), s.key)).collect()
 }
 
@@ -281,12 +265,12 @@ fn merge(woven: &Woven, arr: &Arrangement, shapes: &[Shape]) -> Vec<Shape> {
             })
         })
         .collect();
-    let classes = Classes::new(arr, |cover| key_of.get(*woven.order(cover).last()?).copied());
+    let classes = classes(arr, |cover| key_of.get(*woven.order(cover).last()?).copied());
     let mut faces: Vec<Vec<PathData>> = vec![vec![]; keys.len()];
     each_classified_group(
         arr,
         keys.len(),
-        |w| classes.of(arr, w),
+        &classes,
         |c, owner| contour_trees(c, owner, false),
         |i, c, group| {
             if let Some(f) = faces.get_mut(i) {
@@ -457,28 +441,22 @@ fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision:
         if work > crate::SHAPE_BUILDER_MAX_SEGMENTS {
             return None;
         }
-        let arr = woven.arrangement_with(vec![(fill_bezpath(&piece.path), FillRule::NonZero)], near.iter().copied(), precision)?;
+        let outlines = woven.with_areas(vec![(fill_bezpath(&piece.path), FillRule::NonZero)], near.iter().copied());
+        // Never more than the limit is taken off: a sweep of more pieces than are left gives none.
+        let arr = arrangement_within(outlines, precision, crate::SHAPE_BUILDER_MAX_MAP_EDGES - edges).ok()??;
         edges += arr.top.segment_indices().count();
-        if edges > crate::SHAPE_BUILDER_MAX_MAP_EDGES {
-            return None;
-        }
         // The first input is the piece, and the others are the areas of `near`.
-        let classes = Classes::new(&arr, |inputs| {
+        let classes = classes(&arr, |inputs| {
             let (&0, over) = inputs.split_first()? else { return None };
             let areas = over.iter().filter_map(|i| near.get(i - 1)).map(|a| woven.shapes + a);
             let order = woven.order(&cover.iter().copied().chain(areas).collect::<Vec<_>>());
             cover.binary_search(order.last()?).ok()
         });
-        each_classified_face(
-            &arr,
-            cover.len(),
-            |w| classes.of(&arr, w),
-            |i, c, group| {
-                let path = contours_to_path(c, group.iter().copied(), &arr.tidy);
-                let front = cover.get(i).and_then(|&i| shapes.get(i));
-                out.extend(front.filter(|_| !path.is_empty()).map(|s| Shape::new(path, FillRule::NonZero, s.key)));
-            },
-        );
+        each_classified_face(&arr, cover.len(), &classes, |i, c, group| {
+            let path = contours_to_path(c, group.iter().copied(), &arr.tidy);
+            let front = cover.get(i).and_then(|&i| shapes.get(i));
+            out.extend(front.filter(|_| !path.is_empty()).map(|s| Shape::new(path, FillRule::NonZero, s.key)));
+        });
     }
     Some(out)
 }

@@ -22,11 +22,14 @@ pub(crate) struct Shown<V> {
 #[derive(Clone, Default)]
 pub(crate) struct ShownState {
     pub last_state: (bool, bool),
+    /// Keep the keyboard indication and its part while painted focus fades out.
+    pub focus_paint: (bool, Option<craft_behavior::PartRef>),
     /// A pointer click on the control, while the pointer has stayed over it since.
     pub clicked_over: bool,
     /// Whether the component was enabled; `None` before its first pass.
     pub enabled: Option<bool>,
     pub tweens: Option<StateTweens>,
+    pub ring: Option<crate::runtime::motion::Tween<f32>>,
 }
 
 impl<V> Clone for Shown<V> {
@@ -102,11 +105,8 @@ fn resolve_value<V: Value>(comp: &mut dyn ValueSource<V>, stage: &mut MemoryStag
         // A typing run cut short by the removal is forgotten: its text reached the binding as it was typed, and the value
         // from before it may be long stale by the time the component is shown again.
         let typing_cut_short = removed && crate::contract::text::run_open(stage, id);
-        // `(given, value)` of a single-valued binding the app owns.
-        let host = comp.binding().and_then(|bind| match bind.get() {
-            Some(Mixed::Same(value)) if !bind.is_kept() => Some((bind.is_given(), value)),
-            _ => None,
-        });
+        // `(given, value)` of a binding the app owns; a kept binding reads none.
+        let host = comp.binding().and_then(|bind| Some((bind.is_given(), bind.get()?)));
         let gesture = stage.shown::<Gesture<V>>(slot);
         let reason = match all_reason.filter(|_| serial > gesture.cancel_seen) {
             _ if removed => Some(CancelReason::Removed),
@@ -114,15 +114,17 @@ fn resolve_value<V: Value>(comp: &mut dyn ValueSource<V>, stage: &mut MemoryStag
             None => {
                 // A given source: the app changed it when it differs from last pass's given value and from the last value
                 // emitted, so an app that applies only `Commit` keeps its drag. Any other source: it differs from the
-                // last value step 11 wrote.
-                let changed = match &host {
-                    Some((true, value)) => {
-                        gesture.last_given.as_ref().is_some_and(|last| last != value)
-                            && gesture.emitted.as_ref().is_some_and(|emitted| !comp.matches_host(emitted, value))
-                    }
-                    Some((false, value)) => gesture.emitted.as_ref().is_some_and(|emitted| !comp.matches_host(emitted, value)),
-                    None => false,
-                };
+                // last value an apply step wrote, or from the value the gesture began with while none was written. A mixed
+                // value differs from every single value and equals another mixed one.
+                let changed = host.as_ref().is_some_and(|(given, value)| {
+                    let moved = !given || gesture.last_given.as_ref().is_some_and(|last| last != value);
+                    moved
+                        && gesture.emitted.as_ref().is_some_and(|emitted| match (emitted, value) {
+                            (Mixed::Same(emitted), Mixed::Same(value)) => !comp.matches_host(emitted, value),
+                            (Mixed::Mixed, Mixed::Mixed) => false,
+                            _ => true,
+                        })
+                });
                 changed.then_some(CancelReason::HostChanged)
             }
         };

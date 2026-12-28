@@ -618,6 +618,26 @@ fn an_outline_around_the_whole_bitmap_is_no_crop() {
     }
 }
 
+/// An outline that crops nothing leaves the whole limit of curve points to the drawing's curves,
+/// whichever is read first. One that crops takes its points from it.
+#[test]
+fn an_outline_around_the_whole_bitmap_takes_no_points_from_the_limit() {
+    let v = V(1300);
+    let gray = bitmap(5, 8, vec![1, 2, 3], vec![4, 5, 6], vec![]);
+    let whole = [(0.0, 0.0, 0x00), (30.0, 0.0, 0x40), (30.0, 10.0, 0x40), (0.0, 10.0, 0x40), (0.0, 0.0, 0x48)];
+    let curve = || synth::object(v, 3, &[(30, v.points(&CORNER_CROP))], None);
+    for (outline, warnings) in [(&whole[..], vec![]), (&CORNER_CROP, vec![Warning::TooDeep])] {
+        let image = || synth::cropped_bitmap(v, 1, (0.0, 10.0), (30.0, 0.0), None, outline);
+        for objects in [vec![image(), curve()], vec![curve(), image()]] {
+            let file = drawing(1300, vec![synth::bmp(v, 1, &gray, None)], objects);
+            let d = read(&file, Limits { coordinates: CORNER_CROP.len(), ..Limits::default() }).unwrap();
+            assert_eq!(d.warnings, warnings, "{outline:?}");
+            let curves = d.pages[0].layers[0].objects.iter().filter(|o| matches!(o, Object::Shape(_))).count();
+            assert!(curves == 1 || !warnings.is_empty(), "{:?}", d.pages[0].layers[0].objects);
+        }
+    }
+}
+
 #[test]
 fn one_closed_curve_crops_a_bitmap_and_a_flat_or_open_outline_is_damage() {
     let curve = [(5.0, 2.0, 0x00), (5.0, 9.0, 0xc0), (15.0, 9.0, 0xc0), (15.0, 2.0, 0x88)];

@@ -1402,6 +1402,7 @@ pub fn end_stack_dialog_in(ctx: &Context, viewport: ViewportId, dialog: Id) {
         pass.current.retain(|entry| entry.dialog != Some(dialog));
         shown
     });
+    crate::runtime::windows::clear_dialog_fallbacks(ctx, viewport, dialog);
     for id in shown {
         crate::runtime::memory::end_shown(ctx, id);
         crate::runtime::memory::forget(ctx, crate::runtime::memory::open_slot(id));
@@ -1732,6 +1733,15 @@ pub(crate) fn key_layer(ctx: &Context, scopes: &[Id], below: Option<Id>) -> Laye
 /// pass showed, so a modal that stopped showing in it no longer blocks and one that started does.
 pub(crate) fn key_layer_at_end(ctx: &Context, scopes: &[Id]) -> LayerKeys {
     layer_keys(ctx, scopes, None, |pass| &pass.current)
+}
+
+/// The key class of the layer a focus in `scopes` (innermost first) is in, for a hook at the end of a pass: judged by
+/// the layers this pass showed, whatever modal layer stands above. `None` when it is in no layer.
+pub(crate) fn layer_class_at_end(ctx: &Context, scopes: &[Id]) -> Option<OwnerClass> {
+    with_pass(ctx, |pass| {
+        let shown = |scope: &Id| pass.current.iter().find(|entry| entry.id == *scope && !entry.exiting);
+        scopes.iter().find_map(shown).map(|entry| entry.keys)
+    })
 }
 
 fn layer_keys(ctx: &Context, scopes: &[Id], below: Option<Id>, shown: impl Fn(&Pass) -> &Vec<OpenEntry>) -> LayerKeys {

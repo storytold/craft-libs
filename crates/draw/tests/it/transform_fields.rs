@@ -1811,6 +1811,66 @@ fn each_earlier_flat_box_opens_as_it_was_after_an_undo() {
     }
 }
 
+/// A flat box that the app turns past a quarter turn stays mirrored in the side that was, at the angle it was turned to,
+/// both for an app that keeps the whole row and for one that keeps its box and V skew only.
+#[trial]
+fn a_mirrored_flat_box_turned_by_the_host_stays_mirrored_in_the_same_side() {
+    for (mirrored, flat, keeps_row, from, turn) in
+        [("Width", "Height", false, "10", 100.0), ("Width", "Height", true, "110", -100.0), ("Height", "Width", true, "10", 100.0)]
+    {
+        let case = format!("{mirrored} mirrored at {from}, turned by {turn}, keeps the row {keeps_row}");
+        let config = Config { linked: false, keeps_row, ..plain() };
+        let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), config);
+        h.type_into("Angle", from);
+        h.type_into(mirrored, "-100");
+        let open = h.row().state;
+        h.type_into(flat, "0");
+        let turned = h.row().state.turned_about_pivot(f64::to_radians(turn));
+        h.host.borrow_mut().row.state = turned;
+        h.fixture.idle(3);
+        let angle = from.parse::<f64>().expect("an angle") + turn;
+        assert!(close(h.number(mirrored), -100.0) && close(h.number(flat), 0.0), "{case}: {}, {}", h.number(mirrored), h.number(flat));
+        assert!(close(h.number("Angle"), angle), "{case}: {}", h.number("Angle"));
+        h.type_into(flat, "50");
+        let (w, height) = if flat == "Width" { (0.5, 1.0) } else { (1.0, 0.5) };
+        let want = open.scaled_about_pivot(w, height).turned_about_pivot(f64::to_radians(turn));
+        assert!(same_box(&h.row().state, &want), "{case}: {:?} for {want:?}", h.row().state);
+        if keeps_row {
+            assert!(close(h.number(mirrored), -100.0) && close(h.number(flat), 50.0), "{case}: {}, {}", h.number(mirrored), h.number(flat));
+            assert!(close(h.number("Angle"), angle), "{case}: {}", h.number("Angle"));
+        }
+    }
+}
+
+/// A flat box that the app moved opens where it is after the app showed an open box, or an earlier flat one, and its Undo
+/// came back.
+#[trial]
+fn a_flat_box_moved_by_the_host_opens_after_another_box_and_an_undo() {
+    for (between, width) in [("an open box", 100.0), ("an earlier flat box", 0.0)] {
+        let mut h = harness();
+        h.type_into("Width", "0");
+        let earlier = h.row();
+        h.type_into("Width", "100");
+        h.type_into("Angle", "30");
+        h.type_into("Width", "0");
+        let mut moved = h.row();
+        moved.state = moved.state.moved(Vec2::new(13.3, -7.1));
+        h.host.borrow_mut().row = moved;
+        h.fixture.idle(3);
+        let open = TransformRow::new(BoxState::from_rect(START), 0.0);
+        h.host.borrow_mut().row = if between == "an open box" { open } else { earlier };
+        h.fixture.idle(3);
+        assert!(close(h.number("Width"), width) && close(h.number("Angle"), 0.0), "{between}: {}", h.number("Width"));
+        h.host.borrow_mut().row = moved;
+        h.fixture.idle(3);
+        assert!(close(h.number("Angle"), 30.0), "{between}: {}", h.number("Angle"));
+        h.type_into("Width", "50");
+        let parts = h.parts();
+        assert!(close(parts.w, 0.5) && close(parts.h, 0.5) && close(parts.angle, 30.0), "{between}: {parts:?}");
+        assert!(h.row().state.pivot.distance(moved.state.pivot) < 1e-6, "{between}: {:?}", h.row().state.pivot);
+    }
+}
+
 /// The app shows the flat box that an ended gesture left for some passes, and its Undo then goes back to an earlier flat
 /// box: that one opens as it was.
 #[trial]
