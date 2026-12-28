@@ -302,6 +302,42 @@ fn palette_indices_are_not_divided_by_the_opacity() {
     }
 }
 
+/// The first sample of an image of 16-bit indices is 100, which is 0 in 8 bits. The palette holds 10 at
+/// index 100, 200 at index 101 and 255 at every other one. `/BitsPerComponent` has no effect on a
+/// JPEG 2000 image (ISO 32000-2 §7.4.9), and neither does the size at which it is drawn.
+#[test]
+fn palette_indices_deeper_than_8_bits_choose_their_own_color() {
+    // OpenJPEG, without loss, from the 2 x 2 samples 100, 101, 7 and 250.
+    let codestream = [
+        &[0xff, 0x4f, 0xff, 0x51, 0, 41, 0, 0, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0][..],
+        &[0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 15, 1, 1],
+        &[0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 1, 4, 4, 0, 1, 0xff, 0x5c, 0, 7, 0x40, 0x80, 0x88, 0x88, 0x90],
+        &[0xff, 0x90, 0, 10, 0, 0, 0, 0, 0, 39, 0, 1, 0xff, 0x93],
+        &[0xcf, 0xfc, 0x30, 0x0c, 0x09, 0xf4, 0x7f, 0xc0, 0x07, 0xda, 0x05, 0x00, 0x07, 0xce, 0x0a, 0x00],
+        &[0x3f, 0x00, 0x20, 0x00, 0x6f, 0x00, 0x1f, 0x00, 0x6d, 0xff, 0xd9],
+    ]
+    .concat();
+    let palette = format!("{}0ac8{}", "ff".repeat(100), "ff".repeat(154));
+    for depth in ["", "/BitsPerComponent 8", "/BitsPerComponent 16"] {
+        let mut image = format!(
+            "<< /Type /XObject /Subtype /Image /Width 2 /Height 2 {depth} /ColorSpace [/Indexed /DeviceGray 255 <{palette}>] /Filter /JPXDecode /Length {} >>\nstream\n",
+            codestream.len()
+        )
+        .into_bytes();
+        image.extend_from_slice(&codestream);
+        image.extend_from_slice(b"\nendstream");
+        let pdf = pdf_with_image(image, None);
+        for target in [None, Some((1, 1))] {
+            let mut device = Decoded { target, ..Default::default() };
+            draw(&pdf, &mut device);
+            assert_eq!((device.width, device.pixel), (Some(2), Some((10, None))), "{depth} {target:?}");
+        }
+        let mut device = Inks::default();
+        draw(&pdf, &mut device);
+        assert_eq!(device.0, Some((10, None)), "{depth}: the inks");
+    }
+}
+
 /// `/SMaskInData` on data without opacity leaves the image its other masks: here a colour key that
 /// hides the only sample.
 #[test]
