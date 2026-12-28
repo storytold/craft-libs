@@ -297,7 +297,7 @@ fn paint_in_region(ctx: &Context, region: cursor::CursorRegion, art: &Art, at: P
 /// or beside what the target keeps clear.
 fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag::Ghost) {
     if let Some((drag::Marked { mark, beside }, tokens)) = session.mark.as_ref().filter(|_| session.paints_mark) {
-        paint_mark(painter, tokens, *mark);
+        paint_mark(painter, tokens, *mark, session.custom_outline);
         if let DragPreview::Named(name) = &session.preview {
             let record = RefCell::new(PaintRecord::default());
             let flag_mark = env.get::<crate::primitives::FlagMark>();
@@ -637,11 +637,11 @@ fn mark_rects(tokens: &UiTokens, mark: DropMark, ppp: f32, window: Rect) -> Mark
 }
 
 /// Paints the drop mark `mark` ([`mark_rects`]), without its opaque lines while a window above shows them
-/// ([`windows::takes_lines`]).
-fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
+/// ([`windows::takes_lines`]) and where the drag's source paints its own (`custom_outline`).
+fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark, custom_outline: bool) {
     let ctx = painter.ctx();
     let MarkRects { wash, halos, bands } = mark_rects(tokens, mark, ctx.pixels_per_point(), ctx.content_rect());
-    let lines = halos.into_iter().chain(bands);
+    let lines = halos.into_iter().chain(bands).filter(move |_| !custom_outline);
     // A slot without a line has nothing to leave.
     let taken = lines.clone().next().is_some() && windows::takes_lines(ctx, lines.clone());
     for (rect, color) in wash.into_iter().chain(lines.filter(|_| !taken)) {

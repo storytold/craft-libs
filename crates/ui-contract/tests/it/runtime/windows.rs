@@ -8543,26 +8543,29 @@ fn a_full_window_viewports_first_window_fits_the_work_area_of_its_openers_monito
 
 /// #3580 on Wayland: the opener reports no rect there and the platform gives no window positions, so a full-window
 /// container's first window is fitted in size alone, to the work area of the monitor of the opener's scale, and is
-/// sent to no place.
+/// sent to no place. At interface zoom 2 its size in points is half the area's.
 #[trial]
 fn a_full_window_viewports_first_window_without_an_opener_rect_fits_the_work_area_in_size() {
     use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::runtime::env::{RootEnv, Scale};
     let work = Vec2::new(800.0, 500.0);
-    let system = Arc::new(FakeSystem::new());
-    let monitor = Monitor::new(MonitorKey::new("only", [800, 600]), [0, 0], [800, 600], 1.0).with_work_px([0, 0], [800, 500]);
-    system.set_monitors(vec![monitor]);
-    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Linux).backend(Backend::Wayland), system));
-    windows.root_info(ViewportInfo { native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
-    let frame = || {
-        windows.frame(vec![], vec![], |ui| {
+    for zoom in [1.0, 2.0] {
+        let system = Arc::new(FakeSystem::new());
+        let monitor = Monitor::new(MonitorKey::new("only", [800, 600]), [0, 0], [800, 600], 1.0).with_work_px([0, 0], [800, 500]);
+        system.set_monitors(vec![monitor]);
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Linux).backend(Backend::Wayland), system));
+        windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+        windows.root_info(ViewportInfo { native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+        // The zoom applies before the window opens.
+        windows.frame(vec![], vec![], |_| {});
+        let out = windows.frame(vec![], vec![], |ui| {
             Palette::full_window("Workspace").show(ui, |_, _| {});
-        })
-    };
-    let out = frame();
-    let (_, builder) = builder_titled(&out, "Workspace");
-    let size = builder.inner_size.expect("the window opens at a size");
-    assert!(size.x <= work.x && size.y <= work.y, "the window opens inside the work area {work:?}: {size:?}");
-    assert_eq!(builder.position, None, "no place is asked of a platform that keeps window positions to itself");
+        });
+        let (_, builder) = builder_titled(&out, "Workspace");
+        let size = builder.inner_size.expect("the window opens at a size") * zoom;
+        assert!(size.x <= work.x && size.y <= work.y, "the window opens inside the work area {work:?} at zoom {zoom}: {size:?}");
+        assert_eq!(builder.position, None, "no place is asked of a platform that keeps window positions to itself");
+    }
 }
 
 /// #3580 on Wayland, with two monitors: the window can open on either, so a size that fits one of them is left as it
@@ -8598,50 +8601,65 @@ fn a_full_window_viewports_size_without_an_opener_rect_shrinks_only_when_no_moni
 /// The dialog's native frame has a title bar all the same: it and its frame open inside the work area.
 #[trial]
 fn a_native_dialog_from_a_maximized_opener_that_draws_its_own_frame_keeps_room_for_its_title_bar() {
-    let (work, opened, size) = first_dialog_of_maximized_opener(WindowSpec::dialog());
-    // A native title bar and borders take about 39 points of height at 100 %.
-    let frame = Vec2::new(16.0, 39.0);
-    let outer = Rect::from_min_size(opened, size + frame);
-    assert!(work.contains_rect(outer), "the window and a native frame open inside the work area {work:?}: {outer:?}");
+    // A native title bar and borders take about 39 pixels of height at 100 %, whatever the interface zoom.
+    first_dialogs_of_maximized_opener(&WindowSpec::dialog(), Vec2::new(16.0, 39.0));
 }
 
 /// #3580: a dialog that draws its own frame has no native frame to overhang with, so it does not start at the corner
 /// of a maximized Windows opener, which lies past the work area.
 #[trial]
 fn a_dialog_that_draws_its_own_frame_opens_inside_the_work_area_from_a_maximized_opener() {
-    let (work, opened, size) = first_dialog_of_maximized_opener(WindowSpec::dialog().chrome(WindowChrome::Integrated));
-    let outer = Rect::from_min_size(opened, size);
-    assert!(work.contains_rect(outer), "the window opens inside the work area {work:?}: {outer:?}");
+    first_dialogs_of_maximized_opener(&WindowSpec::dialog().chrome(WindowChrome::Integrated), Vec2::ZERO);
 }
 
-/// The corner and inner size a full-window container's first window opens at, from a maximized opener on Windows
-/// that draws its own frame, on an 800x600 work area: `(work area, corner, size)`.
-fn first_dialog_of_maximized_opener(spec: WindowSpec) -> (Rect, Pos2, Vec2) {
+/// Checks that a full-window container's first window opened as `spec` tells lies inside the work area with `frame`
+/// pixels around it, and covers as many pixels at interface zoom 2 as at zoom 1, also when it opens in the pass that
+/// changes the zoom.
+fn first_dialogs_of_maximized_opener(spec: &WindowSpec, frame: Vec2) {
+    let (work, opened, size) = first_dialog_of_maximized_opener(spec, 1.0, 1.0);
+    let outer = Rect::from_min_size(opened, size + frame);
+    assert!(work.contains_rect(outer), "the window and its frame open inside the work area {work:?}: {outer:?}");
+    for before in [2.0, 1.0] {
+        let (_, corner, zoomed) = first_dialog_of_maximized_opener(spec, before, 2.0);
+        assert_eq!((corner, zoomed), (opened, size), "the window takes the same pixels at zoom 2, opened from zoom {before}");
+    }
+}
+
+/// The corner and inner size a full-window container's first window opens at, from a maximized opener on Windows that
+/// draws its own frame, on an 800x600 work area: `(work area, corner, size)`, all in pixels. The interface zoom goes
+/// from `before` to `zoom` in the pass that opens the window. A lower monitor lies to the left, where the opener's
+/// corner in points at zoom 2 would be if they were pixels.
+fn first_dialog_of_maximized_opener(spec: &WindowSpec, before: f32, zoom: f32) -> (Rect, Pos2, Vec2) {
     use craft_behavior::{Monitor, MonitorKey};
-    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    use craft_ui::runtime::env::{RootEnv, Scale};
+    let work = Rect::from_min_size(Pos2::new(1000.0, 0.0), Vec2::new(800.0, 600.0));
     let system = Arc::new(FakeSystem::new());
-    system.set_monitors(vec![Monitor::new(MonitorKey::new("only", [800, 600]), [0, 0], [800, 600], 1.0).with_work_px([0, 0], [800, 600])]);
+    system.set_monitors(vec![
+        Monitor::new(MonitorKey::new("left", [1000, 400]), [0, 0], [1000, 400], 1.0).with_work_px([0, 0], [1000, 400]),
+        Monitor::new(MonitorKey::new("right", [800, 600]), [1000, 0], [800, 600], 1.0).with_work_px([1000, 0], [800, 600]),
+    ]);
     let shell = ShellInfo::default()
         .os(Os::Windows)
         .caps(Caps::native(Os::Windows))
         .window(WindowInfo::new(WindowKind::Main).chrome(WindowChrome::Integrated));
     let windows = Windows::with(InstallSpec::new(shell, system));
+    windows.root_env(RootEnv::new().scale(Scale::new(before)));
     windows.root_info(ViewportInfo {
-        inner_rect: Some(work),
-        outer_rect: Some(work.expand(8.0)),
+        inner_rect: Some(work / before),
+        outer_rect: Some(work.expand(8.0) / before),
         native_pixels_per_point: Some(1.0),
         maximized: Some(true),
         ..ViewportInfo::default()
     });
-    let frame = || {
-        windows.frame(vec![], vec![], |ui| {
-            Palette::full_window_with("Workspace", spec.clone()).show(ui, |_, _| {});
-        })
-    };
-    frame();
-    let out = frame();
+    windows.frame(vec![], vec![], |_| {});
+    windows.frame(vec![], vec![], |_| {});
+    windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+    let out = windows.frame(vec![], vec![], |ui| {
+        Palette::full_window_with("Workspace", spec.clone()).show(ui, |_, _| {});
+    });
     let (_, builder) = builder_titled(&out, "Workspace");
-    (work, builder.position.expect("the window opens at a place"), builder.inner_size.expect("the window opens at a size"))
+    let corner = builder.position.expect("the window opens at a place") * zoom;
+    (work, corner, builder.inner_size.expect("the window opens at a size") * zoom)
 }
 
 /// The monitor a window with a reported scale lies on, on a desktop of two monitors at different scales. On Windows a
@@ -8776,9 +8794,29 @@ fn a_dialog_opened_at_interface_zoom_2_is_placed_on_its_owners_monitor() {
     assert!((960.0..1920.0).contains(&corner.x), "the dialog at {corner:?} lies on the second monitor's points 960 to 1920");
 }
 
-/// A dialog saved wholly on a scale-1 monitor reopens centered over its owner on a scale-2 monitor.
+/// A dialog saved wholly on a scale-1 monitor reopens centered over its owner on a scale-2 monitor. Saved at pixel 1500
+/// it ended 120 pixels before the second monitor. Its 300 points take 600 pixels there, and still do not count as an
+/// overlap with it.
 #[trial]
 fn a_saved_dialog_on_a_monitor_with_a_different_scale_reopens_over_its_owner() {
+    for left in [800, 1500] {
+        let (dialog, owner) = saved_dialog_from_a_scale_1_monitor(left, 300.0);
+        assert_eq!(dialog.center(), owner.center(), "saved at pixel {left}");
+    }
+}
+
+/// A dialog saved partly on its owner's monitor moves onto it from its saved place, also when a smaller largest size no
+/// longer reaches that monitor. The 500-pixel dialog saved at pixel 1500 reached 80 pixels into the monitor at 1920,
+/// which begins at point 960 at its scale 2.
+#[trial]
+fn a_dialog_saved_across_two_monitors_moves_onto_its_owners_at_a_smaller_limit() {
+    let (dialog, _) = saved_dialog_from_a_scale_1_monitor(1500, 500.0);
+    assert_eq!((dialog.min, dialog.width()), (Pos2::new(960.0, 50.0), 300.0));
+}
+
+/// Where a dialog at most 300 points wide, saved `left` pixels into a scale-1 monitor at `width` by 200, opens from an
+/// owner on the scale-2 monitor beside it, and the owner's rect, both in points at scale 2.
+fn saved_dialog_from_a_scale_1_monitor(left: i32, width: f32) -> (Rect, Rect) {
     use craft_behavior::{Monitor, MonitorKey};
     use craft_ui::contract::SaveKey;
     use craft_ui::contract::overlay::OverlayFit;
@@ -8787,8 +8825,8 @@ fn a_saved_dialog_on_a_monitor_with_a_different_scale_reopens_over_its_owner() {
     let system = Arc::new(FakeSystem::new());
     let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
     let second = Monitor::new(MonitorKey::new("second", [1920, 1080]), [1920, 0], [1920, 1080], 2.0);
-    let mut saved = Placement::new([300.0, 200.0], 1.0);
-    saved.position_px = Some([800, 100]);
+    let mut saved = Placement::new([width, 200.0], 1.0);
+    saved.position_px = Some([left, 100]);
     saved.monitor = Some(first.key.clone());
     let store = Arc::new(Mutex::new(Store::in_memory()));
     store.lock().unwrap().set(KEY, &saved);
@@ -8803,30 +8841,61 @@ fn a_saved_dialog_on_a_monitor_with_a_different_scale_reopens_over_its_owner() {
     });
     windows.frame(vec![], vec![], |_| {});
     let out = windows.frame(vec![], vec![], |ui| {
-        let mount = Mount::viewport_with(Overlay::floating().fit(OverlayFit::Resizable), WindowSpec::dialog());
+        let limits = craft_ui::contract::overlay::SizeLimits::at_most(Vec2::new(300.0, 1000.0));
+        let mount = Mount::viewport_with(Overlay::floating().fit(OverlayFit::Resizable).size_limits(limits), WindowSpec::dialog());
         let props = ContainerProps::new().mount(mount).save(SaveKey::new(KEY));
         Palette { common: Common::new(), props }.label("dialog").id_salt("dialog").show(ui, |_, _| {});
     });
     let (_, builder) = builder_titled(&out, "dialog");
     let corner = builder.position.expect("the dialog opens at a position");
     let size = builder.inner_size.expect("the dialog opens with a size");
-    assert_eq!(Rect::from_min_size(corner, size).center(), owner.center());
+    (Rect::from_min_size(corner, size), owner)
 }
 
-/// A dialog opened over an owner that reaches the monitor's taskbar is placed within the monitor's work area. The
-/// scale-1 monitor is 1080 pixels tall with an 80-pixel taskbar at its bottom; the 80-point dialog centered on the
-/// owner would end at 1030 points, below the work area's 1000.
+/// A dialog opened over an owner that reaches the monitor's taskbar is placed within the monitor's work area, with its
+/// native frame. The scale-1 monitor is 1080 pixels tall with an 80-pixel taskbar at its bottom; the 80-point dialog
+/// centered on the owner would end at 1030 points, below the work area's 1000. The frame counts as the owner's own: no
+/// frame, then one 30 points tall. A dialog that draws its own frame has none around it.
 #[trial]
 fn a_dialog_opened_over_its_owner_stays_above_the_taskbar() {
+    use WindowChrome::{Integrated, Native};
+    let corner = |title, dialog| dialog_above_the_taskbar((Native, title), dialog, 1.0);
+    assert_eq!(corner(0.0, Native), Pos2::new(910.0, 920.0), "the dialog keeps its middle across");
+    assert_eq!(corner(30.0, Native), Pos2::new(910.0, 890.0), "the owner's title bar counts for the dialog");
+    assert_eq!(corner(30.0, Integrated), Pos2::new(910.0, 920.0), "no title bar counts for a dialog without one");
+}
+
+/// An owner that draws its frame itself has no native one to measure. A dialog with a native frame leaves room for one
+/// all the same, as many pixels at interface zoom 2 as at zoom 1.
+#[trial]
+fn a_native_dialog_of_an_owner_with_its_own_frame_leaves_room_for_a_title_bar() {
+    use WindowChrome::{Integrated, Native};
+    let room = |zoom: f32| {
+        let corner = |dialog| dialog_above_the_taskbar((Integrated, 0.0), dialog, zoom);
+        (corner(Integrated).y - corner(Native).y) * zoom
+    };
+    let title = room(1.0);
+    assert!((20.0..60.0).contains(&title), "the height of a title bar: {title}");
+    assert!((room(2.0) - title).abs() < 0.01, "the zoom does not scale the title bar");
+}
+
+/// The corner a 100 by 80 dialog drawn as `dialog` opens at, at interface zoom `zoom`, on a scale-1 monitor whose work
+/// area ends at pixel 1000. Its owner covers the monitor from pixel 900 down, drawn as `chrome` with a title bar
+/// `title` pixels tall above that.
+fn dialog_above_the_taskbar((chrome, title): (WindowChrome, f32), dialog: WindowChrome, zoom: f32) -> Pos2 {
     use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::runtime::env::{RootEnv, Scale};
     let system = Arc::new(FakeSystem::new());
     let monitor = Monitor::new(MonitorKey::new("only", [1920, 1080]), [0, 0], [1920, 1080], 1.0).with_work_px([0, 0], [1920, 1000]);
     system.set_monitors(vec![monitor]);
-    let windows = Windows::with(InstallSpec::new(linux_on(Backend::X11), system));
-    let owner = Rect::from_min_size(Pos2::new(0.0, 900.0), Vec2::new(1920.0, 180.0));
+    let shell = linux_on(Backend::X11).window(WindowInfo::new(WindowKind::Main).chrome(chrome));
+    let windows = Windows::with(InstallSpec::new(shell, system));
+    windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+    let owner = Rect::from_min_max(Pos2::new(0.0, 900.0), Pos2::new(1920.0, 1080.0));
+    let outer = Rect::from_min_max(Pos2::new(0.0, 900.0 - title), owner.max);
     windows.root_info(ViewportInfo {
-        inner_rect: Some(owner),
-        outer_rect: Some(owner),
+        inner_rect: Some(owner / zoom),
+        outer_rect: Some(outer / zoom),
         native_pixels_per_point: Some(1.0),
         ..ViewportInfo::default()
     });
@@ -8836,7 +8905,7 @@ fn a_dialog_opened_over_its_owner_stays_above_the_taskbar() {
             if show.get() {
                 let mount = Mount::viewport_with(
                     Overlay::floating().fit(craft_ui::contract::overlay::OverlayFit::Resizable).size(Vec2::new(100.0, 80.0)),
-                    WindowSpec::dialog(),
+                    WindowSpec::dialog().chrome(dialog),
                 );
                 Palette { common: Common::new(), props: ContainerProps::new().mount(mount) }.label("dialog").id_salt("dialog").show(ui, |_, _| {});
             }
@@ -8847,8 +8916,7 @@ fn a_dialog_opened_over_its_owner_stays_above_the_taskbar() {
     show.set(true);
     let out = frame();
     let (_, builder) = builder_titled(&out, "dialog");
-    let Some(corner) = builder.position else { panic!("the dialog was placed") };
-    assert_eq!(corner, Pos2::new(910.0, 920.0), "the dialog keeps its middle across and ends at the work area's bottom");
+    builder.position.expect("the dialog was placed")
 }
 
 /// A dialog that first opens in the pass that changes the interface zoom from 1 to 2 is placed on its owner's monitor.
@@ -10792,6 +10860,30 @@ fn x11_info(size: f32, focused: bool) -> ViewportInfo {
 /// A document window that belongs to the main window, at the palette level.
 fn floating_document() -> WindowSpec {
     WindowSpec::document().level(WindowLevel::Palette).owned(true)
+}
+
+#[trial]
+fn an_owned_x11_tool_window_stays_with_its_owner_when_the_app_loses_focus() {
+    let shell = ShellInfo::default().os(Os::Linux).backend(Backend::X11).caps(Caps::native(Os::Linux));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    windows.root_info(x11_info(600.0, true));
+    windows.child_info(x11_info(300.0, false));
+    let settle = || {
+        after_frames(8, || {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            })
+        })
+    };
+    let level = |out: &Out| builder_titled(out, "tool").1.window_level;
+    assert_eq!(level(&settle()), Some(egui::WindowLevel::AlwaysOnTop));
+
+    own_windows_on_x11(&windows.ctx);
+    assert_eq!(level(&settle()), Some(egui::WindowLevel::AlwaysOnTop));
+    windows.root_info(x11_info(600.0, false));
+    assert_eq!(level(&settle()), Some(egui::WindowLevel::Normal));
+    windows.root_info(x11_info(600.0, true));
+    assert_eq!(level(&settle()), Some(egui::WindowLevel::AlwaysOnTop));
 }
 
 /// A main window on X11 with ordinary document windows and one titled "floating", which the window manager keeps above

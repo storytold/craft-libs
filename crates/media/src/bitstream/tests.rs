@@ -4,6 +4,15 @@ use super::*;
 use proptest::prelude::*;
 
 #[test]
+fn rbsp_reports_offsets_in_the_unescaped_payload() {
+    let mut offsets = Vec::new();
+    let payload = [0x71, 0, 0, 3, 0, 0, 3, 0, 3, 0x92, 0, 0, 3];
+    let output = unescape_rbsp_recording(&payload, |offset| offsets.push(offset));
+    assert_eq!(output, [0x71, 0, 0, 0, 0, 0, 3, 0x92, 0, 0]);
+    assert_eq!(offsets, [3, 5, 10]);
+}
+
+#[test]
 fn exp_golomb_known() {
     // 1 | 010 | 011 | 00100 | 00101 -> 0,1,2,3,4
     let mut w = BitWriter::new();

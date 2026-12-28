@@ -78,6 +78,22 @@ pub enum DragBadgeLook {
     Status,
 }
 
+/// A source that draws its own target outline and insertion lines for one payload type.
+/// Only marks in the source window are replaced. The ghost draws the standard outline
+/// in other windows because the source paints in its own window's coordinates.
+/// The ghost keeps region fills, tab tints and the payload preview. The target's mark
+/// remains available for hit testing, accessibility and [`mark`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+pub struct CustomDropMark(#[memo_props(hash = "the primary drag payload type")] Option<TypeId>);
+
+impl CustomDropMark {
+    /// Use the source's own feedback when the primary payload is `P`.
+    pub fn for_payload<P: Send + Sync + 'static>() -> Self {
+        Self(Some(TypeId::of::<P>()))
+    }
+}
+
 /// Where a drop would land, as geometry in the target's egui layer space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -876,8 +892,8 @@ pub(crate) fn state(ctx: &Context) -> DragState {
     })
 }
 
-/// The mark of the target that would take a drop now, in screen space: `None` while no target accepts the payload, and
-/// once the release was seen and the drop only waits to be delivered.
+/// The mark of the target that would take a drop now, in the target window's screen space. Returns `None`
+/// when no target accepts the payload or when the release has been seen and delivery is pending.
 pub fn mark(ctx: &Context) -> Option<DropMark> {
     if delivering(ctx) {
         return None;
@@ -1964,6 +1980,9 @@ pub(crate) struct Ghost {
     pub mark: Option<(Marked, Arc<UiTokens>)>,
     /// Whether this window paints `mark`: not while a window above it shows the whole mark ([`windows::mark_is_lifted`]).
     pub paints_mark: bool,
+    /// The source paints the outline of `mark`, which lies in its own window, while the ghost still needs the target for
+    /// its preview.
+    pub custom_outline: bool,
     /// A drop here would be taken: the verdict the cursor shows, which the item ghost's mark shows too.
     pub would_take: bool,
 }
@@ -1978,12 +1997,17 @@ pub(crate) fn ghost(ctx: &Context) -> Option<Ghost> {
         return None;
     }
     let viewport = pass::current_viewport(ctx);
-    let (preview, env, mark, would_take) = board(ctx, |board| {
-        board.session.as_ref().map(|session| (session.preview.clone(), session.env.clone(), session.mark.clone(), session.would_take))
+    let (preview, env, mark, would_take, source, payload) = board(ctx, |board| {
+        board.session.as_ref().map(|session| {
+            let payload = Any::type_id(&*session.payload);
+            (session.preview.clone(), session.env.clone(), session.mark.clone(), session.would_take, session.viewport, payload)
+        })
     })?;
+    let custom_outline = mark.as_ref().is_some_and(|mark| mark.viewport == source)
+        && env.as_ref().is_some_and(|env| env.view().get::<CustomDropMark>().0 == Some(payload));
     let mark = mark.and_then(|mark| {
         let scale = if mark.viewport == viewport { 1.0 } else { windows::shows_mark_of(ctx, viewport, mark.viewport)? };
         Some((mark.shown.mapped(|point| point * scale), mark.tokens))
     });
-    Some(Ghost { preview, env, mark, paints_mark: !windows::mark_is_lifted(ctx, viewport), would_take })
+    Some(Ghost { preview, env, mark, paints_mark: !windows::mark_is_lifted(ctx, viewport), custom_outline, would_take })
 }
