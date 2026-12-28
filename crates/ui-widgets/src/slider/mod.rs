@@ -255,7 +255,8 @@ impl<'a> Slider<'a> {
 
     /// The value field's width: the widest end of the range in its own format, plus its padding.
     fn field_width(&self, ui: &mut Ui, decimals: usize, suffix: &str) -> f32 {
-        let font = egui::TextStyle::Body.resolve(ui.style());
+        let style = ui.style();
+        let font = style.drag_value_text_style.resolve(style);
         let widest = [*self.range.start(), *self.range.end()]
             .iter()
             .map(|v| ui.fonts_mut(|f| f.layout_no_wrap(self.text(*v, decimals, suffix), font.clone(), Color32::WHITE).size().x))
@@ -272,7 +273,10 @@ impl<'a> Slider<'a> {
         let size = vec2(self.width.max(2.0 * THUMB_RADIUS + 4.0), HEIGHT);
         let (id, rect) = ui.allocate_space(size);
         let visible = ui.clip_rect().intersect(rect).is_positive();
-        let dragging = ui.ctx().is_being_dragged(id);
+        let drag_id = id.with("drag-fraction");
+        // A drag in progress (even if egui stops reporting it as dragged on its release frame)
+        // still needs this frame to deliver the release, so the gesture can settle.
+        let dragging = ui.ctx().is_being_dragged(id) || ui.data(|d| d.get_temp::<f64>(drag_id).is_some());
         let mut response = ui.interact(rect, id, if visible || dragging { Sense::click_and_drag() } else { Sense::hover() });
         if !visible {
             ui.memory_mut(|m| m.ignore_focus(id));
@@ -280,7 +284,6 @@ impl<'a> Slider<'a> {
         let enabled = ui.is_enabled() && visible;
         let drag_active = ui.is_enabled() && (visible || dragging);
         let (x0, x1) = (rect.left() + THUMB_RADIUS, rect.right() - THUMB_RADIUS);
-        let drag_id = response.id.with("drag-fraction");
         let mut thumb_fraction = self.fraction(*self.value);
 
         if drag_active {
@@ -406,9 +409,13 @@ impl<'a> Slider<'a> {
             // A typed value that snaps back to the current one (100.4 with a step of 1) is no
             // change: the field stays in the response (its rect and interaction) but its own
             // changed flag is not passed on. A disabled or clipped field cannot change anything.
+            // While focused and typing, apply the raw typed value so DragValue keeps its pending
+            // text across frames; snap on commit (focus loss or Enter). Keyboard and accessibility
+            // increments are already on the step grid, so applying them immediately still works.
+            let editing = field.has_focus() && !field.lost_focus();
             let mut applied = false;
-            if field.changed() && field_enabled {
-                let v = self.snap(v);
+            if field_enabled && (field.changed() || field.lost_focus()) {
+                let v = if editing { v } else { self.snap(v) };
                 if v != *self.value {
                     *self.value = v;
                     response.mark_changed();

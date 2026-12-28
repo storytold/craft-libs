@@ -143,6 +143,71 @@ fn home_and_end_reach_off_grid_ends() {
     assert_eq!(v, 1.0, "arrows still snap to the step");
 }
 
+/// The field is measured with DragValue's own text style, not Body, so a larger drag-value font
+/// still fits its widest value.
+#[test]
+fn the_field_width_uses_drag_value_text_style() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut value = 0.0;
+    let mut expected = 0.0;
+    let mut out = ctx.run_ui(RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), ..Default::default() }, |ui| {
+        ui.style_mut().drag_value_text_style = egui::TextStyle::Heading;
+        let ui_style = ui.style().clone();
+        let font = ui_style.drag_value_text_style.resolve(&ui_style);
+        let widest = ui.fonts_mut(|f| f.layout_no_wrap("400".to_string(), font, Color32::WHITE).size().x);
+        expected = (widest + 2.0 * ui.spacing().button_padding.x + 4.0).max(ui.spacing().interact_size.x);
+        Slider::new(&mut value, 0.0..=400.0, "Zoom", &style).width(200.0).editable(0, "").show(ui);
+    });
+    out.textures_delta.clear();
+    let update = out.platform_output.accesskit_update.expect("accesskit is on");
+    let bounds = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == egui::accesskit::Role::SpinButton)
+        .and_then(|(_, n)| n.bounds())
+        .expect("the editable field bounds");
+    let width = (bounds.x1 - bounds.x0) as f32;
+    assert!(width + 0.5 >= expected, "the field holds the widest value at the drag-value font: {width} < {expected}");
+}
+
+/// Typing digits in separate frames keeps the pending text and snaps on commit.
+#[test]
+fn typing_digits_across_frames_snaps_only_on_commit() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut value = 0.0;
+    let mut response = None;
+    let mut frame = |events: Vec<Event>| {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            response = Some(Slider::new(&mut value, 0.0..=400.0, "Zoom", &style).width(200.0).step(10.0).editable(0, "").show(ui));
+        });
+        out.textures_delta.clear();
+        (response.take().unwrap(), out)
+    };
+    let (_, full) = frame(vec![]);
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let b = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == egui::accesskit::Role::SpinButton)
+        .and_then(|(_, n)| n.bounds())
+        .expect("the editable field bounds");
+    let p = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    frame(vec![Event::PointerMoved(p), pointer(p, true)]);
+    frame(vec![pointer(p, false)]);
+    for digit in ["1", "2", "3"] {
+        frame(vec![Event::Text(digit.into())]);
+    }
+    let enter = Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    let (r, _) = frame(vec![enter]);
+    assert_eq!(value, 120.0, "the typed 123 snaps to the nearest step-10 value on commit");
+    assert!(r.changed(), "the commit reports the snapped value");
+}
+
 #[test]
 fn the_field_keeps_its_width_and_the_track_does_not_move() {
     let mut t = SliderTest::new(99.0);
@@ -657,36 +722,45 @@ fn a_drag_reports_where_it_ended_to_a_caller_that_applies_on_release() {
 fn a_drag_settles_on_a_clipped_release_frame() {
     let ctx = Context::default();
     let style = SliderStyle::from_visuals(&egui::Visuals::light());
-    let mut value = 0.0;
-    let mut applied = 0.0;
-    let mut frame = |events: Vec<Event>, clip: Option<Rect>| -> Rect {
+    let mut model = 0.0;
+    let mut commits = 0;
+    let mut committed = 0.0;
+    let mut frame = |events: Vec<Event>, clip: Option<Rect>| -> (Rect, usize, f64) {
         let mut rect = Rect::NOTHING;
         let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
             if let Some(clip) = clip {
                 ui.set_clip_rect(clip);
             }
-            let r = Slider::new(&mut value, 0.0..=400.0, "Zoom", &style).width(200.0).step(1.0).show(ui);
+            // A release-only caller re-seeds a frame-local value from its model and commits only
+            // when the drag stops, so visible drag frames alone must not satisfy the assertion.
+            let mut local = model;
+            let r = Slider::new(&mut local, 0.0..=400.0, "Zoom", &style).width(200.0).step(1.0).show(ui);
             rect = r.rect;
-            if r.changed() {
-                applied = value;
+            if r.drag_stopped() {
+                model = local;
+                committed = local;
+                commits += 1;
             }
         });
         out.textures_delta.clear();
-        rect
+        (rect, commits, committed)
     };
-    let rect = frame(vec![], None);
+    let (rect, _, _) = frame(vec![], None);
     let (x0, x1, y) = (rect.left() + THUMB_RADIUS, rect.right() - THUMB_RADIUS, rect.center().y);
     let from = pos2(x0 + 2.0, y);
     let to = pos2(x1, y);
-    frame(vec![Event::PointerMoved(from), pointer(from, true)], None);
+    let (_, commits, _) = frame(vec![Event::PointerMoved(from), pointer(from, true)], None);
+    assert_eq!(commits, 0, "visible drag frames do not commit a release-only caller");
     for k in 1..=4 {
         let p = from.lerp(to, k as f32 / 4.0);
-        frame(vec![Event::PointerMoved(p)], None);
+        let (_, commits, _) = frame(vec![Event::PointerMoved(p)], None);
+        assert_eq!(commits, 0, "visible drag frames do not commit a release-only caller");
     }
     let clip = Rect::from_min_size(egui::pos2(300.0, 0.0), vec2(100.0, 100.0));
-    frame(vec![pointer(to, false)], Some(clip));
-    assert!(applied > 300.0, "the drag settles on its clipped release frame: applied={applied}");
+    let (_, commits, committed) = frame(vec![pointer(to, false)], Some(clip));
+    assert_eq!(commits, 1, "the clipped release commits exactly once");
+    assert!(committed > 300.0, "the clipped release commits the dragged value: {committed}");
 }
 
 /// The slider advertises the accessibility actions it honours, and only those the value can still
