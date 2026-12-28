@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-platform: the paste check no longer opens a Wayland connection four times a second when none works
+
+- On Linux and the BSDs, when the compositor `WAYLAND_DISPLAY` names can't be reached or drops the connection,
+  `ClipboardProbe` asks it again after 1 s, then after a wait that doubles up to a minute, as for X11. Before, each
+  check opened one or two connections. A Copy or Paste still asks at once.
+
 ### vendor/simplecss, vendor/usvg: an app sets how many rules and declarations a drawing's styles may have
 
 - The new `simplecss::StyleSheet::with_limit` makes a style sheet that keeps up to the given number of rules and

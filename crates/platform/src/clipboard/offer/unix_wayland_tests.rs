@@ -7,6 +7,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use wayland_protocols::ext::data_control::v1::server::{
     ext_data_control_device_v1::ExtDataControlDeviceV1,
@@ -20,8 +21,9 @@ use wayland_server::protocol::wl_seat::WlSeat;
 use wayland_server::{Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource};
 
 use super::x11_receipt::ReceiptTracker;
-use super::{ATTACHED_WAYLAND_CLIENT, State, WAYLAND_DISPLAY, WaylandClipboard, data_control};
+use super::{ATTACHED_WAYLAND_CLIENT, DataControlRetry, State, WAYLAND_DISPLAY, WaylandClipboard, data_control, paste};
 use crate::clipboard::backend::SystemClipboard;
+use crate::clipboard::reopen::{Asker, FIRST_WAIT, MAX_WAIT};
 use crate::clipboard::types::{ClipboardError, GNOME_COPIED_FILES, SVG, TEXT, URI_LIST};
 
 const CHILD: &str = "CRAFT_DATA_CONTROL_OFFER_CHILD";
@@ -377,4 +379,46 @@ fn x11_offers_are_not_tracked_when_the_compositor_gives_no_answer() {
     state.track_offers();
     assert!(state.offer_client.is_none(), "no client can observe this compositor's offers");
     assert!(state.receipt_tracker.is_none(), "the X11 selection can hold another copy");
+}
+
+#[test]
+fn the_paste_probe_asks_for_data_control_again_after_a_growing_wait() {
+    let start = Instant::now();
+    let at = |second| move || start + Duration::from_secs(second);
+    let unclear = || Err(paste::Error::SeatNotFound);
+    let mut retry = DataControlRetry::default();
+    let asked: Vec<u64> = (0..200).filter(|&second| retry.ask(Asker::Probe, at(second), unclear).is_some()).collect();
+    assert_eq!(asked, [0, 1, 3, 7, 15, 31, 63, 123, 183]);
+    // A paste asks during the wait, and makes it no longer.
+    let mut retry = DataControlRetry::default();
+    for second in [0, 0, 1] {
+        assert!(retry.ask(Asker::User, at(second), unclear).is_some());
+        assert_eq!(retry.failed, Some((at(second)(), FIRST_WAIT)));
+    }
+    // An answer ends the wait, also when nothing is copied or there is no data control.
+    let missing = paste::Error::MissingProtocol { name: "data control", version: 1 };
+    for answer in [Ok(Vec::new()), Err(paste::Error::ClipboardEmpty), Err(missing)] {
+        retry.failed = Some((start, MAX_WAIT));
+        assert!(retry.ask(Asker::User, at(1), || answer).is_some());
+        assert_eq!(retry.failed, None);
+    }
+}
+
+#[test]
+fn the_paste_probe_opens_no_connection_during_its_wait() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("the_paste_probe_opens_no_connection_during_its_wait", Session::Closes);
+    }
+    let wait = |state: &State| state.data_control_retry.failed.map(|(_, wait)| wait);
+    let mut state = State::new();
+    assert!(!super::probe_offered(&mut state).wayland);
+    assert_eq!(wait(&state), Some(FIRST_WAIT), "the compositor gave no answer");
+    // A question that gets no answer sets the time anew. This one is an hour ahead, so the wait can't end meanwhile.
+    let waiting = Some((Instant::now() + Duration::from_secs(3600), MAX_WAIT));
+    state.data_control_retry.failed = waiting;
+    assert!(!super::probe_offered(&mut state).wayland);
+    assert_eq!(super::probe_holds_encoded(&mut state, URI_LIST), Some(false));
+    assert_eq!(state.data_control_retry.failed, waiting);
+    assert_eq!(super::formats(&mut state), Vec::<String>::new());
+    assert_ne!(state.data_control_retry.failed, waiting, "a paste asks at once");
 }
