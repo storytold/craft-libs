@@ -68,7 +68,7 @@ fn data(d: &El, budget: &mut usize) -> Data {
             }
         } else if dim.is(Local("numDim")) {
             let vals = points(lvl, budget).into_iter().map(|s| s.trim().parse::<f64>().ok().filter(|v| v.is_finite())).collect();
-            out.numbers.insert(ty.to_string(), (vals, lvl.attr_local("formatCode").map(str::to_string)));
+            out.numbers.insert(ty.to_string(), (vals, lvl.attr_local("formatCode").map(|s| s.chars().take(256).collect())));
         }
     }
     out

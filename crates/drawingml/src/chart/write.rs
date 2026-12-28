@@ -982,7 +982,13 @@ fn cx_level(w: &mut Writer, pts: &[String], format: Option<&str>) {
 /// categories: series stop once the caches pass the budget the classic chart writer uses. The first
 /// series is always written.
 fn chartex_series_kept(c: &Chart, budget: usize) -> usize {
-    let shared = c.categories.len().saturating_add(c.category_levels.iter().map(Vec::len).fold(0, usize::saturating_add));
+    // Only series with a category dimension repeat its levels. Account for long strings as
+    // additional points so a few large labels cannot grow without bound across series.
+    let shared = if c.categories.is_empty() {
+        0
+    } else {
+        c.categories.iter().chain(c.category_levels.iter().flatten()).map(|label| label.len().div_ceil(32).max(1)).fold(0, usize::saturating_add)
+    };
     let mut left = budget;
     let mut kept = 0usize;
     for s in &c.series {
@@ -1190,6 +1196,11 @@ mod tests {
         assert_eq!(super::chartex_series_kept(&c, 0), 1, "the first series is always written");
         let xml = String::from_utf8(super::build_chartex(&c)).unwrap();
         assert_eq!(xml.matches("<cx:data ").count(), 10);
+        let mut levels = c;
+        levels.category_levels = vec![std::mem::take(&mut levels.categories)];
+        assert_eq!(super::chartex_series_kept(&levels, 40), 10, "unused levels do not cost points");
+        levels.categories.push("x".repeat(1_000));
+        assert_eq!(super::chartex_series_kept(&levels, 40), 1, "long labels spend the budget too");
     }
 
     /// A legend entry's own text (`c:legendEntry/c:txPr`: size, bold, colour) is read, and a

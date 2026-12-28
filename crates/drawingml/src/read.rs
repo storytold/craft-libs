@@ -554,7 +554,7 @@ pub fn hyperlink(src: &mut dyn Source, h: &El) -> Option<Hyperlink> {
     };
     Some(Hyperlink {
         action: a,
-        tooltip: h.attr_local("tooltip").unwrap_or("").to_string(),
+        tooltip: h.attr_local("tooltip").unwrap_or("").chars().take(256).collect(),
         highlight_click: h.attr_local("highlightClick").and_then(value::to_bool).unwrap_or(false),
         stop_sound: h.attr_local("endSnd").and_then(value::to_bool).unwrap_or(false),
         sound: h.child(Local("snd")).and_then(|s| media_ref(src, s)),
@@ -569,12 +569,12 @@ fn typeface(e: &El) -> Option<String> {
 
 pub fn rpr(src: &mut dyn Source, r: &El) -> RunProps {
     let mut p = RunProps {
-        lang: r.attr_local("lang").map(String::from),
+        lang: r.attr_local("lang").map(|s| s.chars().take(256).collect()),
         alt_lang: r.attr_local("altLang").map(|lang| lang.chars().take(256).collect()),
         size: r.attr_local("sz").and_then(value::to_f64).map(|s| (s / 100.0).clamp(1.0, 4000.0)),
         bold: r.attr_local("b").and_then(value::to_bool),
         italic: r.attr_local("i").and_then(value::to_bool),
-        underline: r.attr_local("u").map(String::from),
+        underline: r.attr_local("u").map(|s| s.chars().take(256).collect()),
         strike: r.attr_local("strike").map(|s| match s {
             "sngStrike" => Strike::Single,
             "dblStrike" => Strike::Double,
