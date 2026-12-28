@@ -1,5 +1,6 @@
 //! Band-at-a-time decoding of sequential Huffman-coded 8-bit JPEG: see [`Bands`].
 
+use crate::alloc::zeroed;
 use crate::huffman::{Bits, Huffman, HuffmanScan};
 use crate::idct::{Across, Idct, blend, idct_basis, idct_basis_n, idct_block, idct_block_scaled, is_ycc, to_color, to_u8, upsample_map, ycc_to_rgb};
 use crate::parse::{Header, Tables, be16, check_frame, parse_dac, parse_dht, parse_dqt, parse_header};
@@ -86,7 +87,8 @@ impl<'a> Bands<'a> {
     /// `limits.max_pixels` bounds the image; `limits.max_alloc` bounds what one [`Reader`]
     /// holds ([`Bands::reader_bytes`]) and the sampling maps kept here, not the image.
     /// `adobe_transform` is the transform byte of the APP14 `Adobe` segment, as for
-    /// [`decode`](crate::decode).
+    /// [`decode`](crate::decode). Maps the system has no memory for are an
+    /// [`Error::LimitExceeded`] too, with a message that starts with "cannot allocate".
     pub fn new(bytes: &'a [u8], limits: &Limits, adobe_transform: Option<u8>) -> Result<Self, Error> {
         Self::scaled(bytes, limits, adobe_transform, 0)
     }
@@ -243,8 +245,8 @@ impl<'a> Bands<'a> {
         for (&(_, h, v, _), c) in hd.comps.iter().zip(&mut bands.comps) {
             let (cw, ch) = hd.samples(h, v);
             let (cw, ch) = (reduce(cw), reduce(ch));
-            c.xs = (h != hd.hmax).then(|| upsample_map(width, cw, h, hd.hmax));
-            c.ys = (v != hd.vmax).then(|| upsample_map(height, ch, v, hd.vmax));
+            c.xs = (h != hd.hmax).then(|| upsample_map(width, cw, h, hd.hmax)).transpose()?;
+            c.ys = (v != hd.vmax).then(|| upsample_map(height, ch, v, hd.vmax)).transpose()?;
         }
         Ok(bands)
     }
@@ -352,15 +354,30 @@ impl<'a> Bands<'a> {
         self.seek.iter().map(|s| s.0)
     }
 
-    /// A reader at band 0.
+    /// A reader at band 0. A system that refuses the memory for its buffers ends the process;
+    /// [`Bands::try_reader`] returns an error then.
     pub fn reader(&self) -> Reader<'_> {
+        let Ok(reader) = self.reader_with::<std::convert::Infallible>(vec![0; self.band_bytes()], |len| Ok(vec![0.0; len]));
+        reader
+    }
+
+    /// A reader at band 0, or [`Error::LimitExceeded`], with a message that starts with "cannot
+    /// allocate", when the system has no memory for its buffers.
+    pub fn try_reader(&self) -> Result<Reader<'_>, Error> {
+        self.reader_with(zeroed(self.band_bytes())?, zeroed)
+    }
+
+    /// A reader at band 0 with the samples of a band in `out`, whose other buffers `zeros` makes,
+    /// of the length it is given.
+    fn reader_with<E>(&self, out: Vec<u8>, zeros: impl Fn(usize) -> Result<Vec<f32>, E>) -> Result<Reader<'_>, E> {
         let slots = 2 * self.lag + 1;
-        Reader {
+        let line = |c: &Comp| zeros(if c.xs.is_some() || c.ys.is_some() { self.width } else { 0 });
+        Ok(Reader {
             dec: HuffmanScan { bits: Bits::new(self.data), tables: self.scan.iter().map(|(_, dc, ac)| (dc, ac)).collect(), pred: [0; 4], last: 0 },
-            planes: self.comps.iter().map(|c| vec![0f32; slots * c.vb * self.n * c.stride]).collect(),
-            lines: self.comps.iter().map(|c| if c.xs.is_some() || c.ys.is_some() { vec![0f32; self.width] } else { Vec::new() }).collect(),
-            across: self.comps.iter().map(|c| Across::new(c.xs.as_deref(), self.width)).collect(),
-            out: vec![0u8; self.band_bytes()],
+            planes: self.comps.iter().map(|c| zeros(slots * c.vb * self.n * c.stride)).collect::<Result<_, E>>()?,
+            lines: self.comps.iter().map(line).collect::<Result<_, E>>()?,
+            across: self.comps.iter().map(|c| Across::new(c.xs.as_deref(), self.width, &zeros)).collect::<Result<_, E>>()?,
+            out,
             idct: idct_basis(),
             scaled: (self.n < 8).then(|| idct_basis_n(self.n)),
             bands: self,
@@ -371,7 +388,7 @@ impl<'a> Bands<'a> {
             damaged: false,
             resume: true,
             first_bad: None,
-        }
+        })
     }
 }
 
@@ -592,7 +609,8 @@ impl<'b> Reader<'b> {
 /// whole-image buffers of coefficients and reconstructed samples, which cost more to fill than
 /// the decoding itself. `None` wherever the whole-image decode could give something else, which
 /// then decodes the file itself: when it would refuse the frame against `limits`, when the
-/// output and a reader's buffers together would pass `limits.max_alloc`, when the data fails at
+/// output and a reader's buffers together would pass `limits.max_alloc`, when the system refuses
+/// the memory for any of them (the whole-image decode reports what it is refused), when the data fails at
 /// its first MCU (which it refuses), or when anything after the scan would change its result
 /// (another scan or frame, a segment it cannot parse or that runs past the end). Damaged data past
 /// the first MCU is decoded here as there: the rest of the scan at zero coefficients (no resuming
@@ -618,8 +636,8 @@ pub(crate) fn decode_whole(bytes: &[u8], limits: &Limits, adobe_transform: Optio
     if total > limits.max_alloc.min(isize::MAX as u64) {
         return None;
     }
-    let mut out = vec![0u8; w * h * nc];
-    let mut reader = bands.reader();
+    let mut out = zeroed(w * h * nc).ok()?;
+    let mut reader = bands.try_reader().ok()?;
     reader.resume = false;
     reader.decode_into(&mut out).ok()?;
     let damaged = match reader.first_bad {

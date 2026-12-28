@@ -5,8 +5,9 @@ use super::{
     ToastStack,
 };
 use crate::buttons::Button;
-use crate::contract::{Politeness, Show as _, clicked};
+use crate::contract::{Politeness, Props as _, Show as _, ShowContainer as _, clicked};
 use crate::display::{Shade, Text};
+use crate::layout_components::Stack;
 use crate::primitives::IconSpec;
 use crate::runtime::commands::{CommandState, CommandStates};
 use crate::runtime::env::{Label, WindowKey};
@@ -60,6 +61,29 @@ fn notice_card(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .dismiss()
         .show(ui)
         .into()
+}
+
+/// Cards inside a panel (`NoticeCardLook::Flat`): a warning with its action and a neutral card, with no shadow.
+#[story(Notice<'static>, covers = [], drive = Drive::Never)]
+fn notice_card_flat(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::NoticeCardLook::Flat);
+        },
+        |ui| {
+            let shown = Stack::new().fill_width().show(ui, |ui, _| {
+                Notice::new(Tone::Warn, "This picture costs 5 credits and you have 3.")
+                    .layout(NoticeLayout::Card)
+                    .button_actions()
+                    .action(NoticeAction::new("Get more"))
+                    .id_salt("warning")
+                    .show(ui);
+                Notice::new(Tone::Neutral, "The pictures you make appear here.").layout(NoticeLayout::Card).dismiss().id_salt("neutral").show(ui);
+            });
+            shown.into()
+        },
+    )
 }
 
 /// A panel's quiet one-line note: the clock glyph, the message and a disabled action that says why. The title and the

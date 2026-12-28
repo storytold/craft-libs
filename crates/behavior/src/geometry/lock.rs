@@ -62,7 +62,7 @@ pub fn polygon_step(from: Point, point: Point) -> Point {
     from + Vec2::new(shorter.copysign(delta.x), shorter.copysign(delta.y))
 }
 
-/// Shift's rule for the Line tool and anchor drags: within [`AXIS_BAND_DEGREES`] of an axis, `point` moves onto the
+/// Shift's rule for the Line tool, anchor and segment drags: within [`AXIS_BAND_DEGREES`] of an axis, `point` moves onto the
 /// axis through `from` and keeps its offset along it; otherwise onto the 45° diagonal, at the shorter of its two
 /// offsets on both axes. `point` itself for a zero or non-finite offset.
 pub fn axis_or_diagonal(from: Point, point: Point) -> Point {

@@ -173,3 +173,31 @@ fn select_all_keeps_the_clicked_row_and_can_be_left_to_the_app() {
         }
     }
 }
+
+/// Both labels remain available to accessibility. Only the active row paints a filled color square,
+/// and changing the active row changes which square is filled.
+#[trial]
+fn page_label_color_marks_the_active_page_with_a_filled_square() {
+    let red = [203, 17, 159];
+    let green = [17, 174, 83];
+    let active = Rc::new(Cell::new(0));
+    let shown = Rc::clone(&active);
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [PageListRow::new("Front").color_label(red, "Berry label"), PageListRow::new("Back").color_label(green, "Leaf label")];
+        let mut picked = Selection::single(0);
+        let _ = PageList::new("Artboards", &rows, &mut picked, shown.get()).show(ui);
+    });
+    fixture.window(PANEL).settle();
+    for (row, description) in [("Front", "Berry label"), ("Back", "Leaf label")] {
+        let node = fixture.by_label(row).expect("the labeled page row").node;
+        assert!(fixture.tree().description_of(node).is_some_and(|text| text.contains(description)));
+    }
+    let filled = |fixture: &mut Fixture, rgb: [u8; 3]| {
+        let color = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+        fixture.frame_shapes().iter().any(|shape| matches!(shape, egui::Shape::Rect(rect) if rect.fill == color))
+    };
+    assert!(filled(&mut fixture, red) && !filled(&mut fixture, green), "only Front is filled while active");
+    active.set(1);
+    fixture.settle();
+    assert!(filled(&mut fixture, green) && !filled(&mut fixture, red), "only Back is filled after activation");
+}

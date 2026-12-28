@@ -3,10 +3,11 @@
 
 use craft_host::target::WindowState;
 use craft_ui::InstallSpec;
-use craft_ui::contract::{LiveRoom, MemoView, Show as _};
+use craft_ui::contract::{LiveRoom, MemoView, Show as _, ShowContainer as _};
 use craft_ui::runtime::env::{Env, EnvValue, with_env};
 use craft_ui::testing::layout::{Block, in_region};
-use craft_ui::testing::{Frames, MemoRun, last_frame_memo_runs, trial};
+use craft_ui::testing::{Frames, MemoRun, is_measuring, last_frame_memo_runs, trial};
+use craft_ui_test_kit::contract::Panel;
 use craft_window::system::NoWindows;
 use egui::{Context, Pos2, RawInput, Rect, Ui, Vec2, ViewportId, vec2};
 use std::cell::Cell;
@@ -219,6 +220,35 @@ fn leave_growing_room(_: &mut (), ui: &mut Ui) {
 /// A memoized view that reads the size of the one-pass trial's room.
 fn read_growing_size(_: &mut (), ui: &mut Ui) {
     READ.set(growing_room().size(ui.ctx()));
+}
+
+/// Filling a room every pass leaves the surrounding body settled until the live content actually grows.
+#[trial]
+fn a_live_room_keeps_the_enclosing_measure_while_its_size_holds() {
+    let original = WIDTH.get();
+    let mut frames = Frames::new();
+    let mut frame = |width: f32| {
+        WIDTH.set(width);
+        let mut measured = false;
+        let mut shown = false;
+        frames.frame(vec![], |ui| {
+            Panel::new().show(ui, |ui, _| {
+                measured |= is_measuring(ui.ctx());
+                MemoView::new("reserved", (), leave_growing_room).show(ui);
+                shown |= growing_room().show(ui, growing_block).is_some();
+            });
+        });
+        assert!(shown, "the live content ran");
+        (measured, TOOK.get().x)
+    };
+    for _ in 0..6 {
+        frame(40.0);
+    }
+    let (measured, before) = frame(40.0);
+    assert!(!measured, "the real run of the live content must not invalidate the panel's measurement");
+    let (_, after) = frame(70.0);
+    WIDTH.set(original);
+    assert!(after > before, "the reserving view takes the wider content in the discard pass");
 }
 
 /// In a window whose frames have no discard pass, a size the content took after the views ran reaches them in the next

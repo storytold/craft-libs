@@ -86,8 +86,10 @@ fn a_link_in_a_sentence_takes_the_press_only_on_its_words() {
 
     let mut hits = Vec::new();
     let mut y = paragraph.min.y + 2.0;
+    #[expect(clippy::while_float, reason = "one turn for each 6 points of a paragraph's height")]
     while y < paragraph.max.y {
         let mut x = paragraph.min.x + 2.0;
+        #[expect(clippy::while_float, reason = "one turn for each 6 points of a paragraph's width")]
         while x < paragraph.max.x {
             let before = frames.opened().len();
             pointer::click(&mut frames, pos2(x, y), &mut show);
@@ -131,6 +133,61 @@ fn a_link_in_a_sentence_is_one_link_node_that_takes_the_focus() {
     assert_eq!(tree.focused_key(), link, "Tab focuses the link's node");
 }
 
+/// The rows the link "Agent Settings" of a sentence takes in a panel `width` wide, each as its node's name and width.
+fn link_rows(width: f32, keep_together: bool) -> Vec<(String, f32)> {
+    let mut fixture = Fixture::new(move |ui| {
+        let link = Link::new("Agent Settings").in_sentence("To let agents use this window, see ", ".");
+        if keep_together {
+            link.keep_together().show(ui)
+        } else {
+            link.show(ui)
+        };
+    });
+    fixture.room(vec2(width, 200.0)).settle();
+    let tree = fixture.tree();
+    let links = tree.with_role(Role::LINK).into_iter();
+    links.map(|link| (tree.name_of(link).unwrap_or_default().to_owned(), tree.bounds_of(link).map_or(0.0, |bounds| bounds.width()))).collect()
+}
+
+/// A link kept together moves to the next line whole, at every width that holds it, and is named by its words with
+/// their own space.
+#[trial]
+fn a_link_kept_together_breaks_before_its_words_and_not_between_them() {
+    let whole = link_rows(1000.0, true)[0].1;
+    let widths = || (0..40).map(|step| whole + 12.0 + 6.0 * step as f32);
+    assert!(widths().any(|width| link_rows(width, false).len() > 1), "a plain link breaks between its words at some of these widths");
+    for width in widths() {
+        let rows: Vec<String> = link_rows(width, true).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(rows, ["Agent Settings"], "{width} points wide");
+    }
+}
+
+/// The muted sentence keeps the link's own ink.
+#[trial]
+fn a_muted_sentence_leaves_the_link_its_ink() {
+    let inks = |muted: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let link = Link::new("Agent Settings").in_sentence("To let agents use this window, see ", ".");
+            if muted {
+                link.muted_sentence().show(ui)
+            } else {
+                link.show(ui)
+            };
+        });
+        fixture.settle();
+        let galley = fixture.frame_shapes().into_iter().find_map(|shape| match shape {
+            egui::Shape::Text(text) => Some(text.galley),
+            _ => None,
+        });
+        galley.expect("the sentence").job.sections.iter().map(|section| section.format.color).collect::<Vec<_>>()
+    };
+    let (plain, muted) = (inks(false), inks(true));
+    assert_eq!((plain.len(), muted.len()), (3, 3), "before, the link, after");
+    assert_ne!(plain[0], muted[0], "the words around the link are muted");
+    assert_eq!(muted[0], muted[2]);
+    assert_eq!(plain[1], muted[1], "the link is not");
+}
+
 /// A link that opens a popup reports the popup's kind and whether it is open, as a button that opens one does; a plain
 /// link reports neither.
 #[trial]
@@ -151,11 +208,10 @@ fn a_link_reports_the_popup_it_opens_and_whether_it_is_open() {
     }
 }
 
-/// In a sentence each row of the link's own `Link` node, not the paragraph, reports the popup it opens. The first row,
-/// which holds the Tab stop, also reports whether it is open, and AccessKit's Expand and Collapse there open and close
-/// it; a click on a later row opens it too.
+/// In a sentence each row of the link's own `Link` node, not the paragraph, reports the popup it opens and whether it
+/// is open. AccessKit's Expand and Collapse on any row open and close it, as a click there does.
 #[trial]
-fn a_link_in_a_sentence_reports_its_popup_on_every_row_and_its_state_on_the_first() {
+fn a_link_in_a_sentence_opens_and_closes_its_popup_from_every_row() {
     let open = Rc::new(Cell::new(false));
     let state = open.clone();
     let mut fixture = Fixture::new(move |ui| {
@@ -180,22 +236,23 @@ fn a_link_in_a_sentence_reports_its_popup_on_every_row_and_its_state_on_the_firs
     let tree = fixture.tree();
     for &row in &links {
         assert_eq!(tree.has_popup_of(row), Some(PopupKind::Menu), "each row of the link reports the popup it opens");
-    }
-    assert_eq!(tree.expanded_of(links[0]), Some(false), "the first row reports that the popup is closed");
-    for &row in &links[1..] {
-        assert_eq!(tree.expanded_of(row), None, "a later row, with no Expand or Collapse of its own, reports no open state");
+        assert_eq!(tree.expanded_of(row), Some(false), "each row of the link reports that the popup is closed");
     }
     let row = |fixture: &Fixture, at: usize| {
         let node = rows(fixture)[at];
         Target { node, rect: fixture.tree().bounds_of(node).expect("the row's bounds") }
     };
-    let first = row(&fixture, 0);
-    fixture.access(AccessActionKind::Expand, &first).settle();
-    assert!(open.get(), "Expand on the first row opens the popup");
-    assert_eq!(fixture.tree().expanded_of(row(&fixture, 0).node), Some(true), "the first row reports the popup open");
-    let first = row(&fixture, 0);
-    fixture.access(AccessActionKind::Collapse, &first).settle();
-    assert!(!open.get(), "Collapse on the first row closes the popup");
+    for at in [0, links.len() - 1] {
+        let target = row(&fixture, at);
+        fixture.access(AccessActionKind::Expand, &target).settle();
+        assert!(open.get(), "Expand on row {at} opens the popup");
+        for shown in 0..links.len() {
+            assert_eq!(fixture.tree().expanded_of(row(&fixture, shown).node), Some(true), "row {shown} reports the popup open");
+        }
+        let target = row(&fixture, at);
+        fixture.access(AccessActionKind::Collapse, &target).settle();
+        assert!(!open.get(), "Collapse on row {at} closes the popup");
+    }
     let last = row(&fixture, links.len() - 1);
     fixture.access(AccessActionKind::Click, &last).settle();
     assert!(open.get(), "a click on a later row opens the popup");
