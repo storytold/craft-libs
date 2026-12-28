@@ -18,8 +18,9 @@ pub const FINISH_FLAG: &str = "--finish-update";
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(super) enum Finish {
-    /// Run the new MSI, which reinstalls into the same folder, if its SHA-256 is still `sha256`. `quiet`
-    /// shows no installer progress window for a per-user copy.
+    /// Run the new MSI if its SHA-256 is still `sha256`. It reinstalls into the same folder, or moves the
+    /// copy ([`crate::msi_migrate`]). `quiet` hides the installer's progress window, only for a per-user
+    /// copy that stays where it is.
     Msi { msi: PathBuf, sha256: String, quiet: bool },
     /// Unpack the new portable zip into `tmp` and copy it over the launcher's folder.
     Portable { zip: PathBuf, tmp: PathBuf },
@@ -47,7 +48,8 @@ pub(super) fn parse_helper_args(args: &[OsString]) -> Option<(u32, PathBuf, Fini
     let pid = pid.to_str()?.parse().ok()?;
     let finish = match step {
         [kind, msi, sha256] if kind == "msi" || kind == "msi-quiet" => {
-            Finish::Msi { msi: msi.into(), sha256: sha256.to_str()?.into(), quiet: kind == "msi-quiet" }
+            let sha256 = sha256.to_str().filter(|text| crate::release::is_hex64(text))?;
+            Finish::Msi { msi: msi.into(), sha256: sha256.into(), quiet: kind == "msi-quiet" }
         }
         [kind, zip, tmp] if kind == "portable" => Finish::Portable { zip: zip.into(), tmp: tmp.into() },
         _ => return None,

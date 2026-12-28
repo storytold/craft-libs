@@ -1708,8 +1708,13 @@ fn a_checked_msi_stays_the_same_file_while_it_is_held() {
 fn an_msi_changed_after_its_check_is_not_run() {
     let dir = tempfile::tempdir().unwrap();
     let download = checked_download(dir.path().join("app.msi"), "package");
+    let run = || windows::run_msi(&download, None, &Stop::default(), &mut |_| {});
+    let writer = std::fs::File::options().write(true).open(&download.file).unwrap();
+    let error = run().unwrap_err();
+    assert!(error.contains("couldn't read"), "another program can still write the file: {error}");
+    drop(writer);
     std::fs::write(&download.file, "other").unwrap();
-    assert_eq!(windows::run_msi(&download, None, &Stop::default(), &mut |_| {}), Err(CHANGED_ERROR.into()));
+    assert_eq!(run(), Err(CHANGED_ERROR.into()));
     assert!(!msi_log(&download.file).exists(), "the installer writes its log when it starts");
 }
 

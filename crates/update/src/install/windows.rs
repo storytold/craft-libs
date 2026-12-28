@@ -31,7 +31,8 @@ pub struct HeldMsi {
 }
 
 impl HeldMsi {
-    /// Opens `msi`, shared for reading only, and compares it with `sha256` through that handle.
+    /// Opens `msi`, shared for reading only, and compares it with `sha256` (64 hexadecimal digits)
+    /// through that handle. It doesn't check that the file is a package, or who signed it.
     pub fn open(msi: &Path, sha256: &str) -> Result<Self, String> {
         use std::os::windows::fs::OpenOptionsExt;
         /// `FILE_SHARE_READ`, without `FILE_SHARE_WRITE` and `FILE_SHARE_DELETE`.

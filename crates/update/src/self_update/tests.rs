@@ -29,6 +29,7 @@ fn the_update_helper_reads_back_its_arguments() {
         assert_eq!(parse_helper_args(&args), Some((4242, exe.to_path_buf(), finish)));
     }
     let os = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+    let sha256 = &"a1".repeat(32);
     for bad in [
         os(&[]),
         os(&["--hidden"]),
@@ -36,14 +37,27 @@ fn the_update_helper_reads_back_its_arguments() {
         os(&[FINISH_FLAG, "4242", "launcher.exe", "msi"]),
         os(&[FINISH_FLAG, "4242", "launcher.exe", "msi", "a.msi"]),
         os(&[FINISH_FLAG, "4242", "launcher.exe", "msi-quiet", "a.msi"]),
-        os(&[FINISH_FLAG, "4242", "launcher.exe", "msi", "a.msi", "a1", "extra"]),
+        os(&[FINISH_FLAG, "4242", "launcher.exe", "msi", "a.msi", "not a checksum"]),
+        os(&[FINISH_FLAG, "4242", "launcher.exe", "msi", "a.msi", sha256, "extra"]),
         os(&[FINISH_FLAG, "4242", "launcher.exe", "portable", "a.zip"]),
-        os(&[FINISH_FLAG, "not a pid", "launcher.exe", "msi", "a.msi", "a1"]),
+        os(&[FINISH_FLAG, "not a pid", "launcher.exe", "msi", "a.msi", sha256]),
         os(&[FINISH_FLAG, "4242", "launcher.exe", "script", "Remove-Item C:\\"]),
-        os(&["--finish", "4242", "launcher.exe", "msi", "a.msi", "a1"]),
+        os(&["--finish", "4242", "launcher.exe", "msi", "a.msi", sha256]),
     ] {
         assert_eq!(parse_helper_args(&bad), None, "{bad:?}");
     }
+}
+
+/// The helper gets the checksum the download passed, not one read from the file again.
+#[trial]
+fn the_update_helper_gets_the_published_checksum() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("update.msi");
+    let download = install::Checked { file: file.clone(), sha256: "a1".repeat(32), size: 7 };
+    assert!(msi_finish(&download, false).is_err(), "the file is missing");
+    std::fs::write(&file, "changed").unwrap();
+    let msi = install::msi_path(&file).unwrap();
+    assert_eq!(msi_finish(&download, true), Ok(Finish::Msi { msi, sha256: download.sha256, quiet: true }));
 }
 
 /// The helper finishes only the launcher's own update: its own installation, with the
@@ -157,7 +171,12 @@ fn an_msi_update_requires_the_checked_file_and_a_signature() {
     };
     assert_eq!(update("changed"), install::CHANGED_ERROR);
     let unsigned = update("checked");
-    assert!(unsigned.contains("isn't signed"), "{unsigned}");
+    assert!(unsigned.contains("update.msi isn't signed"), "{unsigned}");
+    // A signature can be read while the file is held.
+    let signed = system_program("cmd.exe");
+    std::fs::copy(&signed, &msi).unwrap();
+    let held = install::windows::HeldMsi::open(&msi, &crate::http::sha256_file(&msi).unwrap()).unwrap();
+    assert_eq!(signed_like(&crate::suite::LAUNCHER, &signed, held.path()), Ok(()));
 }
 
 /// A missing or malformed executable must be rejected before any installed file is changed.
