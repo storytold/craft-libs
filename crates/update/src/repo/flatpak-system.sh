@@ -7,10 +7,24 @@
 # the root step made and checked.
 # If someone removes the remote, a later bundle move adds it again.
 # No awk here: a minimal openSUSE has none, and the app would silently stay on its bundle.
+# HUP, INT, PIPE or TERM stop it only while the app is as it was, and a remote it added goes again.
+# Each Flatpak step changes the app whole or not at all, so SIGKILL or a power loss can only leave
+# the app's old or new version, and the ArtCraft remote with its key: the next update uses that.
 self=$1
 shift
 flatpak=$1 scope=$2 ref=$3 version=$4 id=$5 bundle=$6
 added=
+stopped=
+switching=
+trap 'stopped=yes' HUP INT PIPE TERM
+trap artcraft_take_back EXIT
+
+artcraft_take_back() { # the remote this added (Flatpak refuses while anything uses it)
+    trap '' HUP INT PIPE TERM
+    [ "$added" = yes ] || return 0
+    added=
+    "$flatpak" "$scope" remote-delete artcraft-oci >&2 || true
+}
 
 # Flatpak asks its OCI authenticator for a registry token over the session bus, which pkexec
 # leaves out: without one the pull fails and the bundle would always go in. So the script runs
@@ -101,7 +115,8 @@ artcraft_migrate() {
     listing=$("$flatpak" "$scope" remote-ls --app --columns=ref,version,commit:full "$remote") || return 1
     commit=$(artcraft_listed_commit)
     case "$commit" in *[!a-fA-F0-9]*) return 1 ;; esac
-    [ "${#commit}" -ge 12 ] || return 1
+    [ "${#commit}" -ge 12 ] && [ -z "$stopped" ] || return 1
+    switching=yes
     "$flatpak" "$scope" install --reinstall -y --noninteractive "$remote" "$ref" >&2 || return 1
     # For an OCI remote that commit is the image's digest. `info` prints it as the Alt-id, and the
     # commit Flatpak made from the image is another one. The labels are translated.
@@ -112,18 +127,26 @@ artcraft_migrate() {
 
 # An empty version: the move is switched off, so the bundle goes in without trying the remote.
 if [ -n "$version" ] && artcraft_migrate; then
+    added=
     echo ARTCRAFT-MIGRATED
     artcraft_finish 0
 fi
+# Once the app may have switched to the remote, the bundle has to go in.
+[ -z "$stopped" ] || [ -n "$switching" ] || artcraft_finish 1
 result=$(LC_ALL=C "$flatpak" "$scope" install -y --noninteractive --reinstall --bundle "$bundle" 2>&1)
 rc=$?
-# Nothing moved: take back the remote this added (Flatpak refuses while anything uses it).
-if [ "$added" = yes ]; then
-    "$flatpak" "$scope" remote-delete artcraft-oci >&2 || true
-fi
+artcraft_take_back
 if [ "$rc" -ne 0 ]; then
+    # The app may still be on the remote, where the check above failed: then nothing below counts.
+    if [ -n "$switching" ]; then
+        case "$("$flatpak" "$scope" info --show-origin "$id")" in
+            *-origin) ;;
+            *) printf '%s\n' "$result" >&2; artcraft_finish 1 ;;
+        esac
+    fi
     case "$result" in
-        # An earlier update landed, and only the restart is left.
+        # Flatpak says this only when the commit in the bundle is the one installed: an earlier
+        # update landed, and only the restart is left.
         *" $id already installed"* | "$id already installed"*) ;;
         # Always 1: pkexec and the root step have statuses of their own.
         *) printf '%s\n' "$result" >&2; artcraft_finish 1 ;;

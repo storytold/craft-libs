@@ -14,6 +14,9 @@
 # - a second run changes nothing, and pacman.conf gets one Include line;
 # - a repository someone added under another name is left alone, and one taken out stays out;
 # - a failed install adds nothing;
+# - a key file that holds another key is neither trusted nor replaced (apt, dnf and zypper);
+# - an install stopped by SIGTERM leaves the hold and the trusted keys as they were, and after
+#   SIGKILL the next run puts them right (pacman's hold is never released during an install);
 # - the system upgrade replaces an older version, and leaves one that is held alone.
 # The install commands skip dependency resolution: the check is about the repository, and rootless
 # containers can't unpack some dependencies (their files belong to unmapped users).
@@ -46,6 +49,25 @@ identical() { [ "$(sha256sum < "$1")" = "$(sha256sum < "$2")" ]; }
 same() { [ "$(sha256sum "$1")" = "$2" ] || { echo "FAIL: $1 changed on the second run" >&2; exit 1; }; }
 pass() { echo "PASS: $*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
+stopped() { # signal status format file: the script gets the signal during an install that fails
+    rc=0
+    setup "$3" move free sh -c "kill -$1 \$PPID; exit 7" sh "$4" || rc=$?
+    [ "$rc" = "$2" ] || fail "after SIG$1 the script ended with $rc"
+}
+# The release key in the rpm database.
+trusted() { rpm -q gpg-pubkey --qf "%{packager}\n" | grep -q "ArtCraft Linux Release Signing Key"; }
+no_key() { ! trusted && [ ! -e /etc/pki/rpm-gpg/RPM-GPG-KEY-artcraft ]; }
+forget_key() {
+    for key in $(rpm -q gpg-pubkey --qf "%{NAME}-%{VERSION}-%{RELEASE} %{packager}\n" | sed -n "s/ .*ArtCraft Linux Release Signing Key.*//p"); do rpm -e "$key"; done
+    rm -f /etc/pki/rpm-gpg/RPM-GPG-KEY-artcraft
+    no_key || fail "the key is still there"
+}
+rpm_key_check() { # before anything is installed
+    stopped TERM 7 rpm /tmp/t.rpm; no_key || fail "a stopped install left the key"
+    stopped KILL 137 rpm /tmp/t.rpm; trusted || fail "the key was not trusted for the install"
+    setup rpm stay remove true; no_key && [ ! -e /var/lib/artcraft ] || fail "the key of a killed install is still trusted"
+    pass "a stopped or killed install does not leave the key trusted"
+}
 lacks() { # pattern command...: the command succeeds, and no line it prints matches the pattern
     pattern=$1
     shift
@@ -68,6 +90,11 @@ curl -fsSLo /tmp/t.deb "$RELEASE.deb"
 ! setup deb move free false /tmp/t.deb || fail "a failed install succeeded"
 [ ! -e /etc/apt/sources.list.d/artcraft.sources ] && [ ! -e /var/lib/artcraft ] || fail "a failed install left something"
 pass "a failed install adds nothing"
+mkdir -p /etc/apt/keyrings; echo another key > /etc/apt/keyrings/artcraft.gpg
+setup deb move free true
+[ ! -e /etc/apt/sources.list.d/artcraft.sources ] && grep -qx "another key" /etc/apt/keyrings/artcraft.gpg || fail "another key was trusted or replaced"
+pass "another key is neither trusted nor replaced"
+rm -r /etc/apt/keyrings
 setup deb move free dpkg --force-depends -i /tmp/t.deb >/dev/null 2>&1 || true
 dpkg-query -W texturecraft
 identical /etc/apt/sources.list.d/artcraft.sources /work/artcraft.sources || fail "another apt source"; pass "apt source is the website file"
@@ -95,6 +122,9 @@ setup deb move hold dpkg --force-depends -i /tmp/old.deb >/dev/null 2>&1 || true
 apt-mark showhold | grep -qx texturecraft || fail "not held"; pass "a picked older version is held"
 [ "$(dpkg-query -W -f "\${Version}" texturecraft)" = "${OLDER}-1" ] || fail "another version is installed"
 lacks "^\(Inst\|Remv\) texturecraft " upgrades || fail "upgraded or removed"; pass "the system upgrade keeps the picked version"
+stopped TERM 7 deb /tmp/t.deb; apt-mark showhold | grep -qx texturecraft || fail "not held after SIGTERM"
+stopped KILL 137 deb /tmp/t.deb; lacks "^texturecraft$" apt-mark showhold || fail "not released for the install"
+setup deb stay remove true; apt-mark showhold | grep -qx texturecraft || fail "not held again"; pass "a stopped or killed install does not lose the hold"
 setup deb move free dpkg --force-depends -i /tmp/t.deb >/dev/null 2>&1 || true
 lacks "^texturecraft$" apt-mark showhold && [ "$(dpkg-query -W -f "\${Version}" texturecraft)" = "${VERSION}-1" ] || fail "still held"; pass "back on stable, the hold is released"
 apt-mark hold texturecraft >/dev/null; setup deb move free true /tmp/t.deb
@@ -106,10 +136,10 @@ lacks "^texturecraft$" apt-mark showhold || fail "still held"; pass "a removal r
 
 dnf_check='
 curl -fsSLo /tmp/t.rpm "$RELEASE.rpm"
-trusted() { rpm -q gpg-pubkey --qf "%{packager}\n" | grep -q "ArtCraft Linux Release Signing Key"; }
 ! setup rpm move free false /tmp/t.rpm || fail "a failed install succeeded"
-[ ! -e /etc/yum.repos.d/artcraft.repo ] && [ ! -e /etc/pki/rpm-gpg/RPM-GPG-KEY-artcraft ] && ! trusted || fail "a failed install left something"
+[ ! -e /etc/yum.repos.d/artcraft.repo ] && no_key || fail "a failed install left something"
 pass "a failed install adds nothing"
+rpm_key_check
 setup rpm move free rpm -i --nodeps /tmp/t.rpm
 rpm -q texturecraft
 identical /etc/yum.repos.d/artcraft.repo /work/artcraft.repo || fail "another .repo"; pass ".repo matches the embedded descriptor"
@@ -138,16 +168,26 @@ dnf -q check-update texturecraft </dev/null || fail "an upgrade for the picked v
 # on a dependency (see the header), but it must not replace the package either.
 dnf -y -q upgrade texturecraft >/dev/null 2>&1 || true
 rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$OLDER" || fail "upgraded"
+stopped TERM 7 rpm /tmp/t.rpm; dnf -q versionlock list | grep -q texturecraft || fail "not held after SIGTERM"
+stopped KILL 137 rpm /tmp/t.rpm; lacks texturecraft dnf -q versionlock list || fail "not released for the install"
+setup rpm stay remove true; dnf -q versionlock list | grep -q texturecraft || fail "not held again"
+dnf -q check-update texturecraft </dev/null || fail "an upgrade for the version held again"; pass "a stopped or killed install does not lose the hold"
 setup rpm move free rpm -U --nodeps /tmp/t.rpm
 lacks texturecraft dnf -q versionlock list && rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$VERSION" || fail "still held"; pass "back on stable, the hold is released"
 # Picking a version finds the lock that is there, so going back to stable does not release it.
 dnf -q versionlock add texturecraft >/dev/null 2>&1; setup rpm move hold true /tmp/t.rpm; setup rpm move free true /tmp/t.rpm
 dnf -q versionlock list | grep -q texturecraft || fail "released"; pass "a hold made by hand stays"
+rm -r /var/lib/artcraft /etc/yum.repos.d/artcraft.repo; forget_key
+echo another key > /etc/pki/rpm-gpg/RPM-GPG-KEY-artcraft
+setup rpm move free true; trusted || fail "the built-in key is not trusted"
+[ ! -e /etc/yum.repos.d/artcraft.repo ] && grep -qx "another key" /etc/pki/rpm-gpg/RPM-GPG-KEY-artcraft || fail "another key was trusted or replaced"
+pass "another key is neither trusted nor replaced"
 '
 
 zypper_check='
 zypper -qn in curl >/dev/null
 curl -fsSLo /tmp/t.rpm "$RELEASE.rpm"
+rpm_key_check
 # As Craft installs on openSUSE (install::linux::install_command), with no key trusted
 # beforehand: the script imports it first (craft-launcher#1834).
 setup rpm move free zypper --non-interactive install --allow-unsigned-rpm --oldpackage /tmp/t.rpm >/dev/null
@@ -174,11 +214,21 @@ setup rpm move hold zypper --non-interactive install --allow-unsigned-rpm --oldp
 zypper -n locks 2>/dev/null | grep -q texturecraft || fail "not held"; pass "a picked older version is held"
 upgrade; rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$OLDER" || fail "upgraded"; pass "the system upgrade kept the picked version"
 out=$(zypper -n up --dry-run 2>&1) || fail "zypper ended with $?: $out"; pass "the hold does not stop an update of the whole system"
+stopped TERM 7 rpm /tmp/t.rpm; zypper -n locks | grep -q texturecraft || fail "not held after SIGTERM"
+stopped KILL 137 rpm /tmp/t.rpm; lacks texturecraft zypper -n locks || fail "not released for the install"
+setup rpm stay remove true; zypper -n locks | grep -q texturecraft || fail "not held again"; pass "a stopped or killed install does not lose the hold"
 setup rpm move free zypper --non-interactive install --allow-unsigned-rpm --oldpackage /tmp/t.rpm >/dev/null
 lacks texturecraft zypper -n locks && rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$VERSION" || fail "still held"; pass "back on stable, the hold is released"
 # Picking a version finds the lock that is there, so going back to stable does not release it.
 zypper -n addlock texturecraft >/dev/null; setup rpm move hold true /tmp/t.rpm; setup rpm move free true /tmp/t.rpm
 zypper -n locks | grep -q texturecraft || fail "released"; pass "a hold made by hand stays"
+zypper -n removelock texturecraft >/dev/null; rpm -e --nodeps texturecraft
+rm -r /var/lib/artcraft /etc/zypp/repos.d/artcraft.repo; forget_key
+echo another key > /etc/pki/rpm-gpg/RPM-GPG-KEY-artcraft
+setup rpm move free zypper --non-interactive install --allow-unsigned-rpm --oldpackage /tmp/t.rpm >/dev/null
+rpm -q texturecraft && trusted || fail "the package did not go in with the built-in key"
+[ ! -e /etc/zypp/repos.d/artcraft.repo ] && grep -qx "another key" /etc/pki/rpm-gpg/RPM-GPG-KEY-artcraft || fail "another key was trusted or replaced"
+pass "another key is neither trusted nor replaced"
 '
 
 arch_check='
@@ -209,6 +259,8 @@ setup arch move hold pacman -U -dd --noconfirm /tmp/old.pkg.tar.zst >/dev/null
 pacman-conf IgnorePkg | grep -qx ai.storyteller.texturecraft || fail "not held"; pass "a picked older version is held"
 pacman -Q ai.storyteller.texturecraft | grep -q " ${OLDER}-" || fail "another version is installed"
 lacks "^ai.storyteller.texturecraft " upgrades || fail "upgraded"; pass "the system upgrade keeps the picked version"
+stopped TERM 7 arch /tmp/t.pkg.tar.zst; stopped KILL 137 arch /tmp/t.pkg.tar.zst
+pacman-conf IgnorePkg | grep -qx ai.storyteller.texturecraft || fail "not held"; pass "a stopped or killed install does not lose the hold"
 setup arch move free pacman -U -dd --noconfirm /tmp/t.pkg.tar.zst >/dev/null
 lacks "^ai.storyteller.texturecraft$" pacman-conf IgnorePkg && pacman -Q ai.storyteller.texturecraft | grep -q " ${VERSION}-" || fail "still held"; pass "back on stable, the hold is released"
 pacman-conf --repo-list | grep -qx artcraft || fail "no repository"; pass "pacman.conf still reads after the hold came and went"

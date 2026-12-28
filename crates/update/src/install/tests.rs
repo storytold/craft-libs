@@ -1975,6 +1975,63 @@ fn a_move_stopped_while_its_install_waits_is_not_made() {
     assert_eq!(stopped_while_waiting(flatpak), Some(false));
 }
 
+/// The callers that ask the catalog's switch itself. It belongs to the whole process, so this is the
+/// only test that sets it, with catalogs newer than any other test reads.
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_format_the_catalog_stops_is_not_moved_by_any_installer() {
+    let (allow, deny) = (crate::repo::Switch::default(), crate::repo::Switch { all: Some(false), ..Default::default() });
+    let dir = tempfile::tempdir().unwrap();
+    let download = checked_download(dir.path().join("app.flatpak"), "app");
+    let tool = vec!["/bin/true".into()];
+
+    // The switch goes off while the package waits for its turn, after its command was made.
+    crate::repo::set_switch(allow, Some(crate::now() + 100));
+    assert_eq!(crate::repo::wrap(PackageKind::Deb, Hold::Free, tool.clone())[5], "move");
+    let stopped = stopped_while_waiting(|queue, _, phase| {
+        let ran = std::sync::Mutex::new(Vec::new());
+        let run = |args: &[&std::ffi::OsStr]| {
+            ran.lock().unwrap().extend(args.iter().map(|arg| arg.to_string_lossy().into_owned()));
+            Ok(())
+        };
+        let root = linux::Root { queue, run: &run, flatpak: &process::flatpak_command_c };
+        // The test machine needn't have apt-get.
+        let bin = tempfile::tempdir().unwrap();
+        write_program(&bin.path().join("apt-get"), "exit 0");
+        let programs = [bin.path().to_str().unwrap()];
+        let phase = &mut |now: JobPhase| {
+            if matches!(now, JobPhase::Waiting) {
+                crate::repo::set_switch(deny, Some(crate::now() + 200));
+            }
+            phase(now);
+        };
+        linux::install_package_with(&programs, &root, (PackageKind::Deb, Hold::Free), &download, None, &Stop::default(), phase).unwrap();
+        ran.into_inner().unwrap().split_off(6)
+    });
+    assert_eq!(stopped[3..7], ["sh", "deb", "stay", "free"]);
+
+    assert_eq!(crate::repo::wrap(PackageKind::Deb, Hold::Free, tool)[5], "stay");
+
+    let (app, version) = (&crate::suite::PHOTOCRAFT, version::parse("0.7.4").unwrap());
+    let asked = std::cell::Cell::new(false);
+    let flatpak = || {
+        asked.set(true);
+        std::process::Command::new("/bin/false")
+    };
+    let moved = linux::migrate_user_bundle_in_turn(&flatpak, app, &app.bundle_id(), &version, &Stop::default(), &mut |_| {});
+    assert_eq!((moved, asked.get()), (Ok(false), false));
+
+    // This one would move: the stand-in has the version on the remote.
+    let shared = SystemFlatpak::default();
+    let flatpak = shared.write(dir.path());
+    let programs = (Some(Path::new("/usr/bin/env")), flatpak.as_path());
+    let installed = ["--system", shared.reference, "ai.storyteller.texturecraft"];
+    let moved = linux::system_flatpak_in_turn(programs, installed, Some(&version), &download, &Stop::default(), &mut |_| {});
+    assert_eq!(moved, Ok(false));
+    let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+    assert!(calls.starts_with("--system install ") && calls.lines().count() == 1, "{calls}");
+}
+
 /// Writes a shell script and makes it executable. A child process writes it, so no other test's
 /// child holds it open for writing when it starts ("Text file busy").
 #[cfg(target_os = "linux")]
@@ -2020,7 +2077,14 @@ impl Machine {
         let script = crate::repo::SETUP_SCRIPT.replace("/etc/", "\0/etc/").replace("/var/", "\0/var/");
         let script = script.replace('\0', root.to_str().unwrap());
         let machine = Self { dir, script };
-        machine.tool("dpkg-deb", r#"name=${2##*/}; echo "${name%%_*}""#);
+        // `-f <folder>/<name>_<version>.deb <field>`.
+        machine.tool(
+            "dpkg-deb",
+            r#"file=${2##*/} version=${2##*_}
+case "$3" in Version) echo "${version%.deb}" ;; *) echo "${file%%_*}" ;; esac"#,
+        );
+        // `-W -f <format> <name>`: `version-<name>` is what a test says is installed.
+        machine.tool("dpkg-query", r#"cat "$root/version-$4" 2>/dev/null"#);
         machine.tool(
             "apt-mark",
             r#"touch "$root/holds"
@@ -2036,7 +2100,7 @@ esac"#,
             "rpm",
             r#"case "$1 $2" in
 "-q gpg-pubkey") cat "$root/keys" 2>/dev/null ;;
-"--import "*) echo gpg-pubkey-b9d7c3ed-6aea4ad7 > "$root/keys" ;;
+"--import "*) cp "$2" "$root/imported"; echo gpg-pubkey-b9d7c3ed-6aea4ad7 > "$root/keys" ;;
 "-e "*) rm "$root/keys" ;;
 esac"#,
         );
@@ -2173,9 +2237,201 @@ fn a_failed_install_keeps_its_status_and_adds_nothing() {
 }
 
 #[cfg(target_os = "linux")]
+const SUSE: &str = "ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n";
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_key_file_with_another_key_is_neither_trusted_nor_replaced() {
+    for (os, format, file) in [
+        (FEDORA, "deb", "etc/apt/keyrings/artcraft.gpg"),
+        (FEDORA, "rpm", "etc/pki/rpm-gpg/RPM-GPG-KEY-artcraft"),
+        (SUSE, "rpm", "etc/pki/rpm-gpg/RPM-GPG-KEY-artcraft"),
+    ] {
+        // The files a move writes.
+        let moved = Machine::new(os);
+        let update = [format, "move", "free", "true"];
+        assert_eq!(moved.run(&update), 0);
+
+        let machine = Machine::new(os);
+        std::fs::create_dir_all(machine.path(file).parent().unwrap()).unwrap();
+        std::fs::write(machine.path(file), "another key").unwrap();
+        let before = machine.etc();
+        let output = machine.command(&update).output().unwrap();
+        assert!(output.status.success(), "the package still goes in");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("isn't the ArtCraft release key"), "{output:?}");
+        assert_eq!(machine.etc(), before, "{file}: no repository");
+        if format == "rpm" {
+            // zypper needs the key for the package: rpm gets the built-in one, not the file.
+            assert_eq!(machine.read("imported"), crate::repo::KEY_ASC);
+        }
+
+        // The release key itself is used as it is.
+        std::fs::copy(moved.path(file), machine.path(file)).unwrap();
+        assert_eq!(machine.run(&update), 0);
+        let relative = |machine: &Machine| machine.etc().into_keys().collect::<Vec<_>>();
+        assert_eq!(relative(&machine), relative(&moved), "{file}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn dnf_is_not_told_to_trust_another_key() {
+    let asks = |file: &str, from: &str, to: &str| {
+        let machine = Machine::new(FEDORA);
+        // The first refresh didn't work, so each update tries it again.
+        machine.tool("dnf", r#"echo "$*" >> "$root/dnf""#);
+        let update = ["rpm", "move", "free", "true"];
+        assert_eq!(machine.run(&update), 0);
+        let text = machine.read(file);
+        assert!(text.contains(from), "{text}");
+        std::fs::write(machine.path(file), text.replace(from, to)).unwrap();
+        std::fs::write(machine.path("dnf"), "").unwrap();
+        assert_eq!(machine.run(&update), 0);
+        machine.read("dnf")
+    };
+    let refresh = "-y -q makecache --repo artcraft\n";
+    let repo = "etc/yum.repos.d/artcraft.repo";
+    assert_eq!(asks(repo, "name=ArtCraft", "name=My ArtCraft"), refresh);
+    assert_eq!(asks(repo, "gpgkey=file://", "gpgkey=https://mirror.example"), "");
+    assert_eq!(asks("etc/pki/rpm-gpg/RPM-GPG-KEY-artcraft", "BEGIN", "BEGIN another"), "");
+}
+
+/// Sends `signal` to the script, from its install command, which ends with `status` after that.
+#[cfg(target_os = "linux")]
+fn signals(signal: &str, status: i32) -> String {
+    format!("kill -{signal} $PPID; exit {status}")
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_stopped_install_leaves_the_holds_and_the_key_as_they_were() {
+    for signal in ["HUP", "INT", "PIPE", "TERM"] {
+        let machine = Machine::new(FEDORA);
+        assert_eq!(machine.run(&["deb", "stay", "hold", "true", "/x/one_1.deb"]), 0);
+        let install = |format: &str, status| machine.run(&[format, "move", "free", "/bin/sh", "-c", &signals(signal, status), "sh", "/x/one_1.deb"]);
+        let before = machine.etc();
+        for format in ["deb", "rpm", "arch"] {
+            assert_eq!(install(format, 7), 7, "{format} {signal}");
+            assert_eq!(machine.etc(), before, "{format} {signal}");
+            assert!(!machine.path("keys").exists(), "{format} {signal}");
+        }
+        assert_eq!(machine.read("holds"), "one\n", "{signal}");
+        assert!(machine.path("var/lib/artcraft/held/deb-one").exists(), "{signal}");
+        assert!(!machine.path("var/lib/artcraft/released-deb-one").exists(), "{signal}");
+
+        // An install that worked is finished.
+        assert_eq!(install("deb", 0), 0, "{signal}");
+        assert_eq!(machine.read("holds"), "", "{signal}");
+        assert!(machine.path("etc/apt/sources.list.d/artcraft.sources").exists(), "{signal}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_signal_before_the_install_stops_it() {
+    let machine = Machine::new(FEDORA);
+    assert_eq!(machine.run(&["deb", "stay", "hold", "true", "/x/one_1.deb"]), 0);
+    let installed = machine.path("installed");
+    // The signal comes while the hold is released.
+    machine.tool(
+        "apt-mark",
+        r#"case "$1" in
+unhold) : > "$root/holds"; kill -TERM $PPID ;;
+hold) echo "$2" >> "$root/holds" ;;
+esac"#,
+    );
+    assert_eq!(machine.run(&["deb", "stay", "free", "touch", installed.to_str().unwrap(), "/x/one_1.deb"]), 143);
+    assert!(!installed.exists());
+    assert_eq!(machine.read("holds"), "one\n");
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn the_next_run_puts_right_what_a_killed_one_left() {
+    let kill = signals("KILL", 0);
+    let killed = |machine: &Machine, format, want| {
+        let status = machine.command(&[format, "stay", want, "/bin/sh", "-c", &kill, "sh", "/x/one_2.deb"]).status().unwrap();
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(9));
+    };
+    let held = || {
+        let machine = Machine::new(FEDORA);
+        std::fs::write(machine.path("version-one"), "1\n").unwrap();
+        assert_eq!(machine.run(&["deb", "stay", "hold", "true", "/x/one_1.deb"]), 0);
+        machine
+    };
+    let next = ["deb", "stay", "free", "true", "/x/two_1.deb"];
+    // The version installed when the next run starts, and whether the hold comes back.
+    for (want, installed, back) in [("free", "1\n", true), ("free", "2\n", false), ("hold", "2\n", true)] {
+        let machine = held();
+        killed(&machine, "deb", want);
+        assert_eq!(machine.read("holds"), "", "{want}");
+        std::fs::write(machine.path("version-one"), installed).unwrap();
+        assert_eq!(machine.run(&next), 0);
+        assert_eq!(machine.read("holds"), if back { "one\n" } else { "" }, "{want} {installed}");
+        assert_eq!(machine.path("var/lib/artcraft/held/deb-one").exists(), back, "{want} {installed}");
+        assert!(!machine.path("var/lib/artcraft/released-deb-one").exists(), "{want} {installed}");
+    }
+
+    // A hold someone made by hand in the meantime is theirs.
+    let machine = held();
+    killed(&machine, "deb", "free");
+    std::fs::write(machine.path("holds"), "one\n").unwrap();
+    assert_eq!(machine.run(&next), 0);
+    assert_eq!(machine.run(&["deb", "stay", "free", "true", "/x/one_1.deb"]), 0);
+    assert_eq!(machine.read("holds"), "one\n");
+
+    // An RPM's key goes again, unless a repository needs it by then.
+    for needed in [false, true] {
+        let machine = Machine::new(SUSE);
+        let before = machine.etc();
+        killed(&machine, "rpm", "free");
+        assert!(machine.path("keys").exists());
+        let left = machine.etc();
+        if needed {
+            std::fs::write(machine.path("etc/zypp/repos.d/mine.repo"), "gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-artcraft").unwrap();
+        }
+        assert_eq!(machine.run(&["rpm", "stay", "remove", "true"]), 0);
+        assert_eq!(machine.path("keys").exists(), needed);
+        let mut after = machine.etc();
+        after.retain(|file, _| !file.ends_with("mine.repo"));
+        assert_eq!(after, if needed { left } else { before });
+        assert!(!machine.path("var/lib/artcraft/key-added").exists());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_run_leaves_the_released_hold_of_one_that_still_works() {
+    let machine = Machine::new(FEDORA);
+    assert_eq!(machine.run(&["deb", "stay", "hold", "true", "/x/one_1.deb"]), 0);
+    let script = machine.path("script");
+    std::fs::write(&script, &machine.script).unwrap();
+    let during = format!(r#"/bin/sh "{}" deb stay free true /x/two_1.deb && [ ! -s "{}" ]"#, script.display(), machine.path("holds").display());
+    assert_eq!(machine.run(&["deb", "stay", "free", "/bin/sh", "-c", &during, "sh", "/x/one_1.deb"]), 0);
+    assert_eq!(machine.read("holds"), "");
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_version_another_package_tool_replaced_is_not_held() {
+    let machine = Machine::new(FEDORA);
+    let install = ["deb", "move", "hold", "true", "/x/one_1.deb"];
+    std::fs::write(machine.path("version-one"), "2\n").unwrap();
+    let output = machine.command(&install).output().unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Couldn't keep one at this version"), "{output:?}");
+    assert_eq!(machine.read("holds"), "");
+    assert!(!machine.path("var/lib/artcraft").exists());
+
+    std::fs::write(machine.path("version-one"), "1\n").unwrap();
+    assert_eq!(machine.run(&install), 0);
+    assert_eq!(machine.read("holds"), "one\n");
+}
+
+#[cfg(target_os = "linux")]
 #[trial]
 fn an_rpm_repository_goes_where_the_systems_own_updates_read_it() {
-    let suse = "ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n";
+    let suse = SUSE;
     for (os, there, elsewhere) in [(FEDORA, "yum.repos.d", "zypp/repos.d"), (suse, "zypp/repos.d", "yum.repos.d")] {
         let machine = Machine::new(os);
         assert_eq!(machine.run(&["rpm", "move", "free", "true"]), 0);
@@ -2314,6 +2570,24 @@ fn a_hold_on_arch_adds_one_line_and_takes_only_that_one_out() {
     let held = conf.replacen("\n[options]\n", "\n[options]\nIgnorePkg = ai.storyteller.texturecraft\n", 1);
     assert_eq!(machine.read("etc/pacman.conf"), held);
     assert_eq!(install("free"), 0);
+    assert_eq!(machine.read("etc/pacman.conf"), conf);
+
+    // pacman installs a held package from its file, so the line is there before the version it is
+    // for, and an earlier one stays during the command.
+    let file = machine.path("etc/pacman.conf");
+    let during = |want, status: i32| {
+        let command = format!("grep -qx 'IgnorePkg = ai.storyteller.texturecraft' '{}' || exit 9; exit {status}", file.display());
+        machine.run(&["arch", "stay", want, "/bin/sh", "-c", &command, "sh", "/x/texturecraft.pkg.tar.zst"])
+    };
+    let marker = machine.path("var/lib/artcraft/held/arch-ai.storyteller.texturecraft");
+    assert_eq!(during("hold", 7), 7);
+    assert_eq!(machine.read("etc/pacman.conf"), conf, "nothing was picked, so nothing is held");
+    assert!(!marker.exists());
+    assert_eq!(during("hold", 0), 0);
+    assert_eq!(during("free", 7), 7);
+    assert_eq!(machine.read("etc/pacman.conf"), held);
+    assert!(marker.exists());
+    assert_eq!(during("free", 0), 0);
     assert_eq!(machine.read("etc/pacman.conf"), conf);
 }
 
@@ -2601,6 +2875,56 @@ fn a_system_bundle_moves_only_when_flatpak_checks_its_signatures() {
     for version in ["Flatpak 1.18.0", "Flatpak 2.0.0"] {
         assert_eq!(SystemFlatpak { version, ..SystemFlatpak::default() }.update("0.7.4").0, "ARTCRAFT-MIGRATED", "{version}");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_stopped_system_update_takes_its_remote_back_and_never_leaves_the_app_between() {
+    let run = |step: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let flatpak = SystemFlatpak::default().write(dir.path());
+        let stops = dir.path().join("stops");
+        write_program(&stops, &format!("case \"$2\" in {step}) kill -TERM $PPID ;; esac\nexec \"{}\" \"$@\"", flatpak.display()));
+        let script = crate::repo::SYSTEM_FLATPAK_SCRIPT;
+        let app = ["app/ai.storyteller.texturecraft/x86_64/stable", "0.7.4", "ai.storyteller.texturecraft", "/x.flatpak"];
+        let mut args = vec![script, stops.to_str().unwrap(), "--system"];
+        args.extend(app);
+        let (code, out) = run_repo_script(script, &args);
+        let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+        (code, out, calls.lines().last().unwrap().to_string(), calls.contains("--bundle"))
+    };
+    let taken_back = "--system remote-delete artcraft-oci".to_string();
+    assert_eq!(run("remote-add"), (Some(1), String::new(), taken_back, false));
+    let (code, out, last, bundle) = run("install");
+    assert_eq!((code, out.as_str(), bundle), (Some(0), "ARTCRAFT-MIGRATED\n", false), "{last}");
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn an_app_left_on_the_remote_does_not_count_as_already_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    // The remote puts another commit in place than the one it listed.
+    let listing = "app/ai.storyteller.texturecraft/x86_64/stable\\t0.7.4\\tfedcba9876543210\\n";
+    let flatpak = SystemFlatpak { listing, ..SystemFlatpak::default() }.write(dir.path());
+    let script = crate::repo::SYSTEM_FLATPAK_SCRIPT;
+    let bundle_fails = dir.path().join("bundle-fails");
+    let run = |origin: &str| {
+        let left = dir.path().join("origin");
+        write_program(
+            &bundle_fails,
+            &format!(
+                "case \"$*\" in *--bundle*) echo {origin} > \"{}\"; echo 'error: ai.storyteller.texturecraft already installed' >&2; exit 1 ;; esac\nexec \"{}\" \"$@\"",
+                left.display(),
+                flatpak.display()
+            ),
+        );
+        std::fs::write(&left, "texturecraft-origin\n").unwrap();
+        let reference = SystemFlatpak::default().reference;
+        let args = [script, bundle_fails.to_str().unwrap(), "--system", reference, "0.7.4", "ai.storyteller.texturecraft", "/x.flatpak"];
+        run_repo_script(script, &args)
+    };
+    assert_eq!(run("artcraft-oci"), (Some(1), String::new()));
+    assert_eq!(run("texturecraft-origin"), (Some(0), "ARTCRAFT-BUNDLE\n".into()));
 }
 
 /// Flatpak's authenticator, which the private bus starts, stays after it. With the app's pipe as its

@@ -346,7 +346,9 @@ pub fn migrate_bundle_to_oci(
     stop: &Stop,
     phase: &mut dyn FnMut(JobPhase),
 ) -> Result<bool, MoveError> {
-    migrate_bundle_to_oci_via(installed, crate::repo::allowed("flatpak"), |id| migrate_user_bundle_in_turn(app, id, expected, stop, phase))
+    migrate_bundle_to_oci_via(installed, crate::repo::allowed("flatpak"), |id| {
+        migrate_user_bundle_in_turn(&watched_flatpak, app, id, expected, stop, phase)
+    })
 }
 
 pub(super) fn migrate_bundle_to_oci_via(
@@ -373,12 +375,20 @@ pub fn migrate_user_bundle(app: &App, id: &str, expected: &Version, stop: &Stop,
     if !crate::repo::allowed("flatpak") {
         return Ok(false);
     }
-    migrate_user_bundle_in_turn(app, id, expected, stop, phase)
+    migrate_user_bundle_in_turn(&watched_flatpak, app, id, expected, stop, phase)
 }
 
-fn migrate_user_bundle_in_turn(app: &App, id: &str, expected: &Version, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<bool, MoveError> {
+/// [`migrate_user_bundle_via`] once no other installer is running, if the catalog still allows it then.
+pub(super) fn migrate_user_bundle_in_turn(
+    flatpak_command: &dyn Fn() -> std::process::Command,
+    app: &App,
+    id: &str,
+    expected: &Version,
+    stop: &Stop,
+    phase: &mut dyn FnMut(JobPhase),
+) -> Result<bool, MoveError> {
     phase(JobPhase::Installing);
-    let migrate = |allowed| if allowed { migrate_user_bundle_via(&watched_flatpak, app, id, expected, stop) } else { Ok(false) };
+    let migrate = |allowed| if allowed { migrate_user_bundle_via(flatpak_command, app, id, expected, stop) } else { Ok(false) };
     flatpak_move_in_turn(SYSTEM.queue, &crate::repo::allowed, stop, phase, migrate).unwrap_or_else(|| Err(CANCELLED.into()))
 }
 
@@ -636,10 +646,25 @@ pub fn update_system_flatpak(
     } else {
         system_tool("flatpak").ok_or("this system has no flatpak to install a bundle with")?
     };
+    system_flatpak_in_turn((pkexec.as_deref(), &flatpak), [installation, reference.trim(), id], version, bundle, stop, phase)
+}
+
+/// The root step of [`update_system_flatpak`] once no other installer is running: it tries the
+/// remote only if the catalog still allows it then. `programs` are the `pkexec` that
+/// [`system_flatpak_args`] takes and `flatpak`. `app` is the installation flag, the app's ref and
+/// the app id.
+pub(super) fn system_flatpak_in_turn(
+    (pkexec, flatpak): (Option<&Path>, &Path),
+    [installation, reference, id]: [&str; 3],
+    version: Option<&Version>,
+    bundle: &Checked,
+    stop: &Stop,
+    phase: &mut dyn FnMut(JobPhase),
+) -> Result<bool, String> {
     let run = |allowed: bool| {
         // An empty version makes the script install the bundle without trying the remote.
         let version = version.filter(|_| allowed).map(Version::to_string).unwrap_or_default();
-        let args = system_flatpak_args(pkexec.as_deref(), &flatpak, [installation, reference.trim(), &version, id], bundle);
+        let args = system_flatpak_args(pkexec, flatpak, [installation, reference, &version, id], bundle);
         log::info!("{id}: moving the {installation} install onto the ArtCraft remote, or else installing {}", bundle.file.display());
         let output = process::command(&args[0]).args(&args[1..]).output().map_err(|e| format!("couldn't start Flatpak ({e})"))?;
         flatpak_bundle_error(&output)?;
