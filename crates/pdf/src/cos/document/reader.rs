@@ -788,16 +788,21 @@ impl Document {
             let Object::Dict(c) = &*root else { return None };
             Some((c.name(b"Type") == Some(b"Catalog") || c.contains(b"Pages"), at))
         };
+        // The last trailer of an encrypted file whose /Root is not readable. The catalog may be in an
+        // object stream (§7.5.7), which is encrypted as a whole (§7.6.2) and decodes only with the key.
+        let mut unread: Option<(usize, Dict)> = None;
+        let unread_root = |d: &Dict| d.reference(b"Root").is_some() && d.get(b"Encrypt").is_some_and(|enc| self.encryption_dictionary(enc).is_some());
         let mut trailer: Option<((bool, usize), Dict)> = None;
         let mut from = 0;
         while let Some(p) = find(&data, b"trailer", from, data.len()) {
             from = p + 7;
             let mut lx = Lexer::new(&data, from);
-            if let Ok(Object::Dict(d)) = lx.object()
-                && let Some(r) = rank(p, &d)
-                && trailer.as_ref().is_none_or(|(best, _)| r > *best)
-            {
-                trailer = Some((r, d));
+            let Ok(Object::Dict(d)) = lx.object() else { continue };
+            match rank(p, &d) {
+                Some(r) if trailer.as_ref().is_none_or(|(best, _)| r > *best) => trailer = Some((r, d)),
+                Some(_) => {}
+                None if unread_root(&d) => unread = Some((p, d)),
+                None => {}
             }
         }
         for at in xref_streams {
@@ -806,22 +811,31 @@ impl Document {
             }
             if let Ok((_, Object::Stream(s))) = parse_indirect_shared(&data, at, &|_| None, &self.endstreams)
                 && s.dict.name(b"Type") == Some(b"XRef")
-                && let Some(r) = rank(at, &s.dict)
-                && trailer.as_ref().is_none_or(|(best, _)| r > *best)
             {
-                trailer = Some((r, s.dict));
+                match rank(at, &s.dict) {
+                    Some(r) if trailer.as_ref().is_none_or(|(best, _)| r > *best) => trailer = Some((r, s.dict)),
+                    Some(_) => {}
+                    None if unread.as_ref().is_none_or(|(p, _)| at > *p) && unread_root(&s.dict) => unread = Some((at, s.dict)),
+                    None => {}
+                }
             }
         }
-        let trailer = match trailer {
-            Some((_, t)) => t,
-            None => {
+        let unread = unread.map(|(_, t)| t);
+        let trailer = match (trailer, unread) {
+            (Some(((true, _), t)), _) => t,
+            // Without the key, the trailer that leads to it: the file is rebuilt again with the key
+            // (`reconstruct_with_key`), and the choice is then made among readable catalogs.
+            (_, Some(t)) if self.security.is_none() => t,
+            (Some((_, t)), _) => t,
+            (None, unread) => {
                 let catalog = self
                     .entries
                     .object_numbers(&self.data)
                     .into_iter()
                     .find(|n| matches!(self.try_get(*n).as_deref(), Ok(Object::Dict(d)) if d.name(b"Type") == Some(b"Catalog")));
                 let Some(c) = catalog else { return Err(CosError::Syntax { offset: 0, detail: "no document catalog found".into() }) };
-                let mut t = Dict::new();
+                // The trailer of an encrypted file keeps its /Encrypt and /ID, which the key is for.
+                let mut t = unread.unwrap_or_default();
                 t.set(b"Root".to_vec(), Object::Ref(ObjRef::new(c, self.generation(c))));
                 t
             }
@@ -831,6 +845,15 @@ impl Document {
         // readers drop it: a save writes its own.
         for k in [&b"Prev"[..], b"XRefStm", b"Type", b"W", b"Index", b"Filter", b"DecodeParms", b"Length"] {
             trailer.remove(k);
+        }
+        // The key is from the trailer in use so far. One without /Encrypt takes that and the /ID that
+        // belongs to it, or a save would write encrypted objects and not say so.
+        if self.security.is_some() && !trailer.contains(b"Encrypt") {
+            for k in [&b"Encrypt"[..], b"ID"] {
+                if let Some(value) = self.trailer.get(k) {
+                    trailer.set(k.to_vec(), value.clone());
+                }
+            }
         }
         self.trailer = trailer;
         self.revisions = Arc::new(Vec::new());

@@ -254,15 +254,21 @@ impl Document {
         }
     }
 
+    /// The encryption dictionary that a trailer's `/Encrypt`, given as `enc`, is or refers to. `None`
+    /// when it doesn't exist: [`Self::authenticate`] then reads the file as unencrypted.
+    pub(super) fn encryption_dictionary(&self, enc: &Object) -> Option<Dict> {
+        match enc {
+            Object::Ref(r) => self.get(*r).as_dict().cloned(),
+            Object::Dict(d) => Some(d.clone()),
+            _ => None,
+        }
+    }
+
     fn authenticate(&mut self, enc: &Object, credentials: &Credentials<'_>) -> Result<(), CosError> {
         // Authentication can change how the same input is decoded.
         self.source_identity = Arc::new(());
-        let (num, dict) = match enc {
-            Object::Ref(r) => (Some(r.num), self.get(*r).as_dict().cloned()),
-            Object::Dict(d) => (None, Some(d.clone())),
-            _ => (None, None),
-        };
-        let Some(dict) = dict else {
+        let num = enc.as_ref().map(|r| r.num);
+        let Some(dict) = self.encryption_dictionary(enc) else {
             // A dangling /Encrypt: viewers treat the file as unencrypted, and so do we.
             let mut log = self.repair_log.as_ref().clone();
             log.push("the trailer names an /Encrypt dictionary that does not exist; reading the file as unencrypted".into());
