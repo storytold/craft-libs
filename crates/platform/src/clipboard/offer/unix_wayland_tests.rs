@@ -642,6 +642,31 @@ fn a_read_that_is_over_asks_the_compositor_nothing() {
     assert_eq!(super::data_control_pipe(PNG, None).err(), Some(NoPipe::OutOfTime));
 }
 
+/// The attached display answers here, so only the read's end keeps a question from it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_read_that_is_over_asks_the_attached_display_nothing() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_read_that_is_over_asks_the_attached_display_nothing", Session::Both);
+    }
+    let mut state = in_read(Duration::MAX / 4);
+    state.data_control = Some(false);
+    state.wayland = Some(Arc::new(WaylandClipboard::start_data_control("craft-attached-display").unwrap().unwrap()));
+    let types = |state: &mut State| {
+        let end = state.read_end;
+        super::resolve_wayland_until(state, Asker::User, end).map(|(_, types)| types)
+    };
+    // This client saw the offer through data control, so its `wl_data_device` has none.
+    assert_eq!(types(&mut state), Some(Vec::new()));
+    state.set_deferred(true);
+    assert_eq!(super::read_wayland_image(&mut state, 1024), Some(Ok(None)), "no bitmap is on offer");
+
+    state.read_end = Some(Instant::now());
+    assert_eq!(types(&mut state), None);
+    assert_eq!(super::read_wayland_image(&mut state, 1024), Some(Err(ClipboardError::TimedOut)), "X11 is not asked instead");
+    assert!(super::uses_data_device(&mut state), "arboard is not opened for a read that is over");
+}
+
 /// arboard uses X11 when the compositor has no seat, so the bitmap may be there.
 #[test]
 fn a_deferred_bitmap_read_without_a_seat_is_left_to_x11() {

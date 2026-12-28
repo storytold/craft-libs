@@ -19,6 +19,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   through an attached Wayland display does. When the compositor has no seat, the bitmap still comes from X11.
 - The questions to the compositor in a read of a type's data from the data-control clipboard count toward the read's
   deadline. Each one could add up to 2 s before. Text, HTML and bitmaps outside a deferred read keep their own limits.
+  The question to an attached display for its formats, which could add 3 s, counts too. A deferred bitmap read that is
+  over then gives `ClipboardError::TimedOut`. `craft_wayland::clipboard::WaylandClipboard::formats_until` is new.
 - `craft_wayland::pipe` holds `read_pipe`, `ReadError` and `READ_STALL_TIMEOUT`, and builds on the BSDs too.
   `craft_wayland::clipboard` still exports them.
 

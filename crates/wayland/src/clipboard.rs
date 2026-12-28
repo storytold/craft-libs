@@ -309,9 +309,23 @@ impl WaylandClipboard {
 
     /// MIME types offered by the current clipboard selection.
     pub fn formats(&self) -> Result<Vec<String>, String> {
+        self.formats_by(Instant::now() + COMMAND_WAIT)
+    }
+
+    /// [`formats`](Self::formats) for a read that ends at `end`: it waits no longer than that, and asks nothing once
+    /// `end` has passed.
+    pub fn formats_until(&self, end: Instant) -> Result<Vec<String>, String> {
+        let now = Instant::now();
+        if now >= end {
+            return Err("the read of the Wayland clipboard is over".to_owned());
+        }
+        self.formats_by(answer_deadline(now, end))
+    }
+
+    fn formats_by(&self, deadline: Instant) -> Result<Vec<String>, String> {
         let (reply_tx, reply_rx) = mpsc::channel();
         self.send_and_wake(Command::Formats(reply_tx)).map_err(|()| "Wayland clipboard worker stopped".to_owned())?;
-        recv_bounded(&reply_rx, COMMAND_WAIT).map_err(|e| e.to_string())
+        recv_bounded(&reply_rx, deadline.saturating_duration_since(Instant::now()))
     }
 
     /// Reads the bytes of `mime` from the current clipboard selection, up to `limit` bytes, giving up at `end` (a
@@ -386,6 +400,11 @@ impl std::fmt::Debug for WaylandClipboard {
 
 fn check_thread_name(name: &str) -> Result<(), String> {
     if name.contains('\0') { Err("the Wayland clipboard thread name contains a NUL byte".to_owned()) } else { Ok(()) }
+}
+
+/// When a question asked `now` in a read that ends at `end` is given up: with the read, or after its own wait.
+fn answer_deadline(now: Instant, end: Instant) -> Instant {
+    end.min(now + COMMAND_WAIT)
 }
 
 fn recv_bounded<T>(rx: &Receiver<T>, timeout: Duration) -> Result<T, String> {
@@ -2233,6 +2252,26 @@ mod tests {
 
         stop.store(true, Ordering::SeqCst);
         let _ = server_thread.join();
+    }
+
+    #[test]
+    fn a_question_about_the_formats_ends_with_the_read_that_asks_it() {
+        // The test answers in place of the worker.
+        let (tx, commands) = mpsc::channel();
+        let (_wake_read, wake_write) = rustix::pipe::pipe().unwrap();
+        let clip =
+            WaylandClipboard { display_ptr: 0, published: Arc::default(), tx, wake_write, stop: Arc::new(AtomicBool::new(false)), thread: None };
+        let now = Instant::now();
+        let soon = now + Duration::from_millis(1);
+        assert_eq!([soon, now + COMMAND_WAIT * 2].map(|end| answer_deadline(now, end)), [soon, now + COMMAND_WAIT]);
+        assert!(clip.formats_until(Instant::now()).is_err());
+        assert!(matches!(commands.try_recv(), Err(mpsc::TryRecvError::Empty)), "a read that is over asks nothing");
+        std::thread::scope(|scope| {
+            let asked = scope.spawn(|| clip.formats_until(Instant::now() + READ_TIMEOUT));
+            let Ok(Command::Formats(reply)) = commands.recv_timeout(READ_TIMEOUT) else { panic!("the formats are asked for") };
+            reply.send(vec!["text/plain".to_owned()]).unwrap();
+            assert_eq!(asked.join().unwrap(), Ok(vec!["text/plain".to_owned()]));
+        });
     }
 
     #[test]

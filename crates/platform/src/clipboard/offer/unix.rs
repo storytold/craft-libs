@@ -1018,14 +1018,14 @@ fn resolve_wayland_in_read(state: &mut State) -> Option<(WaylandBackend, Vec<Str
     resolve_wayland_until(state, Asker::User, end)
 }
 
-/// [`resolve_wayland_for`], where the question to the compositor ends at `end`.
+/// [`resolve_wayland_for`], where the questions to the compositor and to the attached display end at `end`.
 fn resolve_wayland_until(state: &mut State, asker: Asker, end: Option<Instant>) -> Option<(WaylandBackend, Vec<String>)> {
     if let Some(types) = data_control_types(state, asker, end) {
         return Some((WaylandBackend::DataControl, types));
     }
     #[cfg(target_os = "linux")]
     if let Some(wl) = state.wayland_clipboard() {
-        return match wl.formats() {
+        return match end.map_or_else(|| wl.formats(), |end| wl.formats_until(end)) {
             Ok(types) => Some((WaylandBackend::DataDevice(wl), limit_types(types))),
             Err(error) => {
                 log::debug!("Wayland wl_data_device formats failed: {error}");
@@ -1043,11 +1043,18 @@ pub(super) fn compositor_silent(state: &State) -> bool {
     state.data_control != Some(false) && questions::silent(state.compositor_wait)
 }
 
+/// Whether a read that ends at `end` is over while a display is attached, so no other clipboard answers in its place.
+#[cfg(target_os = "linux")]
+fn attached_read_over(state: &mut State, end: Option<Instant>) -> bool {
+    state.question_wait(end).is_none() && state.wayland_clipboard().is_some()
+}
+
+/// Whether reads use the attached display. In a read that is over they do whenever there is one, without a question.
 pub(super) fn uses_data_device(state: &mut State) -> bool {
     #[cfg(target_os = "linux")]
     {
         let end = state.read_end;
-        matches!(resolve_wayland_until(state, Asker::User, end), Some((WaylandBackend::DataDevice(_), _)))
+        matches!(resolve_wayland_until(state, Asker::User, end), Some((WaylandBackend::DataDevice(_), _))) || attached_read_over(state, end)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -1444,14 +1451,11 @@ pub(super) fn decode_html_bytes(bytes: Vec<u8>) -> String {
 }
 
 /// Reads a bitmap directly from `wl_data_device` when that backend is active (`None` otherwise). In a deferred read the
-/// question about data control ends with the read; once that is over, [`read_deferred_image`] answers.
+/// questions end with the read. Once that is over, [`read_deferred_image`] answers, or this one with
+/// [`ClipboardError::TimedOut`] when only the attached display can.
 pub(super) fn read_wayland_image(state: &mut State, limit: u64) -> Option<Result<Option<ClipboardImage>, ClipboardError>> {
     #[cfg(target_os = "linux")]
     let end = state.read_end.filter(|_| state.deferred);
-    #[cfg(target_os = "linux")]
-    if state.data_control != Some(false) {
-        state.question_wait(end)?;
-    }
     #[cfg(target_os = "linux")]
     if let Some((WaylandBackend::DataDevice(wl), types)) = resolve_wayland_until(state, Asker::User, end) {
         let (mime, format) = if let Some(name) = offered_name(&types, PNG) {
@@ -1468,6 +1472,10 @@ pub(super) fn read_wayland_image(state: &mut State, limit: u64) -> Option<Result
             Err(WaylandReadError::Failed(reason)) => return Some(Err(ClipboardError::Other(reason))),
         };
         return Some(decode_image_bytes(&bytes, format, limit).map(Some));
+    }
+    #[cfg(target_os = "linux")]
+    if (state.data_control == Some(false) || std::env::var_os("WAYLAND_DISPLAY").is_none()) && attached_read_over(state, end) {
+        return Some(Err(ClipboardError::TimedOut));
     }
     let _ = (state, limit);
     None
