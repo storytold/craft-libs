@@ -10,12 +10,12 @@ use super::{App, Checked, Path, PathBuf, Paths, pkexec, process, root_step, run_
 pub fn install_tree(app: &App, download: &Checked, paths: &Paths) -> Result<(PathBuf, Vec<PathBuf>, bool), String> {
     let staging = paths.cache.join(format!("{}.new", app.id));
     let result = install_from(app, download, &staging);
-    let _ = std::fs::remove_dir_all(&staging);
+    let _ = tree::remove_staging(&staging);
     result
 }
 
 fn install_from(app: &App, download: &Checked, staging: &Path) -> Result<(PathBuf, Vec<PathBuf>, bool), String> {
-    let tree = tree::unpack(app, &download.file, staging)?;
+    let tree = tree::unpack(app, download, staging)?;
     let rel = tree::files(&tree)?;
     if pkexec().is_some() {
         // Root unpacks its own copy of the download: this process's user can write to `staging`.

@@ -11,6 +11,8 @@ use super::relaunch::*;
 #[allow(clippy::wildcard_imports, reason = "each platform's tests use a different part of these modules")]
 use super::replace::*;
 use super::*;
+#[cfg(unix)]
+use crate::install::tests::checked;
 use craft_ui::testing::trial;
 
 /// The helper reads back exactly what the launcher passed it, paths with spaces and
@@ -1381,7 +1383,7 @@ fn an_unreadable_folder_in_the_release_stops_the_update_before_anything_changes(
         b.append_data(&mut h, "pdfcraft-9.9.9-linux-x86_64/share/pdfcraft/models/", &[][..]).unwrap();
     });
     let paths = Paths::under(&dir.path().join("data"));
-    let error = replace_standalone(&crate::suite::PDFCRAFT, &paths, &tarball, &exe).unwrap_err();
+    let error = replace_standalone(&crate::suite::PDFCRAFT, &paths, &checked(tarball), &exe).unwrap_err();
     assert!(
         error.starts_with("couldn't read ") && error.contains("pdfcraft-9.9.9-linux-x86_64/share/pdfcraft/models ("),
         "the error names the folder: {error}"
@@ -1409,9 +1411,43 @@ fn a_release_without_shared_files_still_updates_a_prefix() {
     let tarball = dir.path().join("new.tar.gz");
     release_tarball(&tarball, &[("bin/pdfcraft", b"new app")]);
     let paths = Paths::under(&dir.path().join("data"));
-    replace_standalone(&crate::suite::PDFCRAFT, &paths, &tarball, &exe).unwrap();
+    replace_standalone(&crate::suite::PDFCRAFT, &paths, &checked(tarball), &exe).unwrap();
     assert_eq!(std::fs::read(&exe).unwrap(), b"new app");
     assert_eq!(std::fs::read(prefix.join("share/pdfcraft/a.txt")).unwrap(), b"old data");
+}
+
+#[cfg(unix)]
+#[trial]
+fn a_release_changed_after_its_check_does_not_replace_a_standalone_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("pdfcraft");
+    std::fs::write(&exe, b"old app").unwrap();
+    let tarball = dir.path().join("new.tar.gz");
+    release_tarball(&tarball, &[("bin/pdfcraft", b"checked app")]);
+    let download = checked(tarball.clone());
+    release_tarball(&tarball, &[("bin/pdfcraft", b"another app")]);
+    let paths = Paths::under(&dir.path().join("data"));
+    let result = replace_standalone(&crate::suite::PDFCRAFT, &paths, &download, &exe);
+    assert_eq!(result, Err(install::CHANGED_ERROR.into()));
+    assert_eq!(std::fs::read(&exe).unwrap(), b"old app");
+    assert_eq!(std::fs::read_dir(&paths.cache).unwrap().count(), 0, "nothing stays in the cache");
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn an_appimage_changed_after_its_check_does_not_replace_the_running_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (new, running) = (dir.path().join("new"), dir.path().join("app.AppImage"));
+    std::fs::write(&new, b"checked").unwrap();
+    std::fs::write(&running, b"old").unwrap();
+    let download = checked(new.clone());
+    std::fs::write(&new, b"changed").unwrap();
+    assert_eq!(replace_appimage(&download, &running), Err(install::CHANGED_ERROR.into()));
+    assert_eq!(std::fs::read(&running).unwrap(), b"old");
+    assert_eq!(walk(dir.path()).len(), 2, "the partial copy is removed");
+    std::fs::write(&new, b"checked").unwrap();
+    replace_appimage(&download, &running).unwrap();
+    assert_eq!(std::fs::read(&running).unwrap(), b"checked");
 }
 
 #[cfg(unix)]
@@ -1430,7 +1466,7 @@ fn a_release_with_a_link_for_its_shared_files_stops_the_update() {
     let outside = dir.path().join("outside");
     release_tarball_with(&tarball, &[("bin/pdfcraft", b"new app")], |b| append_release_link(b, "share", &outside));
     let paths = Paths::under(&dir.path().join("data"));
-    let error = replace_standalone(&crate::suite::PDFCRAFT, &paths, &tarball, &exe).unwrap_err();
+    let error = replace_standalone(&crate::suite::PDFCRAFT, &paths, &checked(tarball), &exe).unwrap_err();
     assert!(error.ends_with("pdfcraft-9.9.9-linux-x86_64/share isn't a folder"), "{error}");
     assert_eq!(std::fs::read(&exe).unwrap(), b"old app");
     assert!(!prefix.join("share/pdfcraft/a.txt").exists(), "nothing is copied in through the link");
@@ -1452,7 +1488,7 @@ fn a_release_with_a_link_for_its_programs_stops_the_update() {
     let tarball = dir.path().join("new.tar.gz");
     release_tarball_with(&tarball, &[("share/pdfcraft/a.txt", b"new data")], |b| append_release_link(b, "bin", &outside));
     let paths = Paths::under(&dir.path().join("data"));
-    let error = replace_standalone(&crate::suite::PDFCRAFT, &paths, &tarball, &exe).unwrap_err();
+    let error = replace_standalone(&crate::suite::PDFCRAFT, &paths, &checked(tarball), &exe).unwrap_err();
     assert!(error.ends_with("pdfcraft-9.9.9-linux-x86_64/bin isn't a folder"), "{error}");
     assert_eq!(std::fs::read(&exe).unwrap(), b"old app");
     assert_eq!(std::fs::read(prefix.join("bin/pdfcraft-cli")).unwrap(), b"old cli");

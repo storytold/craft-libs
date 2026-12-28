@@ -137,7 +137,7 @@ fn a_release_without_a_checksum_is_refused_before_anything_is_fetched() {
     assert!(!phases.contains(&JobPhase::Installing));
 }
 
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(unix)]
 fn tarball(path: &Path, entries: &[&str]) {
     let f = std::fs::File::create(path).unwrap();
     let mut b = tar::Builder::new(flate2::write::GzEncoder::new(f, flate2::Compression::fast()));
@@ -174,7 +174,7 @@ fn a_tarball_binary_that_is_a_symlink_out_of_the_tree_is_refused() {
     // A working install the rejected update must leave untouched.
     let good = dir.path().join("wordcraft-0.3.0-linux-x86_64.tar.gz");
     tarball(&good, &["wordcraft-0.3.0-linux-x86_64/bin/wordcraft"]);
-    let bin = linux::install_tree(app, &good, &paths).unwrap();
+    let bin = linux::install_tree(app, &checked(good), &paths).unwrap();
     assert_eq!(std::fs::read_to_string(&bin).unwrap(), "hi");
 
     // A file outside the install tree that the archive tries to chmod through a symlink.
@@ -200,7 +200,7 @@ fn a_tarball_binary_that_is_a_symlink_out_of_the_tree_is_refused() {
     b.append_data(&mut reg, "wordcraft-0.3.0-linux-x86_64/share/applications/ai.storyteller.wordcraft.desktop", &b"hi"[..]).unwrap();
     b.into_inner().unwrap().finish().unwrap();
 
-    let result = linux::install_tree(app, &file, &paths);
+    let result = linux::install_tree(app, &checked(file), &paths);
     assert!(result.is_err(), "a symlink binary must be rejected: {result:?}");
     assert!(result.unwrap_err().contains("symlink"));
     // The external file keeps its original mode: the chmod never reached it.
@@ -273,11 +273,104 @@ fn checked_download(file: PathBuf, text: &str) -> Checked {
 }
 
 /// `file` as a download that passed its checksum.
-#[cfg(any(target_os = "linux", target_os = "freebsd", windows))]
-fn checked(file: PathBuf) -> Checked {
+pub(crate) fn checked(file: PathBuf) -> Checked {
     let sha256 = crate::http::sha256_file(&file).unwrap();
     let size = std::fs::metadata(&file).unwrap().len();
     Checked { file, sha256, size }
+}
+
+#[cfg(unix)]
+#[trial]
+fn a_copy_of_a_download_is_the_file_that_was_checked() {
+    use std::io::Read;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("app");
+    std::fs::write(&file, "checked").unwrap();
+    let mut download = checked(file.clone());
+    download.sha256.make_ascii_uppercase();
+    let mut copy = tempfile::tempfile().unwrap();
+    download.copy_into(&mut copy).unwrap();
+    std::fs::write(&file, "changed").unwrap();
+    let mut text = String::new();
+    copy.read_to_string(&mut text).unwrap();
+    assert_eq!(text, "checked");
+
+    let refused = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        let mut copy = tempfile::tempfile().unwrap();
+        assert_eq!(download.copy_into(&mut copy), Err(CHANGED_ERROR.into()), "{text:?}");
+        copy.metadata().unwrap().len()
+    };
+    refused("changed");
+    refused("");
+    assert_eq!(refused("checked, and then much more"), download.size + 1, "a longer file is not copied whole");
+    std::fs::write(&file, "checked").unwrap();
+    let error = download.copy_into(&mut std::fs::File::open(&file).unwrap()).unwrap_err();
+    assert!(error.starts_with("couldn't copy "), "{error}");
+    std::fs::remove_file(&file).unwrap();
+    let error = download.copy_into(&mut tempfile::tempfile().unwrap()).unwrap_err();
+    assert!(error.starts_with("couldn't read "), "{error}");
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_tarball_changed_after_its_check_is_not_unpacked() {
+    let app = App::by_id("wordcraft").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::under(dir.path());
+    let file = dir.path().join("wordcraft.tar.gz");
+    tarball(&file, &["top/bin/wordcraft"]);
+    let download = checked(file.clone());
+    let bin = linux::install_tree(app, &download, &paths).unwrap();
+    assert_eq!(std::fs::read_dir(&paths.cache).unwrap().count(), 0, "neither the copy nor the unpacked files stay");
+
+    // A complete release, but not the one that was checked.
+    tarball(&file, &["top/bin/wordcraft", "top/share/other"]);
+    assert_eq!(linux::install_tree(app, &download, &paths), Err(CHANGED_ERROR.into()));
+    assert_eq!(std::fs::read_to_string(&bin).unwrap(), "hi");
+    assert!(!paths.apps().join("wordcraft/share").exists());
+    assert_eq!(std::fs::read_dir(&paths.cache).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[trial]
+fn a_read_only_folder_left_by_an_earlier_unpack_is_removed_first() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let staging = dir.path().join("staging");
+    let left = staging.join("old/bin");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join("wordcraft"), "old").unwrap();
+    std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let file = dir.path().join("wordcraft.tar.gz");
+    tarball(&file, &["top/bin/wordcraft"]);
+    let tree = tree::unpack(App::by_id("wordcraft").unwrap(), &checked(file), &staging).unwrap();
+    assert_eq!(tree, staging.join("top"));
+    assert!(!left.exists());
+
+    // A file in place of the folder can't be emptied.
+    let file = dir.path().join("wordcraft.tar.gz");
+    let error = tree::unpack(App::by_id("wordcraft").unwrap(), &checked(file.clone()), &file).unwrap_err();
+    assert!(error.starts_with("couldn't empty "), "{error}");
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn an_appimage_changed_after_its_check_is_not_installed() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let apps = dir.path().join("apps");
+    std::fs::create_dir(&apps).unwrap();
+    let download = checked_download(dir.path().join("downloads/app"), "checked");
+    let install = || linux::install_appimage(&download, "app.AppImage", Some(&apps), None, true);
+    let (path, _) = install().unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "checked");
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o755);
+
+    std::fs::write(&download.file, "changed").unwrap();
+    assert_eq!(install(), Err(CHANGED_ERROR.into()));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "checked");
+    assert_eq!(std::fs::read_dir(&apps).unwrap().count(), 1, "the partial copy is removed");
 }
 
 /// Runs a root step's command line as this user.
@@ -459,7 +552,7 @@ fn a_root_step_unpacks_tarball_layouts_into_the_prefix() {
         let file = dir.path().join("photocraft.tar.gz");
         tarball(&file, &entries.iter().map(String::as_str).collect::<Vec<_>>());
         let download = checked(file);
-        let staged = tree::unpack(app, &download.file, &dir.path().join("staging")).unwrap();
+        let staged = tree::unpack(app, &download, &dir.path().join("staging")).unwrap();
         let expected = tree::files(&staged).unwrap();
         // The root step reads nothing from the staging folder.
         std::fs::remove_dir_all(dir.path().join("staging")).unwrap();
@@ -904,7 +997,7 @@ fn an_oversized_pax_record_is_refused_before_tar_buffers_it() {
     gz.write_all(header.as_bytes()).unwrap();
     gz.write_all(&vec![b'a'; (1 << 20) + 512]).unwrap();
     gz.finish().unwrap();
-    let err = tree::unpack(App::by_id("wordcraft").unwrap(), &file, &dir.path().join("staging")).unwrap_err();
+    let err = tree::unpack(App::by_id("wordcraft").unwrap(), &checked(file), &dir.path().join("staging")).unwrap_err();
     assert!(err.contains("oversized metadata"), "{err}");
 }
 

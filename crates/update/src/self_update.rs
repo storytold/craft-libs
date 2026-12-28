@@ -260,7 +260,7 @@ pub fn prepare_update_with_options(
             }
             #[cfg(target_os = "linux")]
             Install::AppImage(path) => {
-                let result = replace_appimage(&file, path);
+                let result = replace_appimage(&checked, path);
                 after_install(paths, &file, recorded, &result);
                 result?;
                 Ok(relaunch_after_exit(app, pid, &[path.as_os_str()]))
@@ -295,7 +295,7 @@ pub fn prepare_update_with_options(
             }
             #[cfg(unix)]
             Install::Standalone(exe) => {
-                let result = replace_standalone(app, paths, &file, exe);
+                let result = replace_standalone(app, paths, &checked, exe);
                 after_install(paths, &file, recorded, &result);
                 result?;
                 Ok(relaunch_after_exit(app, pid, &[exe.as_os_str()]))

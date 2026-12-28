@@ -541,12 +541,12 @@ pub fn remove_package(app: &App, installed: &Installed, stop: &Stop, phase: &mut
     }
 }
 
-/// Puts the AppImage `file` in place as `name`, in `destination` or the AppImage folder, made
+/// Puts the AppImage `download` in place as `name`, in `destination` or the AppImage folder, made
 /// executable. It writes over a file of that name only when `replace` or when `previous` records
-/// it, and removes the earlier AppImage `previous` records elsewhere. Returns the path it wrote
-/// and the files it removed.
+/// it, and removes the earlier AppImage `previous` records elsewhere. A download that changed after
+/// it was checked is an error. Returns the path it wrote and the files it removed.
 pub fn install_appimage(
-    file: &Path,
+    download: &Checked,
     name: &str,
     destination: Option<&Path>,
     previous: Option<&Record>,
@@ -568,10 +568,18 @@ pub fn install_appimage(
     clear_staging(&dir, std::time::SystemTime::now());
     let staging = super::staging_dir(&dir)?;
     let partial = staging.path().join(name);
-    std::fs::copy(file, &partial).map_err(|e| format!("couldn't copy the AppImage ({e})"))?;
+    let mut copy = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&partial)
+        .map_err(|e| format!("couldn't create {} ({e})", partial.display()))?;
+    download.copy_into(&mut copy)?;
     // The AppImage is the program the user just installed and must be executable; 0o755 is
     // not group/world-writable.
-    std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?; // NOSONAR
+    copy.set_permissions(std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?; // NOSONAR
+    // Linux doesn't start a program that is open for writing.
+    drop(copy);
     std::fs::rename(&partial, &dest).map_err(|e| format!("couldn't put the AppImage in place ({e})"))?;
     let mut removed = Vec::new();
     if let Some(old) = previous.filter(|r| r.kind == PackageKind::AppImage && r.path != dest)
@@ -633,16 +641,17 @@ fn left_by_install(folder: &Path, now: std::time::SystemTime) -> bool {
 /// only the launcher owns, and returns the app's binary. This is the fallback for the
 /// Flatpak launcher when the host has no usable Flatpak: the app then runs inside the
 /// sandbox instead of on the host. `bin` and `share` are swapped in one at a time, so an
-/// update leaves the app's own `home/` beside them untouched.
-pub fn install_tree(app: &App, file: &Path, paths: &Paths) -> Result<PathBuf, String> {
+/// update leaves the app's own `home/` beside them untouched. A tarball that changed after it
+/// was checked is an error.
+pub fn install_tree(app: &App, download: &Checked, paths: &Paths) -> Result<PathBuf, String> {
     let staged = paths.cache.join(format!("{}.new", app.id));
-    let result = unpack_tree(app, file, &staged, paths);
-    let _ = std::fs::remove_dir_all(&staged);
+    let result = unpack_tree(app, download, &staged, paths);
+    let _ = tree::remove_staging(&staged);
     result
 }
 
-fn unpack_tree(app: &App, file: &Path, staged: &Path, paths: &Paths) -> Result<PathBuf, String> {
-    let tree = tree::unpack(app, file, staged)?;
+fn unpack_tree(app: &App, download: &Checked, staged: &Path, paths: &Paths) -> Result<PathBuf, String> {
+    let tree = tree::unpack(app, download, staged)?;
     // Verify tree root is strictly within staged and is not a symlink (CWE-59).
     let rel_tree = tree.strip_prefix(staged).map_err(|_| "staging layout escapes staging".to_string())?;
     let mut check_root = staged.to_path_buf();

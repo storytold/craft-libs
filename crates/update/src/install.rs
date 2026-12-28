@@ -159,16 +159,18 @@ pub fn install_at(
             linux::install_package(kind, &checked, Some(&id), job.stop, &mut *job.phase).map(|_| None)
         }
         #[cfg(target_os = "linux")]
-        PackageKind::AppImage => linux::install_appimage(file, &asset.name, destination.as_deref(), previous, job.replace).map(|(path, replaced)| {
-            let files = linux::integrate(app, &path, &replaced, previous);
-            Some(record(&version, kind, path, files, false))
-        }),
+        PackageKind::AppImage => {
+            linux::install_appimage(&checked, &asset.name, destination.as_deref(), previous, job.replace).map(|(path, replaced)| {
+                let files = linux::integrate(app, &path, &replaced, previous);
+                Some(record(&version, kind, path, files, false))
+            })
+        }
         #[cfg(target_os = "freebsd")]
         PackageKind::TarGz => {
             freebsd::install_tree(app, &checked, job.paths).map(|(bin, files, root)| Some(record(&version, kind, bin, files, root)))
         }
         #[cfg(target_os = "linux")]
-        PackageKind::TarGz => linux::install_tree(app, file, job.paths).map(|path| Some(record(&version, kind, path, Vec::new(), false))),
+        PackageKind::TarGz => linux::install_tree(app, &checked, job.paths).map(|path| Some(record(&version, kind, path, Vec::new(), false))),
         other => Err(format!("{} isn't supported on this system", other.label())),
     };
     match &result {
@@ -443,6 +445,25 @@ pub struct Checked {
     pub sha256: String,
     /// The download's size in bytes.
     pub size: u64,
+}
+
+#[cfg(unix)]
+impl Checked {
+    /// Copies the download into `copy`, an empty file, compares the copy with the SHA-256 and leaves
+    /// `copy` at its start. The error is [`CHANGED_ERROR`] when the SHA-256 differs, and names the
+    /// download when it can't be read or copied.
+    pub(crate) fn copy_into(&self, copy: &mut std::fs::File) -> Result<(), String> {
+        use std::io::{Read, Seek};
+        let download = crate::paths::open_regular(&self.file).map_err(|e| format!("couldn't read {} ({e})", self.file.display()))?;
+        let failed = |e: std::io::Error| format!("couldn't copy {} ({e})", self.file.display());
+        // One byte past the checked size is enough to tell that the file grew.
+        std::io::copy(&mut download.take(self.size.saturating_add(1)), copy).map_err(failed)?;
+        copy.rewind().map_err(failed)?;
+        if !crate::http::sha256_open(copy).map_err(failed)?.eq_ignore_ascii_case(&self.sha256) {
+            return Err(CHANGED_ERROR.into());
+        }
+        copy.rewind().map_err(failed)
+    }
 }
 
 /// Fetches `asset` into the download folder, checked against its published SHA-256: the feed's
@@ -820,7 +841,6 @@ fn run_as_root(args: &[&std::ffi::OsStr]) -> Result<(), String> {
 }
 
 /// The error for a download that is no longer the file that was checked when it is about to be installed.
-#[cfg(any(target_os = "linux", target_os = "freebsd", windows, test))]
 pub(crate) const CHANGED_ERROR: &str = "a download changed after it was checked, so nothing was installed";
 /// Exit code of the root step (`root_step`) when its copy isn't the file that was checked.
 #[cfg(any(target_os = "linux", target_os = "freebsd", test))]
