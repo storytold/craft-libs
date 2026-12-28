@@ -271,7 +271,9 @@ pub fn restrict_to_owner(path: &std::path::Path, me: &str) -> std::io::Result<()
 /// files created in it inherit; Windows also takes the entries that files in it inherited from the old list away. A
 /// file with an entry of its own keeps that entry until it is restricted itself. A link is an error of kind
 /// [`std::io::ErrorKind::InvalidInput`]. The user must be able to read the file or list the folder: where an entry
-/// refuses that, the call fails and nothing is changed.
+/// refuses that, the call fails and nothing is changed. The same happens while another program has the file open and
+/// shares it with no one, except that Windows may let an elevated process in; the file is then made private, and the
+/// other program keeps the access it has.
 #[cfg(windows)]
 pub fn restrict_to_owner_where_kept(path: &std::path::Path) -> std::io::Result<()> {
     let me = current_user_sid()?;
@@ -768,6 +770,12 @@ mod tests {
     #[test]
     fn an_existing_file_or_folder_that_users_can_read_is_made_private() {
         use std::os::windows::fs::OpenOptionsExt as _;
+        /// `ERROR_SHARING_VIOLATION`.
+        const SHARING_VIOLATION: i32 = 32;
+        /// `FILE_SHARE_READ | FILE_SHARE_WRITE`, without `FILE_SHARE_DELETE`.
+        const SHARE_READ_AND_WRITE: u32 = 0x3;
+        /// `FILE_FLAG_BACKUP_SEMANTICS`, which an open for a file or a folder has.
+        const BACKUP_SEMANTICS: u32 = 0x0200_0000;
 
         let dir = shared_dir("craft-owner-only-restrict-kept");
         let me = user();
@@ -791,6 +799,9 @@ mod tests {
         std::fs::write(&unkept, b"work").unwrap();
         let probed = std::cell::Cell::new(false);
         restrict_where_kept(&unkept, &me, ME, |_| {
+            // The name stays with the file until the call is done, so no other file can get the list that is set by name.
+            let moved = std::fs::rename(&unkept, dir.path().join("moved"));
+            assert_eq!(moved.unwrap_err().raw_os_error(), Some(SHARING_VIOLATION));
             probed.set(true);
             Ok(false)
         })
@@ -806,10 +817,26 @@ mod tests {
         assert!(granted.status.success(), "{}", String::from_utf8_lossy(&granted.stderr));
         let before = sddl_of(&file).unwrap();
         assert!(before.contains(";S-1-5-32-545)"), "{before}");
-        let exclusive = std::fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
-        assert!(restrict_to_owner_where_kept(&file).is_err());
+        // Another program has the file to itself. A process with the user's ordinary rights is refused and changes nothing.
+        // Windows may let an elevated one in (the windows-latest runner). An open of the test's own finds out which it
+        // is, and the call must do the same: be refused, or make the file really private.
+        let mut exclusive = std::fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+        let probe = std::fs::OpenOptions::new().read(true).share_mode(SHARE_READ_AND_WRITE).custom_flags(BACKUP_SEMANTICS).open(&file);
+        let refused = probe.err().map(|e| e.raw_os_error());
+        assert!(refused == Some(Some(SHARING_VIOLATION)) || refused.is_none() && elevated(), "{refused:?}");
+        let restricted = restrict_to_owner_where_kept(&file);
+        assert_eq!(restricted.err().map(|e| e.raw_os_error()), refused);
+        let after = sddl_of(&file).unwrap();
+        if refused.is_some() {
+            assert_eq!(after, before);
+        } else {
+            assert_eq!(foreign_access(&after, &me), None, "{after}");
+        }
+        // The other program goes on reading either way: Windows checks an access list only when a file is opened.
+        let mut read = String::new();
+        std::io::Read::read_to_string(&mut exclusive, &mut read).unwrap();
+        assert_eq!(read, "work");
         drop(exclusive);
-        assert_eq!(sddl_of(&file).unwrap(), before);
         restrict_to_owner_where_kept(&file).unwrap();
         let sddl = sddl_of(&file).unwrap();
         assert_eq!(foreign_access(&sddl, &me), None, "{sddl}");
