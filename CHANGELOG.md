@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-image-codecs: listing a TIFF with many directories takes memory in proportion to the file
+
+- `tiff_info` copies at most as many ExtraSamples values as the file has bytes, plus 4,194,304. A page whose values do
+  not fit in what is left of that limit is still listed, with an empty `extra_samples`, and `complete` is `false`.
+  Thousands of directories can point at one array of 65,535 values, so listing a file of a few hundred kilobytes used to
+  take gigabytes.
+- `decode`, `decode_tiff_page`, `TiffBands`, `probe_size`, `inspect_raster` and `has_unretained_source_data` no longer
+  copy the ExtraSamples of every page. `probe_size`, `inspect_raster` and `tiff_orientation` list no page after the one
+  they need.
+- `tiff_default_page` gives the index and directory offset of a file's default page without listing the pages after it.
+  `tiff_directory_resolution` reads the resolution of the directory at an offset, in pixels per inch.
+
 ### craft-ui-contract, craft-window: focus and window order of windows that run their own passes
 
 - On Windows a palette that is shown again no longer gives the focus back to the window that had it when another window
