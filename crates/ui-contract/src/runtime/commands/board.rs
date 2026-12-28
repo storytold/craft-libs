@@ -2719,7 +2719,8 @@ pub fn bound_around<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain,
 /// Whether the keymap binds `chord` to an enabled scoped command of the focused component's command chain, matched
 /// as the key stage matches the press. A key the focused stop would activate with is left to that command, and a
 /// component that takes a key of its own only while no panel command takes it (a timeline stack's Insert) claims the
-/// key only while this is `false`. The chain is the one the focused component recorded in its last pass.
+/// key only while this is `false`. As in the key stage, a disabled command leaves the chord to the next binding of it, in
+/// a scope further out. The chain is the one the focused component recorded in its last pass.
 pub fn binds_scoped(ctx: &Context, chord: &Chord) -> bool {
     let viewport = pass::current_viewport(ctx);
     let focused = focus::record(ctx, viewport).focused;
@@ -2727,27 +2728,44 @@ pub fn binds_scoped(ctx: &Context, chord: &Chord) -> bool {
     let found = with(ctx, |board| {
         let chain = board.chains.get(&viewport).filter(|(id, _)| Some(*id) == focused).map(|(_, chain)| chain.clone())?;
         let ids: Vec<Id> = chain.ids().collect();
-        let keys = board.key_scopes(&ids)?;
-        let hit = keys.press(&layout, &chord_input(chord), false, None)?;
-        // The lookup also ranks panels that share with the focused one and, with fallthrough, every other panel: only a
-        // binding that holds in a scope around the focus counts. That is the command's own scope, or the scope the
-        // binding names: an app command the app binds in a panel's scope (a Script panel's Shift+Right).
-        let platform = keys.keymap.platform();
-        let trigger = hit.trigger.effective(platform);
-        let bound_around = |command: &CommandRef| {
+        Some((board.key_scopes(&ids)?, chain))
+    });
+    let Some((keys, chain)) = found else { return false };
+    let platform = keys.keymap.platform();
+    // The lookup also ranks panels that share with the focused one and, with fallthrough, every other panel: only a
+    // binding that holds in a scope around the focus counts. That is the command's own scope, or the scope the
+    // binding names: an app command the app binds in a panel's scope (a Script panel's Shift+Right).
+    let bound_around = |command: &CommandRef, trigger: &Trigger| {
+        with(ctx, |board| {
             let home = board.scope_of(command);
             keys.keymap.bindings(command).iter().any(|binding| {
                 let scope = binding.scope.as_ref().map_or(home, |scope| scope.as_str());
-                binding.trigger.effective(platform) == trigger && keys.scopes.contains(&scope)
+                binding.trigger.effective(platform) == *trigger && keys.scopes.contains(&scope)
             })
-        };
-        let command = std::iter::once(&hit.command).chain(&hit.cycle).find(|command| bound_around(command))?.clone();
-        let instance = board.innermost(&chain, board.scope_of(&command));
-        Some((command, instance, chain))
-    });
+        })
+    };
     // Key routing runs before the command board refreshes its focus vantage for this pass. Check the actual focused
     // chain, so a focus that just entered a modal can reach its own commands without opening the modal to outsiders.
-    found.is_some_and(|(command, instance, chain)| resolve_once(ctx, &command, instance, Reach::Chain(&chain), None).enabled)
+    let enabled = |command: &CommandRef| {
+        let instance = with(ctx, |board| board.innermost(&chain, board.scope_of(command)));
+        resolve_once(ctx, command, instance, Reach::Chain(&chain), None).enabled
+    };
+    // Each turn passes over at least one more command, so the turns end with the bindings of the chord.
+    let mut disabled: Vec<CommandRef> = Vec::new();
+    loop {
+        let accept = |command: &CommandRef| !disabled.contains(command);
+        let press = keys.press(&layout, &chord_input(chord), false, Some((&mut Matcher::new(), pass::now(ctx), false, &accept)));
+        let Some(hit) = press else { return false };
+        let trigger = hit.trigger.effective(platform);
+        let mut around: Vec<CommandRef> = std::iter::once(hit.command).chain(hit.cycle).filter(|command| bound_around(command, &trigger)).collect();
+        if around.is_empty() {
+            return false;
+        }
+        if around.iter().any(enabled) {
+            return true;
+        }
+        disabled.append(&mut around);
+    }
 }
 
 /// Where a shortcut pressed with focus in a menu or on a menu bar matches, and where a hit gives the focus back. The

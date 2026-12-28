@@ -14,7 +14,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{TextKey, TextOptions};
 use craft_ui::runtime::commands::{
     AppCatalog, Binding, CommandDef, CommandDefError, CommandInput, CommandScope, CommandSet, CommandState, CommandStates, Commands as _,
-    EditCommands, FirePhase, Scope, TypingRule, WindowCommand, declare_child,
+    EditCommands, FirePhase, Scope, TypingRule, WindowCommand, binds_scoped, declare_child,
 };
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::{FocusTarget, KeyUse, request};
@@ -658,6 +658,47 @@ fn an_enclosing_panel_outranks_a_declared_parent_scope() {
     frames.idle(1, &mut show);
     let fired: Vec<String> = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
     assert_eq!(fired, ["chordTrial.viewF10"], "the view around the graph takes F10 ahead of the graph's declared parent");
+}
+
+/// With the keyboard on a control in a graph inside a view and Shift+Right bound in both scopes, the control leaves the
+/// arrow to the nearest command that is enabled: a disabled command of the graph does not hide the view's, and with
+/// both disabled no command takes the arrow.
+#[trial]
+fn a_disabled_inner_command_leaves_a_control_s_chord_to_the_outer_one() {
+    const GRAPH_STEP: &str = "chordTrial.graphStep";
+    const VIEW_STEP: &str = "chordTrial.viewStep";
+    let binding = Binding::parse("Shift+Right").expect("the trial's chord parses");
+    let chord = binding.trigger.chord().expect("the trial's binding is a chord");
+    let cases: [(&[&str], Option<&str>); 3] = [(&[], Some(GRAPH_STEP)), (&[GRAPH_STEP], Some(VIEW_STEP)), (&[GRAPH_STEP, VIEW_STEP], None)];
+    for (disabled, runs) in cases {
+        let def = |id: &str, scope: CommandScope| {
+            CommandDef::new(id, id, scope.scope().expect("the trial's scope name is valid")).with_default(binding.clone())
+        };
+        let catalog = AppCatalog::new(vec![def(GRAPH_STEP, GRAPH), def(VIEW_STEP, VIEW)], 1).expect("the trial's catalog is taken");
+        let mut states = CommandStates::new();
+        for id in disabled {
+            states.set(*id, CommandState::new().enabled(false));
+        }
+        let seen = RefCell::new(Seen::default());
+        let mut show = |ui: &mut Ui| {
+            Scoped { common: Common::new(), props: ContainerProps::new().command_scope(VIEW) }.id_salt("view").show(ui, |ui, _| {
+                Scoped { common: Common::new(), props: ContainerProps::new().command_scope(GRAPH) }.id_salt("graph").show(ui, |ui, _| {
+                    Probe::new(&seen).id_salt("in graph").size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+                });
+            });
+        };
+        let mut frames = Frames::new();
+        frames.commands(CommandInput::new().catalog(catalog).states(&Tracked::new(states)));
+        frames.idle(4, &mut show);
+        request(&frames.ctx, FocusTarget::Id(seen.borrow().id.expect("the probe showed")));
+        frames.idle(2, &mut show);
+        assert_eq!(binds_scoped(&frames.ctx, &chord), runs.is_some(), "{disabled:?} disabled");
+        take_output(&frames.ctx);
+        frames.frame(vec![key_press(Key::ArrowRight, Modifiers::SHIFT)], &mut show);
+        frames.idle(1, &mut show);
+        let fired: Vec<String> = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
+        assert_eq!(fired, Vec::from_iter(runs), "{disabled:?} disabled");
+    }
 }
 
 /// The app's command on F9, a save.
