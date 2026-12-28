@@ -14,6 +14,7 @@ use craft_ui::contract::{
 };
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::style::StyleCx;
+use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::layout::{Block, in_region};
 use craft_ui::testing::{Frames, Target, input, pointer, trial};
@@ -1120,7 +1121,11 @@ fn a_reset_of_the_body_drops_the_row_reveal_of_the_same_pass() {
             };
             frames.idle(3, &mut show);
             let input = if capped {
-                let node = *frames.tree().with_role(Role::LIST_ITEM).last().expect("the list's rows have nodes");
+                // The lowest row: the tree lists its nodes in no set order, and a row in view needs no scroll.
+                let tree = frames.tree();
+                let bottom = |node: &NodeKey| tree.bounds_of(*node).map_or(f32::NEG_INFINITY, |bounds| bounds.bottom());
+                let rows = tree.with_role(Role::LIST_ITEM);
+                let node = rows.into_iter().max_by(|a, b| bottom(a).total_cmp(&bottom(b))).expect("the list's rows have nodes");
                 access_request_on(AccessActionKind::ScrollIntoView, &Target { node, rect: Rect::NOTHING })
             } else {
                 request(&frames.ctx, FocusTarget::Id(log.id()));
