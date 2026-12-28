@@ -2119,6 +2119,7 @@ dependencies = [
  "craft-jsonrpc",
  "craft-mcp",
  "craft-platform",
+ "craft-testkit",
  "craft-theme",
  "craft-ui",
  "egui",
@@ -3646,6 +3647,7 @@ version = "0.1.0"
 dependencies = [
  "craft-atomic",
  "craft-control-protocol",
+ "craft-testkit",
  "getrandom 0.2.17",
  "interprocess",
  "jiff",
