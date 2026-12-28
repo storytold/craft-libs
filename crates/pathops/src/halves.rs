@@ -17,6 +17,9 @@ const PAIRS_AT_ONCE: usize = 1 << 14;
 /// The fewest parts that are swept on their own.
 const FEWEST_PARTS: usize = 4;
 
+/// How many contours before a hole are looked through for the one around it.
+const HOLE_REACH: usize = 256;
+
 /// The contours of `bp` under the non-zero rule, swept with tolerance `eps`. `pairs` counts the
 /// segments of `bp` whose bounds overlap, two by two. `None` when `bp` is better swept at once:
 ///
@@ -121,8 +124,9 @@ fn united(mut parts: Vec<Part>, eps: f64, left: &mut usize) -> Option<Part> {
 }
 
 /// The contours of `bp` in the parts that are swept on their own: each contour that turns the way the
-/// first one does, with those after it that turn the other way. Those are usually its holes. One that
-/// lies outside it instead gives the part both signs of winding, which [`unite_in_halves`] refuses.
+/// first one does, with its holes. A contour that turns the other way is taken as a hole of the last
+/// one before it, of [`HOLE_REACH`], whose bounds hold it, or else of the one just before it. When it
+/// lies outside that one, the part has both signs of winding, which [`unite_in_halves`] refuses.
 fn parts(bp: &BezPath) -> Option<Vec<BezPath>> {
     let mut contours: Vec<BezPath> = vec![];
     for el in bp.iter() {
@@ -132,18 +136,23 @@ fn parts(bp: &BezPath) -> Option<Vec<BezPath>> {
         contours.last_mut()?.push(el);
     }
     let mut way = 0.0;
-    let mut parts: Vec<BezPath> = vec![];
+    let mut parts: Vec<(BezPath, Rect)> = vec![];
     for contour in contours {
-        let area = contour.area();
+        let (area, bounds) = (contour.area(), contour.bounding_box());
         if way == 0.0 && area != 0.0 {
             way = area.signum();
         }
-        match parts.last_mut() {
-            Some(part) if area * way < 0.0 => part.extend(contour.iter()),
-            _ => parts.push(contour),
+        if area * way < 0.0 {
+            let (from, last) = (parts.len().saturating_sub(HOLE_REACH), parts.len().saturating_sub(1));
+            let around = parts.iter().skip(from).rposition(|(_, outer)| outer.contains_rect(bounds)).map_or(last, |i| from + i);
+            if let Some((part, _)) = parts.get_mut(around) {
+                part.extend(contour.iter());
+                continue;
+            }
         }
+        parts.push((contour, bounds));
     }
-    Some(parts)
+    Some(parts.into_iter().map(|(part, _)| part).collect())
 }
 
 /// The non-zero contours of `bp`, and the lowest and highest winding in it. The overlapping pairs of
@@ -245,6 +254,22 @@ mod tests {
         let (area_of, contours, most) = normalized(&bp, FillRule::NonZero);
         assert!((area_of - area(&at_once(&bp))).abs() < 1e-3, "{area_of}");
         assert_eq!(contours, 2);
+        assert!(most < bp.segments().count() / 2);
+    }
+
+    /// A hole that does not come right after its outer contour is found by its place.
+    #[test]
+    fn copies_of_two_rings_with_their_holes_last_are_united() {
+        let beside = Affine::translate((20.0, 0.0));
+        let mut rings = circle(5.0);
+        rings.extend((beside * circle(5.0)).iter());
+        let hole = circle(3.0).reverse_subpaths();
+        rings.extend(hole.iter());
+        rings.extend((beside * hole).iter());
+        let bp = copies(&rings);
+        let (area_of, contours, most) = normalized(&bp, FillRule::NonZero);
+        assert!((area_of - area(&at_once(&bp))).abs() < 1e-3, "{area_of}");
+        assert_eq!(contours, 4);
         assert!(most < bp.segments().count() / 2);
     }
 
