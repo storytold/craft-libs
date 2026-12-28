@@ -1,0 +1,56 @@
+use super::*;
+use craft_material_document::{OutputFormat, Value};
+
+const INTER: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
+
+#[test]
+fn package_font_text_draws_ink_inside_the_image() {
+    let definition = crate::find("text").unwrap();
+    let values = BTreeMap::from([("text".into(), Value::Text("H".into())), ("fontsize".into(), Value::Float(0.5))]);
+    let params = crate::resolve_params(definition, &values);
+    let context = CookContext {
+        w: 64,
+        h: 64,
+        seed: 0,
+        format: OutputFormat::U16,
+        input_formats: &[],
+        tile: false,
+        inputs: &[],
+        params: &params,
+        resource: &|_| None,
+        vars: &BTreeMap::new(),
+    };
+
+    let image = text_with_font(&context, INTER).unwrap().remove(0);
+    assert!(image.data().iter().any(|ink| *ink > 0.9));
+    assert_eq!(image.get_gray(0, 0, false), 0.0);
+
+    assert!(text_with_font(&context, b"not a font").is_err());
+    assert!(text_with_font(&context, &INTER[..INTER.len() / 2]).is_err());
+}
+
+#[test]
+fn a_glyph_does_not_keep_the_coverage_of_the_one_before() {
+    let mut drawing = Drawing {
+        coverage: vec![0; 64 * 64],
+        generator: StripGenerator::new(64, 64, Level::baseline()),
+        strips: StripStorage::default(),
+        width: 64,
+        height: 64,
+        tiled: [false; 2],
+        remaining: MAX_ELEMENTS,
+    };
+    let mut path = BezPath::new();
+    path.move_to((8.0, 8.0));
+    path.line_to((56.0, 20.0));
+    path.line_to((20.0, 56.0));
+    path.close_path();
+    let mut draw = || {
+        drawing.composite_glyph(&path, Affine::IDENTITY, Rect::new(0.0, 0.0, 64.0, 64.0));
+        drawing.strips.alphas.len()
+    };
+
+    let first = draw();
+    assert!(first > 0);
+    assert_eq!(draw(), first);
+}

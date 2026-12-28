@@ -1,0 +1,728 @@
+mod resize_plan;
+
+use super::{BlurExecution, BlurExecutor, MaterialImage, MaterialInput, MaterialPlane};
+use crate::CookContext;
+use craft_material_document::OutputFormat;
+use craft_texture::{Image, Kind};
+use resize_plan::ResizePlan;
+use std::collections::BTreeMap;
+use std::sync::{Arc, atomic::AtomicBool};
+
+/// Normalized material filters accepted by the native executor.
+pub enum MaterialPass {
+    DynamicProperties {
+        filter: Box<MaterialPass>,
+        functions: BTreeMap<String, crate::function::GpuFunction>,
+    },
+    Blend {
+        mode: i32,
+        opacity: f32,
+        alpha: bool,
+        color_blending: i32,
+    },
+    DynamicBlend {
+        mode: i32,
+        opacity: crate::function::GpuFunction,
+        alpha: bool,
+        color_blending: i32,
+    },
+    Gradient {
+        table: Image,
+        tile: bool,
+    },
+    Curve {
+        table: Image,
+        tile: bool,
+    },
+    GradientDynamic {
+        position: f32,
+        vertical: bool,
+        tile: bool,
+    },
+    Blur {
+        passes: [super::BlurAxis; 2],
+    },
+    Bitmap,
+    LinearBitmap {
+        tile: bool,
+    },
+    Copy,
+    Distance {
+        radius: f32,
+        tile: [bool; 2],
+        units: [f32; 2],
+        jumps: Vec<[i32; 4]>,
+        metric: i32,
+        combine: bool,
+    },
+    AxisBlur {
+        axis: super::BlurAxis,
+    },
+    ShortBlur {
+        delta: [f32; 2],
+        tile: [bool; 2],
+        center: f32,
+        edge: f32,
+    },
+    ShearedBlur {
+        axis: super::BlurAxis,
+        uv_slope: f32,
+    },
+    Levels {
+        curve: super::LevelsCurve,
+    },
+    Grayscale {
+        weights: [f32; 4],
+        flatten: bool,
+        matte: f32,
+    },
+    Shuffle {
+        selectors: [u32; 4],
+        tile: bool,
+    },
+    Svg {
+        background: Option<[f32; 4]>,
+        tile: bool,
+    },
+    Text {
+        geometry: Vec<u32>,
+        background: Option<[f32; 4]>,
+        tile: bool,
+    },
+    Sharpen {
+        weights: [f32; 3],
+        tile: [bool; 2],
+    },
+    Emboss {
+        light: [f32; 2],
+        highlight: [f32; 3],
+        shadow: [f32; 3],
+        tile: [bool; 2],
+        resize_tile: bool,
+    },
+    Hsl {
+        shifts: [f32; 3],
+    },
+    Warp {
+        scale: [f32; 2],
+        tile: [bool; 2],
+        directional: bool,
+        nearest: bool,
+    },
+    DynamicWarp {
+        scale: [f32; 2],
+        tile: [bool; 2],
+        nearest: bool,
+        intensity: crate::function::GpuFunction,
+    },
+    DynamicDirectionalWarp {
+        scale: [f32; 2],
+        tile: [bool; 2],
+        intensity: Option<crate::function::GpuFunction>,
+        angle: Option<crate::function::GpuFunction>,
+    },
+    Transform {
+        nearest: bool,
+        transpose: bool,
+        tile: [bool; 2],
+        source: [u32; 2],
+        scale: [f32; 2],
+        translation: [f32; 2],
+    },
+    AffineTransform {
+        nearest: bool,
+        matrix: [f32; 4],
+        translation: [f32; 2],
+        tile: [bool; 2],
+        matte: [f32; 4],
+    },
+    DynamicTransform {
+        nearest: bool,
+        matrix: [f32; 4],
+        translation: [f32; 2],
+        tile: [bool; 2],
+        matte: [f32; 4],
+        offset: crate::function::GpuFunction,
+    },
+    Uniform {
+        color: [f32; 4],
+    },
+    Normal {
+        intensity: f32,
+        directx: bool,
+        tile: bool,
+        height_alpha: bool,
+    },
+}
+
+// Limit per-invocation work for the exact box reduction in sized_input
+pub(super) fn oversized_box(source: [u32; 2], target: [u32; 2]) -> bool {
+    source.into_iter().zip(target).all(|(from, to)| from.is_multiple_of(to)) && (source[0] / target[0]).saturating_mul(source[1] / target[1]) > 4096
+}
+
+// The GPU address calculation uses signed indices before wrapping
+fn warp_addresses_fit(scale: [f32; 2], size: [u32; 2]) -> bool {
+    scale.into_iter().zip(size).all(|(step, side)| step.abs() * (side as f32) < i32::MAX as f32 * 0.5)
+}
+
+// One aligned reduction can feed a filter without storing an intermediate plane
+fn aligned_reduction(source: [u32; 2], target: [u32; 2]) -> bool {
+    direct_sample(source, target) && source.into_iter().chain(target).all(u32::is_power_of_two)
+}
+
+fn normalized(format: OutputFormat) -> bool {
+    matches!(format, OutputFormat::U8 | OutputFormat::U16 | OutputFormat::Inherit)
+}
+
+fn stored_input(input: MaterialInput<'_>, format: Option<&OutputFormat>) -> bool {
+    format.copied().is_some_and(normalized)
+        && match input {
+            MaterialInput::Host(image) => image.integer_sampling() && image.is_portable_unorm(),
+            MaterialInput::Device(plane) => normalized(plane.format),
+        }
+}
+
+fn direct_sample(source: [u32; 2], target: [u32; 2]) -> bool {
+    source.into_iter().zip(target).all(|(from, to)| (to..=to.saturating_mul(2)).contains(&from))
+}
+
+impl MaterialPass {
+    // A compatible input is sampled directly. Incompatible wires suppress the fallback color
+    fn raster_background(context: &CookContext<'_>, source: Option<MaterialInput<'_>>) -> (Kind, Option<[f32; 4]>) {
+        let kind = if context.b("color_mode") { Kind::Color } else { Kind::Gray };
+        if source.is_some_and(|image| image.kind() == kind) {
+            return (kind, None);
+        }
+
+        let mut color = if source.is_some() { [0.0; 4] } else { context.v4("background") };
+        if kind == Kind::Gray {
+            let mean = (color[0] + color[1] + color[2]) / 3.0;
+            color = [mean, mean, mean, 1.0];
+        }
+        (kind, Some(color))
+    }
+
+    /// Convert a wired subgraph input without downloading it for a CPU resize.
+    pub fn resize_connected(
+        input: &MaterialImage,
+        target: [u32; 2],
+        format: OutputFormat,
+        tile: [bool; 2],
+        executor: &dyn BlurExecutor,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<(Arc<dyn MaterialPlane>, BlurExecution)> {
+        if ![input.format, format].into_iter().all(|f| matches!(f, OutputFormat::U8 | OutputFormat::U16 | OutputFormat::Inherit)) {
+            return None;
+        }
+
+        let plan = ResizePlan { target, format, tile, reduce: false, levels: false };
+        let (plane, execution, _) = plan.execute(MaterialInput::Device(input), input.format, executor, cancel)?;
+        Some((plane, execution))
+    }
+
+    /// Keep differently sized normalized inputs resident, including the mip selected
+    /// before a transform. Preserve the format of every stored level.
+    pub fn execute(
+        definition: &str,
+        context: &CookContext<'_>,
+        inputs: &[Option<MaterialInput<'_>>],
+        executor: &dyn BlurExecutor,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<(Kind, Arc<dyn MaterialPlane>, BlurExecution)> {
+        Self::execute_impl(definition, context, inputs, BTreeMap::new(), executor, cancel)
+    }
+
+    fn execute_impl(
+        definition: &str,
+        context: &CookContext<'_>,
+        inputs: &[Option<MaterialInput<'_>>],
+        mut functions: BTreeMap<String, crate::function::GpuFunction>,
+        executor: &dyn BlurExecutor,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<(Kind, Arc<dyn MaterialPlane>, BlurExecution)> {
+        let size = [context.w, context.h];
+        let source = |i: usize| inputs.get(i).copied().flatten();
+
+        // Cropped Blend needs the host because the device fills the whole image
+        if !normalized(context.format) || definition == "blend" && super::blend_crop(context.params).is_some() {
+            return None;
+        }
+
+        // Device warp supports only bilinear sampling without an offset
+        if definition == "directional_warp" && (context.b("nearest") || context.f("map_offset") != 0.0) {
+            return None;
+        }
+
+        if definition == "bitmap" {
+            return super::bitmap::gpu_bitmap(context, source(0), executor, cancel);
+        }
+
+        let stored = |i| source(i).is_some_and(|input| stored_input(input, context.input_formats.get(i)));
+        let resize = |i: usize, target, format, reduce| {
+            let input = source(i)?;
+            let plan = ResizePlan { target, format, tile: context.tiling_axes(), reduce, levels: definition == "levels" };
+            plan.execute(input, context.input_formats[i], executor, cancel)
+        };
+        let mut stats = None;
+        let mut prepared = [None, None, None];
+        let mut selected_pass = None;
+        if definition == "transformation" {
+            let offset_function = functions.remove("offset");
+            const MAX_TRANSFORM_COMPONENT: f32 = 8192.0;
+            let matrix = context.v4("matrix");
+            let offset = if offset_function.is_some() { [0.0; 2] } else { context.v2("offset") };
+            let original = source(0)?.size();
+            let kind = source(0)?.kind();
+            let transpose = matrix[0] == 0.0 && matrix[3] == 0.0;
+            let scale = if transpose { [matrix[2], matrix[1]] } else { [matrix[0], matrix[3]] };
+            if !stored(0)
+                || !super::transformation::supports_matrix(matrix)
+                || !matrix.into_iter().chain(offset).all(|x| x.is_finite() && x.abs() <= MAX_TRANSFORM_COMPONENT)
+                || offset_function.as_ref().is_some_and(|function| {
+                    function.kind != craft_material_document::ValueType::Float2 || !(0.0..=MAX_TRANSFORM_COMPONENT).contains(&function.magnitude)
+                })
+                || !original.into_iter().chain(size).all(u32::is_power_of_two)
+            {
+                return None;
+            }
+
+            let nearest = context.i("filtering") == 1;
+            let axis_aligned = transpose || (matrix[1] == 0.0 && matrix[2] == 0.0);
+            let centered = axis_aligned && offset == [0.0; 2] && scale[0].abs() == 1.0 && scale[1].abs() == 1.0;
+            let resize_centered = centered && !nearest && context.i("mip_mode") == 0;
+            let target = if transpose { [size[1], size[0]] } else { size };
+            let tile = context.tiling_axes();
+
+            let mip = if resize_centered {
+                // As in resize_intermediate_levels, leave the final two-axis filter to the transform
+                std::array::from_fn(|i| if target[i] < original[i] { (target[i] * 2).min(original[i]) } else { (target[i] / 2).max(original[i]) })
+            } else {
+                let level = super::transformation::mip_level(original, matrix, context);
+                original.map(|side| (side >> level).max(1))
+            };
+
+            // A zero offset can select a different mip chain or extend the untiled edge
+            // Keep the host decision whenever those paths can give different samples
+            if offset_function.is_some() && centered && !nearest {
+                let different_mips = resize_centered && (mip != original || super::transformation::mip_level(original, matrix, context) != 0);
+                if different_mips || tile != [true; 2] && mip != target {
+                    return None;
+                }
+            }
+
+            if original != mip {
+                let (plane, execution, _) = resize(0, mip, context.format, !resize_centered)?;
+                prepared[0] = Some(MaterialImage::new(mip, kind, context.format, plane, || None));
+                stats = Some(execution);
+            }
+            let translation = super::transformation::translation(matrix, offset);
+            let pass = if offset_function.is_none() && axis_aligned && (centered || tile == [true; 2]) {
+                Self::Transform { nearest, transpose, tile, source: mip, scale, translation }
+            } else {
+                // The sample border is stored at the precision of the selected mip
+                let format = if original == mip { context.input_formats[0] } else { context.format };
+                let matte = crate::output_precision::store_pixel(context.v4("matte"), format);
+                if let Some(offset) = offset_function {
+                    Self::DynamicTransform { nearest, matrix, translation, tile, matte, offset }
+                } else {
+                    Self::AffineTransform { nearest, matrix, translation, tile, matte }
+                }
+            };
+            selected_pass = Some((pass, kind));
+        } else if matches!(definition, "blend" | "levels" | "warp" | "directional_warp" | "blur" | "directional_blur") {
+            let sampled = matches!(definition, "warp" | "directional_warp");
+            let mut copy = None;
+            if definition == "blend" {
+                let mode = context.i("mode");
+                let opacity = context.f("opacity");
+                if !(0..crate::ops::BLEND_MODES.len() as i32).contains(&mode) || !matches!(context.i("color_blending"), 0..=3) || !opacity.is_finite()
+                {
+                    return None;
+                }
+
+                if opacity == 0.0 || mode <= 8 && opacity < 0.0 {
+                    copy = Some(1);
+                } else if source(2).is_none()
+                    && opacity >= 1.0
+                    && (mode == 7 || mode == 0 && source(0).is_some_and(|image| image.kind() == Kind::Gray))
+                {
+                    copy = Some(0);
+                }
+
+                // Switch can copy the selected grayscale texture without reading its inactive branch
+                if mode == 7
+                    && source(2).is_none()
+                    && let Some(slot) = copy
+                    && source(slot).is_some()
+                    && [0, 1].into_iter().all(|i| source(i).is_none_or(|input| input.kind() == Kind::Gray && stored(i)))
+                {
+                    let (plane, execution, _) = resize(slot, size, context.format, false)?;
+                    return Some((Kind::Gray, plane, execution));
+                }
+            } else if matches!(definition, "blur" | "directional_blur") && context.f("intensity") == 0.0 {
+                copy = Some(0);
+            }
+            for (i, output) in prepared.iter_mut().enumerate() {
+                let Some(input) = source(i) else { continue };
+                let original = input.size();
+                if original == size || sampled && direct_sample(original, size) {
+                    continue;
+                }
+
+                if !stored(i) {
+                    return None;
+                }
+
+                if (definition == "levels" || definition == "blend" && i == 0 && context.format == OutputFormat::U16)
+                    && aligned_reduction(original, size)
+                {
+                    continue;
+                }
+
+                let format =
+                    if copy == Some(i) { context.format } else { super::input_resize::working_format(context.input_formats[i], context.format) };
+                let (plane, execution, format) = resize(i, size, format, false)?;
+                *output = Some(MaterialImage::new(size, input.kind(), format, plane, || None));
+                super::accumulate_execution(&mut stats, execution);
+            }
+        }
+        let mut sources = inputs.to_vec();
+        let foreground;
+        if definition == "svg" && !context.text("resource").is_empty() {
+            // Sample the decoder's linear floats directly
+            // The integer tag applies only to this upload
+            foreground = (context.resource)(context.text("resource"))?.with_integer_sampling(true);
+            sources.resize(2, None);
+            sources[1] = Some(MaterialInput::Host(&foreground));
+        }
+        for (i, image) in prepared.iter().enumerate() {
+            if let Some(image) = image {
+                sources[i] = Some(MaterialInput::Device(image));
+            }
+        }
+        let (pass, kind) = selected_pass.or_else(|| Self::prepare(definition, context, &sources))?;
+        let pass = if let Self::Warp { tile, directional: true, .. } = pass
+            && !functions.is_empty()
+        {
+            let intensity = functions.remove("intensity");
+            let angle = functions.remove("angle");
+            let strength = intensity.as_ref().map_or_else(|| context.f("intensity").abs(), |shader| shader.magnitude);
+            if !warp_addresses_fit([strength / super::WarpSampling::BASE_RESOLUTION; 2], size) {
+                return None;
+            }
+
+            // A static angle leaves only a per-axis multiplication for the device
+            let scale = if angle.is_some() {
+                [context.f("intensity"), super::WarpSampling::BASE_RESOLUTION.recip()]
+            } else {
+                super::WarpSampling::new(context.w, context.h, 1.0, context.f("angle"), tile, context.format).step
+            };
+            Self::DynamicDirectionalWarp { scale, tile, intensity, angle }
+        } else if matches!(pass, Self::Levels { .. }) && !functions.is_empty() {
+            Self::DynamicProperties { filter: Box::new(pass), functions }
+        } else {
+            pass
+        };
+        let (plane, execution) = executor.material_pass(&pass, &sources, size, kind, context.format, cancel)?;
+        super::accumulate_execution(&mut stats, execution);
+
+        Some((kind, plane, stats?))
+    }
+
+    /// Controls consumed by the device before the associated filter dispatch.
+    pub fn function_parameters(definition: &str) -> &'static [&'static str] {
+        match definition {
+            "blend" => &["opacity"],
+            "levels" => &["out_low", "out_high"],
+            "uniform" => &["color"],
+            "hsl" => &["hue", "saturation", "lightness"],
+            "gradient_dynamic" => &["position"],
+            "warp" | "normal" | "sharpen" => &["intensity"],
+            "grayscale_conversion" => &["weights", "red", "green", "blue", "alpha", "matte"],
+            "directional_warp" => &["intensity", "angle"],
+            "transformation" => &["offset"],
+            _ => &[],
+        }
+    }
+
+    /// Feed device functions directly to a material filter.
+    pub fn with_functions(
+        definition: &str,
+        context: &CookContext<'_>,
+        inputs: &[Option<MaterialInput<'_>>],
+        mut functions: BTreeMap<String, crate::function::GpuFunction>,
+        executor: &dyn BlurExecutor,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<(Kind, Arc<dyn MaterialPlane>, BlurExecution)> {
+        let supported = Self::function_parameters(definition);
+        if functions.is_empty() || functions.keys().any(|name| !supported.contains(&name.as_str())) {
+            return None;
+        }
+
+        if definition == "levels" {
+            use craft_material_document::ValueType;
+
+            if !context.b("clamp_intermediate")
+                || functions.values().any(|shader| !matches!(shader.kind, ValueType::Float | ValueType::Float3 | ValueType::Float4))
+            {
+                return None;
+            }
+        }
+
+        if matches!(definition, "transformation" | "directional_warp" | "levels") {
+            return Self::execute_impl(definition, context, inputs, functions, executor, cancel);
+        }
+
+        let size = [context.w, context.h];
+        let (pass, kind) = Self::prepare(definition, context, inputs)?;
+        let pass = match pass {
+            Self::Uniform { .. } if definition == "uniform" => Self::DynamicProperties { filter: Box::new(pass), functions },
+            Self::Hsl { .. } | Self::GradientDynamic { .. } | Self::Normal { .. } | Self::Sharpen { .. } | Self::Grayscale { .. } => {
+                Self::DynamicProperties { filter: Box::new(pass), functions }
+            }
+            Self::Blend { mode, alpha, color_blending, .. } => {
+                Self::DynamicBlend { mode, opacity: functions.remove("opacity")?, alpha, color_blending }
+            }
+            Self::Warp { tile, directional: false, nearest, .. } => {
+                let scalar = functions.remove("intensity")?;
+
+                // Equal square power-of-two maps leave a single exact scaling step
+                if context.w != context.h || context.w < super::warp::REFERENCE_SIDE || inputs.iter().flatten().any(|image| image.size() != size) {
+                    return None;
+                }
+
+                let factor = context.w as f32 / super::warp::REFERENCE_SIDE as f32;
+                if !warp_addresses_fit([scalar.magnitude * factor; 2], size) {
+                    return None;
+                }
+
+                Self::DynamicWarp { scale: [factor; 2], tile, nearest, intensity: scalar }
+            }
+            _ => return None,
+        };
+
+        let (plane, execution) = executor.material_pass(&pass, inputs, size, kind, context.format, cancel)?;
+        Some((kind, plane, execution))
+    }
+
+    /// Resolve a pass from the same parameters used by the CPU implementation.
+    pub fn prepare(definition: &str, context: &CookContext<'_>, inputs: &[Option<MaterialInput<'_>>]) -> Option<(Self, Kind)> {
+        // Repeated addressing needs the host because device lookups clamp
+        if matches!(definition, "curve" | "gradient_map" | "gradient_dynamic") && context.b("repeat") {
+            return None;
+        }
+
+        // Device warp supports only bilinear sampling without an offset
+        if definition == "directional_warp" && (context.b("nearest") || context.f("map_offset") != 0.0) {
+            return None;
+        }
+
+        if !matches!(context.format, OutputFormat::U8 | OutputFormat::U16 | OutputFormat::Inherit)
+            || inputs.iter().enumerate().any(|(index, input)| {
+                let Some(input) = input else { return false };
+                let size = [context.w, context.h];
+                let source = input.size();
+                if source == size {
+                    return false;
+                }
+
+                match definition {
+                    "warp" | "directional_warp" => !direct_sample(source, size),
+                    "levels" => !aligned_reduction(source, size),
+                    "blend" if index == 0 && context.format == OutputFormat::U16 => {
+                        !aligned_reduction(source, size) || !stored_input(*input, context.input_formats.first())
+                    }
+                    "gradient_dynamic" if index == 1 => false,
+                    "curve" | "gradient_dynamic" | "gradient_map" | "channels_shuffle" | "text" | "svg" | "emboss" => oversized_box(source, size),
+                    _ => true,
+                }
+            })
+        {
+            return None;
+        }
+
+        let input = |index: usize| inputs.get(index).copied().flatten();
+        match definition {
+            "blend" => {
+                let mode = context.i("mode");
+                let color_blending = context.i("color_blending");
+                let opacity = context.f("opacity");
+
+                // The device blend covers the whole image, with or without function-driven parameters
+                if !(0..crate::ops::BLEND_MODES.len() as i32).contains(&mode)
+                    || !matches!(color_blending, 0..=3)
+                    || !opacity.is_finite()
+                    || super::blend_crop(context.params).is_some()
+                {
+                    return None;
+                }
+
+                let opacity = if mode <= 8 { opacity.clamp(0.0, 1.0) } else { opacity };
+                let kind = if inputs.iter().take(2).flatten().any(|image| image.kind() == Kind::Color) { Kind::Color } else { Kind::Gray };
+                let alpha = context.b("alpha") && input(0).map_or(kind, |image| image.kind()) == Kind::Color;
+                Some((Self::Blend { mode, opacity, alpha, color_blending }, kind))
+            }
+            "distance" => super::distance::gpu_pass(context, input(0).map(|v| v.kind()), input(1).map(|v| v.kind())),
+            "curve" => {
+                let identity = craft_material_document::Curve::default();
+                if (context.b("expose") && input(0).is_none())
+                    || super::CURVE_CHANNELS[1..]
+                        .iter()
+                        .any(|(key, _)| matches!(context.value(key),Some(craft_material_document::Value::Curve(curve)) if curve != &identity))
+                {
+                    return None;
+                }
+
+                let table = super::curve::lookup_table(&context.curve("curve")).ok()?;
+                table
+                    .data()
+                    .iter()
+                    .all(|v| v.is_finite())
+                    .then_some((Self::Curve { table, tile: context.tile }, input(0).map_or(Kind::Gray, |image| image.kind())))
+            }
+            "gradient_dynamic" => {
+                let Some(gradient) = input(1) else { return Some((Self::Uniform { color: [0.0; 4] }, Kind::Gray)) };
+                let position = context.f("position");
+                let vertical = context.i("orientation") == 1;
+                position.is_finite().then_some((Self::GradientDynamic { position, vertical, tile: context.tile }, gradient.kind()))
+            }
+            "gradient_map" => {
+                let gray = !context.b("color_mode");
+                let table =
+                    super::gradient_map::lookup_table(context.gradient("gradient"), context.i("interpolation") == 1, context.format, gray).ok()?;
+                Some((Self::Gradient { table, tile: context.tile }, if gray { Kind::Gray } else { Kind::Color }))
+            }
+
+            // Preserve alpha and channel defaults without allocating full-size host images for unwired inputs
+            "grayscale_conversion" if input(0).is_none() => {
+                let (weights, _, _) = super::grayscale_conversion::controls(context);
+                weights.into_iter().all(f32::is_finite).then_some((Self::Uniform { color: [weights[3]; 4] }, Kind::Gray))
+            }
+            "blur" | "emboss" if input(0).is_none() && input(1).is_none() => Some((Self::Uniform { color: [0.0; 4] }, Kind::Gray)),
+            "normal" if input(0).is_none() && super::normal::resolved_intensity(context).is_finite() => {
+                let alpha = if context.b("height_alpha") { 0.0 } else { 1.0 };
+                Some((Self::Uniform { color: [0.5, 0.5, 1.0, alpha] }, Kind::Color))
+            }
+            "blur" => {
+                let kind = input(0)?.kind();
+                let size = input(0)?.size();
+                let passes = super::blur::resolved_passes(context);
+                if passes.iter().all(|axis| axis.reach == 0.0) {
+                    return Some((Self::Copy, kind));
+                }
+
+                if passes[1].reach == 0.0 {
+                    return passes[0].supports_normalized_window(size[0]).then_some((Self::AxisBlur { axis: passes[0] }, kind));
+                }
+
+                passes
+                    .iter()
+                    .all(|axis| axis.supports_normalized_window(size[usize::from(!axis.horizontal)]))
+                    .then_some((Self::Blur { passes }, kind))
+            }
+            "directional_blur" => {
+                let kind = input(0)?.kind();
+                Some((super::directional_blur::gpu_pass(context)?, kind))
+            }
+            "levels" => {
+                let kind = input(0)?.kind();
+                Some((Self::Levels { curve: super::levels::resolved_curve(context, kind) }, kind))
+            }
+            "grayscale_conversion" if input(0).is_some() => {
+                let (weights, flatten, matte) = super::grayscale_conversion::controls(context);
+                weights.into_iter().chain([matte]).all(f32::is_finite).then_some((Self::Grayscale { weights, flatten, matte }, Kind::Gray))
+            }
+            "channels_shuffle" => Some((Self::Shuffle { selectors: super::channels_shuffle::selectors(context), tile: context.tile }, Kind::Color)),
+            "svg" => {
+                let (kind, background) = Self::raster_background(context, input(0));
+                if (!context.text("resource").is_empty() && input(1).is_none())
+                    || background.is_some_and(|color| !color.into_iter().all(f32::is_finite))
+                {
+                    return None;
+                }
+
+                Some((Self::Svg { background, tile: context.tile }, kind))
+            }
+            "text" => {
+                let (kind, background) = Self::raster_background(context, input(0));
+
+                // Only white text can use the device pass
+                if background.is_some_and(|color| !color.into_iter().all(f32::is_finite)) || context.v4("font_color") != super::text::WHITE {
+                    return None;
+                }
+
+                let geometry = super::text::gpu_geometry(context)?;
+                Some((Self::Text { geometry, background, tile: context.tile }, kind))
+            }
+            "sharpen" => {
+                let weights = super::sharpen::weights(context);
+                let kind = input(0)?.kind();
+
+                // Keeping alpha requires the host because the device sharpens every channel
+                (weights.into_iter().all(f32::is_finite) && !context.b("keep_alpha"))
+                    .then_some((Self::Sharpen { weights, tile: context.tiling_axes() }, kind))
+            }
+            "emboss" if input(1)?.kind() == Kind::Gray => {
+                let kind = input(0)?.kind();
+                let (light, highlight, shadow) = super::emboss::lighting(context, kind);
+                light
+                    .into_iter()
+                    .chain(highlight)
+                    .chain(shadow)
+                    .all(f32::is_finite)
+                    .then_some((Self::Emboss { light, highlight, shadow, tile: context.tiling_axes(), resize_tile: context.tile }, kind))
+            }
+            "hsl" if input(0).is_some() => {
+                let shifts = super::hsl::shifts(context);
+                shifts.into_iter().all(f32::is_finite).then_some((Self::Hsl { shifts }, Kind::Color))
+            }
+            "directional_warp" | "warp" if input(1)?.kind() == Kind::Gray => {
+                let kind = input(0)?.kind();
+                let tile = context.tiling_axes();
+                let directional = definition == "directional_warp";
+                let size = [context.w, context.h];
+                if !size.into_iter().chain(input(0)?.size()).chain(input(1)?.size()).all(u32::is_power_of_two) {
+                    return None;
+                }
+
+                let scale = if directional {
+                    super::WarpSampling::new(context.w, context.h, context.f("intensity"), context.f("angle"), tile, context.format).step
+                } else {
+                    let size = size.map(|side| side as f32);
+                    super::warp::scale(context, size, input(1)?.size().map(|side| side as f32))
+                };
+
+                warp_addresses_fit(scale, size)
+                    .then_some((Self::Warp { scale, tile, directional, nearest: !directional && context.b("nearest") }, kind))
+            }
+            "dot" | "output" if input(0).is_none() => {
+                let kind = if definition == "dot" { Kind::Gray } else { Kind::Color };
+                Some((Self::Uniform { color: [0.0; 4] }, kind))
+            }
+            "input_grayscale" | "input_color" | "uniform" => {
+                let (kind, color) = match definition {
+                    "input_grayscale" => (Kind::Gray, [context.v4("default")[0]; 4]),
+                    "input_color" => (Kind::Color, context.v4("default")),
+                    _ => super::uniform::resolved_color(context),
+                };
+                color.into_iter().all(f32::is_finite).then_some((Self::Uniform { color }, kind))
+            }
+            "normal" if input(0)?.kind() == Kind::Gray => {
+                let intensity = super::normal::resolved_intensity(context);
+                if !intensity.is_finite() {
+                    return None;
+                }
+
+                Some((
+                    Self::Normal { intensity, directx: !context.b("opengl"), tile: context.tile, height_alpha: context.b("height_alpha") },
+                    Kind::Color,
+                ))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "material_pass.test.rs"]
+mod tests;

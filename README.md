@@ -412,9 +412,10 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   material: packages, graphs, nodes, connections, exposed inputs and typed parameters, with
   cycle-checked editing, output size rules and serde support. It reads no files and evaluates no
   graphs. From MaterialCraft.
-- [`craft-material-nodes`](crates/material-nodes/README.md): the function graphs of a procedural material,
-  compiled and evaluated on the CPU with limits on repeated calls and steps or turned into WGSL, and
-  the image sampling and resizing they use. It has no image or pattern nodes. From MaterialCraft.
+- [`craft-material-nodes`](crates/material-nodes/README.md): the atomic image nodes of a procedural material
+  (blend, blur, levels, warp, distance, text and others) evaluated on the CPU, and its function graphs,
+  compiled and evaluated on the CPU with limits on repeated calls and steps or turned into WGSL. It has
+  no pattern nodes and evaluates one node at a time. From MaterialCraft.
 - [`craft-material-source`](crates/material-source/src/lib.rs): a read-only client for the ambientCG
   catalog of CC0 materials: bounded search, exact-ID lookup, previews and texture archive downloads,
   with each request and redirect limited to the provider's HTTPS endpoints. The HTTPS client is behind

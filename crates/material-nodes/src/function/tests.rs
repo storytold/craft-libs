@@ -2767,6 +2767,35 @@ fn booleans_compare_in_order() {
 }
 
 #[test]
+fn every_pixel_of_a_processor_draws_its_own_random_numbers() {
+    let mut function = FunctionGraph::default();
+    let range = function.add_constant(Value::Float(1.0));
+    function.output = Some(function.add("rand", &[range], None));
+    let definition = crate::find("pixel_processor").unwrap();
+    let parameters = crate::resolve_params(definition, &BTreeMap::from([("function".into(), Value::Function(Box::new(function)))]));
+    let variables = BTreeMap::new();
+    let context = crate::CookContext {
+        input_formats: &[],
+        format: craft_material_document::OutputFormat::F32,
+        w: 8,
+        h: 8,
+        seed: 3,
+        tile: true,
+        inputs: &[],
+        params: &parameters,
+        resource: &|_| None,
+        vars: &variables,
+    };
+
+    let image = (definition.cook)(&context).unwrap().remove(0);
+
+    let first = image.get(0, 0, false)[0];
+    let different = (0..8).flat_map(|y| (0..8).map(move |x| (x, y))).filter(|(x, y)| (image.get(*x, *y, false)[0] - first).abs() > 1e-4).count();
+
+    assert!(different > 56, "{different} of 64 pixels differ from the first");
+}
+
+#[test]
 fn unconnected_ifelse_branches_use_the_value_type_not_the_condition() {
     for (value, zero, type_code) in
         [(Value::Float(8.0), Value::Float(0.0), 256), (Value::Int(8), Value::Int(0), 16), (Value::Float2([8.0; 2]), Value::Float2([0.0; 2]), 512)]

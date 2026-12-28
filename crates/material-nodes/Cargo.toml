@@ -1,6 +1,6 @@
 [package]
 name = "craft-material-nodes"
-description = "Function graphs and texture sampling of procedural materials, evaluated on the CPU or compiled to WGSL"
+description = "Image nodes, function graphs and texture sampling of procedural materials, evaluated on the CPU or compiled to WGSL"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,15 +11,24 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+# Shapes the text node's string with a font of the package, without the system's fonts.
+craft-font-catalog = { path = "../font-catalog", default-features = false }
 craft-material-document = { workspace = true }
 # Emits the WGSL of gray pixel functions.
 craft-material-graph = { workspace = true }
 craft-texture = { workspace = true, features = ["parallel"] }
 # Half-float storage of sampled images (MIT OR Apache-2.0).
 half = "2"
+# Glyph shaping and outlines of the text node (MIT; MIT OR Apache-2.0), at the versions craft-font-catalog uses.
+harfrust = "0.13"
 rayon = { workspace = true }
+read-fonts = { version = "0.43", default-features = false }
+serde = { workspace = true }
 # Grows the stack for nested function calls (MIT OR Apache-2.0).
 stacker = "0.1.25"
+unicode-bidi = "0.3.18"
+# Fills glyph outlines on the CPU (Apache-2.0 OR MIT).
+vello_common = { version = "0.2", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 # Parses and validates the generated WGSL (MIT OR Apache-2.0).

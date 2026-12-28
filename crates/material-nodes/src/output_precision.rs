@@ -44,6 +44,17 @@ pub fn apply(image: Image, format: OutputFormat) -> Image {
     with_pixels(image, integer, |pixel| *pixel = store_normalized(*pixel, fraction, maximum))
 }
 
+/// Store a single border texel at the precision of the image being sampled.
+pub(crate) fn store_pixel(pixel: [f32; 4], format: OutputFormat) -> [f32; 4] {
+    if let Some((fraction, maximum)) = normalized_scale(format) {
+        pixel.map(|v| store_normalized(v, fraction, maximum))
+    } else if format == OutputFormat::F16 {
+        pixel.map(store_half)
+    } else {
+        pixel
+    }
+}
+
 pub(crate) fn integer_sampling(format: OutputFormat) -> bool {
     matches!(format, OutputFormat::Inherit | OutputFormat::U8 | OutputFormat::U16)
 }

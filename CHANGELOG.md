@@ -266,6 +266,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and return `None` for a graph that needs the CPU. The README lists the declarations the caller supplies with the
   shader and the two differences from the CPU: tiny products of `lerp` and `dot`, and comparisons after a division
   by zero. The crate depends on `craft-material-graph`.
+- `catalog` and `find` give the 28 atomic nodes of a material graph, such as blend, blur, levels, transformation, warp,
+  distance and text, and `NodeDefinition::cook` evaluates one on the CPU. `atomic::BlurExecutor` lets an app run the
+  same nodes on a device. Moved from MaterialCraft with their tests. The pattern node `fx_map` is not in the crate.
+  It now depends on `craft-font-catalog` without system fonts, `harfrust`, `read-fonts`, `serde`, `unicode-bidi` and
+  `vello_common`.
 
 ### craft-pathops: filled areas past the edge limit are given up sooner
 

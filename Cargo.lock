@@ -3854,14 +3854,20 @@ dependencies = [
 name = "craft-material-nodes"
 version = "0.1.0"
 dependencies = [
+ "craft-font-catalog",
  "craft-material-document",
  "craft-material-graph",
  "craft-texture",
  "half",
+ "harfrust 0.13.3",
  "naga",
  "pollster 0.4.0",
  "rayon",
+ "read-fonts 0.43.3",
+ "serde",
  "stacker",
+ "unicode-bidi",
+ "vello_common 0.2.0",
  "wgpu",
 ]
 

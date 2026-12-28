@@ -1,0 +1,77 @@
+use super::ChannelRange;
+
+#[derive(Clone)]
+pub struct LevelsCurve {
+    pub(super) ranges: [ChannelRange; 4],
+    pub(super) channels: usize,
+    pub(super) clamp: bool,
+}
+
+impl LevelsCurve {
+    /// Separate the output endpoints from the input table for device evaluation.
+    pub fn split_output(&self) -> Option<(Self, [f32; 4], [f32; 4])> {
+        if !self.clamp {
+            return None;
+        }
+
+        let low = self.ranges.each_ref().map(|channel| channel.out_low);
+        let high = self.ranges.each_ref().map(|channel| channel.out_high);
+        let mut input = self.clone();
+        for channel in &mut input.ranges {
+            channel.out_low = 0.0;
+            channel.out_high = 1.0;
+            channel.out_span = 1.0;
+        }
+        Some((input, low, high))
+    }
+
+    /// Compare the resolved arithmetic, including signed zeros and the table layout.
+    pub fn same_table(&self, other: &Self) -> bool {
+        self.clamp == other.clamp && self.channels == other.channels && (0..self.channels).all(|i| self.ranges[i].bits() == other.ranges[i].bits())
+    }
+
+    pub fn table_bytes(&self) -> u64 {
+        (u64::from(u16::MAX) + 1) * self.channels as u64 * size_of::<f32>() as u64
+    }
+
+    pub fn table(&self) -> Vec<f32> {
+        let value = |level| f32::from(level) / f32::from(u16::MAX);
+        if self.channels == 1 {
+            return (0..=u16::MAX).map(|level| self.ranges[0].map(value(level), self.clamp)).collect();
+        }
+
+        // Linked RGB controls often need only one power evaluation per input code
+        let bits = self.ranges.each_ref().map(ChannelRange::bits);
+        let source = std::array::from_fn::<_, 4, _>(|i| (0..i).find(|&j| bits[i] == bits[j]).unwrap_or(i));
+        let mut table = Vec::with_capacity((usize::from(u16::MAX) + 1) * self.channels);
+        for level in 0..=u16::MAX {
+            let mut row = [0.0; 4];
+            for (i, &channel) in source.iter().enumerate() {
+                row[i] = if channel == i { self.ranges[i].map(value(level), self.clamp) } else { row[channel] };
+            }
+            table.extend_from_slice(&row);
+        }
+        table
+    }
+}
+
+impl ChannelRange {
+    fn bits(&self) -> [u32; 5] {
+        let Self { in_low, scale, gamma, out_low, out_span, .. } = *self;
+        [in_low, scale, gamma, out_low, out_span].map(f32::to_bits)
+    }
+}
+
+#[test]
+fn linked_and_independent_channels_match_each_scalar_curve() {
+    let ranges = [0.2, 0.4, 0.2, 0.7].map(|mid| ChannelRange::new(0.1, mid, 0.9, 0.2, 0.6));
+    let curve = LevelsCurve { ranges, channels: 4, clamp: false };
+    let table = curve.table();
+
+    for (level, row) in table.as_chunks::<4>().0.iter().enumerate() {
+        let value = level as f32 / f32::from(u16::MAX);
+        for (&actual, range) in row.iter().zip(&curve.ranges) {
+            assert_eq!(actual.to_bits(), range.map(value, curve.clamp).to_bits());
+        }
+    }
+}

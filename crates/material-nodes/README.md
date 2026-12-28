@@ -1,7 +1,7 @@
 # craft-material-nodes
 
-Evaluates the function graphs of a `craft-material-document` material on the CPU, and samples and
-resizes the images they read.
+Evaluates the atomic image nodes and the function graphs of a `craft-material-document` material on the
+CPU, and samples and resizes the images they read.
 
 - `function::compile` checks a `FunctionGraph` and turns it into a `Program`. It returns an error for a
   cycle, a missing node, an unknown operation, a call input of the wrong type, or more than 131,072
@@ -21,7 +21,61 @@ resizes the images they read.
   `sample_uniform` reads one filtered value from it. `output_precision::apply` rounds an image to an
   8-bit, 16-bit or half-float format.
 
-This crate has no image nodes or pattern nodes, and it does not run shaders.
+This crate has no pattern nodes: `find("fx_map")` returns `None`. It does not evaluate a whole graph, and it
+does not run shaders.
+
+## Image nodes
+
+- `catalog` lists the 28 nodes with their ports, parameters, ranges and defaults, and `find` returns one by its id:
+  `bitmap`, `blend`, `blur`, `channels_shuffle`, `curve`, `directional_blur`, `directional_warp`, `distance`, `dot`,
+  `emboss`, `gradient_dynamic`, `gradient_map`, `grayscale_conversion`, `hsl`, `input_color`, `input_grayscale`,
+  `input_value`, `levels`, `normal`, `output`, `pixel_processor`, `sharpen`, `svg`, `text`, `transformation`,
+  `uniform`, `value_processor` and `warp`.
+- `resolve_params` fills in the defaults, ignores unknown names and values of another type, and limits each number to
+  the range of its parameter.
+- `NodeDefinition::cook` evaluates a node for one `CookContext`: the output size and format, the seed, the tiling, the
+  input images, the parameters and the variables of the graph. It returns floats. Pass each image to
+  `output_precision::apply` to store it in the output format.
+- `value_processor` and `input_value` give values rather than images, and their `cook` returns an error. Evaluate the
+  function of a value processor with `function::compile`.
+- `CookContext::resource` decodes the bitmaps and SVG files of a package. This crate reads no files.
+- `atomic::text_with_font` draws a `text` node with the bytes of its font. The `cook` of a `text` node knows only the
+  built-in stroke font and returns an error for another font name. Text without a font draws the background.
+
+```rust
+use craft_material_document::{OutputFormat, Value};
+use craft_material_nodes::{CookContext, find, output_precision, resolve_params};
+use craft_texture::Image;
+use std::collections::BTreeMap;
+
+fn main() -> Result<(), String> {
+    let blur = find("blur").ok_or("unknown node")?;
+    let params = resolve_params(blur, &BTreeMap::from([("intensity".to_string(), Value::Float(4.0))]));
+    let inputs = [Some(Image::gray(64, 64, |x, _| if x < 32 { 0.0 } else { 1.0 }))];
+    let context = CookContext {
+        w: 64,
+        h: 64,
+        seed: 0,
+        format: OutputFormat::U16,
+        input_formats: &[OutputFormat::F32],
+        tile: false,
+        inputs: &inputs,
+        params: &params,
+        resource: &|_| None,
+        vars: &BTreeMap::new(),
+    };
+    let image = (blur.cook)(&context)?.remove(0);
+    let stored = output_precision::apply(image, context.format);
+    assert!((0.1..0.9).contains(&stored.get_gray(32, 32, false)));
+    Ok(())
+}
+```
+
+An app that has a device implements `atomic::BlurExecutor` and `atomic::MaterialPlane`. `atomic::MaterialPass::execute`
+turns a node into the passes that the executor runs, and returns `None` for a node, a format or a size that needs the
+CPU. `atomic::MaterialImage` keeps the result on the device until something on the CPU reads it. When an input needs a
+resize and a side is not a power of two, the executor gets a `pattern::GpuRaster` without stamps, and `next_filter_size`
+gives the sizes to resize it through.
 
 ## Shaders
 

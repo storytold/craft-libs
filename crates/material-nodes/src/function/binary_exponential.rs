@@ -75,6 +75,10 @@ pub(super) fn uniform_ln(value: f32) -> f32 {
     -u * (1.0 + u * remainder) + exponent as f32 * std::f32::consts::LN_2
 }
 
+pub(crate) fn signed_pixel_power(value: f32, exponent: f32) -> f32 {
+    exp2(log2(value.abs()) * exponent).copysign(value)
+}
+
 pub(super) fn exp(value: f32, pixel: bool) -> f32 {
     if value.is_nan() {
         return if pixel { 0.0 } else { value };
