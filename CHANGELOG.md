@@ -2871,6 +2871,19 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   and that goes on to the app. `Fired::place` does not tell a hold from a tap: either binding can fire with or
   without a place.
 
+### winit: X11 window levels stay after a window is shown, and the pin's other fixes
+
+- Repinned winit at `b760984a9ed185e0ad3458b5f958f03a05a4cc61`, `craft::egui_fork::WINIT_REV`; egui stays. Apps that
+  patch winit set `rev` to this revision.
+- On X11, a window created hidden, or hidden and shown again, gets its window level when it is shown, so an
+  always-on-top window stays above the ordinary windows (storytold/winit#81).
+- Wayland and X11 gain an API to start a drag out of a window (storytold/winit#78).
+- On Windows, deleting the last character of an input method composition ends the composition (storytold/winit#41).
+- On macOS, Apple Korean key text that was dropped is committed (storytold/winit#87).
+- On macOS, the Space key types the character the keyboard layout gives, such as the zero-width non-joiner of
+  Shift+Space on the Persian layout (storytold/winit#82).
+- The pin also brings fixes for the Clippy lints of Rust 1.101 (storytold/winit#83).
+
 ### craft-suite-account: each service keeps its own account in use
 
 - `Store::shared_for_service`, `Store::sign_in_for_service` and `Store::set_active_for_service` work with the account of
