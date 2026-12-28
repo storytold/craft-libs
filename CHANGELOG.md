@@ -147,6 +147,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The two lists share the panel's width on one line where both have room. In a narrower panel each takes a line of its
   own, as wide as the panel. They were at most as wide as a standard list before, with empty room beside them.
 
+### craft-platform, craft-appkit, craft-cloud-local: a stale press starts no drag, and saved documents stay visible
+
+- On macOS, `SystemDragSource` starts no drag when the button was released while the drag was made ready, also when it
+  is down again by then. `craft_appkit::drag_out` has a new `PrimaryPress` for this and `begin_for_press`, which takes
+  it. `begin` is deprecated.
+- On Linux, when the settings portal connects again and gives a new caret time before the caret switch, an app that
+  becomes active no longer publishes that time with the switch of the earlier connection.
+- `craft-cloud-local`: a save on a network share that marks files hidden when their names start with a dot no longer
+  hides the document.
+
 ### craft-ui-patterns: Save for Web puts its settings below the previews in a small window
 
 - In a narrow window the settings column left the preview panes a strip too small to use, and the panes began below the
