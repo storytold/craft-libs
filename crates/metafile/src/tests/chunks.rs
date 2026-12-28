@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::io::{Cursor, ErrorKind};
 use std::num::NonZeroUsize;
+use std::panic::{catch_unwind, resume_unwind};
 
 use super::model::png;
 use super::{cat, e32, emf, erec, h32};
@@ -113,6 +114,18 @@ fn each_chunk_gets_the_work_and_the_decoded_pixels_of_a_file() {
 #[test]
 fn the_most_chunks_do_not_overflow() {
     assert_eq!(Limits::for_chunks(NonZeroUsize::MAX).parse(&square()).unwrap(), parse(&square()));
+}
+
+#[test]
+fn bytes_past_the_largest_count_stop_the_parse() {
+    let read = || {
+        let mut cv = Canvas::new();
+        let most = usize::MAX - 10;
+        assert!(cv.charge(most));
+        assert!(!cv.charge(20));
+        assert_eq!((cv.used(), cv.full()), (most, true));
+    };
+    Limits::for_chunks(NonZeroUsize::MAX).run(read).unwrap();
 }
 
 #[test]
@@ -251,6 +264,23 @@ fn a_check_may_read_a_metafile_itself() {
     };
     let left = (3, 3 * budget::MAX_WORK - 5, 3 * dib::MAX_DECODE_PIXELS);
     assert_eq!(chunks(3).with_room(|_| parse(&square()).is_ok()).run(read).unwrap(), left);
+}
+
+#[test]
+fn a_panic_in_an_inner_read_leaves_the_outer_file_as_it_was() {
+    let inner = || {
+        assert!(budget::spend(7));
+        assert!(!limits::may_hold(MAX_BYTES + 1));
+        resume_unwind(Box::new("the source panicked"))
+    };
+    let read = || {
+        assert!(budget::spend(5));
+        let caught = catch_unwind(|| chunks(2).with_room(|_| false).run::<()>(inner));
+        assert_eq!(caught.unwrap_err().downcast_ref(), Some(&"the source panicked"));
+        (limits::count(1), limits::refused(), budget::left(), dib::decode_left())
+    };
+    let left = (3, false, 3 * budget::MAX_WORK - 5, 3 * dib::MAX_DECODE_PIXELS);
+    assert_eq!(chunks(3).run(read).unwrap(), left);
 }
 
 #[test]

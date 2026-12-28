@@ -83,15 +83,29 @@ impl Limits {
     }
 
     /// Reads one file with `read` under these limits and fresh budgets. Those of a file being read on
-    /// this thread, whose source or memory check reads this one, are put back afterward.
+    /// this thread, whose source or memory check reads this one, are put back afterward, also when
+    /// `read` panics.
     pub(crate) fn run<T>(self, read: impl FnOnce() -> T) -> io::Result<T> {
-        let (outer, steps, pixels) = (FILE.replace(File::new(self)), budget::left(), dib::decode_left());
+        let _outer = Outer { file: FILE.replace(File::new(self)), steps: budget::left(), pixels: dib::decode_left() };
         budget::start(total(budget::MAX_WORK));
         dib::set_decode_budget(total(dib::MAX_DECODE_PIXELS));
         let out = read();
-        budget::start(steps);
-        dib::set_decode_budget(pixels);
-        if FILE.replace(outer).refused { Err(io::ErrorKind::OutOfMemory.into()) } else { Ok(out) }
+        if refused() { Err(io::ErrorKind::OutOfMemory.into()) } else { Ok(out) }
+    }
+}
+
+/// The state of the file whose source or memory check reads another one, put back on drop.
+struct Outer {
+    file: File,
+    steps: u64,
+    pixels: u64,
+}
+
+impl Drop for Outer {
+    fn drop(&mut self) {
+        FILE.set(self.file);
+        budget::start(self.steps);
+        dib::set_decode_budget(self.pixels);
     }
 }
 
@@ -124,9 +138,11 @@ pub(crate) fn total(limit: u64) -> u64 {
     limit.saturating_mul(FILE.get().limits.chunks.get() as u64)
 }
 
-/// [`total`] for a count.
+/// [`total`] for a count. It stays below `usize::MAX`, so a sum that saturates there is over every
+/// limit, and one within the limit does not overflow. 16 chunks of [`MAX_BYTES`] reach that on a
+/// 32-bit target.
 pub(crate) fn count(limit: usize) -> usize {
-    limit.saturating_mul(FILE.get().limits.chunks.get())
+    limit.saturating_mul(FILE.get().limits.chunks.get()).min(usize::MAX - 1)
 }
 
 /// Whether the caller refused memory for the file being parsed, which then gives no picture.
