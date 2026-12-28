@@ -1,12 +1,17 @@
 name: Nightly full tests
 
 # The tests the Workspace gate shortens, in full, once a day: every hostile-input hammer and sweep
-# with CRAFT_HOSTILE_DIVISOR=1 (every member, no sample), and every proptest at its own case count (no PROPTEST_CASES). The
-# rest of the workspace's tests run with them, on Linux, with the gate's setup.
+# with CRAFT_HOSTILE_DIVISOR=1 (every member, no sample), and every proptest at its own case count (no PROPTEST_CASES), from a
+# seed that is new in each run. The rest of the workspace's tests run with them, on Linux, with the gate's setup.
 on:
   schedule:
     - cron: "37 2 * * *"
   workflow_dispatch:
+    inputs:
+      seed:
+        description: "PROPTEST_RNG_SEED of an earlier run, to repeat its property test cases; empty chooses a new one"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -16,8 +21,38 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Every other workflow gives the property tests one fixed seed. Here each run chooses a new one, so the
+  # tests keep searching, and names it, so that a failure can be repeated.
+  seed:
+    name: Property test seed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      seed: ${{ steps.seed.outputs.seed }}
+    steps:
+      - name: Choose the seed
+        id: seed
+        env:
+          GIVEN: ${{ inputs.seed }}
+        run: |
+          set -euo pipefail
+          seed=${GIVEN:-$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')}
+          if ! [[ "$seed" =~ ^[0-9]{1,19}$ ]]; then
+            echo "::error::seed: expected a whole number of up to 19 digits"
+            exit 1
+          fi
+          echo "seed=$seed" >> "$GITHUB_OUTPUT"
+          {
+            printf 'The property tests of this run start from seed %s.\n\n' "$seed"
+            printf 'Repeat a failed one at commit %s, with its crate and name from the log of the full tests:\n\n' "$GITHUB_SHA"
+            printf '    PROPTEST_RNG_SEED=%s CRAFT_HOSTILE_DIVISOR=1 cargo nextest run -p <crate> --all-features <test>\n\n' "$seed"
+            printf 'Repeat the whole run:\n\n'
+            printf '    gh workflow run nightly.yml --ref %s -f seed=%s\n' "$GITHUB_REF_NAME" "$seed"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
   full:
     name: Full tests
+    needs: seed
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
       os: '["ubuntu-latest"]'
@@ -26,12 +61,20 @@ jobs:
       packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       linux-env: WGPU_BACKEND=vulkan
+      # A stalled git download of the setup is dropped and tried again (scripts/test-git-downloads.py).
       env: |
+        GIT_HTTP_LOW_SPEED_LIMIT=1000
+        GIT_HTTP_LOW_SPEED_TIME=30
         CRAFT_PRINT_REQUIRE_QUEUE=0
         CRAFT_HOSTILE_DIVISOR=1
+        PROPTEST_RNG_SEED=${{ needs.seed.outputs.seed }}
       setup-command: bash scripts/ci-test-inputs.sh
-      cache-paths: .test-inputs/photocraft/corpus
+      cache-paths: |
+        .test-inputs/photocraft/corpus
+        .test-inputs/pdf-test-fonts
       cache-key: photocraft-corpus
-      cache-key-files: scripts/ci-test-inputs.sh
+      cache-key-files: |
+        scripts/ci-test-inputs.sh
+        crates/pdf/tests/fonts.json
       # The gate's build (the same targets and profile overrides), with every test at its full count.
       command: bash scripts/ci-workspace-tests.sh full
