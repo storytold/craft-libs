@@ -62,6 +62,9 @@
 //! test, which can listen on it, stop and listen again without another test or program getting the
 //! number in between.
 //!
+//! On targets other than `wasm32`, `waiting::fill_waiting_places` fills the places a local server has
+//! for connections that have not signed in and checks that a client with the token is served.
+//!
 //! `skip` decides what a test does when something it needs is missing (a program, a corpus,
 //! the craft-fonts faces): it prints one `SKIPPED:` line and returns, or fails the test when the
 //! variable the caller names is `1`. A value other than unset, empty or `1` fails the test as a
@@ -146,6 +149,8 @@ pub mod skip;
 pub mod strategies;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod temp;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod waiting;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use deadline::{DeadlineLimit, Signal, wait_until, with_deadline};
