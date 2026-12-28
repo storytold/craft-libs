@@ -4,6 +4,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ipc, craft-control, craft-automation, craft-http-server, craft-agent, craft-suite-account: private files on macOS
+
+- On macOS, the files that these crates make with mode `0600` and the folders that they make with mode `0700` do not
+  keep the entries that the access control list of the folder above gives new files and folders: instance records,
+  lock files, sockets and cached files, control and server token files, saved conversations and the files of an agent's
+  run, and the account list. When a file or folder without a list can't be made, the call fails.
+- A folder that exists keeps its list. A token file that exists also keeps its list when `server_token` of
+  `craft-automation` or `load_or_create_token` of `craft-http-server` reads it.
+- On macOS and Linux, a new token file of `server_token` and `load_or_create_token` appears at its path once it holds the
+  token. Before, another process that started at the same time could read an empty file and fail. A volume without hard
+  links still shows an empty file at the path just before that.
+- New `craft_atomic::WriteOptions::write_new_no_follow` is `write_new` for a name where a symbolic link counts as an
+  existing file.
+- New `craft_owner_only::remove_access_list_of` on macOS removes the list of an open file or folder.
+- New `craft_testkit::temp::share_new_entries` on macOS gives a test folder entries that new files in it get.
+
 ### craft-atomic, craft-platform, craft-owner-only: private files on macOS, and recovery copies on exFAT and FAT32
 
 - On macOS, a file written with `NewFilePermissions::Private` or `private_replacement` does not keep the entries that

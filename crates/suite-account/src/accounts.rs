@@ -670,15 +670,16 @@ pub(crate) fn write_encoded(path: &Path, json: &[u8]) -> Result<(), Error> {
     let tmp = dir.join(&tmp_name);
     #[cfg(unix)]
     {
-        use std::fs::OpenOptions;
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(|e| Error::Io(format!("couldn't create {} ({e})", tmp.display())))?;
+        // On macOS a folder can give new files an access control list, which counts besides the mode.
+        #[cfg(target_os = "macos")]
+        let created = craft_owner_only::open_new_file_without_list(&tmp);
+        #[cfg(not(target_os = "macos"))]
+        let created = {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)
+        };
+        let mut file = created.map_err(|e| Error::Io(format!("couldn't create {} ({e})", tmp.display())))?;
         file.write_all(json).map_err(|e| Error::Io(format!("couldn't write {} ({e})", tmp.display())))?;
         file.sync_all().map_err(|e| Error::Io(format!("couldn't flush {} ({e})", tmp.display())))?;
     }

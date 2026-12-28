@@ -38,7 +38,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{
     create_private_dir_all_where_kept, create_private_dir_where_kept, has_access_list, open_new_file_without_list, remove_access_list,
-    replace_if_listed,
+    remove_access_list_of, replace_if_listed,
 };
 
 /// Why the file whose security descriptor is `sddl` (`O:` owner and `D:` access list, in SDDL or

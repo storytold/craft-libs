@@ -159,6 +159,32 @@ fn given_server_token_never_generates_or_writes() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(unix)]
+#[trial]
+fn a_new_token_file_is_not_made_through_a_broken_link_or_over_another() {
+    let dir = scratch_dir("token-link");
+    let (link, target) = (dir.join("link"), dir.join("target"));
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert!(server_token(None, Some(&link)).is_err());
+    assert!(!target.exists());
+    std::fs::write(&target, "theirs").unwrap();
+    assert_eq!(create_token_file(&target, TOKEN).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "theirs");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(target_os = "macos")]
+#[trial]
+fn a_new_token_file_gets_no_access_control_list() {
+    let dir = scratch_dir("token-list");
+    craft_testkit::temp::share_new_entries(&dir).unwrap();
+    let file = dir.join("token");
+    let created = server_token(None, Some(&file)).unwrap();
+    assert!(!craft_platform::owner_only::has_access_list(&file).unwrap());
+    assert_eq!(server_token(None, Some(&file)).unwrap(), created);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // Tokens are 64 lower-case hex; a file token is trimmed; both supplied is a conflict.
 #[trial]
 fn server_token_sources_and_validation() {

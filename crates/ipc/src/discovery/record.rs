@@ -616,7 +616,8 @@ fn remove_socket_inside(runtime: &Path, candidate: &Path) {
 }
 
 /// Sets the open lock file to mode 0600 and refuses a different result. A lock file with another name (a hard link)
-/// is refused first, so the mode of a file that name leads to stays as it is.
+/// is refused first, so the mode of a file that name leads to stays as it is. On macOS it also removes the access
+/// control list that the file got from its folder.
 #[cfg(unix)]
 fn make_lock_private(lock: &File, path: &Path) -> Result<(), LinkError> {
     use std::os::unix::fs::PermissionsExt;
@@ -626,7 +627,12 @@ fn make_lock_private(lock: &File, path: &Path) -> Result<(), LinkError> {
     }
     lock.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     let got = lock.metadata()?.permissions().mode() & 0o777;
-    if got == 0o600 { Ok(()) } else { Err(refused(format!("mode is {got:o}, want 600"))) }
+    if got != 0o600 {
+        return Err(refused(format!("mode is {got:o}, want 600")));
+    }
+    #[cfg(target_os = "macos")]
+    craft_owner_only::remove_access_list_of(lock)?;
+    Ok(())
 }
 
 /// `.<app>-<pid>.<random>.tmp`, for this user only since it holds the token, then rename onto `<app>-<pid>.json`.
@@ -722,6 +728,44 @@ mod tests {
         assert!(Discovery::scan(&dir).unwrap().is_empty());
         assert!(!Path::new(&sock).exists(), "scan removes the socket once the lock is free");
         drop(listener);
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    /// An earlier version can have left a runtime directory that gives its files a list.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_instance_has_no_access_control_list_on_its_files() {
+        use craft_owner_only::has_access_list;
+        use craft_testkit::temp::share_new_entries;
+        use interprocess::local_socket::prelude::*;
+        use interprocess::local_socket::{GenericFilePath, ListenerOptions};
+
+        let (path, dir) = scratch("acl");
+        {
+            let _no_lock = crate::SPAWN_GUARD.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            share_new_entries(&path).unwrap();
+        }
+        let _no_fork = crate::SPAWN_GUARD.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let new = RuntimeDir::at(&path.join("new")).unwrap();
+        assert!(!has_access_list(new.path()).unwrap());
+
+        let sock = dir.socket_file("filmcraft", 5152);
+        let name = sock.as_path().to_fs_name::<GenericFilePath>().unwrap();
+        let listener = ListenerOptions::new().name(name).reclaim_name(false).create_sync().unwrap();
+        assert!(has_access_list(&sock).unwrap());
+        crate::discovery::enforce_mode(&sock, 0o600).unwrap();
+        let record = InstanceRecord::new("filmcraft", "0.9.1", 5152, dir.unix_endpoint("filmcraft", 5152).unwrap()).unwrap();
+        let held = Discovery::publish(&dir, record).unwrap();
+        for file in [&sock, &dir.lock_file("filmcraft", 5152), &path.join("filmcraft-5152.json")] {
+            assert!(!has_access_list(file).unwrap(), "{}", file.display());
+        }
+
+        // Only a mode for the owner alone removes a list.
+        let shared = path.join("shared");
+        std::fs::write(&shared, b"").unwrap();
+        crate::discovery::enforce_mode(&shared, 0o644).unwrap();
+        assert!(has_access_list(&shared).unwrap());
+        drop((held, listener));
         let _ = std::fs::remove_dir_all(&path);
     }
 

@@ -11,11 +11,7 @@
 //! compared exactly as given ([`token_matches`]). Every comparison runs in constant time. None of this depends on the
 //! transport: the TCP server and a test channel share it.
 
-#[cfg(not(windows))]
-use std::fs::OpenOptions;
 use std::io::BufRead;
-#[cfg(not(windows))]
-use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -395,15 +391,12 @@ fn create_token_file(path: &Path, token: &str) -> std::io::Result<()> {
     }
     #[cfg(not(windows))]
     {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(path).map_err(|e| at(path, e))?;
-        writeln!(file, "{token}").map_err(|e| at(path, e))
+        // The file is at `path` only once it holds the token, so another process that starts at the same time reads the
+        // whole token. On macOS it does not get the access control list that its folder gives new files.
+        craft_atomic::WriteOptions::default()
+            .with_new_file_permissions(craft_atomic::NewFilePermissions::Private)
+            .write_new_no_follow(path, format!("{token}\n").as_bytes())
+            .or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(at(path, e)) })
     }
 }
 
@@ -422,8 +415,8 @@ pub fn given_server_token(supplied: Option<&str>, token_file: Option<&Path>) -> 
 /// owned by the user with an access list of the user and SYSTEM only (`I/O: <path>: control token
 /// file can be reached by others: <why>; restrict it to its owner`), and its trimmed content is
 /// validated. A missing one is created with a generated token (parent directories created,
-/// `create_new`, mode 0600 on Unix, the user and SYSTEM only on Windows, the token and a
-/// newline); losing that create race to another process reads the winner's file instead. On
+/// mode 0600 on Unix and no access control list on macOS, the user and SYSTEM only on Windows, the
+/// token and a newline); losing that create race to another process reads the winner's file instead. On
 /// Windows a create that the system ends with a timeout (a network drive that gave up) fails
 /// (`I/O: <path>: cannot create the control token file for its owner only: <why>`), and a file it
 /// left at the path is not read as a winner's. The file operations have no time limit of their own.

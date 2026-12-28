@@ -476,6 +476,13 @@ impl WriteOptions {
         self.write_new_custom(&RealFs, path, bytes)
     }
 
+    /// [`Self::write_new`] that does not follow a symbolic link at `path`. A link there, also one that leads to no file,
+    /// is an error of kind [`io::ErrorKind::AlreadyExists`] and stays. On a volume without hard links, the name is checked
+    /// right before the rename over the empty file, as [`write_new`] does.
+    pub fn write_new_no_follow(self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        create_at(&RealFs, path, path.to_path_buf(), self.new_file_permissions, |f| write_bytes(f, bytes), None)
+    }
+
     /// [`write_new_with`] with this policy. Callback-selected modes are kept.
     pub fn write_new_with(self, path: &Path, write_fn: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
         self.write_new_with_custom(&RealFs, path, write_fn)
@@ -1901,12 +1908,23 @@ fn create_with_options(
     fill: impl FnOnce(&mut File) -> io::Result<()>,
     check: Option<Check<'_>>,
 ) -> io::Result<()> {
-    let target = resolve_links(path)?;
+    create_at(fs, path, resolve_links(path)?, new_permissions, fill, check)
+}
+
+/// [`create_with_options`] at `target`, the file that `path` leads to. A link at `target` is not followed.
+fn create_at(
+    fs: &dyn AtomicFs,
+    path: &Path,
+    target: PathBuf,
+    new_permissions: NewFilePermissions,
+    fill: impl FnOnce(&mut File) -> io::Result<()>,
+    check: Option<Check<'_>>,
+) -> io::Result<()> {
     let (dir, name) = split(&target, path)?;
     let (dir, target, identity) = checked_target(check, dir, target, path)?;
     let pin = pin_folder(check, &dir)?;
     run_check(check, &dir, &target, identity)?;
-    if target.exists() {
+    if target.exists() || target.is_symlink() {
         return Err(write_error(io::Error::from(io::ErrorKind::AlreadyExists), path, &dir, true));
     }
 

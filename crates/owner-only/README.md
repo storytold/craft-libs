@@ -38,7 +38,7 @@ besides the mode bits. These functions are for macOS:
 | `create_private_dir_where_kept`, `create_private_dir_all_where_kept` | A folder with mode `0700` and no list, or a folder and its missing parents |
 | `open_new_file_without_list` | An empty file with mode `0600` and no list, open for writing |
 | `replace_if_listed` | Replaces a new, empty file that got a list with one that has none |
-| `remove_access_list` | Removes the whole list of a file or folder |
+| `remove_access_list`, `remove_access_list_of` | Removes the whole list of a file or folder, by its path or while it is open |
 | `has_access_list` | Whether a file or folder has entries |
 
 exFAT and FAT32 keep no lists, and these functions succeed there. `remove_access_list` does not change the mode bits,

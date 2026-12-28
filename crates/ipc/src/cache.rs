@@ -59,10 +59,11 @@ fn base_and_rest(env: &BTreeMap<String, String>) -> Result<(PathBuf, Vec<String>
     Err(refused(Path::new(""), "no cache directory: set CRAFT_LINK_CACHE_DIR, XDG_CACHE_HOME or HOME (a shared temp directory is not used)"))
 }
 
-/// Create `path` and missing parents for this user only (`0700` on Unix). An existing directory is
-/// left as it is: it is the user's own `~/.cache` or the parent of the override.
+/// Create `path` and missing parents for this user only (`0700` on Unix, and without an access
+/// control list on macOS). An existing directory is left as it is: it is the user's own `~/.cache` or
+/// the parent of the override.
 fn create_base(path: &Path) -> Result<(), LinkError> {
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(true);
@@ -74,7 +75,7 @@ fn create_base(path: &Path) -> Result<(), LinkError> {
         }
         builder.create(path)?;
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let missing: Vec<&Path> = path.ancestors().take_while(|dir| !dir.is_dir()).collect();
         for dir in missing.into_iter().rev() {
@@ -88,8 +89,8 @@ fn create_base(path: &Path) -> Result<(), LinkError> {
     Ok(())
 }
 
-/// Write `bytes` to `<dir>/<name>` with mode `0600`, on Windows with an access list of the user and
-/// SYSTEM only, whatever `dir` gives others. The file is made under a new temp name (which does not
+/// Write `bytes` to `<dir>/<name>` with mode `0600`, on macOS also without an access control list and
+/// on Windows with an access list of the user and SYSTEM only, whatever `dir` gives others. The file is made under a new temp name (which does not
 /// follow a symlink or reuse a file) and renamed into place, so a reader never sees half a file and
 /// a planted symlink at `name` is replaced, not followed.
 pub fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), LinkError> {
@@ -266,6 +267,27 @@ mod tests {
         assert_eq!(cache_dir_with(&env(&[("XDG_CACHE_HOME", &xdg)]), "prepared").unwrap(), dir);
         std::fs::remove_dir_all(&home).unwrap();
         std::fs::remove_dir_all(&xdg).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_new_cache_and_its_files_get_no_access_control_list() {
+        use craft_owner_only::has_access_list;
+        let home = scratch("acl");
+        std::fs::create_dir_all(&home).unwrap();
+        {
+            let _no_lock = crate::SPAWN_GUARD.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            craft_testkit::temp::share_new_entries(&home).unwrap();
+        }
+        let dir = cache_dir_with(&env(&[("HOME", &home)]), "prepared").unwrap();
+        for part in [".cache", ".cache/artcraft", ".cache/artcraft/link", ".cache/artcraft/link/prepared"] {
+            assert!(!has_access_list(&home.join(part)).unwrap(), "{part}");
+        }
+        write_private(&home, "a.bin", b"cached").unwrap();
+        assert!(!has_access_list(&home.join("a.bin")).unwrap());
+        assert_eq!(read_private(&home, "a.bin").unwrap_or_default(), b"cached");
+        assert!(dir.is_dir() && has_access_list(&home).unwrap());
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

@@ -2118,6 +2118,7 @@ dependencies = [
  "craft-control-protocol",
  "craft-jsonrpc",
  "craft-mcp",
+ "craft-owner-only",
  "craft-platform",
  "craft-testkit",
  "craft-theme",
@@ -2306,6 +2307,7 @@ name = "craft-automation"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "craft-atomic",
  "craft-behavior",
  "craft-control",
  "craft-control-protocol",
@@ -2527,6 +2529,7 @@ dependencies = [
  "craft-atomic",
  "craft-control-protocol",
  "craft-flags",
+ "craft-owner-only",
  "craft-platform",
  "craft-testkit",
  "dirs",
@@ -3491,7 +3494,10 @@ dependencies = [
 name = "craft-http-server"
 version = "0.1.0"
 dependencies = [
+ "craft-atomic",
+ "craft-owner-only",
  "craft-platform",
+ "craft-testkit",
  "getrandom 0.4.3",
  "httparse",
  "subtle",
@@ -3654,6 +3660,7 @@ version = "0.1.0"
 dependencies = [
  "craft-atomic",
  "craft-control-protocol",
+ "craft-owner-only",
  "craft-platform",
  "craft-testkit",
  "getrandom 0.2.17",
@@ -5074,7 +5081,9 @@ name = "craft-suite-account"
 version = "0.1.0"
 dependencies = [
  "craft-atomic",
+ "craft-owner-only",
  "craft-platform",
+ "craft-testkit",
  "dirs",
  "getrandom 0.4.3",
  "keyring",

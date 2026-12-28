@@ -67,6 +67,8 @@ impl RuntimeDir {
 /// Set `path` to `mode` (for example `0o600`) and refuse a different result.
 /// Unix socket mode cannot be set through `ListenerOptions::set_mode` (it is
 /// `pub(crate)` in interprocess 2.4.4). Call this after the socket file exists.
+/// On macOS a mode for the owner alone also removes the access control list that `path` got from
+/// its folder.
 #[cfg(unix)]
 pub fn enforce_mode(path: &Path, mode: u32) -> Result<(), LinkError> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -74,6 +76,10 @@ pub fn enforce_mode(path: &Path, mode: u32) -> Result<(), LinkError> {
     let got = std::fs::symlink_metadata(path)?.mode() & 0o777;
     if got != mode {
         return Err(LinkError::Refused { path: path.display().to_string(), reason: format!("mode is {got:o}, want {mode:o}") });
+    }
+    #[cfg(target_os = "macos")]
+    if mode & 0o077 == 0 {
+        craft_owner_only::remove_access_list(path)?;
     }
     Ok(())
 }
@@ -202,10 +208,15 @@ pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), LinkError> {
     Ok(())
 }
 
-/// Create the directory `path`, which must not exist, for this user only: mode `0700` on Unix, an
-/// access list of the user and SYSTEM only on Windows, which the files created in it inherit.
+/// Create the directory `path`, which must not exist, for this user only: mode `0700` on Unix and
+/// no access control list on macOS, an access list of the user and SYSTEM only on Windows, which the
+/// files created in it inherit.
 pub(crate) fn create_dir(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    {
+        craft_owner_only::create_private_dir_where_kept(path)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::os::unix::fs::DirBuilderExt;
         std::fs::DirBuilder::new().mode(0o700).create(path)
@@ -222,10 +233,14 @@ pub(crate) fn create_dir(path: &Path) -> std::io::Result<()> {
 }
 
 /// Create the file `path`, which must not exist, for this user only, whatever its directory gives
-/// others, and open it for writing: mode `0600` on Unix, an access list of the user and SYSTEM only
-/// on Windows. A symlink at `path` is not followed.
+/// others, and open it for writing: mode `0600` on Unix and no access control list on macOS, an
+/// access list of the user and SYSTEM only on Windows. A symlink at `path` is not followed.
 pub(crate) fn create_file(path: &Path) -> std::io::Result<std::fs::File> {
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    {
+        craft_owner_only::open_new_file_without_list(path)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::os::unix::fs::OpenOptionsExt;
         std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)

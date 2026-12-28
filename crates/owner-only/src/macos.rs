@@ -37,6 +37,12 @@ pub fn remove_access_list(path: &Path) -> io::Result<()> {
     remove_from(path, &meta)
 }
 
+/// [`remove_access_list`] for the open file or folder `file`, wherever it was moved to. The list is changed by the name
+/// that `file` has at the time of the call. The call fails when another file has that name before or after the change.
+pub fn remove_access_list_of(file: &File) -> io::Result<()> {
+    remove_from(&path_of(file)?, &file.metadata()?)
+}
+
 /// The path that the open file or folder `file` has now.
 fn path_of(file: &File) -> io::Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_vec(rustix::fs::getpath(file)?.into_bytes())))
@@ -259,6 +265,18 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), b"work");
         std::fs::write(folder.join("new"), b"").unwrap();
         assert!(!shared(&folder.join("new")));
+    }
+
+    #[test]
+    fn an_open_file_loses_its_list_and_another_one_with_its_name_does_not() {
+        let root = shared_folder("access-list-open");
+        let (name, moved) = (root.path().join("name"), root.path().join("moved"));
+        let file = File::create(&name).unwrap();
+        std::fs::rename(&name, &moved).unwrap();
+        std::fs::write(&name, b"theirs").unwrap();
+        assert!(shared(&moved));
+        remove_access_list_of(&file).unwrap();
+        assert!(!shared(&moved) && shared(&name));
     }
 
     #[test]

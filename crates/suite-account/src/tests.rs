@@ -502,6 +502,21 @@ fn write_leaves_a_previously_good_file_untouched_when_the_new_one_is_too_large()
     assert_eq!(accounts::read(&path).unwrap(), good, "the earlier, readable file must still be exactly what was there before");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn the_list_gets_no_access_control_list_from_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    craft_testkit::temp::share_new_entries(dir.path()).unwrap();
+    let path = dir.path().join(paths::FILE);
+    let list = accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at("a", 0)], ..Default::default() };
+    // As an earlier version left it.
+    std::fs::write(&path, b"{}").unwrap();
+    assert!(craft_owner_only::has_access_list(&path).unwrap());
+    accounts::write(&path, &list).unwrap();
+    assert!(!craft_owner_only::has_access_list(&path).unwrap());
+    assert_eq!(accounts::read(&path).unwrap(), list);
+}
+
 /// A portable install or `ARTCRAFT_SUITE_DIR` can put the list in a folder that lets every local
 /// user read the files created in it, as a new folder at a drive root does. The list written there
 /// has an access list of its user and SYSTEM only.

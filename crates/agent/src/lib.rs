@@ -212,8 +212,8 @@ pub fn clip(text: &str, max: usize) -> String {
 }
 
 /// Create `path`, which must not exist yet, holding `bytes` and readable only by the person: mode
-/// `0600` on Unix, and on Windows an access list of the person and SYSTEM only from the moment the
-/// file exists. An existing `path` is an error of kind [`std::io::ErrorKind::AlreadyExists`] and is
+/// `0600` on Unix and no access control list on macOS, and on Windows an access list of the person
+/// and SYSTEM only from the moment the file exists. An existing `path` is an error of kind [`std::io::ErrorKind::AlreadyExists`] and is
 /// left as it is; a file that was created but could not be written is removed again.
 pub(crate) fn create_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(windows)]
@@ -224,14 +224,19 @@ pub(crate) fn create_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(not(windows))]
     {
         use std::io::Write as _;
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            opts.mode(0o600);
-        }
-        let mut file = opts.open(path)?;
+        #[cfg(target_os = "macos")]
+        let mut file = craft_owner_only::open_new_file_without_list(path)?;
+        #[cfg(not(target_os = "macos"))]
+        let mut file = {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                opts.mode(0o600);
+            }
+            opts.open(path)?
+        };
         let written = file.write_all(bytes).and_then(|()| file.flush());
         drop(file);
         if written.is_err() {
@@ -248,8 +253,8 @@ pub(crate) fn private_error(e: &std::io::Error) -> String {
 }
 
 /// Write `bytes` to `path` through a temporary file beside it, readable only by the person (mode
-/// `0600` on Unix; on Windows an access list of the person and SYSTEM only, which replaces the one
-/// an earlier file at `path` had). It fails on a Windows volume that keeps no access lists.
+/// `0600` on Unix, without an access control list on macOS; on Windows an access list of the person
+/// and SYSTEM only, which replaces the one an earlier file at `path` had). It fails on a Windows volume that keeps no access lists.
 /// The temporary file is always a new one: a file someone else left at that name is never written.
 pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -548,10 +553,13 @@ mod tests {
     }
 
     /// Make the folder `dir`, where a new file or folder made without care can be read by others: on
-    /// Windows by the Users group, on Unix by the usual file mode.
+    /// Windows by the Users group, on Unix by the usual file mode, and on macOS also by an entry of the
+    /// folder's access control list.
     #[cfg(any(unix, windows))]
     pub(crate) fn shared_folder(dir: &Path) {
         std::fs::create_dir_all(dir).expect("dir");
+        #[cfg(target_os = "macos")]
+        craft_testkit::temp::share_new_entries(dir).expect("chmod");
         #[cfg(windows)]
         {
             let done = std::process::Command::new("icacls").arg(dir).args(["/grant", "*S-1-5-32-545:(OI)(CI)R"]).output().expect("icacls");
@@ -568,6 +576,8 @@ mod tests {
             let mode = std::fs::metadata(path).expect("metadata").permissions().mode();
             assert_eq!(mode & 0o077, 0, "{}: {mode:o}", path.display());
         }
+        #[cfg(target_os = "macos")]
+        assert!(!craft_owner_only::has_access_list(path).expect("access control list"), "{}", path.display());
         #[cfg(windows)]
         {
             use craft_platform::owner_only;

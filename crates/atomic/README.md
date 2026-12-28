@@ -149,6 +149,8 @@ fn save_private_data() -> std::io::Result<()> {
 `WriteOptions` and `NewFilePermissions` are non-exhaustive: start with `default()` and select
 the policy with the builder, so future options do not break callers. Downstream matches on the
 enum must include a fallback arm. Byte and streaming methods support both policies.
+`write_new_no_follow` is `write_new` for a name where a symbolic link counts as an existing file:
+it fails with `AlreadyExists` and creates nothing, also when the link leads to no file.
 `craft-settings` explicitly chooses `Private` for its config and backup writes.
 
 Normal stages can be readable (or writable) by others allowed by the directory, umask and ACL

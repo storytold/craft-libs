@@ -2717,6 +2717,26 @@ fn a_new_file_without_hard_links_is_never_partly_written_and_replaces_nothing() 
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_new_file_is_not_made_through_a_link_that_is_not_followed() {
+    use std::os::unix::fs::symlink;
+    let d = TempDir::new("new_no_follow");
+    let (link, missing, new) = (d.0.join("link"), d.0.join("missing"), d.0.join("new"));
+    let private = WriteOptions::default().with_new_file_permissions(NewFilePermissions::Private);
+    symlink(&missing, &link).unwrap();
+    assert_eq!(private.write_new_no_follow(&link, b"new").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    std::fs::remove_file(&link).unwrap();
+    // The link appears after the first look at the name.
+    let late = |f: &mut File| symlink(&missing, &link).and_then(|()| f.write_all(b"new"));
+    let e = create_at(&RealFs, &link, link.clone(), NewFilePermissions::Private, late, None).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
+    assert!(link.is_symlink() && !missing.exists());
+    private.write_new_no_follow(&new, b"new").unwrap();
+    assert_eq!(std::fs::read(&new).unwrap(), b"new");
+    assert_no_temp(&d.0);
+}
+
 /// A volume that never renames over a file reports the empty file as existing: the content is copied into it.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]

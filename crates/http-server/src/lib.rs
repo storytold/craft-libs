@@ -365,31 +365,29 @@ fn load_existing_token(path: &Path) -> Result<Zeroizing<String>, TokenError> {
     validate_token_text(&text)
 }
 
-#[cfg(unix)]
-fn create_private_token(path: &Path, generated: &str) -> io::Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
-    if let Err(error) = file.write_all(generated.as_bytes()).and_then(|()| file.write_all(b"\n")) {
-        drop(file);
-        let _ = fs::remove_file(path);
-        return Err(error);
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
+/// Create the token file `path`, which must not exist yet. On Unix it is at `path` only once it holds
+/// the token, so another process that starts at the same time reads the whole token.
+#[cfg(any(unix, windows))]
 fn create_private_token(path: &Path, generated: &str) -> io::Result<()> {
     let mut payload = Zeroizing::new(String::with_capacity(generated.len() + 1));
     payload.push_str(generated);
     payload.push('\n');
-    craft_platform::owner_only::create_private_file_for_current_user(path, payload.as_bytes())
+    #[cfg(windows)]
+    {
+        craft_platform::owner_only::create_private_file_for_current_user(path, payload.as_bytes())
+    }
+    #[cfg(unix)]
+    {
+        craft_atomic::WriteOptions::default()
+            .with_new_file_permissions(craft_atomic::NewFilePermissions::Private)
+            .write_new_no_follow(path, payload.as_bytes())
+            .or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })
+    }
 }
 
-/// Create a private (`0600` on Unix, owner-only ACL on Windows) token file with 32 random
-/// hex-encoded bytes, or load and validate an existing private token file containing 32 to 512
-/// printable ASCII characters.
+/// Create a private (`0600` on Unix, without an inherited access control list on macOS, owner-only
+/// ACL on Windows) token file with 32 random hex-encoded bytes, or load and validate an existing
+/// private token file containing 32 to 512 printable ASCII characters.
 pub fn load_or_create_token(path: &Path) -> Result<Zeroizing<String>, TokenError> {
     #[cfg(not(any(unix, windows)))]
     {
@@ -578,5 +576,32 @@ mod tests {
         let padded = format!("{}{}trailing", "a".repeat(32), " ".repeat(992));
         write_private(&huge_path, padded.as_bytes());
         assert!(matches!(load_or_create_token(&huge_path), Err(TokenError::InvalidFormat)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_token_file_is_private_and_not_made_through_a_broken_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (path, link, target) = (dir.path().join("token"), dir.path().join("link"), dir.path().join("target"));
+        load_or_create_token(&path).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        // As when another process created it first.
+        assert_eq!(create_private_token(&path, "other").unwrap_err().kind(), ErrorKind::AlreadyExists);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(load_or_create_token(&link).is_err());
+        assert!(!target.exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2, "no temporary file is left");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_new_token_file_gets_no_access_control_list() {
+        let dir = tempfile::tempdir().unwrap();
+        craft_testkit::temp::share_new_entries(dir.path()).unwrap();
+        let path = dir.path().join("token");
+        let created = load_or_create_token(&path).unwrap();
+        assert!(!craft_owner_only::has_access_list(&path).unwrap());
+        assert_eq!(*load_or_create_token(&path).unwrap(), *created);
     }
 }

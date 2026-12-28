@@ -375,6 +375,8 @@ let dir = craft_testkit::TempDir::new("export")?;
 std::fs::write(dir.file("out.png")?, &png)?;
 ```
 
+On macOS, `temp::share_new_entries(dir)` gives a folder an access control list entry that every file and folder made in it from then on also gets, and that lets every account read them. Make a private file in such a folder to test that it does not keep the entry.
+
 ## log
 
 The `log` feature adds `craft_testkit::log` and the `log` dependency. The module is built on every target except `wasm32`.

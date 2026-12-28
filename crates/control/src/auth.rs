@@ -322,7 +322,7 @@ pub use craft_control_protocol::tokens_match;
 /// by the user. `replace` means `create` replaces the existing file once the new file is ready.
 fn write_token_file_with(path: &Path, token: &str, replace: bool, create: impl FnOnce(&Path, &[u8]) -> Result<()>) -> Result<()> {
     let dir = path.parent().ok_or_else(|| Error::new(ErrorKind::InvalidInput, "no folder"))?;
-    std::fs::create_dir_all(dir)?;
+    create_token_dir(dir)?;
     if !replace {
         let _ = std::fs::remove_file(path);
     }
@@ -336,6 +336,23 @@ fn write_token_file_with(path: &Path, token: &str, replace: bool, create: impl F
     let line = process_start(pid).map_or_else(|| format!("{pid}\n"), |start| format!("{pid} {start}\n"));
     let _ = std::fs::write(pid_path(path), line);
     Ok(())
+}
+
+/// Create the token file's folder `dir`, and the folders above it, where they don't exist yet. On
+/// macOS a new `dir` does not get the access control list that the folder above gives new folders.
+fn create_token_dir(dir: &Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    if !dir.is_dir() {
+        if let Some(above) = dir.parent() {
+            std::fs::create_dir_all(above)?;
+        }
+        return match craft_owner_only::create_private_dir_where_kept(dir) {
+            // Another launch was faster.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
+            made => made,
+        };
+    }
+    std::fs::create_dir_all(dir)
 }
 
 /// Remove a token file this launch wrote, and its process file, while it still holds `token`.
@@ -362,20 +379,26 @@ fn held_by_another(path: &Path, token: &str) -> bool {
     read_token(path).is_some_and(|held| !tokens_match(&held, token.trim()))
 }
 
-/// Create `path`, which must not exist yet, holding `contents`: mode `0600` on Unix. On Windows a
-/// file created this way has its folder's access list, so only tests use it there; the token file
-/// is made by `create_for_user`.
+/// Create `path`, which must not exist yet, holding `contents`: mode `0600` on Unix, and on macOS
+/// without the access control list that its folder gives new files. On Windows a file created this
+/// way has its folder's access list, so only tests use it there; the token file is made by
+/// `create_for_user`.
 #[cfg(any(not(windows), test))]
 fn create_new_file(path: &Path, contents: &[u8]) -> Result<()> {
     use std::io::Write as _;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut f = opts.open(path)?;
+    #[cfg(target_os = "macos")]
+    let mut f = craft_owner_only::open_new_file_without_list(path)?;
+    #[cfg(not(target_os = "macos"))]
+    let mut f = {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        opts.open(path)?
+    };
     f.write_all(contents)?;
     f.sync_all()
 }
@@ -837,6 +860,25 @@ mod tests {
             let reused = ClientToken { token: "t".into(), file: source(Some((std::process::id(), reused))), app: TEST };
             assert!(reused.explain_error("unauthorized").contains("stale token file"));
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_token_file_and_its_new_folder_get_no_access_control_list() {
+        use craft_owner_only::has_access_list;
+        let root = craft_testkit::temp::TempDir::new("control-token-list").unwrap();
+        craft_testkit::temp::share_new_entries(root.path()).unwrap();
+        let (new, existing) = (root.path().join("app/control"), root.path().join("existing"));
+        std::fs::create_dir(&existing).unwrap();
+        for dir in [&new, &existing] {
+            let path = dir.join("7878.token");
+            TEST.write_token_file(&path, "0123456789abcdef0123456789abcdef").unwrap();
+            assert!(!has_access_list(&path).unwrap(), "{}", path.display());
+            assert_eq!(read_token(&path).as_deref(), Some("0123456789abcdef0123456789abcdef"));
+        }
+        assert!(!has_access_list(&new).unwrap());
+        // Only the folder for the tokens is private.
+        assert!(has_access_list(&root.path().join("app")).unwrap() && has_access_list(&existing).unwrap());
     }
 
     /// The token file is the user's alone, and a client reads it back.
