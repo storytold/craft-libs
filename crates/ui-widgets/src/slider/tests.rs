@@ -399,7 +399,7 @@ fn a_saved_field_drag_is_invalidated_when_the_range_changes() {
     }
     range = 0.0..=120.0;
     let (_, commits, committed) = frame(vec![pointer(pos2(p.x + 20.0, p.y), false)], range.clone());
-    assert!(committed <= 120.0 && committed >= 0.0, "the model never receives an out-of-range drag: {committed}");
+    assert!((0.0..=120.0).contains(&committed), "the model never receives an out-of-range drag: {committed}");
     assert!(commits <= 1, "the invalidated drag commits at most once");
 }
 
