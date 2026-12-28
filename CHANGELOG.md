@@ -18,6 +18,63 @@ All crates share the workspace version. See [the versioning policy](docs/version
   outline of the target's mark while the primary payload is a `P`, so the source can paint its own. `drag::mark`, hit
   testing, accessibility and the drop are unchanged.
 
+### craft-control: an app started by its CLI gets the environment variables the app names
+
+- New `agents::launcher_with_env` is `agents::launcher` with a list of variable names. The started app gets the CLI's
+  value of each one that is set. An app whose settings folder can be moved by a variable passes that variable's name.
+  When the CLI runs with such a variable, it must pass the value to an app started through the host of a Flatpak or by
+  Explorer. If the CLI does not pass the value, the app uses the settings folder it would use without the variable
+  (the default or a portable folder). The CLI waits for a connection file in the folder the variable names until it
+  times out.
+- The value of a folder variable has to be an absolute path, and in a Flatpak a folder that the sandboxes of the CLI and
+  the app both see there.
+- In a Flatpak the values are command-line arguments, which other programs of the user can read, so do not name a
+  variable that holds a secret.
+- On Windows the CLI starts the app directly when a named variable is set, because Explorer does not pass it on. A client
+  that ends the CLI's process tree then ends the app too. Under a Microsoft Store client the app runs in the client's
+  container, where Windows keeps new files under `%APPDATA%` in the client's package.
+- `agents::launcher` itself is unchanged.
+
+### craft-aaf: an OMF file's reference lists are each read once
+
+- `omf::bento::Container::open` reads the reference list of every object, and `resolve` looks keys up in it. `resolve`
+  used to copy the object's whole list for every key, so the time to import an object grew with the square of its
+  references.
+- `Container::open` and `omf::read` refuse a file whose reference lists add up to more than the length of the file plus
+  16 MiB. A list outside the file is skipped and does not count. Only lists that repeat file bytes, within one list or
+  across lists, can exceed that limit.
+- A single reference list of more than 16 MiB is read when it fits that limit. Its keys used to be taken as object ids.
+
+### craft-draw: the stroke editor's dash and gap fields have tooltips
+
+- Each dash and gap field of `StrokeEditor` has a tooltip that says which dash or gap of the pattern it sets. While the
+  pattern has an odd number of lengths, a second line says how it repeats and which gap is blank. The tooltip is also the
+  field's accessible description. Four new `StrokeWords` hold the English text.
+- A pattern of 9, 15, 21 or 27 lengths shows the blank gap after its last dash in a further row.
+
+### craft-plugin-ui: the panels of plug-ins, and the question before one is installed
+
+- New crate. `PanelState` takes the list of items a plug-in answers with as JSON, checks its sliders and keeps the values
+  of its fields. With the `ui` feature, `PluginPanel` draws the items with the framework's components and reports clicks,
+  changes and the file item that was clicked.
+- `InstallPrompt` (`ui` feature) asks before a plug-in is installed. Its OK waits half a second, and an automation client
+  cannot press it. The texts of the plug-in's manifest show their hidden characters.
+- The `craft` facade has it as `craft::plugin_ui` with the feature `plugin-ui`.
+
+### craft-ui: a `Select` can say what its pick is for
+
+- `Select::edit_target` takes a key for the object the pick is for, as `ComboBox::edit_target` does. When the key
+  changes, the open list closes and the entry the keys or the wheel previewed is not committed to the new object. The
+  field keeps its focus. Without a key nothing changes.
+- `Cx::drop_edit` does this for a component of an app's own: it cancels the running edit, blocks the rest of the wheel
+  gesture and reads the binding again.
+
+### craft-cutout: transparent pixels, and the traced shapes at another size
+
+- `trace_covered` extends shapes into transparent pixels, which count for no shape's color, area, or shared borders.
+- `Traced::scaled` gives the shapes traced on a small copy of a picture at the full picture's size, with sharp edges. An
+  app that traces at a fixed resolution draws the same shapes at every resolution.
+
 ### craft-image-codecs: listing a TIFF with many directories takes memory in proportion to the file
 
 - `tiff_info` copies at most as many ExtraSamples values as the file has bytes, plus 4,194,304. A page whose values do
