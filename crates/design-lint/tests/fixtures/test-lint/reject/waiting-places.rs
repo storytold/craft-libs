@@ -176,7 +176,21 @@ pub fn places_lost_in_a_branch(listener: &TcpListener, connections: &Connections
     for stream in listener.incoming().flatten() {
         match connections.admit_tcp(&stream).ok() {
             None => continue,
-            Some(_) => serve(stream),
+            Some(_) => report_admitted(),
+        }
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            report_admitted();
+        }
+        serve(stream);
+    }
+    // The thread can outlast the arm, and the place with it.
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Ok(_) => spawn(move || serve(stream)),
+            Err(_) => refuse(stream),
         }
     }
 }

@@ -161,8 +161,9 @@ impl Scan {
 
     fn found(&mut self, what: &str, span: Span) {
         let message = format!(
-            "`{what}` runs a command as root, and a download can change after its checksum was checked; build the command with \
-             `root_step::with_checked_copies` when it takes a file, and say in a marker why the command is safe"
+            "`{what}` runs a command as root, and a download can change after its checksum was checked; when the command takes a \
+             file, build it with `root_step::with_checked_copies` in `craft-update`, or let it copy the file as root and check \
+             the copy in another crate, and say in a marker why the command is safe"
         );
         self.findings.push(finding(ROOT_UNCHECKED, span, message));
     }

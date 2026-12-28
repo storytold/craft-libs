@@ -136,7 +136,7 @@
 //! - `server/waiting-places`: in files whose source contains `Listener` (such as `TcpListener` or `UnixListener`), checks
 //!   `for` loops over `listener.incoming()` outside test code for a place from `admit` or `admit_tcp`, the methods of
 //!   `craft_control_protocol::connections::Connections`. A call in a closure in the loop body counts. Immediately
-//!   discarding the place does not count. A server that counts the connections that have not signed in together with
+//!   discarding the place does not count; a `match` or an `if let` keeps it until its own code ends. A server that counts the connections that have not signed in together with
 //!   its clients lets them keep a client with the token out.
 //!   In those files, a loop over another type's `incoming()` is also reported and takes a
 //!   `// server/waiting-places: allow(<reason>)` marker.

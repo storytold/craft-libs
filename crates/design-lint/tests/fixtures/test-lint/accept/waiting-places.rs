@@ -56,6 +56,27 @@ pub fn admits_in_a_branch(listener: &TcpListener, connections: &Connections, cou
     }
 }
 
+// The value that a `match` or an `if let` takes apart lives until the arm ends, with or without a name.
+pub fn admits_until_the_arm_ends(listener: &TcpListener, connections: &Connections, ready: bool) {
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream).ok() {
+            None => continue,
+            Some(_) => serve(stream),
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        match Connections::admit_tcp(connections, &stream) {
+            Err(why) => refuse(stream, why),
+            _ => serve(stream),
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        if ready && let Ok(_) = connections.admit_tcp(&stream) {
+            serve(stream);
+        }
+    }
+}
+
 pub fn admits_by_path(listener: &TcpListener, connections: &Connections) {
     for stream in listener.incoming().flatten() {
         let Ok(seat) = Connections::admit_tcp(connections, &stream) else { continue };
