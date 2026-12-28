@@ -368,6 +368,8 @@ fn field(
 
     let mut committed = None;
     let sizing = ui.is_sizing_pass();
+    let escape = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+    let lost_id = id.with("lost");
     if edit.changed() {
         if edit.has_focus() {
             open = true;
@@ -390,7 +392,7 @@ fn field(
     let (pointer_event, at) = ui.input(|i| (i.pointer.any_pressed() || i.pointer.any_released(), i.pointer.interact_pos()));
     let press_in_popup = pointer_event && at.zip(popup_rect).is_some_and(|(p, r)| r.contains(p));
     if edit.lost_focus() && !press_in_popup && !sizing {
-        if ui.input(|i| i.key_pressed(Key::Escape)) {
+        if escape {
             open = false;
             // egui clears keyboard focus on Escape; the chevron that opened the list takes it back.
             ui.memory_mut(|m| m.request_focus(chev.id));
@@ -401,6 +403,11 @@ fn field(
             open = false;
         }
         clear_pending(ui, buf_id, edited_id);
+        ui.data_mut(|d| d.remove::<bool>(lost_id));
+    } else if edit.lost_focus() && press_in_popup && !sizing && (edited || edit.changed()) && buf != shown {
+        // A press inside the list may take focus from the field without choosing a row. Keep the
+        // pending text so a later outside click can commit it instead of losing the edit.
+        ui.data_mut(|d| d.insert_temp(lost_id, true));
     }
     if chev.clicked() {
         open = !open;
@@ -414,7 +421,9 @@ fn field(
         let area = egui::Area::new(popup_id).order(egui::Order::Foreground).fixed_pos(rect.left_bottom() + vec2(0.0, 2.0)).show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_min_width(rect.width().max(120.0));
-                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                let frame_margin = egui::Frame::popup(ui.style()).total_margin().sum().y;
+                let max_height = (ui.ctx().content_rect().height() - frame_margin - 8.0).clamp(0.0, 320.0);
+                egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
                     for (index, value) in list.iter().enumerate().filter(|(_, t)| filter.is_empty() || t.to_lowercase().contains(&filter)) {
                         let font = preview.and_then(|p| p(value)).unwrap_or(FontId::proportional(style.font));
                         let rt = egui::RichText::new(value).font(font);
@@ -427,15 +436,19 @@ fn field(
         });
         let clicked_outside = ui.input(|i| i.pointer.any_pressed())
             && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !area.response.rect.contains(p) && !rect.contains(p));
-        let escape = ui.input(|i| i.key_pressed(Key::Escape));
+        let deferred = ui.data(|d| d.get_temp::<bool>(lost_id)).unwrap_or(false);
         if committed.is_some() || clicked_outside || escape {
             open = false;
             // A pick replaces the text and Escape cancels it, so neither leaves anything to commit.
-            // A click elsewhere only closes the list: the field loses focus on the release, and the
-            // pending text is committed then — clearing it here would discard the edit.
+            // A click elsewhere closes the list; a pending edit whose focus was taken inside the
+            // list is committed now, while a fresh focus-loss commit happens on the release.
             if committed.is_some() || escape {
                 clear_pending(ui, buf_id, edited_id);
+            } else if deferred && edited && buf != shown {
+                committed = Some((buf.clone(), None));
+                clear_pending(ui, buf_id, edited_id);
             }
+            ui.data_mut(|d| d.remove::<bool>(lost_id));
             if committed.is_some() {
                 ui.memory_mut(|m| m.surrender_focus(id.with("edit")));
             } else if escape {

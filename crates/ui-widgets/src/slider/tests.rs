@@ -143,6 +143,39 @@ fn home_and_end_reach_off_grid_ends() {
     assert_eq!(v, 1.0, "arrows still snap to the step");
 }
 
+/// Focusing and leaving an untouched field keeps the model value even when it is off the step
+/// grid; only an actual edit snaps on commit.
+#[test]
+fn leaving_an_untouched_field_keeps_its_value() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut value = 103.0;
+    let mut frame = |events: Vec<Event>| {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            Slider::new(&mut value, 0.0..=400.0, "Zoom", &style).width(200.0).step(10.0).editable(0, "").show(ui);
+        });
+        out.textures_delta.clear();
+        out
+    };
+    let full = frame(vec![]);
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let b = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == egui::accesskit::Role::SpinButton)
+        .and_then(|(_, n)| n.bounds())
+        .expect("the editable field bounds");
+    let p = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    frame(vec![Event::PointerMoved(p), pointer(p, true)]);
+    frame(vec![pointer(p, false)]);
+    let tab = Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    frame(vec![tab]);
+    frame(vec![]);
+    assert_eq!(value, 103.0, "an untouched off-step value is not snapped by focus leaving");
+}
+
 /// The field is measured with DragValue's own text style, not Body, so a larger drag-value font
 /// still fits its widest value.
 #[test]
@@ -493,6 +526,45 @@ fn an_accessible_field_increment_updates_the_value_in_that_frame() {
     let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
     let slider = update.nodes.iter().map(|(_, n)| n).find(|n| n.role() == egui::accesskit::Role::Slider).expect("a slider node");
     assert_eq!(slider.value(), Some("101"), "the node reports the accepted value in the same frame");
+}
+
+/// The `+` button updates the slider thumb and accessibility value in the same frame.
+#[test]
+fn the_plus_button_updates_the_slider_node_in_the_same_frame() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let mut p = 100.0;
+    let style = ZoomBarStyle {
+        slider: SliderStyle::from_visuals(&egui::Visuals::light()),
+        icon: Color32::GRAY,
+        hover: Color32::LIGHT_GRAY,
+        text: Color32::GRAY,
+        font: 12.0,
+    };
+    let labels = ZoomBarLabels { zoom: "Zoom", zoom_in: "Zoom In", zoom_out: "Zoom Out" };
+    let mut frame = |events: Vec<Event>| {
+        let mut out =
+            ctx.run_ui(RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 100.0))), events, ..Default::default() }, |ui| {
+                ZoomBar::new(&mut p, 10.0..=500.0, labels, &style).stops(&[10.0, 25.0, 50.0, 75.0, 100.0, 150.0, 200.0, 500.0]).show(ui);
+            });
+        out.textures_delta.clear();
+        out
+    };
+    let full = frame(vec![]);
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let b = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == egui::accesskit::Role::Button && n.label() == Some("Zoom In"))
+        .and_then(|(_, n)| n.bounds())
+        .expect("the plus button");
+    let at = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    frame(vec![Event::PointerMoved(at), pointer(at, true)]);
+    let full = frame(vec![pointer(at, false)]);
+    assert_eq!(p, 150.0, "the plus button moved the percentage");
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let slider = update.nodes.iter().map(|(_, n)| n).find(|n| n.role() == egui::accesskit::Role::Slider).expect("a slider node");
+    assert_eq!(slider.value(), Some("150%"), "the slider node shows the same-frame value");
 }
 
 #[test]

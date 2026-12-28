@@ -150,21 +150,10 @@ impl<'a> ZoomBar<'a> {
                 *percent = down_to;
                 changed = true;
             }
-            let r = if usable {
-                Slider::new(percent, range, labels.zoom, &style.slider)
-                    .width(slider_width)
-                    .scale(Scale::Logarithmic)
-                    .step(1.0)
-                    .mark(100.0)
-                    .value_text(0, "%")
-                    .show(ui)
-            } else {
-                // No slider for a range it cannot move in: `Slider::show_row` normalises a
-                // non-finite percentage to the range's start even while disabled, which would
-                // rewrite the caller's value. Keep the slider's room so the block keeps its size.
-                ui.allocate_exact_size(vec2(slider_width.max(2.0 * THUMB_RADIUS + 4.0), HEIGHT), Sense::hover()).1
-            };
-            changed |= r.changed();
+            let track_width = slider_width.max(2.0 * THUMB_RADIUS + 4.0);
+            let (slider_id, slider_rect) = ui.allocate_space(vec2(track_width, HEIGHT));
+            // Handle `+` before drawing the slider so a click updates the thumb and its
+            // accessibility value in the same frame, while keeping the visual order − track + %.
             if glyph_button(ui, true, labels.zoom_in, style)
                 && let Some(up_to) = up_to
                 && up_to != *percent
@@ -172,6 +161,22 @@ impl<'a> ZoomBar<'a> {
                 *percent = up_to;
                 changed = true;
             }
+            let r = if usable {
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(slider_rect).layout(Layout::left_to_right(egui::Align::Center)));
+                Slider::new(percent, range, labels.zoom, &style.slider)
+                    .width(slider_width)
+                    .scale(Scale::Logarithmic)
+                    .step(1.0)
+                    .mark(100.0)
+                    .value_text(0, "%")
+                    .show(&mut child)
+            } else {
+                // No slider for a range it cannot move in: `Slider::show_row` normalises a
+                // non-finite percentage to the range's start even while disabled, which would
+                // rewrite the caller's value. Keep the slider's room so the block keeps its size.
+                ui.interact(slider_rect, slider_id, Sense::hover())
+            };
+            changed |= r.changed();
             ui.add_space(2.0 * GAP);
             let (rect, resp, visible) = control(ui, vec2(label_w, size.y));
             // Hovered or focused by the keyboard, the percentage button fills like the glyph buttons.

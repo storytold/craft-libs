@@ -374,6 +374,7 @@ impl<'a> Slider<'a> {
             }
         }
 
+        let draft_id = response.id.with("field-draft");
         let mut field_response = None;
         let mut field_applied = false;
         if let Some((decimals, suffix)) = self.field {
@@ -382,7 +383,8 @@ impl<'a> Slider<'a> {
             let suffix_owned = suffix.to_string();
             let typed_suffix = suffix.trim().to_string();
             let range = self.range.clone();
-            let mut v = *self.value;
+            let draft = ui.data(|d| d.get_temp::<f64>(draft_id));
+            let mut v = draft.unwrap_or(*self.value);
             let drag_speed = self.step.unwrap_or(1.0).abs().max(f64::EPSILON);
             let field_rect = Rect::from_min_size(ui.cursor().min, vec2(field_width, HEIGHT));
             let field_visible = ui.clip_rect().intersect(field_rect).is_positive();
@@ -414,14 +416,46 @@ impl<'a> Slider<'a> {
             // increments are already on the step grid, so applying them immediately still works.
             let editing = field.has_focus() && !field.lost_focus();
             let mut applied = false;
-            if field_enabled && (field.changed() || field.lost_focus()) {
-                let v = if editing { v } else { self.snap(v) };
-                if v != *self.value {
-                    *self.value = v;
-                    response.mark_changed();
-                    applied = true;
-                    field_applied = true;
+            if field_enabled {
+                if editing && field.changed() {
+                    // Keep an off-grid typed draft out of the caller's model so pending text
+                    // survives across frames; a keyboard or accessibility increment already on
+                    // the step grid can be published immediately.
+                    let snapped = self.snap(v);
+                    if snapped == v {
+                        ui.data_mut(|d| d.remove::<f64>(draft_id));
+                        if v != *self.value {
+                            *self.value = v;
+                            response.mark_changed();
+                            applied = true;
+                            field_applied = true;
+                        }
+                    } else {
+                        ui.data_mut(|d| d.insert_temp(draft_id, v));
+                    }
+                } else if field.lost_focus() && draft.is_some() {
+                    ui.data_mut(|d| d.remove::<f64>(draft_id));
+                    let v = self.snap(v);
+                    if v != *self.value {
+                        *self.value = v;
+                        response.mark_changed();
+                        applied = true;
+                        field_applied = true;
+                    }
+                } else if field.changed() {
+                    let v = self.snap(v);
+                    if v != *self.value {
+                        *self.value = v;
+                        response.mark_changed();
+                        applied = true;
+                        field_applied = true;
+                    }
                 }
+            } else {
+                ui.data_mut(|d| d.remove::<f64>(draft_id));
+            }
+            if field.lost_focus() {
+                ui.data_mut(|d| d.remove::<f64>(draft_id));
             }
             if field.changed() && !applied {
                 field.flags.remove(egui::response::Flags::CHANGED);
