@@ -403,7 +403,14 @@ fn marker_counts(n: XNode) -> (u64, u64) {
             (1, segments.saturating_sub(2) as u64)
         }
         "path" => {
-            let mut segments = svgtypes::SimplifyingPathParser::from(n.attribute("d").unwrap_or_default()).map_while(Result::ok);
+            // tiny-skia replaces a preceding move instead of adding another vertex.
+            let mut was_move = false;
+            let mut segments = svgtypes::SimplifyingPathParser::from(n.attribute("d").unwrap_or_default()).map_while(Result::ok).filter(|segment| {
+                let is_move = matches!(segment, svgtypes::SimplePathSegment::MoveTo { .. });
+                let keep = !is_move || !was_move;
+                was_move = is_move;
+                keep
+            });
             let Some(mut previous) = segments.nth(1) else { return (0, 0) };
             let mut interior = 0;
             for segment in segments {
@@ -483,10 +490,17 @@ fn expanded_work(xml: &roxmltree::Document<'_>, references: &HashMap<Id, Referen
                         );
                     }
                     let [fill, stroke, start, mid, end] = paints;
-                    for target in [fill, stroke].into_iter().flatten() {
-                        stack.push(Visit::Enter(target, 1, original(target)));
+                    // Containers pass paint to their descendants but consume none of it.
+                    if matches!(
+                        n.tag_name().name(),
+                        "path" | "line" | "rect" | "circle" | "ellipse" | "polygon" | "polyline" | "text" | "tspan" | "textPath"
+                    ) {
+                        for target in [fill, stroke].into_iter().flatten() {
+                            stack.push(Visit::Enter(target, 1, original(target)));
+                        }
                     }
-                    if start.is_some() || mid.is_some() || end.is_some() {
+                    if (start.is_some() || mid.is_some() || end.is_some()) && !n.ancestors().any(|ancestor| ancestor.tag_name().name() == "clipPath")
+                    {
                         let (ends, mids) = *geometry.entry(id).or_insert_with(|| marker_counts(n));
                         for (target, count) in [(start, ends), (mid, mids), (end, ends)] {
                             if let Some(target) = target

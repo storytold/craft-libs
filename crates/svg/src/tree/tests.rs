@@ -747,7 +747,28 @@ fn markers_follow_use_inheritance_and_flat_path_vertices() {
     assert!(check(&format!("<defs><g id='g'>{line}</g></defs><use href='#g' marker-end='url(#m)'/>")).is_err());
     let moves = "M0 0L1 1".repeat(1_000);
     assert!(check(&format!("<path d='{moves}' marker-mid='url(#m)'/>")).is_err());
+    let consecutive = "M0 0".repeat(1_000);
+    assert!(check(&format!("<path d='{consecutive}L1 1' marker-mid='url(#m)'/>")).is_ok());
+    let clip = format!("<clipPath id='clip'><path d='{moves}' marker-mid='url(#m)'/></clipPath>");
+    assert!(check(&format!("<defs>{clip}</defs><rect width='1' height='1' clip-path='url(#clip)'/>")).is_ok());
+    let cascade = "marker-end:none;marker:url(#m);marker-start:none;marker-mid:none";
+    assert!(check(&format!("<g style='{cascade}'>{line}</g>")).is_err());
+    assert!(check(&format!("<style>g {{{cascade}}}</style><g>{line}</g>")).is_err());
     let segments = "L1 1".repeat(100_001);
     assert!(check(&format!("<path d='M0 0{segments}' marker-end='url(#m)'/>")).is_ok());
     assert!(check(&format!("<g style='marker:url(#m);marker-start:none;marker-end:none'>{line}</g>")).is_ok());
+}
+
+#[test]
+fn a_group_pattern_is_spent_only_at_shapes_using_it() {
+    let path = "L1 1".repeat(25_000);
+    let copies = "<use href='#g'/>".repeat(2_700);
+    let check = |fill: &str| {
+        let body = format!(
+            "<defs><pattern id='p'><path d='M0 0{path}'/></pattern><g id='g' fill='url(#p)'><rect width='1' height='1' {fill}/></g></defs>{copies}"
+        );
+        height(&roxmltree::Document::parse(&svg(&body)).unwrap(), DEPTH)
+    };
+    assert!(check("fill='red'").is_ok());
+    assert!(check("").is_err());
 }

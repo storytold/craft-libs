@@ -1745,6 +1745,14 @@ fn parse_attribute_selector(content: &str) -> Option<AttributeSelector> {
     Some((name.to_string(), Some((op, value.to_string()))))
 }
 
+/// Expand CSS shorthand before collecting winners. A later declaration can
+/// override a single marker or all three in the same declaration block.
+fn longhands<'a>(property: &'a str, extra: &[&str]) -> impl Iterator<Item = &'a str> {
+    let shorthand = property == "marker" && extra.contains(&"marker-start");
+    let markers = ["marker-start", "marker-mid", "marker-end"];
+    markers.into_iter().filter(move |_| shorthand).chain((!shorthand).then_some(property))
+}
+
 fn parse_declarations(raw: &str, extra: &[&str], path_name: &str) -> Result<(StyleMap, std::collections::HashSet<String>), Error> {
     let mut declarations = StyleMap::new();
     let mut important = std::collections::HashSet::new();
@@ -1763,10 +1771,15 @@ fn parse_declarations(raw: &str, extra: &[&str], path_name: &str) -> Result<(Sty
             return Err(svg_error(path_name, "CSS rule has too many declarations"));
         }
         let (value, is_important) = strip_important(value.trim());
-        if is_important {
-            important.insert(property.clone());
+        for key in longhands(&property, extra) {
+            if important.contains(key) {
+                continue;
+            }
+            if is_important {
+                important.insert(key.to_owned());
+            }
+            declarations.insert(key.to_owned(), value.trim().to_string());
         }
-        declarations.insert(property, value.trim().to_string());
     }
     Ok((declarations, important))
 }
@@ -1810,8 +1823,10 @@ pub(crate) fn computed_style(node: roxmltree::Node<'_, '_>, inherited: &StyleMap
                 continue;
             }
             let (value, important) = strip_important(value.trim());
-            if inline_winners.get(&property).is_none_or(|(old_important, _)| important || !old_important) {
-                inline_winners.insert(property, (important, value.to_string()));
+            for key in longhands(&property, extra) {
+                if inline_winners.get(key).is_none_or(|(old_important, _)| !old_important) {
+                    inline_winners.insert(key.to_owned(), (important, value.to_string()));
+                }
             }
         }
     }
@@ -1836,17 +1851,7 @@ fn style_properties(node: roxmltree::Node<'_, '_>, extra: &[&str]) -> StyleMap {
             properties.insert((*key).to_string(), value.trim().to_string());
         }
     }
-    if let Some(inline) = node.attribute("style") {
-        for declaration in inline.split(';') {
-            if let Some((property, value)) = declaration.split_once(':') {
-                let property = property.trim().to_ascii_lowercase();
-                if supported(extra, property.as_str()) {
-                    let (value, _) = strip_important(value.trim());
-                    properties.insert(property, value.trim().to_string());
-                }
-            }
-        }
-    }
+    // Inline declarations enter the cascade once, after the stylesheet rules.
     properties
 }
 
