@@ -104,6 +104,13 @@ const HIDDEN_FOCUS_WAIT: f64 = 1.0;
 /// focus, or a lifted window's focus that waits for the app to be active ([`follow_activity`]).
 const ACTIVE_POLL_SECONDS: f64 = 2.0;
 
+/// A preferred window refused by the host. Its dialog may close before the fallback layer can draw.
+struct FailedWindow {
+    id: Id,
+    owner: Option<(ViewportId, Id)>,
+    shown: u64,
+}
+
 /// Install-time inputs and the cross-window records of one context.
 #[derive(Default)]
 pub(crate) struct Shared {
@@ -147,6 +154,8 @@ pub(crate) struct Shared {
     source_pointer: Option<host::DesktopPoint>,
     /// Containers whose viewport the OS asked to close in this root frame.
     close_requests: Vec<Id>,
+    /// Preferred windows that failed to open, with the root frame their fallback was last shown in.
+    failed_windows: Vec<FailedWindow>,
     /// Where a root close that found a text field in focus stands.
     close_commit: CloseCommit,
     /// When the placement store was last written ([`flush_store`]).
@@ -234,8 +243,8 @@ pub(crate) struct Shared {
     /// The windows sent behind the others at their level ([`note_sunk`]), the last one at the end, each with when that was.
     /// The focus alone does not bring one to the front; the user does, and so does a raise. `stacking` holds none of them.
     sunk: Vec<(ViewportId, SentAt)>,
-    /// The windows that had the focus in the last root pass, each with the count of its moves and its returns of the focus
-    /// that are taken into account ([`Record::user_moves`]).
+    /// The windows that had the focus in the last root pass or took it outside the root's passes since, each with the count
+    /// of its moves and its returns of the focus that are taken into account ([`Record::user_moves`]).
     had_focus: Vec<(ViewportId, u64)>,
     /// The windows that receive a press, with its button, root frame and root pass, in this root frame and the last.
     presses: Vec<(ViewportId, egui::PointerButton, (u64, u64))>,
@@ -336,6 +345,20 @@ impl FocusedAt {
         let inner = facts.inner?;
         let zoom = facts.zoom.unwrap_or_else(|| ctx.zoom_factor());
         Some(Self { inner, corner: facts.outer.map(|outer| outer.min), scale: host::desktop_scale_of(ctx, &facts) * zoom, zoom })
+    }
+
+    /// The same place in the window's points at the interface zoom `zoom`.
+    fn at_zoom(self, zoom: f32) -> Self {
+        if (self.zoom - zoom).abs() <= f32::EPSILON {
+            return self;
+        }
+        let by = self.zoom / zoom;
+        Self {
+            inner: Rect::from_min_size(self.inner.min * by, self.inner.size() * by),
+            corner: self.corner.map(|corner| corner * by),
+            scale: self.scale / by,
+            zoom,
+        }
     }
 
     /// Whether the window was moved or resized since `before`. A change of its scale alone changes its rects in points
@@ -697,7 +720,7 @@ pub(crate) struct Record {
     sent_passthrough: Option<bool>,
     /// Where the app sent the window ([`Record::note_sent_places`]).
     sent_places: SentPlaces,
-    /// The limits of the window's inner size, as its builder and the commands last set them.
+    /// The limits of the window's inner size, as its builder and the commands last set them, each at the scale it was sent at.
     size_limits: viewports::SizeLimits,
     /// Where the window's own pass last found it.
     own_place: Option<FocusedAt>,
@@ -726,8 +749,12 @@ pub(crate) struct Record {
     /// or opened with the focus. One frame later where the focus put the window in front of another one that came forward
     /// in the same frame (`viewport::raise_covered_popups`).
     pressed_in: Option<u64>,
-    /// Whether the window reported the focus in its last pass.
+    /// Whether the window reported the focus in its last pass, and the root's listing of it told no loss since
+    /// ([`Record::follow_listing`]).
     focus_in_pass: Option<bool>,
+    /// Whether the root's listing of the window has shown the focus that `focus_in_pass` holds. Until then a listing
+    /// without the focus can be older than the pass that reported it.
+    focus_listed: bool,
     /// Whether the window had the focus as its last pass began ([`WindowHost::focused`]). `facts` can also hold the
     /// root's older listing of the window.
     focused_as_pass_began: bool,
@@ -905,14 +932,15 @@ impl Record {
 
     /// Takes over what `builder` says of a window no mount opened. What a command gave the window before holds until its
     /// builder changes that value or the backend replaces the window. On Windows it also replaces one whose owner's window
-    /// it replaced: `owner_recreations` counts those of the window's owner. Returns whether the window was replaced.
-    fn follow_builder(&mut self, builder: &egui::ViewportBuilder, os: Os, owner_recreations: Option<u64>, now: f64) -> bool {
+    /// it replaced: `owner_recreations` counts those of the window's owner. `sent_at` gives the interface zoom and the time in
+    /// seconds. Returns whether the window was replaced.
+    fn follow_builder(&mut self, builder: &egui::ViewportBuilder, os: Os, owner_recreations: Option<u64>, sent_at: (f32, f64)) -> bool {
         let before = self.built;
         let built = before.unwrap_or_default().patched(viewports::Built::of(builder));
         let owner_before = std::mem::replace(&mut self.owner_recreations, owner_recreations);
         let owner_recreated = os == Os::Windows && owner_before.zip(owner_recreations).is_some_and(|(before, now)| before != now);
         // A window the backend replaces opens as its builder says, though as visible as the one before it.
-        let recreated = self.patch_builder(builder, os, owner_recreated, now);
+        let recreated = self.patch_builder(builder, os, owner_recreated, sent_at);
         if recreated || before.is_some_and(|before| before.level != built.level) {
             // The builder's level reaches the window before that of a command still on its way.
             (self.level, self.sent_level, self.level_before_set) = (None, None, None);
@@ -929,8 +957,8 @@ impl Record {
 
     /// Patches the kept builder with `builder` and returns whether the backend replaces the window, for it or because it
     /// replaced the window's owner (`owner_recreated`). The backend sends a changed place or size to the window as a command
-    /// ([`Record::note_sent_places`]), at `now` seconds.
-    fn patch_builder(&mut self, builder: &egui::ViewportBuilder, os: Os, owner_recreated: bool, now: f64) -> bool {
+    /// ([`Record::note_sent_places`]), at the interface zoom and the time in seconds that `sent_at` gives.
+    fn patch_builder(&mut self, builder: &egui::ViewportBuilder, os: Os, owner_recreated: bool, sent_at: (f32, f64)) -> bool {
         let placed = |builder: &Option<egui::ViewportBuilder>| {
             let builder = builder.as_ref()?;
             Some((builder.position, [builder.inner_size, builder.min_inner_size, builder.max_inner_size]))
@@ -945,9 +973,30 @@ impl Record {
         if let Some(((corner_before, sizes_before), (corner, sizes))) = placed_before.zip(placed(&self.builder)) {
             let as_sent = [viewports::SentSize::Exact, viewports::SentSize::AtLeast, viewports::SentSize::AtMost];
             let changed = sizes.into_iter().zip(sizes_before).zip(as_sent).filter(|((size, before), _)| size != before);
-            self.note_sent_places(corner.filter(|_| corner != corner_before), changed.filter_map(|((size, _), sent)| size.map(sent)), now);
+            self.note_sent_places(corner.filter(|_| corner != corner_before), changed.filter_map(|((size, _), sent)| size.map(sent)), sent_at);
         }
         recreated
+    }
+
+    /// Takes over whether the root's input lists the window with the focus. A window that runs no pass while it is without
+    /// the focus only shows its loss there: a listing that showed the focus its own pass reported and no longer does tells
+    /// of one. A listing that never showed that focus can be older than the pass.
+    fn follow_listing(&mut self, focused: bool) {
+        if self.focus_in_pass != Some(true) {
+            return;
+        }
+        if !focused && self.focus_listed {
+            self.focus_in_pass = Some(false);
+        }
+        self.focus_listed = focused;
+    }
+
+    /// Records whether the window's own pass reports the focus, and returns whether it had it before. `lost` tells that the
+    /// pass's input has a loss of the focus, after which the window can have taken it again.
+    fn follow_focus(&mut self, focused: bool, lost: bool) -> Option<bool> {
+        let before = self.focus_in_pass.replace(focused).map(|before| before && !lost);
+        self.focus_listed &= focused && before == Some(true);
+        before
     }
 
     /// Records the window's latest place and counts user moves and resizes from the last measured place.
@@ -956,6 +1005,7 @@ impl Record {
         self.sent_places.expire(at);
         let last = std::mem::replace(&mut self.own_place, now);
         if let Some(place) = now {
+            self.size_limits.note_scale(place.scale);
             self.sent_places.wait_after_limit(last, place, at);
         }
         if let Some((before, current)) = self.counted_place.zip(now) {
@@ -978,27 +1028,35 @@ impl Record {
         self.sent_places.settle(now, at)
     }
 
-    /// Keeps where the app sends the window at `now` seconds, in the window's points: a window that comes to lie there was
-    /// not moved by the user.
-    fn note_sent_places(&mut self, corners: impl IntoIterator<Item = Pos2>, sizes: impl IntoIterator<Item = viewports::SentSize>, now: f64) {
+    /// Keeps where the app sends the window at `now` seconds, in the window's points at the interface zoom `zoom`: a window
+    /// that comes to lie there was not moved by the user.
+    fn note_sent_places(
+        &mut self,
+        corners: impl IntoIterator<Item = Pos2>,
+        sizes: impl IntoIterator<Item = viewports::SentSize>,
+        (zoom, now): (f32, f64),
+    ) {
         self.sent_places.expire(now);
         self.sent_places.sendings += 1;
+        // The backend turns the points into pixels at the interface zoom of now, also for a window whose own last pass ran
+        // at another one.
+        let own_place = self.own_place.map(|place| place.at_zoom(zoom));
         // Commands that reach the window together leave it where the last of them puts it.
-        let sizes_before = self.own_place.map(|place| {
+        let sizes_before = own_place.map(|place| {
             let last = self.sent_places.sizes.last();
             last.map_or([place.inner.size(); 2], |sizes| sizes.to.map(|size| size / place.scale))
         });
         // The window system may have refused the sizes on their way: a limit then resizes the window from the size it has.
-        let own_before = self.own_place.map(|place| [place.inner.size(); 2]);
-        let limits = &mut self.size_limits;
+        let own_before = own_place.map(|place| [place.inner.size(); 2]);
+        let (limits, scale) = (&mut self.size_limits, own_place.map(|place| place.scale));
         let mut exact = false;
         let before = (sizes_before.unwrap_or_default(), own_before.unwrap_or_default());
         let (sizes, own_sizes) = sizes.into_iter().fold(before, |(sizes, own_sizes), sent| {
             exact |= matches!(sent, viewports::SentSize::Exact(_));
-            (sent.of(sizes, limits), sent.of(own_sizes, limits))
+            (sent.of(sizes, limits, scale), sent.of(own_sizes, limits, scale))
         });
         // The place of a window that has run no pass is compared with none.
-        let Some(place) = self.own_place else { return };
+        let Some(place) = own_place else { return };
         if own_sizes != sizes && Some(own_sizes) != own_before {
             self.sent_places.add_if_refused(own_sizes.map(|size| size * place.scale));
         }
@@ -1180,7 +1238,10 @@ pub(crate) fn set_input(ctx: &Context) {
         refresh(ctx, viewport, facts);
         // A window whose passes run outside the root's can have run one since the last root pass, in what is already the
         // coming root frame. The facts stored here are older than that pass, and do not count as its own.
-        PerViewport::<Record>::with(ctx, viewport, |record| record.facts_frame = None);
+        PerViewport::<Record>::with(ctx, viewport, |record| {
+            record.facts_frame = None;
+            record.follow_listing(facts.focus_reported);
+        });
         discard |= ime::take_discard(ctx, viewport);
     }
     shared(ctx, |shared| {
@@ -1580,9 +1641,10 @@ pub(crate) fn begin(ctx: &Context) {
     // The focus as the window's own passes report it: the root's listing of it, which also goes into its facts, can be a
     // frame old.
     let focus = facts.focus_reported;
+    let lost_focus = viewports::lost_focus_in_input(ctx);
     let (settles_in, had_focus) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let settles_in = record.follow_place(own_place, now);
-        let before = record.focus_in_pass.replace(focus);
+        let before = record.follow_focus(focus, lost_focus);
         record.user_moves += u64::from(before == Some(false) && focus);
         if before.is_none() && focus {
             record.pressed_in = Some(frame);
@@ -1634,8 +1696,10 @@ pub(crate) fn begin(ctx: &Context) {
         repaint::request_after(ctx, viewport, KEY_POLL_SECONDS);
     }
     let dropped_press = overlay::take_dropped_press(ctx, viewport);
-    // A listing that stays behind the window's own passes would show a new gain in each of them.
-    let gained_focus = facts.focused && had_focus_before == Some(false) && had_focus != Some(true);
+    // A listing that stays behind the window's own passes would show a new gain in each of them. One that is as old as the
+    // window's last pass shows no loss that the window took back since: the events of this pass do.
+    let listed_gain = had_focus_before == Some(false) && had_focus != Some(true);
+    let gained_focus = facts.focused && (listed_gain || (lost_focus && focus && had_focus == Some(false)));
     // A second press can come before the focus that the first one took is seen to go back.
     if dropped_press || (focus && had_focus == Some(false)) {
         note_came_forward(ctx, viewport);
@@ -1732,9 +1796,9 @@ fn follow_builder(ctx: &Context, viewport: ViewportId, builder: &egui::ViewportB
     let (opened, owner) = PerViewport::<Record>::with(ctx, viewport, |record| (record.built.is_some(), record.built.and_then(|built| built.owner)));
     let owner_recreations =
         builder.owner.or(owner).map(|owner| PerViewport::<Record>::with_existing(ctx, owner, |record| record.recreations).unwrap_or(0));
-    let now = pass::now(ctx);
+    let sent_at = (ctx.zoom_factor(), pass::now(ctx));
     let recreated = PerViewport::<Record>::with(ctx, viewport, |record| {
-        let recreated = record.follow_builder(builder, os, owner_recreations, now);
+        let recreated = record.follow_builder(builder, os, owner_recreations, sent_at);
         // The windows this one owns are replaced with it. The root's count stays zero.
         record.recreations += u64::from(recreated && viewport != ViewportId::ROOT);
         recreated
@@ -1764,16 +1828,28 @@ fn stack_in_front(ctx: &Context, fronts: &[ViewportId]) {
 /// behind, when its input presses, moves or resizes it, so its own pass already reads that order; [`follow_activity`]
 /// decides the same for every window at the end of the root pass. A window raised or sent back in this root frame stays
 /// there: its command runs after the input, unless the window's own pass, or its pass nested in a later frame of a
-/// deferred window, reports a move since. A window that just took the focus is left to [`WindowHost::viewports_at`].
+/// deferred window, reports a move since. A window that took the focus outside the root's pass comes in front in the same
+/// way: what its pass sends then comes after the focus. One that took it in the root's pass is left to
+/// [`WindowHost::viewports_at`].
 fn end_raises_under(ctx: &Context, viewport: ViewportId) {
     let (frame, moves) = (pass::root_frame_nr(ctx), user_moves(ctx, viewport));
-    // One move counts once: another window can be raised before the root's next pass.
-    let before = shared(ctx, |shared| {
-        let (_, held) = shared.had_focus.iter_mut().find(|(held, _)| *held == viewport)?;
-        Some(std::mem::replace(held, moves))
+    // A lifted layer's window is none of the app's windows, and its focus goes back to its owner.
+    let own_focus = |record: &mut Record| record.focus_in_pass == Some(true) && !record.lifted;
+    let takes = crate::runtime::frame::runs_outside_root(ctx) && PerViewport::<Record>::with_existing(ctx, viewport, own_focus) == Some(true);
+    // One move or gain of the focus counts once: another window can be raised before the root's next pass.
+    let (took, before) = shared(ctx, |shared| {
+        let held = shared.had_focus.iter_mut().find(|(held, _)| *held == viewport);
+        let before = held.map(|(_, held)| std::mem::replace(held, moves));
+        let took = before.is_none() && takes;
+        if took {
+            shared.had_focus.push((viewport, moves));
+        }
+        (took, before)
     });
-    let Some(before) = before else { return };
-    let moved = moves != before;
+    if before.is_none() && !took {
+        return;
+    }
+    let moved = before != Some(moves);
     // A move that a pass of the window's own reports came after the commands of the passes before it. One that a pass
     // nested in a deferred window's reports came after the commands of the frames before that window's.
     let last = moved && crate::runtime::frame::in_outermost_pass(ctx);
@@ -1782,7 +1858,7 @@ fn end_raises_under(ctx: &Context, viewport: ViewportId) {
     let still_raised = shared(ctx, |shared| {
         let pressed = shared.presses.iter().any(|(window, _, (pressed_in, _))| *window == viewport && *pressed_in == frame);
         let sunk = shared.sunk.iter().find(|(window, _)| *window == viewport).map(|(_, at)| stays(*at));
-        let behind = sunk == Some(false) || shared.raised.iter().any(|raised| !stays(raised.at));
+        let behind = took || sunk == Some(false) || shared.raised.iter().any(|raised| !stays(raised.at));
         if !(pressed || moved) || !behind || sunk == Some(true) {
             return None;
         }
@@ -1814,7 +1890,8 @@ pub(crate) fn note_commands<'a>(ctx: &Context, commanded: impl Iterator<Item = v
         if nothing {
             continue;
         }
-        PerViewport::<Record>::with(ctx, viewport, |record| record.note_sent_places(corners, sizes, now));
+        let sent_at = (ctx.zoom_factor(), now);
+        PerViewport::<Record>::with(ctx, viewport, |record| record.note_sent_places(corners, sizes, sent_at));
         let before_set = PerViewport::<Record>::with(ctx, viewport, |record| record.level_before_set.take_if(|_| !levels.is_empty()));
         let before = before_set.unwrap_or_else(|| viewport::applied_level(ctx, viewport));
         if !mounted {
@@ -1836,6 +1913,40 @@ pub(crate) fn blocking_modal(ctx: &Context) -> Option<ViewportId> {
     overlay::modal_viewport(ctx, pass::current_viewport(ctx))
 }
 
+/// A preferred window could not be attached. Run the next pass on its layer, including measurement.
+/// A windowless root has no visible layer to offer.
+pub(crate) fn fall_back_to_layer(ctx: &Context, id: Id) -> bool {
+    if pass::current_viewport(ctx) == ViewportId::ROOT && windowless_root(ctx) {
+        return false;
+    }
+    let frame = pass::root_frame_nr(ctx);
+    let owner = overlay::running_dialog(ctx).map(|dialog| (pass::current_viewport(ctx), dialog));
+    shared(ctx, |shared| shared.failed_windows.push(FailedWindow { id, owner, shown: frame }));
+    crate::runtime::egui::sizing::request_discard(ctx, crate::runtime::egui::sizing::Rerun::Layout);
+    ctx.request_repaint();
+    true
+}
+
+/// Keep a refused dialog on its layer for this opening only.
+pub(crate) fn keep_fallback(ctx: &Context, id: Id) {
+    let frame = pass::root_frame_nr(ctx);
+    shared(ctx, |shared| {
+        if let Some(window) = shared.failed_windows.iter_mut().find(|window| window.id == id) {
+            window.shown = frame;
+        }
+    });
+}
+
+/// A new dialog may reuse the same id before the next frame can retire the closed one's fallback.
+pub(crate) fn clear_fallback(ctx: &Context, id: Id) {
+    shared(ctx, |shared| shared.failed_windows.retain(|window| window.id != id));
+}
+
+/// A host can cancel a dialog on the last pass of a frame, before any layer has registered its id.
+pub(crate) fn clear_dialog_fallbacks(ctx: &Context, viewport: ViewportId, dialog: Id) {
+    shared(ctx, |shared| shared.failed_windows.retain(|window| window.owner != Some((viewport, dialog))));
+}
+
 /// Whether container `id`'s viewport mount, opening as `spec` says, shows in an OS window of its own this pass: OS
 /// viewports are available, and the window it opens from is neither full screen nor, on Wayland, maximized. A window
 /// opened over such a window covers it; the compositor then sends the covered window no frames, and the immediate
@@ -1846,6 +1957,9 @@ pub(crate) fn blocking_modal(ctx: &Context) -> Option<ViewportId> {
 /// It reads only this pass's facts, so the mount, the body (which runs inside the child's pass) and the window steps
 /// agree within a pass.
 pub(crate) fn mount_window(ctx: &Context, id: Id, spec: Option<&WindowSpec>) -> bool {
+    if spec.is_none() && shared(ctx, |shared| shared.failed_windows.iter().any(|window| window.id == id)) {
+        return false;
+    }
     if spec.is_some_and(|spec| spec.over_full_screen) {
         return WindowHost::of(ctx).viewports_available();
     }
@@ -2238,7 +2352,11 @@ pub(crate) fn end(ctx: &Context) {
         }
         return;
     }
-    shared(ctx, |shared| shared.close_requests.clear());
+    let frame = pass::root_frame_nr(ctx);
+    shared(ctx, |shared| {
+        shared.close_requests.clear();
+        shared.failed_windows.retain(|window| window.shown == frame);
+    });
     lift::drop_closed_owners(ctx);
     keep_left_out(ctx);
     follow_documents(ctx);

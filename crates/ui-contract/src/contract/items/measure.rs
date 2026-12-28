@@ -247,6 +247,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         let columns: Vec<craft_behavior::ColumnKey> = cells.iter().map(|(key, _)| key.clone()).collect();
         let column_count = cells.len();
         let mut icx = ItemCx {
+            static_leaf: None,
             key: &key,
             at: self.source.caller_at(at, Some(&key)),
             rect,

@@ -21,13 +21,35 @@ impl Outlines {
 
     /// The inputs whose outlines pass through `p`, back to front (none when no outline does).
     pub(super) fn sources_at(&self, p: Point) -> Vec<usize> {
-        use kurbo::ParamCurveNearest;
         let tol = self.tol;
-        let mut out: Vec<usize> = self.segs.at(p, tol).filter(|(s, _)| s.nearest(p, 1e-9).distance_sq <= tol * tol).map(|(_, i)| *i).collect();
+        let mut out: Vec<usize> = self.segs.at(p, tol).filter(|(s, _)| nearest_for(s, p, tol).distance_sq <= tol * tol).map(|(_, i)| *i).collect();
         out.sort_unstable();
         out.dedup();
         out
     }
+}
+
+/// The point of `s` nearest `p`, found finely enough to compare its distance with `tol`.
+///
+/// kurbo takes the accuracy of a curve's nearest point in the curve's parameter, so the same accuracy
+/// is a longer way along a longer curve: 1e-9 is up to 5e-5 on a curve 16000 long.
+pub(super) fn nearest_for(s: &PathSeg, p: Point, tol: f64) -> kurbo::Nearest {
+    /// The part of `tol` that the point found can lie from the nearest one.
+    const PART: f64 = 1.0 / 64.0;
+    /// About the least step between two parameters near 1.
+    const FINEST: f64 = 1e-15;
+    /// The accuracy on a short curve, in its parameter.
+    const COARSEST: f64 = 1e-9;
+    let accuracy = match s {
+        PathSeg::Cubic(c) => {
+            // A cubic runs at most three times its longest control leg per unit of its parameter.
+            let speed = 3.0 * (c.p1 - c.p0).hypot().max((c.p2 - c.p1).hypot()).max((c.p3 - c.p2).hypot());
+            (PART * tol / speed).clamp(FINEST, COARSEST)
+        }
+        // kurbo solves for these directly and does not read the accuracy.
+        PathSeg::Line(_) | PathSeg::Quad(_) => COARSEST,
+    };
+    kurbo::ParamCurveNearest::nearest(s, p, accuracy)
 }
 
 /// The area an input's fill covers: its closed subpaths (open ones bound no face).
@@ -92,7 +114,7 @@ fn half_seg_iter(edges: &[Edge], h: usize) -> impl Iterator<Item = Seg> + '_ {
     let forward = h.is_multiple_of(2);
     (0..segs.len()).filter_map(move |k| {
         let s = segs.get(if forward { k } else { segs.len() - 1 - k })?;
-        Some(if forward { *s } else { Seg { c: CubicBez::new(s.c.p3, s.c.p2, s.c.p1, s.c.p0), line: s.line } })
+        Some(if forward { *s } else { s.reversed() })
     })
 }
 
@@ -125,7 +147,7 @@ fn swept_seg_iter(edges: &[Edge], h: usize) -> impl Iterator<Item = Seg> + '_ {
             s.c.p3 -= d3;
             s.c.p2 -= d3;
         }
-        Some(if forward { s } else { Seg { c: CubicBez::new(s.c.p3, s.c.p2, s.c.p1, s.c.p0), line: s.line } })
+        Some(if forward { s } else { s.reversed() })
     })
 }
 
