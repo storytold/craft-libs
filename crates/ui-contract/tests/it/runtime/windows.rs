@@ -8757,9 +8757,29 @@ fn a_dialog_opened_at_interface_zoom_2_is_placed_on_its_owners_monitor() {
     assert!((960.0..1920.0).contains(&corner.x), "the dialog at {corner:?} lies on the second monitor's points 960 to 1920");
 }
 
-/// A dialog saved wholly on a scale-1 monitor reopens centered over its owner on a scale-2 monitor.
+/// A dialog saved wholly on a scale-1 monitor reopens centered over its owner on a scale-2 monitor. Saved at pixel 1500
+/// it ended 120 pixels before the second monitor. Its 300 points take 600 pixels there, and still do not count as an
+/// overlap with it.
 #[trial]
 fn a_saved_dialog_on_a_monitor_with_a_different_scale_reopens_over_its_owner() {
+    for left in [800, 1500] {
+        let (dialog, owner) = saved_dialog_from_a_scale_1_monitor(left, 300.0);
+        assert_eq!(dialog.center(), owner.center(), "saved at pixel {left}");
+    }
+}
+
+/// A dialog saved partly on its owner's monitor moves onto it from its saved place, also when a smaller largest size no
+/// longer reaches that monitor. The 500-pixel dialog saved at pixel 1500 reached 80 pixels into the monitor at 1920,
+/// which begins at point 960 at its scale 2.
+#[trial]
+fn a_dialog_saved_across_two_monitors_moves_onto_its_owners_at_a_smaller_limit() {
+    let (dialog, _) = saved_dialog_from_a_scale_1_monitor(1500, 500.0);
+    assert_eq!((dialog.min, dialog.width()), (Pos2::new(960.0, 50.0), 300.0));
+}
+
+/// Where a dialog at most 300 points wide, saved `left` pixels into a scale-1 monitor at `width` by 200, opens from an
+/// owner on the scale-2 monitor beside it, and the owner's rect, both in points at scale 2.
+fn saved_dialog_from_a_scale_1_monitor(left: i32, width: f32) -> (Rect, Rect) {
     use craft_behavior::{Monitor, MonitorKey};
     use craft_ui::contract::SaveKey;
     use craft_ui::contract::overlay::OverlayFit;
@@ -8768,8 +8788,8 @@ fn a_saved_dialog_on_a_monitor_with_a_different_scale_reopens_over_its_owner() {
     let system = Arc::new(FakeSystem::new());
     let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
     let second = Monitor::new(MonitorKey::new("second", [1920, 1080]), [1920, 0], [1920, 1080], 2.0);
-    let mut saved = Placement::new([300.0, 200.0], 1.0);
-    saved.position_px = Some([800, 100]);
+    let mut saved = Placement::new([width, 200.0], 1.0);
+    saved.position_px = Some([left, 100]);
     saved.monitor = Some(first.key.clone());
     let store = Arc::new(Mutex::new(Store::in_memory()));
     store.lock().unwrap().set(KEY, &saved);
@@ -8784,30 +8804,61 @@ fn a_saved_dialog_on_a_monitor_with_a_different_scale_reopens_over_its_owner() {
     });
     windows.frame(vec![], vec![], |_| {});
     let out = windows.frame(vec![], vec![], |ui| {
-        let mount = Mount::viewport_with(Overlay::floating().fit(OverlayFit::Resizable), WindowSpec::dialog());
+        let limits = craft_ui::contract::overlay::SizeLimits::at_most(Vec2::new(300.0, 1000.0));
+        let mount = Mount::viewport_with(Overlay::floating().fit(OverlayFit::Resizable).size_limits(limits), WindowSpec::dialog());
         let props = ContainerProps::new().mount(mount).save(SaveKey::new(KEY));
         Palette { common: Common::new(), props }.label("dialog").id_salt("dialog").show(ui, |_, _| {});
     });
     let (_, builder) = builder_titled(&out, "dialog");
     let corner = builder.position.expect("the dialog opens at a position");
     let size = builder.inner_size.expect("the dialog opens with a size");
-    assert_eq!(Rect::from_min_size(corner, size).center(), owner.center());
+    (Rect::from_min_size(corner, size), owner)
 }
 
-/// A dialog opened over an owner that reaches the monitor's taskbar is placed within the monitor's work area. The
-/// scale-1 monitor is 1080 pixels tall with an 80-pixel taskbar at its bottom; the 80-point dialog centered on the
-/// owner would end at 1030 points, below the work area's 1000.
+/// A dialog opened over an owner that reaches the monitor's taskbar is placed within the monitor's work area, with its
+/// native frame. The scale-1 monitor is 1080 pixels tall with an 80-pixel taskbar at its bottom; the 80-point dialog
+/// centered on the owner would end at 1030 points, below the work area's 1000. The frame counts as the owner's own: no
+/// frame, then one 30 points tall. A dialog that draws its own frame has none around it.
 #[trial]
 fn a_dialog_opened_over_its_owner_stays_above_the_taskbar() {
+    use WindowChrome::{Integrated, Native};
+    let corner = |title, dialog| dialog_above_the_taskbar((Native, title), dialog, 1.0);
+    assert_eq!(corner(0.0, Native), Pos2::new(910.0, 920.0), "the dialog keeps its middle across");
+    assert_eq!(corner(30.0, Native), Pos2::new(910.0, 890.0), "the owner's title bar counts for the dialog");
+    assert_eq!(corner(30.0, Integrated), Pos2::new(910.0, 920.0), "no title bar counts for a dialog without one");
+}
+
+/// An owner that draws its frame itself has no native one to measure. A dialog with a native frame leaves room for one
+/// all the same, as many pixels at interface zoom 2 as at zoom 1.
+#[trial]
+fn a_native_dialog_of_an_owner_with_its_own_frame_leaves_room_for_a_title_bar() {
+    use WindowChrome::{Integrated, Native};
+    let room = |zoom: f32| {
+        let corner = |dialog| dialog_above_the_taskbar((Integrated, 0.0), dialog, zoom);
+        (corner(Integrated).y - corner(Native).y) * zoom
+    };
+    let title = room(1.0);
+    assert!((20.0..60.0).contains(&title), "the height of a title bar: {title}");
+    assert!((room(2.0) - title).abs() < 0.01, "the zoom does not scale the title bar");
+}
+
+/// The corner a 100 by 80 dialog drawn as `dialog` opens at, at interface zoom `zoom`, on a scale-1 monitor whose work
+/// area ends at pixel 1000. Its owner covers the monitor from pixel 900 down, drawn as `chrome` with a title bar
+/// `title` pixels tall above that.
+fn dialog_above_the_taskbar((chrome, title): (WindowChrome, f32), dialog: WindowChrome, zoom: f32) -> Pos2 {
     use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::runtime::env::{RootEnv, Scale};
     let system = Arc::new(FakeSystem::new());
     let monitor = Monitor::new(MonitorKey::new("only", [1920, 1080]), [0, 0], [1920, 1080], 1.0).with_work_px([0, 0], [1920, 1000]);
     system.set_monitors(vec![monitor]);
-    let windows = Windows::with(InstallSpec::new(linux_on(Backend::X11), system));
-    let owner = Rect::from_min_size(Pos2::new(0.0, 900.0), Vec2::new(1920.0, 180.0));
+    let shell = linux_on(Backend::X11).window(WindowInfo::new(WindowKind::Main).chrome(chrome));
+    let windows = Windows::with(InstallSpec::new(shell, system));
+    windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+    let owner = Rect::from_min_max(Pos2::new(0.0, 900.0), Pos2::new(1920.0, 1080.0));
+    let outer = Rect::from_min_max(Pos2::new(0.0, 900.0 - title), owner.max);
     windows.root_info(ViewportInfo {
-        inner_rect: Some(owner),
-        outer_rect: Some(owner),
+        inner_rect: Some(owner / zoom),
+        outer_rect: Some(outer / zoom),
         native_pixels_per_point: Some(1.0),
         ..ViewportInfo::default()
     });
@@ -8817,7 +8868,7 @@ fn a_dialog_opened_over_its_owner_stays_above_the_taskbar() {
             if show.get() {
                 let mount = Mount::viewport_with(
                     Overlay::floating().fit(craft_ui::contract::overlay::OverlayFit::Resizable).size(Vec2::new(100.0, 80.0)),
-                    WindowSpec::dialog(),
+                    WindowSpec::dialog().chrome(dialog),
                 );
                 Palette { common: Common::new(), props: ContainerProps::new().mount(mount) }.label("dialog").id_salt("dialog").show(ui, |_, _| {});
             }
@@ -8828,8 +8879,7 @@ fn a_dialog_opened_over_its_owner_stays_above_the_taskbar() {
     show.set(true);
     let out = frame();
     let (_, builder) = builder_titled(&out, "dialog");
-    let Some(corner) = builder.position else { panic!("the dialog was placed") };
-    assert_eq!(corner, Pos2::new(910.0, 920.0), "the dialog keeps its middle across and ends at the work area's bottom");
+    builder.position.expect("the dialog was placed")
 }
 
 /// A dialog that first opens in the pass that changes the interface zoom from 1 to 2 is placed on its owner's monitor.
