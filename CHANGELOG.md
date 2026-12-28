@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: opt-in timing for control feedback, and drop marks a drag source paints itself
+
+- `RootEnv::control_motion` takes an optional `ControlMotion`: curves for gaining, losing and expanding a state
+  (`Transition`, a duration and the control points of a cubic Bézier) and a hover and press dwell. With it set and
+  motion at full, a control's hover, press, checked and focus looks, the button faces of a group, popup fades and
+  disclosures follow those curves, and a hover or press shorter than its dwell paints nothing. Hover, press and focus
+  themselves change at once; only what is painted waits. Menu items and list box options stay immediate, and so do
+  list items unless their scope sets `ListItemMotion::Control`. Reduced or no motion skips the curves and the dwell.
+  Without a profile nothing changes.
+- `ControlMotion::feedback` runs a part the app paints itself on the same clock.
+- With `CustomDropMark::for_payload::<P>()` in the env of the scope a drag starts in, the ghost layer leaves out its
+  outline of the target's mark while the primary payload is a `P`, so the source can paint its own. `drag::mark`, hit
+  testing, accessibility and the drop are unchanged.
+
 ### craft-image-codecs: listing a TIFF with many directories takes memory in proportion to the file
 
 - `tiff_info` copies at most as many ExtraSamples values as the file has bytes, plus 4,194,304. A page whose values do
