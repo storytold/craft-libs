@@ -41,6 +41,7 @@ pub mod png_probe;
 pub mod raw_metadata;
 pub mod resolution;
 pub mod resolution_probe;
+pub mod size_limit;
 pub mod source_settings;
 pub mod tiff_probe;
 pub mod web;
