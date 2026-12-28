@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-imaging: Cancel of RAW Develop can ask before it drops changes
+
+- With the new `RawDevelopOpen::ask_before_cancel(true)`, Cancel, Escape and the window's close button ask first when a
+  photo has other settings, stars, labels, marks or another demosaic than it opened with. No returns to the window as it
+  was. Without a change nothing is asked. It is off by default, and the filter never asks.
+- The question has a "Don't show again" box. The app remembers it when the new
+  `RawDevelopEvent::StopAskingBeforeCancel` comes, and passes `false` the next time.
+
 ### craft-automation, craft-control, craft-ipc, craft-agent: a closed connection ends while a child process runs
 
 - On Windows, a child process that an app started while a local connection was open got a copy of its socket and kept
