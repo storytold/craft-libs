@@ -619,7 +619,7 @@ fn mark_rects(tokens: &UiTokens, mark: DropMark, ppp: f32, window: Rect) -> Mark
     };
     let line = |line: Option<[Pos2; 2]>| line.map(|[from, to]| (from, to));
     let washed = |area: Rect, opacity: f32| Some((area, look.color.gamma_multiply(opacity)));
-    let (segments, wash): (Vec<(Pos2, Pos2)>, Option<(Rect, Color32)>) = match mark {
+    let (segments, wash) = match mark {
         DropMark::Line { from, to } => (vec![(from, to)], None),
         DropMark::Into(rect) => (outline(rect).collect(), None),
         DropMark::Region { area, line: at } => (outline(area).chain(line(at)).collect(), washed(area, craft_theme::Opacity::WASH)),
