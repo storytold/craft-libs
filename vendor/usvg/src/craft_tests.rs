@@ -257,3 +257,32 @@ fn a_drawing_may_have_as_many_elements_as_its_options_say() {
     }
     assert_eq!(Options::default().max_elements, 1_000_000);
 }
+
+/// The options set how many rules and declarations the style sheets of a drawing keep, and an SVG
+/// image in it gets the same number.
+#[test]
+fn a_drawing_keeps_as_many_styles_as_its_options_say() {
+    let read = |max_style_parts: usize, nested: bool| {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><style>#a{opacity:0.5}</style><style>#b{opacity:0.5}</style><g id="a"><rect width="5" height="5"/></g><g id="b"><rect width="5" height="5"/></g></svg>"#;
+        let options = Options {
+            max_style_parts,
+            ..Options::default()
+        };
+        let tree = if nested {
+            Tree::from_data_nested(svg.as_bytes(), &options)
+        } else {
+            Tree::from_str(svg, &options)
+        };
+        let tree = tree.unwrap();
+        let styled = ["a", "b"].map(|id| {
+            let node = tree.node_by_id(id);
+            node.is_some_and(|n| matches!(n, crate::Node::Group(g) if g.opacity().get() < 1.0))
+        });
+        (styled, tree.styles_truncated())
+    };
+    for nested in [false, true] {
+        assert_eq!(read(4, nested), ([true, true], false));
+        assert_eq!(read(3, nested), ([true, false], true));
+    }
+    assert_eq!(Options::default().max_style_parts, 4_000_000);
+}
