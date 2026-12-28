@@ -95,13 +95,16 @@ mod preview {
     }
 
     #[test]
-    fn a_ranged_preview_gives_the_error_of_the_byte_reader_for_a_short_record() {
+    fn a_ranged_preview_gives_the_error_of_the_byte_reader_for_a_short_file() {
         let mut b = fixture();
         for version in [1u32, 2] {
             b[80..84].copy_from_slice(&version.to_le_bytes());
-            for end in 72..101 {
+            for end in 0..b.len() {
                 let want = preview(&b[..end]).unwrap_err();
                 assert_eq!(preview_from(&&b[..end]).unwrap_err(), want, "version {version}, {end} bytes");
+                if version == 1 && end >= 101 {
+                    assert_eq!(want, Error::Malformed("truncated record"), "{end} bytes");
+                }
             }
         }
         assert_eq!(preview_from(&&b[..84]), Err(Error::Unsupported("thumbnail record version or encoding")));

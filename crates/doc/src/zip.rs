@@ -300,30 +300,32 @@ impl<'a> Zip<'a> {
     }
 }
 
-/// Does a local header in `head` name `name`? Walks the local headers from the start, for a
-/// head too short to reach the central directory; stops at an entry whose size is only in a
-/// data descriptor.
-pub(crate) fn local_names_include(head: &[u8], name: &str, control: Option<&crate::cancel::Control<'_>>) -> Result<bool, Error> {
-    let mut p = 0usize;
-    while u32_at(head, p) == Some(LOCAL_SIG) {
+/// Does a local header in `src` name `name`? Walks the local headers from the start, for a file
+/// whose central directory is missing or damaged; stops at an entry whose size is only in a data
+/// descriptor. No data of an entry is read, and a name only when it is as long as `name`.
+pub(crate) fn local_names_include(src: Src, name: &str, control: Option<&crate::cancel::Control<'_>>) -> Result<bool, Error> {
+    let mut at = 0u64;
+    while let Some(left) = src.len().checked_sub(at) {
+        let header = src.range(at, usize::try_from(left).unwrap_or(usize::MAX).min(LOCAL_LEN), control)?;
+        if u32_at(&header, 0) != Some(LOCAL_SIG) {
+            break;
+        }
         crate::cancel::check(control)?;
         let (Some(flags), Some(compressed), Some(name_len), Some(extra_len)) =
-            (u16_at(head, p + 6), u32_at(head, p + 18), u16_at(head, p + 26), u16_at(head, p + 28))
+            (u16_at(&header, 6), u32_at(&header, 18), u16_at(&header, 26), u16_at(&header, 28))
         else {
-            return Ok(false);
+            break;
         };
-        let start = p + LOCAL_LEN;
-        let end = start + usize::from(name_len);
-        if head.get(start..end) == Some(name.as_bytes()) {
+        let name_fits = left - header.len() as u64 >= u64::from(name_len);
+        if usize::from(name_len) == name.len() && name_fits && src.range(at + LOCAL_LEN as u64, name.len(), control)?.as_ref() == name.as_bytes() {
             return Ok(true);
         }
         if flags & 8 != 0 {
-            return Ok(false);
+            break;
         }
-        p = match end.checked_add(usize::from(extra_len)).and_then(|q| q.checked_add(compressed as usize)) {
-            Some(q) => q,
-            None => return Ok(false),
-        };
+        let size = LOCAL_LEN as u64 + u64::from(name_len) + u64::from(extra_len) + u64::from(compressed);
+        let Some(next) = at.checked_add(size) else { break };
+        at = next;
     }
     Ok(false)
 }

@@ -36,9 +36,8 @@ fn be32(bytes: &[u8], offset: usize) -> Result<u32, Error> {
 /// Read only the indexed `Thmb` record (identical in container versions 8 to 12), checking every PNG chunk CRC. Compressed
 /// pixels must still be validated by the consuming image decoder, with allocation limits.
 pub fn preview(bytes: &[u8]) -> Result<Preview<'_>, Error> {
-    let offset = usize::try_from(record_at(bytes)?).map_err(|_| Error::Malformed("thumbnail offset overflow"))?;
-    let record = bytes.get(offset..).ok_or(Error::Malformed("thumbnail offset outside file"))?;
-    let png = bytes_at(record, RECORD_LEN, png_len(record)?)?;
+    let (at, len) = png_place(Src::Bytes(bytes))?;
+    let png = bytes_at(bytes, usize::try_from(at).map_err(|_| Error::Malformed("offset overflow"))?, len)?;
     let (width, height) = check_png(png)?;
     Ok(Preview { png, width, height })
 }
@@ -57,11 +56,7 @@ pub struct OwnedPreview {
 /// [`preview`] of a file that is read by ranges: only its header and the thumbnail are read.
 pub fn preview_from(source: &(dyn ByteSource + Sync)) -> Result<OwnedPreview, Error> {
     let src = Src::Ranges(source);
-    let offset = record_at(&src.head(HEADER_LEN)?)?;
-    // A record cut short is checked as far as it goes, so it gives the error `preview` gives.
-    let left = src.len().checked_sub(offset).ok_or(Error::Malformed("thumbnail offset outside file"))?;
-    let len = png_len(&src.range(offset, usize::try_from(left).unwrap_or(usize::MAX).min(RECORD_LEN))?)?;
-    let at = offset.checked_add(RECORD_LEN as u64).ok_or(Error::Malformed("offset overflow"))?;
+    let (at, len) = png_place(src)?;
     let png = src.range(at, len)?.into_owned();
     let (width, height) = check_png(&png)?;
     Ok(OwnedPreview { png, width, height })
@@ -69,6 +64,18 @@ pub fn preview_from(source: &(dyn ByteSource + Sync)) -> Result<OwnedPreview, Er
 
 /// Bytes of a `Thmb` record before its PNG.
 const RECORD_LEN: usize = 29;
+
+/// Where the PNG of the indexed `Thmb` record is in `src`, and its size. All of it is in the file.
+fn png_place(src: Src<'_>) -> Result<(u64, usize), Error> {
+    let offset = record_at(&src.head(HEADER_LEN)?)?;
+    let left = src.len().checked_sub(offset).ok_or(Error::Malformed("thumbnail offset outside file"))?;
+    // A record cut short is checked as far as it goes, so a wrong record is told from a short one.
+    let len = png_len(&src.range(offset, usize::try_from(left).unwrap_or(usize::MAX).min(RECORD_LEN))?)?;
+    if left < RECORD_LEN as u64 + len as u64 {
+        return Err(Error::Malformed("truncated record"));
+    }
+    Ok((offset + RECORD_LEN as u64, len))
+}
 
 /// Where the `Thmb` record of the file that starts with `head` is.
 fn record_at(head: &[u8]) -> Result<u64, Error> {

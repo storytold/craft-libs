@@ -37,9 +37,11 @@ pub struct PcraftBundle<'a> {
 
 impl<'a> PcraftBundle<'a> {
     /// Reads the list of entries at the end of `source`. A file that is not a ZIP archive with a
-    /// `manifest.json` gives [`Error::Unrecognized`].
+    /// `manifest.json` gives [`Error::Unrecognized`]. When the list is missing or damaged, the header
+    /// in front of each entry is read to tell whether the file has a `manifest.json`.
     pub fn open(source: &'a dyn ByteSource, limits: &Limits, cancelled: &'a dyn Fn() -> bool) -> Result<Self, Error> {
-        let (zip, manifest_size) = cancel::run(cancelled, |control| pcraft::open_ranges(Src::Ranges(source), Some(control)))?;
+        let opened = cancel::run(cancelled, |control| pcraft::open_src(Src::Ranges(source), Some(control)))?;
+        let (zip, manifest_size) = opened.ok_or(Error::Unrecognized)?;
         Ok(PcraftBundle { zip, manifest_size, limits: *limits, cancelled })
     }
 

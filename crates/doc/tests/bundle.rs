@@ -159,7 +159,7 @@ fn a_bundle_cut_short_or_damaged_gives_the_error_of_the_whole_file() {
         let whole = rendition(&cut, RenditionKind::Thumbnail, &limits).unwrap_err();
         // A file without its list of entries is known to be a bundle only from its first entries.
         assert!(matches!(whole, Error::Malformed(_) | Error::Unrecognized), "{whole:?}");
-        assert!(matches!(by_ranges(cut), Error::Malformed(_)));
+        assert_eq!(by_ranges(cut), whole);
     }
     assert_eq!(by_ranges(b"PK\x03".to_vec()), Error::Unrecognized);
     assert_eq!(by_ranges(vec![]), Error::Unrecognized);
@@ -182,6 +182,59 @@ fn a_bundle_cut_short_or_damaged_gives_the_error_of_the_whole_file() {
         assert!(matches!(bundle.rendition(RenditionKind::Thumbnail), Err(Error::Malformed(_))), "{at}");
         assert!(bundle.rendition(RenditionKind::Composite).is_ok(), "{at}");
     }
+}
+
+#[test]
+fn a_damaged_list_of_entries_leaves_the_local_headers_to_tell_what_the_file_is() {
+    let limits = Limits::default();
+    let errors = |bytes: &[u8]| {
+        let source = Noted::new(bytes.to_vec());
+        let ranges = PcraftBundle::open(&source, &limits, &|| false).err().unwrap();
+        assert_eq!(pcraft_document::<serde::de::IgnoredAny>(bytes, &limits).err(), Some(ranges.clone()), "{} bytes", bytes.len());
+        ranges
+    };
+    let with = zip(&[store("a", b"first"), store("manifest.json", b"{}"), store("b", b"")]);
+    let without = zip(&[store("a", b"first"), store("manifest.jsox", b"{}"), store("b", b"")]);
+    // The name of the second entry ends here.
+    let named = (30 + 1 + 5) + 30 + "manifest.json".len();
+    for end in 0..with.len() {
+        assert_eq!(matches!(errors(&with[..end]), Error::Malformed(_)), end >= named, "{end}");
+        assert_eq!(errors(&without[..end]), Error::Unrecognized, "{end}");
+    }
+
+    // The size of the first entry is only behind its data, so the walk ends there.
+    let mut described = with[..with.len() - 1].to_vec();
+    described[6] |= 8;
+    assert_eq!(errors(&described), Error::Unrecognized);
+
+    // ZIP64 is refused only for a bundle.
+    for (file, bundle) in [(&with, true), (&without, false)] {
+        let mut zip64 = file.clone();
+        let end = zip64.len() - 22;
+        zip64[end + 16..end + 20].copy_from_slice(&u32::MAX.to_le_bytes());
+        zip64.splice(end..end, [&b"PK\x06\x07"[..], &[0; 16]].concat());
+        assert_eq!(matches!(errors(&zip64), Error::Unsupported(_)), bundle);
+    }
+}
+
+#[test]
+fn a_walk_of_the_local_headers_stops_on_a_failed_read_and_on_a_cancel() {
+    let mut bytes = file(&noise(1), &noise(2), b"");
+    bytes.pop();
+    let mut source = Noted::new(bytes);
+    let limits = Limits::default();
+    // Canceled after the header of the first entry. A read after it would end the cancel.
+    let cancelled = || source.read.borrow().last() == Some(&(0..30));
+    assert_eq!(PcraftBundle::open(&source, &limits, &cancelled).err(), Some(Error::Cancelled));
+
+    // The data of an entry is not needed to go past it.
+    source.broken = source.place(&noise(1));
+    assert_eq!(PcraftBundle::open(&source, &limits, &|| false).err(), rendition(&source.bytes, RenditionKind::Thumbnail, &limits).err());
+
+    // The header of the second entry.
+    source.broken = source.place(b"composite/preview.png");
+    source.broken.start -= 30;
+    assert_eq!(PcraftBundle::open(&source, &limits, &|| false).err(), Some(Error::Read("the drive is gone".into())));
 }
 
 #[test]
