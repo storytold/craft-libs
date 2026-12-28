@@ -448,11 +448,14 @@ mod loopback {
                         }
                     }
                 }
-                // after the reads, so what the oldest has sent by now counts
-                if open.len() > OPEN_MAX
-                    && let Some(result) = open.remove(0).answer(sign_in, &self.app, cancel)
-                {
-                    return result;
+                // Drain what has already arrived before answering the oldest connection.
+                // Closing a socket with unread bytes can reset it and cost the browser the page.
+                if open.len() > OPEN_MAX {
+                    let mut oldest = open.remove(0);
+                    while let Progress::Read = oldest.read() {}
+                    if let Some(result) = oldest.answer(sign_in, &self.app, cancel) {
+                        return result;
+                    }
                 }
                 if !busy {
                     std::thread::sleep(POLL);
