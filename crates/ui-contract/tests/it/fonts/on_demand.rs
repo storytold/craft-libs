@@ -202,7 +202,7 @@ fn text_gets_its_face_while_another_thread_asks_about_a_language() {
 
     let ctx = frames.ctx.clone();
     let asked = std::thread::spawn(move || covers_language(&ctx, "ar", true));
-    reading.recv().expect("the question reads a candidate");
+    reading.recv_timeout(std::time::Duration::from_secs(10)).expect("the question reads a candidate");
     show(&mut frames, "ع");
     let drawn = draws(&frames, 'ع');
     drop(go_on);
