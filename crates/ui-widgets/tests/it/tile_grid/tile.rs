@@ -1279,3 +1279,29 @@ fn a_selected_band_tile_keeps_its_whole_card_selection_and_no_picture_well() {
     assert_eq!(plateless.fills, selected.fills, "plateless changes no band tile's fills");
     assert_eq!(plateless.strokes, selected.strokes, "plateless changes no band tile's outline or frame");
 }
+
+/// On a tile as small as RAW Develop's filmstrip shows, the stars have no room: the flag and the label's dot still show,
+/// and stars alone leave no empty bar over the picture (photocraft#27673).
+#[trial]
+fn a_tile_too_small_for_its_stars_keeps_flag_and_label_and_shows_no_empty_bar() {
+    let (_, glyphs, dots) = badges(57.0);
+    assert_eq!((glyphs.len(), dots.len()), (1, 1), "the flag and the dot show without the stars");
+
+    let painted = |rating: Option<u8>| {
+        let mut frames = Frames::new();
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            shapes = frames.frame_shapes(|ui| {
+                in_region(ui, Rect::from_min_size(pos2(0.0, 0.0), vec2(57.0, 400.0)), |ui| {
+                    let tile = Tile::new("IMG_0002.jpg").bar(BadgeVisibility::Always);
+                    match rating {
+                        Some(stars) => tile.rating(stars).show(ui),
+                        None => tile.show(ui),
+                    };
+                });
+            });
+        }
+        shapes.iter().map(Shape::visual_bounding_rect).filter(|rect| rect.is_positive()).count()
+    };
+    assert_eq!(painted(Some(3)), painted(None), "a bar with nothing on it is not drawn");
+}

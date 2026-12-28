@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: a small tile keeps its flag and its colour label when its stars do not fit
+
+- The badge bar of `Tile` leaves out only the parts that have no room. A tile too narrow for its stars used to lose the
+  flag and the colour label as well, and showed an empty dark bar over the picture. RAW Develop's filmstrip and other
+  small grids now show the label and the reject mark of a rated photo.
+
 ### craft-automation, craft-control, craft-ipc, craft-agent: a closed connection ends while a child process runs
 
 - On Windows, a child process that an app started while a local connection was open got a copy of its socket and kept

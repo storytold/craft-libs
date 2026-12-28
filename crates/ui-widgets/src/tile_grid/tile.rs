@@ -1010,12 +1010,11 @@ impl<'a> Tile<'a> {
         if bar_shown {
             let rect = Rect::from_min_max(egui::pos2(picture.left(), floor - sizes.bar), egui::pos2(picture.right(), floor));
             // The stars and the flag run from the start, the dot sits at the end, each with an inset after it. A part
-            // that does not fit in what the earlier ones left is left out, and so is every part after it.
+            // that does not fit in what the earlier ones left is left out; a smaller one after it still shows, so a
+            // small tile keeps its flag and its label's dot when the stars are too wide for it.
             let mut room = Flow::new(rect, rtl).take_start(sizes.inset).1;
-            let mut fitting = true;
             let mut take = |width: f32, at_end: bool| {
-                fitting &= width + sizes.inset <= room.rect().width();
-                fitting.then(|| {
+                (width + sizes.inset <= room.rect().width()).then(|| {
                     if at_end {
                         let (taken, rest) = room.take_end(width + sizes.inset);
                         room = rest;
@@ -1034,8 +1033,11 @@ impl<'a> Tile<'a> {
                 .filter(|_| self.dot_on_bar())
                 .and_then(|_| take(sizes.dot, true))
                 .map(|cell| Rect::from_center_size(cell.center(), Vec2::splat(sizes.dot)));
-            floor = rect.top();
-            bar = Some(rect);
+            // No bar over the picture when nothing on it fits.
+            if stars.is_some() || flag.is_some() || dot.is_some() {
+                floor = rect.top();
+                bar = Some(rect);
+            }
         }
         let margin = sizes.inset + sizes.tight;
         let check = self.check.map(|_| {
