@@ -1618,7 +1618,9 @@ fn paint_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &mut HostStep
         Some(line) => {
             let rect = e.core_ref().rect;
             let axis = e.fills().unwrap_or(craft_behavior::Axis::Y);
-            let look = crate::style::rule_look(&env.tokens, crate::primitives::RuleKind::Divider);
+            let menu = env.get::<super::InMenu>().0;
+            let rules = if menu { crate::style::BarRules::default() } else { env.get::<crate::style::BarRules>() };
+            let look = rules.look(&env.tokens, true, crate::style::PanelRules::Theme).line;
             let item = LineItem::Rule { layer: ui.layer_id(), rect, clip: crate::runtime::Clip::new(h.inside), axis, look };
             crate::runtime::lazy::note_line(&h.ctx, line, item);
         }
