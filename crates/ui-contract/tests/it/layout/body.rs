@@ -377,12 +377,12 @@ fn a_column_a_little_narrower_than_its_text_holds_every_line() {
     // The width shortfall in points on the 1/32-point UI grid.
     const SHORT: f32 = 0.3125;
     const BESIDE: f32 = 100.0;
-    let cases: [(&str, &'static [ColumnWidth], f32, Option<f32>, bool); 5] = [
-        ("equal fill columns sized from their content", &HALVES, TEXT - 2.0 * SHORT, None, false),
-        ("fill and content columns given their width", &FILL_AND_CONTENT, BESIDE, Some(TEXT - SHORT + BESIDE), false),
-        ("two content columns given their width", &CONTENTS, BESIDE, Some(TEXT - SHORT + BESIDE), false),
-        ("one column of no weight at half the text width", &LEAST, WORD, None, true),
-        ("one column of no weight just under the text width", &NEAR_LEAST, WORD, None, false),
+    let cases = [
+        ("equal fill columns sized from their content", &HALVES[..], TEXT - 2.0 * SHORT, None, false),
+        ("fill and content columns given their width", &FILL_AND_CONTENT[..], BESIDE, Some(TEXT - SHORT + BESIDE), false),
+        ("two content columns given their width", &CONTENTS[..], BESIDE, Some(TEXT - SHORT + BESIDE), false),
+        ("one column of no weight at half the text width", &LEAST[..], WORD, None, true),
+        ("one column of no weight just under the text width", &NEAR_LEAST[..], WORD, None, false),
     ];
     for (what, columns, beside, given, expected_probed) in cases {
         let grid_id = egui::Id::unique("grid");
