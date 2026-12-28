@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-native-crash: new crate that writes crashes without a panic to the crash log
+
+- `craft_native_crash::install(app, version, dir)` (in the facade, `craft::native_crash` with the feature
+  `native-crash`) adds an entry to `crash-<day>.log` when a fatal signal (Linux, FreeBSD, macOS) or an unhandled
+  exception (Windows) ends the process, for example a fault in a graphics driver. The first line has the form of the
+  panic entries of `craft_platform::logs::crash`, so code that reads those finds it.
+- The entry names the signal or exception and the thread. It gives the address and the program or library the crashed
+  code is in when the system provides them. The crash then goes to the earlier handler or to the system and its crash report.
+- An abort that a panic causes adds no entry. On Windows, `abort` and a corrupted heap leave none.
+
 ### craft-platform: a Wayland compositor that never answers no longer blocks a Copy or Paste
 
 - On Linux and the BSDs, `SystemClipboard` waits up to 2 s for the compositor's answer about the data-control

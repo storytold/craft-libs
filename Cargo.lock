@@ -1959,6 +1959,7 @@ dependencies = [
  "craft-midi",
  "craft-mime",
  "craft-naming",
+ "craft-native-crash",
  "craft-nest",
  "craft-nightly",
  "craft-objects",
@@ -4114,6 +4115,16 @@ name = "craft-naming"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "craft-native-crash"
+version = "0.1.0"
+dependencies = [
+ "craft-platform",
+ "libc",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
