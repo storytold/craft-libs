@@ -62,6 +62,8 @@ pub struct FakeLayers {
     pub group_color_menu: Option<String>,
     /// Only [`LayerKind::Layer`] rows may lie at the top level (VectorCraft).
     pub layers_on_top: bool,
+    /// No row may lie at the top level, layers included, as while an app isolates one layer.
+    pub isolated: bool,
     /// The layer that takes no drop inside it, as a locked one does.
     pub refuses: Option<u32>,
     /// The layer that takes a drop inside it only with Cmd/Ctrl held.
@@ -571,7 +573,7 @@ impl LayerTree for FakeLayers {
     }
 
     fn top_level_takes(&self, rows: &[LayerRowKey<u32>]) -> bool {
-        !self.layers_on_top || rows.iter().all(|row| self.info(row.layer()).kind == LayerKind::Layer)
+        !self.isolated && (!self.layers_on_top || rows.iter().all(|row| self.info(row.layer()).kind == LayerKind::Layer))
     }
 
     fn accepts_filter_drop(&self, transfer: &RowTransfer<u32>) -> bool {
