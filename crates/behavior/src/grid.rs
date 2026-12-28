@@ -224,6 +224,16 @@ impl GridCursor {
         (self.fills.iter().zip(measured).zip(shares)).any(|((fill, took), share)| *fill && *took > share + 0.5)
     }
 
+    /// Whether this cursor gives a `Fill` column less width than its widest measured cell took, allowing for rounding
+    /// to the UI grid. Wrapped text may take more lines at the narrower width.
+    /// Pass one finite width per column in `took`, as in the `columns` field returned by [`Self::measured`]. A missing
+    /// entry counts as a cell that fits. A column with no width shows nothing and never counts.
+    pub fn narrows(&self, took: &[f32]) -> bool {
+        // The widths lie on the 1/32-point ui grid (`on_ui_grid`), so a share is up to that much below what a cell took.
+        const ROUNDING: f32 = 0.05;
+        self.fills.iter().zip(&self.widths).zip(took).any(|((fill, width), took)| *fill && *width > 0.0 && *took > width + ROUNDING)
+    }
+
     /// The cursor of a sweep that sizes the grid. A sweep shares the room among the `Fill` columns before its cells widen
     /// the `Content` columns, so the cells after those end past the room; the cursor placed from its measurements takes
     /// the `Content` widths off the shares. The grid counts its cells by where that cursor ends them (`settled_end`), so
@@ -628,6 +638,21 @@ mod tests {
         assert!(!squeezes(&balanced, &took), "equal shares hold the measured cells");
         assert!(squeezes(&columns, &took), "keeping the first column's declared least narrows the second below its measured width");
         assert!(!squeezes(&columns, &[columns[0].least(), took[1]]), "the declared least and the other cell fit together");
+    }
+
+    /// A cursor narrows a fill column whose cell took more than the column's share beside the measured content column.
+    /// Content columns keep what they took, a share rounded to the ui grid holds its cell, and a column left with no
+    /// width does not count.
+    #[test]
+    fn a_fill_column_with_less_than_its_cell_took_is_narrowed() {
+        let columns = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0), ColumnWidth::Content];
+        let narrows =
+            |took: [f32; 3]| GridCursor::new(flow(false), &columns, Vec2::ZERO, &GridMeasure::new(took.to_vec(), Vec::new())).narrows(&took);
+        assert!(narrows([150.0, 40.0, 60.0]), "each fill column gets 120 points beside the content column");
+        assert!(narrows([40.0, 150.0, 60.0]), "the second fill column counts as the first does");
+        assert!(!narrows([120.0, 120.0, 60.0]), "both cells fit their shares");
+        assert!(!narrows([119.99, 119.99, 60.02]), "a share rounded to the ui grid holds its cell");
+        assert!(!narrows([40.0, 40.0, 300.0]), "the fill columns have no width and show nothing");
     }
 
     /// Whether a sweep of `columns` in 300 points, 4 apart, whose cells took `took` is short, sized from its content or
