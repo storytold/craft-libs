@@ -5,6 +5,10 @@ Licensed under the MIT License or the Apache License, Version 2.0, at your optio
 
 Third-party material
 
+VBA bridge and synthetic form fixture
+
+Original GridCraft community contributors, MIT OR Apache-2.0. See ATTRIBUTION.md for the source revision.
+
 QR Code symbols
 
 `craft-barcode` uses the unmodified `qrcodegen` 1.8.0 dependency (Copyright (c) Project Nayuki, MIT License,
