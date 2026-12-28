@@ -38,7 +38,8 @@ impl BrowserWriter {
 
     /// Runs `failed` when a copy reached the clipboard in no form, so that the app can tell the user. The browser
     /// answers after [`write`](Self::write) has returned, so this runs outside a pass: wake the app from it. A copy that
-    /// waited for another writer's reports to that writer.
+    /// waited for another writer's reports to that writer. Text handed to `copy_text` is the host's to follow: a failure
+    /// there is not reported here.
     pub fn on_failure(mut self, failed: impl Fn() + Send + Sync + 'static) -> Self {
         self.failed = Arc::new(failed);
         self

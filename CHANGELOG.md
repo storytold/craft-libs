@@ -810,7 +810,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `clipboard::BrowserWriter` (features `browser` and `clipboard`, on wasm32) is a writer for `EventClipboard`: it puts a
   copy's text and its HTML on the browser's clipboard as one item. One write runs at a time, because two at once lose
   formats in Chromium. A browser without clipboard items gets the text through the host's own copy, and `on_failure`
-  tells the app of a copy that reached the clipboard in no form.
+  tells the app when the browser refused both the item and the text.
 
 ### craft-platform, craft-control, craft-automation, craft-agent, craft-cloud-local: no panic when no thread can start
 
