@@ -7,7 +7,7 @@ use craft_pages::{DocumentGrid, GridKind, MAX_GRID_COUNT, PageSetup};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::dialog::HeldAnswer;
 use craft_ui::runtime::env::Label;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -46,6 +46,22 @@ fn bar(widths: Vec<f64>) -> (Fixture, Rc<RefCell<Vec<f64>>>) {
     });
     fixture.settle();
     (fixture, widths)
+}
+
+/// The last move of a quick drag can come in the frame of its release: the divider goes to where the button went up.
+#[trial]
+fn a_divider_takes_the_move_that_comes_with_the_release() {
+    let by = Vec2::new(40.0, 0.0);
+    let (mut slow, want) = bar(vec![EQUAL; COLUMNS]);
+    let from = slow.by_label("Column 2 width").expect("the second divider").center();
+    slow.drag_at(from, by);
+    let (mut quick, widths) = bar(vec![EQUAL; COLUMNS]);
+    quick.drag_hold_at(from, by / 2.0);
+    let (want, half) = (want.borrow(), widths.borrow()[1]);
+    assert!(half > EQUAL && want[1] > half + 1e-3, "the drag is half way: {half} of {want:?}");
+    quick.frame(vec![pointer::moved(from + by), pointer::release(from + by), pointer::moved(from)]).settle();
+    let widths = widths.borrow();
+    assert!(widths.iter().zip(&*want).all(|(width, want)| (width - want).abs() < 1e-3), "{widths:?} for {want:?}");
 }
 
 /// With many narrow columns the first and last dividers still move as far as the clamps allow, the total stays and

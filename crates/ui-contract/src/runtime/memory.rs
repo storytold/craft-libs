@@ -96,6 +96,8 @@ pub trait Remember {
     fn saved<T: Savable>(&mut self, key: &SaveKey) -> &mut T;
     /// A read-only copy of the shown slot, for paint.
     fn recall<T: Slot>(&self) -> T;
+    /// A read-only copy of the press slot, for paint: `None` with no press holding it.
+    fn recall_press<T: Slot>(&self) -> Option<T>;
     /// The result of the job `start` returns, one per `key`: it is submitted once, cancelled when the owner is
     /// evicted, and a landed result asks for a pass.
     fn pending<K: Hash, T: Slot, E: Slot>(&mut self, key: K, start: impl FnOnce() -> Job<T, E>) -> &Pending<T, E>;
@@ -119,6 +121,7 @@ struct Wrapped<const TIER: u8, T>(T);
 /// Moves one typed slot out of the map; the caller drops the value outside every lock.
 type Remover = fn(&mut Map, Id) -> Option<Removed>;
 
+#[inline(never)]
 fn remove_slot<const TIER: u8, T: Slot>(data: &mut Map, id: Id) -> Option<Removed> {
     take_raw::<Wrapped<TIER, T>>(data, id)
 }
@@ -150,10 +153,12 @@ struct Persist {
 
 /// The serialized form of a SAVED entry's value, the one the store keeps: TOML has no null, so an `Option` set to
 /// `None` has none.
+#[inline(never)]
 fn saved_form<T: Savable>(value: &(dyn Any + Send + Sync)) -> Option<toml::Value> {
     value.downcast_ref::<Wrapped<SAVED, T>>().and_then(|wrapped| toml::Value::try_from(&wrapped.0).ok())
 }
 
+#[inline(never)]
 fn store_saved<T: Savable>(value: &(dyn Any + Send + Sync), host: &Host, key: &SaveKey) {
     if let Some(wrapped) = value.downcast_ref::<Wrapped<SAVED, T>>() {
         Remembered::<T>::new(key.as_str()).store(host, &wrapped.0);
@@ -169,6 +174,7 @@ fn forget_stored(host: &Host, key: &SaveKey) {
 /// stored value enters context data with its registry record, so later passes take it from there and `forget_saved`
 /// finds it. A stored value that no longer fits `T`, or none, loads as `T::default()`. Without a host the tier is
 /// session only.
+#[inline(never)]
 fn load_saved<T: Savable>(ctx: &Context, key: &SaveKey) {
     let id = key.id();
     if store::exists::<Wrapped<SAVED, T>>(ctx, id) {
@@ -669,12 +675,23 @@ pub(crate) fn dispose_evicted(ctx: &Context) {
     drop(queue);
 }
 
+#[inline(never)]
 fn write_back<const TIER: u8, T: Slot>(value: Box<dyn Any + Send + Sync>, data: &mut Map, id: Id) -> Option<Removed> {
     value.downcast::<Wrapped<TIER, T>>().ok().and_then(|wrapped| store::put_boxed(data, id, wrapped))
 }
 
+#[inline(never)]
 fn press_ended<T: Slot>(value: &(dyn Any + Send + Sync)) -> bool {
     value.downcast_ref::<Wrapped<PRESS, Option<T>>>().is_some_and(|wrapped| wrapped.0.is_none())
+}
+
+/// The panic of a slot whose entry holds another type. Every read of a slot holds this path, so it is a call to one
+/// function.
+#[cold]
+#[inline(never)]
+#[expect(clippy::unreachable, reason = "the entry key holds the lifetime and the type, so the downcast cannot fail")]
+fn mistyped() -> ! {
+    unreachable!("an entry's value has the type its key names")
 }
 
 /// Slots move into the stage on first use and back after `finish` returns. It appears in the sealed
@@ -812,8 +829,8 @@ impl MemoryStage {
         &mut self.entries[at]
     }
 
-    #[allow(clippy::unreachable, reason = "the entry key holds the lifetime and the type, so the downcast cannot fail")]
     fn slot<const TIER: u8, T: Slot>(&mut self, id: Id) -> &mut T {
+        #[inline(never)]
         fn create<const TIER: u8, T: Slot>(ctx: &Context, peek: bool, id: Id) -> Entry {
             let (value, recorded): (Box<dyn Any + Send + Sync>, bool) = if peek {
                 (Box::new(store::peek_clone::<Wrapped<TIER, T>>(ctx, id).unwrap_or_default()), false)
@@ -837,7 +854,7 @@ impl MemoryStage {
         let entry = self.entry((TIER, TypeId::of::<T>(), id), create::<TIER, T>);
         match entry.value.downcast_mut::<Wrapped<TIER, T>>() {
             Some(wrapped) => &mut wrapped.0,
-            None => unreachable!("an entry's value has the type its key names"),
+            None => mistyped(),
         }
     }
 
@@ -894,14 +911,20 @@ impl MemoryStage {
 
     #[doc(hidden)]
     pub fn recall<T: Slot>(&self, id: Id) -> T {
+        self.recall_with(id, |slot: Option<&T>| slot.cloned().unwrap_or_default())
+    }
+
+    /// Runs `read` on the shown slot of `id` where it lies, without a copy; `None` when nothing was written under it.
+    /// `read` makes no call that reaches the slot.
+    pub(crate) fn recall_with<T: Slot, R>(&self, id: Id, read: impl FnOnce(Option<&T>) -> R) -> R {
         let open = self
             .entries
             .iter()
             .find(|entry| entry.key == (SHOWN, TypeId::of::<T>(), id))
             .and_then(|entry| entry.value.downcast_ref::<Wrapped<SHOWN, T>>());
         match open {
-            Some(wrapped) => wrapped.0.clone(),
-            None => store::peek_clone::<Wrapped<SHOWN, T>>(&self.ctx, id).map(|wrapped| wrapped.0).unwrap_or_default(),
+            Some(wrapped) => read(Some(&wrapped.0)),
+            None => store::peek_with(&self.ctx, id, |slot: Option<&Wrapped<SHOWN, T>>| read(slot.map(|wrapped| &wrapped.0))),
         }
     }
 
@@ -1078,6 +1101,10 @@ impl<X: StageAccess> Remember for X {
 
     fn recall<T: Slot>(&self) -> T {
         self.stage().recall(self.base())
+    }
+
+    fn recall_press<T: Slot>(&self) -> Option<T> {
+        self.stage().recall_press(self.base())
     }
 
     fn pending<K: Hash, T: Slot, E: Slot>(&mut self, key: K, start: impl FnOnce() -> Job<T, E>) -> &Pending<T, E> {

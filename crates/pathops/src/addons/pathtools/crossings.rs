@@ -30,7 +30,17 @@ pub(super) fn control_box(c: &CubicBez) -> Rect {
 fn flat(c: &CubicBez) -> bool {
     let chord = c.p3 - c.p0;
     let len = chord.hypot();
-    let off = |p: Point| if len > 1e-12 { chord.cross(p - c.p0).abs() / len } else { p.distance(c.p0) };
+    let off = |p: Point| {
+        if len > 1e-12 {
+            let direction = chord / len;
+            let delta = p - c.p0;
+            let along = delta.dot(direction);
+            let outside = along - along.clamp(0.0, len);
+            delta.cross(direction).hypot(outside)
+        } else {
+            p.distance(c.p0)
+        }
+    };
     off(c.p1) <= FLAT && off(c.p2) <= FLAT
 }
 
@@ -147,8 +157,13 @@ fn segment_crossings(a: &CubicBez, b: &CubicBez, open_a: Open, open_b: Open, bud
         *f = refined(a, b, *f);
     }
     found.sort_by(|x, y| x.0.total_cmp(&y.0));
-    // The same crossing found by neighbouring pieces counts once.
-    found.dedup_by(|x, y| a.eval(x.0).distance(a.eval(y.0)) < SAME && b.eval(x.1).distance(b.eval(y.1)) < SAME);
+    // The same crossing found by neighbouring pieces counts once. Coincident crossings at
+    // distinct visits survive when either curve leaves their neighbourhood between the visits.
+    let nearby = |c: &CubicBez, s: f64, t: f64| {
+        let part = c.subsegment(s.min(t)..s.max(t));
+        [part.p1, part.p2, part.p3].iter().all(|p| p.distance(part.p0) < SAME)
+    };
+    found.dedup_by(|x, y| nearby(a, x.0, y.0) && nearby(b, x.1, y.1));
     Some(found)
 }
 
@@ -425,10 +440,13 @@ fn insert_at_impl(sp: &SubPath, places: &[(usize, f64)], moved: Option<&mut Vec<
     // Each split segment's pieces, cut from the original curve so their parameters stay true.
     let mut anchors = sp.anchors.clone();
     let mut added: BTreeMap<usize, Vec<Anchor>> = BTreeMap::new();
+    let mut pieces: Vec<CubicBez> = Vec::new();
     for (&seg, ts) in &inner {
         let c = sp.segment(seg);
-        let bounds: Vec<f64> = std::iter::once(0.0).chain(ts.iter().copied()).chain([1.0]).collect();
-        let pieces: Vec<CubicBez> = bounds.windows(2).filter_map(|w| Some(c.subsegment(*w.first()?..*w.get(1)?))).collect();
+        let starts = std::iter::once(0.0).chain(ts.iter().copied());
+        let ends = ts.iter().copied().chain([1.0]);
+        pieces.clear();
+        pieces.extend(starts.zip(ends).map(|(start, end)| c.subsegment(start..end)));
         if sp.segment_is_line(seg) {
             added.insert(seg, pieces.iter().skip(1).map(|q| Anchor::corner(q.p0)).collect());
             continue;

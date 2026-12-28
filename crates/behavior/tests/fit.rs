@@ -1,6 +1,6 @@
 //! The fit rules: tab widths (`fit`) and strip items (`fit_items`).
 
-use craft_behavior::fit::{FitItem, FitKeep, TabFit, fit, fit_items};
+use craft_behavior::fit::{FitItem, FitKeep, TabFit, fit, fit_each, fit_items};
 
 fn total(fit: &TabFit) -> f32 {
     fit.shown.iter().map(|&(_, width)| width).sum::<f32>() + fit.overflow_width
@@ -132,4 +132,20 @@ fn a_lone_kept_tab_narrower_than_its_room_reserves_no_button() {
     assert_eq!(f.overflow_width, 0.0, "{f:?}");
     assert!(f.overflow.is_empty() && f.shown.iter().any(|&(i, _)| i == 0), "{f:?}");
     assert!(total(&f) <= 20.0 + 0.001, "the tab takes no more than the room: {f:?}");
+}
+
+/// Each tab shrinks to its own least: a selected tab with a high least does not hold the others wide, so every tab stays
+/// where a floor shared by all would hide one; short of the leasts, the last tabs overflow and none is below its own.
+#[test]
+fn tabs_with_their_own_leasts_stay_until_those_do_not_fit() {
+    let (natural, minimums) = ([300.0, 250.0, 240.0], [180.0, 70.0, 90.0]);
+    let all = fit_each(&natural, &minimums, 0, 465.0, 18.0);
+    assert!(all.overflow.is_empty() && all.shown.len() == 3, "the leasts fit, so no tab is hidden: {all:?}");
+    assert!((all.shown[0].1 - 300.0).abs() < 0.001, "the selected tab keeps its width: {all:?}");
+    let short = fit_each(&natural, &minimums, 0, 455.0, 18.0);
+    assert_eq!(short.overflow, [2], "a point short of the leasts, the last tab leaves: {short:?}");
+    for fitted in [&all, &short] {
+        assert!(fitted.shown.iter().all(|&(at, width)| width >= minimums[at] - 0.001), "no tab is below its own least: {fitted:?}");
+    }
+    assert!(total(&all) <= 465.001 && total(&short) <= 455.001, "inside the room: {all:?} {short:?}");
 }

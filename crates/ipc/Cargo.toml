@@ -11,10 +11,14 @@ repository.workspace = true
 # wasm32-unknown-unknown. Apps gate it by target. interprocess is pinned: the transport behavior is
 # what the tests were run against.
 [dependencies]
-# Calendar checks only (AGENTS.md: all date logic goes through chrono).
-chrono.workspace = true
+# Opens the lock file without following a link.
+craft-atomic.workspace = true
+# The server's connection places.
+craft-control-protocol.workspace = true
 getrandom = "0.2.15"
 interprocess = "=2.4.4"
+# Calendar checks only.
+jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10.9"
@@ -23,10 +27,17 @@ sha2 = "0.10.9"
 # O_NONBLOCK and O_NOFOLLOW for opens that must not wait on a FIFO or follow a symlink. Constants only.
 libc = "0.2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The record, lock, socket and cache files and their folders, without an inherited access control list.
+craft-owner-only.workspace = true
+
 [target.'cfg(windows)'.dependencies]
+# The record, lock and cache files and their folders, for the user and SYSTEM only.
+craft-platform.workspace = true
 widestring = "1"
 
 [dev-dependencies]
+craft-testkit = { workspace = true }
 # Default features off: the tests read local schemas and need no network resolver.
 jsonschema = { version = "0.49.9", default-features = false }
 
