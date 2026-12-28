@@ -1160,6 +1160,8 @@ pub(crate) fn member_prepare<C: Show>(ui: &Ui, env: &Env, id: Id, (row, clip): (
 /// Where a member's sub-node goes: the collection's node `owner`, the item part it reports as, and its row facts.
 pub(crate) struct MemberNode {
     pub owner: Id,
+    /// A transformed body reports the part of the item that its view shows.
+    pub body_view: Option<Rect>,
     pub part: PartRef,
     pub parent: Id,
     pub position: SetPosition,
@@ -1195,7 +1197,9 @@ pub(crate) fn member_show<C: Show>(
     let MemberPrep { mut item, common, step1, style, shown, mixed, decls, sense, tooltip } = prep;
     let resolved = steps::resolved(id, &step1, &common);
     let rtl = env.direction.is_rtl() && !resolved.ltr_axis;
-    let enabled = node.enabled && step1.enabled;
+    // The arena already excludes a disabled collection from input. Paint a transformed item from
+    // its own resolved environment as a standalone row does, so data ink is not dimmed twice.
+    let enabled = step1.enabled && (node.body_view.is_some() || node.enabled);
     let faded = !enabled && C::DISABLED == crate::contract::DisabledLook::Faded;
     let hovered = sensed.response.hovered() && !faded;
     let result = crate::primitives::PartResult {
@@ -1219,7 +1223,8 @@ pub(crate) fn member_show<C: Show>(
     core.rect = row;
     core.content_rect = flow.inset(item.padding(row, &style));
     core.flow = flow;
-    core.visible = row.intersect(ui.clip_rect());
+    let inside = row.expand(C::paint_outset(&env.tokens)).intersect(ui.clip_rect());
+    core.visible = if node.body_view.is_some() { inside } else { row.intersect(ui.clip_rect()) };
     core.clip = ui.clip_rect();
     core.part_cursors = crate::primitives::sensing::hovered_cursor(decls.parts(), &sensed.parts).into_iter().collect();
     core.results = sensed.parts;
@@ -1247,12 +1252,16 @@ pub(crate) fn member_show<C: Show>(
     cx.core.stated = true;
     cx.core.ink = steps::surface_ink(StyleView::surface(&*style), &state, env.ink);
     item.update(&mut cx);
-    // Paint stays inside the row grown by the type's declared outset, as a run's does; a faded member's veil fills it.
+    // A transformed card has the same drop area and surface clip as a separate run: its ports and
+    // shadow extend beyond the row. Only its own paint is bounded by the declared outset.
     let outer_clip = ui.clip_rect();
-    ui.set_clip_rect(row.expand(C::paint_outset(&env.tokens)).intersect(outer_clip));
+    if node.body_view.is_none() {
+        ui.set_clip_rect(inside);
+    }
     let fade = steps::fade(ui, env, cx.core);
     steps::paint_surface(ui, env, cx.core, &*style);
     steps::paint_part_layers(ui, env, cx.core);
+    ui.set_clip_rect(inside);
     paint_in_axis_order(ui, env, resolved.ltr_axis, |ui, env| {
         item.paint(&mut super::paint_ui(ui, env, cx.core, &*style), &cx);
         item.paint_over(&mut super::paint_ui(ui, env, cx.core, &*style), &cx);
@@ -1271,10 +1280,15 @@ pub(crate) fn member_show<C: Show>(
         item.access(&mut access, &cx);
         let member_node = report_member(cx.core, &access, node, C::ROLE, tooltip.as_ref());
         let paint = cx.core.paint.borrow();
-        steps::report_parts(cx.core, &decls, &mut access.nodes, &paint.faces, member_node);
+        steps::report_parts(cx.core, &decls, &mut access.nodes, &paint.faces, member_node, node.body_view);
     }
     crate::contract::cx::write_cursor(cx.core);
-    let tip = member_tip(cx.core, &decls, node.part, tooltip, row);
+    let mut tip = member_tip(cx.core, &decls, node.part, tooltip, row);
+    if let Some(tip) = &mut tip
+        && node.body_view.is_some()
+    {
+        tip.rect = crate::runtime::egui::areas::out_of_sublayer(&ctx, ui.layer_id(), tip.rect);
+    }
     MemberShown { output: item.finish(cx), tip }
 }
 
@@ -1290,12 +1304,22 @@ fn report_member(
 ) -> Id {
     use crate::runtime::access::{Name, SubDecl, SubNode};
     let name = match &access.name {
+        Name::FromLabel if node.body_view.is_some() && !core.resolved.label.is_empty() => Name::Text(core.resolved.label.to_owned()),
         Name::FromLabel => Name::Text(core.paint.borrow().elided.clone().unwrap_or_else(|| core.resolved.label.to_owned())),
         name => name.clone(),
     };
     let mut sub = SubNode::new(node.part, access.role.unwrap_or(role));
     sub.name = name;
     sub.description = access.description.clone().or_else(|| core.resolved.description.map(str::to_owned));
+    if node.body_view.is_some()
+        && sub.description.is_none()
+        && let Some(elided) = core.paint.borrow().elided.as_deref()
+        && !elided.is_empty()
+        && !core.resolved.label.is_empty()
+        && !core.resolved.label.contains(elided)
+    {
+        sub.description = Some(elided.to_owned());
+    }
     sub.value = access.value.clone();
     sub.color = access.color;
     sub.numeric = access.numeric.clone();
@@ -1308,12 +1332,15 @@ fn report_member(
     if let Some(key) = &node.automation_key {
         sub.full_key(key.clone());
     }
+    let to_parent = |rect| {
+        if node.body_view.is_some() { crate::runtime::egui::areas::out_of_sublayer(&core.ctx, core.response.layer_id, rect) } else { rect }
+    };
     let decl = SubDecl {
         owner: node.owner,
         component: "",
         node: &sub,
-        rect: core.rect,
-        clip: core.clip,
+        rect: to_parent(steps::item_share(node.body_view, core.rect)),
+        clip: to_parent(core.clip),
         enabled: node.enabled,
         focusable: node.enabled && node.item_sense.contains(Sense::FOCUS),
         clickable: node.enabled && node.item_sense.contains(Sense::CLICK),
