@@ -4,7 +4,7 @@
 //!
 //! design: allow[api/non-exhaustive, contract/access, contract/allocate, contract/entry, contract/layers, contract/pointer, literal-size/add-space, literal-size/corner-radius, literal-size/stroke, literal-size/vec2, raw-colour/const, style-mutation, tooltip/stock](ZoomBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated)
 
-use egui::{Align2, Color32, CornerRadius, FontId, Layout, Response, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, FontId, Layout, Rect, Response, Sense, Stroke, Ui, Vec2, pos2, vec2};
 
 use super::{HEIGHT, Scale, Slider, SliderStyle, THUMB_RADIUS};
 
@@ -173,16 +173,16 @@ impl<'a> ZoomBar<'a> {
                 changed = true;
             }
             ui.add_space(2.0 * GAP);
-            let (rect, resp) = ui.allocate_exact_size(vec2(label_w, size.y), Sense::click());
+            let (rect, resp, visible) = control(ui, vec2(label_w, size.y));
             // Hovered or focused by the keyboard, the percentage button fills like the glyph buttons.
             if resp.hovered() || resp.has_focus() {
                 ui.painter().rect_filled(rect, CornerRadius::same(3), style.hover);
             }
             // Faded like the glyphs when the bar is disabled.
-            let text = if ui.is_enabled() { style.text } else { style.text.gamma_multiply(0.45) };
+            let text = if ui.is_enabled() && visible { style.text } else { style.text.gamma_multiply(0.45) };
             ui.painter().text(rect.right_center(), Align2::RIGHT_CENTER, format!("{:.0}%", *percent), FontId::proportional(style.font), text);
             let shown = format!("{:.0}%", *percent);
-            let enabled = ui.is_enabled();
+            let enabled = ui.is_enabled() && visible;
             resp.widget_info(|| egui::WidgetInfo {
                 current_text_value: Some(shown.clone()),
                 ..egui::WidgetInfo::labeled(egui::Role::Button, enabled, percent_name)
@@ -193,20 +193,28 @@ impl<'a> ZoomBar<'a> {
     }
 }
 
+/// A control that takes clicks and keyboard focus only while some of it is inside the clip.
+fn control(ui: &mut Ui, size: Vec2) -> (Rect, Response, bool) {
+    let (id, rect) = ui.allocate_space(size);
+    let visible = ui.clip_rect().intersect(rect).is_positive();
+    let response = ui.interact(rect, id, if visible { Sense::click() } else { Sense::hover() });
+    (rect, response, visible)
+}
+
 /// A thin `−` or `+` button with a hover fill; returns whether it was clicked.
 fn glyph_button(ui: &mut Ui, plus: bool, label: &str, style: &ZoomBarStyle) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(BUTTON, BUTTON), Sense::click());
+    let (rect, resp, visible) = control(ui, vec2(BUTTON, BUTTON));
     if resp.hovered() || resp.has_focus() {
         ui.painter().rect_filled(rect, CornerRadius::same(3), style.hover);
     }
     let c = rect.center();
-    let stroke = Stroke::new(1.3, if ui.is_enabled() { style.icon } else { style.icon.gamma_multiply(0.45) });
+    let stroke = Stroke::new(1.3, if ui.is_enabled() && visible { style.icon } else { style.icon.gamma_multiply(0.45) });
     let half = 5.0;
     ui.painter().line_segment([pos2(c.x - half, c.y), pos2(c.x + half, c.y)], stroke);
     if plus {
         ui.painter().line_segment([pos2(c.x, c.y - half), pos2(c.x, c.y + half)], stroke);
     }
-    let enabled = ui.is_enabled();
+    let enabled = ui.is_enabled() && visible;
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     resp.on_hover_text(label).clicked()
 }

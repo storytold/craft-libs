@@ -264,6 +264,72 @@ fn the_value_field_is_named_like_the_slider() {
     assert_eq!(field.label(), Some("Zoom"));
 }
 
+/// A slider clipped completely outside its Ui drops keyboard focus and accessibility actions
+/// instead of changing a value nobody can see.
+#[test]
+fn a_fully_clipped_slider_is_inert() {
+    use egui::accesskit::Action;
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut value = 100.0;
+    let mut frame = |events: Vec<Event>, clipped: bool| {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut response = None;
+        let mut out = ctx.run_ui(input, |ui| {
+            if clipped {
+                ui.set_clip_rect(Rect::from_min_size(egui::pos2(300.0, 0.0), vec2(100.0, 100.0)));
+            }
+            response = Some(Slider::new(&mut value, 10.0..=400.0, "Zoom", &style).width(200.0).step(1.0).show(ui));
+        });
+        out.textures_delta.clear();
+        (response.unwrap(), out, value)
+    };
+    let (first, _, _) = frame(vec![], false);
+    ctx.memory_mut(|m| m.request_focus(first.id));
+    frame(vec![], false);
+    assert_eq!(ctx.memory(|m| m.focused()), Some(first.id), "the slider has focus before it is clipped");
+    let right = Event::Key { key: Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    let (_, out, value) = frame(vec![right], true);
+    assert_eq!(value, 100.0, "the clipped slider ignores keyboard movement");
+    let update = out.platform_output.accesskit_update.expect("accesskit is on");
+    let node = update.nodes.into_iter().map(|(_, n)| n).find(|n| n.role() == egui::accesskit::Role::Slider).expect("a slider node");
+    assert!(!node.supports_action(Action::Increment) && !node.supports_action(Action::Decrement), "the clipped slider advertises no actions");
+    assert!(node.is_disabled(), "the clipped slider reads as disabled");
+    assert_ne!(ctx.memory(|m| m.focused()), Some(first.id), "the clipped slider drops focus");
+}
+
+/// Every control of a ZoomBar clipped completely outside its Ui reads as disabled: none keeps
+/// keyboard focus or advertises slider actions behind the bar's edge.
+#[test]
+fn a_fully_clipped_zoom_bar_reads_as_disabled() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let mut p = 100.0;
+    let style = ZoomBarStyle {
+        slider: SliderStyle::from_visuals(&egui::Visuals::light()),
+        icon: Color32::GRAY,
+        hover: Color32::LIGHT_GRAY,
+        text: Color32::GRAY,
+        font: 12.0,
+    };
+    let labels = ZoomBarLabels { zoom: "Zoom", zoom_in: "Zoom In", zoom_out: "Zoom Out" };
+    let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), ..Default::default() };
+    let mut out = ctx.run_ui(input, |ui| {
+        ui.set_clip_rect(Rect::from_min_size(egui::pos2(300.0, 0.0), vec2(100.0, 100.0)));
+        ZoomBar::new(&mut p, 10.0..=400.0, labels, &style).show(ui);
+    });
+    out.textures_delta.clear();
+    let update = out.platform_output.accesskit_update.expect("accesskit is on");
+    let nodes: Vec<_> = update.nodes.iter().map(|(_, n)| n).collect();
+    let slider = nodes.iter().find(|n| n.role() == egui::accesskit::Role::Slider).expect("a slider node");
+    assert!(slider.is_disabled(), "the clipped slider reads as disabled");
+    for name in ["Zoom In", "Zoom Out", "Zoom"] {
+        let node = nodes.iter().find(|n| n.role() == egui::accesskit::Role::Button && n.label() == Some(name)).unwrap_or_else(|| panic!("{name}"));
+        assert!(node.is_disabled(), "the clipped {name} button reads as disabled");
+    }
+}
+
 #[test]
 fn assistive_technology_reads_the_zoom_bar_in_percent() {
     let ctx = Context::default();

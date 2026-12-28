@@ -268,8 +268,11 @@ impl<'a> Slider<'a> {
         if !self.value.is_finite() {
             *self.value = *self.range.start();
         }
-        let enabled = ui.is_enabled();
-        let (rect, mut response) = ui.allocate_exact_size(vec2(self.width.max(2.0 * THUMB_RADIUS + 4.0), HEIGHT), Sense::click_and_drag());
+        let size = vec2(self.width.max(2.0 * THUMB_RADIUS + 4.0), HEIGHT);
+        let (id, rect) = ui.allocate_space(size);
+        let visible = ui.clip_rect().intersect(rect).is_positive();
+        let mut response = ui.interact(rect, id, if visible { Sense::click_and_drag() } else { Sense::hover() });
+        let enabled = ui.is_enabled() && visible;
         let (x0, x1) = (rect.left() + THUMB_RADIUS, rect.right() - THUMB_RADIUS);
         let drag_id = response.id.with("drag-fraction");
         let mut thumb_fraction = self.fraction(*self.value);
@@ -401,10 +404,10 @@ impl<'a> Slider<'a> {
             if let Some(step) = self.step {
                 node.set_numeric_value_step(step);
             }
-            if current < high {
+            if enabled && current < high {
                 node.add_action(Action::Increment);
             }
-            if low < current {
+            if enabled && low < current {
                 node.add_action(Action::Decrement);
             }
         });
