@@ -58,6 +58,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   across lists, can exceed that limit.
 - A single reference list of more than 16 MiB is read when it fits that limit. Its keys used to be taken as object ids.
 
+### craft-aaf: importing many clips of one source takes less time
+
+- `aaf::read` reads the markers of a master mob once for each source. It used to read them again for every clip of that
+  source, so the time to import a file grew with the number of clips times the number of markers.
+- `omf::read` keeps the slots of the mobs that clips refer to, up to 1,048,576 slots. It used to read a mob's slot list
+  again for every clip.
+
 ### craft-draw: the stroke editor's dash and gap fields have tooltips
 
 - Each dash and gap field of `StrokeEditor` has a tooltip that says which dash or gap of the pattern it sets. While the

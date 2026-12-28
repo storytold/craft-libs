@@ -32,6 +32,29 @@ struct R<'a, 'b> {
     /// Visits and queued references left for source-clip searches over the whole document:
     /// distinct roots over one shared graph would otherwise each search it in full.
     search_budget: usize,
+    slots: SlotIndex,
+}
+
+/// The slots of the mobs clips refer to, by track id, so a mob's slot list is not read for every clip.
+#[derive(Default)]
+struct SlotIndex {
+    mobs: HashMap<u32, HashMap<u32, u32>>,
+    /// Slots kept in all of `mobs`.
+    kept: usize,
+}
+
+/// Most slots the index keeps: many mobs can name one long slot list, stored once in the file.
+const MAX_INDEXED_SLOTS: usize = 1 << 20;
+
+impl SlotIndex {
+    /// Keeps `slots` for `mob`. The mobs before it are dropped when they would not fit together.
+    fn insert(&mut self, mob: u32, slots: HashMap<u32, u32>) {
+        if self.kept.saturating_add(slots.len()) > MAX_INDEXED_SLOTS {
+            *self = SlotIndex::default();
+        }
+        self.kept += slots.len();
+        self.mobs.insert(mob, slots);
+    }
 }
 
 /// Components one document may expand into timeline items; a small file can reference the same
@@ -67,6 +90,7 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
         budget,
         clip_search: HashMap::new(),
         search_budget: MAX_DOCUMENT_SEARCH_WORK,
+        slots: SlotIndex::default(),
     };
     let mob_list = r.refs(head, "OMFI:HEAD:Mobs");
     let mob_list = if mob_list.is_empty() {
@@ -370,10 +394,20 @@ impl R<'_, '_> {
         }
     }
 
-    fn slot_of(&self, mob: u32, track: u32) -> Option<u32> {
-        self.refs(mob, "OMFI:MOBJ:Slots")
-            .into_iter()
-            .find(|&s| self.r#ref(s, "OMFI:MSLT:TrackDesc").and_then(|t| self.u32(t, "OMFI:TRKD:TrackID")) == Some(track))
+    /// The first slot of `mob` with the track id `track`.
+    fn slot_of(&mut self, mob: u32, track: u32) -> Option<u32> {
+        if let Some(slots) = self.slots.mobs.get(&mob) {
+            return slots.get(&track).copied();
+        }
+        let mut slots = HashMap::new();
+        for s in self.refs(mob, "OMFI:MOBJ:Slots") {
+            if let Some(id) = self.r#ref(s, "OMFI:MSLT:TrackDesc").and_then(|t| self.u32(t, "OMFI:TRKD:TrackID")) {
+                slots.entry(id).or_insert(s);
+            }
+        }
+        let slot = slots.get(&track).copied();
+        self.slots.insert(mob, slots);
+        slot
     }
 
     /// First source clip under `seg`, depth-first; a sequence referencing itself (directly or
@@ -606,6 +640,7 @@ mod tests {
             budget: 0,
             clip_search: HashMap::new(),
             search_budget: MAX_DOCUMENT_SEARCH_WORK,
+            slots: SlotIndex::default(),
         };
         r.first_clip_within(root, max_visits, max_pending, &mut 0)
     }
@@ -682,6 +717,7 @@ mod tests {
             budget: 0,
             clip_search: HashMap::new(),
             search_budget: MAX_DOCUMENT_SEARCH_WORK,
+            slots: SlotIndex::default(),
         };
         let first = r.first_clip(s).ok();
         assert!(matches!(first, Some(Some(_))));
@@ -727,9 +763,42 @@ mod tests {
             budget,
             clip_search: HashMap::new(),
             search_budget,
+            slots: SlotIndex::default(),
         };
         let out = f(&mut r);
         (out, report)
+    }
+
+    #[test]
+    fn the_first_slot_of_a_repeated_track_is_found_and_a_missing_track_is_not() {
+        let mut w = Writer::new();
+        let mob = obj(&mut w, b"SMOB");
+        let slots = [7u32, 8, 7].map(|track| {
+            let (slot, desc) = (obj(&mut w, b"MSLT"), obj(&mut w, b"TRKD"));
+            w.set(slot, "OMFI:MSLT:TrackDesc", "omfi:ObjRef", &desc.to_be_bytes());
+            w.set(desc, "OMFI:TRKD:TrackID", "omfi:UInt32", &track.to_be_bytes());
+            slot
+        });
+        let untracked = obj(&mut w, b"MSLT");
+        list(&mut w, mob, "OMFI:MOBJ:Slots", &[untracked, slots[0], slots[1], slots[2]]);
+        let bytes = w.finish();
+        // the first lookup reads the list, the later ones find it in the index
+        let (found, _) = with_reader(&bytes, 0, 0, |r| [7, 7, 8, 9].map(|track| r.slot_of(mob, track)));
+        assert_eq!(found, [Some(slots[0]), Some(slots[0]), Some(slots[1]), None]);
+        let (found, _) = with_reader(&bytes, 0, 0, |r| [9, 8].map(|track| r.slot_of(mob, track)));
+        assert_eq!(found, [None, Some(slots[1])]);
+    }
+
+    #[test]
+    fn the_slot_index_drops_earlier_mobs_at_its_limit() {
+        let slots = |n: usize| (0..n as u32).map(|track| (track, track)).collect::<HashMap<_, _>>();
+        let mut index = SlotIndex::default();
+        index.insert(1, slots(MAX_INDEXED_SLOTS - 1));
+        index.insert(2, slots(1));
+        assert_eq!((index.mobs.len(), index.kept), (2, MAX_INDEXED_SLOTS));
+        index.insert(3, slots(2));
+        assert_eq!((index.mobs.len(), index.kept), (1, 2));
+        assert_eq!(index.mobs[&3].len(), 2);
     }
 
     #[test]

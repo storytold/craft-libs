@@ -167,6 +167,14 @@ impl Writer {
         self.entries.push((obj, OBJ_REFERENCES, TYPE_7BIT_ASCII, vec![seg]));
     }
 
+    /// Gives `obj` every value of `from`. Values of more than 4 bytes are stored once in the file for
+    /// both; shorter ones are in the TOC entry of each.
+    #[cfg(test)]
+    pub(crate) fn share_values(&mut self, obj: u32, from: u32) {
+        let shared: Vec<_> = self.entries.iter().filter(|e| e.0 == from).map(|(_, p, t, segs)| (obj, *p, *t, segs.clone())).collect();
+        self.entries.extend(shared);
+    }
+
     /// Finishes the container and returns its bytes.
     pub fn finish(mut self) -> Vec<u8> {
         let seed = self.next;
@@ -377,14 +385,17 @@ impl<'a> Container<'a> {
 
     /// The bytes of one value segment, in place.
     fn segment<'s>(&'s self, s: &'s Seg) -> Result<&'s [u8], String> {
-        match s {
-            Seg::Imm(b) => Ok(b),
+        let bytes: &[u8] = match s {
+            Seg::Imm(b) => b,
             Seg::At(off, len) => {
                 let start = usize::try_from(*off).map_err(|_| "value offset too large")?;
                 let end = start.checked_add(*len as usize).ok_or("bad value length")?;
-                Ok(self.data.get(start..end).ok_or("a value lies outside the file")?)
+                self.data.get(start..end).ok_or("a value lies outside the file")?
             }
-        }
+        };
+        #[cfg(test)]
+        crate::growth_tests::count(bytes.len());
+        Ok(bytes)
     }
 
     fn push_seg(&mut self, obj: u32, seg: Seg) -> Result<(), String> {
