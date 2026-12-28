@@ -300,6 +300,13 @@ impl Stop {
         let _ = self.closed.recv_timeout(Duration::from_secs(2));
         self.shared.close_all();
         self.shared.wait_served(Duration::from_secs(2));
+        // Ended connections can leave the port refusing a rebind briefly after their sockets
+        // drop, so the port is only reported free once it actually binds again, within the
+        // same bound. The probe listener is dropped at once.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while TcpListener::bind(self.addr).is_err() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -1885,10 +1892,12 @@ mod tests {
         let port = reserved.port();
         let (tx, rx) = channel::<ControlRequest>();
         let (gate_tx, gate_rx) = channel::<()>();
+        let (seen_tx, seen) = channel::<()>();
         let (requests_open, requests_ended) = channel::<()>();
         std::thread::spawn(move || {
             let _requests_open = requests_open;
             for req in rx {
+                let _ = seen_tx.send(());
                 let _ = gate_rx.recv();
                 let _ = req.reply.send(json!({"ok": true, "result": req.method}));
             }
@@ -1897,6 +1906,8 @@ mod tests {
         let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
         client.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         writeln!(client, "{}", json!({"id": 1, "method": "ui.view", "token": token})).unwrap();
+        // The window has the request and is holding its reply behind the gate.
+        assert_eq!(seen.recv_timeout(Duration::from_secs(60)), Ok(()), "the request reached the window");
         // Stopping on its own thread: it must hand back while the reply is still gated, which
         // the handshake shows without bounding wall-clock time.
         let (stopped_tx, stopped) = channel::<()>();
