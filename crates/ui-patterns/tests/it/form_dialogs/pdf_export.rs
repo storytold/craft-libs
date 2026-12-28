@@ -536,30 +536,131 @@ fn summary_text_writes_lf_whatever_the_values_hold() {
     assert!(text.contains("first\nsecond\nthird"), "{text:?}");
 }
 
-/// A preset or settings with tags, saved elsewhere, never ask an app that writes none for them, whether the dialog has
-/// been drawn or not. An app that writes tags gets them from the same preset.
-#[trial]
-fn a_tagged_preset_asks_only_an_app_that_writes_tags() {
+/// Where the settings that ask for tags come from.
+#[derive(Clone, Copy, Debug)]
+enum TagsFrom {
+    /// The settings the dialog opens with.
+    Opening,
+    /// A saved preset that automation picks.
+    Automation,
+    /// A saved preset picked in the preset list.
+    Picker,
+}
+
+/// The dialog of an app that does (`tagging`) or doesn't write tags, drawn, with settings that ask for them.
+fn asking_for_tags(tagging: bool, from: TagsFrom) -> (Rc<RefCell<DialogHost>>, DialogId, Fixture) {
     let mut tagged = mine();
     tagged.settings.tagged = true;
-    for (tagging, drawn, pick) in [(false, false, false), (false, false, true), (false, true, false), (false, true, true), (true, true, true)] {
-        let case = format!("tagging {tagging}, drawn {drawn}, pick {pick}");
-        let opened = HostedPdfExport::new("VectorCraft", tagged.settings.clone()).saved_presets(vec![tagged.clone()]).preset("Mine");
+    let opening = if matches!(from, TagsFrom::Opening) { tagged.settings.clone() } else { PdfSettings::default() };
+    let mut dialog = HostedPdfExport::new("VectorCraft", opening).saved_presets(vec![tagged]).tagging(tagging);
+    if matches!(from, TagsFrom::Opening) {
+        dialog = dialog.preset("Mine");
+    }
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host.borrow_mut().open(dialog);
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.window(Vec2::new(1400.0, 1000.0));
+    fixture.settle();
+    match from {
+        TagsFrom::Opening => {}
+        TagsFrom::Automation => assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, "preset", json!("Mine")), Ok(())),
+        TagsFrom::Picker => {
+            let picker = fixture.by_label(PdfExportWords::default().preset.as_str()).expect("the preset list");
+            fixture.click(&picker).settle();
+            let row = fixture.by_label("Mine").expect("the saved preset is listed");
+            fixture.click(&row).settle();
+        }
+    }
+    fixture.settle();
+    assert_eq!(listed(&host.borrow(), id, "preset"), json!("Mine"), "{from:?}");
+    (host, id, fixture)
+}
+
+/// Opening settings, or a saved preset picked in the list or by automation, that ask for tags: an app that writes them
+/// gets them. One that doesn't gets a save without them, and the dialog and its Summary say so before OK. The dialog's
+/// settings keep the choice.
+#[trial]
+fn tags_an_app_cannot_write_are_left_out_with_a_warning() {
+    let words = PdfExportWords::default();
+    let warning = words.warn_tags_left_out.as_str();
+    for from in [TagsFrom::Opening, TagsFrom::Automation, TagsFrom::Picker] {
+        for tagging in [false, true] {
+            let case = format!("{from:?}, tagging {tagging}");
+            let (host, id, fixture) = asking_for_tags(tagging, from);
+            assert_eq!(fixture.by_label(warning).is_some(), !tagging, "{case}: the notice");
+            {
+                let mut host = host.borrow_mut();
+                let dialog = host.get_mut::<HostedPdfExport>().expect("open");
+                assert_eq!(dialog.summary_text(&words).contains(warning), !tagging, "{case}: the Summary");
+                assert!(dialog.settings().tagged, "{case}: the choice is kept");
+            }
+            host.borrow_mut().confirm_by_id(fixture.ctx(), id);
+            let answer = host.borrow_mut().get_mut::<HostedPdfExport>().expect("OK waits for the app").take_ok().expect("OK answers");
+            assert_eq!(answer.result.options.tagged, tagging, "{case}: what the writer gets");
+            assert!(answer.result.options.marks.trim, "{case}: the rest of the settings");
+        }
+    }
+}
+
+/// Opening settings that ask for tags in a PDF 1.3 file, which can't have them. An app that writes no tags leaves them
+/// out before the checks, so OK takes the rest; one that writes tags is refused. Both hold before the first draw too.
+#[trial]
+fn tags_left_out_do_not_fail_the_version_check() {
+    for (tagging, drawn) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("tagging {tagging}, drawn {drawn}");
+        let settings = PdfSettings { compatibility: Compatibility::Pdf13, tagged: true, ..PdfSettings::default() };
         let host = Rc::new(RefCell::new(DialogHost::new()));
-        let id = host.borrow_mut().open(opened.tagging(tagging));
+        let id = host.borrow_mut().open(HostedPdfExport::new("VectorCraft", settings).tagging(tagging));
         let shown = Rc::clone(&host);
         let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
-        fixture.room(Vec2::new(1400.0, 1000.0));
         if drawn {
-            fixture.idle(10);
-            assert_eq!(host.borrow_mut().get_mut::<HostedPdfExport>().expect("open").settings().tagged, tagging, "{case}: the settings shown");
+            fixture.window(Vec2::new(1400.0, 1000.0));
+            fixture.settle();
         }
-        if pick {
-            assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, "preset", json!("Mine")), Ok(()), "{case}");
+        host.borrow_mut().confirm_by_id(fixture.ctx(), id);
+        let answer = host.borrow_mut().get_mut::<HostedPdfExport>().expect("the dialog stays open").take_ok();
+        let options = answer.map(|answer| (answer.result.options.compatibility, answer.result.options.tagged));
+        assert_eq!(options, (!tagging).then_some((Compatibility::Pdf13, false)), "{case}");
+    }
+}
+
+/// An app that writes no tags edits another option of a shared preset that has them and stores the editor's answer: the
+/// stored preset keeps its tags, which an app that writes them then gets.
+#[trial]
+fn editing_a_tagged_preset_keeps_its_tags_in_the_stored_preset() {
+    let words = PdfExportWords::default();
+    for drawn in [false, true] {
+        let mut stored = mine();
+        stored.settings.tagged = true;
+        let editor = HostedPdfExport::new("VectorCraft", stored.settings.clone()).saved_presets(vec![stored.clone()]);
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let id = host.borrow_mut().open(editor.mode(PdfExportMode::PresetEditor));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.window(Vec2::new(1400.0, 1000.0));
+        if drawn {
+            fixture.settle();
+        }
+        for (field, value) in [("name", json!("Mine")), ("marks.trim", json!(false))] {
+            assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, field, value), Ok(()), "{field}");
+        }
+        if drawn {
+            fixture.settle();
+            assert!(fixture.by_label(words.warn_tags_left_out.as_str()).is_none(), "the editor leaves nothing out");
         }
         host.borrow_mut().confirm_by_id(fixture.ctx(), id);
         let answer = host.borrow_mut().get_mut::<HostedPdfExport>().expect("OK waits for the app").take_ok().expect("OK answers");
-        assert_eq!(answer.result.options.tagged, tagging, "{case}");
-        assert!(answer.result.options.marks.trim, "{case}: the rest of the preset is kept");
+        stored.settings = answer.result.options;
+        assert!(!stored.settings.marks.trim, "drawn {drawn}: the edit is stored");
+        assert!(stored.settings.tagged, "drawn {drawn}: the tags are kept");
+
+        let ctx = Context::default();
+        let mut host = DialogHost::new();
+        let id = host.open(HostedPdfExport::new("VectorCraft", PdfSettings::default()).saved_presets(vec![stored]).tagging(true));
+        assert_eq!(write_field(&mut host, &ctx, id, "preset", json!("Mine")), Ok(()));
+        host.confirm_by_id(&ctx, id);
+        let answer = host.get_mut::<HostedPdfExport>().expect("OK waits for the app").take_ok().expect("OK answers");
+        assert!(answer.result.options.tagged, "drawn {drawn}: an app that writes tags gets them");
     }
 }

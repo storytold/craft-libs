@@ -180,6 +180,19 @@ pub(crate) fn apply_version(settings: &mut PdfSettings) {
     }
 }
 
+/// Whether a save with `settings` leaves out the tags they ask for: the app writes none (`tagging` off). A preset editor
+/// writes no file, so its preset keeps them.
+pub(crate) fn leaves_out_tags(settings: &PdfSettings, mode: PdfExportMode, tagging: bool) -> bool {
+    settings.tagged && !tagging && mode == PdfExportMode::Save
+}
+
+/// `settings` as OK answers with them: without the tags the save leaves out, which the dialog warns about.
+pub(crate) fn submitted(settings: &PdfSettings, mode: PdfExportMode, tagging: bool) -> PdfSettings {
+    let mut options = settings.clone();
+    options.tagged &= !leaves_out_tags(settings, mode, tagging);
+    options
+}
+
 /// The value `bind` holds, when it is bound and holds one.
 fn bound_value<T: Value>(bind: &mut Option<Bind<'_, T>>) -> Option<T> {
     bind.as_mut().and_then(read_bind)
@@ -470,10 +483,6 @@ impl<'a> PdfExportDialog<'a> {
         let mut presets = builtin_presets(&app);
         let built_in: Vec<String> = presets.iter().map(|preset| preset.name.clone()).collect();
         presets.extend(saved_presets.iter().cloned());
-        // An app that writes no tags is never asked for them, by a preset saved elsewhere included.
-        if !tagging {
-            presets.iter_mut().for_each(|preset| preset.settings.tagged = false);
-        }
         let default_name = default_preset_name(&app);
 
         // The bound values are read and written outside the body, which runs again for a measuring pass.
@@ -519,7 +528,6 @@ impl<'a> PdfExportDialog<'a> {
         let mut latest: Option<PdfSettings> = None;
         let shown = form.show(ui, |ui, cx, work| {
             events.clear();
-            work.tagged &= tagging;
             let mut live = cx.memory::<Live>().clone();
             if cx.first() {
                 live.artboards = opening_choice(&artboards);
@@ -667,9 +675,11 @@ impl<'a> PdfExportDialog<'a> {
                 }
                 check_range(text, count).err().map(|error| words.range_error_text(text, count, &error))
             };
-            let settings_error =
-                |settings: &PdfSettings| settings.check(catalog).and_then(|()| settings.check_destination(catalog, color_mode)).err();
-            let warnings = warning_lines(&words, work, catalog, host_warnings);
+            let settings_error = |settings: &PdfSettings| {
+                let options = submitted(settings, mode, tagging);
+                options.check(catalog).and_then(|()| options.check_destination(catalog, color_mode)).err()
+            };
+            let warnings = warning_lines(&words, work, catalog, leaves_out_tags(work, mode, tagging), host_warnings);
             let changed = differences(&words, work, &base);
             let range_text = range_error(&live.artboards);
 
@@ -727,7 +737,11 @@ impl<'a> PdfExportDialog<'a> {
             if let Some(error) = &error {
                 Notice::new(Tone::Bad, Label::from(words.error_text(error))).layout(NoticeLayout::Inline).show(ui);
             }
-            if let Some((reason, _)) = refusal.as_ref().filter(|(_, refused)| *refused == *work) {
+            // No row shows a tagged preset's choice in an app that writes no tags, so this shows in every section.
+            if leaves_out_tags(work, mode, tagging) {
+                Notice::new(Tone::Warn, words.warn_tags_left_out.clone()).layout(NoticeLayout::Inline).show(ui);
+            }
+            if let Some((reason, _)) = refusal.as_ref().filter(|(_, refused)| *refused == submitted(work, mode, tagging)) {
                 Notice::new(Tone::Bad, reason.clone()).layout(NoticeLayout::Inline).show(ui);
             }
             let blocked = error.is_some() || name_refused || range_error(&live.artboards).is_some();
@@ -736,7 +750,7 @@ impl<'a> PdfExportDialog<'a> {
                 if live.artboards.range_only && !range.is_empty() { PdfArtboards::Range(range.to_owned()) } else { PdfArtboards::All }
             };
             if hold_ok {
-                latest = Some(work.clone());
+                latest = Some(submitted(work, mode, tagging));
             }
             kept = Some(Kept { section: live.section, preset: live.preset.clone(), artboards: live.artboards.clone(), switches: live.switches });
             *cx.memory::<Live>() = live;
@@ -754,7 +768,7 @@ impl<'a> PdfExportDialog<'a> {
         keep_bound(&mut draft_bind, draft.clone());
         // The art's bounds come from the host: the section list never offers them.
         let answered = if art_bounds { PdfArtboards::ArtBounds } else { chosen };
-        let result = shown.accepted.map(|options| PdfExportResult { options, artboards: answered.clone() });
+        let result = shown.accepted.map(|options| PdfExportResult { options: submitted(&options, mode, tagging), artboards: answered.clone() });
         let held = match (pick, latest) {
             (Some(ResetPick::Accept), Some(options)) if hold_ok && result.is_none() => Some(PdfExportResult { options, artboards: answered }),
             _ => None,

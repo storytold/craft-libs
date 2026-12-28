@@ -3,7 +3,7 @@
 use super::sections::enabled;
 use super::{
     ArtboardChoice, PasswordSwitches, PdfArtboards, PdfExportDialog, PdfExportMode, PdfExportResult, PdfExportWords, PdfPresetEvent, PdfSection,
-    PresetDraft, apply_standard, apply_version, check_range, summary_text, warning_lines,
+    PresetDraft, apply_standard, apply_version, check_range, leaves_out_tags, submitted, summary_text, warning_lines,
 };
 use crate::contract::Bind;
 use crate::dialog::{
@@ -208,7 +208,8 @@ impl HostedPdfExport {
     }
 
     /// Whether the app writes tagged PDFs ([`PdfSettings::tagged`]): General then has a row that asks for one, and
-    /// automation lists and sets `tagged`. Without it the answer never asks for tags, whatever a preset holds.
+    /// automation lists and sets `tagged`. Without it, a save leaves out the tags that
+    /// a preset or the opening settings ask for, and the dialog and its Summary warn about it. The presets keep them.
     #[must_use]
     pub fn tagging(mut self, on: bool) -> Self {
         self.tagging = on;
@@ -257,7 +258,8 @@ impl HostedPdfExport {
 
     /// The Summary's text for the dialog's settings, as Save Summary… saves it, worded by `words`.
     pub fn summary_text(&self, words: &PdfExportWords) -> String {
-        let warnings = warning_lines(words, &self.settings, Self::catalog_of(&self.catalog), &self.host_warnings);
+        let left_out = leaves_out_tags(&self.settings, self.mode, self.tagging);
+        let warnings = warning_lines(words, &self.settings, Self::catalog_of(&self.catalog), left_out, &self.host_warnings);
         summary_text(words, &self.settings, &self.base(), &warnings)
     }
 
@@ -280,13 +282,10 @@ impl HostedPdfExport {
         }
     }
 
-    /// The built-in presets, then the saved ones, without tags in an app that writes none.
+    /// The built-in presets, then the saved ones.
     fn presets(&self) -> Vec<PdfPreset> {
         let mut presets = builtin_presets(&self.app);
         presets.extend(self.saved_presets.iter().cloned());
-        if !self.tagging {
-            presets.iter_mut().for_each(|preset| preset.settings.tagged = false);
-        }
         presets
     }
 
@@ -309,9 +308,13 @@ impl HostedPdfExport {
         }
     }
 
+    /// The settings as OK answers with them.
+    fn submitted(&self) -> PdfSettings {
+        submitted(&self.settings, self.mode, self.tagging)
+    }
+
     /// The answer OK files.
-    fn answer(&self, mut options: PdfSettings, artboards: PdfArtboards) -> PdfExportAnswer {
-        options.tagged &= self.tagging;
+    fn answer(&self, options: PdfSettings, artboards: PdfArtboards) -> PdfExportAnswer {
         PdfExportAnswer {
             result: PdfExportResult { options, artboards },
             draft: (self.mode == PdfExportMode::PresetEditor).then(|| self.draft.clone()),
@@ -327,7 +330,8 @@ impl HostedPdfExport {
         let name = self.draft.name.trim();
         let name_refused =
             self.mode == PdfExportMode::PresetEditor && (name.is_empty() || self.check_name.as_ref().is_some_and(|check| check(name).is_some()));
-        range_bad || name_refused || self.settings.check(catalog).and_then(|()| self.settings.check_destination(catalog, self.color_mode)).is_err()
+        let options = self.submitted();
+        range_bad || name_refused || options.check(catalog).and_then(|()| options.check_destination(catalog, self.color_mode)).is_err()
     }
 
     /// Whether the four bleed sides are equal, which is what the link between them means.
@@ -411,7 +415,7 @@ impl StackDialog for HostedPdfExport {
         if shown.save_summary.is_some() {
             self.save_summary = shown.save_summary;
         }
-        if self.held.refusal().is_some_and(|(_, refused)| refused.result.options != self.settings) {
+        if self.held.refusal().is_some_and(|(_, refused)| refused.result.options != self.submitted()) {
             self.held.clear_refusal();
         }
         if let Some(result) = shown.held {
@@ -437,7 +441,7 @@ impl StackDialog for HostedPdfExport {
         if self.held.is_waiting() || self.blocked() {
             return None;
         }
-        let answer = self.answer(self.settings.clone(), self.chosen_artboards());
+        let answer = self.answer(self.submitted(), self.chosen_artboards());
         self.held.file(answer);
         None
     }

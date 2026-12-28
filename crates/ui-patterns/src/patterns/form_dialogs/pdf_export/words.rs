@@ -195,6 +195,7 @@ craft_ui::words! {
         /// `{preset}`: the preset the settings are compared with.
         summary_matches: template "pdfExportDialog.summaryMatches" = "Every option matches {preset}.";
         warn_layers_version: "pdfExportDialog.warnLayersVersion" = "PDF layers need PDF 1.5 or later: every layer is plain page content";
+        warn_tags_left_out: "pdfExportDialog.warnTagsLeftOut" = "This app doesn't write tagged PDFs: the file is saved without the tags these settings ask for";
         warn_font_subset: "pdfExportDialog.warnFontSubset" = "Fonts are embedded as subsets of the characters used: a subset threshold below 100% is not applied";
         warn_permissions_password: "pdfExportDialog.warnPermissionsPassword" = "Permissions need a password: without one they are not applied";
         /// `{version}`.

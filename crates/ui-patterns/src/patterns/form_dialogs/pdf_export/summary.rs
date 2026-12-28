@@ -19,10 +19,21 @@ enum Shown {
     },
 }
 
-/// The warnings of `settings` against `catalog`, worded, then the host's: what the Summary shows and Save Summary…
-/// writes.
-pub(super) fn warning_lines(words: &PdfExportWords, settings: &PdfSettings, catalog: &dyn ProfileCatalog, host: &[String]) -> Vec<String> {
-    settings.warnings(catalog).iter().map(|warning| words.warning_text(warning)).chain(host.iter().cloned()).collect()
+/// The warnings of `settings` against `catalog`, worded, the one about tags the app leaves out, then the host's: what
+/// the Summary shows and Save Summary… writes.
+pub(super) fn warning_lines(
+    words: &PdfExportWords,
+    settings: &PdfSettings,
+    catalog: &dyn ProfileCatalog,
+    tags_left_out: bool,
+    host: &[String],
+) -> Vec<String> {
+    let mut lines: Vec<String> = settings.warnings(catalog).iter().map(|warning| words.warning_text(warning)).collect();
+    if tags_left_out {
+        lines.push(words.warn_tags_left_out.as_str().to_owned());
+    }
+    lines.extend(host.iter().cloned());
+    lines
 }
 
 /// The Summary's lines for `settings` against `base`, then the `warnings`, with LF line breaks (CR and CRLF in values
