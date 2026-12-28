@@ -62,7 +62,10 @@ struct Document {
 // A mistyped optional switch must not hide releases or enable an unintended migration.
 fn repository_switch<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<crate::repo::Switch, D::Error> {
     let value = toml::Value::deserialize(deserializer)?;
-    Ok(value.try_into().unwrap_or(crate::repo::Switch { all: Some(false), ..Default::default() }))
+    Ok(value.try_into().unwrap_or_else(|e| {
+        log::warn!("couldn't read linux_repositories ({e}). All repository moves are stopped.");
+        crate::repo::Switch { all: Some(false), ..Default::default() }
+    }))
 }
 
 #[derive(Deserialize, Default)]
@@ -117,11 +120,13 @@ struct RawAsset {
 
 impl SignedCatalog {
     /// Fetches and verifies the signed catalog from `getartcraft.com`.
+    /// Calls [`crate::repo::set_switch`] to set which installs may move.
     pub fn fetch(http: &Http) -> Result<Self, String> {
         Self::fetch_from(http, CATALOG_URL, SIGNATURE_URL)
     }
 
     /// Fetches and verifies the signed catalog from explicit URLs.
+    /// Calls [`crate::repo::set_switch`] to set which installs may move.
     pub fn fetch_from(http: &Http, catalog_url: &str, signature_url: &str) -> Result<Self, String> {
         let catalog = http.get_bytes(catalog_url, MAX_CATALOG_BYTES)?.ok_or("catalog not published")?;
         let signature = http.get_bytes(signature_url, MAX_SIGNATURE_BYTES)?.ok_or("catalog signature not published")?;
@@ -132,12 +137,14 @@ impl SignedCatalog {
     }
 
     /// Verifies `signature` over `bytes` with the pinned Ed25519 key, then parses the TOML.
+    /// Leaves the repository move policy unchanged.
     pub fn verify(bytes: &[u8], signature: &[u8]) -> Result<Self, String> {
         let key = VerifyingKey::from_public_key_pem(PUBLIC_KEY_PEM).map_err(|_| "invalid compiled catalog key")?;
         Self::verify_with_key(bytes, signature, &key)
     }
 
     /// Verifies `signature` over `bytes` with an explicit key, then parses the TOML.
+    /// Leaves the repository move policy unchanged.
     pub fn verify_with_key(bytes: &[u8], signature: &[u8], key: &VerifyingKey) -> Result<Self, String> {
         if bytes.len() > MAX_CATALOG_BYTES || signature.len() > MAX_SIGNATURE_BYTES {
             return Err("signed catalog or signature exceeds byte limit".into());

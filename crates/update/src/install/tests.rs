@@ -504,7 +504,7 @@ fn a_self_update_never_uninstalls_the_app_it_runs_from() {
 
 /// An install that switches the stand-in of [`try_flatpak_migration`] to the remote.
 #[cfg(target_os = "linux")]
-const SWITCHES: &str = r#"echo artcraft-oci > "$dir/origin""#;
+const SWITCHES: &str = r#"echo artcraft-oci > "$dir/origin"; echo 0123456789abcdef > "$dir/commit""#;
 
 /// [`try_flatpak_migration`] with a `flatpak` that is there. Returns the result and the calls.
 #[cfg(target_os = "linux")]
@@ -532,9 +532,11 @@ case "$*" in
 --version) {version_reply} ;;
 *"info --show-ref"*) echo app/ai.storyteller.photocraft/x86_64/stable ;;
 *"info --show-origin"*) cat "$dir/origin" ;;
-*"info --show-commit"*) echo 0123456789abcdef ;;
-*" remotes "*) printf 'photocraft-origin\toci+https://getartcraft.com\n'; cat "$dir/remotes" ;;
+*"info --show-commit"*) cat "$dir/commit" ;;
+*" remotes "*) [ ! -e "$dir/fail-list" ] || [ ! -s "$dir/remotes" ] || exit 1
+    printf 'photocraft-origin\toci+https://getartcraft.com\n'; cat "$dir/remotes" ;;
 *" remote-add "*) printf 'artcraft-oci\toci+https://getartcraft.com\n' > "$dir/remotes"; [ ! -e "$dir/raced" ] ;;
+*" remote-delete "*) rm "$dir/remotes" ;;
 *" remote-ls "*) printf 'app/ai.storyteller.photocraft/x86_64/stable\t1.2.3\t0123456789ab\n' ;;
 *" install "*) {install} ;;
 esac
@@ -544,6 +546,7 @@ esac
         )
         .unwrap();
         std::fs::write(dir.join("origin"), "photocraft-origin\n").unwrap();
+        std::fs::write(dir.join("commit"), "fedcba9876543210\n").unwrap();
         std::fs::write(dir.join("remotes"), "").unwrap();
     }
     let commands = std::cell::Cell::new(0);
@@ -564,16 +567,48 @@ esac
 
 #[cfg(target_os = "linux")]
 #[trial]
-fn only_a_versioned_stable_flatpak_update_without_a_pin_or_replace_can_move() {
+fn only_a_first_party_stable_flatpak_update_without_a_pin_or_replace_can_move() {
+    let app = crate::App::by_id("photocraft").unwrap();
+    let other = App { repo: "storytold-other/photocraft", ..*app };
     let selected = version::parse("1.2.3").unwrap();
     let version = Some(&selected);
     let flatpak = PackageKind::Flatpak;
-    assert_eq!(flatpak_remote_version(flatpak, false, false, false, version), version);
-    assert_eq!(flatpak_remote_version(PackageKind::Rpm, false, false, false, version), None);
-    assert_eq!(flatpak_remote_version(flatpak, true, false, false, version), None);
-    assert_eq!(flatpak_remote_version(flatpak, false, true, false, version), None);
-    assert_eq!(flatpak_remote_version(flatpak, false, false, true, version), None);
-    assert_eq!(flatpak_remote_version(flatpak, false, false, false, None), None);
+    assert_eq!(flatpak_remote_version(app, flatpak, false, false, false, version), version);
+    assert_eq!(flatpak_remote_version(&other, flatpak, false, false, false, version), None);
+    assert_eq!(flatpak_remote_version(app, PackageKind::Rpm, false, false, false, version), None);
+    assert_eq!(flatpak_remote_version(app, flatpak, true, false, false, version), None);
+    assert_eq!(flatpak_remote_version(app, flatpak, false, true, false, version), None);
+    assert_eq!(flatpak_remote_version(app, flatpak, false, false, true, version), None);
+    assert_eq!(flatpak_remote_version(app, flatpak, false, false, false, None), None);
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn an_unreadable_version_choice_counts_as_pinned() {
+    assert!(counts_as_pinned(Choice::Unknown));
+    assert!(counts_as_pinned(Choice::Managed(VersionTrack::Pinned("1.2.3".into()))));
+    assert!(!counts_as_pinned(Choice::Stable));
+    assert!(!counts_as_pinned(Choice::Managed(VersionTrack::Nightly)));
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn only_an_allowed_bundle_with_a_package_id_starts_a_flatpak_move() {
+    let mut installed = Installed {
+        version: None,
+        source: InstallSource::Flatpak,
+        location: "ai.storyteller.photocraft".into(),
+        package: Some("ai.storyteller.photocraft".into()),
+        externally_managed: false,
+        origin: Some("other".into()),
+        installation: Some("user".into()),
+    };
+    let migrate = |_: &str| Err("unexpected Flatpak move".into());
+    assert_eq!(linux::migrate_bundle_to_oci_via(&installed, true, migrate), Ok(false));
+    installed.origin = Some("photocraft-origin".into());
+    assert_eq!(linux::migrate_bundle_to_oci_via(&installed, false, migrate), Ok(false));
+    installed.package = None;
+    assert_eq!(linux::migrate_bundle_to_oci_via(&installed, true, migrate), Err("Flatpak installation has no package ID".into()));
 }
 
 #[cfg(target_os = "linux")]
@@ -614,7 +649,9 @@ fn a_failed_move_puts_the_bundle_back_only_when_the_app_changed() {
     };
     assert_eq!(next("exit 1"), Err(CANCELLED.into()), "the old install is still there");
     assert_eq!(next(r#"rm "$dir/origin"; exit 1"#), Ok(linux::AfterMove::Repair), "the app is gone");
-    assert_eq!(next(r#"echo other > "$dir/origin""#), Ok(linux::AfterMove::Repair), "another build is in place");
+    assert_eq!(next(r#"echo 0123456789abcdef > "$dir/commit"; exit 1"#), Ok(linux::AfterMove::Repair), "the commit changed");
+    let switched_origin = r#"echo other > "$dir/origin"; echo 0123456789abcdef > "$dir/commit""#;
+    assert_eq!(next(switched_origin), Ok(linux::AfterMove::Repair), "another build is in place");
 
     // A remote another program added in the meantime is used, and isn't taken back.
     for (install, moves) in [(SWITCHES, true), ("exit 1", false)] {
@@ -628,6 +665,18 @@ fn a_failed_move_puts_the_bundle_back_only_when_the_app_changed() {
     let running = Stop::default();
     assert_eq!(linux::after_move("PhotoCraft", Ok(false), &running), Ok(linux::AfterMove::Install));
     assert_eq!(linux::after_move("PhotoCraft", Ok(true), &running), Ok(linux::AfterMove::Moved));
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_new_flatpak_remote_is_deleted_when_the_second_listing_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("fail-list"), "").unwrap();
+    let (result, _) = try_flatpak_migration(dir.path(), Some("echo Flatpak 1.18.6"), SWITCHES, &Stop::default());
+    assert!(matches!(result, Err(linux::MoveError::Unchanged(_))));
+    let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+    assert_eq!(calls.lines().last(), Some("--user remote-delete artcraft-oci"));
+    assert!(!dir.path().join("remotes").exists());
 }
 
 #[cfg(target_os = "linux")]
@@ -1816,7 +1865,8 @@ impl Machine {
 case "$1" in
 showhold) cat "$root/holds" ;;
 hold) echo "$2" >> "$root/holds" ;;
-unhold) grep -vxF -- "$2" "$root/holds" > "$root/left"; mv "$root/left" "$root/holds" ;;
+unhold) [ ! -e "$root/fail-unhold" ] || exit 1
+    grep -vxF -- "$2" "$root/holds" > "$root/left"; mv "$root/left" "$root/holds" ;;
 esac"#,
         );
         machine.tool(
@@ -2002,12 +2052,36 @@ fn only_a_hold_craft_made_is_released() {
     assert_eq!(machine.run(&["deb", "stay", "remove", "/bin/sh", "-c", "true", "sh", "one"]), 0);
     assert_eq!(machine.read("holds"), "by-hand\ntwo\n");
 
+    std::fs::write(machine.path("fail-unhold"), "").unwrap();
+    assert_eq!(install("free", "true"), 0);
+    assert_eq!(machine.read("holds"), "by-hand\ntwo\n");
+    assert!(machine.path("var/lib/artcraft/held/deb-two").exists());
+    std::fs::remove_file(machine.path("fail-unhold")).unwrap();
     assert_eq!(install("free", &format!("{only_by_hand} 0")), 0);
     assert_eq!(machine.read("holds"), "by-hand\n");
     // Held by hand now: a marker left behind would release it.
     std::fs::write(&holds, "by-hand\none\n").unwrap();
     assert_eq!(install("free", "true"), 0);
     assert_eq!(machine.read("holds"), "by-hand\none\n");
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_pacman_key_that_cannot_be_signed_leaves_the_repository_out_until_the_next_install() {
+    let machine = Machine::new(FEDORA);
+    std::fs::write(machine.path("etc/pacman.d/mirrorlist"), "Server = https://mirror.example/$repo/os/$arch\n").unwrap();
+    machine.tool("pacman-key", r#"[ "$1" != --lsign-key ]"#);
+    let installed = machine.path("installed");
+    let update = ["arch", "move", "free", "touch", installed.to_str().unwrap()];
+    let before = machine.etc();
+    assert_eq!(machine.run(&update), 0);
+    assert!(installed.exists());
+    assert_eq!(machine.etc(), before);
+
+    machine.tool("pacman-key", "exit 0");
+    assert_eq!(machine.run(&update), 0);
+    assert!(machine.path("etc/pacman.d/artcraft.conf").exists());
+    assert!(machine.read("etc/pacman.conf").contains("/etc/pacman.d/artcraft.conf"));
 }
 
 #[cfg(target_os = "linux")]
@@ -2183,6 +2257,25 @@ fn only_a_bundle_shared_by_everyone_is_updated_as_root() {
         (installed(InstallSource::Deb, false, Some("system")), None),
     ] {
         assert_eq!(linux::shared_installation(&existing).as_deref(), expected, "{existing:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn flatpak_uninstall_uses_only_the_known_installation() {
+    assert_eq!(linux::flatpak_uninstall_scopes(Some("user")), ["--user"]);
+    assert_eq!(linux::flatpak_uninstall_scopes(Some("system")), ["--system"]);
+    assert_eq!(linux::flatpak_uninstall_scopes(Some("work")), ["--installation=work"]);
+    assert_eq!(linux::flatpak_uninstall_scopes(None), ["--user", "--system"]);
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn the_system_flatpak_script_reports_its_result_on_its_own_line() {
+    assert_eq!(linux::system_flatpak_result("Installing\nARTCRAFT-MIGRATED\n"), Ok(true));
+    assert_eq!(linux::system_flatpak_result("ARTCRAFT-BUNDLE\n"), Ok(false));
+    for output in ["", "Installed ARTCRAFT-MIGRATED\n", "Done\n"] {
+        assert!(linux::system_flatpak_result(output).is_err(), "{output:?}");
     }
 }
 

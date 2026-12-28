@@ -207,9 +207,8 @@ artcraft_packages() { # command...: the names of the packages it installs, or ma
 packages=$(LC_ALL=C; artcraft_packages "$@")
 released=
 for package in $packages; do
-    if [ -e "$artcraft_held-$package" ]; then
+    if [ -e "$artcraft_held-$package" ] && "artcraft_free_$artcraft_format" "$package"; then
         released="$released $package"
-        "artcraft_free_$artcraft_format" "$package" || true
     fi
 done
 key_written=

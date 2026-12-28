@@ -76,15 +76,21 @@ fn not_running(app: &App, answer: Result<bool, String>) -> Result<(), String> {
 
 /// The version an update of a Flatpak bundle may take from the ArtCraft remote, if any.
 #[cfg(target_os = "linux")]
-fn flatpak_remote_version(
+pub(crate) fn flatpak_remote_version<'a>(
+    app: &App,
     kind: PackageKind,
     replace: bool,
     prerelease: bool,
     pinned: bool,
-    version: Option<&version::Version>,
-) -> Option<&version::Version> {
+    version: Option<&'a version::Version>,
+) -> Option<&'a version::Version> {
     // The remote's next update would replace a pinned version.
-    version.filter(|_| kind == PackageKind::Flatpak && !replace && !prerelease && !pinned)
+    version.filter(|_| kind == PackageKind::Flatpak && app.repo.starts_with("storytold/") && !replace && !prerelease && !pinned)
+}
+
+#[cfg(target_os = "linux")]
+fn counts_as_pinned(choice: Choice) -> bool {
+    matches!(choice, Choice::Managed(VersionTrack::Pinned(_)) | Choice::Unknown)
 }
 
 /// [`install`], with `commit` called once a portable ZIP's new files are in place and its version
@@ -134,9 +140,9 @@ pub fn install_at(
     #[cfg(target_os = "linux")]
     let (never, mut stop) = (Stop::default(), job.stop);
     #[cfg(target_os = "linux")]
-    let pinned = matches!(Pins::load_default().choice(app.id), Choice::Managed(VersionTrack::Pinned(_)));
+    let pinned = counts_as_pinned(Pins::load_default().choice(app.id));
     #[cfg(target_os = "linux")]
-    let expected = flatpak_remote_version(kind, job.replace, release.prerelease, pinned, release.version.as_ref());
+    let expected = flatpak_remote_version(app, kind, job.replace, release.prerelease, pinned, release.version.as_ref());
     // After the download, because a move that fails can leave the app uninstalled.
     #[cfg(target_os = "linux")]
     if let (Some(installed), Some(expected)) = (existing, expected) {

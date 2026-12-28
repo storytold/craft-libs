@@ -130,7 +130,7 @@ zypper -qn in curl >/dev/null
 curl -fsSLo /tmp/t.rpm "$RELEASE.rpm"
 # As Craft installs on openSUSE (install::linux::install_command), with no key trusted
 # beforehand: the script imports it first (craft-launcher#1834).
-setup rpm move free zypper --non-interactive install --allow-unsigned-rpm --force /tmp/t.rpm >/dev/null
+setup rpm move free zypper --non-interactive install --allow-unsigned-rpm --oldpackage /tmp/t.rpm >/dev/null
 rpm -q texturecraft
 identical /etc/zypp/repos.d/artcraft.repo /work/artcraft.repo || fail "another repo file"; pass "repo file matches the embedded descriptor"
 before=$(sha256sum /etc/zypp/repos.d/artcraft.repo)
@@ -141,13 +141,13 @@ pass "zypper verifies the repository without asking"
 ! zypper -n list-updates -r artcraft | grep -q texturecraft || fail "phantom upgrade"; pass "no same-version upgrade"
 setup rpm move free true; same /etc/zypp/repos.d/artcraft.repo "$before"; pass "second run changes nothing"
 curl -fsSLo /tmp/old.rpm "$OLD_RELEASE.rpm"
-setup rpm move free zypper --non-interactive install --allow-unsigned-rpm --force --oldpackage /tmp/old.rpm >/dev/null
+setup rpm move free zypper --non-interactive install --allow-unsigned-rpm --oldpackage /tmp/old.rpm >/dev/null
 zypper -n list-updates -r artcraft | grep -q texturecraft || fail "no upgrade for an older version"
-setup rpm move hold zypper --non-interactive install --allow-unsigned-rpm --force --oldpackage /tmp/old.rpm >/dev/null
+setup rpm move hold zypper --non-interactive install --allow-unsigned-rpm --oldpackage /tmp/old.rpm >/dev/null
 zypper -n locks 2>/dev/null | grep -q texturecraft || fail "not held"; pass "a picked older version is held"
 zypper -n up --allow-vendor-change texturecraft >/dev/null 2>&1 || true
 rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$OLDER" || fail "upgraded"; pass "the system upgrade kept the picked version"
-setup rpm move free zypper --non-interactive install --allow-unsigned-rpm --force /tmp/t.rpm >/dev/null
+setup rpm move free zypper --non-interactive install --allow-unsigned-rpm --oldpackage /tmp/t.rpm >/dev/null
 ! zypper -n locks 2>/dev/null | grep -q texturecraft && rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$VERSION" || fail "still held"; pass "back on stable, the hold is released"
 '
 

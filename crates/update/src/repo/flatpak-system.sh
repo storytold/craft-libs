@@ -5,6 +5,7 @@
 # Moves a system-wide Flatpak bundle install onto the ArtCraft remote when the remote has this
 # exact version, and otherwise installs the downloaded bundle as before. The bundle is the copy
 # the root step made and checked.
+# If someone removes the remote, a later bundle move adds it again.
 self=$1
 shift
 flatpak=$1 scope=$2 ref=$3 version=$4 id=$5 bundle=$6

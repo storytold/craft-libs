@@ -285,7 +285,7 @@ pub fn prepare_update_with_options(
                 let id = app.bundle_id();
                 // A stable release moves the bundle install onto the ArtCraft remote when it has
                 // this version (crate::repo); anything else installs the downloaded bundle.
-                let version = release.version.as_ref().filter(|_| !release.prerelease);
+                let version = install::flatpak_remote_version(app, PackageKind::Flatpak, false, release.prerelease, false, release.version.as_ref());
                 let result = match (system, version) {
                     (true, Some(version)) => install::linux::update_system_flatpak("--system", &id, Some(version), &checked, stop, phase).map(drop),
                     (false, Some(version)) => install::linux::update_user_flatpak(app, &id, version, &checked, stop, phase),

@@ -5,8 +5,8 @@
 //! also points the package manager at the matching repository, so `apt`, `dnf`, `zypper`,
 //! `pacman`, `flatpak update` and software centres keep the app current from then on. The
 //! files follow <https://getartcraft.com/linux> except that RPM uses the embedded key on disk.
-//! An existing repository (under any name, enabled or not) is left alone, and one someone took out
-//! again isn't added a second time.
+//! Existing repositories are left alone. A package repository someone removed stays out.
+//! The Flatpak remote is added again when another bundle install moves.
 //!
 //! The descriptors and the release key are built in, from `src/repo/` (see its README): nothing
 //! a repository setup trusts is fetched at install time.
@@ -20,6 +20,7 @@ use crate::platform::PackageKind;
 /// `[linux_repositories]` table. A catalog allows everything it doesn't turn off, so the moves can
 /// be stopped server-side, without a release: `move = false` stops them all, and `deb`, `rpm`,
 /// `arch` or `flatpak = false` one format. Installs already moved stay as they are.
+/// Unknown keys are allowed so future catalogs can name more formats.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct Switch {
     /// All formats; `false` stops every move.
@@ -72,15 +73,15 @@ impl Policy {
 
 /// Whether a catalog generated at `at` may still allow a move.
 fn is_current(at: i64, now: i64) -> bool {
-    now.saturating_sub(at) <= crate::catalog::MAX_AGE
+    now.abs_diff(at) <= crate::catalog::MAX_AGE.unsigned_abs()
 }
 
 static POLICY: RwLock<Policy> = RwLock::new(Policy(None));
 
 /// Sets the switch from a verified catalog generated at `generated_at` (Unix seconds). A catalog
-/// without a time, older than [`MAX_AGE`](crate::catalog::MAX_AGE), or older than one already read
-/// changes nothing. [`SignedCatalog::fetch`](crate::catalog::SignedCatalog::fetch) calls this; a
-/// caller that reads the signed catalog some other way calls it itself.
+/// without a time, more than [`MAX_AGE`](crate::catalog::MAX_AGE) from now, or older than one
+/// already read changes nothing. [`SignedCatalog::fetch`](crate::catalog::SignedCatalog::fetch)
+/// calls this. A caller that reads the signed catalog some other way calls it itself.
 pub fn set_switch(switch: Switch, generated_at: Option<i64>) {
     POLICY.write().unwrap_or_else(PoisonError::into_inner).set(switch, generated_at, crate::now());
 }
@@ -264,7 +265,7 @@ pub(crate) mod tests {
         assert!(["deb", "rpm", "arch", "flatpak"].iter().all(|f| on.allows(f)));
         let off = parse("move = false");
         assert!(["deb", "rpm", "arch", "flatpak"].iter().all(|f| !off.allows(f)));
-        let no_arch = parse("arch = false");
+        let no_arch = parse("arch = false\nfuture_format = false");
         assert!(!no_arch.allows("arch") && no_arch.allows("deb") && no_arch.allows("flatpak"));
         // An explicit `move = true` doesn't override a format turned off.
         assert!(!parse("move = true\nrpm = false").allows("rpm"));
@@ -293,6 +294,8 @@ pub(crate) mod tests {
         policy.set(Switch::default(), None, now);
         policy.set(Switch::default(), Some(now - day - 1), now);
         assert!(!policy.allows("deb", now - day), "a catalog without a time or past its age counts as none");
+        policy.set(Switch::default(), Some(now + day + 1), now);
+        assert!(!policy.allows("deb", now), "a catalog too far in the future counts as none");
         policy.set(Switch::default(), Some(now - 20), now);
         assert!(policy.allows("deb", now));
         policy.set(stop, Some(now - 10), now);
