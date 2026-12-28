@@ -13,6 +13,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   cannot press it. The texts of the plug-in's manifest show their hidden characters.
 - The `craft` facade has it as `craft::plugin_ui` with the feature `plugin-ui`.
 
+### craft-ui-contract, craft-window: focus and window order of windows that run their own passes
+
+- On Windows a palette that is shown again no longer gives the focus back to the window that had it when another window
+  has taken the focus since the palette's last pass. The new `WindowSystem::window_focused` asks the system, and
+  `FakeSystem::set_window_focused` sets the answer in a test. Other platforms do not tell.
+- A deferred window that takes the focus and in the same pass sends itself to the bottom and back, or raises another
+  window, is listed behind that window. The main window's next pass listed it in front.
+- A size limit counts at the scale it was sent at, as the backend keeps it in pixels. After a change of the interface
+  zoom, a window that the app sized past the limit no longer counts as resized by the user. Nor does one that comes to a
+  size or a corner the app sent right after the change.
+- A deferred window under a modal that loses and regains the focus between two of its passes hands it to the modal's
+  window again. A window system of an app's own needs no change.
+
 ### craft-design-lint: `test/wheel-focus` knows which fixture a test reads, and `test/system-unwrap` is new
 
 - `test/wheel-focus` no longer takes a read of another fixture for a check of the wheel when the read goes through a local

@@ -196,14 +196,16 @@ impl GridCursor {
     }
 
     /// Whether the columns, as this sweep measured them, do not fit beside each other: the columns that do not share
-    /// the room left take more than the room, or a cell of a `Fill` column took more than its share. Such a grid asks
-    /// its columns for their least; any other grid keeps what it measured.
+    /// the room left take more than the room, the widths the app declared (a `Fixed` width, a `Fill` column's least) do
+    /// not fit the room beside the others, or a cell of a `Fill` column took more than its share. Such a grid asks its
+    /// columns for their least; any other grid keeps what it measured. A sweep that placed no cell, or runs in a
+    /// flow with no bound along x, is never short, nor is one of a single column.
     pub fn short(&self) -> bool {
         let room = self.flow.rect().width();
-        if self.columns.len() < 2 || !room.is_finite() {
+        let measured = &self.measured.columns;
+        if self.columns.len() < 2 || !room.is_finite() || measured.is_empty() {
             return false;
         }
-        let measured = &self.measured.columns;
         let gaps = self.gap.x * self.columns.len().saturating_sub(1) as f32;
         let kept: f32 =
             (self.columns.iter().zip(measured)).filter(|(kind, _)| !matches!(kind, ColumnWidth::Fill { .. })).map(|(_, width)| *width).sum();
@@ -211,7 +213,13 @@ impl GridCursor {
         if kept + gaps > room + 0.5 {
             return true;
         }
-        let shares = resolve_columns(&self.columns, measured, room, self.gap.x);
+        // The widths the next pass gives the columns: a column raised to its least takes the difference from the others.
+        let content: Vec<f32> = measured.iter().zip(&self.least).map(|(took, least)| took.max(*least)).collect();
+        let mut shares = resolve_columns(&self.columns, &content, room, self.gap.x);
+        keep_fill_least(&self.columns, &mut shares, |i| self.least[i]);
+        if shares.iter().sum::<f32>() + gaps > room + 0.5 {
+            return true;
+        }
         (self.fills.iter().zip(measured).zip(shares)).any(|((fill, took), share)| *fill && *took > share + 0.5)
     }
 
@@ -619,6 +627,46 @@ mod tests {
         assert!(!squeezes(&balanced, &took), "equal shares hold the measured cells");
         assert!(squeezes(&columns, &took), "keeping the first column's declared least narrows the second below its measured width");
         assert!(!squeezes(&columns, &[columns[0].least(), took[1]]), "the declared least and the other cell fit together");
+    }
+
+    /// Whether a sweep of `columns` in 300 points, 4 apart, whose cells took `took` is short, sized from its content or
+    /// not.
+    fn short_sweeps(columns: &[ColumnWidth], took: &[f32]) -> [bool; 2] {
+        let gap = Vec2::new(4.0, 0.0);
+        let none = GridMeasure::default();
+        [GridCursor::new(flow(false), columns, gap, &none), GridCursor::sized_by_content(flow(false), columns, gap, &none)].map(|cursor| {
+            let mut cursor = cursor.each_alone();
+            for width in took {
+                cursor.cell(Vec2::new(*width, 10.0));
+            }
+            cursor.short()
+        })
+    }
+
+    /// Columns whose declared widths do not fit the room are short however little their cells took.
+    #[test]
+    fn columns_whose_declared_widths_do_not_fit_are_short() {
+        let least = |least| ColumnWidth::fill_at_least(1.0, least);
+        for (what, columns, short) in [
+            ("two leasts and the gap past the room", [least(149.0), least(149.0)], true),
+            ("two leasts and the gap as wide as the room", [least(148.0), least(148.0)], false),
+            ("a least beside a wide content column", [ColumnWidth::Content, least(240.0)], true),
+            ("a least beside a fixed column", [ColumnWidth::Fixed(100.0), least(200.0)], true),
+            ("two fixed columns", [ColumnWidth::Fixed(150.0), ColumnWidth::Fixed(150.0)], true),
+            ("a giving column's own least", [least(200.0).giving_way(), least(100.0)], true),
+        ] {
+            assert_eq!(short_sweeps(&columns, &[70.0, 70.0]), [short; 2], "{what}");
+        }
+        assert_eq!(short_sweeps(&[least(200.0), least(200.0)], &[]), [false; 2], "a grid with no cells");
+    }
+
+    /// A column raised to its declared least leaves the other fill column less than its share by weight: the sweep is
+    /// short when that column's cell took more than what is left.
+    #[test]
+    fn a_cell_wider_than_what_a_declared_least_leaves_it_is_short() {
+        let columns = [ColumnWidth::fill_at_least(1.0, 200.0), ColumnWidth::fill(1.0)];
+        assert_eq!(short_sweeps(&columns, &[70.0, 140.0]), [true; 2], "96 points are left for a cell of 140");
+        assert_eq!(short_sweeps(&columns, &[70.0, 90.0]), [false; 2], "a cell of 90 fits what is left");
     }
 
     /// A content-sized cursor reserves declared and measured least widths before placing the next column.

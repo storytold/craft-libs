@@ -57,7 +57,10 @@ pub enum CellAlign {
     Top,
 }
 
-/// What a `Grid` does when the least widths of its columns do not fit beside each other in its room.
+/// What a `Grid` does when the least widths of its columns do not fit beside each other in its room. A column's least is
+/// what its cells take at their least, and no less than the least the app declared for it (`ColumnWidth::fill_at_least`).
+/// A `Fixed` column counts at its width and a column that gives way (`ColumnWidth::giving_way`) at its declared least,
+/// whatever their cells take.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum GridFit {
@@ -3180,8 +3183,14 @@ fn run_grid<R>(
     };
     if !short {
         // The first rows were placed before a later row widened a column, so the cells of this sweep reach less far
-        // than the columns they are placed in: the grid takes its columns' widths, or its last column is cut.
-        let width = measured.columns.iter().sum::<f32>() + gap.x * measured.columns.len().saturating_sub(1) as f32;
+        // than the columns they are placed in: the grid takes its columns' widths, or its last column is cut. A fixed
+        // column is as wide as the app made it (`rect` holds what runs past it), and any other no narrower than the
+        // app's least for it.
+        let tracks = measured.columns.iter().zip(columns).map(|(took, kind)| match kind {
+            ColumnWidth::Fixed(width) => *width,
+            kind => took.max(kind.least()),
+        });
+        let width = tracks.sum::<f32>() + gap.x * measured.columns.len().saturating_sub(1) as f32;
         let mut rect = rect;
         match rtl {
             true => rect.min.x = rect.min.x.min(rect.max.x - width),
@@ -3204,13 +3213,13 @@ fn run_grid<R>(
         });
         (least, true)
     });
-    // A fixed column is as wide as the app made it, whatever its cells take, and a column that gives way goes down to
-    // the app's least for it.
+    // A fixed column is as wide as the app made it, whatever its cells take, a column that gives way goes down to the
+    // app's least for it, and any other column keeps its cells' least and the app's.
     let least: Vec<f32> = (columns.iter().enumerate())
         .map(|(i, kind)| match kind {
             ColumnWidth::Fixed(width) => *width,
             kind if kind.gives_way() => kind.least(),
-            _ => least.get(i).copied().unwrap_or(0.0),
+            kind => least.get(i).copied().unwrap_or(0.0).max(kind.least()),
         })
         .collect();
     let gaps = gap.x * columns.len().saturating_sub(1) as f32;
