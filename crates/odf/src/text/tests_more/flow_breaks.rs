@@ -113,6 +113,55 @@ fn a_table_as_wide_as_its_columns_is_not_stretched() {
     assert!(style(1).contains(r#"style:width="300pt""#), "{}", style(1));
 }
 
+/// A table in a cell is fitted to what the cell really has: its share of the table as written,
+/// inside its padding. One in a text box there has the page's room, not the cell's.
+#[test]
+fn a_nested_tables_room_is_that_of_its_cells_content() {
+    use craft_wordmodel::{Block, PartKind, Table, para_block};
+    let table = |width: f32| {
+        let mut t = Table::new(1, 1, 100.0);
+        t.grid = vec![width];
+        t
+    };
+    let around = |mut outer: Table, inner: Table| {
+        outer.rows[0].cells[0].blocks.insert(0, std::sync::Arc::new(Block::Table(inner)));
+        std::sync::Arc::new(Block::Table(outer))
+    };
+    let mut d = craft_wordmodel::Document::new();
+    let room = d.last_section.text_width();
+    let mut half = table(room);
+    (half.props.width_pct, half.props.cell_margins) = (Some(50.0), Some([0.0; 4]));
+    let mut padded = table(150.0);
+    padded.props.cell_margins = Some([0.0, 20.0, 0.0, 20.0]);
+    // Wider than the page: written between the margins.
+    let fitted = table(room * 2.0);
+    d.body = vec![
+        around(half, table(room * 0.75)),
+        around(padded, table(130.0)),
+        around(fitted, table(room * 1.5)),
+        para_block(craft_wordmodel::Paragraph::new()),
+    ];
+    let c = content_of(&crate::text::tests::export_model(&d).unwrap());
+    let align = |c: &str, t: u8| {
+        let style = c.split_once(&format!(r#"style:name="Table{t}" "#)).unwrap().1.split_once("/>").unwrap().0;
+        style.split_once(r#"table:align=""#).unwrap().1.split('"').next().unwrap().to_string()
+    };
+    assert_eq!([2, 4, 6].map(|t| align(&c, t)), ["margins"; 3], "{c}");
+
+    let content = format!(
+        r#"<office:document-content {NS_T} xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"><office:body><office:text><text:p>A<draw:frame text:anchor-type="paragraph" svg:width="5in" svg:height="1in"><draw:text-box><text:p>x</text:p></draw:text-box></draw:frame></text:p></office:text></office:body></office:document-content>"#
+    );
+    let mut d = import(&package(&content, None)).unwrap();
+    let part = d.parts.values_mut().find(|p| p.kind == PartKind::TextBox).unwrap();
+    part.blocks.insert(0, std::sync::Arc::new(Block::Table(table(300.0))));
+    let mut cell = table(200.0);
+    cell.rows[0].cells[0].blocks = std::mem::take(&mut d.body);
+    d.body = vec![std::sync::Arc::new(Block::Table(cell)), para_block(craft_wordmodel::Paragraph::new())];
+    let c = content_of(&crate::text::tests::export_model(&d).unwrap());
+    let boxed = c.split_once("<draw:text-box").unwrap().1.split_once(r#"table:style-name="Table"#).unwrap().1;
+    assert_eq!(align(&c, boxed.split('"').next().unwrap().parse().unwrap()), "left", "{c}");
+}
+
 #[test]
 fn a_table_keeps_its_width_in_a_section_of_another() {
     use craft_wordmodel::{Block, Paragraph, Table, para_block};

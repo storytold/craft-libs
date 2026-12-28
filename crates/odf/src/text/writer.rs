@@ -252,9 +252,12 @@ pub(super) struct Writer {
     /// Each table's alignment, relative width (percent) and whether it has a width of its own, not
     /// its room's.
     table_looks: Vec<(Option<Align>, Option<f32>, bool)>,
-    /// The width a table written now can fill, points: its section's text, or its cell.
-    /// 0 when not known.
-    pub(super) table_room: f32,
+    /// The width a table written now can fill, points: its section's text, or its cell inside
+    /// the padding. 0 when not known.
+    table_room: f32,
+    /// The width of the section's text, points: the room of a table in a text box, whatever cell
+    /// the box is anchored in.
+    page_room: f32,
     /// Each table's whether it starts a page (its first paragraph does).
     table_breaks: Vec<bool>,
     /// Each table's own space above and below, points.
@@ -834,6 +837,11 @@ impl Writer {
     /// body's top-level ones and a text box's story's.
     fn wraps_at(&self, depth: usize) -> bool {
         depth == 0 || self.story_top == Some(depth)
+    }
+
+    /// The text written now is in a section `room` points wide.
+    pub(super) fn set_page_room(&mut self, room: f32) {
+        (self.table_room, self.page_room) = (room, room);
     }
 
     /// `blocks` (a text box's story, at `depth`) with the sections kept around them, all closed

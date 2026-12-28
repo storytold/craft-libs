@@ -570,9 +570,11 @@ impl Writer {
     /// written.
     pub(in crate::text) fn story(&mut self, blocks: &[FBlock]) -> String {
         let saved = (std::mem::take(&mut self.cur_style), std::mem::take(&mut self.chain), self.part, self.note_parent.take());
+        let room = std::mem::replace(&mut self.table_room, self.page_room);
         let mut body = String::new();
         self.story_blocks(blocks, &mut body, 1);
         self.close_ins(&mut body);
+        self.table_room = room;
         (self.cur_style, self.chain, self.part, self.note_parent) = saved;
         body
     }

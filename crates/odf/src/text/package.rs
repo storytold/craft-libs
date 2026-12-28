@@ -301,7 +301,7 @@ struct PageParts {
 /// empty element, so the page shows nothing there rather than the default one.
 fn page_parts(doc: &Document, sec: &SectionProps, w: &mut Writer) -> PageParts {
     let mut out = PageParts::default();
-    w.table_room = sec.text_width();
+    w.set_page_room(sec.text_width());
     let even = doc.settings.even_odd_headers;
     // A watermark is a shape in every header (one written for it alone when there is none).
     let wm = doc.settings.watermark.as_ref().filter(|w| !w.text.trim().is_empty());
@@ -1203,7 +1203,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
             ));
             body.push_str(&format!("<text:section text:style-name=\"Sect{n}\" text:name=\"Section{n}\">"));
         }
-        w.table_room = sec.text_width();
+        w.set_page_room(sec.text_width());
         w.blocks(flow.blocks.get(range.clone()).unwrap_or(&[]), &mut body, 0);
         // A kept section doesn't cross a page or column section's edge.
         w.close_sections(&mut body);

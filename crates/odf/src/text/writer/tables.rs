@@ -19,6 +19,11 @@ pub(super) fn odf_align(align: Option<Align>, narrow: bool, rtl: bool) -> &'stat
     }
 }
 
+/// The cell's margins (top, left, bottom, right), points: its own, or Word's default ones.
+fn cell_margins(c: &model::Cell) -> [f32; 4] {
+    c.margins.filter(|m| m.iter().all(|v| v.is_finite())).unwrap_or(WORD_CELL_MARGINS)
+}
+
 /// The cell of `row` that starts at grid column `g`.
 pub(in crate::text) fn cell_starting_at(row: &[model::Cell], g: usize) -> Option<&model::Cell> {
     let mut s = 0usize;
@@ -61,7 +66,7 @@ pub(in crate::text) fn cell_props(t: &FTable, ri: usize, g0: usize, c: &model::C
     let bottom = shared(line(c, |b| b.bottom), below.and_then(|b| line(b, |x| x.top)));
     let top = if ri == 0 { line(c, |b| b.top) } else { None };
     let right = if g0 + c.colspan.clamp(1, 63) as usize >= cols { line(c, |b| b.right) } else { None };
-    let mut m = c.margins.filter(|m| m.iter().all(|v| v.is_finite())).unwrap_or(WORD_CELL_MARGINS);
+    let mut m = cell_margins(c);
     // A right-to-left table's cells have their sides by its direction; ODF's are the page's.
     let (left, right) = if t.extra.as_ref().is_some_and(|x| x.rtl) {
         m.swap(1, 3);
@@ -175,8 +180,16 @@ impl Writer {
             widths == t.widths && x.width_pct.is_none() && (wide || total + 1.0 < self.table_room)
         };
         let look = |x: &model::TableExtra| (x.align, x.width_pct.filter(|p| *p < 100.0), own(x));
-        self.table_looks.push(t.extra.as_deref().map(look).unwrap_or_default());
-        self.tables.push(widths);
+        let (align, pct, own) = t.extra.as_deref().map(look).unwrap_or_default();
+        self.table_looks.push((align, pct, own));
+        // How much of its columns' widths the table gets: a share of its room, or all of it.
+        let scale = match pct {
+            _ if self.table_room <= 0.0 => 1.0,
+            Some(p) => self.table_room * p / 100.0 / total,
+            None if odf_align(align, own, false) == "margins" => self.table_room / total,
+            None => 1.0,
+        };
+        self.tables.push(widths.clone());
         // Its first paragraph starting a page: the table does (§20.191).
         let first = t.rows.first().and_then(|r| r.first()).and_then(|c| c.blocks.first());
         self.table_spaces.push(t.extra.as_ref().map(|x| x.space).unwrap_or_default());
@@ -268,7 +281,9 @@ impl Writer {
                     out.push_str("<text:p text:style-name=\"Standard\"/>");
                 }
                 // With the sections kept around its blocks, closed in it.
-                let cell = t.widths.iter().skip(g - span).take(span).sum();
+                let cell = widths.iter().skip(g - span).take(span).sum::<f32>() * scale;
+                let padding = cell_margins(c);
+                let cell = (cell - padding[1].max(0.0) - padding[3].max(0.0)).max(0.0);
                 let room = std::mem::replace(&mut self.table_room, cell);
                 self.story_blocks(&c.blocks, out, depth + 1);
                 self.table_room = room;
