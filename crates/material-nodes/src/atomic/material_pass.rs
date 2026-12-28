@@ -258,105 +258,36 @@ impl MaterialPass {
         }
 
         let stored = |i| source(i).is_some_and(|input| stored_input(input, context.input_formats.get(i)));
-        let resize = |i: usize, target, format, reduce| {
+        let resize = |i: usize, format| {
             let input = source(i)?;
-            let plan = ResizePlan { target, format, tile: context.tiling_axes(), reduce, levels: definition == "levels" };
+            let plan = ResizePlan { target: size, format, tile: context.tiling_axes(), reduce: false, levels: definition == "levels" };
             plan.execute(input, context.input_formats[i], executor, cancel)
         };
         let mut stats = None;
         let mut prepared = [None, None, None];
         let mut selected_pass = None;
         if definition == "transformation" {
-            let offset_function = functions.remove("offset");
-            const MAX_TRANSFORM_COMPONENT: f32 = 8192.0;
-            let matrix = context.v4("matrix");
-            let offset = if offset_function.is_some() { [0.0; 2] } else { context.v2("offset") };
-            let original = source(0)?.size();
-            let kind = source(0)?.kind();
-            let transpose = matrix[0] == 0.0 && matrix[3] == 0.0;
-            let scale = if transpose { [matrix[2], matrix[1]] } else { [matrix[0], matrix[3]] };
-            if !stored(0)
-                || !super::transformation::supports_matrix(matrix)
-                || !matrix.into_iter().chain(offset).all(|x| x.is_finite() && x.abs() <= MAX_TRANSFORM_COMPONENT)
-                || offset_function.as_ref().is_some_and(|function| {
-                    function.kind != craft_material_document::ValueType::Float2 || !(0.0..=MAX_TRANSFORM_COMPONENT).contains(&function.magnitude)
-                })
-                || !original.into_iter().chain(size).all(u32::is_power_of_two)
-            {
-                return None;
-            }
-
-            let nearest = context.i("filtering") == 1;
-            let axis_aligned = transpose || (matrix[1] == 0.0 && matrix[2] == 0.0);
-            let centered = axis_aligned && offset == [0.0; 2] && scale[0].abs() == 1.0 && scale[1].abs() == 1.0;
-            let resize_centered = centered && !nearest && context.i("mip_mode") == 0;
-            let target = if transpose { [size[1], size[0]] } else { size };
-            let tile = context.tiling_axes();
-
-            let mip = if resize_centered {
-                // As in resize_intermediate_levels, leave the final two-axis filter to the transform
-                std::array::from_fn(|i| if target[i] < original[i] { (target[i] * 2).min(original[i]) } else { (target[i] / 2).max(original[i]) })
-            } else {
-                let level = super::transformation::mip_level(original, matrix, context);
-                original.map(|side| (side >> level).max(1))
-            };
-
-            // A zero offset can select a different mip chain or extend the untiled edge
-            // Keep the host decision whenever those paths can give different samples
-            if offset_function.is_some() && centered && !nearest {
-                let different_mips = resize_centered && (mip != original || super::transformation::mip_level(original, matrix, context) != 0);
-                if different_mips || tile != [true; 2] && mip != target {
-                    return None;
-                }
-            }
-
-            if original != mip {
-                let (plane, execution, _) = resize(0, mip, context.format, !resize_centered)?;
-                prepared[0] = Some(MaterialImage::new(mip, kind, context.format, plane, || None));
+            let input = source(0)?;
+            let (pass, resized) = Self::prepare_transform(context, input, functions.remove("offset"), executor, cancel)?;
+            if let Some((image, execution)) = resized {
+                prepared[0] = Some(image);
                 stats = Some(execution);
             }
-            let translation = super::transformation::translation(matrix, offset);
-            let pass = if offset_function.is_none() && axis_aligned && (centered || tile == [true; 2]) {
-                Self::Transform { nearest, transpose, tile, source: mip, scale, translation }
-            } else {
-                // The sample border is stored at the precision of the selected mip
-                let format = if original == mip { context.input_formats[0] } else { context.format };
-                let matte = crate::output_precision::store_pixel(context.v4("matte"), format);
-                if let Some(offset) = offset_function {
-                    Self::DynamicTransform { nearest, matrix, translation, tile, matte, offset }
-                } else {
-                    Self::AffineTransform { nearest, matrix, translation, tile, matte }
-                }
-            };
-            selected_pass = Some((pass, kind));
+            selected_pass = Some((pass, input.kind()));
         } else if matches!(definition, "blend" | "levels" | "warp" | "directional_warp" | "blur" | "directional_blur") {
             let sampled = matches!(definition, "warp" | "directional_warp");
             let mut copy = None;
             if definition == "blend" {
-                let mode = context.i("mode");
-                let opacity = context.f("opacity");
-                if !(0..crate::ops::BLEND_MODES.len() as i32).contains(&mode) || !matches!(context.i("color_blending"), 0..=3) || !opacity.is_finite()
-                {
-                    return None;
-                }
-
-                if opacity == 0.0 || mode <= 8 && opacity < 0.0 {
-                    copy = Some(1);
-                } else if source(2).is_none()
-                    && opacity >= 1.0
-                    && (mode == 7 || mode == 0 && source(0).is_some_and(|image| image.kind() == Kind::Gray))
-                {
-                    copy = Some(0);
-                }
+                copy = Self::copied_blend_input(context, inputs)?;
 
                 // Switch can copy the selected grayscale texture without reading its inactive branch
-                if mode == 7
+                if context.i("mode") == crate::ops::SWITCH_BLEND_MODE
                     && source(2).is_none()
                     && let Some(slot) = copy
                     && source(slot).is_some()
                     && [0, 1].into_iter().all(|i| source(i).is_none_or(|input| input.kind() == Kind::Gray && stored(i)))
                 {
-                    let (plane, execution, _) = resize(slot, size, context.format, false)?;
+                    let (plane, execution, _) = resize(slot, context.format)?;
                     return Some((Kind::Gray, plane, execution));
                 }
             } else if matches!(definition, "blur" | "directional_blur") && context.f("intensity") == 0.0 {
@@ -381,7 +312,7 @@ impl MaterialPass {
 
                 let format =
                     if copy == Some(i) { context.format } else { super::input_resize::working_format(context.input_formats[i], context.format) };
-                let (plane, execution, format) = resize(i, size, format, false)?;
+                let (plane, execution, format) = resize(i, format)?;
                 *output = Some(MaterialImage::new(size, input.kind(), format, plane, || None));
                 super::accumulate_execution(&mut stats, execution);
             }
@@ -401,32 +332,132 @@ impl MaterialPass {
             }
         }
         let (pass, kind) = selected_pass.or_else(|| Self::prepare(definition, context, &sources))?;
-        let pass = if let Self::Warp { tile, directional: true, .. } = pass
-            && !functions.is_empty()
-        {
-            let intensity = functions.remove("intensity");
-            let angle = functions.remove("angle");
-            let strength = intensity.as_ref().map_or_else(|| context.f("intensity").abs(), |shader| shader.magnitude);
-            if !warp_addresses_fit([strength / super::WarpSampling::BASE_RESOLUTION; 2], size) {
-                return None;
-            }
-
-            // A static angle leaves only a per-axis multiplication for the device
-            let scale = if angle.is_some() {
-                [context.f("intensity"), super::WarpSampling::BASE_RESOLUTION.recip()]
-            } else {
-                super::WarpSampling::new(context.w, context.h, 1.0, context.f("angle"), tile, context.format).step
-            };
-            Self::DynamicDirectionalWarp { scale, tile, intensity, angle }
-        } else if matches!(pass, Self::Levels { .. }) && !functions.is_empty() {
-            Self::DynamicProperties { filter: Box::new(pass), functions }
-        } else {
-            pass
-        };
+        let pass = pass.driven_by(context, functions)?;
         let (plane, execution) = executor.material_pass(&pass, &sources, size, kind, context.format, cancel)?;
         super::accumulate_execution(&mut stats, execution);
 
         Some((kind, plane, stats?))
+    }
+
+    /// Resolve a transform. When it reads another mip of `input`, that level is drawn first and returned.
+    fn prepare_transform(
+        context: &CookContext<'_>,
+        input: MaterialInput<'_>,
+        offset_function: Option<crate::function::GpuFunction>,
+        executor: &dyn BlurExecutor,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<(Self, Option<(MaterialImage, BlurExecution)>)> {
+        const MAX_TRANSFORM_COMPONENT: f32 = 8192.0;
+        let size = [context.w, context.h];
+        let matrix = context.v4("matrix");
+        let offset = if offset_function.is_some() { [0.0; 2] } else { context.v2("offset") };
+        let original = input.size();
+        let transpose = matrix[0] == 0.0 && matrix[3] == 0.0;
+        let scale = if transpose { [matrix[2], matrix[1]] } else { [matrix[0], matrix[3]] };
+        if !stored_input(input, context.input_formats.first())
+            || !super::transformation::supports_matrix(matrix)
+            || !matrix.into_iter().chain(offset).all(|x| x.is_finite() && x.abs() <= MAX_TRANSFORM_COMPONENT)
+            || offset_function.as_ref().is_some_and(|function| {
+                function.kind != craft_material_document::ValueType::Float2 || !(0.0..=MAX_TRANSFORM_COMPONENT).contains(&function.magnitude)
+            })
+            || !original.into_iter().chain(size).all(u32::is_power_of_two)
+        {
+            return None;
+        }
+
+        let nearest = context.i("filtering") == 1;
+        let axis_aligned = transpose || (matrix[1] == 0.0 && matrix[2] == 0.0);
+        let centered = axis_aligned && offset == [0.0; 2] && scale[0].abs() == 1.0 && scale[1].abs() == 1.0;
+        let resize_centered = centered && !nearest && context.i("mip_mode") == 0;
+        let target = if transpose { [size[1], size[0]] } else { size };
+        let tile = context.tiling_axes();
+
+        let mip = if resize_centered {
+            // As in resize_intermediate_levels, leave the final two-axis filter to the transform
+            std::array::from_fn(|i| if target[i] < original[i] { (target[i] * 2).min(original[i]) } else { (target[i] / 2).max(original[i]) })
+        } else {
+            let level = super::transformation::mip_level(original, matrix, context);
+            original.map(|side| (side >> level).max(1))
+        };
+
+        // A zero offset can select a different mip chain or extend the untiled edge
+        // Keep the host decision whenever those paths can give different samples
+        if offset_function.is_some() && centered && !nearest {
+            let different_mips = resize_centered && (mip != original || super::transformation::mip_level(original, matrix, context) != 0);
+            if different_mips || tile != [true; 2] && mip != target {
+                return None;
+            }
+        }
+
+        let source_format = context.input_formats[0];
+        let resized = if original == mip {
+            None
+        } else {
+            let plan = ResizePlan { target: mip, format: context.format, tile, reduce: !resize_centered, levels: false };
+            let (plane, execution, _) = plan.execute(input, source_format, executor, cancel)?;
+            Some((MaterialImage::new(mip, input.kind(), context.format, plane, || None), execution))
+        };
+        let translation = super::transformation::translation(matrix, offset);
+        if offset_function.is_none() && axis_aligned && (centered || tile == [true; 2]) {
+            return Some((Self::Transform { nearest, transpose, tile, source: mip, scale, translation }, resized));
+        }
+
+        // The sample border is stored at the precision of the selected mip
+        let format = if resized.is_none() { source_format } else { context.format };
+        let matte = crate::output_precision::store_pixel(context.v4("matte"), format);
+        let pass = if let Some(offset) = offset_function {
+            Self::DynamicTransform { nearest, matrix, translation, tile, matte, offset }
+        } else {
+            Self::AffineTransform { nearest, matrix, translation, tile, matte }
+        };
+        Some((pass, resized))
+    }
+
+    /// The blend input that the result copies: `Some(None)` when it copies neither, `None` when the
+    /// device cannot draw the blend.
+    fn copied_blend_input(context: &CookContext<'_>, inputs: &[Option<MaterialInput<'_>>]) -> Option<Option<usize>> {
+        let source = |i: usize| inputs.get(i).copied().flatten();
+        let mode = context.i("mode");
+        let opacity = context.f("opacity");
+        if !(0..crate::ops::BLEND_MODES.len() as i32).contains(&mode) || !matches!(context.i("color_blending"), 0..=3) || !opacity.is_finite() {
+            return None;
+        }
+
+        if opacity == 0.0 || mode <= 8 && opacity < 0.0 {
+            return Some(Some(1));
+        }
+
+        let opaque = source(2).is_none() && opacity >= 1.0;
+        let replaces = mode == 7 || mode == 0 && source(0).is_some_and(|image| image.kind() == Kind::Gray);
+        Some((opaque && replaces).then_some(0))
+    }
+
+    /// Replace the static parameters of a directional warp or levels pass with `functions`.
+    fn driven_by(self, context: &CookContext<'_>, mut functions: BTreeMap<String, crate::function::GpuFunction>) -> Option<Self> {
+        if functions.is_empty() {
+            return Some(self);
+        }
+
+        match self {
+            Self::Warp { tile, directional: true, .. } => {
+                let intensity = functions.remove("intensity");
+                let angle = functions.remove("angle");
+                let strength = intensity.as_ref().map_or_else(|| context.f("intensity").abs(), |shader| shader.magnitude);
+                if !warp_addresses_fit([strength / super::WarpSampling::BASE_RESOLUTION; 2], [context.w, context.h]) {
+                    return None;
+                }
+
+                // A static angle leaves only a per-axis multiplication for the device
+                let scale = if angle.is_some() {
+                    [context.f("intensity"), super::WarpSampling::BASE_RESOLUTION.recip()]
+                } else {
+                    super::WarpSampling::new(context.w, context.h, 1.0, context.f("angle"), tile, context.format).step
+                };
+                Some(Self::DynamicDirectionalWarp { scale, tile, intensity, angle })
+            }
+            Self::Levels { .. } => Some(Self::DynamicProperties { filter: Box::new(self), functions }),
+            _ => Some(self),
+        }
     }
 
     /// Controls consumed by the device before the associated filter dispatch.
@@ -505,6 +536,64 @@ impl MaterialPass {
         Some((kind, plane, execution))
     }
 
+    /// Whether the pass cannot read input `index` at its own size.
+    fn needs_resize(definition: &str, context: &CookContext<'_>, index: usize, input: MaterialInput<'_>) -> bool {
+        let size = [context.w, context.h];
+        let source = input.size();
+        if source == size {
+            return false;
+        }
+
+        match definition {
+            "warp" | "directional_warp" => !direct_sample(source, size),
+            "levels" => !aligned_reduction(source, size),
+            "blend" if index == 0 && context.format == OutputFormat::U16 => {
+                !aligned_reduction(source, size) || !stored_input(input, context.input_formats.first())
+            }
+            "gradient_dynamic" if index == 1 => false,
+            "curve" | "gradient_dynamic" | "gradient_map" | "channels_shuffle" | "text" | "svg" | "emboss" => oversized_box(source, size),
+            _ => true,
+        }
+    }
+
+    fn prepare_blend(context: &CookContext<'_>, inputs: &[Option<MaterialInput<'_>>]) -> Option<(Self, Kind)> {
+        let mode = context.i("mode");
+        let color_blending = context.i("color_blending");
+        let opacity = context.f("opacity");
+
+        // The device blend covers the whole image, with or without function-driven parameters
+        if !(0..crate::ops::BLEND_MODES.len() as i32).contains(&mode)
+            || !matches!(color_blending, 0..=3)
+            || !opacity.is_finite()
+            || super::blend_crop(context.params).is_some()
+        {
+            return None;
+        }
+
+        let opacity = if mode <= 8 { opacity.clamp(0.0, 1.0) } else { opacity };
+        let kind = if inputs.iter().take(2).flatten().any(|image| image.kind() == Kind::Color) { Kind::Color } else { Kind::Gray };
+        let background = inputs.first().copied().flatten();
+        let alpha = context.b("alpha") && background.map_or(kind, |image| image.kind()) == Kind::Color;
+        Some((Self::Blend { mode, opacity, alpha, color_blending }, kind))
+    }
+
+    fn prepare_warp(directional: bool, context: &CookContext<'_>, source: MaterialInput<'_>, map: MaterialInput<'_>) -> Option<(Self, Kind)> {
+        let tile = context.tiling_axes();
+        let size = [context.w, context.h];
+        if !size.into_iter().chain(source.size()).chain(map.size()).all(u32::is_power_of_two) {
+            return None;
+        }
+
+        let scale = if directional {
+            super::WarpSampling::new(context.w, context.h, context.f("intensity"), context.f("angle"), tile, context.format).step
+        } else {
+            super::warp::scale(context, size.map(|side| side as f32), map.size().map(|side| side as f32))
+        };
+
+        let nearest = !directional && context.b("nearest");
+        warp_addresses_fit(scale, size).then_some((Self::Warp { scale, tile, directional, nearest }, source.kind()))
+    }
+
     /// Resolve a pass from the same parameters used by the CPU implementation.
     pub fn prepare(definition: &str, context: &CookContext<'_>, inputs: &[Option<MaterialInput<'_>>]) -> Option<(Self, Kind)> {
         // Repeated addressing needs the host because device lookups clamp
@@ -517,51 +606,15 @@ impl MaterialPass {
             return None;
         }
 
-        if !matches!(context.format, OutputFormat::U8 | OutputFormat::U16 | OutputFormat::Inherit)
-            || inputs.iter().enumerate().any(|(index, input)| {
-                let Some(input) = input else { return false };
-                let size = [context.w, context.h];
-                let source = input.size();
-                if source == size {
-                    return false;
-                }
-
-                match definition {
-                    "warp" | "directional_warp" => !direct_sample(source, size),
-                    "levels" => !aligned_reduction(source, size),
-                    "blend" if index == 0 && context.format == OutputFormat::U16 => {
-                        !aligned_reduction(source, size) || !stored_input(*input, context.input_formats.first())
-                    }
-                    "gradient_dynamic" if index == 1 => false,
-                    "curve" | "gradient_dynamic" | "gradient_map" | "channels_shuffle" | "text" | "svg" | "emboss" => oversized_box(source, size),
-                    _ => true,
-                }
-            })
+        if !normalized(context.format)
+            || inputs.iter().enumerate().any(|(index, input)| input.is_some_and(|input| Self::needs_resize(definition, context, index, input)))
         {
             return None;
         }
 
         let input = |index: usize| inputs.get(index).copied().flatten();
         match definition {
-            "blend" => {
-                let mode = context.i("mode");
-                let color_blending = context.i("color_blending");
-                let opacity = context.f("opacity");
-
-                // The device blend covers the whole image, with or without function-driven parameters
-                if !(0..crate::ops::BLEND_MODES.len() as i32).contains(&mode)
-                    || !matches!(color_blending, 0..=3)
-                    || !opacity.is_finite()
-                    || super::blend_crop(context.params).is_some()
-                {
-                    return None;
-                }
-
-                let opacity = if mode <= 8 { opacity.clamp(0.0, 1.0) } else { opacity };
-                let kind = if inputs.iter().take(2).flatten().any(|image| image.kind() == Kind::Color) { Kind::Color } else { Kind::Gray };
-                let alpha = context.b("alpha") && input(0).map_or(kind, |image| image.kind()) == Kind::Color;
-                Some((Self::Blend { mode, opacity, alpha, color_blending }, kind))
-            }
+            "blend" => Self::prepare_blend(context, inputs),
             "distance" => super::distance::gpu_pass(context, input(0).map(|v| v.kind()), input(1).map(|v| v.kind())),
             "curve" => {
                 let identity = craft_material_document::Curve::default();
@@ -677,23 +730,7 @@ impl MaterialPass {
                 shifts.into_iter().all(f32::is_finite).then_some((Self::Hsl { shifts }, Kind::Color))
             }
             "directional_warp" | "warp" if input(1)?.kind() == Kind::Gray => {
-                let kind = input(0)?.kind();
-                let tile = context.tiling_axes();
-                let directional = definition == "directional_warp";
-                let size = [context.w, context.h];
-                if !size.into_iter().chain(input(0)?.size()).chain(input(1)?.size()).all(u32::is_power_of_two) {
-                    return None;
-                }
-
-                let scale = if directional {
-                    super::WarpSampling::new(context.w, context.h, context.f("intensity"), context.f("angle"), tile, context.format).step
-                } else {
-                    let size = size.map(|side| side as f32);
-                    super::warp::scale(context, size, input(1)?.size().map(|side| side as f32))
-                };
-
-                warp_addresses_fit(scale, size)
-                    .then_some((Self::Warp { scale, tile, directional, nearest: !directional && context.b("nearest") }, kind))
+                Self::prepare_warp(definition == "directional_warp", context, input(0)?, input(1)?)
             }
             "dot" | "output" if input(0).is_none() => {
                 let kind = if definition == "dot" { Kind::Gray } else { Kind::Color };

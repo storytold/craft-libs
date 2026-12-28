@@ -58,7 +58,10 @@ impl Glyph {
                     // Each bisection quarters the distance between the curve midpoint and the chord.
                     let mut deviation = control.distance(current.midpoint(end)) * 0.5 * pixels_per_unit;
                     let mut segments = 1;
-                    while deviation > 0.35 {
+                    loop {
+                        if deviation <= 0.35 || deviation.is_nan() {
+                            break;
+                        }
                         *remaining = remaining.checked_sub(segments).ok_or(budget_error)?;
                         segments *= 2;
                         deviation *= 0.25;
