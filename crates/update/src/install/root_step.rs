@@ -18,7 +18,8 @@ use super::{App, Path};
 ///
 /// The user can still replace the download between the `-f` test and the copy, and opening a named
 /// pipe waits for a writer. So `head` opens the file itself, under a limit of ten minutes; with
-/// `< "$file"` the shell would do the waiting, outside the limit.
+/// `< "$file"` the shell would do the waiting, outside the limit. The download's path can be a
+/// relative one that starts with `-`, so `--` comes before it. Every other path is absolute.
 const COPY_CHECKED: &str = r#"umask 022
 dir=$(mktemp -d /var/tmp/craft-update.XXXXXX) || exit 73
 trap 'rm -rf "$dir"' EXIT
@@ -34,7 +35,7 @@ while [ "$n" -lt "$count" ]; do
     file=${file#* }
     shift
     copy=$dir/$n/${file##*/}
-    { mkdir "$dir/$n" && [ -f "$file" ] && timeout 600 head -c "$size" "$file" > "$copy"; } || exit 73
+    { mkdir "$dir/$n" && [ -f "$file" ] && timeout 600 head -c "$size" -- "$file" > "$copy"; } || exit 73
     if command -v sha256sum >/dev/null; then
         actual=$(sha256sum < "$copy") || exit 73
     else

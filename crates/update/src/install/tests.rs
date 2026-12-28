@@ -316,6 +316,18 @@ fn a_root_step_works_on_checked_copies_that_are_gone_afterwards() {
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 #[trial]
+fn a_root_step_copies_a_relative_download_named_like_an_option() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let download = Checked { file: "-app.deb".into(), ..checked_download(dir.path().join("-app.deb"), "checked") };
+    let args = root_step::with_checked_copies(&listing(&out), &[root_step::target(&download)]);
+    let status = std::process::Command::new(&args[0]).args(&args[1..]).current_dir(dir.path()).status().unwrap();
+    assert_eq!(root_outcome(status.code()), Ok(()));
+    assert_eq!(std::fs::read_to_string(dir.path().join("out.text")).unwrap(), "checked");
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[trial]
 fn a_root_step_runs_nothing_when_one_download_changed_or_is_gone() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("out");
