@@ -83,7 +83,7 @@ fn accept_fixtures_pass() {
 #[test]
 fn every_unwrapped_row_of_radio_buttons_is_flagged() {
     let found = analyze_contract(&fixture("reject", "layout-radio-row.rs"), Path::new(FAMILY), &scope(), false);
-    assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), [4, 11, 20, 30], "{found:?}");
+    assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), [4, 11, 20, 30, 37, 45], "{found:?}");
 
     let row = "Row::new().show(ui, |ui, _| { Radio::new(1).show(ui); Radio::new(2).show(ui); });";
     for test in [

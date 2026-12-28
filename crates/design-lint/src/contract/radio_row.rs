@@ -117,9 +117,9 @@ fn makes(call: &ExprCall, name: &str) -> bool {
     ends.next().is_some_and(|last| last.ident == "new") && ends.next().is_some_and(|owner| owner.ident == name)
 }
 
-/// How many `Radio::new` the code `visit` walks makes side by side, at least: a loop counts as two rounds, and of the
-/// branches of an `if` or a `match` only the one with the most counts. The body of a container inside is that
-/// container's to lay out.
+/// How many `Radio::new` the code `visit` walks makes side by side, at least: a loop counts as two rounds of its body
+/// and one of the list or condition it runs over, and of the branches of an `if` or a `match` only the one with the most
+/// counts. The body of a container inside is that container's to lay out.
 fn radios(visit: impl FnOnce(&mut Radios)) -> usize {
     let mut count = Radios(0);
     visit(&mut count);
@@ -147,10 +147,12 @@ impl<'ast> Visit<'ast> for Radios {
     }
 
     fn visit_expr_for_loop(&mut self, looped: &'ast ExprForLoop) {
+        self.visit_expr(&looped.expr);
         self.rounds(&looped.body);
     }
 
     fn visit_expr_while(&mut self, looped: &'ast ExprWhile) {
+        self.visit_expr(&looped.cond);
         self.rounds(&looped.body);
     }
 

@@ -348,8 +348,8 @@ impl GridMinimum {
             GridRun::Width { track, .. } => track == self.track,
             GridRun::Layout(grid) => grid == self.track.grid,
         };
-        let width = measured.size.x + 0.5;
-        if same_place && self.key == measured.key && width < self.width && previous.is_none_or(|before| width < before.size.x) {
+        let width = measured.content_width() + 0.5;
+        if same_place && self.key == measured.key && width < self.width && previous.is_none_or(|before| width < before.content_width()) {
             // A fitted layout can report a smaller width than its content's least. Ask the original track
             // to measure again without replacing its least with a fitted width.
             self.refresh = true;
@@ -423,11 +423,14 @@ pub(crate) struct ContentFacts {
     pub(crate) own_height: Option<f32>,
     /// What its direct children cut to their room asked for past it.
     pub(crate) asked_width: AskedWidth,
+    /// The widest content of its direct children in a content column's cell, when each of them fills the column's width:
+    /// the view then fills its cell, as such a child shown there directly does (`layout::fills_next_cell`).
+    pub(crate) fills_cell: Option<f32>,
 }
 
 impl Default for ContentFacts {
     fn default() -> Self {
-        Self { one_line: true, single_grid_fill: false, centered: None, own_height: None, asked_width: AskedWidth::default() }
+        Self { one_line: true, single_grid_fill: false, centered: None, own_height: None, asked_width: AskedWidth::default(), fills_cell: None }
     }
 }
 
@@ -463,6 +466,11 @@ impl Measured {
     /// Whether the measure is of the content keyed `key`, in `flow` and a room of the size `room`.
     fn of(&self, key: Key, flow: Flow, room: Vec2) -> bool {
         self.key == key && self.flow == flow && self.room.size() == room
+    }
+
+    /// The width its content takes: its extent, or more where it fills a content column that was narrower.
+    fn content_width(&self) -> f32 {
+        self.size.x.max(self.content_facts.fills_cell.unwrap_or(0.0))
     }
 }
 
@@ -613,6 +621,8 @@ struct Settled {
     rect: Rect,
     /// What its content asked for past its room.
     asked_width: AskedWidth,
+    /// The width of its content where it fills a content column's cell (`ContentFacts::fills_cell`).
+    fills_cell: Option<f32>,
     /// A press held that started in it, or one of its stops was the target of a focus request: it runs again to show
     /// that they ended.
     engaged: bool,
@@ -919,7 +929,7 @@ pub(crate) fn shown(
             track,
             key: measured.key,
             fonts: ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used()),
-            width: measured.size.x,
+            width: measured.content_width(),
             refresh: false,
         }),
         _ => None,
@@ -1156,13 +1166,13 @@ pub(crate) fn settled(
                     match entry.sizes[1].filter(|measured| measured.key == settled.key && measured.flow == flow) {
                         Some(measured) => (measured.size, fills, content_fills, Handed::default(), measured.content_facts),
                         // A real run's place has the kept run's flow (`Place::shift_to`); a measuring run checks it here.
-                        // Use the kept run's rect and width request when its separate measure is unavailable.
+                        // Use the kept run's rect and what it told a grid when its separate measure is unavailable.
                         None => (
                             (settled.place.flow == flow).then(|| settled.rect.size())?,
                             fills,
                             content_fills,
                             Handed::default(),
-                            ContentFacts { asked_width: settled.asked_width, ..ContentFacts::default() },
+                            ContentFacts { asked_width: settled.asked_width, fills_cell: settled.fills_cell, ..ContentFacts::default() },
                         ),
                     }
                 }
@@ -1399,15 +1409,15 @@ pub(crate) struct Ran {
     pub(crate) seen: inputs::Seen,
     pub(crate) view: Option<View>,
     pub(crate) output: Option<Output>,
-    /// What its content asked for past its room.
-    pub(crate) asked_width: AskedWidth,
+    /// What the direct children of its content did, of which the kept run keeps what a grid counts.
+    pub(crate) content_facts: ContentFacts,
 }
 
 /// Keeps the real run `record` of the memoized view `id`, which ran at `place` and took `rect`. A run in a pass egui
 /// will discard keeps none: egui paints nothing of that pass (`Painter::is_visible` is false in it), so the run registers
 /// invisible widgets and no nodes, which a shown pass's replay must not add. The kept record stays the last shown pass's.
 /// The view keeps the sizing measures of this pass only (`Entry::measures`).
-pub(crate) fn ran(ctx: &Context, id: Id, record: Record, place: Place, rect: Rect, Ran { key, edits, seen, view, output, asked_width }: Ran) {
+pub(crate) fn ran(ctx: &Context, id: Id, record: Record, place: Place, rect: Rect, Ran { key, edits, seen, view, output, content_facts }: Ran) {
     if ctx.will_discard() {
         return;
     }
@@ -1416,8 +1426,24 @@ pub(crate) fn ran(ctx: &Context, id: Id, record: Record, place: Place, rect: Rec
     let lives = crate::runtime::memory::ended_generation(ctx);
     let sensed = crate::runtime::pointer::sensed(ctx, &record.facts.sensors, &record.widgets);
     let pointer = crate::runtime::pointer::hover_point(ctx);
-    let mut settled =
-        Settled { record, frame: 0, place, rect, asked_width, engaged: engaged_now, sensed, pointer, key, pass: 0, edits, output, lives, seen, view };
+    let mut settled = Settled {
+        record,
+        frame: 0,
+        place,
+        rect,
+        asked_width: content_facts.asked_width,
+        fills_cell: content_facts.fills_cell,
+        engaged: engaged_now,
+        sensed,
+        pointer,
+        key,
+        pass: 0,
+        edits,
+        output,
+        lives,
+        seen,
+        view,
+    };
     let holes: Vec<Rect> = settled.record.facts.holes.iter().map(|hole| hole.rect).collect();
     settled.engaged |= pressed(ctx, place.layer, place.interactive_rect(rect).intersect(place.clip), &settled.record.facts.overlays, &holes);
     with(ctx, |store, pass_nr, frame| {

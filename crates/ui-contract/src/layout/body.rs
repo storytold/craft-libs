@@ -198,6 +198,9 @@ struct ViewChildCount {
     own: f32,
     /// Whether a child was counted.
     counted: bool,
+    /// The width of the next child's content, where that child fills the content column the view is in
+    /// (`fills_next_cell`).
+    next_fills: Option<f32>,
 }
 
 /// What makes a child of a content-sized `Stack` column a held child: it measures at its own width while the column
@@ -2799,7 +2802,7 @@ pub(crate) fn close_view_children(
     placed_height: Option<f32>,
     stretched: bool,
 ) -> crate::runtime::lazy::ContentFacts {
-    let ViewChildCount { mut facts, height, own, counted } =
+    let ViewChildCount { mut facts, height, own, counted, .. } =
         pass_state::with::<ViewChildren, _>(ctx, |children| children.0.remove(&view)).unwrap_or_default();
     // A direct egui allocation can wrap without placing a tracked child on another line.
     if counted {
@@ -2831,6 +2834,9 @@ fn count_view_child(ui: &Ui, env: &Env, rect: Rect, own: f32, (fill, centered): 
                 }
                 count.facts.centered = Some(centered);
             }
+            // One child that does not fill the column makes the view an ordinary cell.
+            let fills = count.next_fills.take();
+            count.facts.fills_cell = if count.counted { count.facts.fills_cell.zip(fills).map(|(before, width)| before.max(width)) } else { fills };
             count.counted = true;
             count.facts.one_line &= rect.top() <= ui.max_rect().top() + ONE_LINE_SLACK;
             count.height = count.height.max(rect.height());
@@ -2931,10 +2937,20 @@ fn open_room(ui: &Ui, env: &Env) -> Vec2 {
 }
 
 /// The room a child that fills its width fills in `ui`: `flow_room`, except that in a `Content` column of a `Grid` it
-/// is the column's width, so the child never measures as the room and pushes the next column out of it.
+/// is the column's width, so the child never measures as the room and pushes the next column out of it. A direct child of
+/// a memoized view in such a column takes the same width.
 pub(crate) fn flow_fill_room(ui: &Ui, env: &Env) -> Vec2 {
     let cell = env.grid.and_then(|body| pass_state::with::<Cursors, _>(ui.ctx(), |cursors| cursors.0.get(&body).map(Cursor::fill_room)));
-    cell.unwrap_or_else(|| open_room(ui, env))
+    cell.unwrap_or_else(|| {
+        let room = open_room(ui, env);
+        view_content_cell(env).map_or(room, |cell| Vec2::new(cell.width, room.y))
+    })
+}
+
+/// The cell of a `Content` column that a memoized view takes, when the next child placed under `env` is a direct child
+/// of the view's content.
+fn view_content_cell(env: &Env) -> Option<ViewCell> {
+    env.view_cell.filter(|cell| cell.content && env.grid.is_none() && env.flow_body.is_none())
 }
 
 /// `flow_fill_room` for a leaf that fills: along x in a body that scrolls along x it is what the view shows from the
@@ -2954,14 +2970,25 @@ pub(crate) fn shares_y(env: &Env) -> bool {
 }
 
 /// Whether the next child placed under `env` goes in a `Content` column of the `Grid` body that places it: like a
-/// content-sized column, a child that fills its width is placed at its measured width there.
+/// content-sized column, a child that fills its width is placed at its measured width there. A direct child of a memoized
+/// view in such a column goes in it too.
 pub(crate) fn in_grid_content_column(ctx: &egui::Context, env: &Env) -> bool {
-    env.grid.is_some_and(|body| pass_state::with::<Cursors, _>(ctx, |cursors| cursors.0.get(&body).is_some_and(Cursor::in_content_column)))
+    view_content_cell(env).is_some()
+        || env.grid.is_some_and(|body| pass_state::with::<Cursors, _>(ctx, |cursors| cursors.0.get(&body).is_some_and(Cursor::in_content_column)))
 }
 
 /// Tells the `Grid` body that places the next child under `env` that the child fills its `Content` column and that its
-/// content is `width` wide (`GridCursor::fills_next`).
+/// content is `width` wide (`GridCursor::fills_next`). A direct child of a memoized view in such a column tells the view,
+/// which fills its cell once every such child does (`lazy::ContentFacts::fills_cell`).
 pub(crate) fn fills_next_cell(ctx: &egui::Context, env: &Env, width: f32) {
+    if let Some(view) = view_content_cell(env).and(env.memo_child_owner) {
+        pass_state::with::<ViewChildren, _>(ctx, |children| {
+            if let Some(count) = children.0.get_mut(&view) {
+                count.next_fills = Some(width);
+            }
+        });
+        return;
+    }
     let Some(grid) = env.grid else { return };
     pass_state::with::<Cursors, _>(ctx, |cursors| {
         if let Some(Cursor::Grid(cursor)) = cursors.0.get_mut(&grid) {

@@ -609,6 +609,50 @@ fn a_shorter_transformed_view_keeps_the_focused_control_in_view() {
     assert!(is_focused(&frames.ctx, control));
 }
 
+/// The control may sit in a transformed container inside the scroll body, at any depth, whether or not the transform
+/// moves anything.
+#[trial]
+fn a_shorter_view_keeps_a_focused_control_of_a_transformed_child_in_view() {
+    let top = Pos2::new(10.0, 10.0);
+    let still = CanvasTransform::new(1.0, vec2(0.0, 0.0));
+    for (outer, inner) in [(still, still), (CanvasTransform::new(1.0, vec2(0.0, 10.0)), CanvasTransform::new(0.5, vec2(0.0, 4.0)))] {
+        let what = format!("{outer:?} around {inner:?}");
+        let mut frames = Frames::new();
+        let owner = Id::unique("resized body around a transformed one");
+        let control = Id::unique("control of a transformed child");
+        let height = Cell::new(400.0);
+        let at = Cell::new(Rect::NOTHING);
+        let seen = RefCell::new(Seen::default());
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(top, vec2(300.0, height.get())), |ui| {
+                Slab::new(ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical())).id(owner).show(ui, |ui, _| {
+                    Block::new(vec2(100.0, 250.0)).show(ui);
+                    Slab::new(ContainerProps::new().transform(outer)).show(ui, |ui, _| {
+                        Slab::new(ContainerProps::new().transform(inner)).show(ui, |ui, _| {
+                            let response = Probe::new(&seen).id(control).show(ui);
+                            let to_screen = ui.ctx().layer_transform_to_global(response.layer_id);
+                            at.set(to_screen.map_or(response.rect, |transform| transform * response.rect));
+                            Block::new(vec2(100.0, 40.0)).show(ui);
+                        });
+                    });
+                    Block::new(vec2(100.0, 800.0)).show(ui);
+                });
+            });
+        };
+        frames.idle(3, &mut show);
+        request(&frames.ctx, FocusTarget::Id(control));
+        frames.idle(3, &mut show);
+        assert!(is_focused(&frames.ctx, control), "{what}");
+        assert_eq!(scroll_position(&frames.ctx, owner), ScrollPos::default(), "{what}: the control is in view");
+        let shorter = Rect::from_min_size(top, vec2(300.0, 150.0));
+        assert!(at.get().top() > shorter.bottom(), "{what}: the control starts below the shorter view: {:?}", at.get());
+        height.set(shorter.height());
+        frames.idle(30, &mut show);
+        assert!(shorter.expand(0.5).contains_rect(at.get()), "{what}: the shorter view shows the control: {:?}", at.get());
+        assert!(is_focused(&frames.ctx, control), "{what}");
+    }
+}
+
 #[derive(Clone, Copy, MemoProps)]
 struct HeldControl {
     control: Id,

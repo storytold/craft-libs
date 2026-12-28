@@ -1932,13 +1932,14 @@ pub(crate) fn take_reveal_of(ctx: &Context, id: Id, target: Option<Id>) -> Optio
     })
 }
 
-/// Marks a scroll move already read by a body, before its children settle.
+/// Marks a scroll move already read by a body or a collection, before its children settle.
 pub(crate) fn note_body_scroll(ctx: &Context, owner: Id) {
     with(ctx, |state| state.scrolled_bodies.insert(owner));
 }
 
 /// Asks for a reveal of the focused stop, as a move of focus to it does, when the last pass showed its whole component
-/// inside `view`, in the resized scroll owner's `layer`. A native egui widget takes no reveal.
+/// inside `view`, in the resized scroll owner's `layer`: on that layer, or in a transformed body on it at any depth. An
+/// overlay is neither. A native egui widget takes no reveal.
 pub(crate) fn reveal_again(ctx: &Context, owner: Id, layer: egui::LayerId, view: egui::Rect) {
     let Some(key) = focused_stop(ctx) else { return };
     let Some(record) = stop_rec(ctx, key).filter(|rec| !rec.stop.host) else { return };
@@ -1951,7 +1952,7 @@ pub(crate) fn reveal_again(ctx: &Context, owner: Id, layer: egui::LayerId, view:
     let shown = bounds.is_some_and(|(from, rect, clip)| {
         let (rect, clip) = if from == layer {
             (rect, clip)
-        } else if areas::within_layer(ctx, from, areas::body_layer(layer, owner)) {
+        } else if crate::runtime::pointer::in_body_on(ctx, from, layer) {
             let into_owner = |rect| areas::between_layers(ctx, from, layer, rect);
             (into_owner(rect), into_owner(clip))
         } else {

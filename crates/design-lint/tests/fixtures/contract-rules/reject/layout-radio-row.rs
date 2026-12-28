@@ -32,3 +32,19 @@ fn positioned(ui: &mut Ui) {
         Radio::new(2u8).show(ui);
     });
 }
+
+fn listed(ui: &mut Ui) {
+    Row::new().show(ui, |ui, _| {
+        for radio in [Radio::new(1u8), Radio::new(2u8)] {
+            radio.show(ui);
+        }
+    });
+}
+
+fn listed_in_a_condition(ui: &mut Ui) {
+    Row::new().show(ui, |ui, _| {
+        while let Some(radio) = next_of([Radio::new(1u8), Radio::new(2u8)]) {
+            radio.show(ui);
+        }
+    });
+}

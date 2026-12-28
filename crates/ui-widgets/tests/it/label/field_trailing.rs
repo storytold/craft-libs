@@ -106,7 +106,7 @@ fn a_trailing_button_under_a_label_above_is_centered_on_the_control() {
         });
         fixture.room(Vec2::new(300.0, 200.0)).settle();
         let (control, button) = seen.get();
-        let label = fixture.texts().into_iter().find(|run| run.text == "Profile").expect("the label is painted").rect;
+        let label = fixture.texts().iter().find(|run| run.text == "Profile").expect("the label is painted").rect;
         assert!(label.max.y <= control.min.y + SLACK, "the label stands above the control: {label:?} {control:?}");
         assert!(button.width() > 0.0 && button.min.x >= control.max.x - SLACK, "the button stands after the control");
         // A control shorter than the button leaves the button the room below the label.

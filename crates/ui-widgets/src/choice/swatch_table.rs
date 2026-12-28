@@ -379,6 +379,14 @@ impl ItemLayout for SwatchLayout {
             SwatchLayout::Honeycomb(cells) => cells.column_shift(from, to),
         }
     }
+
+    /// A cell past the row cap (`SwatchTable::max_rows`) has no place, so the keys do not reach it.
+    fn shown(&self, at: usize) -> bool {
+        match self {
+            SwatchLayout::Grid(tiles) => at < tiles.count,
+            SwatchLayout::Honeycomb(cells) => cells.shown(at),
+        }
+    }
 }
 
 /// A table of touching colour cells, one per entry, wrapping to the width or to a fixed count per row. Entries are

@@ -369,6 +369,86 @@ fn a_memoized_container_reports_the_same_width_as_a_direct_container() {
     }
 }
 
+/// A memoized container that fills a content column leaves the column's width to the cells that do not fill it, and is
+/// as wide as its content where every cell fills it, as the container shown directly does, also on replay and in a
+/// memoized view of its own. Regression: the view took the room before the next column as an ordinary cell, so the
+/// column was as wide as that room.
+#[trial]
+fn a_memoized_filling_container_shares_a_content_column_like_a_direct_one() {
+    const BESIDE_FIXED: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::Fixed(60.0)];
+    /// More than the gap between two columns.
+    const MOST_GAP: f32 = 40.0;
+
+    fn filling(width: &mut f32, ui: &mut Ui) -> Rect {
+        let stack = Stack::new().fill_width().show(ui, |ui, _| {
+            Block::new(Vec2::new(*width, 20.0)).show(ui);
+        });
+        stack.output.rect
+    }
+    fn nested(width: &mut f32, ui: &mut Ui) -> Rect {
+        MemoView::new("inner view", *width, filling).show(ui).expect("the cell is visible")
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Shown {
+        Direct,
+        Memo,
+        Nested,
+    }
+    // The rects of the filling cell, of the cell beside it and of the ordinary cell below it, if there is one.
+    let sample = |frames: &mut Frames, how, (width, ordinary): (f32, Option<f32>), direction| {
+        let mut seen = [Rect::NOTHING; 3];
+        frames.frame(vec![], |ui| {
+            let room = Rect::from_min_size(ui.available_rect_before_wrap().min, Vec2::new(2.0 * ASKS, 600.0));
+            Stack::new().fill().show_at(ui, room, |ui, _| {
+                with_env(
+                    ui,
+                    |o| o.direction = Some(direction),
+                    |ui| {
+                        Grid::new(BESIDE_FIXED).show(ui, |ui, _| {
+                            seen[0] = match how {
+                                Shown::Direct => filling(&mut { width }, ui),
+                                Shown::Memo => MemoView::new("filling", width, filling).show(ui).expect("the cell is visible"),
+                                Shown::Nested => MemoView::new("outer view", width, nested).show(ui).expect("the cell is visible"),
+                            };
+                            seen[1] = Block::new(Vec2::new(20.0, 20.0)).show(ui).rect;
+                            if let Some(ordinary) = ordinary {
+                                seen[2] = Block::new(Vec2::new(ordinary, 20.0)).show(ui).rect;
+                            }
+                        });
+                    },
+                );
+            });
+        });
+        seen
+    };
+
+    let (half, whole) = (ASKS / 2.0, ASKS);
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for how in [Shown::Memo, Shown::Nested] {
+            for (cells, column) in [((half, Some(whole)), whole), ((half, None), half), ((whole, Some(half)), half)] {
+                let (mut direct, mut memo) = (Frames::new(), Frames::new());
+                let mut replayed = false;
+                for frame in 0..4 {
+                    let what = format!("{direction:?}, {how:?}, {cells:?}, frame {frame}");
+                    let expected = sample(&mut direct, Shown::Direct, cells, direction);
+                    let seen = sample(&mut memo, how, cells, direction);
+                    for (memoized, shown) in seen.iter().zip(&expected) {
+                        let apart = (memoized.min - shown.min).length().max((memoized.max - shown.max).length());
+                        assert!(memoized == shown || apart <= SNAP, "{what}: {seen:?} against the direct {expected:?}");
+                    }
+                    let beside = if direction == Direction::Rtl { seen[0].right() - seen[1].right() } else { seen[1].left() - seen[0].left() };
+                    assert!((column - SNAP..column + MOST_GAP).contains(&beside), "{what}: the next column starts after {column}: {beside}");
+                    if frame > 0 {
+                        replayed |= last_pass_memo_runs(&memo.ctx).iter().any(|run| run.2 == MemoRun::Replayed);
+                    }
+                }
+                assert!(replayed, "{direction:?}, {how:?}, {cells:?}: the container replays on an idle frame");
+            }
+        }
+    }
+}
+
 /// What a body scrolls along x past its column does not make the grid ask its columns for their least.
 #[trial]
 fn a_body_that_scrolls_along_x_fits_its_column() {

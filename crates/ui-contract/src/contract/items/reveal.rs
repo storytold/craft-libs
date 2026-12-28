@@ -43,13 +43,19 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// The row to reveal in the surrounding scroll owner, placed through the collection's transform.
+    /// The row to reveal in the surrounding scroll owner, placed through the collection's transform. Of rows that scroll
+    /// in the collection it is what their view `rect` shows of the row at their offset, and `None` for a row they
+    /// scrolled out: the reveal moves only what is around the collection.
     pub(super) fn page_reveal_rect(&self, layout: &C::ItemLayout, rect: Rect, at: usize, rtl: bool) -> Option<Rect> {
         if !layout.shown(at) {
             return None;
         }
-        let row = self.screen(layout, rect, at, ScrollPos::default(), rtl);
-        Some(self.xf.map_or(row, |map| Rect::from_two_pos(map.to_screen(row.min), map.to_screen(row.max))))
+        let row = self.screen(layout, rect, at, ScrollPos { x: self.offset_x, y: self.offset }, rtl);
+        let row = self.xf.map_or(row, |map| Rect::from_two_pos(map.to_screen(row.min), map.to_screen(row.max)));
+        if !self.scrolls || self.in_view {
+            return Some(row);
+        }
+        Some(row.intersect(rect)).filter(|shown| shown.is_positive())
     }
 
     /// Scrolls what this pass reveals (a row, or a span of the body below the rows) into the rows' view `view`, before

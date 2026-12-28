@@ -1288,6 +1288,16 @@ pub(crate) fn is_body_of(ctx: &Context, layer: Layer, root: Id, parent: Layer) -
     PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| record.last_bodies.get(&layer) == Some(&(root, parent)))
 }
 
+/// Whether `layer` showed a transformed body on `parent` in the last pass, directly or in other transformed bodies.
+pub(crate) fn in_body_on(ctx: &Context, layer: Layer, parent: Layer) -> bool {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
+        std::iter::successors(Some(layer), |at| record.last_bodies.get(at).map(|(_, on)| *on))
+            .skip(1)
+            .take(areas::MAX_SUBLAYER_DEPTH)
+            .any(|on| on == parent)
+    })
+}
+
 /// Records the egui widgets that stand for the root at `root` (`click` when they sense a click): the root's own at
 /// step 8, and the `over` widgets of its members after their bodies.
 pub(crate) fn record_widgets(ctx: &Context, layer: Layer, root: Id, widgets: &[Id], click: bool) {
