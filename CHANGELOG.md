@@ -4,20 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-aaf: sources share embedded audio and markers (breaking)
+### craft-testkit: `bin_path!` does not return another binary's file, and `wait_until` counts its limit from the call
 
-- `aaf::read` and `omf::read` keep the audio that several sources take from the same embedded data once. Each source
-  used to have a copy. `omf::read` also reads audio that several media objects name at the same place in the file once,
-  and no longer copies the audio of media that no composition uses.
-- `aaf::read` keeps the markers of a master mob once for all its sources.
-- **Changed types:** `model::Source::embedded` is an `Option<Arc<[u8]>>` (it was an `Option<Vec<u8>>`), and
-  `model::Source::markers` is an `Arc<[CMarker]>` (it was a `Vec<CMarker>`). Code that reads them through a slice or
-  `iter()` stays the same. Code that sets them needs `.into()` on a `Vec`, and `Arc::default()` for no markers.
-  `Arc::make_mut` gives a marker list to change, and `to_vec()` a copy of the audio.
-- Two new limits apply only to unusual files, which still open. `omf::read` reads up to the length of the file plus
-  16 MiB of embedded audio, so only audio that overlaps in part can be left out, with a warning. When the event slots of
-  an AAF master mob have no edit rate, the markers are read again for each edit rate of its other slots. These further
-  lists may take 16 MiB, and sources past that have no markers, with a warning.
+- When a package has both `cli-tool` and `cli_tool` and only `NEXTEST_BIN_EXE_cli_tool` is set, `bin_path!("cli-tool")`
+  uses the `cli-tool` file beside the one the variable names, or reads the next variable. It returned `cli_tool` before.
+- The limit of `wait_until` includes the time taken to read its variable.
 
 ### craft-svg: the style limit of the options holds for the checks, and the caller's own selectors count
 
@@ -73,6 +64,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A JPEG 2000 image in an Indexed color space whose indices have more than 8 bits takes the palette colors its indices
   name. Before, they were rounded to 8 bits first. The image's `/BitsPerComponent` no longer changes the indices, and
   such an image is always decoded at full size because the average of two indices is another color.
+
+### craft-aaf: sources share embedded audio and markers (breaking)
+
+- `aaf::read` and `omf::read` keep the audio that several sources take from the same embedded data once. Each source
+  used to have a copy. `omf::read` also reads audio that several media objects name at the same place in the file once,
+  and no longer copies the audio of media that no composition uses.
+- `aaf::read` keeps the markers of a master mob once for all its sources.
+- **Changed types:** `model::Source::embedded` is an `Option<Arc<[u8]>>` (it was an `Option<Vec<u8>>`), and
+  `model::Source::markers` is an `Arc<[CMarker]>` (it was a `Vec<CMarker>`). Code that reads them through a slice or
+  `iter()` stays the same. Code that sets them needs `.into()` on a `Vec`, and `Arc::default()` for no markers.
+  `Arc::make_mut` gives a marker list to change, and `to_vec()` a copy of the audio.
+- Two new limits apply only to unusual files, which still open. `omf::read` reads up to the length of the file plus
+  16 MiB of embedded audio, so only audio that overlaps in part can be left out, with a warning. When the event slots of
+  an AAF master mob have no edit rate, the markers are read again for each edit rate of its other slots. These further
+  lists may take 16 MiB, and sources past that have no markers, with a warning.
 
 ### craft-aaf: lengths stay exact with very long items, and repeated names take limited memory
 
