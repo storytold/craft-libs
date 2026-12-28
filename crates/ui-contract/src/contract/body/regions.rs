@@ -402,7 +402,9 @@ impl BodyHooks<'_> {
 
 impl<'b> BodyHooks<'b> {
     /// The header region (B1): the trailing controls take the end edge first (in call order, as a box at the edge)
-    /// and the header fills what they leave. Records the header's size and returns the close it asked for.
+    /// and the header fills what they leave. Records the header's size inside the container's padding, as the other
+    /// regions' sizes are, and returns the close it asked for. `bleed` is how far a stacked header with a band reaches
+    /// into the padding at each side (`regions`), 0 for any other.
     pub(super) fn header_region(
         &mut self,
         comp: &mut dyn ContainerView,
@@ -410,7 +412,7 @@ impl<'b> BodyHooks<'b> {
         bcx: &mut BodyCx<'_>,
         frame: &RegionFrame<'_>,
         header: Rect,
-        (trailing, inset, parts): (bool, f32, HeaderParts),
+        (trailing, inset, bleed, parts): (bool, f32, f32, HeaderParts),
     ) -> Option<CloseReason> {
         let ctx = ui.ctx().clone();
         let (id, rtl) = (frame.id, self.frame_rtl);
@@ -460,7 +462,7 @@ impl<'b> BodyHooks<'b> {
         // The end parts count at the width the line gave them: an end edge that narrowed (`HeaderParts::end_narrows`)
         // counts narrowed, so a header that fits its line measures no wider than it.
         let slot = |width: f32| if width > 0.0 { width + self.region_gap } else { 0.0 };
-        took.x += 2.0 * inset + slot(parts.start) + slot(end);
+        took.x = (took.x + 2.0 * (inset - bleed) + slot(parts.start) + slot(end)).max(0.0);
         self.header_size = Some(took);
         bcx.close_requested()
     }
