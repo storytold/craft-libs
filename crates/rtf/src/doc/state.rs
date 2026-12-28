@@ -322,6 +322,8 @@ pub(super) struct RowFloat {
     place: Option<TableFloat>,
     /// `\tabsnoovrlp`, which alone doesn't make the table float.
     pub(super) no_overlap: bool,
+    /// `\tposyil`: the table stands at the height of the text it is in, whatever its frame.
+    pub(super) inline_y: bool,
 }
 
 impl RowFloat {
@@ -331,7 +333,8 @@ impl RowFloat {
     }
 
     pub(super) fn get(self) -> Option<TableFloat> {
-        self.place.map(|f| TableFloat { overlap: !self.no_overlap, ..f })
+        let placed = self.place.map(|f| TableFloat { overlap: !self.no_overlap, ..f })?;
+        Some(if self.inline_y { TableFloat { v_rel: Anchor::Paragraph, y: 0.0, v_align: None, ..placed } } else { placed })
     }
 }
 

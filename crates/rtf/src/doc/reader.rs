@@ -636,6 +636,10 @@ impl Reader {
             }
             out.push(c);
         }
+        // A row placed elsewhere starts another table.
+        if !out.is_empty() && !self.table.is_empty() && self.row_float.get() != self.table_float {
+            self.push_table();
+        }
         if !out.is_empty() && self.table.len() < craft_wordmodel::table::MAX_ROWS {
             rights.truncate(out.len());
             if self.table.is_empty() {
@@ -655,6 +659,11 @@ impl Reader {
             }
             self.end_row();
         }
+        self.push_table();
+    }
+
+    /// Moves the rows read so far to the body, as a table.
+    fn push_table(&mut self) {
         if !self.table.is_empty() {
             let mut rows = std::mem::take(&mut self.table);
             let rights = std::mem::take(&mut self.table_rights);

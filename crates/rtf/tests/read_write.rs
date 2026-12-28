@@ -513,6 +513,7 @@ fn a_floating_table_keeps_its_place() {
 #[cfg(feature = "doc")]
 #[test]
 fn a_table_floats_only_when_its_row_places_it() {
+    use craft_wordmodel::para::Anchor;
     let float = |words: &str| {
         let rtf = format!("{{\\rtf1 \\trowd{words}\\cellx900\\intbl a\\cell\\row\\trowd\\cellx900\\intbl b\\cell\\row\\pard after\\par}}");
         craft_rtf::doc::import(rtf.as_bytes()).unwrap().body.iter().find_map(|b| b.as_table()).expect("a table").props.float
@@ -521,6 +522,30 @@ fn a_table_floats_only_when_its_row_places_it() {
     assert_eq!(float("\\tabsnoovrlp1"), None, "a table that may not overlap others isn't thereby a floating one");
     let placed = float("\\tabsnoovrlp1\\tposx400").expect("a floating table");
     assert!(placed.x > 0.0 && !placed.overlap, "{placed:?}");
+    let in_line = float("\\tphmrg\\tpvmrg\\tposyil").expect("a floating table");
+    assert_eq!((in_line.h_rel, in_line.v_rel, in_line.y), (Anchor::Margin, Anchor::Paragraph, 0.0), "at the height of its text");
     let far = float("\\tposnegx-2147483648\\tdfrmtxtLeft-9").expect("a floating table");
     assert!(far.x < 0.0 && far.x.is_finite() && far.dist[0] == 0.0, "{far:?}");
+}
+
+#[cfg(feature = "doc")]
+#[test]
+fn adjacent_tables_keep_their_own_places() {
+    use craft_wordmodel::props::TableFloat;
+    use craft_wordmodel::{Block, Document, Table};
+    let near = TableFloat { y: -12.5, ..Default::default() };
+    let places = [None, Some(near), Some(TableFloat { x: 72.0, ..near }), None];
+    let mut doc = Document::from_text("");
+    for float in places {
+        let mut t = Table::new(2, 3, 400.0);
+        t.props.float = float;
+        doc.body.push(std::sync::Arc::new(Block::Table(t)));
+    }
+    let rtf = craft_rtf::doc::export(&doc);
+    // Some readers know only the plain word for a negative offset, some only the other.
+    assert!(rtf.contains("\\tposy-250\\tposnegy-250"), "{rtf}");
+    let back = craft_rtf::doc::import(rtf.as_bytes()).unwrap();
+    let tables: Vec<_> = back.body.iter().filter_map(|b| b.as_table()).collect();
+    assert_eq!(tables.iter().map(|t| t.props.float.map(|f| (f.x, f.y))).collect::<Vec<_>>(), places.map(|p| p.map(|f| (f.x, f.y))));
+    assert!(tables.iter().all(|t| t.rows.len() == 2));
 }

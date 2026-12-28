@@ -330,6 +330,10 @@ impl Reader {
             "tposyb" => self.row_float.place().v_align = Some(FloatAlign::End),
             "tposyin" => self.row_float.place().v_align = Some(FloatAlign::Inside),
             "tposyoutv" | "tposyout" => self.row_float.place().v_align = Some(FloatAlign::Outside),
+            "tposyil" => {
+                self.row_float.place();
+                self.row_float.inline_y = true;
+            }
             "tdfrmtxtLeft" => self.row_float.place().dist[0] = table_offset(pv).max(0.0),
             "tdfrmtxtTop" => self.row_float.place().dist[1] = table_offset(pv).max(0.0),
             "tdfrmtxtRight" => self.row_float.place().dist[2] = table_offset(pv).max(0.0),
