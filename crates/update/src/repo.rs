@@ -149,7 +149,8 @@ pub enum Hold {
 /// adding `kind`'s repository once it succeeds, in the same root call so it asks for the
 /// password once, with `hold` applied ([`Hold`]). The package files the command installs go
 /// after it, several in one call when their commands are equal. The repository is added only when
-/// the catalog lets this format move ([`allowed`]); holds are kept up either way. A kind with no
+/// the catalog lets this format move ([`allowed`]), which the installer asks again when the
+/// command's turn comes; holds are kept up either way. A kind with no
 /// repository gets `command` back unchanged.
 pub fn wrap(kind: PackageKind, hold: Hold, command: Vec<OsString>) -> Vec<OsString> {
     wrap_with(kind, format(kind).is_some_and(allowed), hold, command)
@@ -162,6 +163,19 @@ pub(crate) fn wrap_with(kind: PackageKind, moves: bool, hold: Hold, command: Vec
         Hold::Free => "free",
     };
     setup_step(kind, if moves { "move" } else { "stay" }, hold, command)
+}
+
+/// Makes `command` install its package without adding the repository when `allowed` no longer lets
+/// its format move: a command from [`wrap`] can wait for other installs until the catalog that
+/// allowed the move is too old, or a newer one stops it. Any other command stays as it is.
+#[cfg(target_os = "linux")]
+pub(crate) fn recheck_move(command: &mut [&std::ffi::OsStr], allowed: &dyn Fn(&str) -> bool) {
+    if let [_, _, script, _, format, moves, ..] = command
+        && *script == SETUP_SCRIPT
+        && !format.to_str().is_some_and(allowed)
+    {
+        *moves = "stay".as_ref();
+    }
 }
 
 /// `command` (a root command line that removes packages of `kind`, whose names go after it) with

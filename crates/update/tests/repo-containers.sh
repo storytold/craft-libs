@@ -13,7 +13,8 @@
 # - the installed package counts as current: no same-version "upgrade" (craft-launcher#1597);
 # - a second run changes nothing, and pacman.conf gets one Include line;
 # - a repository someone added under another name is left alone, and one taken out stays out;
-# - a failed install adds nothing.
+# - a failed install adds nothing;
+# - the system upgrade replaces an older version, and leaves one that is held alone.
 # The install commands skip dependency resolution: the check is about the repository, and rootless
 # containers can't unpack some dependencies (their files belong to unmapped users).
 #
@@ -45,9 +46,21 @@ identical() { [ "$(sha256sum < "$1")" = "$(sha256sum < "$2")" ]; }
 same() { [ "$(sha256sum "$1")" = "$2" ] || { echo "FAIL: $1 changed on the second run" >&2; exit 1; }; }
 pass() { echo "PASS: $*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
+lacks() { # pattern command...: the command succeeds, and no line it prints matches the pattern
+    pattern=$1
+    shift
+    listed=$("$@" 2>/tmp/lacks-errors) || fail "$* ended with $?: $listed $(cat /tmp/lacks-errors)"
+    ! printf "%s\n" "$listed" | grep -q -- "$pattern"
+}
 '
 
 apt_check='
+# What a system upgrade would do. apt plans none while a package lacks its dependencies, as here (see
+# the header), so the installed package first forgets that it has any.
+upgrades() {
+    sed -i "/^Package: texturecraft\$/,/^\$/{/^Depends: /d}" /var/lib/dpkg/status
+    apt-get -s dist-upgrade
+}
 export DEBIAN_FRONTEND=noninteractive
 apt-get -qq update && apt-get -qq install -y curl ca-certificates >/dev/null
 rm -rf /etc/apt/keyrings
@@ -64,7 +77,7 @@ out=$(apt-get update 2>&1) || fail "$out"
 echo "$out" | grep -q getartcraft || fail "apt did not read the repository"
 ! echo "$out" | grep -qE "^E:|NO_PUBKEY|not signed|^W: .*(GPG|signature)" || fail "$out"
 pass "apt verifies the repository"
-! apt list --upgradable 2>/dev/null | grep -i craft || fail "phantom upgrade"; pass "no same-version upgrade"
+lacks craft apt list --upgradable || fail "phantom upgrade"; pass "no same-version upgrade"
 apt-cache policy texturecraft | grep -q "getartcraft.com/apt" || fail "no repository entry"; pass "installed package matches the repository entry"
 setup deb move free true; same /etc/apt/sources.list.d/artcraft.sources "$before"; same /etc/apt/keyrings/artcraft.gpg "$key"
 [ "$(ls /etc/apt/sources.list.d | grep -c artcraft)" = 1 ] || fail "added twice"; pass "second run changes nothing"
@@ -76,18 +89,19 @@ setup deb move free true; [ ! -e /etc/apt/sources.list.d/artcraft.sources ] || f
 apt-get -qq update 2>/dev/null
 curl -fsSLo /tmp/old.deb "$OLD_RELEASE.deb"
 setup deb move free dpkg --force-depends -i /tmp/old.deb >/dev/null 2>&1 || true
-apt list --upgradable 2>/dev/null | grep -q "^texturecraft/" || fail "no upgrade for an older version"
+out=$(upgrades 2>&1) || fail "$out"
+echo "$out" | grep -q "^Inst texturecraft \[${OLDER}-1\] (${VERSION}-1 " || fail "no upgrade for an older version: $out"
 setup deb move hold dpkg --force-depends -i /tmp/old.deb >/dev/null 2>&1 || true
 apt-mark showhold | grep -qx texturecraft || fail "not held"; pass "a picked older version is held"
-apt-get -qq -o APT::Get::Fix-Broken=false upgrade -y >/dev/null 2>&1 || true
-[ "$(dpkg-query -W -f "\${Version}" texturecraft)" = "${OLDER}-1" ] || fail "upgraded"; pass "the system upgrade kept the picked version"
+[ "$(dpkg-query -W -f "\${Version}" texturecraft)" = "${OLDER}-1" ] || fail "another version is installed"
+lacks "^\(Inst\|Remv\) texturecraft " upgrades || fail "upgraded or removed"; pass "the system upgrade keeps the picked version"
 setup deb move free dpkg --force-depends -i /tmp/t.deb >/dev/null 2>&1 || true
-! apt-mark showhold | grep -qx texturecraft && [ "$(dpkg-query -W -f "\${Version}" texturecraft)" = "${VERSION}-1" ] || fail "still held"; pass "back on stable, the hold is released"
+lacks "^texturecraft$" apt-mark showhold && [ "$(dpkg-query -W -f "\${Version}" texturecraft)" = "${VERSION}-1" ] || fail "still held"; pass "back on stable, the hold is released"
 apt-mark hold texturecraft >/dev/null; setup deb move free true /tmp/t.deb
 apt-mark showhold | grep -qx texturecraft || fail "released"; pass "a hold made by hand stays"
 apt-mark unhold texturecraft >/dev/null; setup deb move hold true /tmp/t.deb
 setup deb stay remove dpkg --force-depends -r texturecraft >/dev/null
-! apt-mark showhold | grep -qx texturecraft || fail "still held"; pass "a removal releases the hold"
+lacks "^texturecraft$" apt-mark showhold || fail "still held"; pass "a removal releases the hold"
 '
 
 dnf_check='
@@ -119,11 +133,13 @@ rc=0; dnf -q check-update texturecraft </dev/null >/dev/null || rc=$?
 [ "$rc" = 100 ] || fail "no upgrade for an older version (dnf ended with $rc)"
 setup rpm move hold rpm -U --oldpackage --replacepkgs --nodeps /tmp/old.rpm
 dnf -q versionlock list 2>/dev/null | grep -q texturecraft || fail "not held"; pass "a picked older version is held"
-dnf -q check-update texturecraft </dev/null || fail "an upgrade for the picked version"
+dnf -q check-update texturecraft </dev/null || fail "an upgrade for the picked version"; pass "the system upgrade leaves the picked version out"
+# The two check-update calls are the proof: 100 without the hold, 0 with it. This upgrade may fail
+# on a dependency (see the header), but it must not replace the package either.
 dnf -y -q upgrade texturecraft >/dev/null 2>&1 || true
-rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$OLDER" || fail "upgraded"; pass "the system upgrade kept the picked version"
+rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$OLDER" || fail "upgraded"
 setup rpm move free rpm -U --nodeps /tmp/t.rpm
-! dnf -q versionlock list 2>/dev/null | grep -q texturecraft && rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$VERSION" || fail "still held"; pass "back on stable, the hold is released"
+lacks texturecraft dnf -q versionlock list && rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$VERSION" || fail "still held"; pass "back on stable, the hold is released"
 '
 
 zypper_check='
@@ -140,20 +156,25 @@ out=$(zypper -n refresh artcraft 2>&1) || fail "$out"; echo "$out"
 ! echo "$out" | grep -qiE "trust|import|signature verification failed" || fail "zypper asks about the key"
 pass "zypper verifies the repository without asking"
 # --all: the repository index names no vendor, so zypper leaves its updates out of the plain list.
-! zypper -n list-updates --all -r artcraft | grep -q texturecraft || fail "phantom upgrade"; pass "no same-version upgrade"
+lacks texturecraft zypper -n list-updates --all -r artcraft || fail "phantom upgrade"; pass "no same-version upgrade"
 setup rpm move free true; same /etc/zypp/repos.d/artcraft.repo "$before"; pass "second run changes nothing"
 curl -fsSLo /tmp/old.rpm "$OLD_RELEASE.rpm"
 setup rpm move free zypper --non-interactive install --allow-unsigned-rpm --oldpackage /tmp/old.rpm >/dev/null
 zypper -n list-updates --all -r artcraft | grep -q texturecraft || fail "no upgrade for an older version"
+# The same upgrade twice: without a hold it replaces the package, with one it does not.
+upgrade() { out=$(zypper -n up --allow-vendor-change texturecraft 2>&1) || fail "zypper ended with $?: $out"; }
+upgrade; rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$VERSION" || fail "not upgraded without a hold: $out"
 setup rpm move hold zypper --non-interactive install --allow-unsigned-rpm --oldpackage /tmp/old.rpm >/dev/null
 zypper -n locks 2>/dev/null | grep -q texturecraft || fail "not held"; pass "a picked older version is held"
-zypper -n up --allow-vendor-change texturecraft >/dev/null 2>&1 || true
-rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$OLDER" || fail "upgraded"; pass "the system upgrade kept the picked version"
+upgrade; rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$OLDER" || fail "upgraded"; pass "the system upgrade kept the picked version"
 setup rpm move free zypper --non-interactive install --allow-unsigned-rpm --oldpackage /tmp/t.rpm >/dev/null
-! zypper -n locks 2>/dev/null | grep -q texturecraft && rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$VERSION" || fail "still held"; pass "back on stable, the hold is released"
+lacks texturecraft zypper -n locks && rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$VERSION" || fail "still held"; pass "back on stable, the hold is released"
 '
 
 arch_check='
+# What a system upgrade would install, without its dependencies (see the header). `pacman -Qu` can not
+# tell: it also ends with 1 when there is nothing to upgrade.
+upgrades() { pacman -Su -dd --noconfirm --print --print-format "%n %v"; }
 sed -i "s/^DownloadUser/#DownloadUser/" /etc/pacman.conf # rootless containers: see the header
 pacman-key --init >/dev/null 2>&1; pacman-key --populate archlinux >/dev/null 2>&1
 curl -fsSLo /tmp/t.pkg.tar.zst "$RELEASE.pkg.tar.zst"
@@ -166,22 +187,23 @@ identical /etc/pacman.d/artcraft.conf /work/artcraft.conf || fail "another artcr
 [ "$(sha256sum < /etc/pacman.conf.artcraft-backup)" = "$orig" ] || fail "no backup"; pass "pacman.conf backed up as it was"
 pacman-conf --repo-list | grep -qx artcraft || fail "no repository"; pass "pacman reads the repository"
 pacman -Sy || fail "not verified"; pass "pacman verifies the repository"
-! pacman -Qu | grep -i craft || fail "phantom upgrade"; pass "no same-version upgrade"
+lacks craft upgrades || fail "phantom upgrade"; pass "no same-version upgrade"
 before=$(sha256sum /etc/pacman.conf)
 setup arch move free true; same /etc/pacman.conf "$before"
 [ "$(grep -c "^Include = /etc/pacman.d/artcraft.conf" /etc/pacman.conf)" = 1 ] || fail "included twice"; pass "second run changes nothing"
 curl -fsSLo /tmp/old.pkg.tar.zst "$OLD_RELEASE.pkg.tar.zst"
 setup arch move free pacman -U -dd --noconfirm /tmp/old.pkg.tar.zst >/dev/null
-pacman -Qu ai.storyteller.texturecraft >/dev/null || fail "no upgrade for an older version"
+out=$(upgrades) || fail "pacman ended with $?: $out"
+echo "$out" | grep -q "^ai.storyteller.texturecraft ${VERSION}-" || fail "no upgrade for an older version: $out"
 setup arch move hold pacman -U -dd --noconfirm /tmp/old.pkg.tar.zst >/dev/null
 pacman-conf IgnorePkg | grep -qx ai.storyteller.texturecraft || fail "not held"; pass "a picked older version is held"
-pacman -Syu --noconfirm >/dev/null 2>&1 || true
-pacman -Q ai.storyteller.texturecraft | grep -q " ${OLDER}-" || fail "upgraded"; pass "the system upgrade kept the picked version"
+pacman -Q ai.storyteller.texturecraft | grep -q " ${OLDER}-" || fail "another version is installed"
+lacks "^ai.storyteller.texturecraft " upgrades || fail "upgraded"; pass "the system upgrade keeps the picked version"
 setup arch move free pacman -U -dd --noconfirm /tmp/t.pkg.tar.zst >/dev/null
-! pacman-conf IgnorePkg | grep -qx ai.storyteller.texturecraft && pacman -Q ai.storyteller.texturecraft | grep -q " ${VERSION}-" || fail "still held"; pass "back on stable, the hold is released"
+lacks "^ai.storyteller.texturecraft$" pacman-conf IgnorePkg && pacman -Q ai.storyteller.texturecraft | grep -q " ${VERSION}-" || fail "still held"; pass "back on stable, the hold is released"
 pacman-conf --repo-list | grep -qx artcraft || fail "no repository"; pass "pacman.conf still reads after the hold came and went"
 sed -i "/artcraft.conf/d" /etc/pacman.conf; rm /etc/pacman.d/artcraft.conf
-setup arch move free true; ! pacman-conf --repo-list | grep -qx artcraft || fail "added again"; pass "a repository taken out stays out"
+setup arch move free true; lacks "^artcraft$" pacman-conf --repo-list || fail "added again"; pass "a repository taken out stays out"
 '
 
 # $CHECKS is `yes` in the container whose Flatpak checks an OCI remote's signatures.
@@ -204,7 +226,7 @@ update() { # script result: updates the app with the script, which reports the r
 }
 on_bundle() {
     case "$(origin)" in *-origin) ;; *) fail "the app is on $(origin)" ;; esac
-    ! flatpak remotes --system --columns=name | grep -qx artcraft-oci || fail "the remote is still there"
+    lacks "^artcraft-oci$" flatpak remotes --system --columns=name || fail "the remote is still there"
 }
 
 gpg --batch --quiet --passphrase "" --quick-generate-key other@example.com ed25519 sign never

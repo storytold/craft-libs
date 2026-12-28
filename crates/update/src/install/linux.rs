@@ -47,17 +47,21 @@ fn remove_as_root(root: &Root<'_>, command: Vec<OsString>, package: &str, stop: 
 
 /// Runs `command copy` as root, where `copy` is a checked copy of `download` that only root can
 /// change (see [`root_step`]). Jobs waiting for the same command go into one call
-/// (`apt-get install a.deb b.deb`), so the password is asked for once.
+/// (`apt-get install a.deb b.deb`), so the password is asked for once. A command that adds the
+/// package repository does so only if `allowed` still says so when its turn comes
+/// ([`crate::repo::recheck_move`]).
 pub(super) fn install_as_root(
     root: &Root<'_>,
     command: &[impl AsRef<OsStr>],
     download: &Checked,
+    allowed: &dyn Fn(&str) -> bool,
     stop: &Stop,
     phase: &mut dyn FnMut(JobPhase),
 ) -> Result<(), String> {
     let command = command.iter().map(|arg| arg.as_ref().to_os_string()).collect();
     root.queue.batched(command, root_step::target(download), &cancelled(stop), &mut turn(phase, JobPhase::Installing), &|command, targets| {
-        let command: Vec<&OsStr> = command.iter().map(OsString::as_os_str).collect();
+        let mut command: Vec<&OsStr> = command.iter().map(OsString::as_os_str).collect();
+        crate::repo::recheck_move(&mut command, allowed);
         let args = root_step::with_checked_copies(&with_absolute_program(&SYSTEM_BIN_DIRS, &command)?, targets);
         let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
         shared_outcome((root.run)(&args), targets.len())
@@ -360,8 +364,21 @@ pub fn migrate_user_bundle(app: &App, id: &str, expected: &Version, stop: &Stop,
 
 fn migrate_user_bundle_in_turn(app: &App, id: &str, expected: &Version, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<bool, MoveError> {
     phase(JobPhase::Installing);
-    let migrate = || migrate_user_bundle_via(&watched_flatpak, app, id, expected, stop);
-    SYSTEM.queue.alone(&cancelled(stop), &mut turn(phase, JobPhase::Installing), migrate).unwrap_or_else(|| Err(CANCELLED.into()))
+    let migrate = |allowed| if allowed { migrate_user_bundle_via(&watched_flatpak, app, id, expected, stop) } else { Ok(false) };
+    flatpak_move_in_turn(SYSTEM.queue, &crate::repo::allowed, stop, phase, migrate).unwrap_or_else(|| Err(CANCELLED.into()))
+}
+
+/// Runs `work` once no other installer in `queue` is running, and tells it whether `allowed` lets
+/// a Flatpak move at that time: the wait can outlast the catalog that allowed it, or a newer one
+/// can stop the moves. `None` when the job was cancelled during the wait.
+pub(super) fn flatpak_move_in_turn<R>(
+    queue: &crate::queue::Queue,
+    allowed: &dyn Fn(&str) -> bool,
+    stop: &Stop,
+    phase: &mut dyn FnMut(JobPhase),
+    work: impl FnOnce(bool) -> R,
+) -> Option<R> {
+    queue.alone(&cancelled(stop), &mut turn(phase, JobPhase::Installing), || work(allowed("flatpak")))
 }
 
 /// [`migrate_user_bundle`] with the commands `flatpak_command` makes, whatever the catalog allows.
@@ -607,10 +624,10 @@ pub fn update_system_flatpak(
             system_tool("flatpak").ok_or("this system has no flatpak to install a bundle with")?,
         )
     };
-    // An empty version makes the script install the bundle without trying the remote.
-    let version = version.map(Version::to_string).unwrap_or_default();
-    let args = system_flatpak_args(pkexec.as_deref(), &flatpak, [installation, reference.trim(), &version, id], bundle);
-    let run = || {
+    let run = |allowed: bool| {
+        // An empty version makes the script install the bundle without trying the remote.
+        let version = version.filter(|_| allowed).map(Version::to_string).unwrap_or_default();
+        let args = system_flatpak_args(pkexec.as_deref(), &flatpak, [installation, reference.trim(), &version, id], bundle);
         log::info!("{id}: moving the {installation} install onto the ArtCraft remote, or else installing {}", bundle.file.display());
         let output = process::command(&args[0]).args(&args[1..]).output().map_err(|e| format!("couldn't start Flatpak ({e})"))?;
         flatpak_bundle_error(&output)?;
@@ -618,7 +635,7 @@ pub fn update_system_flatpak(
         log::info!("{id}: {}", if migrated { "now updates from the ArtCraft remote" } else { "bundle installed" });
         Ok(migrated)
     };
-    SYSTEM.queue.alone(&cancelled(stop), &mut turn(phase, JobPhase::Installing), run).unwrap_or(Err(CANCELLED.into()))
+    flatpak_move_in_turn(SYSTEM.queue, &crate::repo::allowed, stop, phase, run).unwrap_or(Err(CANCELLED.into()))
 }
 
 pub(super) fn system_flatpak_result(output: &str) -> Result<bool, String> {
@@ -754,7 +771,7 @@ pub fn install_package_via(
     phase: &mut dyn FnMut(JobPhase),
 ) -> Result<(), String> {
     if let Some(command) = install_command(kind) {
-        return install_as_root(root, &repo_install_command(kind, hold, command)?, download, stop, phase);
+        return install_as_root(root, &repo_install_command(kind, hold, command)?, download, &crate::repo::allowed, stop, phase);
     }
     match kind {
         PackageKind::Flatpak => install_flatpak_bundle_via(root, download, bundle, false, stop, phase),

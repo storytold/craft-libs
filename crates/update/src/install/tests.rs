@@ -406,7 +406,7 @@ fn a_package_changed_while_the_password_prompt_is_open_is_not_installed() {
         };
         let root = linux::Root { queue: &queue, run: &run, flatpak: &flatpak };
         let _ = std::fs::remove_file(&out);
-        let result = linux::install_as_root(&root, &listing, &download, &Stop::default(), &mut |_| {});
+        let result = linux::install_as_root(&root, &listing, &download, &|_| true, &Stop::default(), &mut |_| {});
         assert_eq!(result, if prompt.is_some() { root_outcome(Some(CHANGED)) } else { Ok(()) });
         assert_eq!(out.exists(), prompt.is_none());
     }
@@ -1827,6 +1827,59 @@ fn package_commands_run_inside_the_repository_script_on_checked_copies() {
     let removal = linux::removal_command(InstallSource::Deb, &["/bin/sh", "-c", "true"]).unwrap();
     assert_eq!(removal[4..], ["deb", "stay", "remove", "/bin/sh", "-c", "true"]);
     assert_eq!(linux::removal_command(InstallSource::Flatpak, &["/bin/sh", "-c", "true"]).unwrap(), ["/bin/sh", "-c", "true"]);
+}
+
+/// Runs `job` with a queue it has to wait in, and moves that are allowed until it waits and
+/// stopped before its turn comes. Returns what the job returns.
+#[cfg(target_os = "linux")]
+fn stopped_while_waiting<R: Send>(job: impl FnOnce(&crate::queue::Queue, &dyn Fn(&str) -> bool, &mut dyn FnMut(JobPhase)) -> R + Send) -> R {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (queue, allowed) = (&crate::queue::Queue::new(), &AtomicBool::new(true));
+    let (waits, has_to_wait) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let job = queue.alone(&|| false, &mut |_| {}, || {
+            let job = scope.spawn(move || {
+                job(queue, &|_| allowed.load(Ordering::SeqCst), &mut |phase| {
+                    if matches!(phase, JobPhase::Waiting) {
+                        waits.send(()).unwrap();
+                    }
+                })
+            });
+            has_to_wait.recv().unwrap();
+            allowed.store(false, Ordering::SeqCst);
+            job
+        });
+        job.unwrap().join().unwrap()
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_move_stopped_while_its_install_waits_is_not_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let download = checked_download(dir.path().join("app"), "app");
+    let command = crate::repo::wrap_with(PackageKind::Deb, true, Hold::Keep, vec!["/bin/true".into()]);
+    let installed_with = |queue: &crate::queue::Queue, allowed: &dyn Fn(&str) -> bool, phase: &mut dyn FnMut(JobPhase)| {
+        let ran = std::sync::Mutex::new(Vec::new());
+        let run = |args: &[&std::ffi::OsStr]| {
+            ran.lock().unwrap().extend(args.iter().map(|arg| arg.to_string_lossy().into_owned()));
+            Ok(())
+        };
+        let root = linux::Root { queue, run: &run, flatpak: &process::flatpak_command_c };
+        linux::install_as_root(&root, &command, &download, allowed, &Stop::default(), phase).unwrap();
+        // After the root step and its checked download: the wrapped command.
+        ran.into_inner().unwrap().split_off(6)
+    };
+    let expected = |moves| ["/bin/sh", "-c", crate::repo::SETUP_SCRIPT, "sh", "deb", moves, "hold", "/bin/true"];
+    let queue = crate::queue::Queue::new();
+    assert_eq!(installed_with(&queue, &|format| format == "deb", &mut |_| {}), expected("move"));
+    assert_eq!(stopped_while_waiting(installed_with), expected("stay"), "the package still goes in");
+
+    let flatpak = |queue: &crate::queue::Queue, allowed: &dyn Fn(&str) -> bool, phase: &mut dyn FnMut(JobPhase)| {
+        linux::flatpak_move_in_turn(queue, allowed, &Stop::default(), phase, |allowed| allowed)
+    };
+    assert_eq!(flatpak(&queue, &|format| format == "flatpak", &mut |_| {}), Some(true));
+    assert_eq!(stopped_while_waiting(flatpak), Some(false));
 }
 
 /// Writes a shell script and makes it executable. A child process writes it, so no other test's
