@@ -191,7 +191,7 @@ fn side_entries(folder: &Path, of: &Path, suffix: &str) -> Vec<PathBuf> {
 /// Moves `from` to `to` without replacing anything at `to`. On one volume a folder and its entries
 /// are made private before and after the rename. A file is renamed aside, made private, and given the
 /// name `to` with [`craft_atomic::rename_new`]. A symbolic link moves as a link and its target keeps its access.
-/// When the direct move fails, [`move_across`] can move a private copy instead.
+/// When the direct move fails and `from` is back at its name, [`move_across`] can move a private copy instead.
 fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
     move_path_with(from, to, make_private, craft_atomic::rename_new)
 }
@@ -208,6 +208,7 @@ fn move_path_with(
         return Err(already_exists(to));
     }
     let is_dir = std::fs::symlink_metadata(from)?.is_dir();
+    let mut in_place = true;
     let moved = if is_dir {
         make_all_private(from, &make_private).and_then(|()| {
             std::fs::rename(from, to)?;
@@ -222,10 +223,12 @@ fn move_path_with(
             std::fs::symlink_metadata(&held)
                 .and_then(|meta| if meta.is_file() { make_private(&held) } else { Ok(()) })
                 .and_then(|()| rename_new(&held, to))
-                .inspect_err(|_| put_back(&held, from))
+                .inspect_err(|_| in_place = put_back(&held, from))
         })
     };
     match moved {
+        // Another program can have made a new `from`, which is not the file to copy. The original stays held.
+        Err(e) if !in_place => Err(e),
         Err(e) if matches!(e.kind(), std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::DirectoryNotEmpty) => Err(e),
         Err(_) => move_across(from, to, rename_new),
         Ok(()) => Ok(()),
@@ -315,15 +318,16 @@ fn move_across(from: &Path, to: &Path, rename_new: impl Fn(&Path, &Path) -> std:
 /// Returns the held original `held` to `original`. If `original` has been made again
 /// meanwhile, the held folder's entries move into it without replacing anything; whatever
 /// can't move stays held and is tried again under the next move's lock. Nothing held is ever
-/// removed with data in it.
-fn put_back(held: &Path, original: &Path) {
+/// removed with data in it. Returns whether `held` itself is at `original` again.
+fn put_back(held: &Path, original: &Path) -> bool {
     if std::fs::symlink_metadata(original).is_err() && std::fs::rename(held, original).is_ok() {
-        return;
+        return true;
     }
     if held.is_dir() && original.is_dir() {
         move_entries(held, original);
         let _ = std::fs::remove_dir(held);
     }
+    false
 }
 
 /// Copies `from` to a staging path beside `to` that this call creates exclusively. On failure
@@ -441,6 +445,25 @@ mod tests {
         assert_eq!(["a.pcraft", "a.json", "b.pcraft"].map(|name| read(to.join(name))), ["a.pcraft", "a.json", ""]);
         assert_eq!(["b.pcraft", "b.json"].map(|name| read(from.join(name))), ["b.pcraft", "b.json"]);
         assert_eq!(std::fs::read_dir(&from).unwrap().count(), 2);
+    }
+
+    /// The newer file is not moved in place of the original, which stays held for the next launch.
+    #[test]
+    fn a_copy_that_cannot_be_put_back_does_not_move_a_newer_one() {
+        let scratch = craft_testkit::temp::TempDir::new("recovery-not-put-back").unwrap();
+        let (old, new) = (scratch.path().join("a.pcraft"), scratch.path().join("moved.pcraft"));
+        std::fs::write(&old, b"work").unwrap();
+        let refusing = |_: &std::path::Path| {
+            std::fs::write(&old, b"more")?;
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        };
+        let refused = move_path_with(&old, &new, refusing, craft_atomic::rename_new);
+        assert_eq!(refused.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::symlink_metadata(&new).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(std::fs::read(&old).unwrap(), b"more");
+        let held: Vec<_> = std::fs::read_dir(scratch.path()).unwrap().map(|entry| entry.unwrap().path()).filter(|path| *path != old).collect();
+        assert_eq!(held.len(), 1, "{held:?}");
+        assert_eq!(std::fs::read(&held[0]).unwrap(), b"work");
     }
 
     #[test]

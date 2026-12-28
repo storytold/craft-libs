@@ -829,8 +829,11 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_expr_path(&mut self, path: &'ast ExprPath) {
-        let reference = self.reference(&path.path);
-        self.functions[self.current].names.extend(reference);
+        // A local such as a closure hides a function of the same name.
+        if path.path.get_ident().is_none_or(|name| self.local(name).is_none()) {
+            let reference = self.reference(&path.path);
+            self.functions[self.current].names.extend(reference);
+        }
         visit::visit_expr_path(self, path);
     }
 
