@@ -95,6 +95,18 @@ pub struct StopRec {
     /// The component takes its place in its set from its roving group's members of this pass, which the group's owner
     /// writes into its node at its own report (`group_positions`). Marked at the component's report.
     pub(crate) group_position: bool,
+    /// The `opening_in` and `not_opening_in` runs around the stop's registration: how many, and whether the innermost
+    /// marks its stops as ones their scope opens on. `None` with no such run around. In a transcript, only the runs
+    /// inside the recorded run are counted, so a replay puts the stop under the runs around the replay.
+    pub(crate) opening: Option<(usize, bool)>,
+}
+
+impl StopRec {
+    /// Whether the stop is one its scope opens on: marked itself (`Stop::opening_stop`), or registered in an
+    /// `opening_in` run with no `not_opening_in` run inside it around the stop.
+    pub(crate) fn opens(&self) -> bool {
+        self.stop.opening || matches!(self.opening, Some((_, true)))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,6 +291,8 @@ pub(crate) struct SlotRec {
 pub(crate) struct State {
     passive_stops: usize,
     pub(crate) stops: Vec<StopRec>,
+    /// The `opening_in` (true) and `not_opening_in` (false) runs open now, outermost first.
+    opening: Vec<bool>,
     /// The places reserved in `stops` and `scope_order` for runs later in the pass (`reserve_slot`), until filled.
     pub(super) slots: Vec<SlotRec>,
     /// How many reservations were made so far (`reserve_slot`, and each slot a replay reserves again).
@@ -548,7 +562,8 @@ impl State {
         let scope = self.open.last().map(|(id, _)| *id);
         self.stop_ids.insert(stop.id);
         self.stop_roots.insert(stop.root);
-        let rec = StopRec { stop, scope, group_position: false };
+        let opening = self.opening.last().map(|mark| (self.opening.len(), *mark));
+        let rec = StopRec { stop, scope, group_position: false, opening };
         let acts = if self.awaited == Some(rec.stop.key()) {
             self.awaited = None;
             self.focus_stop(rec.clone())
@@ -790,6 +805,8 @@ pub(crate) struct Mark {
     reserved: u64,
     /// The innermost open scope.
     outer: Option<Id>,
+    /// How many `opening_in` and `not_opening_in` runs are open around the run.
+    opening: usize,
 }
 
 /// What one run of a child registered with the focus service: its stops, the scopes it pushed, the roving groups
@@ -836,11 +853,7 @@ impl Transcript {
     fn placed(&self, outer: Option<Id>) -> Transcript {
         let place = |scope: Option<Id>| if scope == self.outer { outer } else { scope };
         Transcript {
-            stops: self
-                .stops
-                .iter()
-                .map(|rec| StopRec { stop: rec.stop.clone(), scope: place(rec.scope), group_position: rec.group_position })
-                .collect(),
+            stops: self.stops.iter().map(|rec| StopRec { scope: place(rec.scope), ..rec.clone() }).collect(),
             scopes: self
                 .scopes
                 .iter()
@@ -891,6 +904,7 @@ pub(crate) fn mark(ctx: &Context) -> Mark {
         row_sets: state.row_sets.len(),
         reserved: state.reserved,
         outer: state.open.last().map(|(id, _)| *id),
+        opening: state.opening.len(),
     })
 }
 
@@ -898,7 +912,10 @@ pub(crate) fn mark(ctx: &Context) -> Mark {
 pub(crate) fn transcript(ctx: &Context, mark: Mark) -> Transcript {
     take_app_widgets(ctx, None);
     with(ctx, |state| {
-        let stops = state.stops.get(mark.stops..).unwrap_or_default().to_vec();
+        // A stop keeps the opening runs made inside the recorded run; the ones around it are the replay's to give.
+        let inside = |(runs, marks): (usize, bool)| (runs > mark.opening).then(|| (runs - mark.opening, marks));
+        let stops = state.stops.get(mark.stops..).unwrap_or_default();
+        let stops: Vec<StopRec> = stops.iter().map(|rec| StopRec { opening: rec.opening.and_then(inside), ..rec.clone() }).collect();
         let scopes = state.scope_order.get(mark.scopes..).unwrap_or_default();
         let scopes = scopes.iter().filter_map(|id| Some((*id, state.scopes.get(id)?.clone()))).collect();
         let mut groups: Vec<Group> = Vec::new();
@@ -942,9 +959,16 @@ pub(crate) fn replay(ctx: &Context, transcript: &Transcript) {
             state.scopes.insert(id, scope);
             state.scope_order.push(id);
         }
-        for rec in placed.stops {
+        for mut rec in placed.stops {
             state.stop_ids.insert(rec.stop.id);
             state.stop_roots.insert(rec.stop.root);
+            // The opening runs around the replay come around the ones the recorded run made: a stop that run left out
+            // of a mark (`not_opening_in`) stays out, and one under none of its own takes the mark around the replay.
+            let around = state.opening.len();
+            rec.opening = match rec.opening {
+                Some((runs, marks)) => Some((around + runs, marks)),
+                None => state.opening.last().map(|marks| (around, *marks)),
+            };
             state.stops.push(rec);
         }
         for group in placed.groups {
@@ -1472,6 +1496,47 @@ pub fn stops_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, RegionStop
     let out = content();
     let to = stop_count(ctx);
     (out, RegionStops { first: first_stop_in(ctx, from..to), focused: focus_in(ctx, from..to) })
+}
+
+/// Runs `content` and marks the stops it registers in the running pass as the ones their scope opens on: a scope
+/// that opens on its first field (`Initial::FirstField`, `Initial::Field`) takes the first text or number field among
+/// them instead, else the first of them Tab reaches, with the arrival of an opening (a field's whole text selected).
+/// Where `content` registers no stop Tab reaches (a hidden control), the scope opens as without it; so does a dialog
+/// under `DialogFocus::Unfocused`, on nothing. A stop is marked as it registers, so it keeps the mark wherever the
+/// pass puts it (a stop moved into a place reserved earlier). A host whose rows each show a control (a form) shows
+/// the row that takes the opening focus through it, and what it shows inside that row but is no part of it through
+/// [`not_opening_in`].
+pub fn opening_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> R {
+    marking_opening(ctx, true, content)
+}
+
+/// Runs `content` outside the [`opening_in`] around it: the stops it registers are not marked as the ones their
+/// scope opens on, unless an `opening_in` inside `content` marks them. A host shows through it what stands inside the
+/// row that takes the opening focus but is another row's (a form's rows nested under a radio option).
+pub fn not_opening_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> R {
+    marking_opening(ctx, false, content)
+}
+
+/// Runs `content` with the stops it registers marked as opening ones (`mark`) or left as they register.
+fn marking_opening<R>(ctx: &Context, mark: bool, content: impl FnOnce() -> R) -> R {
+    // The app's own widgets drawn before `content` are stops of what came before it.
+    take_app_widgets(ctx, None);
+    let around = with(ctx, |state| {
+        state.opening.push(mark);
+        state.opening.len() - 1
+    });
+    // The run ends where `content` unwinds too: what a host that caught the unwind registers next is outside it.
+    struct Restore<'a>(&'a Context, usize);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            with(self.0, |state| state.opening.truncate(self.1));
+        }
+    }
+    let restore = Restore(ctx, around);
+    let out = content();
+    take_app_widgets(ctx, None);
+    drop(restore);
+    out
 }
 
 /// Runs `content` and returns its result and the focus ring state. The state is `Some(ring)` if focus is on a stop

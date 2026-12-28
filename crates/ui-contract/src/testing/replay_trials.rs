@@ -133,6 +133,46 @@ fn a_transcript_with_one_changed_stop_compares_unequal() {
     assert_ne!(first.focus, changed.focus, "the second stop's keys changed");
 }
 
+// A replay marks the stops a scope opens on as the run would there: a stop the recorded run left out of the mark
+// (`not_opening_in`) stays out under the mark around the replay, whether or not the run was recorded under one, and
+// the run's other stops take the mark around the replay, or none where the replay has none around it.
+#[trial]
+fn a_replay_inside_an_opening_mark_keeps_the_stops_the_run_left_out_of_it() {
+    let mut frames = Frames::new();
+    let [own, nested] = [fixture::named_id("own"), fixture::named_id("nested")];
+    let run = |ctx: &egui::Context| {
+        focus::register_stop(ctx, Stop::new(own, KeyUse::CODE));
+        focus::not_opening_in(ctx, || focus::register_stop(ctx, Stop::new(nested, KeyUse::CODE)));
+    };
+    let mut under = None;
+    frames.frame(Vec::new(), |ui| {
+        let ctx = ui.ctx().clone();
+        under = focus::opening_in(&ctx, || {
+            replay::open(&ctx);
+            run(&ctx);
+            Some(replay::close(&ctx, fixture::layer_of(ui)))
+        });
+    });
+    let inside = under.expect("the frame ran");
+    let outside = record(&mut frames, run);
+    let mut marked = |recorded: &replay::Record, mark: bool| {
+        let mut marked = Vec::new();
+        frames.frame(Vec::new(), |ui| {
+            let ctx = ui.ctx();
+            if mark {
+                focus::opening_in(ctx, || focus::replay(ctx, &recorded.focus));
+            } else {
+                focus::replay(ctx, &recorded.focus);
+            }
+            marked = focus::with(ctx, |state| state.stops.iter().filter(|rec| rec.opens()).map(|rec| rec.stop.id).collect());
+        });
+        marked
+    };
+    assert_eq!(marked(&inside, true), [own], "the stop the run left out of the mark is not marked by the replay");
+    assert_eq!(marked(&outside, true), [own], "a run recorded outside the mark takes the mark around its replay");
+    assert_eq!(marked(&inside, false), [], "a run recorded under the mark leaves it behind where its replay has none");
+}
+
 #[trial]
 fn replayed_focus_stops_keep_their_own_target() {
     let mut frames = Frames::new();

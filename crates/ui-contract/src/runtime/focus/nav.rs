@@ -295,6 +295,7 @@ impl State {
         self.body_from.clear();
         self.body_end.clear();
         self.slots.clear();
+        self.opening.clear();
         // A window the last pass's cycle brought forward is its owner's to take in that pass only.
         self.brought = None;
         self.entered = false;
@@ -1382,13 +1383,23 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
     let stops = &state.stops[first.min(state.stops.len())..];
     // A first stop in a roving group arrives at the group's arrival member, as Tab does.
     let lists = state.this();
-    let entry = stops.first().map(|rec| {
+    let arrival = |rec: &StopRec| {
         rec.stop
             .group
             .and_then(|group| lists.group(group))
             .filter(|group| !group.row)
             .and_then(|group| lists.arrival(&group))
             .unwrap_or_else(|| rec.clone())
+    };
+    let entry = stops.first().map(arrival);
+    // The stops the scope opens on (`focus::opening_in`): their first field, else the first Tab entry among them, at
+    // its arrival member. A collection row's child is no Tab entry and read-only text is press-only, so the scope
+    // opens on neither through a mark; with no other marked stop it opens as without marks.
+    let field = |rec: &&StopRec| rec.stop.text && !rec.stop.press_only;
+    let row_child = |rec: &StopRec| rec.stop.group.and_then(|group| lists.group(lists.outermost(group))).is_some_and(|group| group.row);
+    let opening = stops.iter().find(|rec| rec.opens() && field(rec) && !row_child(rec)).cloned().or_else(|| {
+        let marked = Lists { stops, ..lists }.entries(StopRec::opens, true);
+        marked.iter().map(Entry::arrival).find(|rec| !rec.stop.press_only).cloned()
     });
     // The body's first Tab entry, at its arrival member. The footer's and the header's buttons with no default take no
     // focus, so Enter does not answer one that was never chosen.
@@ -1416,7 +1427,7 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
         Initial::Default => stops.iter().find(|rec| rec.stop.default).or(entry.as_ref()),
         // Read-only text is press-only (Tab passes over it), so it is not the field a dialog opens on.
         Initial::FirstField => {
-            stops.iter().find(|rec| rec.stop.text && !rec.stop.press_only).or_else(|| stops.iter().find(|rec| rec.stop.default)).or(in_body)
+            opening.as_ref().or_else(|| stops.iter().find(field)).or_else(|| stops.iter().find(|rec| rec.stop.default)).or(in_body)
         }
         Initial::Key(name) => stops.iter().find(|rec| rec.stop.name == Some(name)),
         Initial::Control => in_body,

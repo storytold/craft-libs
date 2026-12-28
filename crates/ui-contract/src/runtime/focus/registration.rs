@@ -30,6 +30,8 @@ pub struct Stop {
     pub default: bool,
     /// The name `Initial::Key` matches.
     pub name: Option<&'static str>,
+    /// The stop is one its scope opens on (`focus::opening_in`): `Initial::FirstField` takes it before the first field.
+    pub opening: bool,
     /// The roving group the stop belongs to.
     pub group: Option<Id>,
     /// The column this stop belongs to for spatial Up and Down.
@@ -57,6 +59,7 @@ impl Stop {
             press_only: false,
             default: false,
             name: None,
+            opening: false,
             group: None,
             column: None,
             body: None,
@@ -104,6 +107,12 @@ impl Stop {
     /// Marks the stop as its scope's default.
     pub fn default_stop(mut self) -> Self {
         self.default = true;
+        self
+    }
+
+    /// Marks the stop as one its scope opens on, before the first field (`Initial::FirstField`).
+    pub fn opening_stop(mut self) -> Self {
+        self.opening = true;
         self
     }
 
