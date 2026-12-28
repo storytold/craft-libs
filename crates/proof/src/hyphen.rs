@@ -249,8 +249,8 @@ fn core_breaks(core: &[char], lang: ProofLang) -> (Vec<usize>, Source) {
     (heuristic_points(core), Source::Heuristic)
 }
 
-/// `core` composed (NFC), with the index in `core` where each composed character's base starts
-/// (`None` for a character that isn't the first of its base's group). Never longer than `core`.
+/// `core` composed for pattern matching, with the index in `core` where each character's base
+/// starts (`None` for a character that isn't the first of its base's group).
 fn composed_chars(core: &[char]) -> (Vec<char>, Vec<Option<usize>>) {
     use unicode_normalization::UnicodeNormalization;
     use unicode_normalization::char::is_combining_mark;
@@ -282,7 +282,7 @@ fn pack_patterns_fit(lang: ProofLang, pats: &Patterns, core: &[char]) -> bool {
         ProofLang::Tr => core.iter().all(|&c| crate::tr::hyphen::is_letter(c)) && pack_knows(pats, core),
         ProofLang::Pl | ProofLang::Pt | ProofLang::It | ProofLang::De => true,
         _ if crate::indic::Script::of(lang).is_some() => false,
-        _ => pats.values(core).is_some(),
+        _ => pack_knows(pats, core),
     }
 }
 
@@ -291,15 +291,15 @@ fn pack_patterns_fit(lang: ProofLang, pats: &Patterns, core: &[char]) -> bool {
 /// TeX patterns break after vowels and before consonants, also inside a conjunct after a
 /// non-joiner, after a dead consonant and inside Tamil's KSSA and SHRII, where the rules don't.
 fn indic_breaks(script: crate::indic::Script, pack: Option<&Patterns>, core: &[char]) -> (Vec<usize>, Source) {
-    if let Some(p) = pack.and_then(|p| p.exception(&core.iter().collect::<String>())) {
-        return (p.to_vec(), Source::Dictionary);
+    if let Some(p) = pack.and_then(|p| p.exception_points_for(core)) {
+        return (p, Source::Dictionary);
     }
     (crate::indic::points(script, core), Source::Rules)
 }
 
 /// Do `pats` know `core`: an exception word, or a word whose letters the patterns mention?
 fn pack_knows(pats: &Patterns, core: &[char]) -> bool {
-    pats.exception(&core.iter().collect::<String>()).is_some() || pats.values(core).is_some()
+    pats.exception_points_for(core).is_some() || pats.values(core).is_some()
 }
 
 /// Polish: exception words, then the patterns, then the Polish syllable heuristic.
@@ -313,9 +313,8 @@ fn core_breaks_pl_with(pats: &Patterns, core: &[char]) -> (Vec<usize>, Source) {
     if pats.is_empty() {
         return (vec![], Source::None);
     }
-    let s: String = core.iter().collect();
-    if let Some(p) = pats.exception(&s) {
-        return (p.to_vec(), Source::Dictionary);
+    if let Some(p) = pats.exception_points_for(core) {
+        return (p, Source::Dictionary);
     }
     if !pats.is_empty()
         && let Some(p) = pats.points(core)
@@ -332,9 +331,8 @@ fn core_breaks_patterns(pats: &Patterns, core: &[char]) -> (Vec<usize>, Source) 
     if pats.is_empty() {
         return (vec![], Source::None);
     }
-    let s: String = core.iter().collect();
-    if let Some(p) = pats.exception(&s) {
-        return (p.to_vec(), Source::Dictionary);
+    if let Some(p) = pats.exception_points_for(core) {
+        return (p, Source::Dictionary);
     }
     if !pats.is_empty()
         && let Some(p) = pats.points(core)
@@ -367,9 +365,11 @@ pub fn installed_run_breaks(run: &str, lang: ProofLang) -> Option<Vec<usize>> {
     let patterns = crate::packs::hyphenation(lang)?;
     let lowered = run.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect::<Vec<_>>();
     let (core, starts) = composed_chars(&lowered);
-    let spelling = core.iter().collect::<String>();
-    let points = match patterns.exception(&spelling) {
-        Some(points) => points.to_vec(),
+    // As in `word_breaks_in`, use the composed spelling when it has fewer characters.
+    let shrank = core.len() < lowered.len();
+    let points = match patterns.exception_points_for(if shrank { &core } else { &lowered }) {
+        Some(points) if !shrank => return Some(points),
+        Some(points) => points,
         None if pack_patterns_fit(lang.built_in(), &patterns, &core) => patterns.points(&core)?,
         None => return None,
     };
@@ -386,11 +386,21 @@ pub fn word_breaks(word: &str) -> (Vec<usize>, Source) {
 /// run is hyphenated separately). No break is ever placed next to an apostrophe or non-letter.
 pub fn word_breaks_in(word: &str, lang: ProofLang) -> (Vec<usize>, Source) {
     let chars: Vec<char> = word.chars().collect();
-    // Patterns are composed text (NFC), as spelling reads words: a decomposed word (`a` + U+0301)
-    // is hyphenated composed, and the breaks mapped back to its own chars.
-    if unicode_normalization::is_nfc_quick(word.chars()) != unicode_normalization::IsNormalized::Yes {
-        let (nfc, starts) = composed_chars(&chars);
-        if nfc.len() < chars.len() {
+    if !word.is_ascii() {
+        use unicode_normalization::{IsNormalized, is_nfc_quick};
+
+        // Compose the original spelling first so I + U+0307 becomes dotted capital I.
+        let composed = (is_nfc_quick(word.chars()) != IsNormalized::Yes)
+            .then(|| composed_chars(&chars))
+            .filter(|(nfc, _)| nfc.len() < chars.len())
+            .or_else(|| {
+                // Lowercasing can enable composition for J + U+030C.
+                let lowered = chars.iter().map(|&c| c.to_lowercase().next().unwrap_or(c));
+                (is_nfc_quick(lowered.clone()) != IsNormalized::Yes)
+                    .then(|| composed_chars(&lowered.collect::<Vec<_>>()))
+                    .filter(|(nfc, _)| nfc.len() < chars.len())
+            });
+        if let Some((nfc, starts)) = composed {
             let composed: String = nfc.iter().collect();
             let (pts, src) = word_breaks_in(&composed, lang);
             return (pts.into_iter().filter_map(|i| starts.get(i).copied().flatten()).collect(), src);

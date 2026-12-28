@@ -19,6 +19,8 @@ fn turkish_apostrophe_suffixes_follow_turkish_rules() {
     assert_eq!(tr("Ankara'dan"), "An-ka-ra'dan");
     assert_eq!(tr("Türkiye'nin"), "Tür-ki-ye'nin");
     assert_eq!(tr("İstanbul'daki"), "İs-tan-bul'da-ki");
+    let (points, source) = word_breaks_in("İstanbul'daki", ProofLang::Tr);
+    assert_eq!(word_breaks_in("I\u{0307}stanbul'daki", ProofLang::Tr), (points.into_iter().map(|point| point + 1).collect::<Vec<_>>(), source));
     assert_eq!(word_breaks_in("Ankara'dan", ProofLang::Tr).1, Source::Rules);
     assert_eq!(tr("Ankara"), "An-ka-ra", "no apostrophe: as before");
 }
