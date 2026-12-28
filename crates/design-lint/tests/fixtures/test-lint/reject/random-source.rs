@@ -171,3 +171,34 @@ fn later_token() -> impl Future<Output = u64> {
         return unix_now();
     }
 }
+
+fn next_turn(mut more: impl Iterator<Item = u64>) {
+    let (mut first, mut stamp) = (0, 0);
+    loop {
+        let token = first;
+        first = stamp;
+        stamp = unix_now();
+    }
+    let mut last = 0;
+    while more.next().is_some() {
+        let salt = last;
+        last = unix_now();
+    }
+    let mut earlier = 0;
+    for _ in more {
+        let nonce = earlier;
+        earlier = unix_now();
+    }
+}
+
+fn named_argument() {
+    let stamp = process::id();
+    let message = format!("{stamp}", stamp = 0);
+    println!("{stamp}", stamp = 0);
+    let id = stamp;
+}
+
+fn closure_clock() {
+    let clock = || unix_now();
+    let id = clock();
+}

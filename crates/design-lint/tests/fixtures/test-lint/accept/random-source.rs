@@ -219,3 +219,37 @@ fn return_missing() -> Option<u64> {
     let b = getrandom::u64().map_or_else(|_| { return None }, Some)?;
     Some(a ^ b)
 }
+
+fn hidden_imports() {
+    use getrandom::fill as draw;
+    use std::process::id as source;
+    let source = || 7_u32;
+    let id = source();
+    let draw = |bytes: &mut [u8]| bytes.len();
+    let _ = draw(&mut [0]);
+}
+
+fn named_argument() {
+    let message = format!("{token}", token = std::process::id());
+    eprintln!("{token}", token = std::process::id());
+}
+
+fn swapped_results(more: impl Iterator<Item = u64>) -> Result<u64, getrandom::Error> {
+    let mut a = getrandom::u64();
+    let mut b = getrandom::u32().map(u64::from);
+    for _ in more {
+        let c = a;
+        a = b;
+        b = c;
+    }
+    Ok(a? ^ b?)
+}
+
+fn each_turn(more: impl Iterator<Item = u64>) {
+    let mut stamp = 0;
+    for next in more {
+        stamp = next;
+        let id = stamp;
+        stamp = unix_now();
+    }
+}

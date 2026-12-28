@@ -106,22 +106,31 @@ impl Names {
         segments
     }
 
-    fn call(&self, call: &ExprCall) -> Option<(String, String)> {
+    /// The type or the module of the function that a call names, and the function's name.
+    fn call(&self, call: &ExprCall, locals: &[Local]) -> Option<(String, String)> {
         let Expr::Path(p) = peel(&call.func) else { return None };
+        // A local hides an import of the same name.
+        if calls_local(call, locals) {
+            return Some((String::new(), p.path.get_ident()?.to_string()));
+        }
         let mut path = self.resolve(&p.path);
         let name = path.pop()?;
         Some((path.pop().unwrap_or_default(), name))
     }
 
-    fn is_clock(&self, call: &ExprCall) -> bool {
-        self.call(call).is_some_and(|(owner, name)| CLOCKS.contains(&(owner.as_str(), name.as_str())) || OWN_CLOCKS.contains(&name.as_str()))
+    fn is_clock(&self, call: &ExprCall, locals: &[Local]) -> bool {
+        !calls_local(call, locals)
+            && self
+                .call(call, locals)
+                .is_some_and(|(owner, name)| CLOCKS.contains(&(owner.as_str(), name.as_str())) || OWN_CLOCKS.contains(&name.as_str()))
     }
 
     /// The function that asks the system for random numbers, when `expr` is its result with the error still in it.
     fn asks(&self, expr: &Expr, locals: &[Local]) -> Option<String> {
         match peel(expr) {
+            Expr::Call(call) if calls_local(call, locals) => None,
             Expr::Call(call) => {
-                let (owner, name) = self.call(call)?;
+                let (owner, name) = self.call(call, locals)?;
                 (owner == "getrandom" && SYSTEM.contains(&name.as_str()) || name == "try_fill_bytes").then(|| format!("{owner}::{name}"))
             }
             Expr::MethodCall(call) if call.method == "try_fill_bytes" => Some("try_fill_bytes".to_owned()),
@@ -155,6 +164,11 @@ impl Names {
     }
 }
 
+/// Whether a call runs what a local holds, such as a closure.
+fn calls_local(call: &ExprCall, locals: &[Local]) -> bool {
+    matches!(peel(&call.func), Expr::Path(p) if p.path.get_ident().is_some_and(|name| locals.iter().any(|local| *name == local.name)))
+}
+
 fn has_cfg(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| attr.path().is_ident("cfg"))
 }
@@ -171,6 +185,33 @@ fn format_text(mac: &Macro) -> Option<usize> {
         "write" | "writeln" => Some(1),
         _ => None,
     }
+}
+
+/// The macros besides those of [`format_text`] whose text can take named arguments.
+const PRINTS: [&str; 18] = [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "eprint",
+    "eprintln",
+    "error",
+    "info",
+    "panic",
+    "print",
+    "println",
+    "todo",
+    "trace",
+    "unreachable",
+    "warn",
+];
+
+/// Whether `name = value` among a macro's arguments names an argument and assigns nothing.
+fn names_arguments(mac: &Macro) -> bool {
+    format_text(mac).is_some() || mac.path.segments.last().is_some_and(|s| PRINTS.iter().any(|name| s.ident == name))
 }
 
 /// Whether a macro argument is `name = value`.
@@ -272,7 +313,7 @@ impl<'ast> Visit<'ast> for Reads<'_> {
     }
 
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
-        self.found |= self.names.is_clock(call);
+        self.found |= self.names.is_clock(call, self.locals);
         visit::visit_expr_call(self, call);
     }
 
@@ -299,7 +340,7 @@ impl<'ast> Visit<'ast> for Reads<'_> {
         }
         for arg in &args {
             match arg {
-                Expr::Assign(named) if text.is_some() => self.visit_expr(&named.right),
+                Expr::Assign(named) if names_arguments(mac) => self.visit_expr(&named.right),
                 _ => self.visit_expr(arg),
             }
         }
@@ -334,6 +375,22 @@ impl Values {
         let before = self.locals.clone();
         self.nested(walk);
         self.merge_locals(&before);
+    }
+
+    /// Runs a walk of a loop again while it changes what the locals can hold when the next turn starts.
+    fn repeated(&mut self, walk: impl Fn(&mut Self)) {
+        // Not the names of the sources: a loop that swaps two results swaps those on every walk.
+        let held = |values: &Self| values.locals.iter().map(|local| (local.clock, local.random_result.is_some())).collect::<Vec<_>>();
+        let found = self.findings.len();
+        loop {
+            let start = held(self);
+            self.conditional(&walk);
+            // Each walk only adds to what the locals held, so this ends.
+            if held(self) == start {
+                return;
+            }
+            self.findings.truncate(found);
+        }
     }
 
     /// Adds what the locals held on another way through the code.
@@ -675,17 +732,17 @@ impl<'ast> Visit<'ast> for Values {
     }
 
     fn visit_expr_while(&mut self, e: &'ast syn::ExprWhile) {
-        self.conditional(|values| visit::visit_expr_while(values, e));
+        self.repeated(|values| visit::visit_expr_while(values, e));
     }
 
     fn visit_expr_loop(&mut self, e: &'ast syn::ExprLoop) {
-        self.conditional(|values| visit::visit_expr_loop(values, e));
+        self.repeated(|values| visit::visit_expr_loop(values, e));
     }
 
     fn visit_expr_for_loop(&mut self, e: &'ast syn::ExprForLoop) {
         self.visit_expr(&e.expr);
         let clock = self.reads(&e.expr);
-        self.conditional(|values| {
+        self.repeated(|values| {
             values.bind(&e.pat, clock, false);
             values.visit_block(&e.body);
         });
@@ -775,7 +832,7 @@ impl<'ast> Visit<'ast> for Values {
     }
 
     fn visit_expr_call(&mut self, e: &'ast ExprCall) {
-        if let Some((_, name)) = self.names.call(e) {
+        if let Some((_, name)) = self.names.call(e, &self.locals) {
             if name == "drop"
                 && let Some(call) = e.args.first().and_then(|arg| self.names.asks(arg, &self.locals))
             {
@@ -851,7 +908,10 @@ impl<'ast> Visit<'ast> for Values {
             return;
         }
         for arg in mac.parse_body_with(leading_exprs).unwrap_or_default() {
-            Values::visit_expr(self, &arg);
+            match &arg {
+                Expr::Assign(named) if names_arguments(mac) => Values::visit_expr(self, &named.right),
+                _ => Values::visit_expr(self, &arg),
+            }
         }
     }
 }
