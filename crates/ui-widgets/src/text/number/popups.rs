@@ -20,7 +20,7 @@ use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
 /// Keep the track still while a drag changes the number. Reopening anchors it to the new value, or to the middle of the
-/// track while the field has no number (`None`).
+/// track while the field has no finite number.
 #[derive(Clone, Copy, Default)]
 struct SliderOpening(Option<f64>);
 
@@ -189,10 +189,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let open = popup.is_open(cx);
         let held = cx.value().cloned();
         let opening = self.resume_slider(cx, open);
-        // A field with no number (mixed, blank or a name) shows the slider without a thumb. Its first step counts from
-        // the middle of the range.
-        let number = cx.value().and_then(NumberValue::number);
-        let start = number.unwrap_or_else(|| self.settle_stored((range.start() + range.end()) / 2.0));
+        // A field with no finite number shows the slider without a thumb. Its first step counts from the middle
+        // of the slider range, clamped to the field's range.
+        let number = held.as_ref().and_then(NumberValue::number).filter(|number| number.is_finite());
+        let start = number.unwrap_or_else(|| self.settle_stored(range.start().midpoint(*range.end())));
         let before: Mixed<f64> = number.map_or(Mixed::Mixed, Mixed::Same);
         let mut shown = before;
         let name = cx.label();
@@ -507,13 +507,12 @@ impl ItemSource<usize> for Presets<'_> {}
 
 impl<V: NumberValue + 'static> NumberField<'_, V> {
     /// Escape's one restore of the value from before the slider's last step, and only with
-    /// `popup_slider_escape_undoes_step`. A number is settled under the field's current range and step, as adopting a
-    /// step is, so a range that narrowed while the slider was open still holds; a value with no number (a blank, a
-    /// name) comes back as it was. The saved value is used up either way.
+    /// `popup_slider_escape_undoes_step`. A finite number is kept inside the field's current range, as when adopting a
+    /// step. A blank, a name, or a non-finite number comes back as it was. The saved value is used up either way.
     fn restore_before_step(&self, cx: &mut Cx<'_, Self>) {
         let saved = cx.memory::<SliderStep<V>>().before.take();
         let Some(Some(before)) = saved.filter(|_| self.popup_slider_escape_undoes_step) else { return };
-        let before = match before.number() {
+        let before = match before.number().filter(|number| number.is_finite()) {
             Some(number) => V::of_number(self.settle_stored(number)),
             None => before,
         };
@@ -526,8 +525,7 @@ impl<V: NumberValue + 'static> NumberField<'_, V> {
 /// here would land before the adopted step, and a finished drag ends as cancelled, back at its start.
 fn note_slider_steps<V: NumberValue>(session: &mut SliderStep<V>, held: Option<V>, events: &mut EditEvents<f64>, escaped: bool) {
     // The events in order, with the field's value as each one finds it: the pass-start value until the first step
-    // lands, then that step's number. So of several steps in one pass only the first can start from a value with no
-    // number (a blank, a name); the later ones start from the number before them.
+    // lands, then that step's number. Only the first step in a pass can start without a finite number.
     let mut current = held;
     let mut last_step = None;
     for (at, event) in events.iter().enumerate() {
@@ -539,12 +537,12 @@ fn note_slider_steps<V: NumberValue>(session: &mut SliderStep<V>, held: Option<V
                     EditEvent::Commit { .. } => session.gesture_from.take().unwrap_or_else(|| current.clone()),
                     _ => current.clone(),
                 };
-                // A value with no number comes back as it was, not as the slider's stand-in number. A number is saved
-                // as the slider read it; the restore settles it under the field's rule of that pass.
-                let no_number = from.as_ref().is_some_and(|value| value.number().is_none());
+                // A blank, a name, or a non-finite number comes back as it was. A finite number is saved as the
+                // slider read it and settled under the field's range when restored.
+                let no_finite_number = from.as_ref().is_some_and(|value| value.number().is_none_or(|number| !number.is_finite()));
                 // A step from a mixed value saves nothing: no edit makes the value mixed again, so Escape keeps the step.
                 session.before = match before {
-                    _ if no_number => Some(from),
+                    _ if no_finite_number => Some(from),
                     Mixed::Same(before) => Some(Some(V::of_number(*before))),
                     Mixed::Mixed => None,
                 };
