@@ -87,17 +87,17 @@ impl WindowLevel {
     /// that a modal lowers (`modal_lowers`, from [`AppState::modal_lowers`]) stands as an ordinary window, so the
     /// modal's window can be raised above it.
     ///
-    /// A palette that the window system keeps above its owner (`kept_above_owner`) stands as an ordinary window in every
-    /// state: it stays above its owner, and behind the windows of another app the user activates. Raising a modal's window does
+    /// A palette that relies on the window system for its level (`at_owner_level`) stands as an ordinary window:
+    /// it stays above its owner, and behind the windows of another app the user activates. Raising a modal's window does
     /// not put that window above a palette it owns, directly or through other owned windows, so a modal layer over such
     /// a palette shows in a window above it (`lift_layer`), or the palette hides (`show_viewport`).
-    pub(super) fn standing(self, modal_lowers: bool, app: AppState, os: Os, kept_above_owner: bool) -> Standing {
+    pub(super) fn standing(self, modal_lowers: bool, app: AppState, os: Os, at_owner_level: bool) -> Standing {
         let palette = self == WindowLevel::Palette;
         let lowered = palette && modal_lowers;
         let level = match self {
             WindowLevel::Normal => egui::WindowLevel::Normal,
             WindowLevel::AlwaysOnTop => egui::WindowLevel::AlwaysOnTop,
-            WindowLevel::Palette if kept_above_owner => egui::WindowLevel::Normal,
+            WindowLevel::Palette if at_owner_level => egui::WindowLevel::Normal,
             WindowLevel::Palette if app.away && os != Os::Mac => egui::WindowLevel::AlwaysOnBottom,
             WindowLevel::Palette if app.away || lowered => egui::WindowLevel::Normal,
             WindowLevel::Palette => egui::WindowLevel::AlwaysOnTop,
