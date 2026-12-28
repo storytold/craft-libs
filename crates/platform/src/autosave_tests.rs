@@ -373,6 +373,21 @@ fn leftovers_skip_a_live_instance_whose_lock_cannot_be_read() {
     assert_eq!(second.leftovers().len(), 1);
 }
 
+// A move that ended early can leave an empty file at a copy's name while the copy waits in the old folder.
+#[test]
+fn an_empty_file_without_a_sidecar_is_not_offered() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let store = RecoveryStore::open(&dir).unwrap();
+    for (name, contents) in [("a.pcraft", ""), ("b.pcraft", "work"), ("c.pcraft", ""), ("c.old", "work")] {
+        std::fs::write(dir.join(name), contents).unwrap();
+    }
+    let mut offered: Vec<_> = store.leftovers().into_iter().map(|entry| entry.path).collect();
+    offered.sort();
+    assert_eq!(offered, [dir.join("b.pcraft"), dir.join("c.old")]);
+    assert!(dir.join("a.pcraft").exists(), "the file stays");
+}
+
 // An earlier version locks the file that a link in place of the migration lock names, and can still
 // move the old folder. Nothing is moved, and no copy is written to the old folder.
 #[cfg(unix)]

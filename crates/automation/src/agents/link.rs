@@ -53,7 +53,8 @@ pub enum LinkProblem {
     /// The token file could not be read or written.
     TokenFile(String),
     /// The system ended a token-file operation with a timeout, as it does for a network drive that
-    /// gave up; a later attempt must check it again. The operations have no time limit of their own.
+    /// gave up, or another process has made the file and not finished it; a later attempt must check it again. The
+    /// operations have no time limit of their own.
     TokenFileTimeout(String),
     /// The control server could not listen on `port`.
     Listen {
@@ -633,7 +634,8 @@ fn check_token(token_file: &Path, expected: &str) -> Result<(), String> {
 /// token) is replaced with a new token, once: the token is only this link's secret, and a client
 /// reads the new one from the file. Kept, its refusal would keep agents out until someone deleted
 /// the file. Anything else in the way (a folder, a link) is reported, not removed. When the file was
-/// missing and could not be made, one that is there now is another process's: it is read once and never removed.
+/// missing and could not be made, one that is there now is another process's: it is read once and not removed. When that
+/// process made it first and has not finished it, a later start tries again.
 fn fresh_token(token_file: &Path) -> Result<String, LinkProblem> {
     fresh_token_with(token_file, || security::server_token_classified(token_file))
 }
@@ -652,6 +654,7 @@ fn fresh_token_with(token_file: &Path, mut read: impl FnMut() -> Result<String, 
         Err(error) => error,
     };
     let creating = error.creating;
+    let another_was_first = creating && error.kind == Some(std::io::ErrorKind::AlreadyExists);
     let problem = token_problem(error);
     let mut read = || read().map_err(token_problem);
     // A slow check says nothing about whether the token is usable. Do not replace it or run
@@ -663,7 +666,11 @@ fn fresh_token_with(token_file: &Path, mut read: impl FnMut() -> Result<String, 
         return Err(problem);
     }
     if creating {
-        return read();
+        return read().map_err(|problem| match problem {
+            // The other process can still be writing the token, so a later start reads it.
+            LinkProblem::TokenFile(error) if another_was_first => LinkProblem::TokenFileTimeout(error),
+            problem => problem,
+        });
     }
     log::warn!("{problem}; writing a new token file");
     std::fs::remove_file(token_file).map_err(|e| LinkProblem::TokenFile(format!("{}: {e}", token_file.display())))?;
@@ -734,6 +741,20 @@ pub(crate) mod tests {
         assert!(matches!(result, Err(LinkProblem::TokenFile(_))));
         assert_eq!(calls, 2);
         assert_eq!(std::fs::read(&path).expect("the token was not removed"), b"first\n");
+    }
+
+    /// Without the retry the link would stay stopped although the other process finishes its token.
+    #[trial]
+    fn an_unfinished_token_file_of_another_process_is_read_again_later() {
+        let (_dir, path) = token_file();
+        std::fs::write(&path, b"").expect("an empty file");
+        let first = security::TokenFileError { creating: true, ..token_error(std::io::ErrorKind::AlreadyExists) };
+        let refused = security::TokenFileError { kind: None, ..token_error(std::io::ErrorKind::Other) };
+        let mut answers = vec![refused, first];
+        let problem = fresh_token_with(&path, || Err(answers.pop().expect("two reads"))).expect_err("no token yet");
+        assert_eq!(retry_delay(&problem, RETRY), Some(TOKEN_RETRY));
+        assert_eq!(answers.len(), 0);
+        assert_eq!(std::fs::read(&path).expect("the file was not removed"), b"");
     }
 
     fn token_file() -> (tempfile::TempDir, PathBuf) {

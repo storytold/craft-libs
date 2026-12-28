@@ -424,6 +424,14 @@ fn a_file_that_is_private_on_unix_alone_is_checked() {
     let marked = "fn f(p: &Path) {\n    #[cfg(unix)]\n    // file/private-mode: allow(the file is empty)\n    options.mode(0o600);\n}\n";
     assert_eq!(found(marked, "crates/x/src/lib.rs"), []);
     assert_eq!(found(&marked.replace("the file is empty", ""), "crates/x/src/lib.rs"), [(TEST_MARKER, 3), (PRIVATE_MODE, 4)]);
+    // A marker above the function covers it, whatever else the function does.
+    for write in ["", "    craft_atomic::atomic_write(p, b\"\")?;\n"] {
+        let body = format!("fn f(p: &Path) -> io::Result<()> {{\n    #[cfg(unix)]\n    options.mode(0o600);\n{write}    Ok(())\n}}\n");
+        assert_eq!(found(&body, "crates/x/src/lib.rs").iter().filter(|(rule, _)| *rule == PRIVATE_MODE).count(), 1, "{body}");
+        let marked = format!("// file/private-mode: allow(the file is empty)\n{body}");
+        let left: Vec<_> = found(&marked, "crates/x/src/lib.rs").into_iter().filter(|(rule, _)| [PRIVATE_MODE, TEST_MARKER].contains(rule)).collect();
+        assert_eq!(left, [], "{marked}");
+    }
 }
 
 const UPDATER: &str = "crates/update/src/install/linux.rs";

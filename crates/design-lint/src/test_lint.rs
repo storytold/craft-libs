@@ -163,10 +163,10 @@
 //!
 //! The marker `// <rule>: allow(<reason>)`, such as `// test/sleep: allow(the pause is what the test measures)`, covers
 //! the findings of that rule on its line, or on the next code line when it stands alone. An `http/logged-credential` or
-//! `root/unchecked` marker covers nothing else. A `thread/spawn` or `random/source` marker alone above a function with a
-//! finding of that rule covers the whole function for that rule. Other markers alone above a function in test code, or
-//! above one with an `atomic/unflushed` finding, cover the whole function. `test/marker` reports a marker that has no
-//! reason or covers nothing.
+//! `root/unchecked` marker covers nothing else. A `thread/spawn`, `random/source` or `file/private-mode` marker alone
+//! above a function with a finding of that rule covers the whole function for that rule. Other markers alone above a
+//! function in test code, or above one with an `atomic/unflushed` finding, cover the whole function. `test/marker`
+//! reports a marker that has no reason or covers nothing.
 
 mod held_folder;
 mod logged_credential;
@@ -500,13 +500,13 @@ struct FileScan {
     markers: [Vec<Marker>; FORMS.len()],
     functions: Vec<FunctionLines>,
     /// The functions with a finding of each rule of [`SHIPPED`], for the markers of that rule.
-    shipped: [ShippedFunctions; 2],
+    shipped: [ShippedFunctions; SHIPPED.len()],
     /// The functions and macros of test code, by name.
     bodies: Vec<(String, Body)>,
 }
 
 /// The rules for code that ships whose marker above a function covers the function's findings of that rule.
-const SHIPPED: [&str; 2] = [THREAD_SPAWN, RANDOM_SOURCE];
+const SHIPPED: [&str; 3] = [THREAD_SPAWN, RANDOM_SOURCE, PRIVATE_MODE];
 
 /// The functions with a finding of one rule of [`SHIPPED`], also in a file that is test code and ships.
 #[derive(Default)]
@@ -1217,7 +1217,7 @@ struct Walk<'a> {
     silent: Vec<(Finding, HashSet<String>)>,
     functions: Vec<FunctionLines>,
     /// What each rule of [`SHIPPED`] found, and in which functions.
-    shipped: [ShippedFunctions; 2],
+    shipped: [ShippedFunctions; SHIPPED.len()],
     bodies: Vec<(String, Body)>,
     /// What each function does with windows; `None` when the file cannot break `test/window-os`.
     window_uses: Option<Vec<window_os::WindowUse>>,

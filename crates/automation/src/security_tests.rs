@@ -367,6 +367,24 @@ fn a_token_file_create_that_finds_the_winners_file_reads_its_token() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The agent link removes a refused token file only when it was there before the create.
+#[trial]
+fn an_empty_file_of_the_winner_is_not_taken_for_an_earlier_token_file() {
+    let dir = scratch_dir("token-create-race-empty");
+    let file = dir.join("token");
+    let create = |p: &Path, _: &str| {
+        create_token_file(p, "").unwrap();
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    };
+    let error = server_token_classified_with(None, Some(&file), create).unwrap_err();
+    assert!(error.creating);
+    assert_eq!(error.kind, Some(std::io::ErrorKind::AlreadyExists));
+    assert!(matches!(error.error, AutomationError::BadRequest(_)), "{:?}", error.error);
+    let error = server_token_classified_with(None, Some(&file), |_, _| Ok(())).unwrap_err();
+    assert!(!error.creating);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[trial]
 fn a_token_file_failure_retains_its_io_kind_without_changing_the_public_error() {
     let dir = scratch_dir("token-error-kind");

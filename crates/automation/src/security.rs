@@ -290,7 +290,8 @@ const TOKEN_FILE_MAX_BYTES: u64 = 4096;
 pub(crate) struct TokenFileError {
     pub(crate) error: AutomationError,
     pub(crate) kind: Option<std::io::ErrorKind>,
-    /// Whether the file was missing and could not be made: nothing is known about a file at the path afterwards.
+    /// Whether the file was missing and could not be made. A file at the path afterwards can be one that another process
+    /// is still writing. When it made the file first and its contents are refused, `kind` is `AlreadyExists`.
     pub(crate) creating: bool,
 }
 
@@ -474,10 +475,10 @@ fn server_token_classified_with(
         Err(TokenFileError { error: AutomationError::Io(_), kind, .. }) if kind == Some(std::io::ErrorKind::NotFound) || !path.exists() => {
             match create(path, &token) {
                 Ok(()) => Ok(token),
-                // Another process created the file first.
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.exists() => {
-                    read_token_file_classified(path).map(|v| v.to_ascii_lowercase())
-                }
+                // Another process created the file first. It can still be empty.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.exists() => read_token_file_classified(path)
+                    .map(|v| v.to_ascii_lowercase())
+                    .map_err(|read| TokenFileError { creating: true, kind: read.kind.or(Some(e.kind())), error: read.error }),
                 Err(e) => {
                     let text = e.to_string();
                     Err(TokenFileError { creating: true, ..TokenFileError::io(e, text) })

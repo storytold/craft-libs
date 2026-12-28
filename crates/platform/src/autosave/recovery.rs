@@ -70,7 +70,8 @@ pub fn recovery_dir(
 /// A file or folder that another program makes at a new or old name during the move stays. On a volume
 /// without hard links, [`craft_atomic::rename_new`] first makes an empty file at the name, and its
 /// documentation says what another program can lose there. An empty file at the name of a copy that a
-/// move left unfinished is taken for that one and removed. While it can't be, or another file has the
+/// move left unfinished is taken for that one and removed, unless it changed less than a minute ago:
+/// then another program can be about to write to it. While it stays, or another file has the
 /// name, that copy stays in `legacy` for a later launch and the other copies move one by one.
 // pc: apps/photocraft/src/app_dirs.rs:133 adopt_legacy_recovery, :138 adopt_legacy_recovery_waiting (MIGRATION_LOCK :115, MIGRATION_WAIT :118)
 #[cfg(not(target_arch = "wasm32"))]
@@ -190,7 +191,7 @@ impl RecoveryStore {
     }
 
     /// Copies of runs that are gone, newest first; a copy without a readable sidecar is listed
-    /// under its key with what the file system knows.
+    /// under its key with what the file system knows, unless it is empty.
     // pc: crates/format/src/autosave.rs:361 recover
     pub fn leftovers(&self) -> Vec<RecoveryEntry> {
         let Ok(read) = std::fs::read_dir(&self.dir) else { return Vec::new() };
@@ -227,7 +228,8 @@ impl RecoveryStore {
                 // No sidecar: the copy may be a first write in progress. It is a leftover only
                 // when it is not this run's and no other instance is alive to be writing it.
                 None if self.owns_key(&key) || self.other_instance_alive() => None,
-                None => copies.first().map(|(ext, path)| {
+                // An empty file is no copy: `write` and `adopt_legacy_recovery` can leave one only when they are cut short.
+                None => copies.iter().find(|(_, path)| !migrate::is_empty_file(path)).map(|(ext, path)| {
                     let saved = std::fs::metadata(path).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
                     let meta = RecoveryMeta { name: key.clone(), original: None, extension: ext.clone(), revision: 0, protected: false };
                     RecoveryEntry { key: key.clone(), meta, saved, path: path.clone() }

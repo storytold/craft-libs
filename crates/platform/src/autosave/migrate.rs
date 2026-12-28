@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The lock file, beside the recovery folder, that keeps two launches from moving the same copies.
 const LOCK: &str = "recovery-migration.lock";
@@ -17,6 +17,9 @@ const STAGED: &str = ".moving";
 /// Suffix of an original set aside before linking or copying it. If left behind, it is put back
 /// because it may be the only copy.
 const HELD: &str = ".held";
+
+/// How long an empty file at the name of a held original stays: a running program can have just made it to write to it.
+const NEW_FILE: Duration = Duration::from_secs(60);
 
 /// How deep [`copy_tree`] follows folders.
 const MAX_COPY_DEPTH: u32 = 16;
@@ -72,7 +75,18 @@ pub(super) fn adopt_waiting(legacy: &Path, dir: &Path, wait: Duration) -> PathBu
 /// copy moves as a whole (copy first, sidecar last) unless `dir` already has either part, and one
 /// that stays is left in `legacy` untouched.
 fn adopt_locked(legacy: &Path, dir: &Path) -> PathBuf {
-    adopt_locked_with(legacy, dir, |path| std::fs::remove_file(path))
+    adopt_locked_with(legacy, dir, |path| remove_if_old(path, SystemTime::now()))
+}
+
+/// Removes the empty file `path` unless it changed less than [`NEW_FILE`] before `now`. A time after `now` counts by its
+/// distance too, or a wrong clock would keep the file for good.
+fn remove_if_old(path: &Path, now: SystemTime) -> std::io::Result<()> {
+    let changed = std::fs::symlink_metadata(path)?.modified()?;
+    let age = now.duration_since(changed).unwrap_or_else(|ahead| ahead.duration());
+    if age < NEW_FILE {
+        return Err(std::io::Error::other(format!("{} was just made", path.display())));
+    }
+    std::fs::remove_file(path)
 }
 
 /// [`adopt_locked`] with `remove` to remove an empty file that an unfinished move left.
@@ -146,7 +160,7 @@ fn is_reserved(held: &Path, to: &Path) -> bool {
     is_empty_file(to) && !is_empty_file(held)
 }
 
-fn is_empty_file(path: &Path) -> bool {
+pub(super) fn is_empty_file(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == 0)
 }
 
@@ -494,9 +508,46 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        HELD, adopt_locked, adopt_locked_with, copy_tree, move_entries, move_path_with, put_back, put_back_parts, rename_new_folder, side_of,
-        side_path,
+        HELD, adopt_locked, adopt_locked_with, copy_tree, move_entries, move_path_with, put_back, put_back_parts, remove_if_old, rename_new_folder,
+        side_of, side_path,
     };
+
+    /// [`adopt_locked`] in a later launch, when the empty file of an unfinished move is old.
+    fn adopt_later(from: &std::path::Path, to: &std::path::Path) -> std::path::PathBuf {
+        adopt_locked_with(from, to, |path| std::fs::remove_file(path))
+    }
+
+    /// The writer has the file open and has written nothing yet, so a removal would lose what it writes.
+    #[test]
+    fn an_empty_file_that_another_program_just_made_is_not_removed() {
+        use std::io::Write as _;
+        for in_old_folder in [true, false] {
+            let scratch = craft_testkit::temp::TempDir::new("recovery-new-empty-file").unwrap();
+            let (from, to) = (scratch.path().join("from"), scratch.path().join("to"));
+            for dir in [&from, &to] {
+                std::fs::create_dir(dir).unwrap();
+            }
+            std::fs::write(from.join(".a.pcraft.1-0.held"), b"work").unwrap();
+            let taken = if in_old_folder { &from } else { &to }.join("a.pcraft");
+            let mut theirs = std::fs::File::create(&taken).unwrap();
+            let made = theirs.metadata().unwrap().modified().unwrap();
+            let (just_under, minute) = (std::time::Duration::from_secs(59), std::time::Duration::from_secs(60));
+            for now in [made, made + just_under, made - just_under] {
+                assert_eq!(adopt_locked_with(&from, &to, |path| remove_if_old(path, now)), to);
+                assert_eq!(std::fs::read(from.join(".a.pcraft.1-0.held")).unwrap(), b"work");
+            }
+            theirs.write_all(b"theirs").unwrap();
+            assert_eq!(std::fs::read(&taken).unwrap(), b"theirs", "in the old folder: {in_old_folder}");
+            drop(theirs);
+            // A minute later an empty file counts as what an unfinished move left. The clock can also have gone back.
+            std::fs::File::create(&taken).unwrap().set_modified(made).unwrap();
+            let now = if in_old_folder { made + minute } else { made - minute };
+            assert_eq!(adopt_locked_with(&from, &to, |path| remove_if_old(path, now)), to);
+            assert_eq!(names(&to), ["a.pcraft"]);
+            assert_eq!(std::fs::read(to.join("a.pcraft")).unwrap(), b"work");
+            assert!(!from.exists());
+        }
+    }
 
     /// Only `a` was held when the move ended. An empty copy that was there before stays.
     #[test]
@@ -512,7 +563,7 @@ mod tests {
         std::fs::rename(from.join("a.pcraft"), from.join(".a.pcraft.1-0.held")).unwrap();
         std::fs::write(to.join("a.pcraft"), b"").unwrap();
         std::fs::write(to.join("b.pcraft"), b"").unwrap();
-        adopt_locked(&from, &to);
+        adopt_later(&from, &to);
         let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap();
         assert_eq!(["a.pcraft", "a.json", "b.pcraft"].map(|name| read(to.join(name))), ["a.pcraft", "a.json", ""]);
         assert_eq!(["b.pcraft", "b.json"].map(|name| read(from.join(name))), ["b.pcraft", "b.json"]);
@@ -585,7 +636,7 @@ mod tests {
         // The sidecar alone would describe the empty file.
         move_entries(&from, &to);
         assert_eq!((names(&from), names(&to)), (held, vec!["a.pcraft".to_owned()]));
-        assert_eq!(adopt_locked(&from, &to), to);
+        assert_eq!(adopt_later(&from, &to), to);
         assert_eq!(names(&to), ["a.json", "a.pcraft"]);
         assert_eq!(std::fs::read_to_string(to.join("a.pcraft")).unwrap(), "a.pcraft");
         assert!(!from.exists());
@@ -605,7 +656,7 @@ mod tests {
         put_back_parts(&from, &to, |_| Err(std::io::ErrorKind::PermissionDenied.into()));
         move_entries(&from, &to);
         assert_eq!((names(&from).len(), names(&to).len()), (3, 0));
-        assert_eq!(adopt_locked(&from, &to), to);
+        assert_eq!(adopt_later(&from, &to), to);
         assert_eq!(names(&to), ["a.json", "a.pcraft"]);
         assert_eq!(std::fs::read_to_string(to.join("a.pcraft")).unwrap(), "work");
         assert!(!from.exists());
@@ -624,7 +675,7 @@ mod tests {
         assert_eq!(adopt_locked_with(&from, &to, refusing), to);
         assert_eq!(names(&to), ["b.pcraft"]);
         assert_eq!(names(&from), [".a.pcraft.1-0.held", "a.json", "a.pcraft"]);
-        assert_eq!(adopt_locked(&from, &to), to);
+        assert_eq!(adopt_later(&from, &to), to);
         assert_eq!(names(&to), ["a.json", "a.pcraft", "b.pcraft"]);
         assert_eq!(std::fs::read_to_string(to.join("a.pcraft")).unwrap(), "work");
         assert!(!from.exists());
@@ -647,7 +698,7 @@ mod tests {
         assert_eq!(names(&from), [".a.pcraft.1-0.held", "a.json", "a.pcraft", &long]);
         assert_eq!(names(scratch.path()), ["from"]);
         // Once the held part is back, the whole folder moves.
-        assert_eq!(adopt_locked(&from, &to), to);
+        assert_eq!(adopt_later(&from, &to), to);
         assert_eq!(names(&to), ["a.json", "a.pcraft", &long]);
         assert_eq!(std::fs::read_to_string(to.join("a.pcraft")).unwrap(), "work");
         assert_eq!(names(scratch.path()), ["to"]);
