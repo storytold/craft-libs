@@ -6,8 +6,9 @@ use std::collections::HashMap;
 use super::bento::{self, Container};
 use super::testbento::{PROPERTY_NAME, Standard};
 use super::*;
+use crate::growth_tests::Omf;
 use crate::model::CItem;
-use crate::testdoc::{IDENTITY, sound_only};
+use crate::testdoc::{IDENTITY, pcm_ramp, sound_only};
 
 /// Every object of a class written has the properties the specification requires of it.
 fn assert_required_properties(c: &Container<'_>, by_class: &HashMap<String, Vec<u32>>) {
@@ -297,6 +298,39 @@ fn embedded_audio_outside_the_file_is_skipped_and_reported() {
     assert!(!report.has_warnings(), "{report}");
     assert_eq!(read(&file, &mut report).unwrap().sources[0].embedded, None);
     assert!(report.mentions("lies outside the file"), "{report}");
+}
+
+/// A file mob with three tracks, whose descriptor and embedded audio give different numbers of channels.
+/// A source's channel is one that the audio has.
+#[test]
+fn a_tracks_channel_is_one_of_the_embedded_audio() {
+    let wave = |pcm: &[u8], channels| craft_audio::pcm_wav_file(pcm, channels, 48_000, 16);
+    for (described, stored, expected) in
+        [(3, 1, [(None, 1, 1); 3]), (1, 2, [(None, 2, 2); 3]), (3, 2, [(Some(0), 1, 2), (Some(1), 1, 2), (Some(1), 1, 2)])]
+    {
+        let mut omf = Omf::new();
+        let id = [1; 12];
+        let media = omf.obj(b"WAVE");
+        omf.w.set(media, "OMFI:MDAT:MobID", "omfi:UID", &id);
+        omf.w.set(media, "OMFI:WAVE:Data", "omfi:DataValue", &wave(&pcm_ramp(100, stored, 3), stored as u16));
+        let desc = omf.obj(b"WAVD");
+        omf.w.set(desc, "OMFI:WAVD:Summary", "omfi:DataValue", &wave(&[], described));
+        let segments = [1, 2, 3].map(|_| omf.component(b"SCLP"));
+        let file = omf.mob(b"SMOB", &id, &segments);
+        omf.w.set(file, "OMFI:SMOB:MediaDescription", "omfi:ObjRef", &desc.to_be_bytes());
+        let clips = [1u32, 2, 3].map(|track| {
+            let clip = omf.component(b"SCLP");
+            omf.w.set(clip, "OMFI:SCLP:SourceID", "omfi:UID", &id);
+            omf.w.set(clip, "OMFI:SCLP:SourceTrackID", "omfi:UInt32", &track.to_be_bytes());
+            clip
+        });
+        let composition = omf.mob(b"CMOB", &[0xFF; 12], &clips);
+        let mut report = Report::default();
+        let doc = read(&omf.finish(&[file, composition]), &mut report).unwrap();
+        assert!(!report.has_warnings(), "{report}");
+        let channels: Vec<_> = doc.sources.iter().map(|s| (s.channel, s.channels, s.file_channels)).collect();
+        assert_eq!(channels, expected, "{described} described, {stored} stored");
+    }
 }
 
 #[test]

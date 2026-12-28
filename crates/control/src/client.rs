@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::Effect;
-use crate::auth::App;
+use crate::auth::{App, ClientToken};
 
 /// Longest reply line accepted from the app.
 pub const MAX_REPLY: u64 = 64 << 20;
@@ -170,6 +170,8 @@ pub struct Connection {
     /// The token given, when one was. Otherwise each request looks the token up again, since
     /// every launch of the app makes a new one.
     explicit_token: Option<String>,
+    /// The token in the last request line, or why the app's token file was refused.
+    last_token: std::io::Result<Option<ClientToken>>,
     /// A request still running in the app; its reply waits on `conn`.
     outstanding: Option<Outstanding>,
     /// An outstanding request's end, once a later call waited for it (for `pending`).
@@ -193,6 +195,7 @@ impl Connection {
             serial: 0,
             next_id: 1,
             explicit_token: token.map(str::to_string),
+            last_token: Ok(None),
             outstanding: None,
             settled: None,
             waits: Waits::default(),
@@ -314,12 +317,15 @@ impl Connection {
     }
 
     /// The request line for `method`: a fresh id and the app's token (looked up again for every
-    /// request: an app restarted mid-session has a new one).
+    /// request: an app restarted mid-session has a new one). The line has no token when there is none
+    /// or [`App::try_client_token`] refuses the token file; [`Connection::outcome`] then gives the
+    /// reason with the app's refusal.
     pub fn request_line(&mut self, method: &str, params: Value) -> String {
         let id = self.next_id;
         self.next_id += 1;
         let mut msg = json!({"id": id, "method": method, "params": params});
-        if let Some(t) = self.app.client_token(self.port, self.explicit_token.as_deref()) {
+        self.last_token = self.app.try_client_token(self.port, self.explicit_token.as_deref());
+        if let Ok(Some(t)) = &self.last_token {
             msg["token"] = json!(t.token);
         }
         msg.to_string()
@@ -365,16 +371,18 @@ impl Connection {
         serde_json::from_str(reply).map_err(|e| CallError::BadReply(format!("bad reply from the app: {e}")))
     }
 
-    /// A control reply as a call's result; a refused token says which token file it came from
-    /// (and whether it is stale).
+    /// A control reply as a call's result; a refused token says which token file the last request's
+    /// token came from (and whether it is stale), or why the token file was not used.
     ///
     /// # Errors
     /// [`CallError::Refused`] with the app's error.
     pub fn outcome(&self, v: &Value) -> Result<Value, CallError> {
         outcome(v).map_err(|error| {
-            CallError::Refused(
-                self.app.client_token(self.port, self.explicit_token.as_deref()).map_or_else(|| error.clone(), |t| t.explain_error(&error)),
-            )
+            CallError::Refused(match &self.last_token {
+                Ok(Some(token)) => token.explain_error(&error),
+                Err(why) if error.starts_with("unauthorized") => format!("{error}; no token was sent: {why}"),
+                Ok(None) | Err(_) => error,
+            })
         })
     }
 
@@ -421,7 +429,7 @@ impl Connection {
             return Err(CallError::Lost("the connection to the app was lost".into()));
         }
         let v = self.ask("control.pending", json!({}))?;
-        outcome(&v).map_err(CallError::Refused).inspect_err(|_| self.disconnect())
+        self.outcome(&v).inspect_err(|_| self.disconnect())
     }
 
     /// `control.cancel` for the request still running on this connection. Sent at once, without
@@ -436,7 +444,7 @@ impl Connection {
             return Ok(json!({"cancelled": null, "note": "nothing to cancel: no request of this client is running in the app"}));
         }
         let v = self.ask("control.cancel", params)?;
-        let r = outcome(&v).map_err(CallError::Refused);
+        let r = self.outcome(&v);
         if r.is_ok() {
             self.outstanding = None;
         }
