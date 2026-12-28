@@ -181,6 +181,7 @@ impl Document {
         } else if !ok && !doc.entries.is_empty() {
             log.push("cross-reference data does not lead to a valid catalog; rebuilding from object headers".into());
         }
+        let notes = log.len();
         if !ok {
             doc.reconstruct(&mut log)?;
         }
@@ -192,7 +193,11 @@ impl Document {
         if (!ok || !authenticated)
             && let Some(enc) = doc.trailer.get(b"Encrypt").cloned()
         {
+            let without_key = !ok && doc.security.is_none();
             doc.authenticate(&enc, &credentials)?;
+            if without_key {
+                doc.reconstruct_with_key(&credentials, notes)?;
+            }
         }
         // Algorithm 13 (ISO 32000-2 §7.6.4.4.12) says byte 8 of /Perms "should" match
         // /EncryptMetadata: a should, so the file opens and the dictionary decides, as qpdf (which
@@ -228,6 +233,25 @@ impl Document {
         let Object::Dict(catalog) = &*catalog else { return false };
         // The page tree first: the scan for an earlier `startxref` reads the whole file.
         !catalog.get(b"Pages").is_some_and(|pages| matches!(&*self.resolve(pages), Object::Dict(_))) && earlier_sections(&self.data)
+    }
+
+    /// Rebuild an encrypted file from its object headers again, now that its key is known. The first
+    /// rebuild finds the trailer that names the encryption, but its object streams do not decode
+    /// without the key, so the objects in them would read as null. The first `notes` lines of the
+    /// repair log were there before that rebuild and stay.
+    fn reconstruct_with_key(&mut self, credentials: &Credentials<'_>, notes: usize) -> Result<(), CosError> {
+        if self.security.is_none() {
+            return Ok(());
+        }
+        let mut log: Vec<String> = self.repair_log.iter().take(notes).cloned().collect();
+        self.reconstruct(&mut log)?;
+        self.note_xref_generation_repairs(&mut log);
+        self.repair_log = Arc::new(log);
+        // The trailer is chosen again, and embedded files are looked for among all objects.
+        match self.trailer.get(b"Encrypt").cloned() {
+            Some(enc) => self.authenticate(&enc, credentials),
+            None => Ok(()),
+        }
     }
 
     fn authenticate(&mut self, enc: &Object, credentials: &Credentials<'_>) -> Result<(), CosError> {

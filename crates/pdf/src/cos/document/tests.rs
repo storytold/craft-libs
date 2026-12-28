@@ -2662,20 +2662,21 @@ fn a_predictor_takes_nothing_from_the_row_limit() {
     }
 }
 
-/// A hybrid stream past the row limit refuses the chain, whether it decodes or not: the table alone
-/// would leave out the objects only the stream locates.
-#[test]
-fn a_hybrid_stream_past_the_row_limit_is_not_left_out() {
-    // The newer section has a two-row table and a stream of 20,000 four-byte rows.
+/// A file whose newer section has a two-row table and a stream of 20,000 four-byte rows, compressed
+/// with `params`, which `parms` writes in the stream's dictionary.
+fn hybrid_update_of_20_000_rows(params: &crate::filters::Params, parms: &str) -> Vec<u8> {
     let mut bytes = object_stream_file("3 0 ", "<< /Hidden (yes) >>", 0);
     let prev = rfind(&bytes, b"\nxref\n", 0).unwrap() + 1;
     let stream = bytes.len();
     let mut rows = vec![2u8, 0, 4, 0];
     rows.resize(80_000, 0);
-    let rows = crate::filters::encode_flate(&rows);
+    let rows = crate::filters::encode(&crate::filters::Filter::Flate, params, &rows).unwrap();
     bytes.extend_from_slice(
-        format!("7 0 obj\n<< /Type /XRef /Size 20009 /W [1 2 1] /Index [3 1 10 19999] /Filter /FlateDecode /Length {} >>\nstream\n", rows.len())
-            .as_bytes(),
+        format!(
+            "7 0 obj\n<< /Type /XRef /Size 20009 /W [1 2 1] /Index [3 1 10 19999] /Filter /FlateDecode{parms} /Length {} >>\nstream\n",
+            rows.len()
+        )
+        .as_bytes(),
     );
     bytes.extend_from_slice(&rows);
     bytes.extend_from_slice(b"\nendstream\nendobj\n");
@@ -2686,7 +2687,105 @@ fn a_hybrid_stream_past_the_row_limit_is_not_left_out() {
         )
         .as_bytes(),
     );
+    bytes
+}
+
+/// A PNG predictor with lines of one byte doubles the bytes of a cross-reference stream before it is
+/// undone. The rows are within the limit, so the stream is read.
+#[test]
+fn predictor_lines_shorter_than_a_row_take_nothing_from_the_row_limit() {
+    let params = crate::filters::Params { predictor: 12, columns: 1, ..Default::default() };
+    let bytes = Arc::new(hybrid_update_of_20_000_rows(&params, " /DecodeParms << /Predictor 12 /Columns 1 >>"));
+    for compact_xref_rows in [OpenLimits::default().compact_xref_rows, 0] {
+        let limits = OpenLimits { xref_rows: 20_010, compact_xref_rows, ..OpenLimits::default() };
+        let doc = Document::open_with_limits(bytes.clone(), None, &limits).unwrap();
+        assert_eq!(doc.revisions().len(), 2, "{compact_xref_rows}: {:?}", doc.repair_log());
+        assert!(!doc.repair_log().iter().any(|l| l.contains("unreadable")), "{compact_xref_rows}: {:?}", doc.repair_log());
+    }
+}
+
+/// Without a predictor, or with lines as long as a row, one byte is added for each row.
+#[test]
+fn the_byte_limit_of_a_cross_reference_stream_follows_its_predictor_lines() {
+    let limits = OpenLimits { xref_rows: 100_000, ..OpenLimits::default() };
+    let bytes = |parms: &[(&[u8], i64)]| {
+        let mut stream = Stream::flate(Dict::new(), &[]);
+        let parms: Dict = parms.iter().map(|(key, value)| (key.to_vec(), Object::Int(*value))).collect();
+        stream.dict.set(b"DecodeParms".to_vec(), Object::Dict(parms));
+        limits.xref_stream_bytes(4, &stream)
+    };
+    assert_eq!(bytes(&[]), 500_000);
+    assert_eq!(bytes(&[(b"Predictor", 12), (b"Columns", 4)]), 500_000);
+    assert_eq!(bytes(&[(b"Predictor", 12), (b"Columns", 3)]), 600_000);
+    assert_eq!(bytes(&[(b"Predictor", 12)]), 800_000, "/Columns is 1 when it is left out");
+    assert_eq!(bytes(&[(b"Predictor", 2)]), 500_000, "a TIFF predictor adds no bytes");
+    assert_eq!(bytes(&[(b"Predictor", 12), (b"Columns", -1), (b"BitsPerComponent", 0)]), 800_000, "values the predictor refuses");
+}
+
+/// A stream whose `/Index` lists more rows than it contains takes only the rows it contains from the
+/// row limit, so the file opens as it does with the default limits.
+#[test]
+fn rows_a_stream_lists_and_does_not_contain_take_nothing_from_the_row_limit() {
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut rows = vec![0u8, 0, 0];
+    for body in ["1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n", "2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"] {
+        rows.extend_from_slice(&[1, u8::try_from(bytes.len()).unwrap(), 0]);
+        bytes.extend_from_slice(body.as_bytes());
+    }
+    let at = bytes.len();
+    bytes.extend_from_slice(b"3 0 obj\n<< /Type /XRef /Size 4 /Root 1 0 R /W [1 1 1] /Index [0 4] /Length 9 >>\nstream\n");
+    bytes.extend_from_slice(&rows);
+    bytes.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{at}\n%%EOF\n").as_bytes());
     let bytes = Arc::new(bytes);
+    for (xref_rows, reconstructed) in [(3, false), (2, true)] {
+        let doc = Document::open_with_limits(bytes.clone(), None, &OpenLimits { xref_rows, ..OpenLimits::default() }).unwrap();
+        assert_eq!(doc.reconstructed(), reconstructed, "{xref_rows}: {:?}", doc.repair_log());
+    }
+}
+
+/// The object streams of an encrypted file decode only with its key, which is known once the rebuild
+/// has found the trailer. The objects in them are there after a rebuild, whether a limit or damage
+/// is the reason for it.
+#[test]
+fn an_encrypted_file_rebuilt_from_its_object_headers_keeps_the_objects_in_object_streams() {
+    let mut source = Document::new_empty();
+    let held = Object::Ref(source.add(Object::Int(7)));
+    source.update_dict(source.root().unwrap(), |d| d.set(b"Held".to_vec(), held)).unwrap();
+    source
+        .set_encryption(&crate::crypt::NewEncryption {
+            algorithm: crate::crypt::Algorithm::Aes256,
+            user_password: "user",
+            owner_password: "owner",
+            permissions: -4,
+            encrypt_metadata: true,
+            seed: [9; 32],
+        })
+        .unwrap();
+    let whole = crate::cos::write_full(&source, &crate::cos::SaveOptions::default()).unwrap();
+    let held = |doc: &Document| doc.get(doc.root().unwrap()).as_dict().and_then(|d| d.reference(b"Held")).unwrap();
+    let intact = Document::open_with_password(Arc::new(whole.clone()), Some("user")).unwrap();
+    assert!(!intact.reconstructed(), "{:?}", intact.repair_log());
+    assert!(matches!(intact.xref_entry(held(&intact).num), Some(XrefEntry::InStream { .. })), "the object is in an object stream");
+
+    let mut damaged = whole.clone();
+    damaged.truncate(rfind(&damaged, b"startxref", 0).unwrap());
+    let no_sections = OpenLimits { xref_sections: 0, ..OpenLimits::default() };
+    for (bytes, limits) in [(whole, no_sections), (damaged, OpenLimits::default())] {
+        let doc = Document::open_with_limits(Arc::new(bytes), Some("user"), &limits).unwrap();
+        let log = doc.repair_log();
+        assert!(doc.reconstructed(), "{log:?}");
+        assert_eq!(*doc.get(held(&doc)), Object::Int(7), "{log:?}");
+        assert_eq!(log.iter().filter(|l| l.starts_with("rebuilt cross-reference index")).count(), 1, "{log:?}");
+        let pages = doc.get(doc.root().unwrap()).as_dict().and_then(|d| d.reference(b"Pages")).unwrap();
+        assert_eq!(doc.get(pages).as_dict().and_then(|d| d.name(b"Type")), Some(&b"Pages"[..]), "{log:?}");
+    }
+}
+
+/// A hybrid stream past the row limit refuses the chain, whether it decodes or not: the table alone
+/// would leave out the objects only the stream locates.
+#[test]
+fn a_hybrid_stream_past_the_row_limit_is_not_left_out() {
+    let bytes = Arc::new(hybrid_update_of_20_000_rows(&crate::filters::Params::default(), ""));
     assert_eq!(Document::open(bytes.clone()).unwrap().revisions().len(), 2);
     // At 9 rows, all that the two tables list, the stream decodes to more bytes than are allowed. At
     // 19,999 it does not.

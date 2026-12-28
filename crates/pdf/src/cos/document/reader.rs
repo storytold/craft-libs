@@ -261,7 +261,7 @@ impl Document {
         if requested_rows.checked_mul(row).is_none_or(|bytes| bytes > self.limits.compact_bytes()) {
             return Ok(None);
         }
-        let raw = stream.decoded_within(self.limits.xref_stream_bytes(row).min(self.limits.compact_bytes()))?;
+        let raw = stream.decoded_within(self.limits.xref_stream_bytes(row, &stream).min(self.limits.compact_bytes()))?;
         if raw.capacity() > self.limits.compact_bytes() {
             return Ok(None);
         }
@@ -494,8 +494,9 @@ impl Document {
 
     /// Read one section at `off`, adding entries not already known (newer sections win). `odd`
     /// collects the object numbers whose entry here is set aside ([`Self::xref_oddities`]), and
-    /// `counted` grows by every row listed, repeated and set-aside rows included (#5082). Rows that
-    /// take it past `row_limit` are refused before any of them is read, and `counted` stays past it.
+    /// `counted` grows by every row listed, repeated and set-aside rows included (#5082), but not by
+    /// the rows a decoded stream lists and does not contain. Rows that take it past `row_limit` are
+    /// refused before any of them is read, and `counted` stays past it.
     fn read_section(
         &self,
         off: usize,
@@ -591,7 +592,7 @@ impl Document {
         // implementation limit): decoding more than that (about 200 MB at the widest rows) is a
         // decompression bomb, not cross-reference data, unless the caller allows more rows. The
         // section is then reconstructed.
-        let raw = match s.decoded_within(self.limits.xref_stream_bytes(row)) {
+        let raw = match s.decoded_within(self.limits.xref_stream_bytes(row, &s)) {
             Ok(raw) => raw,
             Err(e) => {
                 // A stream that lists more rows than are left is refused for that, also when the
@@ -600,6 +601,8 @@ impl Document {
                 return Err(e);
             }
         };
+        // Only the rows the stream contains: an `/Index` or `/Size` far too large for them is
+        // damage that a file opens with.
         count_rows(listed.min(raw.len() / row))?;
         let field = |r: &[u8], from: usize, len: usize, default: u64| -> u64 {
             if len == 0 {

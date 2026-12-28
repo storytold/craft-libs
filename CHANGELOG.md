@@ -16,6 +16,40 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the older sections were left out, and objects that only they located read as null.
 - A hybrid file whose cross-reference stream takes it past the row limit is read from its object headers as well,
   instead of without the objects of that stream.
+- An encrypted file that is read from its object headers keeps the objects in its object streams. Before, they were
+  looked for without the key, and read as null.
+
+### craft-testkit: a test can measure the peak memory of a call
+
+- New `craft_testkit::peak_memory` (Linux only). `isolated` runs one test again in a process of its own, and `growth`
+  returns how many bytes a call raises the peak of the memory that process has allocated. The test binary installs
+  `peak_memory::PeakAlloc`, which counts the bytes.
+
+### craft-jxl: a compressed metadata box takes at most 25 MiB to read
+
+- `decode` and `decode_with_color` reserve the output of a compressed Exif or XMP box once. A box that inflates past
+  the 8 MiB budget used to take 40 MiB while its output grew, also when `max_tracked_bytes` was lower. It now takes
+  the 16 MiB of the largest Brotli window and the 8 MiB budget.
+
+### craft-affinity: an app sets every limit of a document
+
+- `craft_affinity::Limits` has eleven new fields for limits that were fixed: the records and names of an archive's
+  tables (`max_records`, `max_record_name_bytes`), the objects and values of a stream (`max_objects`, `max_values`), and
+  the layers, curve nodes, characters, table cells, pressure points, work and layer names of a document (`max_layers`,
+  `max_outline_nodes`, `max_chars`, `max_cells`, `max_pressure_points`, `max_work`, `max_layer_name_chars`). The defaults
+  are the numbers that were fixed before. An app that opens larger documents raises them with the size of the file and
+  the free memory.
+- New `craft_affinity::stream::parse_within` parses an object stream within the limits it is given.
+- The warning about a curve with too many nodes no longer names a number. A document whose layer names are cut by
+  `max_layer_name_chars` now has a warning, and so does one with an embedded document that a limit kept from being read
+  as editable content. Text that a character limit cuts no longer has a second warning about invalid attribute ranges.
+- **Breaking:** code that names every field of `Limits` adds `..Limits::default()`.
+
+### craft-font-store, craft-metadata: Brotli's large-window extension is refused
+
+- `decode_woff2` and `decode_woff2_bounded` refuse a font whose table data uses Brotli's large-window extension, and
+  `craft-metadata` leaves out a compressed metadata box of a JPEG XL file that uses it. This applies to every window
+  size the extension declares. Standard Brotli windows, which go up to 16 MiB, are read as before.
 
 ### vendor/usvg: an app sets how many elements a drawing may have
 
@@ -168,6 +202,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   across lists, can exceed that limit.
 - A single reference list of more than 16 MiB is read when it fits that limit. Its keys used to be taken as object ids.
 
+### craft-aaf: importing many clips of one source takes less time
+
+- `aaf::read` reads the markers of a master mob once for each source. It used to read them again for every clip of that
+  source, so the time to import a file grew with the number of clips times the number of markers.
+- `omf::read` keeps the slots of the mobs that clips refer to, up to 1,048,576 slots. It used to read a mob's slot list
+  again for every clip. It looks up the timecode of a tape once for all sources on that tape.
+- `omf::read` reads up to 4,000,000 slots for the clips of a document. When it would need more, it reports a warning, and
+  a clip can become a gap or lose its source timecode.
+
 ### craft-draw: the stroke editor's dash and gap fields have tooltips
 
 - Each dash and gap field of `StrokeEditor` has a tooltip that says which dash or gap of the pattern it sets. While the
@@ -286,6 +329,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `is_cdr_from` recognizes a drawing the same way. The directory of a zipped drawing is at the end of the file, so the first
   bytes of one are not enough for `is_cdr`.
 - `ReadError` tells an error of the source from a file that is not a drawing the crate reads.
+
+### craft-dwg: the worker takes drawings of more than 8 GiB, and its time follows the size
+
+- A request to the worker is sent in parts of at most 8 GiB, as many as the input takes. Before, an input of more than
+  8 GiB was refused, whatever limits the caller set.
+- On 64-bit builds, `LimitOptions::for_saving` follows the memory budget past the old 8 GiB cap. On 32-bit builds,
+  it keeps the 1 GiB default. Opening keeps the 8 GiB cap.
+- The worker may run for 30 minutes for each 512 MiB of DWG it reads, or for each 8 GiB of DXF it writes as DWG. The
+  30 minutes were for a whole file before.
+- A written DWG still takes at most 2 GiB. The error of a larger one names that limit.
+- The error identifies an allocation failure when the worker reports one. If the system stops the worker with SIGKILL,
+  the error says memory may have run out.
+- The worker's messages have a new version. An app that starts another program as its worker needs both built from the
+  same craft-dwg.
 
 ### craft-dxf and craft-dwg: large drawings are read in parts
 
