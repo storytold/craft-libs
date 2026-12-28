@@ -24,3 +24,17 @@ pub(crate) fn layout_with(fonts: &mut FontsView<'_>, mut job: LayoutJob) -> Arc<
     }
     fonts.layout_job(job)
 }
+
+/// Baseline of the row's primary font, even when the first glyph is a centred fallback.
+/// Its own position includes egui's centring of the fallback face. Using that position
+/// as the line baseline shifts the entire label, including any Latin text after it.
+pub(crate) fn first_baseline(galley: &Galley) -> Option<f32> {
+    let placed = galley.rows.first()?;
+    let Some(glyph) = placed.row.glyphs.first() else { return Some(placed.pos.y + placed.row.size.y) };
+    let mut baseline = placed.pos.y + glyph.pos.y;
+    if glyph.font_face_align == egui::epaint::text::FallbackAlign::Center {
+        let centred = glyph.font_face_ascent + 0.5 * (glyph.font_height - glyph.font_face_height);
+        baseline += glyph.font_ascent - centred;
+    }
+    Some(baseline)
+}
