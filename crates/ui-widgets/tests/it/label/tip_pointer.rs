@@ -163,6 +163,10 @@ fn a_tooltip_as_tall_as_its_room_stands_clear_of_the_pointer() {
     assert!((tall.top() - button.bottom()).abs() < 1.0, "whole at the control only: {tall:?}");
     assert_eq!(tall.height(), 287.0);
 
+    // A least height between the two rooms: it cannot stand off the pointer, so it has the whole room under the control.
+    let least = body_beside(button, button.center(), |room| room.max(280.0));
+    assert!((least.height() - (WINDOW.y - button.bottom())).abs() < 1.0, "it keeps the room under the control: {least:?}");
+
     let wide = Rect::from_min_max(Pos2::new(200.0, button.top()), Pos2::new(400.0, button.bottom()));
     let aside = body_beside(wide, Pos2::new(380.0, wide.center().y), |room| room);
     assert!((aside.height() - (WINDOW.y - wide.bottom())).abs() < 1.0, "the pointer is beside it, so it keeps its room: {aside:?}");
