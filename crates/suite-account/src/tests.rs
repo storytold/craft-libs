@@ -551,6 +551,18 @@ fn a_read_removes_the_access_control_list_of_the_suite_files() {
     assert!(matches!(accounts::read(&wrong_format), Err(Error::Malformed(message)) if message.contains("declares format")));
     assert!(matches!(crate::migrate::read(&blank), Err(Error::Malformed(message)) if message.contains("carries no session")));
     assert!(has_access_list(&wrong_format).unwrap() && has_access_list(&blank).unwrap());
+
+    for (text, reason) in [
+        (r#"{"format":0,"id":"0123456789abcdef01234567"}"#, "declares format"),
+        (r#"{"format":1,"id":"0123456789abcdef0123456z"}"#, "holds no usable id"),
+    ] {
+        std::fs::remove_file(&entries).unwrap();
+        std::fs::write(&entries, text).unwrap();
+        std::fs::set_permissions(&entries, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        let rejected = crate::own_entries::OwnEntries::read(dir.path());
+        assert!(matches!(rejected, Err(Error::Malformed(message)) if message.contains(reason)));
+        assert!(has_access_list(&entries).unwrap());
+    }
 }
 
 /// A portable install or `ARTCRAFT_SUITE_DIR` can put the list in a folder that lets every local

@@ -974,16 +974,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         s.set_folder(Some(dir.clone()));
         s.entries.push(Entry::User("hello".into()));
-        s.connection = Connection::new(CliKind::Codex, "");
+        s.connection = Connection::new(CliKind::Codex, "saved-model");
         s.save();
         let mut t = state();
         #[cfg(target_os = "macos")]
-        crate::tests::share_file(&dir.join("transcript.json"));
+        {
+            let path = dir.join("transcript.json");
+            crate::tests::share_file(&path);
+            let flag = |flag: &str| std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&path).status().expect("chflags").success();
+            let mut locked = state();
+            assert!(flag("uchg"));
+            locked.set_folder(Some(dir.clone()));
+            assert!(flag("nouchg"));
+            assert_eq!(locked.entries(), s.entries());
+            assert_eq!(locked.connection(), s.connection());
+            // Dropping the panel would save the chat to a new file without a list.
+            locked.folder = None;
+            drop(locked);
+            assert!(craft_owner_only::has_access_list(&path).expect("access control list"));
+        }
         t.set_folder(Some(dir.clone()));
         #[cfg(target_os = "macos")]
         crate::tests::assert_private(&dir.join("transcript.json"));
         assert_eq!(t.entries(), s.entries());
-        assert_eq!(t.connection().kind, CliKind::Codex);
+        assert_eq!(t.connection(), s.connection());
         assert_ne!(t.models, state().models, "the models offered are the restored program's");
         #[cfg(target_os = "macos")]
         for text in ["{", r#"{"version":9,"entries":[{"User":"hello"}]}"#] {

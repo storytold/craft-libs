@@ -863,6 +863,14 @@ mod tests {
         std::fs::remove_file(&json).unwrap();
         assert!(without_access_list(&json, old).unwrap().is_none());
 
+        let invalid = InstanceRecord { v: 0, ..newer };
+        for bytes in [b"{".to_vec(), serde_json::to_vec(&invalid).unwrap()] {
+            write_atomic(dir.path(), "filmcraft-5154", &bytes).unwrap();
+            share(&json);
+            assert!(Discovery::scan(&dir).unwrap().is_empty());
+            assert!(has_access_list(&json).unwrap());
+        }
+
         drop(held);
         let _ = std::fs::remove_dir_all(&path);
     }

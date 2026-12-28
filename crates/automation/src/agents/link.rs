@@ -37,8 +37,8 @@ const TOKEN_RETRY: Duration = Duration::from_secs(60);
 /// nothing listens on.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
-/// How long recovery keeps the refusal of an unchanged token file before checking it again. A
-/// change to the file's size, time, mode, attributes, access list or contents is checked at once.
+/// How long recovery keeps a refusal with a matching token stamp. Recovery checks the file again
+/// as soon as the stamp no longer matches.
 const REFUSED_RECHECK: Duration = Duration::from_secs(60);
 
 /// Why agents cannot connect, or what the app could not apply. `Display` is the English sentence
@@ -525,9 +525,10 @@ fn retry_delay(problem: &LinkProblem, retry: Duration) -> Option<Duration> {
     }
 }
 
-/// A token file's resolved path, size, modification time, permissions (the Unix mode, or the
-/// Windows file attributes), access list and contents, read without starting a process. A symbolic
-/// link pointed at another file changes it. Its `Debug` leaves the contents out: they are the token.
+/// Records a token file's resolved path, size, modification time, permissions and contents.
+/// On Windows it also records the owner and access control list. On macOS it records whether a
+/// list is present. A read error counts as present, and recovery only caches stamps with no list.
+/// `Debug` omits the token.
 #[derive(Clone, PartialEq, Eq)]
 struct TokenStamp {
     target: Option<std::path::PathBuf>,

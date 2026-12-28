@@ -201,16 +201,22 @@ fn a_refused_token_file_is_named_in_the_error() {
     std::fs::create_dir(file.parent().unwrap()).unwrap();
     std::fs::write(&file, TOKEN).unwrap();
     std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    assert!(craft_owner_only::has_access_list(&file).unwrap());
     let mut c = Connection::new(with_files, &addr(app.port()), None);
+    let mut second = Connection::new(with_files, &addr(app.port()), None);
 
     let flag = |flag: &str| std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&file).status().unwrap().success();
     assert!(flag("uchg"));
+    second.connect().unwrap();
+    let cancel_refused = second.cancel(json!({}));
     let refused = c.call(Request::new("document.inspect", json!({})));
     let none = with_files.client_token(app.port(), None).is_none();
     let other = c.outcome(&json!({"ok": false, "error": "no such method"}));
     assert!(flag("nouchg"));
-    let Err(CallError::Refused(e)) = refused else { panic!("{refused:?}") };
-    assert!(e.starts_with("unauthorized") && e.contains("access control list can't be removed") && !e.contains(TOKEN), "{e}");
+    for refusal in [cancel_refused, refused] {
+        let Err(CallError::Refused(e)) = refusal else { panic!("{refusal:?}") };
+        assert!(e.starts_with("unauthorized") && e.contains("access control list can't be removed") && !e.contains(TOKEN), "{e}");
+    }
     assert!(none);
     assert_eq!(other, Err(CallError::Refused("no such method".into())), "another error stays as it is");
 

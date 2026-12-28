@@ -81,7 +81,8 @@ pub enum Adopted {
 ///
 /// The token is the only key that has to be there: a file without one carries no session at all.
 /// Everything else defaults. That is what lets the earliest `{"token": "..."}` file still parse.
-/// [`adopt`] then leaves such a file alone. Keying an account on nothing is the alternative.
+/// [`adopt`] keeps the file at the same path with the same contents. On macOS, reading it can
+/// still remove its access control list.
 #[derive(Deserialize)]
 struct Stored {
     #[serde(alias = "session", alias = "session_token", alias = "bearer", alias = "access_token")]
