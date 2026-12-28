@@ -116,7 +116,7 @@ fn without_png_profile(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     let Some(mut at) = bytes.starts_with(SIGNATURE).then_some(SIGNATURE.len()) else { return bytes.into() };
     let mut out: Option<Vec<u8>> = None;
     let mut kept = 0;
-    // A profile comes before the palette and the pixels, so the walk ends at the first of them.
+    // The decoder also accepts profiles between the palette and the first image data chunk.
     while let Some(head) = bytes.get(at..at + 8) {
         let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
         let kind = &head[4..8];
@@ -126,7 +126,7 @@ fn without_png_profile(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
             kept_bytes.extend_from_slice(bytes.get(kept..at).unwrap_or_default());
             kept = end;
         }
-        if matches!(kind, b"PLTE" | b"IDAT") {
+        if kind == b"IDAT" {
             break;
         }
         at = end;
@@ -562,6 +562,13 @@ mod tests {
         let (with, plain_len) = png_with_profile();
         let cut = without_png_profile(&with);
         assert_eq!(cut.len(), plain_len);
+        let mut indexed = with.clone();
+        let palette = b"\x00\x00\x00\x03PLTEabc0000";
+        indexed.splice(33..33, palette.iter().copied());
+        let filtered = without_png_profile(&indexed);
+        assert_eq!(filtered.len(), plain_len + palette.len());
+        assert_eq!(&filtered[33..33 + palette.len()], palette);
+        assert!(!filtered.windows(4).any(|w| w == b"iCCP"));
         assert!(!cut.windows(4).any(|w| w == b"iCCP"));
         assert_eq!(compressed_size(&with), Some((1, 1)));
         let img = decode_compressed(&with).unwrap();
