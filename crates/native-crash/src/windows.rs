@@ -9,7 +9,7 @@ use std::io;
 use std::os::windows::ffi::OsStrExt as _;
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
@@ -26,6 +26,7 @@ use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentThreadId, INFINITE, ResetEvent, SetEvent, WaitForSingleObject};
 
 use crate::entry::Text;
+use crate::slot::{Slot, value_or_wait};
 
 /// How long a crashed thread waits for the entry.
 const WAIT_MS: u32 = 2_000;
@@ -53,8 +54,10 @@ struct Prepared {
 static PREPARED: AtomicPtr<Prepared> = AtomicPtr::new(null_mut());
 /// The filter that was there before.
 static BEFORE: OnceLock<LPTOP_LEVEL_EXCEPTION_FILTER> = OnceLock::new();
-/// A thread has noted its crash.
-static TAKEN: AtomicBool = AtomicBool::new(false);
+/// The event that [`install`] sets once [`BEFORE`] is there.
+static SAVED: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+/// Taken by the thread that notes its crash.
+static SLOT: Slot = Slot::new();
 /// The event that wakes the writing thread, and the one that it sets when it is done.
 static CRASHED: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static WRITTEN: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
@@ -84,11 +87,15 @@ pub(crate) fn install(head: Box<[u8]>, dir: &Path) -> io::Result<()> {
     if !*installed {
         CRASHED.store(event(false)?, Ordering::Release);
         WRITTEN.store(event(true)?, Ordering::Release);
+        SAVED.store(event(true)?, Ordering::Release);
         let path = vec![0_u16; MAX_PATH_UNITS];
         std::thread::Builder::new().name("native-crash".into()).stack_size(WRITER_STACK).spawn(move || write_when_crashed(path))?;
         // SAFETY: the filter has the type the call asks for and stays in memory with the program.
         let before = unsafe { SetUnhandledExceptionFilter(Some(on_exception)) };
         let _ = BEFORE.set(before);
+        // Another thread can crash since the call above, and its filter waits for the earlier one.
+        // SAFETY: the handle is an event that is never closed.
+        unsafe { SetEvent(SAVED.load(Ordering::Acquire)) };
         *installed = true;
     }
     Ok(())
@@ -103,7 +110,7 @@ fn event(stays_set: bool) -> io::Result<HANDLE> {
 
 /// The filter: has the entry written, then passes the exception on.
 unsafe extern "system" fn on_exception(info: *const EXCEPTION_POINTERS) -> i32 {
-    let took_slot = !TAKEN.swap(true, Ordering::AcqRel);
+    let took_slot = SLOT.take();
     if took_slot {
         // SAFETY: the system passes valid pointers.
         unsafe { note(info) };
@@ -112,19 +119,33 @@ unsafe extern "system" fn on_exception(info: *const EXCEPTION_POINTERS) -> i32 {
     }
     // A thread that crashes while another's entry is written waits too, because its own crash ends the process.
     // SAFETY: the handle is an event that is never closed.
-    let written = unsafe { WaitForSingleObject(WRITTEN.load(Ordering::Acquire), WAIT_MS) };
-    let answer = match BEFORE.get() {
+    unsafe { WaitForSingleObject(WRITTEN.load(Ordering::Acquire), WAIT_MS) };
+    let before = value_or_wait(&BEFORE, || {
+        // SAFETY: the handle is an event that is never closed.
+        unsafe { WaitForSingleObject(SAVED.load(Ordering::Acquire), WAIT_MS) };
+    });
+    let answer = match before {
         // SAFETY: the system gave this filter, and gets back what it answers for the same exception.
         Some(Some(before)) => unsafe { before(info) },
         _ => EXCEPTION_CONTINUE_SEARCH,
     };
-    if took_slot && answer == EXCEPTION_CONTINUE_EXECUTION && written == WAIT_OBJECT_0 {
-        // The process goes on and the writer is done. A later crash can get its own entry.
-        // SAFETY: the handle is an event that is never closed.
-        unsafe { ResetEvent(WRITTEN.load(Ordering::Acquire)) };
-        TAKEN.store(false, Ordering::Release);
+    // The process goes on, and a later crash can get its own entry. When the writer is not done yet, it frees the slot.
+    if took_slot && answer == EXCEPTION_CONTINUE_EXECUTION && SLOT.leave() {
+        free_slot();
     }
     answer
+}
+
+/// Makes [`SLOT`] free for the next crash, once the writing thread has set [`WRITTEN`]. That is the next thing it does
+/// after it leaves the slot, and it needs no lock for it, so the wait ends. An event set later would end the next
+/// crash's wait too early.
+fn free_slot() {
+    let written = WRITTEN.load(Ordering::Acquire);
+    // SAFETY: the handle is an event that is never closed.
+    unsafe { WaitForSingleObject(written, INFINITE) };
+    // SAFETY: as above.
+    unsafe { ResetEvent(written) };
+    SLOT.free();
 }
 
 /// Notes the exception for the writing thread.
@@ -155,8 +176,12 @@ fn write_when_crashed(mut path: Vec<u16>) {
         if let Some(prepared) = unsafe { PREPARED.load(Ordering::Acquire).as_ref() } {
             write_entry(prepared, &mut path);
         }
+        let crashed_thread_went_on = SLOT.leave();
         // SAFETY: the handle is an event that is never closed.
         unsafe { SetEvent(WRITTEN.load(Ordering::Acquire)) };
+        if crashed_thread_went_on {
+            free_slot();
+        }
     }
 }
 

@@ -25,7 +25,8 @@
 //!
 //! The earlier handler or the system takes over after the write attempt. On Linux, FreeBSD and macOS, a fault usually
 //! happens again on return. A sent signal or an x86 trap is raised again for the restored action. An abort that a panic
-//! causes writes no native entry because the panic hook of `craft_platform::logs::crash` has written the panic.
+//! causes writes no native entry because the panic hook of `craft_platform::logs::crash` has written the panic. A
+//! `SIGABRT` that another process sends during a panic is written, on macOS only when the system still knows the sender.
 //!
 //! On Linux, FreeBSD and macOS an earlier handler gets its signal back for good with the first crash. One that repairs
 //! a memory fault and lets the program go on, as some script engines have, belongs after [`install`]: the repair would
@@ -41,6 +42,9 @@
 mod entry;
 #[cfg(any(test, target_os = "linux"))]
 mod maps;
+#[cfg(any(test, windows))]
+#[cfg_attr(test, allow(clippy::expect_used, reason = "tests fail by panicking"))]
+mod slot;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 #[allow(unsafe_code, reason = "signal handlers have no safe binding")]
 mod unix;
@@ -48,7 +52,12 @@ mod unix;
 #[allow(unsafe_code, reason = "the exception filter has no safe binding")]
 mod windows;
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos", target_os = "freebsd", windows)))]
+// Only on the processors that the tests have a faulting instruction for.
+#[cfg(all(
+    test,
+    any(target_os = "linux", target_os = "macos", target_os = "freebsd", windows),
+    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+))]
 #[allow(clippy::expect_used, clippy::panic, unsafe_code, reason = "tests fail by panicking and crash on purpose")]
 mod tests;
 

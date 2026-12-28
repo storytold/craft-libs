@@ -114,17 +114,19 @@ fn catch_signals() -> io::Result<()> {
         check(unsafe { libc::sigaction(*signal, null(), before) })?;
     }
     // Before the first handler is in place: it reads them. A call after one that failed keeps the first ones.
-    let _ = BEFORE.set(before);
+    let before = BEFORE.get_or_init(|| before);
     // SAFETY: as above.
     let mut ours: libc::sigaction = unsafe { std::mem::zeroed() };
     let handler: extern "C" fn(c_int, *mut libc::siginfo_t, *mut c_void) = on_signal;
     ours.sa_sigaction = handler as usize;
-    // A system call that a signal interrupts goes on when an earlier handler deals with the signal.
-    ours.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK | libc::SA_RESTART;
     // Every signal waits while the handler runs. A fault in the handler then ends the process at once.
     // SAFETY: `sa_mask` is a valid signal set to write to.
     check(unsafe { libc::sigfillset(&raw mut ours.sa_mask) })?;
-    for (signal, _) in SIGNALS {
+    for ((signal, _), before) in SIGNALS.into_iter().zip(before) {
+        // A system call that the signal interrupts goes on, or fails with `EINTR`, as the earlier handler asked for. An
+        // ignored signal interrupts none.
+        let restart = if before.sa_sigaction == libc::SIG_IGN { libc::SA_RESTART } else { before.sa_flags & libc::SA_RESTART };
+        ours.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK | restart;
         // SAFETY: `ours` names a handler of the type `SA_SIGINFO` asks for, which makes only signal-safe calls.
         check(unsafe { libc::sigaction(signal, &raw const ours, null_mut()) })?;
     }
@@ -183,13 +185,43 @@ fn faulted(cause: &libc::siginfo_t, context: *mut c_void) -> bool {
     }
 }
 
-/// The handler: writes the entry, puts back what the signal did before, and lets the signal happen again.
+/// Where the calling thread's `errno` is.
+pub(crate) fn errno() -> *mut c_int {
+    // SAFETY: the call has no preconditions.
+    #[cfg(target_os = "linux")]
+    return unsafe { libc::__errno_location() };
+    // SAFETY: as above.
+    #[cfg(not(target_os = "linux"))]
+    return unsafe { libc::__error() };
+}
+
+/// Whether another process sent the `SIGABRT` of `cause`, instead of an abort in this one.
+fn from_another_process(cause: &libc::siginfo_t) -> bool {
+    // SAFETY: the system fills the field that `si_pid` reads for a signal that a program sent.
+    let sender = unsafe { cause.si_pid() };
+    // macOS keeps one sender for all of a process's signals and gives 0 when an earlier signal has used it up. Elsewhere
+    // 0 is a sender that this process can't see, outside its container.
+    // SAFETY: `getpid` has no preconditions and is signal-safe.
+    sender != unsafe { libc::getpid() } && !(cfg!(target_os = "macos") && sender == 0)
+}
+
+/// The handler. The code that the signal interrupted, and an earlier handler, find `errno` as it was.
 extern "C" fn on_signal(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
+    let errno = errno();
+    // SAFETY: `errno` is this thread's own and stays valid while the thread runs.
+    let before = unsafe { errno.read() };
+    handle(signal, info, context);
+    // SAFETY: as above.
+    unsafe { errno.write(before) };
+}
+
+/// Writes the entry, puts back what the signal did before, and lets the signal happen again.
+fn handle(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
     // SAFETY: the system passes a valid `siginfo_t`, and `as_ref` answers `None` for null.
     let cause = unsafe { info.as_ref() };
     let fault = cause.filter(|cause| signal != libc::SIGABRT && faulted(cause, context));
-    // After a panic the hook has written that panic.
-    let took_slot = (signal != libc::SIGABRT || !std::thread::panicking())
+    // After a panic the hook has written that panic. An abort from outside is another matter.
+    let took_slot = (signal != libc::SIGABRT || cause.is_some_and(from_another_process) || !std::thread::panicking())
         && report(&Crash {
             signal,
             code: fault.map(|cause| cause.si_code),

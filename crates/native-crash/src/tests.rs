@@ -201,6 +201,104 @@ fn an_abort_after_a_caught_panic_is_written_beside_it() {
     assert!(log.contains("a bug") && log.contains("native crash: SIGABRT (abort)"), "{log}");
 }
 
+// Another process ends this one while a panic unwinds. The panic is not the cause. Only Linux has a call that sends a
+// signal to one thread of another process, here the one that unwinds.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_abort_from_another_process_during_a_panic_is_written() {
+    /// Has another process send `SIGABRT` when it is dropped.
+    struct AbortFromOutside;
+    impl Drop for AbortFromOutside {
+        fn drop(&mut self) {
+            assert!(std::thread::panicking(), "dropped by the panic");
+            println!("the panic unwinds");
+            // SAFETY: the calls have no preconditions.
+            let (process, thread) = unsafe { (libc::getpid(), libc::gettid()) };
+            // SAFETY: the new process makes only signal-safe calls.
+            let sender = unsafe { libc::fork() };
+            if sender == 0 {
+                // SAFETY: the call takes these three numbers.
+                let sent = unsafe { libc::syscall(libc::SYS_tgkill, process, thread, libc::SIGABRT) };
+                // SAFETY: `_exit` has no preconditions.
+                unsafe { libc::_exit(i32::from(sent != 0)) };
+            }
+            // The signal is there before the sender ends, so this call does not return.
+            // SAFETY: a null second argument asks for no status.
+            let ended = unsafe { libc::waitpid(sender, std::ptr::null_mut(), 0) };
+            println!("the process went on: {sender} {ended}");
+        }
+    }
+    let (out, log) = crash_output("an_abort_from_another_process_during_a_panic_is_written", |dir| {
+        install("CrashTest", "1", dir).expect("installed");
+        let _sender = AbortFromOutside;
+        panic!("a bug");
+    });
+    use std::os::unix::process::ExitStatusExt as _;
+    assert_eq!(out.status.signal(), Some(libc::SIGABRT), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("the panic unwinds"), "{out:?}");
+    assert_eq!(entries(&log), 1, "{log}");
+    assert!(log.contains("native crash: SIGABRT (abort)"), "{log}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interrupted_system_call_goes_on_only_when_it_did_before() {
+    let (status, log) = crash("an_interrupted_system_call_goes_on_only_when_it_did_before", |dir| {
+        extern "C" fn earlier(_: libc::c_int) {}
+        let earlier: extern "C" fn(libc::c_int) = earlier;
+        let act = |signal: libc::c_int, handler: usize, flags: libc::c_int| {
+            // SAFETY: zeroed bytes are a valid `sigaction` with an empty mask.
+            let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+            action.sa_sigaction = handler;
+            action.sa_flags = flags;
+            // SAFETY: the handler does nothing, and the last argument asks for no old action.
+            assert_eq!(unsafe { libc::sigaction(signal, &raw const action, std::ptr::null_mut()) }, 0);
+        };
+        act(libc::SIGTRAP, earlier as usize, 0);
+        act(libc::SIGFPE, earlier as usize, libc::SA_RESTART);
+        act(libc::SIGILL, libc::SIG_IGN, 0);
+        install("CrashTest", "1", dir).expect("installed");
+        let goes_on = [libc::SIGTRAP, libc::SIGFPE, libc::SIGILL].map(|signal| {
+            // SAFETY: zeroed bytes are a valid `sigaction`.
+            let mut now: libc::sigaction = unsafe { std::mem::zeroed() };
+            // SAFETY: a null second argument only reads the current action into `now`.
+            assert_eq!(unsafe { libc::sigaction(signal, std::ptr::null(), &raw mut now) }, 0);
+            assert_ne!(now.sa_sigaction, earlier as usize, "this crate's handler is in place");
+            now.sa_flags & libc::SA_RESTART != 0
+        });
+        assert_eq!(goes_on, [false, true, true], "no restart, a restart, ignored");
+        fault();
+    });
+    use std::os::unix::process::ExitStatusExt as _;
+    assert_eq!(status.signal(), Some(libc::SIGSEGV), "{status}");
+    assert_eq!(entries(&log), 1, "{log}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_signal_leaves_errno_as_it_was() {
+    let (status, log) = crash("a_signal_leaves_errno_as_it_was", |dir| {
+        extern "C" fn earlier(_: libc::c_int) {}
+        let earlier: extern "C" fn(libc::c_int) = earlier;
+        // SAFETY: the handler does nothing.
+        unsafe { libc::signal(libc::SIGTRAP, earlier as usize) };
+        install("CrashTest", "1", dir).expect("installed");
+        // The log can't be opened in a folder that is gone.
+        std::fs::remove_dir(dir).expect("the empty folder");
+        // SAFETY: the address is that of this thread's `errno`.
+        unsafe { super::unix::errno().write(libc::EDOM) };
+        // SAFETY: the call has no preconditions.
+        unsafe { libc::raise(libc::SIGTRAP) };
+        let after = std::io::Error::last_os_error().raw_os_error();
+        install("CrashTest", "1", dir).expect("installed again");
+        assert_eq!(after, Some(libc::EDOM));
+        fault();
+    });
+    use std::os::unix::process::ExitStatusExt as _;
+    assert_eq!(status.signal(), Some(libc::SIGSEGV), "{status}");
+    assert_eq!(entries(&log), 1, "{log}");
+}
+
 #[cfg(unix)]
 #[test]
 fn an_abort_is_written_when_sigabrt_was_ignored() {
