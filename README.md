@@ -170,14 +170,16 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   binary DXF as (group code, value) tags, split into sections and entities, with pre-2007 code
   pages and version detection, and written back; and `model`, the drawing above the tags (header
   variables, tables, blocks, layouts, entities) and its writer (R12 to 2018), merged from CADCraft's and VectorCraft's readers;
-  and `acis`, a REGION's solid-modeler data (SAT text or SAB binary) read as a filled outline, from VectorCraft. Bounded
+  and `acis`, a REGION's solid-modeler data (SAT text or SAB binary) read as a filled outline, from VectorCraft;
+  and `parts`, a large file read from any source that can seek, in batches of blocks and entities. Bounded
   on hostile input. Mapping the model onto a document stays in each app.
 - [`craft-deckcraft-format`](crates/deckcraft-format/README.md): the DeckCraft `.deckcraft` package:
   identity and sniffing, the `presentation.json` envelope with the presentation as a type
   parameter, NaN-safe JSON and the reader for older files with `null` numbers, member names and
   compression, and bounded, budgeted member reads. The presentation model and its mapping stay in DeckCraft.
 - [`craft-dwg`](crates/dwg/README.md): bounded byte-level DWG↔DXF conversion with diagnostics,
-  capped output and an optional child-process worker; the `acadrust` dependency remains isolated
+  capped output and an optional child-process worker, and the DXF of a large DWG written out as it
+  is made; the `acadrust` dependency remains isolated
   behind bytes and is unavailable on wasm32 and FreeBSD/aarch64.
 - [`craft-ecproj-format`](crates/ecproj-format/README.md): the envelope of EffectCraft `.ecproj`
   project files: `savedBy`, the schema version and its check, and the file object with the

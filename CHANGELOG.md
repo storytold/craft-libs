@@ -39,6 +39,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A CLI on the host that inherited `FLATPAK_ID` from the program that started it now starts the app beside it.
   It used to start nothing.
 
+### craft-dxf and craft-dwg: large drawings are read in parts
+
+- New `craft_dxf::parts::PartReader` reads a DXF file, ASCII or binary, from any source that can seek. It returns the
+  header, classes, tables and objects first, then the blocks and then the entities in batches, so the whole tag list is
+  never in memory. `PartOptions` sets the size of a batch and the most one part may take. The file as a whole has no
+  limit. A closure is told the progress and can cancel the read.
+- New `craft_dwg::decode_to` reads a DWG from a `Read + Seek + Send` source and writes its DXF to a writer as
+  the worker makes it. Neither process holds the DXF, so `StreamLimits` allows 8 GiB of it, where `decode` stops at 1 GiB
+  by default. It reports progress, and canceling it stops the worker. `decode` and its limits do not change.
+- The worker's messages have a new version. An app that starts another program as its worker needs both built from the
+  same craft-dwg.
+
 ### craft-ui-panels: dialog buttons keep their size when the footer shows a message
 
 - The buttons of a dialog keep their size when a message appears in the footer. After a refused Apply in the
