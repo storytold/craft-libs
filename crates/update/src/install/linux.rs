@@ -230,6 +230,7 @@ pub(crate) fn flatpak_bundle_error(output: &std::process::Output) -> Result<(), 
 /// Puts a self-update's `.flatpak` bundle in place. `system` replaces the system-wide copy
 /// through `pkexec`. Per-user stays a normal `flatpak install --user`, which needs no password.
 pub(crate) fn update_flatpak_bundle(download: &Checked, id: &str, system: bool, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<(), String> {
+    let system: Option<&FindPkexec<'_>> = if system { Some(&host_pkexec) } else { None };
     update_flatpak_bundle_via(&SYSTEM, download, id, system, stop, phase)
 }
 
@@ -239,11 +240,10 @@ pub(crate) fn update_flatpak_bundle_via(
     root: &Root<'_>,
     download: &Checked,
     id: &str,
-    system: bool,
+    system: Option<&FindPkexec<'_>>,
     stop: &Stop,
     phase: &mut dyn FnMut(JobPhase),
 ) -> Result<(), String> {
-    let system: Option<&FindPkexec<'_>> = if system { Some(&host_pkexec) } else { None };
     match install_flatpak_bundle_via(root, download, None, system, stop, phase) {
         Err(e) if already_installed(&e, id) => {
             log::info!("{id} is already installed: only the restart is left");
@@ -255,7 +255,7 @@ pub(crate) fn update_flatpak_bundle_via(
 
 /// Installs a downloaded `.flatpak` bundle. `bundle` is the app id it holds, for a per-user install
 /// that may uninstall that app first. `system` finds the `pkexec` for a system-wide install.
-pub(super) fn install_flatpak_bundle_via(
+fn install_flatpak_bundle_via(
     root: &Root<'_>,
     download: &Checked,
     bundle: Option<&str>,

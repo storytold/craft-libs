@@ -8,9 +8,9 @@ use syn::{
     TraitItemConst, TraitItemFn,
 };
 
-use super::{Path, ROOT_UNCHECKED, finding, for_tests, macro_args, peel};
+use super::{Path, ROOT_UNCHECKED, evaluated_macro_args, finding, for_tests, peel};
 use crate::report::Finding;
-use crate::time_bounds::{item_attrs, stmt_attrs};
+use crate::time_bounds::{expr_attrs, item_attrs, stmt_attrs};
 
 /// The function of `craft-update` that starts a command as root, and the one that finds `pkexec`.
 const RUNNER: &str = "run_as_root";
@@ -126,6 +126,12 @@ impl<'ast> Visit<'ast> for Scan {
         }
     }
 
+    fn visit_expr(&mut self, e: &'ast Expr) {
+        if !for_tests(expr_attrs(e)) {
+            visit::visit_expr(self, e);
+        }
+    }
+
     fn visit_use_rename(&mut self, rename: &'ast syn::UseRename) {
         if self.collecting_aliases
             && let Some(name) = [RUNNER, FINDER].into_iter().find(|name| rename.ident == *name)
@@ -192,7 +198,7 @@ impl<'ast> Visit<'ast> for Scan {
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {
-        for arg in macro_args(mac) {
+        for arg in evaluated_macro_args(mac) {
             Scan::visit_expr(self, &arg);
         }
     }

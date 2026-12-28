@@ -11,6 +11,7 @@ fn direct(file: &OsStr) -> Result<(), String> {
 fn by_name(file: &Path) {
     Command::new("sudo").arg("rpm").arg(file).status();
     let args = vec!["flatpak-spawn", "--host", "pkexec", "rpm"];
+    let repeated = vec!["sudo"; 2];
 }
 
 fn found(file: &Path) {

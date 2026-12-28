@@ -409,11 +409,11 @@ const UPDATER: &str = "crates/update/src/install/linux.rs";
 
 #[test]
 fn a_root_command_needs_a_marker() {
-    let expected = [5, 8, 12, 13, 17, 21, 25, 26, 27, 32, 37, 38].map(|line| (ROOT_UNCHECKED, line));
+    let expected = [5, 8, 12, 13, 14, 18, 22, 26, 27, 28, 33, 38, 39].map(|line| (ROOT_UNCHECKED, line));
     let rejected = fixture("reject", "root-command.rs");
     assert_eq!(hits_at(UPDATER, &rejected), expected);
     // Another crate can have a field `run` that starts something else.
-    let elsewhere: Vec<_> = expected.into_iter().filter(|(_, line)| !(25..=27).contains(line)).collect();
+    let elsewhere: Vec<_> = expected.into_iter().filter(|(_, line)| !(26..=28).contains(line)).collect();
     assert_eq!(hits_at("crates/x/src/lib.rs", &rejected), elsewhere);
     assert_eq!(hits_at(UPDATER, &fixture("accept", "root-command.rs")), []);
     assert_eq!(hits(&rejected, &[]), []);

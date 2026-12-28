@@ -46,6 +46,19 @@ fn conditional_field() -> Options {
     }
 }
 
+fn conditional_expression() {
+    let _ = [
+        #[cfg(test)]
+        run_as_root(&[]),
+    ];
+}
+
+fn quoted() {
+    stringify!(run_as_root(&[]));
+    quote!(run_as_root(&[]));
+    quote_spanned!(span => run_as_root(&[]));
+}
+
 impl Installer {
     #[cfg(test)]
     const TOOL: &str = "/usr/bin/pkexec";

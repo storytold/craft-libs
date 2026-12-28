@@ -97,9 +97,9 @@
 //! - `root/unchecked`: each place outside test code and test support that runs a command as root. A marker there says
 //!   why no file the command takes can change after its checksum was checked. In `craft-update`, `with_checked_copies`
 //!   builds a command that compares the SHA-256 again as root. The rule finds `run_as_root`, the field `run` of
-//!   `craft-update`'s `Root`, a call of `pkexec()` other than `pkexec().is_some()` and `pkexec().is_none()`, and a
-//!   string that is the name or the path of `pkexec`, `sudo`, `doas` or `run0`. Renamed imports of `run_as_root` and
-//!   `pkexec` in the same file are checked where the alias is used. The two functions that find and start `pkexec`,
+//!   `Root` (only in `craft-update` files), a call of `pkexec()` other than `pkexec().is_some()` and `pkexec().is_none()`,
+//!   and a string that is the name or the path of `pkexec`, `sudo`, `doas` or `run0`. Renamed imports of `run_as_root`
+//!   and `pkexec` in the same file are checked where the alias is used. The two functions that find and start `pkexec`,
 //!   in `craft-update`'s `src/install.rs`, pass. A shell script in a string and a macro whose arguments are not
 //!   expressions are not read.
 //!
@@ -769,6 +769,33 @@ fn chain_has_jobs(mut expr: &Expr) -> bool {
 /// The arguments of a macro that takes expressions, such as `assert_eq!`.
 fn macro_args(mac: &Macro) -> Vec<Expr> {
     mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated).map(|args| args.into_iter().collect()).unwrap_or_default()
+}
+
+/// The expressions a macro evaluates.
+fn evaluated_macro_args(mac: &Macro) -> Vec<Expr> {
+    let Some(name) = mac.path.segments.last().map(|name| &name.ident) else { return Vec::new() };
+    if ["stringify", "quote", "quote_spanned"].iter().any(|tokens| name == tokens) {
+        return Vec::new();
+    }
+    // `vec![value; count]`
+    let repeated = mac.parse_body_with(|input: syn::parse::ParseStream| {
+        let value: Expr = input.parse()?;
+        input.parse::<Token![;]>()?;
+        Ok(vec![value, input.parse()?])
+    });
+    repeated.unwrap_or_else(|_| if name == "matches" { mac.parse_body_with(matched).unwrap_or_default() } else { macro_args(mac) })
+}
+
+/// The expressions in the arguments of `matches!(value, pattern if guard)`.
+fn matched(input: syn::parse::ParseStream) -> syn::Result<Vec<Expr>> {
+    let mut args = vec![input.parse()?];
+    input.parse::<Token![,]>()?;
+    Pat::parse_multi_with_leading_vert(input)?;
+    if input.parse::<Option<Token![if]>>()?.is_some() {
+        args.push(input.parse()?);
+    }
+    input.parse::<Option<Token![,]>>()?;
+    Ok(args)
 }
 
 /// The names of the functions that a test uses, for each test that settles or idles a fixture and reads

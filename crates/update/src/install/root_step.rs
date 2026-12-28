@@ -109,7 +109,7 @@ cp -R "$top/." "$prefix"
 
 /// Unpacks a checked copy of `download` and installs its tree into `prefix`.
 #[cfg(any(target_os = "freebsd", test))]
-pub fn unpack_into(app: &App, prefix: &Path, download: &Checked) -> Vec<OsString> {
+fn unpack_into(app: &App, prefix: &Path, download: &Checked) -> Vec<OsString> {
     let mut command: Vec<OsString> = ["/bin/sh", "-c", UNPACK_INTO, "craft-update"].map(OsString::from).into();
     command.push(prefix.into());
     command.push(app.id.into());
