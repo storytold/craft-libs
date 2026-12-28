@@ -211,48 +211,94 @@ pub fn clip(text: &str, max: usize) -> String {
     format!("{}\n…[{} bytes left out]…\n{}", &text[..start], end - start, &text[end..])
 }
 
-/// Write `bytes` to `path` through a temporary file beside it, readable only by the person on Unix.
+/// Create `path`, which must not exist yet, holding `bytes` and readable only by the person: mode
+/// `0600` on Unix and no access control list on macOS, and on Windows an access list of the person
+/// and SYSTEM only from the moment the file exists. An existing `path` is an error of kind [`std::io::ErrorKind::AlreadyExists`] and is
+/// left as it is; a file that was created but could not be written is removed again.
+pub(crate) fn create_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        // Unsynced, as on Unix: the chat panel saves on the thread that draws the window.
+        craft_platform::owner_only::create_private_file_unsynced(path, bytes)
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::Write as _;
+        #[cfg(target_os = "macos")]
+        let mut file = craft_owner_only::open_new_file_without_list(path)?;
+        #[cfg(not(target_os = "macos"))]
+        let mut file = {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                opts.mode(0o600);
+            }
+            opts.open(path)?
+        };
+        let written = file.write_all(bytes).and_then(|()| file.flush());
+        drop(file);
+        if written.is_err() {
+            let _ = std::fs::remove_file(path);
+        }
+        written
+    }
+}
+
+/// What went wrong with a private file, for a message: the kind of a system error, and the whole
+/// text of any other error, such as the one for a volume that keeps no access lists.
+pub(crate) fn private_error(e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::Other { e.to_string() } else { e.kind().to_string() }
+}
+
+/// Write `bytes` to `path` through a temporary file beside it, readable only by the person (mode
+/// `0600` on Unix, without an access control list on macOS; on Windows an access list of the person
+/// and SYSTEM only, which replaces the one an earlier file at `path` had). It fails on a Windows volume that keeps no access lists.
 /// The temporary file is always a new one: a file someone else left at that name is never written.
 pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write as _;
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("can't make the folder: {}", e.kind()))?;
     }
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut opened = None;
     for _ in 0..16 {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let tmp = path.with_file_name(format!(".{name}.{}-{n}.tmp", std::process::id()));
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            opts.mode(0o600);
-        }
-        match opts.open(&tmp) {
-            Ok(file) => {
-                opened = Some((tmp, file));
-                break;
+        // Without the file's own name, so a name of the greatest length a file can have still works.
+        let tmp = path.with_file_name(format!(".craft-agent.{}-{n}.tmp", std::process::id()));
+        match create_private(&tmp, bytes) {
+            Ok(()) => {
+                let renamed = std::fs::rename(&tmp, path);
+                if renamed.is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+                return renamed.map_err(|e| format!("can't replace the file: {}", e.kind()));
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(format!("can't write the file: {}", e.kind())),
+            Err(e) => return Err(format!("can't write the file: {}", private_error(&e))),
         }
     }
-    let (tmp, file) = opened.ok_or_else(|| "can't write the file: no free temporary name".to_string())?;
-    // Closed before the rename.
-    let written = {
-        let mut file = file;
-        file.write_all(bytes).and_then(|()| file.flush())
-    };
-    let done = written
-        .map_err(|e| format!("can't write the file: {}", e.kind()))
-        .and_then(|()| std::fs::rename(&tmp, path).map_err(|e| format!("can't replace the file: {}", e.kind())));
-    if done.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    Err("can't write the file: no free temporary name".to_string())
+}
+
+/// The open file at `path` and its bytes, for [`drop_access_list`] once the bytes are known to be the
+/// person's chat.
+pub(crate) fn open_and_read(path: &Path) -> std::io::Result<(std::fs::File, Vec<u8>)> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok((file, bytes))
+}
+
+/// Remove the access control list that an earlier version could leave on the private `file`, opened at
+/// `path`, on macOS. When that fails, the log has a warning and the file stays in use.
+pub(crate) fn drop_access_list(path: &Path, file: &std::fs::File) {
+    #[cfg(target_os = "macos")]
+    if let Err(e) = craft_owner_only::remove_access_list_if_private(path, file) {
+        log::warn!("the access control list of the saved chat can't be removed ({})", e.kind());
     }
-    done
+    #[cfg(not(target_os = "macos"))]
+    let _ = (path, file);
 }
 
 /// One run of the program: a tool call belongs to the run it arrived in, and acts only while that
@@ -527,14 +573,98 @@ mod tests {
         }
     }
 
+    /// Make the folder `dir`, where a new file or folder made without care can be read by others: on
+    /// Windows by the Users group, on Unix by the usual file mode, and on macOS also by an entry of the
+    /// folder's access control list.
+    #[cfg(any(unix, windows))]
+    pub(crate) fn shared_folder(dir: &Path) {
+        std::fs::create_dir_all(dir).expect("dir");
+        #[cfg(target_os = "macos")]
+        craft_testkit::temp::share_new_entries(dir).expect("chmod");
+        #[cfg(windows)]
+        {
+            let done = std::process::Command::new("icacls").arg(dir).args(["/grant", "*S-1-5-32-545:(OI)(CI)R"]).output().expect("icacls");
+            assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+        }
+    }
+
+    /// Fail unless only the person can open `path`, a file or a folder.
+    #[cfg(any(unix, windows))]
+    pub(crate) fn assert_private(path: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(path).expect("metadata").permissions().mode();
+            assert_eq!(mode & 0o077, 0, "{}: {mode:o}", path.display());
+        }
+        #[cfg(target_os = "macos")]
+        assert!(!craft_owner_only::has_access_list(path).expect("access control list"), "{}", path.display());
+        #[cfg(windows)]
+        {
+            use craft_platform::owner_only;
+            let sddl = owner_only::sddl_of(path).expect("descriptor");
+            assert_eq!(owner_only::foreign_access(&sddl, &owner_only::current_user_sid().expect("sid")), None, "{}: {sddl}", path.display());
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_private_write_is_readable_only_by_the_person_also_over_a_shared_file() {
+        let dir = std::env::temp_dir().join(format!("craft-agent-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        shared_folder(&dir);
+        // The greatest length a file name can have.
+        let path = dir.join("s".repeat(255));
+        // As an earlier version left it.
+        std::fs::write(&path, "old").expect("write");
+        write_private(&path, b"new").expect("written");
+        assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some("new"));
+        assert_private(&path);
+        assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 1, "no temporary file is left");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Give the file `path` an access control list, as an earlier version could leave it.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn share_file(path: &Path) {
+        let done = std::process::Command::new("/bin/chmod").args(["+a", "everyone allow read"]).arg(path).status().expect("chmod");
+        assert!(done.success() && craft_owner_only::has_access_list(path).expect("access control list"));
+    }
+
+    #[test]
+    fn a_private_write_to_a_nonempty_folder_leaves_no_temporary_file() {
+        let dir = std::env::temp_dir().join(format!("craft-agent-private-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("chat.json");
+        std::fs::create_dir_all(&path).unwrap();
+        let file = path.join("keep.txt");
+        std::fs::write(&file, b"keep").unwrap();
+
+        let err = write_private(&path, b"new").unwrap_err();
+        assert!(err.starts_with("can't replace the file:"), "{err}");
+        assert!(path.is_dir());
+        assert_eq!(std::fs::read(&file).unwrap(), b"keep");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_private_file_error_names_the_kind_or_its_own_text() {
+        let missing = std::io::Error::new(std::io::ErrorKind::NotFound, "C:\\Users\\someone\\session.json");
+        assert_eq!(private_error(&missing), std::io::ErrorKind::NotFound.to_string());
+        assert_eq!(private_error(&std::io::Error::other("no access lists")), "no access lists");
+    }
+
     #[test]
     fn a_private_write_never_writes_into_a_file_left_at_a_temporary_name() {
         let dir = std::env::temp_dir().join(format!("craft-agent-private-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("chat.json");
-        // Someone else's files where an earlier version put its temporary file, and beside it.
-        let planted = [dir.join("chat.json.tmp"), dir.join(format!(".chat.json.{}-0.tmp", std::process::id()))];
+        // Someone else's files where an earlier version put its temporary file, and at the first names
+        // this process uses.
+        let own = (0..4).map(|n| dir.join(format!(".craft-agent.{}-{n}.tmp", std::process::id())));
+        let planted: Vec<PathBuf> = std::iter::once(dir.join("chat.json.tmp")).chain(own).collect();
         for p in &planted {
             std::fs::write(p, "theirs").expect("write");
         }

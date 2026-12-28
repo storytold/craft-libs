@@ -181,6 +181,9 @@ pub struct Overrides {
     pub values: AppValues,
     /// The child `Ui`'s id salt, as `ui.push_id` gives it: the ids of what it shows derive from it.
     pub id_salt: Option<egui::Id>,
+    /// The child `Ui`'s scope id itself, whatever holds it: what it shows keeps its ids, and the focus, when the caller
+    /// moves it from one body to another (a `Row` to a `Stack`). Wins over `id_salt`. One scope of an id shows at a time.
+    pub scope_id: Option<egui::Id>,
 }
 
 /// How a scope changes the built-in text: the only override path for words.
@@ -244,7 +247,11 @@ impl Overrides {
 pub fn with_env<R>(ui: &mut Ui, set: impl FnOnce(&mut Overrides), body: impl FnOnce(&mut Ui) -> R) -> R {
     let mut overrides = Overrides::default();
     set(&mut overrides);
-    let id_salt = overrides.id_salt.take();
+    let id = match (overrides.scope_id.take(), overrides.id_salt.take()) {
+        (Some(scope), _) => child::ScopeId::Own(scope),
+        (None, Some(salt)) => child::ScopeId::Salted(salt),
+        (None, None) => child::ScopeId::Unsalted,
+    };
     let outer = Env::of(ui);
     let ctx = ui.ctx().clone();
     // A bar scope's focused text fields take the wheel over what of the scope shows: the clip at its start.
@@ -264,10 +271,20 @@ pub fn with_env<R>(ui: &mut Ui, set: impl FnOnce(&mut Overrides), body: impl FnO
     }
     let direction = (inner.direction != outer.direction).then(|| inner.direction.is_rtl());
     let disabled = !inner.enabled;
-    child::scope(ui, id_salt, disabled, direction, |child| {
+    child::scope(ui, id, disabled, direction, |child| {
         let _restore = Restore { ctx: &ctx, installed: Some(Env::install_for(child, inner)) };
         body(child)
     })
+}
+
+/// Runs `body` in `ui` itself with `set`'s app values over the inherited ones. No child `Ui` is made, so what `body`
+/// shows takes its place in `ui`'s own flow as it would without them: for values that change no layout
+/// (`PressKeepsFocus` around a header's items). A change of size, direction or enablement goes through [`with_env`].
+pub fn with_values<R>(ui: &mut Ui, set: impl FnOnce(&mut AppValues), body: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut values = AppValues::default();
+    set(&mut values);
+    let inner = Env::of(ui).derive(|scoped| scoped.extend_values(&values));
+    Env::run_in(ui, inner, body)
 }
 
 /// Runs `body` in a child `Ui` held to `rect` and clipped to it, as a layout room of its own: the flow grid, content

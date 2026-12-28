@@ -2,13 +2,13 @@
 //! files written for another app to open.
 //!
 //! The shared temporary folder is writable by every local user, who could plant a symlink or a
-//! folder under the name the app is about to use. So a [`TempDir`] is created exclusively with
-//! owner-only permissions (`0700` on Unix; plain create elsewhere), under a name with the process
-//! id and a counter, retried only on `AlreadyExists`; its files are created with `create_new`
-//! (`O_EXCL`, which refuses an existing path, a symlink included) and mode `0600`. A name that
-//! exists already is never reused: creation fails with `AlreadyExists` and the next name is
-//! tried. [`is_private_dir`] is for an app that keeps a folder of its own between runs and
-//! checks it before use.
+//! folder under the name the app is about to use. So a [`TempDir`] is created exclusively under
+//! a name with the process id and a counter, retried only on `AlreadyExists`. [`TempDir::create`]
+//! also creates files exclusively. On Unix the folder has mode `0700` and those files have mode
+//! `0600`. On Windows the current user owns both the folder and those files, and their access
+//! lists grant access only to that user and SYSTEM. Creation fails on Windows volumes that keep
+//! no access lists (FAT32, exFAT). [`is_private_dir`] is for an app that keeps a folder of its own
+//! between runs and checks it before use.
 //!
 //! [`TempDir`] removes its folder and everything in it on drop (DeckCraft's print previews); a
 //! [`TempFiles`] owns several and removes each when asked or on drop.
@@ -58,20 +58,27 @@ impl TempDir {
         &self.path
     }
 
-    /// A new file `name` inside, created exclusively with mode `0600`. `name` is a plain file
-    /// name (no separators); make one from user text with `craft_docpath::names::safe_file_name`.
+    /// Creates a new file `name` inside, failing with `AlreadyExists` if the name is taken. On
+    /// Unix the file has mode `0600`. On Windows the current user owns it and only that user and
+    /// SYSTEM have access. Use `craft_docpath::names::safe_file_name` to turn user text into a
+    /// plain file name with no separators.
     // cadcraft: crates/ui-egui/src/control.rs:598 create_private_file
     pub fn create(&self, name: &str) -> std::io::Result<(PathBuf, File)> {
         check_plain(name)?;
         let path = self.path.join(name);
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        let file = options.open(&path)?;
+        #[cfg(windows)]
+        let file = crate::owner_only::open_new_private_file(&path)?;
+        #[cfg(not(windows))]
+        let file = {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                options.mode(0o600);
+            }
+            options.open(&path)?
+        };
         Ok((path, file))
     }
 
@@ -92,15 +99,26 @@ impl Drop for TempDir {
     }
 }
 
-/// Creates `path` with mode `0700` on Unix (plain create elsewhere), failing on an existing
-/// entry instead of following or reusing it.
+/// Creates `path` with mode `0700` on Unix (on macOS also without the access control list of its
+/// parent, so files created in it get none) and an access list of the user and SYSTEM only on
+/// Windows (plain create elsewhere), failing on an existing entry instead of following or reusing
+/// it.
 fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    {
+        crate::owner_only::create_private_dir_where_kept(path)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::os::unix::fs::DirBuilderExt as _;
         std::fs::DirBuilder::new().mode(0o700).create(path)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use crate::owner_only;
+        owner_only::create_private_dir(path, &owner_only::current_user_sid()?)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         std::fs::create_dir(path)
     }

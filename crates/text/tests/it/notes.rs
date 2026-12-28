@@ -9,7 +9,7 @@ use craft_ui::primitives::FlagMark;
 use craft_ui::runtime::env::{Env, with_env};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Color32, Key, Modifiers, Pos2, Rect, Shape, Vec2};
+use egui::{Color32, Event, ImeEvent, Key, Modifiers, Pos2, Rect, Shape, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -48,6 +48,48 @@ fn the_first_line_starts_after_a_marker_wider_than_its_hanging_indent() {
     let caret = fx.ime().expect("the focused editor places the caret").caret;
     let marker = fx.texts().iter().find(|painted| painted.text.starts_with('•')).expect("the marker is painted").rect;
     assert!(caret.center().x >= marker.right() - 0.5, "the caret before the first char ({caret:?}) sits after the marker ({marker:?})");
+}
+
+/// The notes show no composing text, so the input method alone has it: when the window loses the focus while text is
+/// composed, the notes get that text once, whatever the platform sends behind the focus event.
+#[trial]
+fn text_composed_in_the_notes_is_kept_once_when_the_window_loses_the_focus() {
+    let preedit = |text: &str| Event::Ime(ImeEvent::Preedit { text: text.to_owned(), active_range_chars: None });
+    let commit = Event::Ime(ImeEvent::Commit("kzk".to_owned()));
+    let behind = [vec![], vec![preedit("")], vec![commit.clone()], vec![preedit(""), commit]];
+    for (selected, expected) in [(false, "abckzk"), (true, "kzk")] {
+        for late in &behind {
+            for same_frame in [false, true] {
+                let mut bed = notes_bed("abc", Vec::new());
+                let end = bed.point("abc", 3);
+                bed.fixture.click_at(end).key(Key::End, Modifiers::NONE);
+                if selected {
+                    bed.fixture.key(Key::Home, Modifiers::SHIFT);
+                }
+                bed.fixture.settle().frame(vec![preedit("kzk")]).settle();
+                let mut events = vec![Event::WindowFocused(false)];
+                if same_frame {
+                    events.extend(late.clone());
+                }
+                bed.fixture.frame(events);
+                if !same_frame {
+                    bed.fixture.frame(late.clone());
+                }
+                bed.fixture.settle();
+                assert_eq!(bed.notes.borrow().plain(), expected, "selected: {selected}, in one frame: {same_frame}, behind the focus: {late:?}");
+            }
+        }
+    }
+    // All of it in the first frame in which the pressed notes own the input method, before they reported anything to it.
+    for late in &behind {
+        let mut bed = notes_bed("abc", Vec::new());
+        let end = bed.point("abc", 3);
+        bed.fixture.frame(vec![pointer::moved(end)]).frame(vec![pointer::press(end)]);
+        let mut events = vec![preedit("kzk"), Event::WindowFocused(false)];
+        events.extend(late.clone());
+        bed.fixture.frame(events).settle();
+        assert_eq!(bed.notes.borrow().plain(), "abckzk", "the first frame, behind the focus: {late:?}");
+    }
 }
 
 struct Options {

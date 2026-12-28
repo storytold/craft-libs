@@ -25,10 +25,10 @@ fn guo_hall_rounds(g: &mut Grid) {
     let ring = g.offsets();
     let mut mark = vec![0u32; n];
     let mut stamp = 0u32;
-    let mut around = |g: &Grid, removed: &[&[usize]]| -> Vec<usize> {
+    let mut around = |g: &Grid, removed: &[&[usize]], out: &mut Vec<usize>| {
         // Two stamps per round; the crop cap keeps this well below u32::MAX.
         stamp += 1;
-        let mut out = vec![];
+        out.clear();
         for &t in removed.iter().flat_map(|r| r.iter()) {
             for o in ring {
                 let i = t.wrapping_add_signed(o);
@@ -41,21 +41,27 @@ fn guo_hall_rounds(g: &mut Grid) {
             }
         }
         out.sort_unstable();
-        out
     };
     let (mut prev0, mut prev1): (Vec<usize>, Vec<usize>) = (vec![], vec![]);
+    let (mut rem0, mut rem1): (Vec<usize>, Vec<usize>) = (vec![], vec![]);
     for round in 0..g.w + g.h {
-        let cand0: Vec<usize> =
-            if round == 0 { (0..n).filter(|&i| g.on.get(i) == Some(&true) && g.is_interior(i)).collect() } else { around(g, &[&prev0, &prev1]) };
-        let rem0: Vec<usize> = cand0.into_iter().filter(|&i| guo_hall_removable(&g.ring(i), 0)).collect();
+        if round == 0 {
+            rem0.extend((0..n).filter(|&i| g.on.get(i) == Some(&true) && g.is_interior(i) && guo_hall_removable(&g.ring(i), 0)));
+        } else {
+            around(g, &[&prev0, &prev1], &mut rem0);
+            rem0.retain(|&i| guo_hall_removable(&g.ring(i), 0));
+        }
         for &i in &rem0 {
             if let Some(on) = g.on.get_mut(i) {
                 *on = false;
             }
         }
-        let cand1: Vec<usize> =
-            if round == 0 { (0..n).filter(|&i| g.on.get(i) == Some(&true) && g.is_interior(i)).collect() } else { around(g, &[&prev1, &rem0]) };
-        let rem1: Vec<usize> = cand1.into_iter().filter(|&i| guo_hall_removable(&g.ring(i), 1)).collect();
+        if round == 0 {
+            rem1.extend((0..n).filter(|&i| g.on.get(i) == Some(&true) && g.is_interior(i) && guo_hall_removable(&g.ring(i), 1)));
+        } else {
+            around(g, &[&prev1, &rem0], &mut rem1);
+            rem1.retain(|&i| guo_hall_removable(&g.ring(i), 1));
+        }
         for &i in &rem1 {
             if let Some(on) = g.on.get_mut(i) {
                 *on = false;
@@ -64,7 +70,8 @@ fn guo_hall_rounds(g: &mut Grid) {
         if rem0.is_empty() && rem1.is_empty() {
             break;
         }
-        (prev0, prev1) = (rem0, rem1);
+        std::mem::swap(&mut prev0, &mut rem0);
+        std::mem::swap(&mut prev1, &mut rem1);
     }
 }
 

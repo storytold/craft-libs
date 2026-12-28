@@ -200,8 +200,12 @@ impl SurfaceSlot {
     }
 
     /// Paints the surface `kind` over `rect`, kept to its layer's frame ([`frame_surfaces`]).
-    pub(crate) fn paint(&self, tokens: &UiTokens, kind: SurfaceKind, rect: Rect, direction: Direction) {
-        let mut shapes = Surface::shapes(&surface_style(tokens, kind), None, rect, Corners::All, direction, self.painter.pixels_per_point());
+    pub(crate) fn paint(&self, tokens: &UiTokens, kind: SurfaceKind, rect: Rect, direction: Direction, framed: bool) {
+        let mut style = surface_style(tokens, kind);
+        if framed {
+            style = SurfaceStyle { fill: style.fill, ..surface_style(tokens, SurfaceKind::Frame) };
+        }
+        let mut shapes = Surface::shapes(&style, None, rect, Corners::All, direction, self.painter.pixels_per_point());
         fit_to_frame(self.painter.ctx(), self.painter.layer_id(), &mut shapes);
         self.painter.set(self.slot, Shape::Vec(shapes));
     }

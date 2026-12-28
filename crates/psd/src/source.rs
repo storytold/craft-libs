@@ -55,7 +55,7 @@ impl ReadAt for [u8] {
 
 impl ReadAt for Vec<u8> {
     fn len(&self) -> u64 {
-        self.as_slice().len() as u64
+        self.len() as u64
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
@@ -222,6 +222,15 @@ impl Stored {
     /// Reads the bytes.
     pub fn read(&self) -> Result<Vec<u8>> {
         self.source.read_vec(self.offset, self.len)
+    }
+
+    /// Reads the first `total` bytes or returns `UnexpectedEof` if the range is shorter.
+    pub(crate) fn read_prefix(&self, total: usize) -> Result<Vec<u8>> {
+        if self.len < total as u64 {
+            let have = self.len as usize;
+            return Err(PsdError::UnexpectedEof { offset: have, needed: total - have });
+        }
+        self.read_part(0, total as u64)
     }
 
     /// Reads `len` bytes starting `at` bytes into the range.

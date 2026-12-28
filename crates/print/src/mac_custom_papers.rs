@@ -36,7 +36,10 @@ fn parse(bytes: &[u8]) -> Vec<PrinterPaper> {
     let mut papers = Vec::new();
     for (_, entry) in entries {
         let name = entry.get("name").and_then(Value::as_str).unwrap_or_default();
-        let name: String = name.chars().filter(|c| !c.is_control()).take(NAME_CAP).collect();
+        // The Unicode line and paragraph separators are not control characters, but they break a line.
+        let separators = ['\u{2028}', '\u{2029}'];
+        let name = name.trim_matches(separators).chars().filter(|c| !c.is_control());
+        let name: String = name.map(|c| if separators.contains(&c) { ' ' } else { c }).take(NAME_CAP).collect();
         let Some((width, height)) = side(entry.get("width")).zip(side(entry.get("height"))) else { continue };
         if name.trim().is_empty() {
             continue;
@@ -83,6 +86,14 @@ pub(crate) mod tests {
                 PrinterPaper { name: "Label".into(), width: 144.5, height: 288.0 },
             ]
         );
+    }
+
+    /// Fails when a name keeps a line or paragraph separator, or loses the gap between the words on
+    /// both sides of one.
+    #[trial]
+    fn separators_in_a_custom_paper_name_become_spaces() {
+        let xml = "<plist version=\"1.0\"><dict><key>id</key><dict><key>name</key><string>Large\u{2028}card\u{2029}stock\u{2028}</string><key>width</key><integer>144</integer><key>height</key><integer>288</integer></dict></dict></plist>";
+        assert_eq!(parse(xml.as_bytes()), vec![PrinterPaper { name: "Large card stock".into(), width: 144.0, height: 288.0 }]);
     }
 
     #[trial]

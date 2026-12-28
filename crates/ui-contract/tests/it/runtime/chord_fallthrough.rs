@@ -14,7 +14,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{TextKey, TextOptions};
 use craft_ui::runtime::commands::{
     AppCatalog, Binding, CommandDef, CommandDefError, CommandInput, CommandScope, CommandSet, CommandState, CommandStates, Commands as _,
-    EditCommands, FirePhase, Scope, TypingRule, WindowCommand, declare_child,
+    EditCommands, FirePhase, ModalRule, Scope, TypingRule, WindowCommand, binds_scoped, declare_child,
 };
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::{FocusTarget, KeyUse, request};
@@ -447,6 +447,42 @@ fn a_panel_scope_hold_binding_runs_only_while_the_keyboard_is_inside_its_contain
     assert_eq!(ran(fired_in_panel(false, false, true)), 0, "in the plain container beside it the hold runs nothing");
 }
 
+/// Production 62d34a3 (LoopCraft `a_saved_tab_binding_cannot_edit_clips_on_leaving_the_playlist`): a panel-scope def
+/// bound to Tab or Shift+Tab never fires, even with the keyboard inside its container: the key moves the focus out of
+/// the panel instead, so a saved binding of it cannot edit on the way out.
+#[trial]
+fn a_panel_scope_def_bound_to_tab_never_fires_and_tab_leaves_the_panel() {
+    for (chord, modifiers) in [("Tab", Modifiers::NONE), ("Shift+Tab", Modifiers::SHIFT)] {
+        let scope = PANEL.scope().expect("the trial's scope name is valid");
+        let binding = Binding::parse(chord).expect("the trial's chord parses");
+        let catalog = AppCatalog::new(vec![CommandDef::new(PANEL_COMMAND, "Panel command", scope).with_default(binding)], 1)
+            .expect("a panel-scope def is taken");
+        let (scoped, plain) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+        let mut show = |ui: &mut Ui| {
+            Scoped { common: Common::new(), props: ContainerProps::new().command_scope(PANEL) }.id_salt("scoped").show(ui, |ui, _| {
+                Probe::new(&scoped).id_salt("in scope").size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+            });
+            Scoped { common: Common::new(), props: ContainerProps::new() }.id_salt("plain").show(ui, |ui, _| {
+                Probe::new(&plain).id_salt("beside").size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+            });
+        };
+        let mut frames = Frames::new();
+        frames.commands(CommandInput::new().catalog(catalog));
+        frames.idle(4, &mut show);
+        let inside = scoped.borrow().id.expect("the probe showed");
+        request(&frames.ctx, FocusTarget::Id(inside));
+        frames.idle(2, &mut show);
+        assert_eq!(frames.ctx.memory(|memory| memory.focused()), Some(inside), "the probe in the panel has the focus");
+        take_output(&frames.ctx);
+        frames.frame(vec![key_press(Key::Tab, modifiers)], &mut show);
+        frames.frame(vec![key_release(Key::Tab, modifiers)], &mut show);
+        frames.idle(1, &mut show);
+        let fired: Vec<String> = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
+        assert!(!fired.iter().any(|id| id == PANEL_COMMAND), "{chord} fires no panel command: {fired:?}");
+        assert_ne!(frames.ctx.memory(|memory| memory.focused()), Some(inside), "{chord} moves the focus out of the panel");
+    }
+}
+
 /// sh.C9: an app catalog's def in a panel scope fires only while the keyboard is inside a container of that scope,
 /// reaches the app as a press, and follows the app's state of it; a def in a linked set's held or typing scope is
 /// refused.
@@ -622,6 +658,111 @@ fn an_enclosing_panel_outranks_a_declared_parent_scope() {
     frames.idle(1, &mut show);
     let fired: Vec<String> = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
     assert_eq!(fired, ["chordTrial.viewF10"], "the view around the graph takes F10 ahead of the graph's declared parent");
+}
+
+/// With the keyboard on a control in a graph inside a view and Shift+Right bound in both scopes, the control leaves the
+/// arrow to the nearest command that is enabled: a disabled command of the graph does not hide the view's, and with
+/// both disabled no command takes the arrow. The Alt variant of the chord goes the same way, also past a disabled
+/// command that has none; an enabled one without it keeps the Alt chord from the view's.
+#[trial]
+fn a_disabled_inner_command_leaves_a_control_s_chord_to_the_outer_one() {
+    const GRAPH_STEP: &str = "chordTrial.graphStep";
+    const VIEW_STEP: &str = "chordTrial.viewStep";
+    let binding = Binding::parse("Shift+Right").expect("the trial's chord parses");
+    let plain = binding.trigger.chord().expect("the trial's binding is a chord");
+    let alt = Binding::parse("Alt+Shift+Right").ok().and_then(|binding| binding.trigger.chord()).expect("the trial's Alt chord parses");
+    let presses = [(plain, Modifiers::SHIFT, false), (alt, Modifiers::SHIFT | Modifiers::ALT, true)];
+    let cases: [(&[&str], Option<&str>); 3] = [(&[], Some(GRAPH_STEP)), (&[GRAPH_STEP], Some(VIEW_STEP)), (&[GRAPH_STEP, VIEW_STEP], None)];
+    let pressed = cases.into_iter().flat_map(|case| presses.map(|press| (case, press)));
+    for (((disabled, runs), (chord, mods, variant)), graph_variant) in pressed.flat_map(|pressed| [true, false].map(|has| (pressed, has))) {
+        let runs = runs.filter(|id| graph_variant || !variant || *id != GRAPH_STEP);
+        let case = format!("{disabled:?} disabled, Alt variant: {variant}, the graph's command has one: {graph_variant}");
+        let def = |id: &str, scope: CommandScope, has_variant: bool| {
+            let scope = scope.scope().expect("the trial's scope name is valid");
+            let def = CommandDef::new(id, id, scope).with_default(binding.clone());
+            if has_variant { def.with_alt_variant() } else { def }
+        };
+        let defs = vec![def(GRAPH_STEP, GRAPH, graph_variant), def(VIEW_STEP, VIEW, true)];
+        let catalog = AppCatalog::new(defs, 1).expect("the trial's catalog is taken");
+        let mut states = CommandStates::new();
+        for id in disabled {
+            states.set(*id, CommandState::new().enabled(false));
+        }
+        let seen = RefCell::new(Seen::default());
+        let mut show = |ui: &mut Ui| {
+            Scoped { common: Common::new(), props: ContainerProps::new().command_scope(VIEW) }.id_salt("view").show(ui, |ui, _| {
+                Scoped { common: Common::new(), props: ContainerProps::new().command_scope(GRAPH) }.id_salt("graph").show(ui, |ui, _| {
+                    Probe::new(&seen).id_salt("in graph").size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+                });
+            });
+        };
+        let mut frames = Frames::new();
+        frames.commands(CommandInput::new().catalog(catalog).states(&Tracked::new(states)));
+        frames.idle(4, &mut show);
+        request(&frames.ctx, FocusTarget::Id(seen.borrow().id.expect("the probe showed")));
+        frames.idle(2, &mut show);
+        assert_eq!(binds_scoped(&frames.ctx, &chord), runs.is_some(), "{case}");
+        take_output(&frames.ctx);
+        frames.frame(vec![key_press(Key::ArrowRight, mods)], &mut show);
+        frames.idle(1, &mut show);
+        let fired: Vec<(String, bool)> = take_output(&frames.ctx).fired.into_iter().map(|fired| (fired.command.id, fired.alt_variant)).collect();
+        assert_eq!(fired, Vec::from_iter(runs.map(|id| (id.to_owned(), variant))), "{case}");
+    }
+}
+
+/// A view shows a control and a modeless dialog with a graph in it. Shift+Right is bound in both scopes, the graph's
+/// command is disabled and the view's does not run from a dialog (`ModalRule::Blocked`). In the first frame after the focus
+/// went into the dialog, the control there keeps the arrow, since the view's command would not run; in the first
+/// frame after it went back, the control outside leaves the arrow to that command.
+#[trial]
+fn a_control_reads_the_dialog_around_it_in_the_first_frame_after_the_focus_moved() {
+    const GRAPH_STEP: &str = "chordTrial.graphStep";
+    const VIEW_STEP: &str = "chordTrial.viewStep";
+    let binding = Binding::parse("Shift+Right").expect("the trial's chord parses");
+    let chord = binding.trigger.chord().expect("the trial's binding is a chord");
+    let def = |id: &str, scope: CommandScope| {
+        let scope = scope.scope().expect("the trial's scope name is valid");
+        CommandDef::new(id, id, scope).with_default(binding.clone()).with_modal(ModalRule::Blocked)
+    };
+    let catalog = AppCatalog::new(vec![def(GRAPH_STEP, GRAPH), def(VIEW_STEP, VIEW)], 1).expect("the trial's catalog is taken");
+    let mut states = CommandStates::new();
+    states.set(GRAPH_STEP, CommandState::new().enabled(false));
+    let (outside, inside) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+    // What the app moves the focus to while it draws the next pass.
+    let wanted = Cell::new(None::<Id>);
+    let mut show = |ui: &mut Ui| {
+        if let Some(id) = wanted.take() {
+            request(ui.ctx(), FocusTarget::Id(id));
+        }
+        Scoped { common: Common::new(), props: ContainerProps::new().command_scope(VIEW) }.id_salt("view").show(ui, |ui, _| {
+            Probe::new(&outside).id_salt("in view").size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+            let layer = Mount::Layer(Overlay::dialog().modeless().placed_at(START.min));
+            let props = ContainerProps::new().mount(layer).sizing(Sizing::Content).command_scope(GRAPH);
+            Scoped { common: Common::new(), props }.id_salt("dialog").show(ui, |ui, _| {
+                Probe::new(&inside).id_salt("in dialog").size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+            });
+        });
+    };
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(catalog).states(&Tracked::new(states)));
+    frames.idle(4, &mut show);
+    let outside = outside.borrow().id.expect("the control in the view showed");
+    let inside = inside.borrow().id.expect("the control in the dialog showed");
+    request(&frames.ctx, FocusTarget::Id(outside));
+    frames.idle(2, &mut show);
+    assert!(binds_scoped(&frames.ctx, &chord), "outside the dialog the view's command takes the arrow");
+    for (target, runs) in [(inside, false), (outside, true)] {
+        wanted.set(Some(target));
+        frames.idle(1, &mut show);
+        assert_eq!(frames.ctx.memory(|memory| memory.focused()), Some(target), "the pass moved the focus");
+        assert_eq!(binds_scoped(&frames.ctx, &chord), runs, "the first frame after the move, the view's command runs: {runs}");
+        take_output(&frames.ctx);
+        frames.frame(vec![key_press(Key::ArrowRight, Modifiers::SHIFT)], &mut show);
+        frames.frame(vec![key_release(Key::ArrowRight, Modifiers::SHIFT)], &mut show);
+        let fired: Vec<String> = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
+        assert_eq!(fired, Vec::from_iter(runs.then(|| VIEW_STEP.to_owned())), "the press runs the view's command: {runs}");
+        assert_eq!(binds_scoped(&frames.ctx, &chord), runs, "a later frame answers the same");
+    }
 }
 
 /// The app's command on F9, a save.
