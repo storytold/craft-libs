@@ -94,6 +94,23 @@
 //!   `any(test, windows)`) or in a file that only such items declare, and so do build scripts and examples with the files
 //!   that only they declare. A name is followed through imports, the modules written out in the file, and `self`, `super`
 //!   and `crate` within the file;
+//! - `http/logged-credential`: outside test code, in a file that names `ureq`, a credential that is added to a request in a
+//!   function that does not ask `craft_http_log::records_bytes()`. A credential is a `.header(..)` or `.header_raw(..)`,
+//!   or an `insert` or `append` on `headers_mut()` (including through `?`, `.unwrap()`, `.expect(..)` and parentheses),
+//!   whose name says so (`Authorization`, `Cookie`, `X-Api-Key`, a name with the word `token`) or comes from the caller,
+//!   and a field such as `client_secret` or `refresh_token` in `.send_form(..)`, `.query(..)`, `.query_pairs(..)`,
+//!   `.query_raw(..)` or `.query_pairs_raw(..)`. Local bindings follow scope, including patterns, constants of
+//!   a function and names bound to string literals or to other locals. An assignment inside a branch, loop, closure or
+//!   `cfg` part keeps a possible credential, and so does a `let` under a `cfg`. Headers on responses built from
+//!   `Response` or returned by `call`, `send*` or `run` are skipped. A credential in a query needs `records_addresses()` too. A function also passes
+//!   when it calls one of the file that asks and adds no credential, and a private one passes when every other
+//!   function of the file that names it passes. Calls of methods are followed on `self`, a local for it and a parameter of
+//!   the type. A call of an `async` function that asks counts even when nothing awaits it. A question in a closure, an
+//!   async block, or a statement, match arm or struct field value under a `cfg` covers only what that part sends.
+//!   Checks come from `craft_http_log`, `craft::http_log`, or imports from those paths. An import counts in its whole module, and a question in the
+//!   closure of `is_some_and`, `and_then`, `map_or` or `map_or_else` counts for the function. A function of another file
+//!   is not followed, and neither are a user name and password in an address, a secret in a JSON body, and a map of
+//!   headers kept in a local. The code that `thread/spawn` leaves out for tests, build scripts and examples passes;
 //! - `random/source`: a random value outside test code that another run can have too, or random numbers whose error is
 //!   dropped. It reports the time (`SystemTime::now()`, `unix_now()`) or `process::id()` in a value whose name has the word
 //!   `entropy`, `guid`, `id`, `key`, `nonce`, `salt`, `secret`, `seed`, `token` or `uuid` (a local, a field, a static, the
@@ -126,9 +143,11 @@
 //! the findings of that rule on its line, or on the next code line when it stands alone. Alone above a function in test
 //! code, or above one with an `atomic/unflushed` finding, it covers the whole function. A `thread/spawn` or
 //! `random/source` marker alone above a function with a finding of that rule covers the whole function for that rule.
-//! `test/marker` reports a marker that has no reason or covers nothing.
+//! An `http/logged-credential` marker covers only its line or the next code line. `test/marker` reports a marker that has
+//! no reason or covers nothing.
 
 mod held_folder;
+mod logged_credential;
 mod random_seed;
 mod random_source;
 mod system_unwrap;
@@ -197,6 +216,8 @@ pub const SYSTEM_UNWRAP: &str = "test/system-unwrap";
 pub const UNFLUSHED: &str = "atomic/unflushed";
 /// Rule id of a thread whose start panics when the system can start no more threads.
 pub const THREAD_SPAWN: &str = "thread/spawn";
+/// Rule id of a credential sent through `ureq` without asking whether the log records requests.
+pub const LOGGED_CREDENTIAL: &str = "http/logged-credential";
 /// Rule id of a random value that another run can have too, or of random numbers whose error is dropped.
 pub const RANDOM_SOURCE: &str = "random/source";
 /// Rule id of a server that does not count the connections that have not signed in apart.
@@ -207,7 +228,7 @@ pub const TEST_MARKER: &str = "test/marker";
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 18] = [
+const FORMS: [MarkerForm; 19] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -224,11 +245,12 @@ const FORMS: [MarkerForm; 18] = [
     MarkerForm { prefix: "test/system-unwrap: allow", rule: TEST_MARKER, covers: "test/system-unwrap finding" },
     MarkerForm { prefix: "atomic/unflushed: allow", rule: TEST_MARKER, covers: "atomic/unflushed finding" },
     MarkerForm { prefix: "thread/spawn: allow", rule: TEST_MARKER, covers: "thread/spawn finding" },
+    MarkerForm { prefix: "http/logged-credential: allow", rule: TEST_MARKER, covers: "http/logged-credential finding" },
     MarkerForm { prefix: "random/source: allow", rule: TEST_MARKER, covers: "random/source finding" },
     MarkerForm { prefix: "server/waiting-places: allow", rule: TEST_MARKER, covers: "server/waiting-places finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 18] = [
+const RULES: [&str; 19] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -245,6 +267,7 @@ const RULES: [&str; 18] = [
     SYSTEM_UNWRAP,
     UNFLUSHED,
     THREAD_SPAWN,
+    LOGGED_CREDENTIAL,
     RANDOM_SOURCE,
     WAITING_PLACES,
 ];
@@ -252,9 +275,10 @@ const RULES: [&str; 18] = [
 const USAGE: &str = "usage:
   craft-design-lint test-lint [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
       tests under <root>/crates that pass on one system or by luck of timing, or check nothing, atomic writes that
-      report a file in place as a failed save, threads whose start panics when the system can start no more, random
-      values made from the time or the process id, servers that do not count the connections that have not signed in
-      apart, and font store files used by path in a folder that is held open.
+      report a file in place as a failed save, threads whose start panics when the system can start no more, credentials
+      sent without asking whether the log records them, random values made from the time or the process id, servers that
+      do not count the connections that have not signed in apart, and font store files used by path in a folder that is
+      held open.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";
@@ -440,7 +464,7 @@ struct FileScan {
     /// The `test/no-assertion` finding of each test that asserts nothing itself, with the names it uses.
     silent: Vec<(Finding, HashSet<String>)>,
     /// The markers of each of [`FORMS`].
-    markers: [Vec<Marker>; 18],
+    markers: [Vec<Marker>; 19],
     functions: Vec<FunctionLines>,
     /// The functions with a finding of each rule of [`SHIPPED`], for the markers of that rule.
     shipped: [ShippedFunctions; 2],
@@ -480,6 +504,9 @@ impl FileScan {
         // A file that a product module and a test both declare ships too.
         if file.ships && !is_kit(path) && src.contains("spawn") {
             outside_tests.extend(thread_spawn::check(tree, file.crate_root));
+        }
+        if file.ships && !is_kit(path) && src.contains("ureq") {
+            outside_tests.extend(logged_credential::check(tree, file.crate_root));
         }
         if file.ships && !is_kit(path) && random_source::applies(src) {
             outside_tests.extend(random_source::check(tree));
@@ -527,7 +554,11 @@ impl FileScan {
         for ((form, rule), markers) in FORMS.iter().zip(RULES).zip(&self.markers) {
             let of_rule = findings.iter().filter(|f| f.rule == rule).cloned().collect();
             let shipped = SHIPPED.iter().zip(&self.shipped).find(|(shipped, _)| **shipped == rule);
-            let functions = shipped.map_or(&self.functions, |(_, shipped)| &shipped.functions);
+            let functions = match shipped {
+                Some((_, shipped)) => shipped.functions.as_slice(),
+                None if rule == LOGGED_CREDENTIAL => &[],
+                None => self.functions.as_slice(),
+            };
             out.extend(apply_markers(form, markers, of_rule, functions));
         }
         out.sort_by_key(|f| (f.line, f.column));
