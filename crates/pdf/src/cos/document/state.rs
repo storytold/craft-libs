@@ -219,6 +219,15 @@ pub(super) struct ObjStm {
     pub(super) reads: Reads,
 }
 
+impl ObjStm {
+    pub(super) fn cache_bytes(&self) -> usize {
+        self.data
+            .capacity()
+            .saturating_add(self.index.capacity().saturating_mul(std::mem::size_of::<Option<(u32, usize)>>()))
+            .saturating_add(self.offsets.capacity().saturating_mul(std::mem::size_of::<(u32, usize)>() + 1))
+    }
+}
+
 /// Where member `num` of an object stream starts: its `offset` past `/First` (`first`), when the
 /// number is an object number and the start lies inside the decoded `len` bytes. Checked on every
 /// target, so a 32-bit build neither truncates nor wraps a large `/First` or offset (#1815).
@@ -371,11 +380,7 @@ impl ObjectReader {
             // Only insertion changes this private cache between reads. Most neighboring
             // objects reuse a decoded stream: do not sum the whole store for every object.
             if streams.len() != self.decoded_count {
-                let bytes = streams.values().fold(0usize, |bytes, stream| {
-                    bytes
-                        .saturating_add(stream.data.capacity())
-                        .saturating_add(stream.index.capacity().saturating_mul(std::mem::size_of::<Option<(u32, usize)>>()))
-                });
+                let bytes = streams.values().fold(0usize, |bytes, stream| bytes.saturating_add(stream.cache_bytes()));
                 if bytes > Self::STREAM_BYTES || streams.len() >= Self::OBJECTS {
                     // Retain one oversized active stream so its next object does not require
                     // decoding it again. That stream still obeys the document's decode cap.

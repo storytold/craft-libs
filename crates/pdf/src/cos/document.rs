@@ -86,9 +86,9 @@ pub struct Document {
     /// Object numbers a scan of the file didn't find: the file doesn't change, so it never will.
     unfound: Arc<Mutex<HashSet<u32>>>,
     /// Where each `num gen obj` header of the file starts, found on the first scan for an object
-    /// the cross-reference data could not locate: the next ones look the number up instead of
-    /// reading the whole file again.
-    headers: Arc<std::sync::OnceLock<std::collections::HashMap<u32, Vec<usize>>>>,
+    /// the cross-reference data could not locate: later lookups use exact positions or, for a dense
+    /// tail, check only blocks whose filter admits that number.
+    headers: Arc<std::sync::OnceLock<objects::HeaderIndex>>,
     /// Encryption was added, changed or removed since opening: only a full save can apply it.
     encryption_changed: bool,
     /// Set by edits that must not leave earlier revisions in the file (redaction).
