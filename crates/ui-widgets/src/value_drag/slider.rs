@@ -223,7 +223,7 @@ pub struct Slider<'a> {
     stored_decimals: Option<usize>,
     /// The value the first arrow, wheel notch or fine drag of a mixed slider counts from; the middle of the track
     /// without one. A custom stepper always starts from the middle.
-    #[prop(vis = "pub(crate)")]
+    #[prop(quantity = "field value", vis = "pub(crate)")]
     mixed_start: Option<f64>,
     /// The look of the groove ([`Slider::track_face`]).
     track_face: Option<TrackFace<'a>>,
