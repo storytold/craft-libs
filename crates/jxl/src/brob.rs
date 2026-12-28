@@ -28,6 +28,7 @@ fn window_is_small(compressed: &[u8]) -> bool {
 
 /// Inflates `compressed`. `Err` carries how many bytes were produced before it was refused
 /// (broken stream, over `cap`, or a large window), so the caller can charge the work to its budget.
+#[expect(clippy::disallowed_methods, reason = "`take` stops the read one byte past `cap`")]
 fn inflate_capped(compressed: &[u8], cap: usize) -> Result<Vec<u8>, usize> {
     if !window_is_small(compressed) {
         return Err(0);
