@@ -287,11 +287,13 @@ impl Stop {
         self.addr.port()
     }
 
-    /// Stop accepting, close the port and end every connection it accepted. Returns once the
-    /// listener is closed and its serving threads have ended, so the same port can be bound
-    /// again at once. Each wait is bounded at two seconds: when no connection can be made to
-    /// wake the listener, or a request is still being answered elsewhere past the bound, it
-    /// returns anyway and the port may refuse a rebind until that connection ends.
+    /// Stop accepting, close the port and end every connection it accepted. It waits, in
+    /// bounded phases, for the listener to close, for its serving threads to end, and for the
+    /// port to bind again; when those complete within their bounds the same port can be bound
+    /// again at once. The phases are cumulative, each bounded at two seconds, and none is a
+    /// guarantee: when a phase expires — no connection could wake the listener, a request is
+    /// still being answered elsewhere, or the port still refuses a rebind — it returns anyway
+    /// and the port may refuse a rebind until the connection holding it ends.
     pub fn stop(self) {
         self.shared.stopped.store(true, Ordering::SeqCst);
         // The listener waits in `accept`: a connection of our own wakes it to see the flag. Once
@@ -301,8 +303,8 @@ impl Stop {
         self.shared.close_all();
         self.shared.wait_served(Duration::from_secs(2));
         // Ended connections can leave the port refusing a rebind briefly after their sockets
-        // drop, so the port is only reported free once it actually binds again, within the
-        // same bound. The probe listener is dropped at once.
+        // drop, so this phase waits until it actually binds again, within its own bound; on
+        // expiry the port may still refuse. The probe listener is dropped at once.
         let deadline = Instant::now() + Duration::from_secs(2);
         while TcpListener::bind(self.addr).is_err() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
