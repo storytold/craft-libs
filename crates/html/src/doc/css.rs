@@ -9,7 +9,7 @@ pub fn css_len_pt(v: &str) -> Option<f32> {
     css_len_pt_with_base(v, DEFAULT_FONT_SIZE_PT)
 }
 
-fn css_len_pt_with_base(v: &str, em_pt: f32) -> Option<f32> {
+pub(super) fn css_len_pt_with_base(v: &str, em_pt: f32) -> Option<f32> {
     let v = v.trim().to_ascii_lowercase();
     let num = |s: &str| s.trim().parse::<f32>().ok().filter(|x| x.is_finite());
     if let Some(x) = v.strip_suffix("pt") {

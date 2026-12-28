@@ -1023,6 +1023,122 @@ fn css_borders_reach_the_paragraph_and_the_run() {
     assert_eq!(para_borders_in(&t.rows[0][0].blocks), [None]);
 }
 
+/// The borders of each paragraph `html` gives (review of #11424).
+fn para_borders(html: &str) -> Vec<Option<craft_wordmodel::props::Borders>> {
+    paras(&parse(html)).iter().map(|p| p.borders).collect()
+}
+
+/// The character border of the first text of `html`'s first paragraph.
+fn char_border(html: &str) -> Option<craft_wordmodel::props::Border> {
+    fmt_of(paras(&parse(html))[0]).extra.and_then(|x| x.border)
+}
+
+/// An `em` border width is in the element's own font size, not the default one.
+#[test]
+fn an_em_border_width_follows_the_font_size() {
+    let para = |css: &str| para_borders(&format!("<p style='{css}'>a</p>"))[0].and_then(|b| b.top).expect("border").width;
+    let span = |css: &str| char_border(&format!("<p><span style='{css}'>a</span></p>")).expect("border").width;
+    for width in [para, span] {
+        let (small, large) = (width("border: 0.1em solid"), width("font-size: 24pt; border: 0.1em solid"));
+        assert!(large > small * 1.5, "{large} against {small}");
+        // The font size counts wherever it is stated, and other units don't follow it.
+        assert_eq!(width("border: 0.1em solid; font-size: 24pt"), large);
+        assert_eq!(width("font-size: 24pt; border: 1pt solid"), width("border: 1pt solid"));
+    }
+    // An inherited size counts too.
+    let inherited = para_borders("<div style='font-size: 24pt'><p style='border: 0.1em solid'>a</p></div>")[0].and_then(|b| b.top).expect("border");
+    assert_eq!(inherited.width, para("font-size: 24pt; border: 0.1em solid"));
+}
+
+/// A colour function is one component of a border, spaces inside it or not.
+#[test]
+fn a_border_takes_a_colour_function_whole() {
+    let hex = para_borders("<p style='border: 1pt solid #ff0000'>a</p>")[0];
+    assert!(hex.is_some());
+    for color in ["rgb(255 0 0)", "rgb(255, 0, 0)", "rgb( 255 , 0 , 0 )", "RGBA(255, 0, 0, 1)", "rgb(255 0 0 / 100%)"] {
+        assert_eq!(para_borders(&format!("<p style='border: 1pt solid {color}'>a</p>"))[0], hex, "{color}");
+        assert_eq!(para_borders(&format!("<p style='border: {color} solid 1pt'>a</p>"))[0], hex, "{color}");
+        assert_eq!(char_border(&format!("<p><span style='border: 1pt {color} solid'>a</span></p>")), hex.and_then(|b| b.top), "{color}");
+        let FBlock::Table(t) = &parse(&format!("<table><tr><td style='border: 1pt solid {color}'>a</td></tr></table>")).blocks[0] else { panic!() };
+        assert_eq!(t.rows[0][0].borders, hex, "{color}");
+    }
+}
+
+/// A border without a colour of its own, or with `currentColor`, has its element's text colour;
+/// `windowtext` stays the automatic colour.
+#[test]
+fn a_border_without_a_colour_takes_the_text_colour() {
+    let red = Some(craft_wordmodel::Rgb(255, 0, 0));
+    let para = |css: &str| para_borders(&format!("<p style='{css}'>a</p>"))[0].and_then(|b| b.bottom).expect("border").color;
+    let span = |css: &str| char_border(&format!("<p><span style='{css}'>a</span></p>")).expect("border").color;
+    for color in [para, span] {
+        assert_eq!(color("color: red; border: 1pt solid"), red);
+        assert_eq!(color("border: 1pt solid; color: red"), red);
+        assert_eq!(color("color: red; border: 1pt solid currentColor"), red);
+        assert_eq!(color("color: blue; border: 1pt solid red"), red);
+        assert_eq!(color("color: red; border: 1pt solid windowtext"), None);
+        assert_eq!(color("border: 1pt solid"), None);
+    }
+    // The colour may be inherited.
+    assert_eq!(para_borders("<div style='color: red'><p style='border: 1pt solid'>a</p></div>")[0].and_then(|b| b.top).and_then(|b| b.color), red);
+}
+
+/// A list item's paragraphs become one paragraph; a border only one of them has doesn't reach
+/// the other's text.
+#[test]
+fn a_border_stays_on_its_own_paragraph_of_a_list_item() {
+    let boxed = "<p style='border: 1pt solid red'>first</p>";
+    for html in [format!("<ul><li>{boxed}<p>second</p></li></ul>"), format!("<ul><li><p>second</p>{boxed}</li></ul>")] {
+        let flow = parse(&html);
+        let [item] = paras(&flow)[..] else { panic!("one item: {html}") };
+        assert!(item.list.is_some());
+        assert_eq!(item.borders, None, "{html}");
+        let border_of = |word: &str| {
+            item.inlines.iter().find_map(|i| match i {
+                Inline::Text(t, f) if t.contains(word) => Some(f.extra.as_ref().and_then(|x| x.border)),
+                _ => None,
+            })
+        };
+        // The box is still around its own text.
+        assert!(border_of("first").expect("first").is_some(), "{html}");
+        assert_eq!(border_of("second"), Some(None), "{html}");
+    }
+    // One side's line has no character border: it is left out. A border both share stays.
+    let ruled = "<p style='border-bottom: 1pt solid red'>first</p>";
+    let flow = parse(&format!("<ul><li>{ruled}<p>second</p></li></ul>"));
+    let [item] = paras(&flow)[..] else { panic!("one item") };
+    assert_eq!(item.borders, None);
+    assert!(item.inlines.iter().all(|i| !matches!(i, Inline::Text(_, f) if f.extra.as_ref().is_some_and(|x| x.border.is_some()))));
+    let flow = parse(&format!("<ul><li>{ruled}{ruled}</li></ul>"));
+    let [item] = paras(&flow)[..] else { panic!("one item") };
+    assert!(item.borders.is_some());
+}
+
+/// A paragraph without text whose border shows is kept: its line is what the reader sees.
+#[test]
+fn an_empty_paragraph_keeps_its_border() {
+    for html in [
+        "<p style='border-bottom: 1pt solid red'><br></p>",
+        "<p style='border-bottom: 1pt solid red'></p>",
+        "<div style='border-top: 1pt solid'> </div>",
+    ] {
+        let flow = parse(&format!("<p>before</p>{html}<p>after</p>"));
+        let [_, rule, _] = paras(&flow)[..] else { panic!("three paragraphs: {html}") };
+        assert!(rule.borders.is_some(), "{html}");
+        assert_eq!(rule.text(), "", "{html}");
+    }
+    // Without a visible border an empty block is still nothing, and a block with blocks in it
+    // is not an empty paragraph.
+    for html in
+        ["<p><br></p>", "<p></p>", "<p style='border: none'><br></p>", "<div style='border: 1pt solid'><table><tr><td>a</td></tr></table></div>"]
+    {
+        assert_eq!(paras(&parse(&format!("<p>before</p>{html}<p>after</p>"))).len(), 2, "{html}");
+    }
+    assert_eq!(para_borders("<div style='border: 1pt solid'> <p>child</p><br> </div>"), [None]);
+    let FBlock::Table(t) = &parse("<table><tr><td style='border: 1pt solid'></td></tr></table>").blocks[0] else { panic!() };
+    assert!(t.rows[0][0].blocks.is_empty());
+}
+
 #[test]
 fn style_sheet_edge_cases() {
     let f = parse_in(
