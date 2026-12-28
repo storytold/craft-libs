@@ -265,6 +265,44 @@ impl Patterns {
         Some(self.normalized_exception(&key)?.iter().filter_map(|&point| starts.get(point).copied().flatten()).collect())
     }
 
+    /// Match the source word's full lowercase spelling, retaining source-character offsets when
+    /// lowering expands a character. `lower` is the one-character-per-source spelling for patterns.
+    pub(crate) fn source_exception_points(&self, source: &[char], lower: &[char]) -> Option<Vec<usize>> {
+        if self.exceptions.is_empty() {
+            return None;
+        }
+        if source.iter().all(|c| c.to_lowercase().nth(1).is_none()) {
+            return self.preferred_exception(lower);
+        }
+        let mut expanded = Vec::with_capacity(lower.len());
+        let mut starts = Vec::with_capacity(lower.len());
+        for (i, (&source, &first)) in source.iter().zip(lower).enumerate() {
+            expanded.push(first);
+            starts.push(Some(i));
+            for c in source.to_lowercase().skip(1) {
+                expanded.push(c);
+                starts.push(None);
+            }
+        }
+        Some(self.preferred_exception(&expanded)?.into_iter().filter_map(|i| starts.get(i).copied().flatten()).collect())
+    }
+
+    /// Composition that shortens the spelling keeps the established preference for the composed entry.
+    fn preferred_exception(&self, word: &[char]) -> Option<Vec<usize>> {
+        use unicode_normalization::{IsNormalized, is_nfc_quick};
+
+        if is_nfc_quick(word.iter().copied()) != IsNormalized::Yes {
+            let (normalized, starts) = normalized_chars(word);
+            if normalized.len() < word.len() {
+                let key: String = normalized.into_iter().collect();
+                if let Some(points) = self.normalized_exception(&key) {
+                    return Some(points.iter().filter_map(|&i| starts.get(i).copied().flatten()).collect());
+                }
+            }
+        }
+        self.exception_points_for(word)
+    }
+
     /// Number of exception words.
     pub fn exception_count(&self) -> usize {
         self.exceptions.len()
