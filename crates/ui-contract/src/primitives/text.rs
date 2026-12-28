@@ -2,7 +2,7 @@
 
 use crate::fonts::StackFacts;
 use crate::runtime::egui::memory::{self, FastMap};
-use crate::runtime::egui::text_layout;
+use crate::runtime::egui::{LayerId, text_layout};
 pub use crate::style::Span;
 use crate::style::text_measure::{paragraph_direction, paragraph_job, span_format};
 use crate::style::{DataColor, LetterCase, StyleColor, TypeRole, UiTokens};
@@ -195,12 +195,8 @@ pub(super) fn aligned_rows(mut galley: Arc<Galley>, align: HAlign, rtl: bool, pi
     if share == 0.0 {
         return galley;
     }
-    let starts_right = rtl && align == HAlign::Start;
-    let at = |placed: &PlacedRow| {
-        let start = ((width - placed.size.x).max(0.0) * share * pixels_per_point).round();
-        let past = if starts_right { pixels_past_edge(placed, start, width * pixels_per_point, pixels_per_point) } else { 0.0 };
-        (start - past) / pixels_per_point
-    };
+    let starts_right = starts_right(align, rtl);
+    let at = |placed: &PlacedRow| row_start(placed, width, share, starts_right, pixels_per_point);
     if galley.rows.iter().all(|placed| placed.pos.x == at(placed)) {
         return galley;
     }
@@ -210,6 +206,19 @@ pub(super) fn aligned_rows(mut galley: Arc<Galley>, align: HAlign, rtl: bool, pi
     }
     galley_mut.mesh_bounds = rows_bounds(&galley_mut.rows);
     galley
+}
+
+/// Whether rows aligned by `align` start at the right edge as right-to-left text does ([`aligned_rows`]).
+pub(super) fn starts_right(align: HAlign, rtl: bool) -> bool {
+    rtl && align == HAlign::Start
+}
+
+/// Where the row `placed` starts in a text `width` points wide, with `share` of the free room before it, on a whole pixel.
+/// One that `starts_right` moves left by what it draws past the right edge.
+fn row_start(placed: &PlacedRow, width: f32, share: f32, starts_right: bool, pixels_per_point: f32) -> f32 {
+    let start = ((width - placed.size.x).max(0.0) * share * pixels_per_point).round();
+    let past = if starts_right { pixels_past_edge(placed, start, width * pixels_per_point, pixels_per_point) } else { 0.0 };
+    (start - past) / pixels_per_point
 }
 
 /// What `rows` draw at their places, which a galley whose rows have moved keeps as its `mesh_bounds`.
@@ -256,9 +265,10 @@ const PIXEL_ERROR: f32 = 0.01;
 /// `galley` laid out again at `scale` times its sizes, for a layer that shows its points `scale` times larger (a zoomed
 /// canvas body): egui rasterises glyphs at the layout's size and the layer transform only stretches the mesh, so the
 /// text is drawn at the size it shows at and the caller shrinks it back by `1 / scale`. The rows keep the places the
-/// first layout gave them (its alignment), scaled. `None` when the two layouts break into different rows, so the caller
-/// paints `galley` itself.
-pub(crate) fn galley_at_scale(ctx: &Context, galley: &Galley, scale: f32) -> Option<Arc<Galley>> {
+/// first layout gave them (its alignment), scaled. Rows that start at the right edge (`starts_right`) are placed there
+/// again by their own glyphs, which can reach further past the edge than the first layout's do, or less far. `None` when
+/// the two layouts break into different rows, so the caller paints `galley` itself.
+pub(crate) fn galley_at_scale(ctx: &Context, galley: &Galley, scale: f32, starts_right: bool) -> Option<Arc<Galley>> {
     let mut job = (*galley.job).clone();
     for section in &mut job.sections {
         section.leading_space *= scale;
@@ -288,8 +298,10 @@ pub(crate) fn galley_at_scale(ctx: &Context, galley: &Galley, scale: f32) -> Opt
     }
     let mut scaled = scaled?;
     let scaled_mut = Arc::make_mut(&mut scaled);
+    let (room, pixels_per_point) = (galley.rect.width() * scale, ctx.pixels_per_point());
     for (row, first) in scaled_mut.rows.iter_mut().zip(&galley.rows) {
-        row.pos = egui::pos2(first.pos.x * scale, first.pos.y * scale);
+        let x = if starts_right { row_start(row, room, 1.0, true, pixels_per_point) } else { first.pos.x * scale };
+        row.pos = egui::pos2(x, first.pos.y * scale);
     }
     scaled_mut.mesh_bounds = rows_bounds(&scaled_mut.rows);
     Some(scaled)
@@ -684,6 +696,7 @@ impl TextRun<'_> {
         let elided = galley.elided || changed;
         let original = full.filter(|_| changed).map(|full| Arc::<str>::from(full.as_ref()));
         let mut layout = TextLayout::from_job(aligned_rows(galley, self.align, self.is_rtl(env), ctx.pixels_per_point()), elided, original);
+        layout.starts_right = starts_right(self.align, self.is_rtl(env));
         layout.rotation = self.rotation;
         layout.flags = flags;
         layout
@@ -1091,6 +1104,8 @@ pub struct TextLayout {
     runs: Arc<OnceLock<Vec<LayoutRun>>>,
     /// The run's paint angle, in radians clockwise about the layout's top-left corner.
     pub rotation: f32,
+    /// Whether the rows start at the right edge ([`starts_right`]), so a layout at a layer's zoom places them there again.
+    pub(super) starts_right: bool,
     /// Flagged spans as character ranges and their tones.
     pub(crate) flags: Vec<(Range<usize>, Tone)>,
 }
@@ -1107,7 +1122,7 @@ impl TextLayout {
             Some(glyph) => placed.pos.y + glyph.pos.y,
             None => placed.pos.y + placed.row.size.y,
         });
-        TextLayout { galley, elided, full, first_baseline, runs: Arc::default(), rotation: 0.0, flags: Default::default() }
+        TextLayout { galley, elided, full, first_baseline, runs: Arc::default(), rotation: 0.0, starts_right: false, flags: Default::default() }
     }
 
     /// The layout with `galley` in place of its own, the same text placed elsewhere.
@@ -1161,6 +1176,20 @@ impl TextLayout {
                 (text, egui::Rect::from_min_size(placed.pos, placed.row.size), runs)
             })
             .collect()
+    }
+
+    /// [`row_lines`](Self::row_lines) as `layer` paints them, in the layer's points: at a zoom, letters and rows can lie
+    /// elsewhere than the layout has them ([`painted_on`](super::draw::painted_on)).
+    pub(crate) fn painted_lines(&self, ctx: &Context, layer: LayerId) -> Vec<(String, egui::Rect, Vec<LayoutRun>)> {
+        let (galley, scale) = super::draw::painted_on(ctx, layer, self);
+        let mut lines = self.clone().with_galley(galley).row_lines();
+        for (_, rect, runs) in &mut lines {
+            *rect = *rect / scale;
+            for at in runs.iter_mut().flat_map(|run| run.positions.iter_mut().chain(&mut run.widths)) {
+                *at /= scale;
+            }
+        }
+        lines
     }
 
     /// The galley size.
@@ -1662,7 +1691,7 @@ pub(crate) mod memo_tests {
             let first = run.layout(ctx, &env, 120.0).galley;
             assert!(first.rows.len() > 1, "the caption wraps");
             for zoom in [0.5_f32, 2.5] {
-                let scaled = super::galley_at_scale(ctx, &first, zoom);
+                let scaled = super::galley_at_scale(ctx, &first, zoom, false);
                 assert!(scaled.is_some(), "the zoomed layout breaks into the same rows");
                 let Some(scaled) = scaled else { return };
                 let size = |galley: &egui::Galley| galley.job.sections.first().map_or(0.0, |section| section.format.font_id.size);

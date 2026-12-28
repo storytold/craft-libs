@@ -4,6 +4,38 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui: value controls end steps, drags and wheel gestures where they should
+
+- A wheel gesture that begins in the frame in which another one ends is an edit of its own, also when it begins with
+  only part of a notch. An Escape in that frame or the next drops the notches of the first gesture only.
+  `Cx::in_press_gesture` says whether a press's gesture runs or ended in the pass, for which keys and the wheel wait.
+- A drag of the arrow that opens a number field's popup slider ends on the slider's track, where rounding could take the
+  value past it. `NumberOutput::arrow_dragged` says that the edit came from that drag, and `Scrub::part_write` gives one
+  part's drag its own write.
+- Keys and the wheel move a `ThumbRow` thumb from between two stops to the next stop in their direction. Before, they
+  could go past it. A row that wraps goes from its last stop to its start, also when its period is no multiple of the
+  step.
+- A refused field of a dialog with stacked sliders shows its reason under the slider.
+- A tooltip whose body needs more height than there is under the pointer gets the whole room at its control. Before, it
+  covered the pointer and still had only the smaller room.
+
+### craft-owner-only, craft-win32, craft-ipc: private files on Windows are handled through the handle that is held
+
+- `create_private_file`, `create_private_file_unsynced` and `create_private_file_for_current_user` name, check and, after
+  a failure, remove the new file through the handle that created it. Before, the file was closed first and then found
+  again by its name. Until the call has checked the file under its final name, other programs are refused when they open
+  it.
+- `open_new_private_file` and `open_new_private_file_where_kept` keep a new file that fails its check when another
+  program already holds its lock, and the error says so. Before, a lock file could be deleted while a program held it.
+- `restrict_to_owner_where_kept` changes only the file or folder that it opened and checked. When the name leads to
+  another one as the call looks at it a last time, it fails and leaves the other one as it is, also when the first one
+  was private already or its volume keeps no access lists.
+- `craft_ipc::discovery::Discovery::scan` goes on past lock, record and temporary files that are deleted while another
+  program still has them open. Before, one such name made the whole scan fail with "Access is denied", so no running app
+  was found. `Discovery::remove` accepts such names too.
+- New in `craft_win32::security`: `rename_open_file`, `delete_open_file`, `set_access_list_and_owner_of` and
+  `check_name_of`. A file from `create_file` has DELETE access.
+
 ### craft-automation, craft-control, craft-ipc, craft-agent: a closed connection ends while a child process runs
 
 - On Windows, a child process that an app started while a local connection was open got a copy of its socket and kept
@@ -114,6 +146,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A label given to another function as `label.trim()`, `&label[..1]` or `format!("{}", label)` in the offset of a click
   counts as a read, and `find` on the text of a control looks for no control. A function that gives its fixture to a local
   of the same name still leaves its field focused.
+
+### craft-ui: screen readers get the right level and the size of a set
+
+- Headings, tree rows and list rows are no longer one level too deep in UI Automation. AccessKit counts levels from zero
+  and its Windows adapter adds one, while the rows and section rows of a collection, `ListRow::caption_head`, a centered
+  `Notice`, the group headers of `TileGrid`, `TitleRow`, `Section`, `GroupBox` and the dialog titles wrote them from one.
+- The size of a set is on the node that holds the set, where AccessKit's Windows and AT-SPI adapters read it, so
+  a screen reader can say "2 of 5". It was on each item, where neither adapter looks.
+- The web build's accessibility elements say `aria-level` on headings, list items and tree items, and `aria-setsize`
+  follows the set when it grows while the item stays the same.
+- **Breaking:** `Access::level`, `SubNode::level`, `SetPosition::level` and `TitleRow::level` take an `OutlineLevel`.
+  Replace `level(2)` for a level 2 heading with `level(OutlineLevel::from_one(2))`, and give a depth that counts from
+  zero to `OutlineLevel::from_zero`. A test that compares `AccessTree::level_of` with a number counts from zero.
+- `AccessTree::set_size_of` reads the size of the set a node holds, and `position` and `position_of` take it from there.
+- A list that an app gave a size with AccessKit itself keeps it. Items in it that state another size keep theirs, and
+  `position`, `position_of` and `aria-setsize` say it.
 
 ### craft-testkit: `bin_path!` does not return another binary's file, and `wait_until` counts its limit from the call
 
@@ -257,6 +305,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
   mob nearest to the clip, and `omf::read` no longer reads that name again for every clip.
 - `omf::bento::Container` finds a property of an object by its id. It used to go through the object's properties one by
   one for every lookup.
+
+### craft-ui-contract: a grid stacks containers that do not fit its columns
+
+- A container asking for more than its column's room now makes the `Grid` measure the least width of each column. By
+  default, the cells stack when those widths do not fit. Before, the grid counted the width the container was cut to, so
+  two fill columns stayed beside each other and squeezed their containers. What a container scrolls horizontally does
+  not count, nor does a container in a fixed column, one that fills both axes of a grid given its height, or one that
+  fills its width inside another container that fills its width.
+- `craft_behavior::grid::GridCursor::asks` reports the full width a cell's content asked for. A memoized view keeps
+  that request with its measured extent and reports it when it takes the cell.
+- A container with a band behind its header (`Panel::band`) no longer adds its side padding to the width of the band,
+  which spans the padding already. A content-sized container whose header is its widest region is narrower by that
+  padding.
+- `GridCursor::region` keeps the start edge of a cell in unbounded room finite in right-to-left layouts too, so a
+  memoized view in such a cell reports its least width and the grid stacks where it has to. A control with its label
+  after it, `Pages`, `measure_slot`, `arrange` and a container measured at a given size take the same widths there as
+  left to right.
+- A control with its label after it, in a memoized view in unbounded room, measures as wide as the control and its label
+  in both directions. Before, it took the whole unbounded room.
 
 ### vendor/simplecss, vendor/usvg: an app sets how many rules and declarations a drawing's styles may have
 
@@ -1516,6 +1583,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   result says how far each point of flat artwork moves to follow the surface. `place` gives a matching point where
   the artwork lands, possibly outside the photo, or `None` if no point matches or an input is not finite. This is
   PhotoCraft's mockup surface mapping, for any app that maps artwork onto a photo.
+
+### craft-ui-contract: every line of a wrapped right-to-left text shows whole on a zoomed canvas
+
+- On a zoomed canvas, a line of a wrapped right-to-left text could still lose the edge of its first letter, because the
+  lines kept the places they have without the zoom. Each line is now placed by the letters drawn at the zoom. Text that
+  starts at the right edge is also laid out at the zoom once a paint instead of twice.
+- The mark under flagged text on a zoomed canvas lies under its letters as they are drawn at the zoom. Apps change
+  nothing.
+- A `Link` in a sentence on a zoomed canvas takes the press, and tells a screen reader its place, where its words are
+  drawn. `PartsCx::painted_lines` gives the rows of a text as a layer paints them, for a component with parts on words.
 
 ### craft-ui-contract: right-to-left text keeps its first letter at the right edge
 
