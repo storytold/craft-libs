@@ -539,7 +539,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   only) generates test fixtures under `target/fixtures` and publishes each one under a lock. Its `temp`
   module makes a new test folder, private to the user on Unix, that is removed with its contents when
   dropped (best effort). Its `port` module (native targets only) holds a loopback port number for one
-  test, which can close it and listen on it again. Behind its `geom` feature (RFC-0030) sit the vector kernel's proptest
+  test, which can close it and listen on it again. Its `peak_memory` module (Linux only) measures how far a
+  call raises the peak of the memory a process has allocated. Behind its `geom` feature (RFC-0030) sit the vector kernel's proptest
   strategies and geometry assertions (Hausdorff closeness); that feature alone pulls in `craft-geom`,
   `kurbo` and `proptest`, and the kernel crates take it from integration tests only. Not published.
 - [`craft-text`](crates/text/README.md): text processing below the composer: line breaking, bidi and
@@ -628,7 +629,7 @@ architecture: [docs/craft-framework.md](docs/craft-framework.md).
 - [`craft-theme`](crates/theme/README.md) and [`craft-theme-store`](crates/theme-store/README.md): the token model,
   the built-in themes and the suite's theme selection ([docs/suite-themes.md](docs/suite-themes.md)).
 - [`craft-host`](crates/host/README.md): the services an app installs once and every feature reads.
-- `craft-win32`: the window-procedure, window-handle, display colour-profile and file security Win32 calls that need `unsafe`, behind a safe API.
+- `craft-win32`: the window-procedure, window-handle, display colour-profile, file security and socket Win32 calls that need `unsafe`, behind a safe API.
 - Tools, not shipped in apps: `craft-ui-gallery` (the story viewer), `story-render` (one component's stories to
   PNG files), [`craft-design-lint`](crates/design-lint/README.md), `craft-ui-bench`, `craft-ui-test-kit`.
 

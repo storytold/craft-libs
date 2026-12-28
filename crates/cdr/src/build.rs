@@ -26,7 +26,7 @@ use crate::riff::{Chunk, Index, push};
 use crate::script::{self, Script};
 use crate::styles::{ScriptFonts, Styles};
 use crate::{Error, Warning};
-use crate::{blends, cmx, crop, links, shadows, text, text16, tiles};
+use crate::{blends, cmx, crop, links, prefs, shadows, text, text16, tiles};
 
 /// Object types (R6).
 const RECTANGLE: u32 = 1;
@@ -479,6 +479,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>, 
     let mut paths = Vec::new();
     let mut shadows: Vec<DropShadow> = Vec::new();
     for page in &found.pages {
+        ix.check_source()?;
         let is_master = flags(ix, page).is_some_and(|f| f[2] != 0);
         let size = cx.page_size(page);
         let mut layers = Vec::new();
@@ -517,6 +518,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>, 
             pages.push(Page { size, layers });
         }
     }
+    ix.check_source()?;
     // The search for a path reads objects of every page, so it comes after what they take of the
     // limits.
     for (chain, paths) in blends.iter_mut().zip(paths) {
@@ -533,7 +535,14 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>, 
             }
         }
     }
-    let drawing = Drawing { version, page_size, pages, master, guides, warnings: std::mem::take(cx.warn), left_out: cx.left_out };
+    // The setting comes last, so what a data stream of its own inflates to does not take from the
+    // drawing's share of the limits.
+    let open_curves_filled = found.pref.map_or(Ok(None), |c| prefs::open_curves_filled(ix.data(c))).unwrap_or_else(|prefs::UnknownValue| {
+        push(cx.warn, Warning::Damaged);
+        None
+    });
+    let warnings = std::mem::take(cx.warn);
+    let drawing = Drawing { version, page_size, open_curves_filled, pages, master, guides, warnings, left_out: cx.left_out };
     Ok(Blended { drawing, blends, shadows })
 }
 
@@ -546,6 +555,7 @@ struct Found<'i> {
     patterns: Vec<&'i Chunk>,
     vectors: Vec<&'i Chunk>,
     mcfg: Option<&'i Chunk>,
+    pref: Option<&'i Chunk>,
     guid: Option<&'i Chunk>,
     stlt: Option<&'i Chunk>,
     clpt: Vec<&'i Chunk>,
@@ -565,8 +575,8 @@ fn spnd_id(ix: &Index, c: &Chunk, p: &Profile, reads: Reads) -> Option<u32> {
 }
 
 /// Every fill, outline, arrowhead, bitmap, `bmpf` and `vpat` pattern, `font` record, `LIST clpt`
-/// and page in file order, and the first `mcfg`, `guid`, `lnkt` and `LIST stlt`; pages are not
-/// looked into.
+/// and page in file order, and the first `mcfg`, `pref`, `guid`, `lnkt` and `LIST stlt`; pages are
+/// not looked into.
 fn collect<'i>(ix: &'i Index, root: &'i Chunk, found: &mut Found<'i>) {
     let mut stack: Vec<&Chunk> = ix.children(root).iter().rev().collect();
     while let Some(c) = stack.pop() {
@@ -578,6 +588,7 @@ fn collect<'i>(ix: &'i Index, root: &'i Chunk, found: &mut Found<'i>) {
             b"bmpf" => found.patterns.push(c),
             b"vpat" => found.vectors.push(c),
             b"mcfg" => found.mcfg = found.mcfg.or(Some(c)),
+            b"pref" => found.pref = found.pref.or(Some(c)),
             b"guid" => found.guid = found.guid.or(Some(c)),
             b"lnkt" => found.links = found.links.or(Some(c)),
             b"font" => found.fonts.push(c),
@@ -974,6 +985,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
         // mapped once the walk ends, so that a linked group they left empty still counts by kind.
         let mut lost = false;
         loop {
+            if ix.check_source().is_err() {
+                break;
+            }
             let Some(top) = stack.last_mut() else { return (Vec::new(), Vec::new()) };
             let (here, outer, around) = (top.chunks, top.outer, top.around);
             let Some(c) = here.get(top.next) else {
@@ -1068,6 +1082,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 stack.push(frame);
             }
         }
+        (Vec::new(), Vec::new())
     }
 
     /// Hands the objects and chains of `done` to the frame of the list around it.
@@ -1887,7 +1902,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         let read = match self.pattern_chunks.get(&id) {
             None => Err(Fault::Damaged),
-            Some(c) => bitmap::read_pattern(self.ix.data(c), |bytes| self.budget.take_tile(bytes)).map(Arc::new),
+            Some(c) => bitmap::read_pattern(self.ix.data(c), |bytes| self.budget.take_tile(bytes) && self.ix.has_room(bytes)).map(Arc::new),
         };
         if let Err(fault) = read {
             self.fault(fault, Warning::UnsupportedFills);
@@ -2113,7 +2128,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         let read = match self.bitmap_chunk(id) {
             None => Err(Fault::Damaged),
-            Some(b) => bitmap::read(b, head, |bytes| take(self.budget, bytes)).map(|read| {
+            Some(b) => bitmap::read(b, head, |bytes| take(self.budget, bytes) && self.ix.has_room(bytes)).map(|read| {
                 if read.damaged {
                     push(self.warn, Warning::Damaged);
                 }
@@ -3271,6 +3286,45 @@ fn id_of(b: &[u8]) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_object_walk_stops_after_the_source_refuses_a_picture() {
+        use std::io;
+
+        use crate::input::{Bytes, File};
+        use crate::{ReadAt, synth};
+
+        struct RefusesMemory;
+
+        impl ReadAt for RefusesMemory {
+            fn len(&self) -> u64 {
+                0
+            }
+
+            fn read_at(&self, _: u64, _: &mut [u8]) -> io::Result<()> {
+                Err(io::ErrorKind::Unsupported.into())
+            }
+
+            fn check_memory(&self, _: usize) -> io::Result<()> {
+                Err(io::ErrorKind::OutOfMemory.into())
+            }
+        }
+
+        let v = synth::V(1300);
+        let bitmap = synth::Bitmap { model: 1, bpp: 24, width: 1, height: 1, palette: vec![], rows: vec![vec![1, 2, 3]] };
+        let picture = synth::bitmap_object(v, 1, (0.0, 10.0), (10.0, 0.0), None);
+        let shape = synth::object(v, RECTANGLE, &[(ARG_COORDS, v.rect(10.0, 10.0, 0.0))], None);
+        let layer = synth::layer(v, [0, 0, 0, 0x98], "Art", vec![picture, shape.clone(), shape]);
+        let bytes = synth::riff(v.0, &[synth::list(b"bmpt", vec![synth::bmp(v, 1, &bitmap, None)]), synth::page(false, vec![layer])]);
+        let file = File::new(&RefusesMemory, 0);
+        let mut budget = Budget::new(crate::Limits::default());
+        let mut warn = Vec::new();
+        let ix = Index::build(Bytes::Unpacked(&bytes, &file), None, &mut budget, &mut warn).unwrap();
+
+        assert!(matches!(drawing(&ix, &mut budget, &mut warn, Extent::Drawing), Err(Error::Limit("memory"))));
+        // Visiting either later shape would report damage because its bytes could no longer be read.
+        assert_eq!(warn, [Warning::TooDeep]);
+    }
 
     /// Alternating styles with the same look compare their dashes only when first resolved.
     #[test]

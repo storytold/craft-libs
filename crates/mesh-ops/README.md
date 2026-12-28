@@ -14,6 +14,16 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   operation that adds, copies or drops vertices carries them along, and
   `Mesh::remapped_extra_uvs` does the same for vertices a caller copies.
   `validate` rejects UVs beyond `MAX_UV` (1e6) in any layout.
+  `validate`, `append`, `append_all`, `from_parts`, `try_flat_normals` and the free function
+  `flat_normals` accept at most `MAX_TRIANGLES` (20 million) triangles. Each has a `_with_limit`
+  form that takes another limit, up to `MAX_NUMBERED_TRIANGLES` for every mesh that `u32` triangle
+  numbers can address. Where the indices become a submesh or new vertices, `u32` index counts
+  allow a third of that.
+  `map_material_uvs` and `map_material_uvs_with` map the UVs of one material. They compute the
+  tangents again only when a UV changes and the mesh has tangents.
+  `map_material_uvs_with_options` takes `UvMapOptions`: `keep_tangents` keeps the
+  stored tangents, for a map that only moves the UVs or scales them by one positive factor, and
+  `max_triangles` sets the triangle limit.
   `uv_density` gives the mesh units per UV unit of a material, `bounds_of_material` its bounds,
   and `missing_seam_edges` the hard edges that its UV layout does not split.
   `same_paint_geometry` compares two meshes without their additional layouts.
@@ -69,9 +79,12 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   tangent frame. `UvGBuffer::new` returns an error for a side of 0 or above `MAX_SIDE` (16,384),
   for more than `MAX_TEXELS` texels (8,192 × 8,192), when the triangles touch more than
   `MAX_BAND_ENTRIES` bands of 32 rows in all, and when the memory cannot be reserved.
-  `overlaps` counts the texels under overlapping triangles, each once. `shared_surfaces` is true
-  when a texel belongs to more than one surface, which includes parts that only touch without an
-  indexed edge or corner in common.
+  `UvGBuffer::with_limits` takes those three limits as `GBufferLimits`, for wide strips and
+  atlases of many tiles. `GBufferLimits::UNLIMITED` accepts sides up to `MAX_EXACT_SIDE`
+  (2^29) and every texel and band count that fits in memory.
+  `overlaps` counts the texels under overlapping triangles, each once. The count stops at
+  `u32::MAX`. `shared_surfaces` is true when a texel belongs to more than one surface, which
+  includes parts that only touch without an indexed edge or corner in common.
 - **Primitives.** Sphere, rounded box, cube, cylinder, torus and plane with UVs and tangents, and
   the built-in scenes in `primitives::BUILTINS`. `primitives::cube` and `primitives::rounded_box`
   return `Result<Mesh>`. They reject non-finite or nonpositive dimensions and dimensions whose

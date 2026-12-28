@@ -17,7 +17,7 @@ use craft_theme::variant::Tone;
 use egui::Rect;
 
 pub use crate::runtime::env::{EnterConfirms, InBar, PaneEdge, PressKeepsFocus, ThemeScope};
-pub use crate::style::BandFill;
+pub use crate::style::{BandFill, PanelRules};
 
 /// Where a container lives.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -360,6 +360,7 @@ pub enum MostHeight {
 
 /// A size role that sets the line length of the paragraphs in a container whose width comes from its content: a
 /// wrapping text breaks its lines there when its room is wider, and content wider than it still widens the container.
+/// [`WrapWidth::Room`] also applies to containers that are given their width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WrapWidth {
@@ -369,9 +370,9 @@ pub enum WrapWidth {
     Message,
     /// `size.dock.column`: a page's column of settings beside a preview (a Print page), as wide as a dock column.
     Column,
-    /// No line length of its own: the content wraps at the room the container is offered, so it widens a container
-    /// with a line length around it while it fits that room (a form's line of controls that stand beside each other,
-    /// which holds together as one line where a paragraph or a row of options would break). Unbounded.
+    /// No line length of its own: the content wraps at the available width, whether the container takes its width
+    /// from its content or is given its width. A row of form controls can stay on one line past the surrounding
+    /// container's paragraph length while the row fits. Unbounded.
     Room,
 }
 
@@ -1219,6 +1220,7 @@ pub struct ContainerProps {
     /// ignore it.
     pub least_height: Option<LeastHeight>,
     /// The line length of the body's paragraphs while the container takes its width from its content, from a size role.
+    /// [`WrapWidth::Room`] also applies when the container is given its width.
     pub wrap_width: Option<WrapWidth>,
     /// A divider along the inner edge of a container mounted as an edge pane (`Mount::Pane` at an edge): the edge that
     /// faces the window's centre. Any other container draws nothing.
@@ -1609,6 +1611,7 @@ impl ContainerProps {
     }
 
     /// The line length of the body's paragraphs while the container takes its width from its content, from a size role.
+    /// [`WrapWidth::Room`] also applies when the container is given its width.
     pub const fn wrap_width(mut self, wrap: WrapWidth) -> Self {
         self.wrap_width = Some(wrap);
         self
