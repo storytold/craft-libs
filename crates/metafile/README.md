@@ -25,6 +25,9 @@ CGM, and writers for EMF, WMF and QuickDraw pictures (PICT).
   is, also in place of a picture that was partly read. A source that returns `ErrorKind::Interrupted` is read again.
   A source that ends before its length is an error of the kind `UnexpectedEof`, also when only
   bytes that are passed over are missing.
+- `Limits::for_chunks(chunks)` has the same `parse` methods for a file whose caller takes it as
+  several chunks, each with the limits of a whole file (see [Files of several
+  chunks](#files-of-several-chunks)). `PartReader::with_limits` takes it too.
 
 The crate depends on `kurbo`, `thiserror`, `encoding_rs` (the code pages of 8-bit text) and `image`
 (PNG, JPEG, GIF, TIFF and BMP decoders, for the image files that EMF+ and `BI_JPEG`/`BI_PNG`
@@ -325,6 +328,29 @@ short, items left out by the clipping and masking limits, and an EMF+ continued 
 never complete.
 
 The tests parse every prefix of sample files, files with each byte replaced, and random bytes.
+
+### Files of several chunks
+
+`parse` and the other functions apply these limits to the whole file. `Limits::for_chunks(chunks)`
+multiplies the limits on a whole file by a number of chunks, which the caller works out from the
+length of the file:
+
+- items, and the bytes of path points and pixels kept;
+- the operations that the records of a file add to one path bracket;
+- the work, and the pixels of compressed images;
+- in a QuickDraw picture, the opcodes (2^22), the steps its regions take to read (2^28), the
+  unpacked rows of its images (2^30 bytes) and the pixels of its images and patterns;
+- in a CGM, the elements, the items, the path segments and the bytes of items kept.
+
+Every other limit stays as it is, such as those on one record, bitmap, cell array, string or clip,
+on the object, font and color tables, on nesting, and on `Picture::place`.
+
+`Limits::with_room(room)` checks the memory. The reader calls `room(bytes)` each time the picture
+grows past another 256 MiB, an image about to be decoded included, and `bytes` is 512 MiB for each of
+them. When `room` returns false, the
+parse gives an `io::Error` of the kind `OutOfMemory` and no picture. Without `with_room`, no memory is
+checked. The methods of `Limits` return what those of `PartReader` do: an `io::Result` around the
+result of the function of the same name.
 
 ## What stays in the apps
 
