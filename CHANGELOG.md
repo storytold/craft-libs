@@ -26,6 +26,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   comfortable density), the settings now go below the panes and the body scrolls as one. In a wider dialog they stay
   beside the panes.
 
+### craft-font-store: a removal that was cut short is finished or undone
+
+- When a process ended during a font removal, the family could stay listed without its files, or the files could stay in
+  `.removing/` for good. The next call that locks the store now puts the files back while `manifest.json` still lists
+  them, and deletes them once it doesn't. It replaces no file, and leaves what a failed removal kept for recovery.
+
 ### craft-ui-contract: page keys pass through a scrolling body whose content fits
 
 - Page Up, Page Down, Home and End that a control does not use now reach the scrolling body around an inner one whose

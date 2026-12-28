@@ -50,7 +50,7 @@ impl Dir {
         true
     }
 
-    pub(super) fn names(&self) -> io::Result<Vec<OsString>> {
+    pub(in crate::store) fn names(&self) -> io::Result<Vec<OsString>> {
         Ok(cap_primitives::fs::read_base_dir(&self.file)?.flatten().map(|e| e.file_name()).collect())
     }
 
@@ -190,7 +190,7 @@ impl Dir {
         true
     }
 
-    pub(super) fn names(&self) -> io::Result<Vec<OsString>> {
+    pub(in crate::store) fn names(&self) -> io::Result<Vec<OsString>> {
         Ok(std::fs::read_dir(&self.real)?.flatten().map(|e| e.file_name()).collect())
     }
 

@@ -18,6 +18,9 @@ use crate::cancel::Cancel;
 use crate::index::MAX_FILE_BYTES;
 use crate::language_packs::PackRemovalRoot;
 
+mod unfinished;
+pub(super) use unfinished::{WHOLE, forget};
+
 const LOCK_POLL: Duration = Duration::from_millis(10);
 /// The ledger's name in a removal's stage. Managed file names cannot start with a dot.
 pub(super) const LEDGER_BACKUP: &str = ".os-fonts.json";
@@ -100,6 +103,7 @@ impl FontStore {
             }
         }
         self.sweep_committed_pack_removals();
+        self.settle_unfinished_removals();
         Ok(file)
     }
 
@@ -139,7 +143,8 @@ impl FontStore {
 
     /// Moves files out of `folder`, each from the first path to the second one, in `stage`, and
     /// records `removal`. When a step fails, everything goes back; what can't go back stays in
-    /// `stage`, which the error names.
+    /// `stage`, which the error names. When the process ends before this is through, the next call
+    /// that locks the store finishes it or undoes it.
     pub(super) fn commit_removal(
         &self,
         stage: Stage,
@@ -149,28 +154,34 @@ impl FontStore {
         before: BeforeMove<'_>,
     ) -> Result<(), Error> {
         let mut taken = TakenOut::new(folder, &stage)?;
+        self.note_removal(removal, moving, &taken.stage, &stage.dir)?;
         let result = taken.take(moving, before).and_then(|()| self.record_removal(&stage, &mut taken, removal));
         if !taken.kept {
             return result.map_err(|error| self.put_removal_back(stage, taken, error));
         }
-        let in_place = taken.stage.in_place();
-        // Closes the stage, which moves below.
-        drop(taken);
         // What is at the path of a stage that was renamed isn't the store's.
-        if result.is_err() || !in_place {
+        if result.is_err() || !taken.stage.in_place() {
+            forget(&taken.stage, &stage.dir);
             stage.keep_for_recovery();
             return result;
         }
-        // Committed removals can be swept like install stages if cleanup is interrupted.
-        if let Ok(cleanup) = Stage::new(&self.dir) {
-            // Windows doesn't move a folder while a file in it is mapped, but it moves the files.
-            if move_staged((&stage.dir, STAGE_NAMES - 1), (&cleanup.dir.join("removal"), STAGE_NAMES)).is_err() {
-                for (_, to) in moving {
-                    let _ = to.file_name().map(|name| move_staged((to, STAGE_NAMES), (&cleanup.dir.join(name), STAGE_NAMES)));
-                }
+        // Closes the stage, which moves.
+        drop(taken);
+        let files: Vec<PathBuf> = moving.iter().map(|(_, to)| to.clone()).collect();
+        self.discard_removed(&stage.dir, &files);
+        result
+    }
+
+    /// Moves the stage at `dir` of a removal that was saved, or else its `files`, into a temporary
+    /// folder that is deleted, and that [`FontStore::sweep_staging`] deletes if this is interrupted.
+    fn discard_removed(&self, dir: &Path, files: &[PathBuf]) {
+        let Ok(cleanup) = Stage::new(&self.dir) else { return };
+        // Windows doesn't move a folder while a file in it is mapped, but it moves the files.
+        if move_staged((dir, STAGE_NAMES - 1), (&cleanup.dir.join("removal"), STAGE_NAMES)).is_err() {
+            for file in files {
+                let _ = file.file_name().map(|name| move_staged((file, STAGE_NAMES), (&cleanup.dir.join(name), STAGE_NAMES)));
             }
         }
-        result
     }
 
     /// Records the removal of the files in `taken`: an agent's ledger first, then the manifest,
@@ -178,7 +189,7 @@ impl FontStore {
     /// the manifest on disk no longer lists the files, also when the withdrawal failed and the
     /// earlier manifest can't be saved. Otherwise it goes back with [`FontStore::put_removal_back`].
     pub(super) fn record_removal(&self, stage: &Stage, taken: &mut TakenOut<'_>, removal: &Removal<'_>) -> Result<(), Error> {
-        let Removal { manifest, source, name, copies } = *removal;
+        let Removal { manifest, source, name, copies, .. } = *removal;
         let before = self.read_manifest();
         if let Some(ledger) = self.without_references(source, name, copies)? {
             let backup = stage.dir.join(LEDGER_BACKUP);
@@ -223,6 +234,10 @@ impl FontStore {
             self.clear_ledger_cache();
         }
         let (place, in_place) = (taken.stage.place(), taken.stage.in_place());
+        if failed.is_some() || !in_place || !stage.remove_on_drop.get() {
+            // What stays is kept for recovery, not for the next call to put back or delete.
+            forget(&taken.stage, &stage.dir);
+        }
         // Closes the stage, which is deleted with `stage`.
         drop(taken);
         let Some((what, restore)) = failed else {
@@ -460,6 +475,10 @@ pub(super) struct Removal<'a> {
     pub(super) manifest: &'a Manifest,
     pub(super) source: &'a str,
     pub(super) name: &'a str,
+    /// The family's folder in the store.
+    pub(super) dir: &'a str,
+    /// The files that `manifest` no longer lists; empty when the family goes as a whole folder or link.
+    pub(super) unlisted: &'a [String],
     /// The store files whose copies in the OS user font folder go too; `None` for all.
     pub(super) copies: Option<&'a [String]>,
 }

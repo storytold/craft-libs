@@ -871,6 +871,27 @@ impl FontStore {
         Ok(Some(ledger))
     }
 
+    /// Lists again the files of the family that `backup`, the bytes of the ledger before
+    /// [`FontStore::without_references`], lists and the ledger doesn't, but only the store files that
+    /// `is_back` holds for. A backup that can't be parsed was not whole yet when the removal stopped,
+    /// so the ledger was not replaced.
+    pub(super) fn relist_in_ledger(&self, backup: &[u8], source: &str, name: &str, is_back: &dyn Fn(&String) -> bool) -> Result<(), Error> {
+        let Ok(backup) = serde_json::from_slice::<Ledger>(backup) else { return Ok(()) };
+        let Some(earlier) = backup.family(source, name).filter(|_| backup.version == LEDGER_VERSION) else { return Ok(()) };
+        let mut ledger = self.read_ledger()?;
+        let listed: HashSet<&String> = ledger.family(source, name).into_iter().flat_map(|f| &f.files).map(|f| &f.store_file).collect();
+        let is_missing = |f: &&LedgerFile| !listed.contains(&f.store_file) && is_back(&f.store_file);
+        let missing: Vec<LedgerFile> = earlier.files.iter().filter(is_missing).cloned().collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        match ledger.families.iter_mut().find(|f| f.is(source, name)) {
+            Some(family) => family.files.extend(missing),
+            None => ledger.families.push(LedgerFamily { files: missing, ..earlier.clone() }),
+        }
+        self.write_ledger(&ledger)
+    }
+
     /// While the store is locked, as the family (`files` only, by their store names, when given)
     /// leaves the store: withdraws their copies, once [`FontStore::check_withdrawal`] allows it.
     /// Where this build can't change the OS folder, the copies stay there and in the ledger
