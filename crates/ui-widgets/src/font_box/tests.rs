@@ -272,7 +272,7 @@ fn escape_from_size_field_while_family_list_is_open_cancels_size_edit() {
     let mut family_focused = false;
     for _ in 0..8 {
         frame(vec![tab.clone()]);
-        let (_, full, _) = frame(vec![]);
+        frame(vec![]);
         if ctx.memory(|m| m.focused()).is_some_and(|id| id.accesskit_id() == family_chevron) {
             family_focused = true;
             break;
