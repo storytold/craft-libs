@@ -129,17 +129,28 @@ struct Providers {
 enum ProviderAction {
     Replace(Vec<Arc<dyn FontProvider>>),
     Append(Arc<dyn FontProvider>),
+    Reload,
 }
-
-/// No-op provider used to force egui to reload its fonts without replacing pre-existing providers.
-struct Reload;
-
-impl FontProvider for Reload {}
 
 fn apply_provider_action(ctx: &Context, action: ProviderAction) {
     match action {
         ProviderAction::Replace(providers) => ctx.set_font_providers(providers),
         ProviderAction::Append(provider) => ctx.add_font_provider(provider),
+        ProviderAction::Reload => {
+            // egui has no public provider-cache reset, and skips identical definitions.
+            // Before the first pass no face has been cached. Thereafter toggling one empty
+            // family schedules the rebuild for the next layout without replacing or
+            // extending the host's provider list.
+            if ctx.cumulative_pass_nr() > 0 || frame::in_pass(ctx) {
+                let mut definitions = ctx.fonts(|fonts| fonts.definitions().clone());
+                let marker = FontFamily::Name("craft_ui.internal.reload".into());
+                if definitions.families.remove(&marker).is_none() {
+                    definitions.families.insert(marker, Vec::new());
+                }
+                ctx.set_fonts(definitions);
+            }
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -194,7 +205,7 @@ pub(crate) fn reload_providers(ctx: &Context) {
             kept.mark_served(ctx);
             ProviderAction::Append(Arc::clone(&kept.served) as Arc<dyn FontProvider>)
         } else {
-            ProviderAction::Append(Arc::new(Reload))
+            ProviderAction::Reload
         }
     });
     apply_provider_action(ctx, action);

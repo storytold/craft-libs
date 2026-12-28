@@ -121,6 +121,26 @@ fn registered(frames: &Frames) -> Vec<(PathBuf, u32)> {
 }
 
 #[trial]
+fn a_stack_without_candidates_replaces_the_previous_loader() {
+    let files = Files::new(vec![("Arab", vec![write("arabic.ttf", ARABIC)])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    UiFonts::new(&I18nScripts)
+        .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+        .system_fonts(SystemFonts::Off)
+        .install(&frames.ctx);
+
+    show(&mut frames, "ع");
+    assert!(registered(&frames).is_empty());
+    assert_eq!(files.checks(), 0);
+
+    install(&frames, &files);
+    show(&mut frames, "ع");
+    assert!(draws(&frames, 'ع'));
+    assert_eq!(files.checks(), 1);
+}
+
+#[trial]
 fn a_candidate_is_read_once_per_install() {
     // A file is read once and its bytes are shared with egui.
     let missing = std::env::temp_dir().join("craft-on-demand-missing.ttf");

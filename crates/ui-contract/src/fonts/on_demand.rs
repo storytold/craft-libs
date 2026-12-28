@@ -227,7 +227,7 @@ impl OnDemandFonts {
         self.skip_pass = true;
         memory::with::<Loader, _>(ctx, |loader| {
             // egui applies a queued insertion after the replacement definitions.
-            if let Some(mut old) = loader.0.take()
+            if let Some(mut old) = loader.active.take()
                 && old.adding
                 && let Some(face) = old.registered.pop()
                 && face.baseline.is_some()
@@ -236,7 +236,8 @@ impl OnDemandFonts {
                 self.registered.push(face);
                 self.adding = true;
             }
-            loader.0 = Some(self);
+            loader.disabled = false;
+            loader.active = Some(self);
         });
         egui_fonts::ensure_plugin(ctx);
     }
@@ -410,14 +411,26 @@ impl OnDemandFonts {
 
 /// The context's loader, if one is installed.
 #[derive(Default)]
-struct Loader(Option<OnDemandFonts>);
+struct Loader {
+    active: Option<OnDemandFonts>,
+    disabled: bool,
+}
+
+/// A new stack without candidates supersedes any loader the shell supplied.
+pub(super) fn uninstall(ctx: &Context) {
+    let old = memory::with::<Loader, _>(ctx, |loader| {
+        loader.disabled = true;
+        loader.active.take()
+    });
+    drop(old);
+}
 
 fn with_loader(ctx: &Context, run: impl FnOnce(&mut OnDemandFonts)) {
-    let Some(mut loader) = memory::with::<Loader, _>(ctx, |loader| loader.0.take()) else { return };
+    let Some(mut loader) = memory::with::<Loader, _>(ctx, |loader| loader.active.take()) else { return };
     run(&mut loader);
     memory::with::<Loader, _>(ctx, |slot| {
-        if slot.0.is_none() {
-            slot.0 = Some(loader);
+        if !slot.disabled && slot.active.is_none() {
+            slot.active = Some(loader);
         }
     });
 }
@@ -465,7 +478,7 @@ pub(crate) fn after_pass(ctx: &Context, shapes: &[egui::epaint::ClippedShape]) {
 /// The proportional copy's name for the last registration if egui still has its insertion queued.
 pub(crate) fn queued_name(ctx: &Context) -> Option<String> {
     let name = memory::with::<Loader, _>(ctx, |slot| {
-        let loader = slot.0.as_ref().filter(|loader| loader.adding)?;
+        let loader = slot.active.as_ref().filter(|loader| loader.adding)?;
         loader.registered.last().map(|face| face.name.clone())
     })?;
     // egui can apply an insertion immediately when the pass has yet to lay out text.
@@ -476,7 +489,7 @@ pub(crate) fn queued_name(ctx: &Context) -> Option<String> {
 /// Copies for other families have no separate records.
 pub fn on_demand_registered(ctx: &Context) -> Vec<(String, PathBuf, u32)> {
     memory::with::<Loader, _>(ctx, |loader| {
-        loader.0.iter().flat_map(|loader| &loader.registered).map(|face| (face.name.clone(), face.path.clone(), face.index)).collect()
+        loader.active.iter().flat_map(|loader| &loader.registered).map(|face| (face.name.clone(), face.path.clone(), face.index)).collect()
     })
 }
 
