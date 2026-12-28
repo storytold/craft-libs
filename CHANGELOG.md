@@ -7,14 +7,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-ui-patterns: Save for Web puts its settings below the previews in a small window
 
 - In a narrow window the settings column left the preview panes a strip too small to use, and the panes began below the
-  dialog's buttons. When the dialog's body is narrower than 720 points (900 in the comfortable density), the settings
-  now go below the panes and the body scrolls as one. In a wider dialog they stay beside the panes.
+  dialog's buttons. When the dialog's body is narrower than 3.75 medium fields (by default 720 points, 900 in the
+  comfortable density), the settings now go below the panes and the body scrolls as one. In a wider dialog they stay
+  beside the panes.
 
 ### craft-ui-contract: page keys pass through a scrolling body whose content fits
 
 - Page Up, Page Down, Home and End that a control does not use now reach the scrolling body around an inner one whose
   content fits its room. An inner body with content to scroll keeps the keys, also at its ends, and a layer's body never
-  passes them on.
+  passes them on. A body that scrolls vertically counts its height, and one that scrolls only horizontally its width.
 
 ### craft-control-protocol, craft-control, craft-win32: closing a connection on Windows ends its waiting reads and writes
 

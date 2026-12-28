@@ -1526,9 +1526,14 @@ fn page_down_scrolls_the_body_from_a_settings_button_in_a_small_window() {
     fixture.access(AccessActionKind::Focus, &new).settle();
     assert_eq!(fixture.focused().map(NodeKey::of), Some(new.node), "New… has focus before Page Down");
 
-    let before = row_rect(&fixture, "Format");
+    let tops = |fixture: &Fixture| ["Format", "4-Up", "Save…"].map(|label| row_rect(fixture, label).top());
+    let before = tops(&fixture);
     fixture.key(Key::PageDown, Modifiers::NONE).settle();
-    assert!(row_rect(&fixture, "Format").top() < before.top(), "Page Down moves the settings up");
+    let after = tops(&fixture);
+    let [settings, tabs, footer] = [0, 1, 2].map(|at| before[at] - after[at]);
+    assert!(settings > 0.0, "Page Down moves the settings up");
+    assert!((tabs - settings).abs() < 0.5, "the previews move with them: {tabs} and {settings}");
+    assert_eq!(footer, 0.0, "the buttons stay");
 }
 
 /// The focused field keeps the focus when a change of the window's width moves the settings below the panes or back.

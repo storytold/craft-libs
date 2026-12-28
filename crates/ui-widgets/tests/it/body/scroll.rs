@@ -269,8 +269,17 @@ fn page_down_passes_a_scrolling_body_whose_content_fits() {
         fixture.settle();
         fixture.key(egui::Key::PageDown, egui::Modifiers::NONE).settle();
         let (outer_y, inner_y) = (scroll_position(fixture.ctx(), outer_id).y, scroll_position(fixture.ctx(), inner_id).y);
-        assert_eq!(outer_y > 0.0, inner == Inner::Fits, "{inner:?}: the body around is at {outer_y}");
+        // One press moves the body around by one view, not by two.
+        let page = if inner == Inner::Fits { f64::from(HUNDRED) } else { 0.0 };
+        assert_eq!(outer_y, page, "{inner:?}: the place of the body around");
         assert_eq!(inner_y > 0.0, inner == Inner::Overflows, "{inner:?}: the inner body is at {inner_y}");
+        if inner == Inner::Overflows {
+            fixture.key(egui::Key::End, egui::Modifiers::NONE).settle();
+            let end = scroll_position(fixture.ctx(), inner_id).y;
+            fixture.key(egui::Key::PageDown, egui::Modifiers::NONE).settle();
+            assert_eq!(scroll_position(fixture.ctx(), inner_id).y, end, "the inner body stays at its end");
+            assert_eq!(scroll_position(fixture.ctx(), outer_id).y, 0.0, "a body at its end keeps the key");
+        }
     }
 }
 
