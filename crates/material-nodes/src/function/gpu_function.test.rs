@@ -404,6 +404,30 @@ fn literal_square_root_declines_a_subnormal_product() {
 }
 
 #[test]
+fn a_fixed_node_color_has_the_same_flag_from_both_functions() {
+    let frame = EvaluationContext {
+        scope: FunctionScope::Node,
+        position: [0.0; 2],
+        size: [8.0; 2],
+        images: &[],
+        image_formats: &[],
+        tile: true,
+        variables: &BTreeMap::new(),
+    };
+    let same = |mut graph: FunctionGraph| {
+        graph.output = Some(graph.add("swizzle4", &[graph.output.unwrap()], Some(Value::Int4([0, 1, 2, 3]))));
+        graph
+    };
+    let resident = BTreeMap::from([("tint", (ValueType::Float4, 1.0))]);
+    let fixed = |graph: &FunctionGraph| compile_gpu_function(graph, 0, &[], &frame, &[], &resident, None).unwrap().fixed_uniform_color;
+
+    let graph = same(FunctionGraph::constant(Value::Float4([0.25, 0.5, 0.75, 1.0])));
+    assert!(gpu_parameter(&crate::function::compile(&graph, 0).unwrap(), &frame).unwrap().fixed_uniform_color);
+    assert!(fixed(&graph));
+    assert!(!fixed(&same(FunctionGraph::input("tint", ValueType::Float4))));
+}
+
+#[test]
 fn a_declared_type_that_differs_from_the_operation_is_declined() {
     let frame = EvaluationContext {
         scope: FunctionScope::PixelProcessor,

@@ -124,7 +124,14 @@ pub fn compile_gpu_function(
         return None;
     }
 
-    bind_program(&program, frame, images, resident, pixel_color, || ProgramKey::function(graph, literal_inputs, Some(frame)))
+    let mut shader = bind_program(&program, frame, images, resident, pixel_color, || ProgramKey::function(graph, literal_inputs, Some(frame)))?;
+    // A value in a device buffer is not fixed, and the program cannot see that it is there
+    shader.fixed_uniform_color = shader.bindings.is_empty() && has_fixed_uniform_color(&program, shader.kind, frame);
+    Some(shader)
+}
+
+fn has_fixed_uniform_color(program: &Program, kind: ValueType, frame: &EvaluationContext<'_>) -> bool {
+    frame.scope == FunctionScope::Node && kind == ValueType::Float4 && program.uses_fixed_uniform_color(frame.variables)
 }
 
 /// Lower an already compiled node property without rewalking its graph or looking up the CPU program again.
@@ -139,7 +146,7 @@ pub fn gpu_parameter(program: &Program, frame: &EvaluationContext<'_>) -> Option
     let mut shader = gpu_offset::lower(program, frame)
         .or_else(|| bind_program(program, frame, &[], &BTreeMap::new(), None, || None))
         .or_else(|| gpu_linked::lower(program, frame))?;
-    shader.fixed_uniform_color = shader.kind == ValueType::Float4 && program.uses_fixed_uniform_color(frame.variables);
+    shader.fixed_uniform_color = has_fixed_uniform_color(program, shader.kind, frame);
     Some(shader)
 }
 
