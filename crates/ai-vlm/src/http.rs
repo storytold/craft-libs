@@ -37,8 +37,8 @@ pub trait HttpClient: Send + Sync {
     fn post_json(&self, url: &str, bearer: Option<&str>, body: &[u8], max_response: usize) -> Result<Vec<u8>, HttpError>;
 }
 
-/// The ureq transport. Connect, send and receive deadlines keep a server that accepts the
-/// socket and never answers from blocking the caller forever.
+/// The ureq transport. Resolve, connect, send and receive deadlines keep a server that accepts
+/// the socket and never answers from blocking the caller forever.
 #[cfg(all(not(target_arch = "wasm32"), feature = "http"))]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct UreqClient;
@@ -73,6 +73,7 @@ impl UreqClient {
     /// agent itself refuses a plaintext URL so the token and image cannot go out unencrypted.
     fn agent(url: &str) -> ureq::Agent {
         let builder = ureq::Agent::config_builder()
+            .timeout_resolve(Some(std::time::Duration::from_secs(15)))
             .timeout_connect(Some(std::time::Duration::from_secs(15)))
             .timeout_send_request(Some(std::time::Duration::from_secs(30)))
             .timeout_send_body(Some(std::time::Duration::from_secs(60)))
@@ -127,6 +128,21 @@ mod tests {
         // A remote agent refuses a plaintext URL at the transport level as well.
         let remote = UreqClient::agent("https://api.example.com/v1/chat/completions");
         assert!(remote.config().https_only());
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "http"))]
+    #[test]
+    fn an_agent_bounds_hostname_resolution_and_keeps_phase_deadlines() {
+        for url in ["http://127.0.0.1:8080/v1/chat/completions", "https://api.example.com/v1/chat/completions"] {
+            let agent = UreqClient::agent(url);
+            let timeouts = agent.config().timeouts();
+            assert!(timeouts.resolve.is_some(), "hostname resolution has a deadline for {url}");
+            assert!(timeouts.connect.is_some());
+            assert!(timeouts.send_request.is_some());
+            assert!(timeouts.send_body.is_some());
+            assert!(timeouts.recv_response.is_some());
+            assert!(timeouts.recv_body.is_some());
+        }
     }
 
     #[cfg(all(not(target_arch = "wasm32"), feature = "http"))]

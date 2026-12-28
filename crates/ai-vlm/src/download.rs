@@ -421,6 +421,11 @@ pub fn download_with<T: Transport>(
         return Err(DownloadError::ConsentRequired);
     }
     manifest.validate()?;
+    // Strip trailing separators and `.` components before inspecting: `symlink_metadata("m/")`
+    // and `symlink_metadata("m/.")` resolve the final component, so a symlink at `m` would be
+    // inspected through its target (and the install paths would then enter it too).
+    let normalized = dir.components().collect::<PathBuf>();
+    let dir = normalized.as_path();
     if std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
         return Err(DownloadError::UnsafeDestination(format!("{} (a symlink)", dir.display())));
     }
@@ -533,12 +538,13 @@ pub struct HttpTransport;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "download"))]
 impl HttpTransport {
-    /// The transport's agent: finite connect, header and body deadlines, and redirects handled by
-    /// [`HttpTransport::redirect_target`] so the URL policy applies to every hop.
+    /// The transport's agent: finite resolve, connect, header and body deadlines, and redirects
+    /// handled by [`HttpTransport::redirect_target`] so the URL policy applies to every hop.
     fn agent() -> ureq::Agent {
         ureq::Agent::config_builder()
             // Every hop is checked by `redirect_target`; ureq must not follow one behind its back.
             .max_redirects(0)
+            .timeout_resolve(Some(std::time::Duration::from_secs(15)))
             .timeout_connect(Some(std::time::Duration::from_secs(15)))
             .timeout_recv_response(Some(std::time::Duration::from_secs(60)))
             // Each read resets; this is the stall guard in the middle of a body.
@@ -837,6 +843,29 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_symlink_directory_is_refused_even_with_a_trailing_separator_or_dot() {
+        let body = b"weights";
+        let manifest = manifest(body);
+        let root = tempfile::tempdir().expect("tempdir");
+        let victim = root.path().join("victim");
+        std::fs::create_dir_all(&victim).expect("victim dir");
+        let link = root.path().join("model");
+        std::os::unix::fs::symlink(&victim, &link).expect("plant a symlink");
+        let transport = FakeTransport { body: body.to_vec(), calls: std::cell::Cell::new(0) };
+        let mut consent = Consent::new();
+        consent.accept(&manifest).expect("accept");
+        for spelling in [PathBuf::from(format!("{}/", link.display())), link.join(".")] {
+            let error = download_with(&consent, &manifest, &spelling, &transport, &mut |_, _| {}).expect_err("refused");
+            assert!(matches!(error, DownloadError::UnsafeDestination(_)), "{}: {error}", spelling.display());
+        }
+        assert!(!victim.join("m.gguf").exists(), "the install wrote through the symlink");
+        assert!(!victim.join(crate::manifest::SIDECAR).exists(), "the sidecar was written through the symlink");
+        assert!(!victim.join(LOCK).exists(), "the lock was created through the symlink");
+        assert_eq!(transport.calls.get(), 0, "a refused install requests nothing");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_planted_symlink_at_the_lock_path_is_refused() {
         let dir = tempfile::tempdir().expect("tempdir");
         let manifest = manifest(b"weights");
@@ -931,6 +960,18 @@ mod tests {
             assert!(kept.is_file(), "a file the installer does not own was removed: {}", kept.display());
         }
         assert_eq!(std::fs::read(model.join("m.gguf")).expect("installed"), body);
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "download"))]
+    #[test]
+    fn the_model_transport_agent_bounds_hostname_resolution_and_keeps_phase_deadlines() {
+        let agent = HttpTransport::agent();
+        let timeouts = agent.config().timeouts();
+        assert!(timeouts.resolve.is_some(), "hostname resolution has a deadline");
+        assert!(timeouts.connect.is_some());
+        assert!(timeouts.recv_response.is_some());
+        assert!(agent.config().timeout_per_read().is_some());
+        assert!(timeouts.recv_body.is_some());
     }
 
     #[cfg(all(not(target_arch = "wasm32"), feature = "download"))]
