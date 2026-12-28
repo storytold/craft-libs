@@ -370,8 +370,9 @@ mod loopback {
     const DRAIN_MAX: usize = 1 << 20;
     /// How long one connection may take to send its request head, in all.
     const HEAD_TIME: Duration = Duration::from_secs(5);
-    /// How many connections are read side by side. When one more arrives, the oldest is answered
-    /// with what it has sent, or closed if its request line isn't in.
+    /// Up to 16 connections stay open while their request heads are read side by side. If more
+    /// than 16 are still unfinished, the oldest is answered with what it has sent, or closed if
+    /// its request line hasn't arrived in full.
     const OPEN_MAX: usize = 16;
     /// How long the wait sleeps when nothing arrived, before it looks again at the connections, the
     /// deadline and the Cancel button.
@@ -398,8 +399,9 @@ mod loopback {
 
         /// Wait until the browser comes back for `sign_in` and return the code. Other paths
         /// (`/favicon.ico`) get a 404, and a request without this sign-in's state gets an error
-        /// page; the wait goes on after both. Up to `OPEN_MAX` connections are read side by side,
-        /// so one that sends nothing doesn't hold up the browser's.
+        /// page. The wait goes on after both. Up to 16 connections stay open while their request
+        /// heads are read side by side. If more than 16 are still unfinished, the oldest is answered
+        /// with what it has sent, or closed if its request line hasn't arrived in full.
         pub fn wait(&self, sign_in: &SignIn, cancel: &AtomicBool, timeout: Duration) -> Result<String, PublishError> {
             let deadline = Instant::now().checked_add(timeout);
             // the connections whose heads are being read, oldest first
@@ -432,6 +434,9 @@ mod loopback {
                     Err(e) => return Err(e.into()),
                 }
                 for mut incoming in std::mem::take(&mut open) {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(PublishError::Cancelled);
+                    }
                     match incoming.read() {
                         Progress::Waiting => open.push(incoming),
                         Progress::Read => {
@@ -480,8 +485,10 @@ mod loopback {
         head: Vec<u8>,
         /// How many bytes were read in all.
         read: usize,
-        /// The last four bytes read.
+        /// The last four bytes examined for the end of the head.
         last: u32,
+        /// Whether the end of the request head has arrived.
+        complete: bool,
         /// When the head must have arrived.
         until: Instant,
     }
@@ -490,7 +497,7 @@ mod loopback {
         /// `None` when the connection can't be read without blocking.
         fn new(stream: TcpStream, until: Instant) -> Option<Self> {
             stream.set_nonblocking(true).ok()?;
-            Some(Self { stream, head: Vec::new(), read: 0, last: 0, until })
+            Some(Self { stream, head: Vec::new(), read: 0, last: 0, complete: false, until })
         }
 
         /// Read what has arrived, one buffer at most, without waiting for more.
@@ -504,6 +511,10 @@ mod loopback {
                             self.head.push(b);
                         }
                         self.last = (self.last << 8) | u32::from(b);
+                        if self.last == u32::from_be_bytes(*b"\r\n\r\n") {
+                            self.complete = true;
+                            break;
+                        }
                     }
                     self.read += n;
                     Progress::Read
@@ -511,8 +522,7 @@ mod loopback {
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => Progress::Waiting,
                 Err(_) => return Progress::Ended,
             };
-            let complete = self.last == u32::from_be_bytes(*b"\r\n\r\n") || self.read >= DRAIN_MAX;
-            if complete || Instant::now() >= self.until { Progress::Ended } else { progress }
+            if self.complete || self.read >= DRAIN_MAX || Instant::now() >= self.until { Progress::Ended } else { progress }
         }
 
         /// The request line, if all of it arrived. Bytes that aren't UTF-8 become U+FFFD, which no

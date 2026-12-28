@@ -230,9 +230,8 @@ fn a_long_or_odd_request_head_does_not_drop_the_answer() {
     assert!(page.starts_with("HTTP/1.1 200") && page.contains("is signed in"), "{page}");
 }
 
-/// Connections that send nothing (a browser opens some ahead of its requests) don't hold up the
-/// browser's answer behind them. There are more than the wait reads side by side, so the answer is
-/// reached in time only when the oldest make room for it.
+/// The browser's answer gets through after a connection closes with an unfinished request line
+/// and more silent connections open than the wait can keep open side by side.
 #[test]
 fn silent_connections_do_not_hold_up_the_answer() {
     let client = client("http://127.0.0.1:9/token");
@@ -240,8 +239,38 @@ fn silent_connections_do_not_hold_up_the_answer() {
     let addr = query_param(&sign_in.url, "redirect_uri").strip_prefix("http://").unwrap().to_string();
     let state = query_param(&sign_in.url, "state");
     let browser = std::thread::spawn(move || {
+        let mut unfinished = TcpStream::connect(&addr).unwrap();
+        unfinished.write_all(b"GET /?sta").unwrap();
+        drop(unfinished);
         let _silent: Vec<TcpStream> = (0..100).map(|_| TcpStream::connect(&addr).unwrap()).collect();
         browse(&format!("http://{addr}"), &format!("/?state={state}&code=4%2F0Ae-fake-code"))
+    });
+    let code = loopback.wait(&sign_in, &AtomicBool::new(false), Duration::from_secs(20)).unwrap();
+    assert_eq!(code, CODE);
+    let page = browser.join().unwrap();
+    assert!(page.contains("is signed in"), "{page}");
+}
+
+/// Extra bytes in the same write as a complete head don't delay the response. Five requests
+/// answered one after another would use up the sign-in wait if each hit the five-second head limit.
+#[test]
+fn extra_bytes_after_the_head_do_not_delay_the_response() {
+    let client = client("http://127.0.0.1:9/token");
+    let (sign_in, loopback) = SignIn::start(&client, UPLOAD_SCOPE, "Test <App>").unwrap();
+    let redirect = query_param(&sign_in.url, "redirect_uri");
+    let state = query_param(&sign_in.url, "state");
+    let browser = std::thread::spawn(move || {
+        let addr = redirect.strip_prefix("http://").unwrap();
+        let request = format!("GET /favicon.ico HTTP/1.1\r\nHost: {addr}\r\n\r\nextra");
+        for _ in 0..5 {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            stream.write_all(request.as_bytes()).unwrap();
+            let mut page = String::new();
+            // Closing a socket with unread bytes can cause a reset after the page arrives.
+            let _ = stream.read_to_string(&mut page);
+            assert!(page.starts_with("HTTP/1.1 404") && page.ends_with("Not found.</p>"), "{page}");
+        }
+        browse(&redirect, &format!("/?state={state}&code=4%2F0Ae-fake-code"))
     });
     let code = loopback.wait(&sign_in, &AtomicBool::new(false), Duration::from_secs(20)).unwrap();
     assert_eq!(code, CODE);

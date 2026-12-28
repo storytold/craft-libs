@@ -89,8 +89,9 @@ fn publish(client_json: &[u8], path: &str, meta: &VideoMetadata, control: &mut d
   - `Loopback::wait` waits for the browser's return, which it checks against the state. It
     answers other requests (`/favicon.ico`) with 404 and stops on cancel or timeout. The page the
     browser shows calls the app by the name it passed, and escapes that name and everything that
-    came from the request. It reads up to 16 connections side by side, so one that sends nothing
-    doesn't hold up the browser's return. When another arrives, the oldest is answered or closed.
+    came from the request. Up to 16 connections stay open while their request heads are read side
+    by side. If more than 16 are still unfinished, the oldest is answered with what it has sent,
+    or closed if its request line hasn't arrived in full.
   - `SignIn::exchange` trades the code for tokens, and `refresh` gets a new access token.
     - A revoked or expired refresh token (`invalid_grant`) is `Unauthorized`: the user signs in
       again.
