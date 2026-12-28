@@ -65,6 +65,8 @@ struct SearchWindow {
     until: Option<i128>,
     /// Where the innermost component around the one that is visited says that it ends.
     around: Option<i128>,
+    /// Where the last transition ends that starts at or before `from`. `None` when there is none.
+    transition_end: Option<i128>,
 }
 
 impl SearchWindow {
@@ -91,6 +93,8 @@ struct SequencePart {
     start: i64,
     /// Where the component is the one that plays: later than `start` when the one before it starts later still.
     from: i64,
+    /// Where the last transition before it ends, also when a short component is in between. `None` when there is none.
+    transition_end: Option<i64>,
 }
 
 impl SequenceParts {
@@ -105,6 +109,7 @@ impl SequenceParts {
         if let Some(part) = next.checked_sub(1).map(|last| &self.known[last]) {
             let until = self.known.get(next).map(|next| origin + i128::from(next.from));
             window.narrow(origin + i128::from(part.from), until);
+            window.transition_end = window.transition_end.max(part.transition_end.map(|end| origin + i128::from(end)));
             let place = sequence.place.as_ref().filter(|_| part.start == 0).cloned();
             todo.push(SearchEntry { component: part.component, place, in_effect, start: Some(origin + i128::from(part.start)) });
         }
@@ -130,6 +135,8 @@ struct MasterPiece {
     found: std::result::Result<Option<FoundClip>, SearchLimit>,
     /// Where something else follows, in edit units from the start of the slot.
     until: Option<i128>,
+    /// Up to where a transition would play there. `None` when there is none.
+    transition_end: Option<i128>,
 }
 
 /// Counts one more reference of a source-clip search.
@@ -714,11 +721,7 @@ impl R<'_, '_> {
                         }
                         break;
                     };
-                    let mut items = self.segment(c, rate, depth + 1);
-                    if self.class(c) == *b"SEQU" {
-                        // what follows starts after the declared length, as in `sequence_parts`
-                        items = self.fitted(c, items, units_to_ticks(self.len(c), rate.0, rate.1));
-                    }
+                    let items = self.segment(c, rate, depth + 1);
                     let advance = self.advance(c);
                     if let Some(scope) = self.scopes.last_mut() {
                         scope.start = scope.start.zip(advance).map(|(start, advance)| start + advance);
@@ -728,7 +731,9 @@ impl R<'_, '_> {
                 if let (Some(scope), Some(start)) = (self.scopes.last_mut(), start) {
                     scope.start = start;
                 }
-                out
+                // Inside another component it is as long as it says, as in `still_plays`. The sequence of a slot has
+                // nothing after it.
+                if depth > 0 { self.fitted(seg, out, len) } else { out }
             }
             b"NEST" => {
                 let slots = self.ref_entries(seg, "OMFI:NEST:Slots");
@@ -988,7 +993,7 @@ impl R<'_, '_> {
         }
         let mut window = SearchWindow { at: Some(at), ..SearchWindow::default() };
         let found = self.search(seg, &mut window);
-        let piece = MasterPiece { found, until: window.until };
+        let piece = MasterPiece { found, until: window.until, transition_end: window.transition_end };
         // a search that stopped before it got to a component does not take the place of an earlier one
         self.master_pieces.entry(seg).or_default().entry(window.from).or_insert(piece);
         piece
@@ -1121,6 +1126,7 @@ impl R<'_, '_> {
         let mut parts = SequenceParts::default();
         // a list has at most 65,535 lengths of 32 bits
         let mut start = Some(0i64);
+        let mut transition_end = None;
         for component in self.search_entries(seg, "OMFI:SEQU:Components", queued, max_pending)? {
             let Some(here) = start else {
                 parts.rest.push(component);
@@ -1128,7 +1134,10 @@ impl R<'_, '_> {
             };
             if component.is_none_or(|c| self.class(c) != *b"TRAN") {
                 let from = parts.known.last().map_or(here, |last| last.from.max(here));
-                parts.known.push(SequencePart { component, start: here, from });
+                parts.known.push(SequencePart { component, start: here, from, transition_end });
+            } else {
+                // it ends where the component before it does
+                transition_end = transition_end.max(Some(here));
             }
             start = component.and_then(|c| self.advance(c)).map(|advance| here + advance);
         }
@@ -1220,6 +1229,9 @@ impl R<'_, '_> {
                 let left = piece.until.map(|until| time(until) - start);
                 if let Some(left) = left.filter(|&left| left > Tick::ZERO && self.room - left > MAX_ROUNDING) {
                     self.room = left;
+                }
+                if piece.transition_end.is_some_and(|end| at.max(0) < end) {
+                    self.report.warn("a transition in a master mob was imported as a cut");
                 }
                 let FoundClip { clip, start: clip_start, in_effect } = match piece.found {
                     Ok(Some(found)) => found,

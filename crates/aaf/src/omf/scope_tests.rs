@@ -486,6 +486,76 @@ fn a_nested_sequence_is_as_long_as_it_says() {
     }
 }
 
+/// A sequence of 40 units with a clip of 100 is cut before the scope, the effect or the reference around it is filled up.
+/// One whose length cannot be read is as long as its clip.
+#[test]
+fn a_sequence_in_another_component_is_as_long_as_it_says() {
+    for (length, expected) in [(&40u32.to_be_bytes()[..], vec![(Some(5), 40), (None, 60)]), (&[1], vec![(Some(5), 100)])] {
+        for around in ["scope", "effect", "reference"] {
+            let (items, report) = track(|omf| {
+                let long = clip(omf, 5);
+                let sequence = omf.sequence(&[long]);
+                omf.w.replace(sequence, "OMFI:CPNT:Length", length);
+                match around {
+                    "scope" => nest(omf, &[sequence]),
+                    "effect" => gain(omf, sequence),
+                    _ => {
+                        let last = reference(omf, 0, 1);
+                        nest(omf, &[sequence, last])
+                    }
+                }
+            });
+            assert!(!report.has_warnings(), "{around}: {report}");
+            assert_eq!(spans(&items), expected, "{around}, length {length:?}");
+        }
+    }
+}
+
+/// A transition in a master mob is a cut. Each clip that plays at its time is reported, and the others are not.
+#[test]
+fn a_transition_in_a_master_mob_is_reported_where_a_clip_plays_it() {
+    // the transition is from 80 to 100
+    let sequence = |omf: &mut Omf| {
+        let parts =
+            [(b"SCLP", 1000, 100), (b"TRAN", 0, 20), (b"SCLP", 3000, 100)].map(|(class, start, units)| master_component(omf, class, start, units));
+        omf.sequence(&parts)
+    };
+    // the same later by 100, inside a scope
+    let nested = |omf: &mut Omf| {
+        let gap = master_component(omf, b"FILL", 0, 100);
+        let inner = sequence(omf);
+        omf.w.replace(inner, "OMFI:CPNT:Length", &(180 * SAMPLES).to_be_bytes());
+        let scope = nest(omf, &[inner]);
+        omf.w.replace(scope, "OMFI:CPNT:Length", &(180 * SAMPLES).to_be_bytes());
+        omf.sequence(&[gap, scope])
+    };
+    let counts = |report: &Report| -> Vec<_> {
+        report.warnings().filter(|entry| entry.message.contains("transition in a master mob")).map(|entry| entry.count).collect()
+    };
+    for (start, len, expected, reported) in [
+        (0, 80, vec![(Some(1000), 80)], false),
+        (70, 20, vec![(Some(1070), 10), (Some(3000), 10)], true),
+        (99, 10, vec![(Some(3019), 10)], true),
+        (100, 10, vec![(Some(3020), 10)], false),
+    ] {
+        for (items, report) in [uses_of_master(&[(start, len)], sequence), uses_of_master(&[(start + 100, len)], nested)] {
+            assert_eq!(spans(&items), expected, "{start}: {report}");
+            assert_eq!(counts(&report), if reported { vec![1] } else { vec![] }, "{start}: {report}");
+        }
+    }
+    // what an earlier clip found is kept, and each clip is still judged by its own start
+    let (_, report) = uses_of_master(&[(100, 10), (85, 10), (90, 10), (110, 10)], sequence);
+    assert_eq!(counts(&report), [2]);
+    // an empty component between the transition and the clip does not hide it
+    let (items, report) = uses_of_master(&[(90, 5), (100, 5)], |omf| {
+        let parts = [(b"SCLP", 1000, 100), (b"TRAN", 0, 20), (b"FILL", 0, 0), (b"SCLP", 3000, 100)]
+            .map(|(class, start, units)| master_component(omf, class, start, units));
+        omf.sequence(&parts)
+    });
+    assert_eq!(spans(&items), [(Some(3010), 5), (Some(3020), 5)], "{report}");
+    assert_eq!(counts(&report), [1]);
+}
+
 /// A reference in a master mob leads to the clip that it leads to in a composition.
 #[test]
 fn a_reference_in_a_master_mob_counts_scopes_outwards() {
