@@ -532,7 +532,13 @@ impl Reader<'_> {
     /// picture in `w:drawing`), and kept whole so saving writes the object back.
     pub(super) fn read_object(&mut self, sc: &mut StoryCtx, obj: &El, rels: &Rels) -> Option<(InlineObject, Option<String>)> {
         let (mut o, link) = match self.read_vml(sc, obj, rels) {
-            Some((object, target)) => (object, target.and_then(|target| self.keep_drawing_link(target))),
+            Some((mut object, target)) => {
+                // Its markup is written back as it was, `z-index` included (`embedded_xml`).
+                if let Some(float) = object.float_mut() {
+                    float.z = 0;
+                }
+                (object, target.and_then(|target| self.keep_drawing_link(target)))
+            }
             None => {
                 let d = obj.child("w:drawing")?;
                 (self.read_drawing(sc, d, rels)?, self.drawing_link(d, rels))
@@ -692,7 +698,7 @@ fn css_string(v: &str) -> String {
 /// `mso-position-horizontal-relative` / `mso-position-vertical-relative` (unless aligned with
 /// `mso-position-horizontal` / `mso-position-vertical`), wrapped as its `w10:wrap` says. Without
 /// wrapping (`none`, or no `w10:wrap`) it's in front of the text, or behind it at a negative
-/// `z-index`. Anything else stays inline.
+/// `z-index`, which is also its stacking order. Anything else stays inline.
 fn vml_float(shape: &El, style: &str, in_hf: bool) -> Float {
     let get = |k: &str| vml_style(style, k);
     let hidden = get("visibility").is_some_and(|v| v.eq_ignore_ascii_case("hidden"));
@@ -704,7 +710,8 @@ fn vml_float(shape: &El, style: &str, in_hf: bool) -> Float {
     }
     let off = |k: &str| get(k).and_then(|v| measure(v, 1.0)).unwrap_or(0.0);
     let max = crate::units::MAX_LEN_PT;
-    let behind = get("z-index").and_then(int).is_some_and(|z| z < 0);
+    let z_index = get("z-index").and_then(int);
+    let behind = z_index.is_some_and(|z| z < 0);
     let wrap_el = shape.child("w10:wrap");
     let wrap_type = wrap_el.and_then(|w| w.attr("type")).unwrap_or("none");
     let wrap = match wrap_type {
@@ -752,6 +759,7 @@ fn vml_float(shape: &El, style: &str, in_hf: bool) -> Float {
         dist_top: dist("mso-wrap-distance-top"),
         dist_bottom: dist("mso-wrap-distance-bottom"),
         hidden,
+        z: vml_stacking(z_index),
         // Word for Mac draws a VML shape anchored in a header table cell on the page whatever
         // `o:allowincell` says (user-checked), as for Word's picture and text watermarks. In the
         // body, Layout in table cell off (`o:allowincell="f"`) places the shape outside its cell,
@@ -762,6 +770,19 @@ fn vml_float(shape: &El, style: &str, in_hf: bool) -> Float {
     };
     f.set_spin(vml_spin(style));
     f
+}
+
+/// A VML `z-index` as [`Float::z`]: the `relativeHeight` Word writes for the same object, kept one
+/// more. It is the same number in front of the text; behind it, Word writes it 0x1E000000 less, and
+/// this crate's writer 2^31 less, for orders Word's range has no room for. 0 without one.
+fn vml_stacking(z_index: Option<i64>) -> u32 {
+    let Some(z) = z_index else { return 0 };
+    let raw = match z {
+        0.. => z,
+        -0x1E00_0000.. => z + 0x1E00_0000,
+        _ => z.saturating_add(1 << 31),
+    };
+    u32::try_from(raw.clamp(0, i64::from(i32::MAX))).unwrap_or(0) + 1
 }
 
 /// Word's text watermark (Design › Watermark): a VML shape in a header whose `v:textpath` draws

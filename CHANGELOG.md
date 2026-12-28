@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-docx: older drawings stack by their `z-index`
+
+- A VML shape's `z-index` is read as its stacking order, on the same scale as a DrawingML shape's `relativeHeight`. It was
+  left out, so a shape could be drawn over one that the file puts above it. An embedded object's is still left out: its
+  markup is saved as it was.
+
 ### vendor/simplecss, vendor/usvg: an app sets how many rules and declarations a drawing's styles may have
 
 - The new `simplecss::StyleSheet::with_limit` makes a style sheet that keeps up to the given number of rules and
