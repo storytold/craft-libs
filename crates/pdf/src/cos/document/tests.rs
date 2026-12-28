@@ -26,6 +26,8 @@ std::thread_local! {
     pub(super) static FILE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times `Document::objstm` decoded an object stream on this thread.
     pub(super) static OBJSTM_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times `Document::encryption_dictionary` was asked for a copy on this thread.
+    pub(super) static ENCRYPTION_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times `Document::load` parsed each file object at an offset on this thread, by
     /// object number.
     pub(super) static OFFSET_PARSES: std::cell::RefCell<HashMap<u32, usize>> = std::cell::RefCell::new(HashMap::new());
@@ -2781,6 +2783,18 @@ fn an_encrypted_file_rebuilt_from_its_object_headers_keeps_the_objects_in_object
     }
 }
 
+/// AES-256 encryption with the passwords `user` and `owner`. Another `seed` gives another key.
+fn user_encryption(seed: [u8; 32]) -> crate::crypt::NewEncryption<'static> {
+    crate::crypt::NewEncryption {
+        algorithm: crate::crypt::Algorithm::Aes256,
+        user_password: "user",
+        owner_password: "owner",
+        permissions: -4,
+        encrypt_metadata: true,
+        seed,
+    }
+}
+
 /// An encrypted file with the user password `user`. Its trailer, a cross-reference stream's dictionary,
 /// names `root` of the file's catalog and of a second catalog that the first refers to as `/Held`. The
 /// writer keeps the catalog itself outside object streams, and the second one is in one. Gives the number
@@ -2799,16 +2813,7 @@ fn encrypted_file_with_root(root: impl Fn(ObjRef, ObjRef) -> u32) -> (Vec<u8>, u
             d.set(b"Lang".to_vec(), Object::String(crate::cos::PdfString::literal("first")));
         })
         .unwrap();
-    source
-        .set_encryption(&crate::crypt::NewEncryption {
-            algorithm: crate::crypt::Algorithm::Aes256,
-            user_password: "user",
-            owner_password: "owner",
-            permissions: -4,
-            encrypt_metadata: true,
-            seed: [9; 32],
-        })
-        .unwrap();
+    source.set_encryption(&user_encryption([9; 32])).unwrap();
     let mut bytes = crate::cos::write_full(&source, &crate::cos::SaveOptions::default()).unwrap();
     let doc = Document::open_with_password(Arc::new(bytes.clone()), Some("user")).unwrap();
     let first = doc.root().unwrap();
@@ -2884,21 +2889,113 @@ fn an_encrypted_file_whose_root_is_missing_keeps_its_encryption_when_rebuilt() {
 }
 
 /// The trailer that names the catalog may be another one than the trailer that names the encryption. A
-/// save of the rebuilt file is still encrypted, with the /Encrypt and /ID that the key is from.
+/// save of the rebuilt file is still encrypted, with the /Encrypt and /ID that the key is from. An
+/// /Encrypt that is no dictionary counts as none.
 #[test]
 fn a_rebuilt_trailer_without_an_encryption_entry_takes_the_one_of_the_key() {
-    let (mut bytes, second) = encrypted_file_with_root(|_, second| second.num);
-    bytes.truncate(rfind(&bytes, b"startxref", 0).unwrap());
-    bytes.extend_from_slice(format!("\ntrailer\n<< /Root {second} 0 R /Marked true >>\n").as_bytes());
-    let doc = Document::open_with_password(Arc::new(bytes), Some("user")).unwrap();
-    assert!(doc.trailer().contains(b"Marked"), "the later trailer is the one in use: {:?}", doc.repair_log());
-    assert_eq!(catalog_language(&doc).as_deref(), Some(&b"second"[..]));
-    assert!(doc.trailer().contains(b"Encrypt") && doc.trailer().contains(b"ID"));
+    let (whole, second) = encrypted_file_with_root(|_, second| second.num);
+    for encrypt in ["", "/Encrypt null", "/Encrypt 99 0 R", "/Encrypt 7"] {
+        let mut bytes = whole.clone();
+        bytes.truncate(rfind(&bytes, b"startxref", 0).unwrap());
+        bytes.extend_from_slice(format!("\ntrailer\n<< /Root {second} 0 R /Marked true {encrypt} >>\n").as_bytes());
+        let doc = Document::open_with_password(Arc::new(bytes), Some("user")).unwrap();
+        assert!(doc.trailer().contains(b"Marked"), "{encrypt}: the later trailer is the one in use: {:?}", doc.repair_log());
+        assert_eq!(catalog_language(&doc).as_deref(), Some(&b"second"[..]), "{encrypt}");
+        assert!(doc.trailer().reference(b"Encrypt").is_some_and(|r| r.num != 99) && doc.trailer().contains(b"ID"), "{encrypt}");
 
-    let saved = Arc::new(crate::cos::write_full(&doc, &crate::cos::SaveOptions::default()).unwrap());
-    assert!(matches!(Document::open(saved.clone()), Err(CosError::NeedsPassword)));
-    let back = Document::open_with_password(saved, Some("user")).unwrap();
-    assert_eq!(catalog_language(&back).as_deref(), Some(&b"second"[..]));
+        let saved = Arc::new(crate::cos::write_full(&doc, &crate::cos::SaveOptions::default()).unwrap());
+        assert!(matches!(Document::open(saved.clone()), Err(CosError::NeedsPassword)), "{encrypt}");
+        let back = Document::open_with_password(saved, Some("user")).unwrap();
+        assert_eq!(catalog_language(&back).as_deref(), Some(&b"second"[..]), "{encrypt}");
+    }
+}
+
+/// An encryption dictionary that the password `user` opens with another key than that of
+/// [`encrypted_file_with_root`], as written between `obj` and `endobj`.
+fn another_encryption() -> Vec<u8> {
+    let mut other = Document::new_empty();
+    other.set_encryption(&user_encryption([7; 32])).unwrap();
+    let other_bytes = crate::cos::write_full(&other, &crate::cos::SaveOptions::default()).unwrap();
+    let other = Document::open_with_password(Arc::new(other_bytes.clone()), Some("user")).unwrap();
+    let number = other.trailer().reference(b"Encrypt").unwrap().num;
+    let Some(XrefEntry::InFile { offset, .. }) = other.xref_entry(number) else { panic!("the encryption dictionary is outside object streams") };
+    let start = usize::try_from(offset).unwrap() + format!("{number} 0 obj").len();
+    let end = find(&other_bytes, b"endobj", start, other_bytes.len()).unwrap();
+    other_bytes[start..end].to_vec()
+}
+
+/// A catalog that the key in use did not decode says nothing about its encryption, so its trailer keeps
+/// the dictionary that it names: for a catalog outside object streams, also when a reference of another
+/// generation names the dictionary, and for one in an object stream that is not encrypted.
+#[test]
+fn a_catalog_read_without_the_key_keeps_the_encryption_of_its_trailer() {
+    // The cross-reference data gives a key and no catalog.
+    let (whole, _) = encrypted_file_with_root(|_, _| 9);
+    let (_, first) = encrypted_file_with_root(|first, _| first.num);
+    // Without a /StmF, streams are not encrypted (ISO 32000-2 Table 20).
+    let streams_as_stored = |mut bytes: Vec<u8>| {
+        let at = find(&bytes, b"/StmF", 0, bytes.len()).unwrap();
+        bytes[at + 4] = b'X';
+        bytes
+    };
+    let member = "96 0 << /Type /Catalog /Pages 2 0 R >>";
+    let stream = format!("\n95 0 obj\n<< /Type /ObjStm /N 1 /First 5 /Length {} >>\nstream\n{member}\nendstream\nendobj", member.len());
+    let cases = [
+        ("outside", whole.clone(), another_encryption(), String::new(), first, 0),
+        ("generation", whole.clone(), another_encryption(), "\n90 0 obj\n<< /Old true >>\nendobj".to_owned(), first, 1),
+        ("in a stream", streams_as_stored(whole), streams_as_stored(another_encryption()), stream, 96, 0),
+    ];
+    for (case, mut bytes, encryption, before, root, generation) in cases {
+        bytes.extend_from_slice(format!("{before}\n90 {generation} obj").as_bytes());
+        bytes.extend_from_slice(&encryption);
+        bytes.extend_from_slice(format!("endobj\ntrailer\n<< /Root {root} 0 R /Encrypt 90 {generation} R >>\n").as_bytes());
+        let doc = Document::open_with_password(Arc::new(bytes), Some("user")).unwrap();
+        let log = doc.repair_log();
+        assert!(log.iter().any(|line| line.starts_with("cross-reference data does not lead to a valid catalog")), "{case}: {log:?}");
+        assert_eq!(doc.root(), Some(ObjRef::new(root, 0)), "{case}: {log:?}");
+        assert!(doc.root_is_catalog(), "{case}: {log:?}");
+        assert_eq!(doc.trailer().reference(b"Encrypt"), Some(ObjRef::new(90, generation)), "{case}: {log:?}");
+    }
+}
+
+/// The catalog in an object stream was decoded with the key in use. Its trailer can name another
+/// encryption dictionary that the same password opens, or leave out the /ID: the ones of the key stay,
+/// or the catalog would no longer be readable.
+#[test]
+fn a_catalog_read_with_the_key_keeps_the_encryption_of_the_key() {
+    let other = another_encryption();
+    let (whole, second) = encrypted_file_with_root(|_, second| second.num);
+    let key = Document::open_with_password(Arc::new(whole.clone()), Some("user")).unwrap().trailer().reference(b"Encrypt").unwrap();
+    for named in [90, key.num] {
+        let mut bytes = whole.clone();
+        bytes.truncate(rfind(&bytes, b"startxref", 0).unwrap());
+        bytes.extend_from_slice(b"\n90 0 obj");
+        bytes.extend_from_slice(&other);
+        bytes.extend_from_slice(format!("endobj\ntrailer\n<< /Root {second} 0 R /Encrypt {named} 0 R /Marked true >>\n").as_bytes());
+        // The key is from the last trailer whose /Root is not readable without it.
+        bytes.extend_from_slice(format!("trailer\n<< /Root 99 0 R /Encrypt {} 0 R /ID [<0102> <0304>] >>\n", key.num).as_bytes());
+        let doc = Document::open_with_password(Arc::new(bytes), Some("user")).unwrap();
+        assert!(doc.trailer().contains(b"Marked"), "{named}: {:?}", doc.repair_log());
+        assert_eq!(catalog_language(&doc).as_deref(), Some(&b"second"[..]), "{named}");
+        assert_eq!(doc.trailer().reference(b"Encrypt"), Some(key), "{named}");
+        let id = doc.trailer().get(b"ID").and_then(Object::as_array).and_then(|id| id.first()).and_then(Object::as_string);
+        assert_eq!(id.map(|id| id.bytes.as_slice()), Some(&[1, 2][..]), "{named}");
+    }
+}
+
+/// Trailers can be many and an encryption dictionary large, so only the two authentications copy it.
+#[test]
+fn looking_for_the_trailer_of_the_key_does_not_copy_its_encryption_dictionary() {
+    let (mut bytes, second) = encrypted_file_with_root(|_, second| second.num);
+    let key = Document::open_with_password(Arc::new(bytes.clone()), Some("user")).unwrap().trailer().reference(b"Encrypt").unwrap().num;
+    bytes.truncate(rfind(&bytes, b"startxref", 0).unwrap());
+    for _ in 0..20 {
+        bytes.extend_from_slice(format!("\ntrailer\n<< /Root 99 0 R /Encrypt {key} 0 R >>\n").as_bytes());
+    }
+    ENCRYPTION_COPIES.with(|copies| copies.set(0));
+    let doc = Document::open_with_password(Arc::new(bytes), Some("user")).unwrap();
+    assert_eq!(doc.root().map(|r| r.num), Some(second), "{:?}", doc.repair_log());
+    assert_eq!(ENCRYPTION_COPIES.with(std::cell::Cell::get), 2);
 }
 
 /// A trailer whose /Encrypt is no dictionary leads to no key, so it doesn't stop the search for the

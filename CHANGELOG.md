@@ -25,6 +25,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   password, and asks for one when none is given. Before, it failed with "no document catalog found".
 - A damaged encrypted file whose trailer names a missing catalog keeps its encryption: it asks for the password, and a
   save stays encrypted. Before, it opened without a password and its text was unreadable.
+- When a catalog in an encrypted object stream belongs to a trailer whose `/Encrypt` is missing, is no dictionary or
+  is another one, the document keeps the `/Encrypt` and `/ID` of the key that decoded the catalog.
 
 ### craft-ui-patterns: Save for Web puts its settings below the previews in a small window
 

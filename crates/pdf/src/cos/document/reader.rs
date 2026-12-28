@@ -777,21 +777,22 @@ impl Document {
         // A /Root the slot does not answer is read by its own generation's header, as the
         // renderer's rebuilt table does: a trailer naming `1 1 R` reaches `1 1 obj` where the
         // slot keeps `1 0 obj`, and `keep_the_generation_reached` then gives it the slot.
+        let found = |r: ObjRef| {
+            if self.reference_matches(r) {
+                return self.try_get_reference(r).ok();
+            }
+            let at = kept.get(&r.num).and_then(|(_, seen)| seen.get(&i32::from(r.generation))).and_then(|&o| usize::try_from(o).ok())?;
+            Some(Arc::new(parse_indirect_shared(&data, at, &|_| None, &self.endstreams).ok()?.1))
+        };
         let rank = |at: usize, d: &Dict| {
-            let r = d.reference(b"Root")?;
-            let root = if self.reference_matches(r) {
-                self.try_get_reference(r).ok()?
-            } else {
-                let at = kept.get(&r.num).and_then(|(_, seen)| seen.get(&i32::from(r.generation))).and_then(|&o| usize::try_from(o).ok())?;
-                Arc::new(parse_indirect_shared(&data, at, &|_| None, &self.endstreams).ok()?.1)
-            };
+            let root = found(d.reference(b"Root")?)?;
             let Object::Dict(c) = &*root else { return None };
             Some((c.name(b"Type") == Some(b"Catalog") || c.contains(b"Pages"), at))
         };
         // The last trailer of an encrypted file whose /Root is not readable. The catalog may be in an
         // object stream (§7.5.7), which is encrypted as a whole (§7.6.2) and decodes only with the key.
         let mut unread: Option<(usize, Dict)> = None;
-        let unread_root = |d: &Dict| d.reference(b"Root").is_some() && d.get(b"Encrypt").is_some_and(|enc| self.encryption_dictionary(enc).is_some());
+        let unread_root = |d: &Dict| d.reference(b"Root").is_some() && d.get(b"Encrypt").is_some_and(|enc| self.names_encryption_dictionary(enc));
         let mut trailer: Option<((bool, usize), Dict)> = None;
         let mut from = 0;
         while let Some(p) = find(&data, b"trailer", from, data.len()) {
@@ -846,14 +847,13 @@ impl Document {
         for k in [&b"Prev"[..], b"XRefStm", b"Type", b"W", b"Index", b"Filter", b"DecodeParms", b"Length"] {
             trailer.remove(k);
         }
-        // The key is from the trailer in use so far. One without /Encrypt takes that and the /ID that
-        // belongs to it, or a save would write encrypted objects and not say so.
-        if self.security.is_some() && !trailer.contains(b"Encrypt") {
-            for k in [&b"Encrypt"[..], b"ID"] {
-                if let Some(value) = self.trailer.get(k) {
-                    trailer.set(k.to_vec(), value.clone());
-                }
-            }
+        if self.security.is_some() {
+            // By the generation that the reference names, as the /Root is: the slot may get it only below.
+            let named = match trailer.get(b"Encrypt") {
+                Some(Object::Ref(r)) => found(*r).is_some_and(|o| o.as_dict().is_some()),
+                direct => matches!(direct, Some(Object::Dict(_))),
+            };
+            self.keep_the_encryption_of_the_key(&mut trailer, named);
         }
         self.trailer = trailer;
         self.revisions = Arc::new(Vec::new());

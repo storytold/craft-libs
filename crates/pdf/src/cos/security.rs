@@ -198,11 +198,21 @@ pub(crate) fn stream_reads_as_stored(doc: &Document, h: &SecurityHandler, source
     if h.has_key() && !h.dict().crypt_filters.iter().any(|(_, m)| *m == Method::Unsupported) {
         return false;
     }
+    kind_is(doc, source, s, |kind| if h.has_key() { h.cannot_decrypt(kind) } else { h.decrypts(kind) })
+}
+
+/// Whether the data of `s` is encrypted under `h`, so that reading it took the file key. `source` is as
+/// for [`stream_reads_as_stored`].
+pub(crate) fn stream_is_encrypted(doc: &Document, h: &SecurityHandler, source: Option<u32>, s: &Stream) -> bool {
+    kind_is(doc, source, s, |kind| h.decrypts(kind))
+}
+
+/// What `test` says of the [`stream_kind`] of `s`, its `/Type` and `/Filter` followed.
+fn kind_is(doc: &Document, source: Option<u32>, s: &Stream, test: impl FnOnce(StreamKind) -> bool) -> bool {
     let _scope = FollowScope::enter();
     let named = named_crypt_filter(doc, &s.dict);
     let ty = s.dict.get(b"Type").map(|t| followed(doc, t));
-    let kind = stream_kind(doc, named.as_deref(), ty.as_deref().and_then(Object::as_name), source);
-    if h.has_key() { h.cannot_decrypt(kind) } else { h.decrypts(kind) }
+    test(stream_kind(doc, named.as_deref(), ty.as_deref().and_then(Object::as_name), source))
 }
 
 /// Which crypt filter a stream's data uses: the one it names (`named`), else `/EFF` for an
