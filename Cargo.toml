@@ -211,6 +211,7 @@ craft-math = { path = "crates/math" }
 craft-media = { path = "crates/media", default-features = false }
 craft-media-catalog = { path = "crates/media-catalog" }
 craft-media-source = { path = "crates/media-source" }
+craft-memory = { path = "crates/memory" }
 craft-materialx = { path = "crates/materialx" }
 craft-material-document = { path = "crates/material-document" }
 craft-material-graph = { path = "crates/material-graph" }

@@ -1950,6 +1950,7 @@ dependencies = [
  "craft-media",
  "craft-media-catalog",
  "craft-media-source",
+ "craft-memory",
  "craft-menu",
  "craft-mesh",
  "craft-mesh-ops",
@@ -2846,6 +2847,7 @@ version = "0.1.0"
 dependencies = [
  "acadrust",
  "craft-dxf",
+ "craft-memory",
  "log",
 ]
 
@@ -3999,6 +4001,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-memory"
+version = "0.1.0"
+dependencies = [
+ "sysinfo",
+ "winsafe",
+]
+
+[[package]]
 name = "craft-menu"
 version = "0.1.0"
 dependencies = [
@@ -4465,6 +4475,7 @@ dependencies = [
  "craft-host",
  "craft-http-log",
  "craft-i18n",
+ "craft-memory",
  "craft-owner-only",
  "craft-png",
  "craft-testkit",
@@ -5687,6 +5698,7 @@ dependencies = [
  "verifysign",
  "winreg",
  "winsafe",
+ "winx",
  "zip",
 ]
 
