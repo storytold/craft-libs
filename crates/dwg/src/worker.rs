@@ -26,7 +26,7 @@
 //! untrusted input.
 
 use std::ffi::OsString;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::Mutex;
@@ -66,8 +66,6 @@ const MAX_PART: u64 = Limits::MAX_DXF_BYTES;
 const COPY: usize = 1 << 20;
 /// What the worker says to a request that isn't one.
 const BAD_REQUEST: &str = "the DWG worker got a request it can't read (a different bridge version?)";
-/// What a Rust program writes to standard error before it ends because an allocation failed.
-const ALLOCATION_FAILED: &[u8] = b"memory allocation of ";
 /// What a conversion says when it has no worker and is not allowed to run here.
 const NO_WORKER: &str = "DWG: no worker is configured, so this file was not converted; \
      call use_worker or use_own_worker at startup, or allow_in_process for input that is trusted";
@@ -252,7 +250,7 @@ fn request(op: u8, options: LimitOptions, version: &str) -> Vec<u8> {
 enum Unsent {
     /// The worker stopped reading, which its reply or its end explains.
     Worker,
-    /// The input failed, or has fewer bytes than it had at first.
+    /// The input failed, ended early, or is too large for a request.
     Input(std::io::Error),
 }
 
@@ -261,7 +259,9 @@ enum Unsent {
 /// preceded by its length, then a zero-length part. All lengths are little-endian `u64`s.
 fn send_request(mut to: impl Write, header: &[u8], payload: impl Read, size: u64, max_part: u64) -> Result<(), Unsent> {
     let Some((protocol, header)) = header.split_first() else { return Ok(()) };
-    let mut left = (header.len() as u64).saturating_add(size);
+    let mut left = (header.len() as u64)
+        .checked_add(size)
+        .ok_or_else(|| Unsent::Input(std::io::Error::new(ErrorKind::InvalidInput, "the DWG worker request is too large")))?;
     let mut input = header.chain(payload.take(size));
     let mut copy = vec![0; COPY];
     let mut send = |bytes: &[u8]| to.write_all(bytes).map_err(|_| Unsent::Worker);
@@ -316,22 +316,25 @@ impl Errors {
 }
 
 /// Reads `errors` to their end and tells `starved` when they say that an allocation failed.
-fn watch_errors(mut errors: impl Read, starved: &Sender<()>) {
-    let mut kept = Vec::new();
-    let mut piece = [0; 4096];
+fn watch_errors(errors: impl Read, starved: &Sender<()>) {
+    const PREFIX: &[u8] = b"memory allocation of ";
+    const SUFFIX: &[u8] = b" bytes failed";
+    // An allocation size fits in 20 digits.
+    const MAX_DIGITS: usize = 20;
+    const MAX_LINE: usize = PREFIX.len() + MAX_DIGITS + SUFFIX.len() + 1;
+    let mut errors = BufReader::new(errors);
+    let mut line = Vec::new();
     loop {
-        match errors.read(&mut piece) {
-            Ok(0) => return,
-            Ok(n) => {
-                kept.extend_from_slice(piece.get(..n).unwrap_or_default());
-                if kept.windows(ALLOCATION_FAILED.len()).any(|w| w == ALLOCATION_FAILED) {
-                    let _ = starved.send(());
-                }
-                // The text can be split between two reads.
-                kept.drain(..kept.len().saturating_sub(ALLOCATION_FAILED.len()));
-            }
-            Err(e) if e.kind() == ErrorKind::Interrupted => {}
-            Err(_) => return,
+        line.clear();
+        let Ok(1..) = (&mut errors).take(MAX_LINE as u64).read_until(b'\n', &mut line) else { return };
+        let digits = line.strip_suffix(b"\n").unwrap_or(&line).strip_prefix(PREFIX).and_then(|rest| rest.strip_suffix(SUFFIX));
+        if digits.is_some_and(|d| !d.is_empty() && d.len() <= MAX_DIGITS && d.iter().all(u8::is_ascii_digit)) {
+            let _ = starved.send(());
+            let _ = std::io::copy(&mut errors, &mut std::io::sink());
+            return;
+        }
+        if line.len() == MAX_LINE && !line.ends_with(b"\n") && errors.skip_until(b'\n').is_err() {
+            return;
         }
     }
 }
@@ -343,12 +346,12 @@ fn stopped(doing: &str, status: Option<ExitStatus>, starved: bool) -> String {
         return format!("there is not enough memory for {doing}, so the DWG worker stopped; nothing else is affected");
     }
     if status.is_some_and(killed) {
-        return format!("the system stopped the DWG worker while {doing}, which it does when memory runs out; nothing else is affected");
+        return format!("the DWG worker was stopped by the system while {doing}, possibly because memory ran out; nothing else is affected");
     }
     format!("the DWG worker stopped while {doing}; nothing else is affected")
 }
 
-/// Whether the process was ended by the signal that a system short of memory sends.
+/// Whether the worker was stopped by SIGKILL.
 #[cfg(unix)]
 fn killed(status: ExitStatus) -> bool {
     use std::os::unix::process::ExitStatusExt;
@@ -356,8 +359,7 @@ fn killed(status: ExitStatus) -> bool {
     status.signal() == Some(SIGKILL)
 }
 
-/// Whether the system ended the process for lack of memory: never here, where a failed allocation
-/// is what ends it.
+/// Whether the worker was stopped by SIGKILL, which is only available on Unix.
 #[cfg(not(unix))]
 fn killed(_: ExitStatus) -> bool {
     false
@@ -414,7 +416,18 @@ fn call(header: &[u8], payload: &[u8], reply_limit: u64, limit: Duration, doing:
             return Some(Err(no_thread(&e)));
         }
     };
-    Some(match (received, status) {
+    Some(finish_call(received, status, reply_limit, doing, &errors))
+}
+
+/// The result of [`call`] from what was read of the worker's reply and how the worker ended.
+fn finish_call(
+    received: Result<std::io::Result<Vec<u8>>, RecvTimeoutError>,
+    status: std::io::Result<ExitStatus>,
+    reply_limit: u64,
+    doing: &str,
+    errors: &Errors,
+) -> Result<Reply, String> {
+    match (received, status) {
         (Err(RecvTimeoutError::Timeout), _) => Err(format!("{doing} took too long, so the DWG worker was stopped; nothing else is affected")),
         (Ok(Err(e)), _) if e.kind() == ErrorKind::OutOfMemory => {
             Err(format!("there is not enough memory for the result of {doing}; nothing else is affected"))
@@ -424,7 +437,7 @@ fn call(header: &[u8], payload: &[u8], reply_limit: u64, limit: Duration, doing:
         }
         (Ok(Ok(reply)), Ok(status)) if status.success() => parse_reply(reply).ok_or_else(|| stopped(doing, Some(status), errors.starved())),
         (_, status) => Err(stopped(doing, status.ok(), errors.starved())),
-    })
+    }
 }
 
 /// How to start the configured worker, or `None` when there is none.
@@ -879,6 +892,25 @@ mod tests {
         assert!(matches!(send(&mut &mut [0; 4][..], 3), Err(Unsent::Worker)));
     }
 
+    #[test]
+    fn a_request_whose_length_overflows_is_refused_before_writing() {
+        let mut sent = Vec::new();
+        let result = send_request(&mut sent, &[PROTOCOL, DECODE], std::io::empty(), u64::MAX, MAX_PART);
+        assert!(matches!(result, Err(Unsent::Input(e)) if e.kind() == ErrorKind::InvalidInput));
+        assert!(sent.is_empty());
+    }
+
+    #[test]
+    fn a_reply_read_that_runs_out_of_memory_says_so() {
+        let received = Ok(Err(ErrorKind::OutOfMemory.into()));
+        let status = Err(ErrorKind::Other.into());
+        let errors = Errors(channel().1);
+        assert_eq!(
+            finish_call(received, status, 0, "testing", &errors).unwrap_err(),
+            "there is not enough memory for the result of testing; nothing else is affected"
+        );
+    }
+
     /// A reply that fills its limit is taken, and one byte more is an error that names the limit.
     #[cfg(unix)]
     #[test]
@@ -911,6 +943,12 @@ mod tests {
             found.try_recv().is_ok()
         };
         assert!(found(&mut (&b"a log line\nmemory alloc"[..]).chain(&b"ation of 99 bytes failed\nmore"[..])));
+        assert!(!found(&mut (&b"memory allocation of 99 bytes failed"[..]).chain(&b" for another reason\n"[..])));
+        assert!(!found(&mut &b"memory allocation of x bytes failed\n"[..]));
+        assert!(!found(&mut &b"log: memory allocation of 99 bytes failed\n"[..]));
+        let long = [b'x'; 8192];
+        assert!(!found(&mut (&long[..]).chain(&b"memory allocation of 99 bytes failed\n"[..])));
+        assert!(found(&mut (&long[..]).chain(&b"\nmemory allocation of 99 bytes failed\n"[..])));
         assert!(!found(&mut &b"thread 'main' panicked\n"[..]));
         assert!(!found(&mut std::io::empty()));
     }
@@ -929,8 +967,7 @@ mod tests {
         }
     }
 
-    /// A worker that ends because an allocation failed, or because the system stopped it, gives an
-    /// error about the memory; one that ends in another way doesn't.
+    /// A failed allocation names the cause. SIGKILL names memory as a possible cause.
     #[cfg(unix)]
     #[test]
     fn a_worker_out_of_memory_says_so() {
@@ -949,7 +986,7 @@ mod tests {
         let args = [format!("{STARVE}=1").into(), this.into(), "--exact".into(), "worker::tests::starves_when_run_as_a_worker".into()];
         check("env".into(), args.to_vec(), "there is not enough memory for * this file");
         let shell = |end: &str| vec!["-c".into(), format!("cat > /dev/null; {end}").into()];
-        check("sh".into(), shell("kill -KILL $$"), "the system stopped the DWG worker while * this file");
+        check("sh".into(), shell("kill -KILL $$"), "the DWG worker was stopped by the system while * this file, possibly because memory ran out");
         check("sh".into(), shell("exit 1"), "the DWG worker stopped while * this file");
     }
 

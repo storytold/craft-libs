@@ -59,9 +59,9 @@ const DOING: &str = "reading this file";
 /// # Errors
 ///
 /// Returns an error when `source` or `out` fails, the DWG can't be read or converted, a limit is
-/// exceeded, the worker stops or runs out of time, or `watch` stops the read. The message says so when
-/// the worker stopped because memory ran out. What was written to `out` before an error is not a
-/// whole drawing.
+/// exceeded, the worker stops or runs out of time, or `watch` stops the read. The message names a
+/// failed allocation or mentions that the system may have stopped the worker because memory ran
+/// out. What was written to `out` before an error is not a whole drawing.
 pub fn decode_to<S: Read + Seek + Send>(
     mut source: S,
     limits: StreamLimits,
@@ -701,6 +701,21 @@ mod tests {
         });
         let result = rx.recv_timeout(Duration::from_secs(60)).expect("the worker was not stopped");
         assert!(matches!(result, Err(StreamError::Canceled)), "{result:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_broken_reply_stops_a_worker_that_stays_alive() {
+        let _only = OnlyWorker::new();
+        let script = "cat > /dev/null; printf '\\002'; exec 1>&-; exec sleep 120";
+        use_worker("sh".into(), vec!["-c".into(), script.into()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = decode_to(Cursor::new(b"AC1032"), StreamLimits::default(), &mut Vec::new(), go_on);
+            let _ = tx.send(result);
+        });
+        let result = rx.recv_timeout(Duration::from_secs(60)).expect("the worker was not stopped");
+        assert!(matches!(&result, Err(e) if is_stopped(e)), "{result:?}");
     }
 
     /// A worker that never answers is stopped when the read is canceled, when the source fails, and

@@ -64,10 +64,10 @@ startup and call `serve_if_asked()` before normal argument handling. Subsequent 
 `encode_*` calls, and `decode_to`, then run in a child process; a crash or stack overflow
 is contained to that child. The child is stopped after 30 minutes for each 512 MiB of DWG it reads or
 each 8 GiB of DXF it writes as DWG, a started one counted whole. A written DWG of more than 2 GiB is an
-error, because a DWG holds its own positions as signed 32-bit numbers. A request goes to the child in parts of at most 8 GiB, as many as the input
-takes, and the child holds all of it. When the child ends because an allocation failed, or because the
-system killed it, the error names the memory. The worker has no operating-system memory limit yet.
-Without a
+error, because a DWG holds its own positions as signed 32-bit numbers. A request goes to the child in
+parts of at most 8 GiB, as many as the input takes, and the child holds all of it. The error identifies
+an allocation failure when the worker reports one. If the system stops the worker with SIGKILL, the
+error says memory may have run out. The worker has no operating-system memory limit yet. Without a
 configured worker, conversions are refused rather than run in the current process: call
 `allow_in_process()` only for input that is known to be trusted (tests, or bytes this process
 produced itself). Conversions, once a worker is configured but cannot start, also fail closed.

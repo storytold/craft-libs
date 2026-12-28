@@ -102,13 +102,12 @@ impl Limits {
     /// The free memory [`Self::DEFAULT`] assumes: 16 GB, for its 1 GB of DXF.
     pub const DEFAULT_MEMORY: u64 = 16 << 30;
 
-    /// The most DXF a rendition may take however much memory is free, and the most that one part of
-    /// a request to the worker holds. A request has any number of parts, so a DXF to write as DWG
-    /// has no such limit ([`LimitOptions::for_saving`]). It is 8 GB, which assumes 128 GB, over
-    /// three times what the largest plan measured so far needs (2.4 GB). On a machine with a great
-    /// deal free (a shared server), a damaged or hostile file's rendition, and so the DXF reader's
-    /// work on it, stops there. The DWG reader's own drawing is built
-    /// before the rendition is written, so this doesn't bound what that takes.
+    /// The 8 GiB cap for opening limits that follow memory, the default DXF limit of
+    /// [`StreamLimits`], and the most one part of a worker request holds. A caller can set a
+    /// larger fixed [`Limits`] or [`StreamLimits`] value. A request can have any number of parts.
+    /// For opening, this cap assumes 128 GiB of memory, over three times what the largest plan
+    /// measured so far needs (2.4 GiB of DXF). It bounds the rendition and the DXF reader's work
+    /// on it. The DWG reader builds its own drawing before writing the rendition.
     pub const MAX_DXF_BYTES: u64 = 8 << 30;
 
     /// 512 MB of DWG, 1 GB of DXF (more than the DXF reader's group-code limit fills), assuming
@@ -217,8 +216,9 @@ impl LimitOptions {
     /// The limits for converting a drawing this process already holds, as saving it as DWG does:
     /// [`Self::for_memory`] of the free memory plus the memory the process holds now (Linux:
     /// `VmRSS` in `/proc/self/status`), without the cap of [`Limits::MAX_DXF_BYTES`], because the DXF
-    /// is this process's own. For opening a DWG, use [`Self::for_machine`], which has it. The drawing being saved is part of what the process holds,
-    /// and [`Limits::MEMORY_PER_DXF_BYTE`] counts the whole process (saving a 239 MB plan in process
+    /// is this process's own. A 32-bit build keeps the 1 GiB DXF limit of [`Limits::DEFAULT`].
+    /// For opening a DWG, use [`Self::for_machine`]. The drawing being saved is part of what the
+    /// process holds, and [`Limits::MEMORY_PER_DXF_BYTE`] counts the whole process (saving a 239 MB plan in process
     /// peaked at 12.5 bytes per byte of DXF with the open drawing included), so a drawing gets at
     /// least the limit it opened under unless something else has taken memory since. With a
     /// worker the conversion runs in a child that needs memory of its own while this process
@@ -5273,6 +5273,7 @@ mod tests {
         assert_eq!(saving(Budget(48 << 30)).max_dxf_bytes(), opened.max_dxf_bytes());
         assert_eq!(saving(Budget(48 << 30)).memory(), Budget(48 << 30));
         assert_eq!(saving(NotRead).limits(), Limits::DEFAULT);
+        assert_eq!(limits_within(1 << 40, most_memory(Work::Save, 32)), Limits::DEFAULT, "a 32-bit build keeps the default");
         let free_only = LimitOptions::for_memory(24 << 30).max_dxf_bytes();
         if cfg!(target_pointer_width = "64") {
             assert!(free_only < opened.max_dxf_bytes(), "the free memory alone gives less");

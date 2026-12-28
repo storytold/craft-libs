@@ -278,12 +278,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - A request to the worker is sent in parts of at most 8 GiB, as many as the input takes. Before, an input of more than
   8 GiB was refused, whatever limits the caller set.
-- `LimitOptions::for_saving` follows the free memory without a cap. It stopped at 8 GiB of DXF before. The limits for
-  opening do not change.
+- On 64-bit builds, `LimitOptions::for_saving` follows the memory budget past the old 8 GiB cap. On 32-bit builds,
+  it keeps the 1 GiB default. Opening keeps the 8 GiB cap.
 - The worker may run for 30 minutes for each 512 MiB of DWG it reads, or for each 8 GiB of DXF it writes as DWG. The
   30 minutes were for a whole file before.
 - A written DWG still takes at most 2 GiB. The error of a larger one names that limit.
-- When the worker ends because an allocation failed, or because the system killed it, the error names the memory.
+- The error identifies an allocation failure when the worker reports one. If the system stops the worker with SIGKILL,
+  the error says memory may have run out.
 - The worker's messages have a new version. An app that starts another program as its worker needs both built from the
   same craft-dwg.
 
