@@ -4,21 +4,23 @@ use super::FIELD;
 use craft_behavior::{Mixed, MotionMode};
 use craft_ui::contract::{Bind, Props as _, Role, Show as _};
 use craft_ui::form::SliderField;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::tile_grid::{ThumbnailSlider, TileZoom};
 use craft_ui::value_drag::{Slider, SliderFill, SliderThumb, TrackPress};
-use egui::{Id, Pos2, Rect, Vec2};
+use egui::{Id, Key, Modifiers, Pos2, Rect, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 type Value = Rc<RefCell<Mixed<f64>>>;
 
-/// A slider from 0 to 100 over `value`, set up by `with`, and its id.
+/// A slider from 0 to 100 over `value` that resets to 70, set up by `with`, and its id.
 fn slider(value: &Value, with: impl Fn(Slider<'_>) -> Slider<'_> + 'static) -> (Fixture, Id) {
     let id = Rc::new(Cell::new(Id::NULL));
     let (seen, bound) = (Rc::clone(&id), Rc::clone(value));
     let mut fixture = Fixture::new(move |ui| {
         let mut value = bound.borrow_mut();
-        let slider = with(Slider::new(Bind::bound_mixed(&mut *value), 0.0..=100.0).label("Opacity").automation_key("opacity"));
+        let slider = with(Slider::new(Bind::bound_mixed(&mut *value).reset(70.0), 0.0..=100.0).label("Opacity").automation_key("opacity"));
         seen.set(slider.show_at(ui, FIELD).response.id);
     });
     fixture.motion(MotionMode::Off).settle();
@@ -50,6 +52,26 @@ fn a_mixed_slider_paints_no_thumb_and_no_fill_whatever_its_look() {
 }
 
 #[trial]
+fn a_mixed_slider_keeps_its_fill_origin_and_gains_a_span_with_a_value() {
+    let value = Rc::new(RefCell::new(Mixed::Mixed));
+    let (mut fixture, id) = slider(&value, |slider| slider.fill(SliderFill::From(20.0)));
+    let mixed = fixture.shape_bounds().to_vec();
+    let origin = *mixed.iter().find(|rect| FIELD.contains(rect.center()) && rect.height() > rect.width()).expect("the origin mark");
+    assert_eq!(fixture.part_rect(id, Slider::THUMB), None);
+
+    *value.borrow_mut() = Mixed::Same(80.0);
+    fixture.settle();
+    let thumb = fixture.part_rect(id, Slider::THUMB).expect("the thumb");
+    let between = origin.center().lerp(thumb.center(), 0.5);
+    let is_span = |rect: &Rect| rect.contains(between) && rect.width() > thumb.width() && rect.width() < FIELD.width() * 0.8;
+    let is_thumb = |rect: &Rect| rect.contains(thumb.center()) && thumb.contains_rect(*rect);
+    assert!(!mixed.iter().any(is_span), "the mixed track has no span");
+    assert!(fixture.shape_bounds().contains(&origin), "the origin mark stays in place");
+    assert!(fixture.shape_bounds().iter().any(is_span), "the fill spans toward the thumb");
+    assert!(!mixed.iter().any(is_thumb) && fixture.shape_bounds().iter().any(is_thumb), "the thumb appears with a value");
+}
+
+#[trial]
 fn a_press_at_the_start_of_a_mixed_track_sets_the_value_on_down() {
     let value = Rc::new(RefCell::new(Mixed::Mixed));
     let (mut fixture, id) = slider(&value, |slider| slider.track_press(TrackPress::OnPress));
@@ -76,19 +98,40 @@ fn a_keyed_mixed_slider_names_its_track_and_no_thumb() {
 
 #[trial]
 fn the_thumb_node_of_a_mixed_slider_has_the_thumbs_bounds_from_the_frame_it_appears_in() {
+    let at = FIELD.center();
+    for (edit, last) in [("click", pointer::release(at)), ("reset", key_press(Key::Delete, Modifiers::NONE))] {
+        let value = Rc::new(RefCell::new(Mixed::Mixed));
+        let (mut fixture, _) = slider(&value, |slider| slider);
+        if edit == "click" {
+            fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]);
+        } else {
+            fixture.key(Key::Tab, Modifiers::NONE);
+        }
+        assert_eq!(*value.borrow(), Mixed::Mixed, "{edit}: not edited yet");
+        let mut events = vec![last];
+        let thumb = (0..4)
+            .find_map(|_| {
+                fixture.frame(std::mem::take(&mut events));
+                let node = fixture.tree().find_key("opacity.thumb").first().copied()?;
+                Some(fixture.target(node).expect("the thumb's bounds").rect)
+            })
+            .unwrap_or_else(|| panic!("{edit}: the slider has a thumb"));
+        assert!(thumb.width() < FIELD.width() / 2.0, "{edit}: the node is the thumb and not the whole slider: {thumb:?}");
+    }
+}
+
+#[trial]
+fn a_drag_cancelled_back_to_mixed_leaves_no_thumb() {
     let value = Rc::new(RefCell::new(Mixed::Mixed));
     let (mut fixture, _) = slider(&value, |slider| slider);
     let at = FIELD.center();
-    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]);
-    let mut events = vec![pointer::release(at)];
-    let thumb = (0..4)
-        .find_map(|_| {
-            fixture.frame(std::mem::take(&mut events));
-            let node = fixture.tree().find_key("opacity.thumb").first().copied()?;
-            Some(fixture.target(node).expect("the thumb's bounds").rect)
-        })
-        .expect("the click gave the slider a thumb");
-    assert!(thumb.width() < FIELD.width() / 2.0, "the node is the thumb and not the whole slider: {thumb:?}");
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + Vec2::new(30.0, 0.0))]).idle(1);
+    assert_eq!(fixture.tree().find_key("opacity.thumb").len(), 1, "the drag shows its value");
+
+    fixture.frame(vec![key_press(Key::Escape, Modifiers::NONE)]);
+    assert_eq!(fixture.tree().find_key("opacity.track").len(), 1);
+    assert!(fixture.tree().find_key("opacity.thumb").is_empty(), "the thumb's node goes in the frame of the cancel");
+    assert_eq!(marks(&fixture, FIELD), 0, "so does the thumb");
 }
 
 #[trial]
@@ -128,4 +171,24 @@ fn a_mixed_slider_field_shows_no_thumb_until_a_press_gives_a_value() {
     fixture.click_at(track.center()).settle();
     assert_eq!(*value.borrow(), Mixed::Same(50.0));
     assert!(marks(&fixture, track) > 0, "the thumb stands at the new value");
+}
+
+#[trial]
+fn clicking_a_mixed_thumbnail_slider_sets_its_value_and_shows_its_thumb() {
+    let value = Rc::new(RefCell::new(Mixed::Mixed));
+    let bound = Rc::clone(&value);
+    let zoom = TileZoom::bounded(0.5, 2.5, 0.25, 1.0);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = bound.borrow_mut();
+        ThumbnailSlider::new("Size", Bind::bound_mixed(&mut *value), zoom).show(ui);
+    });
+    fixture.motion(MotionMode::Off).settle();
+    let track = fixture.by_role(Role::SLIDER)[0].rect;
+    assert_eq!(marks(&fixture, track), 0, "the mixed track has no thumb");
+
+    let at = track.center();
+    fixture.click_at(at).settle();
+    let set = value.borrow().same().copied().expect("the click set the bound value");
+    assert!(set > zoom.default_value() && set < *zoom.range().end());
+    assert!(fixture.shape_bounds().iter().any(|rect| rect.contains(at) && rect.width() < track.width() / 4.0), "the thumb covers the click");
 }

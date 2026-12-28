@@ -70,10 +70,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-ui: a mixed slider shows no thumb
 
-- A `Slider`, `SliderField` or `ThumbnailSlider` with a mixed value paints its track without a thumb. Before, the thumb
-  stood at the start of the track, like the thumb of the range's lowest value. A press on the track or a key still sets
-  a value, and the thumb is then at that value.
-- A keyed mixed slider has no `<key>.thumb` node. A script presses `<key>.track` instead.
+- A mixed `Slider`, `SliderField`, or `ThumbnailSlider` shows the track without a thumb. The track follows its
+  configured press policy.
+- A keyed mixed `Slider` has no `<key>.thumb` node. A script uses `<key>.track` until the slider has a value.
+- `Slider` does not declare its `Slider::THUMB` part while the value is mixed. Read it with `Pointer::part_if_declared`.
 
 ### craft-cutout: transparent pixels, and the traced shapes at another size
 

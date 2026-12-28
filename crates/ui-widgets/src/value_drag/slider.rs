@@ -156,8 +156,8 @@ pub struct Slider<'a> {
     fallback_marks: Option<Marks>,
     /// The marks shown when the full set's labels overlap: the last `parts`' thinning.
     thinned: Option<Marks>,
-    /// The value was mixed when `parts` ran for this pass's `update`, so no thumb part is declared.
-    began_mixed: bool,
+    /// `parts` ran without a value this pass, so the pass has no thumb part, also after an edit gave the slider a value.
+    thumbless: bool,
     /// The change of one wheel notch where it is coarser than the step (an offset of 0.0001 steps that wants 0.01 a
     /// notch); the step by default. Shift and Alt scale it as they scale the step. A logarithmic track with no step
     /// moves along the track and ignores it. A custom stepper also overrides it.
@@ -294,7 +294,8 @@ pub enum SliderThumb {
 }
 
 impl<'a> Slider<'a> {
-    /// The thumb: a drag on it moves the value.
+    /// The thumb: a drag on it moves the value. A mixed slider does not declare this part, so read it with
+    /// [`Pointer::part_if_declared`](crate::contract::Pointer::part_if_declared).
     pub const THUMB: PartKey = PartKey::new("thumb");
 
     /// A slider of `value` over `range`.
@@ -314,7 +315,7 @@ impl<'a> Slider<'a> {
             marks: Marks::default(),
             fallback_marks: None,
             thinned: None,
-            began_mixed: false,
+            thumbless: false,
             wheel_step: None,
             shift_fine_arrows: false,
             track_press: TrackPress::OnRelease,
@@ -609,7 +610,10 @@ impl Component for Slider<'_> {
         let sense = if self.track_press == TrackPress::OnPress { sense | Sense::SETS_ON_PRESS } else { sense };
         cx.part(TRACK, along.area).sense(sense).value_part().pointer_only("the arrow keys step the value");
         // A mixed value has no thumb: the track takes every press.
-        let Some(value) = cx.value().copied() else { return };
+        let Some(value) = cx.value().copied() else {
+            self.thumbless = true;
+            return;
+        };
         let thumb = along.thumb_rect(scale.position(value)).expand2(cx.style.grab).intersect(along.area);
         let thumb = cx
             .part(Self::THUMB, thumb)
@@ -643,7 +647,6 @@ impl Component for Slider<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         cx.join_roving();
-        self.began_mixed = cx.value().is_none();
         let released = Self::primary_released(cx);
         let dead = self.follow_target(cx);
         self.report_release(!dead && released);
@@ -856,7 +859,7 @@ impl Component for Slider<'_> {
             let node = access.node(TRACK, Role::GRAPHICS_OBJECT);
             node.name = crate::runtime::access::Name::Text(cx.resolved.label.to_owned());
             node.automation_key("track");
-            if cx.value().is_none() || self.began_mixed {
+            if cx.value().is_none() || self.thumbless {
                 return;
             }
             let text = self.value_text(cx);
