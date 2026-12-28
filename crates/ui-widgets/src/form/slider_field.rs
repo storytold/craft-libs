@@ -637,7 +637,6 @@ impl Look {
             Some(target) => slider.edit_target(target),
             None => slider,
         };
-        let slider = if self.blank { slider.hide_empty_thumb() } else { slider };
         let slider = match self.hue {
             Some(hue) => slider.hue(hue),
             None => slider,
