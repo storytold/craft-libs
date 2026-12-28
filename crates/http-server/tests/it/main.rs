@@ -138,5 +138,54 @@ fn a_slow_client_times_out_and_gives_its_slot_back() {
     });
     assert!(recovered);
     let stalled = format!("POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n{}Content-Length: 10\r\n\r\n{{", auth());
-    assert_eq!(raw(port, &stalled).0, 408);
+    let mut status = 503;
+    for _ in 0..100 {
+        status = raw(port, &stalled).0;
+        if status != 503 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(status, 408);
+}
+
+#[test]
+fn bearer_scheme_and_json_type_are_case_insensitive_but_complete() {
+    let port = start(quick());
+    let send = |mime: &str| {
+        raw(port, &format!("POST / HTTP/1.1\r\nAuthorization: bearer {TOKEN}\r\nContent-Type: {mime}\r\nContent-Length: 2\r\n\r\n{{}}")).0
+    };
+    assert_eq!(send("Application/JSON; charset=utf-8"), 200);
+    assert_eq!(send("application/jsonp"), 400);
+    assert_eq!(send("application/json-seq"), 400);
+}
+
+#[test]
+fn continue_arrives_before_the_body_and_only_after_admission() {
+    let port = start(quick());
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let send = |token: &str| format!("POST / HTTP/1.1\r\n{token}Expect: 100-continue\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n");
+    stream.write_all(send(&auth()).as_bytes()).unwrap();
+    let expected = b"HTTP/1.1 100 Continue\r\n\r\n";
+    let mut received = [0; 25];
+    stream.read_exact(&mut received).unwrap();
+    assert_eq!(&received, expected);
+    stream.write_all(b"{}").unwrap();
+    assert_eq!(reply(stream).0, 200);
+    assert_eq!(raw(port, &send("")).0, 401);
+}
+
+#[test]
+fn head_and_no_content_have_no_body() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || serve(&listener, &quick(), |r: &Request| Response::text(if r.head().method() == "HEAD" { 200 } else { 204 }, "body")));
+    for method in ["HEAD", "GET"] {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        write!(stream, "{method} / HTTP/1.1\r\n\r\n").unwrap();
+        let mut text = String::new();
+        stream.read_to_string(&mut text).unwrap();
+        assert!(text.ends_with("\r\n\r\n"));
+        assert_eq!(text.contains("Content-Length:"), method == "HEAD");
+    }
 }

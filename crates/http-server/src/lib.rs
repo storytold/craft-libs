@@ -14,6 +14,7 @@
 //! | --- | --- |
 //! | 400 | `Malformed request`, `Incomplete request`, `Repeated header`, `Send the body with Content-Length`, `Invalid Content-Length` |
 //! | 408 | `The request took too long` |
+//! | 417 | `Unsupported expectation` |
 //! | 413 | `The request body is too large` |
 //! | 431 | `Request headers are too large`, `Too many request headers` |
 //! | 503 | `Too many connections` |
@@ -99,7 +100,13 @@ pub fn serve<H: Handler>(listener: &TcpListener, limits: &Limits, handler: H) {
             continue;
         };
         let Some(slot) = Slot::take(&open, limits.max_connections) else {
-            write_response(&mut stream, &Response::error(503, "Too many connections"), Duration::from_secs(1));
+            handler.finished(None, 503);
+            // Never wait for a refused client to finish uploading on the accept thread.
+            if stream.set_nonblocking(true).is_ok() {
+                let refusal = Response::error(503, "Too many connections");
+                let _ = stream.write_all(&refusal.head_bytes()).and_then(|()| stream.write_all(refusal.body()));
+                let _ = stream.shutdown(Shutdown::Write);
+            }
             continue;
         };
         let (handler, limits) = (handler.clone(), limits.clone());
@@ -144,7 +151,8 @@ fn connection(mut stream: TcpStream, limits: &Limits, handler: &impl Handler) {
         }
     };
     handler.finished(request.as_ref().map(Request::head), response.status());
-    write_response(&mut stream, &response, limits.timeout);
+    let head_only = request.as_ref().is_some_and(|r| r.head().method() == "HEAD");
+    write_response(&mut stream, &response, limits.timeout, head_only);
 }
 
 /// The head, and the bytes that came after it.
@@ -187,6 +195,14 @@ fn read_body(
     if length > limits.max_body {
         return Err(Response::error(413, "The request body is too large"));
     }
+    if let Some(expect) = request.head.header("expect")? {
+        if !expect.eq_ignore_ascii_case(b"100-continue") {
+            return Err(Response::error(417, "Unsupported expectation"));
+        }
+        if body.len() < length && request.head.minor_version() == 1 {
+            write_by(stream, b"HTTP/1.1 100 Continue\r\n\r\n", deadline).map_err(|_| Response::error(408, "The request took too long"))?;
+        }
+    }
     while body.len() < length {
         let want = length - body.len();
         read_some(stream, &mut body, deadline, want)?;
@@ -218,10 +234,12 @@ fn read_some(stream: &mut TcpStream, buffer: &mut Vec<u8>, deadline: Instant, wa
 
 /// Write the reply, close our side, then read and discard what the client is still sending for a
 /// moment, so a client that is mid-upload reads the reply instead of a connection reset.
-fn write_response(stream: &mut TcpStream, response: &Response, timeout: Duration) {
-    let _ = stream.set_write_timeout(Some(timeout));
-    let written = stream.write_all(&response.head_bytes()).and_then(|()| stream.write_all(response.body()));
-    if written.is_err() || stream.shutdown(Shutdown::Write).is_err() {
+fn write_response(stream: &mut TcpStream, response: &Response, timeout: Duration, head_only: bool) {
+    let deadline = Instant::now() + timeout;
+    if write_by(stream, &response.head_bytes(), deadline).is_err()
+        || (!head_only && response.allows_body() && write_by(stream, response.body(), deadline).is_err())
+        || stream.shutdown(Shutdown::Write).is_err()
+    {
         return;
     }
     let deadline = Instant::now() + Duration::from_millis(200);
@@ -237,4 +255,18 @@ fn write_response(stream: &mut TcpStream, response: &Response, timeout: Duration
             Ok(count) => drained += count,
         }
     }
+}
+
+fn write_by(stream: &mut TcpStream, mut bytes: &[u8], deadline: Instant) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        let remaining = deadline.checked_duration_since(Instant::now()).ok_or(ErrorKind::TimedOut)?;
+        stream.set_write_timeout(Some(remaining))?;
+        match stream.write(bytes) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }

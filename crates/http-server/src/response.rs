@@ -94,16 +94,22 @@ impl Response {
     }
 
     /// The status line and headers, ending with the blank line.
+    pub(crate) fn allows_body(&self) -> bool {
+        !matches!(self.status, 100..=199 | 204 | 205 | 304)
+    }
+
     pub(crate) fn head_bytes(&self) -> Vec<u8> {
         // The two static fields are the caller's literals; one that would break the framing is replaced.
         let content_type = if is_value(self.content_type) { self.content_type } else { "application/octet-stream" };
         let cache_control = if is_value(self.cache_control) { self.cache_control } else { "no-store" };
         let mut head = format!(
-            "HTTP/1.1 {} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: {cache_control}\r\nX-Content-Type-Options: nosniff\r\n",
+            "HTTP/1.1 {} {}\r\nContent-Type: {content_type}\r\nCache-Control: {cache_control}\r\nX-Content-Type-Options: nosniff\r\n",
             self.status,
             reason(self.status),
-            self.body.len(),
         );
+        if self.allows_body() {
+            head.push_str(&format!("Content-Length: {}\r\n", self.body.len()));
+        }
         if self.status == 401 && self.header("www-authenticate").is_none() {
             head.push_str("WWW-Authenticate: Bearer\r\n");
         }
@@ -156,6 +162,7 @@ fn reason(status: u16) -> &'static str {
         414 => "URI Too Long",
         415 => "Unsupported Media Type",
         416 => "Range Not Satisfiable",
+        417 => "Expectation Failed",
         422 => "Unprocessable Content",
         428 => "Precondition Required",
         429 => "Too Many Requests",

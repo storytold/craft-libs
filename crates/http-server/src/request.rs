@@ -67,7 +67,12 @@ impl Head {
     ///
     /// A repeated `Authorization` header is refused as [`Head::header`] does.
     pub fn bearer_matches(&self, token: &[u8]) -> Result<bool, Response> {
-        let sent = self.header("authorization")?.and_then(|value| value.strip_prefix(b"Bearer "));
+        let sent = self.header("authorization")?.and_then(|value| {
+            let (scheme, rest) = value.split_at_checked(6)?;
+            scheme.eq_ignore_ascii_case(b"Bearer").then_some(())?;
+            let token = rest.strip_prefix(b" ")?;
+            token.get(token.iter().take_while(|&&b| b == b' ').count()..)
+        });
         Ok(sent.is_some_and(|sent| token_matches(sent, token)))
     }
 
@@ -77,7 +82,9 @@ impl Head {
     ///
     /// A repeated `Content-Type` header is refused as [`Head::header`] does.
     pub fn is_json(&self) -> Result<bool, Response> {
-        Ok(self.header("content-type")?.is_some_and(|value| value.to_ascii_lowercase().starts_with(b"application/json")))
+        Ok(self
+            .header("content-type")?
+            .is_some_and(|value| value.split(|&b| b == b';').next().is_some_and(|mime| mime.trim_ascii().eq_ignore_ascii_case(b"application/json"))))
     }
 
     /// The `Content-Length`, or 0 when there is none.
