@@ -1,3 +1,5 @@
+#![expect(clippy::disallowed_methods, reason = "the reference decodes look at every channel of a small image")]
+
 use craft_jxl::{
     DecodeLimits, EncodeOptions, HDR_REFERENCE_WHITE_NITS, ImageRef, JxlColour, Layout, Metadata, OutputColor, Samples, decode, decode_with_color,
     encode,
@@ -356,22 +358,16 @@ fn rec2020_pq_float_samples_are_written_as_hdr() {
         assert!(channels >= 3);
         let sample_at = |x: usize| buffer.buf()[((height as usize / 2) * width as usize + x) * channels + 1];
         for (x, nits) in [(width as usize / 4, HDR_REFERENCE_WHITE_NITS), (width as usize * 3 / 4, 4.0 * HDR_REFERENCE_WHITE_NITS)] {
-            let encoded_pq = pq_encode(nits);
+            // The expectation takes ST 2084's 10 000 cd/m² peak as this test states it, not
+            // from the constant the encoder divides by: a wrong peak then cannot move the
+            // encoder and the expectation together. Both levels are inside PQ's range, so the
+            // encoder's clamps leave them as they are.
+            let encoded_pq = craft_color::pq_inverse_eotf(nits / 10_000.0);
             let actual = sample_at(x);
             assert!((actual - encoded_pq).abs() < 0.005, "lossless={lossless}: {nits} nits encoded as {actual}, expected {encoded_pq}");
         }
     }
     assert!(matches!(encode(&image, EncodeOptions::default(), &Metadata::default()), Err(craft_jxl::Error::InvalidImage(_))));
-}
-
-fn pq_encode(nits: f32) -> f32 {
-    const M1: f32 = 2610.0 / 16384.0;
-    const M2: f32 = 2523.0 / 4096.0 * 128.0;
-    const C1: f32 = 3424.0 / 4096.0;
-    const C2: f32 = 2413.0 / 4096.0 * 32.0;
-    const C3: f32 = 2392.0 / 4096.0 * 32.0;
-    let y = (nits / 10_000.0).clamp(0.0, 1.0).powf(M1);
-    ((C1 + C2 * y) / (1.0 + C3 * y)).powf(M2)
 }
 
 #[test]
@@ -424,6 +420,37 @@ fn bounded_feeds_keep_metadata_after_the_final_progressive_part() {
     assert_eq!(decoded.metadata.xmp.as_deref(), Some(reference_xmp.as_slice()));
 }
 
+#[test]
+fn partial_codestream_headers_and_indexes_can_cross_feed_boundaries() {
+    let mut state = 1_u32;
+    let samples: Vec<u8> = (0..128 * 128 * 3)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        })
+        .collect();
+    let image = ImageRef { width: 128, height: 128, layout: Layout::Rgb, samples: Samples::U8(&samples) };
+    let raw = raw_codestream(&encode(&image, EncodeOptions { lossless: true, ..EncodeOptions::default() }, &Metadata::default()).unwrap());
+    assert!(raw.len() > 8192);
+    let limits = DecodeLimits::default();
+    let bare = decode(&raw, limits).unwrap();
+
+    // The second box starts with either four bytes of its header or two bytes of its index in the first feed.
+    for second_start in [4096 - 4, 4096 - 8 - 2] {
+        let mut file = b"\0\0\0\x0cJXL \r\n\x87\n".to_vec();
+        let split = second_start - file.len() - 8 - 4;
+        box_bytes(&mut file, b"jxlp", &[0_u32.to_be_bytes().as_slice(), &raw[..split]].concat());
+        assert_eq!(file.len(), second_start);
+        box_bytes(&mut file, b"jxlp", &[0x8000_0001_u32.to_be_bytes().as_slice(), &raw[split..]].concat());
+        assert_eq!(decode(&file, limits).unwrap().pixels, bare.pixels);
+
+        // The decoder renders completed keyframes. This is the only frame and its data is incomplete.
+        file.truncate(second_start + (file.len() - second_start) / 2);
+        let truncated = decode(&file, limits);
+        assert!(matches!(&truncated, Err(craft_jxl::Error::Malformed(message)) if message == "frame data is incomplete"), "{truncated:?}");
+    }
+}
+
 /// 64 MiB of `a`, Brotli-compressed to 54 bytes.
 const BROTLI_BOMB: [u8; 54] = [
     0xcf, 0xff, 0xff, 0x7f, 0xf8, 0x25, 0xc2, 0xe2, 0xb1, 0x40, 0x20, 0xf7, 0xfe, 0x9f, 0xff, 0xff, 0xff, 0xf0, 0x4b, 0x00, 0xc4, 0x61, 0x01, 0x80,
@@ -435,11 +462,16 @@ const BROTLI_BOMB: [u8; 54] = [
 const BROTLI_XMP: [u8; 16] = [0x8b, 0x05, 0x80, 0x3c, 0x78, 0x3a, 0x78, 0x6d, 0x70, 0x6d, 0x65, 0x74, 0x61, 0x2f, 0x3e, 0x03];
 
 fn container_with_brob(inner: &[u8; 4], compressed: &[u8]) -> Vec<u8> {
+    container_with(b"brob", &[inner.as_slice(), compressed].concat())
+}
+
+/// A 2 × 2 image in a container that has a box of type `kind` before the codestream.
+fn container_with(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
     let image = ImageRef { width: 2, height: 2, layout: Layout::Rgb, samples: Samples::U8(&[1; 12]) };
     let codestream = raw_codestream(&encode(&image, EncodeOptions::default(), &Metadata::default()).unwrap());
     let mut file = b"\0\0\0\x0cJXL \r\n\x87\n".to_vec();
     box_bytes(&mut file, b"ftyp", b"jxl \0\0\0\0jxl ");
-    box_bytes(&mut file, b"brob", &[inner.as_slice(), compressed].concat());
+    box_bytes(&mut file, kind, data);
     box_bytes(&mut file, b"jxlc", &codestream);
     file
 }
@@ -456,4 +488,104 @@ fn a_brotli_bomb_costs_the_metadata_not_the_decode() {
 fn a_small_brotli_xmp_box_still_comes_through() {
     let decoded = decode(&container_with_brob(b"xml ", &BROTLI_XMP), DecodeLimits::default()).unwrap();
     assert_eq!(decoded.metadata.xmp.as_deref(), Some(&b"<x:xmpmeta/>"[..]));
+}
+
+#[test]
+fn an_oversized_xmp_box_leaves_room_for_a_later_packet() {
+    let mut file = container_with(b"xml ", &vec![b'x'; (4 << 20) + 1]);
+    let xmp = b"<xmp/>";
+    box_bytes(&mut file, b"xml ", xmp);
+    let limits = DecodeLimits { max_tracked_bytes: Some(4 << 20), ..DecodeLimits::default() };
+    assert_eq!(decode(&file, limits).unwrap().metadata.xmp.as_deref(), Some(xmp.as_slice()));
+
+    file.truncate(file.len() - 1);
+    assert_eq!(decode(&file, limits).unwrap().metadata.xmp, None);
+}
+
+#[test]
+fn metadata_is_read_wherever_it_follows_the_codestream() {
+    let mut file = container_with(b"free", b"");
+    box_bytes(&mut file, b"free", &[0; 10_000]);
+    box_bytes(&mut file, b"Exif", b"\0\0\0\0II*\0");
+    box_bytes(&mut file, b"brob", &[b"xml ".as_slice(), &BROTLI_XMP].concat());
+    let decoded = decode(&file, DecodeLimits::default()).unwrap();
+    assert_eq!(decoded.metadata.exif.as_deref(), Some(&b"II*\0"[..]));
+    assert_eq!(decoded.metadata.xmp.as_deref(), Some(&b"<x:xmpmeta/>"[..]));
+}
+
+/// The data is not valid, so the renderer fails on the box when it is given one.
+#[test]
+fn jpeg_reconstruction_data_is_not_read() {
+    let file = container_with(b"jbrd", b"\0");
+    assert!(jxl_oxide::JxlImage::builder().read(file.as_slice()).is_err(), "the renderer reads the box");
+    let decoded = decode(&file, DecodeLimits::default()).unwrap();
+    assert_eq!((decoded.width, decoded.height), (2, 2));
+}
+
+/// Bits of a codestream, least significant first.
+#[derive(Default)]
+struct Bits(Vec<bool>);
+
+impl Bits {
+    /// Writes `(bit count, value)` fields.
+    fn put(&mut self, fields: &[(u32, u32)]) {
+        for &(count, value) in fields {
+            self.0.extend((0..count).map(|bit| (value >> bit) & 1 == 1));
+        }
+    }
+
+    /// The bits as bytes, padded with zeros.
+    fn bytes(&self) -> Vec<u8> {
+        self.0.chunks(8).map(|byte| byte.iter().enumerate().fold(0, |sum, (bit, &set)| sum | u8::from(set) << bit)).collect()
+    }
+}
+
+/// A 5 × 3 lossless sRGB codestream (ISO/IEC 18181-1) whose samples are all the integer 255. The
+/// colors have 8 bits; each entry of `extra` holds the fields of one `ExtraChannelInfo`.
+fn constant_codestream(extra: &[&[(u32, u32)]]) -> Vec<u8> {
+    let extras = extra.len() as u32;
+    let mut header = Bits::default();
+    header.put(&[(16, 0x0aff), (1, 0), (2, 0), (9, 3 - 1), (3, 0), (2, 0), (9, 5 - 1)]); // height, no ratio, width
+    header.put(&[(1, 0), (1, 0), (1, 0), (2, 0), (1, 1)]); // no extra fields, 8-bit integers, 16-bit buffers
+    header.put(&[(2, 2), (4, extras - 2)]);
+    extra.iter().for_each(|fields| header.put(fields));
+    header.put(&[(1, 0), (1, 1), (2, 0), (1, 1)]); // not XYB, sRGB, no extensions, default transform
+
+    let mut frame = Bits::default();
+    frame.put(&[(1, 0), (2, 0), (1, 1), (2, 0), (1, 0), (2, 0)]); // regular, Modular, no flags, not YCbCr, no upsampling
+    frame.put(&[(2 * extras, 0)]);
+    frame.put(&[(2, 1), (2, 0), (1, 0), (2, 0)]); // group size, one pass, full size, replace
+    frame.put(&[(2 * extras, 0)]);
+    frame.put(&[(1, 1), (2, 0), (1, 0), (1, 0), (2, 0), (2, 0), (2, 0)]); // last, no name, no filters, no extensions
+
+    let mut section = Bits::default();
+    section.put(&[(1, 1), (1, 1)]); // default DC quantization, a global tree
+    // The tree's code: all contexts share one cluster but the leaf offset, whose only symbol is 510 (+255).
+    section.put(&[(1, 0), (1, 1), (2, 1), (6, 0b00_1000), (1, 1), (4, 15), (4, 15)]);
+    section.put(&[(1, 0), (1, 1), (4, 8), (8, 511 - 257), (2, 1), (2, 0), (9, 510)]);
+    section.put(&[(1, 0), (1, 1), (4, 15), (1, 0)]); // the samples' code: its only symbol is 0
+    section.put(&[(1, 1), (1, 1), (2, 0)]); // use the global tree, default predictor, no transforms
+    let section = section.bytes();
+
+    let mut sizes = Bits::default();
+    sizes.put(&[(2, 0), (10, section.len() as u32)]);
+    frame.put(&[(1, 0)]); // the sections are in order
+    [header.bytes(), frame.bytes(), sizes.bytes(), section].concat()
+}
+
+#[test]
+fn only_the_first_alpha_of_the_extra_channels_is_returned() {
+    const ONE: (u32, u32) = (16, 0x3c00);
+    let depth: &[_] = &[(1, 0), (2, 1), (1, 0), (2, 0), (2, 0), (2, 0)];
+    let red_spot: &[_] = &[(1, 0), (2, 2), (4, 0), (1, 0), (2, 0), (2, 0), (2, 0), ONE, (16, 0), (16, 0), ONE];
+    let alpha_10_bit: &[_] = &[(1, 0), (2, 0), (1, 0), (2, 1), (2, 0), (2, 0), (1, 0)];
+    let alpha_8_bit: &[_] = &[(1, 1)];
+
+    let decoded = decode(&constant_codestream(&[depth, red_spot, alpha_10_bit, alpha_8_bit]), DecodeLimits::default()).unwrap();
+    assert_eq!((decoded.width, decoded.height, decoded.layout), (5, 3, Layout::Rgba));
+    assert_eq!(decoded.pixels, [1.0, 1.0, 1.0, 255.0 / 1023.0].repeat(5 * 3));
+
+    let decoded = decode(&constant_codestream(&[depth, red_spot]), DecodeLimits::default()).unwrap();
+    assert_eq!((decoded.width, decoded.height, decoded.layout), (5, 3, Layout::Rgb));
+    assert_eq!(decoded.pixels, [1.0; 5 * 3 * 3]);
 }

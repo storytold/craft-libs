@@ -1,4 +1,4 @@
-//! PLY (polygon file format), read.
+//! PLY (polygon file format), read and written.
 //!
 //! From the format's public description: a text header naming elements and their properties,
 //! then the elements' rows in ASCII or binary (little- or big-endian). [`read`] takes the
@@ -17,6 +17,9 @@
 //! [`parse_header`] and [`Rows`] are public for callers that need more than a mesh from a PLY
 //! file (every scalar property as a column, `edge` elements, thinning a large cloud): they
 //! read the same header and rows with the same checks.
+
+mod write;
+pub use write::write_binary;
 
 use crate::{Corner, Image, Limits, Material, Mesh, Part, Result, Scene, TextureRef, count_warning, malformed, too_large};
 

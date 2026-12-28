@@ -21,8 +21,9 @@ const IMAGE_WORK: u64 = 1 << 34;
 /// one. So what a hostile file can ask for grows with its length, by about 14 minutes for 10 MB.
 const IMAGE_WORK_PER_BYTE: u64 = 1 << 13;
 
-/// Decoded bytes one page's content walk may produce in all: its `/Contents` streams and every
-/// form XObject it enters, each occurrence counted again.
+/// The byte allowance of one page's content walk ([`DecodeBudget::page`]): its `/Contents`
+/// streams and every form XObject it enters, each occurrence counted again. A decode spends the
+/// bytes it makes or, for a filtered stream, its encoded length where that is more.
 pub const MAX_PAGE_DECODED: usize = 256 << 20;
 /// Form XObjects one page's content walk may enter, each entry counted again.
 pub const MAX_PAGE_FORMS: usize = 50_000;
@@ -237,9 +238,12 @@ fn charged(s: &Stream) -> bool {
 /// [`MAX_DECODED`](crate::cos::MAX_DECODED) bounds one decode. It does not bound a page whose
 /// `/Contents` names the same compressed stream thousands of times, or a form drawn thousands of
 /// times from other forms: each occurrence would get a fresh allowance. A `DecodeBudget` is
-/// shared by every decode of one operation, so the total decoded bytes and form entries stay
-/// under fixed limits however the file repeats its references. A decode that runs past the
-/// remaining allowance spends all of it, so a bomb referenced many times is inflated once.
+/// shared by every decode of one operation, so the total bytes decoded and read, and the form
+/// entries, stay under fixed limits however the file repeats its references. A decode is charged
+/// what its filter stages make and, for a filtered stream, at least its encoded length
+/// ([`DecodeBudget::decode_stages_within`] charges only what its stages make). A decode that runs
+/// past the remaining allowance spends all of it, so a bomb referenced many times is inflated
+/// once.
 #[derive(Debug)]
 pub struct DecodeBudget {
     /// The whole allowance, for errors.
@@ -252,7 +256,7 @@ pub struct DecodeBudget {
 }
 
 impl DecodeBudget {
-    /// An allowance of `bytes` decoded bytes and `forms` form entries.
+    /// An allowance of `bytes` bytes, charged as [`DecodeBudget`] says, and `forms` form entries.
     pub fn new(bytes: usize, forms: usize) -> Self {
         Self { limit: bytes, bytes, forms, seen: HashSet::new(), refusals: 0 }
     }
@@ -262,7 +266,7 @@ impl DecodeBudget {
         Self::new(MAX_PAGE_DECODED, MAX_PAGE_FORMS)
     }
 
-    /// Decoded bytes still allowed.
+    /// Bytes of the allowance not yet spent.
     pub fn remaining(&self) -> usize {
         self.bytes
     }
@@ -297,7 +301,9 @@ impl DecodeBudget {
     }
 
     /// Like [`DecodeBudget::decode`], for a stream with a tighter bound of its own: decoding
-    /// past `max` bytes is an error that charges `max`, the work it took to find out.
+    /// past `max` bytes is an error that charges `max`, the work it took to find out, or the
+    /// encoded length of a filtered stream where that is more. An unfiltered stream longer than
+    /// `max` is refused by its length, unread, and charges `max`.
     pub fn decode_within(&mut self, stream: &Stream, max: usize) -> Result<Vec<u8>, CosError> {
         self.charge(stream, max, Stream::decoded_within_counted).map(|(data, _)| data)
     }
@@ -311,7 +317,8 @@ impl DecodeBudget {
     /// what its stages decode, the output of one stage on top of another's. A stage past `max`
     /// is an error that charges what the stages before it decoded and `max`, the work it took to
     /// find out; past the stages' total it charges that total, and past what is left it spends
-    /// all of it, as [`DecodeBudget::decode_within`] does.
+    /// all of it, as [`DecodeBudget::decode_within`] does. Unlike that, it charges nothing for
+    /// the stream's encoded length, only what the stages decode.
     pub fn decode_stages_within(&mut self, doc: &Document, stream: &Stream, max: usize) -> Result<Vec<u8>, CosError> {
         // Before the parameters are resolved, work the allowance doesn't count.
         if self.refuses(stream) {
@@ -366,25 +373,39 @@ impl DecodeBudget {
     /// Decodes `stream` within `max` and the allowance, charging what every filter stage
     /// decoded: a stage's output counts even when a later stage shrinks it, and a corrupt stream
     /// pays for the bytes decoded before the error, so referencing a stream again and again
-    /// spends the allowance by the work each decode does.
+    /// spends the allowance by the work each decode does. A filtered decode also pays at least
+    /// for the encoded bytes it reads: a long stream that decodes to little or nothing
+    /// (whitespace under `/ASCIIHexDecode`, say) still has to be scanned each time it is
+    /// referenced.
     fn charge(&mut self, stream: &Stream, max: usize, decode: Decoder) -> Result<(Vec<u8>, bool), CosError> {
         if self.refuses(stream) {
             return Err(CosError::Filter(FilterError::LimitExceeded(self.limit).to_string()));
         }
+        // Only filters read the encoded bytes apart from what they make. Without any, the copy is
+        // what `spent` counts, and a refusal compares lengths alone. A `/Filter` that is not a
+        // name or an array of names fails before any byte is read: it pays nothing, so it can't
+        // spend the allowance the streams after it need.
+        let read = match stream.readable_filters() {
+            Ok(chain) if !chain.is_empty() => stream.raw.len(),
+            _ => 0,
+        };
         if max < self.bytes {
             let result = decode(stream, max);
             let spent = match &result {
-                Ok((_, _, spent)) => *spent,
-                Err((FilterError::LimitExceeded(_), _)) => max,
-                Err((_, spent)) => *spent,
+                Ok((_, _, spent)) => (*spent).max(read),
+                // The limit stops the decode, but not the scan of the encoded bytes it had to make.
+                Err((FilterError::LimitExceeded(_), _)) => max.max(read),
+                // A chain the runner rejects before reading anything paid for no scan.
+                Err((FilterError::Unsupported(_), spent)) => *spent,
+                Err((_, spent)) => (*spent).max(read),
             };
             self.bytes = self.bytes.saturating_sub(spent);
-            return result.map(|(data, damaged, _)| (data, damaged)).map_err(|(e, _)| CosError::Filter(e.to_string()));
+            return result.map(|(data, damaged, _)| (compact(data), damaged)).map_err(|(e, _)| CosError::Filter(e.to_string()));
         }
         match decode(stream, self.bytes) {
             Ok((data, damaged, spent)) => {
-                self.bytes = self.bytes.saturating_sub(spent);
-                Ok((data, damaged))
+                self.bytes = self.bytes.saturating_sub(spent.max(read));
+                Ok((compact(data), damaged))
             }
             Err((FilterError::LimitExceeded(_), _)) => {
                 self.bytes = 0;
@@ -392,7 +413,8 @@ impl DecodeBudget {
                 Err(CosError::Filter(FilterError::LimitExceeded(self.limit).to_string()))
             }
             Err((e, spent)) => {
-                self.bytes = self.bytes.saturating_sub(spent);
+                let paid = if matches!(e, FilterError::Unsupported(_)) { spent } else { spent.max(read) };
+                self.bytes = self.bytes.saturating_sub(paid);
                 Err(CosError::Filter(e.to_string()))
             }
         }
@@ -440,6 +462,16 @@ impl DecodeBudget {
             _ => Vec::new(),
         }
     }
+}
+
+/// `data` without capacity it doesn't use: a decoder sizes its buffer from its input, so a long
+/// stream that decodes to little would otherwise hold its input's size for as long as a caller
+/// keeps the result (every `/Contents` entry of a page, say).
+fn compact(mut data: Vec<u8>) -> Vec<u8> {
+    if data.capacity() > data.len().saturating_mul(2) {
+        data.shrink_to_fit();
+    }
+    data
 }
 
 #[cfg(test)]
@@ -909,6 +941,20 @@ mod tests {
     use super::*;
     use crate::cos::Dict;
 
+    /// A decode stopped by its own limit still scanned the encoded bytes: a long whitespace prefix
+    /// under ASCIIHex is paid for each time, not just the limit.
+    #[test]
+    fn a_decode_stopped_by_its_limit_pays_for_the_scan() {
+        let mut dict = Dict::new();
+        dict.set(b"Filter".to_vec(), Object::name("ASCIIHexDecode"));
+        let mut raw = vec![b' '; 1 << 16];
+        raw.extend_from_slice(b"4142>");
+        let stream = Stream::from_raw(dict, raw);
+        let mut budget = DecodeBudget::new(1 << 20, 0);
+        assert!(budget.decode_within(&stream, 1).is_err());
+        assert_eq!(budget.remaining(), (1 << 20) - stream.raw.len());
+    }
+
     #[test]
     fn repeated_references_share_one_allowance() {
         let mut doc = Document::new_empty();
@@ -932,9 +978,11 @@ mod tests {
 
         let mut budget = DecodeBudget::new(10 << 20, 1);
         assert!(budget.decode_within(stream, 1000).is_err());
-        assert_eq!(budget.remaining(), (10 << 20) - 1000);
+        // The limit stops the decode but not the scan of the encoded bytes: those are paid for too.
+        let paid = 1000.max(stream.raw.len());
+        assert_eq!(budget.remaining(), (10 << 20) - paid);
         assert_eq!(budget.decode_within(stream, 2 << 20).map(|d| d.len()).ok(), Some(1 << 20));
-        assert_eq!(budget.remaining(), (9 << 20) - 1000);
+        assert_eq!(budget.remaining(), (9 << 20) - paid);
 
         assert!(budget.enter_form());
         assert!(!budget.enter_form());
@@ -1066,9 +1114,31 @@ mod tests {
         let mut dict = Dict::new();
         dict.set(b"Filter".to_vec(), Object::name("FlateDecode"));
         let stream = Stream::from_raw(dict, data);
+        let read = stream.raw.len();
+        assert!(read > 0x0601);
         let mut budget = DecodeBudget::new(10 * 0x0601, 1);
         assert!(budget.decode(&stream).unwrap().is_empty());
-        assert_eq!(budget.remaining(), 9 * 0x0601);
+        assert_eq!(budget.remaining(), 10 * 0x0601 - read, "the bytes it read, which are more than it decoded");
+    }
+
+    /// A stream that decodes to nothing is still read through each time: a page naming a long
+    /// whitespace-only `/ASCIIHexDecode` stream again and again pays for every scan, and what
+    /// comes back keeps no room for the input it was read from.
+    #[test]
+    fn references_to_a_stream_that_decodes_to_nothing_pay_for_reading_it() {
+        let mut doc = Document::new_empty();
+        let mut dict = Dict::new();
+        dict.set(b"Filter".to_vec(), Object::name("ASCIIHexDecode"));
+        let mut raw = vec![b' '; 1 << 16];
+        raw.push(b'>');
+        let blank = doc.add(Object::Stream(Stream::from_raw(dict, raw.clone())));
+        let contents = Object::Array(vec![Object::Ref(blank); 1000]);
+        let mut budget = DecodeBudget::new(10 * raw.len(), 1);
+        let decoded = budget.decode_contents(&doc, &contents);
+        assert_eq!(decoded.len(), 1000);
+        assert_eq!(decoded.iter().filter(|d| d.is_ok()).count(), 10, "the allowance reads it ten times");
+        assert!(decoded.iter().flatten().all(|d| d.is_empty() && d.capacity() == 0));
+        assert!(budget.exhausted());
     }
 
     /// A chain whose later stage shrinks the data pays for every stage's output: a Flate stage
@@ -1089,6 +1159,29 @@ mod tests {
         assert_eq!(budget.remaining(), (10 << 20) - 2 * charged);
         assert!(budget.decode_strict(&Document::new_empty(), &chained).is_ok());
         assert_eq!(budget.remaining(), (10 << 20) - 3 * charged);
+    }
+
+    /// An unfiltered stream longer than its own limit is refused by its length, unread: it pays
+    /// the limit, not its length, and leaves the rest for the streams after it.
+    #[test]
+    fn an_unfiltered_stream_refused_by_its_limit_pays_only_the_limit() {
+        let stream = Stream::from_raw(Dict::new(), vec![b'x'; 1000]);
+        let mut budget = DecodeBudget::new(500, 0);
+        assert!(budget.decode_within(&stream, 10).is_err());
+        assert_eq!(budget.remaining(), 500 - 10);
+    }
+
+    /// A stream whose `/Filter` can't be read fails without reading a byte, so it pays nothing:
+    /// the allowance it would have spent is left for the next stream.
+    #[test]
+    fn an_unreadable_filter_does_not_spend_the_allowance() {
+        let mut dict = Dict::new();
+        dict.set(b"Filter".to_vec(), Object::Int(5));
+        let bad = Stream::from_raw(dict, vec![b' '; 1000]);
+        let good = Stream::from_raw(Dict::new(), vec![b'x'; 1000]);
+        let mut budget = DecodeBudget::new(1500, 0);
+        assert!(budget.decode(&bad).is_err());
+        assert_eq!(budget.decode(&good).unwrap(), vec![b'x'; 1000]);
     }
 
     /// `decode_stages_within` holds every stage to the limit, as a decode without an allowance

@@ -980,8 +980,8 @@ where
                 let header_bar = if tight { header_bar.pad_edges(PadEdges::Inline) } else { header_bar };
                 let _ = header_bar.show(ui, |ui, _| {
                     Row::new().fill_width().show(ui, |ui, _| {
-                        // The suite's one glyph for going up to the parent folder, as the file browsers draw it.
-                        let up = IconButton::new(IconId::new("arrow_up")).label(words.up.clone()).enabled(shown.is_some());
+                        // The suite's one glyph for going up to the parent folder.
+                        let up = IconButton::new(IconId::new("folder_up")).label(words.up.clone()).enabled(shown.is_some());
                         let up = if let Some(key) = key(prefix.as_deref(), "up") { up.automation_key(key) } else { up };
                         let up = up.show(ui);
                         if clicked(&up) {

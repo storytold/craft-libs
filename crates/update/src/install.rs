@@ -124,7 +124,8 @@ pub fn install_at(
     {
         return Ok(None);
     }
-    let file = download(release, asset, job)?;
+    let checked = download(release, asset, job)?;
+    let file = &checked.file;
     log::info!("{}: download ready ({}), running installer...", app.name, file.display());
     // Past this point the install can't be interrupted halfway.
     (job.phase)(JobPhase::Installing);
@@ -134,14 +135,14 @@ pub fn install_at(
         #[cfg(target_os = "macos")]
         PackageKind::Dmg => {
             let wait = macos::CheckTurn { stop: job.stop, phase: &mut *job.phase };
-            macos::install_dmg(app, &file, existing, destination.as_deref(), job.replace, job.paths, &macos::Expect::release(release), wait)
+            macos::install_dmg(app, file, existing, destination.as_deref(), job.replace, job.paths, &macos::Expect::release(release), wait)
                 .map(|path| Some(record(&version, kind, path, Vec::new(), false)))
         }
         #[cfg(windows)]
-        PackageKind::Msi => windows::run_msi(&file, destination.as_deref(), job.stop, &mut *job.phase).map(|_| None),
+        PackageKind::Msi => windows::run_msi(file, destination.as_deref(), job.stop, &mut *job.phase).map(|_| None),
         #[cfg(windows)]
         PackageKind::PortableZip => {
-            crate::portable::install(app, &file, &version, previous, job.paths, destination.as_deref(), job.replace, &mut |record| {
+            crate::portable::install(app, file, &version, previous, job.paths, destination.as_deref(), job.replace, &mut |record| {
                 if release.version.is_some() && crate::detect::windows::executable_version(&record.path).as_ref() != release.version.as_ref() {
                     return Err("The portable executable does not match the selected version. The installation was rolled back.".into());
                 }
@@ -155,19 +156,19 @@ pub fn install_at(
         #[cfg(target_os = "linux")]
         PackageKind::Deb | PackageKind::Rpm | PackageKind::ArchPkg | PackageKind::Flatpak => {
             let id = app.bundle_id();
-            linux::install_package(kind, &file, Some(&id), job.stop, &mut *job.phase).map(|_| None)
+            linux::install_package(kind, &checked, Some(&id), job.stop, &mut *job.phase).map(|_| None)
         }
         #[cfg(target_os = "linux")]
-        PackageKind::AppImage => {
-            linux::install_appimage(&file, &asset.name, destination.as_deref(), previous, job.replace).map(|(path, replaced)| {
-                let files = linux::integrate(app, &path, &replaced, previous);
-                Some(record(&version, kind, path, files, false))
-            })
-        }
+        PackageKind::AppImage => linux::install_appimage(file, &asset.name, destination.as_deref(), previous, job.replace).map(|(path, replaced)| {
+            let files = linux::integrate(app, &path, &replaced, previous);
+            Some(record(&version, kind, path, files, false))
+        }),
         #[cfg(target_os = "freebsd")]
-        PackageKind::TarGz => freebsd::install_tree(app, &file, job.paths).map(|(bin, files, root)| Some(record(&version, kind, bin, files, root))),
+        PackageKind::TarGz => {
+            freebsd::install_tree(app, &checked, job.paths).map(|(bin, files, root)| Some(record(&version, kind, bin, files, root)))
+        }
         #[cfg(target_os = "linux")]
-        PackageKind::TarGz => linux::install_tree(app, &file, job.paths).map(|path| Some(record(&version, kind, path, Vec::new(), false))),
+        PackageKind::TarGz => linux::install_tree(app, file, job.paths).map(|path| Some(record(&version, kind, path, Vec::new(), false))),
         other => Err(format!("{} isn't supported on this system", other.label())),
     };
     match &result {
@@ -178,7 +179,7 @@ pub fn install_at(
     // A failed install keeps the download: the next try checks it against its published checksum
     // again and skips the transfer.
     if result.is_ok() {
-        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(file);
     }
     // The system's own prompt was dismissed: the download itself wasn't cancelled.
     result.map_err(|e| if e == CANCELLED { INSTALL_CANCELLED.to_string() } else { e })
@@ -433,10 +434,21 @@ pub fn available_kinds() -> Vec<PackageKind> {
     Vec::new()
 }
 
+/// A downloaded file and the SHA-256 it was checked against.
+#[derive(Clone, Debug)]
+pub struct Checked {
+    /// Where the download is.
+    pub file: PathBuf,
+    /// The published SHA-256, as 64 hexadecimal digits.
+    pub sha256: String,
+    /// The download's size in bytes.
+    pub size: u64,
+}
+
 /// Fetches `asset` into the download folder, checked against its published SHA-256: the feed's
 /// or GitHub's per-file digest, else the release's `SHA256SUMS.txt`. A release with neither is
 /// refused before anything is fetched: a file nothing vouches for is never installed (#90).
-pub(crate) fn download(release: &Release, asset: &Asset, job: &mut Job<'_>) -> Result<PathBuf, String> {
+pub(crate) fn download(release: &Release, asset: &Asset, job: &mut Job<'_>) -> Result<Checked, String> {
     if !release::valid_file_name(&asset.name) {
         return Err("the release has an unexpected file name".into());
     }
@@ -456,8 +468,9 @@ pub(crate) fn download(release: &Release, asset: &Asset, job: &mut Job<'_>) -> R
         Transfer::Bytes { done, total } => phase(JobPhase::Downloading { done, total }),
         Transfer::Reconnecting { done, total } => phase(JobPhase::Reconnecting { done, total }),
     })?;
+    let size = std::fs::metadata(&dest).map_err(|e| format!("couldn't read {} ({e})", dest.display()))?.len();
     (job.phase)(JobPhase::Verifying);
-    Ok(dest)
+    Ok(Checked { file: dest, sha256: sha, size })
 }
 
 /// The file's line in the release's `SHA256SUMS.txt`. `Ok(None)` only when the release really
@@ -806,13 +819,24 @@ fn run_as_root(args: &[&std::ffi::OsStr]) -> Result<(), String> {
     root_outcome(status.code())
 }
 
+/// Exit code of the root step (`root_step`) when its copy isn't the file that was checked.
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+const CHANGED: i32 = 65;
+/// Exit code of the root step when it couldn't copy a download.
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+const NOT_COPIED: i32 = 73;
+
 /// What `pkexec`'s exit code says about the command it ran.
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
 fn root_outcome(code: Option<i32>) -> Result<(), String> {
     match code {
         Some(0) => Ok(()),
-        // pkexec: 126 = the password prompt was dismissed, 127 = not authorized.
-        Some(126 | 127) => Err("cancelled".into()),
+        // pkexec: 126 = the password prompt was dismissed.
+        Some(126) => Err(CANCELLED.into()),
+        // pkexec: 127 = not authorized, no authentication agent to show the prompt, or another pkexec error.
+        Some(127) => Err("the system installer stopped with error 127 (usually refused permission or no polkit authentication agent)".into()),
+        Some(CHANGED) => Err("a download changed after it was checked, so nothing was installed".into()),
+        Some(NOT_COPIED) => Err("a download couldn't be copied into /var/tmp to install it, so nothing was installed".into()),
         Some(c) => Err(format!("the system installer stopped with error {c}")),
         None => Err("the system installer was interrupted".into()),
     }
@@ -903,6 +927,9 @@ pub(crate) mod tree;
 #[cfg(target_os = "freebsd")]
 mod freebsd;
 
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod root_step;
+
 /// Builds the Windows Installer command separately so its package argument can be checked
 /// without starting an installer.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -936,6 +963,45 @@ fn reinstall_command_ui(program: &Path, msi: &Path, context: &[&str], quiet: boo
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn msi_log(msi: &Path) -> PathBuf {
     msi.with_extension("log")
+}
+
+/// How much of the end of an installer log [`installed_package_damaged`] reads. The failed
+/// action is followed only by rollback and the property dump, so the cause is near the end.
+const MSI_LOG_TAIL: u64 = 4 << 20;
+
+/// Whether the installer log at `log` shows the update failing because Windows Installer's own
+/// saved copy of the *installed* version is damaged (#3810). That copy is needed to remove the old
+/// version, so the update can't succeed, however often it is retried, until the old version's
+/// registration is repaired or removed. A missing or unreadable log reads as `false`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn installed_package_damaged(log: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(log) else { return false };
+    let mut bom = [0; 2];
+    let utf16 = file.read_exact(&mut bom).is_ok() && bom == [0xFF, 0xFE];
+    let Ok(len) = file.seek(SeekFrom::End(0)) else { return false };
+    // An even start keeps UTF-16 code units whole.
+    let start = len.saturating_sub(MSI_LOG_TAIL) & !1;
+    let mut tail = Vec::new();
+    if file.seek(SeekFrom::Start(start)).is_err() || file.take(MSI_LOG_TAIL).read_to_end(&mut tail).is_err() {
+        return false;
+    }
+    let text = if utf16 {
+        String::from_utf16_lossy(&tail.as_chunks::<2>().0.iter().map(|u| u16::from_le_bytes(*u)).collect::<Vec<_>>())
+    } else {
+        String::from_utf8_lossy(&tail).into_owned()
+    };
+    installed_package_damaged_in(&text)
+}
+
+/// [`installed_package_damaged`] on the log's text: removing the old version
+/// (`RemoveExistingProducts`) failed, and the log says why: the old version's saved package
+/// couldn't be opened (`Error 1714` with `System Error 1620`) or its database is corrupt.
+fn installed_package_damaged_in(log: &str) -> bool {
+    let removal_failed = log.lines().any(|l| l.contains("Action ended") && l.contains("RemoveExistingProducts. Return value 3"));
+    let damaged =
+        log.contains("Database string pool is corrupted") || log.lines().any(|l| l.contains("Error 1714") && l.contains("System Error 1620"));
+    removal_failed && damaged
 }
 
 /// Windows Installer's storage APIs can fail on paths through junctions or symlinks (#338).

@@ -16,12 +16,13 @@ use craft_ui::runtime::commands::{
     AppCatalog, Binding, CommandDef, CommandDefError, CommandInput, CommandScope, CommandSet, CommandState, CommandStates, Commands as _,
     EditCommands, FirePhase, Scope, TypingRule, WindowCommand, declare_child,
 };
+use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::{FocusTarget, KeyUse, request};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::windows::{hold_close, root_close_requested};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::focus::{Stop, key_release, named_id, register_stop, widget};
-use craft_ui::testing::input::key_press;
+use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::layout::allocate;
 use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
@@ -446,6 +447,42 @@ fn a_panel_scope_hold_binding_runs_only_while_the_keyboard_is_inside_its_contain
     assert_eq!(ran(fired_in_panel(false, false, true)), 0, "in the plain container beside it the hold runs nothing");
 }
 
+/// Production 62d34a3 (LoopCraft `a_saved_tab_binding_cannot_edit_clips_on_leaving_the_playlist`): a panel-scope def
+/// bound to Tab or Shift+Tab never fires, even with the keyboard inside its container: the key moves the focus out of
+/// the panel instead, so a saved binding of it cannot edit on the way out.
+#[trial]
+fn a_panel_scope_def_bound_to_tab_never_fires_and_tab_leaves_the_panel() {
+    for (chord, modifiers) in [("Tab", Modifiers::NONE), ("Shift+Tab", Modifiers::SHIFT)] {
+        let scope = PANEL.scope().expect("the trial's scope name is valid");
+        let binding = Binding::parse(chord).expect("the trial's chord parses");
+        let catalog = AppCatalog::new(vec![CommandDef::new(PANEL_COMMAND, "Panel command", scope).with_default(binding)], 1)
+            .expect("a panel-scope def is taken");
+        let (scoped, plain) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+        let mut show = |ui: &mut Ui| {
+            Scoped { common: Common::new(), props: ContainerProps::new().command_scope(PANEL) }.id_salt("scoped").show(ui, |ui, _| {
+                Probe::new(&scoped).id_salt("in scope").size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+            });
+            Scoped { common: Common::new(), props: ContainerProps::new() }.id_salt("plain").show(ui, |ui, _| {
+                Probe::new(&plain).id_salt("beside").size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+            });
+        };
+        let mut frames = Frames::new();
+        frames.commands(CommandInput::new().catalog(catalog));
+        frames.idle(4, &mut show);
+        let inside = scoped.borrow().id.expect("the probe showed");
+        request(&frames.ctx, FocusTarget::Id(inside));
+        frames.idle(2, &mut show);
+        assert_eq!(frames.ctx.memory(|memory| memory.focused()), Some(inside), "the probe in the panel has the focus");
+        take_output(&frames.ctx);
+        frames.frame(vec![key_press(Key::Tab, modifiers)], &mut show);
+        frames.frame(vec![key_release(Key::Tab, modifiers)], &mut show);
+        frames.idle(1, &mut show);
+        let fired: Vec<String> = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
+        assert!(!fired.iter().any(|id| id == PANEL_COMMAND), "{chord} fires no panel command: {fired:?}");
+        assert_ne!(frames.ctx.memory(|memory| memory.focused()), Some(inside), "{chord} moves the focus out of the panel");
+    }
+}
+
 /// sh.C9: an app catalog's def in a panel scope fires only while the keyboard is inside a container of that scope,
 /// reaches the app as a press, and follows the app's state of it; a def in a linked set's held or typing scope is
 /// refused.
@@ -463,6 +500,127 @@ fn a_panel_scope_app_command_fires_only_while_the_keyboard_is_inside_its_contain
             context.name()
         );
     }
+}
+
+/// With repeats limited to the current viewport's command ids, a refused scoped winner stays
+/// refused even when its app-scope fallback is allowed. An unrelated approved key still repeats.
+#[trial]
+fn only_the_winning_shortcut_repeats_in_the_current_command_policy() {
+    let fallback = "chordTrial.repeatFallback";
+    let other = "chordTrial.repeatOther";
+    let binding = |key| Binding::parse(key).expect("the trial's key parses");
+    let catalog = AppCatalog::new(
+        vec![
+            CommandDef::new(PANEL_COMMAND, "Panel command", PANEL.scope().expect("the trial's scope is valid")).with_default(binding("F8")),
+            CommandDef::new(fallback, "App fallback", Scope::app()).with_default(binding("F8")),
+            CommandDef::new(other, "Other command", Scope::app()).with_default(binding("F9")),
+        ],
+        1,
+    )
+    .expect("the trial's catalog is valid");
+    let input = CommandInput::new().catalog(catalog);
+    let selected = |ids: &[&str]| input.clone().shortcut_repeats(ViewportId::ROOT, ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>().into());
+    let scoped = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        Scoped { common: Common::new(), props: ContainerProps::new().command_scope(PANEL) }.id_salt("repeat scope").show(ui, |ui, _| {
+            Probe::new(&scoped).id_salt("repeat focus").size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+        });
+    };
+    let mut frames = Frames::new();
+    frames.commands(input.clone());
+    frames.idle(4, &mut show);
+    request(&frames.ctx, FocusTarget::Id(scoped.borrow().id.expect("the probe showed")));
+    frames.idle(2, &mut show);
+    take_output(&frames.ctx);
+    let fired = |frames: &Frames| take_output(&frames.ctx).fired.into_iter().map(|fired| (fired.command.id, fired.phase)).collect::<Vec<_>>();
+    let press = |key| key_press(key, Modifiers::NONE);
+    let repeats = || vec![key_repeat(Key::F8, Modifiers::NONE), key_repeat(Key::F9, Modifiers::NONE)];
+
+    frames.frame(vec![press(Key::F8), press(Key::F9)], &mut show);
+    assert_eq!(fired(&frames), [(PANEL_COMMAND.to_owned(), FirePhase::Press), (other.to_owned(), FirePhase::Press)]);
+    frames.frame(repeats(), &mut show);
+    assert!(fired(&frames).is_empty(), "shortcuts repeat only with an opt-in");
+    frames.commands(selected(&[fallback, other]));
+    frames.frame(repeats(), &mut show);
+    assert_eq!(fired(&frames), [(other.to_owned(), FirePhase::Repeat)], "the refused panel winner does not select the allowed app fallback");
+    frames.commands(selected(&[PANEL_COMMAND]));
+    frames.frame(repeats(), &mut show);
+    assert_eq!(fired(&frames), [(PANEL_COMMAND.to_owned(), FirePhase::Repeat)], "the policy change applies in this frame");
+    frames.commands(input);
+    frames.frame(repeats(), &mut show);
+    assert!(fired(&frames).is_empty(), "clearing the policy immediately stops repeats");
+    frames.frame(vec![key_release(Key::F8, Modifiers::NONE)], &mut show);
+    assert!(fired(&frames).is_empty(), "releasing a one-shot command fires nothing");
+    frames.frame(vec![press(Key::F8)], &mut show);
+    assert_eq!(fired(&frames), [(PANEL_COMMAND.to_owned(), FirePhase::Press)], "the next press still reaches the original winner");
+}
+
+/// A held key behind a pointer press reads the policy at delivery. The root's list leaves the
+/// same chord press-only in a child viewport, which falls back to the global setting.
+#[trial]
+fn deferred_repeats_use_the_policy_of_the_viewport_that_receives_them() {
+    let id = "chordTrial.repeat";
+    let def = CommandDef::new(id, "Repeatable command", Scope::app()).with_default(Binding::parse("F8").expect("the trial's chord parses"));
+    let catalog = AppCatalog::new(vec![def], 1).expect("the trial's catalog is valid");
+    let input = CommandInput::new().catalog(catalog);
+    let root_opt_in = || input.clone().shortcut_repeats(ViewportId::ROOT, vec![id.to_owned()].into());
+    let mut frames = Frames::new();
+    frames.commands(root_opt_in());
+    let show = |_: &mut Ui| {};
+    frames.idle(2, show);
+    let fired = |frames: &Frames| take_output(&frames.ctx).fired.into_iter().map(|fired| (fired.command.id, fired.phase)).collect::<Vec<_>>();
+    let press = || key_press(Key::F8, Modifiers::NONE);
+    let repeat = || key_repeat(Key::F8, Modifiers::NONE);
+    let pointer =
+        |pressed| Event::PointerButton { pos: Pos2::new(400.0, 300.0), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    frames.frame(vec![press()], show);
+    assert_eq!(fired(&frames), [(id.to_owned(), FirePhase::Press)]);
+    frames.frame(vec![pointer(true), repeat()], show);
+    assert!(fired(&frames).is_empty(), "the key waits behind the pointer press");
+    frames.frame(vec![pointer(false)], show);
+    assert_eq!(fired(&frames), [(id.to_owned(), FirePhase::Repeat)], "the deferred key reads the same viewport's policy");
+
+    frames.frame(vec![pointer(true), repeat()], show);
+    assert!(fired(&frames).is_empty(), "the next repeat waits as well");
+    frames.commands(input.clone());
+    frames.frame(vec![pointer(false)], show);
+    assert!(fired(&frames).is_empty(), "removing the override before delivery falls back to the disabled root policy");
+
+    frames.frame(vec![pointer(true), repeat()], show);
+    assert!(fired(&frames).is_empty(), "the repeat waits even while shortcuts are disabled");
+    frames.commands(root_opt_in());
+    frames.frame(vec![pointer(false)], show);
+    assert_eq!(fired(&frames), [(id.to_owned(), FirePhase::Repeat)], "enabling the command before delivery admits the deferred key");
+
+    let child = ViewportId::from_hash_of("repeat trial child");
+    frames.frame_in_viewport(child, Vec::new(), show);
+    frames.frame_in_viewport(child, vec![press()], show);
+    assert_eq!(fired(&frames), [(id.to_owned(), FirePhase::Press)], "the child has a live binding");
+    frames.frame_in_viewport(child, vec![repeat()], show);
+    assert!(fired(&frames).is_empty(), "the root's allowlist does not apply in the child");
+
+    let mut repeat_root = RootEnv::default();
+    repeat_root.shortcuts_repeat = true;
+    frames.root(repeat_root.clone());
+    frames.commands(input.clone().shortcut_repeats(ViewportId::ROOT, Vec::new().into()));
+    frames.frame(Vec::new(), show);
+    frames.frame_in_viewport(child, vec![repeat()], show);
+    assert_eq!(fired(&frames), [(id.to_owned(), FirePhase::Repeat)], "the child still uses the enabled global setting");
+    frames.frame(vec![repeat()], show);
+    assert!(fired(&frames).is_empty(), "an empty viewport override takes precedence over the enabled global setting");
+
+    frames.commands(input);
+    frames.frame(vec![pointer(true), repeat()], show);
+    assert!(fired(&frames).is_empty(), "the repeat waits in the globally enabled viewport");
+    frames.root(RootEnv::default());
+    frames.frame(vec![pointer(false)], show);
+    assert!(fired(&frames).is_empty(), "a previously enabled global setting cannot admit the deferred key");
+
+    frames.frame(vec![pointer(true), repeat()], show);
+    assert!(fired(&frames).is_empty(), "a repeat waits even when the receiving viewport was globally disabled");
+    frames.root(repeat_root);
+    frames.frame(vec![pointer(false)], show);
+    assert_eq!(fired(&frames), [(id.to_owned(), FirePhase::Repeat)], "the newly enabled global setting applies at delivery");
 }
 
 /// A graph's scope, declared a child of `EDITOR`, shown inside a container of `VIEW`.

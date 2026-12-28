@@ -554,7 +554,7 @@ fn group_box(ui: &mut Ui, measure: &Measure<'_>, group: &mut GuideGroup, kind: G
     GroupBox::new(title, Some(Bind::bound(&mut enabled))).fill(false).show(ui, |ui, _| {
         Field::new(words.number.clone()).enabled(on).show(ui, |ui, _| {
             let number = Some(f64::from(group.number));
-            let field = NumberField::new(words.number.clone(), Bind::given(number)).range(1.0..=f64::from(MAX_COUNT)).step(1.0);
+            let field = NumberField::new(words.number.clone(), Bind::given(number)).range(1.0..=f64::from(MAX_COUNT)).step(1.0).commit_decimals(0);
             let field = field.show(ui);
             measure.note(&field);
             if let Some(Some(value)) = field.value().copied() {
@@ -706,6 +706,19 @@ impl StackDialog for HostedGuideLayoutDialog {
         }
         if field != "preset" {
             turn_custom(&mut self.values.options, &before);
+        }
+        Ok(())
+    }
+
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the values and the
+    /// Preview box as they were before the first: setting a listed layout field back turns the preset to Custom.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let before = (self.values, self.preview_on);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.values, self.preview_on) = before;
+                return Err(refusal);
+            }
         }
         Ok(())
     }

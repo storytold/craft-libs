@@ -30,7 +30,7 @@
     },
     "accent.border": "#2959aa78",
     "accent.soft": "#2959aa2e",
-    "accent.solid": "#2959aa",
+    "accent.indicator": "#2959aa",
     "caption.close_hover": "#8c4351",
     "caption.close_text": "#e6e7ed",
     "line.border": "#c1c2c7",
@@ -50,8 +50,8 @@
   },
   "dark": {
     "accent.border": "#7aa2f778",
+    "accent.indicator": "#7aa2f7",
     "accent.soft": "#7aa2f72e",
-    "accent.solid": "#7aa2f7",
     "caption.close_hover": "#f7768e",
     "caption.close_text": "#1a1b26",
     "data.scope": "#16161e",

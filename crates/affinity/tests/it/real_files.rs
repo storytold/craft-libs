@@ -41,7 +41,7 @@ fn a_samples_folder_is_used_without_the_pinned_corpus() {
 #[test]
 fn the_pinned_manifest_is_well_formed() {
     let rows = corpus::rows(corpus::MANIFEST).unwrap();
-    assert!(rows.iter().filter(|r| r.name.ends_with(".af")).count() >= 4);
+    assert!(rows.names().filter(|name| name.ends_with(".af")).count() >= 4);
 }
 
 #[test]
@@ -52,16 +52,17 @@ fn the_manifest_check_rejects_malformed_rows() {
     // Two names may share a digest.
     assert!(corpus::rows(&(row("a.af") + &row("dir/b.af"))).is_ok());
     for (bad, why) in [
-        (row("a.af") + &row("a.af"), "listed twice"),
-        (format!("{digest}\ta.af\tMIT\n"), "four tab-separated fields"),
-        (format!("{digest}\ta.af\tMIT\t{url}\textra\n"), "four tab-separated fields"),
-        (format!("{}\ta.af\tMIT\t{url}\n", "0".repeat(63)), "invalid SHA-256"),
-        (format!("{}\ta.af\tMIT\t{url}\n", "A".repeat(64)), "invalid SHA-256"),
-        (row("../a.af"), "relative path"),
-        (row("/a.af"), "relative path"),
-        (row("dir//a.af"), "relative path"),
-        (row("dir\\a.af"), "relative path"),
-        (row("C:a.af"), "relative path"),
+        (row("a.af") + &row("a.af"), "already listed on line 1"),
+        (format!("{digest}\ta.af\n"), "no license"),
+        (format!("{digest}\ta.af\tMIT\n"), "https"),
+        (format!("{digest}\ta.af\tMIT\t{url}\textra\n"), "5 tab-separated columns"),
+        (format!("{}\ta.af\tMIT\t{url}\n", "0".repeat(63)), "not 64 hexadecimal digits"),
+        (format!("{}\ta.af\tMIT\t{url}\n", "g".repeat(64)), "not 64 hexadecimal digits"),
+        (row("../a.af"), "the path"),
+        (row("/a.af"), "the path"),
+        (row("dir//a.af"), "the path"),
+        (row("dir\\a.af"), "the path"),
+        (row("C:a.af"), "the path"),
         (format!("{digest}\ta.af\t \t{url}\n"), "no license"),
         (format!("{digest}\ta.af\tMIT\thttp://example.com/a.af\n"), "https"),
         (format!("{digest}\ta.af\tMIT\thttps://\n"), "https"),
@@ -71,6 +72,19 @@ fn the_manifest_check_rejects_malformed_rows() {
             Err(e) => assert!(e.contains(why), "{bad:?}: {e}"),
         }
     }
+}
+
+#[test]
+fn the_manifest_check_skips_comment_rows() {
+    let row = format!("{}\ta.af\tMIT\thttps://example.com/a.af\n", "0".repeat(64));
+    for manifest in [format!("# Public Affinity documents\n{row}"), format!("{row}  # a later note\n"), format!("\t#\n{row}")] {
+        assert!(corpus::rows(&manifest).is_ok(), "{manifest:?}");
+    }
+}
+
+#[test]
+fn the_manifest_check_refuses_an_oversized_manifest() {
+    assert!(corpus::rows(&"\n".repeat(1024 * 1024 + 1)).is_err());
 }
 
 #[test]
@@ -139,6 +153,7 @@ fn affinity3_feature_retention_matches_pinned_signatures() {
     for line in expected.lines().filter(|l| !l.starts_with('#') && !l.is_empty()) {
         let (name, signature) = line.split_once('\t').expect("signature row must have a tab");
         assert!(checked.insert(name), "duplicate fixture {name}");
+        assert!(corpus::names().any(|pinned| pinned == name), "{name} is not listed in corpus.tsv");
         let bytes = std::fs::read(dir.join(name)).unwrap();
         let doc = craft_affinity::read(&bytes, Limits::default()).unwrap();
         assert_eq!(

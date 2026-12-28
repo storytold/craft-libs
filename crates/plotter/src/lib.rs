@@ -184,7 +184,7 @@ impl Job {
             if s.passes > MAX_PASSES {
                 return Err(Error::Passes(s.passes));
             }
-            if s.overcut_mm.is_nan() || s.overcut_mm > MAX_OVERCUT_MM {
+            if !(0.0..=MAX_OVERCUT_MM).contains(&s.overcut_mm) {
                 return Err(Error::Overcut(s.overcut_mm));
             }
             if let Some(a) = s.acceleration.filter(|a| !(1..=MAX_ACCELERATION).contains(a)) {
@@ -266,23 +266,19 @@ fn prepared_paths(op: &Operation, reg: Option<&Registration>) -> Vec<Path> {
 /// Line-segment overcut: at every corner sharper than 30° the blade runs `o` mm past the corner
 /// and back, so a drag knife cuts the corner through. A closed path's closing corner counts.
 pub fn overcut_path(path: &[(f64, f64)], o: f64) -> Path {
+    let mut runs = path.chunk_by(|a, b| a == b).peekable();
+    let Some(first) = runs.next() else { return Vec::new() };
+    let mut previous = first[0];
     let closed = path.len() > 2 && path.first() == path.last();
-    let n = path.len();
-    let mut out = Vec::with_capacity(n.saturating_mul(3));
-    for (i, &b) in path.iter().enumerate() {
-        out.push(b);
-        // The segment arriving at b, and the one leaving it (wrapping on closed paths).
-        let Some(&a) = i.checked_sub(1).and_then(|j| path.get(j)) else {
-            continue;
-        };
-        let next = if i + 1 < n {
-            path.get(i + 1)
-        } else if closed {
-            path.get(1)
-        } else {
-            None
-        };
-        let Some(&c) = next else { continue };
+    let closing_exit = if closed { runs.peek().map(|run| run[0]) } else { None };
+    let mut out = Vec::with_capacity(path.len().saturating_mul(3));
+    out.extend_from_slice(first);
+    while let Some(run) = runs.next() {
+        // Retain repeated points in the output, but take the directions from the adjacent distinct vertices.
+        out.extend_from_slice(run);
+        let b = run[0];
+        let a = std::mem::replace(&mut previous, b);
+        let Some(c) = runs.peek().map(|next| next[0]).or(closing_exit) else { continue };
         let (ux, uy, ul) = (b.0 - a.0, b.1 - a.1, (b.0 - a.0).hypot(b.1 - a.1));
         let (vx, vy, vl) = (c.0 - b.0, c.1 - b.1, (c.0 - b.0).hypot(c.1 - b.1));
         if ul <= f64::EPSILON || vl <= f64::EPSILON {
@@ -557,6 +553,24 @@ mod tests {
     }
 
     #[test]
+    fn overcut_keeps_a_sharp_turn_through_coincident_points() {
+        let path = vec![(0.0, 0.0), (10.0, 0.0), (10.0, 0.0), (10.0, 0.0), (10.0, 10.0)];
+        assert_eq!(overcut_path(&path, 1.0), vec![(0.0, 0.0), (10.0, 0.0), (10.0, 0.0), (10.0, 0.0), (11.0, 0.0), (10.0, 0.0), (10.0, 10.0)]);
+    }
+
+    #[test]
+    fn overcut_keeps_a_closed_turn_through_coincident_endpoints() {
+        let mut path = square();
+        path.insert(0, (0.0, 0.0));
+        path.push((0.0, 0.0));
+        let mut traced = overcut_path(&path, 1.0);
+        traced.dedup();
+        assert_eq!(traced, overcut_path(&square(), 1.0));
+        let degenerate = [(4.0, 4.0); 4];
+        assert_eq!(overcut_path(&degenerate, 1.0), degenerate);
+    }
+
+    #[test]
     fn prepare_repeats_passes_shifts_by_the_mark_origin_and_boxes() {
         let mut j = job(vec![vec![(20.0, 25.0), (30.0, 35.0)], vec![(1.0, 1.0)]]);
         j.operations[0].settings.passes = 3;
@@ -661,6 +675,17 @@ mod tests {
         assert_eq!(clip_band(&[(0.0125, 0.0), (0.0125, 10.0)], 3.0, 10.0, false).0, vec![vec![(0.0125, 3.0), (0.0125, 10.0)]]);
         // A band with no height crossed at one point traces nothing.
         assert_eq!(clip_band(&[(0.0, 0.0), (0.0, 10.0)], 5.0, 5.0, false), (vec![], 0));
+    }
+
+    #[test]
+    fn negative_overcut_is_refused_by_every_language() {
+        let mut j = job(vec![square()]);
+        j.operations[0].settings.overcut_mm = -0.1;
+        let expected = Err(Error::Overcut(-0.1));
+        assert_eq!(hpgl::encode(&j), expected);
+        assert_eq!(dmpl::encode(&j), expected);
+        assert_eq!(gpgl::encode(&j), expected);
+        assert_eq!(gpgl::silhouette::encode(&gpgl::silhouette::Setup::default(), &j), expected);
     }
 
     #[test]

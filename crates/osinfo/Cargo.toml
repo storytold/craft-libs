@@ -1,0 +1,19 @@
+[package]
+name = "craft-osinfo"
+description = "Bounded parser and directory browser for libosinfo osinfo-db XML installer catalogs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-http-url = { workspace = true }
+craft-xml = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use craft_behavior::{GesturePhase, ItemSource, Metrics, Selection};
+use craft_behavior::{GesturePhase, ItemSource, Metrics, PressPhase, Selection};
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DragPayload, DropAt,
     DropKind, DropMark, DropPlace, DropTarget, EditResponse, ListDrag, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowState,
@@ -376,6 +376,8 @@ pub struct FreeBinOutput<K> {
     pub moving: Option<FreeBinMove<K>>,
     /// On a committed drag: every moved card with its new position.
     pub moved: Vec<(K, Vec2)>,
+    /// Pointer release that committed the move, in screen coordinates.
+    pub(super) move_release: Option<Pos2>,
     /// A foreign drag released off every card that takes it.
     pub dropped_on_background: Option<ListDrag<K>>,
 }
@@ -466,7 +468,11 @@ impl<K: TextureKey> Component for FreeBin<'_, K> {
                 _ => {}
             }
         }
-        FreeBinOutput { response, moving, moved, dropped_on_background: self.background }
+        let move_release = match cx.press().phase {
+            PressPhase::Release { pos, .. } if !moved.is_empty() => Some(pos),
+            _ => None,
+        };
+        FreeBinOutput { response, moving, moved, move_release, dropped_on_background: self.background }
     }
 }
 

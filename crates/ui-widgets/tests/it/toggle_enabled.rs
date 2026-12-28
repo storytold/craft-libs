@@ -1,0 +1,102 @@
+//! A two-state control whose value changes in the pass that enables or disables it: a panel whose selection arrives
+//! or goes. Its first pass in the new state paints what it paints at rest there.
+
+use craft_behavior::Mixed;
+use craft_ui::choice::{Checkbox, Radio, RadioGroup, Switch, SwitchLook};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft_ui::testing::{Frames, trial};
+use egui::{Shape, Ui};
+use std::cell::Cell;
+
+/// What a control shows: whether it is enabled, and its value.
+type At = (bool, Mixed<bool>);
+
+/// Nothing selected: disabled, with a mixed value.
+const EMPTY: At = (false, Mixed::Mixed);
+
+/// Shows `show` at `from` until it rests, then at `to`. Returns the shapes of the first frame at `to` and of the frame
+/// it rests in.
+fn first_and_rest(show: fn(&mut Ui, At), from: At, to: At) -> (Vec<Shape>, Vec<Shape>) {
+    let at = Cell::new(from);
+    let mut frames = Frames::new();
+    let mut ui = |ui: &mut Ui| show(ui, at.get());
+    frames.idle(3, &mut ui);
+    at.set(to);
+    let first = frames.frame_shapes(&mut ui);
+    // Longer than any fade.
+    frames.advance(5.0);
+    frames.idle(2, &mut ui);
+    (first, frames.frame_shapes(&mut ui))
+}
+
+/// `show` paints its resting look in the pass its value changes with its enabled state, both ways, and still eases a
+/// value that changes while it stays enabled.
+fn assert_no_flash(name: &str, show: fn(&mut Ui, At)) {
+    for (from, to) in [
+        (EMPTY, (true, Mixed::Same(false))),
+        ((false, Mixed::Same(true)), (true, Mixed::Same(false))),
+        ((true, Mixed::Same(true)), (false, Mixed::Same(false))),
+    ] {
+        let (first, rest) = first_and_rest(show, from, to);
+        assert!(!rest.is_empty(), "{name} paints");
+        assert_eq!(first, rest, "{name} from {from:?} to {to:?}");
+    }
+    let (first, rest) = first_and_rest(show, (true, Mixed::Same(true)), (true, Mixed::Same(false)));
+    assert_ne!(first, rest, "{name} eases a value that changes on its own");
+}
+
+fn switch(ui: &mut Ui, (enabled, mut value): At, look: SwitchLook) {
+    let _ = Switch::new(Bind::bound_mixed(&mut value)).look(look).label("Overprint").enabled(enabled).show(ui);
+}
+
+#[trial]
+fn a_check_box_enabled_by_a_selection_does_not_flash() {
+    assert_no_flash("the check box", |ui, (enabled, mut value)| {
+        let _ = Checkbox::new(Bind::bound_mixed(&mut value)).label("Overprint").enabled(enabled).show(ui);
+    });
+}
+
+#[trial]
+fn a_radio_button_enabled_by_a_selection_does_not_flash() {
+    assert_no_flash("the radio button", |ui, (enabled, value)| {
+        // The button for `true`: a mixed group has none picked, so it starts from the picked one instead.
+        let mut picked = value != Mixed::Same(false);
+        let _ = RadioGroup::new("Fill rule", Bind::bound(&mut picked)).enabled(enabled).show(ui, |ui, _| {
+            let _ = Radio::new(true).label("Even-odd").show(ui);
+        });
+    });
+}
+
+#[trial]
+fn a_switch_enabled_by_a_selection_does_not_flash_or_slide() {
+    assert_no_flash("the switch", |ui, at| switch(ui, at, SwitchLook::Track));
+    assert_no_flash("the lamp", |ui, at| switch(ui, at, SwitchLook::Lamp));
+}
+
+/// The thumb of a switch enabled while mixed starts from the middle, where it rests, when the switch is turned on.
+#[trial]
+fn a_switch_enabled_while_mixed_slides_from_the_middle() {
+    /// The middle of the last surface `shapes` hold: the thumb, over its track.
+    fn thumb(shapes: &[Shape]) -> f32 {
+        shapes.iter().rev().find_map(|shape| if let Shape::Rect(rect) = shape { Some(rect.rect.center().x) } else { None }).expect("a thumb")
+    }
+    let at = Cell::new(EMPTY);
+    let mut frames = Frames::new();
+    let mut ui = |ui: &mut Ui| {
+        let (enabled, mut value) = at.get();
+        // No label, so the thumb is the last thing painted.
+        let _ = Switch::new(Bind::bound_mixed(&mut value)).enabled(enabled).show(ui);
+    };
+    frames.idle(3, &mut ui);
+    at.set((true, Mixed::Mixed));
+    let middle = thumb(&frames.frame_shapes(&mut ui));
+    at.set((true, Mixed::Same(true)));
+    let path: Vec<f32> = (0..30).map(|_| thumb(&frames.frame_shapes(&mut ui))).collect();
+    // Longer than any fade.
+    frames.advance(5.0);
+    frames.idle(2, &mut ui);
+    let end = thumb(&frames.frame_shapes(&mut ui));
+    assert!(end > middle, "it rests at the on end: {middle} to {end}");
+    assert!(path.iter().all(|x| *x >= middle) && path.is_sorted(), "from the middle at {middle} it does not go back: {path:?}");
+    assert!(path.iter().any(|x| *x > middle && *x < end), "it passes through places between {middle} and {end}: {path:?}");
+}

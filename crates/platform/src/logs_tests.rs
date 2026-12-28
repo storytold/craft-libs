@@ -60,13 +60,35 @@ fn filter_directives_follow_env_logger_and_hostile_specs_never_panic() {
     assert_eq!(Filter::parse("🦀=info").level_for("🦀::claw"), LevelFilter::Info);
 }
 
+// At trace the HTTP client writes whole requests under these targets, so no filter lets them past
+// debug, one that names them included.
+#[test]
+fn no_filter_records_the_http_clients_requests() {
+    let specs = [
+        ("trace", LevelFilter::Trace),
+        ("ureq_proto", LevelFilter::Trace),
+        ("ureq=trace", LevelFilter::Trace),
+        ("warn,ureq*=trace", LevelFilter::Trace),
+        ("ureq_proto::util=trace,ureq::util=trace", LevelFilter::Debug),
+    ];
+    for (spec, max) in specs {
+        let filter = Filter::parse(spec);
+        for target in ["ureq_proto::util", "ureq::util"] {
+            assert!(filter.level_for(target) <= LevelFilter::Debug, "{spec}: {target}");
+        }
+        assert_eq!(filter.max(), max, "{spec}: the most any target can log");
+    }
+    assert_eq!(Filter::parse("ureq=trace").level_for("ureq::run"), LevelFilter::Trace);
+    assert_eq!(Filter::parse("ureq=info").level_for("ureq::util"), LevelFilter::Info);
+}
+
 // Timestamps are UTC dates with milliseconds at the epoch, leap days (2000 is a leap year, 2100
 // is not), year ends, years past 9999 and the turn of a 400-year cycle; a clock before 1970 reads
 // as the epoch.
 #[test]
 fn timestamps_are_utc_with_milliseconds() {
+    use craft_host::time::UNIX_EPOCH;
     use std::time::Duration;
-    use web_time::UNIX_EPOCH;
     assert_eq!(timestamp(UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
     assert_eq!(timestamp(UNIX_EPOCH + Duration::from_millis(1_791_446_357_728)), "2026-10-08T07:59:17.728Z");
     assert_eq!(timestamp(UNIX_EPOCH + Duration::from_secs(1_709_164_800)), "2024-02-29T00:00:00.000Z");
@@ -254,7 +276,7 @@ fn filter_directives_pick_the_most_specific_match_and_hostile_specs_fall_back() 
 #[test]
 fn timestamps_are_utc_with_milliseconds_across_leap_days() {
     use std::time::Duration;
-    let at = |millis: u64| timestamp(web_time::UNIX_EPOCH + Duration::from_millis(millis));
+    let at = |millis: u64| timestamp(craft_host::time::UNIX_EPOCH + Duration::from_millis(millis));
     // 2024-02-29T00:00:00Z is 1_709_164_800 s after the epoch.
     assert_eq!(at(1_709_164_800_250), "2024-02-29T00:00:00.250Z");
     assert_eq!(at(1_709_251_199_999), "2024-02-29T23:59:59.999Z");
@@ -265,7 +287,7 @@ fn timestamps_are_utc_with_milliseconds_across_leap_days() {
     assert_eq!(at(4_107_542_400_000), "2100-03-01T00:00:00.000Z", "2100 has no 29 February");
     assert_eq!(at(0), "1970-01-01T00:00:00.000Z");
     assert_eq!(at(1), "1970-01-01T00:00:00.001Z");
-    let before = web_time::UNIX_EPOCH.checked_sub(Duration::from_secs(5)).unwrap();
+    let before = craft_host::time::UNIX_EPOCH.checked_sub(Duration::from_secs(5)).unwrap();
     assert_eq!(timestamp(before), "1970-01-01T00:00:00.000Z", "a clock before the epoch reads as the epoch");
 }
 
@@ -351,7 +373,7 @@ fn attaching_to_an_unusable_directory_reports_an_error_and_keeps_logging() {
 fn timestamps_far_past_year_9999_keep_their_full_year() {
     use std::time::Duration;
     // `u64::MAX / 2` seconds is `i64::MAX` seconds.
-    let at = |secs: u64| web_time::UNIX_EPOCH.checked_add(Duration::from_secs(secs)).expect("representable on this target");
+    let at = |secs: u64| craft_host::time::UNIX_EPOCH.checked_add(Duration::from_secs(secs)).expect("representable on this target");
     assert_eq!(timestamp(at(u64::MAX / 2)), "292277026596-12-04T15:30:07.000Z");
     assert_eq!(timestamp(at(10_000_000_000_000)), "318857-05-20T17:46:40.000Z");
 }
@@ -504,6 +526,71 @@ fn pruning_keeps_another_instance_log_that_is_restarting() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// An instance can hold a lock file that can be written but not read, and its log stays.
+#[cfg(unix)]
+#[test]
+fn pruning_keeps_the_log_of_an_instance_whose_lock_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("prune-write-only-lock");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let pid = u32::MAX - 100;
+    let (running, lock_path) = (dir.join(format!("photocraft-{pid}.log")), dir.join(format!("photocraft-{pid}.lock")));
+    std::fs::write(&running, "running").expect("write");
+    let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    File::options().write(true).open(&running).expect("open").set_modified(old).expect("age");
+    std::fs::write(&lock_path, "").expect("lock file");
+    std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o222)).expect("mode");
+    if File::open(&lock_path).is_ok() {
+        // This process bypasses file modes (root), so the unreadable lock cannot be made here.
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    let lock = craft_atomic::open_lock_file(&lock_path).expect("open lock");
+    assert!(try_hold(&lock).expect("lock"));
+    for n in 1..=KEEP + 1 {
+        std::fs::write(dir.join(format!("photocraft-{}.log", u32::MAX - u32::try_from(n).expect("n"))), "done").expect("write");
+    }
+    prune_instance_logs(&dir, NAMES, None);
+    assert!(running.exists(), "the log of a running instance is not pruned");
+    drop(lock);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A lock file that this process may not open can be held, so its log stays. Something that is no file
+// has the name of the other lock: nobody holds it, and its log goes.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pruning_keeps_the_log_of_an_instance_whose_lock_cannot_be_opened() {
+    let dir = temp_dir("prune-refused-lock");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let (denied, no_file) = (u32::MAX - 100, u32::MAX - 101);
+    let log = |pid: u32| dir.join(format!("photocraft-{pid}.log"));
+    let lock = |pid: u32| dir.join(format!("photocraft-{pid}.lock"));
+    let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    for pid in [denied, no_file] {
+        std::fs::write(log(pid), "old").expect("write");
+        File::options().write(true).open(log(pid)).expect("open").set_modified(old).expect("age");
+    }
+    std::fs::create_dir(lock(no_file)).expect("folder");
+    std::fs::write(lock(denied), "").expect("lock file");
+    let writable = std::fs::metadata(lock(denied)).expect("lock file").permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(lock(denied), read_only).expect("mode");
+    // A process that bypasses file modes (root) can open the file, so the refusal cannot be made here.
+    let refused = File::options().write(true).open(lock(denied)).is_err();
+    for n in 1..=KEEP + 1 {
+        std::fs::write(log(u32::MAX - u32::try_from(n).expect("n")), "done").expect("write");
+    }
+    prune_instance_logs(&dir, NAMES, None);
+    assert!(!refused || log(denied).exists(), "the log of an instance that may be running is not pruned");
+    assert!(!log(no_file).exists(), "the log of a finished instance is pruned");
+    if lock(denied).exists() {
+        std::fs::set_permissions(lock(denied), writable).expect("mode");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // A fresh start whose pid matches a finished instance's log (the operating system reused the pid)
 // starts that log over instead of appending to an unrelated run; so does a start after a
 // hand-over that was taken back.
@@ -631,6 +718,33 @@ fn a_restart_without_a_trusted_marker_keeps_the_earlier_records() {
     assert_eq!(retired, KEEP, "moved-aside logs past KEEP are pruned");
     assert!(instance.exists(), "the live instance log is not a moved-aside log");
     drop(primary);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A dropped logger or log file unlocks its lock while another copy of the lock's descriptor is
+// still open, as one is in a child process that another thread is starting, so the next start in
+// this process takes the log instead of finding it in use.
+#[cfg(unix)]
+#[test]
+fn a_dropped_lock_is_released_while_a_copy_of_its_descriptor_is_open() {
+    let dir = temp_dir("lock-copy");
+    let primary = rotate(&dir, NAMES).expect("primary start");
+    let instance = dir.join(format!("photocraft-{}.log", std::process::id()));
+    let first = AppLogger::new(NAMES, Filter::parse("info"), false);
+    assert_eq!(first.attach_dir(&dir).expect("attach"), instance);
+    let instance_copy = first.owner.lock().unwrap().as_ref().expect("instance lock").file.0.try_clone().expect("copy the instance lock");
+    drop(first);
+    let next = AppLogger::new(NAMES, Filter::parse("info"), false);
+    assert_eq!(next.attach_dir(&dir).expect("attach while a copy of the earlier lock is open"), instance);
+    drop(next);
+
+    let owner_copy = primary.owner.as_ref().expect("owner lock").0.try_clone().expect("copy the owner lock");
+    drop(primary);
+    let again = rotate(&dir, NAMES).expect("start after the primary");
+    assert_eq!(again.path, dir.join(NAMES.file()), "the owner lock is free, so this start writes the shared log");
+    drop(again);
+    drop(instance_copy);
+    drop(owner_copy);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

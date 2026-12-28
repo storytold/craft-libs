@@ -870,6 +870,41 @@ fn a_dragged_column_width_stays_through_sideways_scrolling() {
     assert!((returned.width() - dragged.width()).abs() < 0.5, "returning preserves the dragged width");
 }
 
+/// A table keyed by name whose rows each end in a button named after the row's key, as the source in `order` lists
+/// them. Returns the fixture and the order, which the trial changes.
+fn keyed_buttons() -> (Fixture, Rc<RefCell<Vec<String>>>) {
+    use craft_ui::buttons::Button;
+    let order = Rc::new(RefCell::new(["alpha", "beta", "gamma", "delta"].map(str::to_owned).to_vec()));
+    let held = Rc::clone(&order);
+    let mut fixture = Fixture::new(move |ui| {
+        let columns = vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0))];
+        let keys = held.borrow().clone();
+        let source = keyed(&keys, |key: &String| key.clone());
+        Table::new("Files", columns).show_items(ui, &source, &mut |key, icx| {
+            ListRow::new(key.clone()).cells(icx.cells()).trailing_field(Button::new(format!("Open {key}")), |_| {})
+        });
+    });
+    fixture.in_room(Room::Dialog).settle();
+    (fixture, order)
+}
+
+/// A focused row button stays focused with its row's key when the source reorders the rows: the focus does not stay
+/// at the place the row left.
+#[trial]
+fn a_focused_row_button_keeps_the_focus_with_its_key_when_the_rows_reorder() {
+    use craft_ui::testing::focus::AccessActionKind;
+    let (mut fixture, order) = keyed_buttons();
+    let focused = |fixture: &Fixture| fixture.tree().name_of(fixture.tree().focused_key()).map(str::to_owned);
+    let beta = fixture.by_label("Open beta").expect("the second row's button");
+    fixture.access(AccessActionKind::Focus, &beta).settle();
+    assert_eq!(focused(&fixture).as_deref(), Some("Open beta"), "premise: the second row's button has the focus");
+    order.borrow_mut().reverse();
+    fixture.settle();
+    let moved = fixture.by_label("Open beta").expect("the row's button after the reorder");
+    assert!(moved.rect.top() > beta.rect.top(), "premise: the reorder moves the row down");
+    assert_eq!(focused(&fixture).as_deref(), Some("Open beta"), "the focus follows the row's key, not its place");
+}
+
 /// A table's leading label column: every row's label chip stands at the row's start before the tree indent, a row
 /// without a chip keeps the chip's room, the label column's header indents past the chips, and each chip keeps its
 /// accessible name.
@@ -975,4 +1010,23 @@ fn a_saved_column_width_round_trips_with_a_chip_strip() {
     assert!((width - dragged.width()).abs() < 0.5, "the saved width is the width the column shows: {width} {dragged:?}");
     let reopened = chip_table(LabelChips::Strip, saved.clone());
     assert!((column_rect(&reopened, "Name").width() - width).abs() < 0.5, "a table opened with the saved layout shows the same width");
+}
+
+/// A column header given a tip is hinted with it, as every other tipped control is, so an agent reading the tree
+/// finds the header explained (the Plugins window's columns).
+#[trial]
+fn a_tipped_column_header_is_hinted() {
+    const TIP: &str = "The plugin's maker";
+    let mut fixture = Fixture::new(|ui| {
+        let columns =
+            vec![ColumnSpec::new(NAME, "Name", ColumnWidth::Controls(6.0)).tip(TIP), ColumnSpec::new(SIZE, "Size", ColumnWidth::Controls(4.0))];
+        let source = keyed(&[0_usize, 1], |key: &usize| *key);
+        Table::new("Plugins", columns).show_items(ui, &source, &mut |key, icx| ListRow::new(format!("Plugin {key}")).cells(icx.cells()));
+    });
+    fixture.in_room(Room::Dialog).settle();
+    let tree = fixture.tree();
+    let name = fixture.by_role(Role::COLUMN_HEADER).into_iter().find(|cell| tree.name_of(cell.node) == Some("Name")).expect("the Name header").node;
+    assert!(tree.hinted(name), "the tipped header is hinted");
+    let described = tree.description_of(name).map(str::to_owned);
+    assert!(described.as_deref().is_some_and(|text| text.contains(TIP)), "its hint is the column's tip: {described:?}");
 }

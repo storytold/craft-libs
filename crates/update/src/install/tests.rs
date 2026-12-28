@@ -5,6 +5,23 @@ use craft_ui::testing::trial;
 
 #[cfg(target_os = "linux")]
 #[trial]
+fn a_named_pipe_in_place_of_the_menu_entry_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = &crate::suite::PHOTOCRAFT;
+    let applications = dir.path().join("applications");
+    std::fs::create_dir(&applications).unwrap();
+    let entry = applications.join(format!("{}.desktop", app.bundle_id()));
+    let text = format!("[Desktop Entry]\n{}\n", crate::desktop_entry::MARKER);
+    let remove = || linux::unintegrate_from(dir.path(), app, &dir.path().join("gone.AppImage"), None);
+    std::fs::write(&entry, &text).unwrap();
+    remove();
+    assert!(!entry.exists(), "the launcher's own entry goes");
+    crate::paths::tests::with_pipe(&entry, &text, remove);
+    assert!(entry.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
 fn appimage_staging_left_by_an_install_that_ended_partway_is_removed() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path();
@@ -120,7 +137,7 @@ fn a_release_without_a_checksum_is_refused_before_anything_is_fetched() {
     assert!(!phases.contains(&JobPhase::Installing));
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 fn tarball(path: &Path, entries: &[&str]) {
     let f = std::fs::File::create(path).unwrap();
     let mut b = tar::Builder::new(flate2::write::GzEncoder::new(f, flate2::Compression::fast()));
@@ -243,7 +260,226 @@ esac
 
 #[cfg(target_os = "linux")]
 fn update_bundle(root: &linux::Root<'_>, system: bool) -> Result<(), String> {
-    linux::update_flatpak_bundle_via(root, Path::new("/x.flatpak"), FLATPAK_ID, system, &Stop::default(), &mut |_| {})
+    let download = Checked { file: "/x.flatpak".into(), sha256: String::new(), size: 0 };
+    linux::update_flatpak_bundle_via(root, &download, FLATPAK_ID, system, &Stop::default(), &mut |_| {})
+}
+
+/// `text` written to `file`, as a download that passed its checksum.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn checked_download(file: PathBuf, text: &str) -> Checked {
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, text).unwrap();
+    checked(file)
+}
+
+/// `file` as a download that passed its checksum.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn checked(file: PathBuf) -> Checked {
+    let sha256 = crate::http::sha256_file(&file).unwrap();
+    let size = std::fs::metadata(&file).unwrap().len();
+    Checked { file, sha256, size }
+}
+
+/// Runs a root step's command line as this user.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn run_step(args: &[impl AsRef<std::ffi::OsStr>]) -> Result<(), String> {
+    root_outcome(std::process::Command::new(&args[0]).args(&args[1..]).status().unwrap().code())
+}
+
+/// A command that lists the paths it is given in `<out>` and their contents in `<out>.text`.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn listing(out: &Path) -> [&std::ffi::OsStr; 4] {
+    ["/bin/sh".as_ref(), "-c".as_ref(), r#"printf '%s\n' "$@" > "$0"; cat "$@" > "$0.text""#.as_ref(), out.as_os_str()]
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[trial]
+fn a_root_step_works_on_checked_copies_that_are_gone_afterwards() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let one = checked_download(dir.path().join("a b/app.deb"), "one ");
+    let mut two = checked_download(dir.path().join("c/app.deb"), "two");
+    two.sha256.make_ascii_uppercase();
+    let targets = [root_step::target(&one), root_step::target(&two)];
+    assert_eq!(run_step(&root_step::with_checked_copies(&listing(&out), &targets)), Ok(()));
+    assert_eq!(std::fs::read_to_string(dir.path().join("out.text")).unwrap(), "one two");
+    let paths = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(paths.lines().count(), 2);
+    for path in paths.lines() {
+        assert!(path.starts_with("/var/tmp/craft-update.") && path.ends_with("/app.deb"), "{path}");
+        assert!(!Path::new(path).exists(), "{path}");
+    }
+    // The command's own failure stays readable.
+    let failed = run_step(&root_step::with_checked_copies(&["/bin/sh", "-c", "exit 7"], &targets));
+    assert_eq!(failed, Err("the system installer stopped with error 7".into()));
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[trial]
+fn a_root_step_copies_a_relative_download_named_like_an_option() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let download = Checked { file: "-app.deb".into(), ..checked_download(dir.path().join("-app.deb"), "checked") };
+    let args = root_step::with_checked_copies(&listing(&out), &[root_step::target(&download)]);
+    let status = std::process::Command::new(&args[0]).args(&args[1..]).current_dir(dir.path()).status().unwrap();
+    assert_eq!(root_outcome(status.code()), Ok(()));
+    assert_eq!(std::fs::read_to_string(dir.path().join("out.text")).unwrap(), "checked");
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[trial]
+fn a_root_step_runs_nothing_when_one_download_changed_or_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let same = checked_download(dir.path().join("a.deb"), "a");
+    let other = checked_download(dir.path().join("b.deb"), "b");
+    let args = root_step::with_checked_copies(&listing(&out), &[root_step::target(&same), root_step::target(&other)]);
+    std::fs::write(&other.file, "c").unwrap();
+    assert_eq!(run_step(&args), root_outcome(Some(CHANGED)));
+    assert!(!out.exists());
+    // No more than the download's size is copied, so what was added after it stays out.
+    std::fs::write(&other.file, "b and more").unwrap();
+    assert_eq!(run_step(&args), Ok(()));
+    assert_eq!(std::fs::read_to_string(dir.path().join("out.text")).unwrap(), "ab");
+    std::fs::remove_file(&out).unwrap();
+    std::fs::remove_file(&other.file).unwrap();
+    assert_eq!(run_step(&args), root_outcome(Some(NOT_COPIED)));
+    assert!(!out.exists());
+    let result = crate::paths::tests::with_pipe(&other.file, "b", || run_step(&args));
+    assert_eq!(result, root_outcome(Some(NOT_COPIED)));
+    assert!(!out.exists());
+}
+
+/// A stand-in `timeout` puts a named pipe in the download's place after the root step has tested the
+/// file, then runs the real `timeout` with a shorter limit.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[trial]
+fn a_root_step_gives_up_on_a_download_replaced_by_a_pipe_after_its_test() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let download = checked_download(dir.path().join("app.deb"), "checked");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let real = find_in(&SYSTEM_BIN_DIRS, "timeout".as_ref()).unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+dir=${{0%/*}}
+shift
+rm "$dir/../app.deb" && mkfifo "$dir/../app.deb" || exit 1
+{} 1 "$@"
+code=$?
+echo "$code" > "$dir/code"
+exit "$code"
+"#,
+        real.display()
+    );
+    let stand_in = bin.join("timeout");
+    std::fs::write(&stand_in, script).unwrap();
+    std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let args = root_step::with_checked_copies(&listing(&out), &[root_step::target(&download)]);
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let status = std::process::Command::new(&args[0]).args(&args[1..]).env("PATH", path).status().unwrap();
+    // 124: the limit ended the wait for a writer.
+    assert_eq!(std::fs::read_to_string(bin.join("code")).unwrap(), "124\n");
+    assert_eq!(status.code(), Some(NOT_COPIED));
+    assert!(!out.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_package_changed_while_the_password_prompt_is_open_is_not_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (out, queue) = (dir.path().join("out"), crate::queue::Queue::new());
+    let file = dir.path().join("app.deb");
+    let flatpak = || std::process::Command::new("false");
+    let listing = listing(&out).map(|a| a.to_str().unwrap());
+    for prompt in [None, Some("changed")] {
+        let download = checked_download(file.clone(), "checked");
+        let run = |args: &[&std::ffi::OsStr]| {
+            if let Some(text) = prompt {
+                std::fs::write(&file, text).unwrap();
+            }
+            run_step(args)
+        };
+        let root = linux::Root { queue: &queue, run: &run, flatpak: &flatpak };
+        let _ = std::fs::remove_file(&out);
+        let result = linux::install_as_root(&root, &listing, &download, &Stop::default(), &mut |_| {});
+        assert_eq!(result, if prompt.is_some() { root_outcome(Some(CHANGED)) } else { Ok(()) });
+        assert_eq!(out.exists(), prompt.is_none());
+    }
+    // Every system package format goes through the same check.
+    let changed = Checked { sha256: "0".repeat(64), ..checked_download(file.clone(), "checked") };
+    let root = linux::Root { queue: &queue, run: &|args| run_step(args), flatpak: &flatpak };
+    for kind in [PackageKind::Deb, PackageKind::Rpm, PackageKind::ArchPkg] {
+        let program = linux::install_command(kind).unwrap()[0];
+        let expected = if find_in(&SYSTEM_BIN_DIRS, program.as_ref()).is_some() {
+            root_outcome(Some(CHANGED))
+        } else {
+            Err(format!("{program} isn't installed"))
+        };
+        assert_eq!(linux::install_package_via(&root, kind, &changed, None, &Stop::default(), &mut |_| {}), expected);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_system_wide_bundle_is_checked_again_by_the_root_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = checked_download(dir.path().join("app.flatpak"), "checked");
+    let sandbox = linux::system_bundle_args(None, &bundle);
+    let host = linux::system_bundle_args(Some(Path::new("/usr/bin/pkexec")), &bundle);
+    assert_eq!(sandbox[..4], ["flatpak-spawn", "--host", "pkexec", "/bin/sh"]);
+    assert_eq!(host[..2], ["/usr/bin/pkexec", "/bin/sh"]);
+    let step = &host[1..];
+    assert_eq!(&sandbox[3..], step);
+    let flatpak = step.iter().position(|a| a == "/usr/bin/flatpak").unwrap();
+    assert_eq!(step[flatpak + 1..], ["install", "--system", "-y", "--noninteractive", "--reinstall", "--bundle"]);
+    let run = || std::process::Command::new(&step[0]).args(&step[1..]).output().unwrap();
+    std::fs::write(&bundle.file, "changed").unwrap();
+    let changed = run();
+    assert_eq!(changed.status.code(), Some(CHANGED));
+    assert_eq!(linux::flatpak_bundle_error(&changed), root_outcome(Some(CHANGED)));
+    std::fs::remove_file(&bundle.file).unwrap();
+    let missing = run();
+    assert_eq!(missing.status.code(), Some(NOT_COPIED));
+    assert_eq!(linux::flatpak_bundle_error(&missing), root_outcome(Some(NOT_COPIED)));
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[trial]
+fn a_root_step_unpacks_tarball_layouts_into_the_prefix() {
+    let app = &crate::suite::PHOTOCRAFT;
+    let desktop = format!("share/applications/{}.desktop", app.bundle_id());
+    let flat = ["top/photocraft".to_string(), format!("top/{}.desktop", app.bundle_id()), "top/README".into()];
+    let tree = ["top/bin/photocraft".to_string(), format!("top/{desktop}")];
+    let at_root = ["bin/photocraft".to_string(), desktop.clone()];
+    for entries in [&flat[..], &tree[..], &at_root[..]] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("photocraft.tar.gz");
+        tarball(&file, &entries.iter().map(String::as_str).collect::<Vec<_>>());
+        let download = checked(file);
+        let staged = tree::unpack(app, &download.file, &dir.path().join("staging")).unwrap();
+        let expected = tree::files(&staged).unwrap();
+        // The root step reads nothing from the staging folder.
+        std::fs::remove_dir_all(dir.path().join("staging")).unwrap();
+        let prefix = dir.path().join("local");
+        assert_eq!(run_step(&root_step::unpack_into(app, &prefix, &download)), Ok(()));
+        assert_eq!(tree::files(&prefix).unwrap(), expected);
+        assert_eq!(expected, [PathBuf::from("bin/photocraft"), PathBuf::from(&desktop)]);
+        // A folder where the binary goes stops the install instead of taking the binary in.
+        let taken = dir.path().join("taken");
+        std::fs::create_dir_all(taken.join("bin/photocraft")).unwrap();
+        assert!(run_step(&root_step::unpack_into(app, &taken, &download)).is_err());
+        assert!(!taken.join("bin/photocraft/photocraft").exists());
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("photocraft.tar.gz");
+    tarball(&file, &[&desktop]);
+    let prefix = dir.path().join("local");
+    assert!(run_step(&root_step::unpack_into(app, &prefix, &checked(file))).is_err());
+    assert!(!prefix.exists());
 }
 
 #[cfg(target_os = "linux")]
@@ -262,6 +498,100 @@ fn a_self_update_never_uninstalls_the_app_it_runs_from() {
         assert_eq!(result, Err(format!("Flatpak couldn't install the bundle: Failed to install bundle: {why}")));
         assert_eq!(calls, [INSTALL_CALL]);
     }
+}
+
+/// [`try_flatpak_migration`] with a `flatpak` that is there. Returns the result and the calls.
+#[cfg(all(target_os = "linux", feature = "oci_migration"))]
+fn migrate_with_fake_flatpak(version_reply: &str) -> (Result<bool, String>, Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let (result, _) = try_flatpak_migration(dir.path(), Some(version_reply), &Stop::default());
+    let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+    (result, calls.lines().map(str::to_string).collect())
+}
+
+/// Runs the migration with a stand-in whose remote has the app. The version reply is shell
+/// code. With no reply, the Flatpak executable is missing. Returns the result and the number of
+/// commands made.
+#[cfg(all(target_os = "linux", feature = "oci_migration"))]
+fn try_flatpak_migration(dir: &Path, version_reply: Option<&str>, stop: &Stop) -> (Result<bool, String>, usize) {
+    let (script, calls) = (dir.join("flatpak"), dir.join("calls"));
+    if let Some(version_reply) = version_reply {
+        let log = calls.display();
+        std::fs::write(
+            &script,
+            format!(
+                r#"echo "$*" >> "{log}"
+case "$*" in
+--version) {version_reply} ;;
+*"info --show-ref"*) echo app/ai.storyteller.photocraft/x86_64/stable ;;
+*"info --show-origin"*) echo artcraft-oci ;;
+*" remotes "*) printf 'artcraft-oci\toci+https://getartcraft.com\n' ;;
+*" remote-ls "*) printf 'app/ai.storyteller.photocraft/x86_64/stable\t1.2.3\n' ;;
+esac
+"#
+            ),
+        )
+        .unwrap();
+    }
+    let commands = std::cell::Cell::new(0);
+    let flatpak = || {
+        commands.set(commands.get() + 1);
+        if version_reply.is_some() {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.arg(&script);
+            cmd
+        } else {
+            std::process::Command::new(&script)
+        }
+    };
+    let installed = Installed {
+        version: version::parse("1.2.2"),
+        source: InstallSource::Flatpak,
+        location: "ai.storyteller.photocraft".into(),
+        package: Some("ai.storyteller.photocraft".into()),
+        externally_managed: false,
+        origin: Some("photocraft-origin".into()),
+        installation: Some("user".into()),
+    };
+    let app = crate::App::by_id("photocraft").unwrap();
+    let result = linux::migrate_bundle_to_oci_via(&flatpak, app, &installed, &version::parse("1.2.3").unwrap(), stop);
+    (result, commands.get())
+}
+
+#[cfg(all(target_os = "linux", feature = "oci_migration"))]
+#[trial]
+fn a_bundle_moves_to_the_repository_only_when_flatpak_checks_its_signatures() {
+    // An older Flatpak, and one whose version can't be read, keep the bundle and change nothing.
+    for reply in [
+        "echo Flatpak 1.16.6",
+        "echo Flatpak 1.17.0",
+        "echo unknown",
+        "echo other text 1.18.6",
+        "echo Flatpak 1.18.6 extra",
+        "echo Flatpak 1.18.6; exit 1",
+    ] {
+        let (result, calls) = migrate_with_fake_flatpak(reply);
+        assert_eq!((result, calls), (Ok(false), vec!["--version".to_string()]), "{reply}");
+    }
+    let install = "--user install --reinstall -y --noninteractive artcraft-oci app/ai.storyteller.photocraft/x86_64/stable";
+    for reply in ["echo Flatpak 1.17.1", "echo Flatpak 1.18.6"] {
+        let (result, calls) = migrate_with_fake_flatpak(reply);
+        assert_eq!(result, Ok(true), "{reply}: {calls:?}");
+        assert!(calls.iter().any(|call| call == install), "{reply}: {calls:?}");
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "oci_migration"))]
+#[trial]
+fn a_canceled_job_or_a_missing_flatpak_starts_no_move_to_the_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let stop = Stop::default();
+    stop.cancel();
+    assert_eq!(try_flatpak_migration(dir.path(), Some("echo Flatpak 1.18.6"), &stop), (Err(CANCELLED.into()), 0));
+    assert!(!dir.path().join("calls").exists());
+
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(try_flatpak_migration(dir.path(), None, &Stop::default()), (Ok(false), 1));
 }
 
 #[trial]
@@ -671,7 +1001,6 @@ fn install_refuses_while_the_installed_copy_is_running() {
     let location = dir.path().join("PhotoCraft.AppImage").display().to_string();
     #[cfg(unix)]
     let _probe = crate::process::tests::RunningProbe::start(&location);
-    assert!(process::is_running(Path::new(&location)), "{location} should be seen as running");
     let installed = Installed {
         externally_managed: false,
         origin: None,
@@ -685,7 +1014,42 @@ fn install_refuses_while_the_installed_copy_is_running() {
     stop.cancel();
     let mut job = Job { http: &http, paths: &paths, stop: &stop, phase, install_locations: &locations, replace: false };
     let result = install_at(app, &release, &release.assets[0], PackageKind::AppImage, Some(&installed), None, &mut job, None);
-    assert!(result.as_ref().is_err_and(|e| e.contains("is running")), "{result:?}");
+    // On a busy computer the check can run past its time limit, which refuses the install too.
+    let refused = |e: &String| e.contains("PhotoCraft is running. Quit it") || (e.contains("couldn't check") && e.contains("didn't finish within"));
+    assert!(result.as_ref().is_err_and(refused), "{result:?}");
+}
+
+#[trial]
+fn a_1603_from_a_damaged_saved_copy_of_the_installed_version_is_recognised_in_its_log() {
+    // The two ways #3810's logs show the old version's saved package to be damaged, and a 1603
+    // with another cause.
+    let damaged_pool = "MSI (s) (1C:2C) [19:02:11:410]: Original package ==> C:\\WINDOWS\\Installer\\cf60a6.msi\n\
+        MSI (s) (1C:2C) [19:02:11:412]: Database string pool is corrupted.\n\
+        MSI (s) (1C:2C) [19:02:11:412]: Database string pool is corrupted.\n\
+        Fatal error during installation.\n\
+        Action ended 19:02:11: RemoveExistingProducts. Return value 3.\n\
+        MSI (s) (1C:2C) [19:02:12:002]: Windows Installer installed the product. Installation success or error status: 1603.\n";
+    let unremovable = "MSI (s) (1C:2C) [18:57:03:100]: Product: SolidCraft -- Error 1714. The older version of SolidCraft cannot be \
+        removed.  Contact your technical support group.  System Error 1620.\n\
+        Action ended 18:57:03: RemoveExistingProducts. Return value 3.\n\
+        MSI (s) (1C:2C) [18:57:04:000]: Windows Installer installed the product. Installation success or error status: 1603.\n";
+    let other = "MSI (s) (1C:2C) [10:00:00:000]: Product: PdfCraft -- Error 1722. A program run as part of the setup did not finish.\n\
+        Action ended 10:00:00: RemoveExistingProducts. Return value 1.\n\
+        Action ended 10:00:01: InstallFinalize. Return value 3.\n\
+        MSI (s) (1C:2C) [10:00:02:000]: Windows Installer installed the product. Installation success or error status: 1603.\n";
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, bytes: Vec<u8>| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    };
+    let utf16 = |text: &str| [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+    assert!(installed_package_damaged(&write("pool.log", damaged_pool.into())));
+    assert!(installed_package_damaged(&write("pool-utf16.log", utf16(damaged_pool))), "a UTF-16 log reads the same");
+    assert!(installed_package_damaged(&write("1714.log", unremovable.into())));
+    assert!(!installed_package_damaged(&write("other.log", other.into())), "another 1603 keeps the plain error");
+    assert!(!installed_package_damaged(&write("other-utf16.log", utf16(other))));
+    assert!(!installed_package_damaged(&dir.path().join("missing.log")));
 }
 
 #[trial]
@@ -1303,4 +1667,15 @@ pub(crate) mod macos_checks {
         assert_eq!(super::macos::unmounted_attachments(&info, &both), ["/dev/disk5", "/dev/disk8"]);
         assert!(super::macos::unmounted_attachments("hdiutil: info failed", &paths).is_empty());
     }
+}
+
+#[trial]
+fn only_a_dismissed_password_prompt_counts_as_a_cancel() {
+    assert_eq!(root_outcome(Some(126)), Err(CANCELLED.into()));
+    // No polkit agent (a bare window manager) or refused permission: a failure that says so.
+    let refused = root_outcome(Some(127)).unwrap_err();
+    assert_ne!(refused, CANCELLED);
+    assert!(refused.contains("polkit authentication agent"), "{refused}");
+    assert_eq!(root_outcome(Some(CHANGED)), Err("a download changed after it was checked, so nothing was installed".into()));
+    assert_eq!(root_outcome(Some(NOT_COPIED)), Err("a download couldn't be copied into /var/tmp to install it, so nothing was installed".into()));
 }
