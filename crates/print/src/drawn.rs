@@ -186,7 +186,9 @@ fn draw_on<P: Pages>(
     let ready = prepare(pdf, job, printer, driver)?;
     painter.open(&ready.pdf)?;
     cancel.check_cancelled()?;
-    // The driver completes the settings again when the job's page is made.
+    // The driver completes the settings again when the job's page is made, and can change the color
+    // of pages that are gray already.
+    let grey = std::cell::Cell::new(dev_mode::grey(&ready.settings));
     let check = |settings: &rgb::DevMode, page: &rgb::Page| {
         let refused = |message: &str| rgb::PrintError::Invalid(message.to_owned());
         keeps(job, settings).map_err(refused)?;
@@ -196,11 +198,12 @@ fn draw_on<P: Pages>(
         if !margins || !same_paper(page.paper, ready.page.paper) || dev_mode::duplex(settings) != dev_mode::duplex(&ready.settings) {
             return Err(refused("the printer's driver changed the job's paper, margins or sides after it accepted them; nothing was sent"));
         }
+        grey.set(dev_mode::grey(settings));
         cancel.start_sending().map_err(|e| refused(&e.to_string()))
     };
     let document = start(&ready, &check).map_err(not_sent)?;
     let mut receipt = send(document, &ready, painter, progress)?;
-    if job.grayscale && dev_mode::grey(&ready.settings) != Some(true) {
+    if job.grayscale && grey.get() != Some(true) {
         receipt.message.push_str(COLOR_MODE_KEPT);
     }
     Ok(receipt)

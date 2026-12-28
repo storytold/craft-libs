@@ -476,6 +476,28 @@ fn grey_pages_in_a_drivers_color_mode_say_so_in_the_receipt() {
 }
 
 #[trial]
+fn the_receipt_names_the_color_mode_the_job_started_with() {
+    let job = Job { grayscale: true, grey_pages: true, ..Job::default() };
+    // `dmColor` as the driver accepted it and as it completed it last, `None` when it left it out.
+    for (accepted, last, noted) in [(1, Some(2), true), (2, Some(1), false), (1, None, true), (1, Some(1), false), (2, Some(2), true)] {
+        let mut log = Log::default();
+        let document = Job7 { log: &mut log, fails_at: None, end_error: None };
+        let driver = Engraver { forced: Some((0x800, 92, accepted)), ..ENGRAVER };
+        let start = |ready: &Ready, check: Check<'_>| {
+            assert_eq!(word(&ready.settings, 92), accepted);
+            let mut bytes = ready.settings.as_bytes().to_vec();
+            let flags = if last.is_some() { fields(&ready.settings) } else { fields(&ready.settings) & !0x800 };
+            bytes[72..76].copy_from_slice(&flags.to_le_bytes());
+            bytes[92..94].copy_from_slice(&last.unwrap_or(accepted).to_le_bytes());
+            let settings = rgb::DevMode::from_bytes(bytes)?;
+            check(&settings, &ENGRAVER.page(&settings)?).map(|()| document)
+        };
+        let outcome = draw_on(&driver, "Engraver", &pdf(&[LETTER]), &job, &mut Painter(Ok(())), &Cancel::new(), start, &mut |_, _| {});
+        assert_eq!(outcome.unwrap().message.ends_with(COLOR_MODE_KEPT), noted, "{accepted} then {last:?}");
+    }
+}
+
+#[trial]
 fn only_a_job_that_was_never_sent_is_drawn_after_a_refusal() {
     let refused = || Failure::not_submitted("no XPS");
     let sent = || Ok(Receipt { message: "drawn".into(), job_id: Some(JobId::Windows(7)), status: None });
