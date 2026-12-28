@@ -332,6 +332,127 @@ pub fn places_until_the_code_leaves(listener: &TcpListener, connections: &Connec
         }
         refuse(stream);
     }
+    // The `break` before the first row leaves the outer loop.
+    for stream in listener.incoming().flatten() {
+        for row in {
+            if let Ok(_) = connections.admit_tcp(&stream) {
+                serve(&stream);
+                break;
+            }
+            rows()
+        } {
+            report(row);
+        }
+        refuse(stream);
+    }
+    'accept: for stream in listener.incoming().flatten() {
+        'served: {
+            if let Ok(_) = connections.admit_tcp(&stream) {
+                serve(&stream);
+                continue 'accept;
+            }
+            report_unserved();
+        }
+        refuse(stream);
+    }
+    'accept: for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            'served: {
+                serve(&stream);
+                continue 'accept;
+            }
+        }
+        refuse(stream);
+    }
+}
+
+pub fn places_in_a_block_that_only_tests_leave(listener: &TcpListener, connections: &Connections) {
+    'accept: for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            'served: {
+                serve(&stream);
+                #[cfg(test)]
+                break 'served;
+                match mode() {
+                    #[cfg(test)]
+                    Mode::Plain => break 'served,
+                    _ => report_served(),
+                }
+                continue 'accept;
+            }
+        }
+        refuse(stream);
+    }
+}
+
+pub fn places_on_each_branch(listener: &TcpListener, connections: &Connections, local: bool) {
+    // No connection with a place comes to the code after the `match`.
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Ok(_) if local => {
+                serve(stream);
+                continue;
+            }
+            Err(why) => report(why),
+            Ok(_) => continue,
+        }
+        refuse(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Ok(_) if local => {
+                serve(stream);
+                continue;
+            }
+            Ok(_) => continue,
+            _ => report_unserved(),
+        }
+        refuse(stream);
+    }
+    'accept: for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            loop {
+                if local {
+                    serve(stream);
+                    continue 'accept;
+                } else {
+                    continue 'accept;
+                }
+            }
+        }
+        refuse(stream);
+    }
+    'accept: for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            loop {
+                if local {
+                    serve_local(stream);
+                    continue 'accept;
+                } else {
+                    serve(stream);
+                    continue 'accept;
+                }
+            }
+        }
+        refuse(stream);
+    }
+    'accept: for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            loop {
+                match mode() {
+                    Mode::Local => {
+                        serve_local(stream);
+                        continue 'accept;
+                    }
+                    Mode::Remote => {
+                        serve(stream);
+                        continue 'accept;
+                    }
+                }
+            }
+        }
+        refuse(stream);
+    }
 }
 
 pub fn edges(graph: &Graph) {

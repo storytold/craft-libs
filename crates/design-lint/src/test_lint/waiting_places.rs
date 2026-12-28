@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use syn::visit::{self, Visit};
 use syn::{
-    Arm, BinOp, Block, Expr, ExprAssign, ExprBinary, ExprCall, ExprForLoop, ExprIf, ExprLet, ExprMatch, ExprMethodCall, ExprWhile, Ident, ImplItemFn,
-    Item, Local, Pat, PatIdent, PatTupleStruct, Stmt, TraitItemFn,
+    Arm, BinOp, Block, Expr, ExprAssign, ExprBinary, ExprBlock, ExprCall, ExprForLoop, ExprIf, ExprLet, ExprMatch, ExprMethodCall, ExprWhile, Ident,
+    ImplItemFn, Item, Local, Pat, PatIdent, PatTupleStruct, Stmt, TraitItemFn,
 };
 
 use super::{WAITING_PLACES, evaluated_macro_args, finding, for_tests, peel};
@@ -142,6 +142,30 @@ fn refuses(pat: &Pat) -> bool {
     }
 }
 
+/// Whether a value with a place that comes to `arms` can go on to the code after their `match`.
+fn place_goes_on(arms: &[Arm], inner: &InnerLoops) -> bool {
+    for arm in arms.iter().filter(|arm| !for_tests(&arm.attrs) && !refuses(&arm.pat)) {
+        if !leaves(&arm.body, inner) {
+            return true;
+        }
+        if arm.guard.is_none() && takes_each_place(&arm.pat) {
+            break;
+        }
+    }
+    false
+}
+
+/// Whether a pattern matches every value with a place, as `Ok(_)` and `_` do.
+fn takes_each_place(pat: &Pat) -> bool {
+    match pat {
+        Pat::Wild(_) | Pat::Rest(_) => true,
+        Pat::Ident(name) => name.subpat.is_none() && !name.ident.to_string().starts_with(char::is_uppercase),
+        Pat::TupleStruct(variant) => !refuses(pat) && variant.elems.iter().all(takes_each_place),
+        Pat::Paren(inner) => takes_each_place(&inner.pat),
+        _ => false,
+    }
+}
+
 /// Methods of a stream that ask about it, change its settings or close it. None of them serves the client.
 const NOT_SERVING: &[&str] = &[
     "local_addr",
@@ -171,11 +195,13 @@ struct Names {
     later: bool,
     /// Whether the methods of [`NOT_SERVING`] count too.
     settings: bool,
+    /// The loops and the labeled blocks in the body of the loop that accepts around the code.
+    inner: Vec<Option<Ident>>,
 }
 
 impl Names {
     fn of_block(block: &Block, inner: &InnerLoops) -> Self {
-        let mut names = Self::default();
+        let mut names = Self { inner: inner.to_vec(), ..Self::default() };
         names.visit_block(block);
         if block_leaves(block, inner) {
             names.leave();
@@ -183,19 +209,58 @@ impl Names {
         names
     }
 
-    fn of_arm(arm: &Arm, inner: &InnerLoops) -> Self {
-        let mut names = Self::default();
+    /// The names of an arm before the arms `later`. When its guard is false, one of those runs for the same place.
+    fn of_arm(arm: &Arm, later: &[Arm], inner: &InnerLoops) -> Self {
+        let mut names = Self { inner: inner.to_vec(), ..Self::default() };
         names.visit_guarded(arm);
-        if leaves(&arm.body, inner) || arm.guard.as_ref().is_some_and(|(_, guard)| leaves(guard, inner)) {
+        let guard = arm.guard.as_ref().map(|(_, guard)| guard);
+        let falls_through = guard.is_some() && place_goes_on(later, inner);
+        if guard.is_some_and(|guard| leaves(guard, inner)) || (!falls_through && leaves(&arm.body, inner)) {
             names.leave();
+        } else if falls_through {
+            names.last.clear();
         }
         names
     }
 
+    /// The names of some code alone.
+    fn apart(&self, visit: impl FnOnce(&mut Self)) -> Self {
+        let mut names = Self { used: HashSet::new(), last: HashSet::new(), inner: self.inner.clone(), ..*self };
+        visit(&mut names);
+        names
+    }
+
+    /// Visits the body of a loop or a labeled block.
+    fn visit_inner(&mut self, label: Option<&syn::Label>, visit: impl FnOnce(&mut Self)) {
+        self.inner.push(label.map(|label| label.name.ident.clone()));
+        visit(self);
+        self.inner.pop();
+    }
+
+    /// Visits code that may not run. When it does not, later code can still use the values that it gives away.
+    fn visit_maybe(&mut self, visit: impl FnOnce(&mut Self)) {
+        let names = self.apart(visit);
+        self.used.extend(names.used);
+    }
+
+    /// Adds the names of branches of which one runs, each with whether it leaves the loop's body. A value is gone after them
+    /// when each branch that stays gives it away.
+    fn join(&mut self, branches: impl IntoIterator<Item = (Self, bool)>) {
+        let mut used = HashSet::new();
+        let mut gone: Option<HashSet<String>> = None;
+        for (names, leaves) in branches {
+            used.extend(names.used);
+            if !leaves {
+                gone = Some(gone.map_or_else(|| names.last.clone(), |gone| &gone & &names.last));
+            }
+        }
+        self.last.extend(gone.unwrap_or_else(|| used.clone()));
+        self.used.extend(used);
+    }
+
     /// Visits code in which the names of `shadowed` stand for other values.
     fn visit_within(&mut self, shadowed: &HashSet<String>, visit: impl FnOnce(&mut Self)) {
-        let mut names = Self { used: HashSet::new(), last: HashSet::new(), ..*self };
-        visit(&mut names);
+        let names = self.apart(visit);
         self.used.extend(names.used.into_iter().filter(|name| !shadowed.contains(name)));
         self.last.extend(names.last.into_iter().filter(|name| !shadowed.contains(name)));
     }
@@ -265,26 +330,60 @@ fn bound_by(cond: &Expr) -> HashSet<String> {
     }
 }
 
-/// The loops around some code inside the body of the loop that accepts, each with its label.
+/// The loops and the labeled blocks around some code inside the body of the loop that accepts, each with its label. Rust
+/// refuses a `break` and a `continue` without a label in a labeled block, so one without a label always means a loop.
 type InnerLoops = [Option<Ident>];
 
-/// Whether a `break` or a `continue` with `label` leaves the body of the loop that accepts, and not only a loop of `inner`.
+/// Whether a `break` or a `continue` with `label` leaves the body of the loop that accepts, and not only a loop or a block
+/// of `inner`.
 fn jumps_out(label: Option<&syn::Lifetime>, inner: &InnerLoops) -> bool {
     label.map_or(inner.is_empty(), |label| !inner.iter().flatten().any(|name| *name == label.ident))
 }
 
 /// Whether an expression always leaves the loop's body: a `continue`, a `break` or a `return`, a block with one, or an
-/// `if` or a `match` that leaves in each branch. `inner` has the loops in the body that the expression is in.
+/// `if` or a `match` that leaves in each branch. A `break` with the label of a block goes on after that block. `inner` has the
+/// loops and the labeled blocks in the body that the expression is in.
 fn leaves(expr: &Expr, inner: &InnerLoops) -> bool {
     match peel(expr) {
         Expr::Break(e) => jumps_out(e.label.as_ref(), inner),
         Expr::Continue(e) => jumps_out(e.label.as_ref(), inner),
         Expr::Return(_) => true,
-        Expr::Block(block) => block_leaves(&block.block, inner),
+        Expr::Block(block) => {
+            block_leaves(&block.block, inner) && block.label.as_ref().is_none_or(|label| !breaks_to(&label.name.ident, &block.block))
+        }
         Expr::If(e) => block_leaves(&e.then_branch, inner) && e.else_branch.as_ref().is_some_and(|(_, other)| leaves(other, inner)),
         Expr::Match(e) => !e.arms.is_empty() && e.arms.iter().all(|arm| for_tests(&arm.attrs) || leaves(&arm.body, inner)),
         _ => false,
     }
+}
+
+/// Whether a block has a `break` with `label` in code that ships.
+fn breaks_to(label: &Ident, block: &Block) -> bool {
+    struct Breaks<'l> {
+        label: &'l Ident,
+        found: bool,
+    }
+    impl<'ast> Visit<'ast> for Breaks<'_> {
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            if !for_tests(stmt_attrs(stmt)) {
+                visit::visit_stmt(self, stmt);
+            }
+        }
+
+        fn visit_arm(&mut self, arm: &'ast Arm) {
+            if !for_tests(&arm.attrs) {
+                visit::visit_arm(self, arm);
+            }
+        }
+
+        fn visit_expr_break(&mut self, e: &'ast syn::ExprBreak) {
+            self.found |= e.label.as_ref().is_some_and(|label| label.ident == *self.label);
+            visit::visit_expr_break(self, e);
+        }
+    }
+    let mut breaks = Breaks { label, found: false };
+    breaks.visit_block(block);
+    breaks.found
 }
 
 fn block_leaves(block: &Block, inner: &InnerLoops) -> bool {
@@ -316,25 +415,67 @@ impl<'ast> Visit<'ast> for Names {
         self.visit_expr(&e.left);
         // In `let Some(stream) = next() && ready(&stream)`, the later condition has the new value.
         let given = if matches!(e.op, BinOp::And(_)) { bound_by(&e.left) } else { HashSet::new() };
-        self.visit_within(&given, |names| names.visit_expr(&e.right));
+        let right = |names: &mut Self| names.visit_within(&given, |names| names.visit_expr(&e.right));
+        if matches!(e.op, BinOp::And(_) | BinOp::Or(_)) {
+            self.visit_maybe(right);
+        } else {
+            right(self);
+        }
     }
 
     fn visit_expr_if(&mut self, e: &'ast ExprIf) {
         self.visit_expr(&e.cond);
-        self.visit_within(&bound_by(&e.cond), |names| names.visit_block(&e.then_branch));
-        if let Some((_, other)) = &e.else_branch {
-            self.visit_expr(other);
+        let then = self.apart(|names| names.visit_within(&bound_by(&e.cond), |names| names.visit_block(&e.then_branch)));
+        let other = self.apart(|names| {
+            if let Some((_, other)) = &e.else_branch {
+                names.visit_expr(other);
+            }
+        });
+        let other_leaves = e.else_branch.as_ref().is_some_and(|(_, other)| leaves(other, &self.inner));
+        self.join([(then, block_leaves(&e.then_branch, &self.inner)), (other, other_leaves)]);
+    }
+
+    fn visit_expr_match(&mut self, e: &'ast ExprMatch) {
+        self.visit_expr(&e.expr);
+        let arms = e.arms.iter().filter(|arm| !for_tests(&arm.attrs));
+        // When a guard is false, another arm runs, so a guarded body counts as a branch like the others.
+        let arms: Vec<_> = arms.map(|arm| (self.apart(|names| names.visit_arm(arm)), leaves(&arm.body, &self.inner))).collect();
+        self.join(arms);
+    }
+
+    fn visit_local(&mut self, local: &'ast Local) {
+        if let Some(init) = &local.init {
+            self.visit_expr(&init.expr);
+            if let Some((_, other)) = &init.diverge {
+                self.visit_maybe(|names| names.visit_expr(other));
+            }
         }
     }
 
     fn visit_expr_for_loop(&mut self, e: &'ast ExprForLoop) {
         self.visit_expr(&e.expr);
-        self.visit_within(&bound(&e.pat), |names| names.visit_block(&e.body));
+        self.visit_inner(e.label.as_ref(), |names| {
+            names.visit_maybe(|names| names.visit_within(&bound(&e.pat), |names| names.visit_block(&e.body)));
+        });
     }
 
     fn visit_expr_while(&mut self, e: &'ast ExprWhile) {
         self.visit_expr(&e.cond);
-        self.visit_within(&bound_by(&e.cond), |names| names.visit_block(&e.body));
+        self.visit_inner(e.label.as_ref(), |names| {
+            names.visit_maybe(|names| names.visit_within(&bound_by(&e.cond), |names| names.visit_block(&e.body)));
+        });
+    }
+
+    fn visit_expr_loop(&mut self, e: &'ast syn::ExprLoop) {
+        self.visit_inner(e.label.as_ref(), |names| names.visit_block(&e.body));
+    }
+
+    fn visit_expr_block(&mut self, e: &'ast ExprBlock) {
+        if e.label.is_some() {
+            self.visit_inner(e.label.as_ref(), |names| names.visit_block(&e.block));
+        } else {
+            self.visit_block(&e.block);
+        }
     }
 
     fn visit_field_value(&mut self, field: &'ast syn::FieldValue) {
@@ -457,11 +598,11 @@ fn admits(body: &Block) -> bool {
         found: bool,
         /// The names in the statements that run after the one that is visited.
         after: Names,
-        /// The loops in the body around the code that is visited.
+        /// The loops and the labeled blocks in the body around the code that is visited.
         inner: Vec<Option<Ident>>,
     }
     impl Admits {
-        /// Visits a loop in the body.
+        /// Visits a loop or a labeled block in the body.
         fn visit_inner(&mut self, label: Option<&syn::Label>, visit: impl FnOnce(&mut Self)) {
             self.inner.push(label.map(|label| label.name.ident.clone()));
             visit(self);
@@ -501,6 +642,9 @@ fn admits(body: &Block) -> bool {
                 }
                 Expr::MethodCall(call) if is_admit(&call.method) => visit::visit_expr_method_call(self, call),
                 Expr::Try(tried) => self.visit_discarded(&tried.expr),
+                Expr::Block(ExprBlock { label: label @ Some(_), block, .. }) => {
+                    self.visit_inner(label.as_ref(), |admits| admits.visit_discarded_block(block));
+                }
                 Expr::Block(block) => self.visit_discarded_block(&block.block),
                 Expr::If(e) => {
                     self.visit_condition(&e.cond, Names::of_block(&e.then_branch, &self.inner));
@@ -533,9 +677,9 @@ fn admits(body: &Block) -> bool {
             match peel(cond) {
                 Expr::Binary(both) if matches!(both.op, BinOp::And(_)) => {
                     let given = bound_by(&both.right);
-                    let mut after_left = later.clone();
+                    // The code after the right condition runs only when that one holds too.
+                    let mut after_left = Names { last: HashSet::new(), ..later.clone() };
                     after_left.used.retain(|name| !given.contains(name));
-                    after_left.last.retain(|name| !given.contains(name));
                     after_left.visit_expr(&both.right);
                     self.visit_condition(&both.left, after_left);
                     self.visit_condition(&both.right, later);
@@ -554,8 +698,10 @@ fn admits(body: &Block) -> bool {
         /// Visits the value that a `match` takes apart. It is dropped when no arm keeps a place of it or serves its
         /// connection.
         fn visit_matched(&mut self, e: &ExprMatch) {
-            let used = |arm: &Arm| lives(&arm.pat, &e.expr, &Names::of_arm(arm, &self.inner), &self.after);
-            if e.arms.iter().any(|arm| !for_tests(&arm.attrs) && (keeps(&arm.pat, false) || used(arm))) {
+            let used = |arm: &Arm, later: &[Arm]| lives(&arm.pat, &e.expr, &Names::of_arm(arm, later, &self.inner), &self.after);
+            let mut arms = e.arms.iter().zip(1..);
+            let later = |from: usize| e.arms.get(from..).unwrap_or_default();
+            if arms.any(|(arm, next)| !for_tests(&arm.attrs) && (keeps(&arm.pat, false) || used(arm, later(next)))) {
                 self.visit_expr(&e.expr);
             } else {
                 self.visit_discarded(&e.expr);
@@ -598,7 +744,17 @@ fn admits(body: &Block) -> bool {
         }
 
         fn visit_expr_for_loop(&mut self, e: &'ast ExprForLoop) {
-            self.visit_inner(e.label.as_ref(), |admits| visit::visit_expr_for_loop(admits, e));
+            // A `break` in what it loops over leaves the loop around it.
+            self.visit_expr(&e.expr);
+            self.visit_inner(e.label.as_ref(), |admits| admits.visit_block(&e.body));
+        }
+
+        fn visit_expr_block(&mut self, e: &'ast ExprBlock) {
+            if e.label.is_some() {
+                self.visit_inner(e.label.as_ref(), |admits| admits.visit_block(&e.block));
+            } else {
+                self.visit_block(&e.block);
+            }
         }
 
         // An item in the body runs only when something calls it.
