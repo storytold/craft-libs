@@ -1290,11 +1290,11 @@ $n = [CraftProbe.Console]::GetConsoleProcessList($ids, 256)
         const SHARE_READ_AND_WRITE: u32 = 0x3;
         /// `ERROR_SHARING_VIOLATION`.
         const SHARING_VIOLATION: i32 = 32;
-        let dir = crate::temp::TempDir::new("craft-owner-only-open-kept").unwrap();
+        let dir = TempDir::new("craft-owner-only-open-kept").unwrap();
         let path = dir.path().join("record.tmp");
         let descriptor = owner_descriptor(&user(), false).unwrap();
         let mut other = None;
-        let err = open_new_file_checked(&path, &descriptor, |_| {
+        let err = open_new_file_checked(&path, &descriptor, 0, |_| {
             other = Some(std::fs::OpenOptions::new().read(true).share_mode(SHARE_READ_AND_WRITE).open(&path).unwrap());
             Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "refused"))
         })

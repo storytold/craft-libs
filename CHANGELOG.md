@@ -23,6 +23,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   refuses the staging file or the rename, the save fails and the file stays as it was.
 - New `craft_win32::security::create_shared_file_with_attributes` and `volume_keeps_access_lists`.
 
+### craft-control-protocol, craft-control, craft-win32: closing a connection on Windows ends its waiting reads and writes
+
+- On Windows, a connection that a server closed for a newer one, or because it stopped, kept its thread until its read
+  or write reached its time limit. While enough of them waited, new connections were refused. They now end at once, as
+  on macOS and Linux.
+- New `craft_control_protocol::connections::close_tcp` closes a TCP connection that other threads read or write.
+  `Connections::admit_tcp` and the control server use it. New `craft_win32::socket::cancel_io` cancels the reads and
+  writes that wait on a socket.
+
 ### craft-design-lint: `http/logged-credential` reports credentials sent without a question about the log
 
 - `craft-design-lint test-lint` reports a header, form field or query parameter that holds a credential in a request of
