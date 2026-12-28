@@ -368,7 +368,7 @@ fn field(
 
     let mut committed = None;
     let sizing = ui.is_sizing_pass();
-    let escape = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+    let escape = ui.input(|i| i.key_pressed(Key::Escape));
     let lost_id = id.with("lost");
     if edit.changed() {
         if edit.has_focus() {
@@ -393,6 +393,9 @@ fn field(
     let press_in_popup = pointer_event && at.zip(popup_rect).is_some_and(|(p, r)| r.contains(p));
     if edit.lost_focus() && !press_in_popup && !sizing {
         if escape {
+            ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, Key::Escape);
+            });
             open = false;
             // egui clears keyboard focus on Escape; the chevron that opened the list takes it back.
             ui.memory_mut(|m| m.request_focus(chev.id));
@@ -438,6 +441,11 @@ fn field(
             && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !area.response.rect.contains(p) && !rect.contains(p));
         let deferred = ui.data(|d| d.get_temp::<bool>(lost_id)).unwrap_or(false);
         if committed.is_some() || clicked_outside || escape {
+            if escape {
+                ui.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::NONE, Key::Escape);
+                });
+            }
             open = false;
             // A pick replaces the text and Escape cancels it, so neither leaves anything to commit.
             // A click elsewhere closes the list; a pending edit whose focus was taken inside the
