@@ -1462,3 +1462,41 @@ fn resetting_a_scroll_body_from_another_viewport_invalidates_its_memoized_conten
     assert_eq!(first.get(), top, "the rebuilt view keeps the top position");
     assert_child_replayed(&mut frames, &mut show);
 }
+
+#[trial]
+fn profile_exit_keeps_popup_and_disclosure_bodies_live_until_the_transition_finishes() {
+    use craft_behavior::MotionMode;
+    use craft_ui::contract::Collapse;
+    use craft_ui::runtime::motion::{ControlMotion, Transition};
+    static PROFILE: ControlMotion = ControlMotion::new(Transition::new(100, [20, 0, 80, 100]), Transition::new(800, [20, 0, 80, 100]));
+    for layer in [false, true] {
+        for mode in [MotionMode::Full, MotionMode::Reduced] {
+            let mut root = craft_ui::runtime::env::RootEnv::default().motion(mode);
+            root.control_motion = Some(&PROFILE);
+            let mut frames = Frames::new();
+            frames.root(root);
+            frames.still_clock();
+            let mut runs = |open, elapsed| {
+                frames.advance(elapsed);
+                let mut ran = false;
+                frames.idle(1, |ui| {
+                    let props = if layer {
+                        ContainerProps::new().mount(Mount::Layer(Overlay::floating())).sizing(Sizing::Content)
+                    } else {
+                        ContainerProps::new().collapse(Collapse::new())
+                    };
+                    ScrollLayer { common: Common::new(), props, open: Bind::given(open) }.id_salt("body").show(ui, |ui, _| {
+                        ran |= !ui.is_sizing_pass();
+                        Block::new(vec2(100.0, 50.0)).show(ui);
+                    });
+                });
+                ran
+            };
+            runs(true, 0.0);
+            assert!(runs(true, 0.3));
+            runs(false, 0.0);
+            assert_eq!(runs(false, 0.4), mode == MotionMode::Full, "layer={layer}, mode={mode:?}");
+            assert!(!runs(false, 0.6), "the closed body stopped running, layer={layer}");
+        }
+    }
+}

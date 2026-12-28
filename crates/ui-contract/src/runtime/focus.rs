@@ -178,6 +178,9 @@ pub(crate) struct FocusedRecord {
     pub(crate) claims: Vec<craft_keymap::Chord>,
     /// The component of the focused stop: only its state-dependent claims hold.
     pub(crate) focused: Option<Id>,
+    /// A dialog, modal or modeless, owns the keys at the focused stop, whatever modal layer stands above it. Written by
+    /// the end hook.
+    pub(crate) dialog: bool,
     /// The focused stop is the app's own egui widget (`Stop::host`: one of the app's focusable egui widgets, or its
     /// canvas): it reads the presses it claims from egui.
     pub(crate) host: bool,
@@ -2204,7 +2207,16 @@ pub(crate) fn end(ctx: &Context) {
     let focused = egui_focus::focused(ctx);
     let on_app_widget = focused.is_some_and(app_widget);
     let frame = crate::runtime::egui::pass::frame_nr(ctx, viewport);
-    let acts = with(ctx, |state| nav::end(state, focused, on_app_widget, frame));
+    let (acts, owner, scopes) = with(ctx, |state| {
+        let acts = nav::end(state, focused, on_app_widget, frame);
+        let rec = state.stop_of_focus();
+        let scopes = rec.as_ref().map(|rec| state.scopes_around(rec.scope)).unwrap_or_default();
+        (acts, rec.map(|rec| rec.stop.keys.owner), scopes)
+    });
+    // The next pass's keys are routed by this record before the command board reads who owns them (`commands::begin`).
+    let present: SmallVec<[OwnerClass; 2]> = owner.into_iter().chain(crate::runtime::overlay::layer_class_at_end(ctx, &scopes)).collect();
+    let dialog = craft_behavior::focus::key_owner(false, &present) == craft_behavior::KeyOwner::Class(OwnerClass::Dialog);
+    with(ctx, |state| state.record.dialog = dialog);
     apply(ctx, acts);
     settle_given(ctx, app_widget);
     // Escape over a captured framework press or drag cancels it (`frame::begin_pass`), whatever egui has focused.
