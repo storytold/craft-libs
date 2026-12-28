@@ -28,6 +28,38 @@ All crates share the workspace version. See [the versioning policy](docs/version
   a deferred read that is over before the display lists its formats, which counted as nothing on offer.
   `craft_wayland::pipe::ReadError` has a new variant for it, `TimedOut`, so a `match` on it needs one more arm.
 
+### craft-ui: value controls end steps, drags and wheel gestures where they should
+
+- A wheel gesture that begins in the frame in which another one ends is an edit of its own, also when it begins with
+  only part of a notch. An Escape in that frame or the next drops the notches of the first gesture only.
+  `Cx::in_press_gesture` says whether a press's gesture runs or ended in the pass, for which keys and the wheel wait.
+- A drag of the arrow that opens a number field's popup slider ends on the slider's track, where rounding could take the
+  value past it. `NumberOutput::arrow_dragged` says that the edit came from that drag, and `Scrub::part_write` gives one
+  part's drag its own write.
+- Keys and the wheel move a `ThumbRow` thumb from between two stops to the next stop in their direction. Before, they
+  could go past it. A row that wraps goes from its last stop to its start, also when its period is no multiple of the
+  step.
+- A refused field of a dialog with stacked sliders shows its reason under the slider.
+- A tooltip whose body needs more height than there is under the pointer gets the whole room at its control. Before, it
+  covered the pointer and still had only the smaller room.
+
+### craft-owner-only, craft-win32, craft-ipc: private files on Windows are handled through the handle that is held
+
+- `create_private_file`, `create_private_file_unsynced` and `create_private_file_for_current_user` name, check and, after
+  a failure, remove the new file through the handle that created it. Before, the file was closed first and then found
+  again by its name. Until the call has checked the file under its final name, other programs are refused when they open
+  it.
+- `open_new_private_file` and `open_new_private_file_where_kept` keep a new file that fails its check when another
+  program already holds its lock, and the error says so. Before, a lock file could be deleted while a program held it.
+- `restrict_to_owner_where_kept` changes only the file or folder that it opened and checked. When the name leads to
+  another one as the call looks at it a last time, it fails and leaves the other one as it is, also when the first one
+  was private already or its volume keeps no access lists.
+- `craft_ipc::discovery::Discovery::scan` goes on past lock, record and temporary files that are deleted while another
+  program still has them open. Before, one such name made the whole scan fail with "Access is denied", so no running app
+  was found. `Discovery::remove` accepts such names too.
+- New in `craft_win32::security`: `rename_open_file`, `delete_open_file`, `set_access_list_and_owner_of` and
+  `check_name_of`. A file from `create_file` has DELETE access.
+
 ### craft-automation, craft-control, craft-ipc, craft-agent: a closed connection ends while a child process runs
 
 - On Windows, a child process that an app started while a local connection was open got a copy of its socket and kept
@@ -53,6 +85,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The new `CgmNotes::bundled_attributes` is set when the first picture or the metafile's defaults have ASPECT SOURCE
   FLAGS, a bundle index or a bundle's representation. WebCGM prohibits them and `parse_cgm` does not apply them. The
   picture is drawn in the individual attributes, as before.
+
+### Image readers: decode memory, damaged XMP, lone real masks and unsupported depths
+
+- `craft-raster-codecs`: the format modules' `decode` functions no longer copy the decoded samples, so one copy is held, as
+  `Limits::max_alloc` counts. A DDS image with more than 8 bits a channel is still copied once while it is decoded.
+- `craft-metadata`, `craft-jxl` and `craft-heif` prefer valid UTF-8 XMP. When no valid block fits, `craft-metadata` and
+  `craft-heif::items::read` use replacement characters, `craft-jxl` returns the first damaged box's bytes, and the HEIF
+  decoder leaves XMP absent. Before, the first block was taken even when a later one was valid.
+- `craft-metadata`: JPEG XL `brob` boxes share a 128 MiB decompression budget. Each read error counts an additional 16 MiB.
+  `craft-heif::items::read` has separate 64 MiB budgets for EXIF and XMP items, and the HEIF decoder stops looking for XMP
+  after 64 MiB. `craft-jxl` skips the remaining `brob` boxes after eight that could not be inflated.
+- `craft-psd`: `layer_f32` applies the real user mask (channel -3) when channel -2 is absent or has no data. If the real mask
+  fields are absent, it uses the mask record's rectangle, default color and flags. Truncated mask data returns an error.
+  A solid color fill layer without pixels is limited to the mask rectangle only when the mask is enabled and hides the outside.
+  `Layer::user_mask` uses channel -2 when channel -3 has no data.
+- `craft-psd`: `PlaneLayout::total_bytes`, plane, channel and filter-effect encoders and decoders, `predict`, `unpredict` and
+  `layer_f32` reject sample depths other than 1, 8, 16 and 32, even for empty planes.
 
 ### craft-metafile: CGM figures outline only their visible edges
 
@@ -163,6 +212,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Before, both were too high by the size of those pages. Where the limit of a cgroup gives less, `for_saving` still adds
   all the memory the process holds, because the usage of a cgroup counts those pages too.
 
+### craft-ui-contract: opt-in timing for control feedback, and drop marks a drag source paints itself
+
+- `RootEnv::control_motion` takes an optional `ControlMotion`: curves for gaining, losing and expanding a state
+  (`Transition`, a duration and the control points of a cubic Bézier) and a hover and press dwell. With it set and
+  motion at full, control feedback, switch thumbs, lamps, split-button halves, grouped buttons, popup fades and
+  disclosures follow those curves. Hover and press wait for their dwell only when starting from zero.
+  Reversing a fade starts immediately. Hover, press and focus change at once. Only the paint waits.
+  Pointer focus clears the keyboard ring immediately. Menu items and list box options stay immediate.
+  List items, tree items and table rows animate only when their scope sets `ListItemMotion::Control`.
+  Reduced or no motion skips the dwell and all profile transitions, including fades.
+  Without a profile nothing changes.
+- `ControlMotion::feedback` runs a part the app paints itself on the same clock.
+- With `CustomDropMark::for_payload::<P>()` in the env of the scope a drag starts in, the ghost layer leaves out its
+  outline and insertion lines for a primary payload of type `P` in the source window. Other windows keep the
+  standard outline. Region fills, tab tints and the payload preview remain visible.
+  `drag::mark`, hit testing, accessibility and the drop are unchanged.
+
 ### craft-mesh-ops: tiny UV triangles are covered, and tiny charts and far views are refused cleanly
 
 - `UvGBuffer` skipped a triangle of less than 5e-13 texels in area even where it held a texel center. It now skips only
@@ -247,6 +313,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
   mob nearest to the clip, and `omf::read` no longer reads that name again for every clip.
 - `omf::bento::Container` finds a property of an object by its id. It used to go through the object's properties one by
   one for every lookup.
+
+### craft-ui-contract: a grid stacks containers that do not fit its columns
+
+- A container asking for more than its column's room now makes the `Grid` measure the least width of each column. By
+  default, the cells stack when those widths do not fit. Before, the grid counted the width the container was cut to, so
+  two fill columns stayed beside each other and squeezed their containers. What a container scrolls horizontally does
+  not count, nor does a container in a fixed column, one that fills both axes of a grid given its height, or one that
+  fills its width inside another container that fills its width.
+- `craft_behavior::grid::GridCursor::asks` reports the full width a cell's content asked for. A memoized view keeps
+  that request with its measured extent and reports it when it takes the cell.
+- A container with a band behind its header (`Panel::band`) no longer adds its side padding to the width of the band,
+  which spans the padding already. A content-sized container whose header is its widest region is narrower by that
+  padding.
+- `GridCursor::region` keeps the start edge of a cell in unbounded room finite in right-to-left layouts too, so a
+  memoized view in such a cell reports its least width and the grid stacks where it has to. A control with its label
+  after it, `Pages`, `measure_slot`, `arrange` and a container measured at a given size take the same widths there as
+  left to right.
+- A control with its label after it, in a memoized view in unbounded room, measures as wide as the control and its label
+  in both directions. Before, it took the whole unbounded room.
 
 ### vendor/simplecss, vendor/usvg: an app sets how many rules and declarations a drawing's styles may have
 
@@ -448,6 +533,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   dialog's buttons. When the dialog's body is narrower than 3.75 medium fields (by default 720 points, 900 in the
   comfortable density), the settings now go below the panes and the body scrolls as one. In a wider dialog they stay
   beside the panes.
+
+### craft-font-store: a removal that was cut short is finished or undone
+
+- When a process ended during a font removal, the family could stay listed without its files, or the files could stay in
+  `.removing/` for good. The next call that locks the store now puts the files back while `manifest.json` still lists
+  them, and deletes them once it doesn't. It replaces no file, and leaves what a failed removal kept for recovery.
+- Removed files that can't be deleted yet stay in `.removing/`, not in `.staging/`, and the next call that locks the store
+  tries again. Until then `manifest.json` names their folder in a new list, `removed`, so they don't go back into a family
+  that was installed again.
+- `FontStore::withdraw` gives `Error::Io` when it can't keep an agent's removal that was cut short from listing the
+  family's references to system files again. The family's copies are gone then, and another call tries again. The error
+  names the copies that stayed because they changed.
 
 ### craft-ui-contract: a web screen reader hears places in a set, orientation and sort order
 
@@ -1469,6 +1566,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   result says how far each point of flat artwork moves to follow the surface. `place` gives a matching point where
   the artwork lands, possibly outside the photo, or `None` if no point matches or an input is not finite. This is
   PhotoCraft's mockup surface mapping, for any app that maps artwork onto a photo.
+
+### craft-ui-contract: every line of a wrapped right-to-left text shows whole on a zoomed canvas
+
+- On a zoomed canvas, a line of a wrapped right-to-left text could still lose the edge of its first letter, because the
+  lines kept the places they have without the zoom. Each line is now placed by the letters drawn at the zoom. Text that
+  starts at the right edge is also laid out at the zoom once a paint instead of twice.
+- The mark under flagged text on a zoomed canvas lies under its letters as they are drawn at the zoom. Apps change
+  nothing.
+- A `Link` in a sentence on a zoomed canvas takes the press, and tells a screen reader its place, where its words are
+  drawn. `PartsCx::painted_lines` gives the rows of a text as a layer paints them, for a component with parts on words.
 
 ### craft-ui-contract: right-to-left text keeps its first letter at the right edge
 
@@ -3061,11 +3168,18 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `DockAreaOutput::edit` reports a drag of the divider between two groups of a column, of a column's or flyout's edge, or
   between two accordion sections as one gesture: `Begin`, an `Update` per move and a `Commit`. It sent a `Set` in each
   pass of the drag, so a host that records an undo step per edit got many for one drag. The `Commit` holds the heights
-  the area saves at the release. A key that moves a divider is still one `Set`, or while a pointer button is held one
-  gesture that ends at the release.
+  the area saves at the release. A key that moves a divider is still one `Set`, also while a pointer button is held
+  elsewhere.
+- Escape during such a drag, or the window losing the focus, ends the gesture with a `Cancel` and gives the sizes back,
+  as for the divider of a split. It committed the size the drag had reached. `DockColumnOutput::canceled`,
+  `StackSectionsOutput::canceled` and `IconicColumnOutput::canceled` tell a host that shows these parts itself.
 - A host that takes only commits (`EditPolicy::OnCommit`) now takes such a drag at its release. When a dock action
   such as closing a panel runs during the drag, the gesture ends before that action, at the sizes the drag has reached,
-  while the button is still held.
+  while the button is still held. The drag of a split's divider and a resize of a floating window inside the main window
+  end before such an action too. The resize goes on as another gesture when the pointer moves again. A window that takes
+  the size of its content waits with a new size for the end of the gesture.
+- The divider of a split (`SplitArea`) follows the pointer when the host takes only the commit. It ran ahead of the
+  pointer, and the commit held a size past the release.
 - When a change of the host ends such a drag, these dividers set no size until the button is released.
 - The events of dividers and in-app window moves hold the values the binding's check gave, and a `Set` the check refuses
   is not reported. The check runs once on each of them. It ran again as the binding was written, and the events held the

@@ -483,13 +483,25 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
         Some(shown)
     }
 
-    /// The frames of this run (`SplitArea::frames`), else the ones derived for the caller's revision of `layout` in
-    /// `rect`.
+    /// The frames of this run (`SplitArea::frames`), else the ones derived for the caller's revision of `layout` and its
+    /// split sizes in `rect`: a drag whose host takes only the commit shows sizes that no revision of the caller tells.
     fn frames_of(&self, ctx: &egui::Context, id: egui::Id, layout: &Layout<P>, rect: Rect, sizes: &DockSizes, rtl: bool) -> Arc<SplitFrames<P>> {
         if let Some(frames) = &self.frames {
             return Arc::clone(frames);
         }
-        let key = FramesKey { revision: self.revision, rect, sizes: *sizes, rtl, folded: self.folded(), first_alone: self.first_alone };
+        let mut splits = MemoKey::new();
+        if let Some(root) = &layout.root {
+            key_splits(root, &mut splits);
+        }
+        let key = FramesKey {
+            revision: self.revision,
+            splits: splits.finish(),
+            rect,
+            sizes: *sizes,
+            rtl,
+            folded: self.folded(),
+            first_alone: self.first_alone,
+        };
         derived(ctx, id.with("frames"), &key, || self.laid_out(layout, rect, sizes, rtl))
     }
 
@@ -505,11 +517,23 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
     }
 }
 
-/// What a split area's frames are built from: the caller's revision of the layout and rules, the room, the sizes, the
-/// direction, whether a pair's second body is folded and whether the first body may show alone.
+/// Adds the sizes of the splits from `node` down to `key`.
+fn key_splits<P>(node: &Node<P>, key: &mut MemoKey) {
+    if let Node::Split { size, first, second, .. } = node {
+        // As in `SplitArea::pair`.
+        format!("{size:?}").key(key);
+        key_splits(first, key);
+        key_splits(second, key);
+    }
+}
+
+/// What a split area's frames are built from: the caller's revision of the layout and rules, the sizes of the shown
+/// splits, the room, the sizes, the direction, whether a pair's second body is folded and whether the first body may
+/// show alone.
 #[derive(crate::contract::MemoProps)]
 struct FramesKey {
     revision: u128,
+    splits: u128,
     rect: Rect,
     sizes: DockSizes,
     rtl: bool,

@@ -4,6 +4,7 @@ use super::measure::MeasureCx;
 use super::scroll::{ScrollDecl, THUMB, THUMB_END, THUMB_START, thumb_covers_centre};
 use crate::contract::{Component, Tooltip, ValueOf};
 use crate::primitives::sensing::PartDecl;
+use crate::primitives::{LayoutRun, TextLayout};
 use crate::runtime::focus::{ActivateKeys, FocusShape};
 use crate::runtime::memory::{MemoryStage, Slot};
 use craft_behavior::{
@@ -483,6 +484,13 @@ impl<C: Component> PartsCx<'_, C> {
     /// member.
     pub fn recall<T: Slot>(&self) -> T {
         self.stage.map_or_else(T::default, |(stage, id)| stage.recall::<T>(id))
+    }
+
+    /// The rows of `layout` as [`Draw::galley`](crate::primitives::Draw::galley) paints them on this layer, for parts that
+    /// lie on its words: `TextLayout::row_lines`, but where the zoom of the layer puts the letters. The rows of a turned
+    /// run are given as they lie before the turn.
+    pub fn painted_lines(&self, layout: &TextLayout) -> Vec<(String, Rect, Vec<LayoutRun>)> {
+        layout.painted_lines(self.measure.ui.ctx(), self.measure.ui.layer_id())
     }
 
     /// Declares a part; a repeated part is named with its index: `cx.part(POINT.at(id), shape)`.
