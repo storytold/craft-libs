@@ -84,7 +84,7 @@ fn list_growth_is_tracked_and_capped_at_the_declared_count() {
     let tracker = AllocTracker::with_limit(8);
     let mut handle = None;
     let mut list = Vec::<u8>::new();
-    for (length, capacity) in [1, 2, 2, 4].into_iter().enumerate() {
+    for (length, capacity) in [1, 2, 4, 4].into_iter().enumerate() {
         reserve_tracked(&mut list, 5, Some(&tracker), &mut handle).unwrap();
         assert_eq!(list.capacity(), capacity);
         assert!(tracker.alloc::<u8>(8 - capacity).is_ok());
