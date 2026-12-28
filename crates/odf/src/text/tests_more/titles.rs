@@ -118,3 +118,78 @@ fn a_frame_read_with_a_title_and_a_description_keeps_them_apart() {
         assert_eq!(title_and_description(&open(frame)), ("A dot".to_string(), "One pixel of our own.".to_string()), "{frame}");
     }
 }
+
+/// `saved` with its text in the one cell of a table row repeated 2000 times.
+fn in_a_repeated_row(saved: &[u8]) -> Vec<u8> {
+    use std::io::Read;
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(saved)).unwrap();
+    let mut entries = Vec::new();
+    for i in 0..z.len() {
+        let mut e = z.by_index(i).unwrap();
+        let mut data = Vec::new();
+        e.read_to_end(&mut data).unwrap();
+        entries.push((e.name().unwrap().into_owned(), data));
+    }
+    for (name, data) in &mut entries {
+        if name == "content.xml" {
+            let content = String::from_utf8(std::mem::take(data)).unwrap();
+            let (from, to) = (content.find("<text:p").unwrap(), content.rfind("</text:p>").unwrap() + "</text:p>".len());
+            *data = format!(
+                r#"{}<table:table><table:table-row table:number-rows-repeated="2000"><table:table-cell>{}</table:table-cell></table:table-row></table:table>{}"#,
+                &content[..from],
+                &content[from..to],
+                &content[to..]
+            )
+            .into_bytes();
+        }
+    }
+    zip_of(&entries.iter().map(|(name, data)| (name.as_str(), data.as_slice())).collect::<Vec<_>>())
+}
+
+/// The bytes of the titles of the pictures and charts in `blocks`, and how many hold one.
+fn title_bytes(blocks: &[craft_flow::FBlock]) -> (usize, usize) {
+    use craft_flow::{FBlock, Inline};
+    let (mut bytes, mut titled) = (0, 0);
+    for b in blocks {
+        match b {
+            FBlock::Para(p) => {
+                for i in &p.inlines {
+                    let float = match i {
+                        Inline::Image(img) => img.float.as_deref(),
+                        Inline::Chart(c) => c.float.as_deref(),
+                        _ => None,
+                    };
+                    if let Some(f) = float.filter(|f| !f.alt.title.is_empty()) {
+                        bytes += f.alt.title.len();
+                        titled += 1;
+                    }
+                }
+            }
+            FBlock::Table(t) => {
+                for c in t.rows.iter().flatten() {
+                    let (b, n) = title_bytes(&c.blocks);
+                    bytes += b;
+                    titled += n;
+                }
+            }
+        }
+    }
+    (bytes, titled)
+}
+
+/// A hostile file repeats a row holding a picture or chart with the longest title kept: each
+/// copy of the row owns a copy of the title, so the title weighs in the document's repeat
+/// budget as a description does, and only a bounded number of copies are made.
+#[test]
+fn a_repeated_row_does_not_clone_a_long_title_without_bound() {
+    use crate::text::limits::{MAX_REPEAT_WEIGHT, REPEAT_TEXT_BYTES};
+    let title = "\u{1d11e}".repeat(craft_wordmodel::para::MAX_ALT_TEXT);
+    for (what, doc) in [("picture", picture(&title, "", false)), ("chart", chart(&title, ""))] {
+        let f = crate::text::parse(&in_a_repeated_row(&export(&doc).unwrap())).unwrap();
+        let (bytes, titled) = title_bytes(&f.blocks);
+        // What the budget pays for, and the one copy of the row that is always kept.
+        let limit = MAX_REPEAT_WEIGHT * REPEAT_TEXT_BYTES + title.len();
+        assert!(bytes <= limit, "the repeats cloned {bytes} bytes of a {what}'s title (limit {limit})");
+        assert!(titled > 1 && bytes >= titled * title.len(), "the {what}'s row still repeats, title and all: {titled} copies, {bytes} bytes");
+    }
+}

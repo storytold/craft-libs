@@ -178,8 +178,8 @@ fn inline_cost(i: &Inline) -> CopyCost {
         Inline::Text(t, fmt) => one.text(t).add(fmt_cost(fmt)),
         Inline::Anchor(s) | Inline::AnchorEnd(s) | Inline::Figure(s) | Inline::FieldStart(s) => one.text(s),
         Inline::FieldEnd | Inline::CommentEnd(_) => one,
-        Inline::Image(img) => one.text(&img.ext).text(&img.alt).opt_text(img.link.as_deref()),
-        Inline::Chart(c) => one.text(&c.alt),
+        Inline::Image(img) => one.text(&img.ext).text(&img.alt).opt_text(img.link.as_deref()).add(float_cost(img.float.as_deref())),
+        Inline::Chart(c) => one.text(&c.alt).add(float_cost(c.float.as_deref())),
         Inline::Control { control, text, fmt } => one.text(text).add(control_cost(control)).add(fmt_cost(fmt)),
         Inline::Equation { linear, .. } => one.text(linear),
         Inline::Ruby { base, ruby, fmt } => one.text(base).text(ruby).add(fmt_cost(fmt)),
@@ -195,6 +195,12 @@ fn inline_cost(i: &Inline) -> CopyCost {
             cost
         }
     }
+}
+
+/// What copying a picture's or chart's float costs: its title and description, the owned text it
+/// holds (its wrap outline is shared).
+fn float_cost(float: Option<&craft_wordmodel::para::Float>) -> CopyCost {
+    float.map_or(CopyCost::default(), |f| CopyCost::default().text(&f.alt.title).text(&f.alt.text))
 }
 
 /// What copying a text box's or shape's look costs: its chained box names, the only owned text it
