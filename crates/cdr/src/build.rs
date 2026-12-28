@@ -225,6 +225,28 @@ struct Vectors<'b> {
     read: HashMap<u32, VectorDrawing>,
     /// The ids of those whose losses count in [`Ctx::left_out`], in the order they were counted.
     counted: Vec<u32>,
+    /// The ids of the drawings that shapes in linked groups show, by where the drawing's objects
+    /// are: [`Vectors::read`] keeps them there.
+    linked: HashMap<*const Vec<Object>, u32>,
+}
+
+impl Vectors<'_> {
+    /// Counts the losses of pattern `id` in `left_out`, unless they count already.
+    fn count(&mut self, id: u32, left_out: &mut LeftOut) {
+        let Some(read) = self.read.get_mut(&id) else { return };
+        if !read.counted {
+            read.counted = true;
+            self.counted.push(id);
+            left_out.add(&read.left_out);
+        }
+    }
+
+    /// [`Vectors::count`] for the pattern of `drawing`, which a shape in a linked group keeps.
+    fn count_kept(&mut self, drawing: &Arc<Vec<Object>>, left_out: &mut LeftOut) {
+        if let Some(&id) = self.linked.get(&Arc::as_ptr(drawing)) {
+            self.count(id, left_out);
+        }
+    }
 }
 
 /// The drawing of a vector pattern as it was read.
@@ -1120,7 +1142,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
             }
             // The outermost linked group has given its shapes their last place.
             if !parent.around.linked {
-                tiles::settle(&mut done.objects, self.warn);
+                let (vectors, left_out) = (&mut self.vectors, &mut self.left_out);
+                tiles::settle(&mut done.objects, self.warn, |drawing| vectors.count_kept(drawing, left_out));
                 settle_paths(&mut done.objects, &self.links.own_places, self.budget, self.warn);
             }
         }
@@ -1812,10 +1835,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
             Some(tile) => tiles::fit(tile, part, self.warn)?,
             None => Matrix::IDENTITY,
         };
-        let objects = self.vector_drawing(id, b)?;
-        if objects.is_empty() {
-            return None;
-        }
+        let objects = self.vector_drawing(id, b, linked)?;
         // Where a matrix of the fill's own moves the tiles from is not known (R107): they stay as
         // they are without it.
         if self.own(list, Own::FillMatrix)?.is_some_and(|c| !records::is_plain_fill(self.ix.data(c))) {
@@ -1838,19 +1858,22 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// The objects of the drawing in `vpat` chunk `b` of pattern `id`: a `.cmx` file after the id
     /// (R107), read once however many shapes it fills. Its chunks, objects and points count toward
     /// the limits of this read, also those of one that stops at a limit, and the objects it lost
-    /// count once in [`Ctx::left_out`]. `None`, with a warning, for one that can't be read.
-    fn vector_drawing(&mut self, id: u32, b: &[u8]) -> Option<Arc<Vec<Object>>> {
-        let mut read = match self.vectors.read.remove(&id) {
-            Some(read) => read,
-            None => self.read_vector_drawing(b),
-        };
-        if !read.counted {
-            read.counted = true;
-            self.vectors.counted.push(id);
-            self.left_out.add(&read.left_out);
+    /// count once in [`Ctx::left_out`]: for a shape in a linked group (`linked`) when
+    /// [`tiles::settle`] gives its tiles a place. `None` for one without objects, and, with a
+    /// warning, for one that can't be read.
+    fn vector_drawing(&mut self, id: u32, b: &[u8], linked: bool) -> Option<Arc<Vec<Object>>> {
+        if !self.vectors.read.contains_key(&id) {
+            let read = self.read_vector_drawing(b);
+            self.vectors.read.insert(id, read);
         }
-        let objects = read.objects.clone();
-        self.vectors.read.insert(id, read);
+        let objects = self.vectors.read.get(&id).and_then(|read| read.objects.clone()).filter(|objects| !objects.is_empty());
+        match &objects {
+            Some(objects) if linked => {
+                self.vectors.linked.insert(Arc::as_ptr(objects), id);
+            }
+            // Without tiles to place, the losses are why the shape shows none.
+            _ => self.vectors.count(id, &mut self.left_out),
+        }
         objects
     }
 
