@@ -112,6 +112,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   content fits its room. An inner body with content to scroll keeps the keys, also at its ends, and a layer's body never
   passes them on. A body that scrolls vertically counts its height, and one that scrolls only horizontally its width.
 
+### craft-design-lint: `test/wheel-focus` follows a click through another function or a closure
+
+- A function of the file that only finds a control or a place, such as `fn spot(h: &Rig, label: &str) -> Pos2`, no longer
+  counts as a reader of the field. A closure uses a label that its function takes as the function itself does, so one
+  that only clicks the field is no reader either. Two wheels over the wrong field passed before.
+- An offset from the place of a click counts as a read when another function computes it from the label.
+
 ### craft-psd: an app sets the decoded-byte, pixel and pattern limits
 
 - The functions that decode a channel, the merged image, a layer, a mask or a filter-effects plane have a variant that
