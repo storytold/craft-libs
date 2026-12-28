@@ -32,7 +32,8 @@ and fixture generators.
 | Multithreading inside a picture: WPP rows and tiles on several threads (entry points), in-loop filters next to the parsing thread for other pictures | done (4+ threads) |
 | Draft mode (non-reference pictures skip deblocking / SAO; reduced-resolution playback only) | done |
 | 4:2:2 (Main 4:2:2 10 / RExt profile): chroma geometry, Table 8-3 intra mode mapping, stacked chroma transform blocks with their second cbf flags, chroma QP = Min(qPi, 51), chroma motion vectors, deblocking / SAO geometry; 8–12-bit | implemented; bit-exact on the 8- and 10-bit libx265 fixtures and a Fujifilm X-S20 clip; 12-bit not yet validated |
-| 4:4:4 / monochrome, range-extension coding tools (RDPCM, cross-component prediction, extended precision, persistent Rice adaptation, bypass alignment, chroma QP offset lists) | not yet (`Error::Unsupported`) |
+| 4:4:4 (RExt profile_idc 4, one colour plane set): chroma cbf at every transform size, four chroma intra modes for NxN, neighbour smoothing and mode-dependent scans on chroma, 32x32 chroma transforms and scaling lists, chroma QP = Min(qPi, 51), full-size chroma motion compensation and in-loop filters; 8–12-bit | implemented; bit-exact on the 8- and 10-bit libx265 fixtures and on NVENC screen recordings (8-bit); 12-bit and PCM in 4:4:4 not yet validated |
+| Monochrome, separate colour planes, range-extension coding tools (RDPCM, cross-component prediction, extended precision, persistent Rice adaptation, bypass alignment, chroma QP offset lists, SAO offset scaling) | not yet (`Error::Unsupported`) |
 | SCC, multilayer (SHVC / MV-HEVC), 3D extensions | not supported (layers > 0 are ignored) |
 
 ## API
@@ -43,7 +44,7 @@ use craft_video::hevc::decode::{ChromaFormat, Decoder, Plane};
 let mut dec = Decoder::new(); // or Decoder::with_threads(n), Decoder::from_hvcc(&hvcc)?
 for (pts, access_unit) in access_units {
     for pic in dec.decode(access_unit, pts)? {
-        // pic.width / pic.height (cropped), pic.bit_depth, pic.chroma (ChromaFormat::C420 / C422),
+        // pic.width / pic.height (cropped), pic.bit_depth, pic.chroma (ChromaFormat::C420 / C422 / C444),
         // pic.y / pic.u / pic.v: Plane::U8(Vec<u8>) for 8-bit, Plane::U16(Vec<u16>) above,
         // pic.y_stride / pic.uv_stride, pic.pts, pic.poc, pic.key (IRAP), pic.color (VUI), pic.sar
     }
@@ -121,6 +122,12 @@ picture and those in flight, at two bytes a sample) do not fit `Decoder::set_mem
 (`craft_video::budget::DECODE_MEMORY_BUDGET` by default: 4 GiB, 1 GiB on 32-bit targets); the
 per-picture size cap applies as well.
 
+8K 4:4:4 is close to the 4 GiB budget, also at 8 bits, where samples are stored in one byte but
+counted as two: a 7680x4320 picture counts as 199 MB, so 21 fit. The decoder reserves the DPB, the
+current picture and (threads + 2) pictures in flight, so it refuses such a stream when its DPB size
+plus the thread count exceeds 18 (for example a DPB of 5 with 16 threads); output pictures still
+queued count too. The same stream decodes with fewer threads (`Decoder::with_threads`).
+
 The windows and queues of a picture split over threads are charged to a separate budget,
 `Decoder::set_parallel_scratch_budget` (512 MiB by default on 64-bit targets, 128 MiB on 32-bit). A picture whose
 reservation does not fit that budget is decoded on the whole-picture serial path instead.
@@ -153,7 +160,7 @@ with ffmpeg; tests print a message and skip when ffmpeg is absent).
   streams are decoded at 2, 3 and 8 threads against one thread.
 - Conformance (`tests/it/conformance.rs`): every fixture is decoded with 1, 2 and 3 threads, every
   core, and 2 and 3 threads splitting pictures, and compared sample-exactly with `ffmpeg -f rawvideo -pix_fmt yuv420p / yuv420p10le /
-  yuv422p / yuv422p10le`; on mismatch
+  yuv422p / yuv422p10le / yuv444p / yuv444p10le`; on mismatch
   the first differing frame, plane, sample, CTB and 8x8 block are reported. Output pts/POC order is
   checked too, and that no picture is flagged draft without draft mode. `compare_detects_mismatch`
   guards the harness itself. Draft mode (`draft_mode_changes_only_flagged_non_reference_pictures`):
@@ -195,6 +202,14 @@ libx265 unless noted (x265 enables WPP by default, so most streams carry entry p
 | qp_422_10 / crf51_422_10 / lossless_422_10 | 352x288 / 176x144 | 4:2:2 adaptive QP (cu_qp_delta), quantizer extremes, lossless |
 | ctu32_tu4_422_10 / ctu16_422_10 / scaling_list_422_10 / constrained_intra_422_10 / slices4_422_10 | 352x288 | 4:2:2 block structure, scaling lists, constrained intra, slices |
 | odd_1918x1078_422_10 / uhd_4k_422_10 | 1918x1078 / 3840x2160 | 4:2:2 cropping and 4K |
+| intra_444 / intra_444_10 / intra_444_nosao_nodbk | 352x288 | 4:4:4 8 / 10-bit intra, with and without the in-loop filters |
+| intra_444_smooth | 352x288 | 4:4:4 blurred source, for large transforms |
+| medium_444 / medium_444_10 / slow_444 / p_only_444 / bframes_444 / no_wpp_444 | 352x288 | 4:4:4 presets, P only, B pyramid, WPP off |
+| nvenc_like_444 | 352x288 | transform skip, AMP, chroma QP offsets 6, no WPP, no TMVP (the tools of hardware screen recordings) |
+| rect_amp_444 / tskip_444 / weightp_444 / scaling_list_444 / constrained_intra_444 / slices4_444 | 352x288 | 4:4:4 tool toggles |
+| ctu32_tu4_444 / ctu64_tu4_444_10 / ctu16_444 | 352x288 | 4:4:4 block structure, transform depth 4 |
+| crf0_444 / crf51_444 / lossless_444 | 352x288 / 176x144 | quantizer extremes, lossless |
+| odd_1917x1077_444 / uhd_4k_444_10 | 1917x1077 / 3840x2160 | 4:4:4 cropping to odd sizes and 4K |
 | synthetic (7 streams) | 96x64 | tiles, PCM, slices, dependent segments, LTR, list modification |
 
 `cargo test -p craft-video --features hevc-decode,threads --test hevc_decode conformance::coverage_report -- --ignored --nocapture` prints the
@@ -252,11 +267,13 @@ context-coded bins are branch-free. Single-threaded 4K now splits into CABAC res
 
 ## Known gaps
 
-- 4:4:4 and monochrome streams, and the range extension coding tools (implicit / explicit RDPCM,
+- Monochrome and separate-colour-plane streams, and the range extension coding tools (implicit / explicit RDPCM,
   cross-component prediction, extended precision, persistent Rice adaptation, bypass alignment,
   chroma QP offset lists, SAO offset scaling) are rejected with `Error::Unsupported`. 4:2:2
-  streams that use none of those tools (what cameras and libx265 write) decode.
-- 12-bit 4:2:2 is implemented but no fixture or ffmpeg comparison covers `yuv422p12le` yet.
+  and 4:4:4 streams that use none of those tools (what cameras, hardware recorders and libx265 write)
+  decode.
+- 12-bit 4:2:2 and 4:4:4 are implemented but no fixture or ffmpeg comparison covers them yet, and
+  no stream covers PCM in 4:4:4.
 - Pictures with both tiles and WPP are not split over threads (decoded serially, with the
   filters inline on the job thread); without WPP or tiles the parsing of a picture stays serial
   (only its in-loop filters move to other threads).
