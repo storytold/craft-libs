@@ -69,6 +69,7 @@ craft_ui::words! {
         profile_inclusion: "pdfExportDialog.profileInclusion" = "Profile inclusion";
         profile_default: "pdfExportDialog.profileDefault" = "Default";
         long_pages: "pdfExportDialog.longPages" = "Write long pages in points";
+        tagged: "pdfExportDialog.tagged" = "Tag the PDF for accessibility";
         custom: "pdfExportDialog.custom" = "Custom…";
         custom_flattener: "pdfExportDialog.customFlattener" = "[Custom]";
         save_summary: "pdfExportDialog.saveSummary" = "Save Summary…";
@@ -156,6 +157,7 @@ craft_ui::words! {
         check_standard_editing: template "pdfExportDialog.checkStandardEditing" = "{standard} files can't carry editing data: turn off Preserve editing capabilities";
         /// `{standard}`.
         check_standard_layers: template "pdfExportDialog.checkStandardLayers" = "{standard} files can't have PDF layers: turn off Create PDF layers";
+        check_tagged_version: "pdfExportDialog.checkTaggedVersion" = "A tagged PDF needs PDF 1.4 or later: PDF 1.3, PDF/X-1a and PDF/X-3 files have no tags";
         /// `{standard}`.
         check_standard_password: template "pdfExportDialog.checkStandardPassword" = "{standard} files can't be password-protected: remove the passwords or choose no standard";
         check_passwords_equal: "pdfExportDialog.checkPasswordsEqual" = "The open and permissions passwords must differ";
@@ -270,6 +272,7 @@ impl PdfExportWords {
             "standardVersion" => fill(&self.check_standard_version),
             "standardEditing" => fill(&self.check_standard_editing),
             "standardLayers" => fill(&self.check_standard_layers),
+            "taggedVersion" => self.check_tagged_version.as_str().to_owned(),
             "standardPassword" => fill(&self.check_standard_password),
             "lowPrintingVersion" => fill(&self.check_low_printing),
             "passwordsEqual" => self.check_passwords_equal.as_str().to_owned(),

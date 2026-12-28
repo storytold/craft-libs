@@ -85,6 +85,7 @@ fn leaves(settings: &PdfSettings) -> Vec<(&'static str, Shown)> {
         ("viewAfterSaving", Shown::Flag(settings.view_after_saving)),
         ("createLayers", Shown::Flag(settings.create_layers)),
         ("includeNonPrinting", Shown::Flag(settings.include_non_printing)),
+        ("tagged", Shown::Flag(settings.tagged)),
         ("flattenerPreset", Shown::Text(settings.flattener_preset.clone())),
     ];
     image(&mut out, &COLOR, &settings.compression.color);
@@ -170,6 +171,7 @@ fn leaf_label<'a>(words: &'a PdfExportWords, path: &str) -> Option<&'a Label> {
         "viewAfterSaving" => &words.view_after_saving,
         "createLayers" => &words.create_layers,
         "includeNonPrinting" => &words.include_non_printing,
+        "tagged" => &words.tagged,
         "flattenerPreset" => &words.flattener_preset,
         "downsample" => &words.downsampling,
         "ppi" => &words.to,

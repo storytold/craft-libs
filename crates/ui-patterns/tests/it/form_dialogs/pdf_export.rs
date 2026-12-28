@@ -113,6 +113,51 @@ fn the_hosted_dialog_takes_the_passwords_and_never_lists_them() {
     assert!(set(&mut host, "security.openPassword", json!("other")).is_err(), "a standard takes no password");
 }
 
+/// An app that writes tagged PDFs gets a check box for them, which OK's answer follows. A version or standard whose files
+/// have no tags turns it off and takes no input for it, and a later version offers it again.
+#[trial]
+fn an_app_that_writes_tags_offers_them_where_the_file_can_have_them() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host.borrow_mut().open(dialog().tagging(true));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(10);
+    let label = PdfExportWords::default().tagged;
+    let row = fixture.by_label(label.as_str()).expect("the check box");
+    fixture.click(&row).idle(2);
+    assert_eq!(listed(&host.borrow(), id, "tagged"), json!(true), "a click asks for tags");
+    assert!(host.borrow_mut().get_mut::<HostedPdfExport>().expect("open").settings().tagged);
+
+    let set = |field: &str, value: Value| write_field(&mut host.borrow_mut(), fixture.ctx(), id, field, value);
+    for (field, without, with) in [("compatibility", "1.3", "1.4"), ("standard", "pdfX1a", "pdfX4"), ("standard", "pdfX3", "none")] {
+        assert_eq!(set("tagged", json!(true)), Ok(()), "before {without}");
+        assert_eq!(set(field, json!(without)), Ok(()));
+        assert_eq!(listed(&host.borrow(), id, "tagged"), json!(false), "{without} turns the tags off");
+        assert!(set("tagged", json!(true)).is_err(), "{without} takes no tags");
+        assert_eq!(set(field, json!(with)), Ok(()));
+        if with == "none" {
+            // The version stays the 1.3 that PDF/X-3 set.
+            assert_eq!(set("compatibility", json!("1.7")), Ok(()));
+        }
+        assert_eq!(set("tagged", json!(true)), Ok(()), "{with} takes tags");
+    }
+}
+
+/// An app that doesn't write tags has no check box for them, and automation neither lists nor sets them.
+#[trial]
+fn an_app_that_writes_no_tags_offers_none() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host.borrow_mut().open(dialog());
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(10);
+    assert!(fixture.by_label(PdfExportWords::default().tagged.as_str()).is_none());
+    assert_eq!(listed(&host.borrow(), id, "tagged"), Value::Null);
+    assert!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, "tagged", json!(true)).is_err());
+}
+
 /// The fields of a list, in the order they are set.
 fn batch(fields: &[(&str, Value)]) -> Vec<(String, Value)> {
     fields.iter().map(|(field, value)| ((*field).to_owned(), value.clone())).collect()

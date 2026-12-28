@@ -153,7 +153,7 @@ impl PdfSection {
 }
 
 /// A standard sets the version it allows (unless the chosen one is allowed) and turns off what its files can't have:
-/// editing data, passwords and, for PDF/X-1a and PDF/X-3, PDF layers.
+/// editing data, passwords and, for PDF/X-1a and PDF/X-3, PDF layers and tags.
 pub(crate) fn apply_standard(settings: &mut PdfSettings) {
     let standard = settings.standard;
     if !standard.allows(settings.compatibility) {
@@ -166,9 +166,17 @@ pub(crate) fn apply_standard(settings: &mut PdfSettings) {
     if !standard.allows_layers() {
         settings.create_layers = false;
     }
+    apply_version(settings);
     // PDF/X-3 and PDF/X-4 write the profiles their intent needs; the choice goes back to the default.
     if standard.is_pdfx() && !standard.cmyk_only() {
         settings.output.profiles = None;
+    }
+}
+
+/// A PDF version turns off what its files can't have: tags in PDF 1.3.
+pub(crate) fn apply_version(settings: &mut PdfSettings) {
+    if settings.pdf13() {
+        settings.tagged = false;
     }
 }
 
@@ -289,7 +297,9 @@ impl ItemSource<PdfSection> for Pages<'_> {}
 ///   change to any value marks the preset as modified, and so do custom flattener options (`custom_flattener`). New,
 ///   Rename and Delete come back as [`PdfPresetEvent`]s, which the app stores and hands back with `saved_presets`.
 /// - **Standard.** A standard sets the PDF version it allows and turns off what its files can't have (editing data,
-///   passwords, PDF layers in PDF/X-1a and PDF/X-3).
+///   passwords, PDF layers and tags in PDF/X-1a and PDF/X-3).
+/// - **Tags.** With `tagging`, for an app that writes tagged PDFs, General has a row that asks for one. PDF 1.3 files
+///   have no tags: choosing that version turns the row off, and it takes no input.
 /// - **Checks.** The checks of [`craft_pdf::settings`] run every pass; while one fails its message shows under the
 ///   sections and OK is disabled. A typed artboard range outside `1..=artboard_count` shows its message beside the
 ///   range field and disables OK.
@@ -375,6 +385,9 @@ pub struct PdfExportDialog<'a> {
     /// The host refused the held answer for the reason, which shows under the rows until the settings change.
     #[prop]
     refusal: Option<(Label, PdfSettings)>,
+    /// The app writes tagged PDFs ([`PdfSettings::tagged`]): General has a row that asks for one.
+    #[prop]
+    tagging: bool,
     /// Whether OK is enabled.
     #[prop]
     ok_enabled: bool,
@@ -410,6 +423,7 @@ impl<'a> PdfExportDialog<'a> {
             hold_ok: false,
             finish_held: false,
             refusal: None,
+            tagging: false,
             ok_enabled: true,
         }
     }
@@ -442,6 +456,7 @@ impl<'a> PdfExportDialog<'a> {
             hold_ok,
             finish_held,
             refusal,
+            tagging,
             ok_enabled,
         } = self;
         let env = Env::of(ui);
@@ -626,6 +641,7 @@ impl<'a> PdfExportDialog<'a> {
                     let chosen = Select::new(words.compatibility.clone(), Bind::given(work.compatibility), &versions).show(ui);
                     if let Some(next) = chosen.value().copied() {
                         work.compatibility = next;
+                        apply_version(work);
                     }
                 });
             });
@@ -683,6 +699,7 @@ impl<'a> PdfExportDialog<'a> {
                         pressed: &mut presses,
                         draft: if editor { Some(&mut draft) } else { None },
                         art_bounds,
+                        tagging,
                     }
                     .show(ui, section);
                 },

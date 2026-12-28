@@ -3,7 +3,7 @@
 use super::sections::enabled;
 use super::{
     ArtboardChoice, PasswordSwitches, PdfArtboards, PdfExportDialog, PdfExportMode, PdfExportResult, PdfExportWords, PdfPresetEvent, PdfSection,
-    PresetDraft, apply_standard, check_range, summary_text, warning_lines,
+    PresetDraft, apply_standard, apply_version, check_range, summary_text, warning_lines,
 };
 use crate::contract::Bind;
 use crate::dialog::{
@@ -60,6 +60,8 @@ pub struct HostedPdfExport {
     section: PdfSection,
     switches: PasswordSwitches,
     custom_flattener: bool,
+    /// The app writes tagged PDFs.
+    tagging: bool,
     host_warnings: Vec<String>,
     /// What the dialog's passes reported and the app has not taken yet.
     events: Vec<PdfPresetEvent>,
@@ -102,6 +104,7 @@ impl HostedPdfExport {
             section: PdfSection::default(),
             switches: PasswordSwitches::default(),
             custom_flattener: false,
+            tagging: false,
             host_warnings: Vec::new(),
             events: Vec::new(),
             custom_pressed: false,
@@ -201,6 +204,14 @@ impl HostedPdfExport {
     #[must_use]
     pub fn check_name(mut self, check: impl Fn(&str) -> Option<PresetError> + Send + 'static) -> Self {
         self.check_name = Some(Box::new(check));
+        self
+    }
+
+    /// Whether the app writes tagged PDFs ([`PdfSettings::tagged`]): General then has a row that asks for one, and
+    /// automation lists and sets `tagged`.
+    #[must_use]
+    pub fn tagging(mut self, on: bool) -> Self {
+        self.tagging = on;
         self
     }
 
@@ -371,6 +382,7 @@ impl StackDialog for HostedPdfExport {
             .artboard_choice(Bind::bound(&mut self.choice))
             .password_switches(Bind::bound(&mut self.switches))
             .custom_flattener(self.custom_flattener)
+            .tagging(self.tagging)
             .host_warnings(&self.host_warnings)
             .hold_ok(true)
             .finish_held(finish)
@@ -434,11 +446,14 @@ impl StackDialog for HostedPdfExport {
         self.held.state()
     }
 
-    /// The settings, `section`, `preset`, `artboards`, `range`, `bleedLinked`, and `name` and `description` in the
-    /// editor.
+    /// The settings (`tagged` only in an app that writes tagged PDFs), `section`, `preset`, `artboards`, `range`,
+    /// `bleedLinked`, and `name` and `description` in the editor.
     fn json_fields(&self) -> Option<Value> {
         let mut fields = serde_fields(&self.settings)?;
         let map = fields.as_object_mut()?;
+        if !self.tagging {
+            map.remove("tagged");
+        }
         let artboards = match (&self.opening, self.choice.range_only) {
             (PdfArtboards::ArtBounds, _) => "artBounds",
             (_, true) => "range",
@@ -495,6 +510,7 @@ impl StackDialog for HostedPdfExport {
                 let security = &mut self.settings.security;
                 *(if field == "security.openPassword" { &mut security.open_password } else { &mut security.permissions_password }) = password;
             }
+            "tagged" if !self.tagging => return Err(FieldRefusal::Unknown.message(field)),
             "name" | "description" if self.mode == PdfExportMode::PresetEditor => {
                 let text = value.as_str().ok_or_else(rejects)?.to_owned();
                 if field == "name" {
@@ -513,6 +529,9 @@ impl StackDialog for HostedPdfExport {
                 let security = &self.settings.security;
                 next.security.open_password.clone_from(&security.open_password);
                 next.security.permissions_password.clone_from(&security.permissions_password);
+                if field == "compatibility" {
+                    apply_version(&mut next);
+                }
                 if field == "standard" {
                     apply_standard(&mut next);
                     if next.standard != Standard::None {
