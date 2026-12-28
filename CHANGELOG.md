@@ -7,7 +7,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-ui: a value control keeps the app's change, and one with no value says so
 
 - When the app changes a value during a drag, or undoes something, and the button is released in the same frame, the
-  release no longer writes the dragged value over the app's.
+  release no longer writes the dragged value over the app's. A new press changes the value at once, also in the next
+  frame.
 - When the app changes a value while the wheel steps a control, the rest of that wheel gesture changes nothing. The next
   one starts from the app's value. This also holds after an undo, and for a control that was hidden for a frame. A
   bound value that the app limits or rounds to a number that the control does not take for its own counts as such a
@@ -16,6 +17,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   infinity went to an end of the range. A binding that still holds NaN no longer cancels the drag.
 - In a browser, a slider with no value reads as the control's text for it or as a dash, and not as the middle of its
   range. The arrow keys step it as they do in the app.
+
+### craft-platform: the paste check no longer opens a Wayland connection four times a second when none works
+
+- On Linux and the BSDs, when the compositor `WAYLAND_DISPLAY` names can't be reached or drops the connection,
+  `ClipboardProbe` asks it again after 1 s, then after a wait that doubles up to a minute, as for X11. Before, each
+  check opened one or two connections. A Copy or Paste still asks at once.
 
 ### craft-design-lint: `server/waiting-places` and `test/wheel-focus` follow more code
 
@@ -199,6 +206,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   content fits its room. An inner body with content to scroll keeps the keys, also at its ends, and a layer's body never
   passes them on. A body that scrolls vertically counts its height, and one that scrolls only horizontally its width.
 
+### craft-ui-contract: a rename that goes on after Shift+Enter reports its begin
+
+- After a Shift+Enter commit the rename field stays open. The next change of the name now reports
+  `CollectionEvent::Rename` with an `EditEvent::Begin`, once, with the gesture of the commit or cancel that follows. A
+  name that `ListManager` refused at Shift+Enter keeps its message only until that change.
+
+### craft-ui-contract: a long list in a dock's flyout fills the dock on an 8K screen
+
+- Where nothing bounds its height, a list or grid that scrolls its own rows takes at most 4,096 points. In a taller
+  window it now takes up to the window's height, at most 4,369 points. The flyout of a dock 4,320 points tall stopped
+  short of the dock's height before.
+
 ### craft-design-lint: `test/wheel-focus` follows a click through another function or a closure
 
 - A function of the file that only finds a control or a place, such as `fn spot(h: &Rig, label: &str) -> Pos2`, no longer
@@ -279,6 +298,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `use` elements copy included. The default is 1,000,000, the number that was fixed before. An app that opens larger
   drawings sets a higher number after it has checked the size of the drawing and the free memory.
 - Code that names every field of `usvg::Options` adds `..Default::default()`.
+
+### craft-ui: an app sets the look of the rules in a bar and a tool rail
+
+- `Bar::rules` sets the look of the dividers between a bar's groups, and `ToolRail::rules` the look of the rule above a
+  rail's footer. Both take a `contract::PanelRules`. The lines stand out from the bar's own surface and do not glow:
+  `AccentGlow` gives them the line of `Accent`. Without the setting, bars and rails keep the theme's divider. Menus and
+  popovers opened from a bar, a bar over a picture and the high contrast setting keep it too.
+- `style::bar_rule_look` gives the same line for a component of an app.
 
 ### craft-pathops: a path of many copies of one shape is normalized in parts
 

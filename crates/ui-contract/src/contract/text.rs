@@ -105,7 +105,7 @@ pub(crate) fn held_selection(memory: &mut MemoryStage, id: egui::Id) -> Option<(
 
 /// Whether the text part of the component `id` has a typing run open, as its last pass left it.
 pub(crate) fn run_open(memory: &MemoryStage, id: egui::Id) -> bool {
-    memory.recall::<TextMemory>(state_id(id)).text.start.is_some()
+    memory.recall_with(state_id(id), |memory: Option<&TextMemory>| memory.is_some_and(|memory| memory.text.start.is_some()))
 }
 
 /// The draft the text part of the component `id` holds while a typing run is open.
