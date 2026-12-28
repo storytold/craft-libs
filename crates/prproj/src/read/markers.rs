@@ -88,7 +88,7 @@ pub(super) fn read<'a, 'i>(
             warning(report, format!("{context}: more than {MAX_MARKERS} markers; the rest were skipped"));
             break;
         }
-        let Some((marker, url_dropped)) = child_text(marker, "DVAMarker").filter(|r| r.len() <= MAX_RECORD_BYTES).and_then(record) else {
+        let Some((marker, url_dropped)) = child_text(marker, "DVAMarker").filter(|r| r.len() <= MAX_RECORD_BYTES).and_then(|r| record(&r)) else {
             warning(report, format!("{context}: a marker could not be read; marker skipped"));
             continue;
         };
@@ -112,14 +112,18 @@ fn color(value: u64) -> [u8; 3] {
 /// characters. A kept URL is text: an app must still check it before opening it.
 fn record(json: &str) -> Option<(Marker, bool)> {
     let root: Value = serde_json::from_str(json).ok()?;
-    let m = root.get("DVAMarker")?;
+    // a marker that is not an object is unreadable, not a marker with every field absent
+    let m = root.get("DVAMarker").filter(|m| m.is_object())?;
+    // an absent time is zero; a stored one that cannot be read makes the record unreadable, so
+    // the caller's skipped-marker warning says so instead of placing it at zero
     let ticks = |key: &str| -> Option<i64> {
-        let t = m.get(key)?.get("ticks")?;
+        let Some(stored) = m.get(key) else { return Some(0) };
+        let t = stored.get("ticks")?;
         t.as_i64().or_else(|| t.as_str()?.trim().parse().ok())
     };
     let text = |key: &str| m.get(key).and_then(Value::as_str).unwrap_or("").to_string();
-    let start = ticks("mStartTime").unwrap_or(0).clamp(0, Tick::MAX.0);
-    let duration = ticks("mDuration").unwrap_or(0).clamp(0, Tick::MAX.0 - start);
+    let start = ticks("mStartTime")?.clamp(0, Tick::MAX.0);
+    let duration = ticks("mDuration")?.clamp(0, Tick::MAX.0 - start);
     let kind = match m.get("mType").and_then(Value::as_str).unwrap_or("Comment") {
         "Chapter" => MarkerKind::Chapter,
         "Segmentation" => MarkerKind::Segmentation,

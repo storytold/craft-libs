@@ -18,7 +18,7 @@ craft-opc = { workspace = true }
 craft-wordmodel = { workspace = true }
 craft-xml = { workspace = true }
 base64 = "0.23"
-chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+jiff = { workspace = true }
 log = "0.4"
 # The streaming readers of the Flat OPC file and of kept parts (not yet on craft-xml's pull reader).
 quick-xml = { version = "0.41", default-features = false }

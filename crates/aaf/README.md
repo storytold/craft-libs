@@ -21,21 +21,22 @@ interleaved file frames before editorial processing. Keep the input stable while
 
 ## External audio turnovers
 
-`aaf::turnover::read(bytes, composition_urn)` reads the selected composition without opening media. It uses the same structured-storage reader, data definitions and package-UMID conversion as the general composition reader. Its strict audio profile returns cuts and filler timing as rational seconds, follows master slots to physical files, and keeps the file-package UMID and source slot alongside the original locator. A clip that references no source reads as silence, with a warning. The composition URN matches in any letter case. Embedded audio is refused without reading its data. Unsupported audio structures produce a diagnostic. Hosts own folder permissions, media lookup, decoding and offline session behaviour.
+`aaf::turnover::read(bytes, composition_urn)` reads the selected composition without opening media. For an open seekable file, `aaf::turnover::read_from(reader, composition_urn)` reads the same metadata without requiring a copy of the whole file in memory. It uses the same structured-storage reader, data definitions and package-UMID conversion as the general composition reader. Its strict audio profile returns cuts and filler timing as rational seconds, follows master slots to physical files, and keeps the file-package UMID and source slot alongside the original locator. A clip that references no source reads as silence, with a warning. The composition URN matches in any letter case. Embedded audio is refused without reading its data. Unsupported audio structures produce a diagnostic. Hosts own folder permissions, media lookup, decoding and offline session behaviour.
 
 ## Specifications
 
 Clean-room: written from public specifications only. The AAF SDK, pyaaf2, the OMF Toolkit and
 other implementations were not consulted. Where a specification leaves a layout open (how a
 nested sequence is written, how several video tracks share a slot), what Premiere Pro does was
-read off files it exports.
+read off files it exports. The byte orders and the reference lists of a Bento container were read
+off OMF 2.0 files that audio programs wrote.
 
 | Format | Document | Edition | Used for |
 |---|---|---|---|
 | AAF | AMWA *AAF Object Specification* | v1.1 (2005) | classes, properties, mob / slot / segment model, sequences and transitions, operation groups, parameters, definitions, descriptors, locators, essence data |
 | AAF | AMWA *AAF Low-Level Container Specification* | v1.0.1 | objects as structured storages, `properties` streams, stored forms, strong / weak reference collections and their index streams, `referenced properties` |
 | AAF | AMWA *AAF Edit Protocol* | v1.0 (AMWA AS-01) | top-level composition, mob chains (composition → master → file → physical source), operation definitions, usage codes |
-| AAF | SMPTE RP 224 / RP 210 registers | — | data definition, class and type labels |
+| AAF | SMPTE registers: Labels (ST 400 / RP 224), Elements (ST 335 / RP 210), Groups (ST 395), Types (ST 2003) | as published 2026-11-02 | data definition, class and type labels; the class model in the meta-dictionary (classes, parents, properties, local tags, types) |
 | AAF | Microsoft [MS-CFB] | rev. 10.0 | the container, see `craft-cfb` |
 | OMF | Avid *OMF Interchange Specification* | Version 2.0 (1997) | classes (`HEAD`, `CMOB`, `MMOB`, `SMOB`, `MSLT`, `TRKD`, `SEQU`, `SCLP`, `FILL`, `TRAN`, `EFFE`, `ESLT`, `CVAL`, `VVAL`, `TCCP`, `WAVD`, `AIFD`, `WAVE`, `AIFC`, locators), property and type names |
 | OMF | Apple *Bento Specification* | revision 1.0d5 | container label, TOC encoding, objects / properties / types, references |
@@ -54,7 +55,9 @@ tagged top-level). 512-byte or 4096-byte sectors.
 
 OMF: a composition mob with a timecode slot and a sound slot per track, in samples; transitions as
 `SimpleMonoAudioDissolve`; gain as `MonoAudioGain`; master, file (`WAVD` / `AIFD`, embedded `WAVE`
-data or a locator) and tape mobs.
+data or a locator) and tape mobs. The reader takes big-endian and little-endian containers of version
+2, and the big-endian version 1 layout of this crate's writer, which differs from the Bento
+specification (see `omf::bento`). It does not read OMF 1.0 files.
 
 Not represented: speed changes, video effects other than transitions, OMF picture and markers.
 

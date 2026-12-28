@@ -207,9 +207,15 @@ fn retyping_a_displayed_rounding_midpoint_preserves_exact_pixels() {
 #[trial]
 fn ratio_fields_stay_unitless_even_when_host_units_are_inches() {
     let (fixture, _) = rig_at(Constraint::Ratio(2.0, 1.0), Some(UnitKind::Inches), true, 72.0, Some("en"));
-    let texts: Vec<_> = fixture.texts().iter().map(|text| text.text.as_str()).collect();
-    assert!(texts.contains(&"2") && texts.contains(&"1"));
-    assert!(!texts.iter().any(|text| text.ends_with(" in") || text.ends_with(" px") || text.ends_with('%')));
+    let (width, height) = fields(&fixture);
+    for (field, value) in [(&width, "2"), (&height, "1")] {
+        let texts: Vec<_> = fixture.texts().iter().filter(|text| field.rect.contains(text.rect.center())).map(|text| text.text.as_str()).collect();
+        assert!(texts.contains(&value), "the ratio value is painted inside its own field");
+        assert!(
+            !texts.iter().any(|text| matches!(*text, "in" | "px" | "%") || text.ends_with(" in") || text.ends_with(" px") || text.ends_with('%')),
+            "the ratio field has no separate or combined unit run: {texts:?}"
+        );
+    }
 }
 
 #[trial]

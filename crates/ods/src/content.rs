@@ -361,12 +361,12 @@ impl Import<'_> {
         let start = row.col;
         row.col = end;
         if kept {
-            let len = draft.cell.text.len() + draft.cell.raw.as_ref().map_or(0, String::len);
-            let repeat = if self.options.truncate_text { self.fit(draft.repeat, len as u64) } else { draft.repeat };
+            let len = charged(&draft.cell);
+            let repeat = if self.options.truncate_text { self.fit(draft.repeat, len) } else { draft.repeat };
             if repeat == 0 {
                 return Ok(());
             }
-            self.charge_text(u64::from(repeat).saturating_mul(len as u64))?;
+            self.charge_text(u64::from(repeat).saturating_mul(len))?;
             if let Some(row) = self.row.as_mut() {
                 row.cells.push(RepeatedCell { col: start, repeat, width, height, cell: draft.cell });
             }
@@ -456,9 +456,15 @@ impl Import<'_> {
     }
 }
 
-/// Bytes of text a kept cell is charged: its displayed text and its value attribute.
+/// Bytes of text a kept cell is charged: every string it holds (displayed text, value, formula,
+/// style and currency), since each repeat of the cell is a copy of all of them. A blank cell is
+/// not stored (a merged one keeps only its range), so it costs nothing.
 fn charged(cell: &Cell) -> u64 {
-    if cell.is_blank() { 0 } else { (cell.text.len() + cell.raw.as_ref().map_or(0, String::len)) as u64 }
+    if cell.is_blank() {
+        return 0;
+    }
+    let strings = [&cell.raw, &cell.formula, &cell.style, &cell.currency];
+    strings.iter().map(|s| s.as_ref().map_or(0, String::len)).fold(cell.text.len(), usize::saturating_add) as u64
 }
 
 /// The leading entries of a row copy whose text fits in `room` bytes, the last one with only

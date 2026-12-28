@@ -10,7 +10,16 @@
 //! events only and stop moving its pointer with the tool, so the app takes the pen's position from
 //! [`TabletEvent::Motion`], its contact from [`TabletEvent::Down`] and [`TabletEvent::Up`], and its buttons from
 //! [`TabletEvent::Button`]. Compositors also leave the tool's cursor hidden until the client sets one; when the
-//! compositor offers `wp_cursor_shape_manager_v1`, the reader sets the default arrow at each proximity in.
+//! compositor offers `wp_cursor_shape_manager_v1`, the reader sets the default arrow at each proximity in, or over the
+//! window the [`Cursor`] that [`Tablet::set_cursor`] asked for. A compositor without it, but with `wl_compositor` and
+//! `wl_shm`, gets a small crosshair bitmap for every cursor but [`Cursor::Hidden`] and [`Cursor::Image`]; when the
+//! crosshair's shared memory cannot be made, those cursors hide the tool's cursor. If neither protocol is offered, the
+//! reader sets no cursor and the compositor decides what the pen shows.
+//! A [`Cursor::Image`] shows on a cursor surface of the tool's own where the compositor offers `wl_compositor` and
+//! `wl_shm`; where it does not, the tool shows what `Cursor::Shape(Shape::Crosshair)` shows.
+//!
+//! When a seat goes away, its tools end with [`TabletEvent::Removed`], so a pen held down at that moment is let go.
+//! [`compositor_offers_tablet`] tells before any window exists whether the compositor offers the tablet protocol.
 //!
 //! This applies to every surface of the connection, not only the window's: the app's other windows, and client-side
 //! decorations on subsurfaces of their own, get tablet events too. [`TabletEvent::ProximityIn`] names the surface, and
@@ -18,6 +27,10 @@
 //! draws on subsurfaces of its own do not move with the pen while the reader runs.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
+use std::io::Write;
+use std::os::fd::AsFd;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -28,11 +41,16 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use wayland_backend::client::WaylandError;
 use wayland_backend::sys::client::{Backend, ObjectId};
+use wayland_client::globals::{GlobalListContents, registry_queue_init};
+use wayland_client::protocol::wl_buffer::{self, WlBuffer};
 use wayland_client::protocol::wl_callback::{self, WlCallback};
+use wayland_client::protocol::wl_compositor::{self, WlCompositor};
 use wayland_client::protocol::wl_display::WlDisplay;
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, WlSeat};
-use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_client::protocol::wl_shm::{self, WlShm};
+use wayland_client::protocol::wl_shm_pool::{self, WlShmPool};
+use wayland_client::protocol::wl_surface::{self, WlSurface};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, event_created_child};
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{self, Shape, WpCursorShapeDeviceV1};
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::{self, WpCursorShapeManagerV1};
@@ -185,11 +203,291 @@ pub enum TabletEvent {
     },
 }
 
+/// The cursor a tablet tool shows over the window.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Cursor {
+    /// The compositor's default arrow.
+    #[default]
+    Default,
+    /// No cursor (the app draws its own, a brush outline for example).
+    Hidden,
+    /// A cursor shape from `cursor_shape_v1`. A shape newer than the version the reader binds (version 1, so
+    /// `DndAsk` and `AllResize`) shows as the default arrow.
+    Shape(Shape),
+    /// A bitmap, one image pixel to one surface-local pixel (buffer scale 1). It needs the compositor's
+    /// `wl_compositor` and `wl_shm`; without them, or when its shared memory cannot be made, the tool shows what
+    /// `Cursor::Shape(Shape::Crosshair)` shows.
+    Image(CursorImage),
+}
+
+/// A cursor bitmap for [`Cursor::Image`]. Clones share the pixels, and comparing two clones does not compare pixels.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CursorImage {
+    /// `wl_shm` ARGB8888 with premultiplied alpha: bytes B, G, R, A for each pixel, rows top to bottom.
+    pixels: Arc<[u8]>,
+    size: [u16; 2],
+    hotspot: [u16; 2],
+}
+
+impl CursorImage {
+    /// The largest width or height, in pixels: the limit winit sets for a window's cursor image.
+    pub const MAX_SIDE: u16 = 2048;
+
+    /// An image from straight (not premultiplied) RGBA bytes, rows top to bottom, with the hotspot in pixels from the
+    /// top left corner: the form of winit's `CustomCursor::from_rgba` and egui's `CustomCursorImage`.
+    ///
+    /// # Errors
+    ///
+    /// A width or height of 0 or above [`Self::MAX_SIDE`], a byte count other than `width × height × 4`, or a
+    /// hotspot outside the image.
+    pub fn from_rgba(rgba: &[u8], size: [u16; 2], hotspot: [u16; 2]) -> Result<Self, String> {
+        let [width, height] = size;
+        if width == 0 || height == 0 || width > Self::MAX_SIDE || height > Self::MAX_SIDE {
+            return Err(format!("a cursor image of {width}×{height} pixels: each side must be 1 to {}", Self::MAX_SIDE));
+        }
+        let expected = usize::from(width) * usize::from(height) * 4;
+        if rgba.len() != expected {
+            return Err(format!("a {width}×{height} cursor image needs {expected} bytes of RGBA, not {}", rgba.len()));
+        }
+        if hotspot[0] >= width || hotspot[1] >= height {
+            return Err(format!("the cursor hotspot ({}, {}) lies outside the {width}×{height} image", hotspot[0], hotspot[1]));
+        }
+        let pixels = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b, a]| {
+                let premultiply = |c: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
+                [premultiply(b), premultiply(g), premultiply(r), a]
+            })
+            .collect();
+        Ok(Self { pixels, size, hotspot })
+    }
+
+    /// The width and height, in pixels.
+    pub fn size(&self) -> [u16; 2] {
+        self.size
+    }
+
+    /// The hotspot, in pixels from the top left corner.
+    pub fn hotspot(&self) -> [u16; 2] {
+        self.hotspot
+    }
+}
+
+impl std::fmt::Debug for CursorImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CursorImage").field("size", &self.size).field("hotspot", &self.hotspot).finish_non_exhaustive()
+    }
+}
+
+/// The cursor the app wants over the window, and each tool with the serial of its proximity in over the window.
+/// Shared by the reader thread, which records the serials, and [`Tablet::set_cursor`].
+#[derive(Default)]
+struct Cursors {
+    wanted: Cursor,
+    tools: HashMap<u32, ToolCursor>,
+    /// The cursor bitmaps, where the compositor offers `wl_compositor` and `wl_shm`.
+    bitmaps: Option<Bitmaps>,
+}
+
+struct ToolCursor {
+    tool: ZwpTabletToolV2,
+    shape: Option<WpCursorShapeDeviceV1>,
+    /// The tool's own cursor surface, for the crosshair and images, where the compositor offers `wl_compositor` and
+    /// `wl_shm`.
+    surface: Option<WlSurface>,
+    /// The `proximity_in` serial while the tool is over the window.
+    serial: Option<u32>,
+    /// The cursor set for that serial.
+    shown: Option<Cursor>,
+}
+
+impl Cursors {
+    /// Gives every tool over the window the wanted cursor, where it doesn't have it yet.
+    fn apply(&mut self) {
+        let Self { wanted, tools, bitmaps } = self;
+        // An image's buffer is made once for every tool, and only when a tool over the window shows it; the one it
+        // replaces goes after each tool has the new one.
+        let needed = tools.values().any(|t| t.serial.is_some() && t.shown.as_ref() != Some(wanted));
+        let replaced = match (&*wanted, bitmaps.as_mut()) {
+            (Cursor::Image(image), Some(bitmaps)) if needed => bitmaps.prepare(image),
+            _ => None,
+        };
+        for t in tools.values_mut() {
+            let Some(serial) = t.serial else { continue };
+            if t.shown.as_ref() == Some(wanted) {
+                continue;
+            }
+            t.show(serial, wanted, bitmaps.as_ref());
+            t.shown = Some(wanted.clone());
+        }
+        if let Some(buffer) = replaced {
+            buffer.destroy();
+        }
+    }
+}
+
+impl ToolCursor {
+    /// Sets `cursor` for the proximity `serial`: a shape, or without the cursor-shape protocol the crosshair for every
+    /// cursor but a hidden one; an image on the tool's surface, or the crosshair shape where it cannot show.
+    fn show(&self, serial: u32, cursor: &Cursor, bitmaps: Option<&Bitmaps>) {
+        if let Cursor::Image(image) = cursor {
+            match (&self.surface, bitmaps.and_then(|b| b.image_buffer(image))) {
+                (Some(surface), Some(buffer)) => {
+                    self.attach(serial, surface, buffer, image.size().map(i32::from), image.hotspot().map(i32::from));
+                }
+                _ => self.show(serial, &Cursor::Shape(Shape::Crosshair), bitmaps),
+            }
+            return;
+        }
+        match (cursor, &self.shape, &self.surface, bitmaps.and_then(|b| b.crosshair.as_ref())) {
+            (Cursor::Default, Some(device), ..) => device.set_shape(serial, Shape::Default),
+            (Cursor::Shape(shape), Some(device), ..) => device.set_shape(serial, shape_at(*shape, device.version())),
+            (Cursor::Hidden, Some(_), ..) => self.tool.set_cursor(serial, None, 0, 0),
+            (Cursor::Hidden, None, Some(_), _) => self.tool.set_cursor(serial, None, 0, 0),
+            (_, None, Some(surface), Some(crosshair)) => self.attach(serial, surface, crosshair, [CROSSHAIR; 2], [CROSSHAIR / 2; 2]),
+            // Only images can show (the crosshair's memory could not be made): no image stays over the window.
+            (_, None, Some(_), None) => self.tool.set_cursor(serial, None, 0, 0),
+            // With neither a shape nor a cursor surface, the reader sets no cursor and the compositor decides what the
+            // tool shows.
+            _ => {}
+        }
+    }
+
+    /// Shows `buffer`, of `size` pixels, on the tool's cursor `surface` with its hotspot at `hotspot`.
+    fn attach(&self, serial: u32, surface: &WlSurface, buffer: &WlBuffer, size: [i32; 2], hotspot: [i32; 2]) {
+        surface.attach(Some(buffer), 0, 0);
+        surface.damage(0, 0, size[0], size[1]);
+        surface.commit();
+        self.tool.set_cursor(serial, Some(surface), hotspot[0], hotspot[1]);
+    }
+
+    /// Destroys the tool's cursor objects; the tool itself stays.
+    fn destroy(self) {
+        if let Some(shape) = self.shape {
+            shape.destroy();
+        }
+        if let Some(surface) = self.surface {
+            surface.destroy();
+        }
+    }
+}
+
+/// The side of the crosshair bitmap, in pixels.
+const CROSSHAIR: i32 = 15;
+
+/// The crosshair, `wl_shm` ARGB8888 (bytes B, G, R, A): black lines through the middle with a white edge, so it shows
+/// on light and dark alike. The fallback cursor of storytold/photocraft#12133.
+fn crosshair_pixels() -> Vec<u8> {
+    let middle = CROSSHAIR / 2;
+    (0..CROSSHAIR * CROSSHAIR)
+        .flat_map(|i| match ((i % CROSSHAIR - middle).abs(), (i / CROSSHAIR - middle).abs()) {
+            (0, _) | (_, 0) => [0, 0, 0, 255],
+            (1, _) | (_, 1) => [255; 4],
+            _ => [0; 4],
+        })
+        .collect()
+}
+
+/// The cursor bitmaps: the compositor that makes each tool's cursor surface, the shared memory their buffers are made
+/// in, the crosshair's buffer, shared by the surfaces of every tool, and the buffer of the last image shown.
+struct Bitmaps {
+    compositor: WlCompositor,
+    shm: WlShm,
+    qh: QueueHandle<Reader>,
+    /// Made only without the cursor-shape protocol; `None` also when its memory could not be made.
+    crosshair: Option<WlBuffer>,
+    /// Kept while other cursors show, so the image comes back without a new buffer.
+    image: Option<(CursorImage, WlBuffer)>,
+}
+
+impl Bitmaps {
+    fn new(compositor: WlCompositor, shm: WlShm, qh: QueueHandle<Reader>, crosshair: bool) -> Self {
+        #[cfg(test)]
+        let crosshair = crosshair && !tests::refuses_crosshair();
+        let crosshair = if crosshair { shm_buffer(&shm, &qh, &crosshair_pixels(), [CROSSHAIR; 2]) } else { None };
+        Self { compositor, shm, qh, crosshair, image: None }
+    }
+
+    /// A cursor surface for one tool: a surface may be the cursor of one tool only.
+    fn surface(&self) -> WlSurface {
+        self.compositor.create_surface(&self.qh, ())
+    }
+
+    /// Makes the buffer of `image` unless it is the last image's, and returns the buffer it replaces, which the
+    /// caller destroys once no tool shows it. When the memory cannot be made, no image has a buffer.
+    fn prepare(&mut self, image: &CursorImage) -> Option<WlBuffer> {
+        if self.image.as_ref().is_some_and(|(shown, _)| shown == image) {
+            return None;
+        }
+        let made = shm_buffer(&self.shm, &self.qh, &image.pixels, image.size.map(i32::from)).map(|buffer| (image.clone(), buffer));
+        std::mem::replace(&mut self.image, made).map(|(_, buffer)| buffer)
+    }
+
+    /// The buffer [`Self::prepare`] made for `image`.
+    fn image_buffer(&self, image: &CursorImage) -> Option<&WlBuffer> {
+        self.image.as_ref().filter(|(shown, _)| shown == image).map(|(_, buffer)| buffer)
+    }
+
+    fn destroy(self) {
+        self.crosshair.into_iter().chain(self.image.map(|(_, buffer)| buffer)).for_each(|buffer| buffer.destroy());
+    }
+}
+
+/// An ARGB8888 buffer of `size` pixels holding `pixels`; `None` when the shared memory cannot be made.
+fn shm_buffer(shm: &WlShm, qh: &QueueHandle<Reader>, pixels: &[u8], size: [i32; 2]) -> Option<WlBuffer> {
+    let mut file = std::fs::File::from(rustix::fs::memfd_create("craft-pen-cursor", rustix::fs::MemfdFlags::CLOEXEC).ok()?);
+    file.write_all(pixels).ok()?;
+    let pool = shm.create_pool(file.as_fd(), i32::try_from(pixels.len()).ok()?, qh, ());
+    let buffer = pool.create_buffer(0, size[0], size[1], size[0] * 4, wl_shm::Format::Argb8888, qh, ());
+    // The buffer keeps the memory mapped on the compositor's side.
+    pool.destroy();
+    Some(buffer)
+}
+
+/// The values of the shapes `wp_cursor_shape_device_v1` version 1 offers, `default` (1) to `zoom_out` (34).
+const SHAPES_V1: std::ops::RangeInclusive<u32> = 1..=34;
+
+/// `shape` if a cursor-shape device of `version` offers it, else the default arrow, which every version offers. Version
+/// 2 adds `dnd_ask` and `all_resize`; a shape the bindings know from a later version is not sent to a device that may
+/// not know it, since an unknown shape is a protocol error that ends the connection.
+fn shape_at(shape: Shape, version: u32) -> Shape {
+    let offered = match shape {
+        Shape::DndAsk | Shape::AllResize => version >= 2,
+        _ => SHAPES_V1.contains(&u32::from(shape)),
+    };
+    if offered { shape } else { Shape::Default }
+}
+
 /// A running tablet reader. Dropping it stops the reader thread and waits for it to end.
 pub struct Tablet {
     stop: Arc<AtomicBool>,
     wake: Arc<Mutex<Option<Waker>>>,
+    cursors: Arc<Mutex<Cursors>>,
     thread: Option<JoinHandle<()>>,
+}
+
+impl Tablet {
+    /// Shows `cursor` for the tools over the window, now and whenever a tool comes in over it; tools over the app's
+    /// other surfaces keep the default arrow. [`Cursor::Default`] until this is called. Without the compositor's
+    /// `wp_cursor_shape_manager_v1` every cursor but [`Cursor::Hidden`] and [`Cursor::Image`] shows as a crosshair, if
+    /// the compositor offers `wl_compositor` and `wl_shm`; when the bitmap cannot be made those cursors hide the tool's
+    /// cursor, and without either protocol the cursor is left to the compositor. An image's buffer is made when a tool over the window first shows that image (by this call, or by
+    /// the reader thread when a tool comes in over the window); the reader keeps the last image's buffer only.
+    pub fn set_cursor(&self, cursor: Cursor) {
+        let mut cursors = self.cursors.lock().unwrap_or_else(PoisonError::into_inner);
+        if cursors.wanted == cursor {
+            return;
+        }
+        cursors.wanted = cursor;
+        cursors.apply();
+        drop(cursors);
+        if let Some(waker) = self.wake.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            let _ = waker.display.backend().upgrade().map(|backend| backend.flush());
+        }
+    }
 }
 
 /// What [`Tablet`]'s drop uses to wake the reader thread: a `wl_display.sync` on its queue, whose answer ends the
@@ -258,7 +556,6 @@ where
         manager: None,
         cursor_shape: None,
         seats: HashMap::new(),
-        cursors: HashMap::new(),
         tablets: Vec::new(),
         tools: HashMap::new(),
         pads: Vec::new(),
@@ -266,6 +563,7 @@ where
         rings: Vec::new(),
         strips: Vec::new(),
         surface,
+        shared_cursors: Arc::default(),
         on_event: Box::new(on_event),
         stopping: false,
         panicked: false,
@@ -277,6 +575,7 @@ where
     }
     let stop = Arc::new(AtomicBool::new(false));
     let wake = Arc::new(Mutex::new(Some(Waker { display, queue: qh })));
+    let cursors = Arc::clone(&reader.shared_cursors);
     let (thread_stop, thread_wake) = (Arc::clone(&stop), Arc::clone(&wake));
     // Keeps the display open while a closure that failed to start drops the queue and the connection.
     let keep_open = Arc::clone(&window);
@@ -302,7 +601,7 @@ where
         *wake.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
     drop(keep_open);
-    Ok(Some(Tablet { stop, wake, thread: Some(thread?) }))
+    Ok(Some(Tablet { stop, wake, cursors, thread: Some(thread?) }))
 }
 
 /// The protocol id of a Wayland window's surface, as [`TabletEvent::ProximityIn`] names it; `None` for a window that
@@ -313,6 +612,66 @@ pub fn surface_id(window: &impl HasWindowHandle) -> Option<u32> {
     // SAFETY: the pointer is the window's live `wl_surface` proxy, alive while `window` is borrowed; only its protocol
     // id is kept.
     unsafe { ObjectId::from_ptr(WlSurface::interface(), handle.surface.as_ptr().cast()) }.ok().map(|id| id.protocol_id())
+}
+
+/// Whether the compositor the app's window will connect to offers the tablet protocol that [`spawn_tablet`] needs,
+/// asked on a connection of its own: an app can ask before it creates its window, to choose a native Wayland window
+/// over Xwayland for the pen. `Some(false)` when no compositor is named or it cannot be reached.
+///
+/// `None` when `WAYLAND_SOCKET` is set and not empty: the app's own connection takes that inherited socket in place of
+/// `WAYLAND_DISPLAY`, and a second connection cannot be opened on it, so the answer is unknown. The app then tries
+/// [`spawn_tablet`] on its window, which reports whether the compositor offers the protocol.
+pub fn compositor_offers_tablet() -> Option<bool> {
+    let target = probe_target(std::env::var_os("WAYLAND_SOCKET"), std::env::var_os("WAYLAND_DISPLAY"), std::env::var_os("XDG_RUNTIME_DIR"));
+    let path = match target {
+        ProbeTarget::Unknown => return None,
+        ProbeTarget::Nothing => return Some(false),
+        ProbeTarget::Socket(path) => path,
+    };
+    Some(
+        std::os::unix::net::UnixStream::connect(path)
+            .ok()
+            .and_then(|stream| Connection::from_socket(stream).ok())
+            .is_some_and(|connection| offers_tablet(&connection)),
+    )
+}
+
+/// What [`compositor_offers_tablet`] can ask.
+#[derive(Debug, PartialEq)]
+enum ProbeTarget {
+    /// An inherited `WAYLAND_SOCKET`, which only the app's own connection can use.
+    Unknown,
+    /// No compositor named.
+    Nothing,
+    /// The compositor's socket.
+    Socket(std::path::PathBuf),
+}
+
+/// The compositor the app's own connection connects to, from `WAYLAND_SOCKET`, `WAYLAND_DISPLAY` and
+/// `XDG_RUNTIME_DIR`: a socket inherited through `WAYLAND_SOCKET` first, as libwayland takes it, then an absolute
+/// `WAYLAND_DISPLAY`, or its name in an absolute `XDG_RUNTIME_DIR`. With neither variable set, nothing is named:
+/// libwayland would try `wayland-0`, but a windowing library such as winit opens an X11 window then. An empty variable
+/// counts as unset, as winit reads them.
+fn probe_target(socket: Option<OsString>, display: Option<OsString>, runtime_dir: Option<OsString>) -> ProbeTarget {
+    if socket.is_some_and(|socket| !socket.is_empty()) {
+        return ProbeTarget::Unknown;
+    }
+    let Some(name) = display.filter(|name| !name.is_empty()) else { return ProbeTarget::Nothing };
+    match runtime_dir {
+        _ if Path::new(&name).is_absolute() => ProbeTarget::Socket(PathBuf::from(name)),
+        Some(dir) if Path::new(&dir).is_absolute() => ProbeTarget::Socket(Path::new(&dir).join(name)),
+        _ => ProbeTarget::Nothing,
+    }
+}
+
+fn offers_tablet(connection: &Connection) -> bool {
+    struct Probe;
+    impl Dispatch<WlRegistry, GlobalListContents> for Probe {
+        fn event(_: &mut Self, _: &WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+    }
+    registry_queue_init::<Probe>(connection).is_ok_and(|(globals, _)| {
+        globals.contents().with_list(|list| list.iter().any(|global| global.interface == ZwpTabletManagerV2::interface().name))
+    })
 }
 
 /// Clears the reader's [`Waker`] when dropped.
@@ -423,11 +782,9 @@ struct Reader {
     cursor_shape: Option<WpCursorShapeManagerV1>,
     /// Each bound seat by its global name, with its tablet seat.
     seats: HashMap<u32, (WlSeat, ZwpTabletSeatV2)>,
-    /// The cursor shape device of each tool, by the tool's protocol id.
-    cursors: HashMap<u32, WpCursorShapeDeviceV1>,
-    /// The tablets, tools and pads the tablet seats announced.
+    /// The tablets and pads the tablet seats announced, and the tools by protocol id with their seat's global name.
     tablets: Vec<ZwpTabletV2>,
-    tools: HashMap<u32, ZwpTabletToolV2>,
+    tools: HashMap<u32, (u32, ZwpTabletToolV2)>,
     pads: Vec<ZwpTabletPadV2>,
     /// Each pad group with the protocol id of its pad, and each ring and strip with the protocol id of its group.
     groups: Vec<(u32, ZwpTabletPadGroupV2)>,
@@ -435,6 +792,8 @@ struct Reader {
     strips: Vec<(u32, ZwpTabletPadStripV2)>,
     /// The protocol id of the window's surface.
     surface: Option<u32>,
+    /// The cursor [`Tablet::set_cursor`] asked for, with each tool's proximity serial over the window.
+    shared_cursors: Arc<Mutex<Cursors>>,
     on_event: Box<dyn FnMut(TabletEvent) + Send>,
     /// The reader is shutting down: tool events are no longer reported.
     stopping: bool,
@@ -445,8 +804,8 @@ struct Reader {
 }
 
 impl Reader {
-    /// Binds the tablet manager, the cursor shape manager when the compositor offers it, and a tablet seat for every
-    /// seat, from the globals the first roundtrip listed.
+    /// Binds the tablet manager, the cursor shape manager, the compositor and the shared memory for cursor bitmaps when
+    /// the compositor offers them, and a tablet seat for every seat, from the globals the first roundtrip listed.
     fn bind_globals(&mut self, registry: &WlRegistry, qh: &QueueHandle<Self>) {
         let globals = std::mem::take(&mut self.globals);
         let find = |wanted: &str| globals.iter().find(|(_, interface, _)| interface == wanted).map(|&(name, _, version)| (name, version));
@@ -454,6 +813,12 @@ impl Reader {
         self.manager = Some(registry.bind::<ZwpTabletManagerV2, _, _>(name, version.min(1), qh, ()));
         if let Some((name, version)) = find(WpCursorShapeManagerV1::interface().name) {
             self.cursor_shape = Some(registry.bind::<WpCursorShapeManagerV1, _, _>(name, version.min(1), qh, ()));
+        }
+        if let (Some((compositor, _)), Some((shm, _))) = (find(WlCompositor::interface().name), find(WlShm::interface().name)) {
+            let compositor = registry.bind::<WlCompositor, _, _>(compositor, 1, qh, ());
+            let shm = registry.bind::<WlShm, _, _>(shm, 1, qh, ());
+            let bitmaps = Bitmaps::new(compositor, shm, qh.clone(), self.cursor_shape.is_none());
+            self.shared_cursors.lock().unwrap_or_else(PoisonError::into_inner).bitmaps = Some(bitmaps);
         }
         for &(name, ref interface, version) in &globals {
             if interface == WlSeat::interface().name {
@@ -469,10 +834,39 @@ impl Reader {
         self.seats.insert(name, (seat, tablet_seat));
     }
 
+    /// Forgets tool `id` and destroys it with its cursor objects; `false` for a tool it doesn't know.
+    fn remove_tool(&mut self, id: u32) -> bool {
+        if let Some(cursor) = self.shared_cursors.lock().unwrap_or_else(PoisonError::into_inner).tools.remove(&id) {
+            cursor.destroy();
+        }
+        let Some((_, tool)) = self.tools.remove(&id) else { return false };
+        tool.destroy();
+        true
+    }
+
+    /// Hands `event` to the app, unless the reader is stopping.
+    fn report(&mut self, event: TabletEvent) {
+        if self.stopping || self.panicked {
+            return;
+        }
+        let on_event = &mut self.on_event;
+        // A panic in the app's callback stops the reader through its normal shutdown.
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_event(event))).is_err() {
+            self.panicked = true;
+        }
+    }
+
     /// Destroys every object the reader made on the compositor's side, children first.
     fn destroy_all(&mut self) {
-        self.cursors.drain().for_each(|(_, cursor)| cursor.destroy());
-        self.tools.drain().for_each(|(_, tool)| tool.destroy());
+        let bitmaps = {
+            let mut cursors = self.shared_cursors.lock().unwrap_or_else(PoisonError::into_inner);
+            cursors.tools.drain().for_each(|(_, cursor)| cursor.destroy());
+            cursors.bitmaps.take()
+        };
+        if let Some(bitmaps) = bitmaps {
+            bitmaps.destroy();
+        }
+        self.tools.drain().for_each(|(_, (_, tool))| tool.destroy());
         self.tablets.drain(..).for_each(|tablet| tablet.destroy());
         self.rings.drain(..).for_each(|(_, ring)| ring.destroy());
         self.strips.drain(..).for_each(|(_, strip)| strip.destroy());
@@ -509,6 +903,13 @@ impl Dispatch<WlRegistry, ()> for Reader {
                 // A global removed before `bind_globals` runs must not be bound: the compositor answers a bind of a
                 // removed global with a protocol error, which closes the window's connection.
                 state.globals.retain(|(global, _, _)| *global != name);
+                // The seat's tools end, so the app lets go of what one of them holds.
+                let tools: Vec<u32> = state.tools.iter().filter(|(_, (seat, _))| *seat == name).map(|(&id, _)| id).collect();
+                for id in tools {
+                    if state.remove_tool(id) {
+                        state.report(TabletEvent::Removed { tool: id });
+                    }
+                }
                 if let Some((seat, tablet_seat)) = state.seats.remove(&name) {
                     tablet_seat.destroy();
                     if seat.version() >= SEAT_RELEASE_SINCE {
@@ -543,19 +944,38 @@ impl Dispatch<WpCursorShapeManagerV1, ()> for Reader {
     fn event(_: &mut Self, _: &WpCursorShapeManagerV1, _: wp_cursor_shape_manager_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
 
+/// The crosshair's objects get no events the reader needs.
+macro_rules! ignore_events {
+    ($($iface:ty, $event:ty;)*) => {$(
+        impl Dispatch<$iface, ()> for Reader {
+            fn event(_: &mut Self, _: &$iface, _: $event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+        }
+    )*};
+}
+ignore_events! {
+    WlCompositor, wl_compositor::Event;
+    WlShm, wl_shm::Event;
+    WlShmPool, wl_shm_pool::Event;
+    WlBuffer, wl_buffer::Event;
+    WlSurface, wl_surface::Event;
+}
+
 impl Dispatch<WpCursorShapeDeviceV1, ()> for Reader {
     fn event(_: &mut Self, _: &WpCursorShapeDeviceV1, _: wp_cursor_shape_device_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
 
 impl Dispatch<ZwpTabletSeatV2, ()> for Reader {
-    fn event(state: &mut Self, _: &ZwpTabletSeatV2, event: zwp_tablet_seat_v2::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+    fn event(state: &mut Self, tablet_seat: &ZwpTabletSeatV2, event: zwp_tablet_seat_v2::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
         match event {
             zwp_tablet_seat_v2::Event::TabletAdded { id } => state.tablets.push(id),
             zwp_tablet_seat_v2::Event::ToolAdded { id } => {
-                if let Some(manager) = &state.cursor_shape {
-                    state.cursors.insert(id.id().protocol_id(), manager.get_tablet_tool_v2(&id, qh, ()));
-                }
-                state.tools.insert(id.id().protocol_id(), id);
+                let shape = state.cursor_shape.as_ref().map(|manager| manager.get_tablet_tool_v2(&id, qh, ()));
+                let mut cursors = state.shared_cursors.lock().unwrap_or_else(PoisonError::into_inner);
+                let surface = cursors.bitmaps.as_ref().map(Bitmaps::surface);
+                cursors.tools.insert(id.id().protocol_id(), ToolCursor { tool: id.clone(), shape, surface, serial: None, shown: None });
+                drop(cursors);
+                let seat = state.seats.iter().find(|(_, (_, theirs))| theirs == tablet_seat).map_or(0, |(&name, _)| name);
+                state.tools.insert(id.id().protocol_id(), (seat, id));
             }
             zwp_tablet_seat_v2::Event::PadAdded { id } => state.pads.push(id),
             _ => {}
@@ -647,13 +1067,21 @@ impl Dispatch<ZwpTabletToolV2, ()> for Reader {
                 capability_of(capability).map(|capability| TabletEvent::Capability { tool: id, capability })
             }
             Event::ProximityIn { serial, surface, .. } => {
-                if let Some(cursor) = state.cursors.get(&id) {
-                    cursor.set_shape(serial, Shape::Default);
-                }
                 let surface = surface.id().protocol_id();
-                Some(TabletEvent::ProximityIn { tool: id, surface, on_window: Some(surface) == state.surface })
+                let on_window = Some(surface) == state.surface;
+                state.proximity(id, on_window.then_some(serial));
+                if !on_window {
+                    let cursors = state.shared_cursors.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(cursor) = cursors.tools.get(&id) {
+                        cursor.show(serial, &Cursor::Default, cursors.bitmaps.as_ref());
+                    }
+                }
+                Some(TabletEvent::ProximityIn { tool: id, surface, on_window })
             }
-            Event::ProximityOut => Some(TabletEvent::ProximityOut { tool: id }),
+            Event::ProximityOut => {
+                state.proximity(id, None);
+                Some(TabletEvent::ProximityOut { tool: id })
+            }
             Event::Down { .. } => Some(TabletEvent::Down { tool: id }),
             Event::Up => Some(TabletEvent::Up { tool: id }),
             Event::Motion { x, y } => Some(TabletEvent::Motion { tool: id, x, y }),
@@ -666,25 +1094,32 @@ impl Dispatch<ZwpTabletToolV2, ()> for Reader {
             }
             Event::Frame { .. } => Some(TabletEvent::Frame { tool: id }),
             Event::Removed => {
-                if let Some(cursor) = state.cursors.remove(&id) {
-                    cursor.destroy();
+                if state.remove_tool(id) {
+                    Some(TabletEvent::Removed { tool: id })
+                } else {
+                    // Already ended with its seat (which reported it), or never tracked.
+                    tool.destroy();
+                    None
                 }
-                state.tools.remove(&id);
-                tool.destroy();
-                Some(TabletEvent::Removed { tool: id })
             }
             _ => None,
         };
-        if let Some(event) = translated
-            && !state.stopping
-            && !state.panicked
-        {
-            let on_event = &mut state.on_event;
-            // A panic in the app's callback stops the reader through its normal shutdown.
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_event(event))).is_err() {
-                state.panicked = true;
-            }
+        if let Some(event) = translated {
+            state.report(event);
         }
+    }
+}
+
+impl Reader {
+    /// Records whether tool `id` is over the window, with the serial to set its cursor with, and gives it the wanted
+    /// cursor.
+    fn proximity(&self, id: u32, serial: Option<u32>) {
+        let mut cursors = self.shared_cursors.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(t) = cursors.tools.get_mut(&id) {
+            t.serial = serial;
+            t.shown = None;
+        }
+        cursors.apply();
     }
 }
 
@@ -755,6 +1190,14 @@ mod tests {
     /// The names of reader threads that have stopped, recorded by [`CountClose`] and by [`count_stop`].
     static CLOSED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+    /// The reader thread named [`NO_CROSSHAIR`] makes no crosshair, as when its shared memory cannot be made.
+    const NO_CROSSHAIR: &str = "test-tablet-no-crosshair";
+
+    /// Whether the current reader thread makes no crosshair.
+    pub(super) fn refuses_crosshair() -> bool {
+        std::thread::current().name() == Some(NO_CROSSHAIR)
+    }
+
     /// Records that the current reader thread left its dispatch loop and polls the socket for events no more.
     pub(super) fn count_stop() {
         let name = std::thread::current().name().unwrap_or_default().to_owned();
@@ -811,11 +1254,17 @@ mod tests {
     /// An in-process compositor on one end of a socket pair: `wl_compositor`, `wl_seat` and, with `tablet`,
     /// `zwp_tablet_manager_v2`. When a client asks for a tablet seat it announces one tablet and one eraser tool, and
     /// sends the eraser over the client's surface: proximity in, pressure, motion and a frame, then proximity out and
-    /// a frame.
+    /// a frame. With [`Options::cursor_shape`] it also offers `wp_cursor_shape_manager_v1` and records the cursors the
+    /// client sets; with [`Options::stay`] the eraser stays over the surface after its first frame. With
+    /// [`Options::shm`] it offers `wl_shm`, and with [`Options::remove_seat`] the eraser touches the tablet in its first
+    /// frame and the seat goes away right after.
     mod server {
         use std::os::unix::net::UnixStream;
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, Mutex, PoisonError};
+
+        use wayland_protocols::wp::cursor_shape::v1::server::wp_cursor_shape_device_v1::{self, WpCursorShapeDeviceV1};
+        use wayland_protocols::wp::cursor_shape::v1::server::wp_cursor_shape_manager_v1::{self, WpCursorShapeManagerV1};
 
         use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_manager_v2::{self, ZwpTabletManagerV2};
         use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_pad_group_v2::{self, ZwpTabletPadGroupV2};
@@ -826,17 +1275,41 @@ mod tests {
         use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_tool_v2::{self, ZwpTabletToolV2};
         use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_v2::{self, ZwpTabletV2};
         use wayland_server::backend::ClientData;
+        use wayland_server::backend::GlobalId;
+        use wayland_server::protocol::wl_buffer::{self, WlBuffer};
         use wayland_server::protocol::wl_compositor::{self, WlCompositor};
         use wayland_server::protocol::wl_seat::{self, WlSeat};
+        use wayland_server::protocol::wl_shm::{self, WlShm};
+        use wayland_server::protocol::wl_shm_pool::{self, WlShmPool};
         use wayland_server::protocol::wl_surface::{self, WlSurface};
         use wayland_server::{Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New};
 
         /// The tablet objects the client destroyed, by interface.
         pub type Destroyed = Arc<Mutex<Vec<&'static str>>>;
 
+        /// The cursors the client set for the tool: a shape's name, or "hidden".
+        pub type Cursors = Arc<Mutex<Vec<String>>>;
+
+        /// What the compositor offers beyond the tablet protocol. With `buffers`, each buffer the client makes is
+        /// recorded among the cursors as "buffer <width>x<height>".
+        #[derive(Clone, Copy, Default)]
+        pub struct Options {
+            pub cursor_shape: bool,
+            pub stay: bool,
+            pub shm: bool,
+            pub remove_seat: bool,
+            pub buffers: bool,
+        }
+
+        /// A surface's user data: the size of the buffer attached last.
+        type Attached = Mutex<Option<[i32; 2]>>;
+
         struct State {
             surface: Option<WlSurface>,
             destroyed: Destroyed,
+            cursors: Cursors,
+            options: Options,
+            seat: Option<GlobalId>,
         }
 
         impl State {
@@ -851,18 +1324,36 @@ mod tests {
         /// Runs the compositor on a thread of its own until `stop` is set, and lists in `destroyed` the tablet
         /// objects the client destroys.
         pub fn start(stream: UnixStream, tablet: bool, stop: Arc<AtomicBool>, destroyed: Destroyed) -> std::thread::JoinHandle<()> {
+            start_with(stream, tablet, Options::default(), stop, destroyed, Cursors::default())
+        }
+
+        /// [`start`] with `options`, recording in `cursors` the cursors the client sets.
+        pub fn start_with(
+            stream: UnixStream,
+            tablet: bool,
+            options: Options,
+            stop: Arc<AtomicBool>,
+            destroyed: Destroyed,
+            cursors: Cursors,
+        ) -> std::thread::JoinHandle<()> {
             std::thread::spawn(move || {
                 let Ok(mut display) = Display::<State>::new() else { panic!("no display") };
                 let handle = display.handle();
                 handle.create_global::<State, WlCompositor, ()>(1, ());
-                handle.create_global::<State, WlSeat, ()>(1, ());
+                let seat = handle.create_global::<State, WlSeat, ()>(1, ());
+                if options.shm {
+                    handle.create_global::<State, WlShm, ()>(1, ());
+                }
                 if tablet {
                     handle.create_global::<State, ZwpTabletManagerV2, ()>(1, ());
+                }
+                if options.cursor_shape {
+                    handle.create_global::<State, WpCursorShapeManagerV1, ()>(1, ());
                 }
                 if display.handle().insert_client(stream, Arc::new(NoData)).is_err() {
                     panic!("client not inserted");
                 }
-                let mut state = State { surface: None, destroyed };
+                let mut state = State { surface: None, destroyed, cursors, options, seat: Some(seat) };
                 while !stop.load(Ordering::SeqCst) {
                     if display.dispatch_clients(&mut state).is_err() || display.flush_clients().is_err() {
                         break;
@@ -884,6 +1375,84 @@ mod tests {
         bind_global!(WlCompositor);
         bind_global!(WlSeat);
         bind_global!(ZwpTabletManagerV2);
+        bind_global!(WpCursorShapeManagerV1);
+        bind_global!(WlShm);
+
+        impl Dispatch<WlShm, ()> for State {
+            fn request(_: &mut Self, _: &Client, _: &WlShm, request: wl_shm::Request, _: &(), _: &DisplayHandle, init: &mut DataInit<'_, Self>) {
+                if let wl_shm::Request::CreatePool { id, .. } = request {
+                    init.init(id, ());
+                }
+            }
+        }
+
+        impl Dispatch<WlShmPool, ()> for State {
+            fn request(
+                state: &mut Self,
+                _: &Client,
+                _: &WlShmPool,
+                request: wl_shm_pool::Request,
+                _: &(),
+                _: &DisplayHandle,
+                init: &mut DataInit<'_, Self>,
+            ) {
+                if let wl_shm_pool::Request::CreateBuffer { id, width, height, .. } = request {
+                    init.init(id, [width, height]);
+                    if state.options.buffers {
+                        state.cursors.lock().unwrap_or_else(PoisonError::into_inner).push(format!("buffer {width}x{height}"));
+                    }
+                }
+            }
+        }
+
+        impl Dispatch<WlBuffer, [i32; 2]> for State {
+            fn request(_: &mut Self, _: &Client, _: &WlBuffer, _: wl_buffer::Request, _: &[i32; 2], _: &DisplayHandle, _: &mut DataInit<'_, Self>) {}
+        }
+
+        impl Dispatch<WpCursorShapeManagerV1, ()> for State {
+            fn request(
+                _: &mut Self,
+                _: &Client,
+                _: &WpCursorShapeManagerV1,
+                request: wp_cursor_shape_manager_v1::Request,
+                _: &(),
+                _: &DisplayHandle,
+                init: &mut DataInit<'_, Self>,
+            ) {
+                match request {
+                    wp_cursor_shape_manager_v1::Request::GetTabletToolV2 { cursor_shape_device, .. }
+                    | wp_cursor_shape_manager_v1::Request::GetPointer { cursor_shape_device, .. } => {
+                        init.init(cursor_shape_device, ());
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        impl Dispatch<WpCursorShapeDeviceV1, ()> for State {
+            fn request(
+                state: &mut Self,
+                _: &Client,
+                device: &WpCursorShapeDeviceV1,
+                request: wp_cursor_shape_device_v1::Request,
+                _: &(),
+                _: &DisplayHandle,
+                _: &mut DataInit<'_, Self>,
+            ) {
+                if let wp_cursor_shape_device_v1::Request::SetShape { shape: wayland_server::WEnum::Value(shape), .. } = request {
+                    // Version 2 added `dnd_ask` and `all_resize`: a real compositor ends the connection when an older
+                    // device gets one, so they are recorded as such.
+                    use wp_cursor_shape_device_v1::Shape;
+                    let since_v2 = matches!(shape, Shape::DndAsk | Shape::AllResize);
+                    let seen = if since_v2 && wayland_server::Resource::version(device) < 2 {
+                        format!("{shape:?}, not in version {}", wayland_server::Resource::version(device))
+                    } else {
+                        format!("{shape:?}")
+                    };
+                    state.cursors.lock().unwrap_or_else(PoisonError::into_inner).push(seen);
+                }
+            }
+        }
 
         impl Dispatch<WlCompositor, ()> for State {
             fn request(
@@ -896,13 +1465,28 @@ mod tests {
                 init: &mut DataInit<'_, Self>,
             ) {
                 if let wl_compositor::Request::CreateSurface { id } = request {
-                    state.surface = Some(init.init(id, ()));
+                    // The first surface is the window's; later ones are the reader's cursor surfaces.
+                    let surface = init.init(id, Attached::default());
+                    state.surface.get_or_insert(surface);
                 }
             }
         }
 
-        impl Dispatch<WlSurface, ()> for State {
-            fn request(_: &mut Self, _: &Client, _: &WlSurface, _: wl_surface::Request, _: &(), _: &DisplayHandle, _: &mut DataInit<'_, Self>) {}
+        impl Dispatch<WlSurface, Attached> for State {
+            fn request(
+                _: &mut Self,
+                _: &Client,
+                _: &WlSurface,
+                request: wl_surface::Request,
+                attached: &Attached,
+                _: &DisplayHandle,
+                _: &mut DataInit<'_, Self>,
+            ) {
+                if let wl_surface::Request::Attach { buffer, .. } = request {
+                    let size = buffer.and_then(|buffer| wayland_server::Resource::data::<[i32; 2]>(&buffer).copied());
+                    *attached.lock().unwrap_or_else(PoisonError::into_inner) = size;
+                }
+            }
         }
 
         impl Dispatch<WlSeat, ()> for State {
@@ -948,11 +1532,20 @@ mod tests {
                 group.done();
                 pad.done();
                 tool.proximity_in(1, &tablet, &surface);
+                if state.options.remove_seat {
+                    tool.down(2);
+                }
                 tool.pressure(65_535);
                 tool.motion(3.0, 4.0);
                 tool.frame(0);
-                tool.proximity_out();
-                tool.frame(1);
+                if state.options.remove_seat
+                    && let Some(seat) = state.seat.take()
+                {
+                    handle.remove_global::<Self>(seat);
+                } else if !state.options.stay {
+                    tool.proximity_out();
+                    tool.frame(1);
+                }
                 pad.removed();
             }
         }
@@ -969,7 +1562,37 @@ mod tests {
         }
         record_destroy!(ZwpTabletSeatV2, zwp_tablet_seat_v2::Request, "zwp_tablet_seat_v2");
         record_destroy!(ZwpTabletV2, zwp_tablet_v2::Request, "zwp_tablet_v2");
-        record_destroy!(ZwpTabletToolV2, zwp_tablet_tool_v2::Request, "zwp_tablet_tool_v2");
+
+        impl Dispatch<ZwpTabletToolV2, ()> for State {
+            fn request(
+                state: &mut Self,
+                _: &Client,
+                _: &ZwpTabletToolV2,
+                request: zwp_tablet_tool_v2::Request,
+                _: &(),
+                _: &DisplayHandle,
+                _: &mut DataInit<'_, Self>,
+            ) {
+                match request {
+                    zwp_tablet_tool_v2::Request::SetCursor { surface, hotspot_x, hotspot_y, .. } => {
+                        let attached = surface.map(|surface| {
+                            wayland_server::Resource::data::<Attached>(&surface)
+                                .and_then(|attached| *attached.lock().unwrap_or_else(PoisonError::into_inner))
+                        });
+                        // The crosshair is the 15-pixel bitmap with its hotspot in the middle.
+                        let cursor = match attached {
+                            None => "hidden".to_owned(),
+                            Some(Some([15, 15])) if (hotspot_x, hotspot_y) == (7, 7) => "crosshair".to_owned(),
+                            Some(Some([width, height])) => format!("image {width}x{height} at {hotspot_x},{hotspot_y}"),
+                            Some(None) => "a surface without a buffer".to_owned(),
+                        };
+                        state.cursors.lock().unwrap_or_else(PoisonError::into_inner).push(cursor);
+                    }
+                    zwp_tablet_tool_v2::Request::Destroy => state.destroyed("zwp_tablet_tool_v2"),
+                    _ => {}
+                }
+            }
+        }
         record_destroy!(ZwpTabletPadV2, zwp_tablet_pad_v2::Request, "zwp_tablet_pad_v2");
         record_destroy!(ZwpTabletPadGroupV2, zwp_tablet_pad_group_v2::Request, "zwp_tablet_pad_group_v2");
         record_destroy!(ZwpTabletPadRingV2, zwp_tablet_pad_ring_v2::Request, "zwp_tablet_pad_ring_v2");
@@ -1119,6 +1742,305 @@ mod tests {
         assert_eq!(destroyed, expected);
         stop_server.store(true, Ordering::SeqCst);
         let _ = compositor.join();
+    }
+
+    #[test]
+    fn a_shape_newer_than_the_device_falls_back_to_the_arrow() {
+        for shape in [Shape::DndAsk, Shape::AllResize] {
+            assert_eq!(shape_at(shape, 1), Shape::Default, "{shape:?}");
+            assert_eq!(shape_at(shape, 2), shape, "{shape:?}");
+        }
+        for shape in [Shape::Default, Shape::Crosshair, Shape::ZoomOut] {
+            assert_eq!(shape_at(shape, 1), shape, "{shape:?}");
+        }
+    }
+
+    /// The arrow at proximity in, then the cursors the app asks for, each sent once.
+    #[test]
+    fn set_cursor_reaches_a_tool_over_the_window() {
+        let Ok((server_end, client_end)) = std::os::unix::net::UnixStream::pair() else { panic!("no socket pair") };
+        let stop_server = Arc::new(AtomicBool::new(false));
+        let cursors = server::Cursors::default();
+        let options = server::Options { cursor_shape: true, stay: true, ..Default::default() };
+        let compositor = server::start_with(server_end, true, options, Arc::clone(&stop_server), server::Destroyed::default(), Arc::clone(&cursors));
+        let window = Arc::new(TestWindow::connect(client_end));
+        let (frames, framed) = std::sync::mpsc::channel();
+        let started = spawn_tablet(
+            "test-tablet",
+            Arc::clone(&window),
+            move |event| {
+                if matches!(event, TabletEvent::Frame { .. }) {
+                    let _ = frames.send(());
+                }
+            },
+            || {},
+        );
+        let Ok(Some(tablet)) = started else { panic!("the reader did not start: {started:?}") };
+        assert_eq!(framed.recv_timeout(Duration::from_secs(30)), Ok(()), "no frame within 30 s");
+        let seen = || cursors.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let wait_for = |n: usize| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while seen().len() < n && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            seen()
+        };
+        assert_eq!(wait_for(1), ["Default"], "the arrow until the app asks for another cursor");
+        tablet.set_cursor(Cursor::Shape(Shape::Crosshair));
+        tablet.set_cursor(Cursor::Shape(Shape::Crosshair));
+        tablet.set_cursor(Cursor::Hidden);
+        assert_eq!(wait_for(3), ["Default", "Crosshair", "hidden"], "each change once");
+        // The compositor's device is version 1: the version 2 shapes show as the arrow.
+        tablet.set_cursor(Cursor::Shape(Shape::DndAsk));
+        tablet.set_cursor(Cursor::Shape(Shape::AllResize));
+        tablet.set_cursor(Cursor::Shape(Shape::Crosshair));
+        assert_eq!(wait_for(6), ["Default", "Crosshair", "hidden", "Default", "Default", "Crosshair"]);
+        drop(tablet);
+        stop_server.store(true, Ordering::SeqCst);
+        let _ = compositor.join();
+    }
+
+    /// Without cursor-shape, the crosshair at proximity in, and a hidden cursor now that it can be shown again.
+    #[test]
+    fn a_compositor_without_cursor_shapes_gets_the_crosshair() {
+        let Ok((server_end, client_end)) = std::os::unix::net::UnixStream::pair() else { panic!("no socket pair") };
+        let stop_server = Arc::new(AtomicBool::new(false));
+        let cursors = server::Cursors::default();
+        let options = server::Options { stay: true, shm: true, ..Default::default() };
+        let compositor = server::start_with(server_end, true, options, Arc::clone(&stop_server), server::Destroyed::default(), Arc::clone(&cursors));
+        let window = Arc::new(TestWindow::connect(client_end));
+        let started = spawn_tablet("test-tablet", Arc::clone(&window), |_| {}, || {});
+        let Ok(Some(tablet)) = started else { panic!("the reader did not start: {started:?}") };
+        let seen = || cursors.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let wait_for = |n: usize| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while seen().len() < n && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            seen()
+        };
+        assert_eq!(wait_for(1), ["crosshair"], "the tool shows a cursor at proximity in");
+        tablet.set_cursor(Cursor::Hidden);
+        tablet.set_cursor(Cursor::Shape(Shape::Text));
+        assert_eq!(wait_for(3), ["crosshair", "hidden", "crosshair"]);
+        drop(tablet);
+        stop_server.store(true, Ordering::SeqCst);
+        let _ = compositor.join();
+    }
+
+    /// A 4×3 image with its hotspot at (1, 2), filled with one color.
+    fn image(rgba: [u8; 4]) -> CursorImage {
+        let Ok(image) = CursorImage::from_rgba(&rgba.repeat(12), [4, 3], [1, 2]) else { panic!("a valid image") };
+        image
+    }
+
+    /// Starts a compositor with `options` and a reader in a thread named `name`, and returns once the reader has
+    /// reported the tool's frames (one with [`server::Options::stay`], two without). The returned closure gives the
+    /// cursors the compositor recorded once every request sent so far has reached it; the compositor stops when the
+    /// returned guard is dropped.
+    fn reader_over_the_window(options: server::Options, name: &str) -> (Tablet, impl Fn() -> Vec<String>, StopServer) {
+        let Ok((server_end, client_end)) = std::os::unix::net::UnixStream::pair() else { panic!("no socket pair") };
+        let stop_server = Arc::new(AtomicBool::new(false));
+        let cursors = server::Cursors::default();
+        let thread = server::start_with(server_end, true, options, Arc::clone(&stop_server), server::Destroyed::default(), Arc::clone(&cursors));
+        let compositor = StopServer(stop_server, Some(thread));
+        let window = Arc::new(TestWindow::connect(client_end));
+        let (frames, framed) = std::sync::mpsc::channel();
+        let started = spawn_tablet(
+            name,
+            Arc::clone(&window),
+            move |event| {
+                if matches!(event, TabletEvent::Frame { .. }) {
+                    let _ = frames.send(());
+                }
+            },
+            || {},
+        );
+        let Ok(Some(tablet)) = started else { panic!("the reader did not start: {started:?}") };
+        for _ in 0..if options.stay { 1 } else { 2 } {
+            assert_eq!(framed.recv_timeout(Duration::from_secs(30)), Ok(()), "no frame within 30 s");
+        }
+        // The reader queued the proximity's cursor before it reported the frame; the roundtrip sends the connection's
+        // queued requests and waits for the compositor to handle them.
+        let seen = move || {
+            window.roundtrip();
+            cursors.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        };
+        (tablet, seen, compositor)
+    }
+
+    /// Stops the test compositor's thread and waits for it when dropped, also when a test fails.
+    struct StopServer(Arc<AtomicBool>, Option<std::thread::JoinHandle<()>>);
+
+    impl Drop for StopServer {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+            if let Some(thread) = self.1.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    /// An image shows on the tool's own surface where the compositor offers shared memory, also beside cursor shapes;
+    /// its buffer is made once and is reused when the image comes back, and a new image gets a buffer of its own.
+    #[test]
+    fn an_image_cursor_shows_on_the_tools_surface() {
+        let options = server::Options { cursor_shape: true, shm: true, buffers: true, stay: true, ..Default::default() };
+        let (tablet, seen, _compositor) = reader_over_the_window(options, "test-tablet");
+        assert_eq!(seen(), ["Default"]);
+        let brush = image([255, 0, 0, 255]);
+        tablet.set_cursor(Cursor::Image(brush.clone()));
+        tablet.set_cursor(Cursor::Image(brush.clone()));
+        assert_eq!(seen(), ["Default", "buffer 4x3", "image 4x3 at 1,2"], "one buffer, shown once");
+        tablet.set_cursor(Cursor::Shape(Shape::Crosshair));
+        tablet.set_cursor(Cursor::Image(brush));
+        assert_eq!(seen()[3..], ["Crosshair", "image 4x3 at 1,2"], "the image comes back without a new buffer");
+        let Ok(other) = CursorImage::from_rgba(&[0; 16], [2, 2], [0, 1]) else { panic!("a valid image") };
+        tablet.set_cursor(Cursor::Image(other));
+        assert_eq!(seen()[5..], ["buffer 2x2", "image 2x2 at 0,1"]);
+        drop(tablet);
+    }
+
+    /// Without shared memory an image shows as the crosshair shape, so the pen still shows where it points.
+    #[test]
+    fn an_image_without_shared_memory_shows_the_crosshair_shape() {
+        let (tablet, seen, _compositor) =
+            reader_over_the_window(server::Options { cursor_shape: true, stay: true, ..Default::default() }, "test-tablet");
+        tablet.set_cursor(Cursor::Image(image([0, 0, 0, 255])));
+        assert_eq!(seen(), ["Default", "Crosshair"]);
+        drop(tablet);
+    }
+
+    /// With neither cursor shapes nor shared memory, an image sets no cursor, as every other cursor does there.
+    #[test]
+    fn an_image_without_shapes_or_shared_memory_sets_no_cursor() {
+        let (tablet, seen, _compositor) = reader_over_the_window(server::Options { stay: true, ..Default::default() }, "test-tablet");
+        tablet.set_cursor(Cursor::Image(image([0, 0, 0, 255])));
+        tablet.set_cursor(Cursor::Hidden);
+        assert_eq!(seen(), Vec::<String>::new());
+        drop(tablet);
+    }
+
+    /// No buffer is made for an image while no tool is over the window.
+    #[test]
+    fn an_image_makes_no_buffer_while_no_tool_is_over_the_window() {
+        let options = server::Options { cursor_shape: true, shm: true, buffers: true, ..Default::default() };
+        let (tablet, seen, _compositor) = reader_over_the_window(options, "test-tablet");
+        tablet.set_cursor(Cursor::Image(image([0, 255, 0, 255])));
+        assert_eq!(seen(), ["Default"], "the tool left after its first frame");
+        drop(tablet);
+    }
+
+    /// Without cursor shapes the image and the crosshair bitmap take turns on the tool's surface.
+    #[test]
+    fn the_crosshair_bitmap_comes_back_after_an_image() {
+        let (tablet, seen, _compositor) = reader_over_the_window(server::Options { shm: true, stay: true, ..Default::default() }, "test-tablet");
+        tablet.set_cursor(Cursor::Image(image([0, 0, 255, 128])));
+        tablet.set_cursor(Cursor::Shape(Shape::Text));
+        tablet.set_cursor(Cursor::Hidden);
+        assert_eq!(seen(), ["crosshair", "image 4x3 at 1,2", "crosshair", "hidden"]);
+        drop(tablet);
+    }
+
+    /// Where only images can show (the crosshair's memory could not be made), every other cursor hides the tool's
+    /// cursor, so an image shown before does not stay over the window.
+    #[test]
+    fn without_a_crosshair_no_image_stays_after_it_is_replaced() {
+        let (tablet, seen, _compositor) = reader_over_the_window(server::Options { shm: true, stay: true, ..Default::default() }, NO_CROSSHAIR);
+        tablet.set_cursor(Cursor::Image(image([0, 0, 255, 255])));
+        tablet.set_cursor(Cursor::Shape(Shape::Text));
+        tablet.set_cursor(Cursor::Image(image([0, 0, 255, 255])));
+        tablet.set_cursor(Cursor::Hidden);
+        assert_eq!(seen(), ["hidden", "image 4x3 at 1,2", "hidden", "image 4x3 at 1,2", "hidden"]);
+        drop(tablet);
+    }
+
+    /// The bitmap is premultiplied ARGB8888 (bytes B, G, R, A); invalid sizes and hotspots are refused.
+    #[test]
+    fn a_cursor_image_is_premultiplied_and_checked() {
+        let rgba = [200, 100, 50, 128, 1, 2, 3, 255, 9, 9, 9, 0];
+        let Ok(image) = CursorImage::from_rgba(&rgba, [3, 1], [2, 0]) else { panic!("a valid image") };
+        assert_eq!(&*image.pixels, [25, 50, 100, 128, 3, 2, 1, 255, 0, 0, 0, 0]);
+        assert_eq!((image.size(), image.hotspot()), ([3, 1], [2, 0]));
+        for (len, size, hotspot) in [
+            (0, [0, 1], [0, 0]),
+            (0, [1, 0], [0, 0]),
+            (4 * 2049, [2049, 1], [0, 0]),
+            (4 * 2049, [1, 2049], [0, 0]),
+            (4 * 3, [2, 2], [0, 0]),
+            (4 * 5, [2, 2], [0, 0]),
+            (4 * 4, [2, 2], [2, 0]),
+            (4 * 4, [2, 2], [0, 2]),
+        ] {
+            let made = CursorImage::from_rgba(&vec![0; len], size, hotspot);
+            assert!(made.is_err(), "{size:?} at {hotspot:?} from {len} bytes");
+        }
+        assert!(CursorImage::from_rgba(&vec![0; 4 * 2048], [2048, 1], [2047, 0]).is_ok(), "the largest side");
+    }
+
+    /// The probe asks the compositor the app's connection will use, and does not answer for an inherited socket it
+    /// cannot open.
+    #[test]
+    fn the_probe_follows_the_apps_connection() {
+        let os = |s: &str| Some(OsString::from(s));
+        assert_eq!(probe_target(os("3"), None, None), ProbeTarget::Unknown, "a socket-only session");
+        assert_eq!(probe_target(os("3"), os("wayland-0"), os("/run/user/1")), ProbeTarget::Unknown, "the socket comes first");
+        assert_eq!(probe_target(None, os("wayland-0"), os("/run/user/1")), ProbeTarget::Socket(PathBuf::from("/run/user/1/wayland-0")));
+        assert_eq!(probe_target(None, os("/tmp/w"), None), ProbeTarget::Socket(PathBuf::from("/tmp/w")));
+        assert_eq!(probe_target(None, os("wayland-0"), os("relative")), ProbeTarget::Nothing);
+        assert_eq!(probe_target(None, None, os("/run/user/1")), ProbeTarget::Nothing);
+        assert_eq!(probe_target(os(""), os(""), os("/run/user/1")), ProbeTarget::Nothing, "empty variables count as unset");
+        assert_eq!(probe_target(os(""), os("wayland-0"), os("/run/user/1")), ProbeTarget::Socket(PathBuf::from("/run/user/1/wayland-0")));
+    }
+
+    /// A seat that goes away while its pen touches the tablet ends the pen's tool, so the app lets go of the press.
+    #[test]
+    fn a_removed_seat_ends_its_tools() {
+        let Ok((server_end, client_end)) = std::os::unix::net::UnixStream::pair() else { panic!("no socket pair") };
+        let stop_server = Arc::new(AtomicBool::new(false));
+        let destroyed = server::Destroyed::default();
+        let options = server::Options { remove_seat: true, ..Default::default() };
+        let compositor = server::start_with(server_end, true, options, Arc::clone(&stop_server), Arc::clone(&destroyed), server::Cursors::default());
+        let window = Arc::new(TestWindow::connect(client_end));
+        let (events, received) = std::sync::mpsc::channel();
+        let started = spawn_tablet(
+            "test-tablet",
+            Arc::clone(&window),
+            move |event| {
+                let _ = events.send(event);
+            },
+            || {},
+        );
+        let Ok(Some(tablet)) = started else { panic!("the reader did not start: {started:?}") };
+        let mut got = Vec::new();
+        while !matches!(got.last(), Some(TabletEvent::Removed { .. })) {
+            match received.recv_timeout(Duration::from_secs(30)) {
+                Ok(event) => got.push(event),
+                Err(e) => panic!("no removal after {got:?}: {e}"),
+            }
+        }
+        let Some(&TabletEvent::Type { tool, .. }) = got.first() else { panic!("{got:?}") };
+        assert!(got.contains(&TabletEvent::Down { tool }), "{got:?}");
+        assert_eq!(got.last(), Some(&TabletEvent::Removed { tool }));
+        drop(tablet);
+        window.roundtrip();
+        let destroyed = destroyed.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(destroyed.iter().filter(|d| **d == "zwp_tablet_tool_v2").count(), 1, "{destroyed:?}");
+        stop_server.store(true, Ordering::SeqCst);
+        let _ = compositor.join();
+    }
+
+    #[test]
+    fn the_probe_sees_whether_the_compositor_offers_the_tablet_protocol() {
+        for tablet in [true, false] {
+            let Ok((server_end, client_end)) = std::os::unix::net::UnixStream::pair() else { panic!("no socket pair") };
+            let stop_server = Arc::new(AtomicBool::new(false));
+            let compositor = server::start(server_end, tablet, Arc::clone(&stop_server), server::Destroyed::default());
+            let Ok(connection) = Connection::from_socket(client_end) else { panic!("no connection") };
+            assert_eq!(offers_tablet(&connection), tablet);
+            stop_server.store(true, Ordering::SeqCst);
+            let _ = compositor.join();
+        }
     }
 
     #[test]

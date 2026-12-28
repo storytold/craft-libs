@@ -11,7 +11,8 @@ use craft_ui::choice::{SwatchArrangement, SwatchTable};
 use craft_ui::contract::{Show as _, ShowContainer as _};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::Label;
-use craft_ui::testing::pointer::moved;
+use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::pointer::{self, moved};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Pos2, Rect, vec2};
 
@@ -125,6 +126,108 @@ fn the_cell_under_the_pointer_is_previewed_once_until_the_pointer_leaves() {
     fixture.frame(vec![moved(Pos2::new(cell.center().x, last.max.y + 40.0))]);
     fixture.settle();
     assert_eq!(reported(&log), vec![Preview::Ended], "leaving the cells ends the preview, once");
+}
+
+#[trial]
+fn a_primary_click_space_or_access_click_on_the_selected_swatch_reports_it_on_release_and_secondary_clicks_do_not() {
+    let entries: Vec<(Label, Srgba)> = (0..8).map(|i| (Label::from(format!("Cell {i}")), Srgba::rgb(i as f32 / 8.0, 0.4, 0.6))).collect();
+    let picks = Rc::new(RefCell::new(Vec::new()));
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let mut fixture = Fixture::new({
+        let picks = Rc::clone(&picks);
+        let chosen = Rc::clone(&chosen);
+        move |ui| {
+            let out = SwatchTable::new("Colors", &entries).per_row(4).show_all(ui);
+            picks.borrow_mut().extend(out.selected);
+            *chosen.borrow_mut() = out.chosen;
+        }
+    });
+    fixture.room(vec2(400.0, 300.0));
+    fixture.settle();
+    picks.borrow_mut().clear();
+
+    let cell2 = fixture.by_label("Cell 2").expect("cell 2");
+    fixture.click(&cell2).settle();
+    assert_eq!(std::mem::take(&mut *picks.borrow_mut()), vec![2], "primary click selects cell 2");
+    assert_eq!(*chosen.borrow(), vec![2]);
+
+    // Dragging off the already-selected cell cancels without re-picking.
+    fixture.advance(1.0);
+    let c2 = fixture.by_label("Cell 2").expect("cell 2").rect.center();
+    let c5 = fixture.by_label("Cell 5").expect("cell 5").rect.center();
+    fixture.frame(vec![moved(c2), pointer::press(c2)]);
+    assert!(picks.borrow().is_empty(), "press on an already-selected cell waits for release");
+    fixture.frame(vec![moved(c5), pointer::release(c5)]).settle();
+    assert!(picks.borrow().is_empty(), "dragging off the already-selected cell cancels without picking");
+
+    // Clicking the already-selected cell reports it once on release.
+    fixture.advance(1.0);
+    fixture.frame(vec![moved(c2), pointer::press(c2)]);
+    assert!(picks.borrow().is_empty(), "still silent on press");
+    fixture.frame(vec![pointer::release(c2)]).settle();
+    assert_eq!(std::mem::take(&mut *picks.borrow_mut()), vec![2], "re-clicking the selected cell reports it on release");
+
+    // Space and AccessKit click on the already-selected cell report it too.
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(std::mem::take(&mut *picks.borrow_mut()), vec![2], "Space on the already-selected cell reports it");
+    let cell2 = fixture.by_label("Cell 2").expect("cell 2");
+    fixture.access(AccessActionKind::Click, &cell2).settle();
+    assert_eq!(std::mem::take(&mut *picks.borrow_mut()), vec![2], "AccessKit click on the already-selected cell reports it");
+    let cell5 = fixture.by_label("Cell 5").expect("cell 5");
+    fixture.access(AccessActionKind::Click, &cell5).settle();
+    assert_eq!(std::mem::take(&mut *picks.borrow_mut()), vec![5], "AccessKit click on a non-selected cell reports it");
+    assert_eq!(*chosen.borrow(), vec![5], "AccessKit click selects the addressed cell");
+
+    // Secondary and middle clicks leave selection unchanged and report nothing.
+    fixture.frame(vec![moved(c2), pointer::secondary(c2, true)]);
+    fixture.frame(vec![pointer::secondary(c2, false)]).settle();
+    assert!(picks.borrow().is_empty(), "secondary click must not pick a swatch");
+    assert_eq!(*chosen.borrow(), vec![5], "secondary click leaves selection intact");
+
+    let c4 = fixture.by_label("Cell 4").expect("cell 4").rect.center();
+    fixture.frame(vec![moved(c4), pointer::middle(c4, true)]);
+    fixture.frame(vec![pointer::middle(c4, false)]).settle();
+    assert!(picks.borrow().is_empty(), "middle click must not pick a swatch");
+    assert_eq!(*chosen.borrow(), vec![5], "middle click leaves selection intact");
+}
+
+/// The fills of the rectangles `shapes` paint inside `rect`.
+fn fills_in(shapes: &[egui::Shape], rect: Rect) -> Vec<egui::Color32> {
+    let mut fills = Vec::new();
+    for shape in shapes {
+        match shape {
+            egui::Shape::Vec(inner) => fills.extend(fills_in(inner, rect)),
+            egui::Shape::Rect(painted) if rect.expand(0.5).contains_rect(painted.rect) => fills.push(painted.fill),
+            _ => {}
+        }
+    }
+    fills
+}
+
+/// A cell the host gives a drawn color paints it and reports its entry's color; a cell without one and the mixed well
+/// look as they do without the call. The host is asked for its entries only, never for the trailing cell.
+#[trial]
+fn a_cell_paints_its_drawn_color_and_reports_its_own() {
+    use craft_behavior::{IconId, Mixed};
+    use craft_ui::choice::Swatch;
+
+    let (green, muted) = (Srgba::rgb(0.0, 1.0, 0.0), Srgba::rgb(0.2, 0.6, 0.3));
+    let entries = [(Label::from("First"), green), (Label::from("Second"), green)];
+    let mut fixture = Fixture::new(move |ui| {
+        let table = SwatchTable::new("Colors", &entries).trailing("Other", IconId::new("plus"));
+        let _ = table.drawn(move |&at| [Some(muted), None][at]).show_all(ui);
+        let _ = Swatch::new("Several", Mixed::<Srgba>::Mixed).drawn(muted).show(ui);
+    });
+    fixture.room(vec2(400.0, 300.0)).settle();
+    let shapes = fixture.frame_shapes();
+    let cell = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} is shown"));
+    let paints = |name: &str, color: Srgba| fills_in(&shapes, cell(name).rect).contains(&egui::Color32::from(color));
+    assert!(paints("First", muted) && !paints("First", green), "the first cell paints the drawn color alone");
+    assert!(paints("Second", green) && !paints("Second", muted), "the second paints its own");
+    assert!(!paints("Several", muted), "a mixed well keeps its mark");
+    for name in ["First", "Second"] {
+        assert_eq!(fixture.tree().value_of(cell(name).node), Some(green.to_hex().as_str()), "{name} reports its own color");
+    }
 }
 
 /// In a host sized by its content, a table that follows the width wraps its cells to the width a sibling sets, while

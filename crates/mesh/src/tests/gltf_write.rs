@@ -411,6 +411,95 @@ fn parts_with_and_without_normals_are_written_over_their_own_vertices() {
 }
 
 #[test]
+fn authored_tangents_and_morph_offsets_survive_mixed_parts() {
+    let mut scene = rig();
+    let mesh = &mut scene.meshes[0];
+    mesh.parts[0].has_tangents = true;
+    mesh.tangents = vec![[1.0, 0.0, 0.0, -1.0], [0.0, 1.0, 0.0, -1.0], [-1.0, 0.0, 0.0, -1.0], [0.0, -1.0, 0.0, -1.0]];
+    mesh.morph_targets[0].tangents = vec![[0.0; 3], [0.25, 0.0, 0.0], [0.0; 3], [0.0, 0.5, 0.0]];
+    mesh.parts.push(Part { material: Some(0), corners: mesh.parts[0].corners[..3].to_vec(), ..Part::default() });
+    let glb = write_glb(&scene, &Limits::default()).unwrap();
+    let json = json_of(&glb);
+    let primitives = json["meshes"][0]["primitives"].as_array().unwrap();
+    assert_eq!(primitives.len(), 2);
+    let accessor = |id: &Value| &json["accessors"][id.as_u64().unwrap() as usize];
+    let first = &primitives[0];
+    let second = &primitives[1];
+    assert!(first["attributes"].get("TANGENT").is_some());
+    assert!(first["targets"][0].get("TANGENT").is_some());
+    assert_eq!(accessor(&first["attributes"]["TANGENT"])["type"], "VEC4");
+    assert_eq!(accessor(&first["targets"][0]["TANGENT"])["type"], "VEC3");
+    assert!(second["attributes"].get("TANGENT").is_none());
+    assert!(second["targets"][0].get("TANGENT").is_none());
+
+    let reopened = parse(&glb).unwrap();
+    reopened.validate().unwrap();
+    assert!(reopened.warnings.is_empty(), "{:?}", reopened.warnings);
+    let reopened = &reopened.meshes[0];
+    let original = &scene.meshes[0];
+    assert!(reopened.parts[0].has_tangents);
+    assert!(!reopened.parts[1].has_tangents);
+    let frames = |mesh: &Mesh| {
+        mesh.parts[0]
+            .triangles_in(&mesh.positions)
+            .flatten()
+            .map(|corner| {
+                let i = corner.position as usize;
+                (mesh.positions[i], mesh.tangents[i], mesh.morph_targets[0].tangents[i])
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(frames(reopened), frames(original));
+}
+
+#[test]
+fn writer_refuses_invalid_authored_tangent_data() {
+    let mut scene = rig();
+    scene.meshes[0].parts[0].has_tangents = true;
+    scene.meshes[0].tangents = vec![[1.0, 0.0, 0.0, 0.0]; 4];
+    let limits = Limits::default();
+    assert!(matches!(write_glb(&scene, &limits), Err(Error::Malformed(_))));
+    scene.meshes[0].tangents.fill([f64::INFINITY, 0.0, 0.0, -1.0]);
+    assert!(matches!(write_glb(&scene, &limits), Err(Error::Malformed(_))));
+    for direction in [[0.0, 0.0, 0.0, -1.0], [2.0, 0.0, 0.0, 1.0]] {
+        scene.meshes[0].tangents.fill(direction);
+        assert!(matches!(write_glb(&scene, &limits), Err(Error::Malformed(_))));
+    }
+    scene.meshes[0].tangents.fill([1.0, 0.0, 0.0, -1.0]);
+    scene.meshes[0].morph_targets[0].tangents = vec![[f64::NAN, 0.0, 0.0]; 4];
+    assert!(matches!(write_glb(&scene, &limits), Err(Error::Malformed(_))));
+}
+
+#[test]
+fn rounding_in_an_authored_tangent_keeps_its_direction() {
+    let mut scene = rig();
+    scene.meshes[0].parts[0].has_tangents = true;
+    let tangent = [0.6f32, 0.8001, 0.0, -1.0].map(f64::from);
+    scene.meshes[0].tangents = vec![tangent; 4];
+    let reopened = parse(&write_glb(&scene, &Limits::default()).unwrap()).unwrap();
+    assert_eq!(reopened.meshes[0].tangents, [tangent; 4]);
+}
+
+#[test]
+fn authored_tangents_without_normals_roundtrip_for_editing() {
+    let mut scene = rig();
+    let mesh = &mut scene.meshes[0];
+    mesh.normals.clear();
+    mesh.morph_targets[0].normals.clear();
+    mesh.parts[0].has_tangents = true;
+    for corner in &mut mesh.parts[0].corners {
+        corner.normal = crate::NONE;
+    }
+    let tangent = [1.0, 0.0, 0.0, -1.0];
+    mesh.tangents = vec![tangent; 4];
+    let reopened = parse(&write_glb(&scene, &Limits::default()).unwrap()).unwrap();
+    reopened.validate().unwrap();
+    assert!(reopened.meshes[0].normals.is_empty());
+    assert!(reopened.meshes[0].parts[0].has_tangents);
+    assert_eq!(reopened.meshes[0].tangents, [tangent; 4]);
+}
+
+#[test]
 fn writing_a_written_file_again_gives_the_same_bytes() {
     let first = write_glb(&rig_with_extensions(), &Limits::default()).unwrap();
     let second = write_glb(&parse(&first).unwrap(), &Limits::default()).unwrap();

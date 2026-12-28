@@ -9,21 +9,32 @@
 //! 30 seconds of the stream. The capture device and the worker thread stay with the app; this
 //! module only turns samples into text, following Radford et al.
 //! ([arXiv:2212.04356](https://arxiv.org/abs/2212.04356)).
-
-mod mel;
+//!
+//! The network, the tokenizer and the log-mel front end are the whole-file transcriber's
+//! ([`crate::transcribe::whisper`], [`crate::transcribe::mel`]), so streaming and whole-file
+//! transcription run one Whisper engine. That network also returns the decoder's
+//! cross-attention, which word timings need.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use candle_core::{Device, IndexOp, Tensor};
-use candle_nn::VarBuilder;
-use candle_transformers::models::whisper::{self, Config, N_FRAMES, N_SAMPLES, audio, model::Whisper};
-use tokenizers::Tokenizer;
+use candle_core::{IndexOp, Tensor};
 
 use crate::audio::{AudioBuffer, AudioError, Limits, MAX_SAMPLES, StreamResampler, TARGET_RATE};
 use crate::manifest::{ModelManifest, sha256_hex};
 use crate::provider::{AsrError, Recognizer, Segment, State, Status};
+use crate::transcribe::mel::{HOP, N_BINS};
+use crate::transcribe::whisper::model::{Config, Model};
+use crate::transcribe::whisper::tokenizer::Tokenizer;
+
+/// Samples in the encoder's 30-second window.
+const N_SAMPLES: usize = 30 * TARGET_RATE as usize;
+/// Mel frames in that window.
+const N_FRAMES: usize = N_SAMPLES / HOP;
+
+/// The tokens Whisper uses to say a window holds no speech (older and newer tokenizers).
+const NO_SPEECH_TOKENS: [&str; 2] = ["<|nocaptions|>", "<|nospeech|>"];
 
 /// The language tokens Whisper recognises. The tokenizer also knows special tokens that are not
 /// languages; only these become a detection candidate or a prompt token.
@@ -42,11 +53,8 @@ const NO_SPEECH_THRESHOLD: f64 = 0.6;
 
 /// A loaded Whisper model.
 pub struct WhisperEngine {
-    model: Whisper,
+    model: Model,
     tokenizer: Tokenizer,
-    config: Config,
-    mel_filters: Vec<f32>,
-    device: Device,
     sot: u32,
     transcribe: u32,
     no_ts: u32,
@@ -59,60 +67,55 @@ pub struct WhisperEngine {
 }
 
 impl WhisperEngine {
-    /// Load `model.safetensors`, `config.json` and `tokenizer.json` from `dir`.
+    /// Load the [`crate::whisper_tiny`] model from `dir`.
     ///
     /// The directory may be one the user picked, so each manifest file is read once into a
     /// buffer bounded by the recorded size, that buffer's exact size and SHA-256 are checked
     /// against the manifest, and the same verified bytes are parsed. A file replaced between
     /// the read and the parse therefore cannot substitute unverified bytes.
     pub fn load(dir: &Path) -> Result<Self, AsrError> {
-        let manifest = crate::whisper_tiny();
+        Self::load_manifest(dir, &crate::whisper_tiny())
+    }
+
+    /// Load the Whisper model `manifest` describes from `dir`, with the same checks as
+    /// [`WhisperEngine::load`]. The manifest must list `config.json`, `tokenizer.json` and
+    /// `model.safetensors`; any catalogue model ([`crate::transcribe::models::ModelInfo::manifest`])
+    /// does. The tokenizer must have Whisper's timestamp tokens (`<|0.00|>` and up), as every
+    /// published Whisper model's does.
+    pub fn load_manifest(dir: &Path, manifest: &ModelManifest) -> Result<Self, AsrError> {
         manifest.validate().map_err(|error| AsrError::provider(format!("the model manifest is damaged: {error}")))?;
-        let mut assets = verified_assets(dir, &manifest)?;
+        let mut assets = verified_assets(dir, manifest)?;
         let config_bytes = asset(&mut assets, "config.json")?;
         let config: Config =
             serde_json::from_slice(&config_bytes).map_err(|error| AsrError::provider(format!("the model config is damaged: {error}")))?;
         validate_config(&config)?;
         let tokenizer_bytes = asset(&mut assets, "tokenizer.json")?;
-        let tokenizer = Tokenizer::from_bytes(tokenizer_bytes).map_err(|error| AsrError::provider(format!("cannot read the tokenizer: {error}")))?;
+        let tokenizer = Tokenizer::from_json(&String::from_utf8_lossy(&tokenizer_bytes))
+            .map_err(|error| AsrError::provider(format!("cannot read the tokenizer: {error}")))?;
         let weights = asset(&mut assets, "model.safetensors")?;
         if weights.is_empty() {
             return Err(AsrError::provider("the weights file is empty"));
         }
-        let device = Device::Cpu;
-        let variables = VarBuilder::from_buffered_safetensors(weights, whisper::DTYPE, &device)
-            .map_err(|error| AsrError::provider(format!("the weights are damaged: {error}")))?;
-        let model =
-            Whisper::load(&variables, config.clone()).map_err(|error| AsrError::provider(format!("the model could not be built: {error}")))?;
-        let special = |name: &str| -> Result<u32, AsrError> {
-            tokenizer.token_to_id(name).ok_or_else(|| AsrError::provider(format!("the tokenizer has no {name}")))
-        };
-        let no_speech = whisper::NO_SPEECH_TOKENS.iter().filter_map(|token| tokenizer.token_to_id(token)).collect();
-        // Timestamp tokens are the top of the vocabulary; a tokenizer without them masks nothing.
-        let timestamp_begin = tokenizer.token_to_id("<|0.00|>").unwrap_or(u32::MAX);
-        let languages =
-            LANGUAGE_CODES.iter().filter_map(|code| tokenizer.token_to_id(&format!("<|{code}|>")).map(|id| ((*code).to_string(), id))).collect();
-        let mel_filters = mel::mel_filters(config.num_mel_bins);
-        Ok(WhisperEngine {
-            sot: special(whisper::SOT_TOKEN)?,
-            transcribe: special(whisper::TRANSCRIBE_TOKEN)?,
-            no_ts: special(whisper::NO_TIMESTAMPS_TOKEN)?,
-            eot: special(whisper::EOT_TOKEN)?,
-            no_speech,
-            suppress: config.suppress_tokens.clone(),
-            timestamp_begin,
-            languages,
-            mel_filters,
-            model,
-            tokenizer,
-            config,
-            device,
-        })
+        let special = |name: &str| tokenizer.special_id(name).ok_or_else(|| AsrError::provider(format!("the tokenizer has no {name}")));
+        let (sot, transcribe, no_ts, eot) =
+            (special("<|startoftranscript|>")?, special("<|transcribe|>")?, special("<|notimestamps|>")?, special("<|endoftext|>")?);
+        let no_speech = NO_SPEECH_TOKENS.iter().filter_map(|token| tokenizer.special_id(token)).collect();
+        let timestamp_begin = tokenizer.timestamp_begin;
+        let languages: Vec<(String, u32)> =
+            LANGUAGE_CODES.iter().filter_map(|code| tokenizer.special_id(&format!("<|{code}|>")).map(|id| ((*code).to_string(), id))).collect();
+        // Every id the decoder indexes a logit row with must be inside the vocabulary.
+        let vocabulary = u32::try_from(config.vocab_size).unwrap_or(u32::MAX);
+        if [sot, transcribe, no_ts, eot].into_iter().chain(languages.iter().map(|(_, id)| *id)).any(|id| id >= vocabulary) {
+            return Err(AsrError::provider("the tokenizer names a token the model's vocabulary does not have"));
+        }
+        let suppress = config.suppress_tokens.clone();
+        let model = Model::load(config, weights).map_err(|error| AsrError::provider(format!("the model could not be built: {error}")))?;
+        Ok(WhisperEngine { model, tokenizer, sot, transcribe, no_ts, eot, no_speech, suppress, timestamp_begin, languages })
     }
 
     /// The model's vocabulary size (for diagnostics).
     pub fn vocab_size(&self) -> usize {
-        self.config.vocab_size
+        self.model.cfg.vocab_size
     }
 
     /// Transcribe up to 30 seconds of 16 kHz mono audio. `language` is a Whisper language token
@@ -124,19 +127,22 @@ impl WhisperEngine {
             Some(tag) => self.language_token(tag)?,
             None => self.detect_language(&features)?,
         };
-        let mut tokens = vec![self.sot, language, self.transcribe, self.no_ts];
+        let prompt = [self.sot, language, self.transcribe, self.no_ts];
         let mut ids: Vec<u32> = Vec::new();
-        let max = self.config.max_target_positions.min(224);
-        for step in 0..max {
-            let input = Tensor::new(tokens.as_slice(), &self.device).map_err(tensor_error)?.unsqueeze(0).map_err(tensor_error)?;
-            let hidden = self.model.decoder.forward(&input, &features, step == 0).map_err(tensor_error)?;
-            let (_, sequence, _) = hidden.dims3().map_err(tensor_error)?;
-            if step == 0 && self.window_is_silent(&hidden)? {
-                return Ok(String::new());
+        // The prompt and every decoded token take a position in the decoder's table.
+        let max = self.model.cfg.max_target_positions.saturating_sub(prompt.len()).min(224);
+        self.model.decoder.reset();
+        let (logits, _) = self.model.decoder.forward(&prompt, &features, true, None).map_err(tensor_error)?;
+        if self.window_is_silent(&logits)? {
+            return Ok(String::new());
+        }
+        let mut row = Model::last_logits(&logits).map_err(tensor_error)?;
+        for _ in 0..max {
+            // The prompt and the tokens so far are in the decoder's cache: feed only the newest.
+            if let Some(&last) = ids.last() {
+                let (logits, _) = self.model.decoder.forward(&[last], &features, true, None).map_err(tensor_error)?;
+                row = Model::last_logits(&logits).map_err(tensor_error)?;
             }
-            let last = hidden.narrow(1, sequence.saturating_sub(1), 1).map_err(tensor_error)?;
-            let logits = self.model.decoder.final_linear(&last).map_err(tensor_error)?;
-            let mut row = logits.i((0, 0)).map_err(tensor_error)?.to_vec1::<f32>().map_err(tensor_error)?;
             for id in &self.suppress {
                 if let Some(slot) = row.get_mut(*id as usize) {
                     *slot = f32::NEG_INFINITY;
@@ -151,22 +157,18 @@ impl WhisperEngine {
             if next == self.eot || self.no_speech.contains(&next) {
                 break;
             }
-            tokens.push(next);
             ids.push(next);
         }
-        let text = self.tokenizer.decode(&ids, true).map_err(|error| AsrError::provider(format!("cannot decode the transcript: {error}")))?;
-        Ok(text.trim().to_string())
+        Ok(self.tokenizer.decode(&ids).trim().to_string())
     }
 
     /// Whisper's silence test: the no-speech probability from the distribution the start token
     /// predicts, at the first sequence position. The last position predicts the next text token
     /// and is what generation uses; a silent window is classified from the start token alone.
-    fn window_is_silent(&self, hidden: &Tensor) -> Result<bool, AsrError> {
+    fn window_is_silent(&self, logits: &Tensor) -> Result<bool, AsrError> {
         if self.no_speech.is_empty() {
             return Ok(false);
         }
-        let first = hidden.narrow(1, 0, 1).map_err(tensor_error)?;
-        let logits = self.model.decoder.final_linear(&first).map_err(tensor_error)?;
         let row = logits.i((0, 0)).map_err(tensor_error)?.to_vec1::<f32>().map_err(tensor_error)?;
         Ok(no_speech_probability(&row, &self.no_speech) > NO_SPEECH_THRESHOLD)
     }
@@ -180,28 +182,17 @@ impl WhisperEngine {
     }
 
     fn encode(&mut self, pcm: &[f32]) -> Result<Tensor, AsrError> {
-        let bins = self.config.num_mel_bins;
-        if bins == 0 {
-            return Err(AsrError::provider("the model config has no mel bins"));
-        }
-        let mel = audio::pcm_to_mel(&self.config, pcm, &self.mel_filters);
-        let frames = mel.len().checked_div(bins).unwrap_or(0);
-        if frames < N_FRAMES {
-            return Err(AsrError::provider("the audio window is too short for the model"));
-        }
-        let mel = Tensor::from_vec(mel, (1, bins, frames), &self.device).map_err(tensor_error)?;
-        let mel = mel.narrow(2, 0, N_FRAMES).map_err(tensor_error)?;
-        self.model.reset_kv_cache();
-        self.model.encoder.forward(&mel, true).map_err(tensor_error)
+        let bins = self.model.cfg.num_mel_bins;
+        let mel = features(pcm, bins)?;
+        let mel = Tensor::from_vec(mel, (1, bins, N_FRAMES), &self.model.device).map_err(tensor_error)?;
+        self.model.encoder.forward(&mel).map_err(tensor_error)
     }
 
     /// Whisper's own language detection: the most likely language token after the start token.
     fn detect_language(&mut self, features: &Tensor) -> Result<u32, AsrError> {
-        self.model.decoder.reset_kv_cache();
-        let input = Tensor::new(&[self.sot][..], &self.device).map_err(tensor_error)?.unsqueeze(0).map_err(tensor_error)?;
-        let hidden = self.model.decoder.forward(&input, features, true).map_err(tensor_error)?;
-        let logits = self.model.decoder.final_linear(&hidden).map_err(tensor_error)?;
-        let row = logits.i((0, 0)).map_err(tensor_error)?.to_vec1::<f32>().map_err(tensor_error)?;
+        self.model.decoder.reset();
+        let (logits, _) = self.model.decoder.forward(&[self.sot], features, false, None).map_err(tensor_error)?;
+        let row = Model::last_logits(&logits).map_err(tensor_error)?;
         let mut best: Option<(f32, u32)> = None;
         for (_, id) in &self.languages {
             let Some(probability) = row.get(*id as usize).copied().filter(|probability| probability.is_finite()) else { continue };
@@ -211,6 +202,16 @@ impl WhisperEngine {
         }
         best.map(|(_, id)| id).ok_or_else(|| AsrError::provider("the model recognized no language"))
     }
+}
+
+/// The encoder's input for one 30-second window: the whole-file transcriber's log-mel front end
+/// (OpenAI's recipe: centred 25 ms frames every 10 ms), `bins × N_FRAMES` row-major.
+fn features(pcm: &[f32], bins: usize) -> Result<Vec<f32>, AsrError> {
+    let (frames, mel) = crate::transcribe::mel::log_mel(pcm, bins).map_err(AsrError::provider)?;
+    if frames != N_FRAMES {
+        return Err(AsrError::provider("the audio window is not the model's 30 seconds"));
+    }
+    Ok(mel)
 }
 
 /// A [`Recognizer`] over [`WhisperEngine`]: audio accumulates until [`Recognizer::finish`], which
@@ -508,12 +509,12 @@ fn bounded_read(path: &Path, limit: u64) -> Result<Vec<u8>, AsrError> {
 /// Check the dimensions `config.json` asks for before they reach an allocation or a tensor shape.
 /// The file is user-writable, so every count is bounded and the mel filter table is sized with
 /// checked arithmetic.
-fn validate_config(config: &Config) -> Result<(), AsrError> {
+pub(crate) fn validate_config(config: &Config) -> Result<(), AsrError> {
     let out_of_range = |what: &str, value: usize| AsrError::provider(format!("the model config's {what} ({value}) is out of range"));
     if !matches!(config.num_mel_bins, 80 | 128) {
         return Err(out_of_range("mel bins", config.num_mel_bins));
     }
-    if config.num_mel_bins.checked_mul(mel::FFT_BINS).is_none() {
+    if config.num_mel_bins.checked_mul(N_BINS).is_none() {
         return Err(out_of_range("mel bins", config.num_mel_bins));
     }
     if config.vocab_size == 0 || config.vocab_size > 60_000 {
@@ -560,6 +561,22 @@ mod tests {
         assert!(windowed.iter().all(|sample| (*sample - 0.25).abs() < 1e-9), "the last 30 seconds are kept, not the discarded first samples");
         let hostile = [f32::NAN, f32::INFINITY, -4.0, 0.5];
         assert_eq!(&window(&hostile)[..4], &[0.0, 1.0, -1.0, 0.5]);
+    }
+
+    /// The front end is the one Whisper was trained with: a frame is centred on its time, so a
+    /// click at sample `t` peaks in frame `t / HOP`. candle-transformers' `pcm_to_mel` (this
+    /// engine's front end before it shared the transcriber's) starts frame `i` at sample
+    /// `i · HOP`, which puts the same click a frame and a quarter early.
+    #[test]
+    fn a_click_peaks_in_the_frame_centred_on_it() {
+        let mut pcm = vec![0.0f32; N_SAMPLES];
+        let at = 10 * TARGET_RATE as usize + 3 * HOP;
+        pcm[at] = 1.0;
+        let mel = features(&pcm, 80).expect("a full window has features");
+        let energy: Vec<f32> = (0..N_FRAMES).map(|frame| (0..80).map(|band| mel[band * N_FRAMES + frame]).sum()).collect();
+        let peak = energy.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map(|(frame, _)| frame);
+        assert_eq!(peak, Some(at / HOP));
+        assert!(features(&pcm[..N_SAMPLES - 1], 80).is_err(), "a window short of 30 seconds is refused");
     }
 
     #[test]
@@ -657,6 +674,65 @@ mod tests {
         assert!(verified_assets(dir.path(), &manifest).is_err(), "a replaced file is refused");
         std::fs::remove_file(dir.path().join("model.bin")).expect("remove");
         assert!(verified_assets(dir.path(), &manifest).is_err(), "a missing file is refused");
+    }
+
+    /// A model directory whose files verify against a manifest written for them.
+    fn model_dir(files: &[(&str, &[u8])]) -> (tempfile::TempDir, ModelManifest) {
+        use crate::manifest::ModelFile;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manifest = ModelManifest {
+            id: "test-model".into(),
+            name: "Test".into(),
+            repo: "owner/test".into(),
+            revision: "1".into(),
+            license: "MIT".into(),
+            source_url: "https://huggingface.co/owner/test".into(),
+            files: files
+                .iter()
+                .map(|(name, body)| {
+                    std::fs::write(dir.path().join(name), body).expect("write");
+                    ModelFile {
+                        name: (*name).into(),
+                        bytes: body.len() as u64,
+                        sha256: sha256_hex(body),
+                        url: format!("https://huggingface.co/owner/test/{name}"),
+                    }
+                })
+                .collect(),
+        };
+        (dir, manifest)
+    }
+
+    #[test]
+    fn a_tokenizer_from_a_bigger_model_is_refused_before_the_weights() {
+        let mut config = serde_json::json!({
+            "num_mel_bins": 80, "max_source_positions": 1_500, "d_model": 384, "encoder_attention_heads": 6, "encoder_layers": 4,
+            "vocab_size": 51_865, "max_target_positions": 448, "decoder_attention_heads": 6, "decoder_layers": 4
+        });
+        let tokenizer = br#"{"model":{"vocab":{"a":0}},"added_tokens":[
+            {"id":50257,"content":"<|endoftext|>"},{"id":50258,"content":"<|startoftranscript|>"},{"id":50259,"content":"<|en|>"},
+            {"id":50359,"content":"<|transcribe|>"},{"id":50363,"content":"<|notimestamps|>"},{"id":50364,"content":"<|0.00|>"}]}"#;
+        let load = |config: &serde_json::Value| {
+            let config = config.to_string();
+            let (dir, manifest) =
+                model_dir(&[("config.json", config.as_bytes()), ("tokenizer.json", tokenizer), ("model.safetensors", b"not safetensors")]);
+            WhisperEngine::load_manifest(dir.path(), &manifest).err().map(|error| error.to_string()).unwrap_or_default()
+        };
+        assert!(load(&config).contains("could not be built"), "a matching tokenizer gets as far as the weights");
+        config["vocab_size"] = 1_000.into();
+        assert!(load(&config).contains("vocabulary"), "{}", load(&config));
+    }
+
+    #[test]
+    fn a_tokenizer_without_timestamps_is_refused() {
+        let config = br#"{"num_mel_bins":80,"max_source_positions":1500,"d_model":384,"encoder_attention_heads":6,"encoder_layers":4,
+            "vocab_size":51865,"max_target_positions":448,"decoder_attention_heads":6,"decoder_layers":4}"#;
+        let tokenizer = br#"{"model":{"vocab":{"a":0}},"added_tokens":[
+            {"id":50257,"content":"<|endoftext|>"},{"id":50258,"content":"<|startoftranscript|>"},{"id":50259,"content":"<|en|>"},
+            {"id":50359,"content":"<|transcribe|>"},{"id":50363,"content":"<|notimestamps|>"}]}"#;
+        let (dir, manifest) = model_dir(&[("config.json", config), ("tokenizer.json", tokenizer), ("model.safetensors", b"not safetensors")]);
+        let error = WhisperEngine::load_manifest(dir.path(), &manifest).err().map(|error| error.to_string()).unwrap_or_default();
+        assert!(error.contains("cannot read the tokenizer") && error.contains("<|0.00|>"), "{error}");
     }
 
     fn running(limits: Limits) -> WhisperRecognizer {

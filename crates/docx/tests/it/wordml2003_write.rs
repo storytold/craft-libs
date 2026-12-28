@@ -22,6 +22,27 @@ fn paras(doc: &Document) -> Vec<&Paragraph> {
     doc.body.iter().filter_map(|b| b.as_para()).collect()
 }
 
+#[test]
+fn word_2003_xml_uses_its_own_section_break_spellings() {
+    use craft_wordmodel::section::SectionStart;
+
+    for (start, spelling) in [
+        (SectionStart::NextPage, "next-page"),
+        (SectionStart::NextColumn, "next-column"),
+        (SectionStart::OddPage, "odd-page"),
+        (SectionStart::EvenPage, "even-page"),
+        (SectionStart::Continuous, "continuous"),
+    ] {
+        let mut doc = Document::new();
+        doc.body.push(para_block(Paragraph::with_text("Section", CharProps::default())));
+        doc.last_section.start = start;
+        let xml = write_wordml2003(&doc).unwrap();
+        assert!(std::str::from_utf8(&xml).unwrap().contains(&format!(r#"<w:type w:val="{spelling}"/>"#)));
+        let reopened = read_xml(&xml).unwrap();
+        assert_eq!(reopened.last_section.start, start);
+    }
+}
+
 fn part_text(doc: &Document, id: Option<u32>) -> String {
     id.and_then(|i| doc.parts.get(&i))
         .map(|p| p.blocks.iter().filter_map(|b| b.as_para()).map(|p| p.plain_text()).collect::<Vec<_>>().join("\n"))
@@ -229,6 +250,35 @@ fn picture_brightness_and_contrast_round_trip() {
     for (g, want) in got.iter().zip(cases) {
         let near = |a: i32, b: i32| (a - b).abs() <= 2;
         assert!(near(g.bright, want.bright) && near(g.contrast, want.contrast) && g.transparency == 0, "{g:?} vs {want:?}");
+    }
+}
+
+/// The mark belongs to each reference, even when a repeated note's body isn't inlined again.
+#[test]
+fn custom_note_marks_survive_a_word_2003_xml_save() {
+    for (kind, part) in [(NoteKind::Footnote, PartKind::Footnote), (NoteKind::Endnote, PartKind::Endnote)] {
+        let mut doc = Document::new();
+        let marked = doc.add_part(part, vec![para_block(Paragraph::with_text("Marked", CharProps::default()))]);
+        let automatic = doc.add_part(part, vec![para_block(Paragraph::with_text("Numbered", CharProps::default()))]);
+        let mut p = Paragraph::new();
+        for (id, mark) in [(marked, "#"), (automatic, ""), (marked, "†")] {
+            p.insert_object(p.len(), InlineObject::NoteRef { kind, id, custom: mark.into() }, &CharProps::default()).unwrap();
+        }
+        doc.body = vec![para_block(p)];
+
+        let xml = write_wordml2003(&doc).unwrap();
+        let back = read_xml(&xml).unwrap();
+        let refs: Vec<_> = paras(&back)
+            .into_iter()
+            .flat_map(|p| &p.objects)
+            .filter_map(|o| match o {
+                InlineObject::NoteRef { kind, custom, .. } => Some((*kind, custom.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(refs, [(kind, "#"), (kind, ""), (kind, "†")]);
+        // Suppressing the automatic reference too would read back as an empty mark.
+        assert_eq!(std::str::from_utf8(&xml).unwrap().matches("w:suppressRef=").count(), 2);
     }
 }
 

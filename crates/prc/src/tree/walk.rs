@@ -2,8 +2,8 @@
 
 use super::overrides::{Active, Reached};
 use super::{
-    EntityOverrides, Globals, Graphics, MAX_DEPTH, MAX_PLACEMENTS, MAX_VISITS, Matrix, ModelNode, NameSource, Override, Palettes, Placement, Product,
-    StyleAlpha, Target, Tree, UniqueId, paint_of, resolve_style, style,
+    EntityOverrides, Globals, Graphics, MAX_DEPTH, MAX_LIGHTS, MAX_PLACEMENTS, MAX_VISITS, Matrix, ModelLight, ModelNode, NameSource, Override,
+    Palettes, Placement, Product, StyleAlpha, Target, Tree, UniqueId, ViewLights, paint_of, resolve_style, style,
 };
 use crate::PrcError;
 use crate::container::offset;
@@ -35,6 +35,15 @@ struct Resolved<'t> {
     overrides: (usize, &'t [Override]),
 }
 
+/// What a walk yields.
+#[derive(Debug, Default)]
+pub(super) struct Walked {
+    pub(super) placements: Vec<Placement>,
+    pub(super) nodes: Vec<ModelNode>,
+    pub(super) lights: Vec<ModelLight>,
+    pub(super) views: Vec<ViewLights>,
+}
+
 /// The occurrence walk over every file structure's tree.
 pub(super) struct Walk<'t> {
     /// Per file structure: its id, tree and globals.
@@ -51,6 +60,12 @@ pub(super) struct Walk<'t> {
     /// The `(file structure, occurrence)` of each occurrence being walked, root first: an
     /// occurrence met again on its own path is a cycle.
     path: Vec<(usize, usize)>,
+    /// Whether to list the lights.
+    pub(super) lit: bool,
+    lights: Vec<ModelLight>,
+    views: Vec<ViewLights>,
+    /// Lights and lit views listed so far, against [`MAX_LIGHTS`].
+    light_count: usize,
 }
 
 impl<'t> Walk<'t> {
@@ -61,8 +76,21 @@ impl<'t> Walk<'t> {
             .iter()
             .map(|(_, _, g)| (0..=g.styles.len()).map(|b| u32::try_from(b).ok().and_then(|b| g.style_paint(b, rule))).collect())
             .collect();
-        let mut walk =
-            Walk { trees, out: Vec::new(), nodes: Vec::new(), visits: 0, face_overrides: 0, palettes, scope, active: Vec::new(), path: Vec::new() };
+        let mut walk = Walk {
+            trees,
+            out: Vec::new(),
+            nodes: Vec::new(),
+            visits: 0,
+            face_overrides: 0,
+            palettes,
+            scope,
+            active: Vec::new(),
+            path: Vec::new(),
+            lit: false,
+            lights: Vec::new(),
+            views: Vec::new(),
+            light_count: 0,
+        };
         if scope == EntityOverrides::Everywhere {
             let trees = walk.trees.clone();
             for (fs, t) in trees.iter().enumerate() {
@@ -88,6 +116,11 @@ impl<'t> Walk<'t> {
             };
             self.active.push((owner, named, ov));
         }
+    }
+
+    /// The placements, nodes and lights walked.
+    pub(super) fn finish(self) -> Walked {
+        Walked { placements: self.out, nodes: self.nodes, lights: self.lights, views: self.views }
     }
 
     fn fs(&self, id: UniqueId) -> Result<usize, PrcError> {
@@ -140,6 +173,9 @@ impl<'t> Walk<'t> {
             has_part: r.part.1 != 0,
             placements: first..first,
         });
+        if self.lit {
+            self.collect_lights(fs, p, r.part, &m, node)?;
+        }
         if let (true, Some(part)) = (drawn, r.part.1.checked_sub(1)) {
             self.part(r.part.0, offset(part), &m, &chain)?;
         }
@@ -158,6 +194,43 @@ impl<'t> Walk<'t> {
         let end = self.out.len();
         if let Some(n) = self.nodes.get_mut(node) {
             n.placements = first..end;
+        }
+        Ok(())
+    }
+
+    /// The lights `node` carries, placed at `m`: those of `p`'s (of structure `fs`) active
+    /// scenes, and its own and its part's (`(structure, biased index)`) views that carry a
+    /// scene.
+    fn collect_lights(&mut self, fs: usize, p: &'t Product, part: (usize, u32), m: &Matrix, node: usize) -> Result<(), PrcError> {
+        let globals: &'t Globals = self.trees.get(fs).ok_or_else(|| malformed("file structure out of range".into()))?.2;
+        for scene in &p.scenes {
+            // Every scene costs at least one, so empty or inactive scenes repeated through
+            // shared subtrees still reach the ceiling.
+            self.charge_lights(scene.lights.len().max(1))?;
+            if scene.active {
+                self.lights.extend(scene.resolve(globals, m, node));
+            }
+        }
+        let none: &'t [_] = &[];
+        let part_views = part
+            .1
+            .checked_sub(1)
+            .and_then(|i| self.trees.get(part.0).and_then(|t| Some((t.2, t.1.part_views.get(offset(i))?.as_slice()))))
+            .unwrap_or((globals, none));
+        for (g, views) in [(globals, p.views.as_slice()), part_views] {
+            for v in views {
+                self.charge_lights(v.scene.lights.len().max(1))?;
+                self.views.push(v.resolve(g, m, node));
+            }
+        }
+        Ok(())
+    }
+
+    /// Counts `n` more lights listed; past [`MAX_LIGHTS`] is an error.
+    fn charge_lights(&mut self, n: usize) -> Result<(), PrcError> {
+        self.light_count = self.light_count.saturating_add(n);
+        if self.light_count > MAX_LIGHTS {
+            return Err(malformed(format!("more than {MAX_LIGHTS} lights")));
         }
         Ok(())
     }

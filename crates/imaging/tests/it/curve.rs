@@ -3,10 +3,11 @@
 
 use craft_behavior::EditEvent;
 use craft_imaging::ui::ChannelColor;
-use craft_imaging::ui::curve::{Curve, CurveChannel, CurveDomain, CurveEditor, CurveGraph};
+use craft_imaging::ui::curve::{Curve, CurveChannel, CurveDomain, CurveEditor, CurveGraph, CurveRules};
 use craft_theme::{Contrast, Mode};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::env::Direction;
+use craft_ui::style::DataChannel;
 use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::{Fixture, Room, style, trial};
 use egui::{Pos2, Vec2, pos2, vec2};
@@ -48,7 +49,8 @@ pub(crate) fn rig_with(points: &[[f32; 2]], point_keys: bool) -> Rig {
     let kinds = Rc::new(RefCell::new(Vec::new()));
     let app_keys = Rc::new(RefCell::new(Vec::new()));
     let (c, s, k, a) = (shared.clone(), selected.clone(), kinds.clone(), app_keys.clone());
-    let channels = [CurveChannel::new("RGB", ChannelColor::Neutral), CurveChannel::new("Red", ChannelColor::Red)];
+    let channels =
+        [CurveChannel::new("RGB", ChannelColor::Channel(DataChannel::Luma)), CurveChannel::new("Red", ChannelColor::Channel(DataChannel::Red))];
     let mut fixture = Fixture::new(move |ui| {
         let mut value = c.borrow().clone();
         let mut editor = CurveEditor::new("Curve", Bind::bound(&mut value)).channels(&channels).channel(0).selection(s.get());
@@ -264,8 +266,8 @@ fn an_accent_curve_draws_in_the_accent_apart_from_the_other_channels() {
     for (theme, tokens) in style::themes_at(Contrast::Standard) {
         style::with_cx(&ctx, &tokens, craft_theme::Variant::SECONDARY, craft_theme::ControlSize::Md, |cx| {
             let accent = ChannelColor::Accent.curve(cx);
-            assert_eq!(accent, cx.color(cx.tokens.color.accent.solid), "{theme}: the accent curve is the accent");
-            let neutral = ChannelColor::Neutral.curve(cx);
+            assert_eq!(accent, cx.color(cx.tokens.color.accent.indicator), "{theme}: the accent curve is the accent");
+            let neutral = ChannelColor::Channel(DataChannel::Luma).curve(cx);
             assert_ne!(accent, neutral, "{theme}: the accent curve is not the neutral one");
         });
     }
@@ -377,6 +379,47 @@ fn a_hue_curve_lets_any_point_go_and_wraps_its_ends() {
     assert_eq!(value.borrow().points().expect("points").len(), 2, "tone endpoints stay");
 }
 
+/// The same point must read identically on a dense curve and on a three-point reference,
+/// including on the first frame after a move, a corner change or a change of display units.
+#[trial]
+fn a_dense_curves_point_description_tracks_its_position_corner_and_units() {
+    let state = Rc::new(Cell::new((128.0, false, false)));
+    let shown = state.clone();
+    let formats = Rc::new(Cell::new(0));
+    let calls = formats.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let (output, corner, percent) = shown.get();
+        for (label, count) in [("Reference", 3), ("Small", 65), ("Dense", 129)] {
+            let mut points: Vec<_> = (0..count).map(|i| [256.0 * i as f32 / (count - 1) as f32; 2]).collect();
+            points[count / 2][1] = output;
+            let mut corners = vec![false; count];
+            corners[count / 2] = corner;
+            let mut value = Curve::from_parts(points, corners);
+            let graph = CurveGraph::new(label, Bind::bound(&mut value)).levels(256).max_points(count).corners();
+            let mut graph = if percent { graph.percent() } else { graph };
+            if count == 129 {
+                graph.point_formats = Some(&calls);
+            }
+            graph.show(ui);
+        }
+    });
+    fixture.room(room()).settle();
+    let cold = formats.replace(0);
+    assert!(cold > 0, "the first pass formats the dense graph's points");
+    fixture.idle(1);
+    assert_eq!(formats.get(), 0, "an unchanged graph reuses every point name and description");
+    for change in [(160.0, false, false), (160.0, true, false), (160.0, true, true), (128.0, false, false)] {
+        state.set(change);
+        fixture.idle(1);
+        let description = |label: &str| {
+            let point = fixture.by_label(label).expect("middle point");
+            fixture.tree().description_of(point.node).expect("point value").to_owned()
+        };
+        assert_eq!(description("Point 65 of 129"), description("Point 2 of 3"), "{change:?}");
+        assert_eq!(description("Point 33 of 65"), description("Point 2 of 3"), "{change:?}");
+    }
+}
+
 /// A graph that fills its width takes a wide room past the default graph's greatest side, and stops growing in height
 /// at `size.plot.grown`, so a wide panel's curve is neither a small square nor taller than the panel needs.
 #[trial]
@@ -451,4 +494,29 @@ fn hue_tracks_share_the_same_closed_spectrum() {
     assert_eq!(coarse.first(), coarse.last());
     assert_eq!(fine.first(), fine.last());
     assert!(coarse.iter().zip(fine.iter().step_by(3)).all(|(a, b)| a == b));
+}
+
+/// The deprecated associated `can_delete` and `delete` keep the tone-curve rules they had: the end points stay and two
+/// points remain, whatever domain the new methods are given.
+#[trial]
+#[allow(deprecated)]
+fn the_deprecated_delete_keeps_the_tone_curve_rules() {
+    let three = vec![[0.0, 0.0], [128.0, 100.0], [255.0, 255.0]];
+    assert!(!CurveRules::can_delete(&three, 0), "the first end point stays");
+    assert!(CurveRules::can_delete(&three, 1));
+    assert!(!CurveRules::can_delete(&three, 2), "the last end point stays");
+    assert!(!CurveRules::can_delete(&three, 3), "past the end");
+    assert!(!CurveRules::can_delete(&three[..2], 1), "a curve keeps two points");
+    let mut points = three.clone();
+    assert!(!CurveRules::delete(&mut points, 0));
+    assert!(CurveRules::delete(&mut points, 1));
+    assert_eq!(points, vec![[0.0, 0.0], [255.0, 255.0]]);
+    assert!(!CurveRules::delete(&mut points, 1), "two points remain");
+    // The methods follow the rules' domain: a free curve lets its end points go.
+    let free = CurveRules::new(255.0, 16).domain(CurveDomain::Free);
+    assert!(free.can_delete_point(&three, 0));
+    let tone = CurveRules::new(255.0, 16);
+    for i in 0..4 {
+        assert_eq!(tone.can_delete_point(&three, i), CurveRules::can_delete(&three, i), "point {i}");
+    }
 }

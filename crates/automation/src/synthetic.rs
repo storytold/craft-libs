@@ -80,6 +80,9 @@ pub const OFF_SCREEN: &str = "the document point is too far off the screen";
 /// The error of a point that is not finite (NaN or infinite): refused at the request, never queued.
 pub const NOT_FINITE: &str = "the point must be finite";
 
+/// The error of a node point resolved without the access tree's nodes (the deprecated [`At::resolve`]).
+pub const NO_NODES: &str = "a node point needs the access tree's nodes";
+
 /// The application's map from a page and a document point on it to the screen point its canvas shows it at; `None`
 /// when no canvas shows a document. Applications without documents pass `&|_, _| None`.
 pub type DocumentMap<'a> = &'a dyn Fn(usize, Pos2) -> Option<Pos2>;
@@ -180,7 +183,7 @@ impl At {
     /// [`OFF_SCREEN`] when it maps beyond [`MAX_SCREEN_POINT`]; a point that is not finite is [`NOT_FINITE`]. A control
     /// point is the centre of the rect `controls` gives it plus the offset, or the error `controls` gives; a node point
     /// the fraction of the rect `nodes` gives it, or the error `nodes` gives.
-    pub fn resolve(&self, map: DocumentMap<'_>, controls: access::ControlMap<'_>, nodes: access::NodeMap<'_>) -> Result<Pos2, String> {
+    pub fn resolve_with_nodes(&self, map: DocumentMap<'_>, controls: access::ControlMap<'_>, nodes: access::NodeMap<'_>) -> Result<Pos2, String> {
         match self {
             Self::Control { target, offset } => Ok(controls(target)?.center() + *offset),
             Self::Node { target, fraction } => {
@@ -198,9 +201,16 @@ impl At {
         }
     }
 
-    /// [`At::resolve`] against the controls and nodes of the access tree the host kept for `viewport`.
+    /// The screen point as [`At::resolve_with_nodes`] gives it, without the access tree's nodes: a node point is the
+    /// error [`NO_NODES`].
+    #[deprecated(note = "use `At::resolve_with_nodes`, which also resolves a node point")]
+    pub fn resolve(&self, map: DocumentMap<'_>, controls: access::ControlMap<'_>) -> Result<Pos2, String> {
+        self.resolve_with_nodes(map, controls, &|_| Err(NO_NODES.to_owned()))
+    }
+
+    /// [`At::resolve_with_nodes`] against the controls and nodes of the access tree the host kept for `viewport`.
     fn place(&self, host: &WindowHost, viewport: ViewportId, map: DocumentMap<'_>) -> Result<Pos2, String> {
-        self.resolve(map, &|target| target.rect(host, viewport), &|node| access::node_rect(host, viewport, node))
+        self.resolve_with_nodes(map, &|target| target.rect(host, viewport), &|node| access::node_rect(host, viewport, node))
     }
 }
 

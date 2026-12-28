@@ -3,14 +3,63 @@
 //! file.
 
 use std::cell::RefCell;
+use std::ops::RangeInclusive;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use craft_behavior::Mixed;
-use craft_imaging::ui::adjust::{AdjustSession, HueRangeValue, HueSaturation, HueSaturationEditor};
+use craft_host::{AppInfo, Host};
+use craft_imaging::ui::adjust::{
+    AdjustContext, AdjustField, AdjustSession, AdjustSliders, AdjustWords, BrightnessContrast, BrightnessContrastEditor, HueRangeValue,
+    HueSaturation, HueSaturationEditor,
+};
 use craft_theme::Srgba;
+use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Role};
-use craft_ui::testing::{Fixture, trial};
-use egui::vec2;
+use craft_ui::runtime::env::Env;
+use craft_ui::testing::{Fixture, Target, trial};
+use egui::{Event, Key, Modifiers, Pos2, vec2};
+
+// ---------------------------------------------------------------------------------------------
+// Brightness/Contrast
+
+#[trial]
+fn brightness_contrast_auto_requests_host_values_only_when_available() {
+    let mut standard = Fixture::new(|ui| {
+        let mut value = BrightnessContrast::default();
+        BrightnessContrastEditor::new("Brightness/Contrast", Bind::bound(&mut value)).show(ui);
+    });
+    standard.settle();
+    assert!(standard.by_label("Auto").is_none(), "current editor hosts do not offer an unhandled Auto action");
+
+    for clip_to_sdr in [false, true] {
+        let start = BrightnessContrast::new(12.0, -5.0, true);
+        let state = Rc::new(RefCell::new((start, 0)));
+        let held = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let (value, requests) = &mut *held.borrow_mut();
+            let (edit, auto) = BrightnessContrastEditor::new("Brightness/Contrast", Bind::bound(value)).clip_to_sdr(clip_to_sdr).show_with_auto(ui);
+            if auto {
+                assert!(edit.events.is_empty(), "Auto asks the host and does not write a slider edit");
+                *requests += 1;
+            }
+        });
+        fixture.settle();
+
+        click(&mut fixture, "Auto");
+        assert_eq!(*state.borrow(), (start, 1));
+        if clip_to_sdr {
+            click(&mut fixture, "Clip to SDR");
+            let auto = fixture.by_label("Auto").expect("the disabled Auto button remains visible");
+            assert!(fixture.tree().is_disabled_key(auto.node));
+            fixture.click(&auto).settle();
+            assert_eq!(*state.borrow(), (start, 1), "unclipped 32-bit Auto makes no request");
+            click(&mut fixture, "Clip to SDR");
+            click(&mut fixture, "Auto");
+            assert_eq!(*state.borrow(), (start, 2), "clipping again makes Auto available");
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Hue/Saturation
@@ -69,6 +118,56 @@ fn centre_labels(fixture: &Fixture) -> Vec<String> {
     let texts = fixture.texts();
     let hue = texts.iter().find(|text| text.text == "Hue").expect("the Hue row's title").rect;
     texts.iter().filter(|text| text.text.contains('°') && text.rect.bottom() <= hue.top() + 0.5).map(|text| text.text.clone()).collect()
+}
+
+/// Brightness/Contrast with its optional centered-neutral track, driven as an editor host.
+fn brightness_contrast(start: BrightnessContrast, center_neutral: bool) -> (Fixture, Rc<RefCell<BrightnessContrast>>) {
+    let value = Rc::new(RefCell::new(start));
+    let held = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = held.borrow_mut();
+        let mut editor = BrightnessContrastEditor::new("Brightness/Contrast", Bind::bound(&mut *value));
+        if center_neutral {
+            editor = editor.center_contrast_neutral();
+        }
+        editor.show(ui);
+    });
+    fixture.room(vec2(400.0, 420.0));
+    fixture.settle();
+    (fixture, value)
+}
+
+/// The Contrast slider in the editor's AccessKit tree.
+fn contrast_slider(fixture: &Fixture) -> craft_ui::testing::Target {
+    let tree = fixture.tree();
+    let key = tree.keys().into_iter().find(|key| tree.role_of(*key) == Some(Role::SLIDER) && tree.name_of(*key) == Some("Contrast"));
+    key.and_then(|key| fixture.target(key)).unwrap_or_else(|| panic!("no Contrast slider"))
+}
+
+/// Centering the thumb changes only the track projection; it is opt-in and keeps the established default mapping.
+#[trial]
+fn contrast_neutral_centering_is_opt_in_and_edits_model_values() {
+    let (mut centered, centered_value) = brightness_contrast(BrightnessContrast::default(), true);
+    let slider = contrast_slider(&centered);
+    centered.click(&slider).settle();
+    assert_eq!(centered_value.borrow().contrast, 0.0, "the track midpoint is neutral in the opt-in editor");
+    let slider = contrast_slider(&centered);
+    centered.drag_at(slider.rect.center(), vec2(-slider.rect.width() * 0.5, 0.0)).settle();
+    assert_eq!(centered_value.borrow().contrast, -50.0, "the left end keeps the modern model minimum");
+    let slider = contrast_slider(&centered);
+    centered.drag_at(slider.rect.left_center(), vec2(slider.rect.width(), 0.0)).settle();
+    assert_eq!(centered_value.borrow().contrast, 100.0, "the right end keeps the modern model maximum");
+
+    let (mut default, default_value) = brightness_contrast(BrightnessContrast::default(), false);
+    let slider = contrast_slider(&default);
+    default.click(&slider).settle();
+    assert_eq!(default_value.borrow().contrast, 25.0, "the default editor retains its linear -50..=100 model mapping");
+
+    let (fixture, existing) = brightness_contrast(BrightnessContrast::new(0.0, 35.0, false), true);
+    assert_eq!(existing.borrow().contrast, 35.0, "opening the opt-in editor preserves an existing model value");
+    let tree = fixture.tree();
+    let number = tree.keys().into_iter().find(|key| tree.role_of(*key) == Some(Role::SPIN_BUTTON) && tree.name_of(*key) == Some("Contrast"));
+    assert!(number.is_some_and(|key| tree.numeric_of(key).is_some_and(|value| value.value == Some(35.0))), "the number field remains in model units");
 }
 
 fn click(fixture: &mut Fixture, label: &str) {
@@ -153,6 +252,110 @@ fn an_edited_range_shows_before_and_after() {
 
 // ---------------------------------------------------------------------------------------------
 // The slider table and the session
+
+const VIBRANCE_RANGE_TIP: &str = "Minimum: -100, Maximum: 100";
+
+fn vibrance(properties: bool, vibrance_range: Option<RangeInclusive<f64>>) -> (Fixture, Rc<RefCell<Vec<f64>>>) {
+    let value = Rc::new(RefCell::new(vec![21.0, -13.0]));
+    let held = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        let words = Env::of(ui).words::<AdjustWords>();
+        let mut fields = if properties { AdjustField::vibrance_properties(&words) } else { AdjustField::vibrance(&words) };
+        if let Some(range) = &vibrance_range {
+            fields[0].range = range.clone();
+        }
+        let context = if properties { AdjustContext::properties(true) } else { AdjustContext::dialog(true) };
+        AdjustSliders::new("Vibrance adjustment", &fields, Bind::bound(&mut *held.borrow_mut())).context(context).show(ui);
+    });
+    fixture.room(vec2(420.0, 250.0)).settle();
+    (fixture, value)
+}
+
+fn control(fixture: &Fixture, role: Role, name: &str) -> Target {
+    fixture.by_role(role).into_iter().find(|part| fixture.tree().name_of(part.node) == Some(name)).unwrap_or_else(|| panic!("the {name} {role:?}"))
+}
+
+fn shows_range_tip(fixture: &mut Fixture, at: Pos2, expected: &str) -> bool {
+    fixture.frame(vec![Event::PointerGone]).advance(DELAY).settle();
+    fixture.frame(vec![Event::PointerMoved(at)]).advance(DELAY).settle();
+    fixture.texts().iter().any(|run| run.text == expected)
+}
+
+#[trial]
+fn vibrance_properties_display_signed_unitless_values_and_accept_percent_input() {
+    let (mut fixture, value) = vibrance(true, None);
+    for (name, text) in [("Vibrance", "+21"), ("Saturation", "-13")] {
+        let field = control(&fixture, Role::SPIN_BUTTON, name);
+        assert_eq!(fixture.tree().value_of(field.node), Some(text));
+        assert!(fixture.texts().iter().any(|run| field.rect.contains(run.rect.center()) && run.text == text));
+        assert!(!fixture.texts().iter().any(|run| field.rect.contains(run.rect.center()) && run.text.contains('%')));
+    }
+    for (name, input) in [("Vibrance", "0"), ("Saturation", "21%")] {
+        let field = control(&fixture, Role::SPIN_BUTTON, name);
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(input).key(Key::Enter, Modifiers::NONE).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+    }
+    assert_eq!(*value.borrow(), [0.0, 21.0]);
+    for (name, text) in [("Vibrance", "0"), ("Saturation", "+21")] {
+        let field = control(&fixture, Role::SPIN_BUTTON, name);
+        assert_eq!(fixture.tree().value_of(field.node), Some(text));
+    }
+}
+
+#[trial]
+fn vibrance_properties_range_tip_is_on_each_control_and_not_its_caption() {
+    let (mut fixture, _) = vibrance(true, None);
+    for name in ["Vibrance", "Saturation"] {
+        let caption = fixture.texts().iter().find(|run| run.text == name).expect("the row caption").rect.center();
+        assert!(!shows_range_tip(&mut fixture, caption, VIBRANCE_RANGE_TIP), "{name} caption");
+        for role in [Role::SLIDER, Role::SPIN_BUTTON] {
+            let part = control(&fixture, role, name);
+            assert_eq!(fixture.tree().description_of(part.node), Some(VIBRANCE_RANGE_TIP));
+            assert!(shows_range_tip(&mut fixture, part.rect.center(), VIBRANCE_RANGE_TIP), "{name} {role:?}");
+        }
+    }
+
+    let (mut legacy, _) = vibrance(false, None);
+    let field = control(&legacy, Role::SPIN_BUTTON, "Vibrance");
+    assert!(legacy.tree().value_of(field.node).is_some_and(|value| value.contains('%') && !value.starts_with('+')));
+    for role in [Role::SLIDER, Role::SPIN_BUTTON] {
+        let part = control(&legacy, role, "Vibrance");
+        assert!(!shows_range_tip(&mut legacy, part.rect.center(), VIBRANCE_RANGE_TIP), "existing {role:?}");
+    }
+}
+
+#[trial]
+fn vibrance_properties_range_tip_uses_the_controls_configured_bounds() {
+    let (mut fixture, _) = vibrance(true, Some(-50.0..=60.0));
+    for (name, tip) in [("Vibrance", "Minimum: -50, Maximum: 60"), ("Saturation", VIBRANCE_RANGE_TIP)] {
+        for role in [Role::SLIDER, Role::SPIN_BUTTON] {
+            let part = control(&fixture, role, name);
+            assert_eq!(fixture.tree().description_of(part.node), Some(tip), "{name} {role:?}");
+            assert!(shows_range_tip(&mut fixture, part.rect.center(), tip), "{name} {role:?}");
+        }
+    }
+}
+
+/// A fractional range over the whole-unit step a range wider than ten gets keeps all its bounds' decimals, six
+/// included, written with the locale's decimal comma, while a whole range stays without decimals.
+#[trial]
+fn vibrance_properties_range_tip_keeps_fractional_bounds_in_a_decimal_comma_locale() {
+    for (range, vibrance_tip) in [(-50.5..=60.25, "Minimum: -50,5, Maximum: 60,25"), (-50.123456..=60.25, "Minimum: -50,123456, Maximum: 60,25")] {
+        let (mut fixture, _) = vibrance(true, Some(range));
+        let (i18n, problems) = craft_i18n::I18n::from_owned(std::iter::empty(), &[]);
+        assert!(problems.is_empty(), "{problems:?}");
+        i18n.set_format(craft_i18n::Format::from_tag("de-DE"));
+        fixture.host(Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build())).settle();
+        for (name, tip) in [("Vibrance", vibrance_tip), ("Saturation", VIBRANCE_RANGE_TIP)] {
+            for role in [Role::SLIDER, Role::SPIN_BUTTON] {
+                let part = control(&fixture, role, name);
+                assert_eq!(fixture.tree().description_of(part.node), Some(tip), "{name} {role:?}");
+                assert!(shows_range_tip(&mut fixture, part.rect.center(), tip), "{name} {role:?}");
+            }
+        }
+    }
+}
 
 /// Tracked, edited, Reset: the start settings; Reset again: the defaults; a pass without tracking or another target
 /// takes the committed settings anew.

@@ -1,9 +1,8 @@
-//! The options bar: the theme and mode, the rarer appearance options in More, the workspace's own controls, and Reset
-//! layout and the workspace switch at the end.
+//! The options bar: the theme and mode, the rarer appearance options in More, the Variants menu, and Reset layout at
+//! the end.
 
 use crate::viewer::{
-    CONTRASTS, DENSITIES, DIRECTIONS, GalleryCommands, MODES, MOTIONS, Preview, SCALES, SETS, TEXT_SIZES, VariantAxis, Viewer, Workspace,
-    theme_entries,
+    CONTRASTS, DENSITIES, DIRECTIONS, GalleryCommands, MODES, MOTIONS, SCALES, SETS, TEXT_SIZES, VariantAxis, Viewer, theme_entries,
 };
 use craft_behavior::{IconId, Value};
 use craft_ui::bars::{Bar, BarKind};
@@ -68,21 +67,15 @@ fn variants_menu(ui: &mut Ui, shown: bool, has_target: bool) -> Option<VariantAx
     Menu::new("Variants").values().opened_by(&button.response, Trigger::Press).pick(ui, &entries).picked
 }
 
-/// The theme and mode, the More popover, the workspace's own controls, then Reset layout and the workspace switch.
+/// The theme and mode, the More popover, the Variants menu, then Reset layout.
 pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
     let (modes, themes) = (MODES.entries(), theme_entries());
-    let (previews, workspaces) = (
-        [Entry::new(Preview::App, "App"), Entry::new(Preview::Components, "Components")],
-        [Entry::new(Workspace::Components, "Components"), Entry::new(Workspace::Theme, "Theme")],
-    );
     let has_target = viewer.browser.target_story().is_some();
-    let workspace = viewer.workspace;
     let mut more = None;
-    let Viewer { env, more_open, variants, preview, workspace: shown, .. } = viewer;
+    let Viewer { env, more_open, variants, .. } = viewer;
     Bar::new("Appearance", BarKind::Options)
         .trailing(|ui, _| {
             IconButton::command(IconId::new("undo"), GalleryCommands::ResetLayout).show(ui);
-            choose(ui, "Workspace", shown, &workspaces);
         })
         .show(ui, |ui, _| {
             let mut theme = env.theme_id().clone();
@@ -97,13 +90,8 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
             }
             more = Some(button);
             Divider::vertical().show(ui);
-            match workspace {
-                Workspace::Components => {
-                    if let Some(axis) = variants_menu(ui, variants.is_some(), has_target) {
-                        *variants = Some(axis);
-                    }
-                }
-                Workspace::Theme => choose(ui, "Preview", preview, &previews),
+            if let Some(axis) = variants_menu(ui, variants.is_some(), has_target) {
+                *variants = Some(axis);
             }
         });
     // The popover is a layer of its own: shown inside the bar it would take the bar's height.

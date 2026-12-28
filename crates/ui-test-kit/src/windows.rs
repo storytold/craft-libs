@@ -13,7 +13,7 @@ use craft_ui::runtime::frame::{FrameInput, WindowInput, input_pending, set_input
 use craft_ui::testing::Frames;
 use craft_ui::testing::access::{AccessTree, tree_of};
 use craft_ui::testing::windows::FakeSystem;
-use craft_ui::testing::windows::{FullOutput, RawInput};
+use craft_ui::testing::windows::{FullOutput, RawInput, is_lifted};
 use egui::{
     Context, Event, HoveredFile, Modifiers, Pos2, Rect, TextureId, TexturesDelta, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
     ViewportInfo,
@@ -31,15 +31,21 @@ thread_local! {
     static CHILD_EVENTS: RefCell<Vec<(Option<ViewportId>, Event)>> = const { RefCell::new(Vec::new()) };
     /// The modifiers held in the child's window, which every child pass reports.
     static CHILD_MODIFIERS: Cell<Modifiers> = const { Cell::new(Modifiers::NONE) };
+    /// The child viewport that receives the files, or the next child pass when none is named.
+    static FILES_VIEWPORT: Cell<Option<ViewportId>> = const { Cell::new(None) };
     /// The files hovering over and dropped on the child's window in the next child pass.
     static CHILD_FILES: RefCell<(Vec<HoveredFile>, Vec<String>)> = const { RefCell::new((Vec::new(), Vec::new())) };
     /// The window facts every child opened from the root reports.
     static CHILD_INFO: RefCell<ViewportInfo> = RefCell::new(ViewportInfo::default());
-    /// The window facts of each child opened from another child (a popup window): it opens where its builder puts it
-    /// and follows its own commands.
+    /// The window facts of each child that has its own ([`has_own_facts`]): it opens where its builder puts it and
+    /// follows its own commands.
     static OWN_INFO: RefCell<Vec<(ViewportId, ViewportInfo)>> = const { RefCell::new(Vec::new()) };
+    /// The actual visibility and level of the open windows, with the last step that raised each one.
+    static STACK: RefCell<WindowStack> = const { RefCell::new(WindowStack { step: 0, windows: Vec::new() }) };
     /// The child [`Windows::focus`] focused, whose window alone of the children reports focus; `None` until it is called.
     static FOCUSED: Cell<Option<ViewportId>> = const { Cell::new(None) };
+    /// The window system refuses these children and counts each attempt to open them.
+    static REFUSED: RefCell<Vec<(ViewportId, usize)>> = const { RefCell::new(Vec::new()) };
     /// The children whose next pass reports a close request, as the window system sends one once.
     static CLOSES: RefCell<Vec<ViewportId>> = const { RefCell::new(Vec::new()) };
     /// The window facts the root's input lists for every child, whatever the child's own passes see
@@ -56,6 +62,10 @@ thread_local! {
     static TREES: RefCell<Vec<(ViewportId, AccessTree)>> = const { RefCell::new(Vec::new()) };
     /// The shapes each pass of the frame painted, nested shapes flattened.
     static SHAPES: RefCell<Vec<(ViewportId, Vec<egui::Shape>)>> = const { RefCell::new(Vec::new()) };
+    /// The texts each pass painted, with the clip rectangles of their nested shapes applied.
+    static TEXTS: RefCell<Vec<(ViewportId, Vec<PaintedText>)>> = const { RefCell::new(Vec::new()) };
+    /// The system cursor each pass of the frame asked for.
+    static CURSORS: RefCell<Vec<(ViewportId, egui::CursorIcon)>> = const { RefCell::new(Vec::new()) };
     /// The time every pass of the frame runs at.
     static NOW: Cell<f64> = const { Cell::new(0.0) };
     /// Each child's builder as its window has it: a later builder patches it, and what changed goes to the window as
@@ -63,6 +73,38 @@ thread_local! {
     static BUILDERS: RefCell<Vec<(ViewportId, ViewportBuilder)>> = const { RefCell::new(Vec::new()) };
     /// The textures the shared renderer has allocated.
     static TEXTURES: RefCell<HashSet<TextureId>> = RefCell::new(HashSet::new());
+}
+
+#[derive(Default)]
+struct WindowStack {
+    step: i64,
+    windows: Vec<(ViewportId, StackWindow)>,
+}
+
+struct StackWindow {
+    visible: bool,
+    level: egui::WindowLevel,
+    /// The place in the stack, from the bottom up: the level, then the step that put the window at that level. `None`
+    /// while the window is hidden.
+    raised: Option<(i8, i64)>,
+}
+
+impl StackWindow {
+    /// The window shows or takes its level: it comes in front of the windows there, or goes behind them all at the bottom
+    /// level.
+    fn record_raise(&mut self, step: i64) {
+        self.place(if self.level == egui::WindowLevel::AlwaysOnBottom { -step } else { step });
+    }
+
+    /// The window stands at `at` among the windows at its level, a higher one in front.
+    fn place(&mut self, at: i64) {
+        let rank = match self.level {
+            egui::WindowLevel::AlwaysOnBottom => -1,
+            egui::WindowLevel::Normal => 0,
+            egui::WindowLevel::AlwaysOnTop => 1,
+        };
+        self.raised = self.visible.then_some((rank, at));
+    }
 }
 
 /// Paints `viewport`'s texture changes into the shared store, in order.
@@ -90,17 +132,19 @@ fn paint_textures(viewport: ViewportId, delta: &mut TexturesDelta) {
 /// Seconds between two frames.
 const FRAME_SECONDS: f64 = 1.0 / 60.0;
 
-/// Runs `f` on the facts `id` reports: its own for a child opened from another child, else the ones every child
-/// opened from the root shares.
 /// The window facts the child `id` reports: its own or the shared ones, with the focus [`Windows::focus`] gave.
 fn facts_of(id: ViewportId) -> ViewportInfo {
     let mut info = with_facts(id, |info| info.clone());
-    if let Some(focused) = FOCUSED.with(Cell::get) {
+    if REFUSED.with(|refused| refused.borrow().iter().any(|(window, _)| *window == id)) {
+        info.focused = Some(false);
+    } else if let Some(focused) = FOCUSED.with(Cell::get) {
         info.focused = Some(focused == id);
     }
     info
 }
 
+/// Runs `f` on the facts `id` reports: its own for a child that has some ([`has_own_facts`]), else the ones the other
+/// children opened from the root share.
 fn with_facts<R>(id: ViewportId, f: impl FnOnce(&mut ViewportInfo) -> R) -> R {
     let own = OWN_INFO.with(|own| {
         let mut own = own.borrow_mut();
@@ -117,7 +161,7 @@ fn with_facts<R>(id: ViewportId, f: impl FnOnce(&mut ViewportInfo) -> R) -> R {
 }
 
 /// The window system's answer to a move or a resize: the children's facts follow the commands (the fake window
-/// has no decoration, so its inner and outer rects are one). The children opened from the root share one set of facts.
+/// has no decoration, so its inner and outer rects are one). Children without facts of their own share one set.
 fn os_applies(id: ViewportId, command: &ViewportCommand) {
     if id == ViewportId::ROOT {
         return;
@@ -134,13 +178,58 @@ fn os_applies(id: ViewportId, command: &ViewportCommand) {
     });
 }
 
+/// Records the window as opened by its first builder, including one that starts hidden.
+fn os_opens(id: ViewportId, builder: &ViewportBuilder) {
+    STACK.with(|stack| {
+        let mut stack = stack.borrow_mut();
+        stack.step += 1;
+        let mut window =
+            StackWindow { visible: builder.visible.unwrap_or(true), level: builder.window_level.unwrap_or(egui::WindowLevel::Normal), raised: None };
+        window.record_raise(stack.step);
+        stack.windows.push((id, window));
+    });
+}
+
+/// A window comes to the front of its level when it is shown or takes that level while visible; at the bottom level it
+/// goes behind the others. All commands in one pass's output have the same step because their order between windows is
+/// undefined.
+fn os_stacks<'a>(commands: impl IntoIterator<Item = (ViewportId, &'a ViewportCommand)>) {
+    STACK.with(|stack| {
+        let WindowStack { step, windows } = &mut *stack.borrow_mut();
+        *step += 1;
+        for (id, command) in commands {
+            let Some((_, window)) = windows.iter_mut().find(|(held, _)| *held == id) else { continue };
+            match command {
+                ViewportCommand::Visible(shown) if window.visible != *shown => window.visible = *shown,
+                ViewportCommand::WindowLevel(level) if window.level != *level => window.level = *level,
+                _ => continue,
+            }
+            window.record_raise(*step);
+        }
+    });
+}
+
+/// What `output` says to each viewport: the root's first, then the children's in the order their windows opened, then
+/// those the window system refused, in the order the trial refused them. egui keeps them in the order of their ids,
+/// which are hashes that change with the crates built together.
+fn in_opening_order(output: &FullOutput) -> Vec<(ViewportId, &egui::ViewportOutput)> {
+    let mut order = vec![ViewportId::ROOT];
+    BUILDERS.with(|kept| order.extend(kept.borrow().iter().map(|(id, _)| *id)));
+    REFUSED.with(|refused| order.extend(refused.borrow().iter().map(|(id, _)| *id)));
+    let mut viewports: Vec<_> = output.viewport_output.iter().map(|(id, viewport)| (*id, viewport)).collect();
+    viewports.sort_by_key(|(id, _)| order.iter().position(|listed| listed == id).unwrap_or(order.len()));
+    viewports
+}
+
 fn keep_commands(output: &FullOutput) {
+    let viewports = in_opening_order(output);
+    os_stacks(viewports.iter().flat_map(|(id, viewport)| viewport.commands.iter().map(|command| (*id, command))));
     COMMANDS.with(|kept| {
         let mut kept = kept.borrow_mut();
-        for (id, viewport) in &output.viewport_output {
+        for (id, viewport) in viewports {
             for command in &viewport.commands {
-                os_applies(*id, command);
-                kept.push((*id, command.clone()));
+                os_applies(id, command);
+                kept.push((id, command.clone()));
             }
         }
     });
@@ -160,17 +249,24 @@ fn all_viewports() -> egui::ViewportIdMap<ViewportInfo> {
     all
 }
 
+/// Nested children and windows showing a lifted layer have their own facts.
+fn has_own_facts(ctx: &Context, ids: egui::ViewportIdPair) -> bool {
+    ids.parent != ViewportId::ROOT || is_lifted(ctx, ids.this)
+}
+
 /// Patches the window of `ids.this` with `builder`, as an integration does before the child's pass: the fields that
-/// changed go to the window as commands. The first builder opens the window; a window opened from another child opens
-/// where the builder puts it, with focus unless the builder opens it inactive.
-fn patch_window(ids: egui::ViewportIdPair, builder: ViewportBuilder) {
+/// changed go to the window as commands. The first builder opens the window; one with its own facts ([`has_own_facts`])
+/// opens where the builder puts it, with focus unless the builder opens it inactive. Returns the moves among the commands,
+/// which the window system carries out after the child's pass: the pass's input reads the window where it was before.
+fn patch_window(ctx: &Context, ids: egui::ViewportIdPair, builder: ViewportBuilder) -> Vec<ViewportCommand> {
     let id = ids.this;
     let commands = BUILDERS.with(|kept| {
         let mut kept = kept.borrow_mut();
         match kept.iter_mut().find(|(held, _)| *held == id) {
             Some((_, window)) => window.patch(builder).0,
             None => {
-                if ids.parent != ViewportId::ROOT {
+                os_opens(id, &builder);
+                if has_own_facts(ctx, ids) {
                     let rect = Rect::from_min_size(builder.position.unwrap_or(Pos2::ZERO), builder.inner_size.unwrap_or(CHILD_SIZE));
                     let scale = CHILD_INFO.with(|info| info.borrow().native_pixels_per_point);
                     let info = ViewportInfo {
@@ -187,12 +283,19 @@ fn patch_window(ids: egui::ViewportIdPair, builder: ViewportBuilder) {
             }
         }
     });
+    os_stacks(commands.iter().map(|command| (id, command)));
+    let mut moves = Vec::new();
     COMMANDS.with(|kept| {
         for command in commands {
-            os_applies(id, &command);
+            if matches!(command, ViewportCommand::OuterPosition(_)) {
+                moves.push(command.clone());
+            } else {
+                os_applies(id, &command);
+            }
             kept.borrow_mut().push((id, command));
         }
     });
+    moves
 }
 
 /// The window OS files hover over and drop on in [`Windows::frame_with_files`].
@@ -225,7 +328,26 @@ impl egui::DroppedFile for DroppedPath {
 }
 
 fn render_child(ctx: &Context, viewport: egui::ImmediateViewport<'_>) {
-    patch_window(viewport.ids, viewport.builder);
+    let refused = REFUSED.with(|refused| {
+        let mut refused = refused.borrow_mut();
+        let Some((_, attempts)) = refused.iter_mut().find(|(id, _)| *id == viewport.ids.this) else { return false };
+        *attempts += 1;
+        true
+    });
+    if refused {
+        let window = viewport.ids.this;
+        CHILDREN.with(|children| children.borrow_mut().retain(|id| *id != window));
+        OWN_INFO.with(|own| own.borrow_mut().retain(|(id, _)| *id != window));
+        BUILDERS.with(|kept| kept.borrow_mut().retain(|(id, _)| *id != window));
+        STACK.with(|stack| stack.borrow_mut().windows.retain(|(id, _)| *id != window));
+        FOCUSED.with(|focused| {
+            if focused.get() == Some(window) {
+                focused.set(None);
+            }
+        });
+        return;
+    }
+    let moves = patch_window(ctx, viewport.ids, viewport.builder);
     let mut callback = viewport.viewport_ui_cb;
     let this = viewport.ids.this;
     let mut events: Vec<Event> = CHILD_EVENTS.with(|events| {
@@ -236,7 +358,11 @@ fn render_child(ctx: &Context, viewport: egui::ImmediateViewport<'_>) {
     });
     // This egui takes the held modifiers as an event, not a RawInput field.
     events.insert(0, egui::Event::ModifiersChanged(CHILD_MODIFIERS.with(Cell::get)));
-    let (hovered_files, dropped) = CHILD_FILES.with(|files| std::mem::take(&mut *files.borrow_mut()));
+    let (hovered_files, dropped) = if FILES_VIEWPORT.with(|to| to.get().is_none_or(|to| to == this)) {
+        CHILD_FILES.with(|files| std::mem::take(&mut *files.borrow_mut()))
+    } else {
+        Default::default()
+    };
     let dropped_files = dropped.into_iter().map(|name| Arc::new(DroppedPath(name.into())) as egui::DroppedFileHandle).collect();
     let mut info = facts_of(this);
     info.parent = Some(viewport.ids.parent);
@@ -264,6 +390,9 @@ fn render_child(ctx: &Context, viewport: egui::ImmediateViewport<'_>) {
     input.viewports.insert(viewport.ids.this, info);
     let mut output = ctx.run_ui(input, |ui| callback(ui));
     paint_textures(viewport.ids.this, &mut output.textures_delta);
+    for command in &moves {
+        os_applies(this, command);
+    }
     keep_commands(&output);
     keep_tree(&mut output, viewport.ids.this);
 }
@@ -272,17 +401,34 @@ fn keep_tree(output: &mut FullOutput, viewport: ViewportId) {
     let tree = tree_of(output);
     TREES.with(|kept| kept.borrow_mut().push((viewport, tree)));
     let mut shapes = Vec::new();
+    let mut texts = Vec::new();
     for clipped in &output.shapes {
-        flatten(&clipped.shape, &mut shapes);
+        flatten(&clipped.shape, clipped.clip_rect, clipped.transform_after_tessellation, &mut shapes, &mut texts);
     }
     SHAPES.with(|kept| kept.borrow_mut().push((viewport, shapes)));
+    TEXTS.with(|kept| kept.borrow_mut().push((viewport, texts)));
+    CURSORS.with(|kept| kept.borrow_mut().push((viewport, output.platform_output.cursor_icon)));
 }
 
-fn flatten(shape: &egui::Shape, into: &mut Vec<egui::Shape>) {
+fn flatten(shape: &egui::Shape, clip_rect: Rect, transform: egui::emath::TSTransform, into: &mut Vec<egui::Shape>, texts: &mut Vec<PaintedText>) {
     match shape {
-        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten(shape, into)),
-        egui::Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| flatten(&clipped.shape, into)),
-        shape => into.push(shape.clone()),
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten(shape, clip_rect, transform, into, texts)),
+        egui::Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| {
+            flatten(
+                &clipped.shape,
+                clip_rect.intersect(transform * clipped.clip_rect),
+                transform * clipped.transform_after_tessellation,
+                into,
+                texts,
+            );
+        }),
+        shape => {
+            if let egui::Shape::Text(text) = shape {
+                let visible_bounds = clip_rect.intersect(transform * text.visual_bounding_rect());
+                texts.push(PaintedText { text: text.galley.text().to_owned(), clip_rect, visible_bounds });
+            }
+            into.push(shape.clone());
+        }
     }
 }
 
@@ -325,18 +471,36 @@ impl AppKitWindow {
     }
 }
 
+/// A painted text and the clip rectangle through which it shows.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PaintedText {
+    /// The text of the galley.
+    pub text: String,
+    /// Its clip rectangle in the window's points.
+    pub clip_rect: Rect,
+    /// The bounds of the text's paint that intersect its clip, in window points.
+    pub visible_bounds: Rect,
+}
+
 /// What a frame sent out.
 #[non_exhaustive]
 pub struct Out {
-    /// The window commands of every pass of the frame.
+    /// The window commands of every pass of the frame, in pass order. Those of one pass are in the order of `builders`,
+    /// though a window system gets them in no set order.
     pub commands: Vec<(ViewportId, ViewportCommand)>,
-    /// How each viewport asked to open or change its window.
+    /// How each viewport asked to open or change its window: the root first, then the children in the order their windows
+    /// opened, then those the window system refused.
     pub builders: Vec<(ViewportId, ViewportBuilder)>,
     /// The AccessKit tree each viewport's pass produced, in pass order: the children's first, as they run inside the
     /// root's pass.
     pub trees: Vec<(ViewportId, AccessTree)>,
     /// The shapes each viewport's pass painted, nested shapes flattened, in the order of `trees`.
     pub shapes: Vec<(ViewportId, Vec<egui::Shape>)>,
+    /// The texts each viewport's pass painted with their clip rectangles, in the order of `trees`.
+    pub texts: Vec<(ViewportId, Vec<PaintedText>)>,
+    /// The system cursor each viewport's pass asked its window for, in the order of `trees`.
+    pub cursors: Vec<(ViewportId, egui::CursorIcon)>,
     /// How soon the root window asked for its next pass; `Duration::MAX` when it asked for none.
     pub root_repaint: std::time::Duration,
 }
@@ -349,6 +513,7 @@ pub struct Windows {
     root_info: RefCell<ViewportInfo>,
     root: RefCell<RootEnv>,
     app_modal: Cell<Option<ViewportId>>,
+    external_modal: Cell<bool>,
     window_input: Cell<WindowInput>,
     commands: RefCell<CommandInput>,
 }
@@ -372,6 +537,7 @@ impl Windows {
         assert!(craft_ui::install(&ctx, spec).is_ok(), "the context takes the runtime once");
         Context::set_immediate_viewport_renderer(render_child);
         CHILD_EVENTS.with(|events| events.borrow_mut().clear());
+        FILES_VIEWPORT.with(|to| to.set(None));
         CHILD_FILES.with(|files| *files.borrow_mut() = Default::default());
         CHILD_MODIFIERS.with(|held| held.set(Modifiers::NONE));
         CHILD_INFO.with(|info| *info.borrow_mut() = ViewportInfo::default());
@@ -380,6 +546,9 @@ impl Windows {
         CHILDREN.with(|children| children.borrow_mut().clear());
         FOCUSED.with(|focused| focused.set(None));
         CLOSES.with(|closes| closes.borrow_mut().clear());
+        STACK.with(|stack| *stack.borrow_mut() = WindowStack::default());
+        os_opens(ViewportId::ROOT, &ViewportBuilder::default());
+        REFUSED.with(|refused| refused.borrow_mut().clear());
         COMMANDS.with(|kept| kept.borrow_mut().clear());
         BUILDERS.with(|kept| kept.borrow_mut().clear());
         TEXTURES.with(|textures| textures.borrow_mut().clear());
@@ -389,6 +558,7 @@ impl Windows {
             root_info: RefCell::new(ViewportInfo::default()),
             root: RefCell::new(RootEnv::default()),
             app_modal: Cell::new(None),
+            external_modal: Cell::new(false),
             window_input: Cell::new(WindowInput::Live),
             commands: RefCell::new(CommandInput::new()),
         }
@@ -406,16 +576,31 @@ impl Windows {
         LISTED.with(|kept| *kept.borrow_mut() = info);
     }
 
-    /// The window facts `viewport` reports: its own for a child opened from another child, else those
+    /// The window facts `viewport` reports: its own for a nested child or a window showing a lifted layer, else those
     /// [`child_info`](Self::child_info) gave, with the focus [`focus`](Self::focus) gave.
     pub fn facts(&self, viewport: ViewportId) -> ViewportInfo {
         facts_of(viewport)
     }
 
+    /// Whether `window` stands in front of `other`: at a higher level, or at the same one and raised there later. Two that
+    /// one pass's output raised have no order, so neither is in front.
+    pub fn in_front(&self, window: ViewportId, other: ViewportId) -> bool {
+        let came = |id: ViewportId| STACK.with(|stack| stack.borrow().windows.iter().find(|(held, _)| *held == id).map(|(_, window)| window.raised));
+        came(window).zip(came(other)).is_some_and(|(window, other)| window > other)
+    }
+
     /// Focuses the child `viewport`'s window and unfocuses every other child's, overriding the focus in
     /// [`child_info`](Self::child_info): from the next frame on their facts say so, and each open window whose focus
-    /// changed gets `Event::WindowFocused`.
+    /// changed gets `Event::WindowFocused`. The window comes in front of the others at its level, as a click on it
+    /// brings it.
     pub fn focus(&self, viewport: ViewportId) {
+        STACK.with(|stack| {
+            let WindowStack { step, windows } = &mut *stack.borrow_mut();
+            *step += 1;
+            if let Some((_, window)) = windows.iter_mut().find(|(held, _)| *held == viewport) {
+                window.place(*step);
+            }
+        });
         let mut open = CHILDREN.with(|children| children.borrow().clone());
         if !open.contains(&viewport) {
             open.push(viewport);
@@ -436,6 +621,16 @@ impl Windows {
         CLOSES.with(|closes| closes.borrow_mut().push(viewport));
     }
 
+    /// Refuses to open `viewport` without running its UI callback.
+    pub fn refuse(&self, viewport: ViewportId) {
+        REFUSED.with(|refused| refused.borrow_mut().push((viewport, 0)));
+    }
+
+    /// Returns the number of attempts to open a refused viewport.
+    pub fn refused_attempts(&self, viewport: ViewportId) -> usize {
+        REFUSED.with(|refused| refused.borrow().iter().find(|(id, _)| *id == viewport).map_or(0, |(_, attempts)| *attempts))
+    }
+
     /// The modifiers held in the child's window, which its passes report from now on.
     pub fn child_modifiers(&self, held: Modifiers) {
         CHILD_MODIFIERS.with(|kept| kept.set(held));
@@ -444,6 +639,11 @@ impl Windows {
     /// The window in which the app's own egui code shows a modal (`FrameInput::app_modal`), from the next frame on.
     pub fn app_modal(&self, viewport: Option<ViewportId>) {
         self.app_modal.set(viewport);
+    }
+
+    /// Whether a native dialog outside the app holds the input (`FrameInput::external_modal`), from the next frame on.
+    pub fn external_modal(&self, open: bool) {
+        self.external_modal.set(open);
     }
 
     /// The window-input policy every following frame's input gives, as a host's `FrameInput::window_input` does.
@@ -490,21 +690,52 @@ impl Windows {
         dropped: Vec<String>,
         ui: impl FnMut(&mut Ui),
     ) -> Out {
-        CHILD_EVENTS.with(|events| events.borrow_mut().extend(child.into_iter().map(|event| (None, event))));
-        let ((root_hovered, root_dropped), child_files) = match over {
+        let (root_files, child_files) = match over {
             FilesOver::Root => ((hovered, dropped), Default::default()),
             FilesOver::Child => (Default::default(), (hovered, dropped)),
         };
+        self.run(root, child, root_files, None, child_files, ui)
+    }
+
+    /// [`frame`](Self::frame) where the next pass of the child `viewport` also gets the OS files hovering over its window
+    /// and the files dropped on it. No other window gets them.
+    pub fn frame_with_files_over(
+        &self,
+        root: Vec<Event>,
+        viewport: ViewportId,
+        hovered: Vec<HoveredFile>,
+        dropped: Vec<String>,
+        ui: impl FnMut(&mut Ui),
+    ) -> Out {
+        self.run(root, Vec::new(), Default::default(), Some(viewport), (hovered, dropped), ui)
+    }
+
+    /// One frame in which the root gets `root_files`, hovering and dropped, and the child `to`, or else the next child
+    /// pass, gets `child_files`.
+    fn run(
+        &self,
+        root: Vec<Event>,
+        child: Vec<Event>,
+        (root_hovered, root_dropped): (Vec<HoveredFile>, Vec<String>),
+        to: Option<ViewportId>,
+        child_files: (Vec<HoveredFile>, Vec<String>),
+        ui: impl FnMut(&mut Ui),
+    ) -> Out {
+        CHILD_EVENTS.with(|events| events.borrow_mut().extend(child.into_iter().map(|event| (None, event))));
         let root_dropped: Vec<egui::DroppedFileHandle> =
             root_dropped.into_iter().map(|name| Arc::new(DroppedPath(name.into())) as egui::DroppedFileHandle).collect();
+        FILES_VIEWPORT.with(|viewport| viewport.set(to));
         CHILD_FILES.with(|files| *files.borrow_mut() = child_files);
         TREES.with(|kept| kept.borrow_mut().clear());
         SHAPES.with(|kept| kept.borrow_mut().clear());
+        TEXTS.with(|kept| kept.borrow_mut().clear());
+        CURSORS.with(|kept| kept.borrow_mut().clear());
         if !input_pending(&self.ctx) {
             set_input(
                 &self.ctx,
                 FrameInput::new(self.root.borrow().clone())
                     .app_modal(self.app_modal.get())
+                    .external_modal(self.external_modal.get())
                     .window_input(self.window_input.get())
                     .commands(self.commands.borrow().clone()),
             );
@@ -531,16 +762,19 @@ impl Windows {
         CHILDREN.with(|children| children.borrow_mut().retain(shown));
         OWN_INFO.with(|own| own.borrow_mut().retain(|(id, _)| shown(id)));
         BUILDERS.with(|kept| kept.borrow_mut().retain(|(id, _)| shown(id)));
+        STACK.with(|stack| stack.borrow_mut().windows.retain(|(id, _)| shown(id)));
         paint_textures(ViewportId::ROOT, &mut output.textures_delta);
         keep_commands(&output);
         keep_tree(&mut output, ViewportId::ROOT);
-        let builders = output.viewport_output.iter().map(|(id, viewport)| (*id, viewport.builder.clone())).collect();
+        let builders = in_opening_order(&output).into_iter().map(|(id, viewport)| (id, viewport.builder.clone())).collect();
         let root_repaint = output.viewport_output.get(&ViewportId::ROOT).map_or(std::time::Duration::MAX, |viewport| viewport.repaint_delay);
         Out {
             commands: COMMANDS.with(|kept| std::mem::take(&mut *kept.borrow_mut())),
             builders,
             trees: TREES.with(|kept| std::mem::take(&mut *kept.borrow_mut())),
             shapes: SHAPES.with(|kept| std::mem::take(&mut *kept.borrow_mut())),
+            texts: TEXTS.with(|kept| std::mem::take(&mut *kept.borrow_mut())),
+            cursors: CURSORS.with(|kept| std::mem::take(&mut *kept.borrow_mut())),
             root_repaint,
         }
     }
