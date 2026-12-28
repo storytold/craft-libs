@@ -2340,9 +2340,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let plain = Arc::clone(&write);
         let mut scrub = Scrub::new(
             drag,
-            // A number that is not finite has nothing to count from: the scrub starts from 0, as a blank field's does.
+            // A blank field or a stored NaN or infinity starts the scrub at 0.
             move |value: &V| {
-                let number = value.number().map(|number| number * scale).filter(|number| number.is_finite());
+                let number = value.number().filter(|number| number.is_finite()).map(|number| number * scale);
                 shown_rule.displayed(number.unwrap_or(0.0), clamp_display)
             },
             move |number| plain(number, number),

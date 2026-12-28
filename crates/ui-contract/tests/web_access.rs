@@ -499,18 +499,25 @@ fn mirror_keys_reach_the_app_while_browser_editing_and_tab_stay_native() {
     render(&mut frames);
     let input = canvas.next_element_sibling().unwrap().query_selector("input").unwrap().unwrap();
     input.dyn_ref::<web_sys::HtmlElement>().unwrap().focus().unwrap();
+    let send = |kind, name, ctrl, repeat| {
+        let init = web_sys::KeyboardEventInit::new();
+        init.set_key(name);
+        init.set_ctrl_key(ctrl);
+        init.set_repeat(repeat);
+        init.set_bubbles(true);
+        init.set_cancelable(true);
+        let event = web_sys::KeyboardEvent::new_with_keyboard_event_init_dict(kind, &init).unwrap();
+        input.dispatch_event(&event).unwrap();
+        event.default_prevented()
+    };
     for (name, ctrl, owned) in [("a", false, false), ("a", true, false), ("Tab", false, false), ("s", true, true), ("Escape", false, true)] {
-        for kind in ["keydown", "keyup"] {
-            let init = web_sys::KeyboardEventInit::new();
-            init.set_key(name);
-            init.set_ctrl_key(ctrl);
-            init.set_bubbles(true);
-            init.set_cancelable(true);
-            let event = web_sys::KeyboardEvent::new_with_keyboard_event_init_dict(kind, &init).unwrap();
-            input.dispatch_event(&event).unwrap();
-            assert_eq!(event.default_prevented(), owned);
-            render(&mut frames);
+        assert_eq!(send("keydown", name, ctrl, false), owned);
+        render(&mut frames);
+        if name == "s" {
+            assert!(!send("keydown", name, false, true), "the repeat stays native after Ctrl is released");
         }
+        assert_eq!(send("keyup", name, ctrl, false), owned);
+        render(&mut frames);
     }
     assert!(!dialog);
     assert_eq!(

@@ -504,7 +504,8 @@ fn shortcut(event: &KeyboardEvent, element: &Element, forwarded: &mut HashSet<eg
         craft_keymap::Mods { alt: event.alt_key(), ctrl: event.ctrl_key(), shift: event.shift_key(), cmd: platform.is_mac() && event.meta_key() }
             .to_egui(platform);
     if pressed {
-        let editing = element.dyn_ref::<HtmlInputElement>().is_some() || element.dyn_ref::<HtmlTextAreaElement>().is_some();
+        let input = element.dyn_ref::<HtmlInputElement>();
+        let editing = input.is_some() || element.dyn_ref::<HtmlTextAreaElement>().is_some();
         let editing_key = matches!(
             key,
             Key::A
@@ -525,16 +526,15 @@ fn shortcut(event: &KeyboardEvent, element: &Element, forwarded: &mut HashSet<eg
                 | Key::PageUp
                 | Key::PageDown
         );
-        // A browser moves a range input with no value from the middle of its range. The control counts its first step
-        // itself, so the arrows reach it as the app's own keys.
-        let first_step = element.has_attribute(UNSET) && matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown);
-        // The app has the press, so it has its repeats too, also after the first of them gave the control a value.
-        let repeats = event.repeat() && forwarded.contains(&key);
+        // The app handles arrows on an unset range input and keeps handling repeats after the input gains a value.
+        let range_arrow =
+            matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown) && input.is_some_and(|input| input.type_() == "range");
+        let range_step = range_arrow && (element.has_attribute(UNSET) || event.repeat() && forwarded.contains(&key));
         let function_key = event.key().strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok_and(|n| (1..=35).contains(&n)));
         if event.is_composing()
             || event.get_modifier_state("AltGraph")
             || key == Key::Tab
-            || !(key == Key::Escape || function_key || first_step || repeats || (modifiers.command || modifiers.ctrl) && !(editing && editing_key))
+            || !(key == Key::Escape || function_key || range_step || (modifiers.command || modifiers.ctrl) && !(editing && editing_key))
         {
             return None;
         }

@@ -7,7 +7,7 @@ use crate::contract::{Component, Cx, EscapeEdit, Resolved};
 use crate::runtime::commands::CommandKind;
 use crate::runtime::focus::{self};
 use crate::runtime::keys;
-use craft_behavior::{CancelReason, GesturePhase, Input, Intent, PartRef, PressPhase};
+use craft_behavior::{CancelReason, GesturePhase, Input, Intent, PartRef};
 
 /// Whether the component takes edit activations (a click, a key, AccessKit `Click`): disabled and read-only ones refuse them.
 pub(crate) fn takes_activation(resolved: &Resolved<'_>) -> bool {
@@ -84,10 +84,10 @@ pub(crate) fn gesture_gate<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
 
 /// [`gesture_gate`] apart from the component type.
 fn gesture_gate_in(v: &mut dyn ValueSteps<'_>) {
-    let scrub = v.scrub_press().map(|(press, _)| press);
-    let held =
-        v.core_ref().press_held() || scrub.is_some_and(|press| press.phase.button_down() && !super::label::scrub_press_blocked(v.core_ref(), press));
-    let released = v.core_ref().press_released() || scrub.is_some_and(|press| matches!(press.phase, PressPhase::Release { .. }));
+    let held = v.core_ref().press_held()
+        || v.scrub_press().is_some_and(|(press, _)| press.phase.button_down() && !super::label::scrub_press_blocked(v.core_ref(), press));
+    // A side label's release is left out: its scrub writes nothing on a release once its gesture has ended.
+    let released = v.core_ref().press_released();
     v.revive_gesture(held, released);
 }
 
