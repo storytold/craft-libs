@@ -305,6 +305,35 @@ impl Service {
     }
 }
 
+pub fn places_until_the_code_leaves(listener: &TcpListener, connections: &Connections) {
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Ok(_) if {
+                serve(&stream);
+                continue;
+            } => (),
+            _ => (),
+        }
+        refuse(stream);
+    }
+    'accept: for stream in listener.incoming().flatten() {
+        loop {
+            if let Ok(_) = connections.admit_tcp(&stream) {
+                serve(&stream);
+                continue 'accept;
+            }
+        }
+        refuse(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            serve(&stream);
+            break;
+        }
+        refuse(stream);
+    }
+}
+
 pub fn edges(graph: &Graph) {
     for edge in graph.incoming(NODE) {
         visit(edge);

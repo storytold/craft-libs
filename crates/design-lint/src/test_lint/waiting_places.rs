@@ -174,19 +174,19 @@ struct Names {
 }
 
 impl Names {
-    fn of_block(block: &Block) -> Self {
+    fn of_block(block: &Block, inner: &InnerLoops) -> Self {
         let mut names = Self::default();
         names.visit_block(block);
-        if block_leaves(block) {
+        if block_leaves(block, inner) {
             names.leave();
         }
         names
     }
 
-    fn of_arm(arm: &Arm) -> Self {
+    fn of_arm(arm: &Arm, inner: &InnerLoops) -> Self {
         let mut names = Self::default();
         names.visit_guarded(arm);
-        if leaves(&arm.body) {
+        if leaves(&arm.body, inner) || arm.guard.as_ref().is_some_and(|(_, guard)| leaves(guard, inner)) {
             names.leave();
         }
         names
@@ -265,24 +265,34 @@ fn bound_by(cond: &Expr) -> HashSet<String> {
     }
 }
 
+/// The loops around some code inside the body of the loop that accepts, each with its label.
+type InnerLoops = [Option<Ident>];
+
+/// Whether a `break` or a `continue` with `label` leaves the body of the loop that accepts, and not only a loop of `inner`.
+fn jumps_out(label: Option<&syn::Lifetime>, inner: &InnerLoops) -> bool {
+    label.map_or(inner.is_empty(), |label| !inner.iter().flatten().any(|name| *name == label.ident))
+}
+
 /// Whether an expression always leaves the loop's body: a `continue`, a `break` or a `return`, a block with one, or an
-/// `if` or a `match` that leaves in each branch.
-fn leaves(expr: &Expr) -> bool {
+/// `if` or a `match` that leaves in each branch. `inner` has the loops in the body that the expression is in.
+fn leaves(expr: &Expr, inner: &InnerLoops) -> bool {
     match peel(expr) {
-        Expr::Break(_) | Expr::Continue(_) | Expr::Return(_) => true,
-        Expr::Block(block) => block_leaves(&block.block),
-        Expr::If(e) => block_leaves(&e.then_branch) && e.else_branch.as_ref().is_some_and(|(_, other)| leaves(other)),
-        Expr::Match(e) => !e.arms.is_empty() && e.arms.iter().all(|arm| for_tests(&arm.attrs) || leaves(&arm.body)),
+        Expr::Break(e) => jumps_out(e.label.as_ref(), inner),
+        Expr::Continue(e) => jumps_out(e.label.as_ref(), inner),
+        Expr::Return(_) => true,
+        Expr::Block(block) => block_leaves(&block.block, inner),
+        Expr::If(e) => block_leaves(&e.then_branch, inner) && e.else_branch.as_ref().is_some_and(|(_, other)| leaves(other, inner)),
+        Expr::Match(e) => !e.arms.is_empty() && e.arms.iter().all(|arm| for_tests(&arm.attrs) || leaves(&arm.body, inner)),
         _ => false,
     }
 }
 
-fn block_leaves(block: &Block) -> bool {
-    block.stmts.iter().any(stmt_leaves)
+fn block_leaves(block: &Block, inner: &InnerLoops) -> bool {
+    block.stmts.iter().any(|stmt| stmt_leaves(stmt, inner))
 }
 
-fn stmt_leaves(stmt: &Stmt) -> bool {
-    matches!(stmt, Stmt::Expr(expr, _) if !for_tests(stmt_attrs(stmt)) && leaves(expr))
+fn stmt_leaves(stmt: &Stmt, inner: &InnerLoops) -> bool {
+    matches!(stmt, Stmt::Expr(expr, _) if !for_tests(stmt_attrs(stmt)) && leaves(expr, inner))
 }
 
 impl<'ast> Visit<'ast> for Names {
@@ -447,13 +457,22 @@ fn admits(body: &Block) -> bool {
         found: bool,
         /// The names in the statements that run after the one that is visited.
         after: Names,
+        /// The loops in the body around the code that is visited.
+        inner: Vec<Option<Ident>>,
     }
     impl Admits {
+        /// Visits a loop in the body.
+        fn visit_inner(&mut self, label: Option<&syn::Label>, visit: impl FnOnce(&mut Self)) {
+            self.inner.push(label.map(|label| label.name.ident.clone()));
+            visit(self);
+            self.inner.pop();
+        }
+
         /// Visits statements in their order. `dropped` tells that the value of the last one is dropped.
         fn visit_stmts(&mut self, mut stmts: &[Stmt], dropped: bool) {
             while let [stmt, rest @ ..] = stmts {
                 let mut after = Names { later: true, ..Names::default() };
-                let end = rest.iter().position(stmt_leaves);
+                let end = rest.iter().position(|stmt| stmt_leaves(stmt, &self.inner));
                 after.visit_stmts(rest.iter().take(end.map_or(rest.len(), |at| at + 1)));
                 if end.is_none() {
                     after.used.extend(self.after.used.iter().cloned());
@@ -484,7 +503,7 @@ fn admits(body: &Block) -> bool {
                 Expr::Try(tried) => self.visit_discarded(&tried.expr),
                 Expr::Block(block) => self.visit_discarded_block(&block.block),
                 Expr::If(e) => {
-                    self.visit_condition(&e.cond, Names::of_block(&e.then_branch));
+                    self.visit_condition(&e.cond, Names::of_block(&e.then_branch, &self.inner));
                     self.visit_discarded_block(&e.then_branch);
                     if let Some((_, other)) = &e.else_branch {
                         self.visit_discarded(other);
@@ -535,7 +554,7 @@ fn admits(body: &Block) -> bool {
         /// Visits the value that a `match` takes apart. It is dropped when no arm keeps a place of it or serves its
         /// connection.
         fn visit_matched(&mut self, e: &ExprMatch) {
-            let used = |arm: &Arm| lives(&arm.pat, &e.expr, &Names::of_arm(arm), &self.after);
+            let used = |arm: &Arm| lives(&arm.pat, &e.expr, &Names::of_arm(arm, &self.inner), &self.after);
             if e.arms.iter().any(|arm| !for_tests(&arm.attrs) && (keeps(&arm.pat, false) || used(arm))) {
                 self.visit_expr(&e.expr);
             } else {
@@ -570,6 +589,18 @@ fn admits(body: &Block) -> bool {
             }
         }
 
+        fn visit_expr_loop(&mut self, e: &'ast syn::ExprLoop) {
+            self.visit_inner(e.label.as_ref(), |admits| visit::visit_expr_loop(admits, e));
+        }
+
+        fn visit_expr_while(&mut self, e: &'ast ExprWhile) {
+            self.visit_inner(e.label.as_ref(), |admits| visit::visit_expr_while(admits, e));
+        }
+
+        fn visit_expr_for_loop(&mut self, e: &'ast ExprForLoop) {
+            self.visit_inner(e.label.as_ref(), |admits| visit::visit_expr_for_loop(admits, e));
+        }
+
         // An item in the body runs only when something calls it.
         fn visit_item(&mut self, _: &'ast Item) {}
 
@@ -594,7 +625,7 @@ fn admits(body: &Block) -> bool {
         }
 
         fn visit_expr_if(&mut self, e: &'ast ExprIf) {
-            self.visit_condition(&e.cond, Names::of_block(&e.then_branch));
+            self.visit_condition(&e.cond, Names::of_block(&e.then_branch, &self.inner));
             self.visit_block(&e.then_branch);
             if let Some((_, other)) = &e.else_branch {
                 self.visit_expr(other);
@@ -635,7 +666,7 @@ fn admits(body: &Block) -> bool {
             visit::visit_expr_call(self, call);
         }
     }
-    let mut admits = Admits { found: false, after: Names::default() };
+    let mut admits = Admits { found: false, after: Names::default(), inner: Vec::new() };
     admits.visit_block(body);
     admits.found
 }

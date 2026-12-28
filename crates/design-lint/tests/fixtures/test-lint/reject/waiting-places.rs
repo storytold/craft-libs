@@ -306,3 +306,27 @@ pub fn places_with_another_connection(listener: &TcpListener, connections: &Conn
         serve(stream);
     }
 }
+
+pub fn places_lost_when_an_inner_loop_ends(listener: &TcpListener, connections: &Connections) {
+    for stream in listener.incoming().flatten() {
+        loop {
+            if let Ok(_) = connections.admit_tcp(&stream) {
+                println!("{:?}", stream);
+                break;
+            }
+        }
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        'tries: while waiting() {
+            match connections.admit_tcp(&stream) {
+                Ok(_) => {
+                    println!("{:?}", stream);
+                    break 'tries;
+                }
+                Err(_) => continue,
+            }
+        }
+        serve(stream);
+    }
+}
