@@ -272,6 +272,20 @@ fn a_folded_group_stays_folded_while_the_answers_have_it() {
     }
 }
 
+/// The fields of a row share a line while they fit it, and those of a group inside it are on lines of their own.
+#[trial]
+fn the_fields_of_a_row_stand_side_by_side() {
+    let number = |label: &str| json!({ "type": "int", "id": label, "label": label });
+    let rig = Rig::new(json!([{ "type": "row", "items": [
+        number("A"),
+        number("B"),
+        { "type": "group", "label": "Inner", "items": [number("C"), number("D")] },
+    ] }]));
+    let rect = |label: &str| rig.find(label).rect;
+    assert!(rect("A").right() < rect("B").left() && rect("A").y_range().contains(rect("B").center().y));
+    assert!(rect("C").bottom() <= rect("D").top());
+}
+
 /// Items after a folded group are the same ones whether it is folded or open: those the state has values of.
 #[trial]
 fn the_items_of_a_folded_group_count_as_taken() {
