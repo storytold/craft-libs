@@ -86,7 +86,7 @@ pub(super) fn background(w: &mut W, doc: &Document, wr: &mut Writer<'_>, rels: &
                 fa.push(("opacity", opacity(p.transparency)));
             }
             w.open("v:background", &[("id", "_x0000_s1025"), ("o:bwmode", "white")]);
-            write_fill(w, &fa, &doc.settings.page_fill_extra);
+            write_fill(w, &fa, &doc.settings.page_fill_extra, true);
             w.close("v:background");
         }
     } else if let Some(g) = &gradient {
@@ -111,7 +111,7 @@ pub(super) fn background(w: &mut W, doc: &Document, wr: &mut Writer<'_>, rels: &
         if p.transparency > 0.0 {
             fa.push(("opacity", opacity(p.transparency)));
         }
-        write_fill(w, &fa, &doc.settings.page_fill_extra);
+        write_fill(w, &fa, &doc.settings.page_fill_extra, true);
         w.close("v:background");
     } else if !doc.settings.page_fill_extra.is_empty() {
         // A solid fill that carried Office extras (its other attributes and children): the colour
@@ -122,7 +122,7 @@ pub(super) fn background(w: &mut W, doc: &Document, wr: &mut Writer<'_>, rels: &
             vbg.push(("fillcolor", c));
         }
         w.open("v:background", &vbg);
-        write_fill(w, &[], &doc.settings.page_fill_extra);
+        write_fill(w, &[], &doc.settings.page_fill_extra, solid.is_some());
         w.close("v:background");
     }
     w.close("w:background");
@@ -222,7 +222,7 @@ fn gradient_background(w: &mut W, g: &Gradient, extra: &PageFillExtra) {
     if t2 > 0.0 {
         fa.push(("o:opacity2", opacity(t2)));
     }
-    write_fill(w, &fa, extra);
+    write_fill(w, &fa, extra, true);
     w.close("v:background");
 }
 
@@ -265,13 +265,11 @@ fn writes_extra(extra: &PageFillExtra, attrs: &[(&str, String)], name: &str) -> 
 /// Write `v:fill` with its modelled `attrs` and what the file said beyond them: its other
 /// attributes and child elements (Office's `o:fill` and a producer's own), so they survive a save.
 /// Names the model owns are not repeated, and only the VML/Office namespaces' are written.
-fn write_fill(w: &mut W, attrs: &[(&str, String)], extra: &PageFillExtra) {
+fn write_fill(w: &mut W, attrs: &[(&str, String)], extra: &PageFillExtra, active: bool) {
     let mut seen: Vec<&str> = attrs.iter().map(|(k, _)| *k).collect();
     let mut pairs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
     // Refused entries do not use up the write limit: only an attribute actually written counts.
-    // Retained disabled-fill markup is only for the extras-only branch (`attrs` empty); a
-    // modelled active fill never inherits the old fill's activation flags or modelled attributes.
-    let active = !attrs.is_empty();
+    // A modelled active fill never inherits the old fill's activation flags or modelled attributes.
     let mut extra_attrs = 0usize;
     for (name, value) in &extra.attrs {
         if extra_attrs >= MAX_FILL_EXTRA_ATTRS {

@@ -1036,23 +1036,39 @@ fn a_gradient_or_pattern_page_background_keeps_its_fallback_in_odt() {
     );
 }
 
-/// A known pattern preset with empty media synthesizes its coloured tile instead of losing the
-/// pattern on ODT export.
+/// A known pattern preset with empty, missing, or empty-string media synthesizes its coloured
+/// tile instead of losing the pattern on ODT export, with every pixel matching the preset bits.
 #[test]
 fn a_known_pattern_preset_with_empty_media_exports_its_tile() {
     use craft_wordmodel::PagePattern;
     let (fore, back) = (Rgb(0x33, 0x66, 0x99), Rgb(0xEE, 0xE8, 0xD8));
-    let mut d = Document::new();
-    d.settings.page_pattern = Some(PagePattern { preset: "pct50".into(), fore, back, transparency: 0.0, media: String::new() });
-    let saved = export(&d).unwrap();
-    let styles = crate::text::tests::entry(&saved, "styles.xml");
-    assert!(styles.contains(r#"draw:fill="bitmap""#) && styles.contains("Pictures/page-background.bmp"), "{styles}");
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&saved)).unwrap();
-    let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut archive.by_name("Pictures/page-background.bmp").unwrap(), &mut bytes).unwrap();
-    assert_eq!(bytes.len(), 54 + 8 * 8 * 3, "8x8 at 24 bits: {bytes:?}");
-    let (fore_bgr, back_bgr) = ([fore.2, fore.1, fore.0], [back.2, back.1, back.0]);
-    assert!(bytes[54..].chunks_exact(3).any(|p| p == fore_bgr) && bytes[54..].chunks_exact(3).any(|p| p == back_bgr));
+    let expected = |preset: &str| {
+        let bits = PagePattern::bits(preset).expect("known preset");
+        let (fore_bgr, back_bgr) = ([fore.2, fore.1, fore.0], [back.2, back.1, back.0]);
+        let mut out = Vec::new();
+        for row in bits.iter().rev() {
+            for x in 0..8 {
+                out.extend_from_slice(if row >> x & 1 == 1 { &fore_bgr } else { &back_bgr });
+            }
+        }
+        out
+    };
+    for (preset, media, want_preset) in [
+        ("pct50".to_string(), String::new(), "pct50"),
+        (String::new(), String::new(), "pct5"),
+        ("pct50".to_string(), "missing.bmp".to_string(), "pct50"),
+    ] {
+        let mut d = Document::new();
+        d.settings.page_pattern = Some(PagePattern { preset: preset.clone(), fore, back, transparency: 0.0, media: media.clone() });
+        let saved = export(&d).unwrap();
+        let styles = crate::text::tests::entry(&saved, "styles.xml");
+        assert!(styles.contains(r#"draw:fill="bitmap""#) && styles.contains("Pictures/page-background.bmp"), "{preset:?}/{media:?}: {styles}");
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&saved)).unwrap();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut archive.by_name("Pictures/page-background.bmp").unwrap(), &mut bytes).unwrap();
+        assert_eq!(bytes.len(), 54 + 8 * 8 * 3, "{preset:?}/{media:?}: {bytes:?}");
+        assert_eq!(&bytes[54..], expected(want_preset).as_slice(), "{preset:?}/{media:?}: wrong pixels");
+    }
 }
 
 /// A DOCX-style one-bit pattern tile is exported as a coloured bitmap: its set bits take the

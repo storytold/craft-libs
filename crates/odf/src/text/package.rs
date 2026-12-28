@@ -1640,8 +1640,10 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
         .as_ref()
         .and_then(craft_wordmodel::fill::Gradient::sanitized)
         .filter(|g| g.stops.len() > 1 || g.stops.first().is_some_and(|s| s.transparency > 0.0));
+    // Sanitize the pattern once: an empty preset becomes the default, as the DOCX writer does.
+    let pattern = doc.settings.page_pattern.as_ref().map(|p| p.sanitized());
     let mut recoloured: Option<Vec<u8>> = None;
-    let (raw, fill_type, title, transparency) = match (doc.settings.page_picture.as_ref(), doc.settings.page_pattern.as_ref()) {
+    let (raw, fill_type, title, transparency) = match (doc.settings.page_picture.as_ref(), pattern.as_ref()) {
         (Some(pic), _) => (doc.media.get(&pic.media), pic.fill_type.as_str(), pic.title.as_str(), pic.transparency),
         (None, Some(pat)) if gradient.is_none() => {
             if pat.media.is_empty() {
@@ -1649,7 +1651,10 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
                 (None, "tile", pat.preset.as_str(), pat.transparency)
             } else {
                 let raw = doc.media.get(&pat.media);
-                recoloured = raw.and_then(|data| coloured_pattern_tile(data, pat.fore, pat.back));
+                recoloured = match raw {
+                    Some(data) => coloured_pattern_tile(data, pat.fore, pat.back),
+                    None => coloured_preset_tile(&pat.preset, pat.fore, pat.back),
+                };
                 (raw, "tile", pat.preset.as_str(), pat.transparency)
             }
         }

@@ -440,6 +440,13 @@ fn a_disabled_page_fill_is_not_an_active_fill() {
     let fill = xml.split("<v:fill ").nth(1).and_then(|f| f.split("/>").next()).unwrap_or_default();
     assert!(!fill.contains(r#"on="f""#) && fill.contains(r#"type="gradient""#), "a replacement fill is not disabled: {fill}");
     assert!(craft_docx::read(&bytes).expect("read").settings.page_gradient.is_some());
+
+    // An opaque one-stop gradient reduces to an active solid, not a disabled fill.
+    let mut d = read_markup(markup);
+    d.settings.page_gradient = Some(gradient(vec![stop(0.0, Rgb(0xFF, 0x00, 0x00), 0.0)], GradientKind::Linear { angle: 90.0, scaled: false }));
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    assert!(xml.contains(r#"<w:background w:color="FF0000">"#), "{xml}");
+    assert!(!xml.contains(r#"on="f""#), "the reduced active solid is not disabled by old metadata: {xml}");
 }
 
 /// A transparent solid fill has no page colour able to carry its opacity: it is kept as two equal
