@@ -28,11 +28,6 @@ const MAX_REPLY: u64 = 64 * 1024;
 const MAX_LIST: u64 = 4 * 1024 * 1024;
 /// How much of a picture is read between two looks at the cancel token.
 const PIECE: u64 = 64 * 1024;
-/// Where the HTTP client writes the raw bytes of every request and answer at trace level.
-const RAW_LOG: &str = "ureq_proto::util";
-/// Where the HTTP client decides whether to write a whole address. It does so while this target is
-/// on at trace level, and hides the path otherwise.
-const ADDRESS_LOG: &str = "ureq::util";
 
 /// A call that gave no usable answer.
 pub(crate) struct Fail {
@@ -278,7 +273,7 @@ fn read_picture(mut from: impl Read, limit: u64, cancel: &CancelToken) -> Result
 /// Refuses to send while the program's log would record a whole address.
 pub(crate) fn picture_log_is_safe() -> Result<(), Error> {
     log_is_safe().map_err(|fail| fail.error)?;
-    if log::log_enabled!(target: ADDRESS_LOG, log::Level::Trace) {
+    if craft_http_log::records_addresses() {
         let message = "ArtCraft pictures are off while the log records web addresses; turn off trace logging";
         return Err(Error::new(ErrorKind::Internal, message));
     }
@@ -287,7 +282,7 @@ pub(crate) fn picture_log_is_safe() -> Result<(), Error> {
 
 /// Refuses to send while the program's log would record the raw bytes of a request.
 fn log_is_safe() -> Result<(), Fail> {
-    if log::log_enabled!(target: RAW_LOG, log::Level::Trace) {
+    if craft_http_log::records_bytes() {
         let message = "the ArtCraft account is off while the log records network data; turn off trace logging";
         return Err(Fail { error: Error::new(ErrorKind::Internal, message), status: None, again: false, lost: false });
     }
@@ -380,7 +375,7 @@ mod tests {
     fn no_picture_is_asked_for_while_the_log_records_its_address() {
         log::set_logger(&OneTarget).unwrap();
         log::set_max_level(LevelFilter::Trace);
-        for target in [RAW_LOG, ADDRESS_LOG] {
+        for target in [craft_http_log::RAW_TARGET, craft_http_log::ADDRESS_TARGET] {
             TRACED.set(Some(target));
             assert_eq!(picture_log_is_safe().unwrap_err().kind, ErrorKind::Internal, "{target}");
         }

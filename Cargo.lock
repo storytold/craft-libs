@@ -1908,6 +1908,7 @@ dependencies = [
  "craft-heif",
  "craft-host",
  "craft-html",
+ "craft-http-log",
  "craft-http-server",
  "craft-http-url",
  "craft-i18n",
@@ -2132,7 +2133,10 @@ dependencies = [
  "candle-nn",
  "candle-transformers",
  "craft-atomic",
+ "craft-http-log",
+ "craft-testkit",
  "dirs",
+ "log",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -2199,6 +2203,7 @@ name = "craft-artcraft-account"
 version = "0.1.0"
 dependencies = [
  "craft-atomic",
+ "craft-http-log",
  "craft-image-codecs",
  "craft-suite-account",
  "craft-testkit",
@@ -3461,6 +3466,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-http-log"
+version = "0.1.0"
+dependencies = [
+ "craft-testkit",
+ "log",
+]
+
+[[package]]
 name = "craft-http-server"
 version = "0.1.0"
 dependencies = [
@@ -4413,6 +4426,7 @@ dependencies = [
  "craft-atomic",
  "craft-docpath",
  "craft-host",
+ "craft-http-log",
  "craft-i18n",
  "craft-png",
  "craft-testkit",
@@ -4670,9 +4684,11 @@ name = "craft-publish"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "craft-http-log",
  "craft-publish",
  "craft-testkit",
  "getrandom 0.3.4",
+ "log",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5603,6 +5619,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "craft-host",
+ "craft-http-log",
  "craft-testkit",
  "craft-theme",
  "craft-ui",

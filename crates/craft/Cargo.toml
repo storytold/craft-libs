@@ -189,6 +189,7 @@ craft-deckcraft-format = { workspace = true, optional = true }
 craft-fcproj-format = { workspace = true, optional = true }
 craft-gridcraft-format = { workspace = true, optional = true }
 craft-gzip = { workspace = true, optional = true }
+craft-http-log = { workspace = true, optional = true }
 craft-http-url = { workspace = true, optional = true }
 craft-image-codecs = { workspace = true, optional = true }
 craft-jsonrpc = { workspace = true, optional = true }
@@ -703,6 +704,8 @@ host-winit-adapter = ["craft-host/winit-adapter"]
 html = ["dep:craft-html"]
 html-flow = ["html", "craft-html/flow"]
 html-standalone = ["html", "craft-html/standalone"]
+
+http-log = ["dep:craft-http-log"]
 
 http-server = ["dep:craft-http-server"] # native only: TCP sockets and getrandom without wasm support
 
