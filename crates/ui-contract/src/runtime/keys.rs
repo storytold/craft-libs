@@ -30,6 +30,8 @@ pub use claims::capture;
 #[doc(hidden)]
 pub use claims::take_claimed;
 #[doc(hidden)]
+pub use claims::take_claimed_press;
+#[doc(hidden)]
 pub use claims::take_first_claimed;
 pub use claims::take_first_claimed_placed;
 #[doc(hidden)]
@@ -51,6 +53,8 @@ pub(crate) use input::{
 };
 pub use intents::Intents;
 #[doc(hidden)]
+pub use intents::hand_over_activation;
+#[doc(hidden)]
 pub use intents::intents_of;
 #[cfg(feature = "suite")]
 pub(crate) use intents::lent_taken;
@@ -63,9 +67,12 @@ pub(crate) use intents::{
     lend, release_on_escape, request_context, route_whole_reset, scope_escape, take_cancel, take_every_escape, take_routed_input, take_window_cancel,
 };
 pub use intents::{with_canvas_window_intents, with_window_intents};
-pub(crate) use nodes::{mark_inert, mark_inert_in, redirect_node, register_disabled, register_expanded, register_keeps_focus, register_node};
+pub(crate) use nodes::{
+    mark_inert, mark_inert_in, redirect_node, register_disabled, register_expanded, register_expands_by_click, register_keeps_focus, register_node,
+};
 pub(crate) use route::{
-    activated_member, begin, focus_in_modal_dialog, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to, take_shortcuts,
+    activated_member, begin, focus_in_modal_dialog, layout_of, member_repeats, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to,
+    take_shortcuts,
 };
 pub use route::{escape_mods, focus_holds, leftover_events, unclaimed_events};
 
@@ -114,7 +121,8 @@ pub fn key_repeat_at(ctx: &Context, place: usize) -> Option<bool> {
 
 /// Whether what came at `place` among this pass's events, an intent or a claimed chord, came from an auto-repeat of a
 /// held key. One with no place (an access action, a fired command's claim) did not.
-pub(crate) fn is_repeat(ctx: &Context, place: Option<usize>) -> bool {
+#[doc(hidden)]
+pub fn is_repeat(ctx: &Context, place: Option<usize>) -> bool {
     place.is_some_and(|place| current(ctx, |stage| stage.repeats.contains(&place)))
 }
 
@@ -437,6 +445,8 @@ struct Routed {
     set_value: Option<(Option<PartRef>, f64)>,
     /// The node an AccessKit Click named this pass: the component's own (`None`) or a part's.
     access_click: Option<Option<PartRef>>,
+    /// The parts AccessKit's Expand and Collapse click this pass (`SubNode::expands_by_click`).
+    expand_clicks: Vec<PartRef>,
     /// A `Reset` the label step routed: it resets the whole binding, whatever part holds focus.
     whole_reset: bool,
 }
@@ -455,6 +465,8 @@ struct Node {
     expanded: Option<bool>,
     /// A submenu row opens on activation even when already open. Forward the requested direction.
     submenu: bool,
+    /// Expand and Collapse on a part with no focus stop are a click on the part (`nodes::register_expands_by_click`).
+    expands_by_click: bool,
     /// The part of the owner that opens the popup whose state the node reports, when that part has no node of its own:
     /// Expand and Collapse on the node go to the part instead of activating the owner.
     toggle: Option<PartRef>,
@@ -474,7 +486,8 @@ struct AltTrack {
     other_key: bool,
     /// The window lost the focus and has not got it back: an Alt held now went down in another window.
     away: bool,
-    /// The right Alt key is down: text typed with it (AltGr) teaches the layout nothing.
+    /// The right Alt key is down: text typed with it (AltGr) teaches the layout nothing, and on Windows a press with it is a
+    /// Ctrl+Alt press outside typing (`Strip::alt_gr_chord`).
     right: bool,
     /// The pointer buttons held for the Alt rules: the ones egui holds as the pass begins, less the `stale` ones and the
     /// ones the system reports up, then pressed and released by the pass's events, except the events held for the next
@@ -497,6 +510,8 @@ pub(crate) struct Stage {
     escape_places: Vec<usize>,
     releases: Vec<(Key, KeyRelease)>,
     routed: HashMap<Option<Id>, Routed>,
+    /// The text field whose focused stop the key router saw this pass.
+    routed_text_field: Option<Id>,
     /// Each claimed chord with its owner and its place among the frame's events; a fired command's claim has none.
     claimed: Vec<(Id, Chord, Option<usize>)>,
     claims: Vec<(Id, Chord)>,
@@ -521,7 +536,8 @@ pub(crate) struct Stage {
     last_nodes: HashMap<u64, Node>,
     /// Opt-in real rows declared this pass; taken at the next begin, so unmounted rows cannot accumulate.
     scalar_rows: Vec<scalar::ScalarRow>,
-    activated: IdMap<Id>,
+    /// The member each group root's `Activate` names, and whether only the auto-repeats of a held key activated it.
+    activated: IdMap<(Id, bool)>,
     alt: AltTrack,
     /// The keys down now, as the input hook read them before it withheld any press, each with the press that put it
     /// down: a held chord is matched against that press (`HeldKeys::holds`).
@@ -606,6 +622,10 @@ fn with<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut Stage) -> R)
 
 fn current<R>(ctx: &Context, f: impl FnOnce(&mut Stage) -> R) -> R {
     with(ctx, crate::runtime::egui::pass::current_viewport(ctx), f)
+}
+
+pub(crate) fn routed_to_text_field(ctx: &Context, id: Id) -> bool {
+    current(ctx, |stage| stage.routed_text_field == Some(id))
 }
 
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]

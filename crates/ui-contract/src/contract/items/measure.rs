@@ -169,6 +169,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             room,
             count: self.source.len(),
             content,
+            given: self.source.caller_positions_hash(),
             dress: comp.dress_inputs(),
             env: EnvFacts::of(env),
         })
@@ -246,8 +247,9 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         let columns: Vec<craft_behavior::ColumnKey> = cells.iter().map(|(key, _)| key.clone()).collect();
         let column_count = cells.len();
         let mut icx = ItemCx {
+            static_leaf: None,
             key: &key,
-            at,
+            at: self.source.caller_at(at, Some(&key)),
             rect,
             row: state.clone(),
             depth: self.source.depth(at),
@@ -591,6 +593,8 @@ struct ItemsInputs {
     count: usize,
     /// The rows stamp and the source's revision.
     content: (Option<u64>, Option<u64>),
+    /// A hash of the `ItemCx::at` positions of all rows in the view, or `None` when the source is shown as given.
+    given: Option<u64>,
     dress: u64,
     env: EnvFacts,
 }

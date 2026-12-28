@@ -117,10 +117,20 @@ captured output.
   scope and rejects missing, changed or conflicting bindings before submission.
   When the driver exposes no usable duplex default, the ticket leaves it unspecified. Driver-specific defaults remain in Windows printer
   preferences (`rundll32 printui.dll`, the one process this crate starts, and only when asked).
+- **PostScript printers on Windows:** `postscript::submit` sends a PostScript program that the
+  caller made to the printer unchanged, so the named inks in it (a `CutContour` separation, spot
+  colors) keep their names. `postscript::is_postscript` tells whether the printer takes one: its
+  driver is `PSCRIPT5.DLL` or has a PPD file. The answer is `None` when the driver can't be read
+  or is not installed on this computer. `postscript::prefetch` asks ahead of time while a Print
+  dialog is open, and `postscript::resolve` names the default printer for both calls. The program
+  sets copies, paper, tray and duplex; the driver's settings do not apply. If a job fails after
+  it starts, the spooler is asked to delete it. The error tells when the spooler did not accept that
+  request. An accepted request does not confirm that printing stopped: a printer set to print
+  directly may print part of the job.
 - **Browser/other targets:** discovery is empty and submission reports an unsupported
   platform; callers can offer PDF export instead.
 
-Windows jobs briefly use a file in a private temporary folder (random name, this user's only),
+Windows PDF jobs briefly use a file in a private temporary folder (random name, this user's only),
 named after the job's title because the spooler shows it as the document name; the folder is
 removed once the spooler has the job, on success and failure. Failed and canceled terminal
 package statuses are errors, including failures received after every sheet was processed.
@@ -128,6 +138,8 @@ Before writing that file, the Windows PDF path gives embedded TrueType and OpenT
 distinct names so an installed font cannot substitute its glyphs for the subset's glyphs
 (storytold/pdfcraft#3132). The spool copy preserves the fonts' glyph numbers and encodings.
 Encrypted PDFs and font programs that cannot be rewritten keep their original names.
+A PostScript job uses no file, and `postscript::submit` returns once the spooler has the job,
+without following it to the printer.
 
 The Windows spool copy also tiles large image XObjects below the renderer's 2²²-pixel
 downsampling threshold before renaming embedded fonts. It keeps the original sample depth
@@ -185,7 +197,7 @@ duplex default; `Some(Duplex::Off)` forces simplex. `Job::scaling` defaults to `
 callers exporting arbitrary document sizes can choose `Scaling::ShrinkToFit`. Exact mode reports
 a driver paper-size mismatch. On Windows `command_preview` describes the in-process job
 (`xps-print`, then the printer and options as `key=value`) instead of a command line. The crate
-does not provide PostScript output, separations, trapping or colour-managed device rendering.
+does not make PostScript, separations, trapping or colour-managed device rendering.
 
 Windows shrink-to-fit refuses pages with annotations when their geometry needs fitting.
 Callers must flatten annotation appearances into page content first. Exact-size printing and

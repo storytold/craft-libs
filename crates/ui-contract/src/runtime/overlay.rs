@@ -317,6 +317,8 @@ pub(crate) struct Pass {
     activated: Vec<(Id, Vec<Id>)>,
     /// The components whose activation this pass opened or closed a popup (`claim_activation`).
     claimed: Vec<Id>,
+    /// The components an auto-repeat of a held key activated this pass (`note_repeat`).
+    repeated: Vec<Id>,
     /// The layers a primary press landed outside of, this pass, while their dismissal keeps them open.
     pressed_outside: Vec<Id>,
     /// Where navigation takes a primary press, and what that press needs held, as this pass's canvases noted
@@ -466,6 +468,7 @@ fn with_pass_of<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut Pass
             pass.spaces.clear();
             pass.activated.clear();
             pass.claimed.clear();
+            pass.repeated.clear();
             pass.pressed_outside.clear();
             pass.navigation.clear();
             pass.dragged_release = None;
@@ -1127,6 +1130,17 @@ pub(crate) fn note_activated(ctx: &Context, id: Id) {
     with_pass(ctx, |pass| pass.activated.push((id, closes)));
 }
 
+/// Records that an auto-repeat of a held key activated the component `id`, whose response does not tell it from the
+/// key's press: a layer it opens (`Overlay::opened_by`) toggles at the press only.
+pub(crate) fn note_repeat(ctx: &Context, id: Id) {
+    with_pass(ctx, |pass| pass.repeated.push(id));
+}
+
+/// Whether an auto-repeat of a held key activated the component `id` in this pass (`note_repeat`).
+pub(crate) fn activated_by_repeat(ctx: &Context, id: Id) -> bool {
+    with_pass(ctx, |pass| pass.repeated.contains(&id))
+}
+
 /// Records a pick made in the body of the innermost running layer by a control that does not activate as a menu row
 /// does (a swatch picked in a submenu): the layer and the menus the walk out of it crosses close on it as on a row's
 /// run (`Dismiss.on_activate`). Nothing in a measuring run.
@@ -1388,6 +1402,7 @@ pub fn end_stack_dialog_in(ctx: &Context, viewport: ViewportId, dialog: Id) {
         pass.current.retain(|entry| entry.dialog != Some(dialog));
         shown
     });
+    crate::runtime::windows::clear_dialog_fallbacks(ctx, viewport, dialog);
     for id in shown {
         crate::runtime::memory::end_shown(ctx, id);
         crate::runtime::memory::forget(ctx, crate::runtime::memory::open_slot(id));

@@ -4,9 +4,20 @@
 //! Triangles with a non-finite corner are left out, and a query with a non-finite origin,
 //! direction or point, a zero direction, a NaN distance or a NaN box finds nothing.
 
-use glam::{DVec3, Vec3, Vec3A};
+use std::cmp::Ordering;
+use std::collections::TryReserveError;
 
-use crate::Mesh;
+use glam::{DVec3, Vec3, Vec3A, Vec3Swizzles};
+
+use crate::{GeomError, Mesh};
+
+mod nearest;
+mod stored;
+
+use nearest::NearestSearch;
+
+/// The error of a tree whose memory cannot be reserved.
+const OUT_OF_MEMORY: GeomError = GeomError::OutOfMemory("a triangle tree");
 
 #[derive(Clone, Copy, Debug)]
 struct Node {
@@ -31,6 +42,32 @@ pub struct Hit {
     pub v: f32,
 }
 
+/// A ray hit with its parameter `t` and the weights of vertices 1 and 2 (`u` and `v`) and of
+/// vertex 0 (`w`) in double precision. Each is 0 when the ray's line meets the line through
+/// the other two vertices, where `1 - u - v` can be off by rounding. A small weight keeps its
+/// precision, so the three can sum to a little less or more than 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WideHit {
+    pub tri: u32,
+    pub t: f64,
+    pub u: f64,
+    pub v: f64,
+    pub w: f64,
+}
+
+impl WideHit {
+    fn fits_narrow(&self) -> bool {
+        let t = self.t as f32;
+        t > 0.0 && t.is_finite()
+    }
+
+    fn narrow(self) -> Hit {
+        // The weights of vertices 1 and 2 can sum to just over 1.
+        let u = self.u.clamp(0.0, 1.0);
+        Hit { tri: self.tri, t: self.t as f32, u: u as f32, v: self.v.clamp(0.0, 1.0 - u) as f32 }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Bvh {
     nodes: Vec<Node>,
@@ -50,8 +87,8 @@ const LEAF: usize = 4;
 pub const MAX_NEAREST_CONTENDERS: usize = 64;
 
 /// A [`Bvh::nearest`] fallback candidate: the `f64` squared distance, the visiting ordinal, the
-/// storage index, the certified upper bound and the `f32` hit.
-type NearestCandidate = (f64, usize, usize, f64, Hit);
+/// storage index, the certified upper bound and the original index.
+type NearestCandidate = (f64, usize, usize, f64, u32);
 
 #[cfg(test)]
 thread_local! {
@@ -133,15 +170,53 @@ impl Bvh {
             }
         }
 
+        // A mesh whose tree does not fit in memory aborts, as a failed `Vec` allocation does.
+        Bvh::build(tris, ids).unwrap_or_else(|_| std::alloc::handle_alloc_error(std::alloc::Layout::new::<Node>()))
+    }
+
+    /// The tree over loose triangles, each with the index that [`Hit::tri`], the filters and
+    /// [`Bvh::triangles`] report for it. Triangles with a non-finite corner are left out, as is
+    /// every triangle past [`MAX_BVH_TRIANGLES`].
+    ///
+    /// Returns [`GeomError::OutOfMemory`] when memory for the tree cannot be reserved.
+    pub fn try_from_triangles(triangles: impl IntoIterator<Item = (u32, [Vec3; 3])>) -> Result<Bvh, GeomError> {
+        let triangles = triangles.into_iter();
+        let (mut tris, mut ids) = (Vec::new(), Vec::new());
+        // Every item may be kept, so an exact size hint is reserved at once.
+        if let (low, Some(high)) = triangles.size_hint()
+            && low == high
+        {
+            tris.try_reserve_exact(low.min(MAX_BVH_TRIANGLES)).map_err(|_| OUT_OF_MEMORY)?;
+            ids.try_reserve_exact(low.min(MAX_BVH_TRIANGLES)).map_err(|_| OUT_OF_MEMORY)?;
+        }
+        for (id, corners) in triangles.filter(|(_, corners)| corners.iter().all(|p| p.is_finite())).take(MAX_BVH_TRIANGLES) {
+            tris.try_reserve(1).map_err(|_| OUT_OF_MEMORY)?;
+            ids.try_reserve(1).map_err(|_| OUT_OF_MEMORY)?;
+            tris.push(corners);
+            ids.push(id);
+        }
+        Bvh::build(tris, ids).map_err(|_| OUT_OF_MEMORY)
+    }
+
+    /// The tree over finite triangles `tris`, whose original indices are `ids`.
+    fn build(tris: Vec<[Vec3; 3]>, ids: Vec<u32>) -> Result<Bvh, TryReserveError> {
         if tris.is_empty() {
-            return Bvh { nodes: Vec::new(), tris, order: ids };
+            return Ok(Bvh { nodes: Vec::new(), tris, order: ids });
         }
 
-        let mut order: Vec<u32> = (0..tris.len() as u32).collect();
-        let centroids: Vec<Vec3> = tris.iter().map(centroid).collect();
+        let mut order: Vec<u32> = Vec::new();
+        order.try_reserve_exact(tris.len())?;
+        order.extend(0..tris.len() as u32);
+        let mut centroids: Vec<Vec3> = Vec::new();
+        centroids.try_reserve_exact(tris.len())?;
+        centroids.extend(tris.iter().map(centroid));
 
-        let mut nodes = vec![Node { lo: Vec3A::ZERO, hi: Vec3A::ZERO, first: 0, count: tris.len() as u32 }];
-        let mut stack = vec![0usize];
+        let mut nodes = Vec::new();
+        nodes.try_reserve(1)?;
+        nodes.push(Node { lo: Vec3A::ZERO, hi: Vec3A::ZERO, first: 0, count: tris.len() as u32 });
+        let mut stack = Vec::new();
+        stack.try_reserve(1)?;
+        stack.push(0usize);
 
         while let Some(node_index) = stack.pop() {
             let Node { first, count, .. } = nodes[node_index];
@@ -259,6 +334,8 @@ impl Bvh {
             }
 
             let left_child = nodes.len();
+            nodes.try_reserve(2)?;
+            stack.try_reserve(2)?;
             nodes.push(Node { lo: Vec3A::ZERO, hi: Vec3A::ZERO, first, count: left_count as u32 });
             nodes.push(Node { lo: Vec3A::ZERO, hi: Vec3A::ZERO, first: first + left_count as u32, count: (count - left_count) as u32 });
 
@@ -269,12 +346,14 @@ impl Bvh {
             stack.push(left_child + 1);
         }
 
-        let sorted = order.iter().map(|t| tris[*t as usize]).collect();
+        let mut sorted = Vec::new();
+        sorted.try_reserve_exact(tris.len())?;
+        sorted.extend(order.iter().map(|t| tris[*t as usize]));
         // The triangle indices replace the positions in `order` one by one.
         for t in &mut order {
             *t = ids[*t as usize];
         }
-        Bvh { nodes, tris: sorted, order }
+        Ok(Bvh { nodes, tris: sorted, order })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -288,17 +367,43 @@ impl Bvh {
         self.nodes.iter().map(|n| (n.lo.into(), n.hi.into(), n.first, n.count))
     }
 
+    /// How many nodes lie on the longest path from the root to a leaf, both included, or `None` for
+    /// a tree without triangles. A traversal that keeps one pending node per level needs a stack of
+    /// at most this many entries.
+    pub fn depth(&self) -> Option<usize> {
+        let mut deepest = None;
+        let mut stack = vec![(0u32, 1usize)];
+        while let Some((index, depth)) = stack.pop() {
+            let Some(node) = self.nodes.get(index as usize) else { continue };
+            deepest = deepest.max(Some(depth));
+            if node.count == 0 {
+                stack.push((node.first, depth + 1));
+                stack.push((node.first + 1, depth + 1));
+            }
+        }
+        deepest
+    }
+
     /// Triangle vertices in BVH order, and the original triangle index of each.
     pub fn triangles(&self) -> (&[[Vec3; 3]], &[u32]) {
         (&self.tris, &self.order)
     }
 
-    fn slab(lo: Vec3A, hi: Vec3A, o: Vec3A, d: Vec3A, inv: Vec3A, tmax: f32) -> Option<f32> {
+    /// Whether the slab times of the box and of every box inside it are finite in `f32` on each axis
+    /// the ray moves along. A box inside has no larger difference to the origin on any axis.
+    fn finite_times(lo: Vec3A, hi: Vec3A, o: Vec3A, d: Vec3A, inv: Vec3A) -> bool {
+        let farthest = (lo - o).abs().max((hi - o).abs()) * inv.abs();
+        (farthest.is_finite_mask() | d.cmpeq(Vec3A::ZERO)).all()
+    }
+
+    /// A conservative entry time for a box the ray may hit before `tmax`. `finite` is
+    /// [`Bvh::finite_times`] of this box or of one around it.
+    fn slab(lo: Vec3A, hi: Vec3A, o: Vec3A, d: Vec3A, inv: Vec3A, tmax: f32, finite: bool) -> Option<f32> {
         let t0 = (lo - o) * inv;
         let t1 = (hi - o) * inv;
         // On an axis the ray moves along, a difference or a reciprocal past the f32 range gives an
         // infinite or NaN time where the real time may be finite.
-        if !((t0.is_finite_mask() & t1.is_finite_mask()) | d.cmpeq(Vec3A::ZERO)).all() {
+        if !finite && !((t0.is_finite_mask() & t1.is_finite_mask()) | d.cmpeq(Vec3A::ZERO)).all() {
             return Self::slab_wide(lo, hi, o, d, tmax);
         }
         // A ray lying in a slab plane gives 0·∞ = NaN: it is inside that slab, so the axis does
@@ -306,11 +411,14 @@ impl Bvh {
         let open = t0.is_nan_mask() | t1.is_nan_mask();
         let tn = Vec3A::select(open, Vec3A::NEG_INFINITY, t0.min(t1)).max_element().max(0.0);
         let tf = Vec3A::select(open, Vec3A::INFINITY, t0.max(t1)).min_element().min(tmax);
+        // Use the larger time magnitude for both ends of the interval. For equal entry times,
+        // a later exit can give an earlier conservative entry.
         let margin = 4.0 * f32::EPSILON * tn.abs().max(tf.abs()).min(f32::MAX);
         if tn - margin <= tf + margin {
             Some((tn - margin).max(0.0))
-        } else if tn < f32::MIN_POSITIVE {
-            // Subnormal times round by a fixed step that the relative margin does not cover.
+        } else if tn < f32::MIN_POSITIVE && tf >= 0.0 {
+            // Subnormal times can round apart by more than the relative margin. Retry only
+            // intervals that end at or ahead of the origin.
             Self::slab_wide(lo, hi, o, d, tmax)
         } else {
             None
@@ -341,12 +449,32 @@ impl Bvh {
     /// when its rounding error bound is below 2^-26 of its size, and otherwise summed exactly from
     /// its products of `f32` coordinates. The ray parameter is that numerator over the sum of the
     /// edge functions, and the barycentrics are the edge functions over their sum.
-    fn hit_tri(t: &[Vec3; 3], o: Vec3, d: Vec3) -> Option<(f64, f32, f32)> {
+    /// Gives the ray parameter and the weights of vertices 1, 2 and 0.
+    fn hit_tri(t: &[Vec3; 3], o: Vec3, d: Vec3) -> Option<(f64, [f64; 3])> {
+        if Self::certainly_misses(t, Vec3A::from(o), Vec3A::from(d)) { None } else { Self::hit_tri_wide(t, o, d) }
+    }
+
+    /// Whether `f32` arithmetic already shows that two edge functions have opposite signs, so that
+    /// [`Bvh::hit_tri_wide`] finds nothing. `false` leaves the question open.
+    #[inline(always)]
+    fn certainly_misses(t: &[Vec3; 3], o: Vec3A, d: Vec3A) -> bool {
+        let [pa, pb, pc] = t.map(|p| Vec3A::from(p) - o);
+        let m = pa.abs().max(pb.abs()).max(pc.abs()).max_element();
+        let length = d.abs().element_sum();
+        // The terms of an edge function add up to at most 2·m²·|d|₁, and each takes at most seven
+        // roundings of half an epsilon. Products below the normal range lose a fixed step instead,
+        // times |d|₁. A bound that overflows is infinite or NaN and rejects nothing.
+        let error = 8.0 * f32::EPSILON * (2.0 * m * m * length) + f32::MIN_POSITIVE * (1.0 + length);
+        let edges = Vec3A::new(d.dot(pb.cross(pc)), d.dot(pc.cross(pa)), d.dot(pa.cross(pb)));
+        edges.max_element() > error && edges.min_element() < -error
+    }
+
+    fn hit_tri_wide(t: &[Vec3; 3], o: Vec3, d: Vec3) -> Option<(f64, [f64; 3])> {
         let [a, b, c] = t.map(|p| p.as_dvec3());
         let (o, d) = (o.as_dvec3(), d.as_dvec3());
         let [pa, pb, pc] = [a, b, c].map(|p| p - o);
         // With m the largest coordinate of a corner less the origin, an edge function's sum of
-        // absolute products is at most 2·m²·|d|₁, and the numerator's at most 6·m³.
+        // absolute products is at most 2·m²·|d|₁.
         let m = pa.abs().max(pb.abs()).max(pc.abs()).max_element();
         let edge_permanent = 2.0 * m * m * d.abs().element_sum();
         let edge = |p: DVec3, q: DVec3, p0: DVec3, p1: DVec3| {
@@ -368,21 +496,14 @@ impl Bvh {
         if total == 0.0 || !total.is_finite() {
             return None;
         }
-        let u = (wb / total).clamp(0.0, 1.0);
-        let v = (wc / total).clamp(0.0, 1.0 - u);
-        let volume = certain(pa.dot(pb.cross(pc)), 6.0 * m * m * m).unwrap_or_else(|| exact_sum(&volume_terms(a, b, c, o)));
-        // The distance stays in `f64` so that two hits closer together than an `f32` step are
-        // still told apart; a distance that rounds to zero or past the range as `f32` is a miss.
-        let distance = volume / total;
-        let rounded = distance as f32;
-        (rounded > 0.0 && rounded.is_finite()).then_some((distance, u as f32, v as f32))
+        Some((volume([a, b, c], o) / total, [wb / total, wc / total, wa / total]))
     }
 
-    fn traverse(&self, o: Vec3, d: Vec3, tmax: f32, any: bool, filter: &dyn Fn(u32) -> bool) -> Option<Hit> {
+    fn traverse(&self, o: Vec3, d: Vec3, tmax: f32, any: bool, accept: impl Fn(&WideHit) -> bool, visit: impl Fn(u32) -> bool) -> Option<WideHit> {
         if !o.is_finite() || !d.is_finite() || d == Vec3::ZERO || tmax.is_nan() {
             return None;
         }
-        // Hits are compared in `f64` and rounded to `f32` only in the returned `Hit`.
+        // Compare hits in f64. Use an upper bound rounded to f32 for slab times.
         let mut tmax_wide = f64::from(tmax);
         let mut tmax = tmax;
         let root = self.nodes.first().filter(|_| !self.tris.is_empty())?;
@@ -390,22 +511,30 @@ impl Bvh {
         let inv = Vec3A::ONE / da;
         let mut best = None;
         let mut stack = Stack::default();
-        stack.push((0, Self::slab(root.lo, root.hi, oa, da, inv, tmax)?));
+        // Every box lies inside the root's, so one check covers the whole tree.
+        let finite = Self::finite_times(root.lo, root.hi, oa, da, inv);
+        stack.push((0, Self::slab(root.lo, root.hi, oa, da, inv, tmax, finite)?));
         // Entries carry their ray parameter at entry: nodes behind a closer hit are skipped unopened.
         while let Some((ni, tn)) = stack.pop() {
-            let Some(n) = self.nodes.get(ni as usize).filter(|_| f64::from(tn) <= tmax_wide) else { continue };
+            let Some(n) = self.nodes.get(ni as usize).filter(|_| tn <= tmax) else { continue };
+            if !visit(n.count) {
+                break;
+            }
             if n.count > 0 {
                 let (f, c) = (n.first as usize, n.count as usize);
                 for i in f..(f + c).min(self.tris.len()) {
                     let (Some(tri), Some(&orig)) = (self.tris.get(i), self.order.get(i)) else { continue };
-                    if let Some((t, u, v)) = Self::hit_tri(tri, o, d)
+                    if let Some((t, [u, v, w])) = Self::hit_tri(tri, o, d)
                         && t < tmax_wide
-                        && filter(orig)
+                        && t > 0.0
+                        && t.is_finite()
+                        && let hit = (WideHit { tri: orig, t, u, v, w })
+                        && accept(&hit)
                     {
                         tmax_wide = t;
-                        // The slab test's relative margin covers this rounding.
-                        tmax = t as f32;
-                        best = Some(Hit { t: t as f32, tri: orig, u, v });
+                        let rounded = t as f32;
+                        tmax = if f64::from(rounded) < t { rounded.next_up() } else { rounded };
+                        best = Some(hit);
                         if any {
                             return best;
                         }
@@ -414,8 +543,8 @@ impl Bvh {
             } else {
                 // Visit the nearer child first.
                 let (l, r) = (n.first, n.first + 1);
-                let dl = self.nodes.get(l as usize).and_then(|c| Self::slab(c.lo, c.hi, oa, da, inv, tmax));
-                let dr = self.nodes.get(r as usize).and_then(|c| Self::slab(c.lo, c.hi, oa, da, inv, tmax));
+                let dl = self.nodes.get(l as usize).and_then(|c| Self::slab(c.lo, c.hi, oa, da, inv, tmax, finite));
+                let dr = self.nodes.get(r as usize).and_then(|c| Self::slab(c.lo, c.hi, oa, da, inv, tmax, finite));
                 match (dl, dr) {
                     (Some(a), Some(b)) if a <= b => {
                         stack.push((r, b));
@@ -436,231 +565,78 @@ impl Bvh {
 
     /// Closest hit along `o + t·d` for `t` in (0, tmax).
     pub fn closest(&self, o: Vec3, d: Vec3, tmax: f32) -> Option<Hit> {
-        self.traverse(o, d, tmax, false, &|_| true)
+        self.traverse(o, d, tmax, false, WideHit::fits_narrow, |_| true).map(WideHit::narrow)
     }
 
     /// Closest hit on triangles accepted by `filter` (original triangle index).
     pub fn closest_filtered(&self, o: Vec3, d: Vec3, tmax: f32, filter: &dyn Fn(u32) -> bool) -> Option<Hit> {
-        self.traverse(o, d, tmax, false, filter)
+        self.traverse(o, d, tmax, false, |hit| hit.fits_narrow() && filter(hit.tri), |_| true).map(WideHit::narrow)
+    }
+
+    /// Closest hit before `tmax` that `accept` takes. The callback gets each [`WideHit`] nearer
+    /// than the closest hit taken so far, in no particular order.
+    ///
+    /// `visit` runs before each box of the tree is opened, with the number of triangles about to be
+    /// tested in it, 0 for a box of boxes. When it returns false the search ends with the closest
+    /// hit taken so far, so a caller can bound the work of one ray.
+    pub fn closest_where(&self, o: Vec3, d: Vec3, tmax: f32, accept: &dyn Fn(&WideHit) -> bool, visit: &dyn Fn(u32) -> bool) -> Option<WideHit> {
+        self.traverse(o, d, tmax, false, accept, visit)
     }
 
     /// Whether anything is hit before `tmax` (occlusion rays).
     pub fn occluded(&self, o: Vec3, d: Vec3, tmax: f32) -> bool {
-        self.traverse(o, d, tmax, true, &|_| true).is_some()
+        self.traverse(o, d, tmax, true, WideHit::fits_narrow, |_| true).is_some()
     }
 
-    /// The point nearest to `p` within `max_dist` on a triangle accepted by `filter` (original
-    /// index): a [`Hit`] with the distance in `t` and the barycentrics of vertices 1 and 2. A
-    /// zero, negative or NaN `max_dist` finds nothing, triangles with no area are never nearest, and a
-    /// distance that rounds to infinity finds nothing.
+    /// Whether a hit that `accept` takes lies before `tmax`. The search stops at the first one, and
+    /// `visit` counts and bounds its work as for [`Bvh::closest_where`].
+    pub fn occluded_where(&self, o: Vec3, d: Vec3, tmax: f32, accept: &dyn Fn(&WideHit) -> bool, visit: &dyn Fn(u32) -> bool) -> bool {
+        self.traverse(o, d, tmax, true, accept, visit).is_some()
+    }
+
+    /// The point nearest to `p` and closer than `max_dist` on a triangle accepted by `filter`
+    /// (original index): a [`Hit`] with the distance in `t` and the barycentrics of vertices 1
+    /// and 2. A point exactly `max_dist` away is not found, as a ray does not hit at exactly
+    /// `tmax`, so a zero, negative or NaN `max_dist` finds nothing. The exact distance is compared,
+    /// so `t` can round up to `max_dist`. Triangles with no area are never nearest, and a distance
+    /// that rounds to infinity finds nothing.
     ///
     /// The nearest triangle is decided exactly, the first one visited winning a tie, and `t`, `u`
     /// and `v` are the exact values rounded once to `f32`. Exact comparisons run on at most
     /// [`MAX_NEAREST_CONTENDERS`] triangles per query: when more triangles than that lie within
     /// the `f64` rounding error of the nearest distance, the result is the nearest triangle by
     /// `f64` squared distance whose exact distance is below `max_dist`, with `t`, `u` and `v`
-    /// still the exact values for that triangle rounded once to `f32`. That search checks at most [`MAX_NEAREST_CONTENDERS`] triangles with
-    /// distinct corners exactly against `max_dist`, plus one exact evaluation of the triangle it
-    /// returns when that triangle was not among them, and finds nothing when none of them is within `max_dist`.
+    /// still the exact values for that triangle rounded once to `f32`. That search checks at most
+    /// [`MAX_NEAREST_CONTENDERS`] triangles with distinct corners exactly against `max_dist`, plus
+    /// one exact evaluation of the triangle it returns when that triangle was not among them, and
+    /// finds nothing when none of them is closer than `max_dist`.
     pub fn nearest(&self, p: Vec3, max_dist: f32, filter: &dyn Fn(u32) -> bool) -> Option<Hit> {
         if max_dist.is_nan() || max_dist <= 0.0 {
             return None;
         }
         let root = self.nodes.first().filter(|_| !self.tris.is_empty() && p.is_finite())?;
-        let pd = p.as_dvec3();
-        // A lower bound on the squared distance to the node's box.
-        let box_d2 = |n: &Node| {
-            let (lo, hi) = (Vec3::from(n.lo).as_dvec3(), Vec3::from(n.hi).as_dvec3());
-            ((lo - pd).max(pd - hi).max(DVec3::ZERO).length_squared() * (1.0 - SQUARES_SLACK) - SUBNORMAL_SLACK).max(0.0)
-        };
-        // The square of an f32 is exact in f64.
-        let cutoff = f64::from(max_dist) * f64::from(max_dist);
-        // `bound` is the cutoff or the smallest certified upper bound seen, whichever is smaller.
-        // Contenders are the triangles whose certified lower bound is at most `bound`, in
-        // visiting order. `fallback` is the nearest triangle by f64 squared distance.
-        let mut bound = cutoff;
-        // An estimate that rounds to the cutoff or past it can still lie within it, so the
-        // fallback starts unbounded and is checked against the cutoff exactly at the end.
-        let (mut fallback_d2, mut fallback) = (f64::INFINITY, None);
-        // `spare` holds the fallback candidates seen from the first contender overflow on: for each
-        // set of corners the first in fallback order, and of those the first
-        // `MAX_NEAREST_CONTENDERS + 1` in fallback order, which are all the fallback can reach.
-        let mut spare: Option<Vec<NearestCandidate>> = None;
-        let mut contenders = [(0_usize, 0_u32, 0.0_f64, 0.0_f64); MAX_NEAREST_CONTENDERS];
-        // The visiting ordinal of each contender, and the count of triangles visited so far.
-        let (mut contender_ords, mut visited) = ([0_usize; MAX_NEAREST_CONTENDERS], 0_usize);
-        // `dropped` is the smallest lower bound of a contender left out for lack of room.
-        let (mut count, mut dropped) = (0, f64::INFINITY);
+        let mut search = NearestSearch::new(&self.tris, p, max_dist);
         let mut stack = Stack::<f64>::default();
-        stack.push((0, box_d2(root)));
+        stack.push((0, search.box_distance_squared(root.lo, root.hi)));
         while let Some((ni, d2)) = stack.pop() {
-            let Some(n) = self.nodes.get(ni as usize).filter(|_| d2 <= bound) else { continue };
+            let Some(n) = self.nodes.get(ni as usize).filter(|n| search.can_reach(d2, n.lo, n.hi)) else { continue };
             if n.count > 0 {
                 for i in n.first as usize..(n.first as usize + n.count as usize).min(self.tris.len()) {
                     let (Some(tri), Some(&orig)) = (self.tris.get(i), self.order.get(i)) else { continue };
-                    if !filter(orig) {
-                        continue;
-                    }
-                    // `None` is a triangle with no area. Edges that round to parallel vectors can
-                    // leave a region ratio of 0 / 0; the bounds below then start from the first
-                    // vertex.
-                    let Some(estimate) = closest_on_triangle(pd, tri) else { continue };
-                    let estimate = Some(estimate).filter(|(q, u, v)| q.is_finite() && u.is_finite() && v.is_finite());
-                    let corners = tri.map(|v| v.as_dvec3());
-                    let weights = estimate.map_or((0.0, 0.0), |(_, u, v)| (u, v));
-                    let (lo, hi) = estimate_bounds(pd, corners, weights, bound);
-                    if lo >= cutoff || lo > bound {
-                        continue;
-                    }
-                    let ord = visited;
-                    visited += 1;
-                    let candidate = estimate.map(|(q, u, v)| {
-                        let dd = (q - pd).length_squared();
-                        (dd, ord, i, hi, Hit { t: dd.sqrt() as f32, tri: orig, u: u as f32, v: v as f32 })
-                    });
-                    if let Some(c) = candidate {
-                        if c.0 < fallback_d2 {
-                            fallback_d2 = c.0;
-                            fallback = Some(c);
-                        }
-                        if let Some(spare) = &mut spare {
-                            keep_spare(spare, c, &self.tris);
-                            #[cfg(test)]
-                            SPARE_PEAK.with(|n| n.set(n.get().max(spare.len())));
-                        }
-                    }
-                    bound = bound.min(hi);
-                    if count == MAX_NEAREST_CONTENDERS {
-                        if spare.is_none() {
-                            // From the first overflow on, every candidate is kept for the
-                            // fallback, starting with the contenders and the current triangle,
-                            // without calling `filter` on them again.
-                            let estimate = |(&(k, orig, _, hi), &ord): (&(usize, u32, f64, f64), &usize)| {
-                                let (q, u, v) = closest_on_triangle(pd, self.tris.get(k)?)?;
-                                if !(q.is_finite() && u.is_finite() && v.is_finite()) {
-                                    return None;
-                                }
-                                let dd = (q - pd).length_squared();
-                                Some((dd, ord, k, hi, Hit { t: dd.sqrt() as f32, tri: orig, u: u as f32, v: v as f32 }))
-                            };
-                            let mut kept = Vec::with_capacity(MAX_NEAREST_CONTENDERS + 1);
-                            for c in contenders.iter().zip(&contender_ords).filter_map(estimate).chain(candidate) {
-                                keep_spare(&mut kept, c, &self.tris);
-                            }
-                            spare = Some(kept);
-                        }
-                        count = retain_contenders(&mut contenders, bound);
-                    }
-                    if count == MAX_NEAREST_CONTENDERS {
-                        // Drop the contender with the largest lower bound, keeping the visiting
-                        // order of the rest. The query falls back only if a dropped contender
-                        // can still be nearest at the end.
-                        let (k, &(.., far, _)) = contenders.iter().enumerate().max_by(|x, y| x.1.2.total_cmp(&y.1.2))?;
-                        if lo >= far {
-                            dropped = dropped.min(lo);
-                            continue;
-                        }
-                        dropped = dropped.min(far);
-                        contenders.copy_within(k + 1.., k);
-                        count -= 1;
-                    }
-                    if let Some(slot) = contenders.get_mut(count) {
-                        *slot = (i, orig, lo, hi);
-                        // Only read when the first overflow copies the contenders into `spare`,
-                        // before any contender is removed or moved.
-                        if spare.is_none()
-                            && let Some(o) = contender_ords.get_mut(count)
-                        {
-                            *o = ord;
-                        }
-                        count += 1;
+                    if filter(orig) {
+                        search.visit(i, orig, tri);
                     }
                 }
             } else {
                 // Push the farther child first so the nearer one is searched first.
-                let child = |c: u32| self.nodes.get(c as usize).map(|n| (c, box_d2(n)));
+                let child = |c: u32| self.nodes.get(c as usize).map(|n| (c, search.box_distance_squared(n.lo, n.hi)));
                 let (Some(l), Some(r)) = (child(n.first), child(n.first + 1)) else { continue };
                 let (near, far) = if l.1 <= r.1 { (l, r) } else { (r, l) };
                 stack.push(far);
                 stack.push(near);
             }
         }
-        if dropped <= bound {
-            #[cfg(test)]
-            NEAREST_FALLBACKS.with(|n| n.set(n.get() + 1));
-            // The f64 estimate can lie off the triangle, so an uncertain cutoff is checked exactly.
-            // Candidates are tried in order of f64 squared distance, then of visiting order. At
-            // most MAX_NEAREST_CONTENDERS distinct triangles are checked exactly; a copy of a
-            // triangle already checked reuses its result.
-            let mut candidates = spare.unwrap_or_default();
-            candidates.extend(fallback);
-            candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            // Two entries for one stored triangle carry the same distance and ordinal, so they
-            // sit side by side.
-            candidates.dedup_by_key(|c| c.2);
-            // The returned hit carries the exact distance and barycentrics rounded once to f32.
-            let exact_hit = |orig: u32, exact: &ExactNearest| {
-                let t = rounded_f32(&exact.n, &exact.d, true);
-                let (u, v) = (rounded_f32(&exact.w1, &exact.wd, false), rounded_f32(&exact.w2, &exact.wd, false));
-                Some(Hit { t, tri: orig, u, v }).filter(|hit| hit.t.is_finite())
-            };
-            let mut checked: Vec<[Vec3; 3]> = Vec::new();
-            for (_, _, i, hi, hit) in candidates {
-                let tri = *self.tris.get(i)?;
-                if hi < cutoff {
-                    return exact_hit(hit.tri, &closest_on_triangle_exact(pd, tri.map(|v| v.as_dvec3())));
-                }
-                if checked.contains(&tri) {
-                    continue;
-                }
-                if checked.len() == MAX_NEAREST_CONTENDERS {
-                    break;
-                }
-                checked.push(tri);
-                let exact = closest_on_triangle_exact(pd, tri.map(|v| v.as_dvec3()));
-                if exact.within(cutoff) {
-                    return exact_hit(hit.tri, &exact);
-                }
-            }
-            return None;
-        }
-        let count = retain_contenders(&mut contenders[..count], bound);
-        let contenders = contenders.get(..count)?;
-        let corners = |i: usize| self.tris.get(i).map(|tri| tri.map(|v| v.as_dvec3()));
-        // Every other triangle is farther than the contenders. One contender, or contenders
-        // whose nearest points are one shared vertex or edge and so are exactly tied, leave the
-        // first contender as the answer; its rounded fields may be decided without the exact
-        // arithmetic.
-        let &(first, orig, lo, hi) = contenders.first()?;
-        let certified = certified_region(pd, corners(first)?);
-        let shared = || {
-            certified.as_ref().and_then(|c| c.feature).is_some_and(|feature| {
-                contenders[1..].iter().all(|&(i, ..)| corners(i).and_then(|t| certified_region(pd, t)).and_then(|c| c.feature) == Some(feature))
-            })
-        };
-        if hi < cutoff
-            && let Some(region) = &certified
-            && (contenders.len() == 1 || shared())
-            && let Some(t) = single_f32(lo.sqrt().next_down(), hi.sqrt().next_up())
-            && let (Some(u), Some(v)) = (single_f32(region.u.0, region.u.1), single_f32(region.v.0, region.v.1))
-        {
-            return Some(Hit { t, tri: orig, u, v }).filter(|hit| hit.t.is_finite());
-        }
-        let mut best: Option<(u32, ExactNearest)> = None;
-        for &(i, orig, ..) in contenders {
-            let exact = closest_on_triangle_exact(pd, corners(i)?);
-            let nearer = match &best {
-                Some((_, incumbent)) => TriangleExpansion::product_difference_sign(&exact.n, &incumbent.d, &incumbent.n, &exact.d) < 0.0,
-                None => exact.within(cutoff),
-            };
-            if nearer {
-                best = Some((orig, exact));
-            }
-        }
-        let (tri, exact) = best?;
-        let t = rounded_f32(&exact.n, &exact.d, true);
-        let (u, v) = (rounded_f32(&exact.w1, &exact.wd, false), rounded_f32(&exact.w2, &exact.wd, false));
-        Some(Hit { t, tri, u, v }).filter(|hit| hit.t.is_finite())
+        search.finish()
     }
 
     /// Call `f` with every triangle (original index) whose bounds overlap the box. A box with a
@@ -705,6 +681,55 @@ fn certain(value: f64, permanent: f64) -> Option<f64> {
     // 8 ε × 2^26.
     const BOUND: f64 = 8.0 * f64::EPSILON * 67_108_864.0;
     (value.abs() > BOUND * permanent).then_some(value)
+}
+
+/// The triple product `(a - p) · ((b - p) × (c - p))` of a triangle `[a, b, c]` and a point: six
+/// times the signed volume of the tetrahedron they span. Its sign tells on which side of the
+/// triangle's plane the point lies, and it is 0 when the plane holds the point. The sign is exact
+/// for finite coordinates, and the size is within a factor of 1 ± 2^-26.
+pub fn signed_volume(triangle: [Vec3; 3], p: Vec3) -> f64 {
+    volume(triangle.map(|v| v.as_dvec3()), p.as_dvec3())
+}
+
+/// The order in which the line through `o` along `d` meets the planes of two triangles: `Less` when
+/// it meets the plane of `a` first and `Equal` when both planes hold the same point of the line.
+/// `None` when the line is parallel to one of the planes, a triangle has no area or a coordinate is
+/// not finite. The answer is exact, and takes far longer than a ray and triangle test.
+pub fn plane_order(o: Vec3, d: Vec3, a: [Vec3; 3], b: [Vec3; 3]) -> Option<Ordering> {
+    if !(o.is_finite() && d.is_finite() && a.iter().chain(&b).all(|p| p.is_finite())) {
+        return None;
+    }
+    let (o, d) = (o.as_dvec3(), d.as_dvec3());
+    // The numerator and the denominator of the ray parameter, as in `Bvh::hit_tri`.
+    let parameter = |t: [Vec3; 3]| {
+        let [a, b, c] = t.map(|p| p.as_dvec3());
+        let mut total = TriangleExpansion::default();
+        // The origin cancels out of the sum of the three edge functions.
+        for (p, q) in [(a, b), (b, c), (c, a)] {
+            for term in edge_terms(p, q, DVec3::ZERO, d) {
+                total.push(term);
+            }
+        }
+        let mut volume = TriangleExpansion::default();
+        for term in volume_terms(a, b, c, o) {
+            volume.push(term);
+        }
+        (volume, total)
+    };
+    let ((volume_a, total_a), (volume_b, total_b)) = (parameter(a), parameter(b));
+    if total_a.sign() == 0.0 || total_b.sign() == 0.0 {
+        return None;
+    }
+    let order = TriangleExpansion::product_difference_sign(&volume_a, &total_b, &volume_b, &total_a).partial_cmp(&0.0)?;
+    Some(if (total_a.sign() < 0.0) == (total_b.sign() < 0.0) { order } else { order.reverse() })
+}
+
+/// [`signed_volume`] for coordinates that are `f32` values.
+fn volume([a, b, c]: [DVec3; 3], o: DVec3) -> f64 {
+    let (pa, pb, pc) = (a - o, b - o, c - o);
+    // With m the largest coordinate of a difference, the sum of absolute products is at most 6·m³.
+    let m = pa.abs().max(pb.abs()).max(pc.abs()).max_element();
+    certain(pa.dot(pb.cross(pc)), 6.0 * m * m * m).unwrap_or_else(|| exact_sum(&volume_terms(a, b, c, o)))
 }
 
 /// The exact sum of `terms`, rounded to one double with its exact sign.
@@ -834,17 +859,13 @@ fn closest_on_segment(p: DVec3, s: DVec3, e: DVec3) -> (DVec3, f64) {
 /// products of a component are exact, and the five sums move it by less than 4 ε of the sum of
 /// their magnitudes.
 fn area_is_certain(a: DVec3, b: DVec3, c: DVec3) -> bool {
-    let pairs = [(a, b), (b, c), (c, a)];
-    let component = |f: &dyn Fn(DVec3, DVec3) -> (f64, f64)| {
-        let (mut value, mut permanent) = (0.0, 0.0);
-        for (x, y) in pairs {
-            let (plus, minus) = f(x, y);
-            value += plus - minus;
-            permanent += plus.abs() + minus.abs();
-        }
-        value.abs() > 8.0 * f64::EPSILON * permanent
-    };
-    component(&|x, y| (x.y * y.z, x.z * y.y)) || component(&|x, y| (x.z * y.x, x.x * y.z)) || component(&|x, y| (x.x * y.y, x.y * y.x))
+    let (mut value, mut permanent) = (DVec3::ZERO, DVec3::ZERO);
+    for (x, y) in [(a, b), (b, c), (c, a)] {
+        let (plus, minus) = (x.yzx() * y.zxy(), x.zxy() * y.yzx());
+        value += plus - minus;
+        permanent += plus.abs() + minus.abs();
+    }
+    value.abs().cmpgt(8.0 * f64::EPSILON * permanent).any()
 }
 
 /// The point of triangle `t` nearest to `p` and its barycentrics (weights of vertices 1 and 2),
@@ -861,7 +882,10 @@ fn closest_on_triangle(p: DVec3, t: &[Vec3; 3]) -> Option<(DVec3, f64, f64)> {
     // tests below then cannot tell the regions apart. Such a triangle is thinner than the rounding
     // of its edges, so its nearest point is the nearest point of its edges.
     let n = ab.cross(ac);
-    if n.length() <= 64.0 * f64::EPSILON * ab.length() * ac.length() {
+    // Differences of `f32` coordinates lie between 2^-149 and 2^129, so none of these products of up
+    // to four of them leaves the `f64` range.
+    const PARALLEL: f64 = 64.0 * f64::EPSILON;
+    if n.length_squared() <= PARALLEL * PARALLEL * ab.length_squared() * ac.length_squared() {
         let candidates = [(a, b, 0), (a, c, 1), (b, c, 2)].map(|(s, e, which)| {
             let (q, f) = closest_on_segment(p, s, e);
             let (u, v) = match which {
@@ -942,19 +966,6 @@ fn keep_spare(spare: &mut Vec<NearestCandidate>, c: NearestCandidate, tris: &[[V
     spare.insert(at, c);
 }
 
-/// Keeps the contenders whose lower bound is at most `bound`, in visiting order, and returns
-/// how many there are.
-fn retain_contenders(contenders: &mut [(usize, u32, f64, f64)], bound: f64) -> usize {
-    let mut kept = 0;
-    for k in 0..contenders.len() {
-        if contenders[k].2 <= bound {
-            contenders[kept] = contenders[k];
-            kept += 1;
-        }
-    }
-    kept
-}
-
 /// Certified lower and upper bounds on the squared distance from `p` to the triangle, given
 /// estimated weights `(s, w)` of vertices 1 and 2.
 ///
@@ -968,8 +979,15 @@ fn retain_contenders(contenders: &mut [(usize, u32, f64, f64)], bound: f64) -> u
 /// the far side of the plane through the corner farthest along it, so a positive separation
 /// bounds the distance from below. A lower bound past `limit` comes with an infinite upper
 /// bound. The query and corners are finite `f32` coordinates converted to `f64`.
-fn estimate_bounds(p: DVec3, t: [DVec3; 3], (s, w): (f64, f64), limit: f64) -> (f64, f64) {
-    let [a, b, c] = t;
+fn estimate_bounds(p: DVec3, t: [DVec3; 3], weights: (f64, f64), limit: f64) -> (f64, f64) {
+    let offset = offset_at(p, t, weights);
+    let lo = separation_lower(p, t, offset);
+    if lo > limit { (lo, f64::INFINITY) } else { (lo, distance_upper(p, t, offset)) }
+}
+
+/// `p - q` for the point `q` of [`estimate_bounds`] with the weights clamped onto the triangle.
+/// A NaN weight counts as 0: any point of the triangle gives a valid bound.
+fn offset_at(p: DVec3, [a, b, c]: [DVec3; 3], (s, w): (f64, f64)) -> DVec3 {
     let (mut s, mut w) = (if s >= 0.0 { s.min(1.0) } else { 0.0 }, if w >= 0.0 { w.min(1.0) } else { 0.0 });
     // `(1 - x).next_down()` is at most the exact `1 - x` for `x` in [0, 1].
     if s + w > 0.5 {
@@ -979,15 +997,16 @@ fn estimate_bounds(p: DVec3, t: [DVec3; 3], (s, w): (f64, f64), limit: f64) -> (
             w = w.min((1.0 - s).next_down().max(0.0));
         }
     }
-    let offset = p - (a + (b - a) * s + (c - a) * w);
-    let lo = separation_lower(p, t, offset);
-    if lo > limit {
-        return (lo, f64::INFINITY);
-    }
+    p - (a + (b - a) * s + (c - a) * w)
+}
+
+/// The upper bound of [`estimate_bounds`] on the squared distance, given an offset from
+/// [`offset_at`].
+fn distance_upper(p: DVec3, [a, b, c]: [DVec3; 3], offset: DVec3) -> f64 {
     let magnitude = p.abs().max(a.abs()).max(b.abs()).max(c.abs());
     let reach = offset.abs() + magnitude * (32.0 * f64::EPSILON);
     let hi = reach.length_squared() * (1.0 + SQUARES_SLACK) + SUBNORMAL_SLACK;
-    (lo, if hi.is_nan() { f64::INFINITY } else { hi })
+    if hi.is_nan() { f64::INFINITY } else { hi }
 }
 
 /// A certified lower bound on the squared distance from `p` to the triangle along the direction
@@ -1445,6 +1464,26 @@ mod tests {
     }
 
     #[test]
+    fn tied_ray_hits_favor_the_child_with_the_later_exit() {
+        let lo = Vec3A::new(-1.0, -1.0, 1.0);
+        let near_hi = Vec3A::new(1.0, 1.0, 1.0);
+        let far_hi = Vec3A::new(1.0, 1.0, 1.125);
+        // Both triangles meet the ray on their shared edge at t = 1. The right child's
+        // later exit gives it a larger margin, so it is visited first.
+        let edge = [Vec3::from(lo), Vec3::from(near_hi)];
+        let bvh = Bvh {
+            nodes: vec![
+                Node { lo, hi: far_hi, first: 1, count: 0 },
+                Node { lo, hi: near_hi, first: 0, count: 1 },
+                Node { lo, hi: far_hi, first: 1, count: 1 },
+            ],
+            tris: vec![[edge[0], edge[1], Vec3::new(0.0, 1.0, 1.0)], [edge[0], edge[1], Vec3::new(0.0, 1.0, 1.125)]],
+            order: vec![0, 1],
+        };
+        assert_eq!(bvh.closest(Vec3::ZERO, Vec3::Z, 2.0).map(|hit| (hit.tri, hit.t)), Some((1, 1.0)));
+    }
+
+    #[test]
     fn slab_times_stay_finite_when_the_origin_is_past_the_f32_range_from_the_box() {
         // The origin and the triangle are 2^128 apart, past f32::MAX.
         let h = 2.0_f32.powi(127);
@@ -1463,6 +1502,17 @@ mod tests {
         let hit = bvh.closest(Vec3::new(0.25, 0.25, 2.0 * s), Vec3::new(0.0, 0.0, -s), 3.0).unwrap();
         assert_eq!((hit.t, hit.u, hit.v), (2.0, 0.25, 0.25));
         assert!(bvh.closest(Vec3::new(0.25, 0.25, 2.0 * s), Vec3::new(0.0, 0.0, -s), 1.5).is_none());
+    }
+
+    #[test]
+    fn wide_rays_keep_hits_beyond_the_f32_parameter_range() {
+        let bvh = review_triangle([Vec3::Z, Vec3::Z + Vec3::X, Vec3::Z + Vec3::Y]);
+        let origin = Vec3::new(0.25, 0.25, 0.0);
+        let dir = Vec3::new(0.0, 0.0, 1e-40);
+        let hit = bvh.closest_where(origin, dir, f32::INFINITY, &|_| true, &|_| true).unwrap();
+        assert!((hit.t * f64::from(dir.z) - 1.0).abs() < 1e-12);
+        assert!(hit.t > f64::from(f32::MAX));
+        assert!(bvh.closest(origin, dir, f32::INFINITY).is_none());
     }
 
     #[test]
@@ -1727,6 +1777,22 @@ mod tests {
     }
 
     #[test]
+    fn a_point_exactly_at_the_cutoff_is_not_found() {
+        // The query is exactly 1 above the triangle. The second count takes the search past the cap.
+        let positions = vec![Vec3::ZERO, Vec3::X, Vec3::Y];
+        let p = Vec3::new(0.25, 0.25, 1.0);
+        for count in [1, MAX_NEAREST_CONTENDERS + 1] {
+            let bvh = Bvh::new(&Mesh { positions: positions.clone(), indices: [0, 1, 2].repeat(count), ..Mesh::default() });
+            assert_eq!(bvh.nearest(p, 1.0, &|_| true), None, "count = {count}");
+            assert_eq!(bvh.nearest(p, 1.0_f32.next_up(), &|_| true).map(|hit| hit.t), Some(1.0), "count = {count}");
+        }
+        // A ray leaves its limit out too.
+        let bvh = review_triangle([Vec3::ZERO, Vec3::X, Vec3::Y]);
+        assert_eq!(bvh.closest(p, Vec3::NEG_Z, 1.0), None);
+        assert_eq!(bvh.closest(p, Vec3::NEG_Z, 1.0_f32.next_up()).map(|hit| hit.t), Some(1.0));
+    }
+
+    #[test]
     fn nearest_skips_triangles_with_no_area() {
         let far = [Vec3::new(0.0, 0.0, 5.0), Vec3::new(1.0, 0.0, 5.0), Vec3::new(0.0, 1.0, 5.0)];
         let positions = [vec![Vec3::ZERO; 3], far.to_vec()].concat();
@@ -1833,8 +1899,11 @@ mod tests {
             let fast = bvh.closest(o, d, 1e9).map(|h| h.t);
             let mut slow: Option<f32> = None;
             for triangle in &triangles {
-                if let Some((tt, _, _)) = Bvh::hit_tri(triangle, o, d) {
-                    let tt = tt as f32;
+                if let Some((tt, _)) = Bvh::hit_tri(triangle, o, d)
+                    && let tt = tt as f32
+                    && tt > 0.0
+                    && tt.is_finite()
+                {
                     slow = Some(slow.map_or(tt, |s: f32| s.min(tt)));
                 }
             }
@@ -1880,17 +1949,7 @@ mod tests {
             indices.extend_from_slice(&[idx, idx + 1, idx + 2]);
         }
 
-        let mesh = Mesh {
-            positions,
-            normals: Vec::new(),
-            uvs: Vec::new(),
-            indices,
-            tangents: Vec::new(),
-            colors: Vec::new(),
-            submeshes: Vec::new(),
-            materials: Vec::new(),
-            diagonals: Vec::new(),
-        };
+        let mesh = Mesh { positions, indices, ..Mesh::default() };
 
         let bvh = Bvh::new(&mesh);
 
@@ -1927,17 +1986,7 @@ mod tests {
             indices.extend_from_slice(&[idx, idx + 1, idx + 2]);
         }
 
-        let mesh = Mesh {
-            positions,
-            normals: Vec::new(),
-            uvs: Vec::new(),
-            indices,
-            tangents: Vec::new(),
-            colors: Vec::new(),
-            submeshes: Vec::new(),
-            materials: Vec::new(),
-            diagonals: Vec::new(),
-        };
+        let mesh = Mesh { positions, indices, ..Mesh::default() };
 
         let bvh = Bvh::new(&mesh);
 
@@ -2037,6 +2086,76 @@ mod tests {
     }
 
     #[test]
+    fn a_quick_rejection_never_loses_a_hit() {
+        let mut seed = 0x9e37_79b9_u32;
+        let mut unit = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+        };
+        let mut point = move || Vec3::new(unit(), unit(), unit());
+        let (mut hits, mut rejected) = (0, 0);
+        // Sizes from products that underflow to ones that overflow, and origins far from the triangle.
+        for (size, distance) in [(1.0, 1.0), (1.0, 1e6), (1e-3, 1.0), (1e-14, 1e-14), (1e-22, 1e-22), (1e18, 1e18), (1e30, 1e30)] {
+            for case in 0..600 {
+                let corner = point() * distance;
+                let t = [corner, corner + point() * size, corner + point() * size];
+                let o = point() * distance;
+                // At an edge, at a corner and near the triangle.
+                let target = match case % 3 {
+                    0 => t[0].lerp(t[1], 0.3),
+                    1 => t[2],
+                    _ => corner + point() * size,
+                };
+                for d in [(target - o).normalize_or(Vec3::X), target - o] {
+                    let wide = Bvh::hit_tri_wide(&t, o, d);
+                    assert_eq!(Bvh::hit_tri(&t, o, d), wide, "{t:?} {o} {d}");
+                    hits += usize::from(wide.is_some());
+                    rejected += usize::from(Bvh::certainly_misses(&t, o.into(), d.into()));
+                }
+            }
+        }
+        assert!(hits > 0 && rejected > 0, "{hits} hits, {rejected} rejected");
+    }
+
+    #[test]
+    fn rays_past_the_f32_range_find_the_nearest_triangle_of_a_deep_tree() {
+        // The origin is 2^128 from the farthest triangle and less than f32::MAX from the nearest.
+        let h = 2.0_f32.powi(127);
+        let bvh = stacked(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(|step| -h + step as f32 * (h / 16.0)));
+        assert!(bvh.depth() > Some(1));
+        let (o, d) = (Vec3::new(0.0, 0.0, h), Vec3::new(0.0, 0.0, -h));
+        assert_eq!(bvh.closest(o, d, 3.0).map(|hit| (hit.tri, hit.t)), Some((100, 1.4375)));
+        assert_eq!(bvh.closest_filtered(o, d, 3.0, &|triangle| triangle == 10).map(|hit| hit.t), Some(2.0));
+    }
+
+    #[test]
+    fn a_ray_from_inside_the_tree_finds_only_what_is_ahead() {
+        let bvh = stacked(&[-5.0, -4.0, -3.0, -2.0, -1.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+        for (d, tri) in [(Vec3::NEG_Z, 50), (Vec3::Z, 60)] {
+            assert_eq!(bvh.closest(Vec3::ZERO, d, 100.0).map(|hit| (hit.tri, hit.t)), Some((tri, 1.0)));
+        }
+    }
+
+    #[test]
+    fn the_depth_counts_the_nodes_down_to_the_deepest_leaf() {
+        assert_eq!(Bvh::new(&Mesh::default()).depth(), None);
+        assert_eq!(stacked(&[0.0]).depth(), Some(1));
+        let bvh = Bvh::new(&primitives::plane(2.0, 16));
+        // A child is stored after its parent, so one pass over the nodes gives each its level.
+        let nodes: Vec<_> = bvh.nodes().collect();
+        let mut levels = vec![1; nodes.len()];
+        for (index, &(_, _, first, count)) in nodes.iter().enumerate() {
+            if count == 0 {
+                for child in [first as usize, first as usize + 1] {
+                    levels[child] = levels[index] + 1;
+                }
+            }
+        }
+        assert!(nodes.len() > 1);
+        assert_eq!(bvh.depth(), levels.into_iter().max());
+    }
+
+    #[test]
     fn a_tree_without_triangles_has_no_nodes() {
         assert_eq!(Bvh::new(&Mesh::default()).nodes().len(), 0);
         // Every triangle is left out: one corner is not finite.
@@ -2077,6 +2196,118 @@ mod tests {
             let [a, b, c] = m.tri(t as usize).unwrap();
             assert_eq!(*corners, [m.positions[a], m.positions[b], m.positions[c]]);
         }
+    }
+
+    /// Loose triangles facing +z at the heights `zs`, numbered from 10 up in steps of 10.
+    fn stacked(zs: &[f32]) -> Bvh {
+        let corners = |z: f32| [Vec3::new(-1.0, -1.0, z), Vec3::new(1.0, -1.0, z), Vec3::new(0.0, 1.0, z)];
+        Bvh::try_from_triangles(zs.iter().enumerate().map(|(i, &z)| (10 * (i as u32 + 1), corners(z)))).unwrap()
+    }
+
+    #[test]
+    fn loose_triangles_keep_the_indices_they_are_given() {
+        let bvh = stacked(&[0.0, 1.0, f32::NAN, 2.0]);
+        let down = |z: f32| bvh.closest(Vec3::new(0.0, 0.0, z), Vec3::NEG_Z, 10.0).map(|h| h.tri);
+        assert_eq!([down(0.5), down(1.5), down(3.0)], [Some(10), Some(20), Some(40)]);
+        // The triangle that is not finite is left out.
+        assert_eq!(bvh.triangles().1.len(), 3);
+        assert!(stacked(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_hit_test_sees_where_the_ray_meets_the_triangle() {
+        let bvh = stacked(&[0.0, 1.0]);
+        // Only hits on the +x half of a triangle count. Vertex 1 is the +x corner of the base.
+        let right_half = |h: &super::WideHit| h.u > 1.0 - h.u - h.v;
+        let from = |x: f32| Vec3::new(x, -0.5, 5.0);
+        let all = |_: u32| true;
+        assert_eq!(bvh.closest_where(from(0.25), Vec3::NEG_Z, 10.0, &right_half, &all).map(|h| h.tri), Some(20));
+        assert_eq!(bvh.closest_where(from(-0.25), Vec3::NEG_Z, 10.0, &right_half, &all), None);
+        assert!(bvh.occluded_where(from(0.25), Vec3::NEG_Z, 10.0, &right_half, &all));
+        assert!(!bvh.occluded_where(from(-0.25), Vec3::NEG_Z, 10.0, &right_half, &all));
+        // A hit that is not taken does not hide the ones behind it.
+        assert_eq!(bvh.closest_where(from(0.25), Vec3::NEG_Z, 10.0, &|h| h.t > 4.5, &all).map(|h| h.tri), Some(10));
+    }
+
+    #[test]
+    fn a_hit_test_tells_apart_hits_whose_distances_round_to_the_same_value() {
+        let (near, far) = (2.0f32.powi(-30), 0.0);
+        let bvh = stacked(&[far, near]);
+        let (o, all) = (Vec3::new(0.0, 0.0, 5.0), |_: u32| true);
+        let first = bvh.closest_where(o, Vec3::NEG_Z, 10.0, &|_| true, &all).unwrap();
+        let second = bvh.closest_where(o, Vec3::NEG_Z, 10.0, &|h| h.t > first.t, &all).unwrap();
+        assert_eq!((first.tri, second.tri), (20, 10));
+        assert!(first.t < second.t);
+        assert_eq!(first.t as f32, second.t as f32);
+    }
+
+    #[test]
+    fn a_wide_hit_keeps_both_barycentric_weights_below_the_f32_step() {
+        let bvh = Bvh::try_from_triangles([(0, [Vec3::ZERO, 3.0 * Vec3::X, 3.0 * Vec3::Y])]).unwrap();
+        let o = Vec3::ONE;
+        let wide = bvh.closest_where(o, Vec3::NEG_Z, 2.0, &|_| true, &|_| true).unwrap();
+        let rounded = bvh.closest(o, Vec3::NEG_Z, 2.0).unwrap();
+        for (weight, narrow) in [(wide.u, rounded.u), (wide.v, rounded.v)] {
+            assert_eq!(weight * 3.0, 1.0);
+            assert_ne!(weight, f64::from(narrow));
+            assert_eq!(weight as f32, narrow);
+        }
+    }
+
+    #[test]
+    fn a_signed_volume_is_zero_only_on_the_plane() {
+        // The plane z = x + y / 2 with corners that are far apart.
+        let far = 2.0_f32.powi(30);
+        let mut corners = [Vec3::new(-1.0, -1.0, -1.5), Vec3::new(far, 0.0, far), Vec3::new(-1.0, 1.0, -0.5)];
+        for _ in 0..3 {
+            corners.rotate_left(1);
+            for point in [Vec3::ZERO, Vec3::new(1.0, 0.5, 1.25), Vec3::new(-far, far, -far / 2.0)] {
+                assert_eq!(signed_volume(corners, point), 0.0, "{corners:?} {point:?}");
+            }
+            // The smallest steps off the plane at the origin.
+            let step = f32::from_bits(1);
+            let (above, below) = (signed_volume(corners, Vec3::Z * step), signed_volume(corners, Vec3::NEG_Z * step));
+            assert!(above * below < 0.0, "{corners:?}: {above} {below}");
+            assert_eq!(above.signum(), signed_volume(corners, Vec3::Z).signum());
+        }
+    }
+
+    #[test]
+    fn the_order_of_two_planes_along_a_line_is_exact() {
+        let far = 2.0_f32.powi(30);
+        // Both windings of a triangle that the line through the origin along z meets at z = 1.
+        let slanted = [Vec3::new(-far, -1.0, -far), Vec3::new(far, -1.0, far), Vec3::new(0.0, 1.0, 2.0)];
+        let turned = [slanted[0], slanted[2], slanted[1]];
+        let level = |z: f32| [Vec3::new(-4.0, -4.0, z), Vec3::new(8.0, -4.0, z), Vec3::new(-4.0, 8.0, z)];
+        let order = |a, b| plane_order(Vec3::ZERO, Vec3::Z, a, b);
+        for slanted in [slanted, turned] {
+            assert_eq!(order(level(1.0), slanted), Some(Ordering::Equal));
+            assert_eq!(order(level(1.0_f32.next_down()), slanted), Some(Ordering::Less));
+            assert_eq!(order(level(1.0_f32.next_up()), slanted), Some(Ordering::Greater));
+            assert_eq!(order(slanted, level(1.0_f32.next_up())), Some(Ordering::Less));
+        }
+        // A line along a plane, a triangle without area and a corner that is not finite.
+        assert_eq!(plane_order(Vec3::ZERO, Vec3::X, level(1.0), slanted), None);
+        assert_eq!(order(level(1.0), [Vec3::ZERO, Vec3::Z, Vec3::Z]), None);
+        assert_eq!(order(level(f32::NAN), slanted), None);
+    }
+
+    #[test]
+    fn a_ray_search_reports_its_work_and_can_be_stopped() {
+        // The ray crosses the boxes of the triangles and misses every one of them.
+        let bvh = stacked(&[0.0; 20]);
+        let (o, d) = (Vec3::new(-0.9, 0.9, 5.0), Vec3::NEG_Z);
+        let tested = std::cell::Cell::new(0);
+        let count = |triangles: u32| {
+            tested.set(tested.get() + triangles);
+            true
+        };
+        assert_eq!(bvh.closest_where(o, d, 10.0, &|_| true, &count), None);
+        assert_eq!(tested.get(), 20);
+        // Stopped before the first box, a search finds nothing.
+        let center = Vec3::new(0.0, 0.0, 5.0);
+        assert!(bvh.occluded_where(center, d, 10.0, &|_| true, &|_| true));
+        assert!(!bvh.occluded_where(center, d, 10.0, &|_| true, &|_| false));
     }
 
     #[test]
@@ -2426,17 +2657,38 @@ mod tests {
     }
 
     #[test]
+    fn nearest_point_prunes_boxes_just_past_the_cutoff() {
+        // The decoy boxes lie outside the cutoff, but the f64 triangle estimates can sort
+        // ahead of the valid face in the fallback.
+        let h = 2.0_f32.powi(54);
+        let step = 2.0_f32.powi(-18);
+        let x = 1.0 + f32::EPSILON;
+        let count = MAX_NEAREST_CONTENDERS + 1;
+        let mut positions = Vec::new();
+        for i in 0..count {
+            let z = i as f32 * step;
+            positions.extend([Vec3::new(h, -3.0 * h / 16.0, z), Vec3::new(x, 29.0 * h / 16.0, z), Vec3::new(x, -21.0 * h / 16.0, z)]);
+        }
+        let x = -1.0 + f32::EPSILON;
+        positions.extend([Vec3::new(x, -64.0, -1.0), Vec3::new(x, 64.0, -1.0), Vec3::new(x, 0.0, 2.0)]);
+        let indices = (0..positions.len() as u32).collect();
+        let bvh = Bvh::new(&Mesh { positions, indices, ..Mesh::default() });
+        let p = Vec3::new(-2.0_f32.powi(-52), -32.0, 0.0);
+
+        assert_eq!(bvh.nearest(p, 1.0, &|_| true).map(|hit| hit.tri), Some(count as u32));
+    }
+
+    #[test]
     fn nearest_point_fallback_keeps_every_candidate_it_can_check() {
         // Distinct triangles arrive in reverse fallback order, each followed by a copy with the
         // same corners that sorts after it. The fallback can reach the first
         // MAX_NEAREST_CONTENDERS + 1 sets of corners, so exactly those stay, one candidate each.
         let sets = MAX_NEAREST_CONTENDERS * 2;
         let tris: Vec<[Vec3; 3]> = (0..sets).flat_map(|k| [[Vec3::X * k as f32, Vec3::Y, Vec3::Z]; 2]).collect();
-        let hit = Hit { t: 0.0, tri: 0, u: 0.0, v: 0.0 };
         let mut spare = Vec::new();
         for (ord, i) in (0..tris.len()).rev().enumerate() {
             let d2 = (i / 2) as f64 + if i % 2 == 0 { 0.0 } else { 0.5 };
-            keep_spare(&mut spare, (d2, ord, i, f64::INFINITY, hit), &tris);
+            keep_spare(&mut spare, (d2, ord, i, f64::INFINITY, 0), &tris);
         }
         let kept: Vec<usize> = spare.iter().map(|c| c.2).collect();
         let first: Vec<usize> = (0..=MAX_NEAREST_CONTENDERS).map(|k| k * 2).collect();

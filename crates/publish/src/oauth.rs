@@ -247,7 +247,7 @@ impl Tokens {
 fn token_request(transport: &dyn Transport, client: &ClientConfig, body: &str) -> Result<Tokens, PublishError> {
     let headers = vec![("Content-Type", "application/x-www-form-urlencoded".to_string()), ("Accept", "application/json".to_string())];
     let request = Request { method: Method::Post, url: &client.token_uri, headers, body: body.as_bytes() };
-    let response = transport.send(&request).map_err(|e| PublishError::Network(e.0))?;
+    let response = transport.send(&request)?;
     tokens_from(&response)
 }
 

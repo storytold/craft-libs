@@ -16,6 +16,15 @@ CGM, and writers for EMF, WMF and QuickDraw pictures (PICT).
   `is_cgm(bytes)` read binary Computer Graphics Metafiles (see [CGM](#cgm)), into the same
   `Picture`. `parse_pict_blended(bytes)` also gives the blend each item of a QuickDraw picture
   needs (see [QuickDraw pictures](#quickdraw-pictures)).
+- `PartReader::new(source)` reads a metafile from a source that can seek (`Read + Seek`), such as a
+  file on disk. Its `parse`, `parse_pict`, `parse_pict_blended`, `parse_cgm`, `unit_facts`,
+  `ends_early` and `sniff` give what the functions of those names give for the same bytes. It holds
+  the first 64 KiB of the file and one part of it, which is 64 KiB or the largest record. An EMF
+  inside a WMF (at most 16 MiB) and the parameters of a CGM element are put together in memory.
+  The source must not change while the reader is in use. An error of the source is returned as it
+  is, also in place of a picture that was partly read. A source that returns `ErrorKind::Interrupted` is read again.
+  A source that ends before its length is an error of the kind `UnexpectedEof`, also when only
+  bytes that are passed over are missing.
 
 The crate depends on `kurbo`, `thiserror`, `encoding_rs` (the code pages of 8-bit text) and `image`
 (PNG, JPEG, GIF, TIFF and BMP decoders, for the image files that EMF+ and `BI_JPEG`/`BI_PNG`
@@ -221,7 +230,10 @@ VERSION.
   attributes while edges are visible. A polygon set inside a figure adds its boundary to the
   figure, which is outlined as one shape: its hidden edges are outlined with the rest.
 - Markers are small paths, text, restricted text and appended text are `Text` items (the
-  character height is the cap height, 0.7 of the type size), and cell arrays are bitmaps.
+  character height is the cap height, 0.7 of the type size, and the characters widen by the ratio
+  of the base vector's length to the up vector's), and cell arrays are bitmaps, clear where a cell
+  has the TRANSPARENT CELL COLOUR while it is on.
+- Font names are ISO 8859-1, or UTF-8 or UTF-16 when BEGIN METAFILE's string designates one.
 - The clip rectangle is each item's `region` while the clip indicator is on.
 
 Where the file leaves a value to the device, the reader uses its own: a nominal line or edge is

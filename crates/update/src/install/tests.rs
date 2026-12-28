@@ -5,6 +5,23 @@ use craft_ui::testing::trial;
 
 #[cfg(target_os = "linux")]
 #[trial]
+fn a_named_pipe_in_place_of_the_menu_entry_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = &crate::suite::PHOTOCRAFT;
+    let applications = dir.path().join("applications");
+    std::fs::create_dir(&applications).unwrap();
+    let entry = applications.join(format!("{}.desktop", app.bundle_id()));
+    let text = format!("[Desktop Entry]\n{}\n", crate::desktop_entry::MARKER);
+    let remove = || linux::unintegrate_from(dir.path(), app, &dir.path().join("gone.AppImage"), None);
+    std::fs::write(&entry, &text).unwrap();
+    remove();
+    assert!(!entry.exists(), "the launcher's own entry goes");
+    crate::paths::tests::with_pipe(&entry, &text, remove);
+    assert!(entry.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
 fn appimage_staging_left_by_an_install_that_ended_partway_is_removed() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path();
@@ -262,6 +279,100 @@ fn a_self_update_never_uninstalls_the_app_it_runs_from() {
         assert_eq!(result, Err(format!("Flatpak couldn't install the bundle: Failed to install bundle: {why}")));
         assert_eq!(calls, [INSTALL_CALL]);
     }
+}
+
+/// [`try_flatpak_migration`] with a `flatpak` that is there. Returns the result and the calls.
+#[cfg(all(target_os = "linux", feature = "oci_migration"))]
+fn migrate_with_fake_flatpak(version_reply: &str) -> (Result<bool, String>, Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let (result, _) = try_flatpak_migration(dir.path(), Some(version_reply), &Stop::default());
+    let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+    (result, calls.lines().map(str::to_string).collect())
+}
+
+/// Runs the migration with a stand-in whose remote has the app. The version reply is shell
+/// code. With no reply, the Flatpak executable is missing. Returns the result and the number of
+/// commands made.
+#[cfg(all(target_os = "linux", feature = "oci_migration"))]
+fn try_flatpak_migration(dir: &Path, version_reply: Option<&str>, stop: &Stop) -> (Result<bool, String>, usize) {
+    let (script, calls) = (dir.join("flatpak"), dir.join("calls"));
+    if let Some(version_reply) = version_reply {
+        let log = calls.display();
+        std::fs::write(
+            &script,
+            format!(
+                r#"echo "$*" >> "{log}"
+case "$*" in
+--version) {version_reply} ;;
+*"info --show-ref"*) echo app/ai.storyteller.photocraft/x86_64/stable ;;
+*"info --show-origin"*) echo artcraft-oci ;;
+*" remotes "*) printf 'artcraft-oci\toci+https://getartcraft.com\n' ;;
+*" remote-ls "*) printf 'app/ai.storyteller.photocraft/x86_64/stable\t1.2.3\n' ;;
+esac
+"#
+            ),
+        )
+        .unwrap();
+    }
+    let commands = std::cell::Cell::new(0);
+    let flatpak = || {
+        commands.set(commands.get() + 1);
+        if version_reply.is_some() {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.arg(&script);
+            cmd
+        } else {
+            std::process::Command::new(&script)
+        }
+    };
+    let installed = Installed {
+        version: version::parse("1.2.2"),
+        source: InstallSource::Flatpak,
+        location: "ai.storyteller.photocraft".into(),
+        package: Some("ai.storyteller.photocraft".into()),
+        externally_managed: false,
+        origin: Some("photocraft-origin".into()),
+        installation: Some("user".into()),
+    };
+    let app = crate::App::by_id("photocraft").unwrap();
+    let result = linux::migrate_bundle_to_oci_via(&flatpak, app, &installed, &version::parse("1.2.3").unwrap(), stop);
+    (result, commands.get())
+}
+
+#[cfg(all(target_os = "linux", feature = "oci_migration"))]
+#[trial]
+fn a_bundle_moves_to_the_repository_only_when_flatpak_checks_its_signatures() {
+    // An older Flatpak, and one whose version can't be read, keep the bundle and change nothing.
+    for reply in [
+        "echo Flatpak 1.16.6",
+        "echo Flatpak 1.17.0",
+        "echo unknown",
+        "echo other text 1.18.6",
+        "echo Flatpak 1.18.6 extra",
+        "echo Flatpak 1.18.6; exit 1",
+    ] {
+        let (result, calls) = migrate_with_fake_flatpak(reply);
+        assert_eq!((result, calls), (Ok(false), vec!["--version".to_string()]), "{reply}");
+    }
+    let install = "--user install --reinstall -y --noninteractive artcraft-oci app/ai.storyteller.photocraft/x86_64/stable";
+    for reply in ["echo Flatpak 1.17.1", "echo Flatpak 1.18.6"] {
+        let (result, calls) = migrate_with_fake_flatpak(reply);
+        assert_eq!(result, Ok(true), "{reply}: {calls:?}");
+        assert!(calls.iter().any(|call| call == install), "{reply}: {calls:?}");
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "oci_migration"))]
+#[trial]
+fn a_canceled_job_or_a_missing_flatpak_starts_no_move_to_the_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let stop = Stop::default();
+    stop.cancel();
+    assert_eq!(try_flatpak_migration(dir.path(), Some("echo Flatpak 1.18.6"), &stop), (Err(CANCELLED.into()), 0));
+    assert!(!dir.path().join("calls").exists());
+
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(try_flatpak_migration(dir.path(), None, &Stop::default()), (Ok(false), 1));
 }
 
 #[trial]

@@ -106,6 +106,9 @@ struct Session {
     stamp: u64,
     /// The unbound list's entry identity keeps a result at the cap when ranking moves it down.
     active: Option<Line>,
+    /// Counts the passes that listed no rows: the list keeps its lead per rows stamp, so a query typed again after the
+    /// list was gone must not meet the lead of its last showing.
+    hidden: u64,
 }
 
 /// The key of a row of the list: the suggested heading, a command by its position in the app's entries, the line that
@@ -223,9 +226,12 @@ impl crate::contract::Outcome for PaletteOutput {
 /// - Picking: the box closes, the command fires as `FireSource::Palette` (the app receives it as it receives a menu's)
 ///   and goes first in `recents`; [`CommandPalette::remember`] is the rule. The output's `picked` names it. Without a
 ///   binding the palette keeps `recents` for the session. The dialog face returns the focus to where it was before the
-///   palette opened; the in-place face leaves it where the host puts it after the popup closes; the docked face
-///   gives it up before the command runs, so an edit command does not reach the search field. Its query stays for the
-///   next opening, bound or not.
+///   palette opened; the in-place face leaves it where the host puts it after the popup closes; the docked face,
+///   when its search field holds the focus, gives it up at once, before the command runs, and judges the rows and fires
+///   from the window without the search field's edits, so an edit command does not reach the search field and its
+///   enabled state is the app's. When another component holds the focus (a click on a result keeps it there), the
+///   docked face leaves it, and the rows and the command are judged from that component, with its edits, as a menu's
+///   are. Its query stays for the next opening, bound or not.
 #[derive(Pattern, Props)]
 pub struct CommandPalette<'a> {
     label: Label,
@@ -413,6 +419,7 @@ impl<'a> CommandPalette<'a> {
                             fallback: fallback.as_ref(),
                             recent: &recent,
                             fill: true,
+                            docked: false,
                             callout: Some(palette_rect),
                             compact: compact_rows,
                             see_all: None,
@@ -537,6 +544,7 @@ impl<'a> CommandPalette<'a> {
                         fallback: fallback.as_ref(),
                         recent: &recent,
                         fill: false,
+                        docked: false,
                         callout: None,
                         compact: compact_rows,
                         see_all: None,
@@ -646,6 +654,9 @@ impl<'a> CommandPalette<'a> {
             } else {
                 field.show(ui);
             }
+            // Only the search field's own focus is the palette's to give up: a click on a result keeps the focus where
+            // it was, in another editor perhaps, which the pick must leave alone.
+            let in_field = focus::is_focused(&ctx, field_id);
             if shared.query != before.query {
                 shared.selected = None;
                 shared.results_hidden = false;
@@ -663,7 +674,10 @@ impl<'a> CommandPalette<'a> {
                 // The next results are announced, also when there are as many as the last ones.
                 cx.memory::<Session>().announced = None;
             }
-            if !shared.results_hidden && (!blank(&shared) || suggested.is_some()) {
+            // An empty query lists only suggestions that name an entry: none such lists nothing, not the usual fallback list.
+            let suggests =
+                suggested.as_ref().is_some_and(|(_, commands)| commands.iter().any(|command| entries.iter().any(|entry| entry.command() == command)));
+            if !shared.results_hidden && (!blank(&shared) || suggests) {
                 let recent = recent_of(&mut recents, cx);
                 let input = RowsInput {
                     ctx: &ctx,
@@ -676,6 +690,7 @@ impl<'a> CommandPalette<'a> {
                     fallback: fallback.as_ref(),
                     recent: &recent,
                     fill: true,
+                    docked: in_field,
                     callout: None,
                     compact: compact_rows,
                     see_all,
@@ -697,10 +712,20 @@ impl<'a> CommandPalette<'a> {
                     closed = Some(CloseReason::Requested);
                 }
                 if chosen.picked.is_some() {
-                    // The field may hold the focus: an edit command must reach the window, not the search text.
-                    focus::release_keyboard(&ctx);
-                    run_pick(cx, &ctx, &chosen, &label, recent, &mut recents);
+                    // The field holds the focus: an edit command must reach the window, not the search text, so the
+                    // focus goes at once and the command fires from the window without the field's edits. With the
+                    // focus elsewhere it stays there and the command fires from that component, as a menu's does.
+                    if in_field {
+                        focus::release_keyboard_now(&ctx);
+                    }
+                    run_pick(cx, &ctx, &chosen, &label, recent, &mut recents, in_field);
                 }
+            } else if blank(&shared) {
+                // No rows are shown, so the last query's active result and stamp must not outlive it.
+                let session = cx.memory::<Session>();
+                *session = Session { hidden: session.hidden.wrapping_add(1), ..Session::default() };
+                // No row is left to take the bound ordinal: a later list starts at its first row.
+                shared.selected = None;
             }
             match bound.as_mut() {
                 Some(bind) => write_state(bind, cx, &label, before, shared),
@@ -747,6 +772,9 @@ struct RowsInput<'a> {
     recent: &'a [CommandRef],
     /// The list fills the room its box leaves (the capped dialog) instead of the width alone (a popup that sizes to it).
     fill: bool,
+    /// The docked face with its search field holding the focus: no modal layer, so the rows are judged from the window
+    /// without the search field's edits. With the focus elsewhere the rows are judged as any component's.
+    docked: bool,
     /// The dialog's box: the active row's control gets a callout clear of it, and the footer says what the list does
     /// not. `None` in place, where the list itself says when nothing matches.
     callout: Option<Rect>,
@@ -818,7 +846,7 @@ fn show_rows(
         .id(input.list_id)
         .arrows_wrap(true)
         .selection(Bind::bound(&mut selection))
-        .rows_stamp(stamp)
+        .rows_stamp(stamp.wrapping_add(state.hidden))
         .sizing(if input.fill { Sizing::Fill } else { Sizing::FillWidth });
     if input.compact.is_some() {
         // The pointer tints the row under it and leaves the active row, whose action word names what Enter does.
@@ -967,10 +995,11 @@ fn conclude(
     if chosen.fallback.is_some() || chosen.picked.is_some() {
         cx.request_close();
     }
-    run_pick(cx, ctx, chosen, label, recent, recents);
+    run_pick(cx, ctx, chosen, label, recent, recents, false);
 }
 
-/// Fires the picked command, if there is one, and puts it first in `recents`.
+/// Fires the picked command, if there is one, and puts it first in `recents`. `docked`: the docked face's search field
+/// had the focus and has given it up, so the command fires from the window as the docked rows show it.
 fn run_pick(
     cx: &mut BodyCx<'_>,
     ctx: &egui::Context,
@@ -978,9 +1007,14 @@ fn run_pick(
     label: &Label,
     recent: Vec<CommandRef>,
     recents: &mut Bind<'_, Vec<CommandRef>>,
+    docked: bool,
 ) {
     let Some(command) = &chosen.picked else { return };
-    commands::fire_beneath(ctx, command.clone(), FireSource::Palette);
+    if docked {
+        commands::fire_windowed(ctx, command.clone(), FireSource::Palette);
+    } else {
+        commands::fire_beneath(ctx, command.clone(), FireSource::Palette);
+    }
     let before = recent.clone();
     let mut after = recent;
     CommandPalette::remember(&mut after, command.clone());
@@ -1241,7 +1275,11 @@ fn row_data(
             Line::SeeAll => RowData::see_all(&input.words.palette_see_all.fill(&[("text", query)]), query),
             Line::Entry(at) => {
                 let entry = &input.entries[*at];
-                let resolved = commands::resolve_beneath(input.ctx, entry.command().clone());
+                let resolved = if input.docked {
+                    commands::resolve_windowed(input.ctx, entry.command().clone())
+                } else {
+                    commands::resolve_beneath(input.ctx, entry.command().clone())
+                };
                 let compact = input.compact.is_some();
                 let path = match entry.home() {
                     Some(home) => env.resolve(home).as_str().to_owned(),

@@ -5,7 +5,7 @@
 //! the pointer during a gesture paint here too, for the pass that asks.
 
 use crate::primitives::pointer_art::{Art, is_compact, pointer_art, sized_art};
-use crate::primitives::{Draw, DrawEnv, IconSpec, PaintRecord, PaintShape, RuleKind, Span, StrokeWidth, TextRun, outline};
+use crate::primitives::{Draw, DrawEnv, IconSpec, PaintRecord, PaintShape, RuleKind, Span, StrokeWidth, TextLayout, TextRun, outline};
 use crate::runtime::drag::{self, DragBadgeLook, DragPreview, DropMark};
 use crate::runtime::egui::areas;
 use crate::runtime::env::{Env, EnvValue, EnvView, Label};
@@ -48,6 +48,28 @@ pub enum ReadoutCorner {
     BottomRight,
 }
 
+/// What a row of a value readout starts with: a label, or an icon that stands for one.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum ReadoutLead {
+    /// Text; an empty label leaves the value alone in its row.
+    Label(Label),
+    /// An icon of the catalogue or of an app's own set.
+    Icon(IconId),
+}
+
+impl From<Label> for ReadoutLead {
+    fn from(label: Label) -> Self {
+        ReadoutLead::Label(label)
+    }
+}
+
+impl From<IconId> for ReadoutLead {
+    fn from(icon: IconId) -> Self {
+        ReadoutLead::Icon(icon)
+    }
+}
+
 /// Paints rows of a label and a value beside the pointer at `at` ([`ReadoutCorner::Beside`]); see [`readout_at`].
 pub fn readout(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, String)]) {
     readout_at(ctx, env, at, rows, ReadoutCorner::Beside);
@@ -59,6 +81,30 @@ pub fn readout(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, Strin
 /// only its value's width, with no section gap. Labels are in the muted ink and values in the normal one. No rows paint
 /// nothing.
 pub fn readout_at(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, String)], corner: ReadoutCorner) {
+    let rows: Vec<(ReadoutLead, String)> = rows.iter().map(|(label, value)| (label.clone().into(), value.clone())).collect();
+    readout_rows_at(ctx, env, at, &rows, corner);
+}
+
+/// A laid out [`ReadoutLead`].
+enum LeadLayout {
+    None,
+    Label(TextLayout),
+    Icon(IconSpec<'static>, f32),
+}
+
+impl LeadLayout {
+    fn size(&self) -> Option<Vec2> {
+        match self {
+            LeadLayout::None => None,
+            LeadLayout::Label(label) => Some(label.size()),
+            LeadLayout::Icon(_, side) => Some(Vec2::splat(*side)),
+        }
+    }
+}
+
+/// [`readout_at`] for rows that start with a label or an icon. An icon takes its label's place, at the small icon size and
+/// in the muted ink.
+pub fn readout_rows_at(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(ReadoutLead, String)], corner: ReadoutCorner) {
     if rows.is_empty() {
         return;
     }
@@ -68,37 +114,52 @@ pub fn readout_at(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, St
     let painter = painter(ctx);
     let record = RefCell::new(PaintRecord::default());
     let draw = Draw::new(&painter, &record, DrawEnv { tokens, direction, ink: Ink::OnPanel, mark: env.get::<crate::primitives::FlagMark>() });
-    let runs: Vec<(String, String)> = rows.iter().map(|(label, value)| (env.resolve(label).as_str().to_owned(), value.clone())).collect();
-    let layouts: Vec<_> = runs
+    let layouts: Vec<_> = rows
         .iter()
-        .map(|(label, value)| {
-            let label = (!label.is_empty()).then(|| draw.layout(&TextRun::spans(vec![Span::new(label.as_str()).muted()]), f32::INFINITY));
-            (label, draw.layout(&TextRun::new(value), f32::INFINITY))
+        .map(|(lead, value)| {
+            let lead = match lead {
+                ReadoutLead::Label(label) => {
+                    let label = env.resolve(label);
+                    if label.as_str().is_empty() {
+                        LeadLayout::None
+                    } else {
+                        LeadLayout::Label(draw.layout(&TextRun::spans(vec![Span::new(label.as_str()).muted()]), f32::INFINITY))
+                    }
+                }
+                ReadoutLead::Icon(icon) => LeadLayout::Icon(IconSpec::svg(icon.clone()).ink(Ink::Muted), tokens.size.icon.sm),
+            };
+            (lead, draw.layout(&TextRun::new(value), f32::INFINITY))
         })
         .collect();
     let space = &tokens.space;
     let pad = vec2(space.gap.stack, space.gap.row);
-    let label_width = layouts.iter().filter_map(|(label, _)| label.as_ref()).fold(0.0f32, |widest, label| widest.max(label.size().x));
-    let content_width = layouts.iter().fold(0.0f32, |widest, (label, value)| {
-        let before = if label.is_some() { label_width + space.gap.section } else { 0.0 };
+    let lead_width = layouts.iter().filter_map(|(lead, _)| lead.size()).fold(0.0f32, |widest, size| widest.max(size.x));
+    let content_width = layouts.iter().fold(0.0f32, |widest, (lead, value)| {
+        let before = if lead.size().is_some() { lead_width + space.gap.section } else { 0.0 };
         widest.max(before + value.size().x)
     });
     let width = 2.0 * pad.x + content_width;
-    let heights: Vec<f32> =
-        layouts.iter().map(|(label, value)| label.as_ref().map_or(value.size().y, |label| label.size().y.max(value.size().y))).collect();
+    let heights: Vec<f32> = layouts.iter().map(|(lead, value)| lead.size().map_or(value.size().y, |size| size.y.max(value.size().y))).collect();
     let height = 2.0 * pad.y + heights.iter().sum::<f32>() + tokens.stroke.thin * (heights.len() - 1) as f32;
     let rtl = direction.is_rtl();
     let tip = tokens.size.pointer_tip;
     let outer = readout_place(at, corner, (vec2(tip.x, tip.y), tip.corner), vec2(width, height), rtl, ctx.content_rect());
     draw.surface(outer, SurfaceKind::Popup, Corners::All);
     let mut y = outer.min.y + pad.y;
-    for ((label, value), row_height) in layouts.iter().zip(&heights) {
-        if let Some(label) = label {
-            let label_x = if rtl { outer.max.x - pad.x - label.size().x } else { outer.min.x + pad.x };
-            draw.galley(Pos2::new(label_x, y), label);
-        }
+    for ((lead, value), row_height) in layouts.iter().zip(&heights) {
+        let lead_x = |width: f32| if rtl { outer.max.x - pad.x - width } else { outer.min.x + pad.x };
         let value_x = if rtl { outer.min.x + pad.x } else { outer.max.x - pad.x - value.size().x };
-        draw.galley(Pos2::new(value_x, y), value);
+        let mut value_y = y;
+        match lead {
+            LeadLayout::None => {}
+            LeadLayout::Label(label) => draw.galley(Pos2::new(lead_x(label.size().x), y), label),
+            // The icon and the value share the row's middle, whichever is taller.
+            LeadLayout::Icon(icon, side) => {
+                draw.icon(Rect::from_min_size(Pos2::new(lead_x(*side), y + (row_height - side) / 2.0), Vec2::splat(*side)), icon);
+                value_y += (row_height - value.size().y) / 2.0;
+            }
+        }
+        draw.galley(Pos2::new(value_x, value_y), value);
         y += row_height + tokens.stroke.thin;
     }
 }
@@ -247,12 +308,14 @@ fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag:
                 (Some(beside), mark) => {
                     let line = match mark {
                         DropMark::Line { from, to } => Some([from, to]),
-                        DropMark::Region { line, .. } => line,
+                        DropMark::Region { line, .. } | DropMark::Slot { line, .. } | DropMark::Tabs { line, .. } => line,
                         _ => None,
                     };
                     chip.show_beside(beside.clear, line);
                 }
-                (None, DropMark::Region { area, line }) => chip.show_in(area, line),
+                (None, DropMark::Region { area, line } | DropMark::Slot { area, line } | DropMark::Tabs { area, line, .. }) => {
+                    chip.show_in(area, line)
+                }
                 (None, _) => {}
             }
         }
@@ -508,9 +571,32 @@ fn mark_half(tokens: &UiTokens, ppp: f32) -> f32 {
     width / 2.0 + halo
 }
 
+/// The line from `from` to `to`, moved across its direction to lie inside `inner` (`window` shrunk by the mark's reach);
+/// its ends stay as they are. A line that lies outside `window` itself belongs to another window's space: it stays
+/// where it is, for the painter to clip.
+fn shifted_into(window: Rect, inner: Rect, from: Pos2, to: Pos2) -> (Pos2, Pos2) {
+    // `max` before `min`: a window too small for the band has its edges crossed, which `clamp` would panic on.
+    if (to.x - from.x).abs() >= (to.y - from.y).abs() {
+        if from.y < window.top() || from.y > window.bottom() {
+            return (from, to);
+        }
+        let y = from.y.max(inner.top()).min(inner.bottom());
+        (Pos2::new(from.x, y), Pos2::new(to.x, y))
+    } else {
+        if from.x < window.left() || from.x > window.right() {
+            return (from, to);
+        }
+        let x = from.x.max(inner.left()).min(inner.right());
+        (Pos2::new(x, from.y), Pos2::new(x, to.y))
+    }
+}
+
 /// The drop mark: bands of the drop rule on a halo of the panel surface one thin stroke wide, so the mark reads over
 /// any content. An area mark is the same band along the inside of its rect; a region is also washed with the rule's
-/// colour, so the area the payload takes reads as one piece, and carries its line band.
+/// colour, so the area the payload takes reads as one piece, and carries its line band. A slot paints its line alone,
+/// moved in from the window's edge so the whole band shows (a line outside the window stays where it is and is
+/// clipped); a tab join paints the group's outline, its tab strip tinted
+/// with the rule's colour, and its line.
 fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
     let look = rule_look(tokens, RuleKind::DropMark);
     let ppp = painter.ctx().pixels_per_point();
@@ -525,6 +611,15 @@ fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
         DropMark::Into(rect) => outline(rect).collect(),
         DropMark::Region { area, line } => {
             painter.rect_filled(area, CornerRadius::ZERO, look.color.gamma_multiply(craft_theme::Opacity::WASH));
+            outline(area).chain(line.map(|[from, to]| (from, to))).collect()
+        }
+        DropMark::Slot { line, .. } => {
+            let window = painter.ctx().content_rect();
+            let inner = window.shrink(half);
+            line.map(|[from, to]| shifted_into(window, inner, from, to)).into_iter().collect()
+        }
+        DropMark::Tabs { area, strip, line } => {
+            painter.rect_filled(strip, CornerRadius::ZERO, look.color.gamma_multiply(craft_theme::Opacity::TINT));
             outline(area).chain(line.map(|[from, to]| (from, to))).collect()
         }
         DropMark::None => return,

@@ -26,6 +26,8 @@ use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Vec2};
 
+use super::momentary_zoom::{self, has_marquee};
+
 /// The document's size in pixels.
 const DOCUMENT: [u32; 2] = [800, 600];
 
@@ -221,6 +223,27 @@ fn a_refused_list_during_a_gesture_keeps_it_or_reports_its_cancel() {
     assert!(set_list(&fixture, &app, &[("tool", serde_json::json!("brush")), unknown]).is_err());
     fixture.click_at(at + Vec2::Y * 40.0).key(Key::Enter, Modifiers::NONE).idle(1);
     assert_eq!(edits(), 2, "the polygon's first two corners were kept");
+}
+
+/// A tool set while Cmd+Space drags a zoom rectangle ends that drag, though the canvas keeps the momentary Zoom.
+#[trial]
+fn a_tool_set_during_a_momentary_zoom_drag_removes_its_marquee() {
+    let (mut fixture, app, _) = open();
+    app.borrow_mut()
+        .host
+        .get_mut::<HostedWorkspace<SelectMaskWorkspace>>()
+        .expect("the workspace is open")
+        .workspace_mut()
+        .navigation(momentary_zoom::navigation());
+    assert_eq!(set_list(&fixture, &app, &[("tool", serde_json::json!("hand"))]), Ok(()));
+    fixture.settle();
+    // A click focuses the canvas, and the Hand records nothing for it.
+    let at = canvas_point(&fixture, Vec2::new(-40.0, -25.0));
+    fixture.click_at(at).settle();
+
+    let rect = momentary_zoom::drag(&mut fixture, at);
+    assert_eq!(set_list(&fixture, &app, &[("tool", serde_json::json!("brush"))]), Ok(()));
+    assert!(!has_marquee(&fixture.frame_shapes(), rect), "the ended drag draws no marquee while its key is held");
 }
 
 #[trial]
