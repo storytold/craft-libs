@@ -202,32 +202,43 @@ fn apply_field_value(ui: &mut Ui, field: &mut Response, response: &mut Response,
     // Replay a value-field drag on the release frame for a release-only caller, just as the
     // track path does with its saved fraction. A release after the field was clipped still
     // completes the gesture that began while visible; a release after the slider was disabled,
-    // its target setting or starting value changed, or another button was released while the
-    // drag's own button is still held does not. The saved entry carries its target setting,
-    // initiating button and starting value, so a drag left under an earlier range or binding
-    // cannot fire there.
-    let saved = ui.data(|d| d.get_temp::<(Id, PointerButton, f64, f64)>(field_drag_id));
-    let released = saved.is_some_and(|(_, button, _, _)| ui.input(|i| i.pointer.button_released(button)));
+    // its target setting or starting value changed, another button was released while the
+    // drag's own button is still held, or the slider was not drawn on the release frame does
+    // not. The saved entry carries its target setting, initiating button, starting value and
+    // last drawn pass, so a drag left under another range, binding or gesture cannot fire.
+    let pass = ui.ctx().cumulative_pass_nr();
+    let saved = match ui.data(|d| d.get_temp::<(Id, PointerButton, f64, f64, u64)>(field_drag_id)) {
+        Some(entry) if entry.4.saturating_add(1) >= pass => Some(entry),
+        Some(_) => {
+            ui.data_mut(|d| d.remove::<(Id, PointerButton, f64, f64, u64)>(field_drag_id));
+            None
+        }
+        None => None,
+    };
+    let released = saved.is_some_and(|(_, button, _, _, _)| ui.input(|i| i.pointer.button_released(button)));
     // egui's interaction bookkeeping ends a drag on any button's release. While the saved drag's
-    // own button is still held, that release is not this gesture's completion, so neither a replay
-    // nor the field's transient drag-stopped flag may complete it.
-    if let Some((_, button, _, _)) = saved
+    // own button is still held, that release is not this gesture's completion: hide the field's
+    // transient drag-stopped flag and restore the drag so movement keeps updating the gesture.
+    if let Some((_, button, _, _, _)) = saved
         && ui.is_enabled()
         && !released
         && ui.input(|i| i.pointer.button_down(button))
     {
         field.flags.remove(egui::response::Flags::DRAG_STOPPED);
+        ui.ctx().set_dragged_id(field.id);
     }
     if ui.is_enabled() && released {
-        ui.data_mut(|d| d.remove::<(Id, PointerButton, f64, f64)>(field_drag_id));
-        if let Some((target, _, base, saved)) = saved
+        ui.data_mut(|d| d.remove::<(Id, PointerButton, f64, f64, u64)>(field_drag_id));
+        if let Some((target, _, base, saved, _)) = saved
             && target == settings_id
             && base.to_bits() == incoming.to_bits()
         {
+            // The initiating button's release is the completion, even when a continuously
+            // applying caller has already seen the dragged value.
+            response.flags.insert(egui::response::Flags::DRAG_STOPPED);
             if saved != *value {
                 *value = saved;
                 response.mark_changed();
-                response.flags.insert(egui::response::Flags::DRAG_STOPPED);
                 applied = true;
             }
         } else {
@@ -236,14 +247,19 @@ fn apply_field_value(ui: &mut Ui, field: &mut Response, response: &mut Response,
             field.flags.remove(egui::response::Flags::DRAG_STOPPED);
         }
     } else if !ui.is_enabled() {
-        ui.data_mut(|d| d.remove::<(Id, PointerButton, f64, f64)>(field_drag_id));
+        ui.data_mut(|d| d.remove::<(Id, PointerButton, f64, f64, u64)>(field_drag_id));
     } else if field.dragged() && field.changed() {
-        if let Some(button) = ui.input(|i| drag_button(&i.pointer)) {
-            let base = saved.map_or(incoming, |(_, _, base, _)| base);
-            ui.data_mut(|d| d.insert_temp(field_drag_id, (settings_id, button, base, *value)));
+        let current = saved.filter(|(target, _, _, _, _)| *target == settings_id);
+        let button = current.map(|(_, button, _, _, _)| button).or_else(|| ui.input(|i| drag_button(&i.pointer)));
+        if let Some(button) = button {
+            let base = current.map_or(incoming, |(_, _, base, _, _)| base);
+            ui.data_mut(|d| d.insert_temp(field_drag_id, (settings_id, button, base, *value, pass)));
         }
     } else if !field.dragged() && !ui.input(|i| i.pointer.any_down()) {
-        ui.data_mut(|d| d.remove::<(Id, PointerButton, f64, f64)>(field_drag_id));
+        ui.data_mut(|d| d.remove::<(Id, PointerButton, f64, f64, u64)>(field_drag_id));
+    }
+    if let Some((target, button, base, saved, _)) = ui.data(|d| d.get_temp::<(Id, PointerButton, f64, f64, u64)>(field_drag_id)) {
+        ui.data_mut(|d| d.insert_temp(field_drag_id, (target, button, base, saved, pass)));
     }
     applied
 }
@@ -544,7 +560,17 @@ impl<'a> Slider<'a> {
             });
             let increment = arrow_increment || access_increment;
             let (snap_lo, snap_hi, snap_step) = (*self.range.start(), *self.range.end(), self.step);
-            let mut v = draft.unwrap_or(*self.value);
+            let pass = ui.ctx().cumulative_pass_nr();
+            let saved_drag = ui.data(|d| d.get_temp::<(Id, PointerButton, f64, f64, u64)>(field_drag_id));
+            let active_drag = saved_drag.and_then(|(target, button, base, saved, last)| {
+                (target == settings_id
+                    && last.saturating_add(1) >= pass
+                    && (base.to_bits() == self.value.to_bits() || saved.to_bits() == self.value.to_bits())
+                    && ui.is_enabled()
+                    && ui.input(|i| i.pointer.button_down(button) && !i.pointer.button_released(button)))
+                .then_some(saved)
+            });
+            let mut v = active_drag.or(draft).unwrap_or(*self.value);
             let drag_speed = self.step.unwrap_or(1.0).abs().max(f64::EPSILON);
             let cursor = ui.cursor();
             let field_rect = if ui.layout().main_dir == egui::Direction::RightToLeft {
