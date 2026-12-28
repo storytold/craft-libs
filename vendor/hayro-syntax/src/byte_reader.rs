@@ -20,7 +20,8 @@ pub struct Reader<'a> {
     // PdfCraft patch: bound direct-object nesting while skipping arrays and dictionaries
     // and while parsing dictionaries (`Dict::skip`, `Array::skip`, `parse_dict_with`).
     skip_depth: usize,
-    // PdfCraft #5320: distinguish depth refusal from malformed input.
+    // PdfCraft #5320: distinguish depth refusal from malformed input. Content-stream recovery
+    // reads it too (patch 50, see `content::UntypedIter::skip_unclosed_bracket`).
     depth_refused: bool,
     control: Option<crate::cancel::Control>,
     next_check: Cell<usize>,
@@ -78,6 +79,17 @@ impl<'a> Reader<'a> {
         }
         self.skip_depth += 1;
         Some(())
+    }
+
+    /// PdfCraft patch (50): whether a container was refused for its nesting since the flag was last
+    /// cleared, without clearing it (see `take_depth_refused`).
+    pub(crate) fn nesting_refused(&self) -> bool {
+        self.depth_refused
+    }
+
+    /// PdfCraft patch (50): clears the flag read by [`Reader::nesting_refused`].
+    pub(crate) fn clear_nesting_refused(&mut self) {
+        self.depth_refused = false;
     }
 
     pub(crate) fn leave_container(&mut self) {
