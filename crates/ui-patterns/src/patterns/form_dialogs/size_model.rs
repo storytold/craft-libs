@@ -352,6 +352,11 @@ impl LinkedSize {
         self.relative
     }
 
+    /// The points in an inch that Points and Picas convert through (see [`points_per_inch`](Self::points_per_inch)).
+    pub(crate) fn points_in_an_inch(&self) -> f64 {
+        self.points_per_inch
+    }
+
     /// The unit the height field shows, and the width field unless it shows Columns: what the results report.
     pub fn unit(&self) -> UnitKind {
         self.unit

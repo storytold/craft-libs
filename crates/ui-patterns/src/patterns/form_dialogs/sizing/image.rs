@@ -2,7 +2,7 @@
 
 use super::{Kit, LENGTH_UNITS, LinkedSize, Resample, SizeForm, SizingOutput, set_size_json, show_form, size_json, size_valid};
 use crate::choice::Checkbox;
-use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use crate::contract::{Bind, Props as _, Remember as _, Show as _, ShowContainer as _};
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
 use crate::form::{Field, SliderField, SliderFieldLayout};
 use crate::layout_components::Row;
@@ -123,6 +123,18 @@ impl PartialEq for LastPhysical {
 /// and percent.
 fn is_physical(unit: UnitKind) -> bool {
     !matches!(unit, UnitKind::Pixels | UnitKind::Percent) && LENGTH_UNITS.contains(&unit)
+}
+
+/// The unit the Dimensions line reads in, picked in its menu: the dialog keeps it in its own memory, not in the
+/// values, so a pick changes only that line and leaves a held refusal alone. Pixels at every opening and after Reset;
+/// another unit enables Reset.
+#[derive(Clone, Copy)]
+struct DimensionsUnit(UnitKind);
+
+impl Default for DimensionsUnit {
+    fn default() -> Self {
+        DimensionsUnit(UnitKind::Pixels)
+    }
 }
 
 impl ImageSizeValues {
@@ -263,6 +275,8 @@ impl SizeForm for ImageSizeValues {
 ///   physical size changes the resolution. Turning the checkbox off switches them to the physical unit shown last
 ///   ([`LinkedSize::check_resampling`]); Pixels is greyed in their unit menus, and the method and Dimensions are
 ///   greyed.
+/// - The Dimensions line reads the pixel size in the unit picked in the menu before it (Pixels at each opening); the
+///   menu changes only that line.
 /// - OK is refused while a side is under 1 or over `MAX_DOCUMENT_SIDE` pixels.
 /// - Values: the `values` binding holds them; the app builds them with [`ImageSizeValues::new`] when it opens the
 ///   dialog.
@@ -309,7 +323,14 @@ impl<'a> ImageSize<'a> {
             open,
             values,
             (held, initial_focus),
-            |ui, state| {
+            // Reset puts the Dimensions line back in Pixels, as the dialog opened, and a unit pick alone is something
+            // to reset.
+            |dialog| {
+                dialog
+                    .on_reset(|cx| cx.memory::<DimensionsUnit>().0 = UnitKind::Pixels)
+                    .kept_edited(|cx| cx.memory::<DimensionsUnit>().0 != UnitKind::Pixels)
+            },
+            |ui, form, state| {
                 if let (false, Some(first)) = (entries.iter().any(|entry| entry.value() == Some(&state.method)), first_method) {
                     state.method = first;
                 }
@@ -329,8 +350,10 @@ impl<'a> ImageSize<'a> {
                     focus::reserve_slot(ui.ctx(), fields);
                 }
                 show_image_size_options(ui, words, shown, tone, &mut state.scale_styles);
-                // Without resampling the pixel dimensions cannot change, so their line is greyed.
-                kit.readout_enabled(ui, &words.dimensions, kit.dimensions(now), tone, state.size.is_resampling());
+                // Without resampling the pixel dimensions cannot change, so their line is greyed (`show_dimensions`).
+                let mut unit = if form.first() { UnitKind::Pixels } else { form.memory::<DimensionsUnit>().0 };
+                show_dimensions(ui, &kit, &state.size, &mut unit, tone);
+                form.memory::<DimensionsUnit>().0 = unit;
                 kit.refusal(ui, now);
                 focus::fill_slot(&ui.ctx().clone(), fields, || {
                     kit.sides(ui, &mut state.size);
@@ -384,6 +407,42 @@ impl<'a> ImageSize<'a> {
             ImageSizeValues::result,
         )
     }
+}
+
+/// The Dimensions line, greyed while Resample is off: a chevron menu of the units before the size in the unit picked.
+fn show_dimensions(ui: &mut Ui, kit: &Kit, size: &LinkedSize, unit: &mut UnitKind, tone: Option<craft_theme::variant::Tone>) {
+    use crate::buttons::IconButton;
+    use crate::contract::{PopupKind, Trigger};
+    use crate::display::Text;
+    use crate::form::Field;
+    use crate::menu::{Menu, MenuItem};
+    use craft_behavior::IconId;
+
+    let words = kit.words();
+    Field::new(words.dimensions.clone()).enabled(size.is_resampling()).show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            let label = words.dimensions_unit.clone();
+            let chevron = IconButton::new(IconId::new("chevron_down"))
+                .label(label.clone())
+                .tooltip(label.clone())
+                .id_salt("dimensions-unit")
+                .popup(PopupKind::Menu)
+                .enabled(size.is_resampling())
+                .show(ui);
+            let _ = Menu::new(label).opened_by(&chevron, Trigger::Click).show(ui, |ui, _| {
+                for &kind in kit.dimension_units() {
+                    if MenuItem::new(kit.unit_name(kind)).check(*unit == kind).show(ui).ran {
+                        *unit = kind;
+                    }
+                }
+            });
+            let text = Text::new(kit.dimensions(size, *unit));
+            match tone {
+                Some(tone) => text.tone(tone).show(ui),
+                None => text.show(ui),
+            };
+        });
+    });
 }
 
 fn show_image_size_options(ui: &mut Ui, words: &super::SizingWords, size: String, tone: Option<craft_theme::variant::Tone>, scale_styles: &mut bool) {
