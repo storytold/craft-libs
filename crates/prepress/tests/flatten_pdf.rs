@@ -3,6 +3,8 @@
 #![cfg(feature = "flatten")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::sync::Arc;
+
 use craft_pdf::write::backend::blend::Overprint as KOverprint;
 use craft_pdf::write::backend::geom::PathBuilder;
 use craft_pdf::write::backend::page::PageSettings;
@@ -12,8 +14,10 @@ use craft_plate_test::reference::{self, Context};
 use craft_plate_test::scene;
 use craft_prepress::flatten::kurbo::{BezPath, PathEl};
 use craft_prepress::flatten::pdf::{ReadOptions, ReadReport, read_page};
-use craft_prepress::flatten::{DisplayList, FillRule, GroupItem, Item, Paint};
+use craft_prepress::flatten::{DisplayList, FillRule, GroupItem, ImageItem, Item, Paint};
 use craft_prepress::{CmsConversion, Options, plates, to_pdf_color};
+
+use super::plates::{page_pdf, stream};
 
 fn scene_pdf(id: &str) -> Vec<u8> {
     let scenes = scene::load_dir(&scene::scenes_dir()).unwrap();
@@ -78,6 +82,191 @@ fn krilla_path(path: &BezPath) -> craft_pdf::write::backend::geom::Path {
         }
     }
     b.finish().unwrap()
+}
+
+/// The images of a page, in paint order.
+fn images(list: &DisplayList) -> Vec<&ImageItem> {
+    leaves(&list.items)
+        .into_iter()
+        .map(|(_, item)| match item {
+            Item::Image(image) => image,
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn overlapping_type3_fill_and_stroke_glyphs_share_one_translucent_run() {
+    let resources = "/Font << /T 5 0 R >> /ExtGState << /Half << /ca 0.5 /CA 0.5 /TK false >> >>";
+    let font = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
+        /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 6 0 R >> \
+        /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 \
+        /Widths [500] /Resources << >> >>";
+    // The synthetic glyph's 700-unit fill is wider than its 500-unit advance.
+    let glyph = stream("", b"500 0 0 0 1000 1000 d1 100 w 100 100 700 700 re B");
+    let content = "/Half gs 0 g BT /T 20 Tf 5 5 Td (aa) Tj ET";
+    let (list, _) = read(&page_pdf(content, resources, "", &[font.to_vec(), glyph]));
+
+    let [Item::Group(group)] = list.items.as_slice() else { panic!("expected one translucent text run") };
+    assert_eq!(group.opacity, 0.5);
+    let [Item::Text(run)] = group.children.as_slice() else { panic!("expected the glyph shapes to share one text item") };
+    assert_eq!(run.glyphs.len(), 2);
+}
+
+/// A page draws one image three times, and then one that differs in one sample. The first three
+/// draws hold the same samples and the same alpha, also when the soft mask is resampled.
+#[test]
+fn draws_of_the_same_image_share_their_samples() {
+    let image = |mask: u32, data: &[u8]| {
+        let dict = format!("/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceCMYK /SMask {mask} 0 R");
+        stream(&dict, data)
+    };
+    let alpha = |width: u32, data: &[u8]| {
+        stream(&format!("/Type /XObject /Subtype /Image /Width {width} /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray"), data)
+    };
+    let samples: Vec<u8> = (0..16).collect();
+    let mut other = samples.clone();
+    other[15] = 99;
+    let content = "10 0 0 10 0 0 cm /A Do 1 0 0 1 1 0 cm /A Do 1 0 0 1 1 0 cm /A Do 1 0 0 1 0 1 cm /B Do";
+    let resources = "/XObject << /A 5 0 R /B 6 0 R >>";
+    let pdf = page_pdf(content, resources, "", &[image(7, &samples), image(7, &other), alpha(1, &[128])]);
+    let (list, report) = read(&pdf);
+    let drawn = images(&list);
+    assert_eq!((drawn.len(), report.images, report.resampled_masks), (4, 4, 4));
+    assert_eq!(drawn[0].samples[..], samples[..]);
+    assert_eq!(drawn[3].samples[..], other[..]);
+    let first_alpha = drawn[0].smask.as_ref().unwrap();
+    assert_eq!(first_alpha[..], [128; 4]);
+    for (at, shares) in [(1, true), (2, true), (3, false)] {
+        assert_eq!(Arc::ptr_eq(&drawn[at].samples, &drawn[0].samples), shares, "draw {at}");
+        assert!(Arc::ptr_eq(drawn[at].smask.as_ref().unwrap(), first_alpha), "draw {at}");
+    }
+    let places: Vec<f64> = drawn.iter().map(|image| image.transform.translation().x).collect();
+    assert_eq!(places, [0.0, 10.0, 20.0, 20.0], "each draw keeps its place");
+}
+
+/// A stencil mask of too many rectangles to trace is read as an image, and its draws share it too.
+#[test]
+fn draws_of_the_same_detailed_stencil_share_it() {
+    let rows: Vec<u8> = (0..128).flat_map(|row| [if row % 2 == 0 { 0xaa } else { 0x55 }; 16]).collect();
+    let stencil = stream("/Type /XObject /Subtype /Image /ImageMask true /Width 128 /Height 128 /BitsPerComponent 1", &rows);
+    let content = "0 0 0 1 k 10 0 0 10 0 0 cm /A Do 1 0 0 1 1 0 cm /A Do";
+    let (list, report) = read(&page_pdf(content, "/XObject << /A 5 0 R >>", "", &[stencil]));
+    let drawn = images(&list);
+    assert_eq!((drawn.len(), report.stencils), (2, 2));
+    assert!(Arc::ptr_eq(&drawn[0].samples, &drawn[1].samples));
+    assert!(Arc::ptr_eq(drawn[0].smask.as_ref().unwrap(), drawn[1].smask.as_ref().unwrap()));
+}
+
+/// Sixteen draws of an image with 4 MiB of samples take less than twice the peak memory of one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_page_that_repeats_a_large_image_holds_it_once() {
+    use craft_testkit::peak_memory;
+
+    peak_memory::isolated("integration::flatten_pdf::a_page_that_repeats_a_large_image_holds_it_once", || {
+        const SIDE: usize = 1024;
+        let image = stream(
+            &format!("/Type /XObject /Subtype /Image /Width {SIDE} /Height {SIDE} /BitsPerComponent 8 /ColorSpace /DeviceCMYK"),
+            &vec![7; SIDE * SIDE * 4],
+        );
+        let page = |draws: usize| page_pdf(&"/A Do ".repeat(draws), "/XObject << /A 5 0 R >>", "", std::slice::from_ref(&image));
+        let (one, many) = (page(1), page(16));
+        let grown = |pdf: &[u8], draws: usize| {
+            let (list, grown) = peak_memory::growth(|| read(pdf).0);
+            assert_eq!(images(&list).len(), draws);
+            grown
+        };
+        // Read once before the measurement: what the first read sets up is kept.
+        grown(&one, 1);
+        let once = grown(&one, 1);
+        let repeated = grown(&many, 16);
+        assert!(repeated < 2 * once, "one draw took {once} bytes, 16 draws {repeated}");
+    });
+}
+
+/// The masks of stencils whose pattern paints nothing are not kept: eight different ones of 1 MiB take
+/// less than twice the peak memory of one.
+#[cfg(target_os = "linux")]
+#[test]
+fn stencils_of_an_empty_pattern_are_not_kept() {
+    use craft_testkit::peak_memory;
+
+    peak_memory::isolated("integration::flatten_pdf::stencils_of_an_empty_pattern_are_not_kept", || {
+        const SIDE: usize = 1024;
+        // Object 5 is a pattern with an empty cell, and object 6 + k a stencil. Its rows alternate, so it
+        // has too many rectangles to trace, and row k is full.
+        let page = |stencils: usize| {
+            let pattern = "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20] /XStep 20 /YStep 20 /Resources << >>";
+            let mut objects = vec![stream(pattern, b"")];
+            for k in 0..stencils {
+                let row = |row: usize| if row == k { 0xff } else { [0xaa, 0x55][row % 2] };
+                let data: Vec<u8> = (0..SIDE).flat_map(|at| [row(at); SIDE / 8]).collect();
+                let dict = format!("/Type /XObject /Subtype /Image /ImageMask true /Width {SIDE} /Height {SIDE} /BitsPerComponent 1");
+                objects.push(stream(&dict, &data));
+            }
+            let content: String = (0..stencils).map(|k| format!("/A{k} Do ")).collect();
+            let named: String = (0..stencils).map(|k| format!("/A{k} {} 0 R ", 6 + k)).collect();
+            let resources = format!("/Pattern << /P 5 0 R >> /XObject << {named}>>");
+            page_pdf(&format!("/Pattern cs /P scn 40 0 0 40 0 0 cm {content}"), &resources, "", &objects)
+        };
+        let (one, many) = (page(1), page(8));
+        let grown = |pdf: &[u8], stencils: usize| {
+            let ((list, report), grown) = peak_memory::growth(|| read(pdf));
+            assert_eq!((list.items.len(), report.stencils), (0, stencils));
+            grown
+        };
+        // Read once before the measurement: what the first read sets up is kept.
+        grown(&one, 1);
+        let once = grown(&one, 1);
+        let repeated = grown(&many, 8);
+        assert!(repeated < 2 * once, "one stencil took {once} bytes, 8 stencils {repeated}");
+    });
+}
+
+/// Tiling patterns with so many cells that each is read as an image do not keep the 4 MiB of samples in
+/// their cells: eight of them take less than twice the peak memory of one.
+#[cfg(target_os = "linux")]
+#[test]
+fn images_in_the_cells_of_rasterized_tilings_are_not_kept() {
+    use craft_testkit::peak_memory;
+
+    peak_memory::isolated("integration::flatten_pdf::images_in_the_cells_of_rasterized_tilings_are_not_kept", || {
+        const SIDE: usize = 1024;
+        // Object 5 + 2k is a pattern, and the next one the image that it draws, all of the value k.
+        let page = |patterns: usize| {
+            let mut objects = Vec::new();
+            for k in 0..patterns {
+                let dict = format!(
+                    "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 0.1 0.1] /XStep 0.1 /YStep 0.1 /Resources << /XObject << /A {} 0 R >> >>",
+                    6 + 2 * k
+                );
+                objects.push(stream(&dict, b"0.1 0 0 0.1 0 0 cm /A Do"));
+                let dict = format!(
+                    "/Type /XObject /Subtype /Image /Width {SIDE} /Height {SIDE} /BitsPerComponent 8 /ColorSpace /DeviceCMYK /Filter /RunLengthDecode"
+                );
+                // 128 copies of the value each time, then the end of the data.
+                let mut data = [129, u8::try_from(k).unwrap()].repeat(SIDE * SIDE * 4 / 128);
+                data.push(128);
+                objects.push(stream(&dict, &data));
+            }
+            let content: String = (0..patterns).map(|k| format!("/Pattern cs /P{k} scn 0 0 40 40 re f ")).collect();
+            let named: String = (0..patterns).map(|k| format!("/P{k} {} 0 R ", 5 + 2 * k)).collect();
+            page_pdf(&content, &format!("/Pattern << {named}>>"), "", &objects)
+        };
+        let (one, many) = (page(1), page(8));
+        let options = ReadOptions { raster_dpi: 72.0, ..Default::default() };
+        let grown = |pdf: &[u8], patterns: usize| {
+            let ((_, report), grown) = peak_memory::growth(|| read_page(pdf, 0, &options).unwrap());
+            assert_eq!((report.images, report.rasterized_tilings), (patterns, patterns));
+            grown
+        };
+        // Read once before the measurement: what the first read sets up is kept.
+        grown(&one, 1);
+        let once = grown(&one, 1);
+        let repeated = grown(&many, 8);
+        assert!(repeated < 2 * once, "one pattern took {once} bytes, 8 patterns {repeated}");
+    });
 }
 
 #[test]

@@ -20,7 +20,9 @@ use std::hash::Hash;
 /// them, as a collection places the rows it never built by its item layout's estimate. It runs when that extent
 /// meets the view, and while one of the stops of its last run holds keyboard focus or is the target of a focus
 /// request. Content that was never shown has no stops to find: Tab reaches it once it was shown, and an app brings
-/// it into view with `reveal`. Outside a scroll area it always runs.
+/// it into view with `reveal`. A spatial roving move reaches past it all the same: from a stop of a child that ran,
+/// it weighs the members of that child moved to the place of a neighbour that did not run, and when it picks one the
+/// neighbour runs and its stop at that member's place takes the focus. Outside a scroll area it always runs.
 ///
 /// It is a child in flow of its body. In a `Grid` or spread `Row` body it holds one cell: its content is the one child
 /// in flow that takes the cell, and out of view it takes the cell at its remembered extent, so the cell's row counts
@@ -93,7 +95,7 @@ impl Lazy {
         if !ui.is_sizing_pass() && !crate::runtime::measure::active(&ctx) {
             let start = at_start(flow_region(ui, &env), ui.layout().prefer_right_to_left(), Vec2::ZERO);
             let at = Rect::from_min_size(start, Vec2::ZERO);
-            lazy::place(&ctx, &view, id, at, at);
+            lazy::place(&ctx, &view, id, (at, at), lazy::Took::Mark);
         }
     }
 
@@ -189,8 +191,8 @@ impl Lazy {
                     if real {
                         layout_memory::backstop(&ctx, id, reported);
                         lazy::replay(&ctx, id);
-                        let (actual, bounds) = scroll_rects(took.translate(wrap_offset), row, grid_fill);
-                        lazy::place(&ctx, &view, id, actual, bounds);
+                        let placed = scroll_rects(took.translate(wrap_offset), row, grid_fill);
+                        lazy::place(&ctx, &view, id, placed, lazy::Took::Skipped);
                     }
                     #[cfg(feature = "testing")]
                     count_memo_run(&ctx, name, id, MemoRun::OutOfView, real);
@@ -213,7 +215,7 @@ impl Lazy {
         // Scroll owners with queued moves wake the settled regions holding them, as routed intents do.
         let settled = if memo && (real || !children_on_line(&ctx, &env, id, sizing)) {
             let moving = crate::contract::steps::scroll_owner::move_targets(&ctx);
-            lazy::settled(&ctx, owner, id, call, view, (key, &env.values), &moving)
+            lazy::settled(&ctx, owner, id, call, view, (key, &env), &moving)
         } else {
             None
         };
@@ -335,7 +337,7 @@ impl Lazy {
                 if let Some(record) = &record {
                     layout_memory::extend_app_value_reads(&mut reads, &record.facts.app_values);
                 }
-                Key::Memo(inputs, lazy::geometry_key(&ctx, &env.values, &reads))
+                Key::Memo(inputs, lazy::geometry_key(&ctx, &env, &reads))
             }
             Key::None => Key::None,
         };
@@ -348,8 +350,7 @@ impl Lazy {
         if let Some(view) = view
             && real
         {
-            let (actual, bounds) = scroll_rects(rect, row, grid_fill);
-            lazy::place(&ctx, &view, id, actual, bounds);
+            lazy::place(&ctx, &view, id, scroll_rects(rect, row, grid_fill), lazy::Took::Ran);
         }
         if let Some(record) = record {
             // The props key from before the run: a run that wrote through its props moved the key, so the view runs once more,
@@ -421,7 +422,7 @@ fn replay_kept_run(
         layout_memory::backstop(ctx, id, line_extent);
         let kept = lazy::replay_settled(ctx, id, shift);
         if let Some((view, took, bounds)) = placed {
-            lazy::place(ctx, view, id, took, bounds);
+            lazy::place(ctx, view, id, (took, bounds), lazy::Took::Ran);
         }
         kept
     } else {
@@ -493,7 +494,7 @@ fn place_audit_run<R>(ui: &mut Ui, env: &Env, audited: Audited<'_>, out: R, run:
     layout_memory::backstop(&ctx, id, line_extent);
     place_view(ui, env, flow_rect, (line_extent.y, centered));
     if let Some(view) = view {
-        lazy::place(&ctx, &view, id, scroll.0, scroll.1);
+        lazy::place(&ctx, &view, id, scroll, lazy::Took::Ran);
     }
     #[cfg(feature = "testing")]
     {
@@ -557,7 +558,7 @@ fn flow_around(ui: &Ui, env: &Env, memo: bool, id: egui::Id, sizing: bool, room_
         return env.flow();
     }
     let ctx = ui.ctx();
-    let line = env.row_line.filter(|_| children_on_line(ctx, env, id, sizing)).map(|line| (line.centre, line.height));
+    let line = env.row_line.filter(|_| children_on_line(ctx, env, id, sizing));
     // Only a view whose content filled the axis the body shares takes the body's share into its place.
     let share = env
         .shares()
