@@ -126,7 +126,8 @@ pub(super) fn table(toks: &[Tok], spec: &str, depth: usize) -> FTable {
                         sub.pos += 1;
                         cell.colspan = sub.arg_raw().trim().parse::<u32>().unwrap_or(1).clamp(1, 63);
                         // Its own bars, held in its borders until `rule_cells` gives every cell its rules.
-                        cell.borders = Some(super::rules::own_bars(&sub.arg_raw()));
+                        // The spec keeps its braces, so a `|` inside `@{…}` is not taken for a bar.
+                        cell.borders = Some(super::rules::own_bars(&source_text(sub.arg_tokens())));
                         content = sub.arg_tokens();
                         sub = Parser::new(content, depth + 1);
                     }

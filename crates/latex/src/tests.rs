@@ -657,6 +657,52 @@ fn table_rules_stay_where_they_are() {
     assert_eq!(body, "One & Two \\\\\nThree & Four \\\\\n");
 }
 
+/// A rule after `\noalign{…}` is still the rule above its row: beside a column bar it was lost.
+#[test]
+fn a_rule_after_noalign_is_kept() {
+    let source = "\\begin{tabular}{l|l}\n\\noalign{\\smallskip}\\hline\nOne & Two \\\\\nThree & Four \\\\\n\\end{tabular}\n";
+    let (spec, body) = exported_tabular(source);
+    assert_eq!(spec.matches('|').count(), 1, "{spec}");
+    assert!(body.starts_with("\\hline\n"), "{body}");
+    assert_eq!(body.matches("\\hline").count(), 1, "{body}");
+}
+
+/// A rule under a column the table doesn't have has no place, so the table stays the grid it was
+/// read as: beside a bar, the rule was dropped and the rest written as if nothing was lost.
+#[test]
+fn a_rule_past_the_last_column_keeps_the_grid() {
+    let table = |spec: &str, rule: &str| format!("\\begin{{tabular}}{{{spec}}}\nOne & Two \\\\\n{rule}\nThree & Four \\\\\n\\end{{tabular}}\n");
+    let grid = exported_tabular("\\begin{tabular}{|l|l|}\n\\hline\nOne & Two \\\\\n\\hline\nThree & Four \\\\\n\\hline\n\\end{tabular}\n");
+    assert_eq!(exported_tabular(&table("l|l", "\\cline{3-3}")), grid);
+    assert_eq!(exported_tabular(&table("l|l", "\\cmidrule{2-3}")), grid);
+    // One inside the table is placed.
+    let (spec, body) = exported_tabular(&table("l|l", "\\cline{2-2}"));
+    assert_eq!(spec.matches('|').count(), 1, "{spec}");
+    assert!(body.contains("\\cline{2-2}") && !body.contains("\\hline"), "{body}");
+}
+
+/// A table ruled on every side of every cell is a grid, whichever commands drew it: stated with
+/// `\cmidrule` and `\multicolumn` bars only, it lost every rule.
+#[test]
+fn a_grid_of_cmidrules_and_cell_bars_stays_a_grid() {
+    let cell = |s: &str| format!("\\multicolumn{{1}}{{|c|}}{{{s}}}");
+    let row = |a: &str, b: &str| format!("{} & {} \\\\\n\\cmidrule{{1-2}}\n", cell(a), cell(b));
+    let source = format!("\\begin{{tabular}}{{cc}}\n\\cmidrule{{1-2}}\n{}{}\\end{{tabular}}\n", row("One", "Two"), row("Three", "Four"));
+    let (spec, body) = exported_tabular(&source);
+    assert_eq!(spec.matches('|').count(), 3, "{spec}");
+    assert_eq!(body, "\\hline\nOne & Two \\\\\n\\hline\nThree & Four \\\\\n\\hline\n");
+}
+
+/// A `|` inside a `\multicolumn` spec's `@{…}` is text between the columns, not a bar.
+#[test]
+fn a_bar_inside_an_insertion_is_not_a_rule() {
+    let (spec, body) = exported_tabular("\\begin{tabular}{ll}\nOne & \\multicolumn{1}{@{|}l}{Two} \\\\\nThree & Four \\\\\n\\end{tabular}\n");
+    assert!(!spec.contains('|') && !body.contains('|'), "{spec} {body}");
+    // A bar outside it still is.
+    let (_, body) = exported_tabular("\\begin{tabular}{ll}\nOne & \\multicolumn{1}{@{ }l|}{Two} \\\\\nThree & Four \\\\\n\\end{tabular}\n");
+    assert_eq!(body.matches('|').count(), 1, "{body}");
+}
+
 /// Cell borders from another format reach the export as the rules they are: every cell stating
 /// its four sides, one of them drawn, used to make a full grid.
 #[test]

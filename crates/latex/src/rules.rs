@@ -72,7 +72,19 @@ pub(super) fn row_rules(toks: &[Tok]) -> RowRules {
                         out.cols |= col_bits(a - 1, (b - a).saturating_add(1));
                     }
                 }
-                "addlinespace" | "endhead" | "endfirsthead" | "endfoot" | "endlastfoot" | "noalign" => {}
+                "addlinespace" | "endhead" | "endfirsthead" | "endfoot" | "endlastfoot" => {}
+                // `\noalign{\smallskip}`: its argument is not the row's content yet, and a rule may follow it.
+                "noalign" => {
+                    let mut depth = 0usize;
+                    while let Some(t) = toks.get(i).filter(|t| depth > 0 || **t == Tok::Open) {
+                        i += 1;
+                        match t {
+                            Tok::Open => depth += 1,
+                            Tok::Close => depth -= 1,
+                            _ => {}
+                        }
+                    }
+                }
                 _ => break,
             },
             _ => break,
@@ -92,12 +104,15 @@ pub(super) fn own_bars(spec: &str) -> Borders {
 /// Gives the cells of `t` the borders its rules draw: the column spec's `bars`, each
 /// `\multicolumn`'s own (held in its borders so far), and the rules `above` each row and, last,
 /// below the table. A table ruled on every side of every cell, or on none, states no cell
-/// borders: it is the grid or the plain table that [`FTable::borderless`] alone says.
+/// borders: it is the grid or the plain table that [`FTable::borderless`] alone says. So does one
+/// with a rule under a column it doesn't have, which has no place: it stays the grid it was read as.
 pub(super) fn rule_cells(t: &mut FTable, bars: &[bool], above: &[RowRules]) {
     let bar = |k: usize| bars.get(k).copied().unwrap_or(false);
     let rule_at = |b: usize| above.get(b).copied().unwrap_or_default();
     let side = |on: bool| Some(if on { RULE } else { Border::default() });
     let (mut any, mut all) = (false, true);
+    let inside = col_bits(0, t.cols().max(bars.len().saturating_sub(1)));
+    let stray = above.iter().any(|r| r.cols & !inside != 0);
     for (ri, row) in t.rows.iter_mut().enumerate() {
         // Each cell's columns and the bars it asks for: a `\multicolumn` its own, any other its
         // column's, which is the one after it and, for the first column, the one before.
@@ -133,9 +148,13 @@ pub(super) fn rule_cells(t: &mut FTable, bars: &[bool], above: &[RowRules]) {
             });
         }
     }
-    if any && !all {
+    if any && !all && !stray {
         t.borderless = true;
     } else {
+        // A grid, whichever commands drew it (`\cmidrule` and a `\multicolumn`'s bars too).
+        if any {
+            t.borderless = false;
+        }
         for c in t.rows.iter_mut().flatten() {
             c.borders = None;
         }
