@@ -275,6 +275,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `omf::bento::Container` finds a property of an object by its id. It used to go through the object's properties one by
   one for every lookup.
 
+### craft-ui-contract: a grid stacks containers that do not fit its columns
+
+- A container asking for more than its column's room now makes the `Grid` measure the least width of each column. By
+  default, the cells stack when those widths do not fit. Before, the grid counted the width the container was cut to, so
+  two fill columns stayed beside each other and squeezed their containers. What a container scrolls horizontally does
+  not count, nor does a container in a fixed column, one that fills both axes of a grid given its height, or one that
+  fills its width inside another container that fills its width.
+- `craft_behavior::grid::GridCursor::asks` reports the full width a cell's content asked for. A memoized view keeps
+  that request with its measured extent and reports it when it takes the cell.
+- A container with a band behind its header (`Panel::band`) no longer adds its side padding to the width of the band,
+  which spans the padding already. A content-sized container whose header is its widest region is narrower by that
+  padding.
+- `GridCursor::region` keeps the start edge of a cell in unbounded room finite in right-to-left layouts too, so a
+  memoized view in such a cell reports its least width and the grid stacks where it has to. A control with its label
+  after it, `Pages`, `measure_slot`, `arrange` and a container measured at a given size take the same widths there as
+  left to right.
+- A control with its label after it, in a memoized view in unbounded room, measures as wide as the control and its label
+  in both directions. Before, it took the whole unbounded room.
+
 ### vendor/simplecss, vendor/usvg: an app sets how many rules and declarations a drawing's styles may have
 
 - The new `simplecss::StyleSheet::with_limit` makes a style sheet that keeps up to the given number of rules and
