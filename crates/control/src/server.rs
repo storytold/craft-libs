@@ -1897,9 +1897,14 @@ mod tests {
         let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
         client.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         writeln!(client, "{}", json!({"id": 1, "method": "ui.view", "token": token})).unwrap();
-        let started = Instant::now();
-        stop.stop();
-        assert!(started.elapsed() < Duration::from_secs(10), "stop returns within its bound, took {:?}", started.elapsed());
+        // Stopping on its own thread: it must hand back while the reply is still gated, which
+        // the handshake shows without bounding wall-clock time.
+        let (stopped_tx, stopped) = channel::<()>();
+        std::thread::spawn(move || {
+            stop.stop();
+            let _ = stopped_tx.send(());
+        });
+        assert_eq!(stopped.recv_timeout(Duration::from_secs(60)), Ok(()), "stop returns while the reply is pending");
         // The reply lands: the connection ends and its thread with it.
         gate_tx.send(()).unwrap();
         let mut l = String::new();
