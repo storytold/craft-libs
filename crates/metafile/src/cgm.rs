@@ -1347,6 +1347,13 @@ impl Player {
         held.saturating_add(bytes) <= self.bytes_left() && self.has_room_for_bytes(bytes)
     }
 
+    /// Whether `segs` segments more for the figure being built, and `runs` bytes more for the runs
+    /// of its outline, are together within the bytes a picture may keep.
+    fn figure_fits(&self, segs: usize, runs: usize) -> bool {
+        let held = self.figure.as_ref().map_or(0, |f| f.segs.len()).saturating_add(segs);
+        limits::bytes_of::<Seg>(held).saturating_add(runs) <= self.bytes_left()
+    }
+
     /// Whether the caller has room for `segs` segments more, beside the items kept and the figure
     /// being built.
     fn has_room(&self, segs: usize) -> bool {
@@ -1562,7 +1569,7 @@ impl Player {
         let runs = 2 * gaps + usize::from(closes) + usize::from(closes || self.outline.last() != Edge::AtEnd);
         let runs_growth = limits::growth(&self.outline.runs, runs);
         let growth = self.figure.as_ref().map_or(0, |f| limits::growth(&f.segs, more)).saturating_add(runs_growth);
-        if more > self.remaining_segs() || (runs_growth > 0 && !self.outline_fits(runs_growth)) || !self.has_room_for_bytes(growth) {
+        if more > self.remaining_segs() || !self.figure_fits(more, runs_growth) || !self.has_room_for_bytes(growth) {
             self.segment_limit();
             return;
         }
@@ -1624,7 +1631,8 @@ impl Player {
         let runs = usize::from(self.outline.last() != edge);
         let runs_growth = limits::growth(&self.outline.runs, runs);
         let growth = limits::growth(&fig.segs, 1).saturating_add(runs_growth);
-        if (runs_growth > 0 && !self.outline_fits(runs_growth)) || (growth > 0 && !self.has_room_for_bytes(growth)) {
+        // Without a run more, the closing line is counted when the figure becomes an item.
+        if (runs_growth > 0 && !self.figure_fits(1, runs_growth)) || (growth > 0 && !self.has_room_for_bytes(growth)) {
             self.segment_limit();
         }
         if let Some(fig) = &mut self.figure {
@@ -3128,6 +3136,58 @@ mod tests {
         let room = 8 * std::mem::size_of::<Seg>() + 4 * std::mem::size_of::<(usize, Edge)>();
         assert!(!refused(room, 4, close));
         assert!(refused(room - 1, 4, close));
+    }
+
+    /// A player whose picture can still take `room` bytes, with an empty figure.
+    fn figure_with_room(room: usize) -> Player {
+        let mut player = Player::new(576.0);
+        player.begin_body();
+        player.kept = MAX_BYTES - ITEM_RESERVE - room;
+        player.figure = Some(Path::default());
+        player
+    }
+
+    #[test]
+    fn the_segments_of_a_disjoint_polyline_count_beside_the_runs_of_their_edges() {
+        let segs: Vec<Seg> = (0..200u8).map(f32::from).flat_map(|x| [Seg::Move(x, 0.0), Seg::Line(x, 1.0)]).collect();
+        let mut player = figure_with_room(MAX_BYTES / 2);
+        player.add_to_figure(segs.clone(), true);
+        assert_eq!(player.figure.as_ref().map(|f| f.segs.len()), Some(segs.len()));
+        let runs = player.outline.bytes();
+        assert_eq!(runs, 2 * 200 * std::mem::size_of::<(usize, Edge)>());
+        let room = std::mem::size_of_val(segs.as_slice()) + runs;
+        for (room, fits) in [(room, true), (room - 1, false)] {
+            let mut player = figure_with_room(room);
+            player.add_to_figure(segs.clone(), true);
+            assert_eq!((player.figure.is_some(), player.pic.truncated), (fits, !fits), "{room}");
+        }
+    }
+
+    #[test]
+    fn the_line_that_closes_a_region_counts_beside_the_run_of_its_edge() {
+        // The closing line is a fourth segment, and it starts the list of runs with room for four.
+        let room = 4 * std::mem::size_of::<Seg>() + 4 * std::mem::size_of::<(usize, Edge)>();
+        for (room, fits) in [(room, true), (room - 1, false)] {
+            let mut player = figure_with_room(room);
+            player.figure.as_mut().expect("the figure").move_to([0.0, 0.0]);
+            player.add_to_figure(vec![Seg::Line(9.0, 0.0), Seg::Line(9.0, 9.0)], true);
+            assert_eq!(player.figure.as_ref().map(|f| f.segs.len()), Some(3), "{room}");
+            assert_eq!(player.outline.bytes(), 0, "{room}");
+            player.new_region();
+            assert_eq!((player.figure.is_some(), player.pic.truncated), (fits, !fits), "{room}");
+        }
+    }
+
+    #[test]
+    fn a_figure_whose_last_line_returns_to_its_start_is_kept_while_its_item_fits() {
+        // The boundary meets its start, so the closing line starts no run. The figure is one item, and the
+        // room kept for a second one takes the closing line.
+        let mut player = figure_with_room(4 * std::mem::size_of::<Seg>());
+        player.st.interior = 1;
+        player.figure.as_mut().expect("the figure").move_to([0.0, 0.0]);
+        player.add_to_figure(vec![Seg::Line(9.0, 0.0), Seg::Line(9.0, 9.0), Seg::Line(0.0, 0.0)], true);
+        player.end_figure();
+        assert_eq!((player.pic.items.len(), player.pic.truncated), (1, false));
     }
 
     /// A player in the body of a picture with visible edges, and an open figure of one line.
