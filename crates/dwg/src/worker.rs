@@ -968,24 +968,16 @@ mod tests {
         assert!(!found(&mut std::io::empty()));
     }
 
-    /// Set for the test below when it runs as a worker.
-    #[cfg(unix)]
-    const STARVE: &str = "CRAFT_DWG_TEST_STARVE";
-
-    /// The worker of [`a_worker_out_of_memory_says_so`]: ends as a Rust program does when an
-    /// allocation fails. Without the variable it does nothing.
-    #[cfg(unix)]
-    #[test]
-    fn starves_when_run_as_a_worker() {
-        if std::env::var_os(STARVE).is_some() {
-            std::alloc::handle_alloc_error(std::alloc::Layout::new::<u64>());
-        }
-    }
-
     /// A failed allocation names the cause. SIGKILL names memory as a possible cause.
     #[cfg(unix)]
     #[test]
     fn a_worker_out_of_memory_says_so() {
+        /// Set where this test runs as the worker, which ends as a Rust program does when an
+        /// allocation fails.
+        const STARVE: &str = "CRAFT_DWG_TEST_STARVE";
+        if std::env::var_os(STARVE).is_some() {
+            std::alloc::handle_alloc_error(std::alloc::Layout::new::<u64>());
+        }
         let _only = OnlyWorker::new();
         let check = |program: PathBuf, args: Vec<OsString>, expected: &str| {
             use_worker(program, args);
@@ -998,7 +990,7 @@ mod tests {
             }
         };
         let this = std::env::current_exe().unwrap();
-        let args = [format!("{STARVE}=1").into(), this.into(), "--exact".into(), "worker::tests::starves_when_run_as_a_worker".into()];
+        let args = [format!("{STARVE}=1").into(), this.into(), "--exact".into(), "worker::tests::a_worker_out_of_memory_says_so".into()];
         check("env".into(), args.to_vec(), "there is not enough memory for * this file");
         let shell = |end: &str| vec!["-c".into(), format!("cat > /dev/null; {end}").into()];
         check("sh".into(), shell("kill -KILL $$"), "the DWG worker was stopped by the system while * this file, possibly because memory ran out");
