@@ -89,6 +89,7 @@ pub(crate) type LineCut<'a> =
 /// What the widget did in one pass.
 pub(crate) struct Shown {
     pub edits: Vec<(usize, usize, usize)>,
+    /// Input changed the text; never set for a read-only text.
     pub changed: bool,
     pub focused: bool,
     pub lost_focus: bool,
@@ -406,7 +407,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     });
     Shown {
         edits,
-        changed: output.response.changed(),
+        // egui reports a change for keys it handled over a read-only buffer too, though the text stays as it was.
+        changed: !read_only && output.response.changed(),
         focused,
         lost_focus: output.response.lost_focus() || (had_focus && !focused),
         entered,
