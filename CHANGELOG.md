@@ -100,6 +100,50 @@ All crates share the workspace version. See [the versioning policy](docs/version
   refuses the staging file or the rename, the save fails and the file stays as it was.
 - New `craft_win32::security::create_shared_file_with_attributes` and `volume_keeps_access_lists`.
 
+### craft-psd: an app sets the decoded-byte, pixel and pattern limits
+
+- The functions that decode a channel, the merged image, a layer, a mask or a filter-effects plane have a variant that
+  ends in `_within` and takes the most decoded bytes, in place of `MAX_DECODED_BYTES`. The limit can be higher than the
+  default, for example in proportion to the size of the file.
+- `PsdFile::composite_f32_with_limits` and `layer_f32_with_limits` take a new `FloatLimits`: the pixels, the memory and
+  the decoded bytes.
+- `PatternBudget::with_limits` sets the decoded bytes of all patterns together, and how many of them may be in planes
+  that are padded with zeros. New
+  `parse_pat_file_with` and `asl::parse_with` take a budget. `MAX_PADDED_PATTERN_BYTES` is public.
+- A plane over its limit is refused before its bytes are read from the source, and an uncompressed merged image left in
+  the source reads only the bytes of its planes.
+- `PsdFile::layer_f32_within` also counts a transparency channel without color channels and one row of the mask as
+  floats, and no longer counts channels that it does not decode. `FilterEffectsItem::decoded_mask` returns `None` for a
+  depth other than 1, 8, 16 and 32.
+- The defaults and the functions that existed before keep their limits. The texts of these `PsdError::LimitExceeded`
+  errors no longer name a constant.
+
+### craft-testkit: a test can measure the peak memory of a call
+
+- New `craft_testkit::peak_memory` (Linux only). `isolated` runs one test again in a process of its own, and `growth`
+  returns how many bytes a call raises the peak of the memory that process has allocated. The test binary installs
+  `peak_memory::PeakAlloc`, which counts the bytes.
+
+### craft-jxl: a compressed metadata box takes at most 25 MiB to read
+
+- `decode` and `decode_with_color` reserve the output of a compressed Exif or XMP box once. A box that inflates past
+  the 8 MiB budget used to take 40 MiB while its output grew, also when `max_tracked_bytes` was lower. It now takes
+  the 16 MiB of the largest Brotli window and the 8 MiB budget.
+
+### craft-affinity: an app sets every limit of a document
+
+- `craft_affinity::Limits` has eleven new fields for limits that were fixed: the records and names of an archive's
+  tables (`max_records`, `max_record_name_bytes`), the objects and values of a stream (`max_objects`, `max_values`), and
+  the layers, curve nodes, characters, table cells, pressure points, work and layer names of a document (`max_layers`,
+  `max_outline_nodes`, `max_chars`, `max_cells`, `max_pressure_points`, `max_work`, `max_layer_name_chars`). The defaults
+  are the numbers that were fixed before. An app that opens larger documents raises them with the size of the file and
+  the free memory.
+- New `craft_affinity::stream::parse_within` parses an object stream within the limits it is given.
+- The warning about a curve with too many nodes no longer names a number. A document whose layer names are cut by
+  `max_layer_name_chars` now has a warning, and so does one with an embedded document that a limit kept from being read
+  as editable content. Text that a character limit cuts no longer has a second warning about invalid attribute ranges.
+- **Breaking:** code that names every field of `Limits` adds `..Limits::default()`.
+
 ### craft-font-store, craft-metadata: Brotli's large-window extension is refused
 
 - `decode_woff2` and `decode_woff2_bounded` refuse a font whose table data uses Brotli's large-window extension, and
