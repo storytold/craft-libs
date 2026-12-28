@@ -142,6 +142,10 @@ fn shoelace(p: &[[f32; 2]]) -> f64 {
 
 /// `n` points spread evenly along the path `p`, its ends included. An empty path has none to
 /// sample; a zero-length path repeats its coincident point `n` times.
+///
+/// Every point in `p` must be finite: a non-finite coordinate poisons the path length, so the
+/// sample count is not honoured. [`clean`] drops non-finite page points, so strokes that came
+/// through it satisfy this.
 pub fn sample(p: &[[f32; 2]], n: usize) -> Vec<[f32; 2]> {
     let (Some(first), Some(last)) = (p.first().copied(), p.last().copied()) else { return Vec::new() };
     if n == 0 {
