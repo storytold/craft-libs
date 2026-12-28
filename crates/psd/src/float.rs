@@ -16,7 +16,7 @@
 use crate::compression::MAX_DECODED_BYTES;
 use crate::error::{PsdError, Result};
 use crate::file::PsdFile;
-use crate::header::{ColorMode, row_bytes};
+use crate::header::{ColorMode, check_depth, row_bytes};
 use crate::layer::{CHANNEL_REAL_USER_MASK, CHANNEL_TRANSPARENCY, CHANNEL_USER_MASK, ChannelData, LayerMask, LayerRecord, Rect};
 use crate::smart::{MAX_BAKE_PIXELS, SmartObject, size_for, square_to_quad};
 
@@ -348,8 +348,9 @@ impl PsdFile {
     /// hides everything outside it). `canvas`: document-sized with the layer in place;
     /// otherwise the layer's own bounds (1×1 for an empty layer).
     ///
-    /// The mask is channel -2, which includes the vector mask when the layer has both. A layer
-    /// that has only channel -3 gets that one. [`crate::Layer::user_mask`] prefers channel -3.
+    /// The mask is channel -2, which includes the vector mask when the layer has both. When
+    /// channel -2 is absent or has no data, a channel -3 with data applies.
+    /// [`crate::Layer::user_mask`] prefers channel -3.
     pub fn layer_f32(&self, index: usize, canvas: bool) -> Result<FloatImage> {
         self.layer_f32_within(index, canvas, DECODE_BUDGET)
     }
@@ -365,6 +366,7 @@ impl PsdFile {
     pub fn layer_f32_with_limits(&self, index: usize, canvas: bool, limits: &FloatLimits) -> Result<FloatImage> {
         let l = self.layers().get(index).ok_or_else(|| PsdError::invalid(format!("no layer {index}")))?;
         let h = &self.header;
+        check_depth(h.depth)?;
         let doc = Rect::from_xywh(0, 0, h.width, h.height);
         let has_pixels = !l.rect.is_empty() && l.channels.iter().any(|c| c.id >= 0);
         let fill = l.solid_color().filter(|_| !has_pixels);
@@ -875,6 +877,26 @@ mod tests {
                 assert_eq!(img.data.iter().map(|p| p[3]).collect::<Vec<_>>(), alpha);
             }
         }
+        // No channel is decoded here, and the depth is checked all the same.
+        file.layers_mut()[i].channels.clear();
+        file.header.depth = 12;
+        assert_eq!(file.layer_f32(i, true).err(), Some(PsdError::invalid("unsupported bit depth 12")));
+    }
+
+    /// The memory budget counts a channel -3 that applies as the mask.
+    #[test]
+    fn a_lone_real_user_mask_counts_against_the_memory_budget() {
+        let mut b = PsdBuilder::new(4, 1);
+        b.push_layer(LayerSpec::new("masked", 0, 0, 4, 1, PixelData::Rgba8([255; 16].to_vec())));
+        let mut file = reopen(&b);
+        let layer = &mut file.layers_mut()[0];
+        layer.mask = crate::layer::MaskData::Mask(LayerMask::new(Rect::from_xywh(0, 0, 8, 1), 0, 0));
+        layer.channels.push(ChannelData::encode(CHANNEL_REAL_USER_MASK, Compression::Raw, &[255; 8], 8, 1, 8, Version::Psd).unwrap());
+        // 16 bytes for each of the 4 pixels, then 8 mask bytes and the same row as floats. A color
+        // channel takes less: 4 bytes and 4 floats.
+        let needed = 16 * 4 + 8 + 4 * 8;
+        assert!(file.layer_f32_within(0, true, needed).is_ok());
+        assert!(matches!(file.layer_f32_within(0, true, needed - 1), Err(PsdError::LimitExceeded(_))));
     }
 
     /// Sizes are untrusted: an image over the pixel cap, or a decode over its memory budget, is

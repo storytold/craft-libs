@@ -334,6 +334,26 @@ fn agrees_with_the_decoders_read_metadata() {
     assert_eq!(read(sequence), crate::read_metadata(sequence));
 }
 
+/// The decoder's search for a valid XMP packet goes on past an item that can't be read, and the
+/// items share its limits on bytes and on extents.
+#[cfg(feature = "decode")]
+#[test]
+fn the_decoders_xmp_search_is_bounded() {
+    let mime = ("application/rdf+xml", "");
+    let damaged = b"<bad\xff/>";
+    let file = Heif::new().xmp(10, mime, damaged.to_vec()).xmp(11, mime, b"<good/>".to_vec()).cdsc(10, &[1]).cdsc(11, &[1]).build();
+    let ctx = heic_rs::context::Context::open(&file).unwrap();
+    let search = |mut visits: usize, bytes: usize| crate::xmp_packet(&ctx, &mut visits, bytes);
+    assert_eq!(search(0, damaged.len() + 1).as_deref(), Some("<good/>"));
+    assert_eq!(search(0, damaged.len()), None);
+    assert_eq!(search(crate::MAX_ITEM_VISITS - 2, usize::MAX).as_deref(), Some("<good/>"));
+    assert_eq!(search(crate::MAX_ITEM_VISITS - 1, usize::MAX), None);
+
+    // The first item has no extents, which is an error to read.
+    let file = Heif::new().xmp(10, mime, Vec::new()).xmp(11, mime, b"<good/>".to_vec()).cdsc(10, &[1]).cdsc(11, &[1]).build();
+    assert_eq!(crate::read_metadata(&file).unwrap().1.as_deref(), Some("<good/>"));
+}
+
 // -- A builder with a primary image, references and every `iloc` layout ----------------------------
 
 #[derive(Clone, Copy, PartialEq)]

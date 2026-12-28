@@ -17,7 +17,8 @@
 //!   map's inputs), else those tied to no image (they describe the file). An item tied only to
 //!   other images (a thumbnail, a depth map, another photo of a collection) is not this photo's.
 //!
-//! [`read`] returns the photo's own EXIF and XMP, as the decoder's [`crate::read_metadata`] does.
+//! [`read`] returns the photo's own EXIF and XMP. The decoder's [`crate::read_metadata`] considers
+//! only items tied to the primary image itself, and returns no XMP when no packet is valid UTF-8.
 //! [`scan`] returns every EXIF and XMP item instead, whichever image it describes, and says when
 //! it can't be sure it saw them all ([`Scan::complete`], [`Unreadable`]). An app that must prove a
 //! file holds no location before copying it out (export's "remove location") refuses when unsure.

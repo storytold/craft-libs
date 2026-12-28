@@ -6,18 +6,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### Image readers: decode memory, damaged XMP, lone real masks and unsupported depths
 
-- `craft-raster-codecs`: the format modules' `decode` functions hold the decoded samples once, as `Limits::max_alloc` counts
-  them. `dds::decode_levels` still copies one 16-bit level at a time.
+- `craft-raster-codecs`: the format modules' `decode` functions no longer copy the decoded samples, so one copy is held, as
+  `Limits::max_alloc` counts. A DDS image with more than 8 bits a channel is still copied once while it is decoded.
 - `craft-metadata`, `craft-jxl` and `craft-heif` prefer valid UTF-8 XMP. When no valid block fits, `craft-metadata` and
   `craft-heif::items::read` use replacement characters, `craft-jxl` returns the first damaged box's bytes, and the HEIF
   decoder leaves XMP absent. Before, the first block was taken even when a later one was valid.
 - `craft-metadata`: JPEG XL `brob` boxes share a 128 MiB decompression budget. Each read error counts an additional 16 MiB.
-  `craft-heif::items::read` has separate 64 MiB budgets for EXIF and XMP items.
+  `craft-heif::items::read` has separate 64 MiB budgets for EXIF and XMP items, and the HEIF decoder stops looking for XMP
+  after 64 MiB. `craft-jxl` skips the remaining `brob` boxes after eight that could not be inflated.
 - `craft-psd`: `layer_f32` applies the real user mask (channel -3) when channel -2 is absent or has no data. If the real mask
   fields are absent, it uses the mask record's rectangle, default color and flags. Truncated mask data returns an error.
   A solid color fill layer without pixels is limited to the mask rectangle only when the mask is enabled and hides the outside.
-- `craft-psd`: `PlaneLayout::total_bytes`, plane, channel and filter-effect encoders and decoders, and `predict` and `unpredict`
-  reject sample depths other than 1, 8, 16 and 32, even for empty planes.
+  `Layer::user_mask` uses channel -2 when channel -3 has no data.
+- `craft-psd`: `PlaneLayout::total_bytes`, plane, channel and filter-effect encoders and decoders, `predict`, `unpredict` and
+  `layer_f32` reject sample depths other than 1, 8, 16 and 32, even for empty planes.
 
 ### craft-platform: a Wayland compositor that never answers no longer blocks a Copy or Paste
 
