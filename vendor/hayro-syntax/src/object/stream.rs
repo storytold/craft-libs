@@ -284,6 +284,19 @@ impl<'a> Stream<'a> {
             .map(|r| r.data)
     }
 
+    /// PdfCraft patch (55): [`Self::decoded_within`], and whether a limit (`max`, or the
+    /// document's [`DecodeLimits`](crate::DecodeLimits)) left part of the data out: any
+    /// [`DecodeCut`] but [`DecodeCut::None`]. For callers that must not read part of a stream as
+    /// the whole of it.
+    pub fn decoded_within_or_cut(
+        &self,
+        max: usize,
+    ) -> Result<(Cow<'a, [u8]>, bool), DecodeFailure> {
+        let mut cut = DecodeCut::None;
+        let decoded = self.decode_within(&ImageDecodeParams::default(), max, &mut cut)?;
+        Ok((decoded.data, cut != DecodeCut::None))
+    }
+
     fn decode_within(
         &self,
         image_params: &ImageDecodeParams,
