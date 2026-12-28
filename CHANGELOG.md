@@ -628,6 +628,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `authored_names::windows_language_id` gives the ID of a tag. Both use the list that `write_name_table` and
   `write_name_records` write with, so a name read by its ID goes back under the same ID.
 
+### craft-ui: a panel's dividers can be gray, in the accent, or glow
+
+- `contract::PanelRules` sets the look of the rules above section headers and of `Divider`s in the scope it is set for,
+  such as a panel's body: `Theme` (the default, `line.divider` as before), `Neutral` (a gray line that stands out from
+  the panel), `Accent` (a line toned with the accent) and `AccentGlow` (a line in the accent with a soft glow above and
+  below it). The colors come from the theme's panel, text and accent colors. A `Divider` that an app places with
+  `show_at` has the glowing line without the glow around it.
+- No look changes a panel's layout. Bars, menus and layers opened from the panel keep the theme's divider, and so does
+  every rule with high contrast.
+- `style::panel_rule_look`, `primitives::Rule::panel` and `Draw::panel_rule` give and paint the same look in a
+  component of an app.
+
 ### craft-dwg: a conversion reports an error when the worker's pipe threads can't start
 
 - `decode`, `encode_as` and the other calls that use the worker stop it and return the "could not start" error when the
