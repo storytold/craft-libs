@@ -1309,33 +1309,64 @@ fn a_release_in_the_pass_of_a_cancel_changes_nothing() {
     }
 }
 
-/// A value the host sets during a wheel run, or an undo, ends the run: the notches left in that wheel gesture change
-/// nothing, and the next gesture steps the slider from the host's value.
+/// A host change, undo, or removal cancels the slider's wheel run. The remaining notches leave the value alone
+/// until the next wheel gesture steps it.
 #[trial]
 fn a_host_change_during_a_wheel_run_stands_until_the_next_wheel_gesture() {
     use craft_behavior::{CancelReason, GESTURE_GAP};
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use std::cell::Cell;
+
     const HOST: f64 = 20.0;
-    for undo in [false, true] {
+    for reason in [CancelReason::HostChanged, CancelReason::UndoDuringGesture, CancelReason::Removed] {
         let slide = Rc::new(Slide::new(START));
         let showing = slide.clone();
-        let mut fixture = Fixture::new(move |ui| showing.show(ui));
+        let visible = Rc::new(Cell::new(true));
+        let shown = visible.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            if shown.get() {
+                with_env(ui, |set| set.wheel = Some(WheelScope::Free), |ui| showing.show(ui));
+            }
+        });
         fixture.settle();
-        fixture.key(Key::Tab, Modifiers::NONE).settle();
         fixture.frame(vec![pointer::moved(FIELD.center())]);
         fixture.frame(vec![pointer::wheel_lines(1.0)]);
-        assert_ne!(slide.value(), START, "the notch moved the value");
-        *slide.value.borrow_mut() = HOST;
-        if undo {
-            craft_ui::runtime::edit::cancel_all(fixture.ctx(), CancelReason::UndoDuringGesture);
-        }
+        let stepped = slide.value();
+        assert_ne!(stepped, START, "{reason:?}: the first notch moved the value");
+        slide.events.borrow_mut().clear();
+        let expected = match reason {
+            CancelReason::HostChanged => {
+                *slide.value.borrow_mut() = HOST;
+                HOST
+            }
+            CancelReason::UndoDuringGesture => {
+                craft_ui::runtime::edit::cancel_all(fixture.ctx(), reason);
+                stepped
+            }
+            CancelReason::Removed => {
+                visible.set(false);
+                fixture.idle(1);
+                visible.set(true);
+                START
+            }
+            _ => unreachable!(),
+        };
         fixture.idle(1);
-        fixture.frame(vec![pointer::wheel_lines(1.0)]);
+        let events = slide.events.take();
+        assert!(
+            matches!(events.as_slice(), [EditEvent::Cancel { reason: seen, .. }] if *seen == reason),
+            "{reason:?}: expected one cancel, got {events:?}"
+        );
+        assert_eq!(slide.value(), expected, "{reason:?}: value after cancellation");
+        for _ in 0..2 {
+            fixture.frame(vec![pointer::wheel_lines(1.0)]);
+            assert_eq!(slide.value(), expected, "{reason:?}: a later notch changes nothing");
+        }
+        fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(slide.value(), expected, "{reason:?}: the end of the gesture changes nothing");
         fixture.frame(vec![pointer::wheel_lines(1.0)]);
         fixture.advance(GESTURE_GAP * 2.0).idle(3);
-        assert_eq!(slide.value(), HOST, "undo {undo}: the rest of the gesture changes nothing");
-        fixture.frame(vec![pointer::wheel_lines(1.0)]);
-        fixture.advance(GESTURE_GAP * 2.0).idle(3);
-        assert!(slide.value() > HOST, "undo {undo}: the next gesture steps the slider");
+        assert!(slide.value() > expected, "{reason:?}: the next gesture steps the slider");
     }
 }
 

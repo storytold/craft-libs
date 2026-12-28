@@ -10,7 +10,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   release no longer writes the dragged value over the app's.
 - When the app changes a value while the wheel steps a control, the rest of that wheel gesture changes nothing. The next
   one starts from the app's value. This also holds after an undo, and for a control that was hidden for a frame. A
-  bound value that the app rounds or limits to another number after a notch counts as such a change.
+  bound value that the app limits or rounds to a number that the control does not take for its own counts as such a
+  change.
 - A drag that scrubs a number field from NaN or infinity counts from 0, as in a blank field. Before, NaN stayed NaN and
   infinity went to an end of the range. A binding that still holds NaN no longer cancels the drag.
 - In a browser, a slider with no value reads as the control's text for it or as a dash, and not as the middle of its
