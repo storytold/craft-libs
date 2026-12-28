@@ -2574,6 +2574,17 @@ fn a_caller_sets_how_many_cross_reference_rows_are_looked_up_in_place() {
     assert!(matches!(&*doc.entries, XrefIndex::Materialized(..)));
 }
 
+#[test]
+fn the_compact_row_limit_counts_the_table_and_hybrid_stream_together() {
+    // The table lists six rows and the hybrid stream lists one.
+    let bytes = Arc::new(object_stream_file("3 0 ", "<< /Hidden (yes) >>", 0));
+    let limits = OpenLimits { compact_xref_rows: 6, xref_rows: 7, ..OpenLimits::default() };
+    let doc = Document::open_with_limits(bytes, None, &limits).unwrap();
+    assert!(matches!(&*doc.entries, XrefIndex::Materialized(..)));
+    assert!(!doc.reconstructed(), "{:?}", doc.repair_log());
+    assert_eq!(text_of(&doc, 3, b"Hidden").as_deref(), Some("yes"));
+}
+
 /// A file with more sections than the caller allows is rebuilt from its object headers, so what only
 /// the oldest section locates (object 4) is still there.
 #[test]
@@ -2610,6 +2621,20 @@ fn reopening_after_a_linearized_save_allows_both_cross_reference_sections() {
     let reopened = doc.reopen_after_save(Arc::new(saved)).unwrap();
     assert!(!reopened.reconstructed(), "{:?}", reopened.repair_log());
     assert_eq!(reopened.revisions().len(), 2);
+}
+
+#[test]
+fn reopening_after_save_preserves_the_callers_other_limits() {
+    let bytes = Arc::new(three_table_chain(false).0);
+    let limits = OpenLimits { xref_sections: 3, xref_rows: 4, compact_xref_rows: 3, followed_references: 8, ..OpenLimits::default() };
+    let mut doc = Document::open_with_limits(bytes, None, &limits).unwrap();
+    doc.set(ObjRef::new(4, 0), Object::Int(5));
+    let saved = Arc::new(crate::cos::write_incremental(&doc, &crate::cos::SaveOptions::default()).unwrap());
+    let reopened = doc.reopen_after_save(saved.clone()).unwrap();
+    assert_eq!(reopened.limits.compact_xref_rows, limits.compact_xref_rows);
+    assert_eq!(reopened.limits.followed_references, limits.followed_references);
+    let same_credentials = reopened.open_with_same_credentials(saved).unwrap();
+    assert_eq!(same_credentials.limits, reopened.limits);
 }
 
 /// The byte a PNG predictor puts before each row is no part of the rows: a compressed stream with

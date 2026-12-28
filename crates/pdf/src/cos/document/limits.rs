@@ -26,13 +26,15 @@ pub struct OpenLimits {
     /// [`xref_rows`](Self::xref_rows), opens the same but keeps a map of its objects, which takes
     /// more memory. The default is 2,000,000.
     pub compact_xref_rows: usize,
-    /// The most cross-reference sections the file may have. Each incremental save adds one. A file
-    /// with more is read from its object headers, as one with too many rows is. The default is
-    /// 10,000.
+    /// The most cross-reference sections in the chain reached through `startxref` and `/Prev`.
+    /// A hybrid stream (`/XRefStm`) is part of its table's section and does not count separately.
+    /// A file with more sections is read from its object headers. The default is 10,000.
     pub xref_sections: usize,
     /// The most references that are followed in a file rebuilt from its object headers, to find
-    /// which generation of a reused object number the document reaches. Past it generation 0 is
-    /// kept, and
+    /// which generation of a reused object number the document reaches. If the limit is exceeded,
+    /// each reused number keeps the object chosen during the rebuild. The rebuild chooses the last
+    /// generation 0 object, or the last object of any generation if there is no generation 0.
+    /// When the limit is exceeded,
     /// [`Document::rebuilt_with_unsettled_generations`](crate::cos::Document::rebuilt_with_unsettled_generations)
     /// is true. The default is 2,097,152.
     pub followed_references: usize,
