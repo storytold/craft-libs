@@ -186,7 +186,7 @@ fn radial_gradient_stop_list_runs_from_edge_to_centre() {
     ));
     let xml = document_xml(&craft_docx::write(&d).expect("write"));
     let fill = xml.split("<v:fill ").nth(1).and_then(|f| f.split("/>").next()).unwrap_or_default();
-    assert!(fill.contains(r#"colors="0f #FF0000;32768f #00FF00;65536f #0000FF""#), "{fill}");
+    assert!(fill.contains(r#"colors="0f #FF0000;32768f #00FF00;65536f #0000FF;""#), "{fill}");
     let g = rt(&d).settings.page_gradient.expect("gradient kept");
     assert_eq!(
         g.stops.iter().map(|s| (s.pos, s.color)).collect::<Vec<_>>(),
@@ -406,7 +406,8 @@ fn solid_fill_color_overrides_the_parent_fillcolor() {
 
 /// A disabled fill (`v:fill/@on="f"` or a parent's `filled="f"`) is not an active page fill: it
 /// does not set a gradient, pattern or picture nor clear the page colour, and stays disabled
-/// through a save.
+/// through a save. Its children survive, a child's own `on="t"` cannot override the parent, and a
+/// replacement active fill does not inherit the old disable flag.
 #[test]
 fn a_disabled_page_fill_is_not_an_active_fill() {
     for markup in [
@@ -421,6 +422,24 @@ fn a_disabled_page_fill_is_not_an_active_fill() {
         assert!(again.settings.page_gradient.is_none() && again.settings.page_pattern.is_none(), "the disabled fill stays disabled: {markup}");
         assert_eq!(again.settings.page_color, Some(Rgb::WHITE), "{markup}");
     }
+
+    let markup = r#"<w:background w:color="FFFFFF"><v:background filled="f"><v:fill type="gradient" color="FF0000" color2="0000FF" on="t"><o:fill v:ext="view"/></v:fill></v:background></w:background>"#;
+    let mut d = read_markup(markup);
+    assert!(d.settings.page_gradient.is_none());
+    assert_eq!(d.settings.page_fill_extra.attrs.iter().find(|(n, _)| n == "on").map(|(_, v)| v.as_str()), Some("f"));
+    assert!(d.settings.page_fill_extra.children.iter().any(|c| c.name == "o:fill"), "children of a disabled fill survive");
+    let again = rt(&d);
+    assert!(again.settings.page_gradient.is_none(), "the disabled fill stays disabled");
+
+    d.settings.page_gradient = Some(gradient(
+        vec![stop(0.0, Rgb(0xFF, 0x00, 0x00), 0.0), stop(100.0, Rgb(0x00, 0x00, 0xFF), 0.0)],
+        GradientKind::Linear { angle: 90.0, scaled: false },
+    ));
+    let bytes = craft_docx::write(&d).expect("write");
+    let xml = document_xml(&bytes);
+    let fill = xml.split("<v:fill ").nth(1).and_then(|f| f.split("/>").next()).unwrap_or_default();
+    assert!(!fill.contains(r#"on="f""#) && fill.contains(r#"type="gradient""#), "a replacement fill is not disabled: {fill}");
+    assert!(craft_docx::read(&bytes).expect("read").settings.page_gradient.is_some());
 }
 
 /// A transparent solid fill has no page colour able to carry its opacity: it is kept as two equal
@@ -442,6 +461,20 @@ fn a_transparent_solid_page_fill_keeps_its_opacity() {
         r##"<w:background w:color="FFFFFF"><v:background fillcolor="#FFFFFF"><v:fill type="solid" color="#00FF00"/></v:background></w:background>"##,
     );
     assert_eq!(opaque.settings.page_color, Some(Rgb(0x00, 0xFF, 0x00)));
+}
+
+/// A VML `colors` list holds intermediate stops between `color` and `color2`; colors matching
+/// the ends at 30%/70% are not the gradient's 0%/100% stops.
+#[test]
+fn vml_intermediate_stops_keep_endpoint_positions_and_opacity() {
+    let markup = r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" colors="30% #FF0000;70% #0000FF" opacity="1" o:opacity2="0.5"/></v:background></w:background>"#;
+    let g = read_markup(markup).settings.page_gradient.expect("gradient");
+    let stops: Vec<(f32, Rgb, f32)> = g.stops.iter().map(|s| (s.pos, s.color, s.transparency)).collect();
+    assert_eq!(stops.len(), 4, "{stops:?}");
+    assert!((stops[0].0 - 0.0).abs() < 0.01 && stops[0].1 == Rgb(0xFF, 0x00, 0x00) && stops[0].2.abs() < 0.01, "{stops:?}");
+    assert!((stops[1].0 - 30.0).abs() < 0.01 && stops[1].1 == Rgb(0xFF, 0x00, 0x00), "{stops:?}");
+    assert!((stops[2].0 - 70.0).abs() < 0.01 && stops[2].1 == Rgb(0x00, 0x00, 0xFF), "{stops:?}");
+    assert!((stops[3].0 - 100.0).abs() < 0.01 && stops[3].1 == Rgb(0x00, 0x00, 0xFF) && (stops[3].2 - 50.0).abs() < 0.01, "{stops:?}");
 }
 
 /// VML's own `opacity2` is read as `o:opacity2`, kept out of the extras, and written back in the

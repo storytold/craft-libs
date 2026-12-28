@@ -514,18 +514,18 @@ fn read_page_background(r: &mut Reader<'_>, root: &El, rels: &Rels) {
     // attribute is not kept: its id names this file's relationships, and a save allocates its
     // own, so an id kept verbatim would dangle or name another part.
     let extra = &mut r.doc.settings.page_fill_extra;
+    if disabled {
+        // The canonical marker is kept first and a child's own `on` is ignored: a full attribute
+        // store cannot drop it, and a child's `on="t"` cannot override the parent's `filled="f"`.
+        extra.push_attr("on", "f");
+    }
     for (name, value) in &fill.attrs {
+        if disabled && name == "on" {
+            continue;
+        }
         if !crate::xml::is_rel_attr(&fill.name, name) && (disabled || !crate::page_vml::MODELED_FILL_ATTRS.contains(&name.as_str())) {
             extra.push_attr(name, value);
         }
-    }
-    if disabled {
-        if !fill.attr("on").is_some_and(|v| off(Some(v))) && off(vbg.attr("filled")) {
-            // Keep the parent's disabling marker on the fill it disables.
-            extra.push_attr("on", "f");
-        }
-        r.doc.settings.page_color = page_color();
-        return;
     }
     // `push_child` takes only what it can keep, within the limits: a child `push_child` would
     // refuse (a name it cannot write) does not use up the child limit; its relationship attributes
@@ -540,6 +540,10 @@ fn read_page_background(r: &mut Reader<'_>, root: &El, rels: &Rels) {
             .cloned()
             .collect();
         extra.push_child(&child.name, &attrs);
+    }
+    if disabled {
+        r.doc.settings.page_color = page_color();
+        return;
     }
     let kind = fill.attr("type").unwrap_or("").trim();
     let is_gradient = kind.eq_ignore_ascii_case("gradient") || kind.eq_ignore_ascii_case("gradientradial");
@@ -636,12 +640,15 @@ fn read_page_gradient(fill: &El, radial: bool, first: Option<Rgb>) -> Option<Fil
     let stop = |pos: f32, (color, transparency): (Rgb, f32)| GradStop { pos, color, transparency };
     let ending = [(c1, t1), (c2, t2)];
     let middle = fill.attr("focus").and_then(shape_style::vml_fraction).map(|f| f.clamp(-1.0, 1.0) * 100.0).unwrap_or(0.0);
-    let listed: Vec<GradStop> = fill
-        .attr("colors")
-        .map(|list| {
+    let (listed, crate_stops): (Vec<GradStop>, bool) = match fill.attr("colors") {
+        Some(raw) => {
+            // A crate-written list ends with `;`, marking it as the gradient's complete stops; a
+            // VML file's `colors` lists only intermediate stops between `color` (0%) and `color2`.
+            let every_stop = raw.trim_end().ends_with(';');
             // A hostile list is cut before it is split.
-            let list: String = list.chars().take(MAX_COLOR_LIST).collect();
-            let entries = split_color_list(&list);
+            let list: String = raw.chars().take(MAX_COLOR_LIST).collect();
+            let list = list.trim_end_matches(';');
+            let entries = split_color_list(list);
             let one = |s: &&str| {
                 let (pos, c) = s.trim().split_once(char::is_whitespace)?;
                 Some(stop(shape_style::vml_fraction(pos)? * 100.0, (gradient_color(c, c1)?, t1)))
@@ -656,14 +663,15 @@ fn read_page_gradient(fill: &El, radial: bool, first: Option<Rgb>) -> Option<Fil
             {
                 stops.push(last);
             }
-            stops
-        })
-        .unwrap_or_default();
-    // VML's `colors` holds only the stops between `Color` (0%) and `Color2` (100%); this crate's
-    // writer puts every stop there, so its list starts at the first stop's colour and ends at the
-    // last's. A list that does neither is VML's, and its two ends are added below.
+            (stops, every_stop)
+        }
+        None => (Vec::new(), false),
+    };
+    // VML's `colors` holds only the stops between `Color` (0%) and `Color2` (100%); a crate-written
+    // list (marked with a trailing `;`) holds every stop. A VML list's two ends are added below.
     let from_colors = !listed.is_empty();
-    let every_stop = listed.len() >= 2
+    let every_stop = crate_stops
+        && listed.len() >= 2
         && listed.len() <= MAX_STOPS
         && listed.first().is_some_and(|s| s.color == c1)
         && listed.last().is_some_and(|s| s.color == c2);

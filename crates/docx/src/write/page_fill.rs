@@ -178,7 +178,9 @@ fn gradient_background(w: &mut W, g: &Gradient, extra: &PageFillExtra) {
             } else {
                 g.stops.iter().map(|s| format!("{}f #{}", fraction(s.pos), s.color.hex())).collect()
             };
-            fa.push(("colors", list.join(";")));
+            // A trailing `;` marks the list as every stop; a VML file's `colors` has only the
+            // intermediate stops between `color` and `color2`.
+            fa.push(("colors", format!("{};", list.join(";"))));
             // A file's own `method` (kept in the fill's extras) wins over the crate's, when
             // `write_fill` really writes it.
             if !writes_extra(extra, &fa, "method") {
@@ -236,13 +238,19 @@ enum Tile {
 /// order, skipping a name the modelled `attrs` already set, a duplicate, a name it cannot write,
 /// an oversized value or a relationship attribute, and the limit counts only what is written.
 fn writes_extra(extra: &PageFillExtra, attrs: &[(&str, String)], name: &str) -> bool {
+    let active = !attrs.is_empty();
     let mut seen: Vec<&str> = attrs.iter().map(|(k, _)| *k).collect();
     let mut written = 0usize;
     for (n, v) in &extra.attrs {
         if written >= MAX_FILL_EXTRA_ATTRS {
             break;
         }
-        if seen.contains(&n.as_str()) || !PageFillExtra::writable_name(n) || v.len() > MAX_FILL_EXTRA_VALUE || crate::xml::is_rel_attr("v:fill", n) {
+        if (active && (crate::page_vml::MODELED_FILL_ATTRS.contains(&n.as_str()) || matches!(n.as_str(), "on" | "filled")))
+            || seen.contains(&n.as_str())
+            || !PageFillExtra::writable_name(n)
+            || v.len() > MAX_FILL_EXTRA_VALUE
+            || crate::xml::is_rel_attr("v:fill", n)
+        {
             continue;
         }
         seen.push(n.as_str());
@@ -261,10 +269,16 @@ fn write_fill(w: &mut W, attrs: &[(&str, String)], extra: &PageFillExtra) {
     let mut seen: Vec<&str> = attrs.iter().map(|(k, _)| *k).collect();
     let mut pairs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
     // Refused entries do not use up the write limit: only an attribute actually written counts.
+    // Retained disabled-fill markup is only for the extras-only branch (`attrs` empty); a
+    // modelled active fill never inherits the old fill's activation flags or modelled attributes.
+    let active = !attrs.is_empty();
     let mut extra_attrs = 0usize;
     for (name, value) in &extra.attrs {
         if extra_attrs >= MAX_FILL_EXTRA_ATTRS {
             break;
+        }
+        if active && (crate::page_vml::MODELED_FILL_ATTRS.contains(&name.as_str()) || matches!(name.as_str(), "on" | "filled")) {
+            continue;
         }
         // A relationship attribute is never written: its id names the input's relationships (or a
         // hand-built model's), and this save numbers its own, so a relation the model cannot

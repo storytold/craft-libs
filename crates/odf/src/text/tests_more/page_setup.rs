@@ -1006,6 +1006,53 @@ fn a_gradient_or_pattern_page_background_keeps_its_fallback_in_odt() {
     assert!(styles.contains(r##"fo:background-color="#123456""##), "the gradient fallback is written: {styles}");
     assert!(!styles.contains(r#"draw:fill="bitmap""#), "the pattern tile is not written over a gradient: {styles}");
     assert!(!styles.contains("Pictures/page-background"), "no pattern picture is written over a gradient: {styles}");
+
+    // An opaque one-stop gradient reduces to a solid colour, so a pattern still exports under it.
+    let mut d = Document::new();
+    let media = d.add_media(
+        {
+            let img = image::RgbImage::from_pixel(8, 4, image::Rgb([200, 30, 30]));
+            let mut out = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        },
+        "png",
+    );
+    d.settings.page_gradient = Some(Gradient {
+        stops: vec![GradStop { pos: 0.0, color: Rgb(0x12, 0x34, 0x56), transparency: 0.0 }],
+        kind: GradientKind::Linear { angle: 90.0, scaled: false },
+        tile: None,
+        rot_with_shape: false,
+        flip: GradientFlip::None,
+    });
+    d.settings.page_pattern =
+        Some(PagePattern { preset: "Fancy weave".into(), fore: Rgb(0x33, 0x66, 0x99), back: Rgb(0xEE, 0xE8, 0xD8), transparency: 0.0, media });
+    let saved = export(&d).unwrap();
+    let styles = crate::text::tests::entry(&saved, "styles.xml");
+    assert!(styles.contains(r##"fo:background-color="#123456""##), "{styles}");
+    assert!(
+        styles.contains(r#"draw:fill="bitmap""#) && styles.contains("Pictures/page-background"),
+        "the pattern tile exports under a reduced gradient: {styles}"
+    );
+}
+
+/// A known pattern preset with empty media synthesizes its coloured tile instead of losing the
+/// pattern on ODT export.
+#[test]
+fn a_known_pattern_preset_with_empty_media_exports_its_tile() {
+    use craft_wordmodel::PagePattern;
+    let (fore, back) = (Rgb(0x33, 0x66, 0x99), Rgb(0xEE, 0xE8, 0xD8));
+    let mut d = Document::new();
+    d.settings.page_pattern = Some(PagePattern { preset: "pct50".into(), fore, back, transparency: 0.0, media: String::new() });
+    let saved = export(&d).unwrap();
+    let styles = crate::text::tests::entry(&saved, "styles.xml");
+    assert!(styles.contains(r#"draw:fill="bitmap""#) && styles.contains("Pictures/page-background.bmp"), "{styles}");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&saved)).unwrap();
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut archive.by_name("Pictures/page-background.bmp").unwrap(), &mut bytes).unwrap();
+    assert_eq!(bytes.len(), 54 + 8 * 8 * 3, "8x8 at 24 bits: {bytes:?}");
+    let (fore_bgr, back_bgr) = ([fore.2, fore.1, fore.0], [back.2, back.1, back.0]);
+    assert!(bytes[54..].chunks_exact(3).any(|p| p == fore_bgr) && bytes[54..].chunks_exact(3).any(|p| p == back_bgr));
 }
 
 /// A DOCX-style one-bit pattern tile is exported as a coloured bitmap: its set bits take the

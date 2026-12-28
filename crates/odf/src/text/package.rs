@@ -1551,11 +1551,15 @@ fn fill_image_name(name: &str) -> String {
 /// stores): its set bits are the pattern's `fore`, the rest its `back`. `None` for any other
 /// picture, which is written as it is.
 fn coloured_pattern_tile(data: &[u8], fore: craft_wordmodel::props::Rgb, back: craft_wordmodel::props::Rgb) -> Option<Vec<u8>> {
-    // `BM`, a 40-byte DIB header, depth 1, a bottom-up image of 1..=256 pixels each way.
-    if data.len() < 62 || &data[..2] != b"BM" || u16::from_le_bytes([data[28], data[29]]) != 1 {
+    if data.len() < 62 || &data[..2] != b"BM" {
         return None;
     }
     let u32_at = |at: usize| data.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    // A 40-byte-or-larger DIB header, BI_RGB (compression 0), depth 1, a bottom-up image of
+    // 1..=256 pixels each way.
+    if u32_at(14)? < 40 || u32_at(30)? != 0 || u16::from_le_bytes([data[28], data[29]]) != 1 {
+        return None;
+    }
     let (width, height) = (u32_at(18)? as usize, u32_at(22)? as usize);
     if !(1..=256).contains(&width) || !(1..=256).contains(&height) {
         return None;
@@ -1592,6 +1596,33 @@ fn coloured_pattern_tile(data: &[u8], fore: craft_wordmodel::props::Rgb, back: c
     Some(out)
 }
 
+/// A known pattern preset's 8 × 8 tile as a 24-bit BMP in the pattern's colours (no media file
+/// needed, as when the model was built programmatically or from a DOCX pattern fill).
+fn coloured_preset_tile(preset: &str, fore: craft_wordmodel::props::Rgb, back: craft_wordmodel::props::Rgb) -> Option<Vec<u8>> {
+    let bits = craft_wordmodel::pattern::PagePattern::bits(preset)?;
+    let (width, height, row) = (8u32, 8u32, 24usize);
+    let mut out = Vec::with_capacity(54 + row * 8);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&((54 + row * 8) as u32).to_le_bytes());
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&54u32.to_le_bytes());
+    for v in [40u32, width, height] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    for v in [0u32, (row * 8) as u32, 2835, 2835, 0, 0] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for row in bits.iter().rev() {
+        for x in 0..8 {
+            let c = if row >> x & 1 == 1 { fore } else { back };
+            out.extend_from_slice(&[c.2, c.1, c.0]);
+        }
+    }
+    Some(out)
+}
+
 /// `styles` with the page background picture (Design › Page Color › Fill Effects › Picture) in
 /// each page layout (§17.3 `style:background-image`, first in `style:page-layout-properties`, and
 /// modern ODF 1.2/1.3 §16.42 `draw:fill="bitmap"` with `draw:fill-image`), the picture written
@@ -1601,19 +1632,36 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
     // one-bit tile picture, which the page layout carried as its bitmap before patterns were
     // modelled); a one-bit tile is recoloured with the pattern's own two colours. A gradient
     // takes precedence over a pattern, as in `craft-docx`.
-    let gradient = doc.settings.page_gradient.as_ref().and_then(craft_wordmodel::fill::Gradient::sanitized);
+    // A reduced one-stop opaque gradient is a solid colour here, as in `craft-docx`; only a
+    // gradient that remains one takes precedence over a pattern.
+    let gradient = doc
+        .settings
+        .page_gradient
+        .as_ref()
+        .and_then(craft_wordmodel::fill::Gradient::sanitized)
+        .filter(|g| g.stops.len() > 1 || g.stops.first().is_some_and(|s| s.transparency > 0.0));
     let mut recoloured: Option<Vec<u8>> = None;
     let (raw, fill_type, title, transparency) = match (doc.settings.page_picture.as_ref(), doc.settings.page_pattern.as_ref()) {
         (Some(pic), _) => (doc.media.get(&pic.media), pic.fill_type.as_str(), pic.title.as_str(), pic.transparency),
-        (None, Some(pat)) if gradient.is_none() && !pat.media.is_empty() => {
-            let raw = doc.media.get(&pat.media);
-            recoloured = raw.and_then(|data| coloured_pattern_tile(data, pat.fore, pat.back));
-            (raw, "tile", pat.preset.as_str(), pat.transparency)
+        (None, Some(pat)) if gradient.is_none() => {
+            if pat.media.is_empty() {
+                recoloured = coloured_preset_tile(&pat.preset, pat.fore, pat.back);
+                (None, "tile", pat.preset.as_str(), pat.transparency)
+            } else {
+                let raw = doc.media.get(&pat.media);
+                recoloured = raw.and_then(|data| coloured_pattern_tile(data, pat.fore, pat.back));
+                (raw, "tile", pat.preset.as_str(), pat.transparency)
+            }
         }
         _ => return styles,
     };
-    let Some(raw) = raw else { return styles };
-    let data: &[u8] = recoloured.as_deref().unwrap_or(raw);
+    let data: &[u8] = match recoloured.as_deref() {
+        Some(data) => data,
+        None => match raw {
+            Some(raw) => raw,
+            None => return styles,
+        },
+    };
     let Some(ext) = model::sniff_image(data) else { return styles };
     let kept = doc.kept.of("odt");
     // A kept package file holding these bytes is this picture already: its path is reused, so
@@ -1786,6 +1834,29 @@ mod setting_tests {
         assert_eq!(out[1], 0.0);
         assert_eq!(out[2], 12.0);
         assert_eq!(out[3], 5.0);
+    }
+
+    /// Only a 40-byte-or-larger uncompressed 1-bit BMP is recoloured: a core header or compressed
+    /// DIB has no fields there and is written as it is.
+    #[test]
+    fn a_core_header_or_compressed_pattern_tile_is_not_recoloured() {
+        let mut tile = vec![0u8; 94];
+        tile[..2].copy_from_slice(b"BM");
+        tile[10..14].copy_from_slice(&62u32.to_le_bytes());
+        tile[14..18].copy_from_slice(&40u32.to_le_bytes());
+        tile[18..22].copy_from_slice(&8u32.to_le_bytes());
+        tile[22..26].copy_from_slice(&8u32.to_le_bytes());
+        tile[26..28].copy_from_slice(&1u16.to_le_bytes());
+        tile[28..30].copy_from_slice(&1u16.to_le_bytes());
+        tile[30..34].copy_from_slice(&0u32.to_le_bytes());
+        let (fore, back) = (craft_wordmodel::props::Rgb(0x33, 0x66, 0x99), craft_wordmodel::props::Rgb(0xEE, 0xE8, 0xD8));
+        assert!(super::coloured_pattern_tile(&tile, fore, back).is_some());
+        let mut core = tile.clone();
+        core[14..18].copy_from_slice(&12u32.to_le_bytes());
+        assert_eq!(super::coloured_pattern_tile(&core, fore, back), None);
+        let mut compressed = tile;
+        compressed[30..34].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(super::coloured_pattern_tile(&compressed, fore, back), None);
     }
 
     /// A self-closed setting is replaced whole, leaving the item after it as it was.
