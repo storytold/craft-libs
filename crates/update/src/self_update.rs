@@ -275,7 +275,8 @@ pub fn prepare_update_with_options(
             }
             #[cfg(target_os = "linux")]
             Install::Package(kind, exe) => {
-                let result = install::linux::install_package(*kind, &checked, None, stop, phase);
+                // An app the launcher pinned doesn't update itself, so nothing is held here.
+                let result = install::linux::install_package(*kind, &checked, None, crate::repo::Hold::Free, stop, phase);
                 after_install(paths, &file, recorded, &result);
                 result?;
                 Ok(relaunch_after_exit(app, pid, &[exe.as_os_str()]))
@@ -289,7 +290,15 @@ pub fn prepare_update_with_options(
                     // would install a second one beside it.
                     None => return Err(format!("this copy of {} can't update itself; download the new version instead", app.name)),
                 };
-                let result = install::linux::update_flatpak_bundle(&checked, &app.bundle_id(), system, stop, phase);
+                let id = app.bundle_id();
+                // A stable release moves the bundle install onto the ArtCraft remote when it has
+                // this version (crate::repo); anything else installs the downloaded bundle.
+                let version = install::flatpak_remote_version(app, PackageKind::Flatpak, false, release.prerelease, false, release.version.as_ref());
+                let result = match (system, version) {
+                    (true, Some(version)) => install::linux::update_system_flatpak("--system", &id, Some(version), &checked, stop, phase).map(drop),
+                    (false, Some(version)) => install::linux::update_user_flatpak(app, &id, version, &checked, stop, phase),
+                    (system, None) => install::linux::update_flatpak_bundle(&checked, &id, system, stop, phase),
+                };
                 after_install(paths, &file, recorded, &result);
                 result?;
                 relaunch_flatpak_after_exit(app)
