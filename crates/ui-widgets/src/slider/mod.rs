@@ -19,7 +19,7 @@
 
 use std::ops::RangeInclusive;
 
-use egui::{Color32, CornerRadius, EventFilter, Key, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{Color32, CornerRadius, EventFilter, Id, Key, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 mod zoom;
 
@@ -109,6 +109,56 @@ pub struct Slider<'a> {
     mark: Option<f64>,
     field: Option<(usize, &'a str)>,
     text: Option<(usize, &'a str)>,
+}
+
+struct FieldEdit {
+    v: f64,
+    snapped: f64,
+    draft_id: Id,
+    draft: Option<f64>,
+    field_enabled: bool,
+}
+
+/// Apply a DragValue field edit to `value`, keeping an off-grid draft out of the caller's model
+/// until commit. Returns whether the model value changed.
+fn apply_field_value(ui: &mut Ui, field: &Response, response: &mut Response, value: &mut f64, edit: FieldEdit) -> bool {
+    let FieldEdit { v, snapped, draft_id, draft, field_enabled } = edit;
+    let editing = field.has_focus() && !field.lost_focus();
+    let mut applied = false;
+    if field_enabled {
+        if editing && field.changed() {
+            // Keep an off-grid typed draft out of the caller's model so pending text survives
+            // across frames; a keyboard or accessibility increment already on the step grid can
+            // be published immediately.
+            if snapped == v {
+                ui.data_mut(|d| d.remove::<f64>(draft_id));
+                if v != *value {
+                    *value = v;
+                    response.mark_changed();
+                    applied = true;
+                }
+            } else {
+                ui.data_mut(|d| d.insert_temp(draft_id, v));
+            }
+        } else if field.lost_focus() && draft.is_some() {
+            ui.data_mut(|d| d.remove::<f64>(draft_id));
+            if snapped != *value {
+                *value = snapped;
+                response.mark_changed();
+                applied = true;
+            }
+        } else if field.changed() && snapped != *value {
+            *value = snapped;
+            response.mark_changed();
+            applied = true;
+        }
+    } else {
+        ui.data_mut(|d| d.remove::<f64>(draft_id));
+    }
+    if field.lost_focus() {
+        ui.data_mut(|d| d.remove::<f64>(draft_id));
+    }
+    applied
 }
 
 const HEIGHT: f32 = 20.0;
@@ -411,53 +461,10 @@ impl<'a> Slider<'a> {
             // A typed value that snaps back to the current one (100.4 with a step of 1) is no
             // change: the field stays in the response (its rect and interaction) but its own
             // changed flag is not passed on. A disabled or clipped field cannot change anything.
-            // While focused and typing, apply the raw typed value so DragValue keeps its pending
-            // text across frames; snap on commit (focus loss or Enter). Keyboard and accessibility
-            // increments are already on the step grid, so applying them immediately still works.
-            let editing = field.has_focus() && !field.lost_focus();
-            let mut applied = false;
-            if field_enabled {
-                if editing && field.changed() {
-                    // Keep an off-grid typed draft out of the caller's model so pending text
-                    // survives across frames; a keyboard or accessibility increment already on
-                    // the step grid can be published immediately.
-                    let snapped = self.snap(v);
-                    if snapped == v {
-                        ui.data_mut(|d| d.remove::<f64>(draft_id));
-                        if v != *self.value {
-                            *self.value = v;
-                            response.mark_changed();
-                            applied = true;
-                            field_applied = true;
-                        }
-                    } else {
-                        ui.data_mut(|d| d.insert_temp(draft_id, v));
-                    }
-                } else if field.lost_focus() && draft.is_some() {
-                    ui.data_mut(|d| d.remove::<f64>(draft_id));
-                    let v = self.snap(v);
-                    if v != *self.value {
-                        *self.value = v;
-                        response.mark_changed();
-                        applied = true;
-                        field_applied = true;
-                    }
-                } else if field.changed() {
-                    let v = self.snap(v);
-                    if v != *self.value {
-                        *self.value = v;
-                        response.mark_changed();
-                        applied = true;
-                        field_applied = true;
-                    }
-                }
-            } else {
-                ui.data_mut(|d| d.remove::<f64>(draft_id));
-            }
-            if field.lost_focus() {
-                ui.data_mut(|d| d.remove::<f64>(draft_id));
-            }
-            if field.changed() && !applied {
+            let snapped = self.snap(v);
+            let edit = FieldEdit { v, snapped, draft_id, draft, field_enabled };
+            field_applied = apply_field_value(ui, &field, &mut response, self.value, edit);
+            if field.changed() && !field_applied {
                 field.flags.remove(egui::response::Flags::CHANGED);
             }
             field_response = Some(field);
