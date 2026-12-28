@@ -4,6 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui: value controls end steps, drags and wheel gestures where they should
+
+- A wheel gesture that begins in the frame in which another one ends is an edit of its own, also when it begins with
+  only part of a notch. An Escape in that frame or the next drops the notches of the first gesture only.
+  `Cx::in_press_gesture` says whether a press's gesture runs or ended in the pass, for which keys and the wheel wait.
+- A drag of the arrow that opens a number field's popup slider ends on the slider's track, where rounding could take the
+  value past it. `NumberOutput::arrow_dragged` says that the edit came from that drag, and `Scrub::part_write` gives one
+  part's drag its own write.
+- Keys and the wheel move a `ThumbRow` thumb from between two stops to the next stop in their direction. Before, they
+  could go past it. A row that wraps goes from its last stop to its start, also when its period is no multiple of the
+  step.
+- A refused field of a dialog with stacked sliders shows its reason under the slider.
+- A tooltip whose body needs more height than there is under the pointer gets the whole room at its control. Before, it
+  covered the pointer and still had only the smaller room.
+
 ### craft-pdf: knockout groups keep shape and opacity apart
 
 - An element of a transparency group with `/K true` that covers a pixel in part replaces that part of what is under it.
@@ -300,6 +315,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
   mob nearest to the clip, and `omf::read` no longer reads that name again for every clip.
 - `omf::bento::Container` finds a property of an object by its id. It used to go through the object's properties one by
   one for every lookup.
+
+### craft-ui-contract: a grid stacks containers that do not fit its columns
+
+- A container asking for more than its column's room now makes the `Grid` measure the least width of each column. By
+  default, the cells stack when those widths do not fit. Before, the grid counted the width the container was cut to, so
+  two fill columns stayed beside each other and squeezed their containers. What a container scrolls horizontally does
+  not count, nor does a container in a fixed column, one that fills both axes of a grid given its height, or one that
+  fills its width inside another container that fills its width.
+- `craft_behavior::grid::GridCursor::asks` reports the full width a cell's content asked for. A memoized view keeps
+  that request with its measured extent and reports it when it takes the cell.
+- A container with a band behind its header (`Panel::band`) no longer adds its side padding to the width of the band,
+  which spans the padding already. A content-sized container whose header is its widest region is narrower by that
+  padding.
+- `GridCursor::region` keeps the start edge of a cell in unbounded room finite in right-to-left layouts too, so a
+  memoized view in such a cell reports its least width and the grid stacks where it has to. A control with its label
+  after it, `Pages`, `measure_slot`, `arrange` and a container measured at a given size take the same widths there as
+  left to right.
+- A control with its label after it, in a memoized view in unbounded room, measures as wide as the control and its label
+  in both directions. Before, it took the whole unbounded room.
 
 ### vendor/simplecss, vendor/usvg: an app sets how many rules and declarations a drawing's styles may have
 
@@ -1534,6 +1568,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   result says how far each point of flat artwork moves to follow the surface. `place` gives a matching point where
   the artwork lands, possibly outside the photo, or `None` if no point matches or an input is not finite. This is
   PhotoCraft's mockup surface mapping, for any app that maps artwork onto a photo.
+
+### craft-ui-contract: every line of a wrapped right-to-left text shows whole on a zoomed canvas
+
+- On a zoomed canvas, a line of a wrapped right-to-left text could still lose the edge of its first letter, because the
+  lines kept the places they have without the zoom. Each line is now placed by the letters drawn at the zoom. Text that
+  starts at the right edge is also laid out at the zoom once a paint instead of twice.
+- The mark under flagged text on a zoomed canvas lies under its letters as they are drawn at the zoom. Apps change
+  nothing.
+- A `Link` in a sentence on a zoomed canvas takes the press, and tells a screen reader its place, where its words are
+  drawn. `PartsCx::painted_lines` gives the rows of a text as a layer paints them, for a component with parts on words.
 
 ### craft-ui-contract: right-to-left text keeps its first letter at the right edge
 

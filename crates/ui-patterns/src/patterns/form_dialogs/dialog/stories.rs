@@ -165,6 +165,20 @@ fn param_dialog_with_refused_values(ui: &mut Ui, data: &mut StoryData) -> StoryO
     hosted_with(ui, data, (), open, |_| {})
 }
 
+/// The same for one field of a dialog with stacked sliders: the reason shows under that field's slider.
+#[story(ParamDialog<'static>, covers = [], drive = Drive::Never)]
+fn param_dialog_with_a_refused_stacked_field(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let ctx = ui.ctx().clone();
+    let open = move || {
+        let mut dialog = HostedParamDialog::new(&ctx, "blur", DialogFields::new(), |fields| {
+            ParamDialog::new("blur", "Blur", Param::parse_list(SPEC)).values(Bind::bound(fields)).layout(ParamLayout::Stacked)
+        });
+        dialog.refuse_field("radius", Some(Label::from(REFUSAL)));
+        dialog
+    };
+    hosted_with(ui, data, (), open, |_| {})
+}
+
 /// The note the story's host gives while its check runs.
 const CHECKING: &str = "Checking pages…";
 
