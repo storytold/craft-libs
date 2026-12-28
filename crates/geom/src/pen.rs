@@ -124,12 +124,18 @@ pub fn bbox(p: &[[f32; 2]]) -> Rect {
 }
 
 /// Twice the signed area the closed polygon through `p` would have; 0 for a straight line.
-fn shoelace(p: &[[f32; 2]]) -> f32 {
+/// Coordinates are taken relative to the first point and accumulated in `f64`, so a polygon
+/// translated far from the origin keeps its area.
+fn shoelace(p: &[[f32; 2]]) -> f64 {
     let n = p.len();
-    let mut twice = 0.0;
+    let Some(origin) = p.first() else { return 0.0 };
+    let (ox, oy) = (origin[0] as f64, origin[1] as f64);
+    let mut twice = 0.0f64;
     for i in 0..n {
         let (Some(a), Some(b)) = (p.get(i), p.get((i + n - 1) % n)) else { continue };
-        twice += a[0] * b[1] - b[0] * a[1];
+        let (ax, ay) = (a[0] as f64 - ox, a[1] as f64 - oy);
+        let (bx, by) = (b[0] as f64 - ox, b[1] as f64 - oy);
+        twice += ax * by - bx * ay;
     }
     twice
 }
@@ -211,7 +217,7 @@ pub fn loop_shape(p: &[[f32; 2]]) -> bool {
     if b.w <= 0.0 || b.h <= 0.0 || doubled_back(p, size) {
         return false;
     }
-    shoelace(p).abs() >= 0.18 * b.w * b.h
+    shoelace(p).abs() >= 0.18 * b.w as f64 * b.h as f64
 }
 
 /// Ramer–Douglas–Peucker with an iterative stack (no recursion to bound).
@@ -563,6 +569,14 @@ mod tests {
         assert!(!loop_shape(&flat), "a flat line encloses no area");
         let upright = [[100.0, 100.0], [100.0, 200.0], [100.0, 0.0], [100.0, 100.0]];
         assert!(!loop_shape(&upright), "a vertical line encloses no area");
+    }
+
+    #[test]
+    fn loop_shape_accepts_a_loop_translated_far_from_the_origin() {
+        let square = [[0.0, 0.0], [16.0, 0.0], [16.0, 16.0], [0.0, 16.0], [0.0, 0.0]];
+        assert!(loop_shape(&square), "the square at the origin is a loop");
+        let shifted: Vec<[f32; 2]> = square.iter().map(|[x, y]| [x + 90_000.0, y + 90_000.0]).collect();
+        assert!(loop_shape(&shifted), "translation must not erase the enclosed area");
     }
 
     #[test]
