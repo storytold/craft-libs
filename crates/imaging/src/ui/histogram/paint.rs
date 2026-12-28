@@ -6,6 +6,7 @@ use super::data::{Blend, ChannelColor, HistogramAxis, HistogramData, HistogramLo
 use craft_theme::Stroke as StrokeStep;
 use craft_ui::primitives::{ContentPainterCx, Draw};
 use craft_ui::style::{DataChannel, RuleKind, StyleCx, SurfaceKind, SurfaceStyle};
+use egui::emath::GuiRounding as _;
 use egui::{Color32, CornerRadius, Mesh, Pos2, Rect, Shape, Stroke, pos2};
 
 /// The alpha (0..=255) of a curve graph's tone backdrop, on `text.muted`: half strength.
@@ -126,6 +127,29 @@ impl PlotFrame {
     /// The ink of the edge, which also hatches the levels the data does not reach.
     pub(super) fn edge(&self) -> Color32 {
         self.edge
+    }
+
+    /// The rect inside the frame's edge over `rect` at `pixels_per_point`: where a plot that draws its edge
+    /// ([`paint_edge`]) draws its data, so the edge covers none of it, the first and the last bin included. The edge
+    /// lies on the pixel grid, as every surface does. A rect the edge leaves no room in is returned as it is.
+    pub fn inside(&self, rect: Rect, pixels_per_point: f32) -> Rect {
+        if !(pixels_per_point.is_finite() && pixels_per_point > 0.0) || !usable(rect) {
+            return rect;
+        }
+        let inner = rect.round_to_pixels(pixels_per_point).shrink(self.surface.edge.thickness(pixels_per_point));
+        if usable(inner) { inner } else { rect }
+    }
+
+    /// The rect a plot with its edge takes for its data to lie over `inner`: `inner` with the edge's thickness on
+    /// every side. The plot puts its edge on the pixel grid ([`inside`](Self::inside)), so the data lies over `inner`
+    /// to within half a pixel on each side. An editor that lines a row of thumbs up with the levels of a bordered
+    /// [`Histogram`](super::Histogram) places the plot with it.
+    pub fn around(&self, inner: Rect, pixels_per_point: f32) -> Rect {
+        if !(pixels_per_point.is_finite() && pixels_per_point > 0.0) || !usable(inner) {
+            return inner;
+        }
+        // Keep both logical margins equal. The painted edge and `inside` snap to the pixel grid.
+        inner.expand(self.surface.edge.thickness(pixels_per_point))
     }
 }
 

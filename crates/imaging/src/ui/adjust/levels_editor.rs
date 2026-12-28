@@ -22,7 +22,7 @@ use egui::{Color32, Rect, Response, Vec2, pos2};
 
 use super::style::tones;
 use crate::ui::curve::ToneRamp;
-use crate::ui::histogram::{ChannelColor, Histogram, HistogramData, LevelRange, PlotHeight, QuarterGuides, StaleMark};
+use crate::ui::histogram::{ChannelColor, Histogram, HistogramData, LevelRange, PlotFrame, PlotHeight, QuarterGuides, StaleMark};
 
 /// One channel's levels: the input black and white points with the gamma between them, and the
 /// output black and white points.
@@ -232,6 +232,8 @@ pub struct LevelsEditorStyle {
     value_row: f32,
     /// The width the editor asks for when the parent offers none.
     width: f32,
+    /// The border drawn outside the horizontal span of the input thumbs.
+    frame: PlotFrame,
     /// The light end of the output bar: the channel's bar colour.
     bar: Color32,
 }
@@ -743,6 +745,7 @@ impl Component for LevelsEditor<'_> {
             fields: row,
             value_row: row,
             width: cx.tokens.size.plot.width,
+            frame: PlotFrame::new(cx),
             bar: key.channel.bar(cx),
         }
     }
@@ -805,10 +808,17 @@ impl Component for LevelsEditor<'_> {
             ui.child("caption-in", at(rows.caption_in), caption(&words.input));
             ui.child("caption-out", at(rows.caption_out), caption(&words.output));
         }
-        let input = ui.child("input", at(rows.input), self.input_row(&words, shown));
+        // Reserve the border in the row as well, so widening the plot to cover its
+        // edge does not change how much room the editor leaves for adjacent controls.
+        let scale = cx.response.ctx.pixels_per_point();
+        let row = at(rows.input);
+        let inner = cx.style.frame.inside(row, scale);
+        let input = ui.child("input", Rect::from_x_y_ranges(inner.x_range(), row.y_range()), self.input_row(&words, shown));
         // The plot spans the travel of the input thumbs, so bin 0 and the last bin lie under the thumbs at the range ends.
         let empty = HistogramData::tone(&[0u32; 256], self.channel);
-        let plot = Rect::from_x_y_ranges(input.travel, at(rows.plot).y_range());
+        let data = Rect::from_x_y_ranges(input.travel, at(rows.plot).y_range());
+        let framed = cx.style.frame.around(data, scale);
+        let plot = Rect::from_x_y_ranges(framed.x_range().intersection(cx.rect.x_range()), data.y_range());
         let transfer = self.transfer_heights(&base);
         ui.child("plot", plot, self.plot(&words, self.histogram.unwrap_or(&empty), &base, &transfer));
         let typed: Vec<_> = if open {

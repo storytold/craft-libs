@@ -12,14 +12,16 @@ use craft_imaging::ui::adjust::{
     ToneChannels, ToneCurves, TonePicker, ToneSpace,
 };
 use craft_imaging::ui::curve::Curve;
+use craft_imaging::ui::histogram::{ChannelColor, HistogramData};
 use craft_keymap::Overrides;
 use craft_theme::Srgba;
 use craft_ui::contract::{Bind, CommandSet, Show as _};
 use craft_ui::runtime::commands::CommandRef;
 use craft_ui::runtime::frame::take_output;
+use craft_ui::style::DataChannel;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers, Vec2};
+use egui::{Key, Modifiers, Shape, Vec2};
 
 fn grey(v: f32) -> Srgba {
     Srgba { r: v, g: v, b: v, a: 1.0 }
@@ -308,6 +310,33 @@ fn the_levels_fields_hold_their_values_whole() {
 fn named(fixture: &Fixture, label: &str) -> usize {
     let tree = fixture.tree();
     tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some(label)).count()
+}
+
+/// The plot's data spans the travel of the input thumbs, with the plot's edge outside it: the bars start under the
+/// black thumb at the start of the range and end under the white thumb at its end.
+#[trial]
+fn the_levels_plot_spans_the_input_thumbs_inside_its_edge() {
+    let mut bins = [0u32; 256];
+    (bins[0], bins[255]) = (1000, 1000);
+    let data = HistogramData::tone(&bins[..], ChannelColor::Channel(DataChannel::Luma));
+    let words = LevelsWords::default();
+    let state = Rc::new(RefCell::new(Levels::identity(0.0..=255.0)));
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = LevelsEditor::new("Levels", Bind::bound(&mut *state.borrow_mut())).histogram(&data).show(ui);
+    });
+    fixture.host(decimal_point()).room(Vec2::new(800.0, 600.0));
+    fixture.settle();
+    let thumb = |label: &str| fixture.by_label(&thumb_name(words.input.as_str(), label)).unwrap_or_else(|| panic!("the {label} thumb"));
+    let (black, white) = (thumb(words.in_black.as_str()).center().x, thumb(words.in_white.as_str()).center().x);
+    let plot = fixture.by_label(words.histogram.as_str()).expect("the plot").rect;
+    let mut bars = fixture.frame_shapes().into_iter().filter_map(|shape| match shape {
+        Shape::Mesh(mesh) if mesh.vertices.len() >= 256 && plot.expand(1.0).contains_rect(mesh.calc_bounds()) => Some(mesh.calc_bounds()),
+        _ => None,
+    });
+    let bars = bars.next_back().expect("the plot's bars");
+    assert!((bars.left() - black).abs() <= 0.75, "bin 0 starts under the black thumb: {} and {black}", bars.left());
+    assert!((bars.right() - white).abs() <= 0.75, "the last bin ends under the white thumb: {} and {white}", bars.right());
+    assert!(plot.left() < bars.left() && bars.right() < plot.right(), "the plot's edge stands outside the bars: {bars:?} in {plot:?}");
 }
 
 /// The accessible name of a thumb: its row's name, then its own. Its field has the thumb's own name alone.

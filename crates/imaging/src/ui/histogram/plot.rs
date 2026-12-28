@@ -125,6 +125,7 @@ struct Geometry {
     gap: f32,
     side: f32,
     label_row: f32,
+    frame: PlotFrame,
 }
 
 impl Geometry {
@@ -135,7 +136,15 @@ impl Geometry {
             gap: style.gap,
             side: style.stale.side,
             label_row: style.label_row,
+            frame: style.frame,
         }
+    }
+
+    /// Where the data stands in the component's `rect`: the well, and inside the well's edge when the plot is
+    /// `bordered`, so the edge covers no bin. Levels are places in this rect.
+    fn plot(self, rect: Rect, bordered: bool, pixels_per_point: f32) -> Rect {
+        let well = self.well(rect);
+        if bordered { self.frame.inside(well, pixels_per_point) } else { well }
     }
 
     /// The plot's well in the component's `rect`: all of it but the label row under it.
@@ -143,10 +152,10 @@ impl Geometry {
         Rect::from_min_max(rect.min, Pos2::new(rect.right(), (rect.bottom() - self.label_row).max(rect.top())))
     }
 
-    /// The rects of the guide labels of `sizes` in the label row of `rect`, each centred under its fraction of the
-    /// well, the end ones kept inside the width; a label that would touch the one before it is left out, so none
-    /// overlaps.
-    fn guide_rects(self, rect: Rect, sizes: &[Vec2]) -> Vec<Option<Rect>> {
+    /// The rects of the guide labels of `sizes` in the label row of `rect`, each centred under its fraction of
+    /// `plot` (where the data stands, [`plot`](Self::plot)), as the rule it names, the end ones kept inside the
+    /// width; a label that would touch the one before it is left out, so none overlaps.
+    fn guide_rects(self, rect: Rect, plot: Rect, sizes: &[Vec2]) -> Vec<Option<Rect>> {
         let well = self.well(rect);
         let last = sizes.len().saturating_sub(1).max(1) as f32;
         let mut end = f32::NEG_INFINITY;
@@ -154,7 +163,7 @@ impl Geometry {
             .iter()
             .enumerate()
             .map(|(i, size)| {
-                let centre = well.left() + i as f32 / last * well.width();
+                let centre = plot.left() + i as f32 / last * plot.width();
                 let left = (centre - size.x / 2.0).min(rect.right() - size.x).max(rect.left());
                 if left < end || size.x > rect.width() {
                     return None;
@@ -205,7 +214,8 @@ type Caption = (f32, String, Vec2);
 ///
 /// - **Bins:** any count, drawn across the plot width, each bin centred in its slot.
 /// - **Tone look:** a filled area on the plot's well, in the channel's data token (`text.muted` for neutral), with an
-///   edge only when [`bordered`](Histogram::bordered).
+///   edge only when [`bordered`](Histogram::bordered). The bins, and everything placed by a level, then lie inside the
+///   edge ([`PlotFrame::inside`]), so the first and the last bin are as wide and as visible as the others.
 /// - **RGB look** ([`HistogramData::rgb`], [`HistogramData::channels`]): the bins smoothed for display with the
 ///   five-bin binomial kernel (the two edge bins pinned), one shared scale and a `stroke.thin` outline per channel.
 ///   Fills are opaque: `rgb` adds the channel colours where fills overlap (saturating, as light), `channels` takes
@@ -275,7 +285,8 @@ pub struct Histogram<'a> {
     /// bars.
     #[prop]
     used: Option<LevelRange>,
-    /// The edge round the plot. The Histogram panel has none; a levels editor turns it on.
+    /// The edge round the plot. The Histogram panel has none; a levels editor turns it on. The data lies inside the
+    /// edge.
     #[prop(flag)]
     bordered: bool,
     /// How tall the plot is.
@@ -435,21 +446,23 @@ impl Component for Histogram<'_> {
         } else {
             Vec::new()
         };
-        for (i, label) in geometry.guide_rects(area, &self.guide_sizes).into_iter().enumerate() {
+        // Everything but the labels stands on the well, above the label row; what a level places stands on the plot
+        // inside it.
+        let well = geometry.well(area);
+        let rect = geometry.plot(area, self.bordered, cx.ui.ctx().pixels_per_point());
+        for (i, label) in geometry.guide_rects(area, rect, &self.guide_sizes).into_iter().enumerate() {
             if let Some(label) = label {
                 cx.part(GUIDE.at(i as u64), label);
             }
         }
-        // Everything else stands on the well, above the label row.
-        let rect = geometry.well(area);
         if selectable && bins > 0 && self.axis == HistogramAxis::LevelsAcross {
-            cx.part(PLOT, rect)
+            cx.part(PLOT, well)
                 .sense(Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS)
                 .cursor(CursorIcon::Crosshair)
                 .value_part()
                 .pointer_only("the arrow keys move the selection edges");
         } else {
-            cx.part(PLOT, rect);
+            cx.part(PLOT, well);
         }
         // The edges are parts whenever the plot is selectable: with no selection shown they stand over the plot,
         // and their nodes offer the step that makes one.
@@ -480,7 +493,7 @@ impl Component for Histogram<'_> {
             _ => mark.label().clone(),
         });
         if let (Some(mark), Some(text)) = (&self.stale, &self.stale_text) {
-            let area = Self::stale_rect(rect, cx.flow, geometry);
+            let area = Self::stale_rect(well, cx.flow, geometry);
             let part = cx.part(STALE, area).tooltip(text.clone());
             if mark.is_button() {
                 part.sense(Sense::CLICK | Sense::TAKE_FOCUS).focusable();
@@ -494,7 +507,7 @@ impl Component for Histogram<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let bins = self.bins();
-        let rect = Geometry::of(cx.style).well(cx.rect);
+        let rect = Geometry::of(cx.style).plot(cx.rect, self.bordered, cx.response.ctx.pixels_per_point());
         let press = cx.part(PLOT).press;
         let pointer = match press.phase {
             PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => Some(pos),
@@ -600,7 +613,9 @@ impl Component for Histogram<'_> {
         for (i, (_, text, _)) in self.shaped.iter().enumerate() {
             access.node(CAPTION.at(i as u64), Role::IMAGE).name = Name::Text(text.clone());
         }
-        let labels = Geometry::of(cx.style).guide_rects(cx.rect, &self.guide_sizes);
+        let geometry = Geometry::of(cx.style);
+        let plot = geometry.plot(cx.rect, self.bordered, cx.response.ctx.pixels_per_point());
+        let labels = geometry.guide_rects(cx.rect, plot, &self.guide_sizes);
         for (i, (text, _)) in GUIDE_LABELS.iter().zip(labels).enumerate().filter(|(_, (_, area))| area.is_some()) {
             access.node(GUIDE.at(i as u64), Role::IMAGE).name = Name::Text((*text).to_owned());
         }
@@ -612,10 +627,12 @@ impl Component for Histogram<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let (style, bins, geometry) = (cx.style, self.bins(), Geometry::of(cx.style));
-        let rect = geometry.well(cx.rect);
+        let well = geometry.well(cx.rect);
         let painter = ui.content_painter(cx);
         let frame = if self.ribbons { style.frame.on(style.inks.scope()) } else { style.frame };
-        paint_frame(&painter, rect, &frame, false);
+        paint_frame(&painter, well, &frame, false);
+        // The data stands inside the edge, which is painted last over the well's rim.
+        let rect = geometry.plot(cx.rect, self.bordered, painter.pixels_per_point());
         if self.guides != QuarterGuides::None {
             painter.with_draw(|draw| quarter_rules(draw, rect, false));
         }
@@ -656,10 +673,10 @@ impl Component for Histogram<'_> {
             painter.painter.extend(transfer_shapes(rect, heights, style.marker_width, style.transfer));
         }
         if self.bordered {
-            paint_edge(&painter, rect, &frame);
+            paint_edge(&painter, well, &frame);
         }
         let draw = ui.draw();
-        let labels = geometry.guide_rects(cx.rect, &self.guide_sizes);
+        let labels = geometry.guide_rects(cx.rect, rect, &self.guide_sizes);
         for (text, area) in GUIDE_LABELS.iter().zip(labels) {
             if let Some(area) = area {
                 let _ = draw.text(area, &TextRun::new(*text).role(style.caption.role).color(style.guide_label));
@@ -671,7 +688,7 @@ impl Component for Histogram<'_> {
             }
         }
         if self.stale.is_some() {
-            let area = Self::stale_rect(rect, cx.flow, geometry);
+            let area = Self::stale_rect(well, cx.flow, geometry);
             draw.icon(area, &IconSpec::svg(IconId::new("warning")).color(cx.resolve(&style.stale.color)));
         }
     }
