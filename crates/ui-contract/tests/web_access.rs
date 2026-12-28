@@ -535,6 +535,30 @@ fn a_node_says_its_states() {
     canvas.remove();
 }
 
+/// The element keeps its place in the set and its orientation only while its role takes them.
+#[wasm_bindgen_test]
+fn a_node_says_its_place_and_orientation_while_its_role_takes_them() {
+    let (canvas, mut frames) = mirror();
+    let tab = |node: &mut accesskit::Node| {
+        node.set_role(accesskit::Role::Tab);
+        node.set_position_in_set(1);
+        node.set_size_of_set(4);
+    };
+    describe(&mut frames, tab);
+    let root = canvas.next_element_sibling().unwrap();
+    let control = root.query_selector("[aria-label='More options']").unwrap().unwrap();
+    let place = || ["aria-posinset", "aria-setsize", "aria-orientation"].map(|name| control.get_attribute(name));
+    assert_eq!(place(), [Some("2".to_owned()), Some("4".to_owned()), None]);
+    describe(&mut frames, |node| {
+        node.set_role(accesskit::Role::Toolbar);
+        node.set_position_in_set(1);
+        node.set_orientation(accesskit::Orientation::Vertical);
+    });
+    assert_eq!(place(), [None, None, Some("vertical".to_owned())]);
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
 #[wasm_bindgen_test]
 fn a_meter_follows_the_displayed_range_and_clears_a_stale_reading() {
     let (canvas, mut frames) = mirror();

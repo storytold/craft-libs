@@ -55,6 +55,9 @@ pub(crate) struct Own<'a> {
     pub item: bool,
     pub focusable: bool,
     pub clickable: bool,
+    /// A click on the node can do something that is no edit, so a read-only component takes it too: its text reports the
+    /// click, or a part that takes the focus selects by it.
+    pub reads_click: bool,
     /// A `Trigger::Context` opener on the component this pass: the node declares the context menu action.
     pub context_menu: bool,
     pub keeps_name: bool,
@@ -393,7 +396,9 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     if let Some(expanded) = expanded.filter(|_| expands) {
         spec.actions.push(if expanded { NodeAction::Collapse } else { NodeAction::Expand });
     }
-    declare_actions(&mut spec, own.focusable, own.clickable, own.context_menu, numeric, access.variable_steps);
+    // So is Click, which a submenu row and a part that opens the popup do not get.
+    let clickable = own.clickable && (!own.read_only || own.item || own.reads_click);
+    declare_actions(&mut spec, own.focusable, clickable, own.context_menu, numeric, access.variable_steps);
     declare_scroll_actions(&mut spec, (own.scrolls.0 || access.pans.0, own.scrolls.1 || access.pans.1));
     custom_actions(&mut spec, &access.custom_actions);
     // Assistive technology passes over a generic container, so it offers no action: the parts under it carry theirs.
