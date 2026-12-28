@@ -89,7 +89,9 @@ impl Outline {
     }
 
     /// The edge of the straight line that joins `from` and `to`: the CONNECTING EDGE before it,
-    /// else none. Points that meet leave no gap, so the line goes on there.
+    /// else none. Points that meet leave no gap, so the line goes on there, also after a CONNECTING
+    /// EDGE without visible edges: the lines on both sides have the edge at END FIGURE, and a hidden
+    /// one of no length would only cut their join.
     pub(super) fn gap(&mut self, from: Option<(f32, f32)>, to: Option<(f32, f32)>, near: f32) -> Edge {
         match self.link.take() {
             Some(edge @ Edge::Own(_)) => edge,

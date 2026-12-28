@@ -470,8 +470,13 @@ fn lines_of_a_figure_that_meet_are_one_edge() {
     let ring = line(&[0, 0, 100, 0, 100, 100, 0, 0]);
     assert_eq!(figure(std::slice::from_ref(&ring)), ["fill edge 0,255,0 M0,0 L100,0 L100,100 L0,0 Z"]);
     // A connecting edge there is a dot in its own attributes.
-    let items = figure(&[ring, el(5, 29, &[255, 0, 0]), connect(), el(5, 29, &GREEN)]);
+    let items = figure(&[ring.clone(), el(5, 29, &[255, 0, 0]), connect(), el(5, 29, &GREEN)]);
     assert_eq!(items, ["fill M0,0 L100,0 L100,100 L0,0 Z", "edge 255,0,0 M0,0 L0,0", "edge 0,255,0 M0,0 L100,0 L100,100 L0,0"]);
+    // One without visible edges has no length to hide there: it does not cut the outline in two.
+    let (off, on) = (el(5, 30, &be(&[0])), el(5, 30, &be(&[1])));
+    assert_eq!(figure(&[ring, off.clone(), connect(), on.clone()]), ["fill edge 0,255,0 M0,0 L100,0 L100,100 L0,0 Z"]);
+    let items = figure(&[line(&[0, 0, 100, 0]), off, connect(), on, line(&[100, 0, 100, 100])]);
+    assert_eq!(items, ["fill M0,0 L100,0 L100,0 L100,100 Z", "edge 0,255,0 M0,0 L100,0 L100,0 L100,100"]);
 }
 
 #[test]
