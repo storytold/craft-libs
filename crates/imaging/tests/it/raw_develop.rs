@@ -565,8 +565,7 @@ fn a_tone_zone_drag_moves_exposure_from_where_it_started() {
 
 #[trial]
 fn user_presets_compare_without_stacking_and_restore_the_original() {
-    let mut start = RawDevelopSettings::default();
-    start.contrast = 12.;
+    let start = RawDevelopSettings { contrast: 12., ..Default::default() };
     let mut w = RawDevelopWorkspace::new(RawDevelopOpen::new("Test", PixelSize::new(4, 4), RawTarget::Filter, start.clone()));
     w.set_presets(vec!["One".into(), "Two".into(), "Broken".into()], |i, base| {
         let mut next = base.clone();
