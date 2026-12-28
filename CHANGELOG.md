@@ -61,7 +61,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `server_token` of `craft-automation` returns the error of a failed create, also when a file is at the path afterward. It
   reads the file there only when another process created it first.
 - An app's agent link does not remove a token file that another process made while its own create failed, also when that
-  file is still empty. The link then tries again a minute later.
+  file is still empty or can't be read yet. The link then tries again a minute later.
 - New `craft_atomic::WriteOptions::write_new_no_follow` is `write_new` for a name where a symbolic link counts as an
   existing file.
 - New `craft_owner_only::remove_access_list_of` on macOS removes the list of an open file or folder.

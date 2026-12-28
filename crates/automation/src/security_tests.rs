@@ -377,11 +377,30 @@ fn an_empty_file_of_the_winner_is_not_taken_for_an_earlier_token_file() {
         Err(std::io::ErrorKind::AlreadyExists.into())
     };
     let error = server_token_classified_with(None, Some(&file), create).unwrap_err();
-    assert!(error.creating);
+    assert!(error.creating && error.lost_create);
     assert_eq!(error.kind, Some(std::io::ErrorKind::AlreadyExists));
     assert!(matches!(error.error, AutomationError::BadRequest(_)), "{:?}", error.error);
     let error = server_token_classified_with(None, Some(&file), |_, _| Ok(())).unwrap_err();
-    assert!(!error.creating);
+    assert!(!error.creating && !error.lost_create);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The agent link tries again later when another process made the file first, also when a read of that file fails with an
+/// I/O error of its own. Bytes that are not text give one on Unix.
+#[trial]
+fn a_failed_read_of_the_winners_file_still_says_that_the_create_was_lost() {
+    let dir = scratch_dir("token-create-race-unreadable");
+    let file = dir.join("token");
+    let create = |p: &Path, _: &str| {
+        create_token_file(p, "").unwrap();
+        std::fs::write(p, [0xff, 0xfe]).unwrap();
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    };
+    let error = server_token_classified_with(None, Some(&file), create).unwrap_err();
+    assert!(error.creating && error.lost_create);
+    #[cfg(unix)]
+    assert_eq!(error.kind, Some(std::io::ErrorKind::InvalidData));
+    assert_eq!(std::fs::read(&file).unwrap(), [0xff, 0xfe]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -392,7 +411,7 @@ fn a_token_file_failure_retains_its_io_kind_without_changing_the_public_error() 
         let file = dir.join(format!("{kind:?}"));
         let error = server_token_classified_with(None, Some(&file), |_, _| Err(std::io::Error::new(kind, "token create failed"))).unwrap_err();
         assert_eq!(error.kind, Some(kind));
-        assert!(error.creating);
+        assert!(error.creating && !error.lost_create);
         assert_eq!(error.error, AutomationError::Io("token create failed".into()));
     }
     let _ = std::fs::remove_dir_all(&dir);
