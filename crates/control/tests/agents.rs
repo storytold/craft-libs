@@ -203,8 +203,14 @@ fn a_damaged_foreign_or_stale_connection_file_counts_as_none() {
     live.set_nonblocking(true).unwrap();
     while live.accept().is_ok() {}
     drop(live);
-    remove_stale_connection(dir);
-    assert!(!dir.join(CONNECTION_FILE).exists(), "nothing listens on {port}");
+    // The port can keep answering briefly after the listener is dropped, so removal is retried
+    // within a bound rather than asserted on the first attempt.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while dir.join(CONNECTION_FILE).exists() {
+        remove_stale_connection(dir);
+        assert!(std::time::Instant::now() < deadline, "stale connection file was not removed");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 // ---- The CLI's side -----------------------------------------------------------------------------

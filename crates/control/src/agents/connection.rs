@@ -303,7 +303,13 @@ mod tests {
         live.set_nonblocking(true).unwrap();
         while live.accept().is_ok() {}
         drop(live);
-        assert!(replace_unreadable_connection(dir.path(), &mine).unwrap());
+        // The port can keep answering briefly after the listener is dropped, so the replacement
+        // is retried within a bound rather than asserted on the first attempt.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !replace_unreadable_connection(dir.path(), &mine).unwrap() {
+            assert!(std::time::Instant::now() < deadline, "stale record was not replaced");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         assert_eq!(read_connection(dir.path()).unwrap(), Some(mine.clone()));
 
         std::fs::remove_file(&path).unwrap();
