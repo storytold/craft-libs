@@ -12,6 +12,7 @@ use crate::text::{InvalidZoom, ZoomField};
 use crate::value_drag::{Slider, SliderScale};
 use craft_behavior::canvas::zoom;
 use craft_behavior::kurbo::Size;
+use craft_behavior::nav::LARGE_STEPS;
 use craft_behavior::{CanvasView, EditEvent, EditEvents, IconId, Mixed, Proposal, ZoomScheme};
 use egui::{Id, Response, Ui, Vec2};
 
@@ -114,12 +115,21 @@ impl<'a> NavigatorZoomRow<'a> {
                 SliderScale::Log
             };
             let slider = || {
-                Slider::new(Bind::given(device), low..=high)
+                let track = Slider::new(Bind::given(device), low..=high)
                     .id(slider_id)
                     .scale(scale)
                     .label(zoom_label.clone())
                     .value_text(units.zoom_percent(scheme.percent(device)))
-                    .sizing(Sizing::FillWidth)
+                    .sizing(Sizing::FillWidth);
+                if scale == SliderScale::Log {
+                    return track;
+                }
+                // A custom projection otherwise steps through linear values. Keep the log slider's
+                // tenth of a decade per notch and tenth of the whole range for a page.
+                track.stepper(move |from, direction, steps| {
+                    let decades = if steps == LARGE_STEPS { (high / low).log10() } else { steps };
+                    from * 10.0_f64.powf(f64::from(direction) * decades * 0.1)
+                })
             };
             let clip = ui.clip_rect();
             let watch_focus = panel && !cx.memory.is_peek();

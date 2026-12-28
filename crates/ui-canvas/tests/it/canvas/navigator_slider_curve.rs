@@ -5,7 +5,7 @@ use craft_ui::contract::Bind;
 use craft_ui::runtime::access::Role;
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::value_drag::Slider;
-use egui::{Rect, vec2};
+use egui::{Key, Modifiers, Rect, vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -43,5 +43,37 @@ fn actual_pixels_split_the_navigator_track_for_different_documents() {
                 assert!((applied / percent - 1.0).abs() < 0.12, "{fraction}: {applied}");
             }
         }
+    }
+}
+
+#[trial]
+fn keys_and_wheel_keep_logarithmic_steps_on_both_sides_of_actual_pixels() {
+    for initial in [1.0, 0.25] {
+        let view = Rc::new(Cell::new(CanvasView::new(Rect::ZERO, Point::ORIGIN, initial)));
+        let shown = Rc::clone(&view);
+        let mut f = Fixture::new(move |ui| {
+            let mut current = shown.get();
+            let _ = NavigatorZoomRow::new(Bind::bound(&mut current), Size::new(1600.0, 1000.0)).show(ui);
+            shown.set(current);
+        });
+        f.room(vec2(900.0, 100.0)).settle();
+        let slider = f.by_role(Role::SLIDER)[0];
+        let thumb = pointer::part_rect_of_node(f.ctx(), slider.node.into(), Slider::THUMB).unwrap().center();
+        f.click_at(thumb).settle();
+        let check = |want: f64| {
+            let actual = view.get().zoom;
+            assert!((actual / want - 1.0).abs() < 0.0001, "expected {want}, got {actual}");
+        };
+        let factor = 10.0_f64.powf(0.1);
+        f.key(Key::ArrowLeft, Modifiers::NONE).settle();
+        check(initial / factor);
+        f.key(Key::ArrowRight, Modifiers::NONE).settle();
+        check(initial);
+        f.frame(vec![pointer::moved(thumb), pointer::wheel(40.0)]).settle();
+        check(initial * factor);
+        f.frame(vec![pointer::wheel(-40.0)]).settle();
+        check(initial);
+        f.key(Key::PageUp, Modifiers::NONE).settle();
+        check(initial * (128.0_f64 / 0.002).powf(0.1));
     }
 }
