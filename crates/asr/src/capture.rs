@@ -144,8 +144,8 @@ impl Capture {
         wait_for_chunk(&self.queue, timeout)
     }
 
-    /// The first terminal stream error since it was last reported. Recoverable overruns and
-    /// automatic route changes are not reported.
+    /// The first terminal stream error since it was last reported. Recoverable overruns, refused
+    /// realtime scheduling and automatic route changes are not reported.
     pub fn take_error(&self) -> Option<String> {
         self.error.take()
     }
@@ -188,11 +188,12 @@ fn build(
 }
 
 /// Whether a stream error ends capture. ALSA reports an overrun before it prepares and restarts
-/// the stream, and iOS reports `DeviceChanged` after automatically rerouting to the new default
-/// route; the stream stays active in both cases. A stream that stays stuck after one is caught by
-/// the provider's stall check.
+/// the stream, iOS reports `DeviceChanged` after automatically rerouting to the new default route,
+/// and `RealtimeDenied` means scheduling promotion was refused while audio still plays; the stream
+/// stays active in all these cases. A stream that stays stuck after one is caught by the provider's
+/// stall check.
 fn is_terminal(e: &cpal::Error) -> bool {
-    !matches!(e.kind(), cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged)
+    !matches!(e.kind(), cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied)
 }
 
 /// The next chunk from the queue, waiting at most `timeout` (zero returns what is queued right now).
@@ -285,6 +286,7 @@ mod tests {
     fn recoverable_xruns_and_route_changes_are_not_terminal() {
         assert!(!is_terminal(&cpal::Error::new(cpal::ErrorKind::Xrun)), "an overrun recovers");
         assert!(!is_terminal(&cpal::Error::new(cpal::ErrorKind::DeviceChanged)), "an automatic reroute stays active");
+        assert!(!is_terminal(&cpal::Error::new(cpal::ErrorKind::RealtimeDenied)), "a refused scheduling promotion still plays");
         assert!(is_terminal(&cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable)), "a lost device ends capture");
         assert!(is_terminal(&cpal::Error::new(cpal::ErrorKind::StreamInvalidated)), "an invalidated stream ends capture");
     }
