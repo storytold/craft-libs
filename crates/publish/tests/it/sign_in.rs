@@ -230,6 +230,43 @@ fn a_long_or_odd_request_head_does_not_drop_the_answer() {
     assert!(page.starts_with("HTTP/1.1 200") && page.contains("is signed in"), "{page}");
 }
 
+/// Connections that send nothing (a browser opens some ahead of its requests) don't hold up the
+/// browser's answer behind them. There are more than the wait reads side by side, so the answer is
+/// reached in time only when the oldest make room for it.
+#[test]
+fn silent_connections_do_not_hold_up_the_answer() {
+    let client = client("http://127.0.0.1:9/token");
+    let (sign_in, loopback) = SignIn::start(&client, UPLOAD_SCOPE, "Test <App>").unwrap();
+    let addr = query_param(&sign_in.url, "redirect_uri").strip_prefix("http://").unwrap().to_string();
+    let state = query_param(&sign_in.url, "state");
+    let browser = std::thread::spawn(move || {
+        let _silent: Vec<TcpStream> = (0..100).map(|_| TcpStream::connect(&addr).unwrap()).collect();
+        browse(&format!("http://{addr}"), &format!("/?state={state}&code=4%2F0Ae-fake-code"))
+    });
+    let code = loopback.wait(&sign_in, &AtomicBool::new(false), Duration::from_secs(20)).unwrap();
+    assert_eq!(code, CODE);
+    let page = browser.join().unwrap();
+    assert!(page.contains("is signed in"), "{page}");
+}
+
+/// An answer whose request line is in still counts when the rest of its head never comes: at the
+/// end of the wait, and when newer connections take its place.
+#[test]
+fn an_answer_with_an_unfinished_head_still_counts() {
+    let client = client("http://127.0.0.1:9/token");
+    // 20 is a few more connections than the wait reads side by side
+    for (newer, timeout) in [(0, Duration::from_secs(1)), (20, Duration::from_secs(20))] {
+        let (sign_in, loopback) = SignIn::start(&client, UPLOAD_SCOPE, "Test <App>").unwrap();
+        let addr = query_param(&sign_in.url, "redirect_uri").strip_prefix("http://").unwrap().to_string();
+        let state = query_param(&sign_in.url, "state");
+        let mut open = vec![TcpStream::connect(&addr).unwrap()];
+        write!(open[0], "GET /?state={state}&code=4%2F0Ae-fake-code HTTP/1.1\r\nHost: ").unwrap();
+        open.extend((0..newer).map(|_| TcpStream::connect(&addr).unwrap()));
+        let code = loopback.wait(&sign_in, &AtomicBool::new(false), timeout).unwrap();
+        assert_eq!(code, CODE, "{newer} newer connections");
+    }
+}
+
 /// A local connection that sends its request a byte at a time can't hold the wait: Cancel and
 /// the overall timeout end it while the connection is still sending.
 #[test]
