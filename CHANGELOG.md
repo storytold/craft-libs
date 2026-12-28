@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### vendor/usvg: an app sets how many elements a drawing may have
+
+- The copy of usvg has a new option, `usvg::Options::max_elements`: the most elements a drawing may have, those that
+  `use` elements copy included. The default is 1,000,000, the number that was fixed before. An app that opens larger
+  drawings sets a higher number after it has checked the size of the drawing and the free memory.
+- Code that names every field of `usvg::Options` adds `..Default::default()`.
+
 ### craft-design-lint: `root/unchecked` reports commands that run as root without a reason
 
 - Outside test code, `test-lint` reports each place that starts a command as root: `run_as_root`, a call of `pkexec()`

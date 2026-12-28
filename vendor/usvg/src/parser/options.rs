@@ -98,6 +98,14 @@ pub struct Options<'a> {
     /// A CSS stylesheet that should be injected into the SVG. Can be used to overwrite
     /// certain attributes.
     pub style_sheet: Option<String>,
+
+    // Craft patch (limit of a drawing)
+    /// The most elements a drawing may have, those that `use` elements copy included. A drawing
+    /// with more is an error. Each run of text in front of an element counts as one element. More
+    /// than 2 147 483 647 is read as that number.
+    ///
+    /// Default: 1 000 000
+    pub max_elements: usize,
 }
 
 impl Default for Options<'_> {
@@ -119,6 +127,7 @@ impl Default for Options<'_> {
             #[cfg(feature = "text")]
             fontdb: Arc::new(fontdb::Database::new()),
             style_sheet: None,
+            max_elements: 1_000_000,
         }
     }
 }
