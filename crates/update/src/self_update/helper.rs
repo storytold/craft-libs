@@ -476,7 +476,7 @@ pub(super) struct Stepped {
 }
 
 /// Calls `wait`, which says whether `pid` exited in time, does `step` once it has, and removes
-/// the download either way. The MSI, and every program in the portable zip, must be signed like
+/// the download either way, unless another program keeps it open. The MSI, and every program in the portable zip, must be signed like
 /// `reference`. The download must also have the SHA-256 in `step`, and it can't be changed from that
 /// check until the installer has ended or the zip is unpacked.
 #[cfg(windows)]

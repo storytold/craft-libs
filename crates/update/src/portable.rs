@@ -352,7 +352,7 @@ pub fn remove(app: &App, record: &Record) -> Result<(), String> {
     Ok(())
 }
 
-/// Unpacks the launcher's own portable zip into `staging`, with the same checks as an app's, and
+/// Unpacks the launcher's own portable zip into `staging`, with the same checks of its paths and sizes as an app's, and
 /// copies it over `folder` for a self-update. A zip whose SHA-256 isn't `sha256` isn't unpacked,
 /// and it can't be changed while it is. `check` must accept every unpacked file before
 /// any is copied, and again before the backup is removed. The archive must include `executable`.
