@@ -448,6 +448,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-plotter`](crates/plotter/README.md): cutter and pen-plotter command languages: HP-GL,
   DMPL and GP-GL (plain and the Silhouette dialect, three generations, registration marks) from a
   job in millimetres, plus the Silhouette device queries and reply parsers. No I/O.
+- [`craft-plugin-ui`](crates/plugin-ui/README.md): the panels of plug-ins, which the app draws from the list of items
+  a plug-in returns as JSON, with the checks and the values of their fields, and the question before a plug-in is
+  installed (`ui` feature).
 - [`craft-ppt-binary`](crates/ppt-binary/README.md): the PowerPoint 97-2003 binary format (`.ppt`, `.pot`, `.pps`;
   [MS-PPT], [MS-ODRAW]) read into `craft-pptx`, on `craft-cfb`. Import only. DeckCraft's reader.
 - [`craft-pptx`](crates/pptx/README.md): PresentationML, the model of a `.pptx` presentation:

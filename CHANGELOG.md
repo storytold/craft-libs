@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-plugin-ui: the panels of plug-ins, and the question before one is installed
+
+- New crate. `PanelState` takes the list of items a plug-in answers with as JSON, checks its sliders and keeps the values
+  of its fields. With the `ui` feature, `PluginPanel` draws the items with the framework's components and reports clicks,
+  changes and the file item that was clicked.
+- `InstallPrompt` (`ui` feature) asks before a plug-in is installed. Its OK waits half a second, and an automation client
+  cannot press it. The texts of the plug-in's manifest show their hidden characters.
+- The `craft` facade has it as `craft::plugin_ui` with the feature `plugin-ui`.
+
 ### craft-design-lint: `test/wheel-focus` knows which fixture a test reads, and `test/system-unwrap` is new
 
 - `test/wheel-focus` no longer takes a read of another fixture for a check of the wheel when the read goes through a local
