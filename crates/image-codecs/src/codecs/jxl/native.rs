@@ -1,4 +1,4 @@
-use craft_jxl::{Effort, ImageRef, Layout, Metadata, Samples};
+use craft_jxl::{ImageRef, Layout, Metadata, Samples};
 
 use super::{ChannelLayout, CodecError, F, Image, JxlEffort, JxlOptions, Plan, SampleType};
 use crate::{EncodeOptions, resolution};
@@ -70,10 +70,7 @@ pub(super) fn encode(image: &Image, plan: Plan, opts: &EncodeOptions, jxl: &JxlO
     let options = craft_jxl::EncodeOptions {
         quality: jxl.quality,
         lossless: jxl.lossless,
-        effort: match jxl.effort {
-            Some(JxlEffort::Fast) => Effort::Fast,
-            Some(JxlEffort::Normal) | None => Effort::Normal,
-        },
+        effort: jxl.effort.unwrap_or(JxlEffort::Normal).into(),
         progressive: jxl.progressive,
         ..Default::default()
     };

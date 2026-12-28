@@ -141,8 +141,15 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   jxl-oxide decoder test checks the actual gray and alpha samples. The expansion
   is not a native GrayA layout. No ICC, EXIF, XMP or DPI container boxes are written; the
   document pipeline converts tagged images to sRGB and reports metadata loss.
-  Reading remains in the separate #2868 PR. The `ASYMMETRIC_EXCEPTIONS`
-  entry stays until import is merged.
+  For adjustable export, enable `jxl-encode-options` and call `encode_jxl` with
+  `JxlOptions`. Defaults keep the same bare stream. Setting `lossless = false`,
+  `progressive = true` or an explicit `effort` selects the native writer. It accepts
+  quality 1 through 100, expands gray to RGB and omits fully opaque alpha.
+  With metadata enabled it writes upright Exif, resolution and XMP. It can embed
+  RGB ICC losslessly and converts profiled lossy RGB to sRGB. Float input is
+  clamped to 16-bit integers as for ordinary export. On wasm32 or without this
+  feature, requests for native controls return `CodecError::Unsupported`.
+  JPEG XL reading remains a separate `jxl` feature.
 
 * **DDS** (through [`craft-dds`](../dds/README.md), whose `DdsCompression` and `DdsOptions` are
   re-exported). The top mip level of a 2D texture: uncompressed pixels described by channel masks

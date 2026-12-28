@@ -26,6 +26,16 @@ pub enum JxlEffort {
     Normal,
 }
 
+#[cfg(feature = "jxl-encode-options")]
+impl From<JxlEffort> for craft_jxl::Effort {
+    fn from(value: JxlEffort) -> Self {
+        match value {
+            JxlEffort::Fast => Self::Fast,
+            JxlEffort::Normal => Self::Normal,
+        }
+    }
+}
+
 /// Settings for [`encode_jxl`]. The default uses the same bare lossless stream as [`crate::encode`].
 #[derive(Clone, Debug)]
 #[non_exhaustive]
