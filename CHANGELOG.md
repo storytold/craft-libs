@@ -17,6 +17,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   content fits its room. An inner body with content to scroll keeps the keys, also at its ends, and a layer's body never
   passes them on. A body that scrolls vertically counts its height, and one that scrolls only horizontally its width.
 
+### craft-ui-contract: a rename that goes on after Shift+Enter reports its begin
+
+- After a Shift+Enter commit the rename field stays open. The next change of the name now reports
+  `CollectionEvent::Rename` with an `EditEvent::Begin`, once, with the gesture of the commit or cancel that follows. A
+  name that `ListManager` refused at Shift+Enter keeps its message only until that change.
+
 ### craft-psd: an app sets the decoded-byte, pixel and pattern limits
 
 - The functions that decode a channel, the merged image, a layer, a mask or a filter-effects plane have a variant that
