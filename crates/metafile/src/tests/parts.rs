@@ -278,6 +278,48 @@ fn a_source_that_ends_before_its_length_is_an_error() {
     assert_eq!(reader.parse().unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
 }
 
+/// The end of each file is passed over, up to the length the source states.
+#[test]
+fn a_source_that_ends_inside_a_part_passed_over_is_an_error() {
+    let missing = |file: &[u8]| PartReader::new(Short(Cursor::new(file[..file.len() - 100].to_vec()))).unwrap();
+    let whole = |file: &[u8]| PartReader::new(Cursor::new(file.to_vec())).unwrap();
+    fn kind<T>(read: io::Result<T>) -> Option<io::ErrorKind> {
+        read.err().map(|error| error.kind())
+    }
+    let short = Some(io::ErrorKind::UnexpectedEof);
+
+    // Without their end records of 20 and 6 bytes.
+    let mut enhanced = emf(&[erec(70, &vec![9; WINDOW * 2])], [0, 0, 200, 100], [0, 0, 5000, 2500]);
+    enhanced.truncate(enhanced.len() - 20);
+    let mut windows = wmf(&[wrec(0x0626, &vec![9; WINDOW * 2])], None);
+    windows.truncate(windows.len() - 6);
+    for (format, file) in [(Kind::Emf, enhanced), (Kind::Wmf, windows)] {
+        let mut reader = missing(&file);
+        assert_eq!(kind(reader.parse()), short, "{format:?}");
+        assert_eq!(kind(reader.ends_early(format)), short, "{format:?}");
+        assert_eq!(kind(reader.unit_facts()), short, "{format:?}");
+        let mut reader = whole(&file);
+        assert_eq!(reader.parse().unwrap(), parse(&file), "{format:?}");
+        assert!(reader.ends_early(format).unwrap(), "{format:?}");
+        assert_eq!(reader.unit_facts().unwrap(), unit_facts(&file), "{format:?}");
+    }
+
+    // Up to the end of the third comment, before the rectangles and the end opcode.
+    let mut pict = pict_file();
+    pict.truncate(pict.len() - 80_002);
+    let mut reader = missing(&pict);
+    assert_eq!(kind(reader.parse_pict()), short);
+    assert_eq!(kind(reader.parse_pict_blended()), short);
+    assert_eq!(kind(reader.parse()), short);
+    assert_eq!(whole(&pict).parse_pict().unwrap(), parse_pict(&pict));
+
+    // A CGM's elements are all read, but not what comes after its end.
+    let mut cgm = cgm_file();
+    cgm.resize(cgm.len() + WINDOW * 2, 0);
+    assert_eq!(kind(missing(&cgm).parse_cgm(72.0)), short);
+    assert_eq!(whole(&cgm).parse_cgm(72.0).unwrap(), parse_cgm(&cgm, 72.0));
+}
+
 /// `records` after rectangles that fill all but `left` bytes of the first window.
 fn emf_past_a_window(left: usize, records: &[Vec<u8>]) -> Vec<u8> {
     let filler = erec(70, &vec![0; WINDOW - 108 - 8 - left]);

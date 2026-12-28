@@ -82,6 +82,8 @@ struct Window<R> {
     /// Where `held` is in the source.
     at: usize,
     held: Vec<u8>,
+    /// The end of the furthest bytes the source gave.
+    reached: usize,
     /// What stopped the reading. Nothing is read after it.
     error: Option<io::Error>,
 }
@@ -99,6 +101,18 @@ impl<R: Read + Seek> Window<R> {
         self.source.seek(SeekFrom::Start(off as u64))?;
         self.source.read_exact(&mut self.held)?;
         self.at = off;
+        self.reached = self.reached.max(off + want);
+        Ok(())
+    }
+
+    /// Reads the last byte of a source that was not read to its end. A record passed over is only
+    /// compared with the length the source states, so this finds one whose bytes are missing.
+    fn check_end(&mut self) -> io::Result<()> {
+        if self.reached < self.len {
+            self.source.seek(SeekFrom::Start(self.len as u64 - 1))?;
+            self.source.read_exact(&mut [0])?;
+            self.reached = self.len;
+        }
         Ok(())
     }
 }
@@ -124,8 +138,8 @@ impl<R: Read + Seek> Parts for Window<R> {
 ///
 /// Each method reads the file from its start and gives what the function of its name gives for the
 /// same bytes. The outer error is that of a read that failed, which gives no picture: the source's
-/// own error, [`io::ErrorKind::UnexpectedEof`] when the source ends before its length, or
-/// [`io::ErrorKind::OutOfMemory`] when there is no room for a record. A caller
+/// own error, [`io::ErrorKind::UnexpectedEof`] when the source ends before its length, also in a
+/// part that is passed over, or [`io::ErrorKind::OutOfMemory`] when there is no room for a record. A caller
 /// can stop a read by returning an error from the source, of any kind but
 /// [`io::ErrorKind::Interrupted`], after which [`Read::read`] is called again.
 ///
@@ -146,7 +160,7 @@ impl<R: Read + Seek> PartReader<R> {
     /// is an error of the kind [`io::ErrorKind::FileTooLarge`].
     pub fn new(mut source: R) -> io::Result<Self> {
         let len = usize::try_from(source.seek(SeekFrom::End(0))?).map_err(|_| io::Error::from(io::ErrorKind::FileTooLarge))?;
-        let mut window = Window { source, len, at: 0, held: Vec::new(), error: None };
+        let mut window = Window { source, len, at: 0, held: Vec::new(), reached: 0, error: None };
         window.fill(0, 0)?;
         Ok(Self { head: window.held.clone(), window })
     }
@@ -190,7 +204,7 @@ impl<R: Read + Seek> PartReader<R> {
         if self.window.error.is_none() {
             let out = read(Input { head: &self.head, body: Body::Parts(&mut self.window) });
             if self.window.error.is_none() {
-                return Ok(out);
+                return self.window.check_end().map(|()| out);
             }
         }
         // What was read before the failure is not the file. The next call tries again.

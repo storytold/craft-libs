@@ -23,6 +23,8 @@ CGM, and writers for EMF, WMF and QuickDraw pictures (PICT).
   inside a WMF (at most 16 MiB) and the parameters of a CGM element are put together in memory.
   The source must not change while the reader is in use. An error of the source is returned as it
   is, also in place of a picture that was partly read. A source that returns `ErrorKind::Interrupted` is read again.
+  A source that ends before its length is an error of the kind `UnexpectedEof`, also when only
+  bytes that are passed over are missing.
 
 The crate depends on `kurbo`, `thiserror`, `encoding_rs` (the code pages of 8-bit text) and `image`
 (PNG, JPEG, GIF, TIFF and BMP decoders, for the image files that EMF+ and `BI_JPEG`/`BI_PNG`
