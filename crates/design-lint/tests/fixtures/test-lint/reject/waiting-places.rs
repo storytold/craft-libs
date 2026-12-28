@@ -113,3 +113,32 @@ pub fn discarded_places(listener: &TcpListener, connections: &Connections) {
         serve(stream);
     }
 }
+
+pub fn places_dropped_with_the_answer(listener: &TcpListener, connections: &Connections) -> Result<(), Refused> {
+    for stream in listener.incoming().flatten() {
+        connections.admit_tcp(&stream)?;
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        if connections.admit_tcp(&stream).is_err() {
+            continue;
+        }
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        let admitted = connections.admit_tcp(&stream).ok().is_some();
+        serve((stream, admitted));
+    }
+    for stream in listener.incoming().flatten() {
+        if let Some(why) = connections.admit_tcp(&stream).err() {
+            refuse(stream, why);
+            continue;
+        }
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        let Ok(_) = connections.admit_tcp(&stream) else { continue };
+        serve(stream);
+    }
+    Ok(())
+}

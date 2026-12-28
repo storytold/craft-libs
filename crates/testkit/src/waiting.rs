@@ -49,7 +49,7 @@ pub struct Silent<S> {
 ///
 /// 1. A first client signs in.
 /// 2. `places` connections that send nothing are opened. Then one more is opened `places - 1` times.
-///    Each time the server must close the one that has waited longest.
+///    Each time the server must close the one that has waited longest, and no other.
 /// 3. A second client signs in while every place is taken, which closes one more silent connection.
 /// 4. The server must still answer both clients, and must not have closed the other silent connections
 ///    by then. One that it closes later is not noticed.
@@ -86,6 +86,8 @@ pub fn fill_waiting_places<S: Peer, C>(
             assert!(end.closed, "silent connection {number} has waited longest and is still open");
             closed.push(end.sent);
         }
+        // Later one of these is the oldest, and then a close that came too early would pass.
+        check_open(waiting);
     };
     for _ in 1..places {
         waiting.push_back(connect());
@@ -160,6 +162,7 @@ mod tests {
         ClosesOldestWaiting,
         ClosesOldest,
         RefusesNew,
+        ClosesEveryWaiting,
     }
 
     /// A server without sockets.
@@ -189,12 +192,17 @@ mod tests {
             let mut server = self.0.borrow_mut();
             let id = server.next;
             server.next += 1;
-            let counts = |signed_in: bool| server.full != Full::ClosesOldestWaiting || !signed_in;
+            let apart = matches!(server.full, Full::ClosesOldestWaiting | Full::ClosesEveryWaiting);
+            let counts = |signed_in: bool| !apart || !signed_in;
             let taken = server.open.iter().filter(|(_, signed_in)| counts(*signed_in)).count();
             let oldest = server.open.iter().position(|(_, signed_in)| counts(*signed_in));
             if taken < server.places || server.full != Full::RefusesNew {
                 if let Some(oldest) = oldest.filter(|_| taken >= server.places) {
-                    server.open.remove(oldest);
+                    if server.full == Full::ClosesEveryWaiting {
+                        server.open.retain(|(_, signed_in)| *signed_in);
+                    } else {
+                        server.open.remove(oldest);
+                    }
                 }
                 server.open.push((id, false));
             }
@@ -268,6 +276,13 @@ mod tests {
     #[should_panic(expected = "the client with the token was closed")]
     fn a_server_that_closes_a_signed_in_client_fails() {
         Shared::new(Full::ClosesOldest, 3).run();
+    }
+
+    // With two places the last silent connection stays open, so only a check after each new one finds the early close.
+    #[test]
+    #[should_panic(expected = "waiting connection 1 was closed")]
+    fn a_server_that_closes_every_waiting_connection_for_a_new_one_fails() {
+        Shared::new(Full::ClosesEveryWaiting, 2).run();
     }
 
     #[test]

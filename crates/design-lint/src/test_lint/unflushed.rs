@@ -104,7 +104,7 @@ impl<'ast> Visit<'ast> for AtomicWrites {
 }
 
 /// Whether the pattern is `_`, including with a type or parentheses.
-pub(super) fn is_wildcard(pat: &Pat) -> bool {
+fn is_wildcard(pat: &Pat) -> bool {
     match pat {
         Pat::Wild(_) => true,
         Pat::Type(typed) => is_wildcard(&typed.pat),

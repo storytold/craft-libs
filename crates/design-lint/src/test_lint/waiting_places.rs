@@ -1,10 +1,9 @@
 //! `server/waiting-places`: servers that do not count the connections that have not signed in apart.
 
 use syn::visit::{self, Visit};
-use syn::{Arm, Block, Expr, ExprAssign, ExprCall, ExprForLoop, ExprMethodCall, Ident, ImplItemFn, Item, Local, Stmt, TraitItemFn};
+use syn::{Arm, Block, Expr, ExprAssign, ExprCall, ExprForLoop, ExprMethodCall, Ident, ImplItemFn, Item, Local, Pat, PatIdent, Stmt, TraitItemFn};
 
 use super::thread_spawn::for_tests;
-use super::unflushed::is_wildcard;
 use super::{WAITING_PLACES, finding, peel};
 use crate::report::Finding;
 use crate::time_bounds::{item_attrs, stmt_attrs};
@@ -79,7 +78,8 @@ impl<'ast> Visit<'ast> for Loops {
                 WAITING_PLACES,
                 e.for_token.span,
                 "this loop accepts connections without a waiting place for each, so connections that never sign in can keep a \
-                 client with the token out; give each one a place with `craft_control_protocol::connections::Connections::admit_tcp`"
+                 client with the token out; give each one a place of `craft_control_protocol::connections::Connections`, with \
+                 `admit_tcp` for a `TcpStream` or `admit` for another stream"
                     .to_owned(),
             ));
         }
@@ -98,6 +98,19 @@ impl<'ast> Visit<'ast> for Incoming {
     }
 }
 
+/// Whether a pattern gives anything a name. `let Ok(_) = connections.admit_tcp(&stream) else { .. }` keeps no place.
+fn binds(pat: &Pat) -> bool {
+    struct Binds(bool);
+    impl<'ast> Visit<'ast> for Binds {
+        fn visit_pat_ident(&mut self, _: &'ast PatIdent) {
+            self.0 = true;
+        }
+    }
+    let mut binds = Binds(false);
+    binds.visit_pat(pat);
+    binds.0
+}
+
 /// Whether a loop's body gives a connection a place of `Connections`, in code that ships.
 fn admits(body: &Block) -> bool {
     struct Admits(bool);
@@ -106,7 +119,7 @@ fn admits(body: &Block) -> bool {
             match peel(expr) {
                 Expr::Call(call) if is_admit_call(call) => visit::visit_expr_call(self, call),
                 Expr::MethodCall(call)
-                    if (call.args.is_empty() && (call.method == "ok" || call.method == "is_ok" || call.method == "unwrap"))
+                    if (call.args.is_empty() && (call.method == "ok" || call.method == "unwrap"))
                         || (call.method == "expect" && call.args.len() == 1) =>
                 {
                     self.visit_discarded(&call.receiver);
@@ -115,6 +128,7 @@ fn admits(body: &Block) -> bool {
                     }
                 }
                 Expr::MethodCall(call) if is_admit(&call.method) => visit::visit_expr_method_call(self, call),
+                Expr::Try(tried) => self.visit_discarded(&tried.expr),
                 Expr::Block(block) => match block.block.stmts.as_slice() {
                     [stmts @ .., tail @ Stmt::Expr(expr, None)] => {
                         for stmt in stmts {
@@ -158,7 +172,12 @@ fn admits(body: &Block) -> bool {
 
         fn visit_local(&mut self, local: &'ast Local) {
             match &local.init {
-                Some(init) if is_wildcard(&local.pat) => self.visit_discarded(&init.expr),
+                Some(init) if !binds(&local.pat) => {
+                    self.visit_discarded(&init.expr);
+                    if let Some((_, other)) = &init.diverge {
+                        self.visit_expr(other);
+                    }
+                }
                 _ => visit::visit_local(self, local),
             }
         }
@@ -172,6 +191,11 @@ fn admits(body: &Block) -> bool {
         }
 
         fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
+            // `admit_tcp(&stream).is_err()` drops the place, also when something reads the answer.
+            if call.args.is_empty() && ["err", "is_err", "is_none", "is_ok", "is_some"].iter().any(|name| call.method == name) {
+                self.visit_discarded(&call.receiver);
+                return;
+            }
             self.0 |= is_admit(&call.method);
             visit::visit_expr_method_call(self, call);
         }

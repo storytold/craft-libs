@@ -427,7 +427,7 @@ fn a_server_without_places_for_waiting_connections_is_found() {
     let found = |dir: &str, path: &str| -> Vec<_> {
         analyze_tests(&fixture(dir, "waiting-places.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
     };
-    let lines = [6, 13, 23, 31, 40, 46, 58, 62, 66, 70, 74, 78, 82, 86, 90, 94, 98, 102, 108];
+    let lines = [6, 13, 23, 31, 40, 46, 58, 62, 66, 70, 74, 78, 82, 86, 90, 94, 98, 102, 108, 118, 122, 128, 132, 139];
     assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (WAITING_PLACES, line)));
     assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
     assert_eq!(hits_at("crates/x/src/lib.rs", "fn f(service: &Service) { for r in service.incoming() { answer(r); } }"), []);

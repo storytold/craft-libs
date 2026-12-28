@@ -685,7 +685,7 @@ let silent = craft_testkit::waiting::fill_waiting_places(
 );
 ```
 
-- The server has to close the connection that has waited longest for each new one.
+- For each new connection the server has to close the one that has waited longest, and no other.
   `craft_control_protocol::connections::Connections` does this.
 - The server's time limit for signing in must not pass during the test. Set it far off, or stop the
   server's clock. The read timeout only stops a hung test.

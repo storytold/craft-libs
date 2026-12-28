@@ -18,6 +18,21 @@ pub fn admits(listener: &TcpListener, connections: &Connections) {
     }
 }
 
+pub fn admits_or_ends(listener: &TcpListener, connections: &Connections) -> Result<(), Refused> {
+    for stream in listener.incoming().flatten() {
+        let seat = connections.admit_tcp(&stream)?;
+        serve((stream, seat));
+    }
+    for stream in listener.incoming().flatten() {
+        let seat = connections.admit_tcp(&stream);
+        if seat.is_err() {
+            continue;
+        }
+        serve((stream, seat));
+    }
+    Ok(())
+}
+
 pub fn admits_by_path(listener: &TcpListener, connections: &Connections) {
     for stream in listener.incoming().flatten() {
         let Ok(seat) = Connections::admit_tcp(connections, &stream) else { continue };
