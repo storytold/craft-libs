@@ -1,6 +1,6 @@
 //! Drag and drop (8.4): the session, drop targets, the operation, cancel and the ghost layer's preview.
 
-use craft_behavior::{DropOperation, PartKey, PressCancel, PressPhase};
+use craft_behavior::{DropOperation, IconId, PartKey, PressCancel, PressPhase};
 use craft_host::target::{Os, ShellInfo};
 use craft_ui::contract::{
     Common, Component, Container, ContainerProps, Cx, DragPreview, DropMark, DropTarget, MeasureCx, MemoProps, MemoView, Mount, NameBeside, OsFiles,
@@ -877,6 +877,114 @@ fn an_item_ghost_shows_its_picture_and_the_verdict_of_the_target_under_the_point
     assert_eq!(painted(&chip, PICTURE), 0, "an item without a picture paints none");
     assert!(!texts(&chip).is_empty(), "it shows its name instead");
     frames.frame(vec![release(open)], &mut show);
+}
+
+/// The bounds of the icons at the lower left of `at`: the textured shapes there other than text.
+fn icons_by(frames: &mut Frames, at: Pos2, show: &mut impl FnMut(&mut Ui)) -> Vec<Rect> {
+    frames.idle(1, &mut *show);
+    frames
+        .frame_shapes(&mut *show)
+        .iter()
+        .filter(|shape| shape.texture_id() != egui::TextureId::default())
+        .map(Shape::visual_bounding_rect)
+        .filter(|rect| rect.max.x <= at.x && rect.min.y >= at.y)
+        .collect()
+}
+
+/// The icons an app sets for a running drag show in a row at the pointer's lower left, follow what it sets next, and go
+/// with an empty list and with the drag, and read back meanwhile. Set with no drag running they are kept by none, and a
+/// drag starts without any.
+#[trial]
+fn the_icons_an_app_sets_show_at_the_pointers_lower_left_while_the_drag_runs() {
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::Badge(Label::Static(BADGE)) }.id_salt("chip").show_at(ui, CHIP);
+    };
+    let mut frames = Frames::new();
+    let at = Pos2::new(250.0, 200.0);
+    let (picture, sound) = (IconId::new("target"), IconId::new("ban"));
+    frames.idle(1, &mut show);
+    drag::set_pointer_icons(&frames.ctx, vec![picture.clone()]);
+    assert_eq!(drag::pointer_icons(&frames.ctx), [], "with no drag running there is nothing to set");
+    drag_chip_to(&mut frames, at, &mut show);
+    let none = icons_by(&mut frames, at, &mut show);
+    assert!(none.is_empty(), "a drag starts without icons: {none:?}");
+
+    drag::set_pointer_icons(&frames.ctx, vec![sound.clone()]);
+    let one = icons_by(&mut frames, at, &mut show);
+    assert!(!one.is_empty(), "the icon shows at the pointer's lower left");
+    drag::set_pointer_icons(&frames.ctx, vec![picture.clone(), sound.clone()]);
+    assert_eq!(drag::pointer_icons(&frames.ctx), [picture, sound.clone()]);
+    let two = icons_by(&mut frames, at, &mut show);
+    assert!(two.len() > one.len(), "each icon shows: {two:?} after {one:?}");
+    let width = |icons: &[Rect]| icons.iter().copied().reduce(Rect::union).map_or(0.0, |all| all.width());
+    assert!(width(&two) > width(&one), "the icons lie side by side: {two:?} after {one:?}");
+
+    drag::set_pointer_icons(&frames.ctx, Vec::new());
+    let none = icons_by(&mut frames, at, &mut show);
+    assert!(none.is_empty(), "an empty list shows none: {none:?}");
+
+    drag::set_pointer_icons(&frames.ctx, vec![sound]);
+    assert!(!icons_by(&mut frames, at, &mut show).is_empty(), "they come back during the same drag");
+    frames.frame(vec![release(at)], &mut show);
+    let none = icons_by(&mut frames, at, &mut show);
+    assert!(none.is_empty(), "they go with the drag: {none:?}");
+    assert_eq!(drag::pointer_icons(&frames.ctx), []);
+    drag_chip_to(&mut frames, at, &mut show);
+    let none = icons_by(&mut frames, at, &mut show);
+    assert!(none.is_empty(), "the next drag starts without them: {none:?}");
+}
+
+/// Once a target took the release, the drag is over for the user though its drop is still on its way: the icons no
+/// longer read back, and a set does nothing.
+#[trial]
+fn the_pointer_icons_end_at_a_release_whose_drop_waits_for_delivery() {
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        Slot { common: Common::new(), seen: &seen, mark: DropMark::region(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+    };
+    let mut frames = Frames::new();
+    drag_chip_to(&mut frames, SLOT.center(), &mut show);
+    frames.idle(1, &mut show);
+    drag::set_pointer_icons(&frames.ctx, vec![IconId::new("target")]);
+    frames.frame(vec![release(SLOT.center())], &mut show);
+    assert!(drag::active::<Payload>(&frames.ctx).is_some(), "the drop is still to be delivered");
+    assert_eq!(drag::pointer_icons(&frames.ctx), [], "the icons went with the release");
+    drag::set_pointer_icons(&frames.ctx, vec![IconId::new("ban")]);
+    assert_eq!(drag::pointer_icons(&frames.ctx), [], "there is nothing left to set");
+    frames.idle(2, &mut show);
+    assert_eq!(seen.borrow().dropped.len(), 1, "the drop arrives");
+}
+
+thread_local! {
+    static ICONS_READ: Cell<usize> = const { Cell::new(0) };
+}
+
+#[derive(MemoProps)]
+struct IconsView {}
+
+fn icons_view(_: &mut IconsView, ui: &mut Ui) {
+    ICONS_READ.set(drag::pointer_icons(ui.ctx()).len());
+}
+
+/// A settled memoized view that read the icons runs again when an app changes them, with nothing else moving.
+#[trial]
+fn a_memoized_view_that_read_the_pointer_icons_follows_them() {
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        let _ = MemoView::new("icons view", IconsView {}, icons_view).show(ui);
+    };
+    let mut frames = Frames::new();
+    drag_chip_to(&mut frames, Pos2::new(250.0, 200.0), &mut show);
+    frames.idle(5, &mut show);
+    drag::set_pointer_icons(&frames.ctx, vec![IconId::new("target")]);
+    frames.idle(2, &mut show);
+    assert_eq!(ICONS_READ.get(), 1, "the view sees the icon set for the drag");
+    drag::set_pointer_icons(&frames.ctx, Vec::new());
+    frames.idle(2, &mut show);
+    assert_eq!(ICONS_READ.get(), 0, "the view sees the icon gone");
 }
 
 /// The typed payload of a drag from one window reads back in another window's pass with the session pointer, which

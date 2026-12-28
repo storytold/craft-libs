@@ -1,5 +1,5 @@
-//! The drag session (8.4): one per context. It holds the payload, the preview, the held modifiers, the operation and the
-//! mark of the drop target that would take the payload, as data. The drop-target registrations of a pass resolve in the
+//! The drag session (8.4): one per context. It holds the payload, the preview, the icons at the pointer, the held
+//! modifiers, the operation and the mark of the drop target that would take the payload, as data. The drop-target registrations of a pass resolve in the
 //! next pass, like the press arena's shapes. The ghost layer paints from this data (`contract::ghost`).
 
 use crate::runtime::egui::areas::{self, Layer};
@@ -12,7 +12,7 @@ use crate::runtime::windows::{self, DesktopPoint, WindowHost, WindowPlace};
 use crate::runtime::{cursor, frame, pointer};
 use crate::style::UiTokens;
 use craft_behavior::keys::drop_operation;
-use craft_behavior::{Buttons, CancelReason, CopyKeys, Cursor, CursorIcon, CursorPriority, DropOperation, PointerButton, PressCancel};
+use craft_behavior::{Buttons, CancelReason, CopyKeys, Cursor, CursorIcon, CursorPriority, DropOperation, IconId, PointerButton, PressCancel};
 use craft_keymap::Mods;
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
 use std::any::{Any, TypeId};
@@ -437,6 +437,8 @@ struct Session {
     /// to them.
     also: Vec<Arc<dyn Any + Send + Sync>>,
     preview: DragPreview,
+    /// The icons at the pointer's lower left ([`set_pointer_icons`]).
+    pointer_icons: Vec<IconId>,
     /// The env of the region the drag started in, which its preview paints with; `None` for files from the OS.
     env: Option<Env>,
     /// The mark of the target that would take a drop now, in screen space of the viewport that registered it.
@@ -662,6 +664,7 @@ pub fn start(
                 payload,
                 also,
                 preview,
+                pointer_icons: Vec::new(),
                 env: Some(env.to_env()),
                 mark: None,
                 released: None,
@@ -780,6 +783,35 @@ pub fn amend<P: Clone + Send + Sync + 'static>(ctx: &Context, change: impl FnOnc
     })
 }
 
+/// Shows `icons` in a row on a chip at the lower left of the pointer for the rest of the running drag, or nothing for an
+/// empty list. An app tells there what a drop would take of the payload where held keys change that during the drag: a
+/// clip's picture and its sound, or one of them alone. The preview keeps its place; where the two meet, the icons paint
+/// over it. The icons stay until the next call or the end of the drag; with no drag running, and once the release was
+/// seen and the drop only waits to be delivered, nothing happens. They paint only where the window reports a pointer.
+pub fn set_pointer_icons(ctx: &Context, icons: Vec<IconId>) {
+    if delivering(ctx) {
+        return;
+    }
+    let changed = board(ctx, |board| {
+        let Some(session) = board.session.as_mut().filter(|session| session.pointer_icons != icons) else { return false };
+        session.pointer_icons = icons;
+        true
+    });
+    if changed {
+        crate::runtime::egui::repaint::request(ctx);
+    }
+}
+
+/// The icons set for the running drag ([`set_pointer_icons`]), empty without one and once the release was seen and the
+/// drop only waits to be delivered: for an app to check what its drag shows. A tracked input (`Input::Drag`), as [`active`] is.
+pub fn pointer_icons(ctx: &Context) -> Vec<IconId> {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
+    if delivering(ctx) {
+        return Vec::new();
+    }
+    board(ctx, |board| board.session.as_ref().map(|session| session.pointer_icons.clone()).unwrap_or_default())
+}
+
 /// The active drag payload of type `P`, from any viewport. For code without a `Cx`.
 pub fn active<P: Send + Sync + 'static>(ctx: &Context) -> Option<Arc<P>> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
@@ -812,10 +844,10 @@ pub fn started(ctx: &Context) -> u64 {
     board(ctx, |board| board.started)
 }
 
-type DragState = (u64, Option<(usize, Vec<usize>, Option<u64>, bool)>, Option<u64>, bool);
+type DragState = (u64, Option<(usize, Vec<usize>, Vec<IconId>, Option<u64>, bool)>, Option<u64>, bool);
 
 /// What a drag reader sees of the session, as the tracked input `Drag` compares it: the sessions started,
-/// the payloads of the running one, the state of any deferred delivery, the frame of the last end while
+/// the payloads and pointer icons of the running one, the state of any deferred delivery, the frame of the last end while
 /// [`ended_with`] still reads it, so a view that read the end runs again once it no longer does, and whether the
 /// session reaches the running viewport's window-wide targets.
 pub(crate) fn state(ctx: &Context) -> DragState {
@@ -827,6 +859,7 @@ pub(crate) fn state(ctx: &Context) -> DragState {
             (
                 Arc::as_ptr(&session.payload) as *const () as usize,
                 session.also.iter().map(|also| Arc::as_ptr(also) as *const () as usize).collect(),
+                session.pointer_icons.clone(),
                 session.released,
                 session.dropped == Some(frame),
             )
@@ -1062,6 +1095,7 @@ fn os_session(files: Vec<OsFile>, viewport: ViewportId, frame: u64) -> Session {
         payload: Arc::new(OsFiles { files }),
         also: Vec::new(),
         preview: DragPreview::None,
+        pointer_icons: Vec::new(),
         env: None,
         mark: None,
         released: None,
@@ -1818,6 +1852,8 @@ fn foreign_winner(ctx: &Context, viewport: ViewportId) -> bool {
 /// What the ghost layer paints: the session's preview and the mark of the target that would take a drop.
 pub(crate) struct Ghost {
     pub preview: DragPreview,
+    /// The icons at the pointer's lower left.
+    pub pointer_icons: Vec<IconId>,
     /// The env of the region the drag started in.
     pub env: Option<Env>,
     /// What the target that would take a drop shows, and the tokens of the target's region.
@@ -1834,9 +1870,16 @@ pub(crate) fn ghost(ctx: &Context) -> Option<Ghost> {
         return None;
     }
     let viewport = pass::current_viewport(ctx);
-    let (preview, env, mark, moves_this, would_take) = board(ctx, |board| {
+    let (preview, pointer_icons, env, mark, moves_this, would_take) = board(ctx, |board| {
         board.session.as_ref().map(|session| {
-            (session.preview.clone(), session.env.clone(), session.mark.clone(), session.moving.viewport == Some(viewport), session.would_take)
+            (
+                session.preview.clone(),
+                session.pointer_icons.clone(),
+                session.env.clone(),
+                session.mark.clone(),
+                session.moving.viewport == Some(viewport),
+                session.would_take,
+            )
         })
     })?;
     let mark = mark.and_then(|mark| {
@@ -1851,5 +1894,5 @@ pub(crate) fn ghost(ctx: &Context) -> Option<Ghost> {
         };
         Some((shown, mark.tokens))
     });
-    Some(Ghost { preview, env, mark, would_take })
+    Some(Ghost { preview, pointer_icons, env, mark, would_take })
 }

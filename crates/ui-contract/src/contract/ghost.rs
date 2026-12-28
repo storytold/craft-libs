@@ -1,8 +1,8 @@
-//! The ghost layer's content (8.4, 8.5): the running drag's preview beside the pointer, the mark of the drop target that
-//! would take the payload (with the payload's name on a chip in it or beside it, for a drag that names it), and the painted
-//! pointer the cursor service settled on, which goes to the window as its cursor image instead where the window takes
-//! one. They come from the drag session's data and the cursor record; the layer takes no input. Value readouts beside
-//! the pointer during a gesture paint here too, for the pass that asks.
+//! The ghost layer's content (8.4, 8.5): the running drag's preview and icons beside the pointer, the mark of the drop
+//! target that would take the payload (with the payload's name on a chip in it or beside it, for a drag that names it),
+//! and the painted pointer the cursor service settled on, which goes to the window as its cursor image instead where the
+//! window takes one. They come from the drag session's data and the cursor record; the layer takes no input. Value
+//! readouts beside the pointer during a gesture paint here too, for the pass that asks.
 
 use crate::primitives::pointer_art::{Art, is_compact, pointer_art, sized_art};
 use crate::primitives::{Draw, DrawEnv, IconSpec, PaintRecord, PaintShape, RuleKind, Span, StrokeWidth, TextLayout, TextRun, outline};
@@ -347,6 +347,8 @@ fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag:
         DragPreview::Item { picture, label } => paint_item((painter, draw), env, at, *picture, label, session.would_take),
         _ => {}
     }
+    // Last, so a frame preview's label under the pointer does not cover them.
+    paint_pointer_icons(draw, env, at, &session.pointer_icons);
 }
 
 /// The item ghost by the pointer `at`: `picture` at the thumbnail size, faded as a moving item is, or `label` in a chip
@@ -538,6 +540,25 @@ impl<'a> NameChip<'a> {
         let level = self.level.unwrap_or(clear.center().y);
         let top = (level - size.y / 2.0).min(self.window.max.y - size.y).max(self.window.min.y);
         Some(Rect::from_min_size(Pos2::new(x, top), size))
+    }
+}
+
+/// The `icons` of the running drag in a row on the popup surface, at the lower left of the pointer `at`: level with the
+/// preview's badge, on its other side.
+fn paint_pointer_icons(draw: &Draw<'_>, env: &Env, at: Pos2, icons: &[IconId]) {
+    if icons.is_empty() {
+        return;
+    }
+    let (space, side) = (&env.tokens.space, env.tokens.size.icon.md);
+    let pad = Vec2::splat(space.pad.control);
+    let row = side * icons.len() as f32 + space.gap.tight * (icons.len() - 1) as f32;
+    let size = vec2(row, side) + pad * 2.0;
+    let outer = Rect::from_min_size(at + vec2(-space.gap.inline - size.x, space.gap.inline), size);
+    draw.surface(outer, SurfaceKind::Popup, Corners::All);
+    let mut place = Rect::from_min_size(outer.min + pad, Vec2::splat(side));
+    for icon in icons {
+        draw.icon(place, &IconSpec::svg(icon.clone()));
+        place = place.translate(vec2(side + space.gap.tight, 0.0));
     }
 }
 

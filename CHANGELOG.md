@@ -1687,6 +1687,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - With `MixedMark::QuestionOnWhite`, the caption and the global, spot and inverted marks of the white well are dark in every
   theme. In a dark theme they were white on white.
 
+### craft-ui-contract: icons at the pointer during a drag
+
+- `drag::set_pointer_icons` shows a row of icons at the lower left of the pointer while a drag runs, for what a drop
+  would take of the payload while held keys change it, and `drag::pointer_icons` reads them. Without a call a drag
+  looks as before.
+
 ### craft-ui-widgets: the command search finds short Chinese, Japanese and Korean words of a description
 
 - A search finds a word of one or two characters in `HelpEntry::with_words` when it has Han, kana or Hangul letters, and
