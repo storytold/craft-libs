@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: Save for Web puts its settings below the previews in a small window
+
+- In a narrow window the settings column left the preview panes a strip too small to use, and the panes began below the
+  dialog's buttons. When the dialog's body is narrower than 3.75 medium fields (by default 720 points, 900 in the
+  comfortable density), the settings now go below the panes and the body scrolls as one. In a wider dialog they stay
+  beside the panes.
+
+### craft-ui-contract: page keys pass through a scrolling body whose content fits
+
+- Page Up, Page Down, Home and End that a control does not use now reach the scrolling body around an inner one whose
+  content fits its room. An inner body with content to scroll keeps the keys, also at its ends, and a layer's body never
+  passes them on. A body that scrolls vertically counts its height, and one that scrolls only horizontally its width.
+
 ### craft-psd: an app sets the decoded-byte, pixel and pattern limits
 
 - The functions that decode a channel, the merged image, a layer, a mask or a filter-effects plane have a variant that
@@ -229,6 +242,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `InstallPrompt` (`ui` feature) asks before a plug-in is installed. Its OK waits half a second, and an automation client
   cannot press it. The texts of the plug-in's manifest show their hidden characters.
 - The `craft` facade has it as `craft::plugin_ui` with the feature `plugin-ui`.
+
+### craft-color-ui: the Color panel's default button shows the default fill over the default stroke
+
+- In the `FillStroke` layout of `ColorPanel`, the glyph of the default button is a white square over a black one. It was
+  black over white.
+- `ColorPanel::default_colors` sets the two colors, the fill first. `None` draws a No Color mark.
 
 ### craft-ui: a `Select` can say what its pick is for
 

@@ -257,8 +257,22 @@ pub(crate) fn update_flatpak_bundle_via(
     }
 }
 
+/// The bundle a per-user `flatpak install` gets on its standard input, as a path. `flatpak-spawn
+/// --host` passes standard input on, so the path also works for the host's Flatpak.
+pub(crate) const BUNDLE_ON_STDIN: &str = "/proc/self/fd/0";
+
+/// Where `flatpak install` gets its bundle from.
+enum BundleSource<'a> {
+    /// A per-user install reads this copy of the download, which has no name and matched the SHA-256.
+    Copy(std::fs::File),
+    /// The root step of a system-wide install copies the download and checks the copy. This finds its `pkexec`.
+    RootStep(&'a FindPkexec<'a>),
+}
+
 /// Installs a downloaded `.flatpak` bundle. `bundle` is the app id it holds, for a per-user install
 /// that may uninstall that app first. `system` finds the `pkexec` for a system-wide install.
+/// A per-user install reads a copy of the download that has no name and matched the SHA-256, and a
+/// system-wide one is checked again by the root step.
 fn install_flatpak_bundle_via(
     root: &Root<'_>,
     download: &Checked,
@@ -268,16 +282,17 @@ fn install_flatpak_bundle_via(
     phase: &mut dyn FnMut(JobPhase),
 ) -> Result<(), String> {
     let file = &download.file;
-    let install_one = || {
+    let install_one = |source: &BundleSource<'_>| {
         log::info!("executing flatpak install --reinstall --bundle for {}", file.display());
-        let mut cmd = if let Some(find_pkexec) = system {
-            system_bundle_command(find_pkexec, download)?
-        } else {
-            // The C locale keeps the "already installed" error below readable.
-            let mut cmd = (root.flatpak)();
-            cmd.args(flatpak_bundle_flags(false));
-            cmd.arg(file);
-            cmd
+        let mut cmd = match source {
+            BundleSource::RootStep(find_pkexec) => system_bundle_command(find_pkexec, download)?,
+            BundleSource::Copy(copy) => {
+                let copy = copy.try_clone().map_err(|e| format!("couldn't pass {} to Flatpak ({e})", file.display()))?;
+                // The C locale keeps the "already installed" error below readable.
+                let mut cmd = (root.flatpak)();
+                cmd.args(flatpak_bundle_flags(false)).arg(BUNDLE_ON_STDIN).stdin(copy);
+                cmd
+            }
         };
         let output = cmd.output().map_err(|e| format!("couldn't start Flatpak ({e})"))?;
         if output.status.success() {
@@ -287,7 +302,12 @@ fn install_flatpak_bundle_via(
     };
     // Inside the queue: an uninstall racing another bundle install can drop its remote.
     let install = || {
-        let result = install_one();
+        // Made once, before anything is uninstalled: both tries read the same bytes.
+        let source = match system {
+            Some(find_pkexec) => BundleSource::RootStep(find_pkexec),
+            None => BundleSource::Copy(download.unnamed_copy(file.parent().ok_or("the download isn't in a folder")?)?),
+        };
+        let result = install_one(&source);
         match bundle {
             Some(id) if result.as_ref().is_err_and(|e| already_installed(e, id)) && reinstall_by_hand(root) => {
                 log::info!("{id} is already installed and this Flatpak can't reinstall a bundle: uninstalling it first");
@@ -296,7 +316,7 @@ fn install_flatpak_bundle_via(
                     log::warn!("couldn't uninstall {id} to install its bundle again");
                     return result;
                 }
-                install_one()
+                install_one(&source)
                     .map_err(|e| format!("{e} (It was uninstalled first. Its data is kept, and Install tries again with the same download.)"))
             }
             _ => result,
@@ -780,9 +800,11 @@ pub(crate) fn ignores_bundle_reinstall(flatpak_version: &str) -> bool {
 
 /// Installs or upgrades a package with the system's tools. `download` holds the file, the SHA-256
 /// it was checked against, and its size. The root step copies a .deb, .rpm, or Arch package and
-/// compares the copy's SHA-256 with the checked value. A per-user Flatpak install uses the
-/// original file. `bundle` is the app ID a Flatpak bundle holds. `hold` says whether the system's
-/// own updates may replace a .deb, .rpm or Arch package.
+/// compares the copy's SHA-256 with the checked value. A per-user Flatpak install reads a copy
+/// without a name that was compared the same way. The copy is made in the download folder, so
+/// that folder must be writable and have room for the copy. `bundle` is the app ID a Flatpak
+/// bundle holds. `hold` says whether the system's own updates may replace a .deb, .rpm or Arch
+/// package.
 pub fn install_package(
     kind: PackageKind,
     download: &Checked,
@@ -895,12 +917,12 @@ pub fn remove_package(app: &App, installed: &Installed, stop: &Stop, phase: &mut
     }
 }
 
-/// Puts the AppImage `file` in place as `name`, in `destination` or the AppImage folder, made
+/// Puts the AppImage `download` in place as `name`, in `destination` or the AppImage folder, made
 /// executable. It writes over a file of that name only when `replace` or when `previous` records
-/// it, and removes the earlier AppImage `previous` records elsewhere. Returns the path it wrote
-/// and the files it removed.
+/// it, and removes the earlier AppImage `previous` records elsewhere. A download that changed after
+/// it was checked is an error. Returns the path it wrote and the files it removed.
 pub fn install_appimage(
-    file: &Path,
+    download: &Checked,
     name: &str,
     destination: Option<&Path>,
     previous: Option<&Record>,
@@ -922,10 +944,18 @@ pub fn install_appimage(
     clear_staging(&dir, std::time::SystemTime::now());
     let staging = super::staging_dir(&dir)?;
     let partial = staging.path().join(name);
-    std::fs::copy(file, &partial).map_err(|e| format!("couldn't copy the AppImage ({e})"))?;
+    let mut copy = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&partial)
+        .map_err(|e| format!("couldn't create {} ({e})", partial.display()))?;
+    download.copy_into(&mut copy)?;
     // The AppImage is the program the user just installed and must be executable; 0o755 is
     // not group/world-writable.
-    std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?; // NOSONAR
+    copy.set_permissions(std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?; // NOSONAR
+    // Linux doesn't start a program that is open for writing.
+    drop(copy);
     std::fs::rename(&partial, &dest).map_err(|e| format!("couldn't put the AppImage in place ({e})"))?;
     let mut removed = Vec::new();
     if let Some(old) = previous.filter(|r| r.kind == PackageKind::AppImage && r.path != dest)
@@ -987,16 +1017,17 @@ fn left_by_install(folder: &Path, now: std::time::SystemTime) -> bool {
 /// only the launcher owns, and returns the app's binary. This is the fallback for the
 /// Flatpak launcher when the host has no usable Flatpak: the app then runs inside the
 /// sandbox instead of on the host. `bin` and `share` are swapped in one at a time, so an
-/// update leaves the app's own `home/` beside them untouched.
-pub fn install_tree(app: &App, file: &Path, paths: &Paths) -> Result<PathBuf, String> {
+/// update leaves the app's own `home/` beside them untouched. A tarball that changed after it
+/// was checked is an error.
+pub fn install_tree(app: &App, download: &Checked, paths: &Paths) -> Result<PathBuf, String> {
     let staged = paths.cache.join(format!("{}.new", app.id));
-    let result = unpack_tree(app, file, &staged, paths);
-    let _ = std::fs::remove_dir_all(&staged);
+    let result = unpack_tree(app, download, &staged, paths);
+    let _ = tree::remove_staging(&staged);
     result
 }
 
-fn unpack_tree(app: &App, file: &Path, staged: &Path, paths: &Paths) -> Result<PathBuf, String> {
-    let tree = tree::unpack(app, file, staged)?;
+fn unpack_tree(app: &App, download: &Checked, staged: &Path, paths: &Paths) -> Result<PathBuf, String> {
+    let tree = tree::unpack(app, download, staged)?;
     // Verify tree root is strictly within staged and is not a symlink (CWE-59).
     let rel_tree = tree.strip_prefix(staged).map_err(|_| "staging layout escapes staging".to_string())?;
     let mut check_root = staged.to_path_buf();

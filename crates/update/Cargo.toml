@@ -82,3 +82,5 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 flate2 = "1"
 winsafe = { version = "0.0.29", features = ["advapi", "kernel", "shell", "version"] }
 verifysign = "1"
+# The real path of the open MSI (`GetFinalPathNameByHandleW`, install/windows.rs).
+winx = "0.36.4"
