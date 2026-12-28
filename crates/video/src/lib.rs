@@ -36,9 +36,14 @@
 //! `VideoFrame`s, for H.264, HEVC, VP9, AV1, MPEG-2, ProRes, DNx, APV, FFV1, VP8 and Cinepak
 //! (built with any of their decoder features).
 //!
+//! `stream_color` reads the colour an H.264, HEVC or AV1 track's parameter sets state, without
+//! decoding a picture.
+//!
 //! Containers and bit-level I/O are in `craft-media`; the codecs here share its `bitstream`
 //! module and describe their streams with `craft_media::CodecParams`.
 
+#[cfg(any(feature = "h264-decode", feature = "hevc-decode"))]
+mod access_unit;
 pub mod budget;
 mod error;
 pub mod frame;
@@ -75,6 +80,9 @@ mod track;
     feature = "cinepak-decode"
 ))]
 pub use track::{TrackDecoder, TrackDecoderOptions};
+
+#[cfg(any(feature = "h264-decode", feature = "hevc-decode", feature = "av1-decode"))]
+pub mod stream_color;
 
 #[cfg(any(feature = "apv-decode", feature = "apv-encode"))]
 pub mod apv;

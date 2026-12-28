@@ -39,6 +39,7 @@ pub mod params;
 mod picture;
 mod pixel;
 pub use picture::set_plane_allocator;
+mod sets;
 pub mod slice;
 mod slicedec;
 #[cfg(test)]
@@ -46,8 +47,10 @@ mod synth_tests;
 mod tables;
 mod transform;
 
+pub(crate) use decoder::avcc_parameter_sets;
 pub use decoder::{DecodeStats, Decoder, default_threads};
 pub use error::{Error, Result};
+pub(crate) use sets::Sets;
 
 /// Colour description from the VUI (ITU-T H.273 code points).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

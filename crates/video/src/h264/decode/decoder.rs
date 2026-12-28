@@ -6,16 +6,18 @@
 //! jobs of later pictures block per row on the reference data they need, so several pictures decode
 //! concurrently (frame-level parallelism).
 
+use crate::access_unit::{ParameterSets, Unit, nal_units};
 use crate::h264::decode::dpb::{Dpb, Output, OutputMeta, RefMark};
 use crate::h264::decode::error::{Error, Result, ensure, invalid, unsupported};
 use crate::h264::decode::params::{Pps, Sps};
 use crate::h264::decode::picture::{Frame, FrameRef, MbKind, MbState, Planes, RefPic, chroma_crop};
 use crate::h264::decode::pixel::{PicFormat, Pixel};
+use crate::h264::decode::sets::Sets;
 use crate::h264::decode::slice::{NalHeader, Poc, PocState, SliceHeader, SliceType, is_new_picture, nal_type};
 use crate::h264::decode::slicedec::{PicState, SliceDecoder};
 use crate::h264::decode::transform::LevelScale;
 use crate::h264::decode::{ChromaFormat, ColorInfo, DecodedPicture, Picture};
-use craft_media::bitstream::{BitReader, annexb_nals, length_prefixed_nals, unescape_rbsp};
+use craft_media::bitstream::{BitReader, unescape_rbsp};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -92,8 +94,7 @@ struct Shared {
 
 /// H.264 decoder.
 pub struct Decoder {
-    spss: Vec<Option<Arc<Sps>>>,
-    ppss: Vec<Option<Arc<Pps>>>,
+    sets: Sets,
     nal_length_size: Option<usize>,
     dpb: Dpb<FrameRef>,
     poc_state: PocState,
@@ -166,8 +167,7 @@ impl Decoder {
         #[cfg(not(feature = "threads"))]
         let workers = 1;
         Decoder {
-            spss: vec![None; 32],
-            ppss: vec![None; 256],
+            sets: Sets::default(),
             nal_length_size: None,
             dpb: Dpb::new(),
             poc_state: PocState::default(),
@@ -221,8 +221,7 @@ impl Decoder {
         let pool = self.shared.pool.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
         let pool_wide = self.shared.pool_wide.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
         self.shared = Arc::new(Shared { pool: Mutex::new(pool), pool_wide: Mutex::new(pool_wide), ..Shared::default() });
-        self.spss.fill(None);
-        self.ppss.fill(None);
+        self.sets = Sets::default();
         self.nal_length_size = None;
         self.dpb = Dpb::new();
         self.poc_state = PocState::default();
@@ -243,41 +242,14 @@ impl Decoder {
     }
 
     /// Parse an `avcC` record: SPS/PPS and the NAL length size used by [`Decoder::decode`].
+    /// A refused record can leave some of its parameter sets behind: [`Decoder::reset`] the decoder
+    /// before giving it another stream.
     pub fn configure_avcc(&mut self, avcc: &[u8]) -> Result<()> {
-        ensure!(avcc.len() >= 7, "avcC too short");
-        ensure!(avcc[0] == 1, "unsupported avcC version {}", avcc[0]);
-        let mut pos = 5;
-        let mut sets = Vec::new();
-        let read_sets = |pos: &mut usize, count: usize, sets: &mut Vec<(usize, usize)>| -> Result<()> {
-            for _ in 0..count {
-                ensure!(*pos + 2 <= avcc.len(), "avcC truncated");
-                let len = u16::from_be_bytes([avcc[*pos], avcc[*pos + 1]]) as usize;
-                *pos += 2;
-                ensure!(*pos + len <= avcc.len(), "avcC truncated");
-                sets.push((*pos, len));
-                *pos += len;
-            }
-            Ok(())
-        };
-        let nsps = (avcc[pos] & 0x1f) as usize;
-        pos += 1;
-        read_sets(&mut pos, nsps, &mut sets)?;
-        ensure!(pos < avcc.len(), "avcC truncated");
-        let npps = avcc[pos] as usize;
-        pos += 1;
-        read_sets(&mut pos, npps, &mut sets)?;
-        // Every entry is checked before any is handled: a record that carries anything but an
-        // SPS in its first list and a PPS in its second (a picture slice, say) starts no picture.
-        for (i, (start, len)) in sets.iter().enumerate() {
-            let nal = &avcc[*start..*start + *len];
-            let header = nal.first().copied().ok_or_else(|| Error::Invalid("empty avcC parameter set".into()))?;
-            let expected = if i < nsps { nal_type::SPS } else { nal_type::PPS };
-            ensure!(header & 0x1f == expected, "avcC parameter set has NAL type {}, expected {expected}", header & 0x1f);
+        let (nal_length_size, sets) = avcc_parameter_sets(avcc)?;
+        for nal in sets {
+            self.handle_nal(nal, 0)?;
         }
-        for (start, len) in sets {
-            self.handle_nal(&avcc[start..start + len], 0)?;
-        }
-        self.nal_length_size = Some((avcc[4] & 3) as usize + 1);
+        self.nal_length_size = Some(nal_length_size);
         Ok(())
     }
 
@@ -319,10 +291,7 @@ impl Decoder {
     /// Decode `data` and convert the pictures ready for output with `out` (`None` leaves one out,
     /// see [`Decoder::report_left_out`]).
     fn decode_with<P>(&mut self, data: &[u8], pts: i64, out: impl Fn(&Output<FrameRef>) -> Option<P>) -> Result<Vec<P>> {
-        let nals = match self.nal_length_size {
-            Some(n) => length_prefixed_nals(data, n)?,
-            None => annexb_nals(data),
-        };
+        let nals = nal_units(data, self.nal_length_size)?;
         self.call_pictures = 0;
         let mut result = Ok(());
         for nal in nals {
@@ -418,32 +387,11 @@ impl Decoder {
     }
 
     fn handle_nal(&mut self, nal: &[u8], pts: i64) -> Result<()> {
-        if nal.is_empty() {
-            return Ok(());
+        match self.sets.take(nal)? {
+            Unit::Slice(hdr) => self.handle_slice(nal, hdr, pts),
+            Unit::EndOfSequence => self.submit_pending(),
+            Unit::Sps(_) | Unit::Other => Ok(()),
         }
-        let hdr = NalHeader::parse(nal[0])?;
-        match hdr.nal_unit_type {
-            nal_type::SPS => {
-                let sps = Sps::parse(&unescape_rbsp(&nal[1..]))?;
-                let id = sps.id as usize;
-                self.spss[id] = Some(Arc::new(sps));
-            }
-            nal_type::PPS => {
-                let rbsp = unescape_rbsp(&nal[1..]);
-                let spss: Vec<Option<Sps>> = self.spss.iter().map(|s| s.as_ref().map(|s| (**s).clone())).collect();
-                let pps = Pps::parse(&rbsp, &spss)?;
-                let id = pps.id as usize;
-                self.ppss[id] = Some(Arc::new(pps));
-            }
-            nal_type::SLICE | nal_type::IDR => self.handle_slice(nal, hdr, pts)?,
-            nal_type::SLICE_DPA | nal_type::SLICE_DPB | nal_type::SLICE_DPC => {
-                return unsupported("data partitioning (Extended profile)");
-            }
-            nal_type::END_SEQ | nal_type::END_STREAM => self.submit_pending()?,
-            // SEI, AUD, filler, SPS extension, prefix NAL, subset SPS, auxiliary and extension slices: skipped.
-            _ => {}
-        }
-        Ok(())
     }
 
     fn level_scale(&mut self, pps: &Arc<Pps>) -> Arc<LevelScale> {
@@ -451,19 +399,16 @@ impl Decoder {
             return ls.clone();
         }
         let ls: Arc<LevelScale> = Arc::from(LevelScale::new(&pps.scaling));
-        self.ls_cache.retain(|(p, _)| self.ppss.iter().flatten().any(|q| Arc::ptr_eq(p, q)));
+        self.ls_cache.retain(|(p, _)| self.sets.ppss.iter().flatten().any(|q| Arc::ptr_eq(p, q)));
         self.ls_cache.push((pps.clone(), ls.clone()));
         ls
     }
 
     fn handle_slice(&mut self, nal: &[u8], hdr: NalHeader, pts: i64) -> Result<()> {
         let rbsp = unescape_rbsp(&nal[1..]);
-        let ppss = &self.ppss;
-        let spss = &self.spss;
         let mut found: Option<(Arc<Pps>, Arc<Sps>)> = None;
         let (sh, _, _) = SliceHeader::parse(&rbsp, hdr, |id| {
-            let pps = ppss[id as usize].as_ref().ok_or_else(|| Error::MissingParameterSet(format!("PPS {id}")))?;
-            let sps = spss[pps.sps_id as usize].as_ref().ok_or_else(|| Error::MissingParameterSet(format!("SPS {}", pps.sps_id)))?;
+            let (pps, sps) = self.sets.named_by(id)?;
             // Before the header fields that depend on the SPS: they are validated for the streams
             // we decode (a 10-bit slice may have a QP below 0), so a stream we cannot decode must
             // fail as unsupported here, not as invalid there (#626).
@@ -712,6 +657,34 @@ impl Decoder {
         let wide = self.shared.pool_wide.lock().map(|p| p.len()).unwrap_or(0);
         (narrow, wide)
     }
+}
+
+/// The NAL length size an `avcC` record states, and its parameter sets: every SPS, then every PPS.
+///
+/// Every entry is checked before any is returned: a record that carries anything but an SPS in its
+/// first list and a PPS in its second (a picture slice, say) starts no picture.
+pub(crate) fn avcc_parameter_sets(avcc: &[u8]) -> Result<(usize, Vec<&[u8]>)> {
+    ensure!(avcc.len() >= 7, "avcC too short");
+    ensure!(avcc[0] == 1, "unsupported avcC version {}", avcc[0]);
+    let mut pos = 5;
+    let mut sets = Vec::new();
+    for (expected, count_mask) in [(nal_type::SPS, 0x1f), (nal_type::PPS, 0xff)] {
+        ensure!(pos < avcc.len(), "avcC truncated");
+        let count = avcc[pos] & count_mask;
+        pos += 1;
+        for _ in 0..count {
+            ensure!(pos + 2 <= avcc.len(), "avcC truncated");
+            let len = u16::from_be_bytes([avcc[pos], avcc[pos + 1]]) as usize;
+            pos += 2;
+            ensure!(pos + len <= avcc.len(), "avcC truncated");
+            let nal = &avcc[pos..pos + len];
+            let header = nal.first().copied().ok_or_else(|| Error::Invalid("empty avcC parameter set".into()))?;
+            ensure!(header & 0x1f == expected, "avcC parameter set has NAL type {}, expected {expected}", header & 0x1f);
+            sets.push(nal);
+            pos += len;
+        }
+    }
+    Ok(((avcc[4] & 3) as usize + 1, sets))
 }
 
 /// The sample layout of the pictures of `sps`.
