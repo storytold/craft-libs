@@ -279,6 +279,10 @@ struct LinkTable<'b> {
     text_lines: HashMap<u32, Option<TextLine>>,
     /// For each of those paths, the matrix of its object and whether text can lie along it there.
     own_places: HashMap<*const Geometry, (Matrix, bool)>,
+    /// The paragraph objects imported as rectangular frames, in drawing order.
+    paragraph_frames: Vec<&'b Chunk>,
+    /// The frames already recorded, including from clips reused by another object.
+    seen_paragraph_frames: HashSet<*const Chunk>,
 }
 
 impl<'b> LinkTable<'b> {
@@ -293,6 +297,15 @@ impl<'b> LinkTable<'b> {
             texts: HashMap::new(),
             text_lines: HashMap::new(),
             own_places: HashMap::new(),
+            paragraph_frames: Vec::new(),
+            seen_paragraph_frames: HashSet::new(),
+        }
+    }
+
+    /// Forgets frames first recorded while reading artwork that was discarded.
+    fn discard_paragraph_frames(&mut self, checkpoint: usize) {
+        for frame in self.paragraph_frames.drain(checkpoint..) {
+            self.seen_paragraph_frames.remove(&std::ptr::from_ref(frame));
         }
     }
 }
@@ -506,10 +519,12 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>, 
         let size = cx.page_size(page);
         let mut layers = Vec::new();
         for list in page_layers(ix, page) {
+            let paragraph_checkpoint = cx.links.paragraph_frames.len();
             let (mut layer, chains) = cx.layer(list);
             let location = if is_master {
                 guides.append(&mut layer.guides);
                 if layer.objects.is_empty() || layer.kind == LayerKind::Grid {
+                    cx.links.discard_paragraph_frames(paragraph_checkpoint);
                     // The blends and drop shadows go with the layer.
                     for _ in 0..chains.iter().map(|chain| chain.steps.len() + usize::from(chain.shadow.is_some())).sum::<usize>() {
                         cx.leave_out_linked();
@@ -521,6 +536,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>, 
                 location
             } else {
                 if layer.objects.is_empty() && layer.guides.is_empty() && layer.kind != LayerKind::Drawing {
+                    cx.links.discard_paragraph_frames(paragraph_checkpoint);
                     continue;
                 }
                 let location = BlendLayer::Page { page: pages.len(), layer: layers.len() };
@@ -563,6 +579,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>, 
         push(cx.warn, Warning::Damaged);
         None
     });
+    cx.warn_shaped_paragraph_frames();
     let warnings = std::mem::take(cx.warn);
     let drawing = Drawing { version, page_size, open_curves_filled, pages, master, guides, warnings, left_out: cx.left_out };
     Ok(Blended { drawing, blends, shadows })
@@ -1436,6 +1453,25 @@ impl<'a, 'b> Ctx<'a, 'b> {
         self.links(Reads::Blends)
     }
 
+    /// Reports the rectangular fallback after artwork, blends and preferences have had their share of the read
+    /// limits. Each paragraph's own number is only looked up once, even when multiple clips reuse it.
+    fn warn_shaped_paragraph_frames(&mut self) {
+        let ix = self.ix;
+        let profile = self.p;
+        let frames = std::mem::take(&mut self.links.paragraph_frames);
+        let mut numbers = frames.into_iter().filter_map(|list| spnd(ix, &profile, list, Reads::Drawing)).peekable();
+        // A frame without a readable object number cannot be named by the link table.
+        if numbers.peek().is_none() {
+            return;
+        }
+        let shaped = self
+            .links(Reads::Drawing)
+            .is_some_and(|links| !links.shaped_text_frames.is_empty() && numbers.any(|id| links.shaped_text_frames.contains(&id)));
+        if shaped {
+            push(self.warn, Warning::UnsupportedObjects);
+        }
+    }
+
     /// The first object with `number`, for the texts and paths that the link table names.
     fn linked_object(&mut self, number: u32, reads: Reads) -> Option<LinkedObject<'b>> {
         self.find_linked_objects(reads);
@@ -2242,11 +2278,13 @@ impl<'a, 'b> Ctx<'a, 'b> {
         self.open_clips.push(id);
         let (ix, mark, counted, dropped, misplaced) = (self.ix, guides.len(), self.left_out, self.dropped, self.misplaced);
         let patterns = self.vectors.counted.len();
+        let paragraph_checkpoint = self.links.paragraph_frames.len();
         let (objects, mut clipped_chains) = self.objects(group, guides, around);
         self.misplaced = misplaced;
         self.open_clips.pop();
         if std::mem::take(&mut self.clip_cut) {
             guides.truncate(mark);
+            self.links.discard_paragraph_frames(paragraph_checkpoint);
             self.left_out = LeftOut { emptied_clips: counted.emptied_clips + 1, ..counted };
             // The losses of the patterns first shown in the group count with the next shape that
             // shows them.
@@ -2365,6 +2403,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         if t.frame_unread {
             push(self.warn, Warning::UnsupportedObjects);
+        }
+        if frame.is_some() && self.links.chunk.is_some() && self.links.seen_paragraph_frames.insert(std::ptr::from_ref(list)) {
+            self.links.paragraph_frames.push(list);
         }
         let mut paragraphs: Vec<Paragraph> = t.paras.iter().map(|p| self.paragraph(p, fill, outline)).collect();
         paragraphs.extend(t.styled.iter().map(|p| self.styled_paragraph(p, fill, outline)));
