@@ -50,6 +50,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The defaults and the functions that existed before keep their limits. The texts of these `PsdError::LimitExceeded`
   errors no longer name a constant.
 
+### craft-memory, craft-dwg, craft-platform: the free memory is read on macOS and Windows
+
+- New crate `craft-memory` (`craft` feature `memory`): `available()` is the physical memory that a program can still
+  take, and `held()` is the memory that this process holds, on Linux, macOS and Windows.
+- `craft_dwg::free_memory`, `LimitOptions::for_machine` and `LimitOptions::for_saving` read the free memory on macOS and
+  Windows too. There, the DXF of a DWG was held to 1 GiB unless `CADCRAFT_MEMORY_GB` was set. Now it follows the memory,
+  as on Linux: up to 8 GiB for opening, and without that cap for saving.
+- `craft_platform::usage::sample` reads through `craft-memory`. On macOS, its `available` figure no longer counts the
+  memory that other programs are using, so it is lower than before. On Windows, the free memory in it is no more than
+  the memory that the process can still commit.
+
 ### craft-testkit: a test can measure the peak memory of a call
 
 - New `craft_testkit::peak_memory` (Linux only). `isolated` runs one test again in a process of its own, and `growth`
