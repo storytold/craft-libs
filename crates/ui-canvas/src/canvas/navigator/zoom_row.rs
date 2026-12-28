@@ -127,7 +127,7 @@ impl<'a> NavigatorZoomRow<'a> {
             {
                 focus::request(ui.ctx(), FocusTarget::Id(id));
             }
-            let shown = Row::new().wrap(true).show(ui, |ui, _| {
+            let shown = Row::new().enabled(value.is_some()).wrap(true).show(ui, |ui, _| {
                 let minus = zoom_out().measure_in(ui, Proposal::Min);
                 let plus = zoom_in().measure_in(ui, Proposal::Min);
                 let track = slider().measure_in(ui, Proposal::Ideal);
