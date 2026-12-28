@@ -23,9 +23,9 @@ fn the_update_helper_reads_back_its_arguments() {
         Finish::Portable { zip: PathBuf::from(r"D:\Tools\x 1.zip"), tmp: PathBuf::from(r"D:\Tools\ArtCraftLauncherData\cache\launcher-update") };
     let quiet = Finish::QuietMsi(PathBuf::from(r"C:\Updates\a b.msi"));
     for finish in [msi, quiet, portable] {
-        let args = helper_args(4242, exe, &finish);
+        let args = helper_args(4242, exe, &finish, &[]);
         assert_eq!(args.first().map(OsString::as_os_str), Some(std::ffi::OsStr::new(FINISH_FLAG)));
-        assert_eq!(parse_helper_args(&args), Some((4242, exe.to_path_buf(), finish)));
+        assert_eq!(parse_helper_args(&args), Some((4242, exe.to_path_buf(), finish, Vec::new())));
     }
     let os = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
     for bad in [
@@ -40,6 +40,25 @@ fn the_update_helper_reads_back_its_arguments() {
         os(&["--finish", "4242", "launcher.exe", "msi", "a.msi"]),
     ] {
         assert_eq!(parse_helper_args(&bad), None, "{bad:?}");
+    }
+}
+
+/// After a Windows update the app starts again with the arguments it had, so a double-clicked
+/// file opens again. Each one stays one argument, spaces and apostrophes included, after every
+/// kind of step. The helper's own flag is not passed on.
+#[trial]
+fn a_relaunch_keeps_the_opened_file_and_drops_the_helper_flag() {
+    let exe = Path::new(r"C:\Program Files\GridCraft\gridcraft.exe");
+    let started = ["Bericht.docx", FINISH_FLAG, r"C:\Users\O'Brien\Haus Anschluss.xlsx", "--", "--"].map(OsString::from);
+    let kept = relaunch_args_from(started);
+    assert_eq!(kept, ["Bericht.docx", r"C:\Users\O'Brien\Haus Anschluss.xlsx", "--", "--"].map(OsString::from));
+    for finish in [
+        Finish::Msi(PathBuf::from(r"C:\Users\O'Brien\AppData\Local\cache\gridcraft.msi")),
+        Finish::QuietMsi(PathBuf::from(r"C:\Updates\a b.msi")),
+        Finish::Portable { zip: PathBuf::from(r"D:\Tools\x 1.zip"), tmp: PathBuf::from(r"D:\Tools\GridCraftData\cache\launcher-update") },
+    ] {
+        let args = helper_args(7, exe, &finish, &kept);
+        assert_eq!(parse_helper_args(&args), Some((7, exe.to_path_buf(), finish, kept.clone())));
     }
 }
 

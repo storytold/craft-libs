@@ -27,33 +27,50 @@ pub(super) enum Finish {
 }
 
 /// The helper's arguments: [`FINISH_FLAG`], the process id to wait for, the exe to start
-/// afterwards, then the step.
+/// afterwards, then the step. When `relaunch` is not empty, a `--` and those arguments follow,
+/// and the app is started again with them. They stay a list of arguments, never one script string.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(super) fn helper_args(pid: u32, exe: &Path, finish: &Finish) -> Vec<OsString> {
+pub(super) fn helper_args(pid: u32, exe: &Path, finish: &Finish, relaunch: &[OsString]) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec![FINISH_FLAG.into(), pid.to_string().into(), exe.into()];
     match finish {
         Finish::Msi(msi) => args.extend(["msi".into(), msi.into()]),
         Finish::QuietMsi(msi) => args.extend(["msi-quiet".into(), msi.into()]),
         Finish::Portable { zip, tmp } => args.extend(["portable".into(), zip.into(), tmp.into()]),
     }
+    if !relaunch.is_empty() {
+        args.push("--".into());
+        args.extend(relaunch.iter().cloned());
+    }
     args
 }
 
-/// Reads [`helper_args`] back.
+/// The arguments the app was started with, for starting it again after the update: a file a
+/// double-click opened is one of them. [`FINISH_FLAG`], which this crate adds, is left out.
+#[cfg(any(windows, test))]
+pub(super) fn relaunch_args_from(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    args.into_iter().filter(|arg| arg != FINISH_FLAG).collect()
+}
+
+/// Reads [`helper_args`] back. The arguments after the first `--` are the ones the app is started
+/// again with. Anything else after the step is refused.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(super) fn parse_helper_args(args: &[OsString]) -> Option<(u32, PathBuf, Finish)> {
-    let [flag, pid, exe, step @ ..] = args else { return None };
+pub(super) fn parse_helper_args(args: &[OsString]) -> Option<(u32, PathBuf, Finish, Vec<OsString>)> {
+    let [flag, pid, exe, rest @ ..] = args else { return None };
     if flag != FINISH_FLAG {
         return None;
     }
     let pid = pid.to_str()?.parse().ok()?;
+    let (step, relaunch) = match rest.iter().position(|arg| arg == "--") {
+        Some(at) => (&rest[..at], rest[at + 1..].to_vec()),
+        None => (rest, Vec::new()),
+    };
     let finish = match step {
         [kind, msi] if kind == "msi" => Finish::Msi(msi.into()),
         [kind, msi] if kind == "msi-quiet" => Finish::QuietMsi(msi.into()),
         [kind, zip, tmp] if kind == "portable" => Finish::Portable { zip: zip.into(), tmp: tmp.into() },
         _ => return None,
     };
-    Some((pid, exe.into(), finish))
+    Some((pid, exe.into(), finish, relaunch))
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -69,9 +86,9 @@ pub(super) const HELPER_DIR: &str = "launcher-update-helper";
 pub(super) const PORTABLE_STAGING: &str = "launcher-update";
 
 /// Copies this program into the cache as the update helper, which waits for `pid` to exit, does
-/// `finish` and starts `exe`. Run from the cache, the helper doesn't hold the installed exe that
-/// the step replaces. The returned [`Restart`] records `release` as installed and starts the
-/// helper.
+/// `finish` and starts `exe` with the arguments this program was started with. Run from the
+/// cache, the helper doesn't hold the installed exe that the step replaces. The returned
+/// [`Restart`] records `release` as installed and starts the helper.
 #[cfg(windows)]
 pub(super) fn windows_helper(app: &App, paths: &Paths, release: &Release, pid: u32, exe: &Path, finish: &Finish) -> Result<Restart, String> {
     let program = std::env::current_exe().map_err(|e| format!("couldn't find this program ({e})"))?;
@@ -82,7 +99,7 @@ pub(super) fn windows_helper(app: &App, paths: &Paths, release: &Release, pid: u
     let helper = dir.join(program.file_name().ok_or("this program has no file name")?);
     std::fs::copy(&program, &helper).map_err(|e| format!("couldn't schedule the update ({e})"))?;
     let mut cmd = process::command(&helper);
-    cmd.args(helper_args(pid, exe, finish));
+    cmd.args(helper_args(pid, exe, finish, &relaunch_args_from(std::env::args_os().skip(1))));
     clear_pretend_version(&mut cmd, app);
     let (paths, release) = (paths.clone(), release.clone());
     Ok(Restart::later(move || {
@@ -100,7 +117,7 @@ pub fn finish(app: &App, args: &[OsString]) -> Option<Result<(), String>> {
     if args.first().is_none_or(|a| a != FINISH_FLAG) {
         return None;
     }
-    let Some((pid, exe, step)) = parse_helper_args(args) else { return Some(Err("the update helper's arguments are incomplete".into())) };
+    let Some((pid, exe, step, relaunch)) = parse_helper_args(args) else { return Some(Err("the update helper's arguments are incomplete".into())) };
     let Ok(me) = std::env::current_exe() else { return Some(Err("the update helper couldn't find itself".into())) };
     let paths = match Paths::for_exe(app, &exe) {
         Ok(paths) => paths,
@@ -115,9 +132,14 @@ pub fn finish(app: &App, args: &[OsString]) -> Option<Result<(), String>> {
     let registered = matches!(step, Finish::Msi(_) | Finish::QuietMsi(_))
         && matches!(crate::msi_copy::windows::find(app, &exe), Some(crate::msi_copy::MsiCopy::Registered { .. }));
     let wait = |pid| process::wait_for_exit(pid, std::time::Duration::from_secs(60));
+    // `finish_step` starts the app only once the old process has exited, so a single-instance lock
+    // is free and these arguments open the file the user double-clicked.
     let start = |exe: &Path| {
-        signed_like(app, &me, exe)
-            .and_then(|()| process::spawn_detached(std::process::Command::new(exe)).map_err(|e| format!("couldn't start {} ({e})", exe.display())))
+        signed_like(app, &me, exe).and_then(|()| {
+            let mut cmd = std::process::Command::new(exe);
+            cmd.args(&relaunch);
+            process::spawn_detached(cmd).map_err(|e| format!("couldn't start {} ({e})", exe.display()))
+        })
     };
     Some(finish_step(app, &me, &paths, pid, exe, &step, registered, &wait, &start))
 }
