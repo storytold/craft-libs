@@ -1,6 +1,6 @@
 use super::blocks::thematic_break;
 use super::inlines::{is_punct, within};
-use super::{Align, Arc, Cell, Document, FBlock, FTable, Fmt, Inline, Kind, model};
+use super::{Align, Arc, Cell, Document, FBlock, FTable, Fmt, Inline, Kind, Para, model};
 
 // ---------------------------------------------------------------------------------------------
 // Export
@@ -331,13 +331,137 @@ fn heading_text(body: &str) -> String {
     s
 }
 
+/// Where a list item that can still take blocks is written.
+#[derive(Clone, Copy)]
+struct OpenItem {
+    /// The column of the `>` of the quote around its list, if any.
+    quote: Option<usize>,
+    /// The columns of its marker and of its text, counted from the inside of that quote.
+    marker: usize,
+    text: usize,
+}
+
+/// What a line in the quote at column `quote` starts with.
+fn quote_lead(quote: Option<usize>) -> String {
+    quote.map_or_else(String::new, |column| format!("{}> ", " ".repeat(column)))
+}
+
+/// The last item of each list level, while it is open.
+#[derive(Default)]
+struct OpenItems([Option<OpenItem>; 9]);
+
+impl OpenItems {
+    /// The innermost open item above level `end` that a block can be in. A block that isn't quoted
+    /// ends a quote, so it is only in an item outside one.
+    fn innermost(&self, end: usize, quoted: bool) -> Option<OpenItem> {
+        self.0.iter().take(end).rev().flatten().find(|item| quoted || item.quote.is_none()).copied()
+    }
+
+    /// The column of the quote a list item of level `lv` is in: the quote around its parent item,
+    /// or one of its own at the parent's text.
+    fn quote_of(&self, lv: usize, quoted: bool) -> Option<usize> {
+        quoted.then(|| self.innermost(lv, true).map_or(0, |parent| parent.quote.unwrap_or(parent.text)))
+    }
+
+    /// Ends the items from level `from` on, and those in a quote that a block outside it ends.
+    fn end(&mut self, from: usize, quoted: bool) {
+        for (level, item) in self.0.iter_mut().enumerate() {
+            if level >= from || (!quoted && item.is_some_and(|item| item.quote.is_some())) {
+                *item = None;
+            }
+        }
+    }
+
+    /// Opens an item of level `lv` whose marker and the space after it take `marker_len` columns.
+    fn open(&mut self, lv: usize, quoted: bool, marker_len: usize) -> OpenItem {
+        let quote = self.quote_of(lv, quoted);
+        // The first item in a quote, or with no item around it, starts at its edge: four more
+        // columns would make it indented code. A sublist is at least at its parent's text.
+        let parent = self.innermost(lv, quoted).filter(|parent| parent.quote == quote);
+        let marker = parent.map_or(0, |parent| parent.text.max(parent.marker + 4));
+        let item = OpenItem { quote, marker, text: marker + marker_len };
+        self.end(lv, quoted);
+        if let Some(slot) = self.0.get_mut(lv) {
+            *slot = Some(item);
+        }
+        item
+    }
+}
+
+/// What separates the block at `i`, at list level `lv` in the quote at column `quote`, from the
+/// next one: a line of the quote where the next one is in the same quote's list, else an empty
+/// line, which ends the quote.
+fn quote_break(blocks: &[FBlock], i: usize, lv: usize, quote: Option<usize>, open: &OpenItems) -> String {
+    let goes_on = match blocks.get(i + 1) {
+        Some(FBlock::Para(q)) if q.kind == Kind::Quote => match q.list {
+            Some(li) => open.quote_of(usize::from(li.level.min(8)), true) == quote,
+            None => model::continues_list(blocks, i + 1)
+                .map(usize::from)
+                .filter(|level| *level <= lv)
+                .and_then(|level| open.innermost(level + 1, true))
+                .is_some_and(|item| item.quote == quote),
+        },
+        _ => false,
+    };
+    if goes_on { quote_lead(quote).trim_end().to_string() } else { String::new() }
+}
+
+/// What each line of the block at `i` starts with, and the line after it: `p`, a further paragraph
+/// of the last item of level `lv`. In a quoted item the quote is around the list, else in the item.
+fn further_paragraph_lines(blocks: &[FBlock], i: usize, p: &Para, lv: usize, open: &OpenItems) -> (String, String) {
+    let quoted = p.kind == Kind::Quote;
+    let item = open.innermost(lv + 1, quoted);
+    let text = item.map_or(0, |item| item.text);
+    if !quoted {
+        return (" ".repeat(text), String::new());
+    }
+    if let Some(quote) = item.and_then(|item| item.quote) {
+        return (format!("{}{}", quote_lead(Some(quote)), " ".repeat(text)), quote_break(blocks, i, lv, Some(quote), open));
+    }
+    // The next paragraph of the item's quote is in the same one.
+    let goes_on = matches!(blocks.get(i + 1), Some(FBlock::Para(q)) if q.kind == Kind::Quote)
+        && model::continues_list(blocks, i + 1).map(usize::from) == Some(lv);
+    let lead = quote_lead(Some(text));
+    let after = if goes_on { lead.trim_end().to_string() } else { String::new() };
+    (lead, after)
+}
+
+/// A list item's text, before what starts its lines is escaped.
+fn item_text(p: &Para) -> String {
+    if p.kind == Kind::Code { code_span(&p.text()) } else { inlines_md(&p.inlines) }
+}
+
+/// The line between the list item at `i`, just written as `item` at level `lv`, and the next
+/// block, if they need one. `empty`: the item has no text.
+fn line_after_item(blocks: &[FBlock], i: usize, lv: usize, item: OpenItem, empty: bool, open: &OpenItems) -> Option<String> {
+    let next = match blocks.get(i + 1) {
+        Some(FBlock::Para(q)) => q.list.map(|li| (q, li)),
+        _ => None,
+    };
+    if let Some((q, li)) = next {
+        let (level, quoted) = (usize::from(li.level.min(8)), q.kind == Kind::Quote);
+        if quoted == item.quote.is_some() && open.quote_of(level, quoted) == item.quote {
+            // Only an item with text, in a list starting at 1 if it is numbered, can interrupt its
+            // parent's paragraph. A lone `-` under that would even make it a heading.
+            let interrupts = || !(li.ordered && li.start > 1) && !item_text(q).trim().is_empty();
+            let needs_break = level > lv && !empty && !interrupts();
+            return needs_break.then(|| quote_lead(item.quote).trim_end().to_string());
+        }
+        // An item with no text ends at an empty line, so its quoted sublist comes right after it.
+        if empty && level > lv && quoted {
+            return None;
+        }
+    }
+    // A list going into or out of a quote needs a block boundary.
+    Some(quote_break(blocks, i, lv, item.quote, open))
+}
+
 pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
     let mut i = 0;
     let mut counters = [0u32; 9];
     let mut prev_list = false;
-    // How far each level's last item's text is indented (where its further paragraphs go), and
-    // the level of the last item.
-    let mut conts = [0usize; 9];
+    // Where each level's last item is written, and the level of the last item.
+    let mut open = OpenItems::default();
     let mut prev_level = 0usize;
     let mut prev_top_ordered = false;
     while let Some(b) = blocks.get(i) {
@@ -377,6 +501,9 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
                         if !prev_list || (lv == 0 && prev_top_ordered != li.ordered) {
                             counters = [0; 9];
                         }
+                        if !prev_list {
+                            open = OpenItems::default();
+                        }
                         if lv == 0 {
                             prev_top_ordered = li.ordered;
                         }
@@ -391,11 +518,9 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
                             *d = 0;
                         }
                         let marker = if li.ordered { format!("{}.", n.unwrap_or(1)) } else { "-".to_string() };
-                        let pad = " ".repeat(4 * lv);
-                        let cont = " ".repeat(4 * lv + marker.len() + 1);
-                        if let Some(c) = conts.get_mut(lv) {
-                            *c = cont.len();
-                        }
+                        let item = open.open(lv, p.kind == Kind::Quote, marker.len() + 1);
+                        let pad = " ".repeat(item.marker);
+                        let cont = " ".repeat(item.text);
                         prev_level = lv;
                         let body = if p.kind == Kind::Code {
                             code_span(&p.text())
@@ -407,23 +532,10 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
                         let line = format!("{pad}{marker} {body}").trim_end().to_string();
                         // A list inside a block quote stays in it: every line of the item, its
                         // continuation lines included, takes the quote marker.
-                        let line = if p.kind == Kind::Quote { format!("> {}", line.replace('\n', "\n> ")) } else { line };
-                        out.push(line);
+                        let lead = quote_lead(item.quote);
+                        out.push(format!("{lead}{}", line.replace('\n', &format!("\n{lead}"))));
                         prev_list = true;
-                        let quoted = |k: Kind| k == Kind::Quote;
-                        let next_list = match blocks.get(i + 1) {
-                            Some(FBlock::Para(q)) if quoted(q.kind) == quoted(p.kind) => q.list,
-                            _ => None,
-                        };
-                        if let Some(next) = next_list {
-                            // Only a list starting at 1 can interrupt its parent's paragraph.
-                            if usize::from(next.level.min(8)) > lv && next.ordered && next.start > 1 && !body.trim().is_empty() {
-                                out.push(if quoted(p.kind) { ">".to_string() } else { String::new() });
-                            }
-                        } else {
-                            // A list going into or out of a quote needs a block boundary.
-                            out.push(String::new());
-                        }
+                        out.extend(line_after_item(blocks, i, lv, item, body.trim().is_empty(), &open));
                     }
                     // A list item's further paragraph: in its item, and the list goes on after it.
                     None if in_item.is_some() => {
@@ -433,13 +545,14 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
                         for d in counters.iter_mut().skip(lv + 1) {
                             *d = 0;
                         }
-                        let pad = " ".repeat(conts.get(lv).copied().unwrap_or(0));
+                        open.end(lv + 1, p.kind == Kind::Quote);
+                        let (lead, after) = further_paragraph_lines(blocks, i, p, lv, &open);
                         let text = match p.kind {
                             Kind::Heading(n) => format!("{} {}", "#".repeat(n.clamp(1, 6) as usize), heading_text(&body)),
-                            _ => escape_lines(body).replace("\\\n", &format!("\\\n{pad}")),
+                            _ => escape_lines(body).replace("\\\n", &format!("\\\n{lead}")),
                         };
-                        out.push(format!("{pad}{text}").trim_end().to_string());
-                        out.push(String::new());
+                        out.push(format!("{lead}{text}").trim_end().to_string());
+                        out.push(after);
                     }
                     None => {
                         prev_list = false;

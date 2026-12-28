@@ -386,9 +386,8 @@ impl Guide {
         let labs: Vec<[f64; 3]> = palette.iter().map(|c| lab(*c)).collect();
         let nearest = |c: Srgba| {
             let l = lab(c);
-            let best =
-                (0..palette.len()).min_by(|&a, &b| craft_cms::math::delta_e2000(labs[a], l).total_cmp(&craft_cms::math::delta_e2000(labs[b], l)));
-            best.map_or(c, |i| palette[i])
+            let best = labs.iter().enumerate().map(|(i, lab)| (i, craft_cms::math::delta_e2000(*lab, l))).min_by(|a, b| a.1.total_cmp(&b.1));
+            best.map_or(c, |(i, _)| palette[i])
         };
         let centre = self.centre();
         for (row, c) in self.grid.iter_mut().zip(&mut self.colors) {

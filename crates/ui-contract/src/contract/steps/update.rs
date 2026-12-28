@@ -4,6 +4,7 @@ use super::erased::ValueSteps;
 use super::scroll_owner::route_to_scroll_owner;
 use crate::contract::cx::CxCore;
 use crate::contract::{Component, Cx, EscapeEdit, Resolved};
+use crate::runtime::commands::CommandKind;
 use crate::runtime::focus::{self};
 use crate::runtime::keys;
 use craft_behavior::{CancelReason, GesturePhase, Input, Intent, PartRef};
@@ -16,18 +17,40 @@ pub(crate) fn takes_activation(resolved: &Resolved<'_>) -> bool {
 /// A key or AccessKit activation in this pass, with the modifiers held in it: the press that routed
 /// `Intent::Activate` carries them, and the pass's pointer frame reads them from the same input a pointer activation's
 /// modifiers come from (Alt+Enter adds the way Alt+click does).
-pub(crate) fn key_activation(ctx: &egui::Context) -> crate::contract::Activation {
-    crate::contract::Activation { by_key: true, mods: crate::runtime::pointer::frame_raw(ctx).mods }
+/// `repeat` tells an auto-repeat of a held key.
+pub(crate) fn key_activation(ctx: &egui::Context, repeat: bool) -> crate::contract::Activation {
+    crate::contract::Activation { by_key: true, mods: crate::runtime::pointer::frame_raw(ctx).mods, repeat }
 }
 
-/// Step 9, update, the part the library writes: the keyboard activation.
-pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
-    if super::label::click_blocked(core) && !core.activation.is_some_and(|activation| activation.by_key) {
+/// Whether an activation flips what the framework itself knows to flip: a bound command that switches something on or
+/// off, which a focused part runs too, or the popup of the focused part.
+fn flips_bound(core: &CxCore<'_>) -> bool {
+    core.command.as_deref().is_some_and(|command| command.kind == CommandKind::Toggle || command.checked.is_some())
+        || core.active_now().is_some_and(|part| core.toggles.iter().any(|toggle| toggle.part == part))
+}
+
+/// Step 9, update, the part the library writes: the keyboard activation. While the activation flips something (`flips`,
+/// `Component::flips_on_activation`), the auto-repeats of a held key activate nothing.
+pub(crate) fn update_inputs(core: &mut CxCore<'_>, flips: bool) {
+    // Only a pointer activation or a reported click can be cleared here. Keep routing
+    // keyboard and accessibility intents even on passes with neither.
+    if (core.activation.is_some() || core.response.flags.contains(egui::response::Flags::CLICKED))
+        && !core.activation.is_some_and(|activation| activation.by_key)
+        && super::label::click_blocked(core)
+    {
         core.activation = None;
         core.response.flags.remove(egui::response::Flags::CLICKED);
     }
-    if let Some(mods) = core.intents.take_activation() {
-        let activation = crate::contract::Activation { by_key: true, mods };
+    let flips = flips || flips_bound(core);
+    // A group member's activation comes with the core, not as an intent.
+    if flips && core.activation.is_some_and(|activation| activation.repeat) {
+        core.activation = None;
+    }
+    // A click in the pass of a repeat stands.
+    if let Some((mods, repeat)) = core.intents.take_activation(&core.ctx, flips)
+        && !(repeat && core.activation.is_some())
+    {
+        let activation = crate::contract::Activation { by_key: true, mods, repeat };
         if takes_activation(core.resolved) {
             core.activation = Some(activation);
         } else if core.resolved.enabled && core.resolved.read_only {
@@ -37,9 +60,20 @@ pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
     // An AccessKit click on a part is a click on the component as a pointer click on the part is: the response
     // reports it, and a toggling part or a part reader takes it as it takes the pointer's.
     if core.intents.any_access_click() && takes_activation(core.resolved) {
-        core.activation.get_or_insert(crate::contract::Activation { by_key: false, mods: craft_keymap::Mods::NONE });
+        if core.activation.is_none_or(|activation| activation.repeat) {
+            core.activation = Some(crate::contract::Activation { by_key: false, mods: craft_keymap::Mods::NONE, repeat: false });
+        }
         core.part_clicked = true;
     }
+}
+
+/// Turns Expand and Collapse on a part whose click opens and closes (`SubNode::expands_by_click`) into its click. The
+/// component may have turned read-only, dropped the part, or opened or closed it since the node offered them, so this
+/// pass's state decides.
+pub(crate) fn expand_clicks<C: Component>(comp: &C, core: &mut CxCore<'_>) {
+    let (takes, results) = (takes_activation(core.resolved), &core.results);
+    core.intents
+        .settle_expand_clicks(|part, shown| takes && results.contains_key(&(part.key, part.index)) && comp.part_expanded(part, shown) == Some(shown));
 }
 
 /// Step 9, before the component: a gesture cancelled under its press is live again once the press is released.
@@ -140,17 +174,17 @@ pub(crate) fn secondary_click(core: &CxCore<'_>) -> bool {
 /// not take. The request is at the part under the pointer for a release, at the active part for the intent, at the
 /// named part for the AccessKit request, else at the component.
 pub(crate) fn record_context(core: &CxCore<'_>) {
-    let part = if core.intents.untaken(&Intent::ContextMenu) {
-        focus::active_part(&core.ctx, core.id)
+    let (part, source) = if core.intents.untaken(&Intent::ContextMenu) {
+        (focus::active_part(&core.ctx, core.id), keys::ContextSource::KeyOrAccess)
     } else if let Some(part) = core.intents.access_context() {
-        Some(part)
+        (Some(part), keys::ContextSource::KeyOrAccess)
     } else if secondary_click(core) {
-        core.results.iter().find(|(_, result)| result.hovered).map(|(&(key, index), _)| PartRef { key, index })
+        (core.results.iter().find(|(_, result)| result.hovered).map(|(&(key, index), _)| PartRef { key, index }), keys::ContextSource::Pointer)
     } else {
         return;
     };
     let part = part.and_then(|part| core.results.get(&(part.key, part.index)).map(|result| (part, result.rect)));
-    keys::request_context(&core.ctx, core.id, part.map_or(core.rect, |(_, rect)| rect), part.map(|(part, _)| part));
+    keys::request_context(&core.ctx, core.id, part.map_or(core.rect, |(_, rect)| rect), part.map(|(part, _)| part), source);
 }
 
 /// Writes back what the component left untaken, and its state-dependent claims for the next frames.

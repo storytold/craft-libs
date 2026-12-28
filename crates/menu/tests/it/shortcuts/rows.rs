@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use craft_host::{AppInfo, Host};
-use craft_keymap::{Binding, CommandDef, CommandRef, Keymap, Platform, Policy, Scope, Scopes};
+use craft_keymap::{Binding, CommandDef, CommandRef, Keymap, Platform, Policy, Profiles, Scope, Scopes};
 use craft_menu::shortcuts::{Area, HoldSetting, Outcome};
 use craft_ui::contract::Role;
 use craft_ui::testing::trial;
@@ -34,6 +34,72 @@ fn every_row_that_can_take_a_shortcut_has_its_add_button() {
         let add = format!("Add a shortcut to {label}");
         assert!(rig.has(&add), "{label:?} has no add button; buttons {:?}", rig.names_with(craft_ui::contract::Role::BUTTON, "Add a shortcut"));
     }
+}
+
+/// Filter and Search share a line where they fit. In a narrow window they break onto lines of their own, nothing the
+/// dialog shows runs past its edge, and OK ends the footer's last line.
+#[trial]
+fn the_filter_shares_the_search_line_and_a_narrow_dialog_cuts_nothing() {
+    let mut options = fixture::options();
+    options.area_tabs = true;
+    let holds = HoldSetting::new(false, 0.25, 0.1..=1.0);
+    let mut rig = Rig::with_holds(fixture::keymap(Platform::Mac), options, holds);
+    let (filter, search) = (rig.find("Filter:").rect, rig.find("Search:").rect);
+    assert!((filter.center().y - search.center().y).abs() < 1.0 && filter.right() <= search.left(), "one line: {filter:?}, {search:?}");
+
+    rig.fixture.window(egui::vec2(420.0, 900.0));
+    rig.fixture.settle();
+    let (filter, search) = (rig.find("Filter:").rect, rig.find("Search:").rect);
+    assert!(filter.bottom() <= search.top(), "a line each: {filter:?}, {search:?}");
+    let ok = rig.find("OK").rect;
+    let past: Vec<_> = rig.fixture.texts().iter().filter(|run| run.rect.right() > ok.right() + 0.5).map(|run| (&run.text, run.rect)).collect();
+    assert!(past.is_empty(), "past the content's end edge at {}: {past:?}", ok.right());
+    let others = ["Undo", "Redo", "Reset All…", "Cancel"].map(|label| rig.find(label).rect);
+    let end = others.iter().map(|rect| rect.right()).fold(f32::NEG_INFINITY, f32::max);
+    assert!((ok.right() - end).abs() < 1.0, "OK stands at the end edge: {ok:?}, {others:?}");
+    assert!(others.iter().all(|rect| rect.bottom() < ok.bottom() + 0.5), "OK is on the last line: {ok:?}, {others:?}");
+}
+
+#[trial]
+fn a_narrow_dialog_with_a_show_select_keeps_its_header_controls_inside() {
+    let mut options = fixture::options();
+    options.area_tabs = false;
+    let holds = HoldSetting::new(true, 0.25, 0.1..=1.0);
+    let mut rig = Rig::with_holds(fixture::keymap(Platform::Mac), options, holds);
+    rig.fixture.window(egui::vec2(420.0, 900.0));
+    rig.fixture.settle();
+    let inside = |rig: &Rig, label, rect: egui::Rect| {
+        let left = rig.named("Commands", Role::TABLE).rect.left();
+        let right = rig.find("OK").rect.right();
+        assert!(rect.is_positive() && rect.left() >= left - 0.5 && rect.right() <= right + 0.5, "{label} at {rect:?} fits inside {left}..{right}");
+    };
+    for (label, role) in [("Show:", Role::COMBO_BOX), ("Filter:", Role::COMBO_BOX), ("Search:", Role::TEXT_INPUT)] {
+        inside(&rig, label, rig.control(label, role).rect);
+    }
+
+    rig.fixture.window(egui::vec2(300.0, 900.0));
+    rig.fixture.settle();
+    let switch = rig.control("Hold Shortcuts", Role::SWITCH).rect;
+    let delay = rig.control("Hold delay (seconds):", Role::SPIN_BUTTON).rect;
+    inside(&rig, "Hold Shortcuts", switch);
+    inside(&rig, "Hold delay (seconds):", delay);
+    let (table, search) = (rig.named("Commands", Role::TABLE).rect, rig.control("Search:", Role::TEXT_INPUT).rect);
+    assert!(table.right() < 300.0 && search.right() < 300.0, "the window's edge cuts nothing: {table:?}, {search:?}");
+    assert!(switch.bottom() <= delay.top(), "the delay field wraps below the switch: {switch:?}, {delay:?}");
+}
+
+/// The form of a new set breaks onto more lines in a narrow window, and its buttons stay inside the dialog.
+#[trial]
+fn a_narrow_dialog_keeps_the_new_set_form_inside() {
+    let mut rig = Rig::mac_with_sets(Profiles::default());
+    rig.fixture.window(egui::vec2(420.0, 900.0));
+    rig.fixture.settle();
+    rig.action("New Set…");
+    rig.fixture.settle();
+    let right = rig.find("OK").rect.right();
+    let (name, create) = (rig.control("Name:", Role::TEXT_INPUT).rect, rig.find("Create").rect);
+    assert!(create.right() <= right + 0.5 && name.right() <= right + 0.5, "inside the dialog, which ends at {right}: {name:?}, {create:?}");
+    assert!(name.bottom() <= create.top(), "the buttons stand below the name: {name:?}, {create:?}");
 }
 
 /// A query typed in capitals finds the row: the search folds the dotted capital İ to `i`, where a lowercase fold
@@ -335,6 +401,38 @@ fn a_labelled_panel_scope_shows_and_searches_its_label_and_keeps_its_id() {
 fn area_tabs_are_named_show() {
     let rig = Rig::tuned(Platform::Mac, |options| options.area_tabs = true);
     assert_eq!(rig.names_with(Role::TAB_LIST, ""), ["Show:"]);
+}
+
+/// The table takes its share of a dialog that its footer makes wider than the page: with only a few short entries as
+/// tabs over it, and with a column heading that makes the table the widest part of the page.
+#[trial]
+fn the_table_takes_its_share_of_the_dialog_under_a_few_short_tabs() {
+    let table = |tabs: bool, count: usize, heading: Option<&'static str>| {
+        let rig = Rig::tuned(Platform::Mac, |options| {
+            options.area_tabs = tabs;
+            options.own_areas = true;
+            let tools = Area::new("tools", "Tools", is_tool);
+            let tools = match heading {
+                Some(heading) => tools.heading(heading),
+                None => tools,
+            };
+            options.areas = vec![tools, Area::new("menu", "Menu", |def| !is_tool(def))];
+            options.areas.truncate(count);
+        });
+        assert_eq!(rig.names_with(Role::TAB, "").len(), if tabs { count } else { 0 });
+        (rig.named("Commands", Role::TABLE).rect, rig.fixture.by_role(Role::DIALOG).first().expect("the dialog").rect, rig)
+    };
+    let long = "Tool Panel Commands and Their Hidden Tools";
+    for (tabs, count, heading) in [(true, 1, None), (true, 2, None), (false, 1, Some(long))] {
+        let (shown, dialog, rig) = table(tabs, count, heading);
+        assert!(shown.width() > 0.55 * dialog.width(), "{count} areas, tabs {tabs}: the table takes its share: {shown:?} in {dialog:?}");
+        // The Show select stands in the header's line, so a dialog with it is wider than one with tabs.
+        let (plain, ..) = table(tabs, 1, None);
+        assert!((shown.width() - plain.width()).abs() < 1.0, "as with one plain entry: {shown:?} against {plain:?}");
+        assert!(rig.has("Marquee Tool: M"), "the row has room for its shortcut");
+        let add = rig.find("Add a shortcut to Marquee Tool").rect;
+        assert!(shown.contains_rect(add) && add.width() >= 16.0, "and for its add button: {add:?} in {shown:?}");
+    }
 }
 
 /// With `keep_empty_areas`, Show lists an app's own entry even when it holds no catalog entry, and its table says that

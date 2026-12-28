@@ -91,6 +91,9 @@ impl ColumnKey {
 pub enum ColumnWidth {
     /// The width of the widest cell.
     Content,
+    /// The width of the widest cell of every `Even` column of the grid: the `Even` columns are all as wide as each
+    /// other, a row of parameter cells whose captions differ in length.
+    Even,
     /// The app's width.
     Fixed(f32),
     /// This many control heights; the owner that knows the control height resolves it with
@@ -146,6 +149,11 @@ impl ColumnWidth {
     /// Whether the column's share may go below what its cells take at their least (`giving_way`).
     pub const fn gives_way(self) -> bool {
         matches!(self, Self::Fill { gives_way: true, .. })
+    }
+
+    /// Whether the column's width comes from its cells: `Content` and `Even`.
+    pub const fn from_cells(self) -> bool {
+        matches!(self, Self::Content | Self::Even)
     }
 
     /// The least width the app gave the column: a `Fill` column's `least`, else none.

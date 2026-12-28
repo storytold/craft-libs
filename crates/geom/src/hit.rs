@@ -46,11 +46,14 @@ pub fn polygon_covers_rect(path: &BezPath, r: Rect, tol: f64) -> bool {
     if (turning.abs() - std::f64::consts::TAU).abs() > 1e-6 {
         return false;
     }
+    if sign == 0.0 {
+        return false;
+    }
     let inner = r.inflate(-tol, -tol);
-    sign != 0.0
-        && [Point::new(inner.x0, inner.y0), Point::new(inner.x1, inner.y0), Point::new(inner.x1, inner.y1), Point::new(inner.x0, inner.y1)]
-            .into_iter()
-            .all(|c| fill_contains(path, FillRule::NonZero, c))
+    let path = closed(path);
+    [Point::new(inner.x0, inner.y0), Point::new(inner.x1, inner.y0), Point::new(inner.x1, inner.y1), Point::new(inner.x0, inner.y1)]
+        .into_iter()
+        .all(|c| path.winding(c) != 0)
 }
 
 /// Is `p` inside the filled area of `path` under `rule`? Open subpaths are implicitly closed (as when filled).
@@ -181,7 +184,7 @@ pub fn intersects_rect(path: &PathData, r: Rect) -> bool {
         kurbo::Line::new((r.x1, r.y1), (r.x0, r.y1)),
         kurbo::Line::new((r.x0, r.y1), (r.x0, r.y0)),
     ];
-    path.to_bezpath().segments().any(|seg| edges.iter().any(|e| !seg.intersect_line(*e).is_empty()))
+    path.path_segments().any(|seg| edges.iter().any(|e| !seg.intersect_line(*e).is_empty()))
 }
 
 #[cfg(test)]
@@ -202,6 +205,9 @@ mod tests {
             b
         };
         assert!(polygon_covers_rect(&poly(&[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)]), page, 0.01));
+        let mut open = poly(&[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)]);
+        assert_eq!(open.pop(), Some(PathEl::ClosePath));
+        assert!(polygon_covers_rect(&open, page, 0.01), "an open polygon covers the same area as its implicitly closed fill");
         assert!(polygon_covers_rect(&poly(&[(50.0, -60.0), (160.0, 50.0), (50.0, 160.0), (-60.0, 50.0)]), page, 0.01), "turned, around it");
         // The page's bounding box, but its corners are cut away.
         assert!(!polygon_covers_rect(&poly(&[(50.0, 0.0), (100.0, 50.0), (50.0, 100.0), (0.0, 50.0)]), page, 0.01));

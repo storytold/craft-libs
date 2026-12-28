@@ -24,6 +24,7 @@
 pub(crate) mod stories;
 
 use craft_behavior::{ColumnKey, ColumnWidth, EditEvent, IconId, Mixed, Selection, SelectionChange, keyed};
+use craft_theme::Srgba;
 use craft_ui::contract::{
     Bind, CollectionEvent, ColumnSpec, ContextMenuRequest, ListDrag, NoValue, Outcome, Props as _, ReorderMove, ReorderRule, SelectMode,
     ShowCollection as _, ShowContainer as _, request_rename,
@@ -32,6 +33,7 @@ use craft_ui::list::{ListRow, RowEvent, TrailingFace, TrailingPart};
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, Label, WordTemplate};
 use craft_ui::sections::{FooterAction, FooterBar, Panel};
+use craft_ui::style::DataColor;
 use craft_ui::table::Table;
 use egui::{Id, Response, Ui};
 use std::borrow::Cow;
@@ -65,6 +67,27 @@ const NEW: usize = 2;
 const MOVE_DOWN: usize = 3;
 const MOVE_UP: usize = 4;
 
+/// A host-supplied color label on a page or artboard row. Its name is the marker's tooltip and accessible description.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PageLabelColor {
+    /// The label's RGB color.
+    pub rgb: [u8; 3],
+    /// The localized name of the color label, supplied by the host.
+    pub name: String,
+}
+
+impl PageLabelColor {
+    fn icon(&self, active: bool) -> IconSpec<'static> {
+        let [r, g, b] = self.rgb;
+        if active {
+            IconSpec::swatch(Srgba::rgb(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0))
+        } else {
+            IconSpec::svg(IconId::new("square")).data_color(DataColor::new(egui::Color32::from_rgb(r, g, b)))
+        }
+    }
+}
+
 /// One row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -73,18 +96,27 @@ pub struct PageListRow {
     pub name: String,
     /// Whether the row is locked against edits.
     pub locked: bool,
+    /// An optional color marker, filled for the active page and outlined for any other page.
+    pub color_label: Option<PageLabelColor>,
 }
 
 impl PageListRow {
     /// A row named `name`, unlocked.
     pub fn new(name: impl Into<String>) -> Self {
-        PageListRow { name: name.into(), locked: false }
+        PageListRow { name: name.into(), locked: false, color_label: None }
     }
 
     /// Whether the row is locked against edits.
     #[must_use]
     pub const fn locked(mut self, locked: bool) -> Self {
         self.locked = locked;
+        self
+    }
+
+    /// Attach a color marker with its accessible name. The row remains unlocked or locked as it was.
+    #[must_use]
+    pub fn color_label(mut self, rgb: [u8; 3], name: impl Into<String>) -> Self {
+        self.color_label = Some(PageLabelColor { rgb, name: name.into() });
         self
     }
 }
@@ -313,10 +345,14 @@ impl<'a> PageList<'a> {
                         );
                         // A trailing part's name is used as given, so the row's name is filled in here.
                         let fill = |template: &Label| Label::from(WordTemplate::new(template.as_str()).fill(&[("row", &rows[row].name)]));
-                        if rows[row].locked {
+                        let item = if rows[row].locked {
                             item.trailing_part(LOCK, TrailingFace::Icon(IconSpec::svg(IconId::new("lock"))), fill(&words.unlock_row))
                         } else {
                             item.trailing_part_revealed(LOCK, TrailingFace::Icon(IconSpec::svg(IconId::new("lock_open"))), fill(&words.lock_row))
+                        };
+                        match &rows[row].color_label {
+                            Some(label) => item.trailing_icon(label.icon(row == active), label.name.clone()),
+                            None => item,
                         }
                     });
                 *list_id.borrow_mut() = Some(shown.response.id);
