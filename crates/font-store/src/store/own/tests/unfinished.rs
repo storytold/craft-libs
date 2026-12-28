@@ -125,11 +125,125 @@ fn an_undone_removal_replaces_nothing_and_is_tried_again() {
 }
 
 /// The only temporary folder of a removal in the store.
-#[cfg(unix)]
 fn stage_of(store: &FontStore) -> PathBuf {
     let stages = entries(&store.dir.join(REMOVING));
     assert_eq!(stages.len(), 1);
     store.dir.join(REMOVING).join(&stages[0])
+}
+
+/// What a removal takes out of an index's family.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Out {
+    File,
+    Folder,
+    #[cfg(unix)]
+    Link,
+}
+
+/// What became of the family's place after the removal stopped.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    AsItWas,
+    /// The folder above the family's is gone.
+    FolderAboveGone,
+    /// Something else is there.
+    Taken,
+    /// The folder above the family's is a link to the temporary folder.
+    LeadsToTheStage,
+}
+
+/// The family's folder has the name that a whole folder gets in the temporary folder, so that both are
+/// one path when the folder above it leads there.
+#[test]
+fn a_removal_that_stopped_is_undone_whatever_became_of_its_place() {
+    let outs = [
+        Out::File,
+        Out::Folder,
+        #[cfg(unix)]
+        Out::Link,
+    ];
+    for out in outs {
+        for place in [Place::AsItWas, Place::FolderAboveGone, Place::Taken, Place::LeadsToTheStage] {
+            let case = format!("{out:?}, {place:?}");
+            let mut f = Fixture::new();
+            let (file, bytes) = f.add_indexed("an-index", "Indexed");
+            let mut manifest = f.store.read_manifest();
+            manifest.families[0].dir = "source/removed".into();
+            f.store.write_manifest(&manifest).unwrap();
+            let folder = f.store.dir.join("source/removed");
+            std::fs::create_dir(f.store.dir.join("source")).unwrap();
+            std::fs::rename(file.parent().unwrap(), &folder).unwrap();
+            #[cfg(unix)]
+            if out == Out::Link {
+                std::fs::rename(&folder, f.root.join("elsewhere")).unwrap();
+                std::os::unix::fs::symlink(f.root.join("elsewhere"), &folder).unwrap();
+            }
+            let [store, _] = interrupted(&f.root, &mut f.store, |store| match out {
+                Out::File => store.remove_files("an-index", "Indexed", &["Indexed.ttf".to_owned()]),
+                _ => store.remove_family("an-index", "Indexed"),
+            });
+
+            let (stage, above) = (stage_of(&store), store.dir.join("source"));
+            let (folder, file) = (above.join("removed"), above.join("removed/Indexed.ttf"));
+            let staged = entries(&stage);
+            assert_eq!(staged.len(), 2, "{case}: the record and what was taken out");
+            match place {
+                Place::AsItWas => {}
+                Place::FolderAboveGone => std::fs::remove_dir_all(&above).unwrap(),
+                Place::Taken => {
+                    std::fs::create_dir_all(&folder).unwrap();
+                    std::fs::write(&file, b"mine").unwrap();
+                }
+                Place::LeadsToTheStage => {
+                    std::fs::remove_dir_all(&above).unwrap();
+                    #[cfg(unix)]
+                    std::os::unix::fs::symlink(&stage, &above).unwrap();
+                    // Not every Windows account may make a link.
+                    #[cfg(windows)]
+                    if std::os::windows::fs::symlink_dir(&stage, &above).is_err() {
+                        continue;
+                    }
+                }
+            }
+            drop(store.lock().unwrap());
+            if matches!(place, Place::Taken | Place::LeadsToTheStage) {
+                assert_eq!(entries(&stage), staged, "{case}: nothing moves or goes");
+                if place == Place::Taken {
+                    assert_eq!(std::fs::read(&file).unwrap(), b"mine", "{case}");
+                    std::fs::remove_dir_all(&above).unwrap();
+                } else {
+                    // On Windows a link to a folder is deleted as a folder is.
+                    std::fs::remove_file(&above).or_else(|_| std::fs::remove_dir(&above)).unwrap();
+                }
+                drop(store.lock().unwrap());
+            }
+            assert_eq!(std::fs::read(&file).ok(), Some(bytes), "{case}");
+            #[cfg(unix)]
+            assert_eq!(super::super::is_link(&folder), out == Out::Link, "{case}");
+            assert_eq!(store.verify(), [], "{case}");
+            assert_no_stages(&store);
+        }
+    }
+}
+
+/// A removal that stopped before its record was whole had taken nothing out yet. A folder with
+/// something else in it stays.
+#[test]
+fn a_removal_that_stopped_before_its_record_was_whole_leaves_no_folder() {
+    let f = Fixture::new();
+    f.add_indexed("an-index", "Indexed");
+    let removing = f.store.dir.join(REMOVING);
+    let stages: [(&str, &[&str]); 4] = [("1-1", &[]), ("1-2", &[".removal.json"]), ("1-3", &[".removal.json", "Kept.ttf"]), ("1-4", &["Kept.ttf"])];
+    for (stage, files) in stages {
+        std::fs::create_dir_all(removing.join(stage)).unwrap();
+        for file in files {
+            std::fs::write(removing.join(stage).join(file), b"{\"source\":").unwrap();
+        }
+    }
+    drop(f.store.lock().unwrap());
+    assert_eq!(entries(&removing), ["1-3", "1-4"]);
+    assert_eq!(entries(&removing.join("1-3")), [".removal.json", "Kept.ttf"]);
+    assert_eq!(f.store.verify(), []);
 }
 
 #[test]
@@ -420,31 +534,110 @@ fn a_link_moves_back_over_nothing_but_itself() {
     assert_no_stages(&store);
 }
 
-/// The record outlives files that can't be deleted yet, so the next call tries again.
+/// Sets the permissions of the folder at `path`.
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Whether this user can write in the folder at `path` whatever its permissions are, as the superuser can.
+#[cfg(unix)]
+fn writes_anyway(path: &Path) -> bool {
+    std::fs::write(path.join("probe"), b"").and_then(|()| std::fs::remove_file(path.join("probe"))).is_ok()
+}
+
+/// The record outlives files that can't be deleted yet, so the next call tries again. That is so for a
+/// removal that stopped and for one that didn't, and nothing goes back into a family that was installed
+/// again in the meantime.
 #[cfg(unix)]
 #[test]
 fn files_that_cant_be_deleted_yet_are_deleted_by_a_later_call() {
-    use std::os::unix::fs::PermissionsExt;
-    let mut f = Fixture::new();
-    f.add_indexed("an-index", "Indexed");
-    let [_, store] = interrupted(&f.root, &mut f.store, |store| store.remove_family("an-index", "Indexed"));
-    // With a link in the place of `.staging/` the files can't move there.
-    let _ = std::fs::remove_dir_all(store.dir.join(STAGING));
-    std::os::unix::fs::symlink(&f.root, store.dir.join(STAGING)).unwrap();
-    let folder = stage_of(&store).join(WHOLE);
-    let mode = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
-    mode(0o500);
-    if std::fs::write(folder.join("probe"), b"").is_ok() {
-        // The superuser writes everywhere.
-        std::fs::remove_file(folder.join("probe")).unwrap();
-        mode(0o700);
-        return;
+    for is_interrupted in [true, false] {
+        let mut f = Fixture::new();
+        let (file, _) = f.add_indexed("an-index", "Indexed");
+        let family = f.store.installed_family("an-index", "Indexed").unwrap();
+        let inner = file.with_file_name("inner");
+        std::fs::create_dir(&inner).unwrap();
+        std::fs::write(inner.join("Old.ttf"), b"old").unwrap();
+        let store = if is_interrupted {
+            let [_, saved] = interrupted(&f.root, &mut f.store, |store| store.remove_family("an-index", "Indexed"));
+            set_mode(&stage_of(&saved).join(WHOLE).join("inner"), 0o500);
+            saved
+        } else {
+            set_mode(&inner, 0o500);
+            f.store.remove_family("an-index", "Indexed").unwrap();
+            FontStore::new(f.store.dir.clone(), Caller::User)
+        };
+        drop(store.lock().unwrap());
+        // The superuser deletes the files all the same.
+        let inner = entries(&store.dir.join(REMOVING)).first().map(|id| store.dir.join(REMOVING).join(id).join(WHOLE).join("inner"));
+        let is_superuser = {
+            let probe = f.root.join("probed");
+            std::fs::create_dir(&probe).unwrap();
+            set_mode(&probe, 0o500);
+            writes_anyway(&probe)
+        };
+        assert_eq!(inner.is_some(), !is_superuser, "is_interrupted: {is_interrupted}");
+        assert_eq!(entries(&store.dir.join(STAGING)), [""; 0]);
+        if let Some(inner) = &inner {
+            assert_eq!(entries(inner), ["Old.ttf"]);
+        }
+
+        let folder = store.dir.join("indexed");
+        let mut manifest = store.read_manifest();
+        assert_eq!(manifest.families, []);
+        manifest.families.push(family);
+        store.write_manifest(&manifest).unwrap();
+        drop(store.lock().unwrap());
+        assert!(!folder.exists(), "what was removed doesn't come back");
+
+        if let Some(inner) = &inner {
+            set_mode(inner, 0o700);
+        }
+        drop(store.lock().unwrap());
+        assert_no_stages(&store);
+        assert!(!folder.exists());
     }
-    drop(store.lock().unwrap());
-    assert_eq!(entries(&folder), ["Indexed.ttf"]);
-    mode(0o700);
-    drop(store.lock().unwrap());
-    assert_eq!(entries(&store.dir.join(REMOVING)), [""; 0]);
+}
+
+/// The temporary folder itself can't be changed as the removal ends: not the record in it either.
+#[cfg(unix)]
+#[test]
+fn what_a_removal_cant_delete_as_it_ends_is_deleted_by_a_later_call() {
+    for is_link in [true, false] {
+        let mut f = Fixture::new();
+        let family = f.install(&[&font("My Sans", "Regular", 600)]);
+        let elsewhere = f.root.join("elsewhere");
+        if is_link {
+            std::fs::rename(f.folder(&family), &elsewhere).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, f.folder(&family)).unwrap();
+        }
+        let removing = f.store.dir.join(REMOVING);
+        f.store.before_write = Some(Box::new({
+            let removing = removing.clone();
+            move |path| {
+                if path.file_name().is_some_and(|name| name == MANIFEST) {
+                    set_mode(&removing.join(&entries(&removing)[0]), 0o500);
+                }
+            }
+        }));
+        f.store.remove_family(SOURCE, "My Sans").unwrap();
+        f.store.before_write = None;
+        assert_eq!(f.store.installed(), []);
+        if let Some(id) = entries(&removing).first() {
+            let stage = removing.join(id);
+            assert!(!writes_anyway(&stage));
+            let name = if is_link { WHOLE } else { family.files[0].name.as_str() };
+            assert!(entries(&stage).iter().any(|left| left == name), "is_link: {is_link}");
+            set_mode(&stage, 0o700);
+        }
+        drop(f.store.lock().unwrap());
+        assert_no_stages(&f.store);
+        if is_link {
+            assert_eq!(entries(&elsewhere), names(&family));
+        }
+    }
 }
 
 #[test]
@@ -503,6 +696,44 @@ fn the_ledger_does_not_list_a_file_again_that_a_later_call_removed() {
     assert_eq!(files_in_ledger(&store), [second.as_str()]);
     assert_eq!(store.verify(), []);
     assert_no_stages(&store);
+}
+
+/// The system has only the first style, so the other one has a copy, which is the user's to take out. The
+/// removal of the first one waits for its place, and lists again no more than it took out itself.
+#[test]
+fn the_ledger_does_not_list_a_style_again_that_the_user_withdrew() {
+    for withdraws_family in [false, true] {
+        let f = Fixture::new();
+        let (regular, bold) = (font("My Sans", "Regular", 600), font("My Sans", "Bold", 500));
+        let family = f.install(&[&regular, &bold]);
+        let system = f.root.join("system/usr/share/fonts");
+        std::fs::create_dir_all(&system).unwrap();
+        std::fs::write(system.join("MySans.ttf"), &regular).unwrap();
+        assert_eq!(f.store.make_available(SOURCE, "My Sans").unwrap().len(), 1);
+        let sha256 = sha256_hex(&regular);
+        let (first, second): (Vec<String>, Vec<String>) =
+            names(&family).into_iter().partition(|name| family.files.iter().any(|f| f.name == *name && f.sha256 == sha256));
+        let [store, _] = interrupted(&f.root, &mut f.agent(), |agent| agent.remove_files(SOURCE, "My Sans", &first));
+        assert_eq!(files_in_ledger(&store), [second[0].as_str()]);
+
+        let store = store.with_os_fonts(Fixture::os_fonts(&f.root));
+        let taken = store.dir.join(&family.dir).join(&first[0]);
+        std::fs::write(&taken, b"mine").unwrap();
+        if withdraws_family {
+            assert_eq!(store.withdraw(SOURCE, "My Sans").unwrap(), Vec::<PathBuf>::new());
+        } else {
+            store.remove_files(SOURCE, "My Sans", &second).unwrap();
+        }
+        assert_eq!(ledger(&store)["families"], serde_json::json!([]));
+        std::fs::remove_file(&taken).unwrap();
+        drop(store.lock().unwrap());
+        assert_eq!(store.verify(), []);
+        assert_no_stages(&store);
+        assert_eq!(store.is_available(SOURCE, "My Sans"), !withdraws_family);
+        if !withdraws_family {
+            assert_eq!(files_in_ledger(&store), [first[0].as_str()]);
+        }
+    }
 }
 
 /// The store files of the only family in the ledger.
