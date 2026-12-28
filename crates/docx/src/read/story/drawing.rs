@@ -138,17 +138,11 @@ impl Reader<'_> {
     /// before allocating, using the same target and string ceilings as Flow.
     pub(super) fn keep_drawing_link(&mut self, target: &str) -> Option<String> {
         let target = target.trim();
-        (!target.is_empty() && target.len() <= 8 << 10 && self.charge_link(target.len())).then(|| target.to_string())
-    }
-
-    /// Charge `bytes` of a drawing's link, or of a linked picture's address, to the 64 MiB a
-    /// document's copies can take. False, with nothing charged, when they don't fit.
-    pub(crate) fn charge_link(&mut self, bytes: usize) -> bool {
-        let fits = bytes <= (64usize << 20).saturating_sub(self.drawing_link_bytes);
-        if fits {
-            self.drawing_link_bytes += bytes;
+        if target.is_empty() || target.len() > 8 << 10 || target.len() > (64 << 20) - self.drawing_link_bytes {
+            return None;
         }
-        fits
+        self.drawing_link_bytes += target.len();
+        Some(target.to_string())
     }
 
     /// Native ink or an Office 2016 chart kept with its fallback (`mc:AlternateContent`), and the

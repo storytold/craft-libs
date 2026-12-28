@@ -220,3 +220,25 @@ fn a_picture_the_document_holds_is_embedded_whatever_its_key() {
     assert_eq!((pictures(&back), back.media.len()), (1, 1));
     assert!(missing(&back).is_empty());
 }
+
+/// Only a picture's relationship makes a linked picture: another's address was never one.
+#[test]
+fn a_link_that_is_not_a_picture_is_not_made_one() {
+    let rel = image_rel("rIdL", "https://example.invalid/page", true).replace("relationships/image", "relationships/hyperlink");
+    let d = craft_docx::read(&package(&blip(r#"r:link="rIdL""#), &rel, None, &[])).unwrap();
+    assert_eq!((pictures(&d), missing(&d).len()), (0, 1));
+}
+
+/// The documents brought in as chunks share the room of the document that names them.
+#[test]
+fn the_addresses_in_nested_documents_count_against_the_same_room() {
+    let target = format!("https://example.invalid/{}", "a".repeat(8000));
+    let vml = r#"<w:r><w:pict><v:shape style="width:5pt;height:5pt"><v:imagedata r:href="rIdHref"/></v:shape></w:pict></w:r>"#;
+    let inner = package(&vml.repeat(5000), &image_rel("rIdHref", &target, true), None, &[]);
+    let chunk = |i: usize| format!(r#"<Relationship Id="rIdC{i}" Type="{REL}/aFChunk" Target="chunk.docx"/>"#);
+    let body = r#"</w:p><w:altChunk r:id="rIdC0"/><w:altChunk r:id="rIdC1"/><w:p>"#;
+    let d = craft_docx::read(&package(body, &(chunk(0) + &chunk(1)), None, &[("word/chunk.docx", inner)])).unwrap();
+    let images = |b: &craft_wordmodel::Block| b.as_para().map_or(0, |p| p.objects.iter().filter(|o| matches!(o, InlineObject::Image { .. })).count());
+    let kept: usize = d.body.iter().map(|b| images(b)).sum();
+    assert!(kept > 5000 && kept * target.len() <= 64 << 20, "{kept} pictures");
+}

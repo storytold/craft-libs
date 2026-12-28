@@ -130,7 +130,7 @@ impl Reader<'_> {
         if let Err(e) = self.pkg.charge(spent) {
             log::warn!("docx: nested document chunk outspent the container's element budget: {e}");
         }
-        let (doc, left, bytes, graphic, _) = match read {
+        let (doc, left, bytes, linked, graphic, _) = match read {
             Ok(read) => read,
             Err(e) => {
                 log::warn!("docx: unreadable nested document chunk: {e}");
@@ -140,6 +140,7 @@ impl Reader<'_> {
         };
         self.chunks.left = left;
         self.chunks.bytes = bytes;
+        self.chunks.linked = linked;
         self.chunks.graphic = graphic;
         // Its comments, and those its own chunks brought in, come along with their extensions.
         let extensions: usize = doc.comments.values().filter_map(|c| c.extensions.as_ref()).map(String::len).sum();
@@ -155,6 +156,9 @@ pub(crate) struct ChunkState<'a> {
     pub left: usize,
     /// Chunk bytes (nested packages unpacked) left in the file's budget.
     pub bytes: u64,
+    /// Bytes of linked pictures' addresses left in the file's budget ([`crate::linked::MAX_KEYS`]):
+    /// nested documents' count against it too.
+    pub linked: usize,
     /// Graphic work left in the file's budget ([`super::MAX_GRAPHIC_WORK`]): nested documents'
     /// charts and diagrams count against it too.
     pub graphic: usize,
@@ -176,6 +180,7 @@ impl<'a> ChunkState<'a> {
         ChunkState {
             left: MAX_CHUNKS,
             bytes: MAX_TOTAL,
+            linked: crate::linked::MAX_KEYS,
             graphic: super::MAX_GRAPHIC_WORK,
             elements: crate::xml::MAX_ELEMENTS_TOTAL,
             extensions: super::meta::MAX_COMMENT_EXTENSIONS,

@@ -11,9 +11,12 @@ const PREFIX: &str = "linked:";
 /// Longest target kept; a longer one is not a usable address.
 const MAX_TARGET: usize = 8192;
 
+/// Most bytes the keys of a file's linked pictures can take together: any number of pictures can
+/// link to one target, each with its own copy.
+pub(crate) const MAX_KEYS: usize = 64 << 20;
+
 /// The media key of a picture linked to `target`. `None` when it is empty or too long, or when
-/// `charge` refuses the key's size: any number of pictures can link to one target, each with its
-/// own copy.
+/// `charge` refuses the key's size ([`MAX_KEYS`]).
 pub(crate) fn key(target: &str, charge: impl FnOnce(usize) -> bool) -> Option<String> {
     let fits = !target.trim().is_empty() && target.len() <= MAX_TARGET && charge(PREFIX.len() + target.len());
     fits.then(|| format!("{PREFIX}{target}"))
