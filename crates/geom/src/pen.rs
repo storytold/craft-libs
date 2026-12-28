@@ -108,6 +108,12 @@ fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
     (b[0] - a[0]).hypot(b[1] - a[1])
 }
 
+/// Distance between two page points in `f64`, so finite coordinates near the `f32` limit
+/// neither overflow the subtraction nor the hypotenuse.
+fn dist64(a: [f32; 2], b: [f32; 2]) -> f64 {
+    (b[0] as f64 - a[0] as f64).hypot(b[1] as f64 - a[1] as f64)
+}
+
 /// Length of the path through `p`.
 pub fn path_len(p: &[[f32; 2]]) -> f32 {
     p.windows(2).filter_map(|w| Some((w.first()?, w.get(1)?))).map(|(a, b)| dist(*a, *b)).sum()
@@ -154,7 +160,7 @@ pub fn sample(p: &[[f32; 2]], n: usize) -> Vec<[f32; 2]> {
     if n == 1 {
         return vec![first];
     }
-    let total: f64 = p.windows(2).map(|w| dist(w[0], w[1]) as f64).sum();
+    let total: f64 = p.windows(2).map(|w| dist64(w[0], w[1])).sum();
     if total <= 0.0 {
         return vec![first; n];
     }
@@ -165,11 +171,13 @@ pub fn sample(p: &[[f32; 2]], n: usize) -> Vec<[f32; 2]> {
     let (mut next, mut walked) = (0usize, 0.0f64);
     for w in p.windows(2) {
         let (a, b) = (w[0], w[1]);
-        let len = dist(a, b) as f64;
+        let len = dist64(a, b);
         while next < n - 1 && (next as f64) * step <= walked + len {
             let want = (next as f64) * step;
             let t = if len > 0.0 { ((want - walked) / len).clamp(0.0, 1.0) } else { 0.0 };
-            out.push([a[0] + (b[0] - a[0]) * t as f32, a[1] + (b[1] - a[1]) * t as f32]);
+            let x = a[0] as f64 + (b[0] as f64 - a[0] as f64) * t;
+            let y = a[1] as f64 + (b[1] as f64 - a[1] as f64) * t;
+            out.push([x as f32, y as f32]);
             next += 1;
         }
         walked += len;
@@ -536,6 +544,18 @@ mod tests {
         assert_eq!(sample(&[[2.0, 3.0], [2.0, 3.0]], 48), vec![[2.0, 3.0]; 48]);
         assert!(sample(&across(0.0, 10.0, 0.0), 0).is_empty());
         assert_eq!(sample(&across(0.0, 10.0, 0.0), 1), vec![[0.0, 0.0]]);
+    }
+
+    #[test]
+    fn sample_keeps_its_count_near_the_f32_limit() {
+        let far = sample(&[[0.0, 0.0], [3e38, 3e38]], 5);
+        assert_eq!(far.len(), 5, "the requested count");
+        assert_eq!((far[0], far[4]), ([0.0, 0.0], [3e38, 3e38]), "both ends");
+        assert!(far.iter().flatten().all(|v| v.is_finite()), "every sample is finite");
+        let wide = sample(&[[-3e38, 0.0], [3e38, 0.0]], 5);
+        assert_eq!(wide.len(), 5, "opposite extreme endpoints still span the path");
+        assert_eq!((wide[0], wide[4]), ([-3e38, 0.0], [3e38, 0.0]), "both ends");
+        assert_eq!(wide[2], [0.0, 0.0], "the midpoint of opposite extreme endpoints");
     }
 
     #[test]
