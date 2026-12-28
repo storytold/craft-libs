@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-platform, craft-appkit, craft-cloud-local: a stale press starts no drag, and saved documents stay visible
+
+- On macOS, `SystemDragSource` starts no drag when the button was released while the drag was made ready, also when it
+  is down again by then. `craft_appkit::drag_out` has a new `PrimaryPress` for this and `begin_for_press`, which takes
+  it. `begin` is deprecated.
+- On Linux, when the settings portal connects again and gives a new caret time before the caret switch, an app that
+  becomes active no longer publishes that time with the switch of the earlier connection.
+- `craft-cloud-local`: a save on a network share that marks files hidden when their names start with a dot no longer
+  hides the document.
+
 ### craft-pdf: an app sets the limits for the cross-reference data of a PDF
 
 - `cos::Document::open_with_limits` opens a file with the caller's `cos::OpenLimits`: the rows and the sections of its
