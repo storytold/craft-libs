@@ -82,6 +82,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Cx::drop_edit` does this for a component of an app's own: it cancels the running edit, blocks the rest of the wheel
   gesture and reads the binding again.
 
+### craft-ui: a mixed slider shows no thumb
+
+- A mixed `Slider`, `SliderField`, or `ThumbnailSlider` shows the track without a thumb. The track follows its
+  configured press policy.
+- A keyed mixed `Slider` has no `<key>.thumb` node. A script uses `<key>.track` until the `<key>.thumb` node appears.
+- `Slider` does not declare its `Slider::THUMB` part while the value is mixed. Read it with `Pointer::part_if_declared`.
+
 ### craft-cutout: transparent pixels, and the traced shapes at another size
 
 - `trace_covered` extends shapes into transparent pixels, which count for no shape's color, area, or shared borders.
