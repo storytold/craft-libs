@@ -2905,7 +2905,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   patch winit set `rev` to this revision.
 - On X11, a window created hidden, or hidden and shown again, gets its window level when it is shown, so an
   always-on-top window stays above the ordinary windows (storytold/winit#81).
-- Wayland and X11 gain an API to start a drag out of a window (storytold/winit#78).
+- On Wayland, `platform::wayland::Clipboard::start_drag` starts a drag out of a window. On X11,
+  `WindowExtX11::release_pointer_grab` lets the app's own drag source take the pointer (storytold/winit#78).
 - On Windows, deleting the last character of an input method composition ends the composition (storytold/winit#41).
 - On macOS, Apple Korean key text that was dropped is committed (storytold/winit#87).
 - On macOS, the Space key types the character the keyboard layout gives, such as the zero-width non-joiner of
