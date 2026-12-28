@@ -226,7 +226,11 @@ impl ZoomField {
         }
         if self.commit_percent {
             field = field.step(1.0).bar_steps().applies_on_commit();
-        } else if self.stepper {
+        }
+        // The field shares its stepper between keys and wheel. Only Up and Down edit by
+        // percentage points. Other input, including an unfocused wheel, keeps the zoom ladder.
+        let arrow = self.commit_percent && ui.input(|input| input.key_pressed(egui::Key::ArrowUp) || input.key_pressed(egui::Key::ArrowDown));
+        if (self.commit_percent || self.stepper) && !arrow {
             field = field.stepper(move |percent: f64, dir: i32, _scale: f64| scheme.percent(scheme.step(scheme.device(percent), dir, document)));
         }
         if self.scrub {
