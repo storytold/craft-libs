@@ -1,10 +1,12 @@
 //! Microphone capture with cpal: the system default input, or a named device.
 //!
 //! The device's realtime callback only converts samples and offers them on a small bounded
-//! queue; it never allocates unboundedly, blocks or logs. The provider thread drains the queue.
+//! queue; it never allocates unboundedly, blocks or logs. A chunk offered while the provider holds
+//! the queue lock is dropped and counted by [`Capture::dropped_chunks`]. The provider thread
+//! drains the queue.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -13,7 +15,8 @@ use cpal::SampleFormat;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 /// The most audio waiting for the provider, in samples (60 s of 48 kHz stereo). The worker decodes
-/// on another thread, so the queue absorbs the whole decode; past the cap the oldest audio goes.
+/// on another thread, so the queue absorbs the whole decode; past the cap the oldest audio goes,
+/// and a single chunk larger than the cap keeps only its newest complete frames.
 pub const MAX_QUEUED_SAMPLES: usize = 48_000 * 2 * 60;
 
 /// The first stream error kept for the provider, with a flag so a contended callback cannot
@@ -86,7 +89,15 @@ impl Queue {
         Some(chunk)
     }
 
-    fn push(&mut self, chunk: AudioBuffer) {
+    fn push(&mut self, mut chunk: AudioBuffer) {
+        // Keep only the newest complete frames when a single chunk exceeds the whole budget, so
+        // the queued total never passes the ceiling.
+        let channels = usize::from(chunk.channels.max(1));
+        let budget = MAX_QUEUED_SAMPLES / channels * channels;
+        if chunk.samples.len() > budget {
+            let excess = chunk.samples.len() - budget;
+            chunk.samples.drain(..excess);
+        }
         self.total = self.total.saturating_add(chunk.samples.len());
         self.chunks.push_back(chunk);
         while self.total > MAX_QUEUED_SAMPLES && self.chunks.len() > 1 {
@@ -95,11 +106,30 @@ impl Queue {
     }
 }
 
+/// The audio queue shared by the realtime callback and the provider, plus the count of chunks the
+/// callback dropped because the provider held the lock.
+struct SharedQueue {
+    queue: Mutex<Queue>,
+    dropped: AtomicUsize,
+}
+
+impl SharedQueue {
+    fn new() -> Self {
+        SharedQueue { queue: Mutex::new(Queue::new()), dropped: AtomicUsize::new(0) }
+    }
+
+    /// Chunks offered while the provider held the queue lock and dropped rather than blocking the
+    /// realtime callback.
+    fn dropped_chunks(&self) -> usize {
+        self.dropped.load(Ordering::Relaxed)
+    }
+}
+
 /// An open input device.
 pub struct Capture {
     /// Kept so the stream plays; dropping it closes the device.
     _stream: cpal::Stream,
-    queue: Arc<Mutex<Queue>>,
+    queue: Arc<SharedQueue>,
     error: ErrorSlot,
     /// The device name at open time. On a backend that follows the default device, an automatic
     /// reroute keeps delivering audio from the new route without updating this name or reporting a
@@ -128,7 +158,7 @@ impl Capture {
         let format = supported.sample_format();
         let config: cpal::StreamConfig = supported.into();
         let (sample_rate, channels) = (config.sample_rate, config.channels);
-        let queue: Arc<Mutex<Queue>> = Arc::new(Mutex::new(Queue::new()));
+        let queue: Arc<SharedQueue> = Arc::new(SharedQueue::new());
         let error: ErrorSlot = Arc::new(StreamError::new());
         let slot = error.clone();
         let err = move |e: cpal::Error| {
@@ -154,13 +184,19 @@ impl Capture {
     pub fn take_error(&self) -> Option<String> {
         self.error.take()
     }
+
+    /// Chunks the realtime callback dropped because the provider held the queue lock. The callback
+    /// never blocks, so a contended chunk is counted here instead of queued.
+    pub fn dropped_chunks(&self) -> usize {
+        self.queue.dropped_chunks()
+    }
 }
 
 fn build(
     device: &cpal::Device,
     config: cpal::StreamConfig,
     format: SampleFormat,
-    queue: Arc<Mutex<Queue>>,
+    queue: Arc<SharedQueue>,
     sample_rate: u32,
     channels: u16,
     err: impl FnMut(cpal::Error) + Send + 'static,
@@ -202,7 +238,7 @@ fn is_terminal(e: &cpal::Error) -> bool {
 }
 
 /// The next chunk from the queue, waiting at most `timeout` (zero returns what is queued right now).
-fn wait_for_chunk(queue: &Mutex<Queue>, timeout: Duration) -> Option<AudioBuffer> {
+fn wait_for_chunk(queue: &SharedQueue, timeout: Duration) -> Option<AudioBuffer> {
     let start = Instant::now();
     wait_for_chunk_with(queue, timeout, || start.elapsed(), std::thread::sleep)
 }
@@ -210,7 +246,7 @@ fn wait_for_chunk(queue: &Mutex<Queue>, timeout: Duration) -> Option<AudioBuffer
 /// The receive loop with an injectable elapsed-time source and sleeper, so tests can check the
 /// timeout budget without wall-clock waits.
 fn wait_for_chunk_with(
-    queue: &Mutex<Queue>,
+    queue: &SharedQueue,
     timeout: Duration,
     elapsed: impl Fn() -> Duration,
     mut sleep: impl FnMut(Duration),
@@ -220,7 +256,7 @@ fn wait_for_chunk_with(
         // stretch the wait past `timeout`, and a zero timeout must not wait at all. A poisoned
         // queue (a panic in the realtime callback) must not silently stop the captions: the
         // audio already queued is still valid, so recover the guard.
-        let chunk = match queue.try_lock() {
+        let chunk = match queue.queue.try_lock() {
             Ok(mut q) => q.pop(),
             Err(TryLockError::Poisoned(poison)) => poison.into_inner().pop(),
             Err(TryLockError::WouldBlock) => None,
@@ -242,13 +278,16 @@ fn poll_delay(timeout: Duration, waited: Duration) -> Option<Duration> {
 }
 
 /// Add a chunk to the queue, dropping the oldest audio when the cap is reached. Never blocks a
-/// busy queue (the worker holds the lock for microseconds).
-fn offer(queue: &Mutex<Queue>, chunk: AudioBuffer) {
-    match queue.try_lock() {
+/// busy queue (the worker holds the lock for microseconds): a chunk offered while the lock is held
+/// is dropped and counted by [`Capture::dropped_chunks`].
+fn offer(queue: &SharedQueue, chunk: AudioBuffer) {
+    match queue.queue.try_lock() {
         Ok(mut q) => q.push(chunk),
         // A poisoned queue recovered by `recv` keeps accepting audio, matching `recv`'s guard.
         Err(TryLockError::Poisoned(poison)) => poison.into_inner().push(chunk),
-        Err(TryLockError::WouldBlock) => {}
+        Err(TryLockError::WouldBlock) => {
+            queue.dropped.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -362,18 +401,18 @@ mod tests {
 
     #[test]
     fn an_empty_queue_gives_up_when_the_timeout_passes() {
-        let q: Mutex<Queue> = Mutex::new(Queue::new());
+        let q = SharedQueue::new();
         assert!(wait_for_chunk(&q, Duration::ZERO).is_none(), "a zero timeout returns nothing");
         assert!(wait_for_chunk(&q, Duration::from_millis(5)).is_none(), "an empty queue waits for nothing");
     }
 
     #[test]
     fn queue_lock_contention_counts_against_the_receive_timeout() {
-        let q: Mutex<Queue> = Mutex::new(Queue::new());
-        q.lock().unwrap_or_else(PoisonError::into_inner).push(AudioBuffer::new(vec![0.5; 8], 16_000, 1));
+        let q = SharedQueue::new();
+        q.queue.lock().unwrap_or_else(PoisonError::into_inner).push(AudioBuffer::new(vec![0.5; 8], 16_000, 1));
         // Hold the queue lock for the whole test: a same-thread `try_lock` reports contention,
         // so lock ownership is explicit and no scheduler timing is involved.
-        let guard = q.lock().unwrap_or_else(PoisonError::into_inner);
+        let guard = q.queue.lock().unwrap_or_else(PoisonError::into_inner);
         let mut slept = Vec::new();
         let waited = std::cell::Cell::new(Duration::ZERO);
         // A zero timeout neither waits for the lock nor sleeps.
@@ -404,11 +443,11 @@ mod tests {
 
     #[test]
     fn the_queue_is_bounded_and_keeps_the_newest_audio() {
-        let q: Mutex<Queue> = Mutex::new(Queue::new());
+        let q = SharedQueue::new();
         for i in 0..8 {
             offer(&q, AudioBuffer::new(vec![i as f32; MAX_QUEUED_SAMPLES / 4], 48_000, 2));
         }
-        let q = q.lock().unwrap_or_else(PoisonError::into_inner);
+        let q = q.queue.lock().unwrap_or_else(PoisonError::into_inner);
         assert!(q.total <= MAX_QUEUED_SAMPLES, "{}", q.total);
         assert_eq!(q.total, q.chunks.iter().map(|c| c.samples.len()).sum::<usize>(), "the running total matches the queue");
         let kept: Vec<f32> = q.chunks.iter().map(|c| c.samples[0]).collect();
@@ -416,17 +455,43 @@ mod tests {
     }
 
     #[test]
+    fn a_single_oversized_chunk_is_trimmed_to_the_newest_budget() {
+        let q = SharedQueue::new();
+        let mut samples = vec![0.25; MAX_QUEUED_SAMPLES];
+        samples.extend([1.0, 2.0]);
+        offer(&q, AudioBuffer::new(samples, 48_000, 2));
+        let q = q.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(q.total, MAX_QUEUED_SAMPLES, "the queued total is capped");
+        assert_eq!(q.chunks.len(), 1, "the single chunk stays");
+        let chunk = q.chunks.front().expect("the chunk is queued");
+        assert_eq!(chunk.samples.len(), MAX_QUEUED_SAMPLES, "only the newest samples stay");
+        assert_eq!(&chunk.samples[chunk.samples.len() - 2..], &[1.0, 2.0], "the newest frames are kept");
+    }
+
+    #[test]
+    fn a_chunk_offered_while_the_queue_is_locked_is_counted_and_dropped() {
+        let q = SharedQueue::new();
+        let guard = q.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        offer(&q, AudioBuffer::new(vec![0.5; 8], 16_000, 1));
+        assert_eq!(q.dropped_chunks(), 1, "the contended chunk is counted as dropped");
+        drop(guard);
+        offer(&q, AudioBuffer::new(vec![0.25; 4], 16_000, 1));
+        assert_eq!(q.dropped_chunks(), 1, "an accepted chunk is not counted as dropped");
+        assert_eq!(wait_for_chunk(&q, Duration::ZERO).map(|c| c.samples.len()), Some(4), "the accepted chunk is queued");
+    }
+
+    #[test]
     fn a_poisoned_queue_still_hands_back_its_audio() {
-        let q: Arc<Mutex<Queue>> = Arc::new(Mutex::new(Queue::new()));
-        q.lock().unwrap_or_else(PoisonError::into_inner).push(AudioBuffer::new(vec![0.5; 8], 16_000, 1));
+        let q: Arc<SharedQueue> = Arc::new(SharedQueue::new());
+        q.queue.lock().unwrap_or_else(PoisonError::into_inner).push(AudioBuffer::new(vec![0.5; 8], 16_000, 1));
         // Poison the mutex the way a panic in the realtime callback would.
         let poison = q.clone();
         let _ = std::thread::spawn(move || {
-            let _guard = poison.lock().expect("fresh lock");
+            let _guard = poison.queue.lock().expect("fresh lock");
             panic!("callback panic");
         })
         .join();
-        assert!(q.is_poisoned(), "the test poisoned the queue");
+        assert!(q.queue.is_poisoned(), "the test poisoned the queue");
         // `wait_for_chunk` recovers the poisoned guard through its non-blocking lock too.
         let chunk = wait_for_chunk(&q, Duration::ZERO);
         assert_eq!(chunk.map(|c| c.samples.len()), Some(8), "the queued audio survives the poison");
