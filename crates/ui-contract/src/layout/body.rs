@@ -2893,6 +2893,12 @@ pub(crate) fn flow_region(ui: &Ui, env: &Env) -> Rect {
     cell.unwrap_or_else(|| ui.available_rect_before_wrap())
 }
 
+/// `room` moved by `offset`, edge by edge: `Rect::translate` adds the width to the left edge, which is NaN for a room
+/// open to the left (`alloc::corner_of`).
+pub(crate) fn room_moved(room: Rect, offset: Vec2) -> Rect {
+    Rect::from_min_max(room.min + offset, room.max + offset)
+}
+
 /// Fresh Grid sweeps measure rows at a provisional origin. A lazy cell can still use the heights
 /// of earlier rows to decide whether it reaches the scroll viewport.
 pub(crate) fn grid_cull_offset(ui: &Ui, env: &Env) -> f32 {

@@ -1,7 +1,7 @@
 //! `Lazy`: a child of a scroll area that runs only while it is in view, and the runner a memoized view shares with it
 //! (`runtime::lazy`).
 
-use crate::layout::{flow_region, take_cell, take_in_flow};
+use crate::layout::{flow_region, room_moved, take_cell, take_in_flow};
 use crate::runtime::egui::alloc;
 use crate::runtime::env::{Env, Flow, Shrink};
 use crate::runtime::focus;
@@ -814,12 +814,6 @@ fn down_by(ui: &Ui, room: Rect, above: f32) -> Rect {
     let pixels_per_point = ui.ctx().pixels_per_point();
     let above = (above * pixels_per_point).round() / pixels_per_point;
     if above.is_finite() && above > 0.0 { room_moved(room, Vec2::new(0.0, above)) } else { room }
-}
-
-/// `room` moved by `offset`, edge by edge: `Rect::translate` adds the width to the left edge, which is NaN for the room
-/// of a right-to-left probe, open to the left (`GridCursor::region`).
-fn room_moved(room: Rect, offset: Vec2) -> Rect {
-    Rect::from_min_max(room.min + offset, room.max + offset)
 }
 
 /// Whether the direct children of the memoized view `id` shown under `env` take their own slots on the line of the row
