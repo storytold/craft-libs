@@ -426,3 +426,55 @@ fn enter_on_a_thumb_that_does_not_open_reaches_the_default_action_beside_an_open
     assert_eq!(opened.get(), Some(1), "Enter did not open the opening thumb");
     assert_eq!(defaults.get(), before, "Enter on the opening thumb also reached the default action");
 }
+
+/// The wheel over a row of one thumb in a `WheelScope::Free` scope (an adjustment dialog) steps the thumb without
+/// focus and the scrolling panel under it stays; when that thumb is locked there is nothing to step, so the wheel
+/// scrolls the panel. In a `WheelScope::Plain` scope (a panel) the unfocused row leaves the wheel to the panel.
+#[trial]
+fn the_wheel_over_a_row_of_one_locked_thumb_scrolls_the_panel() {
+    use craft_ui::contract::{ContainerProps, Scroll, ShowContainer as _};
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::testing::Frames;
+    use craft_ui::testing::layout::{Block, in_region};
+    use craft_ui_test_kit::body::Slab;
+
+    /// How far the value and the panel moved after one wheel turn over the row.
+    fn turned(locked: bool, scope: WheelScope) -> (f64, f32) {
+        let values = RefCell::new(Mixed::each([100.0]));
+        let (top, row) = (Cell::new(0.0_f32), Cell::new(None));
+        let mut show = |ui: &mut egui::Ui| {
+            in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 200.0)), |ui| {
+                Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("panel").show(ui, |ui, _| {
+                    top.set(ui.next_widget_position().y);
+                    with_env(
+                        ui,
+                        |set| set.wheel = Some(scope),
+                        |ui| {
+                            let mut values = values.borrow_mut();
+                            let thumbs = [Thumb::new("Level").locked(locked)];
+                            let shown = ThumbRow::new(Bind::bound(&mut *values), 0.0..=255.0).step(1.0).thumbs(thumbs).label("Threshold").show(ui);
+                            row.set(Some(shown.edit.response.rect));
+                        },
+                    );
+                    Block::new(Vec2::new(100.0, 1000.0)).show(ui);
+                });
+            });
+        };
+        let level = || values.borrow()[0].same().copied().unwrap_or(f64::NAN);
+        let mut frames = Frames::new();
+        frames.idle(3, &mut show);
+        let rect: Rect = row.get().expect("the row showed");
+        let (level_before, top_before) = (level(), top.get());
+        frames.frame(vec![pointer::moved(rect.center())], &mut show);
+        frames.frame(vec![pointer::wheel(-40.0)], &mut show);
+        frames.idle(2, &mut show);
+        (level() - level_before, top_before - top.get())
+    }
+
+    let (value, panel) = turned(false, WheelScope::Free);
+    assert!(value != 0.0 && panel == 0.0, "an unlocked thumb steps unfocused and the panel stays ({value}, {panel})");
+    let (value, panel) = turned(false, WheelScope::Plain);
+    assert!(value == 0.0 && panel > 0.0, "outside a dialog an unfocused thumb stays and the panel scrolls ({value}, {panel})");
+    let (value, panel) = turned(true, WheelScope::Free);
+    assert!(value == 0.0 && panel > 0.0, "a locked thumb stays and the panel scrolls ({value}, {panel})");
+}

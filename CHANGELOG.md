@@ -4,6 +4,29 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-imaging: Threshold's knob stands under its level in the histogram, and a bordered histogram shows its end bins
+
+- `ThresholdEditor` shows, top to bottom, the histogram, a row with one triangle knob directly under it, and the
+  "Threshold Level:" row with the number field after its label at the start edge. The knob stands under its level's
+  place in the plot (1 under bin 1, 255 under the last bin). A drag moves it and stops at the ends, a press on the row
+  jumps it there, a double click sets 128, and the arrows, Page keys, Home and End step it while it is focused. Its
+  accessible name is "Threshold Level", as the field's. The slider across the panel and the line across the histogram
+  at the level are gone. The editor's constructor, setters and edits are unchanged.
+- A `Histogram` with `bordered()` draws its bins, and everything it places by a level (markers, cuts, the selection,
+  the kept and used ranges, the transfer line), inside its edge. The edge used to be painted over the first and the
+  last bin, so a plot one point per bin wide showed neither. The labels of labelled quarter guides stand under the
+  rules, which lie inside the edge too. `LevelsEditor` places its plot's edge outside the input row's travel, so its
+  bins and transfer line still end under the thumbs at the ends of the range; its input row is narrower by the edge
+  on each side, so the input thumbs at the ends stand one edge inside the output thumbs at the same values.
+- In a dialog the wheel over Threshold's knob row steps the level without focus, as it did over the slider. For
+  that, a `ThumbRow` of one thumb senses the wheel as a slider does (`Sense::WHEEL_Y`): in a `WheelScope::Free` or
+  `Bar` scope the wheel over it steps its thumb without focus. Rows of several thumbs still wait for the focus, and
+  so does a row whose one thumb is locked, so the wheel over it scrolls the panel.
+- The adjustment editors with several rows report `rejected`, `text_lost_focus`, `left_by_tab` and `submit_mods` of
+  any row in their `EditResponse`; only the first row's were reported before.
+- `PlotFrame::inside` gives the rect inside a frame's edge and `PlotFrame::around` the rect a framed plot takes for
+  its data to lie over a given one, for an editor that lines thumbs up with the levels of a bordered plot.
+
 ### craft-design-lint: `test/wheel-focus` knows which fixture a test reads, and `test/system-unwrap` is new
 
 - `test/wheel-focus` no longer takes a read of another fixture for a check of the wheel when the read goes through a local
