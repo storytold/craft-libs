@@ -181,6 +181,22 @@ fn restricts_a_file_and_folder(path: &Path, dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn restricts_a_file_on_every_volume(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    OpenOptions::new().mode(0o600).open(path)?;
+    #[cfg(windows)]
+    owner_only::restrict_to_owner_where_kept(path)?;
+    Ok(())
+}
+
+fn restricts_a_folder_on_every_volume(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    DirBuilder::new().mode(0o700).create(dir)?;
+    #[cfg(windows)]
+    owner_only::restrict_to_owner_where_kept(dir)?;
+    Ok(())
+}
+
 fn mixed_radix_mask(path: &Path) {
     #[cfg(unix)]
     OpenOptions::new().mode(0o600 & 0x007).open(path);
