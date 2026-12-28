@@ -48,7 +48,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   volume without hard links. exFAT and FAT32 on macOS have no single call for that: an empty file is created at the new
   name and checked right before the rename over it.
 - `adopt_legacy_recovery` keeps the recovery copy it chose when another program makes a file or folder of the same name
-  during the move. It replaces neither, and it does not move files through a symbolic link.
+  during the move. That file or folder stays, within the limits of `craft_atomic::rename_new`. No files move through a
+  symbolic link that was set aside.
 - New in `craft_owner_only` on macOS: `has_access_list`, `remove_access_list`, `restrict_to_owner_where_kept`,
   `open_new_file_without_list`, `replace_if_listed`, `create_private_dir_where_kept` and
   `create_private_dir_all_where_kept`. The crate depends on `exacl` there.
@@ -83,6 +84,37 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - On Windows, `WriteOptions::copy_when_refused` does not copy `Private` content into a file that exists: when its folder
   refuses the staging file or the rename, the save fails and the file stays as it was.
 - New `craft_win32::security::create_shared_file_with_attributes` and `volume_keeps_access_lists`.
+
+### craft-ui-patterns: Save for Web puts its settings below the previews in a small window
+
+- In a narrow window the settings column left the preview panes a strip too small to use, and the panes began below the
+  dialog's buttons. When the dialog's body is narrower than 3.75 medium fields (by default 720 points, 900 in the
+  comfortable density), the settings now go below the panes and the body scrolls as one. In a wider dialog they stay
+  beside the panes.
+
+### craft-ui-contract: page keys pass through a scrolling body whose content fits
+
+- Page Up, Page Down, Home and End that a control does not use now reach the scrolling body around an inner one whose
+  content fits its room. An inner body with content to scroll keeps the keys, also at its ends, and a layer's body never
+  passes them on. A body that scrolls vertically counts its height, and one that scrolls only horizontally its width.
+
+### craft-psd: an app sets the decoded-byte, pixel and pattern limits
+
+- The functions that decode a channel, the merged image, a layer, a mask or a filter-effects plane have a variant that
+  ends in `_within` and takes the most decoded bytes, in place of `MAX_DECODED_BYTES`. The limit can be higher than the
+  default, for example in proportion to the size of the file.
+- `PsdFile::composite_f32_with_limits` and `layer_f32_with_limits` take a new `FloatLimits`: the pixels, the memory and
+  the decoded bytes.
+- `PatternBudget::with_limits` sets the decoded bytes of all patterns together, and how many of them may be in planes
+  that are padded with zeros. New
+  `parse_pat_file_with` and `asl::parse_with` take a budget. `MAX_PADDED_PATTERN_BYTES` is public.
+- A plane over its limit is refused before its bytes are read from the source, and an uncompressed merged image left in
+  the source reads only the bytes of its planes.
+- `PsdFile::layer_f32_within` also counts a transparency channel without color channels and one row of the mask as
+  floats, and no longer counts channels that it does not decode. `FilterEffectsItem::decoded_mask` returns `None` for a
+  depth other than 1, 8, 16 and 32.
+- The defaults and the functions that existed before keep their limits. The texts of these `PsdError::LimitExceeded`
+  errors no longer name a constant.
 
 ### craft-testkit: a test can measure the peak memory of a call
 
@@ -291,6 +323,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `InstallPrompt` (`ui` feature) asks before a plug-in is installed. Its OK waits half a second, and an automation client
   cannot press it. The texts of the plug-in's manifest show their hidden characters.
 - The `craft` facade has it as `craft::plugin_ui` with the feature `plugin-ui`.
+
+### craft-color-ui: the Color panel's default button shows the default fill over the default stroke
+
+- In the `FillStroke` layout of `ColorPanel`, the glyph of the default button is a white square over a black one. It was
+  black over white.
+- `ColorPanel::default_colors` sets the two colors, the fill first. `None` draws a No Color mark.
 
 ### craft-ui: a `Select` can say what its pick is for
 
