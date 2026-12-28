@@ -94,16 +94,14 @@ fn create_base(path: &Path) -> Result<(), LinkError> {
 /// follow a symlink or reuse a file) and renamed into place, so a reader never sees half a file and
 /// a planted symlink at `name` is replaced, not followed.
 pub fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), LinkError> {
-    if name.is_empty() || name.contains(['/', '\\', '\0']) || name.starts_with('.') {
-        return Err(refused(&dir.join(name), "file name must be one plain component"));
-    }
+    let path = checked_file_path(dir, name)?;
     let mut rand = [0u8; 8];
     getrandom::getrandom(&mut rand).map_err(LinkError::io)?;
     let tmp = dir.join(format!(".{name}.{}.tmp", crate::auth::encode_hex(&rand)));
     let mut file = crate::discovery::create_file(&tmp)?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
-    if let Err(err) = written.and_then(|()| std::fs::rename(&tmp, dir.join(name))) {
+    if let Err(err) = written.and_then(|()| std::fs::rename(&tmp, &path)) {
         let _ = std::fs::remove_file(&tmp);
         return Err(err.into());
     }
@@ -111,6 +109,7 @@ pub fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), LinkErr
 }
 
 /// Read `<dir>/<name>` after checking its file type, ownership, and permissions as described below.
+/// An empty name, a name starting with `.`, or a name containing `/`, `\`, or NUL returns `Refused`.
 /// A completed check that fails returns `Refused`. If the check cannot be
 /// completed because the file is missing, the open fails, or the owner or, on Windows, the access
 /// list cannot be read, the result is an I/O error.
@@ -126,7 +125,7 @@ pub fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), LinkErr
 /// file can be reopened up to 16 times. If it is replaced each time it is opened, the read returns
 /// `Refused`.
 pub fn read_private(dir: &Path, name: &str) -> Result<Vec<u8>, LinkError> {
-    let path = dir.join(name);
+    let path = checked_file_path(dir, name)?;
     #[cfg(unix)]
     {
         use std::io::Read;
@@ -160,6 +159,14 @@ pub fn read_private(dir: &Path, name: &str) -> Result<Vec<u8>, LinkError> {
         file.read_to_end(&mut bytes)?;
         Ok(bytes)
     }
+}
+
+fn checked_file_path(dir: &Path, name: &str) -> Result<PathBuf, LinkError> {
+    let path = dir.join(name);
+    if name.is_empty() || name.contains(['/', '\\', '\0']) || name.starts_with('.') {
+        return Err(refused(&path, "file name must be one plain component"));
+    }
+    Ok(path)
 }
 
 /// Opens the file `path` for reading. It must be a regular file of this user without access for group and others.
@@ -217,6 +224,20 @@ fn without_access_list(path: &Path, mut file: std::fs::File, mut reopens: usize)
 
 fn refused(path: &Path, reason: &str) -> LinkError {
     LinkError::Refused { path: path.display().to_string(), reason: reason.to_string() }
+}
+
+#[cfg(test)]
+#[test]
+#[allow(clippy::unwrap_used)]
+fn bad_names_are_refused() {
+    let home = craft_testkit::temp::TempDir::new("cache-names").unwrap();
+    let env = [("HOME".to_string(), home.path().display().to_string())].into();
+    for bad in ["", ".hidden", "a/b", "a\\b", "..", "../x", "x\0y"] {
+        assert!(matches!(cache_dir_with(&env, bad), Err(LinkError::Refused { .. })), "{bad:?}");
+        assert!(matches!(write_private(home.path(), bad, b"x"), Err(LinkError::Refused { .. })), "{bad:?}");
+        assert!(matches!(read_private(home.path(), bad), Err(LinkError::Refused { .. })), "{bad:?}");
+    }
+    assert!(matches!(cache_dir_with(&env, "a b"), Err(LinkError::Refused { .. })));
 }
 
 #[cfg(test)]
@@ -362,6 +383,17 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn a_parent_path_is_refused_and_the_file_keeps_its_access_control_list() {
+        let (home, path) = cached_with_list("acl-parent-path");
+        let cache = home.join("cache");
+        std::fs::create_dir(&cache).unwrap();
+        assert!(matches!(read_private(&cache, "../a.bin"), Err(LinkError::Refused { .. })));
+        assert!(craft_owner_only::has_access_list(&path).unwrap());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn a_file_whose_access_control_list_cannot_be_removed_is_refused() {
         let (home, path) = cached_with_list("acl-locked");
         let flag = |flag: &str| {
@@ -486,16 +518,6 @@ mod tests {
     }
 
     #[test]
-    fn bad_names_are_refused() {
-        let home = scratch("names");
-        std::fs::create_dir_all(&home).unwrap();
-        for bad in ["", ".hidden", "a/b", "..", "a b", "x\0y"] {
-            assert!(cache_dir_with(&env(&[("HOME", &home)]), bad).is_err(), "{bad:?}");
-        }
-        std::fs::remove_dir_all(&home).unwrap();
-    }
-
-    #[test]
     fn files_are_0600_and_symlinks_are_replaced_not_followed() {
         let home = scratch("files");
         std::fs::create_dir_all(&home).unwrap();
@@ -515,9 +537,6 @@ mod tests {
         // A loose file is refused on read.
         std::fs::set_permissions(dir.join("a.bin"), std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(read_private(&dir, "a.bin").is_err());
-        for bad in ["", "../x", "a/b", ".x"] {
-            assert!(write_private(&dir, bad, b"x").is_err(), "{bad:?}");
-        }
         std::fs::remove_dir_all(&home).unwrap();
     }
 }
