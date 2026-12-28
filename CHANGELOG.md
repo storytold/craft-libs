@@ -13,8 +13,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The selectors of the caller's own `Options::style_sheet` count against the 5,000,000 selector tests of a drawing, and
   for each SVG embedded in it.
 - The check of how deep a drawing nests tries every style rule on every element. That has a limit of its own,
-  500,000,000 for a drawing and as many for the SVGs embedded in it: 500 rules on a million elements. A drawing past it
-  is refused before the work starts.
+  500,000,000 for a drawing and as many for the SVGs embedded in it: 500 rules on a million elements. The caller's own
+  style sheet counts too. A drawing past it is refused before the work starts.
 - A `<style>` element with a `type` other than `text/css` takes no selector tests. The geometry reader in `paths` no
   longer applies such a sheet. It still reads an empty `type` and `text/css` in capitals.
 - An embedded SVG whose style sheet is cut at the limit uses up what the others may have, also when its rules are too
