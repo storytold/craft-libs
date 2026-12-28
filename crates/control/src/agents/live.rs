@@ -363,7 +363,8 @@ impl<W: Clone, H: Clone> Live<W, H> {
 }
 
 /// The window accepting agents with its settings in `dir`, with the token from its token file;
-/// `None` when no app accepts agents there. `app_name` names the app in errors.
+/// `None` when no app accepts agents there. `app_name` names the app in errors. On macOS the call
+/// removes the token file's access control list, and it returns an error when that fails.
 pub fn find_window(dir: &Path, app_name: &str) -> Result<Option<Window>, String> {
     let Some(c): Option<Connection> = read_connection(dir).map_err(|e| e.to_string())? else { return Ok(None) };
     if !probe(c.port, PROBE_TIMEOUT) {
@@ -943,6 +944,11 @@ mod tests {
         let refused = read_token(&locked);
         assert!(flag("nouchg"));
         assert!(refused.unwrap_err().contains("access control list can't be removed"));
+
+        // A file that holds no token is left as it is.
+        std::fs::write(&locked, "two words").unwrap();
+        assert!(read_token(&locked).unwrap_err().contains("not a control token"));
+        assert!(has_access_list(&locked).unwrap());
     }
 
     fn plan(

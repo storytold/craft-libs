@@ -43,7 +43,8 @@ pub fn remove_access_list_of(file: &File) -> io::Result<()> {
     remove_from(&path_of(file)?, &file.metadata()?)
 }
 
-/// [`remove_access_list`] for the file or folder `file` that the caller opened at `path`. A link at `path` is followed.
+/// [`remove_access_list`] for the file or folder `file` that the caller opened at `path`. A link at `path` is followed
+/// once, and below `path` means the file it leads to.
 /// Another process can remove or rename the other names of the file during the call, as one that has just created it
 /// does. The list is changed by the path. The call fails when `path` leads to another file before or after the change; a
 /// file that takes the path between the check and the change can lose its list.

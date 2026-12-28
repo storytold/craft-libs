@@ -220,6 +220,16 @@ fn a_token_file_whose_access_control_list_cannot_be_removed_is_refused() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(target_os = "macos")]
+#[trial]
+fn a_file_without_a_valid_token_keeps_its_access_control_list() {
+    let (dir, file) = token_file_with_list("token-list-invalid");
+    std::fs::write(&file, "not a token").unwrap();
+    assert!(given_server_token(None, Some(&file)).is_err());
+    assert!(craft_platform::owner_only::has_access_list(&file).unwrap());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // Tokens are 64 lower-case hex; a file token is trimmed; both supplied is a conflict.
 #[trial]
 fn server_token_sources_and_validation() {

@@ -112,16 +112,19 @@ pub fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), LinkErr
 
 /// Read `<dir>/<name>` after checking its file type, ownership, and permissions as described below.
 /// A completed check that fails returns `Refused`. If the check cannot be
-/// completed because the file is missing, the open fails, or the owner or access list cannot be
-/// read, the result is an I/O error.
+/// completed because the file is missing, the open fails, or the owner or, on Windows, the access
+/// list cannot be read, the result is an I/O error.
 ///
 /// On Unix the open refuses a symlink and does not wait on a FIFO. On Windows the open does not
 /// follow a symlink. On both platforms the file type, permissions and bytes come from the same
 /// handle. A Windows file whose inherited access list allows other accounts is `Refused` until
 /// [`write_private`] writes it again with access for the user and SYSTEM only. On Unix the owner and
 /// the mode bits are checked. On macOS the access control list of a file that passes these checks,
-/// as an earlier version could leave one, is removed before the read, and a file whose list can't be
-/// removed is `Refused`.
+/// as an earlier version could leave one, is removed before the read, also when it can't be read. A
+/// file whose list can't be removed is `Refused`. If the file is replaced during these checks, the
+/// replacement is opened and checked, including an attempt to remove its access control list. The
+/// file can be reopened up to 16 times. If it is replaced each time it is opened, the read returns
+/// `Refused`.
 pub fn read_private(dir: &Path, name: &str) -> Result<Vec<u8>, LinkError> {
     let path = dir.join(name);
     #[cfg(unix)]
@@ -130,7 +133,7 @@ pub fn read_private(dir: &Path, name: &str) -> Result<Vec<u8>, LinkError> {
         let mut file = open_private(&path)?;
         #[cfg(target_os = "macos")]
         {
-            file = without_access_list(&path, file)?;
+            file = without_access_list(&path, file, MAX_CACHE_REOPENS)?;
         }
         // `read_to_end` reserves the file's size, and a failed reservation is an error.
         let mut bytes = Vec::new();
@@ -185,24 +188,31 @@ fn open_private(path: &Path) -> Result<std::fs::File, LinkError> {
     Ok(file)
 }
 
-/// How often a file that [`write_private`] replaces during a read is opened again.
+/// Maximum number of times to reopen a cache file that was replaced during the checks.
 #[cfg(target_os = "macos")]
-const REPLACED_TRIES: usize = 16;
+const MAX_CACHE_REOPENS: usize = 16;
 
-/// Removes the access control list of `file`, which [`open_private`] opened at `path`, and gives the file back. When
-/// another file has the name by then, that one is opened and gets the same checks.
+/// Removes the access control list of `file`, which [`open_private`] opened at `path`, and returns
+/// the file. If the file is replaced, open and check the replacement up to `reopens` times. Try to
+/// remove the access control list after every open, including the last one. Return `Refused` if the
+/// file is replaced on that last attempt.
 #[cfg(target_os = "macos")]
-fn without_access_list(path: &Path, mut file: std::fs::File) -> Result<std::fs::File, LinkError> {
+fn without_access_list(path: &Path, mut file: std::fs::File, mut reopens: usize) -> Result<std::fs::File, LinkError> {
     use std::os::unix::fs::MetadataExt;
-    for _ in 0..REPLACED_TRIES {
+    loop {
         let Err(err) = craft_owner_only::remove_access_list_opened_at(path, &file) else { return Ok(file) };
         let opened = file.metadata()?;
-        if std::fs::symlink_metadata(path).is_ok_and(|now| (now.dev(), now.ino()) == (opened.dev(), opened.ino())) {
-            return Err(refused(path, &format!("its access control list can't be removed ({err}); remove it with chmod -N")));
+        match std::fs::symlink_metadata(path) {
+            Ok(now) if (now.dev(), now.ino()) == (opened.dev(), opened.ino()) => {
+                return Err(refused(path, &format!("its access control list can't be removed ({err}); remove it with chmod -N")));
+            }
+            Ok(_) if reopens == 0 => return Err(refused(path, "it was replaced each time it was opened")),
+            Err(err) if reopens == 0 => return Err(err.into()),
+            _ => {}
         }
+        reopens -= 1;
         file = open_private(path)?;
     }
-    Err(refused(path, "it was replaced each time it was opened"))
 }
 
 fn refused(path: &Path, reason: &str) -> LinkError {
@@ -372,12 +382,21 @@ mod tests {
         let (home, path) = cached_with_list("acl-replaced");
         let old = open_private(&path).unwrap();
         write_private(&home, "a.bin", b"newer").unwrap();
+        let replaced = without_access_list(&path, old.try_clone().unwrap(), 0);
+        assert!(matches!(&replaced, Err(LinkError::Refused { reason, .. }) if reason == "it was replaced each time it was opened"), "{replaced:?}");
         let mut bytes = Vec::new();
-        without_access_list(&path, old).unwrap().read_to_end(&mut bytes).unwrap();
+        without_access_list(&path, old, 1).unwrap().read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"newer");
         let old = open_private(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
-        assert!(matches!(without_access_list(&path, old), Err(LinkError::Io(_))));
+        let gone = without_access_list(&path, old.try_clone().unwrap(), 1);
+        assert!(matches!(gone, Err(LinkError::Io(_))));
+
+        std::fs::write(&path, b"open to others").unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o640)).unwrap();
+        let open = without_access_list(&path, old, 1);
+        assert!(matches!(&open, Err(LinkError::Refused { reason, .. }) if reason.contains("mode is 640")), "{open:?}");
+        assert!(craft_owner_only::has_access_list(&path).unwrap());
         std::fs::remove_dir_all(&home).unwrap();
     }
 

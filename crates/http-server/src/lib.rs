@@ -642,5 +642,10 @@ mod tests {
         let refused = load_or_create_token(&locked);
         assert!(flag("nouchg"));
         assert!(matches!(refused, Err(TokenError::AccessList(_))));
+
+        // A file that holds no token is left as it is.
+        fs::write(&locked, "short").unwrap();
+        assert!(matches!(load_or_create_token(&locked), Err(TokenError::InvalidFormat)));
+        assert!(has_access_list(&locked).unwrap());
     }
 }
