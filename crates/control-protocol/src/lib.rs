@@ -169,7 +169,8 @@ pub fn serve_tcp(
         FirstRequestDeadline::expired,
         handle,
     );
-    let _ = stream.shutdown(std::net::Shutdown::Both);
+    // The caller's other handle can have a read or a write that waits.
+    connections::close_tcp(&stream);
     timeout_error.take().map_or(Ok(()), Err)
 }
 
@@ -640,6 +641,33 @@ mod tests {
         client.read_to_string(&mut said).expect("the connection ends");
         assert!(said.contains("control authentication failed"), "{said}");
         drop(other);
+    }
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test needs a second handle")]
+    fn the_end_of_a_served_connection_ends_the_read_that_waits_on_another_handle_to_it() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client.write_all(b"{\"method\":\"ping\",\"token\":\"secret\"}\n").unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let other = std::sync::Arc::new(stream.try_clone().unwrap());
+        let mut waits = None;
+        serve_tcp(stream, "secret", 1024, Duration::from_secs(30), None, |_, _| {
+            // Only stops a hung test. Set here, because the first request clears the limit of the socket.
+            other.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+            let reads = std::sync::Arc::clone(&other);
+            let read = std::thread::spawn(move || (&*reads).read(&mut [0; 1]));
+            // Canceling finds the read once it waits, and leaves it waiting while the socket is open.
+            #[cfg(windows)]
+            while !craft_win32::socket::cancel_io(&*other) {
+                assert!(!read.is_finished(), "the read waits for input");
+                std::thread::yield_now();
+            }
+            waits = Some(read);
+            None
+        })
+        .unwrap();
+        let read = waits.expect("the request is dispatched").join().unwrap();
+        assert!(!matches!(&read, Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)), "{read:?}");
     }
     #[test]
     #[expect(clippy::disallowed_methods, reason = "each call takes a socket of its own")]

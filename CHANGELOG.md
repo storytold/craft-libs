@@ -12,10 +12,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `craft_control_protocol::connections::Connections::admit_tcp` takes `&Arc<TcpStream>` in place of `&TcpStream`. Wrap
   the accepted stream in an `Arc`, and read and write through it.
 - `craft_control_protocol::serve_tcp` and `craft_control::server::Hub::serve` shut the socket down once they have
-  served the connection, also when the caller holds another handle to it.
+  served the connection, also when the caller holds another handle to it. A read or a write that waits on that handle
+  ends too.
 - `craft_automation::security::AuthDeadlineStream` accepts a `TcpStream` or an `Arc` of one, and the new `get_ref`
   returns the socket for the replies.
 - Clippy reports `TcpStream::try_clone` in this workspace.
+
+### craft-control-protocol, craft-control, craft-win32: closing a connection on Windows ends its waiting reads and writes
+
+- On Windows, a connection that a server closed for a newer one, or because it stopped, kept its thread until its read
+  or write reached its time limit. While enough of them waited, new connections were refused. They now end at once, as
+  on macOS and Linux.
+- New `craft_control_protocol::connections::close_tcp` closes a TCP connection that other threads read or write.
+  `Connections::admit_tcp` and the control server use it. New `craft_win32::socket::cancel_io` cancels the reads and
+  writes that wait on a socket.
 
 ### craft-design-lint: `http/logged-credential` reports credentials sent without a question about the log
 

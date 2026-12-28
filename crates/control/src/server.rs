@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use craft_control_protocol::connections::{Connections, Refused, Seat as ConnectionSeat, discard_received};
+use craft_control_protocol::connections::{Connections, Refused, Seat as ConnectionSeat, close_tcp, discard_received};
 use craft_control_protocol::{ReadFailure, TOKEN_WAIT, send};
 use serde_json::{Value, json};
 
@@ -220,7 +220,7 @@ impl Accepted {
 
     fn close_all(&self) {
         for (_, stream) in self.lock().drain(..) {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
+            close_tcp(&stream);
         }
     }
 }
@@ -677,7 +677,7 @@ impl Drop for Subscription {
         self.seat.release();
         // The socket closes now, not when the thread next looks; a line blocked on a client that
         // stopped reading ends too.
-        let _ = self.lines.socket.shutdown(std::net::Shutdown::Both);
+        close_tcp(&self.lines.socket);
     }
 }
 
@@ -884,8 +884,9 @@ impl Hub {
                 break;
             }
         }
-        // Whoever else holds the socket (the list for `Stop`, the caller), the connection is over.
-        let _ = stream.shutdown(std::net::Shutdown::Both);
+        // Whoever else holds the socket (the list for `Stop`, the caller), the connection is over, and
+        // so is a read or a write that waits on it.
+        close_tcp(&stream);
     }
 }
 
@@ -1793,7 +1794,9 @@ mod tests {
         let listener = reserved.listen().unwrap();
         let port = reserved.port();
         let (tx, rx) = channel::<ControlRequest>();
+        let (requests_open, requests_ended) = channel::<()>();
         std::thread::spawn(move || {
+            let _requests_open = requests_open;
             for req in rx {
                 let _ = req.reply.send(json!({"ok": true, "result": req.method}));
             }
@@ -1817,6 +1820,9 @@ mod tests {
                 assert!(!matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut), "the connection ends, not waits: {e}")
             }
         }
+        // The connection's thread held the last sender of requests while it waited for the next line.
+        let ended = requests_ended.recv_timeout(Duration::from_secs(60));
+        assert_eq!(ended, Err(std::sync::mpsc::RecvTimeoutError::Disconnected), "the connection's thread ends");
         // `stop` returns once the port is closed.
         let bound = reserved.listen();
         assert!(bound.is_ok(), "the port is free again: {:?}", bound.err());
@@ -1841,6 +1847,38 @@ mod tests {
         std::io::Read::read_to_string(&mut client, &mut said).expect("the connection ends");
         assert_eq!(said, "");
         drop(other);
+    }
+
+    /// A read that waits on another handle to the socket ends with the connection.
+    #[test]
+    fn the_end_of_a_served_connection_ends_the_read_that_waits_on_another_handle_to_it() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        // Both requests in one write: the server has read the second one before the window gets the first.
+        let request = |id: u64| json!({"id": id, "method": "ui.view", "token": token});
+        client.write_all(format!("{}\n{}\n", request(1), request(2)).as_bytes()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let mut other = stream.try_clone().unwrap();
+        let (tx, window) = channel::<ControlRequest>();
+        let app = std::thread::spawn(move || {
+            let first = window.recv().unwrap();
+            // Only stops a hung test. Set here, because the first request clears the limit of the socket.
+            other.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+            let (starts, started) = channel();
+            let read = std::thread::spawn(move || {
+                starts.send(()).unwrap();
+                std::io::Read::read(&mut other, &mut [0; 1])
+            });
+            started.recv().unwrap();
+            // The app is gone, so the second request ends the connection.
+            drop(window);
+            first.reply.send(json!({"ok": true})).unwrap();
+            read.join().unwrap()
+        });
+        hub(Waits::default(), &DOCUMENT_WATCH).serve(stream, token, tx, false);
+        let read = app.join().unwrap();
+        assert!(!matches!(&read, Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)), "{read:?}");
     }
 
     /// A child process the app starts while it serves a connection gets no handle to it, so a
