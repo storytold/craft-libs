@@ -231,14 +231,18 @@ impl<'a> DocumentWindow<'a> {
 
     /// [`cascade_in`](DocumentWindow::cascade_in) over the monitors the window host lists. `step` is the
     /// [`cascade`](DocumentWindowOutput::cascade) a shown window reports. The scale is that of the window whose top-left
-    /// corner is `previous`'s, else of the topmost window under the middle of `previous`.
+    /// corner is `previous`'s, else of the topmost window under the middle of `previous`. Where that window's scale is
+    /// not known, the step is not bounded.
     pub fn cascaded(ui: &Ui, previous: Rect, size: Vec2, step: f32) -> Rect {
         let host = WindowHost::of(ui.ctx());
-        let place = |viewport| host.facts(viewport).and_then(|facts| Some((facts.outer.unwrap_or(facts.inner).min, facts.scale?)));
-        let under: Vec<(egui::Pos2, f32)> = host.viewports_at(previous.center()).into_iter().filter_map(place).collect();
+        // Each window as it is, also one whose scale is not known: another window's scale is no stand-in for it.
+        let under: Vec<_> = host.viewports_at(previous.center()).into_iter().map(|viewport| host.facts(viewport)).collect();
         // A window that stays on top can lie over the followed one and have another scale.
-        let followed = under.iter().find(|(corner, _)| (*corner - previous.min).abs().max_elem() <= SAME_CORNER);
-        let scale = followed.or(under.first()).map(|(_, scale)| *scale);
+        let followed = under.iter().flatten().find(|facts| {
+            let corner = facts.outer.unwrap_or(facts.inner).min;
+            (corner - previous.min).abs().max_elem() <= SAME_CORNER
+        });
+        let scale = followed.or(under.first().and_then(Option::as_ref)).and_then(|facts| facts.scale);
         let monitors = if scale.is_some() { host.monitors() } else { Vec::new() };
         Self::cascade_in(previous, size, &monitors, scale.unwrap_or(1.0), step)
     }

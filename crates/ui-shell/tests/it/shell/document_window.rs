@@ -48,6 +48,41 @@ fn a_cascaded_window_takes_the_scale_of_the_window_it_follows() {
     }
 }
 
+/// A window that follows one whose scale the platform does not tell steps on without a monitor's bounds, whether that
+/// window is the topmost one under the place or the one at its corner. Regression: the next window's scale counted.
+#[trial]
+fn a_cascaded_window_takes_no_other_windows_scale_for_an_unknown_one() {
+    // A window without a scale of its own has its monitor's, so one that starts above the monitor has none.
+    let unknown = |inner: Rect| ViewportInfo { native_pixels_per_point: None, ..normal(inner) };
+    let on_monitor = Rect::from_min_size(pos2(1300.0, 130.0), vec2(600.0, 400.0));
+    let above = unknown(Rect::from_min_max(pos2(1300.0, -60.0), on_monitor.max));
+    let place = above.outer_rect.expect("the document has a frame");
+    let small = normal(Rect::from_center_size(place.center(), vec2(200.0, 200.0)));
+    let beside = on_monitor.translate(vec2(20.0, 20.0));
+    let tall = unknown(Rect::from_min_max(pos2(1500.0, -60.0), pos2(1800.0, 500.0)));
+    let cases = [("topmost", normal(on_monitor), tall, beside, [None, Some(1.0)]), ("followed", above, small, place, [Some(1.0), None])];
+    for (case, document, palette, previous, expected) in cases {
+        let system = FakeSystem::new();
+        system.set_monitors(vec![Monitor::new(MonitorKey::new("DP-1", [1920, 1080]), [0, 0], [1920, 1080], 1.0)]);
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Linux).caps(Caps::native(Os::Linux)), Arc::new(system)));
+        windows.root_info(document);
+        windows.child_info(palette);
+        let mut cascaded = None;
+        for _ in 0..4 {
+            windows.frame(vec![], vec![], |ui| {
+                let _ = ViewportWindow::new("Tools").show(ui, |_, _| {});
+                let host = WindowHost::of(ui.ctx());
+                let scale = |viewport| host.facts(viewport).and_then(|facts| facts.scale);
+                let scales: Vec<_> = host.viewports_at(previous.center()).into_iter().map(scale).collect();
+                cascaded = Some((scales, DocumentWindow::cascaded(ui, previous, previous.size(), 24.0)));
+            });
+        }
+        let (scales, rect) = cascaded.expect("the frame ran");
+        assert_eq!(scales, expected, "{case}: the palette lies in front of the document");
+        assert_eq!(rect, previous.translate(Vec2::splat(24.0)), "{case}: the window steps on past the monitor's edge");
+    }
+}
+
 /// The window's own minimum, as an app sets it through the fallback layer.
 const MIN: Vec2 = Vec2::new(240.0, 160.0);
 
