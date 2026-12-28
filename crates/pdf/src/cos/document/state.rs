@@ -212,6 +212,8 @@ pub(super) struct ObjStm {
     /// position: (object number, byte offset within `data`), or `None` for a member whose number
     /// or offset is unusable ([`objstm_member`]).
     pub(super) index: Vec<Option<(u32, usize)>>,
+    /// First retained offset per number for stale positions and dropped aliases.
+    pub(super) offsets: std::collections::HashMap<u32, usize>,
     pub(super) data: Arc<Vec<u8>>,
     /// What parsing it read: the stream itself and its `/Length`, `/DecodeParms` and so on.
     pub(super) reads: Reads,

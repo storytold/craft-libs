@@ -804,7 +804,7 @@ impl Document {
                 let stm = self.objstm(stream)?;
                 // The member at the entry's position, else wherever the stream lists `num`.
                 let at = usize::try_from(index).ok().and_then(|i| stm.index.get(i)).copied().flatten().filter(|(n, _)| *n == num);
-                let (_, off) = at.or_else(|| stm.index.iter().flatten().find(|(n, _)| *n == num).copied()).ok_or(CosError::MissingObject(num))?;
+                let off = at.map(|(_, off)| off).or_else(|| stm.offsets.get(&num).copied()).ok_or(CosError::MissingObject(num))?;
                 Lexer::new(&stm.data, off).object()
             }
         }
@@ -853,7 +853,11 @@ impl Document {
             let (Some(Object::Int(onum)), Some(Object::Int(off))) = (lx.object().ok(), lx.object().ok()) else { break };
             index.push(objstm_member(onum, off, first, data.len()).filter(|(_, start)| starts.insert(*start)));
         }
-        let stm = Arc::new(ObjStm { index, data: Arc::new(data), reads: frame.reads() });
+        let mut offsets = std::collections::HashMap::new();
+        for &(num, offset) in index.iter().flatten() {
+            offsets.entry(num).or_insert(offset);
+        }
+        let stm = Arc::new(ObjStm { index, offsets, data: Arc::new(data), reads: frame.reads() });
         // A stream whose load or decoding read this document's edits (its `/Length`, its
         // `/DecodeParms`) is as much its own as an edited one.
         if edited || overlay_reads() != edits_read {
