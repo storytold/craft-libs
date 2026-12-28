@@ -1,4 +1,5 @@
 use craft_wordmodel::math::MathJc;
+use craft_wordmodel::para::{NB_HYPHEN, SOFT_HYPHEN};
 use craft_wordmodel::props::BreakClear;
 
 use super::{
@@ -14,6 +15,15 @@ impl Reader<'_> {
         for k in e.els() {
             self.read_inline(sc, pb, k, rels, ctx, depth);
         }
+    }
+
+    /// A hyphen given as an element: the character the model has for it.
+    fn emit_hyphen(&mut self, sc: &mut StoryCtx, pb: &mut PB, c: char, props: &CharProps) {
+        // One in a field's instruction isn't written back.
+        if !sc.fields.iter().any(|f| f.phase == Phase::Instr && !f.spilled) {
+            self.hyphen_elements.insert(c);
+        }
+        self.emit_text(sc, pb, c.encode_utf8(&mut [0; 4]), props);
     }
 
     /// Read an inline child element (`w:r`, `m:oMath`, `m:oMathPara`, `w:ins`, etc.).
@@ -207,6 +217,7 @@ impl Reader<'_> {
         match k.name.as_str() {
             "w:t" | "w:delText" => {
                 let t = clean_text(&k.text());
+                self.literal_hyphens.extend([SOFT_HYPHEN, NB_HYPHEN].into_iter().filter(|c| t.contains(*c)));
                 self.emit_text(sc, pb, &t, props);
             }
             "w:instrText" | "w:delInstrText" => {
@@ -249,8 +260,8 @@ impl Reader<'_> {
                 self.emit_text(sc, pb, "\n", props);
             }
             "w:cr" => {}
-            "w:noBreakHyphen" => self.emit_text(sc, pb, "\u{2011}", props),
-            "w:softHyphen" => self.emit_text(sc, pb, "\u{00AD}", props),
+            "w:noBreakHyphen" => self.emit_hyphen(sc, pb, NB_HYPHEN, props),
+            "w:softHyphen" => self.emit_hyphen(sc, pb, SOFT_HYPHEN, props),
             "w:sym" => {
                 let h_str = k.attr("w:char").map(|h| {
                     let s = h.trim();

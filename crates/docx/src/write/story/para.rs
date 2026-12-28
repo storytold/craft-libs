@@ -160,7 +160,7 @@ impl Writer<'_> {
                         None => Piece::Text(String::new()),
                     })
                 } else {
-                    char_piece(c, sym_font)
+                    char_piece(c, sym_font).filter(|_| sym_font.is_some() || !self.literal_hyphens.contains(&c))
                 };
                 match special {
                     Some(sp) => {

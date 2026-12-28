@@ -467,6 +467,8 @@ pub(crate) struct Writer<'d> {
     /// Move ranges open in the output: (revision, range `w:id`, destination?).
     open_moves: Vec<(u32, String, bool)>,
     docpr: u32,
+    /// The hyphens written as characters, not elements (see `package::HYPHEN_FORMS`).
+    literal_hyphens: Vec<char>,
     /// Shapes' own drawing ids written so far (connectors refer to them).
     shape_ids: std::collections::HashSet<u32>,
     /// The last stacking order (`relativeHeight`) given to an object that had none.

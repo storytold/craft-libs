@@ -44,6 +44,8 @@ impl Writer<'_> {
         let ns = xml::body_ns();
         let ns_refs: Vec<(&str, &str)> = ns.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         let mut prels = PartRels::default();
+        // The form of the document's hyphens isn't the entries' own.
+        let literal_hyphens = std::mem::take(&mut self.literal_hyphens);
         let mut w = W::new();
         w.open("w:glossaryDocument", &ns_refs);
         w.open("w:docParts", &[]);
@@ -76,6 +78,7 @@ impl Writer<'_> {
             w.close("w:docPartBody");
             w.close("w:docPart");
         }
+        self.literal_hyphens = literal_hyphens;
         w.close("w:docParts");
         w.close("w:glossaryDocument");
         let file = |p: &str| p.strip_prefix("word/").unwrap_or(p).to_string();

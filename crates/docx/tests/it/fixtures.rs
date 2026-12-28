@@ -416,6 +416,50 @@ fn toc_complex_field_spanning_paragraphs() {
     assert_eq!(again.body, d.body);
 }
 
+/// storytold/wordcraft#12479: a soft or non-breaking hyphen is saved in the form the file has, a
+/// character of the text or an element. The document's text decides, not a building block's.
+#[test]
+fn hyphens_are_saved_in_the_form_the_file_has() {
+    const CHARACTERS: &str = "<w:t>co\u{AD}operate COVID\u{2011}19</w:t>";
+    const ELEMENTS: &str = "<w:t>co</w:t><w:softHyphen/><w:t>operate COVID</w:t><w:noBreakHyphen/><w:t>19</w:t>";
+    // Soft hyphens as characters, non-breaking ones in both forms: these stay elements.
+    const MIXED: &str = "<w:t>co\u{AD}op a\u{2011}b c</w:t><w:noBreakHyphen/><w:t>d</w:t>";
+    const MIXED_SAVED: &str = "<w:t>co\u{AD}op a</w:t><w:noBreakHyphen/><w:t>b c</w:t><w:noBreakHyphen/><w:t>d</w:t>";
+    let glossary = |run: &str| {
+        format!(
+            r#"<w:glossaryDocument {W_NS}><w:docParts><w:docPart><w:docPartPr><w:name w:val="Entry"/></w:docPartPr><w:docPartBody><w:p><w:r>{run}</w:r></w:p></w:docPartBody></w:docPart></w:docParts></w:glossaryDocument>"#
+        )
+    };
+    for (run, other, want) in [(CHARACTERS, ELEMENTS, CHARACTERS), (ELEMENTS, CHARACTERS, ELEMENTS), (MIXED, ELEMENTS, MIXED_SAVED)] {
+        let bytes = docx(
+            &format!("<w:p><w:r>{run}</w:r></w:p>"),
+            &[("rId7", "glossaryDocument", "glossary/document.xml")],
+            &[("word/glossary/document.xml", &glossary(other))],
+        );
+        let d = craft_docx::read(&bytes).unwrap();
+        let saved = text(&unzip(&craft_docx::write(&d).unwrap()), "word/document.xml").replace(r#" xml:space="preserve""#, "");
+        assert!(saved.contains(want), "{run}: {saved}");
+    }
+    // Text with elements that is written with the document keeps them: a changed building block, and
+    // a chunk, which makes the document one with both forms.
+    let body = format!(r#"<w:p><w:r>{CHARACTERS}</w:r></w:p><w:altChunk r:id="rId8"/>"#);
+    let rels = [("rId7", "glossaryDocument", "glossary/document.xml"), ("rId8", "aFChunk", "chunk.docx")];
+    let saved = |chunk: &str| {
+        let main = docx(&body, &rels, &[("word/glossary/document.xml", &glossary(ELEMENTS))]);
+        let mut parts = unzip(&main);
+        parts.insert("word/chunk.docx".into(), docx(&format!("<w:p><w:r>{chunk}</w:r></w:p>"), &[], &[]));
+        let mut d = craft_docx::read(&zip(&parts.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect::<Vec<_>>())).unwrap();
+        d.glossary[0].name = "Renamed".into();
+        let files = unzip(&craft_docx::write(&d).unwrap());
+        ["word/document.xml", "word/glossary1.xml"].map(|part| text(&files, part).replace(r#" xml:space="preserve""#, ""))
+    };
+    let [document, entry] = saved(CHARACTERS);
+    assert_eq!(document.matches(CHARACTERS).count(), 2, "{document}");
+    assert!(entry.contains(ELEMENTS), "{entry}");
+    let [document, _] = saved(ELEMENTS);
+    assert_eq!(document.matches(ELEMENTS).count(), 2, "{document}");
+}
+
 #[test]
 fn hyperlink_runs_and_wrappers() {
     let body = r#"
