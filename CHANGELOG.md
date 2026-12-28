@@ -29,8 +29,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-design-lint: `layout/radio-row` finds a row of radio buttons that does not wrap
 
-- A `Row` shown where it is built, with two or more `Radio::new` in its body and no `.wrap(..)`, is a finding. The fix
-  is `.wrap(true)`.
+- A `Row` shown where it is built, with two or more `Radio::new` in its body, needs `.wrap(..)`. The last call decides.
+  The lint reports `.wrap(false)` and accepts `.wrap(true)` or an argument such as `.wrap(narrow)`.
 
 ### craft-design-lint: `server/waiting-places` and `test/wheel-focus` follow more code
 

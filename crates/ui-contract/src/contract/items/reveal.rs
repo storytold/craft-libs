@@ -43,6 +43,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
+    /// The row to reveal in the surrounding scroll owner, placed through the collection's transform.
+    pub(super) fn page_reveal_rect(&self, layout: &C::ItemLayout, rect: Rect, at: usize, rtl: bool) -> Option<Rect> {
+        if !layout.shown(at) {
+            return None;
+        }
+        let row = self.screen(layout, rect, at, ScrollPos::default(), rtl);
+        Some(self.xf.map_or(row, |map| Rect::from_two_pos(map.to_screen(row.min), map.to_screen(row.max))))
+    }
+
     /// Scrolls what this pass reveals (a row, or a span of the body below the rows) into the rows' view `view`, before
     /// the rows are built. A row the pass builds for the first time takes its measured height when built and moves the
     /// rows after it, the body below them included, so the auto rows that share the view with the revealed row, up to

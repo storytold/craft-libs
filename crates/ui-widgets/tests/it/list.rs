@@ -15,6 +15,44 @@ type Events = Rc<RefCell<Vec<CollectionEvent<usize, RowEvent>>>>;
 
 const NAMES: [&str; 3] = ["Artboard 1", "Artboard 2", "Artboard 3"];
 
+/// A shorter outer view reveals the focused list's lead row.
+#[trial]
+fn a_shorter_scrolling_body_reveals_the_focused_lists_lead() {
+    use craft_ui::contract::{Bind, Scroll, Show as _, ShowContainer as _, scroll_position};
+    use craft_ui::layout_components::Stack;
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::layout::Block;
+
+    let (owner, list) = (Id::unique("scrolling body"), Id::unique("focused list"));
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().id(owner).fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+            Block::new(Vec2::new(100.0, 240.0)).show(ui);
+            let source = keyed(&[0_usize, 1, 2], |key| *key);
+            List::new("Artboards")
+                .id(list)
+                .natural_height(true)
+                .keyboard_lead(Bind::given(Some(0)))
+                .show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+            Block::new(Vec2::new(100.0, 450.0)).show(ui);
+        });
+    });
+    let tall = 450.0;
+    fixture.room(Vec2::new(400.0, tall)).settle();
+    request(fixture.ctx(), FocusTarget::Id(list));
+    fixture.settle();
+    assert_eq!(fixture.focused_stop(), Some((list, None)));
+    assert_eq!(scroll_position(fixture.ctx(), owner).y, 0.0);
+    let lead = fixture.by_label(NAMES[0]).expect("the lead row").rect;
+    let last = fixture.by_label(NAMES[2]).expect("the last row").rect;
+    assert!(last.bottom() <= tall, "the list starts wholly in view");
+
+    let short = lead.top() - 40.0;
+    fixture.room(Vec2::new(400.0, short)).settle();
+    let offset = scroll_position(fixture.ctx(), owner).y;
+    assert!((offset - f64::from(lead.bottom() - short)).abs() <= 1.0, "the view scrolls as far as the lead: {offset}");
+    assert_eq!(fixture.focused_stop(), Some((list, None)));
+}
+
 /// The leading icon adds no node of its own: the row's name says what it shows, and a screen reader meets that name
 /// once, on the row. The icon stays a pointer part of the row, at the icon's place.
 #[trial]

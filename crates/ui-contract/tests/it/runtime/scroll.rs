@@ -470,8 +470,9 @@ fn a_shorter_view_keeps_the_focused_control_in_view() {
         EarlierWheel,
         Wheel,
         Key,
+        Access,
     }
-    for action in [Input::None, Input::EarlierWheel, Input::Wheel, Input::Key] {
+    for action in [Input::None, Input::EarlierWheel, Input::Wheel, Input::Key, Input::Access] {
         let mut frames = Frames::new();
         let owner = Id::unique("resized owner");
         let control = Id::unique("focused control");
@@ -501,7 +502,7 @@ fn a_shorter_view_keeps_the_focused_control_in_view() {
             assert!(at.get().bottom() < TOP.y, "the wheel scrolls the focused control away: {:?}", at.get());
         }
         let before = scroll_position(&frames.ctx, owner);
-        height.set(200.0);
+        height.set(if matches!(action, Input::Access) { 120.0 } else { 200.0 });
         match action {
             Input::Wheel => {
                 frames.frame(vec![pointer::wheel(-60.0)], &mut show);
@@ -509,10 +510,13 @@ fn a_shorter_view_keeps_the_focused_control_in_view() {
             Input::Key => {
                 frames.frame(vec![input::key_press(Key::PageDown, Modifiers::NONE)], &mut show);
             }
+            Input::Access => {
+                frames.frame(vec![access_request(AccessActionKind::ScrollDown, owner)], &mut show);
+            }
             _ => {}
         }
         frames.idle(30, &mut show);
-        let view = Rect::from_min_size(TOP, vec2(300.0, 200.0));
+        let view = Rect::from_min_size(TOP, vec2(300.0, height.get()));
         let after = scroll_position(&frames.ctx, owner);
         match action {
             Input::None => {
@@ -522,6 +526,10 @@ fn a_shorter_view_keeps_the_focused_control_in_view() {
             Input::Wheel => assert!(after.y > before.y && at.get().top() >= view.bottom(), "the wheel wins during resize: {:?}", at.get()),
             Input::Key => {
                 assert!(after.y > before.y && view.contains_rect(at.get()), "one page move wins during resize: {after:?} {:?}", at.get());
+            }
+            Input::Access => {
+                assert!((after.y - before.y - f64::from(view.height())).abs() <= 0.5, "the access action moves one page: {after:?}");
+                assert!(at.get().top() >= view.bottom(), "the access action wins during resize: {:?}", at.get());
             }
         }
         assert!(is_focused(&frames.ctx, control), "the control keeps the focus");

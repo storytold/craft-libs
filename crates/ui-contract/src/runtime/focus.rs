@@ -1917,21 +1917,19 @@ pub(crate) fn typing_in_field(ctx: &Context, viewport: ViewportId) -> bool {
     })
 }
 
-/// Takes the reveal for component `id` and its part. A resize reveal gives way to scroll input on its way to `target`.
-pub(crate) fn take_reveal_of(ctx: &Context, id: Id, target: Option<Id>) -> Option<Option<PartRef>> {
+/// Takes the reveal for component `id`: its part and whether a resize asked for it. Resize reveals give way to scroll input.
+pub(crate) fn take_reveal_of(ctx: &Context, id: Id, target: Option<Id>) -> Option<(Option<PartRef>, bool)> {
     use crate::contract::steps::scroll_owner::moves_queued;
     let (requested, resized) = with(ctx, |state| {
         let requested = state.revealed.take_if(|key| key.0 == id);
         let resized = state.revealed_again.take_if(|(key, _)| key.0 == id).filter(|_| target.is_none_or(|id| !state.scrolled_bodies.contains(&id)));
         (requested, resized)
     });
-    requested
-        .or_else(|| {
-            let (key, owner) = resized?;
-            // The focused child can queue a key move after the body read its input.
-            (!moves_queued(ctx, owner) && target.is_none_or(|id| id == owner || !moves_queued(ctx, id))).then_some(key)
-        })
-        .map(|key| key.1)
+    requested.map(|key| (key.1, false)).or_else(|| {
+        let (key, owner) = resized?;
+        // The focused child can queue a key move after the body read its input.
+        (!moves_queued(ctx, owner) && target.is_none_or(|id| id == owner || !moves_queued(ctx, id))).then_some((key.1, true))
+    })
 }
 
 /// Marks a scroll move already read by a body, before its children settle.
@@ -1943,29 +1941,27 @@ pub(crate) fn note_body_scroll(ctx: &Context, owner: Id) {
 /// inside `view`, in the resized scroll owner's `layer`. A native egui widget takes no reveal.
 pub(crate) fn reveal_again(ctx: &Context, owner: Id, layer: egui::LayerId, view: egui::Rect) {
     let Some(key) = focused_stop(ctx) else { return };
-    // A member of an arena shows its own rect: the widget that holds its focus is the arena's root. A text part's stop
-    // has a component too, and only a component with no widget of its own is told by the holder.
-    let widget = egui_focus::last_widget(ctx, key.0).or_else(|| egui_focus::last_widget(ctx, egui_focus::focused(ctx)?));
+    let Some(record) = stop_rec(ctx, key).filter(|rec| !rec.stop.host) else { return };
+    let root = record.stop.root;
+    let widget_bounds = |id| egui_focus::last_widget(ctx, id).map(|widget| (widget.layer_id, widget.rect, widget.interact_rect));
+    let bounds = widget_bounds(key.0)
+        .or_else(|| (root != key.0).then(|| crate::runtime::pointer::last_member_bounds(ctx, root, key.0)).flatten())
+        .or_else(|| widget_bounds(root));
     // Within half a point the component shows whole.
-    let shown = widget.is_some_and(|widget| {
-        let (rect, interact) = if widget.layer_id == layer {
-            (widget.rect, widget.interact_rect)
-        } else if widget.layer_id == areas::body_layer(layer, owner) {
-            let into_owner = |rect| areas::between_layers(ctx, widget.layer_id, layer, rect);
-            (into_owner(widget.rect), into_owner(widget.interact_rect))
+    let shown = bounds.is_some_and(|(from, rect, clip)| {
+        let (rect, clip) = if from == layer {
+            (rect, clip)
+        } else if areas::within_layer(ctx, from, areas::body_layer(layer, owner)) {
+            let into_owner = |rect| areas::between_layers(ctx, from, layer, rect);
+            (into_owner(rect), into_owner(clip))
         } else {
             return false;
         };
-        view.expand(0.5).contains_rect(rect) && interact.expand(0.5).contains_rect(rect)
+        view.expand(0.5).contains_rect(rect) && clip.expand(0.5).contains_rect(rect)
     });
-    if !shown {
-        return;
+    if shown {
+        with(ctx, |state| state.revealed_again = Some((key, owner)));
     }
-    with(ctx, |state| {
-        if state.stops.iter().chain(&state.last_stops).any(|rec| rec.stop.key() == key && !rec.stop.host) {
-            state.revealed_again = Some((key, owner));
-        }
-    });
 }
 
 /// The stops registered so far in the running pass that keyboard focus reaches, in Tab order, among those of the

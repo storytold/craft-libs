@@ -115,6 +115,14 @@ fn a_set_number_of_cells_to_a_row_wraps_in_a_narrower_room() {
     assert!(cells.iter().all(|cell| cell.right() <= narrow + 0.5), "no cell is past the room: {cells:?}");
     assert!((cells[0].size() - wide[0].size()).length() < 0.5, "the cells keep their size");
     assert_eq!(shown(narrow, true).0, 16, "spanning cells divide the narrow room");
+
+    let mut capped = Fixture::new(move |ui| {
+        let _ = SwatchTable::new("Colors", &entries).per_row(16).max_rows(2).show_all(ui);
+    });
+    capped.room(vec2(narrow, 600.0)).settle();
+    for i in 0..32 {
+        assert_eq!(capped.by_label(&format!("Cell {i}")).is_some(), i < on_first * 2, "cell {i} under the two-row cap");
+    }
 }
 
 /// The previews every pass reported since the log was last emptied, the passes that changed nothing left out.

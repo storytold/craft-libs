@@ -362,11 +362,6 @@ impl Header {
         self.specs.iter().any(|spec| spec.width.from_cells())
     }
 
-    /// The `Content` and `Even` columns with their keys, in display order.
-    pub(super) fn content_columns(&self) -> impl Iterator<Item = (usize, &ColumnKey)> + '_ {
-        self.specs.iter().enumerate().filter(|(_, spec)| spec.width.from_cells()).map(|(at, spec)| (at, &spec.key))
-    }
-
     /// The columns whose widest cell the items' measure records, `Content`, `Even` and `Fill`, with their keys, in
     /// display order.
     pub(super) fn measured_columns(&self) -> impl Iterator<Item = (usize, &ColumnKey)> + '_ {

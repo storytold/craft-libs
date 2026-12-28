@@ -387,31 +387,33 @@ fn a_body_that_scrolls_along_x_fits_its_column() {
 #[trial]
 fn a_table_sized_by_its_columns_counts_them_in_a_grid() {
     const NAMES: [&str; 2] = ["Incomprehensibilities", "Counterrevolutionaries"];
-    for width in [ColumnWidth::Content, ColumnWidth::fill(1.0)] {
+    let widths = [ColumnWidth::Content, ColumnWidth::Even, ColumnWidth::fill(1.0)];
+    for (width, empty) in widths.into_iter().flat_map(|width| [(width, false), (width, true)]) {
         let seen = Cell::new((Rect::NOTHING, Rect::NOTHING));
         let table = |ui: &mut Ui| {
-            let column = |key: &'static str| ColumnSpec::new(ColumnKey::new(key), "", width);
-            let keys = [0_usize, 1];
-            let source = keyed(&keys, |key: &usize| *key);
-            let shown =
-                Table::new("Terms", vec![column("a"), column("b")])
-                    .sizing(Sizing::Content)
-                    .header(false)
-                    .show_items(ui, &source, &mut |key, icx| ListRow::new(NAMES[*key]).cells(icx.cells()).cell(ColumnKey::new("b"), NAMES[1 - *key]));
+            let header = |at: usize| if empty { NAMES[at] } else { "" };
+            let columns = vec![ColumnSpec::new(ColumnKey::new("a"), header(0), width), ColumnSpec::new(ColumnKey::new("b"), header(1), width)];
+            let keys: &[usize] = if empty { &[] } else { &[0, 1] };
+            let source = keyed(keys, |key: &usize| *key);
+            let shown = Table::new("Terms", columns)
+                .sizing(Sizing::Content)
+                .header(empty)
+                .show_items(ui, &source, &mut |key, icx| ListRow::new(NAMES[*key]).cells(icx.cells()).cell(ColumnKey::new("b"), NAMES[1 - *key]));
             shown.response.rect
         };
         let _ = in_room(1000.0, |ui| seen.set((table(ui), Rect::NOTHING)));
         let natural = seen.get().0.width();
-        assert!(natural > 0.0, "{width:?}: the table shows");
-        let _ = in_room(natural + word_width() / 2.0, |ui| {
+        let word = word_width();
+        assert!(natural > word, "{width:?}, empty {empty}: the table takes its column widths");
+        let _ = in_room(natural + word / 2.0, |ui| {
             Grid::new(HALVES).show(ui, |ui, _| {
                 let first = Text::new(WORD).show(ui).rect;
                 seen.set((table(ui), first));
             });
         });
         let (shown, first) = seen.get();
-        assert!(shown.top() >= first.bottom() - SNAP, "{width:?}: the table goes under the word: {first:?} {shown:?}");
-        assert!(shown.width() >= natural - SNAP, "{width:?}: the table keeps its columns: {natural} {shown:?}");
+        assert!(shown.top() >= first.bottom() - SNAP, "{width:?}, empty {empty}: the table goes under the word: {first:?} {shown:?}");
+        assert!(shown.width() >= natural - SNAP, "{width:?}, empty {empty}: the table keeps its columns: {natural} {shown:?}");
     }
 }
 

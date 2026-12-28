@@ -75,11 +75,11 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             ShowAt::Flow => crate::layout::flow_room(at.ui, at.place),
         };
         let room = Self::inner_room(comp, &at.env.tokens, room);
-        if self.source.is_empty() && self.header.has_content_columns() {
-            // No rows to measure: a `Content` column is as wide as its header label, so the label shows whole.
+        if self.source.is_empty() {
+            // With no rows, the header supplies the measured column widths.
             self.header.measure(at.scx, comp.column_lead(at.scx));
             let ctx = at.ui.ctx().clone();
-            let content: Vec<(usize, craft_behavior::ColumnKey)> = self.header.content_columns().map(|(at, key)| (at, key.clone())).collect();
+            let content: Vec<(usize, craft_behavior::ColumnKey)> = self.header.measured_columns().map(|(at, key)| (at, key.clone())).collect();
             for (column_at, column) in content {
                 let wide = self.header.label_width(at.ui, &at.place.view(), column_at);
                 self.header.note_cells(&ctx, id, column, (room, wide));
@@ -91,13 +91,12 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         // A collection that is the first control under a label holds every row the label's placement must leave room
         // for: its least is its widest row's least, as a row of controls reports the sum of theirs.
         let labelled = crate::runtime::access::scope::label_awaiting_min(at.ui.ctx());
-        if self.source.is_empty()
-            || (room.x.is_finite()
-                && !from_rows
-                && !comp.measures_items()
-                && !comp.items().unwrapped_rows
-                && !self.header.has_content_columns()
-                && labelled.is_none())
+        if room.x.is_finite()
+            && !from_rows
+            && !comp.measures_items()
+            && !comp.items().unwrapped_rows
+            && !self.header.has_content_columns()
+            && labelled.is_none()
         {
             return;
         }

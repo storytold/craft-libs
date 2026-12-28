@@ -81,9 +81,9 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Centre an explicitly revealed row in this list's viewport, showing its neighbours.
     #[prop]
     center_reveal: bool,
-    /// Moves the keyboard lead to the row of `key` once, without scrolling to it, so the next arrow key starts there. A
-    /// disabled row or a section header is not taken, and a bound [`keyboard_lead`](List::keyboard_lead) takes
-    /// precedence.
+    /// Moves the keyboard lead to the row of `key` without scrolling, so the next arrow key starts there. Pass this
+    /// only in the pass that needs the move, since each show that passes it applies the request. A disabled row or
+    /// section header is skipped, and a bound [`keyboard_lead`](List::keyboard_lead) takes precedence.
     #[prop]
     lead_to: Option<K>,
     /// A tree: rows are indented by depth and groups open and close.

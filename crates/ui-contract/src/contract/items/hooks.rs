@@ -503,10 +503,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 None => focus::FocusShape::Rect,
             });
         }
-        if let Some(at) = self.page_reveal.take().filter(|&at| layout.shown(at)) {
-            // A row shown through a view's transform reveals where it shows.
-            let row = self.screen(&layout, rect, at, ScrollPos::default(), rtl);
-            cx.core.reveal = Some(self.xf.map_or(row, |map| Rect::from_two_pos(map.to_screen(row.min), map.to_screen(row.max))));
+        if let Some(at) = self.page_reveal.take() {
+            cx.core.reveal = self.page_reveal_rect(&layout, rect, at, rtl).or(cx.core.reveal);
         }
     }
 
@@ -1089,15 +1087,21 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     #[inline(never)]
     fn settle(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
         let id = cx.core.id;
-        // A collection's focus move reveals through its lead (`page_reveal`), never the collection's whole rect. A
-        // header cell's reveal moves the sideways offset the header and the rows share, to show the whole cell.
-        if let Some(Some(part)) = focus::take_reveal_of(&cx.core.ctx, id, cx.core.env.scroll_owner())
-            && self.scrolls
-            && let Some(by) = self.header.reveal_x(part, cx.core.flow.is_rtl())
-        {
-            let max = self.max_offset_x(self.rows_rect(cx).width());
-            self.offset_x = (self.offset_x + by).clamp(0.0, max);
-            crate::runtime::egui::repaint::request(&cx.core.ctx);
+        if let Some((part, resized)) = focus::take_reveal_of(&cx.core.ctx, id, cx.core.env.scroll_owner()) {
+            let rtl = cx.core.flow.is_rtl();
+            if let Some(by) = part.filter(|_| self.scrolls).and_then(|part| self.header.reveal_x(part, rtl)) {
+                let max = self.max_offset_x(self.rows_rect(cx).width());
+                self.offset_x = (self.offset_x + by).clamp(0.0, max);
+                crate::runtime::egui::repaint::request(&cx.core.ctx);
+            } else if resized
+                && part.is_none()
+                && (!self.scrolls || self.in_view)
+                && cx.core.reveal.is_none()
+                && let Some(layout) = &self.layout
+                && let Some(at) = self.lead.key.as_ref().and_then(|key| self.index_of(key))
+            {
+                cx.core.reveal = self.page_reveal_rect(layout, self.rows_rect(cx), at, rtl);
+            }
         }
         let view = self.rows_rect(cx).height();
         // The binding of rows aligned to their end takes the distance from the end; one the pass never placed stays.

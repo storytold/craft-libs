@@ -1,7 +1,7 @@
 //! `layout/radio-row`: a `Row` that holds two or more `Radio` buttons wraps.
 //!
-//! A row without `.wrap(true)` gives its last buttons what the first ones leave, so in a narrow window or a long
-//! translation the last label breaks into a column of letters.
+//! A row with wrapping off can squeeze its last label. The last `.wrap(..)` decides. A missing call or
+//! `.wrap(false)` is reported, and an argument such as `.wrap(narrow)` is accepted.
 
 use syn::visit::{self, Visit};
 use syn::{Attribute, Block, Expr, ExprCall, ExprClosure, ExprForLoop, ExprIf, ExprLoop, ExprMatch, ExprMethodCall, ExprWhile, Lit};
@@ -11,6 +11,7 @@ use crate::rules::is_test_attr;
 
 use super::Cx;
 
+/// A row with two or more radio buttons needs wrapping.
 pub const ID: &str = "layout/radio-row";
 
 pub(super) fn check(cx: &Cx<'_>, out: &mut Vec<Finding>) {

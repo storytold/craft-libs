@@ -325,10 +325,12 @@ impl GridCursor {
 
     /// The next child fills its column's width, and its content is `width` wide. A column sized from its cells takes its
     /// width from the cells that do not fill it, and measures the widest such content where every cell fills it: with
-    /// no width of its own the next column would cover it. Other columns record what the cell takes. A width that is
-    /// not finite counts as none.
+    /// no width of its own the next column would cover it. Other columns record what the cell takes. Negative and
+    /// non-finite widths are ignored.
     pub fn fills_next(&mut self, width: f32) {
-        self.next_fills = Some(if width.is_finite() { width.max(0.0) } else { 0.0 });
+        if width.is_finite() && width >= 0.0 {
+            self.next_fills = Some(width);
+        }
     }
 
     /// How far from the start edge `rect` ends.
@@ -674,7 +676,7 @@ mod tests {
     }
 
     /// A content column measures the widest content of the cells that fill it, where no other cell sets its width; an
-    /// invalid width counts as none.
+    /// invalid width leaves the cell's own width.
     #[test]
     fn a_content_column_of_filling_cells_measures_their_content() {
         let sweep = |kind, cells: &[(Option<f32>, f32)]| {
@@ -694,7 +696,9 @@ mod tests {
             assert_eq!(sweep(kind, &[(Some(120.0), 140.0), (None, 40.0)]), 40.0, "a cell with its own width sets the column");
             assert_eq!(sweep(kind, &[(None, 40.0), (Some(120.0), 140.0)]), 40.0, "a later filling cell keeps that width");
             assert_eq!(sweep(kind, &[(Some(120.0), 140.0), (None, 0.0)]), 120.0, "an empty cell sets none");
-            assert_eq!(sweep(kind, &[(Some(f32::INFINITY), 0.0), (Some(-3.0), 0.0)]), 0.0, "an invalid width counts as none");
+            for invalid in [f32::INFINITY, f32::NAN, -3.0] {
+                assert_eq!(sweep(kind, &[(Some(invalid), 40.0)]), 40.0, "an invalid width leaves the cell's own width");
+            }
         }
         for kind in [ColumnWidth::Fixed(60.0), ColumnWidth::fill(1.0)] {
             assert_eq!(sweep(kind, &[(Some(120.0), 60.0)]), 60.0, "the column records what its cell took");
