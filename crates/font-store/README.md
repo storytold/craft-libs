@@ -271,7 +271,10 @@ let installed = store.installed_language_packs();
 Removal restores the original folder if the installed-record update fails. If restoration also
 fails, the error names a preserved backup under `language-packs/.removing/`. That recovery
 folder is outside the ordinary download staging sweep; cleanup does not delete the backup.
-Committed removals record their backup IDs in the same atomic record update. On lock acquisition,
+Committed removals record their backup IDs in the same atomic record update. When the system could not
+flush that update to the disk, the backup stays: an operation that takes the store's lock flushes the
+record's folder first, and deletes no backup when that fails. Where the system has no such flush (Windows,
+and some file systems), the update counts as flushed, as in every atomic write. On lock acquisition,
 the cleanup sweep attempts at most four previously recorded backups, completing finite rounds through
 the receipts within a live store so failed entries are revisited even as new receipts arrive.
 This bounds the number of

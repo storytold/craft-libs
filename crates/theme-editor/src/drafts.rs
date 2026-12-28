@@ -318,14 +318,27 @@ impl Drafts {
 
     /// The sessions of the drafts earlier runs left, read through `files`, the newest record of each document. Each
     /// record's key is adopted, so the session's next write replaces it; an older record of the same theme is removed,
-    /// and so is a record no session comes from, with a note. A record that cannot be read now stays for the next run.
-    /// A record in the settings item or in browser storage that another window of the app has changed, moved or removed
+    /// and so is a record no session comes from, with a note. A record that cannot be read now stays for a later restore,
+    /// with a note, and so do all of them when browser storage cannot be listed. A record in the settings item or in browser storage that another window of the app has changed, moved or removed
     /// since this one read it is left to that window. A record in browser storage is read once more to tell; when that
     /// read fails, the record stays for a later restore, with a note.
     pub fn restore(&mut self, files: &dyn Files) -> Vec<ThemeSession> {
         let mut restored: Vec<ThemeSession> = Vec::new();
-        for left in self.store.leftovers(files) {
-            let Some(bytes) = left.bytes.as_deref() else { continue };
+        let records = match self.store.leftovers(files) {
+            Ok(records) => records,
+            Err(error) => {
+                self.set_note(None, format!("The theme drafts could not be restored: {error}"));
+                return restored;
+            }
+        };
+        for left in records {
+            let bytes = match &left.bytes {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    self.set_note(None, format!("A theme draft could not be restored: {error}"));
+                    continue;
+                }
+            };
             let Some(session) = serde_json::from_slice::<Record>(bytes).ok().and_then(|record| record.restore()) else {
                 let note = if self.store.remove(&left) {
                     "A theme draft could not be restored and was removed"

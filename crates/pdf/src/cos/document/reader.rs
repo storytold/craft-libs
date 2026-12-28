@@ -337,7 +337,7 @@ impl Document {
         if visited.len() >= self.limits.xref_sections {
             return Err(CosError::Syntax {
                 offset: usize::try_from(off).unwrap_or(usize::MAX),
-                detail: format!("cross-reference chain has more than {} sections", self.limits.xref_sections),
+                detail: format!("{SECTIONS_PAST_LIMIT} {} sections", self.limits.xref_sections),
             });
         }
         Ok(visited.insert(off))
@@ -395,7 +395,9 @@ impl Document {
                         sect.clear();
                         odd.clear();
                         merged_rows = rows_before;
-                        (self.read_section(off as usize + self.header_offset, &mut sect, &mut odd, &mut merged_rows, row_limit, log)?, true)
+                        let retried = self.read_section(off as usize + self.header_offset, &mut sect, &mut odd, &mut merged_rows, row_limit, log);
+                        // Without a section there either, a limit met at the first place is the reason.
+                        (retried.map_err(|second| if is_past_limit(&e) { e } else { second })?, true)
                     }
                     Err(e) => {
                         // An unreadable older section loses every object only it locates (the page
@@ -525,8 +527,12 @@ impl Document {
                 let (Ok(Object::Int(start)), Ok(Object::Int(count))) = (lx.object(), lx.object()) else {
                     return Err(CosError::Syntax { offset: lx.pos, detail: "bad xref subsection header".into() });
                 };
-                if !valid_xref_range(start, count) || usize::try_from(count).is_ok_and(|rows| rows > self.limits.subsection_rows()) {
+                if !valid_xref_range(start, count) {
                     return Err(CosError::Syntax { offset: lx.pos, detail: "invalid xref object range".into() });
+                }
+                let most = self.limits.subsection_rows();
+                if usize::try_from(count).is_ok_and(|rows| rows > most) {
+                    return Err(CosError::Syntax { offset: lx.pos, detail: format!("{SUBSECTION_PAST_LIMIT} {most} entries") });
                 }
                 let shifted = subsection_start(data, self.header_offset, lx.pos, start, count);
                 if shifted != start {
@@ -777,27 +783,33 @@ impl Document {
         // A /Root the slot does not answer is read by its own generation's header, as the
         // renderer's rebuilt table does: a trailer naming `1 1 R` reaches `1 1 obj` where the
         // slot keeps `1 0 obj`, and `keep_the_generation_reached` then gives it the slot.
+        let found = |r: ObjRef| {
+            if self.reference_matches(r) {
+                return self.try_get_reference(r).ok();
+            }
+            let at = kept.get(&r.num).and_then(|(_, seen)| seen.get(&i32::from(r.generation))).and_then(|&o| usize::try_from(o).ok())?;
+            Some(Arc::new(parse_indirect_shared(&data, at, &|_| None, &self.endstreams).ok()?.1))
+        };
         let rank = |at: usize, d: &Dict| {
-            let r = d.reference(b"Root")?;
-            let root = if self.reference_matches(r) {
-                self.try_get_reference(r).ok()?
-            } else {
-                let at = kept.get(&r.num).and_then(|(_, seen)| seen.get(&i32::from(r.generation))).and_then(|&o| usize::try_from(o).ok())?;
-                Arc::new(parse_indirect_shared(&data, at, &|_| None, &self.endstreams).ok()?.1)
-            };
+            let root = found(d.reference(b"Root")?)?;
             let Object::Dict(c) = &*root else { return None };
             Some((c.name(b"Type") == Some(b"Catalog") || c.contains(b"Pages"), at))
         };
+        // The last trailer of an encrypted file whose /Root is not readable. The catalog may be in an
+        // object stream (§7.5.7), which is encrypted as a whole (§7.6.2) and decodes only with the key.
+        let mut unread: Option<(usize, Dict)> = None;
+        let unread_root = |d: &Dict| d.reference(b"Root").is_some() && d.get(b"Encrypt").is_some_and(|enc| self.names_encryption_dictionary(enc));
         let mut trailer: Option<((bool, usize), Dict)> = None;
         let mut from = 0;
         while let Some(p) = find(&data, b"trailer", from, data.len()) {
             from = p + 7;
             let mut lx = Lexer::new(&data, from);
-            if let Ok(Object::Dict(d)) = lx.object()
-                && let Some(r) = rank(p, &d)
-                && trailer.as_ref().is_none_or(|(best, _)| r > *best)
-            {
-                trailer = Some((r, d));
+            let Ok(Object::Dict(d)) = lx.object() else { continue };
+            match rank(p, &d) {
+                Some(r) if trailer.as_ref().is_none_or(|(best, _)| r > *best) => trailer = Some((r, d)),
+                Some(_) => {}
+                None if unread_root(&d) => unread = Some((p, d)),
+                None => {}
             }
         }
         for at in xref_streams {
@@ -806,22 +818,31 @@ impl Document {
             }
             if let Ok((_, Object::Stream(s))) = parse_indirect_shared(&data, at, &|_| None, &self.endstreams)
                 && s.dict.name(b"Type") == Some(b"XRef")
-                && let Some(r) = rank(at, &s.dict)
-                && trailer.as_ref().is_none_or(|(best, _)| r > *best)
             {
-                trailer = Some((r, s.dict));
+                match rank(at, &s.dict) {
+                    Some(r) if trailer.as_ref().is_none_or(|(best, _)| r > *best) => trailer = Some((r, s.dict)),
+                    Some(_) => {}
+                    None if unread.as_ref().is_none_or(|(p, _)| at > *p) && unread_root(&s.dict) => unread = Some((at, s.dict)),
+                    None => {}
+                }
             }
         }
-        let trailer = match trailer {
-            Some((_, t)) => t,
-            None => {
+        let unread = unread.map(|(_, t)| t);
+        let trailer = match (trailer, unread) {
+            (Some(((true, _), t)), _) => t,
+            // Without the key, the trailer that leads to it: the file is rebuilt again with the key
+            // (`reconstruct_with_key`), and the choice is then made among readable catalogs.
+            (_, Some(t)) if self.security.is_none() => t,
+            (Some((_, t)), _) => t,
+            (None, unread) => {
                 let catalog = self
                     .entries
                     .object_numbers(&self.data)
                     .into_iter()
                     .find(|n| matches!(self.try_get(*n).as_deref(), Ok(Object::Dict(d)) if d.name(b"Type") == Some(b"Catalog")));
                 let Some(c) = catalog else { return Err(CosError::Syntax { offset: 0, detail: "no document catalog found".into() }) };
-                let mut t = Dict::new();
+                // The trailer of an encrypted file keeps its /Encrypt and /ID, which the key is for.
+                let mut t = unread.unwrap_or_default();
                 t.set(b"Root".to_vec(), Object::Ref(ObjRef::new(c, self.generation(c))));
                 t
             }
@@ -831,6 +852,14 @@ impl Document {
         // readers drop it: a save writes its own.
         for k in [&b"Prev"[..], b"XRefStm", b"Type", b"W", b"Index", b"Filter", b"DecodeParms", b"Length"] {
             trailer.remove(k);
+        }
+        if self.security.is_some() {
+            // By the generation that the reference names, as the /Root is: the slot may get it only below.
+            let named = match trailer.get(b"Encrypt") {
+                Some(Object::Ref(r)) => found(*r).is_some_and(|o| o.as_dict().is_some()),
+                direct => matches!(direct, Some(Object::Dict(_))),
+            };
+            self.keep_the_encryption_of_the_key(&mut trailer, named);
         }
         self.trailer = trailer;
         self.revisions = Arc::new(Vec::new());
@@ -1144,7 +1173,19 @@ fn subsection_start(data: &[u8], header_offset: usize, rows: usize, start: i64, 
 
 /// The refusal of the section at `offset`, which takes the chain past `row_limit` rows.
 fn too_many_rows(offset: usize, row_limit: usize) -> CosError {
-    CosError::Syntax { offset, detail: format!("cross-reference chain lists more than {row_limit} entries") }
+    CosError::Syntax { offset, detail: format!("{ROWS_PAST_LIMIT} {row_limit} entries") }
+}
+
+/// How the refusals start that [`OpenLimits::xref_sections`](super::OpenLimits::xref_sections) and
+/// [`OpenLimits::xref_rows`](super::OpenLimits::xref_rows) give.
+const SECTIONS_PAST_LIMIT: &str = "cross-reference chain has more than";
+const ROWS_PAST_LIMIT: &str = "cross-reference chain lists more than";
+const SUBSECTION_PAST_LIMIT: &str = "invalid xref object range: one subsection lists more than";
+
+/// Whether the chain was refused with `error` because it goes past a limit, not for damage.
+pub(super) fn is_past_limit(error: &CosError) -> bool {
+    let CosError::Syntax { detail, .. } = error else { return false };
+    [SECTIONS_PAST_LIMIT, ROWS_PAST_LIMIT, SUBSECTION_PAST_LIMIT].iter().any(|start| detail.starts_with(start))
 }
 
 /// Object numbers must fit the representation used by references and the xref map.
