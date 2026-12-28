@@ -139,7 +139,7 @@ pub(crate) fn gif_plausible(bytes: &[u8], w: u32, h: u32, bpp: u64) -> Result<()
 /// Most bytes one embedded iCCP profile of an icon may inflate to: 255 APP2 segments of a JPEG,
 /// the largest profile any of our formats carries, and far past any real one.
 const MAX_ICO_ICC_BYTES: u64 = 255 * 65_519;
-/// Most bytes all of an icon's embedded iCCP profiles may inflate to together while checked.
+/// Most bytes hashed and inflated together while checking an icon's embedded iCCP profiles.
 /// Entries may point into overlapping chunk chains, so this bounds the check's own work.
 const MAX_ICO_ICC_TOTAL: u64 = 64 << 20;
 
@@ -173,6 +173,12 @@ pub(crate) fn png_profile_fits(
                 // A bad ancillary CRC makes the decoder skip this chunk, so a later profile may be the first it reads.
                 let end = data_at + data.len();
                 let Some(next) = end.checked_add(4) else { break };
+                // Distinct nested entries can overlap even if no chunk header is visited twice.
+                // Reserve all hashing work before reading the payload, including rejected CRCs.
+                *total = total.saturating_add(u64::from(len) + 4);
+                if *total > MAX_ICO_ICC_TOTAL {
+                    return Err(CodecError::LimitExceeded("embedded colour profiles exceed the checking budget".into()));
+                }
                 if be32(end) != Some(crc32fast::hash(&b[at + 4..end])) {
                     at = next;
                     continue;
@@ -540,6 +546,9 @@ mod indexed_tests {
         assert!(check(&both).is_ok());
         both[end - 1] ^= 1;
         assert!(matches!(check(&both), Err(CodecError::LimitExceeded(_))));
+        let mut total = MAX_ICO_ICC_TOTAL - 1;
+        let bad = png_profile_fits(&both[..end], 22, 64, &mut total, &mut Default::default());
+        assert!(matches!(bad, Err(CodecError::LimitExceeded(_))), "even a rejected chunk spends the hash budget");
     }
 
     #[test]
