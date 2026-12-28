@@ -97,14 +97,16 @@
 //! - `random/source`: a random value outside test code that another run can have too, or random numbers whose error is
 //!   dropped. It reports the time (`SystemTime::now()`, `unix_now()`) or `process::id()` in a value whose name has the word
 //!   `entropy`, `guid`, `id`, `key`, `nonce`, `salt`, `secret`, `seed`, `token` or `uuid` (a local, a field, a static, the
-//!   argument of a function, or what a function returns) or in what a hash reads, also through the locals of the function;
-//!   the standard library's `RandomState::new()` and `::default()`, whose keys are the same on every page load in a
-//!   browser; and `getrandom::fill(..)`, `getrandom::u64()` and `try_fill_bytes(..)` under `let _ =`, `.ok();`,
-//!   `drop(..)`, `.unwrap_or_default()` or `.or_else(|_| Ok(..))`, including when a local holds the result. A name with
-//!   the word `pid`, `process` or `thread` passes, and so does the hasher of `with_hasher(..)`. The rule does not follow
-//!   the time into another function or a field, does not read `Instant::now()` and macros whose arguments are not
-//!   expressions, and does not find an error that a `match` or an `if` drops. It reads the files that `thread/spawn`
-//!   reads.
+//!   argument of a function, or what a function returns) or in what a hash reads, also through the locals of the function.
+//!   In a call like `set_key(unix_now())`, the rule uses the called function's name regardless of the parameter's name.
+//!   It reports the standard library's `RandomState::new()` and `::default()`, whose keys are the same on every page
+//!   load in a browser. It also reports `getrandom::fill(..)`, `getrandom::u64()` and `try_fill_bytes(..)` under
+//!   `let _ =`, `.ok();`, `drop(..)`, `.unwrap_or_default()`, `.or(Ok(..))` or `.or_else(|_| Ok(..))`, including
+//!   when a local holds the result. A name with the word `pid`, `process` or `thread` passes, and so does the hasher
+//!   of `with_hasher(..)`. The rule does not follow the time into another function or a field, read `Instant::now()`
+//!   or macros whose arguments are not expressions, or find an error that a `match` or an `if` drops. It skips
+//!   assignments that take a tuple apart and `Hasher` and `Default` methods called by the trait's name. It reads
+//!   the files that `thread/spawn` reads.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.

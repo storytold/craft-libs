@@ -118,17 +118,6 @@ fn assigned_draw() -> u64 {
     draw.unwrap_or_default()
 }
 
-fn conditional_arm(on: bool) -> u64 {
-    let mut stamp = u64::from(std::process::id());
-    match on || stamp == 0 {
-        #[cfg(windows)]
-        true => stamp = 1,
-        _ => stamp = 2,
-    }
-    let seed = stamp;
-    seed
-}
-
 fn recovered_draw() -> Result<u64, getrandom::Error> {
     getrandom::u64().or_else(|_| Ok(0))
 }
@@ -156,4 +145,10 @@ fn hash_calls() {
     let mut hasher = DefaultHasher::new();
     std::hash::Hash::hash(&stamp, &mut hasher);
     Hash::hash(&stamp, &mut hasher);
+}
+
+fn eager_fallback() -> Result<u64, getrandom::Error> {
+    let first: Result<_, getrandom::Error> = getrandom::u64().or(Ok(0));
+    let second = getrandom::u64().or(Err(getrandom::Error::UNSUPPORTED));
+    Ok(first? ^ second.unwrap_or_default())
 }

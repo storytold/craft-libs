@@ -163,3 +163,44 @@ fn abort_on_error() -> u64 {
         stop()
     })
 }
+
+fn conditional_arm(on: bool) -> u64 {
+    let mut stamp = u64::from(std::process::id());
+    match on || stamp == 0 {
+        #[cfg(windows)]
+        true => stamp = 1,
+        _ => stamp = 2,
+    }
+    let seed = stamp;
+    seed
+}
+
+fn clock_in_tests(on: bool) {
+    struct Data {
+        #[cfg(test)]
+        stamp: u32,
+    }
+
+    let _seed = match on {
+        #[cfg(test)]
+        true => std::process::id(),
+        _ => 0,
+    };
+    let _key = Data {
+        #[cfg(test)]
+        stamp: std::process::id(),
+    };
+}
+
+fn return_missing() -> Option<u64> {
+    let a = getrandom::u64()
+        .map_or_else(
+            |_| {
+                return Err(getrandom::Error::UNSUPPORTED);
+            },
+            Ok,
+        )
+        .ok()?;
+    let b = getrandom::u64().map_or_else(|_| { return None }, Some)?;
+    Some(a ^ b)
+}

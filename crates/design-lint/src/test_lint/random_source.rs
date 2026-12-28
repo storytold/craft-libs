@@ -127,7 +127,12 @@ impl Names {
             }
             Expr::MethodCall(call) if call.method == "try_fill_bytes" => Some("try_fill_bytes".to_owned()),
             Expr::MethodCall(call) if KEEPS.iter().any(|name| call.method == name) => self.asks(&call.receiver, locals),
-            Expr::MethodCall(call) if call.method == "or_else" && call.args.first().is_some_and(|f| closure_returns(f, "Err")) => {
+            Expr::MethodCall(call) if call.method == "or" && call.args.first().is_some_and(|other| calls_variant(other, "Err")) => {
+                self.asks(&call.receiver, locals)
+            }
+            Expr::MethodCall(call)
+                if call.method == "or_else" && call.args.first().is_some_and(|f| closure_returns(f, |value| calls_variant(value, "Err"))) =>
+            {
                 self.asks(&call.receiver, locals)
             }
             Expr::Path(p) => {
@@ -238,6 +243,18 @@ impl<'ast> Visit<'ast> for Reads<'_> {
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         if !for_tests(stmt_attrs(stmt)) {
             visit::visit_stmt(self, stmt);
+        }
+    }
+
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        if !for_tests(&arm.attrs) {
+            visit::visit_arm(self, arm);
+        }
+    }
+
+    fn visit_field_value(&mut self, field: &'ast syn::FieldValue) {
+        if !for_tests(&field.attrs) {
+            visit::visit_field_value(self, field);
         }
     }
 
@@ -461,16 +478,20 @@ impl Values {
 /// Whether a value is an error or `None`, so that the code after it still sees that there is no random number.
 fn is_missing(value: &Expr) -> bool {
     match peel(value) {
-        Expr::Call(call) => target(&call.func).is_some_and(|name| name == "Err"),
+        Expr::Call(_) => calls_variant(value, "Err"),
         Expr::Path(p) => p.path.segments.last().is_some_and(|s| s.ident == "None"),
-        Expr::Closure(closure) => is_missing(&closure.body),
+        Expr::Closure(_) => closure_returns(value, is_missing),
         Expr::Block(body) => matches!(body.block.stmts.last(), Some(Stmt::Expr(last, None)) if is_missing(last)),
         _ => false,
     }
 }
 
-/// Whether a closure ends by returning the named result variant.
-fn closure_returns(function: &Expr, variant: &str) -> bool {
+fn calls_variant(value: &Expr, variant: &str) -> bool {
+    matches!(peel(value), Expr::Call(call) if target(&call.func).is_some_and(|name| name == variant))
+}
+
+/// Whether a closure's final return value matches the predicate.
+fn closure_returns(function: &Expr, matches_value: impl FnOnce(&Expr) -> bool) -> bool {
     let Expr::Closure(closure) = peel(function) else { return false };
     let mut value = &*closure.body;
     loop {
@@ -483,8 +504,7 @@ fn closure_returns(function: &Expr, variant: &str) -> bool {
                 Some(expr) => value = expr,
                 None => return false,
             },
-            Expr::Call(call) => return target(&call.func).is_some_and(|name| name == variant),
-            _ => return false,
+            value => return matches_value(value),
         }
     }
 }
@@ -656,18 +676,13 @@ impl<'ast> Visit<'ast> for Values {
         let clock = self.reads(&e.expr);
         let start = self.locals.clone();
         let mut end = None;
-        let mut may_skip_arm = false;
         for arm in e.arms.iter().filter(|arm| !for_tests(&arm.attrs)) {
-            may_skip_arm |= has_cfg(&arm.attrs);
             self.branch(&start, &mut end, |values| {
                 values.bind(&arm.pat, clock, false);
                 visit::visit_arm(values, arm);
             });
         }
-        self.locals = end.unwrap_or_else(|| start.clone());
-        if may_skip_arm {
-            self.merge_locals(&start);
-        }
+        self.locals = end.unwrap_or(start);
     }
 
     fn visit_expr_closure(&mut self, e: &'ast syn::ExprClosure) {
@@ -769,7 +784,8 @@ impl<'ast> Visit<'ast> for Values {
         let name = e.method.to_string();
         let replaces = match name.as_str() {
             "unwrap_or_default" => true,
-            "or_else" => e.args.first().is_some_and(|other| closure_returns(other, "Ok")),
+            "or" => e.args.first().is_some_and(|other| calls_variant(other, "Ok")),
+            "or_else" => e.args.first().is_some_and(|other| closure_returns(other, |value| calls_variant(value, "Ok"))),
             "map_or" | "map_or_else" | "unwrap_or" | "unwrap_or_else" => {
                 !e.args.first().is_some_and(|other| is_missing(other) || never_returns(other, &self.names))
             }
