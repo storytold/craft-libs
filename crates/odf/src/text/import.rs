@@ -897,6 +897,7 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
         pages.first = Some(unstated_page(paper));
     }
     styles.read(&content, true);
+    styles.settle_proofing();
     styles.resolve_relative_sizes();
     let settings = read_entry(&mut z, "settings.xml");
     // Where tab stops are measured from: as the document's settings say (LibreOffice's own), else

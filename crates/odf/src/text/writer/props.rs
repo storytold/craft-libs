@@ -124,11 +124,13 @@ pub(in crate::text) fn is_script(subtag: &str) -> bool {
 }
 
 /// The language of `x`, or none (`zxx`) for text that isn't checked: ODF has no other way to say
-/// so, and the language itself is not kept.
+/// so, and the language itself is not kept. Text said to be checked in no language of its
+/// own states an undetermined one (`und`), or it would inherit none; it is read back without one.
 pub(in crate::text) fn checked_lang_attrs(x: &craft_wordmodel::props::CharProps) -> String {
     match &x.lang {
         _ if x.no_proof == Some(true) => " fo:language=\"zxx\" fo:country=\"none\"".into(),
         Some(l) => lang_attrs(l, ""),
+        None if x.no_proof == Some(false) => " fo:language=\"und\"".into(),
         None => String::new(),
     }
 }

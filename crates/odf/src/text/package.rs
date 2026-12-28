@@ -421,10 +421,13 @@ fn styles_xml(
         tab = pt(tab),
         // The document's language, without which each reader uses its own default: Normal's, as
         // WordCraft has it (a Word file's Normal may state another than its defaults).
-        lang = super::writer::checked_lang_attrs(&craft_wordmodel::props::CharProps {
-            lang: doc.styles.resolve_char(None, &Default::default()).lang.as_deref().map(Into::into),
-            no_proof: doc.styles.default_chr.no_proof,
-            ..Default::default()
+        lang = super::writer::checked_lang_attrs(&{
+            let normal = doc.styles.resolve_char(None, &Default::default());
+            craft_wordmodel::props::CharProps {
+                lang: normal.lang.as_deref().map(Into::into),
+                no_proof: normal.no_proof.then_some(true),
+                ..Default::default()
+            }
         }),
         scripts = super::writer::script_attrs(&doc.styles.default_chr)
     ));

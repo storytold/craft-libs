@@ -156,9 +156,10 @@ fn script_properties(a: &Attrs, x: &mut craft_wordmodel::props::CharProps, faces
     if let Some(l) = language_tag(a, "style:language-complex", "style:script-complex", "style:country-complex") {
         x.lang_bidi = Some(l);
     }
-    // Text in no language is text that isn't checked, for want of an attribute of its own.
-    if matches!(get(a, "fo:language").map(str::trim), Some("none" | "zxx")) {
-        x.no_proof = Some(true);
+    // Text in no language is text that isn't checked, for want of an attribute of its own, and
+    // text in one is checked, whatever its paragraph or parent style says.
+    if let Some(language) = get(a, "fo:language").map(str::trim).filter(|l| !l.is_empty()) {
+        x.no_proof = Some(matches!(language, "none" | "zxx"));
     }
 }
 
@@ -247,7 +248,7 @@ fn language_tag(a: &Attrs, language: &str, script: &str, country: &str) -> Optio
     fn tag(v: Option<&str>) -> Option<&str> {
         v.map(str::trim).filter(|v| (1..=8).contains(&v.len()) && v.chars().all(|c| c.is_ascii_alphanumeric()) && *v != "none")
     }
-    let language = tag(get(a, language)).filter(|l| *l != "zxx")?;
+    let language = tag(get(a, language)).filter(|l| !matches!(*l, "zxx" | "und"))?;
     let script = tag(get(a, script)).filter(|s| super::writer::is_script(s));
     Some([Some(language), script, tag(get(a, country))].into_iter().flatten().collect::<Vec<_>>().join("-"))
 }
@@ -1454,6 +1455,17 @@ impl Styles {
             n.contains("internet link") || n.contains("footnote") || n.contains("endnote") || n.ends_with("symbols") || n.contains("anchor")
         };
         !(special(odt) || s.display.as_deref().is_some_and(special))
+    }
+
+    /// Once every style is read: a language says that text is checked only where some of the
+    /// document isn't, or all text with a language would state it.
+    pub(super) fn settle_proofing(&mut self) {
+        let unchecked = |x: &craft_wordmodel::props::CharProps| x.no_proof == Some(true);
+        let some = unchecked(&self.default_scripts) || self.map.values().any(|s| unchecked(&s.fmt.extra));
+        let styles = self.map.values_mut().filter(|_| !some).map(|s| &mut s.fmt.extra);
+        for x in styles.chain([&mut self.default_scripts]).filter(|x| x.no_proof == Some(false)) {
+            x.no_proof = None;
+        }
     }
 
     /// A custom character style ([`Self::is_named_text`]): its name, the custom character style
