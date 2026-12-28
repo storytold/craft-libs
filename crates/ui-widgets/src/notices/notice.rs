@@ -5,8 +5,8 @@
 use super::words::NoticeWords;
 use crate::buttons::{Button, IconButton, Link};
 use crate::contract::{
-    Access, Common, Component, Cx, Hosted, Hosting, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Politeness, Props as _, Role, Show,
-    Styled as _, TooltipSpec, WordSetCx as _,
+    Access, Common, Component, Cx, Hosted, Hosting, MeasureCx, Name, NoValue, Outcome, OutlineLevel, PaintUi, PartsCx, Politeness, Props as _, Role,
+    Show, Styled as _, TooltipSpec, WordSetCx as _,
 };
 use crate::primitives::{HAlign, IconSpec, TextRun, Wrap};
 use crate::runtime::commands::CommandRef;
@@ -265,7 +265,7 @@ const MAX_LINES: usize = 8;
 /// The mark before each bullet line.
 const BULLET: &str = "\u{2022}";
 /// The heading level of the centred title: the empty state's top-level heading.
-const TITLE_LEVEL: usize = 1;
+const TITLE_LEVEL: OutlineLevel = OutlineLevel::from_one(1);
 const DISMISS_ICON: &str = "close";
 /// The icon that keeps room for the spinner of a loading action. It is not drawn.
 const LOADING_SLOT: &str = "refresh";
