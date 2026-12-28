@@ -280,14 +280,14 @@ impl<V: Value> ValueCx<'_, '_, V> {
         let dead = self.core.press_held();
         let fresh = crate::runtime::edit::next_gesture_id(&self.core.ctx);
         let slot = self.gesture_slot();
-        if let EditEvent::Update { id, .. } | EditEvent::Commit { id, .. } | EditEvent::Cancel { id, .. } = &event {
-            if let Some((_, own)) = slot.adopted.filter(|(child, _)| child == id) {
-                if !matches!(event, EditEvent::Update { .. }) {
-                    slot.adopted = None;
-                }
-                if !slot.is_running() || slot.id != own {
-                    return None;
-                }
+        if let EditEvent::Update { id, .. } | EditEvent::Commit { id, .. } | EditEvent::Cancel { id, .. } = &event
+            && let Some((_, own)) = slot.adopted.filter(|(child, _)| child == id)
+        {
+            if !matches!(event, EditEvent::Update { .. }) {
+                slot.adopted = None;
+            }
+            if !slot.is_running() || slot.id != own {
+                return None;
             }
         }
         match event {
