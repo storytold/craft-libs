@@ -110,7 +110,8 @@ pub trait LayerTree: PlainData {
     /// Whether a drag of rows may drop here. A drop the app refuses shows no marker and takes
     /// nothing (PhotoCraft: nothing goes below the Background; a multi-selection is not copied
     /// onto one of its own rows; DesignCraft: a locked or hidden layer takes drops only with
-    /// Cmd/Ctrl, read from `mods`). Accepts every drop by default.
+    /// Cmd/Ctrl, read from `mods`). A stacking key asks here too, and its own Cmd/Ctrl is normally in `mods`: a rule that
+    /// reads Cmd/Ctrl as "drop anyway" takes every such key. Accepts every drop by default.
     fn accepts_drop(&self, mv: &ReorderMove<LayerRowKey<Self::Id>>, mods: Mods) -> bool {
         let _ = (mv, mods);
         true
