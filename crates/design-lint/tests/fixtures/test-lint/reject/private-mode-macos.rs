@@ -154,3 +154,22 @@ fn removes_the_list_before_calling(path: &Path) -> io::Result<bool> {
 fn passes_the_check_without_removing_the_list(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(is_private_by_mode)
 }
+
+struct Store;
+
+#[cfg(target_os = "macos")]
+impl Store {
+    fn is_private(&self, meta: &Metadata) -> bool {
+        meta.mode() & 0o077 == 0
+    }
+
+    fn removes_the_list(&self, path: &Path) -> io::Result<bool> {
+        owner_only::remove_access_list(path)?;
+        Ok(self.is_private(&fs::metadata(path)?))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn leaves_the_list(store: &Store, path: &Path) -> io::Result<bool> {
+    Ok(store.is_private(&fs::metadata(path)?))
+}

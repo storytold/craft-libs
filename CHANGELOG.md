@@ -11,7 +11,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `create_private_dir*_where_kept` covers new folders. `remove_access_list*` and
   `restrict_to_owner_where_kept` cover new folders and existing files or folders.
 - A comparison such as `meta.mode() & 0o077 == 0` also needs an existing-file helper on macOS. `has_access_list`
-  counts too. All callers in the file can supply the check for a function or inherent method with no `pub`.
+  counts too. All callers in the file can supply the check for a function with no `pub`, other than a method.
   The marker `// file/private-mode: allow(<reason>)` covers these findings.
 
 ### craft-metafile: a CGM file that uses bundled attributes is noted

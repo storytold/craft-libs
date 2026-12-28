@@ -479,7 +479,7 @@ struct Function {
     bounds: BTreeSet<String>,
     /// Whether the system of the walk can compile it.
     on_system: bool,
-    /// Whether only code in this file can call it.
+    /// Whether this is a free function with no `pub` whose callers can supply the check.
     file_only: bool,
     places: Vec<Place>,
     /// What its code for that system keeps from other users, itself or through functions of the file.
@@ -601,7 +601,8 @@ fn follow_calls(functions: &mut [Function]) {
     }
 }
 
-/// Whether each function checks an existing access list. For a function local to this file, all its callers can check.
+/// Whether each function checks an existing access list. For a free function with no `pub`, all callers in this file
+/// can supply the check.
 fn checked_with_callers(functions: &[Function]) -> Vec<bool> {
     let mut callers: Vec<Vec<usize>> = vec![Vec::new(); functions.len()];
     for (at, function) in functions.iter().enumerate() {
@@ -991,8 +992,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
-        let file_only = matches!(f.vis, syn::Visibility::Inherited) && self.scope.last().is_some_and(|part| part.of_trait.is_none());
-        self.under(&f.attrs, |walk| walk.function(&f.sig, &f.block, file_only));
+        self.under(&f.attrs, |walk| walk.function(&f.sig, &f.block, false));
     }
 
     fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
