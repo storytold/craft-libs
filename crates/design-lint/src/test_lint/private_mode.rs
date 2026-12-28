@@ -8,6 +8,7 @@ use quote::ToTokens;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
+use syn::visit_mut::VisitMut;
 use syn::{Attribute, BinOp, Expr, ExprCall, ExprMethodCall, Item, Lit, Macro, Meta, MetaList, Signature, Stmt, Token, UnOp};
 
 use super::{PRIVATE_MODE, finding, imports, is_test_fn, macro_args, peel};
@@ -103,37 +104,123 @@ impl Made {
     }
 }
 
+/// A name in the path of a function or of a call.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Part {
+    name: String,
+    /// The arguments of a type or a trait. A parameter of its `impl` is `_`, which stands for every argument.
+    args: Vec<String>,
+    /// The trait of an `impl Trait for Type`.
+    of_trait: Option<String>,
+}
+
+impl Part {
+    fn named(name: String) -> Self {
+        Self { name, args: Vec::new(), of_trait: None }
+    }
+
+    /// The name of an `impl`: that of its type.
+    fn of_impl(i: &syn::ItemImpl) -> Self {
+        let mut ty = (*i.self_ty).clone();
+        Parameters(i.generics.params.iter().filter_map(parameter).collect()).visit_type_mut(&mut ty);
+        let args = if let syn::Type::Path(path) = &mut ty { path.path.segments.last_mut().map(take_args) } else { None };
+        let of_trait = i.trait_.as_ref().map(|(_, path, _)| path.to_token_stream().to_string());
+        Self { name: ty.to_token_stream().to_string(), args: args.unwrap_or_default(), of_trait }
+    }
+
+    /// The names in the path of a call. The arguments of the function itself are left out.
+    fn of_call(path: &syn::Path) -> Vec<Self> {
+        let mut parts: Vec<Self> = path
+            .segments
+            .iter()
+            .cloned()
+            .map(|mut segment| {
+                let args = take_args(&mut segment);
+                Self { args, ..Self::named(segment.ident.to_string()) }
+            })
+            .collect();
+        if let Some(function) = parts.last_mut() {
+            function.args.clear();
+        }
+        parts
+    }
+
+    /// Whether a call that names `called` surely means this one. The types of a call without arguments are inferred, and
+    /// another file can have an `impl` for other arguments than those here.
+    fn is_called(&self, called: &Self) -> bool {
+        let args = if called.args.is_empty() {
+            self.args.iter().all(|arg| arg == "_")
+        } else {
+            self.args.len() == called.args.len() && self.args.iter().zip(&called.args).all(|(arg, called)| arg == "_" || arg == called)
+        };
+        self.name == called.name && args
+    }
+}
+
+/// The name of a type or constant parameter.
+fn parameter(param: &syn::GenericParam) -> Option<String> {
+    match param {
+        syn::GenericParam::Type(param) => Some(param.ident.to_string()),
+        syn::GenericParam::Const(param) => Some(param.ident.to_string()),
+        syn::GenericParam::Lifetime(_) => None,
+    }
+}
+
+/// Takes the arguments in `<..>` out of a segment of a path.
+fn take_args(segment: &mut syn::PathSegment) -> Vec<String> {
+    match std::mem::take(&mut segment.arguments) {
+        syn::PathArguments::AngleBracketed(args) => args.args.iter().map(|arg| arg.to_token_stream().to_string()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Puts `_` in the place of the parameters with these names.
+struct Parameters(HashSet<String>);
+
+impl VisitMut for Parameters {
+    fn visit_type_mut(&mut self, ty: &mut syn::Type) {
+        if let syn::Type::Path(path) = ty
+            && path.qself.is_none()
+            && path.path.get_ident().is_some_and(|name| self.0.contains(&name.to_string()))
+        {
+            *ty = syn::Type::Infer(syn::TypeInfer { underscore_token: <Token![_]>::default() });
+        }
+        syn::visit_mut::visit_type_mut(self, ty);
+    }
+}
+
 /// A call of a function that can be one of the file.
 #[derive(PartialEq, Eq, Hash)]
 enum Call {
     /// `self.name(..)` or `Self::name(..)`.
     Own(String),
     /// The segments of a path that starts with neither `self`, `super` nor `crate`.
-    Path(Vec<String>),
+    Path(Vec<Part>),
     /// The segments after `self` and `super` at the start of a path, and the number of `super`.
-    Above(usize, Vec<String>),
+    Above(usize, Vec<Part>),
 }
 
 impl Call {
-    fn of(mut names: Vec<String>) -> Self {
-        if let [of, name] = names.as_slice()
-            && of == "Self"
+    fn of(path: &syn::Path) -> Self {
+        let mut names = Part::of_call(path);
+        if let [of, function] = names.as_slice()
+            && of.name == "Self"
         {
-            return Self::Own(name.clone());
+            return Self::Own(function.name.clone());
         }
-        let start = names.iter().take_while(|name| *name == "self" || *name == "super").count();
+        let start = names.iter().take_while(|part| part.name == "self" || part.name == "super").count();
         if start == 0 {
             return Self::Path(names);
         }
         let rest = names.split_off(start);
-        Self::Above(names.iter().filter(|name| *name == "super").count(), rest)
+        Self::Above(names.iter().filter(|part| part.name == "super").count(), rest)
     }
 }
 
 /// A function, or a constant with code in its value.
 struct Function {
-    /// The names of the modules, types and functions around it, and its own. An `impl` has the name `Trait for Type`.
-    path: Vec<String>,
+    /// The names of the modules, types and functions around it, and its own.
+    path: Vec<Part>,
     /// How many names of `path` are those of modules.
     modules: usize,
     /// Whether Windows can compile it.
@@ -143,8 +230,28 @@ struct Function {
     guards: Guards,
     /// The calls in its code for Windows.
     calls: HashSet<Call>,
-    /// The locals and parameters that hold a `DirBuilder` (`true`) or `OpenOptions` (`false`).
-    builders: HashMap<String, bool>,
+    /// The locals and parameters in scope at the current node.
+    locals: HashMap<String, Local>,
+}
+
+/// What a name in a function stands for while it is in scope.
+#[derive(Clone, Copy)]
+struct Local {
+    /// Whether it holds a `DirBuilder` (`true`) or `OpenOptions` (`false`); `None` for another value.
+    builder: Option<bool>,
+    /// Whether the code that Windows compiles has it, so that the name is no function of the file or of an import there.
+    on_windows: bool,
+}
+
+/// The names that a pattern binds, with the constants and variants that it names alone.
+#[derive(Default)]
+struct Bound(Vec<String>);
+
+impl<'ast> Visit<'ast> for Bound {
+    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+        self.0.push(pat.ident.to_string());
+        visit::visit_pat_ident(self, pat);
+    }
 }
 
 impl Function {
@@ -156,13 +263,13 @@ impl Function {
 
     /// What the functions give that `call` can reach on Windows: what all of them give, when several have the name.
     fn guards_of(&self, call: &Call, functions: &[Self]) -> Guards {
-        let reach = |is_it: &dyn Fn(&[String]) -> bool| {
+        let reach = |is_it: &dyn Fn(&[Part]) -> bool| {
             functions.iter().filter(|other| other.on_windows && is_it(&other.path)).map(|other| other.guards).reduce(Guards::and)
         };
         let found = match call {
             Call::Own(name) => {
                 let [around @ .., own, _] = self.path.as_slice() else { return Guards::default() };
-                let method = |path: &[String]| matches!(path, [.., of, last] if last == name && type_of(of) == type_of(own));
+                let method = |path: &[Part]| matches!(path, [.., of, last] if last.name == *name && of.is_called(own));
                 // The type's own module first. A child module can add methods to the type, and another type can have its name.
                 reach(&|path| method(path) && path.len() == self.path.len() && path.starts_with(around)).or_else(|| reach(&method))
             }
@@ -179,14 +286,9 @@ impl Function {
     }
 }
 
-/// The type in the name of an `impl`; another name as it is.
-fn type_of(part: &str) -> &str {
-    part.rsplit_once(" for ").map_or(part, |(_, of)| of)
-}
-
 /// Whether the parts of a function's path are the names of a call's path.
-fn same(parts: &[String], names: &[String]) -> bool {
-    parts.len() == names.len() && parts.iter().zip(names).all(|(part, name)| type_of(part) == name)
+fn same(parts: &[Part], names: &[Part]) -> bool {
+    parts.len() == names.len() && parts.iter().zip(names).all(|(part, name)| part.is_called(name))
 }
 
 /// Gives each function the guards of the functions it calls.
@@ -360,7 +462,7 @@ struct Walk {
     /// Whether Windows can compile the current node, as far as the `cfg` attributes in the file tell.
     on_windows: bool,
     /// The names of the modules, types and functions around the current node.
-    scope: Vec<String>,
+    scope: Vec<Part>,
     /// How many names of `scope` are those of modules.
     modules: usize,
     functions: Vec<Function>,
@@ -380,15 +482,15 @@ impl Walk {
         self.on_windows = around;
     }
 
-    fn named(&mut self, name: String, walk: impl FnOnce(&mut Self)) {
-        self.scope.push(name);
+    fn within(&mut self, part: Part, walk: impl FnOnce(&mut Self)) {
+        self.scope.push(part);
         walk(self);
         self.scope.pop();
     }
 
     /// Runs a walk over the code of a function, or over the value of a constant.
     fn code_of(&mut self, name: &syn::Ident, walk: impl FnOnce(&mut Self)) {
-        self.named(name.to_string(), |calls| {
+        self.within(Part::named(name.to_string()), |calls| {
             let around = calls.current.replace(calls.functions.len());
             calls.functions.push(Function {
                 path: calls.scope.clone(),
@@ -397,7 +499,7 @@ impl Walk {
                 made: Vec::new(),
                 guards: Guards::default(),
                 calls: HashSet::new(),
-                builders: HashMap::new(),
+                locals: HashMap::new(),
             });
             walk(calls);
             calls.current = around;
@@ -419,13 +521,33 @@ impl Walk {
         self.functions.get_mut(self.current?)
     }
 
+    /// Brings the names of `pat` into scope. A pattern that is one name holds `builder`, and the parts of another one none.
     fn binds(&mut self, pat: &syn::Pat, builder: Option<bool>) {
-        if let (Some(name), Some(function)) = (bound_name(pat), self.current()) {
-            match builder {
-                Some(folder) => function.builders.insert(name.to_string(), folder),
-                None => function.builders.remove(&name.to_string()),
-            };
+        let builder = builder.filter(|_| bound_name(pat).is_some());
+        let mut names = Bound::default();
+        names.visit_pat(pat);
+        let here = self.on_windows;
+        let Some(function) = self.current() else { return };
+        for name in names.0 {
+            // A name that a `cfg` hides on Windows leaves the one before it there.
+            let on_windows = here || function.locals.get(&name).is_some_and(|before| before.on_windows);
+            function.locals.insert(name, Local { builder, on_windows });
         }
+    }
+
+    /// Runs a walk whose names go out of scope at its end.
+    fn scoped(&mut self, walk: impl FnOnce(&mut Self)) {
+        let locals = self.current().map(|function| function.locals.clone());
+        walk(self);
+        if let (Some(locals), Some(function)) = (locals, self.current()) {
+            function.locals = locals;
+        }
+    }
+
+    /// Whether `path` is a local in the code for Windows, which hides a function with its name.
+    fn is_local(&mut self, path: &syn::Path) -> bool {
+        let Some(name) = path.get_ident().map(ToString::to_string) else { return false };
+        self.current().is_some_and(|function| function.locals.get(&name).is_some_and(|local| local.on_windows))
     }
 
     /// Whether a value builds a folder or opens a file.
@@ -437,7 +559,7 @@ impl Walk {
         if let Expr::Path(path) = start
             && let Some(name) = path.path.get_ident()
         {
-            return self.current()?.builders.get(&name.to_string()).copied();
+            return self.current()?.locals.get(&name.to_string())?.builder;
         }
         builder_in(start)
     }
@@ -472,17 +594,17 @@ impl<'ast> Visit<'ast> for Walk {
 
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
         self.modules += 1;
-        self.named(m.ident.to_string(), |walk| visit::visit_item_mod(walk, m));
+        self.within(Part::named(m.ident.to_string()), |walk| visit::visit_item_mod(walk, m));
         self.modules -= 1;
     }
 
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
-        let of = i.trait_.as_ref().map(|(_, path, _)| path.to_token_stream().to_string()).unwrap_or_default();
-        self.named(format!("{of} for {}", i.self_ty.to_token_stream()), |walk| visit::visit_item_impl(walk, i));
+        self.within(Part::of_impl(i), |walk| visit::visit_item_impl(walk, i));
     }
 
     fn visit_item_trait(&mut self, i: &'ast syn::ItemTrait) {
-        self.named(i.ident.to_string(), |walk| visit::visit_item_trait(walk, i));
+        let args = i.generics.params.iter().filter_map(parameter).map(|_| "_".to_owned()).collect();
+        self.within(Part { args, ..Part::named(i.ident.to_string()) }, |walk| visit::visit_item_trait(walk, i));
     }
 
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
@@ -508,11 +630,45 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_block(&mut self, block: &'ast syn::Block) {
-        let builders = self.current().map(|function| function.builders.clone());
-        visit::visit_block(self, block);
-        if let (Some(builders), Some(function)) = (builders, self.current()) {
-            function.builders = builders;
+        self.scoped(|walk| visit::visit_block(walk, block));
+    }
+
+    fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
+        self.scoped(|walk| {
+            for input in &closure.inputs {
+                let builder = if let syn::Pat::Type(typed) = input { builder_in(&typed.ty) } else { None };
+                walk.binds(input, builder);
+            }
+            walk.visit_expr(&closure.body);
+        });
+    }
+
+    fn visit_expr_let(&mut self, e: &'ast syn::ExprLet) {
+        visit::visit_expr_let(self, e);
+        self.binds(&e.pat, None);
+    }
+
+    fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
+        self.scoped(|walk| {
+            walk.visit_expr(&e.cond);
+            walk.visit_block(&e.then_branch);
+        });
+        // The names of an `if let` are not in scope here.
+        if let Some((_, other)) = &e.else_branch {
+            self.visit_expr(other);
         }
+    }
+
+    fn visit_expr_while(&mut self, e: &'ast syn::ExprWhile) {
+        self.scoped(|walk| visit::visit_expr_while(walk, e));
+    }
+
+    fn visit_expr_for_loop(&mut self, e: &'ast syn::ExprForLoop) {
+        self.visit_expr(&e.expr);
+        self.scoped(|walk| {
+            walk.binds(&e.pat, None);
+            walk.visit_block(&e.body);
+        });
     }
 
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {
@@ -523,6 +679,12 @@ impl<'ast> Visit<'ast> for Walk {
         visit::visit_local(self, local);
         let typed = if let syn::Pat::Type(typed) = &local.pat { builder_in(&typed.ty) } else { None };
         let builder = typed.or_else(|| local.init.as_ref().and_then(|init| self.builder(&init.expr)));
+        // Another name of a function, as in `let open = open;`, counts as a call of it.
+        if let Some(Expr::Path(value)) = local.init.as_ref().map(|init| peel(&init.expr))
+            && !self.is_local(&value.path)
+        {
+            self.calls(Call::of(&value.path));
+        }
         self.binds(&local.pat, builder);
     }
 
@@ -531,7 +693,12 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_arm(&mut self, arm: &'ast syn::Arm) {
-        self.under(&arm.attrs, |walk| visit::visit_arm(walk, arm));
+        self.under(&arm.attrs, |walk| {
+            walk.scoped(|walk| {
+                walk.binds(&arm.pat, None);
+                visit::visit_arm(walk, arm);
+            });
+        });
     }
 
     fn visit_field_value(&mut self, field: &'ast syn::FieldValue) {
@@ -561,7 +728,8 @@ impl<'ast> Visit<'ast> for Walk {
                         self.sets_mode(Some(owner == "DirBuilderExt"), mode, e.func.span());
                     }
                 }
-                _ => self.calls(Call::of(names)),
+                _ if self.is_local(&function.path) => {}
+                _ => self.calls(Call::of(&function.path)),
             }
         }
         visit::visit_expr_call(self, e);
@@ -570,6 +738,7 @@ impl<'ast> Visit<'ast> for Walk {
     // Also a function passed on as a value, as in `create_within(path, owner_only::create_private_file)`.
     fn visit_expr_path(&mut self, e: &'ast syn::ExprPath) {
         if self.on_windows
+            && !self.is_local(&e.path)
             && let Some(guards) = self.names.guards(&e.path)
             && let Some(function) = self.current()
         {

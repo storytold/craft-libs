@@ -105,6 +105,9 @@ struct Files {
     /// The token a failed start already read and checked, for its retries with the same settings;
     /// cleared once a start succeeds or the settings change.
     checked_token: Option<String>,
+    /// Whether the last start found a token file that another process made first and could not use it yet
+    /// (see [`fresh_token`]); cleared when the settings change.
+    awaited_token: bool,
     /// The token the server of the last successful start answers to.
     serving: String,
     /// The token file as the last check that accepted it found it. Recovery ([`Work::check`])
@@ -285,12 +288,13 @@ impl Work {
         }
         if fresh {
             files.checked_token = None;
+            files.awaited_token = false;
         }
         let token_file = dir.join(TOKEN_FILE);
         // A retry does not read the token file again, so recovery checks that file before trusting it.
         let (token, checked) = match files.checked_token.clone() {
             Some(token) => (token, None),
-            None => match stamped(&token_file, || fresh_token(&token_file)) {
+            None => match stamped(&token_file, || fresh_token(&token_file, &mut files.awaited_token)) {
                 (Ok(token), stamp) => (token, stamp),
                 (Err(problem), _) => return Some(Err(problem)),
             },
@@ -451,6 +455,27 @@ pub(crate) mod tests {
         work.run();
         assert_eq!(work.take_frame(), None, "a removal needs no frame");
         assert_eq!(work.take_frame(), Some(NOW), "the server's frame was asked for too early");
+    }
+
+    /// A retry leaves the file of another process that it can't read yet. A change of the settings ends the wait, and the
+    /// file is then replaced as any other that can't be used. Bytes that are not text can't be read as a token on Unix.
+    #[cfg(unix)]
+    #[trial]
+    fn only_a_change_of_the_settings_replaces_an_awaited_token_file() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let path = dir.path().join(TOKEN_FILE);
+        std::fs::write(&path, [0xff, 0xfe]).expect("the file of another process");
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).expect("owner only");
+        let work = Work::default();
+        let mut files = Files { awaited_token: true, ..Files::default() };
+        for fresh in [false, true] {
+            let start = Start { fresh, ..start(&work, dir.path(), 0) };
+            let listen = |_, _, _| Err(std::io::Error::other("no server in this test"));
+            let result = work.start_with(&mut files, start, listen, write_connection, drop);
+            let waits = matches!(result, Some(Err(LinkProblem::TokenFileTimeout(_))));
+            assert_eq!((waits, files.awaited_token), (!fresh, !fresh), "{result:?}");
+            assert_eq!(std::fs::read(&path).expect("a token file") == [0xff, 0xfe], !fresh);
+        }
     }
 
     /// Turning agents off while a slow folder still takes the connection file stops the server at once: its port is

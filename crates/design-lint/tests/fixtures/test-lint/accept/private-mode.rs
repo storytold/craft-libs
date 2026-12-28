@@ -306,3 +306,128 @@ mod renamed_module {
         OpenOptions::new().mode(0o600).open(path)
     }
 }
+
+fn a_folder_builder_of_a_closure(dir: &Path) -> io::Result<()> {
+    let options = OpenOptions::new();
+    #[cfg(windows)]
+    return owner_only::create_private_dir(dir, &owner_only::current_user_sid()?);
+    #[cfg(unix)]
+    {
+        let make = |mut options: DirBuilder| options.mode(0o700).create(dir);
+        make(DirBuilder::new())
+    }
+}
+
+fn a_file_builder_after_a_closure(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    return owner_only::open_new_private_file(path);
+    #[cfg(unix)]
+    {
+        let mut options = OpenOptions::new();
+        let make = |options: DirBuilder| options.create(path);
+        make(DirBuilder::new())?;
+        options.mode(0o700).open(path)
+    }
+}
+
+/// A local with the name of a function of the file, where it is out of scope.
+mod names_of_locals {
+    fn open(path: &Path) -> io::Result<File> {
+        crate::owner_only::open_new_private_file(path)
+    }
+
+    fn after_their_scopes(path: &Path, given: Option<Open>, mut more: Vec<Open>) -> io::Result<File> {
+        {
+            let open = |path: &Path| File::open(path);
+            open(path)?;
+        }
+        if let Some(open) = given {
+            open(path)?;
+        }
+        while let Some(open) = more.pop() {
+            open(path)?;
+        }
+        for open in [File::open, File::create] {
+            open(path)?;
+        }
+        match given {
+            Some(open) => drop(open),
+            None => {}
+        }
+        let exists = |open: &Path| open.exists();
+        #[cfg(windows)]
+        return open(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    fn in_the_other_branch(path: &Path, given: Option<Open>) -> io::Result<File> {
+        #[cfg(windows)]
+        if let Some(open) = given {
+            drop(open);
+        } else {
+            return open(path);
+        }
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    fn by_an_alias(path: &Path) -> io::Result<File> {
+        let open = open;
+        #[cfg(windows)]
+        return open(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    fn for_unix_alone(path: &Path) -> io::Result<File> {
+        #[cfg(unix)]
+        let open = |path: &Path| OpenOptions::new().mode(0o600).open(path);
+        open(path)
+    }
+}
+
+/// A call names the type of the method with its arguments, without them or as `Self`.
+mod generic_types {
+    struct Shelf<T>(T);
+
+    impl<T> Shelf<T> {
+        fn private(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+
+        fn with_the_argument(path: &Path) -> io::Result<File> {
+            #[cfg(windows)]
+            return Shelf::<T>::private(path);
+            #[cfg(unix)]
+            OpenOptions::new().mode(0o600).open(path)
+        }
+
+        fn by_self(path: &Path) -> io::Result<File> {
+            #[cfg(windows)]
+            return Self::private(path);
+            #[cfg(unix)]
+            OpenOptions::new().mode(0o600).open(path)
+        }
+    }
+
+    impl Shelf<Secret> {
+        fn secret(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    fn with_the_same_argument(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Shelf::<Secret>::secret(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    fn without_the_argument(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Shelf::private(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}

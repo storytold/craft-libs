@@ -635,9 +635,11 @@ fn check_token(token_file: &Path, expected: &str) -> Result<(), String> {
 /// reads the new one from the file. Kept, its refusal would keep agents out until someone deleted
 /// the file. Anything else in the way (a folder, a link) is reported, not removed. When the file was
 /// missing and could not be made, one that is there now is another process's: it is read once and not removed. When that
-/// process made it first and has not finished it, a later start tries again.
-fn fresh_token(token_file: &Path) -> Result<String, LinkProblem> {
-    fresh_token_with(token_file, || security::server_token_classified(token_file))
+/// process made it first and it can't be used yet, a later start tries again. `awaited` says so to that start: a file
+/// that it still can't read stays too, and it is read again later, also when the folder can't be searched meanwhile. One
+/// that it can read and refuses is replaced.
+fn fresh_token(token_file: &Path, awaited: &mut bool) -> Result<String, LinkProblem> {
+    fresh_token_with(token_file, awaited, || security::server_token_classified(token_file))
 }
 
 fn token_problem(error: security::TokenFileError) -> LinkProblem {
@@ -648,13 +650,25 @@ fn token_problem(error: security::TokenFileError) -> LinkProblem {
     }
 }
 
-fn fresh_token_with(token_file: &Path, mut read: impl FnMut() -> Result<String, security::TokenFileError>) -> Result<String, LinkProblem> {
+fn fresh_token_with(
+    token_file: &Path,
+    awaited: &mut bool,
+    mut read: impl FnMut() -> Result<String, security::TokenFileError>,
+) -> Result<String, LinkProblem> {
     let error = match read() {
-        Ok(token) => return Ok(token),
+        Ok(token) => {
+            *awaited = false;
+            return Ok(token);
+        }
         Err(error) => error,
     };
     let creating = error.creating;
-    let another_was_first = creating && error.kind == Some(std::io::ErrorKind::AlreadyExists);
+    // Contents that are read and refused have no kind. A create also fails while the folder can't be searched, so only a
+    // file that is known to be gone ends the wait then.
+    let is_gone = || std::fs::symlink_metadata(token_file).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    let still_unreadable = *awaited && error.kind.is_some() && !(creating && is_gone());
+    let another_was_first = error.lost_create || still_unreadable;
+    *awaited = another_was_first;
     let problem = token_problem(error);
     let mut read = || read().map_err(token_problem);
     // A slow check says nothing about whether the token is usable. Do not replace it or run
@@ -662,15 +676,22 @@ fn fresh_token_with(token_file: &Path, mut read: impl FnMut() -> Result<String, 
     if matches!(problem, LinkProblem::TokenFileTimeout(_)) {
         return Err(problem);
     }
-    if !std::fs::symlink_metadata(token_file).is_ok_and(|meta| meta.is_file()) {
-        return Err(problem);
+    // The other process can still be writing the token, so a later start reads it.
+    let later = |problem| match problem {
+        LinkProblem::TokenFile(error) if another_was_first => LinkProblem::TokenFileTimeout(error),
+        problem => problem,
+    };
+    match std::fs::symlink_metadata(token_file) {
+        Ok(meta) if meta.is_file() => {}
+        Err(_) if still_unreadable => return Err(later(problem)),
+        _ => return Err(problem),
     }
-    if creating {
-        return read().map_err(|problem| match problem {
-            // The other process can still be writing the token, so a later start reads it.
-            LinkProblem::TokenFile(error) if another_was_first => LinkProblem::TokenFileTimeout(error),
-            problem => problem,
-        });
+    if creating || still_unreadable {
+        let read_again = read();
+        if read_again.is_ok() {
+            *awaited = false;
+        }
+        return read_again.map_err(later);
     }
     log::warn!("{problem}; writing a new token file");
     std::fs::remove_file(token_file).map_err(|e| LinkProblem::TokenFile(format!("{}: {e}", token_file.display())))?;
@@ -685,7 +706,12 @@ pub(crate) mod tests {
     use crate::agents::TOKEN_FILE;
 
     fn token_error(kind: std::io::ErrorKind) -> security::TokenFileError {
-        security::TokenFileError { error: security::AutomationError::Io("token check failed".into()), kind: Some(kind), creating: false }
+        security::TokenFileError {
+            error: security::AutomationError::Io("token check failed".into()),
+            kind: Some(kind),
+            creating: false,
+            lost_create: false,
+        }
     }
 
     #[trial]
@@ -715,7 +741,7 @@ pub(crate) mod tests {
     fn a_timeout_does_not_replace_a_token_file_or_retry_it_immediately() {
         let (_dir, path) = token_file();
         let calls = std::cell::Cell::new(0);
-        let result = fresh_token_with(&path, || {
+        let result = fresh_token_with(&path, &mut false, || {
             calls.set(calls.get() + 1);
             Err(token_error(std::io::ErrorKind::TimedOut))
         });
@@ -730,11 +756,11 @@ pub(crate) mod tests {
         let (_dir, path) = token_file();
         let failed = || security::TokenFileError { creating: true, ..token_error(std::io::ErrorKind::PermissionDenied) };
         let mut answers = vec![Ok("first".to_owned()), Err(failed())];
-        let result = fresh_token_with(&path, || answers.pop().expect("two reads"));
+        let result = fresh_token_with(&path, &mut false, || answers.pop().expect("two reads"));
         assert!(matches!(result.as_deref(), Ok("first")), "the token of the other process is used");
         assert_eq!(std::fs::read(&path).expect("the token was not removed"), b"first\n");
         let mut calls = 0;
-        let result = fresh_token_with(&path, || {
+        let result = fresh_token_with(&path, &mut false, || {
             calls += 1;
             Err(failed())
         });
@@ -743,18 +769,83 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(&path).expect("the token was not removed"), b"first\n");
     }
 
-    /// Without the retry the link would stay stopped although the other process finishes its token.
+    /// Without the retry the link would stay stopped although the other process finishes its token. The file can
+    /// also be one that can't be opened yet, and the first read then gives another kind than the create.
     #[trial]
     fn an_unfinished_token_file_of_another_process_is_read_again_later() {
         let (_dir, path) = token_file();
         std::fs::write(&path, b"").expect("an empty file");
-        let first = security::TokenFileError { creating: true, ..token_error(std::io::ErrorKind::AlreadyExists) };
-        let refused = security::TokenFileError { kind: None, ..token_error(std::io::ErrorKind::Other) };
-        let mut answers = vec![refused, first];
-        let problem = fresh_token_with(&path, || Err(answers.pop().expect("two reads"))).expect_err("no token yet");
-        assert_eq!(retry_delay(&problem, RETRY), Some(TOKEN_RETRY));
-        assert_eq!(answers.len(), 0);
-        assert_eq!(std::fs::read(&path).expect("the file was not removed"), b"");
+        for kind in [std::io::ErrorKind::AlreadyExists, std::io::ErrorKind::PermissionDenied] {
+            let first = security::TokenFileError { creating: true, lost_create: true, ..token_error(kind) };
+            let refused = security::TokenFileError { kind: None, ..token_error(std::io::ErrorKind::Other) };
+            let mut answers = vec![refused, first];
+            let problem = fresh_token_with(&path, &mut false, || Err(answers.pop().expect("two reads"))).expect_err("no token yet");
+            assert_eq!(retry_delay(&problem, RETRY), Some(TOKEN_RETRY), "{kind:?}");
+            assert_eq!(answers.len(), 0, "{kind:?}");
+            assert_eq!(std::fs::read(&path).expect("the file was not removed"), b"", "{kind:?}");
+        }
+    }
+
+    /// The later start finds the file there, so it no longer loses a create. It still leaves a file that it can't read,
+    /// takes its token once it can, and replaces only contents that it has read and refused.
+    #[trial]
+    fn a_later_start_does_not_remove_an_unreadable_token_file_of_another_process() {
+        let (_dir, path) = token_file();
+        let unreadable = || token_error(std::io::ErrorKind::PermissionDenied);
+        let mut awaited = false;
+        let lost = || security::TokenFileError { creating: true, lost_create: true, ..unreadable() };
+        fresh_token_with(&path, &mut awaited, || Err(lost())).expect_err("no token yet");
+        assert!(awaited);
+        for _ in 0..2 {
+            let problem = fresh_token_with(&path, &mut awaited, || Err(unreadable())).expect_err("no token yet");
+            assert_eq!(retry_delay(&problem, RETRY), Some(TOKEN_RETRY));
+            assert_eq!(std::fs::read(&path).expect("the file was not removed"), b"first\n");
+        }
+        assert_eq!(fresh_token_with(&path, &mut awaited, || Ok("first".to_owned())).ok().as_deref(), Some("first"));
+        assert!(!awaited);
+
+        awaited = true;
+        let mut answers = vec![Ok("new".to_owned()), Err(security::TokenFileError { kind: None, ..unreadable() })];
+        let token = fresh_token_with(&path, &mut awaited, || answers.pop().expect("two reads"));
+        assert_eq!(token.ok().as_deref(), Some("new"));
+        assert!(!awaited && !path.exists(), "the refused file is removed");
+    }
+
+    /// A create that fails while nothing tells whether the awaited file is there does not end the wait. A folder that is
+    /// a file for a while stands for one whose search permission is taken away, which would not stop an administrator.
+    #[cfg(unix)]
+    #[trial]
+    fn an_awaited_token_file_is_read_again_after_its_folder_was_closed() {
+        let (dir, _) = token_file();
+        let folder = dir.path().join("settings");
+        let path = folder.join(TOKEN_FILE);
+        std::fs::write(&folder, b"").expect("a file at the folder's name");
+        let mut awaited = true;
+        for _ in 0..2 {
+            let problem = fresh_token(&path, &mut awaited).expect_err("no token yet");
+            assert_eq!((retry_delay(&problem, RETRY), awaited), (Some(TOKEN_RETRY), true), "{problem:?}");
+        }
+
+        std::fs::remove_file(&folder).expect("the file goes");
+        std::fs::create_dir(&folder).expect("the folder is back");
+        let token = security::generate_token().expect("a token");
+        std::fs::write(&path, &token).expect("the token of the other process");
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).expect("owner only");
+        assert_eq!(fresh_token(&path, &mut awaited).ok(), Some(token));
+        assert!(!awaited);
+    }
+
+    /// An awaited file that is gone is made by the next start. When that fails too, nothing is left to wait for.
+    #[trial]
+    fn an_awaited_token_file_that_is_gone_is_made_again() {
+        let (_dir, path) = token_file();
+        std::fs::remove_file(&path).expect("the other process removes its file");
+        let failed = |creating| security::TokenFileError { creating, ..token_error(std::io::ErrorKind::PermissionDenied) };
+        let mut awaited = true;
+        let problem = fresh_token_with(&path, &mut awaited, || Err(failed(false))).expect_err("no token yet");
+        assert_eq!((retry_delay(&problem, RETRY), awaited), (Some(TOKEN_RETRY), true), "the read failed before the file went");
+        let problem = fresh_token_with(&path, &mut awaited, || Err(failed(true))).expect_err("no token yet");
+        assert_eq!((retry_delay(&problem, RETRY), awaited), (None, false), "the create failed");
     }
 
     fn token_file() -> (tempfile::TempDir, PathBuf) {

@@ -172,3 +172,96 @@ trait HasMode {
         OpenOptions::new().mode(Self::BY_DEFAULT).open(path);
     }
 }
+
+mod shadowed {
+    fn open(path: &Path) -> io::Result<File> {
+        crate::owner_only::open_new_private_file(path)
+    }
+
+    fn by_a_closure(path: &Path) -> io::Result<File> {
+        let open = |path: &Path| File::create_new(path);
+        #[cfg(windows)]
+        return open(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    fn by_a_parameter(path: &Path, open: Open) -> io::Result<File> {
+        #[cfg(windows)]
+        return open(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    fn by_a_parameter_of_a_closure(path: &Path) {
+        let opens = |open: Open| {
+            #[cfg(windows)]
+            return open(path);
+            #[cfg(unix)]
+            OpenOptions::new().mode(0o600).open(path)
+        };
+        opens(File::create_new);
+    }
+
+    fn by_an_arm(path: &Path, way: Way) -> io::Result<File> {
+        #[cfg(windows)]
+        match way {
+            Way::Given(open) => return open(path),
+            Way::Plain => return File::create_new(path),
+        }
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    fn by_an_if_let(path: &Path, given: Option<Open>) -> io::Result<File> {
+        #[cfg(windows)]
+        if let Some(open) = given {
+            return open(path);
+        }
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    fn by_a_loop(path: &Path, ways: Vec<Open>) {
+        #[cfg(windows)]
+        for open in ways {
+            open(path);
+        }
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path);
+    }
+
+    fn by_a_local_with_an_imported_name(path: &Path) -> io::Result<File> {
+        use crate::owner_only::create_private_file;
+        let create_private_file = |path: &Path| File::create_new(path);
+        #[cfg(windows)]
+        return create_private_file(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}
+
+/// The method here is for one argument. Another file can have it for others.
+mod generic_types {
+    struct Shelf<T>(T);
+
+    impl Shelf<Secret> {
+        fn create(path: &Path) -> io::Result<File> {
+            crate::owner_only::open_new_private_file(path)
+        }
+    }
+
+    fn by_another_argument(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Shelf::<Plain>::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+
+    fn by_an_inferred_argument(path: &Path) -> io::Result<File> {
+        #[cfg(windows)]
+        return Shelf::create(path);
+        #[cfg(unix)]
+        OpenOptions::new().mode(0o600).open(path)
+    }
+}

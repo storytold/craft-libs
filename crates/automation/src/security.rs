@@ -293,17 +293,25 @@ pub(crate) struct TokenFileError {
     /// Whether the file was missing and could not be made. A file at the path afterwards can be one that another process
     /// is still writing. When it made the file first and its contents are refused, `kind` is `AlreadyExists`.
     pub(crate) creating: bool,
+    /// Whether the create failed because the name was taken, whatever `kind` a read of the file there then gave.
+    pub(crate) lost_create: bool,
 }
 
 impl From<AutomationError> for TokenFileError {
     fn from(error: AutomationError) -> Self {
-        Self { error, kind: None, creating: false }
+        Self { error, kind: None, creating: false, lost_create: false }
     }
 }
 
 impl TokenFileError {
+    /// The error for callers outside this crate. Without the agent link nothing reads the other fields.
+    fn into_public(self) -> AutomationError {
+        let Self { error, kind: _kind, creating: _creating, lost_create: _lost_create } = self;
+        error
+    }
+
     fn io(error: std::io::Error, text: String) -> Self {
-        Self { error: AutomationError::Io(text), kind: Some(error.kind()), creating: false }
+        Self { error: AutomationError::Io(text), kind: Some(error.kind()), creating: false, lost_create: false }
     }
 }
 
@@ -313,7 +321,7 @@ impl TokenFileError {
 /// would block the open). On macOS the access control list of a file that holds a valid token is
 /// removed, and the token is refused when that fails.
 pub(crate) fn read_token_file(path: &Path) -> Result<String, AutomationError> {
-    read_token_file_classified(path).map_err(|TokenFileError { error, kind: _kind, creating: _creating }| error)
+    read_token_file_classified(path).map_err(TokenFileError::into_public)
 }
 
 fn read_token_file_classified(path: &Path) -> Result<String, TokenFileError> {
@@ -445,7 +453,7 @@ fn server_token_with(
     token_file: Option<&Path>,
     create: impl FnOnce(&Path, &str) -> std::io::Result<()>,
 ) -> Result<String, AutomationError> {
-    server_token_classified_with(supplied, token_file, create).map_err(|TokenFileError { error, kind: _kind, creating: _creating }| error)
+    server_token_classified_with(supplied, token_file, create).map_err(TokenFileError::into_public)
 }
 
 /// The server token with its original I/O failure kind, for the link's retry policy.
@@ -478,10 +486,11 @@ fn server_token_classified_with(
                 // Another process created the file first. It can still be empty.
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.exists() => read_token_file_classified(path)
                     .map(|v| v.to_ascii_lowercase())
-                    .map_err(|read| TokenFileError { creating: true, kind: read.kind.or(Some(e.kind())), error: read.error }),
+                    .map_err(|read| TokenFileError { creating: true, lost_create: true, kind: read.kind.or(Some(e.kind())), error: read.error }),
                 Err(e) => {
                     let text = e.to_string();
-                    Err(TokenFileError { creating: true, ..TokenFileError::io(e, text) })
+                    let lost_create = e.kind() == std::io::ErrorKind::AlreadyExists;
+                    Err(TokenFileError { creating: true, lost_create, ..TokenFileError::io(e, text) })
                 }
             }
         }

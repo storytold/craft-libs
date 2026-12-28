@@ -241,7 +241,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `server_token` of `craft-automation` returns the error of a failed create, also when a file is at the path afterward. It
   reads the file there only when another process created it first.
 - An app's agent link does not remove a token file that another process made while its own create failed, also when that
-  file is still empty. The link then tries again a minute later.
+  file is still empty or can't be read yet. The link then tries again a minute later.
 - New `craft_atomic::WriteOptions::write_new_no_follow` is `write_new` for a name where a symbolic link counts as an
   existing file.
 - New `craft_owner_only::remove_access_list_of` on macOS removes the list of an open file or folder.
@@ -271,7 +271,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   it was not offered again.
 - `adopt_legacy_recovery` removes an empty file at the name of such a copy, whichever program made it, so that the copy
   can move. A file that changed less than a minute ago stays, because another program can be about to write to it. The
-  copy then waits for a later launch.
+  copy then waits for a later launch. A copy that another program gives the name during the removal stays too.
+- When another program writes a newer copy at the old name while `adopt_legacy_recovery` moves a recovery copy, and the
+  move fails, the copy that was moving gets a free key, such as `<key>-1`, and both are offered. Before, it was offered
+  only after the newer one was saved or discarded.
+- The parts of a recovery copy that is still set aside stay in the earlier folder together, also when a copy with another
+  extension has the same key.
 - `RecoveryStore::leftovers` does not list an empty file without a readable sidecar.
 - New in `craft_owner_only` on macOS: `has_access_list`, `remove_access_list`, `restrict_to_owner_where_kept`,
   `open_new_file_without_list`, `replace_if_listed`, `create_private_dir_where_kept` and
@@ -300,7 +305,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   an existing folder that other users can read. So are the copies made when an earlier recovery folder is moved to
   another volume.
 - On a volume that keeps no access lists (FAT32, exFAT) these files and folders are ordinary ones, as before. On any
-  other volume, a file or folder that does not get its list is removed and the call fails.
+  other volume, a file or folder that does not get its list is removed and the call fails. An empty file that another
+  program opened meanwhile without sharing deletion can't be removed; it stays, and the error says so.
 - `craft_platform::owner_only` is now the crate `craft-owner-only`; its path in `craft-platform` is unchanged. New
   `open_new_private_file_where_kept`, `create_private_dir_where_kept` and `create_private_dir_all_where_kept` also work
   on a volume that keeps no access lists. Write a credential with the other functions, which fail there.
