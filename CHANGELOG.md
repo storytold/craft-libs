@@ -189,6 +189,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The two lists share the panel's width on one line where both have room. In a narrower panel each takes a line of its
   own, as wide as the panel. They were at most as wide as a standard list before, with empty room beside them.
 
+### craft-platform, craft-appkit, craft-cloud-local: a stale press starts no drag, and saved documents stay visible
+
+- On macOS, `SystemDragSource` starts no drag when the button was released while the drag was made ready, also when it
+  is down again by then. `craft_appkit::drag_out` has a new `PrimaryPress` for this and `begin_for_press`, which takes
+  it. `begin` is deprecated.
+- On Linux, when the settings portal connects again and gives a new caret time before the caret switch, an app that
+  becomes active no longer publishes that time with the switch of the earlier connection.
+- `craft-cloud-local`: a save on a network share that marks files hidden when their names start with a dot no longer
+  hides the document.
+
 ### craft-ui-patterns: Save for Web puts its settings below the previews in a small window
 
 - In a narrow window the settings column left the preview panes a strip too small to use, and the panes began below the
@@ -217,6 +227,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Page Up, Page Down, Home and End that a control does not use now reach the scrolling body around an inner one whose
   content fits its room. An inner body with content to scroll keeps the keys, also at its ends, and a layer's body never
   passes them on. A body that scrolls vertically counts its height, and one that scrolls only horizontally its width.
+
+### craft-ui-contract: a long list in a dock's flyout fills the dock on an 8K screen
+
+- Where nothing bounds its height, a list or grid that scrolls its own rows takes at most 4,096 points. In a taller
+  window it now takes up to the window's height, at most 4,369 points. The flyout of a dock 4,320 points tall stopped
+  short of the dock's height before.
 
 ### craft-design-lint: `test/wheel-focus` follows a click through another function or a closure
 
