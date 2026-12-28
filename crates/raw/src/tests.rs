@@ -591,6 +591,22 @@ fn samsung_make_with_a_pentax_maker_note_is_pef() {
     assert_eq!(probe(&with_note(b"STMN100\0\0\0\0\0\0\0\0\0", false)), None);
 }
 
+/// A JPEG can retain a DNG IFD in Exif after the sensor strips have been discarded
+/// (raw.pixls.us 3839). Only the outer container identifies a DNG.
+#[test]
+fn jpeg_exif_with_a_dng_version_is_not_a_raw_container() {
+    let tiff = write(&[IfdBuilder::new().with(t::DNG_VERSION, Value::Byte(vec![1, 4, 0, 0]))]);
+    assert_eq!(probe(&tiff), Some(RawFormat::Dng));
+    let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe1];
+    jpeg.extend_from_slice(&((8 + tiff.len()) as u16).to_be_bytes());
+    jpeg.extend_from_slice(b"Exif\0\0");
+    jpeg.extend_from_slice(&tiff);
+    jpeg.extend_from_slice(&[0xff, 0xd9]);
+    assert_eq!(probe(&jpeg), None);
+    assert!(matches!(probe_info(&jpeg), Err(RawError::NotRaw)));
+    assert_eq!(decode(&jpeg), Err(RawError::NotRaw));
+}
+
 #[test]
 fn probe_rejects_junk() {
     assert_eq!(probe(b""), None);

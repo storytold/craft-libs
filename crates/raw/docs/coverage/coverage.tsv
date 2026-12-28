@@ -212,7 +212,7 @@ Canon	PowerShot G1 X Mark III	CR2	2017	verified	corpus: crates/raw/tests/it/body
 Canon	PowerShot G2	CRW	2003	unverified	CRW decoder (CIFF; selector 0-2 tables)
 Canon	PowerShot G3	CRW	2003	unverified	CRW decoder (CIFF; selector 0-2 tables)
 Canon	PowerShot G3 X	CR2	2015	verified	corpus: crates/raw/tests/it/body_corpus.rs (pinned sensor hash, camera-JPEG check)
-Canon	PowerShot G5	CRW	2003	preview	CRW entropy anomaly (craft-libs crates/crw/clean-room/02-crw-format.md section 4); embedded JPEG
+Canon	PowerShot G5	CRW	2003	verified	crates/crw/tests/samples.json (sensor hash and camera JPEG check in crates/crw/clean-room/05-g5.md)
 Canon	PowerShot G5 X	CR2	2015	verified	corpus: crates/raw/tests/it/body_corpus.rs (pinned sensor hash, camera-JPEG check)
 Canon	PowerShot G5 X Mark II	CR3	2018	verified	corpus: crates/raw/tests/it/cr3_corpus.rs (pinned sensor hash, camera-JPEG check, docs/cr3.md)
 Canon	PowerShot G6	CRW	2003	verified	corpus: crates/raw/tests/it/corpus.rs (xtask RAW_SAMPLES)

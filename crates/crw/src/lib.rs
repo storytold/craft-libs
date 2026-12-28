@@ -18,12 +18,10 @@
 //!
 //! The decoder never panics on input: every offset read from the file is bounds-checked, the heap
 //! walk is bounded by depth and by a per-file record budget, and the sample count is capped by
-//! [`Limits`]. Malformed files return [`Error::Corrupt`]; unknown decoder tables and the
-//! PowerShot G5 (whose entropy coding diverges from the derived model) return
+//! [`Limits`]. Malformed files return [`Error::Corrupt`]; unknown decoder tables return
 //! [`Error::Unsupported`].
 //!
-//! Known gaps (documented in the freeze): the PowerShot G5 is refused (its embedded JPEG is the
-//! app's fallback); PowerShot bodies without CC0 samples (G2, G3, Pro1, S-series) decode through
+//! Known gaps: PowerShot bodies without CC0 samples (G2, G3, Pro1, S-series) decode through
 //! the same model unverified; the D30 and the PowerShots carry no white-balance record the
 //! derivation deciphered, so `wb_multipliers` is `None` for them.
 //!
@@ -46,7 +44,7 @@ pub enum Error {
     /// The file is a CRW but its structure or data is damaged.
     #[error("CRW: {0}")]
     Corrupt(String),
-    /// A CRW the derived model does not cover (an unknown decoder table, the PowerShot G5).
+    /// A CRW the derived model does not cover (an unknown decoder table).
     #[error("unsupported CRW: {0}")]
     Unsupported(String),
     /// The file declares more than [`Limits`] allow.
@@ -303,6 +301,36 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Image> {
     parse(bytes, limits, true)
 }
 
+/// Some low planes precede a JPEG-framed difference stream (clean-room/05-g5.md).
+/// Check the CIFF geometry and entropy offset against the frame and scan markers.
+/// Segment lengths include their own two bytes and exclude the marker.
+fn matches_frame(header: &[u8], w: usize, h: usize) -> bool {
+    let Some(mut rest) = header.strip_prefix(&[0xff, 0xd8]) else { return false };
+    let mut frame = false;
+    while let [0xff, marker, hi, lo, tail @ ..] = rest {
+        let Some(len) = usize::from(u16::from_be_bytes([*hi, *lo])).checked_sub(2) else { return false };
+        let Some((body, next)) = tail.split_at_checked(len) else { return false };
+        match marker {
+            0xc0 => {
+                if frame
+                    || body.len() != 9
+                    || body[5] != 1
+                    || u16_at(body, 1, Order::Be).map(usize::from) != Some(h)
+                    || u16_at(body, 3, Order::Be).map(usize::from) != Some(w)
+                {
+                    return false;
+                }
+                frame = true;
+            }
+            0xda => return frame && body.len() == 6 && body[0] == 1 && next.is_empty(),
+            0xd8 | 0xd9 => return false,
+            _ => {}
+        }
+        rest = next;
+    }
+    false
+}
+
 fn parse(bytes: &[u8], limits: &Limits, full: bool) -> Result<Image> {
     let o = match bytes.get(0..2) {
         Some(b"II") => Order::Le,
@@ -335,10 +363,13 @@ fn parse(bytes: &[u8], limits: &Limits, full: bool) -> Result<Image> {
     }
     let selector = u32_at(bytes, dto, o).ok_or_else(|| corrupt("truncated DecoderTable"))?;
     let ent_off = u32_at(bytes, dto + 8, o).ok_or_else(|| corrupt("truncated DecoderTable"))? as usize;
-    let tables = tables::tables(selector).ok_or_else(|| Error::Unsupported(format!("decoder table {selector}")))?;
-    if ent_off > bytes.len() {
-        return Err(corrupt("entropy offset beyond the file"));
+    // Every observed body writes 514 (clean-room/02-crw-format.md §1): the zero header or the
+    // embedded JPEG header between the low plane and the scan. Any other offset lets a zero run
+    // inside the plane or the frame header pose as that header and skip the frame check.
+    if ent_off != ENTROPY_OFFSET {
+        return Err(corrupt("unexpected entropy offset in DecoderTable"));
     }
+    let tables = tables::tables(selector).ok_or_else(|| Error::Unsupported(format!("decoder table {selector}")))?;
 
     // "Canon\0<model>\0"
     let (make, model) = rec
@@ -349,13 +380,6 @@ fn parse(bytes: &[u8], limits: &Limits, full: bool) -> Result<Image> {
             (parts.next().unwrap_or_default(), parts.next().unwrap_or_default())
         })
         .unwrap_or_default();
-    if model.contains("PowerShot G5") {
-        return Err(Error::Unsupported(
-            "Canon PowerShot G5 entropy coding (a documented anomaly of the derivation, clean-room/02-crw-format.md §4); use the embedded JPEG"
-                .into(),
-        ));
-    }
-
     // active area from the SensorInfo crop (inclusive left, top, right, bottom)
     let active = match (sensor.get(5), sensor.get(6), sensor.get(7), sensor.get(8)) {
         (Some(&l), Some(&t), Some(&r), Some(&b))
@@ -381,13 +405,35 @@ fn parse(bytes: &[u8], limits: &Limits, full: bool) -> Result<Image> {
     // payload ends in the PowerShot `ff d9 00` trailer, and `ff d9` is a 0xff not followed by
     // 0x00: without this gate a flat no-plane G1 frame read as 12-bit and was then refused.
     let plane_fits = payload.len() > span;
-    let header_after_plane = plane_fits && ent_off >= 64 && payload.get(q..span).is_some_and(|z| z.iter().all(|&b| b == 0));
+    let header_after_plane = plane_fits && payload.get(q..span).is_some_and(|z| z.iter().all(|&b| b == 0));
     let has_low = header_after_plane || (plane_fits && head.windows(2).any(|p| p[0] == 0xff && p[1] != 0x00));
+    // A wrong low-plane size or scan offset can still decode a full frame of garbage.
+    // The observed low-plane headers are zero padding or a complete JPEG header.
+    let framed = payload.get(q..).is_some_and(|p| p.starts_with(&[0xff, 0xd8]));
+    let payload = if framed {
+        if !has_low || !payload.get(q..span).is_some_and(|hdr| matches_frame(hdr, w, h)) {
+            return Err(corrupt("inconsistent raw frame or scan header"));
+        }
+        payload.strip_suffix(&[0xff, 0xd9]).or_else(|| payload.strip_suffix(&[0xff, 0xd9, 0])).ok_or_else(|| corrupt("missing raw end marker"))?
+    } else {
+        // A wrong width can move q inside the frame header or past EOF.
+        // Without a low plane the entire inspected prefix is padding or
+        // stuffed entropy. Only the terminal EOI may be unstuffed.
+        if !has_low {
+            let scan = payload.strip_suffix(&[0xff, 0xd9, 0]).or_else(|| payload.strip_suffix(&[0xff, 0xd9])).unwrap_or(payload);
+            if scan[..scan.len().min(span)].windows(2).any(|p| p[0] == 0xff && p[1] != 0) {
+                return Err(corrupt("unexpected marker in no-plane stream"));
+            }
+        } else if !payload[q..span].iter().all(|&b| b == 0) {
+            return Err(corrupt("invalid low-plane header"));
+        }
+        payload
+    };
     let bits = if has_low { 12 } else { 10 };
     let low_len = if has_low { q } else { 0 };
+    let entropy = payload.get(low_len.saturating_add(ent_off)..).filter(|s| !s.is_empty()).ok_or_else(|| corrupt("missing entropy data"))?;
     let mut stream_end_fill = 0;
     let samples = if full {
-        let entropy = payload.get(low_len.saturating_add(ent_off)..).ok_or_else(|| corrupt("payload shorter than its header"))?;
         let low = has_low.then(|| payload.get(..q)).flatten();
         if has_low && low.is_none() {
             return Err(corrupt("payload shorter than its low-bits plane"));
@@ -505,6 +551,8 @@ fn wb_from_color_balance(bytes: &[u8], rec: &BTreeMap<u16, (usize, usize)>, o: O
 /// Fewest samples at the top of the data that count as the sensor's clip level (hot pixels are
 /// fewer).
 const CLIP_SAMPLES: usize = 64;
+/// The DecoderTable's entropy offset: the header between the low plane and the scan.
+const ENTROPY_OFFSET: usize = 514;
 
 /// White level: the saturation plateau when [`saturation_plateau`] finds one, else the top of
 /// the data when it sits just under the full range.

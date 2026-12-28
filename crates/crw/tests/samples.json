@@ -122,7 +122,12 @@
     "source": "https://raw.pixls.us/getfile.php/1746/nice/Canon%20-%20PowerShot%20G5%20-%20RAW%20(4:3).CRW",
     "sha256": "bb084223d714871b99de4f549eaf00513e30a7080feeead700252c2008060196",
     "license": "CC0-1.0",
-    "expect": "unsupported"
+    "expect": {
+      "width": 2672, "height": 1968, "bits": 12, "selector": 1, "cfa": "RGGB",
+      "active": [24, 14, 2592, 1944], "model": "Canon PowerShot G5", "exif_orientation": 1, "capture_unix": 1059363106,
+      "wb": null, "black": [126.7725, 127.3549, 125.3406, 125.8205], "white": 4095.0,
+      "samples_sha256": "2ac92517527710fb4ca6b80a3cdb52465f6304dd58a46814ff15256869b27acd"
+    }
   },
   {
     "name": "crw-canon-powershot-g6.crw",
