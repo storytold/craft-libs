@@ -892,8 +892,11 @@ impl R<'_> {
             if let Some(audio) = self.embedded_audio(id) {
                 s.embedded = Some(audio.data);
                 if let Some((ch, sr, bits)) = audio.format {
-                    s.file_channels = ch as u32;
-                    s.channels = if s.channel.is_some() { 1 } else { ch as u32 };
+                    let ch = u32::from(ch);
+                    // The WAVE file can have fewer channels than the descriptor says.
+                    s.channel = s.channel.filter(|_| ch > 1).map(|c| c.min(ch - 1));
+                    s.file_channels = ch;
+                    s.channels = if s.channel.is_some() { 1 } else { ch };
                     s.sample_rate = sr;
                     s.bits = bits;
                     rate_known = true;

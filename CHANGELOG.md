@@ -71,6 +71,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   used to have a copy. `omf::read` also reads audio that several media objects name at the same place in the file once,
   and no longer copies the audio of media that no composition uses.
 - `aaf::read` keeps the markers of a master mob once for all its sources.
+- When embedded audio has fewer channels than its descriptor says, `Source::channel` is one that the audio has.
 - **Changed types:** `model::Source::embedded` is an `Option<Arc<[u8]>>` (it was an `Option<Vec<u8>>`), and
   `model::Source::markers` is an `Arc<[CMarker]>` (it was a `Vec<CMarker>`). Code that reads them through a slice or
   `iter()` stays the same. Code that sets them needs `.into()` on a `Vec`, and `Arc::default()` for no markers.

@@ -844,6 +844,8 @@ impl R<'_, '_> {
                         Ok(audio) => {
                             let ch = u32::from(audio.channels);
                             s.embedded = Some(audio.pcm);
+                            // The audio can have fewer channels than the descriptor's summary says.
+                            s.channel = s.channel.filter(|_| ch > 1).map(|c| c.min(ch - 1));
                             s.file_channels = ch;
                             s.channels = if s.channel.is_some() { 1 } else { ch };
                             s.sample_rate = audio.sample_rate;

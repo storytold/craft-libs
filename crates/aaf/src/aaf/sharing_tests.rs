@@ -45,6 +45,43 @@ fn master_mobs_of_one_file_share_its_embedded_audio() {
     }
 }
 
+/// A file mob with three sound slots, whose descriptor and embedded WAVE file give different numbers of
+/// channels. A source's channel is one that the WAVE file has.
+#[test]
+fn a_slots_channel_is_one_of_the_embedded_audio() {
+    let pcm = pcm_ramp(480, 1, 3);
+    for (described, stored, expected) in
+        [(3u32, 1, [(None, 1, 1); 3]), (1, 2, [(None, 2, 2); 3]), (3, 2, [(Some(0), 1, 2), (Some(1), 1, 2), (Some(1), 1, 2)])]
+    {
+        let mut doc = sound_only(Some(pcm.clone()));
+        doc.compositions[0].tracks[0].items = crate::growth_tests::clips(0, 3);
+        let mut root = store::read(&written(&doc, false)).unwrap();
+        let content = content(&mut root);
+        let essence = craft_audio::pcm_wav_file(&pcm, stored, 48_000, 16);
+        objs_mut(content, pid::ESSENCE_DATA)[0].set(pid::ESSENCE_STREAM, Value::Stream(essence));
+        let mobs = objs_mut(content, pid::MOBS);
+        let is_file = |m: &&mut Obj| m.strong(pid::ESSENCE_DESCRIPTION).is_some_and(|d| d.get(pid::CHANNELS).is_some());
+        let file = mobs.iter_mut().find(is_file).unwrap();
+        strong_mut(file, pid::ESSENCE_DESCRIPTION).set(pid::CHANNELS, Value::Data(described.to_le_bytes().to_vec()));
+        let slots = objs_mut(file, pid::SLOTS);
+        *slots = vec![slots[0].clone(); 3];
+        for (number, slot) in (1u32..).zip(slots) {
+            slot.set(pid::SLOT_ID, Value::Data(number.to_le_bytes().to_vec()));
+            slot.set(pid::PHYSICAL_TRACK_NUMBER, Value::Data(number.to_le_bytes().to_vec()));
+        }
+        let id = file.mob_id(pid::MOB_ID).unwrap();
+        let edit = mobs.iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+        for (number, clip) in (1u32..).zip(clip_components(edit)) {
+            clip.set(pid::SOURCE_ID, Value::Data(id.to_vec()));
+            clip.set(pid::SOURCE_MOB_SLOT_ID, Value::Data(number.to_le_bytes().to_vec()));
+        }
+        let (back, report) = read_with_report(&root);
+        assert!(!report.has_warnings(), "{report}");
+        let channels: Vec<_> = back.sources.iter().map(|s| (s.channel, s.channels, s.file_channels)).collect();
+        assert_eq!(channels, expected, "{described} described, {stored} stored");
+    }
+}
+
 fn marker(frame: i64, comment: String) -> CMarker {
     CMarker { start: FrameRate::FPS_25.tick_of(frame), duration: Tick::ZERO, name: "m".into(), comment, color: None }
 }
