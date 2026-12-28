@@ -3433,7 +3433,16 @@ mod native {
             (dxf_class_names(&data), super::proxy_transport::source_classes(&data), legacy, numbers)
         }))
         .map_err(|_| "the DXF proxy class conversion failed".to_string())?;
-        let data = if escapes { std::str::from_utf8(&data).ok().and_then(decode_escapes).map_or(data, String::into_bytes) } else { data };
+        let decoded = if escapes { std::str::from_utf8(&data).ok().and_then(decode_escapes) } else { None };
+        let data = match decoded.map(String::into_bytes) {
+            Some(decoded) => {
+                // A group code spelled with an escape ends the check above early, and the reader
+                // gets it decoded, so what the reader gets is checked too.
+                refuse_exhausted_handles(&decoded, options.max_tags())?;
+                decoded
+            }
+            None => data,
+        };
         let mut doc = std::panic::catch_unwind(move || acadrust::DxfReader::from_reader(Cursor::new(data)).and_then(acadrust::DxfReader::read))
             .map_err(|_| "the DXF→DWG conversion failed".to_string())?
             .map_err(|e| format!("DXF: {e}"))?;
@@ -5028,6 +5037,23 @@ mod tests {
         assert!(convert(&binary, budget).is_ok(), "the binary DXF fits at the budget");
         let err = convert(&binary, budget - 1).unwrap_err();
         assert!(err.contains("DXF group codes"), "{err}");
+    }
+
+    /// The first handle check can't read past a group code spelled with an escape. The reader gets an
+    /// older DXF with its escapes decoded and can, so the handles are checked again after that.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn handles_are_checked_after_escaped_group_codes_are_decoded() {
+        let convert = |handle: u64| {
+            let dxf = line_at(handle).replacen("AC1032", "AC1015", 1).replacen("  8\n0\n", "\\U+0038\n0\n", 1);
+            assert!(craft_dxf::parse(dxf.as_bytes()).is_err(), "the escape is no group code before it is decoded");
+            dxf_to_dwg_kept_noted(dxf.as_bytes(), "AC1032", "AC1032")
+        };
+        let err = convert(u64::MAX).unwrap_err();
+        assert!(err.contains("handles are too close"), "{err}");
+        let (dwg, _) = convert(0xABC).unwrap();
+        let back = String::from_utf8(dwg_to_dxf(&dwg).unwrap()).unwrap();
+        assert!(back.lines().any(|l| l.trim() == "ABC"), "the reader takes the decoded group code");
     }
 
     /// Below the headroom a large handle still saves and keeps its value.
