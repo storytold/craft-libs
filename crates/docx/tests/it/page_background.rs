@@ -441,6 +441,10 @@ fn a_disabled_page_fill_is_not_an_active_fill() {
         r##"<w:background w:color="FFFFFF"><v:background filled="f" fillcolor="#336699"><v:fill type="gradient" color="FF0000" color2="0000FF"/></v:background></w:background>"##,
     );
     assert_eq!(colored.settings.page_color, Some(Rgb::WHITE), "the separately authored w:color is preserved");
+    let no_fill = read_markup(r##"<w:background><v:background filled="f" fillcolor="#336699"/></w:background>"##);
+    assert!(no_fill.settings.page_color.is_none(), "a disabled background with no v:fill does not expose fillcolor");
+    let no_fill_colored = read_markup(r##"<w:background w:color="FFFFFF"><v:background filled="f" fillcolor="#336699"/></w:background>"##);
+    assert_eq!(no_fill_colored.settings.page_color, Some(Rgb::WHITE), "a separately authored w:color still wins");
 
     d.settings.page_gradient = Some(gradient(
         vec![stop(0.0, Rgb(0xFF, 0x00, 0x00), 0.0), stop(100.0, Rgb(0x00, 0x00, 0xFF), 0.0)],

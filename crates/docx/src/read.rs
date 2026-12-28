@@ -494,21 +494,24 @@ fn read_page_background(r: &mut Reader<'_>, root: &El, rels: &Rels) {
         r.doc.settings.page_color = bg_color;
         return;
     };
-    let fill_color = vbg.attr("fillcolor").and_then(shape_style::vml_color);
-    let page_color = || bg_color.or(fill_color);
-    let Some(fill) = vbg.child("v:fill") else {
-        r.doc.settings.page_color = page_color();
-        return;
-    };
     let off = |v: Option<&str>| {
         v.is_some_and(|v| {
             let t = v.trim();
             t.eq_ignore_ascii_case("f") || t.eq_ignore_ascii_case("false") || t == "0"
         })
     };
+    // A disabled parent's `fillcolor` is not an active page colour; only a separately authored
+    // `w:background/@w:color` stays active.
+    let parent_disabled = off(vbg.attr("filled"));
+    let fill_color = vbg.attr("fillcolor").and_then(shape_style::vml_color);
+    let page_color = || if parent_disabled { bg_color } else { bg_color.or(fill_color) };
+    let Some(fill) = vbg.child("v:fill") else {
+        r.doc.settings.page_color = page_color();
+        return;
+    };
     // A disabled fill (`v:fill/@on` or the parent's `filled`) is not an active page fill; its
     // markup is still kept as extras so a DOCX save can write the disabled fill back.
-    let disabled = off(fill.attr("on")) || off(fill.attr("filled")) || off(vbg.attr("filled"));
+    let disabled = off(fill.attr("on")) || off(fill.attr("filled")) || parent_disabled;
     // What the fill says beyond this model goes back on a save: its other attributes and its
     // child elements (Office's `o:fill` and a producer's own, [MS-ODRAWXML] §2.2). A relationship
     // attribute is not kept: its id names this file's relationships, and a save allocates its
@@ -542,9 +545,7 @@ fn read_page_background(r: &mut Reader<'_>, root: &El, rels: &Rels) {
         extra.push_child(&child.name, &attrs);
     }
     if disabled {
-        // A parent's `filled="f"` disables its own fillcolor too; only a separately authored
-        // `w:background/@w:color` stays an active page colour.
-        r.doc.settings.page_color = if off(vbg.attr("filled")) { bg_color } else { page_color() };
+        r.doc.settings.page_color = page_color();
         return;
     }
     let kind = fill.attr("type").unwrap_or("").trim();
