@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: the stroke editor's dash and gap fields have tooltips
+
+- Each dash and gap field of `StrokeEditor` has a tooltip that says which dash or gap of the pattern it sets. While the
+  pattern has an odd number of lengths, a second line says how it repeats and which gap is blank. The tooltip is also the
+  field's accessible description. Four new `StrokeWords` hold the English text.
+- A pattern of 9, 15, 21 or 27 lengths shows the blank gap after its last dash in a further row.
+
 ### craft-image-codecs: listing a TIFF with many directories takes memory in proportion to the file
 
 - `tiff_info` copies at most as many ExtraSamples values as the file has bytes, plus 4,194,304. A page whose values do
