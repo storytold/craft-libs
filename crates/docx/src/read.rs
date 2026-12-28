@@ -643,7 +643,7 @@ fn read_page_gradient(fill: &El, radial: bool, first: Option<Rgb>) -> Option<Fil
     let stop = |pos: f32, (color, transparency): (Rgb, f32)| GradStop { pos, color, transparency };
     let ending = [(c1, t1), (c2, t2)];
     let middle = fill.attr("focus").and_then(shape_style::vml_fraction).map(|f| f.clamp(-1.0, 1.0) * 100.0).unwrap_or(0.0);
-    let marked_stops = fill.attr("o:wordcraftStops").is_some_and(|v| v.eq_ignore_ascii_case("all"));
+    let marked_stops = fill.attr("wc:stops").is_some_and(|v| v.eq_ignore_ascii_case("all"));
     let (listed, crate_stops): (Vec<GradStop>, bool) = match fill.attr("colors") {
         Some(raw) => {
             // A crate-written list carries an `o:wordcraftStops="all"` marker; a VML file's
@@ -805,7 +805,8 @@ fn split_color_list(list: &str) -> Vec<&str> {
         }
     }
     out.push(&list[start..]);
-    out
+    // A trailing separator leaves an empty entry; it is not a stop.
+    out.into_iter().filter(|s| !s.trim().is_empty()).collect()
 }
 
 /// VML `opacity` as percent transparent: `"0.75"`, `"75%"` and its 1/65536ths form (`"49152f"`)

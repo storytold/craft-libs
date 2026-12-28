@@ -1294,7 +1294,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     if w.indexes + hw.indexes > 0 {
         draw_xml.push_str("<style:style style:name=\"Index_20_Link\" style:display-name=\"Index Link\" style:family=\"text\"/>");
     }
-    let styles = page_background(doc, &mut w, styles_xml(doc, &pages, &parts, &hw.style_defs(), &named));
+    let styles = page_fill_styles(doc, &mut w, styles_xml(doc, &pages, &parts, &hw.style_defs(), &named));
     let styles = styles.replacen(
         "</office:styles>",
         // The Frame style text boxes derive from (it states nothing: their own styles do).
@@ -1352,7 +1352,10 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     let styles = styles_as_read(doc, kept, styles, &mut w.kept_used);
     // Page setup as read while nobody changed it: the file's own page layouts and master pages.
     let styles = match kept.filter(|k| k.pages_as_read(doc)) {
-        Some(k) => super::kept::with_pages_as_read(&styles, &k.defs, &k.order),
+        Some(k) => {
+            let styles = super::kept::with_pages_as_read(&styles, &k.defs, &k.order);
+            page_fill_styles(doc, &mut w, styles)
+        }
         None => styles,
     };
     let (content, styles) = with_kept_defs(content, styles, &w.kept_used, &w.kept_defs);
@@ -1413,6 +1416,45 @@ fn page_fallback_color(doc: &Document) -> Option<craft_wordmodel::props::Rgb> {
         .or(doc.settings.page_color)
         .or_else(|| gradient.as_ref().and_then(|g| g.stops.first()).map(|s| s.color))
         .or_else(|| doc.settings.page_pattern.as_ref().map(|p| p.back))
+}
+
+/// Set (or remove) `fo:background-color` on every `style:page-layout-properties` tag in `styles`.
+fn set_page_background_color(styles: String, color: Option<craft_wordmodel::props::Rgb>) -> String {
+    let value = color.map(|c| format!("#{}", c.hex().to_ascii_lowercase()));
+    let mut out = String::with_capacity(styles.len() + 64);
+    let mut rest = styles.as_str();
+    while let Some(at) = rest.find("<style:page-layout-properties") {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let Some(end) = tail.find('>') else {
+            out.push_str(tail);
+            return out;
+        };
+        let (open, after) = tail.split_at(end + 1);
+        let close = if open.ends_with("/>") { "/>" } else { ">" };
+        let mut tag = open[..open.len() - close.len()].to_string();
+        let key = "fo:background-color=\"";
+        if let Some(i) = tag.find(key) {
+            let start = i + key.len();
+            if let Some(len) = tag[start..].find('"') {
+                let end = start + len + 1;
+                tag.replace_range(i..end, &value.as_ref().map(|v| format!("fo:background-color=\"{v}\"")).unwrap_or_default());
+            }
+        } else if let Some(v) = &value {
+            tag.push_str(&format!(" fo:background-color=\"{v}\""));
+        }
+        out.push_str(&tag);
+        out.push_str(close);
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `styles` with the page fill and its fallback background colour applied to every page layout.
+fn page_fill_styles(doc: &Document, w: &mut Writer, styles: String) -> String {
+    let styles = page_background(doc, w, styles);
+    set_page_background_color(styles, page_fallback_color(doc))
 }
 
 /// Page borders `b` as ODF writes them, and the margins (top, bottom, left, right) of the page

@@ -187,7 +187,7 @@ fn radial_gradient_stop_list_runs_from_edge_to_centre() {
     let xml = document_xml(&craft_docx::write(&d).expect("write"));
     let fill = xml.split("<v:fill ").nth(1).and_then(|f| f.split("/>").next()).unwrap_or_default();
     assert!(fill.contains(r#"colors="0f #FF0000;32768f #00FF00;65536f #0000FF""#), "{fill}");
-    assert!(fill.contains(r#"o:wordcraftStops="all""#), "{fill}");
+    assert!(fill.contains(r#"wc:stops="all""#), "{fill}");
     let g = rt(&d).settings.page_gradient.expect("gradient kept");
     assert_eq!(
         g.stops.iter().map(|s| (s.pos, s.color)).collect::<Vec<_>>(),
@@ -486,6 +486,16 @@ fn a_transparent_solid_page_fill_keeps_its_opacity() {
     assert_eq!(opaque.settings.page_color, Some(Rgb(0x00, 0xFF, 0x00)));
 }
 
+/// A bare `stops` marker alias is consumed like the namespaced marker, not retained or doubled.
+#[test]
+fn a_bare_stop_list_marker_is_consumed() {
+    let markup = r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" colors="25% #FF0000;75% #0000FF" stops="all"/></v:background></w:background>"#;
+    let d = read_markup(markup);
+    let g = d.settings.page_gradient.expect("gradient");
+    assert_eq!(g.stops.iter().map(|s| s.pos).collect::<Vec<_>>(), [25.0, 75.0]);
+    assert!(!d.settings.page_fill_extra.attrs.iter().any(|(n, _)| n == "stops" || n == "wc:stops"));
+}
+
 /// A VML `colors` list holds intermediate stops between `color` and `color2`; colors matching
 /// the ends at 30%/70% are not the gradient's 0%/100% stops, even with a trailing `;`.
 #[test]
@@ -582,27 +592,41 @@ fn vml_gradient_colors_keep_both_endpoints() {
     // A full list that already ends at 100% keeps its 100% entry: the room for the 0% end comes
     // from an intermediate stop, not from dropping the list's own 100% end.
     let colors: Vec<String> = (1..=10).map(|i| format!("{}% #00FF00", i * 10)).collect();
-    let markup = format!(
-        r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" colors="{}"/></v:background></w:background>"#,
-        colors.join(";")
-    );
-    let g = read_markup(&markup).settings.page_gradient.expect("gradient");
-    assert_eq!(g.stops.len(), craft_wordmodel::wordart::MAX_STOPS, "{:?}", g.stops);
-    assert_eq!(g.stops.first().map(|s| s.pos), Some(0.0), "the 0% end is added: {:?}", g.stops);
-    assert_eq!(g.stops.last().map(|s| (s.pos, s.color)), Some((100.0, Rgb(0x00, 0xFF, 0x00))), "the list's 100% end stays: {:?}", g.stops);
+    for trailing in ["", ";"] {
+        let markup = format!(
+            r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" colors="{}{trailing}"/></v:background></w:background>"#,
+            colors.join(";")
+        );
+        let g = read_markup(&markup).settings.page_gradient.expect("gradient");
+        assert_eq!(g.stops.len(), craft_wordmodel::wordart::MAX_STOPS, "{trailing:?}: {:?}", g.stops);
+        assert_eq!(g.stops.first().map(|s| s.pos), Some(0.0), "the 0% end is added: {trailing:?}: {:?}", g.stops);
+        assert_eq!(
+            g.stops.last().map(|s| (s.pos, s.color)),
+            Some((100.0, Rgb(0x00, 0xFF, 0x00))),
+            "the list's 100% end stays: {trailing:?}: {:?}",
+            g.stops
+        );
+    }
 
     // A list past the cap keeps its own 100% end too: the room for it comes from an interior
     // stop, not from replacing it with `color2`.
     let mut colors: Vec<String> = (1..=10).map(|i| format!("{}% #00FF00", i * 10 - 5)).collect();
     colors.push("100% #FFFF00".to_string());
-    let markup = format!(
-        r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" colors="{}"/></v:background></w:background>"#,
-        colors.join(";")
-    );
-    let g = read_markup(&markup).settings.page_gradient.expect("gradient");
-    assert_eq!(g.stops.len(), craft_wordmodel::wordart::MAX_STOPS, "{:?}", g.stops);
-    assert_eq!(g.stops.first().map(|s| (s.pos, s.color)), Some((0.0, Rgb(0xFF, 0x00, 0x00))), "{:?}", g.stops);
-    assert_eq!(g.stops.last().map(|s| (s.pos, s.color)), Some((100.0, Rgb(0xFF, 0xFF, 0x00))), "the listed 100% end is kept: {:?}", g.stops);
+    for trailing in ["", ";"] {
+        let markup = format!(
+            r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" colors="{}{trailing}"/></v:background></w:background>"#,
+            colors.join(";")
+        );
+        let g = read_markup(&markup).settings.page_gradient.expect("gradient");
+        assert_eq!(g.stops.len(), craft_wordmodel::wordart::MAX_STOPS, "{trailing:?}: {:?}", g.stops);
+        assert_eq!(g.stops.first().map(|s| (s.pos, s.color)), Some((0.0, Rgb(0xFF, 0x00, 0x00))), "{trailing:?}: {:?}", g.stops);
+        assert_eq!(
+            g.stops.last().map(|s| (s.pos, s.color)),
+            Some((100.0, Rgb(0xFF, 0xFF, 0x00))),
+            "the listed 100% end is kept: {trailing:?}: {:?}",
+            g.stops
+        );
+    }
 }
 
 /// A relationship id a retained extra names belongs to the file's own relationships, which a save

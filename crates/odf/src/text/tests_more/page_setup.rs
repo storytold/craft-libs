@@ -1269,8 +1269,8 @@ fn a_gradient_or_pattern_change_replaces_the_kept_page_layout() {
         flip: GradientFlip::None,
     });
     let s = crate::text::tests::entry(&export(&d).unwrap(), "styles.xml");
-    assert!(s.contains(r##"fo:background-color="#123456""##), "the gradient fallback is written: {s}");
-    assert!(!s.contains(r#"style:page-usage="mirrored""#), "the kept page layout is replaced: {s}");
+    assert!(s.contains(r#"style:page-usage="mirrored""#), "the kept page layout stays: {s}");
+    assert!(s.contains(r##"fo:background-color="#123456""##), "the gradient fallback is written into the kept layout: {s}");
 
     let mut d = import(&plain).unwrap();
     let png = {
@@ -1283,6 +1283,41 @@ fn a_gradient_or_pattern_change_replaces_the_kept_page_layout() {
     d.settings.page_pattern =
         Some(PagePattern { preset: "Fancy weave".into(), fore: Rgb(0x33, 0x66, 0x99), back: Rgb(0xEE, 0xE8, 0xD8), transparency: 0.0, media });
     let s = crate::text::tests::entry(&export(&d).unwrap(), "styles.xml");
-    assert!(s.contains(r##"fo:background-color="#eee8d8""##), "the pattern fallback is written: {s}");
-    assert!(!s.contains(r#"style:page-usage="mirrored""#), "the kept page layout is replaced: {s}");
+    assert!(s.contains(r#"style:page-usage="mirrored""#), "the kept page layout stays: {s}");
+    assert!(s.contains(r##"fo:background-color="#eee8d8""##), "the pattern fallback is written into the kept layout: {s}");
+    assert!(s.contains(r#"draw:fill="bitmap""#) && s.contains("Pictures/page-background"), "the pattern tile is applied to the kept layout: {s}");
+}
+
+/// Adding a gradient to an imported ODT keeps its master-page transition and both layouts while
+/// applying the new background to them.
+#[test]
+fn a_page_fill_change_keeps_the_kept_master_pages() {
+    use craft_wordmodel::fill::{Gradient, GradientFlip, GradientKind};
+    use craft_wordmodel::wordart::GradStop;
+
+    let ns = crate::text::tests::NS_T;
+    let styles = format!(
+        r#"<office:document-styles {ns}><office:styles><style:style style:name="Opening" style:family="paragraph" style:master-page-name="First"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in" fo:margin-top="1in" fo:margin-bottom="1in" fo:margin-left="1in" fo:margin-right="1in"/></style:page-layout><style:page-layout style:name="pm2"><style:page-layout-properties fo:page-width="11in" fo:page-height="8.5in" fo:margin-top="0.5in" fo:margin-bottom="0.5in" fo:margin-left="0.5in" fo:margin-right="0.5in"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/><style:master-page style:name="First" style:page-layout-name="pm2" style:next-style-name="Standard"/></office:master-styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {ns}><office:body><office:text><text:p text:style-name="Opening">Opening</text:p><text:p>Body</text:p></office:text></office:body></office:document-content>"#
+    );
+    let mut d = import(&package(&content, Some(&styles))).unwrap();
+    d.settings.page_gradient = Some(Gradient {
+        stops: vec![
+            GradStop { pos: 0.0, color: Rgb(0x12, 0x34, 0x56), transparency: 0.0 },
+            GradStop { pos: 100.0, color: Rgb(0xAA, 0xBB, 0xCC), transparency: 0.0 },
+        ],
+        kind: GradientKind::Linear { angle: 90.0, scaled: false },
+        tile: None,
+        rot_with_shape: false,
+        flip: GradientFlip::None,
+    });
+    let s = crate::text::tests::entry(&export(&d).unwrap(), "styles.xml");
+    assert!(
+        s.contains(r#"style:master-page style:name="First" style:page-layout-name="pm2" style:next-style-name="Standard""#),
+        "the master transition survives: {s}"
+    );
+    assert!(s.contains(r#"<style:page-layout style:name="pm2">"#), "the second layout survives: {s}");
+    assert!(s.matches(r##"fo:background-color="#123456""##).count() >= 2, "the new fallback is applied to both kept layouts: {s}");
 }

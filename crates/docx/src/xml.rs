@@ -51,6 +51,8 @@ pub const NAMESPACES: &[(&str, &str)] = &[
     ("cx8", "http://schemas.microsoft.com/office/drawing/2016/5/14/chartex"),
     // A tracked change's UTC time (`w16du:dateUtc`).
     ("w16du", "http://schemas.microsoft.com/office/word/2023/wordml/word16du"),
+    // WordCraft's own ignorable marks (`mc:Ignorable`), e.g. a complete page-fill stop list.
+    ("wc", "urn:wordcraft:docx"),
 ];
 
 /// The `a:ext` URI under which a drawing is marked decorative ([MS-ODRAWXML]), and the
@@ -618,7 +620,7 @@ impl W {
 /// `xmlns:` declarations for the body-part namespaces, plus `mc:Ignorable`.
 pub fn body_ns() -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = NAMESPACES.iter().map(|(p, u)| (format!("xmlns:{p}"), (*u).to_string())).collect();
-    v.push(("mc:Ignorable".into(), "w14 w15 wp14 w16du".into()));
+    v.push(("mc:Ignorable".into(), "w14 w15 wp14 w16du wc".into()));
     v
 }
 
