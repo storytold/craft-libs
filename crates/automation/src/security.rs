@@ -462,7 +462,9 @@ fn server_token_classified_with(
         Err(TokenFileError { error: AutomationError::Io(_), .. }) if !path.exists() => match create(path, &token) {
             Ok(()) => Ok(token),
             // Another process created the file first.
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read_token_file_classified(path).map(|v| v.to_ascii_lowercase()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.exists() => {
+                read_token_file_classified(path).map(|v| v.to_ascii_lowercase())
+            }
             Err(e) => {
                 let text = e.to_string();
                 Err(TokenFileError::io(e, text))

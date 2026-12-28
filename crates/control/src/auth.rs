@@ -879,6 +879,11 @@ mod tests {
         assert!(!has_access_list(&new).unwrap());
         // Only the folder for the tokens is private.
         assert!(has_access_list(&root.path().join("app")).unwrap() && has_access_list(&existing).unwrap());
+
+        let file = root.path().join("file");
+        std::fs::write(&file, b"theirs").unwrap();
+        assert_eq!(create_token_dir(&file).unwrap_err().kind(), ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&file).unwrap(), b"theirs");
     }
 
     /// The token file is the user's alone, and a client reads it back.

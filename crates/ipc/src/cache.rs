@@ -118,7 +118,9 @@ pub fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), LinkErr
 /// On Unix the open refuses a symlink and does not wait on a FIFO. On Windows the open does not
 /// follow a symlink. On both platforms the file type, permissions and bytes come from the same
 /// handle. A Windows file whose inherited access list allows other accounts is `Refused` until
-/// [`write_private`] writes it again with access for the user and SYSTEM only.
+/// [`write_private`] writes it again with access for the user and SYSTEM only. On Unix the owner and
+/// the mode bits are checked. A file that an earlier version wrote on macOS can still have an access
+/// control list, which is not checked.
 pub fn read_private(dir: &Path, name: &str) -> Result<Vec<u8>, LinkError> {
     let path = dir.join(name);
     #[cfg(unix)]

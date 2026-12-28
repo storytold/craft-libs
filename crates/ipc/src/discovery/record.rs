@@ -505,9 +505,10 @@ fn settle(dir: &Path, stem: &str, mut opened: impl FnMut()) -> Result<Option<Ins
             Err(TryLockError::WouldBlock) => return read_live(&dir.join(format!("{stem}.json"))),
             Err(TryLockError::Error(err)) => return Err(err.into()),
             Ok(()) if craft_atomic::is_named_by(&lock_path, &lock) => {
-                // The file stays when `reap_dead` fails.
+                // The file stays when `reap_dead` fails. One with another name appeared before `open_lock` and is not this
+                // scan's.
                 #[cfg(target_os = "macos")]
-                if created {
+                if created && craft_atomic::is_only_name(&lock_path, &lock) {
                     make_lock_private(&lock, &lock_path)?;
                 }
                 reap_dead(dir, stem, &lock)?;
@@ -759,7 +760,7 @@ mod tests {
             share_new_entries(&path).unwrap();
         }
         let _no_fork = crate::SPAWN_GUARD.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let new = RuntimeDir::at(&path.join("new")).unwrap();
+        let new = RuntimeDir::at(path.join("new")).unwrap();
         assert!(!has_access_list(new.path()).unwrap());
 
         let sock = dir.socket_file("filmcraft", 5152);

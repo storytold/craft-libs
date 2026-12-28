@@ -236,6 +236,14 @@ mod tests {
         assert!(!path.exists(), "{} is left", path.display());
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_missing_folder_cannot_share_its_new_entries() {
+        let dir = TempDir::new("share-missing").unwrap();
+        let e = share_new_entries(&dir.path().join("missing")).unwrap_err();
+        assert!(e.to_string().contains("missing"), "{e}");
+    }
+
     #[test]
     fn test_dirs_with_one_tag_are_separate_and_private() {
         let (a, b) = (TempDir::new("shared-tag").unwrap(), TempDir::new("shared-tag").unwrap());

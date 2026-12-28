@@ -407,7 +407,8 @@ pub fn load_or_create_token(path: &Path) -> Result<Zeroizing<String>, TokenError
             let generated = Zeroizing::new(bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
             match create_private_token(path, &generated) {
                 Ok(()) => Ok(generated),
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => load_existing_token(path),
+                // Another process created the file first.
+                Err(error) if error.kind() == ErrorKind::AlreadyExists && path.exists() => load_existing_token(path),
                 Err(error) => Err(TokenError::Io(error)),
             }
         }
@@ -584,6 +585,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_new_token_file_is_private_and_not_made_through_a_broken_link() {
+        use super::{ErrorKind, create_private_token, fs};
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let (path, link, target) = (dir.path().join("token"), dir.path().join("link"), dir.path().join("target"));

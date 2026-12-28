@@ -302,6 +302,10 @@ fn a_token_file_create_error_is_returned_even_when_it_left_a_valid_token() {
         Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "token create failed"))
     };
     assert_eq!(server_token_with(None, Some(&file), create), Err(AutomationError::Io("token create failed".into())));
+    // Without a file at the path, the create had no free temporary name.
+    std::fs::remove_file(&file).unwrap();
+    let create = |_: &Path, _: &str| Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free name"));
+    assert_eq!(server_token_with(None, Some(&file), create), Err(AutomationError::Io("no free name".into())));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

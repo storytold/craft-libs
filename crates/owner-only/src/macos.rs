@@ -277,6 +277,12 @@ mod tests {
         assert!(shared(&moved));
         remove_access_list_of(&file).unwrap();
         assert!(!shared(&moved) && shared(&name));
+
+        let gone = File::open(&name).unwrap();
+        std::fs::remove_file(&name).unwrap();
+        std::fs::write(&name, b"theirs").unwrap();
+        assert!(remove_access_list_of(&gone).is_err());
+        assert!(shared(&name));
     }
 
     #[test]

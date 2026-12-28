@@ -6,8 +6,10 @@ mod record;
 pub use dir::RuntimeDir;
 pub use record::{Discovery, DocInfo, Endpoint, InstanceRecord, Protocol, valid_app_name};
 
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) use dir::create_dir;
 #[cfg(windows)]
-pub(crate) use dir::{create_dir, why_open_to_others};
+pub(crate) use dir::why_open_to_others;
 pub(crate) use dir::{create_file, ensure_private_dir};
 #[cfg(test)]
 #[cfg(windows)]
