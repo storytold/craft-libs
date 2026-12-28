@@ -3,6 +3,7 @@ use super::{
     Affine, Archive, BTreeMap, Blend, Document, Effect, Error, HashSet, Image, Kind, Limits, Node, ObjId, Paint, Path, Point, Rect, Spread, Stream,
     Tag, paint, stream,
 };
+use crate::source::Src;
 
 /// Largest embedded colour profile kept (real CMYK profiles are a few megabytes).
 const MAX_PROFILE_BYTES: usize = 32 << 20;
@@ -78,8 +79,19 @@ impl Budget {
 
 /// Read a document: archive, `doc.dat` and the model.
 pub fn read(bytes: &[u8], limits: Limits) -> Result<Document, Error> {
+    read_src(Src::Bytes(bytes), limits)
+}
+
+/// [`read`] of a file that is read by ranges: its header, its tables and the entries the document
+/// uses. The document is that of [`read`]. Gives [`Error::Io`] when the source could not be read,
+/// also for a part that a document is read without when it is damaged.
+pub fn read_from(source: &(dyn crate::ByteSource + Sync), limits: Limits) -> Result<Document, Error> {
+    read_src(Src::Ranges(source), limits)
+}
+
+fn read_src(src: Src<'_>, limits: Limits) -> Result<Document, Error> {
     let pixels = u64::try_from(limits.max_pixel_bytes / 4).unwrap_or(u64::MAX);
-    read_at(bytes, limits, &mut Budget { pixels, ..Budget::FULL }, Affine::IDENTITY, 0).document
+    read_at(src, limits, &mut Budget { pixels, ..Budget::FULL }, Affine::IDENTITY, 0).document
 }
 
 /// A document read by [`read_at`] (or why it couldn't be), with the bytes its archive extracted
@@ -94,12 +106,13 @@ struct ReadAt {
 /// The most characters of a layer's name kept.
 const MAX_NAME_CHARS: usize = 1024;
 
-fn read_at(bytes: &[u8], limits: Limits, budget: &mut Budget, base: Affine, depth: usize) -> ReadAt {
-    let mut archive = match Archive::open(bytes, limits) {
+fn read_at(src: Src<'_>, limits: Limits, budget: &mut Budget, base: Affine, depth: usize) -> ReadAt {
+    let mut archive = match Archive::open_src(src, limits) {
         Ok(a) => a,
         Err(e) => return ReadAt { document: Err(e), extracted: 0 },
     };
     let document = read_archive(&mut archive, budget, base, depth);
+    let document = archive.unread().map_or(document, Err);
     ReadAt { document, extracted: archive.extracted() }
 }
 
@@ -588,7 +601,7 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
         // Both readings are charged to the budget and the archive's limits, also when they fail:
         // each does the work.
         let mut budget = self.budget;
-        let probe = read_at(inner, self.archive.remaining(), &mut budget, Affine::IDENTITY, self.depth + 1);
+        let probe = read_at(Src::Bytes(inner), self.archive.remaining(), &mut budget, Affine::IDENTITY, self.depth + 1);
         self.budget = budget;
         if self.archive.charge(probe.extracted).is_err() {
             self.warn("embedded documents beyond the size limit (left out)");
@@ -618,7 +631,7 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
             return None;
         }
         let mut budget = self.budget;
-        let placed = read_at(inner, self.archive.remaining(), &mut budget, base, self.depth + 1);
+        let placed = read_at(Src::Bytes(inner), self.archive.remaining(), &mut budget, base, self.depth + 1);
         self.budget = budget;
         if self.archive.charge(placed.extracted).is_err() {
             self.warn("embedded documents beyond the size limit (left out)");

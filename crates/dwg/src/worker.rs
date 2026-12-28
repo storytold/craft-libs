@@ -6,7 +6,10 @@
 //! that reads one request from standard input and writes one reply to standard output. A file that
 //! kills the worker then costs that one open or save, and every other open drawing stays safe.
 //!
-//! Without a worker [`decode`], [`encode_as`], [`encode_noted`] and [`encode_kept_noted`] refuse
+//! [`decode_to`] is [`decode`] for a large drawing: the DXF goes to a writer of the caller as it is
+//! made, with progress, and the read can be canceled.
+//!
+//! Without a worker [`decode`], [`decode_to`], [`encode_as`], [`encode_noted`] and [`encode_kept_noted`] refuse
 //! rather than run the conversion in the calling process, because the third-party code is the part
 //! that can end a process.
 //! [`allow_in_process`] is the explicit exception, for input the caller knows is trusted (tests, or
@@ -19,7 +22,7 @@
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -27,10 +30,13 @@ use std::time::Duration;
 
 use super::{FreeMemory, LimitOptions, Limits};
 
+mod stream;
+pub use stream::decode_to;
+
 /// The argument that makes the app a worker.
 pub const WORKER_ARG: &str = "--dwg-worker";
 /// Bumped when the messages change: an app updated while running may start a newer copy.
-const PROTOCOL: u8 = 5;
+const PROTOCOL: u8 = 6;
 const DECODE: u8 = 1;
 const ENCODE: u8 = 2;
 const CRASH: u8 = 0xff;
@@ -92,7 +98,8 @@ fn in_process_allowed() -> bool {
 
 /// Serve one request and return the exit code if this process was started as a worker.
 pub fn serve_if_asked() -> Option<i32> {
-    (std::env::args_os().nth(1)? == WORKER_ARG).then(|| serve(std::io::stdin().lock(), std::io::stdout().lock()))
+    // Leave stdout unlocked for progress reports from the DWG reader's threads.
+    (std::env::args_os().nth(1)? == WORKER_ARG).then(|| serve(std::io::stdin().lock(), std::io::stdout()))
 }
 
 /// [`super::dwg_to_dxf_noted`] in the worker. With no worker configured this is refused unless
@@ -245,16 +252,68 @@ type Reply = Result<(Vec<u8>, Vec<String>), String>;
 /// (convert here only with [`allow_in_process`], or refuse). `Err`: a configured worker could not
 /// start or went wrong, and `doing` says at what, for the user.
 fn call(header: &[u8], payload: &[u8], reply_limit: u64, doing: &str) -> Option<Result<Reply, String>> {
-    let mut command = {
-        let worker = WORKER.lock().ok()?;
-        let worker = worker.as_ref()?;
-        let mut c = Command::new(&worker.program);
-        c.args(&worker.args);
-        c
-    };
+    let command = worker_command()?;
     if let Some(refusal) = too_long(header.len() as u64, payload.len() as u64, doing) {
         return Some(Err(refusal));
     }
+    let (mut child, mut to_child, from_child) = match start(command) {
+        Ok(started) => started,
+        Err(e) => return Some(Err(e)),
+    };
+    let received = std::thread::scope(|scope| {
+        // Written beside the read: a worker that replies before it has read everything, or dies,
+        // must block neither side. A failed write shows up as the reply going wrong.
+        let writer = start_thread(scope, "dwg-worker-write", move || {
+            let _ = to_child.write_all(header).and_then(|()| to_child.write_all(payload));
+        });
+        let (tx, rx) = channel();
+        let started = writer.and_then(|()| {
+            start_thread(scope, "dwg-worker-read", move || {
+                let mut reply = Vec::new();
+                let read = from_child.take(reply_limit).read_to_end(&mut reply);
+                let _ = tx.send(read.map(|_| reply));
+            })
+        });
+        if let Err(e) = started {
+            // Stopped before the scope ends: the scope waits for the writer, which can be blocked
+            // on the pipe for as long as the worker runs.
+            let _ = child.kill();
+            return Err(e);
+        }
+        let received = rx.recv_timeout(TIMEOUT);
+        if matches!(received, Err(RecvTimeoutError::Timeout)) {
+            let _ = child.kill();
+        }
+        Ok(received)
+    });
+    let status = child.wait();
+    let received = match received {
+        Ok(received) => received,
+        Err(e) => {
+            log::warn!("DWG worker: can't start a thread for its pipes: {e}");
+            return Some(Err(format!("the DWG worker could not start ({e}); nothing else is affected")));
+        }
+    };
+    let stopped = || format!("the DWG worker stopped while {doing}; nothing else is affected");
+    Some(match (received, status) {
+        (Err(RecvTimeoutError::Timeout), _) => Err(format!("{doing} took too long, so the DWG worker was stopped; nothing else is affected")),
+        (Ok(Ok(reply)), Ok(status)) if status.success() => parse_reply(reply).ok_or_else(stopped),
+        _ => Err(stopped()),
+    })
+}
+
+/// How to start the configured worker, or `None` when there is none.
+fn worker_command() -> Option<Command> {
+    let worker = WORKER.lock().ok()?;
+    let worker = worker.as_ref()?;
+    let mut c = Command::new(&worker.program);
+    c.args(&worker.args);
+    Some(c)
+}
+
+/// Starts the worker and gives its process with both of its pipes, or says why it can't. A worker
+/// that is configured but can't run is never a reason to decode in this process.
+fn start(mut command: Command) -> Result<(Child, ChildStdin, ChildStdout), String> {
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
     {
@@ -262,44 +321,24 @@ fn call(header: &[u8], payload: &[u8], reply_limit: u64, doing: &str) -> Option<
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = match command.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            // A worker is configured but cannot run: never fall back to decoding here.
-            log::warn!("DWG worker: can't start it: {e}");
-            return Some(Err(format!("the DWG worker could not start ({e}); nothing else is affected")));
-        }
-    };
-    let (Some(mut to_child), Some(from_child)) = (child.stdin.take(), child.stdout.take()) else {
+    let mut child = command.spawn().map_err(|e| {
+        log::warn!("DWG worker: can't start it: {e}");
+        format!("the DWG worker could not start ({e}); nothing else is affected")
+    })?;
+    let (Some(to_child), Some(from_child)) = (child.stdin.take(), child.stdout.take()) else {
         let _ = child.kill();
         let _ = child.wait();
-        return Some(Err("the DWG worker could not start (no pipes); nothing else is affected".to_string()));
+        return Err("the DWG worker could not start (no pipes); nothing else is affected".to_string());
     };
-    let received = std::thread::scope(|scope| {
-        // Written beside the read: a worker that replies before it has read everything, or dies,
-        // must block neither side. A failed write shows up as the reply going wrong.
-        scope.spawn(move || {
-            let _ = to_child.write_all(header).and_then(|()| to_child.write_all(payload));
-        });
-        let (tx, rx) = channel();
-        scope.spawn(move || {
-            let mut reply = Vec::new();
-            let read = from_child.take(reply_limit).read_to_end(&mut reply);
-            let _ = tx.send(read.map(|_| reply));
-        });
-        let received = rx.recv_timeout(TIMEOUT);
-        if matches!(received, Err(RecvTimeoutError::Timeout)) {
-            let _ = child.kill();
-        }
-        received
-    });
-    let status = child.wait();
-    let stopped = || format!("the DWG worker stopped while {doing}; nothing else is affected");
-    Some(match (received, status) {
-        (Err(RecvTimeoutError::Timeout), _) => Err(format!("{doing} took too long, so the DWG worker was stopped; nothing else is affected")),
-        (Ok(Ok(reply)), Ok(status)) if status.success() => parse_reply(reply).ok_or_else(stopped),
-        _ => Err(stopped()),
-    })
+    Ok((child, to_child, from_child))
+}
+
+/// Starts a thread of `scope` that runs `work`, or gives the error of a system that has no thread
+/// to spare, where `Scope::spawn` panics.
+fn start_thread<'scope>(scope: &'scope std::thread::Scope<'scope, '_>, name: &str, work: impl FnOnce() + Send + 'scope) -> std::io::Result<()> {
+    #[cfg(test)]
+    tests::thread_refusal::check()?;
+    std::thread::Builder::new().name(name.into()).spawn_scoped(scope, work).map(drop)
 }
 
 /// Take `n` bytes off the front of `b`.
@@ -420,18 +459,87 @@ fn read_request(input: impl Read, max: u64) -> Result<Vec<u8>, String> {
     Ok(request)
 }
 
-/// Serve the one request on `input`. The exit code is 0 unless the reply couldn't be sent.
-fn serve(input: impl Read, mut output: impl Write) -> i32 {
-    let reply = match read_request(input, MAX_REQUEST) {
-        Ok(request) => handle(&request),
-        Err(e) => Err(e),
-    };
-    i32::from(write_reply(&mut output, reply).is_err())
+/// Serves one request. The exit code is 0 unless the reply couldn't be sent.
+fn serve(input: impl Read, mut output: impl Write + Send + 'static) -> i32 {
+    match read_request(input, MAX_REQUEST) {
+        Ok(request) if stream::asked(&request) => stream::serve(request, output),
+        request => i32::from(write_reply(&mut output, request.and_then(|request| handle(&request))).is_err()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Collects a reply from a worker that owns its writer.
+    #[derive(Clone, Default)]
+    pub(super) struct SharedOutput(std::sync::Arc<Mutex<Vec<u8>>>);
+
+    impl SharedOutput {
+        pub(super) fn bytes(&self) -> Vec<u8> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl Write for SharedOutput {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(b)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Lets a test refuse the threads that [`start_thread`] starts for this thread after the first
+    /// few.
+    pub(super) mod thread_refusal {
+        use std::cell::Cell;
+
+        thread_local! {
+            /// How many more threads this thread may start; `None` refuses none.
+            static ALLOWED: Cell<Option<usize>> = const { Cell::new(None) };
+        }
+
+        pub(in super::super) fn check() -> std::io::Result<()> {
+            let Some(left) = ALLOWED.get() else { return Ok(()) };
+            if left == 0 {
+                return Err(std::io::Error::other("thread refused by the test"));
+            }
+            ALLOWED.set(Some(left - 1));
+            Ok(())
+        }
+
+        /// Refuses this thread's starts after the first `allowed`.
+        #[cfg(unix)]
+        pub(in super::super) fn after(allowed: usize) {
+            ALLOWED.set(Some(allowed));
+        }
+    }
+
+    /// Held by a test that sets the worker of this process, or needs none to be set.
+    static WORKER_IN_USE: Mutex<()> = Mutex::new(());
+
+    /// Gives the process-wide worker to one test at a time. After it no worker is set and a
+    /// conversion in this process is not allowed.
+    pub(super) struct OnlyWorker {
+        _turn: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl OnlyWorker {
+        pub(super) fn new() -> Self {
+            Self { _turn: WORKER_IN_USE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
+        }
+    }
+
+    impl Drop for OnlyWorker {
+        fn drop(&mut self) {
+            if let Ok(mut worker) = WORKER.lock() {
+                *worker = None;
+            }
+            IN_PROCESS.store(false, Ordering::Relaxed);
+        }
+    }
 
     fn wire(reply: Reply) -> Vec<u8> {
         let mut out = Vec::new();
@@ -575,6 +683,7 @@ mod tests {
     /// neither case may turn into decoding a (possibly hostile) file in this process.
     #[test]
     fn a_conversion_is_refused_without_a_worker_and_never_falls_back_to_this_process() {
+        let _only = OnlyWorker::new();
         // No worker is configured and nothing opted in.
         assert_eq!(decode(b"AC1032", Limits::DEFAULT).unwrap_err(), NO_WORKER);
         assert_eq!(encode_as(b"not a dxf", "AC1032").unwrap_err(), NO_WORKER);
@@ -590,12 +699,36 @@ mod tests {
         assert!(encode_as(b"not a dxf", "AC1032").unwrap_err().contains("could not start"));
     }
 
+    /// A worker whose pipe threads can't start is stopped and reported, whether the system refuses
+    /// the writer or only the reader. The conversion never runs here instead.
+    #[cfg(unix)]
+    #[test]
+    fn a_worker_without_its_pipe_threads_is_stopped_and_reported() {
+        let _only = OnlyWorker::new();
+        allow_in_process();
+        // It reads nothing and runs for longer than the test waits.
+        use_worker(PathBuf::from("sleep"), vec!["120".into()]);
+        for allowed in [0, 1] {
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                thread_refusal::after(allowed);
+                // More than a pipe holds, so a writer that did start is still writing.
+                let _ = tx.send(decode(&vec![0; 1 << 20], Limits::DEFAULT));
+            });
+            // The deadline only keeps a worker that is never stopped from holding the test up.
+            let answer = rx.recv_timeout(Duration::from_secs(60)).expect("the worker was not stopped");
+            let error = answer.unwrap_err();
+            assert!(error.contains("could not start (thread refused by the test)"), "{allowed} threads allowed: {error}");
+        }
+    }
+
     #[test]
     fn serving_reports_a_decode_failure_as_a_reply() {
         let mut request = self::request(DECODE, LimitOptions::fixed(Limits::DEFAULT), "");
         request.extend(b"AC1032 not really a drawing");
-        let mut out = Vec::new();
-        assert_eq!(serve(&request[..], &mut out), 0);
-        assert!(matches!(parse_reply(out.clone()), Some(Err(_))), "{out:?}");
+        let out = SharedOutput::default();
+        assert_eq!(serve(&request[..], out.clone()), 0);
+        let reply = out.bytes();
+        assert!(matches!(parse_reply(reply.clone()), Some(Err(_))), "{reply:?}");
     }
 }

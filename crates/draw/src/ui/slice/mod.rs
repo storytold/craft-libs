@@ -29,7 +29,7 @@
 //! # }
 //! ```
 
-use craft_behavior::geometry::Constraint;
+use craft_behavior::geometry::{Constraint, snap_both};
 use craft_behavior::kurbo::{Point, Rect, Vec2};
 use craft_behavior::{Axis, CancelReason, EditEvent, GestureId, Mixed};
 use craft_keymap::Mods;
@@ -334,33 +334,89 @@ pub(crate) fn handle_point(rect: Rect, handle: [i8; 2]) -> Point {
     Point::new(at(rect.x0, rect.x1, handle[0]), at(rect.y0, rect.y1, handle[1]))
 }
 
-/// `Snap::apply_at` with its modifiers and kinds given, as the slice and artboard drags take it: the axis a guide would
-/// run along, the position across it and the extent of what moves along it.
-pub(crate) type EdgeSnap<'a> = dyn Fn(Axis, f64, (f64, f64)) -> f64 + 'a;
+type SnapAt<'a> = Box<dyn Fn(Axis, f64, (f64, f64)) -> f64 + 'a>;
+type HoldsOver<'a> = Box<dyn Fn(Axis, f64, (f64, f64), (f64, f64)) -> bool + 'a>;
+
+/// The canvas's snapping as the slice and artboard drags take it, its modifiers and kinds given.
+pub(crate) struct EdgeSnap<'a> {
+    /// `Snap::apply_at`: the axis a guide would run along, the position across it and the extent of what moves along it.
+    pub(crate) at: SnapAt<'a>,
+    /// `Snap::holds_over`: whether the target `at` takes over the first extent also pulls over the second.
+    pub(crate) holds: HoldsOver<'a>,
+}
+
+impl<'a> EdgeSnap<'a> {
+    pub(crate) fn new(at: impl Fn(Axis, f64, (f64, f64)) -> f64 + 'a, holds: impl Fn(Axis, f64, (f64, f64), (f64, f64)) -> bool + 'a) -> Self {
+        Self { at: Box::new(at), holds: Box::new(holds) }
+    }
+}
 
 /// `point`, where the pointer drags `handle` of `rect`, with each coordinate snapped through `snap`. A corner snaps from
 /// where the pointer is; a side handle moves a whole edge, so it snaps over that edge's extent wherever along it the
-/// pointer is. As in `Snap::apply_point`, x snaps first and a corner's y then snaps from where the snapped x is, so a
-/// corner near where two limited guides cross lands on it.
+/// pointer is. A corner settles on both axes as in `Snap::apply_point` ([`snap_both`]).
 pub(crate) fn snapped_handle(rect: Rect, handle: [i8; 2], point: Point, snap: &EdgeSnap<'_>) -> Point {
+    // The resize moves the handle by whole pixels, so that is where a guide's extent is judged.
+    let from = handle_point(rect, handle);
+    let land_x = |x: f64| from.x + (x - from.x).round();
+    let land_y = |y: f64| from.y + (y - from.y).round();
     let rect = rect.abs();
-    let ys = if handle[1] == 0 { (rect.y0, rect.y1) } else { (point.y, point.y) };
-    let x = snap(Axis::Y, point.x, ys);
-    let xs = if handle[0] == 0 { (rect.x0, rect.x1) } else { (x, x) };
-    Point::new(x, snap(Axis::X, point.y, xs))
+    let ys = |y: f64| if handle[1] == 0 { (rect.y0, rect.y1) } else { (land_y(y), land_y(y)) };
+    let xs = |x: f64| if handle[0] == 0 { (rect.x0, rect.x1) } else { (land_x(x), land_x(x)) };
+    // A corner keeps the crossing the pointer itself finds, where both guides still reach where the resize lands: looked
+    // up from the landed y, a guide whose extent ends a fraction of a pixel short of it is missed.
+    if handle[0] != 0 && handle[1] != 0 {
+        let x = (snap.at)(Axis::Y, point.x, (point.y, point.y));
+        let y = (snap.at)(Axis::X, point.y, (x, x));
+        if land_x(x) != land_x(point.x)
+            && land_y(y) != land_y(point.y)
+            && (snap.holds)(Axis::Y, point.x, (point.y, point.y), ys(y))
+            && (snap.holds)(Axis::X, point.y, (x, x), xs(x))
+        {
+            return Point::new(x, y);
+        }
+    }
+    snap_both(
+        point.y,
+        |y| (snap.at)(Axis::Y, point.x, ys(y)),
+        |x| (snap.at)(Axis::X, point.y, xs(x)),
+        |y| (snap.holds)(Axis::Y, point.x, ys(point.y), ys(y)),
+    )
 }
 
 /// The offset a rectangle dragged by `by` moves with after snapping: each pair of edges snaps per axis through `snap`
 /// (the position along the axis the guide would run along and the rectangle's extent across it, as `Snap::apply_at`
-/// takes them), and the nearer snap of the two edges wins.
+/// takes them), and the nearer snap of the two edges wins. Both axes settle as in `Snap::apply_point` ([`snap_both`]).
 pub(crate) fn snapped_move(rect: Rect, by: Vec2, snap: &EdgeSnap<'_>) -> Vec2 {
-    let moved = (rect + by).abs();
-    let nearest = |along: Axis, (a, b): (f64, f64), across: (f64, f64), by: f64| {
-        let (da, db) = (snap(along, a, across) - a, snap(along, b, across) - b);
-        by + if da.abs() <= db.abs() { da } else { db }
+    let rect = rect.abs();
+    // The edge of `a..b` whose snap is nearer, and by how much it snaps.
+    let nearer = |along: Axis, (a, b): (f64, f64), across: (f64, f64)| {
+        let (da, db) = ((snap.at)(along, a, across) - a, (snap.at)(along, b, across) - b);
+        if da.abs() <= db.abs() { (a, da) } else { (b, db) }
     };
-    let (xs, ys) = ((moved.x0, moved.x1), (moved.y0, moved.y1));
-    Vec2::new(nearest(Axis::Y, xs, ys, by.x), nearest(Axis::X, ys, xs, by.y))
+    // The move lands on whole pixels, so that is where a guide's extent is judged.
+    let xs = |dx: f64| (rect.x0 + dx.round(), rect.x1 + dx.round());
+    let ys = |dy: f64| (rect.y0 + dy.round(), rect.y1 + dy.round());
+    let (left, right) = (rect.x0 + by.x, rect.x1 + by.x);
+    let (top, bottom) = (rect.y0 + by.y, rect.y1 + by.y);
+    // As for a corner: the crossing the unrounded move finds holds where both guides still reach where it lands.
+    let (x_edge, dx) = nearer(Axis::Y, (left, right), (top, bottom));
+    let columns = (left + dx, right + dx);
+    let (y_edge, dy) = nearer(Axis::X, (top, bottom), columns);
+    let crossing = Vec2::new(by.x + dx, by.y + dy);
+    if crossing.x.round() != by.x.round()
+        && crossing.y.round() != by.y.round()
+        && (snap.holds)(Axis::Y, x_edge, (top, bottom), ys(crossing.y))
+        && (snap.holds)(Axis::X, y_edge, columns, xs(crossing.x))
+    {
+        return crossing;
+    }
+    let x_at = |dy: f64| by.x + nearer(Axis::Y, (left, right), ys(dy)).1;
+    let y_at = |dx: f64| by.y + nearer(Axis::X, (top, bottom), xs(dx)).1;
+    let x_holds = |dy: f64| {
+        let (edge, _) = nearer(Axis::Y, (left, right), ys(by.y));
+        (snap.holds)(Axis::Y, edge, ys(by.y), ys(dy))
+    };
+    snap_both(by.y, x_at, y_at, x_holds).to_vec2()
 }
 
 #[cfg(test)]

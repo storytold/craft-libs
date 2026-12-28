@@ -1,29 +1,31 @@
 //! FreeBSD installs: the release `/usr/local` tree.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 
-use super::{App, Path, PathBuf, Paths, pkexec, process, run_as_root, tree};
+use super::{App, Checked, Path, PathBuf, Paths, pkexec, process, root_step, run_as_root, tree};
 
 /// Copies the release's tree into `/usr/local` (asking for permission through polkit), or
 /// into `~/.local` when polkit isn't installed. Returns the binary, every file installed,
 /// and whether removing them needs root.
-pub fn install_tree(app: &App, file: &Path, paths: &Paths) -> Result<(PathBuf, Vec<PathBuf>, bool), String> {
+pub fn install_tree(app: &App, download: &Checked, paths: &Paths) -> Result<(PathBuf, Vec<PathBuf>, bool), String> {
     let staging = paths.cache.join(format!("{}.new", app.id));
-    let result = install_from(app, file, &staging);
+    let result = install_from(app, download, &staging);
     let _ = std::fs::remove_dir_all(&staging);
     result
 }
 
-fn install_from(app: &App, file: &Path, staging: &Path) -> Result<(PathBuf, Vec<PathBuf>, bool), String> {
-    let tree = tree::unpack(app, file, staging)?;
+fn install_from(app: &App, download: &Checked, staging: &Path) -> Result<(PathBuf, Vec<PathBuf>, bool), String> {
+    let tree = tree::unpack(app, &download.file, staging)?;
     let rel = tree::files(&tree)?;
-    let mut source = tree.into_os_string();
-    source.push("/.");
     if pkexec().is_some() {
+        // Root unpacks its own copy of the download: this process's user can write to `staging`.
         let prefix = PathBuf::from("/usr/local");
-        run_as_root(&[OsStr::new("/bin/cp"), OsStr::new("-R"), &source, prefix.as_os_str()])?;
+        let args = root_step::unpack_into(app, &prefix, download);
+        run_as_root(&args.iter().map(OsString::as_os_str).collect::<Vec<_>>())?;
         return Ok((prefix.join("bin").join(app.id), rel.iter().map(|r| prefix.join(r)).collect(), true));
     }
+    let mut source = tree.into_os_string();
+    source.push("/.");
     let prefix = crate::folders::home_dir().ok_or("no home folder")?.join(".local");
     std::fs::create_dir_all(&prefix).map_err(|e| e.to_string())?;
     let status = process::command("/bin/cp").arg("-R").arg(&source).arg(&prefix).status().map_err(|e| e.to_string())?;
@@ -33,7 +35,7 @@ fn install_from(app: &App, file: &Path, staging: &Path) -> Result<(PathBuf, Vec<
     // ~/.local/bin is often not on PATH for the desktop: point the menu entry at the binary.
     let bin = prefix.join("bin").join(app.id);
     let desktop = prefix.join("share/applications").join(format!("{}.desktop", app.bundle_id()));
-    if let Ok(text) = std::fs::read_to_string(&desktop) {
+    if let Ok(text) = crate::paths::read_regular_text(&desktop, crate::desktop_entry::LIMIT) {
         let exec = format!("Exec=\"{}\"", bin.display());
         let fixed: String = text
             .lines()

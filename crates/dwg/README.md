@@ -4,7 +4,32 @@ A byte-level bridge between DWG and DXF. It does not expose `acadrust` types: ca
 choose limits, and receive converted bytes plus notes about data the conversion could not preserve.
 Application document mapping remains with the caller.
 
-The default limits reject DWG inputs over 512 MiB and stop DXF output over 1 GiB. `Limits` holds
+`decode_to` reads a large DWG from a `Read + Seek + Send` source and writes ASCII DXF to the
+caller's writer as the worker makes it. A callback receives progress and can cancel the read.
+Write the DXF to a temporary file and read it with
+`craft_dxf::parts::PartReader`, which returns the tables and objects first, then the blocks and the
+entities in batches:
+
+```rust,ignore
+use std::{fs::File, ops::ControlFlow};
+use craft_dwg::StreamLimits;
+use craft_dxf::parts::{PartOptions, PartReader};
+
+// Use a fresh path in a temporary directory. Remove the file after import.
+let mut dxf = File::options().read(true).write(true).create_new(true).open("plan.tmp.dxf")?;
+let on = |_| ControlFlow::Continue(());
+let notes = craft_dwg::decode_to(File::open("plan.dwg")?, StreamLimits::default(), &mut dxf, on)?;
+let mut parts = PartReader::open(dxf, PartOptions::default(), |_| ControlFlow::Continue(()))?;
+while let Some(part) = parts.next_part()? {
+    // Import this part, then free it.
+}
+```
+
+The worker holds the DWG while it reads it, and the drawing `acadrust` builds from it until the DXF
+is written. `StreamLimits` rejects DWG inputs over 512 MiB and stops the DXF at 8 GiB by default.
+
+The rest of this section is about `decode` and `encode_*`, which hold the whole DXF. Their default
+limits reject DWG inputs over 512 MiB and stop DXF output over 1 GiB. `Limits` holds
 those two byte limits and is fixed: the entry points that take a `Limits` treat it as a fixed limit.
 `LimitOptions` holds the same byte limits with what is known of the machine's free memory, and the
 `_options` entry points take it. `LimitOptions::for_machine` (opening) and `LimitOptions::for_saving`
@@ -29,7 +54,8 @@ size of the DXF. The options also give a DXF group-code budget, `LimitOptions::m
 default, and then it is a real cap. Without one, the budget is the reader's default
 (`craft_dxf::MAX_TAGS`) up to the default 1 GiB of DXF, and above that it grows in proportion to the
 byte limit (about 240 million tags at 2.4 GiB, about 800 million at the 8 GiB cap). The byte limit and
-the budget are independent ceilings. `craft_dxf::parse` keeps its default budget. The bridge
+the budget are independent ceilings. `craft_dxf::parse` keeps its default budget. A DXF with more group
+codes than the budget is not converted to DWG. The bridge
 also catches panics from the dependency and validates its conversion diagnostics. Because a small
 hostile file can declare very large internal sections, size checks alone cannot prevent an
 allocation failure inside the decoder. On native applications, call `use_own_worker()` during

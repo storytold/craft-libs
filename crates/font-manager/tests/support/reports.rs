@@ -78,8 +78,8 @@ impl Reports {
 }
 
 /// `store` for [`Previews`](craft_font_store::preview::Previews), whose workers it watches. A worker asks for the
-/// service's address at the start of each request, and ends only when it panics or its pool is dropped. Pools that share
-/// `reports` must live as long as the waits.
+/// service's address at the start of each request, and ends only when its pool is dropped. Pools that share `reports`
+/// must live as long as the waits.
 pub struct WatchedStore {
     store: Arc<dyn PreviewStore>,
     reports: Arc<Reports>,

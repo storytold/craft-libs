@@ -259,9 +259,14 @@ impl<'a> SliceOverlay<'a> {
         let words = cx.words::<SliceToolWords>();
         let mut held: Option<Held> = cx.press_slot::<Held>().clone();
         let snapping = |mods: Mods| {
-            move |along: Axis, position: f64, across: (f64, f64)| {
-                snap.map_or(position, |snap| snap.apply_at(along, position, across, mods, SnapKinds::ALL))
-            }
+            EdgeSnap::new(
+                move |along: Axis, position: f64, across: (f64, f64)| {
+                    snap.map_or(position, |snap| snap.apply_at(along, position, across, mods, SnapKinds::ALL))
+                },
+                move |along: Axis, position: f64, across: (f64, f64), moved: (f64, f64)| {
+                    snap.is_none_or(|snap| snap.holds_over(along, position, across, moved, mods, SnapKinds::ALL))
+                },
+            )
         };
         let numbers: Vec<usize> = self.shown().map(|item| item.number).collect();
         for number in numbers {

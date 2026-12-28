@@ -7,13 +7,14 @@
 //! each with the clip it was drawn under, in a picture frame with y down. Nothing in the model
 //! belongs to an application: mapping it onto a document (or drawing it) is the caller's.
 //! [`Picture::place`] fits a picture into a rectangle for callers that draw it. [`parse_pict`]
-//! reads QuickDraw pictures and [`parse_cgm`] binary Computer Graphics Metafiles into the same
-//! model.
+//! reads QuickDraw pictures ([`parse_pict_blended`] with the blends their transfer modes need) and
+//! [`parse_cgm`] binary Computer Graphics Metafiles into the same model.
 //!
 //! Text stays font-agnostic: a [`Text`] item names the font the file asks for and carries the
 //! string, its advances and alignment; the caller resolves the font and draws the glyphs.
 //!
-//! The reader is pure Rust over byte slices (no file system), so it builds for wasm. Every read is
+//! The reader is pure Rust over byte slices (no file system), so it builds for wasm. [`PartReader`]
+//! reads the same files from a source that can seek, without holding them whole. Every read is
 //! bounds-checked and every count is capped; hostile input yields a shorter picture or an [`Error`],
 //! never a panic. Records follow MS-WMF, MS-EMF and MS-EMFPLUS, and CGM elements ISO/IEC 8632-3;
 //! the README lists the records read and the limits. Records of a type the reader does not know
@@ -33,7 +34,9 @@ mod dib;
 mod emf;
 mod emfplus;
 mod eof;
+mod frame;
 mod geom;
+mod parts;
 pub mod pict;
 mod place;
 mod plusclip;
@@ -57,7 +60,9 @@ use canvas::Raw;
 pub use cgm::{Cgm, CgmError, CgmNotes, is_cgm, parse as parse_cgm};
 pub use eof::ends_early;
 use geom::{Op, P};
-pub use pict::{TruncationReason, is_pict, parse as parse_pict};
+use parts::Input;
+pub use parts::PartReader;
+pub use pict::{Blend, Blended, TruncationReason, is_pict, parse as parse_pict, parse_blended as parse_pict_blended};
 pub use place::{MAX_BITMAP_SIDE, PlacedClip, PlacedItem, bez_path, crop_window, pull_in_boxes};
 pub use size::size;
 pub use text::{Font, HAlign, SYMBOL_CHARSET, Text, VAlign};
@@ -87,8 +92,9 @@ pub struct Picture {
     pub height: f32,
     pub items: Vec<Item>,
     /// Records of a type the reader does not know (neither drawn nor known to change nothing that
-    /// is kept). A caller can tell its user that part of the file was not read. An EMF+ metafile
-    /// image adds the records skipped inside it once, the first time it is drawn.
+    /// is kept), and region paints and gradient fills whose data cannot be read or that are past a
+    /// limit (see the README). A caller can tell its user that part of the file was not read. An EMF+
+    /// metafile image adds the records skipped inside it once, the first time it is drawn.
     pub skipped_records: u32,
     /// The reader returned partial artwork after reaching a limit, such as the item budget,
     /// clip depth or the number of operations in a path bracket. Truncation reported by a nested
@@ -110,13 +116,15 @@ pub struct Picture {
     /// without it, for shapes past the README's limits, and once the file has used up its work
     /// budget, a GDI clip stays as it was, an EMF+ union is drawn as the rectangle around both areas
     /// and the other EMF+ modes keep the area they started from. Regions of more rectangles than are
-    /// read, and WMF regions that cannot be read, are counted too. Drawing after a counted change may
+    /// read, and regions that cannot be read, are counted too. Drawing after a counted change may
     /// show more or less than the file asks. A change that cannot alter the clip is not counted.
     pub ignored_clips: u32,
     /// Raster operations that need the pixels already drawn, which a picture does not hold: those
-    /// that invert some of them, such as `DSTINVERT`, or `PATINVERT` with a brush that is not black.
-    /// The bits an operation takes from the source and the brush are drawn. An operation that reads
-    /// the brush when none is selected draws its source as copied and is counted as well.
+    /// that invert some of them, such as `DSTINVERT`, a region inversion, or `PATINVERT` with a brush
+    /// that is not black. The bits an operation takes from the source and the brush are drawn. An
+    /// operation that reads the brush when none is selected draws its source as copied and is counted
+    /// as well. In a QuickDraw picture, the drawing whose transfer mode the reader does not know, or
+    /// whose result can differ from QuickDraw's (see the README).
     pub unplayed_raster_ops: u32,
 }
 
@@ -276,24 +284,33 @@ pub(crate) struct Frame {
 
 /// Parses a WMF (placeable or plain) or EMF file.
 pub fn parse(bytes: &[u8]) -> Result<Picture, Error> {
+    parse_input(Input::memory(bytes))
+}
+
+/// [`parse`] for a file in memory or read in parts.
+pub(crate) fn parse_input(input: Input<'_>) -> Result<Picture, Error> {
     dib::set_decode_budget(dib::MAX_DECODE_PIXELS);
     budget::start(budget::MAX_WORK);
-    parse_nested(bytes, 0)
+    play(input, 0)
 }
 
 /// [`parse`] for a metafile inside the one being parsed: it draws on the same budgets.
 pub(crate) fn parse_nested(bytes: &[u8], depth: u8) -> Result<Picture, Error> {
+    play(Input::memory(bytes), depth)
+}
+
+fn play(input: Input<'_>, depth: u8) -> Result<Picture, Error> {
     if depth > MAX_NESTED_DEPTH {
         return Err(Error::NoRecords);
     }
-    let b = Bytes(bytes);
+    let b = Bytes(input.head);
     let (cv, frame) = if emf::is_emf(b) {
-        emf::parse(b, depth)?
+        emf::parse(input, depth)?
     } else if wmf::is_wmf(b) {
         // A WMF converted from an EMF can carry the original in MFCOMMENT escapes; Office draws
         // the WMF's own records (its dx rounding shows), so the copy is used only when the outer
         // WMF produces no drawing items of its own.
-        let mut parsed = wmf::parse(b)?;
+        let mut parsed = wmf::parse(input)?;
         if parsed.cv.items.is_empty() {
             if parsed.embedded_emf_capped {
                 parsed.cv.truncated_inside = true;
@@ -313,8 +330,8 @@ pub(crate) fn parse_nested(bytes: &[u8], depth: u8) -> Result<Picture, Error> {
             }
         }
         (parsed.cv, parsed.frame)
-    } else if pict::is_pict(bytes) {
-        return pict::parse_nested(bytes);
+    } else if pict::is_pict(input.head) {
+        return pict::parse_nested(input);
     } else {
         return Err(Error::NotMetafile);
     };
@@ -354,6 +371,11 @@ pub fn sniff(bytes: &[u8]) -> Option<Kind> {
 /// Maps device-space output into the picture frame. Without a usable frame the frame is the bounding
 /// box of the drawing, so the origin is still the top-left of what was drawn.
 pub(crate) fn build(raw: Vec<Raw>, frame: Option<Frame>) -> Picture {
+    build_kept(raw, frame, |_| ())
+}
+
+/// [`build`], calling `kept` with the index in `raw` of every item the picture gets, in order.
+pub(crate) fn build_kept(raw: Vec<Raw>, frame: Option<Frame>, mut kept: impl FnMut(usize)) -> Picture {
     let frame = frame.filter(|f| f.rect.iter().all(|v| v.is_finite()) && f.rect[2] > 0.0 && f.rect[3] > 0.0);
     let (rect, size) = match frame {
         Some(f) => (f.rect, f.size.unwrap_or((f.rect[2], f.rect[3]))),
@@ -402,7 +424,7 @@ pub(crate) fn build(raw: Vec<Raw>, frame: Option<Frame>) -> Picture {
         }
         Some((map_region(region.rects.as_deref(), &tf)?, paths))
     };
-    let items = raw.into_iter().filter_map(|r| match r {
+    let mut item = |r: Raw| match r {
         Raw::Path { ops, fill, stroke, line, even_odd, region } => {
             let segs = ops.iter().map(|op| seg(op, tf)).collect::<Option<Vec<Seg>>>()?;
             if segs.len() < 2 {
@@ -464,8 +486,8 @@ pub(crate) fn build(raw: Vec<Raw>, frame: Option<Frame>) -> Picture {
             (text.region, text.clips) = clip(region)?;
             Some(Item::Text(text))
         }
-    });
-    let items = items.collect();
+    };
+    let items = raw.into_iter().enumerate().filter_map(|(i, r)| item(r).inspect(|_| kept(i))).collect();
     Picture { width: f(size.0).unwrap_or(0.0), height: f(size.1).unwrap_or(0.0), items, ..Picture::default() }
 }
 
