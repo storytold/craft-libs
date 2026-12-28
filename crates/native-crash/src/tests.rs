@@ -98,11 +98,15 @@ fn a_memory_fault_is_written_and_ends_the_process_as_before() {
         assert_eq!(status.code().map(i32::cast_unsigned), Some(0xC000_0005), "{status}");
         assert!(what.contains("exception 0xc0000005 (invalid memory access), write to"), "{log}");
     }
-    // The crashed code is in this test binary.
-    if cfg!(not(target_os = "freebsd")) {
+    let module = lines.next().expect("a third line");
+    // The handler does not read the address of the crashed code on these systems, so the entry names no module.
+    if cfg!(any(target_os = "freebsd", all(target_os = "linux", target_arch = "x86"))) {
+        assert_eq!(module, "", "{log}");
+    } else {
+        // The crashed code is in this test binary.
         let exe = std::env::current_exe().expect("this test binary");
         let name = exe.file_name().expect("a name").to_string_lossy();
-        assert!(lines.next().is_some_and(|line| line.starts_with(&format!("in {name}"))), "{log}");
+        assert!(module.starts_with(&format!("in {name}")), "{log}");
     }
     assert!(log.ends_with("\n\n"), "an empty line ends the entry: {log:?}");
 }

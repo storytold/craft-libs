@@ -176,6 +176,8 @@ fn write_when_crashed(mut path: Vec<u16>) {
         if let Some(prepared) = unsafe { PREPARED.load(Ordering::Acquire).as_ref() } {
             write_entry(prepared, &mut path);
         }
+        // Before the event: the crashed thread that it wakes then frees the slot itself, so when that thread goes on and
+        // crashes again, the slot is free. In the other order, the second crash could find the slot taken and leave no entry.
         let crashed_thread_went_on = SLOT.leave();
         // SAFETY: the handle is an event that is never closed.
         unsafe { SetEvent(WRITTEN.load(Ordering::Acquire)) };
