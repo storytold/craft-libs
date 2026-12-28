@@ -702,8 +702,8 @@ impl StyleSheet {
                     space_after: Some(0.0),
                     line_spacing: Some(LineSpacing::Multiple(1.0)),
                     tabs: Some(vec![
-                        TabStop { pos: 234.0, align: TabAlign::Center, leader: TabLeader::None },
-                        TabStop { pos: 468.0, align: TabAlign::Right, leader: TabLeader::None },
+                        TabStop { pos: 234.0, align: TabAlign::Center, leader: TabLeader::None, align_char: None },
+                        TabStop { pos: 468.0, align: TabAlign::Right, leader: TabLeader::None, align_char: None },
                     ]),
                     ..para()
                 },

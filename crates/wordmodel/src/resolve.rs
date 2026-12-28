@@ -625,7 +625,7 @@ mod tests {
         let s = StyleSheet::builtin();
         let p = s.resolve_para(&ParaProps {
             style: Some("Header".into()),
-            tabs: Some(vec![TabStop { pos: 100.0, align: TabAlign::Left, leader: Default::default() }]),
+            tabs: Some(vec![TabStop { pos: 100.0, align: TabAlign::Left, leader: Default::default(), align_char: None }]),
             ..Default::default()
         });
         assert_eq!(p.tabs.len(), 3);

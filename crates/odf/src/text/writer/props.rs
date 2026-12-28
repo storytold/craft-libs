@@ -288,10 +288,14 @@ pub(in crate::text) fn tab_stops(tabs: &[craft_wordmodel::props::TabStop]) -> St
     let mut s = String::from("<style:tab-stops>");
     for t in tabs.iter().filter(|t| t.pos.is_finite()) {
         let kind = match t.align {
-            TabAlign::Left => "",
-            TabAlign::Center => " style:type=\"center\"",
-            TabAlign::Right => " style:type=\"right\"",
-            TabAlign::Decimal => " style:type=\"char\" style:char=\".\"",
+            TabAlign::Left => String::new(),
+            TabAlign::Center => " style:type=\"center\"".into(),
+            TabAlign::Right => " style:type=\"right\"".into(),
+            TabAlign::Decimal => {
+                // The stop's own character; the decimal point when it has none XML can carry.
+                let c = t.align_char.map(|c| x(c.encode_utf8(&mut [0; 4]))).filter(|c| !c.is_empty()).unwrap_or_else(|| ".".into());
+                format!(" style:type=\"char\" style:char=\"{c}\"")
+            }
             TabAlign::Bar | TabAlign::Clear => continue,
         };
         let leader = match t.leader {

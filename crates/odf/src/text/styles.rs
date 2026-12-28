@@ -367,7 +367,9 @@ fn tab_stop(a: &Attrs) -> Option<TabStop> {
             _ => TabLeader::Underscore,
         }
     };
-    Some(TabStop { pos, align, leader })
+    // The character the text lines up on (§19.474), kept when it is not the decimal point.
+    let align_char = get(a, "style:char").and_then(|c| c.chars().next()).filter(|c| align == TabAlign::Decimal && *c != '.' && !c.is_control());
+    Some(TabStop { pos, align, leader, align_char })
 }
 
 /// Paragraph spacing, indents and line height of a `style:paragraph-properties` element (ODF 1.3

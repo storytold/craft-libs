@@ -90,7 +90,7 @@ fn paragraph_formatting_round_trips() {
     p.props.line_spacing = Some(LineSpacing::Multiple(1.5));
     p.props.keep_next = Some(true);
     p.props.page_break_before = Some(true);
-    p.props.tabs = Some(vec![TabStop { pos: 72.0, align: TabAlign::Right, leader: TabLeader::Dot }]);
+    p.props.tabs = Some(vec![TabStop { pos: 72.0, align: TabAlign::Right, leader: TabLeader::Dot, align_char: None }]);
     p.props.borders = Some(Borders {
         bottom: Some(Border { style: BorderStyle::Double, width: 1.5, color: Some(craft_wordmodel::Rgb(0, 0, 255)), space: 1.0 }),
         ..Default::default()

@@ -78,10 +78,10 @@ fn tabs_relative_to_the_indent_move_with_it() {
 #[test]
 fn tab_stops_round_trip() {
     let want = vec![
-        TabStop { pos: 36.0, align: TabAlign::Left, leader: TabLeader::None },
-        TabStop { pos: 100.0, align: TabAlign::Center, leader: TabLeader::Dot },
-        TabStop { pos: 200.0, align: TabAlign::Decimal, leader: TabLeader::MiddleDot },
-        TabStop { pos: 300.0, align: TabAlign::Right, leader: TabLeader::Hyphen },
+        TabStop { pos: 36.0, align: TabAlign::Left, leader: TabLeader::None, align_char: None },
+        TabStop { pos: 100.0, align: TabAlign::Center, leader: TabLeader::Dot, align_char: None },
+        TabStop { pos: 200.0, align: TabAlign::Decimal, leader: TabLeader::MiddleDot, align_char: None },
+        TabStop { pos: 300.0, align: TabAlign::Right, leader: TabLeader::Hyphen, align_char: None },
     ];
     let mut p = Paragraph::new();
     p.text = "a\tb".into();
@@ -151,7 +151,7 @@ fn tab_stops_and_other_paragraph_properties_together() {
     // spacing stay attributes of it.
     let mut p = Paragraph::with_text("a\tb", Default::default());
     p.props = ParaProps {
-        tabs: Some(vec![TabStop { pos: 100.0, align: TabAlign::Left, leader: TabLeader::None }]),
+        tabs: Some(vec![TabStop { pos: 100.0, align: TabAlign::Left, leader: TabLeader::None, align_char: None }]),
         shading: Some(craft_wordmodel::props::Rgb(200, 220, 240)),
         contextual_spacing: Some(true),
         ..Default::default()
@@ -182,4 +182,52 @@ fn tabs_measured_from_the_indent_are_written_so() {
     let d = import(&with_settings(&content(r#"fo:margin-left="0.5in""#), Some(false))).unwrap();
     let s = crate::text::tests::entry(&export(&d).unwrap(), "settings.xml");
     assert!(s.contains(r#"config:name="TabsRelativeToIndent" config:type="boolean">false<"#), "{s}");
+}
+
+/// Three paragraphs, the last two each with a character-aligned stop of its own on `ch` (as
+/// escaped for XML), wordcraft#7291's file.
+fn char_tabs(ch: &str) -> Vec<u8> {
+    let style = |name: &str| {
+        format!(
+            r#"<style:style style:name="{name}" style:family="paragraph"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="2in" style:type="char" style:char="{ch}"/></style:tab-stops></style:paragraph-properties></style:style>"#
+        )
+    };
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles>{}{}</office:automatic-styles><office:body><office:text><text:p>Opening</text:p><text:p text:style-name="P1">a<text:tab/>12:3</text:p><text:p text:style-name="P2">b<text:tab/>4:56</text:p></office:text></office:body></office:document-content>"#,
+        style("P1"),
+        style("P2")
+    );
+    with_settings(&content, Some(false))
+}
+
+/// The alignment characters of the tab stops of the body's paragraphs, in order.
+fn align_chars(d: &Document) -> Vec<Option<char>> {
+    d.body.iter().filter_map(|b| b.as_para()).flat_map(|p| p.props.tabs.clone().unwrap_or_default()).map(|t| t.align_char).collect()
+}
+
+#[test]
+fn an_edited_paragraph_keeps_its_tab_alignment_character() {
+    use craft_wordmodel::StoryRef;
+    let mut d = import(&char_tabs(":")).unwrap();
+    assert_eq!(align_chars(&d), [Some(':'), Some(':')]);
+    // Typing at the start of the first tabbed paragraph: it is then written from the model.
+    let path = d.para_paths(StoryRef::Body).into_iter().nth(1).unwrap();
+    d.para_mut(StoryRef::Body, &path).unwrap().insert_text(0, "Edited ", &Default::default()).unwrap();
+    let saved = export(&d).unwrap();
+    let xml = crate::text::tests::content_of(&saved);
+    assert!(!xml.contains(r#"style:char=".""#), "{xml}");
+    let back = import(&saved).unwrap();
+    assert_eq!(align_chars(&back), [Some(':'), Some(':')]);
+    assert_eq!(tabs(&back).len(), 0, "the opening paragraph has no stop");
+    // The decimal point is the stop with no character of its own, as every other format reads it.
+    assert_eq!(align_chars(&import(&char_tabs(".")).unwrap()), [None, None]);
+}
+
+#[test]
+fn a_tab_alignment_character_xml_reserves_is_written_escaped() {
+    let mut d = import(&char_tabs("&amp;")).unwrap();
+    let path = d.para_paths(craft_wordmodel::StoryRef::Body).into_iter().nth(2).unwrap();
+    d.para_mut(craft_wordmodel::StoryRef::Body, &path).unwrap().insert_text(0, "Edited ", &Default::default()).unwrap();
+    let back = import(&export(&d).unwrap()).unwrap();
+    assert_eq!(align_chars(&back), [Some('&'), Some('&')]);
 }

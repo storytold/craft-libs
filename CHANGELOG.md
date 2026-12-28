@@ -4,6 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-odf, craft-wordmodel: an edited ODT paragraph keeps its tab alignment character
+
+- `craft_wordmodel::props::TabStop` has the new public field `align_char: Option<char>`: the character a
+  `TabAlign::Decimal` stop lines text up on when it is not the period. `None` is the period, as every stop was before.
+  This breaks code that builds a `TabStop` with a struct literal, which adds `align_char: None`, or that takes one
+  apart with a pattern naming every field. No app does either with the shared type: WordCraft, DesignCraft, PdfCraft
+  and FilmCraft depend on the crate, and WordCraft converts through serde. The field has `#[serde(default)]` and is
+  left out of the serialized form when `None`, so stored documents read as before; a model that mirrors `TabStop`
+  through serde needs a field of the same name to carry the character.
+- craft-odf reads `style:char` of a `style:type="char"` tab stop into the field and writes it back. Before, a paragraph
+  or style written from the model always got `style:char="."`, so typing in a paragraph whose stop aligned on a colon
+  changed the character (storytold/wordcraft#7291). A period is read as `None`.
+- DOCX, DOC and RTF store no character for a decimal tab: craft-docx and craft-doc-binary read `None` and write the
+  stop as a decimal tab, so the character is lost in those formats, as before.
+
 ### craft-platform: a Wayland compositor that never answers no longer blocks a Copy or Paste
 
 - On Linux and the BSDs, `SystemClipboard` waits up to 2 s for the compositor's answer about the data-control

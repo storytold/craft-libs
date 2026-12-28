@@ -538,7 +538,7 @@ fn tab_stop(t: &El) -> Option<TabStop> {
         "clear" => TabAlign::Clear,
         _ => TabAlign::Left,
     };
-    Some(TabStop { pos, align, leader: tab_leader(t.attr("w:leader").unwrap_or("none")) })
+    Some(TabStop { pos, align, leader: tab_leader(t.attr("w:leader").unwrap_or("none")), align_char: None })
 }
 
 /// A tab stop's or positional tab's `w:leader` (`ST_TabTlc`, `ST_PTabLeader`).

@@ -352,7 +352,7 @@ fn change_tabs(p: &mut ParaProps, prl: &Prl) {
     // Removed within 25 twips (1.25 pt), as the format says.
     tabs.retain(|t| !removed.iter().any(|x| (t.pos - x).abs() <= 1.25));
     for x in removed {
-        tabs.push(TabStop { pos: x, align: TabAlign::Clear, leader: TabLeader::None });
+        tabs.push(TabStop { pos: x, align: TabAlign::Clear, leader: TabLeader::None, align_char: None });
     }
     for k in 0..add {
         let (Some(pos), Some(&tbd)) = (i16_at(at + 2 * k), op.get(at + 2 * add + k)) else { break };
@@ -371,7 +371,7 @@ fn change_tabs(p: &mut ParaProps, prl: &Prl) {
             _ => TabLeader::None,
         };
         tabs.retain(|t| (t.pos - pos).abs() > 0.05);
-        tabs.push(TabStop { pos, align, leader });
+        tabs.push(TabStop { pos, align, leader, align_char: None });
     }
     tabs.sort_by(|a, b| a.pos.total_cmp(&b.pos));
     p.tabs = Some(tabs);

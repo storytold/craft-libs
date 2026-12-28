@@ -226,6 +226,11 @@ pub struct TabStop {
     pub align: TabAlign,
     #[serde(default)]
     pub leader: TabLeader,
+    /// The character a [`TabAlign::Decimal`] stop lines text up on, when the file names one
+    /// other than the period (ODF `style:char`). `None` is the decimal point, as before the
+    /// field existed; other alignments ignore it. DOCX, DOC and RTF have no place for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align_char: Option<char>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
