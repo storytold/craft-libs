@@ -189,6 +189,17 @@ fn build(
 /// The next chunk from the queue, waiting at most `timeout` (zero returns what is queued right now).
 fn wait_for_chunk(queue: &Mutex<Queue>, timeout: Duration) -> Option<AudioBuffer> {
     let start = Instant::now();
+    wait_for_chunk_with(queue, timeout, || start.elapsed(), std::thread::sleep)
+}
+
+/// The receive loop with an injectable elapsed-time source and sleeper, so tests can check the
+/// timeout budget without wall-clock waits.
+fn wait_for_chunk_with(
+    queue: &Mutex<Queue>,
+    timeout: Duration,
+    elapsed: impl Fn() -> Duration,
+    mut sleep: impl FnMut(Duration),
+) -> Option<AudioBuffer> {
     loop {
         // Never wait on the queue lock: a callback descheduled inside `Queue::push` must not
         // stretch the wait past `timeout`, and a zero timeout must not wait at all. A poisoned
@@ -202,8 +213,8 @@ fn wait_for_chunk(queue: &Mutex<Queue>, timeout: Duration) -> Option<AudioBuffer
         if let Some(chunk) = chunk {
             return Some(chunk);
         }
-        let delay = poll_delay(timeout, start.elapsed())?;
-        std::thread::sleep(delay);
+        let delay = poll_delay(timeout, elapsed())?;
+        sleep(delay);
     }
 }
 
@@ -317,30 +328,36 @@ mod tests {
 
     #[test]
     fn queue_lock_contention_counts_against_the_receive_timeout() {
-        let q: Arc<Mutex<Queue>> = Arc::new(Mutex::new(Queue::new()));
-        offer(&q, AudioBuffer::new(vec![0.5; 8], 16_000, 1));
-        let (holding_tx, holding_rx) = std::sync::mpsc::channel::<()>();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let held = q.clone();
-        let holder = std::thread::spawn(move || {
-            let guard = held.lock().unwrap_or_else(PoisonError::into_inner);
-            holding_tx.send(()).unwrap();
-            // Bound the hold so a blocking receive fails the assertions instead of hanging.
-            let _ = release_rx.recv_timeout(Duration::from_millis(500));
-            drop(guard);
-        });
-        holding_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-        // A zero timeout must not wait for the lock, and a positive timeout must count the
-        // contention against its budget instead of waiting out the callback's hold.
-        let started = Instant::now();
-        assert!(wait_for_chunk(&q, Duration::ZERO).is_none(), "a zero timeout returned a chunk while the queue was locked");
-        let after_zero = started.elapsed();
-        assert!(wait_for_chunk(&q, Duration::from_millis(80)).is_none(), "a contended timeout returned a chunk");
-        let elapsed = started.elapsed();
-        release_tx.send(()).unwrap();
-        holder.join().unwrap();
-        assert!(after_zero < Duration::from_millis(200), "a zero timeout waited {after_zero:?} for the queue lock");
-        assert!(elapsed < Duration::from_millis(400), "queue-lock contention stretched the receive timeout to {elapsed:?}");
+        let q: Mutex<Queue> = Mutex::new(Queue::new());
+        q.lock().unwrap_or_else(PoisonError::into_inner).push(AudioBuffer::new(vec![0.5; 8], 16_000, 1));
+        // Hold the queue lock for the whole test: a same-thread `try_lock` reports contention,
+        // so lock ownership is explicit and no scheduler timing is involved.
+        let guard = q.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slept = Vec::new();
+        let waited = std::cell::Cell::new(Duration::ZERO);
+        // A zero timeout neither waits for the lock nor sleeps.
+        let zero = wait_for_chunk_with(&q, Duration::ZERO, || waited.get(), |delay| slept.push(delay));
+        assert!(zero.is_none(), "a zero timeout returned a chunk while the queue was locked");
+        assert!(slept.is_empty(), "a zero timeout slept: {slept:?}");
+        // A positive timeout spends its whole budget while the lock is held, then gives up.
+        let mut slept = Vec::new();
+        let waited = std::cell::Cell::new(Duration::ZERO);
+        let chunk = wait_for_chunk_with(
+            &q,
+            Duration::from_millis(5),
+            || waited.get(),
+            |delay| {
+                slept.push(delay);
+                waited.set(waited.get() + delay);
+            },
+        );
+        assert!(chunk.is_none(), "a locked queue hands back a chunk");
+        assert_eq!(
+            slept,
+            [Duration::from_millis(2), Duration::from_millis(2), Duration::from_millis(1)],
+            "the contended receive sleeps only the remaining budget"
+        );
+        drop(guard);
         assert_eq!(wait_for_chunk(&q, Duration::ZERO).map(|c| c.samples.len()), Some(8), "the queued audio survives the contention");
     }
 
