@@ -464,8 +464,9 @@ exit 16
 /// Detaches the image file `dmg` where it is attached with no volume mounted, which a failed
 /// attach can leave. An attachment with a mounted volume is left alone: another install may
 /// be using it. So is every attachment while a program started with `dmg` in its arguments
-/// (another process's `hdiutil attach`) is running, or while the check for one gets no answer;
-/// in that case the error gives the check's reason.
+/// (such as an `hdiutil attach`) is running, or while the check for one gets no answer. Both are
+/// errors that give the reason, and so is a list of attachments that can't be read: the image may
+/// still be attached.
 fn detach_unmounted(dmg: &Path) -> Result<(), String> {
     detach_unmounted_with(dmg, process::running, process::run)
 }
@@ -479,24 +480,26 @@ pub(crate) fn detach_unmounted_with(
 ) -> Result<(), String> {
     match running(dmg) {
         Ok(false) => {}
-        Ok(true) => return Ok(()),
+        Ok(true) => return Err("an attach of the image is still running".into()),
         Err(why) => return Err(format!("couldn't check for a running attach of the image ({why})")),
     }
     let info = run(HDIUTIL, &["info", "-plist"], Duration::from_secs(30))?;
     let image = [Some(dmg.to_path_buf()), std::fs::canonicalize(dmg).ok()];
-    for device in unmounted_attachments(&info, &image.into_iter().flatten().collect::<Vec<_>>()) {
+    for device in unmounted_attachments(&info, &image.into_iter().flatten().collect::<Vec<_>>())? {
         run(HDIUTIL, &["detach", &device, "-force", "-quiet"], Duration::from_secs(60))?;
     }
     Ok(())
 }
 
 /// The devices of the attachments, in `hdiutil info -plist`'s output `info`, of an image file
-/// at one of the paths in `image` that have no volume mounted.
-pub(crate) fn unmounted_attachments(info: &str, image: &[PathBuf]) -> Vec<String> {
-    let Ok(info) = plist::Value::from_reader_xml(info.as_bytes()) else { return Vec::new() };
-    let images = info.as_dictionary().and_then(|d| d.get("images")).and_then(plist::Value::as_array);
+/// at one of the paths in `image` that have no volume mounted. `info` without a
+/// readable list of images is an error.
+pub(crate) fn unmounted_attachments(info: &str, image: &[PathBuf]) -> Result<Vec<String>, String> {
+    let unreadable = |why: &str| format!("couldn't read the list of attached disk images ({why})");
+    let info = plist::Value::from_reader_xml(info.as_bytes()).map_err(|e| unreadable(&e.to_string()))?;
+    let images = info.as_dictionary().and_then(|d| d.get("images")).and_then(plist::Value::as_array).ok_or_else(|| unreadable("it has no images"))?;
     let mut devices = Vec::new();
-    for attached in images.into_iter().flatten().filter_map(plist::Value::as_dictionary) {
+    for attached in images.iter().filter_map(plist::Value::as_dictionary) {
         let path = attached.get("image-path").and_then(plist::Value::as_string);
         if !path.is_some_and(|p| image.iter().any(|i| i.as_path() == Path::new(p))) {
             continue;
@@ -511,7 +514,7 @@ pub(crate) fn unmounted_attachments(info: &str, image: &[PathBuf]) -> Vec<String
             devices.push(device.to_string());
         }
     }
-    devices
+    Ok(devices)
 }
 
 /// Whether a volume is mounted at `dir`: it is on a different device from its parent folder.

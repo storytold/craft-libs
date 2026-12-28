@@ -1969,10 +1969,41 @@ pub(crate) mod macos_checks {
             image(&format!("/private{ours}"), &[("/dev/disk8", None)]),
         );
         let paths = [PathBuf::from(ours)];
-        assert_eq!(super::macos::unmounted_attachments(&info, &paths), ["/dev/disk5"]);
+        assert_eq!(super::macos::unmounted_attachments(&info, &paths).unwrap(), ["/dev/disk5"]);
         let both = [PathBuf::from(ours), PathBuf::from(format!("/private{ours}"))];
-        assert_eq!(super::macos::unmounted_attachments(&info, &both), ["/dev/disk5", "/dev/disk8"]);
-        assert!(super::macos::unmounted_attachments("hdiutil: info failed", &paths).is_empty());
+        assert_eq!(super::macos::unmounted_attachments(&info, &both).unwrap(), ["/dev/disk5", "/dev/disk8"]);
+        let error = super::macos::unmounted_attachments("hdiutil: info failed", &paths).unwrap_err();
+        assert!(error.starts_with("couldn't read the list of attached disk images ("), "{error}");
+        for images in ["", "<key>images</key><string>none</string>"] {
+            let info = format!("<plist version=\"1.0\"><dict>{images}</dict></plist>");
+            let error = super::macos::unmounted_attachments(&info, &paths).unwrap_err();
+            assert_eq!(error, "couldn't read the list of attached disk images (it has no images)");
+        }
+    }
+
+    #[trial]
+    fn a_disk_image_counts_as_detached_only_after_a_look_at_the_attachments() {
+        let image = Path::new("/nowhere/image.dmg");
+        let none = r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>images</key><array/></dict></plist>"#;
+        let detach = |running: Result<bool, String>, info: &str| {
+            let calls = std::cell::Cell::new(0);
+            let result = macos::detach_unmounted_with(
+                image,
+                |_| running,
+                |_, _, _| {
+                    calls.set(calls.get() + 1);
+                    Ok(info.to_string())
+                },
+            );
+            (result, calls.get())
+        };
+        assert_eq!(detach(Ok(false), none), (Ok(()), 1));
+        assert_eq!(detach(Ok(true), none), (Err("an attach of the image is still running".into()), 0));
+        assert_eq!(detach(Err("no answer".into()), none), (Err("couldn't check for a running attach of the image (no answer)".into()), 0));
+        let (unreadable, calls) = detach(Ok(false), "hdiutil: info failed");
+        assert_eq!(calls, 1);
+        assert_eq!(unreadable, macos::unmounted_attachments("hdiutil: info failed", &[]).map(|_| ()));
+        assert!(unreadable.is_err());
     }
 }
 
