@@ -22,7 +22,7 @@
 //! 16 MB or so, and a 1 MB stack takes a depth of about 34.
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Bound;
@@ -33,8 +33,9 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 pub use usvg;
 
-use crate::paths::{CssRule, MAX_CSS_SELECTOR_CHECKS, StyleMap, computed_style, is_for_screen, parse_stylesheets};
+use crate::paths::{CssRule, IndexedRules, MAX_CSS_SELECTOR_CHECKS, StyleMap, computed_style, is_for_screen, parse_stylesheets};
 use crate::preflight::{Allowance, Refusal};
+use crate::selector_index::{Key, SelectorIndex};
 use crate::{guard, svgz};
 
 pub mod document;
@@ -499,10 +500,15 @@ fn take_selectors(xml: &roxmltree::Document<'_>, sheet: &simplecss::StyleSheet<'
     if walking.is_empty() {
         return Ok(());
     }
+    // A selector that asks for something an element lacks takes no steps from it.
+    let mut index = SelectorIndex::default();
+    for (number, selector) in walking.iter().enumerate() {
+        index.add(selector_keys(selector), number);
+    }
     left.take_steps(|checks| {
         let steps = Cell::new(*checks);
         for element in xml.descendants().filter(|n| n.is_element()) {
-            for selector in &walking {
+            for selector in index.candidates(element).into_iter().filter_map(|number| walking.get(number)) {
                 selector.matches(&Walked { node: element, steps: &steps });
             }
             if steps.get() > MAX_CSS_SELECTOR_CHECKS {
@@ -517,18 +523,27 @@ fn take_selectors(xml: &roxmltree::Document<'_>, sheet: &simplecss::StyleSheet<'
 
 /// Whether `selector` has a combinator, so that matching it can walk to a parent or sibling.
 fn takes_steps(selector: &simplecss::Selector<'_>) -> bool {
-    let walked = Cell::new(false);
-    selector.matches(&Anything { walked: &walked });
-    walked.get()
+    let asked = Anything::default();
+    selector.matches(&asked);
+    asked.walked.get()
+}
+
+/// What `selector` asks of the element it styles, as far as [`SelectorIndex`] looks it up.
+fn selector_keys(selector: &simplecss::Selector<'_>) -> Vec<Key> {
+    let asked = Anything::default();
+    selector.matches(&asked);
+    asked.keys.into_inner()
 }
 
 /// An element that every selector without a combinator matches. It has no parent or sibling, and notes when it is
-/// asked for one.
-struct Anything<'a> {
-    walked: &'a Cell<bool>,
+/// asked for one, and what else it is asked for.
+#[derive(Default)]
+struct Anything {
+    walked: Cell<bool>,
+    keys: RefCell<Vec<Key>>,
 }
 
-impl simplecss::Element for Anything<'_> {
+impl simplecss::Element for Anything {
     fn parent_element(&self) -> Option<Self> {
         self.walked.set(true);
         None
@@ -539,11 +554,21 @@ impl simplecss::Element for Anything<'_> {
         None
     }
 
-    fn has_local_name(&self, _: &str) -> bool {
+    fn has_local_name(&self, name: &str) -> bool {
+        self.keys.borrow_mut().push(Key::Name(name.into()));
         true
     }
 
-    fn attribute_matches(&self, _: &str, _: simplecss::AttributeOperator<'_>) -> bool {
+    fn attribute_matches(&self, local_name: &str, operator: simplecss::AttributeOperator<'_>) -> bool {
+        let key = match operator {
+            simplecss::AttributeOperator::Matches(value) => Some(Key::Attribute(local_name.into(), value.into())),
+            // A word between spaces is one between white space too, unless it holds some or is empty.
+            simplecss::AttributeOperator::Contains(word) if local_name == "class" && word.split_ascii_whitespace().eq([word]) => {
+                Some(Key::Class(word.into()))
+            }
+            _ => None,
+        };
+        self.keys.borrow_mut().extend(key);
         true
     }
 
@@ -901,8 +926,8 @@ fn height_within(xml: &roxmltree::Document<'_>, most: usize, left: &mut StyleAll
     left.selectors.take_steps(|checks| Ok(measure_height(xml, most, &rules, checks)?))
 }
 
-/// Leaves out the rules that change nothing in [`measure_height`], which tries each rule on each element: those without
-/// a combinator, which take no steps, that set no property with a `url()` anywhere in `xml` or its style sheets.
+/// Leaves out the rules that change nothing in [`measure_height`]: those without a combinator, which take no steps, that
+/// set no property with a `url()` anywhere in `xml` or its style sheets.
 fn drop_idle_rules(xml: &roxmltree::Document<'_>, rules: &mut Vec<CssRule>) {
     if rules.is_empty() {
         return;
@@ -959,12 +984,13 @@ fn measure_height(xml: &roxmltree::Document<'_>, most: usize, rules: &[CssRule],
         }
     }
     let nothing = StyleMap::new();
+    let rules = IndexedRules::new(rules);
     // The elements `n` refers to, each with whether `n`'s descendants use it too.
     let mut references = |n: XNode, out: &mut Vec<(roxmltree::NodeId, bool)>| -> Result<(), Error> {
         for a in n.attributes().filter(|a| a.name() == "href") {
             out.extend(a.value().trim().strip_prefix('#').and_then(|id| ids.get(id)).map(|t| (t.id(), false)));
         }
-        for (name, value) in computed_style(n, &nothing, rules, &MARKERS, checks) {
+        for (name, value) in computed_style(n, &nothing, &rules, &MARKERS, checks) {
             let inherited = INHERITED.contains(&name.as_str());
             out.extend(urls(&value).filter_map(|id| ids.get(id)).map(|t| (t.id(), inherited)));
         }

@@ -90,6 +90,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   uses the `cli-tool` file beside the one the variable names, or reads the next variable. It returned `cli_tool` before.
 - The limit of `wait_until` includes the time taken to read its variable.
 
+### craft-svg, vendor/usvg, vendor/simplecss: an element is matched only with the style rules it can match
+
+- The copy of usvg, the check of how deep a drawing nests, the count of the caller's own selectors and the geometry
+  reader in `paths` look rules up by class, id, attribute value or element name. They tried every rule on every element
+  before. Rules that ask for the same thing are still tried together, and a rule that asks for none of these is tried on
+  every element. What matches, what is drawn and what is refused stays the same.
+- The copy of usvg matches an element once, however many copies `use` elements make of it. Of the rules with one
+  selector it applies only the declarations that the others do not override.
+- The copy of simplecss has `StyleSheet::index` and `RuleIndex::candidates` for this, and its selectors are `Eq` and
+  `Hash`. An app that patches usvg and simplecss sets both entries to the same revision.
+- The `usvg` command line fails when `--stylesheet` or `--resources-dir` has no value. It went on without it before.
+
 ### craft-svg: the style limit of the options holds for the checks, and the caller's own selectors count
 
 - `tree::parse`, `parse_text`, `Preflight::parse` and both image resolvers check a drawing's style sheets against
