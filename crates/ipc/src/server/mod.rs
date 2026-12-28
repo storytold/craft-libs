@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use craft_control_protocol::connections::Connections;
 use serde_json::Value;
 
 use crate::asset::{Described, Refreshed, Resolved};
@@ -152,8 +153,9 @@ pub struct Limits {
     /// An authenticated control connection that sends nothing for this long is closed. A
     /// connection with an event subscription and a bulk connection are exempt.
     pub idle: Duration,
-    /// Connections that have not authenticated yet. At most `MAX_CONNECTIONS` minus this many
-    /// slots can be held by them.
+    /// Connections that may wait to authenticate, counted separately from authenticated ones.
+    /// Values above [`crate::wire::MAX_CONNECTIONS`] are treated as `MAX_CONNECTIONS`.
+    /// When this many wait, a new one closes the one that has waited longest. With 0 no connection is served.
     pub max_unauthenticated: usize,
     /// How long an `Assets` or `Activate` call may run before the caller gets a timeout reply and
     /// the server detaches the helper thread that runs it.
@@ -174,14 +176,13 @@ impl Default for Limits {
 
 pub(super) struct Hub {
     pub(super) limits: Limits,
-    pub(super) pending: AtomicUsize,
+    pub(super) connections: Connections,
     pub(super) record: InstanceRecord,
     pub(super) sink: Arc<dyn ControlSink>,
     pub(super) activate: Arc<dyn Activate>,
     pub(super) frames: Arc<dyn Frames>,
     pub(super) assets: Option<Arc<dyn Assets>>,
     pub(super) stop: AtomicBool,
-    pub(super) open: AtomicUsize,
     /// Live `Assets` and `Activate` helper threads, stuck ones included. See `provider`.
     pub(super) providers: Arc<AtomicUsize>,
     pub(super) next_id: AtomicU64,
@@ -297,14 +298,13 @@ impl Server {
         };
         let hub = Arc::new(Hub {
             limits,
-            pending: AtomicUsize::new(0),
+            connections: Connections::new(crate::wire::MAX_CONNECTIONS, limits.max_unauthenticated.min(crate::wire::MAX_CONNECTIONS)),
             record: record.clone(),
             sink: config.sink,
             activate: config.activate,
             frames: config.frames,
             assets,
             stop: AtomicBool::new(false),
-            open: AtomicUsize::new(0),
             providers: Arc::new(AtomicUsize::new(0)),
             next_id: AtomicU64::new(1),
             tickets: Mutex::new(HashMap::new()),

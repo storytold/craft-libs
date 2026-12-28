@@ -9,7 +9,7 @@ use std::collections::{HashMap, VecDeque};
 
 use glam::{DVec2, DVec3, Vec2, Vec3};
 
-use crate::mesh::corner_cross;
+use crate::mesh::{check_uv_values, corner_cross};
 use crate::{GeomError, Mesh, Result};
 
 mod projection;
@@ -156,6 +156,8 @@ fn check_input(mesh: &Mesh) -> Result<()> {
     if !mesh.colors.is_empty() && (mesh.colors.len() != mesh.positions.len() || mesh.colors.iter().any(|c| !c.is_finite())) {
         return Err(GeomError::Invalid("mesh colors are not one finite color per vertex".into()));
     }
+    mesh.check_extra_uv_counts()?;
+    check_uv_values(mesh.extra_uvs.iter().flatten())?;
     if all_triangles_degenerate(mesh) {
         return Err(GeomError::Invalid("every triangle of the mesh is degenerate".into()));
     }
@@ -210,10 +212,12 @@ fn face_materials(mesh: &Mesh) -> Result<Vec<usize>> {
 /// A mesh that fails a check is returned unchanged: indices, triangle-aligned submesh ranges
 /// that cover every triangle, materials, no
 /// triangle listed by submeshes of two materials, finite positions, finite normals and colors
-/// when it has them, at least one triangle that is not degenerate, and the size limits (20
+/// when it has them, one UV within [`MAX_UV`](crate::MAX_UV) per vertex in each additional UV layout (which keep their values and
+/// follow the vertices the unwrap splits), at least one triangle that is not degenerate, and the size limits (20
 /// million vertices; 4 million triangles, counting a triangle once for each submesh that lists
 /// it). The limits are checked before any other work. More than 20 million new vertices is an
-/// error as well.
+/// error as well. The UVs that the layout replaces are not checked, so a mesh whose UVs are not
+/// finite or are out of range gets usable ones.
 pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Result<usize> {
     check_input(mesh)?;
     if resolution == 0 {
@@ -415,19 +419,21 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
             "UV chart {c} is too small next to the others to keep its area in the stored UVs at this resolution"
         )));
     }
+    let extra_uvs = mesh.remapped_extra_uvs(remap.iter().map(|(&(source, _), &index)| (source, index)))?;
     let charts = charts.len();
-    // The new arrays replace the mesh's only once the tangents and the final check have passed.
+    // Save the original arrays while computing tangents and validating the new mesh.
     let old = (
         std::mem::replace(&mut mesh.positions, positions),
         std::mem::replace(&mut mesh.normals, normals),
         std::mem::replace(&mut mesh.uvs, uvs),
+        std::mem::replace(&mut mesh.extra_uvs, extra_uvs),
         std::mem::replace(&mut mesh.colors, colors),
         std::mem::replace(&mut mesh.indices, indices),
         std::mem::take(&mut mesh.tangents),
     );
     mesh.compute_tangents();
     if let Err(e) = mesh.validate() {
-        (mesh.positions, mesh.normals, mesh.uvs, mesh.colors, mesh.indices, mesh.tangents) = old;
+        (mesh.positions, mesh.normals, mesh.uvs, mesh.extra_uvs, mesh.colors, mesh.indices, mesh.tangents) = old;
         return Err(e);
     }
     Ok(charts)
@@ -1102,6 +1108,11 @@ mod tests {
         nan_normal.normals = vec![Vec3::INFINITY; 4];
         let mut short_colors = quad();
         short_colors.colors = vec![Vec4::ONE; 2];
+        let mut short_layout = quad();
+        short_layout.extra_uvs = vec![vec![Vec2::ZERO; 4], vec![Vec2::ZERO; 3]];
+        // The input check rejects this layout before replacing any arrays.
+        let mut infinite_layout = quad();
+        infinite_layout.extra_uvs = vec![vec![Vec2::INFINITY; 4]];
         let mut range = quad();
         range.submeshes = vec![submesh(0, 6, 3)];
         let mut nan_position = quad();
@@ -1110,6 +1121,8 @@ mod tests {
             ("two materials", two_materials),
             ("infinite normal", nan_normal),
             ("short colors", short_colors),
+            ("short additional layout", short_layout),
+            ("infinite additional layout", infinite_layout),
             ("range", range),
             ("infinite position", nan_position),
         ] {
@@ -1118,6 +1131,44 @@ mod tests {
             assert!(auto_unwrap(&mut m, 4.0, 256).is_err(), "{name}");
             assert_eq!(m, before, "{name}");
         }
+    }
+
+    #[test]
+    fn an_unwrap_replaces_uvs_that_no_check_accepts() {
+        let mut expected = quad();
+        auto_unwrap(&mut expected, 4.0, 256).unwrap();
+        for bad in [Vec2::NAN, Vec2::splat(2.0 * crate::MAX_UV)] {
+            let mut m = quad();
+            m.uvs[0] = bad;
+            assert!(m.validate().is_err(), "{bad:?}");
+            auto_unwrap(&mut m, 4.0, 256).unwrap();
+            assert_eq!(m, expected, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn additional_uv_layouts_follow_the_vertices_an_unwrap_splits() {
+        // Two triangles at a right angle share an edge, so they get a chart each and the ends of
+        // the edge are split. The last vertex is in no triangle and is dropped.
+        let p = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z, Vec3::ONE];
+        let mut m = Mesh::from_parts(p, None, Vec::new(), vec![0, 1, 2, 0, 2, 3], "m").unwrap();
+        m.extra_uvs = [1.0, -1.0].map(|sign| (0..5).map(|v| Vec2::new(v as f32 * sign, 0.5)).collect()).to_vec();
+        for bad in [Vec2::NAN, Vec2::splat(2.0 * crate::MAX_UV)] {
+            let mut invalid = m.clone();
+            let original = std::mem::replace(&mut invalid.extra_uvs[1][4], bad);
+            assert!(auto_unwrap(&mut invalid, 4.0, 256).is_err(), "{bad:?}");
+            assert_eq!(invalid.extra_uvs[1][4].to_array().map(f32::to_bits), bad.to_array().map(f32::to_bits));
+            invalid.extra_uvs[1][4] = original;
+            assert_eq!(invalid, m);
+        }
+        let corners = |m: &Mesh, set: usize| -> Vec<Vec2> { m.indices.iter().map(|&i| m.extra_uvs[set][i as usize]).collect() };
+        let before = [corners(&m, 0), corners(&m, 1)];
+
+        assert_eq!(auto_unwrap(&mut m, 4.0, 256).unwrap(), 2);
+
+        assert_eq!(m.vertex_count(), 6);
+        m.validate().unwrap();
+        assert_eq!([corners(&m, 0), corners(&m, 1)], before);
     }
 
     #[test]

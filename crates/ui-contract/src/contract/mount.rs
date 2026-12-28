@@ -55,6 +55,9 @@ pub(super) fn host(props: &ContainerProps, at: &HostCx<'_>, open: bool, title: &
         Mount::FullWindow => full_window(props.focus),
         Mount::Viewport { fallback, spec } => {
             let viewports = windows::mount_window(ctx, at.id, spec.as_ref());
+            if !viewports && open && props.implicit_viewport.is_some() {
+                windows::keep_fallback(ctx, at.id);
+            }
             // A full-window container without OS windows covers the main window, as `Mount::FullWindow` does.
             if !viewports && fallback.is_full_window() {
                 full_window(fallback.focus)
@@ -73,6 +76,7 @@ pub(super) fn host(props: &ContainerProps, at: &HostCx<'_>, open: bool, title: &
                     spec: spec.clone(),
                     dismissed: None,
                     unopened: None,
+                    preferred: props.implicit_viewport.is_some(),
                 };
                 Mounted { host: Box::new(viewport), exiting: false }
             } else {
@@ -407,6 +411,8 @@ struct ViewportHost {
     dismissed: Option<CloseReason>,
     /// Set when the window could not be opened in this frame.
     unopened: Option<CloseReason>,
+    /// Only a preferred window can return to its layer after a failed attach.
+    preferred: bool,
 }
 
 impl Host for ViewportHost {
@@ -496,7 +502,9 @@ impl Host for ViewportHost {
             app_modal: self.overlay.rank.is_modal(),
         };
         let dismissed = &mut self.dismissed;
+        let mut attached = false;
         windows::show_viewport(&ctx, &open, |ui| {
+            attached = true;
             // The container's scope on the child viewport's own root: its scale, active state and window facts.
             let opener = env.capture().env();
             let scoped_env = Env::root_of(&ctx).map_or_else(|| opener.clone(), |root| opener.rebase(&root));
@@ -534,9 +542,13 @@ impl Host for ViewportHost {
             Env::restore(&ctx, installed);
         });
         // A window that could not be opened ran no body to take the close request `show_viewport` queued for it.
-        if windows::take_close_request(&ctx, id) {
-            self.unopened = Some(CloseReason::Requested);
+        if !windows::take_close_request(&ctx, id) {
+            return;
         }
+        if !attached && self.preferred && windows::fall_back_to_layer(&ctx, id) {
+            return;
+        }
+        self.unopened = Some(CloseReason::Requested);
     }
 
     fn dismissed(&self) -> Option<CloseReason> {

@@ -15,9 +15,10 @@ workspace = true
 craft-atomic = { workspace = true }
 # Reads the size of a downloaded picture from its header. PNG, JPEG, GIF and WebP need no feature for that.
 craft-image-codecs = { path = "../image-codecs", default-features = false }
+# Whether the log records requests, asked before each one.
+craft-http-log = { workspace = true }
 craft-suite-account = { workspace = true }
 jiff = { workspace = true }
-log = "0.4"
 serde_json = { workspace = true }
 # rustls with the ring crypto provider and the operating system's certificate verifier, as craft-update. Before 3.5 the
 # client ended the TLS handshake only while it wrote the request, which is too late for `last_look`.
@@ -34,6 +35,7 @@ time = { version = "0.3.55", default-features = false, features = ["local-offset
 
 [dev-dependencies]
 craft-testkit = { workspace = true }
+log = { workspace = true }
 tempfile = "3"
 
 [features]

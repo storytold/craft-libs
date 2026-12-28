@@ -667,6 +667,31 @@ proptest! {
 }
 ```
 
+## waiting
+
+This module is available only on native targets.
+
+`waiting::fill_waiting_places` tests a local server whose clients sign in with a token. It fills every
+place for connections that have not signed in with silent ones, opens a new one for each that the
+server closes, and checks that a client with the token is served and that one that signed in before
+stays connected. The server needs places for two signed-in clients at once.
+
+```rust
+let silent = craft_testkit::waiting::fill_waiting_places(
+    MAX_WAITING,
+    || connect(address),               // sends nothing; has a read timeout
+    || signed_in(address, token),      // connects, shows the token and reads the answer
+    |client| client.ping(),            // one more request and its answer
+);
+```
+
+- For each new connection the server has to close the one that has waited longest, and no other.
+  `craft_control_protocol::connections::Connections` does this.
+- The server's time limit for signing in must not pass during the test. Set it far off, or stop the
+  server's clock. The read timeout only stops a hung test.
+- `silent.closed` holds what the server sent on each connection it closed, and `silent.waiting` the
+  connections it left open.
+
 ## Origin
 
 ### serial

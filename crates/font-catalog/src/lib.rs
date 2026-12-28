@@ -23,6 +23,7 @@
 
 pub mod app;
 mod catalog;
+mod composition;
 mod confined;
 mod embedding;
 mod env;
