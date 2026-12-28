@@ -14,12 +14,15 @@ const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 const XML_NAMESPACE_NS: &str = "http://www.w3.org/XML/1998/namespace";
 
 impl<'input> Document<'input> {
-    /// Parses a [`Document`] from a [`roxmltree::Document`].
+    // Craft patch (limit of a drawing)
+    /// Parses a [`Document`] of at most `max_elements` elements from a [`roxmltree::Document`], as
+    /// [`Options::max_elements`](crate::Options::max_elements) counts them.
     pub fn parse_tree(
         xml: &roxmltree::Document<'input>,
         injected_stylesheet: Option<&'input str>,
+        max_elements: usize,
     ) -> Result<Document<'input>, Error> {
-        parse(xml, injected_stylesheet)
+        parse(xml, injected_stylesheet, max_elements)
     }
 
     pub(crate) fn append(&mut self, parent_id: NodeId, kind: NodeKind) -> NodeId {
@@ -65,11 +68,14 @@ impl<'input> Document<'input> {
 fn parse<'input>(
     xml: &roxmltree::Document<'input>,
     injected_stylesheet: Option<&'input str>,
+    max_elements: usize,
 ) -> Result<Document<'input>, Error> {
     let mut doc = Document {
         nodes: Vec::new(),
         attrs: Vec::new(),
         links: HashMap::new(),
+        // Half of the numbers a node id can hold, so the runs of text after the last element fit too.
+        max_elements: max_elements.min(i32::MAX as usize),
     };
 
     // build a map of id -> node for resolve_href
@@ -414,7 +420,9 @@ pub(crate) fn parse_svg_element<'input>(
         }
     }
 
-    if doc.nodes.len() > 1_000_000 {
+    // Craft patch (limit of a drawing)
+    // The first node is the root of the tree and not an element. A run of text is a node and counts.
+    if doc.nodes.len() > doc.max_elements {
         return Err(Error::NodesLimitReached);
     }
 

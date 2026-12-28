@@ -10,6 +10,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   format has none, but its files read like a `.docx` that leaves `w:pPrDefault` out, whose defaults are up to the
   application. A `.docx` saved from one now has an empty `w:pPrDefault`. Run defaults and Flat OPC files read as before.
 
+### vendor/usvg: an app sets how many elements a drawing may have
+
+- The copy of usvg has a new option, `usvg::Options::max_elements`: the most elements a drawing may have, those that
+  `use` elements copy included. The default is 1,000,000, the number that was fixed before. An app that opens larger
+  drawings sets a higher number after it has checked the size of the drawing and the free memory.
+- Code that names every field of `usvg::Options` adds `..Default::default()`.
+
 ### craft-design-lint: `root/unchecked` reports commands that run as root without a reason
 
 - Outside test code, `test-lint` reports each place that starts a command as root: `run_as_root`, a call of `pkexec()`
