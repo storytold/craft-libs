@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-browse: listing the volumes does not connect network mounts
+
+- On Linux, `SystemDirectories::volumes` no longer makes the system connect every automatic network mount under `/mnt`,
+  where one that does not answer kept the places from being listed. It still follows a link to a folder.
+
 ### craft-ui-patterns: Save for Web puts its settings below the previews in a small window
 
 - In a narrow window the settings column left the preview panes a strip too small to use, and the panes began below the
