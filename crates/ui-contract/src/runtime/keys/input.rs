@@ -14,6 +14,7 @@ use craft_behavior::{EditCommand, OwnerClass};
 use craft_host::target::{Os, Runtime};
 use craft_keymap::{Chord, Key, KeyInput, Layout, Mods};
 use egui::{Context, Event, Id, ViewportId};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// What the strip of one event decided.
@@ -1233,6 +1234,7 @@ pub(crate) fn input_hook(
                 batch.repeats.push(batch.place);
             }
             note_pressed(&mut stage.pressed, &arrived.event, &read);
+            count_press(&mut stage.presses, &stage.down, &read);
             // The right Alt key's own release lets go of no other key; a lost focus (read as the same event) lets go of
             // them all.
             if !matches!(arrived.event, egui::Event::Key { physical_key: Some(egui::Key::AltRight), pressed: false, .. }) {
@@ -1532,6 +1534,24 @@ pub fn held_in(ctx: &Context, viewport: ViewportId) -> Vec<Key> {
         }
     }
     keys
+}
+
+/// Counts the press of a key that was up. Called before `Stage::down` notes the key, so a repeat counts nothing.
+fn count_press(presses: &mut HashMap<Key, u64>, down: &[(Key, KeyInput)], read: &KeyEvent) {
+    if let KeyEvent::Press { input, .. } = read
+        && let Some(key) = input.physical.or(input.typed)
+        && !down.iter().any(|(held, _)| *held == key)
+    {
+        *presses.entry(key).or_default() += 1;
+    }
+}
+
+/// Which press of `key` holds it down in `viewport`: a number that changes when the key is let go and pressed again, and
+/// not with its repeats. `None` while the key is up, or while only automation holds it.
+#[doc(hidden)]
+pub fn press_in(ctx: &Context, viewport: ViewportId, key: Key) -> Option<u64> {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keys);
+    with(ctx, viewport, |stage| stage.down.iter().any(|(held, _)| *held == key).then(|| stage.presses.get(&key).copied().unwrap_or(0)))
 }
 
 /// The keys down in the running viewport this pass, as [`held`] lists them, with what a held chord is matched against:
