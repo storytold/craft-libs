@@ -198,11 +198,11 @@ fn read_drawing(bytes: &Cached, budget: &mut Budget, recover: bool, pattern: boo
         // takes from the limits what it would take without the recovery.
         let read = match judgement(body, c.start, budget) {
             Ok((true, false, _)) => PageRead::new(&tables, unit, budget, &mut warn).read(body, c.start),
-            Ok((_, false, true)) | Err(Error::Limit(_)) if pattern => {
+            Ok((_, false, true)) if pattern => {
                 PageRead::new(&tables, unit, budget, &mut warn).read(body, c.start)?;
                 return Err(Error::Limit("first page of a pattern"));
             }
-            Ok((_, _, true)) | Err(Error::Limit(_)) => {
+            Ok((_, _, true)) => {
                 push(&mut warn, Warning::TooDeep);
                 continue;
             }
@@ -241,8 +241,8 @@ struct TooDeep {
     /// Where the first page starts, when no page that [`read_drawing`] takes comes before it: a
     /// page after it is not the first of the file.
     page: Option<usize>,
-    /// The body of that page, when it lies within the depth limit and a recovery could not judge it
-    /// because of a limit of the read ([`Stop::Limit`]).
+    /// The body that takes its share of the limits, when it lies within the depth limit and a limit of
+    /// the read stopped a recovery ([`Stop::Limit`]).
     unjudged: Option<(usize, usize)>,
     /// A header (R54), when none comes before it.
     header: bool,
@@ -259,7 +259,7 @@ impl TooDeep {
         } else if *seeking {
             *seeking = false;
             self.page = Some(page.start);
-            self.unjudged = page.charged.then_some((page.start, page.stop));
+            self.unjudged = page.charged;
         }
     }
 }
@@ -270,7 +270,7 @@ struct Probe {
     left: usize,
     /// What stopped the walk or the judgement at hand.
     stopped: Option<Stop>,
-    /// The first page that a recovery could not judge because a limit stopped it.
+    /// The first page that a recovery could not decide on because a limit stopped it.
     page: Option<Unjudged>,
 }
 
@@ -279,17 +279,17 @@ struct Probe {
 enum Stop {
     /// The recoveries of the read have spent what they may ([`PROBE_FLOOR`]).
     Allowance,
-    /// The read of a page met a limit of the file's read.
-    Limit,
+    /// The read of a page met a limit of the file's read. The body is the one that takes from the
+    /// limits what its read takes, when the page the recovery is about does not get to be read.
+    Limit(Option<(usize, usize)>),
 }
 
-/// The body of a page that a recovery could not judge.
+/// A page that a recovery could not decide on.
 struct Unjudged {
+    /// Where its body starts.
     start: usize,
-    stop: usize,
-    /// It takes from the limits what its read takes: it met one of them, and it lies within the depth
-    /// limit, past which no page is read.
-    charged: bool,
+    /// The body of [`Stop::Limit`], within the depth limit, past which no page is read.
+    charged: Option<(usize, usize)>,
 }
 
 impl Probe {
@@ -416,9 +416,7 @@ fn chunks(b: &Cached, budget: &mut Budget, warn: &mut Vec<Warning>, recover: boo
                 // A recovered page that would be passed over is not the first one ([`read_drawing`]).
                 if page && seeking {
                     seeking = recovered
-                        && !chunk.body(b).is_some_and(|body| {
-                            matches!(judgement(body, start, budget), Ok((true, false, _) | (_, false, true)) | Err(Error::Limit(_)))
-                        });
+                        && !chunk.body(b).is_some_and(|body| matches!(judgement(body, start, budget), Ok((true, false, _) | (_, false, true))));
                 }
                 seeking_header &= !header;
                 out.push(chunk);
@@ -498,13 +496,13 @@ fn inner_page(b: &Cached, p: usize, end: usize, depth: usize, budget: &Budget, p
         .peekable();
     let nearest = *found.peek()?;
     let lists = budget.limits.depth.saturating_sub(depth);
-    // `reaches` holds, so the page ends inside the list.
     let note = |probe: &mut Probe, k: usize| {
-        if let Some(by) = probe.stopped.take()
-            && probe.page.is_none()
-        {
-            let charged = by == Stop::Limit && depth <= budget.limits.depth;
-            probe.page = chunk_stop(b, k).map(|stop| Unjudged { start: k + 8, stop, charged });
+        if let Some(by) = probe.stopped.take() {
+            let charged = match by {
+                Stop::Limit(body) if depth <= budget.limits.depth => body,
+                _ => None,
+            };
+            probe.page.get_or_insert(Unjudged { start: k + 8, charged });
         }
     };
     let Some(first) = walk(b, p, end, lists, probe) else {
@@ -513,16 +511,10 @@ fn inner_page(b: &Cached, p: usize, end: usize, depth: usize, budget: &Budget, p
     };
     found.find_map(|k| {
         let extra = walk(b, k, end, lists, probe).and_then(|alt| rejoins(b, &first, &alt, budget, probe));
-        match extra {
-            Some(extra) => {
-                probe.stopped = None;
-                Some((k, extra))
-            }
-            None => {
-                note(probe, k);
-                None
-            }
+        if extra.is_none() {
+            note(probe, k);
         }
+        extra.map(|extra| (k, extra))
     })
 }
 
@@ -601,7 +593,8 @@ fn step(b: &Cached, pos: usize, end: usize) -> Option<(usize, Option<usize>)> {
 /// `alt` starts at reads with objects and without damage in its instructions. Each chunk the reader
 /// uses that `first` reads before that point, `alt` reads too, with the same body, unless it is a
 /// page that reads without objects. The pages judged spend `probe`; when it runs out, or when the
-/// read of a page judged stops, the walks do not meet.
+/// read of a page judged stops, the walks do not meet. A limit that leaves it open whether `alt` may
+/// be taken stops the recovery ([`Probe::stopped`]).
 fn rejoins(b: &Cached, first: &Walk, alt: &Walk, budget: &Budget, probe: &mut Probe) -> Option<Vec<usize>> {
     let meet = first.at.iter().find(|q| alt.at.contains(q)).map(|(q, _)| *q).or((first.ended && alt.ended).then_some(usize::MAX))?;
     let uses = |q: usize| q < meet && id_at(b, q).is_some_and(|id| READ_IDS.contains(&id));
@@ -613,43 +606,57 @@ fn rejoins(b: &Cached, first: &Walk, alt: &Walk, budget: &Budget, probe: &mut Pr
         return None;
     }
     let (start, stop) = *alt.read.first()?;
-    if page_reads(b, start, stop, budget, probe)? != (true, false) {
-        return None;
+    match page_reads(b, start, stop, budget, probe)? {
+        (true, false, _) => {}
+        (false, false, true) => {
+            probe.stopped = Some(Stop::Limit(Some((start + 8, stop))));
+            return None;
+        }
+        // Damage decides against the page, whatever a limit left out of it.
+        _ => return None,
     }
     for &(q, stop) in kept.iter().filter(|q| !taken.contains(q)) {
-        // A page that reads without objects is the only chunk the walk from `alt` may leave out,
+        // A page that reads without objects is the only chunk that the walk from `alt` may leave out,
         // or read with a body cut shorter by a list.
-        if page_reads(b, q, stop, budget, probe)?.0 {
-            return None;
+        match page_reads(b, q, stop, budget, probe)? {
+            (true, ..) => return None,
+            (false, _, true) => {
+                // The objects may be what the limit left out. Without the recovery the reader goes on
+                // from `first`, and its first page takes from the limits. One before the page of `alt`
+                // is read anyway.
+                let page = kept.iter().find(|&&(p, _)| id_at(b, p) == Some(*b"page")).filter(|&&(p, _)| p > start);
+                probe.stopped = Some(Stop::Limit(page.map(|&(p, stop)| (p + 8, stop))));
+                return None;
+            }
+            (false, _, false) => {}
         }
     }
     Some(taken.into_iter().filter(|q| !kept.contains(q)).map(|(q, _)| q).collect())
 }
 
-/// Whether the page chunk at `at` reads with objects, and whether its instructions read with
-/// damage ([`judgement`]); `None` when `probe` does not cover its body or the read stops. A page that
-/// a limit stops, or leaves without objects and without damage, stops the recovery
-/// ([`Probe::stopped`]): a damaged one would not be taken in any case.
-fn page_reads(b: &Cached, at: usize, end: usize, budget: &Budget, probe: &mut Probe) -> Option<(bool, bool)> {
+/// What [`judgement`] says of the page chunk at `at`; `None` when `probe` does not cover its body or
+/// the read fails.
+fn page_reads(b: &Cached, at: usize, end: usize, budget: &Budget, probe: &mut Probe) -> Option<(bool, bool, bool)> {
     let start = at + 8;
     let stop = chunk_stop(b, at).map_or(end, |stop| stop.min(end));
     probe.spend(stop.saturating_sub(start))?;
-    let Some(body) = b.get(start..stop) else { return Some((false, true)) };
-    let judged = judgement(body, start, budget);
-    if matches!(judged, Ok((false, false, true)) | Err(Error::Limit(_))) {
-        probe.stopped = Some(Stop::Limit);
-    }
-    judged.ok().map(|(objects, damaged, _)| (objects, damaged))
+    let Some(body) = b.get(start..stop) else { return Some((false, true, false)) };
+    judgement(body, start, budget).ok()
 }
 
 /// Whether the page has objects, damaged instructions or omissions due to limits. Use empty
-/// tables without warnings for missing entries, and a copy of the budget.
+/// tables without warnings for missing entries, and a copy of the budget. A page whose read a limit
+/// stops counts as one without objects, with the damage met before the limit.
 fn judgement(body: &[u8], start: usize, budget: &Budget) -> Result<(bool, bool, bool), Error> {
     let tables = Tables { quiet: true, ..Tables::default() };
     let mut scratch = budget.clone();
     let mut warn = Vec::new();
-    let (page, _) = PageRead::new(&tables, 1.0, &mut scratch, &mut warn).read(body, start)?;
-    Ok((!page.layers.is_empty(), warn.contains(&Warning::Damaged), warn.contains(&Warning::TooDeep)))
+    let (objects, stopped) = match PageRead::new(&tables, 1.0, &mut scratch, &mut warn).read(body, start) {
+        Ok((page, _)) => (!page.layers.is_empty(), false),
+        Err(Error::Limit(_)) => (false, true),
+        Err(e) => return Err(e),
+    };
+    Ok((objects, warn.contains(&Warning::Damaged), stopped || warn.contains(&Warning::TooDeep)))
 }
 
 /// The end of the field list at `pos` of `b`: after its 0xff, or the end of `b` when a field runs
@@ -1264,7 +1271,7 @@ mod tests {
             (judged, probe.stopped, file.into_error().map(|e| e.kind()))
         };
         assert_eq!(judged(99_999), (None, Some(Stop::Allowance), None));
-        assert_eq!(judged(100_000), (Some((false, true)), None, Some(io::ErrorKind::UnexpectedEof)));
+        assert_eq!(judged(100_000), (Some((false, true, false)), None, Some(io::ErrorKind::UnexpectedEof)));
     }
 
     /// A page inside letters after stray bytes, met with little of the allowance left or few chunks:
@@ -1272,25 +1279,91 @@ mod tests {
     /// without objects is unjudged, unless its instructions are damaged, which decides against it.
     #[test]
     fn a_recovery_tells_what_stopped_it() {
-        use crate::synth_cmx::{attrs, begin_group, begin_layer, begin_page, chunk, end_group, end_layer, page, square};
+        use crate::synth_cmx::{attrs, begin_group, begin_layer, begin_page, chunk, end_group, end_layer, instr, page, square};
         let red = || square(&attrs(Some(1), None, false), 0, 0, 1000);
         let plain = vec![begin_page(None), begin_layer("L", None), red(), end_layer()];
         let grouped = vec![begin_page(None), begin_layer("L", None), begin_group(), begin_group(), red(), end_group(), end_group(), end_layer()];
         let damaged = [grouped.clone(), vec![vec![1, 0]]].concat();
-        let noted = |instructions: &[Vec<u8>], left: usize, limits: Limits| {
-            let bytes = chunk(b"junk", &page(instructions));
-            let mut probe = Probe::new(left);
-            let found = inner_page(&Cached::new(&bytes[..]), 0, bytes.len(), 0, &Budget::new(limits), &mut probe);
-            assert_eq!(probe.stopped, None);
-            (found.map(|(at, _)| at), probe.page.map(|page| (page.start, page.charged)))
-        };
+        // A curve without its points, then more chunks than a low limit has room for.
+        let long_damaged = [vec![begin_page(None), instr(CURVE, &[])], vec![red(); 30]].concat();
+        let noted = |instructions: &[Vec<u8>], left: usize, limits: Limits| recovery(&chunk(b"junk", &page(instructions)), left, limits);
         let whole = Limits::default();
         assert_eq!(noted(&plain, PROBE_FLOOR, whole), (Some(8), None));
-        assert_eq!(noted(&plain, STEP_COST - 1, whole), (None, Some((16, false))));
-        assert_eq!(noted(&plain, PROBE_FLOOR, Limits { chunks: 2, ..whole }), (None, Some((16, true))));
+        assert_eq!(noted(&plain, STEP_COST - 1, whole), (None, Some((16, None))));
+        assert_eq!(noted(&plain, PROBE_FLOOR, Limits { chunks: 2, ..whole }), (None, Some((16, Some(16)))));
         let flat = Limits { depth: 0, ..whole };
         assert_eq!(noted(&grouped, PROBE_FLOOR, whole), (Some(8), None));
-        assert_eq!(noted(&grouped, PROBE_FLOOR, flat), (None, Some((16, true))));
+        assert_eq!(noted(&grouped, PROBE_FLOOR, flat), (None, Some((16, Some(16)))));
         assert_eq!(noted(&damaged, PROBE_FLOOR, flat), (None, None));
+        assert_eq!(noted(&long_damaged, PROBE_FLOOR, Limits { chunks: 10, ..whole }), (None, None));
+    }
+
+    /// The page that [`inner_page`] finds after the chunk `bytes` starts with, and the one it could
+    /// not decide on: where its body starts, and where the body starts that is read again.
+    fn recovery(bytes: &[u8], left: usize, limits: Limits) -> (Option<usize>, Option<(usize, Option<usize>)>) {
+        let mut probe = Probe::new(left);
+        let found = inner_page(&Cached::new(bytes), 0, bytes.len(), 0, &Budget::new(limits), &mut probe);
+        assert_eq!(probe.stopped, None);
+        (found.map(|(at, _)| at), probe.page.map(|page| (page.start, page.charged.map(|(start, _)| start))))
+    }
+
+    /// Letters whose body holds the start of a page of one square, whose last instruction carries the
+    /// page that follows the letters. The page inside may take the place of the one after the letters
+    /// only when that one has no objects, and a limit can leave that open. Then the page after the
+    /// letters takes its share of the limits, as it does without the recovery.
+    #[test]
+    fn a_recovery_does_not_leave_out_a_page_that_a_limit_keeps_it_from_judging() {
+        use crate::synth_cmx::{attrs, begin_group, begin_layer, begin_page, end_group, end_layer, long_instr, page, square};
+        let red = || square(&attrs(Some(1), None, false), 0, 0, 1000);
+        let judged = |instructions: &[Vec<u8>], limits: Limits| {
+            let after = page(instructions);
+            let carried = long_instr(-1, &after);
+            let head = &carried[..carried.len() - after.len()];
+            let start = |name: &str| [begin_page(None), begin_layer(name, None), red(), end_layer(), head.to_vec()].concat();
+            let inner = ["Q", "Qa"].map(start).into_iter().find(|body| body.len() % 2 == 0).unwrap();
+            let length = |n: usize| u32::try_from(n).unwrap().to_le_bytes();
+            let letters = [&b"junk"[..], &length(inner.len() + 8), b"page", &length(inner.len() + after.len()), &inner].concat();
+            let (found, stopped_at) = recovery(&[&letters[..], &after].concat(), PROBE_FLOOR, limits);
+            (found, stopped_at.map(|(start, read)| (start, read == Some(letters.len() + 8))))
+        };
+        let open = (None, Some((16, true)));
+        let whole = Limits::default();
+        assert_eq!(judged(&[begin_page(None)], whole), (Some(8), None));
+        let long = [vec![begin_page(None), begin_layer("L", None)], vec![red(); 30], vec![end_layer()]].concat();
+        assert_eq!(judged(&long, whole), (None, None));
+        assert_eq!(judged(&long, Limits { chunks: 10, ..whole }), open);
+        let flat = Limits { depth: 0, ..whole };
+        let grouped = vec![begin_page(None), begin_layer("L", None), begin_group(), begin_group(), red(), end_group(), end_group(), end_layer()];
+        assert_eq!(judged(&grouped, whole), (None, None));
+        assert_eq!(judged(&grouped, flat), open);
+        // Damage does not tell that the page has no objects.
+        assert_eq!(judged(&[grouped, vec![vec![1, 0]]].concat(), flat), open);
+    }
+
+    /// Two pages inside letters: the first one goes on past the letters and carries a page without
+    /// objects, the second one ends with the letters. At a limit that leaves it open whether the first
+    /// may be taken, a pattern does not show the second one in its place.
+    #[test]
+    fn a_later_page_inside_letters_does_not_stand_for_one_a_limit_leaves_open() {
+        use crate::synth_cmx::{attrs, begin_layer, begin_page, cont, end_layer, end_page, long_instr, page, riff, square, tables};
+        let named = |name: &str| vec![begin_layer(name, None), square(&attrs(Some(1), None, false), 0, 0, 1000), end_layer()];
+        let second = ["B", "Bb"].map(|n| page(&[vec![begin_page(None)], named(n)].concat())).into_iter().find(|p| p.len() % 2 == 0).unwrap();
+        let empty = page(&[vec![begin_page(None)], vec![end_page(); 30]].concat());
+        let start = [begin_page(None), long_instr(-1, &[&second[..], &empty].concat())].concat();
+        let first = ["A", "Aa"].map(|n| [start.clone(), named(n).concat()].concat()).into_iter().find(|p| p.len() % 2 == 0).unwrap();
+        // The letters end where the second page does.
+        let letters = 8 + (start.len() - empty.len());
+        let length = |n: usize| u32::try_from(n).unwrap().to_le_bytes();
+        let bytes = [&[0u8, 0][..], b"junk", &length(letters), b"page", &length(first.len()), &first].concat();
+        let file = riff(&[vec![cont(b'4', 1e-7)], tables(), vec![bytes]].concat());
+        let shown = |chunks: usize| {
+            let d = pattern(&file, &mut Budget::new(Limits { chunks, ..Limits::default() })).ok()?;
+            let layer = d.pages.first().and_then(|p| p.layers.first()).map(|l| l.name.clone());
+            Some(layer.map(|name| name.to_lowercase().starts_with('a')))
+        };
+        assert_eq!(shown(1000), Some(Some(true)));
+        let at_limits: Vec<_> = (1..200).filter_map(shown).collect();
+        assert!(at_limits.len() < 199 && !at_limits.is_empty(), "{}", at_limits.len());
+        assert_eq!(at_limits, vec![Some(true); at_limits.len()]);
     }
 }
