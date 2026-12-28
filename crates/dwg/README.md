@@ -4,7 +4,32 @@ A byte-level bridge between DWG and DXF. It does not expose `acadrust` types: ca
 choose limits, and receive converted bytes plus notes about data the conversion could not preserve.
 Application document mapping remains with the caller.
 
-The default limits reject DWG inputs over 512 MiB and stop DXF output over 1 GiB. `Limits` holds
+`decode_to` reads a large DWG from a `Read + Seek + Send` source and writes ASCII DXF to the
+caller's writer as the worker makes it. A callback receives progress and can cancel the read.
+Write the DXF to a temporary file and read it with
+`craft_dxf::parts::PartReader`, which returns the tables and objects first, then the blocks and the
+entities in batches:
+
+```rust,ignore
+use std::{fs::File, ops::ControlFlow};
+use craft_dwg::StreamLimits;
+use craft_dxf::parts::{PartOptions, PartReader};
+
+// Use a fresh path in a temporary directory. Remove the file after import.
+let mut dxf = File::options().read(true).write(true).create_new(true).open("plan.tmp.dxf")?;
+let on = |_| ControlFlow::Continue(());
+let notes = craft_dwg::decode_to(File::open("plan.dwg")?, StreamLimits::default(), &mut dxf, on)?;
+let mut parts = PartReader::open(dxf, PartOptions::default(), |_| ControlFlow::Continue(()))?;
+while let Some(part) = parts.next_part()? {
+    // Import this part, then free it.
+}
+```
+
+The worker holds the DWG while it reads it, and the drawing `acadrust` builds from it until the DXF
+is written. `StreamLimits` rejects DWG inputs over 512 MiB and stops the DXF at 8 GiB by default.
+
+The rest of this section is about `decode` and `encode_*`, which hold the whole DXF. Their default
+limits reject DWG inputs over 512 MiB and stop DXF output over 1 GiB. `Limits` holds
 those two byte limits and is fixed: the entry points that take a `Limits` treat it as a fixed limit.
 `LimitOptions` holds the same byte limits with what is known of the machine's free memory, and the
 `_options` entry points take it. `LimitOptions::for_machine` (opening) and `LimitOptions::for_saving`

@@ -10,6 +10,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Traced::scaled` gives the shapes traced on a small copy of a picture at the full picture's size, with sharp edges. An
   app that traces at a fixed resolution draws the same shapes at every resolution.
 
+### craft-image-codecs: listing a TIFF with many directories takes memory in proportion to the file
+
+- `tiff_info` copies at most as many ExtraSamples values as the file has bytes, plus 4,194,304. A page whose values do
+  not fit in what is left of that limit is still listed, with an empty `extra_samples`, and `complete` is `false`.
+  Thousands of directories can point at one array of 65,535 values, so listing a file of a few hundred kilobytes used to
+  take gigabytes.
+- `decode`, `decode_tiff_page`, `TiffBands`, `probe_size`, `inspect_raster` and `has_unretained_source_data` no longer
+  copy the ExtraSamples of every page. `probe_size`, `inspect_raster` and `tiff_orientation` list no page after the one
+  they need.
+- `tiff_default_page` gives the index and directory offset of a file's default page without listing the pages after it.
+  `tiff_directory_resolution` reads the resolution of the directory at an offset, in pixels per inch.
+
 ### craft-ui-contract, craft-window: focus and window order of windows that run their own passes
 
 - On Windows a palette that is shown again no longer gives the focus back to the window that had it when another window
@@ -44,6 +56,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   loopback port.
 - A CLI on the host that inherited `FLATPAK_ID` from the program that started it now starts the app beside it.
   It used to start nothing.
+
+### craft-dxf and craft-dwg: large drawings are read in parts
+
+- New `craft_dxf::parts::PartReader` reads a DXF file, ASCII or binary, from any source that can seek. It returns the
+  header, classes, tables and objects first, then the blocks and then the entities in batches, so the whole tag list is
+  never in memory. `PartOptions` sets the size of a batch and the most one part may take. The file as a whole has no
+  limit. A closure is told the progress and can cancel the read.
+- New `craft_dwg::decode_to` reads a DWG from a `Read + Seek + Send` source and writes its DXF to a writer as
+  the worker makes it. Neither process holds the DXF, so `StreamLimits` allows 8 GiB of it, where `decode` stops at 1 GiB
+  by default. It reports progress, and canceling it stops the worker. `decode` and its limits do not change.
+- The worker's messages have a new version. An app that starts another program as its worker needs both built from the
+  same craft-dwg.
 
 ### craft-ui-panels: dialog buttons keep their size when the footer shows a message
 
