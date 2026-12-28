@@ -220,6 +220,7 @@ impl Strip<'_> {
                 let ctrl_alt = input.mods.alt && (input.mods.ctrl || (self.os != Os::Mac && input.mods.cmd));
                 let non_typing_cmd = (input.mods.cmd || input.mods.ctrl) && !ctrl_alt && !arrival.ime_next;
                 let claimed = batch.claimed.len() > claims || canvas || batch.menu.len() > menu_keys;
+                let repeats_here = batch.repeats.last() == Some(&batch.place);
                 // The raw fold already takes a digit hold's own digit. Other text it leaves beside the press
                 // remains typing, including after a hold becomes disabled and a paired single binding stays enabled.
                 let digit_only = !claimed
@@ -234,8 +235,27 @@ impl Strip<'_> {
                     // A mnemonic's text (a plain letter on the focused bar) is no field's typing.
                     claimed: claimed || shortcut_text,
                     digit_only,
-                    repeat: batch.repeats.last() == Some(&batch.place),
+                    repeat: repeats_here,
                 });
+                // A held menu-focus shortcut still owns its text. Use the platform-aware repeat check so another
+                // Mac web tap with no key-up still toggles the menu.
+                if repeats_here && matches!(batch.menu.get(menu_keys), Some(MenuKey::Focus)) {
+                    batch.menu.pop();
+                    // The browser can deliver the character before its press. Match adjacent text by logical key.
+                    // Only the last recorded press can already own the latest text. If this repeat claims it,
+                    // clear last_press so the repeat cannot also claim the following text.
+                    if !non_typing_cmd
+                        && !arrival.ime_next
+                        && batch.presses.last().and_then(|press| press.text).is_none_or(|index| index + 1 != batch.texts.len())
+                        && let Some(text) = batch.texts.last_mut()
+                        && !text.claimed
+                        && text.place + 1 == batch.place
+                        && input.typed.is_some_and(|key| text_key(&text.text) == Some(key) || (key == Key::Space && text.text == " "))
+                    {
+                        text.claimed = true;
+                        batch.last_press = None;
+                    }
+                }
                 // The release key is kept for withheld presses too: the held-over rule matches repeats by it.
                 if let Some(press) = batch.presses.get_mut(pushed) {
                     press.release = input.physical.or(input.typed);
