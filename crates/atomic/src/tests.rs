@@ -757,6 +757,12 @@ fn private_files_are_for_the_user_only_and_shared_documents_stay_shared() {
         atomic_write(&document, bytes).unwrap();
         assert!(users(&document));
     }
+    let replaced = d.0.join("replaced.bin");
+    let replacing = WriteOptions::default().with_private_replacement(true);
+    replacing.atomic_write(&replaced, b"first").unwrap();
+    assert!(users(&replaced), "a new file has the permissions asked for");
+    replacing.atomic_write(&replaced, b"second").unwrap();
+    assert_eq!(others(&replaced), None);
     let refusing = Faulty { refuse_stage_in: Some(d.0.clone()), ..Default::default() };
     copying().atomic_write_custom(&refusing, NO_RETRY, &copied, b"new").unwrap();
     assert!(users(&copied));
@@ -3115,6 +3121,44 @@ fn a_checked_write_makes_a_new_file_with_the_permissions_asked_for() {
         options.atomic_write_checked(&path, fill, under(&root)).unwrap();
         assert_eq!(mode(std::fs::metadata(&path).unwrap()), expected, "{name}");
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    }
+}
+
+/// A private replacement of a file that others can read is owner-only from its first byte on, except for a mode that the
+/// callback selects. Its content is never copied into the file that is there.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+#[test]
+fn a_private_replacement_does_not_take_the_old_files_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_d, root, _) = checked_folders("private_replacement");
+    let path = root.join("copy.bin");
+    let mode = |m: std::fs::Metadata| m.permissions().mode() & 0o777;
+    let shared = || {
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    };
+    let fill = |f: &mut File| {
+        assert_eq!(mode(f.metadata()?), 0o600, "before its first byte");
+        f.write_all(b"new")
+    };
+    let private = WriteOptions::default().with_private_replacement(true);
+    for checked in [false, true] {
+        shared();
+        if checked { private.atomic_write_checked(&path, fill, under(&root)) } else { private.atomic_write_with(&path, fill) }.unwrap();
+        assert_eq!(mode(std::fs::metadata(&path).unwrap()), 0o600, "checked: {checked}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    }
+
+    shared();
+    let selected = |f: &mut File| f.set_permissions(std::fs::Permissions::from_mode(0o640));
+    private.atomic_write_with(&path, selected).unwrap();
+    assert_eq!(mode(std::fs::metadata(&path).unwrap()), 0o640);
+
+    for refusing in [Faulty { refuse_renames: true, ..Default::default() }, Faulty { refuse_stage_in: Some(root.clone()), ..Default::default() }] {
+        shared();
+        assert!(private.with_copy_when_refused(true).atomic_write_custom(&refusing, NO_RETRY, &path, b"new").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        assert_no_temp(&root);
     }
 }
 

@@ -62,7 +62,9 @@ pub fn recovery_dir(
 /// doesn't exist and nothing can be moving (the move failed, or its lock can't be made). Two
 /// launches at once are kept apart by `recovery-migration.lock` beside `dir`, waiting at most 5 s;
 /// with a link in place of that file, nothing moves and `dir` is returned. Entries move through
-/// `.moving` and `.held` names so a half-done move is finished by the next launch.
+/// `.moving` and `.held` names so a half-done move is finished by the next launch. What moves
+/// becomes private, whatever access the older folder gave: the copies, their sidecars and, when it
+/// moves as a whole, the folder. On a Windows volume that keeps no access lists, it stays ordinary.
 // pc: apps/photocraft/src/app_dirs.rs:133 adopt_legacy_recovery, :138 adopt_legacy_recovery_waiting (MIGRATION_LOCK :115, MIGRATION_WAIT :118)
 #[cfg(not(target_arch = "wasm32"))]
 pub fn adopt_legacy_recovery(legacy: &Path, dir: &Path) -> PathBuf {
@@ -107,8 +109,8 @@ pub struct RecoveryEntry {
 /// before the next autosave loses nothing. Keys are sanitized ([`sanitize_key`]).
 ///
 /// Every method takes `&self`, so the app keeps one store in an `Arc` and shares it with its
-/// autosave jobs. New folders and copies are private, and an existing folder keeps its permissions.
-/// On a Windows volume that keeps no access lists, new folders and copies are ordinary.
+/// autosave jobs. New folders and copies are private, also a copy that replaces one that others could
+/// read, and an existing folder keeps its permissions. On a Windows volume that keeps no access lists, new folders and copies are ordinary.
 /// [`open`](Self::open) takes an exclusive `instance-<session>-<pid>-<n>.lock`, so
 /// [`leftovers`](Self::leftovers) offers only copies whose run has ended.
 #[cfg(not(target_arch = "wasm32"))]
@@ -163,7 +165,8 @@ impl RecoveryStore {
         let mut meta = meta.clone();
         meta.extension = sanitize_extension(&meta.extension);
         let copy = self.dir.join(format!("{key}.{}", meta.extension));
-        let private = WriteOptions::default().with_new_file_permissions(NewFilePermissions::Private);
+        // An adopted copy can come from a folder where others could read it.
+        let private = WriteOptions::default().with_new_file_permissions(NewFilePermissions::Private).with_private_replacement(true);
         private.atomic_write(&copy, bytes).or_else(|e| if written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
         let sidecar = Sidecar { meta, instance: Some(self.instance.clone()) };
         let json = serde_json::to_vec(&sidecar).map_err(std::io::Error::other)?;

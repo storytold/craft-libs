@@ -13,6 +13,8 @@ The functions here give Windows a list of the user and SYSTEM only in the call t
 | `create_private_dir` | A folder whose files inherit its list |
 | `open_new_private_file_where_kept` | An empty file, open for writing, on any volume |
 | `create_private_dir_where_kept`, `create_private_dir_all_where_kept` | A folder, or a folder and its missing parents, on any volume |
+| `restrict_to_owner` | Makes an existing file private |
+| `restrict_to_owner_where_kept` | Makes an existing file or folder private; one on a volume that keeps no access lists stays as it is |
 | `check_private_where_kept` | Checks that an open file is private or on a volume that keeps no access lists |
 
 ## Volumes that keep no access lists

@@ -191,6 +191,99 @@ fn recovery_copies_and_sidecars_are_private_in_an_existing_folder() {
     }
 }
 
+/// Lets other users read `path`.
+#[cfg(any(unix, windows))]
+fn share(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = if path.is_dir() { 0o755 } else { 0o644 };
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let entry = if path.is_dir() { "*S-1-5-32-545:(OI)(CI)R" } else { "*S-1-5-32-545:R" };
+        let icacls = std::process::Command::new("icacls").arg(path).args(["/grant", entry]).output().unwrap();
+        assert!(icacls.status.success(), "{}", String::from_utf8_lossy(&icacls.stderr));
+    }
+    assert!(!is_private(path));
+}
+
+/// Whether no other user has access to `path`.
+#[cfg(any(unix, windows))]
+fn is_private(path: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o077 == 0
+    }
+    #[cfg(windows)]
+    {
+        use crate::owner_only::{current_user_sid, foreign_access, sddl_of};
+        foreign_access(&sddl_of(path).unwrap(), &current_user_sid().unwrap()).is_none()
+    }
+}
+
+// The old folder moves as a whole when there is no new one, and copy by copy when there is one, which keeps its access.
+#[cfg(any(unix, windows))]
+#[test]
+fn copies_that_others_could_read_are_private_after_the_move() {
+    for whole in [true, false] {
+        let scratch = Scratch::new();
+        let (legacy, dir) = (scratch.0.join("old"), scratch.0.join("new").join("Recovery"));
+        std::fs::create_dir(&legacy).unwrap();
+        share(&legacy);
+        let names = ["a.pcraft", "a.json", ".a.craft_tmp"];
+        for name in names {
+            std::fs::write(legacy.join(name), name).unwrap();
+            share(&legacy.join(name));
+        }
+        if !whole {
+            std::fs::create_dir_all(&dir).unwrap();
+            share(&dir);
+        }
+        assert_eq!(adopt_legacy_recovery(&legacy, &dir), dir);
+        assert!(!legacy.exists());
+        assert_eq!(is_private(&dir), whole);
+        for name in names {
+            assert_eq!(std::fs::read(dir.join(name)).unwrap(), name.as_bytes());
+            assert!(is_private(&dir.join(name)), "{name}, whole: {whole}");
+        }
+    }
+}
+
+// A link in the old folder moves as a link, and the file it leads to keeps its access.
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_old_folder_does_not_change_the_file_it_leads_to() {
+    let scratch = Scratch::new();
+    let (legacy, dir, outside) = (scratch.0.join("old"), scratch.0.join("new"), scratch.0.join("outside.pcraft"));
+    std::fs::create_dir(&legacy).unwrap();
+    std::fs::write(&outside, b"work").unwrap();
+    share(&outside);
+    std::os::unix::fs::symlink(&outside, legacy.join("a.pcraft")).unwrap();
+    assert_eq!(adopt_legacy_recovery(&legacy, &dir), dir);
+    assert_eq!(std::fs::read_link(dir.join("a.pcraft")).unwrap(), outside);
+    assert!(!is_private(&outside));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn an_autosave_makes_the_adopted_copy_and_its_sidecar_private() {
+    let scratch = Scratch::new();
+    let (copy, side) = (scratch.0.join("old.pcraft"), scratch.0.join("old.json"));
+    std::fs::write(&copy, b"work").unwrap();
+    std::fs::write(&side, sidecar("a.psd", None)).unwrap();
+    share(&copy);
+    share(&side);
+    let store = RecoveryStore::open(&scratch.0).unwrap();
+    let entry = listed(&store, "old").unwrap();
+    store.adopt(1, &entry);
+    store.write(1, &meta("a.psd", 2), b"more").unwrap();
+    assert_eq!(std::fs::read(&copy).unwrap(), b"more");
+    assert!(is_private(&copy) && is_private(&side));
+}
+
 // A copy written by a run that is gone is a leftover; one of a live instance (its lock held) is
 // not; discard removes copy and sidecar.
 #[test]

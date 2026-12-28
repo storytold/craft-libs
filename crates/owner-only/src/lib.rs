@@ -14,7 +14,8 @@
 //!
 //! FAT32 and exFAT keep no access lists. Only the `_where_kept` functions that create a file or folder give you an
 //! ordinary one there. When creating a file or folder, they ask the volume whether it keeps access lists only if the
-//! new file or folder did not get its list. Use the strict creation functions for credentials.
+//! new file or folder did not get its list. `restrict_to_owner_where_kept` leaves an existing file or folder there as it
+//! is. Use the strict creation functions for credentials.
 #![warn(missing_docs)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -245,6 +246,48 @@ pub fn restrict_to_owner(path: &std::path::Path, me: &str) -> std::io::Result<()
     still_foreign(&sddl_of(path)?, me)
 }
 
+/// Make the existing file or folder `path` private to the current user, as [`restrict_to_owner`] does, for one that has
+/// to work on every volume: on one that keeps no access lists (FAT32, exFAT) it stays as it is, and the call succeeds.
+/// One that is private already is not changed. A folder gets the list that [`create_private_dir`] gives a new one, which
+/// files created in it inherit; Windows also takes the entries that files in it inherited from the old list away. A
+/// file with an entry of its own keeps that entry until it is restricted itself. A link is an error of kind
+/// [`std::io::ErrorKind::InvalidInput`].
+#[cfg(windows)]
+pub fn restrict_to_owner_where_kept(path: &std::path::Path) -> std::io::Result<()> {
+    restrict_where_kept(path, &current_user_sid()?, keeps_lists)
+}
+
+/// [`restrict_to_owner_where_kept`] for the user with SID `me`, with `keeps_lists` to say whether the volume keeps
+/// access lists.
+#[cfg(windows)]
+fn restrict_where_kept(path: &std::path::Path, me: &str, keeps_lists: impl FnOnce(&std::fs::File) -> std::io::Result<bool>) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    /// `FILE_READ_DATA`, without which the share mode has no effect.
+    const READ_DATA: u32 = 0x1;
+    /// `FILE_SHARE_READ` and `FILE_SHARE_WRITE`: no `FILE_SHARE_DELETE`, so the name stays with this file or folder
+    /// while its access list is set by name.
+    const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+    let entry = folder_options(READ_DATA).share_mode(SHARE_READ_WRITE).open(path)?;
+    let metadata = entry.metadata()?;
+    if metadata.file_type().is_symlink() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the name holds a link"));
+    }
+    let is_dir = metadata.is_dir();
+    let private = || {
+        let sddl = sddl_of_file(&entry)?;
+        match if is_dir { foreign_folder_access(&sddl, me) } else { foreign_access(&sddl, me) } {
+            None => Ok(()),
+            Some(problem) => Err(std::io::Error::other(format!("access could not be restricted to the owner: {problem}"))),
+        }
+    };
+    if private().is_ok() {
+        return Ok(());
+    }
+    let own = owner_descriptor(me, is_dir)?;
+    let restricted = security::set_access_list(path, &own).and_then(|()| security::set_owner(path, &own)).and_then(|()| private());
+    private_or_unkept(restricted, || keeps_lists(&entry))
+}
+
 /// Create the folder `dir`, which must not exist yet and whose parent must, with user `me` (as for
 /// [`restrict_to_owner`]) as its owner and an access list of that user and SYSTEM only, which every
 /// file created in it inherits, given to Windows in the call that creates the folder. The folder
@@ -336,6 +379,13 @@ fn keeps_lists(file: &std::fs::File) -> std::io::Result<bool> {
 /// Opens a folder for descriptor and volume checks without following a link at its name.
 #[cfg(windows)]
 fn open_folder(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
+    folder_options(0).open(dir)
+}
+
+/// The options that open a folder or a file to read its descriptor and attributes, with the access rights `more`
+/// besides, and that open a link itself.
+#[cfg(windows)]
+fn folder_options(more: u32) -> std::fs::OpenOptions {
     use std::os::windows::fs::OpenOptionsExt as _;
     /// `FILE_READ_ATTRIBUTES`.
     const READ_ATTRIBUTES: u32 = 0x80;
@@ -343,7 +393,9 @@ fn open_folder(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
     /// `FILE_FLAG_BACKUP_SEMANTICS`, without which a folder can't be opened.
     const BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    std::fs::OpenOptions::new().access_mode(READ_ATTRIBUTES | READ_CONTROL).custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT).open(dir)
+    let mut options = std::fs::OpenOptions::new();
+    options.access_mode(READ_ATTRIBUTES | READ_CONTROL | more).custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT);
+    options
 }
 
 /// `checked`, the outcome of the check that a new file or folder is private, or `Ok` when the check failed on a volume
@@ -682,6 +734,41 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn an_existing_file_or_folder_that_users_can_read_is_made_private() {
+        let dir = shared_dir("craft-owner-only-restrict-kept");
+        let me = user();
+        let (folder, link) = (dir.path().join("recovery"), dir.path().join("link"));
+        let file = folder.join("a.pcraft");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(&file, b"work").unwrap();
+        assert!(sddl_of(&folder).unwrap().contains(";S-1-5-32-545)") && sddl_of(&file).unwrap().contains(";S-1-5-32-545)"));
+
+        // `ME` is not the user, so the check fails, as it does on FAT32 and exFAT.
+        for (name, refused) in [("kept", (|| Ok(true)) as fn() -> std::io::Result<bool>), ("silent", || Err(std::io::Error::other("no answer")))] {
+            let other = dir.path().join(name);
+            std::fs::write(&other, b"work").unwrap();
+            let err = restrict_where_kept(&other, ME, |_| refused()).unwrap_err();
+            assert!(!err.to_string().contains("no answer"), "{err}");
+        }
+
+        restrict_to_owner_where_kept(&folder).unwrap();
+        assert_eq!(foreign_folder_access(&sddl_of(&folder).unwrap(), &me), None);
+        restrict_to_owner_where_kept(&file).unwrap();
+        assert_eq!(foreign_access(&sddl_of(&file).unwrap(), &me), None);
+        assert_eq!(std::fs::read(&file).unwrap(), b"work");
+        let later = folder.join("later.pcraft");
+        std::fs::write(&later, b"more").unwrap();
+        assert!(!sddl_of(&later).unwrap().contains(";S-1-5-32-545)"), "a new file inherits the folder's new list");
+
+        assert_eq!(restrict_to_owner_where_kept(&dir.path().join("missing")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        // A junction needs no privilege, unlike a symbolic link.
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&folder).output().unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        assert_eq!(restrict_to_owner_where_kept(&link).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn each_missing_folder_is_private_and_an_existing_one_keeps_its_list() {
         let dir = shared_dir("craft-owner-only-kept-folders");
         let (app, recovery) = (dir.path().join("app"), dir.path().join("app").join("recovery"));
@@ -801,6 +888,9 @@ mod tests {
         let mut file = open_new_private_file_where_kept(&path, 0).unwrap();
         file.write_all(b"copy").unwrap();
         drop(file);
+        for existing in [&nested, &path] {
+            restrict_to_owner_where_kept(existing).unwrap();
+        }
         assert_eq!(std::fs::read(&path).unwrap(), b"copy");
     }
 

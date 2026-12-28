@@ -177,6 +177,11 @@ apply callback-selected modes afterward. A required mode change that fails is re
 silently ignored. Existing-file replacements and deliberate callback changes can therefore
 still require `chmod`; this is not a claim that every save works on every external filesystem.
 
+With `WriteOptions::with_private_replacement(true)`, a file that replaces an existing one is private on
+Unix too. The new file does not get the mode, group or access ACL of the old one, and no `chmod` is
+attempted. A mode selected by the callback is kept. `copy_when_refused` does not copy into an existing
+file with this option: the save fails and the file stays as it was. Autosave recovery copies use it.
+
 These policies do not promise preservation of existing ACLs, ownership or other metadata
 across replacements. The copy fallback never overwrites an existing target, but a reader may
 see the newly created target while it is being copied. A failed copy is removed.

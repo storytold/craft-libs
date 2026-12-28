@@ -275,7 +275,7 @@ impl RenameRetry {
 }
 
 /// Creation permissions for a new file on Unix and Windows. On Unix, existing destination modes are
-/// preserved. On Windows a replacement does not keep the access list of the file it replaces: it
+/// preserved unless [`WriteOptions::private_replacement`] is set. On Windows a replacement does not keep the access list of the file it replaces: it
 /// gets the one that these permissions give a new file. Streaming callbacks may change a new
 /// file's mode; choose `Private` up front when payload must not start with broader access.
 #[non_exhaustive]
@@ -317,6 +317,11 @@ pub struct WriteOptions {
     /// [`WriteOptions::atomic_write_checked`]. On Windows it does not apply to the replacement of a
     /// file with `Private` content either, which the copy would give the old file's readers.
     pub copy_when_refused: bool,
+    /// Make a file that replaces one that exists when the save starts private, as
+    /// [`NewFilePermissions::Private`] makes a new one: on Unix it does not get the mode, group or access ACL of the file it replaces. A mode
+    /// the streaming callback selects is kept. `copy_when_refused` does not copy into an existing
+    /// file then, because that file keeps its readers. Off by default.
+    pub private_replacement: bool,
 }
 
 impl WriteOptions {
@@ -338,13 +343,25 @@ impl WriteOptions {
         self
     }
 
+    /// Select whether a file that replaces an existing one is private instead of taking its mode.
+    ///
+    /// ```
+    /// use craft_atomic::{NewFilePermissions, WriteOptions};
+    /// let private = WriteOptions::default().with_new_file_permissions(NewFilePermissions::Private).with_private_replacement(true);
+    /// # let _ = private;
+    /// ```
+    pub const fn with_private_replacement(mut self, private: bool) -> Self {
+        self.private_replacement = private;
+        self
+    }
+
     /// [`atomic_write`] with this new-file permission policy.
     pub fn atomic_write(self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         self.atomic_write_custom(&RealFs, RenameRetry::platform(), path, bytes)
     }
 
     /// [`atomic_write_with`] with this policy. Existing modes are restored after the callback;
-    /// for new files, callback-selected modes are kept.
+    /// for new files, and with `private_replacement`, callback-selected modes are kept.
     pub fn atomic_write_with(self, path: &Path, write_fn: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
         self.atomic_write_with_custom(&RealFs, RenameRetry::platform(), path, write_fn)
     }
@@ -391,7 +408,7 @@ impl WriteOptions {
     ) -> io::Result<()> {
         #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
         {
-            anchored::replace_checked(path, self.new_file_permissions, write_fn, &check)
+            anchored::replace_checked(path, self, write_fn, &check)
         }
         #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple")))]
         {
@@ -516,7 +533,6 @@ fn replace_with_options(
     fill: impl FnOnce(&mut File) -> io::Result<()>,
     check: Option<Check<'_>>,
 ) -> io::Result<()> {
-    let new_permissions = options.new_file_permissions;
     let target = resolve_links(path)?;
     let (dir, name) = split(&target, path)?;
     let (dir, target, identity) = checked_target(check, dir, target, path)?;
@@ -524,6 +540,9 @@ fn replace_with_options(
     run_check(check, &dir, &target, identity)?;
     let existing = std::fs::metadata(&target).ok();
     let existed = existing.is_some();
+    let private_replacement = existed && options.private_replacement;
+    let new_permissions = if private_replacement { NewFilePermissions::Private } else { options.new_file_permissions };
+    let options = options.with_new_file_permissions(new_permissions);
     if existing.as_ref().is_some_and(|m| m.is_file()) {
         check_writable(&target).map_err(|e| read_only_error(e, path))?;
     }
@@ -536,9 +555,9 @@ fn replace_with_options(
                 remove_stage(fs, &dir, &tmp, None);
                 return Err(e);
             }
-            let dest = Destination { target: &target, dir: &dir, path, before: existing.as_ref() };
+            let dest = Destination { target: &target, dir: &dir, path, before: existing.as_ref(), private_replacement };
             // On Windows no later step gives a private file the access list of its folder.
-            let creation = if cfg!(windows) { options.new_file_permissions } else { NewFilePermissions::Private };
+            let creation = if cfg!(windows) { new_permissions } else { NewFilePermissions::Private };
             return write_over(fs, &tmp.path, dest, creation, refused);
         }
     };
@@ -562,7 +581,7 @@ fn replace_with_options(
                 remove_stage(fs, &dir, &tmp, identity);
                 return Err(e);
             }
-            let dest = Destination { target: &target, dir: &dir, path, before: existing.as_ref() };
+            let dest = Destination { target: &target, dir: &dir, path, before: existing.as_ref(), private_replacement };
             return write_over(fs, &tmp.path, dest, new_permissions, rename_error(e, path, existed));
         }
         remove_stage(fs, &dir, &tmp, identity);
@@ -798,7 +817,8 @@ fn stage(
     let new_permissions = options.new_file_permissions;
     let existed = replaced.is_some();
     // Windows files carry only a read-only flag, and a read-only file can't be replaced.
-    let perms = replaced.filter(|_| cfg!(unix)).map(|(_, m)| m.permissions());
+    // A private replacement keeps the mode its stage is created with.
+    let perms = replaced.filter(|_| cfg!(unix) && !options.private_replacement).map(|(_, m)| m.permissions());
     // A folder or other non-file at the target has no attributes a stage could carry.
     let keep = replaced.map(|(_, m)| m).filter(|m| m.is_file());
     // New documents inherit the directory's policy directly: no probe or chmod is needed.
@@ -942,13 +962,15 @@ fn copy_may_follow(refused: &io::Error) -> bool {
 
 /// The destination of a save that falls back to copying: `target` with links resolved, the folder
 /// `dir` that holds it, the `path` the caller gave, and `before`, `target` as it was when the save
-/// started (`None` when it was missing).
+/// started (`None` when it was missing). With `private_replacement` nothing is copied into a file
+/// that is there.
 #[derive(Clone, Copy)]
 struct Destination<'a> {
     target: &'a Path,
     dir: &'a Path,
     path: &'a Path,
     before: Option<&'a std::fs::Metadata>,
+    private_replacement: bool,
 }
 
 /// The stage in the system's temporary folder, for a folder that refused it with `refused`. `None`
@@ -1011,7 +1033,7 @@ fn stage_elsewhere(fs: &dyn AtomicFs, elsewhere: bool, refused: &io::Error, name
 /// permissions.
 fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissions: NewFilePermissions, refused: io::Error) -> io::Result<()> {
     use std::io::{Seek as _, SeekFrom};
-    let Destination { target, dir, path, before } = dest;
+    let Destination { target, dir, path, before, private_replacement } = dest;
     let lookup = std::fs::symlink_metadata(target);
     let missing = matches!(&lookup, Err(e) if e.kind() == io::ErrorKind::NotFound);
     // A destination that was missing when the save started and has a file now got it from another
@@ -1113,7 +1135,7 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
             }
         };
     }
-    if cfg!(windows) && new_permissions == NewFilePermissions::Private {
+    if private_replacement || (cfg!(windows) && new_permissions == NewFilePermissions::Private) {
         let _ = fs.remove(tmp);
         return Err(refused);
     }

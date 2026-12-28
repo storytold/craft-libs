@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-platform, craft-atomic, craft-owner-only: recovery copies from an earlier folder become private
+
+- `adopt_legacy_recovery` takes the access of other users away from the copies and sidecars it moves, and from the
+  folder when it moves as a whole. Before, a move on the same volume kept the access they had. When the access can't be
+  changed, they are moved as private copies. On a Windows volume that keeps no access lists they stay ordinary files.
+- `RecoveryStore::write` makes the copy and the sidecar private on Unix when they replace files that others could read.
+- New `craft_atomic::WriteOptions::private_replacement` and `with_private_replacement`: a file that replaces an existing
+  one does not get its mode, group or access ACL. Off by default.
+- New `craft_owner_only::restrict_to_owner_where_kept` for an existing file or folder on Windows. It leaves one on a
+  volume that keeps no access lists as it is.
+
 ### craft-atomic, craft-platform, craft-font-catalog, craft-artcraft-account: private files are private on Windows too
 
 - `NewFilePermissions::Private` creates a file with an access list of the user and SYSTEM only on Windows. A replacement

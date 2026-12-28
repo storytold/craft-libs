@@ -176,18 +176,85 @@ fn side_entries(folder: &Path, of: &Path, suffix: &str) -> Vec<PathBuf> {
 }
 
 /// Moves the file or folder `from` to `to` without ever replacing anything at `to`. On one
-/// volume a folder is renamed and a file is hard-linked, then unlinked at `from`. Otherwise
-/// (another volume) it is copied ([`move_across`]).
+/// volume it is made private, then a folder is renamed and a file is hard-linked and unlinked at
+/// `from`. Otherwise (another volume, or access that can't be taken away) it is copied
+/// ([`move_across`]), and the copy is private.
 fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
+    move_path_with(from, to, make_private)
+}
+
+/// [`move_path`] with `make_private` for each file and folder that moves without a copy.
+fn move_path_with(from: &Path, to: &Path, make_private: impl Fn(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
     if std::fs::symlink_metadata(to).is_ok() {
         return Err(already_exists(to));
     }
-    let meta = std::fs::symlink_metadata(from)?;
-    let moved = if meta.is_dir() { std::fs::rename(from, to) } else { std::fs::hard_link(from, to).and_then(|()| std::fs::remove_file(from)) };
+    let is_dir = std::fs::symlink_metadata(from)?.is_dir();
+    let moved = make_all_private(from, &make_private)
+        .and_then(|()| if is_dir { std::fs::rename(from, to) } else { std::fs::hard_link(from, to).and_then(|()| std::fs::remove_file(from)) });
     match moved {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            // An earlier version that still runs can have replaced a copy between the two steps. The copy is at its new
+            // place now, so it stays there when this fails.
+            let _ = make_all_private(to, &make_private);
+            Ok(())
+        }
         Err(e) if matches!(e.kind(), std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::DirectoryNotEmpty) => Err(e),
         Err(_) => move_across(from, to),
+    }
+}
+
+/// Calls `make_private` for the file or folder `path` and everything in it, a folder before its entries. Links are left
+/// out, and so is an entry that is gone by the time it is reached.
+fn make_all_private(path: &Path, make_private: impl Fn(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut waiting = vec![path.to_path_buf()];
+    while let Some(next) = waiting.pop() {
+        let done = std::fs::symlink_metadata(&next).and_then(|meta| {
+            if meta.is_file() || meta.is_dir() {
+                make_private(&next)?;
+            }
+            if meta.is_dir() {
+                for entry in std::fs::read_dir(&next)? {
+                    waiting.push(entry?.path());
+                }
+            }
+            Ok(())
+        });
+        match done {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && next != path => {}
+            done => done?,
+        }
+    }
+    Ok(())
+}
+
+/// Takes the access of other users to the plain file or folder `path` away: on Unix the mode bits of the group and
+/// others, on Windows every entry of the access list but the user's and SYSTEM's, where the volume keeps access lists.
+/// It is the same file under every name it has, so a hard link to it elsewhere gets the same access. An access control
+/// list of macOS stays.
+fn make_private(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        crate::owner_only::restrict_to_owner_where_kept(path)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let named = std::fs::symlink_metadata(path)?;
+        if named.permissions().mode() & 0o077 == 0 {
+            return Ok(());
+        }
+        // The mode is changed through the open file, so a link put at the name meanwhile changes no other file.
+        let file = std::fs::File::open(path)?;
+        let opened = file.metadata()?;
+        if (named.dev(), named.ino()) != (opened.dev(), opened.ino()) {
+            return Err(std::io::Error::other(format!("{} was replaced while its access was changed", path.display())));
+        }
+        file.set_permissions(std::fs::Permissions::from_mode(opened.permissions().mode() & 0o700))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        Ok(())
     }
 }
 
@@ -320,6 +387,51 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::copy_tree;
+    #[cfg(unix)]
+    use super::{make_private, move_path_with};
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_replaced_during_its_move_is_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = craft_testkit::temp::TempDir::new("recovery-replaced").unwrap();
+        let (old, newer, new) = (scratch.path().join("a.pcraft"), scratch.path().join("newer"), scratch.path().join("moved.pcraft"));
+        for (path, content) in [(&old, b"work"), (&newer, b"more")] {
+            std::fs::write(path, content).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let replacing = |path: &std::path::Path| {
+            make_private(path)?;
+            if newer.exists() { std::fs::rename(&newer, path) } else { Ok(()) }
+        };
+        move_path_with(&old, &new, replacing).unwrap();
+        assert_eq!(std::fs::read(&new).unwrap(), b"more");
+        assert_eq!(std::fs::metadata(&new).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    /// The copy is the user's alone, and the original goes.
+    #[cfg(unix)]
+    #[test]
+    fn what_cannot_be_made_private_is_moved_as_a_copy() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = craft_testkit::temp::TempDir::new("recovery-refused").unwrap();
+        let (file, folder) = (scratch.path().join("a.pcraft"), scratch.path().join("old"));
+        std::fs::create_dir(&folder).unwrap();
+        for path in [&file, &folder.join("b.pcraft")] {
+            std::fs::write(path, b"work").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let moved = scratch.path().join("new");
+        std::fs::create_dir(&moved).unwrap();
+        for (from, to, copy) in [(&file, moved.join("a.pcraft"), "a.pcraft"), (&folder, moved.join("folder"), "folder/b.pcraft")] {
+            move_path_with(from, &to, |_| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))).unwrap();
+            assert!(!from.exists());
+            assert_eq!(std::fs::read(moved.join(copy)).unwrap(), b"work");
+            for path in [&to, &moved.join(copy)] {
+                assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o077, 0, "{}", path.display());
+            }
+        }
+    }
 
     /// The folder and the file in it are the user's alone, whatever access the originals gave.
     #[test]
