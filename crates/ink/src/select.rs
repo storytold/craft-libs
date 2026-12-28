@@ -55,6 +55,10 @@ impl Lasso {
     }
 
     /// Left, top, width and height of the loop.
+    ///
+    /// The extents are rounded outward when `left + width` (or `top + height`) would fall below
+    /// the loop's rightmost (or bottommost) coordinate, so the rectangle encloses every point: a
+    /// tiny extent against a large offset otherwise rounds down past the loop's maximum.
     pub fn bounds(&self) -> [f64; 4] {
         let mut bounds = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
         for [x, y] in &self.polygon {
@@ -63,7 +67,17 @@ impl Lasso {
             bounds[2] = bounds[2].max(*x);
             bounds[3] = bounds[3].max(*y);
         }
-        [bounds[0], bounds[1], bounds[2] - bounds[0], bounds[3] - bounds[1]]
+        let extent = |low: f64, high: f64| {
+            let mut width = high - low;
+            loop {
+                if low + width >= high {
+                    break;
+                }
+                width = width.next_up();
+            }
+            width
+        };
+        [bounds[0], bounds[1], extent(bounds[0], bounds[2]), extent(bounds[1], bounds[3])]
     }
 
     /// Whether a point is inside the loop, by the even–odd rule. A non-finite point is never
@@ -396,6 +410,19 @@ mod tests {
             assert!(!lasso.contains([-5.1, 1.0]), "{polygon:?}");
             assert!(lasso.contains([-4.9, 1.0]), "{polygon:?}");
         }
+    }
+
+    #[test]
+    fn bounds_enclose_the_loop_when_the_extent_rounds_down() {
+        // The width of a 1-point-wide box with a 1e-17 right side rounds to 1, so left + width
+        // would be 0: below the loop's maximum. The extent is rounded outward instead.
+        let narrow = Lasso::new(&[[-1.0, 0.0], [1e-17, 0.0], [1e-17, 1.0], [-1.0, 1.0]]).expect("a box");
+        let [x, y, w, h] = narrow.bounds();
+        assert!(x + w >= 1e-17, "{x} + {w} is below the loop maximum");
+        assert!(y + h >= 1.0, "{y} + {h} is below the loop maximum");
+        assert!(narrow.contains([5e-18, 0.5]));
+        // A box whose extents are exact keeps them.
+        assert_eq!(square().bounds(), [0.0, 0.0, 10.0, 10.0]);
     }
 
     #[test]

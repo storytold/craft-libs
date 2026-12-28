@@ -388,6 +388,9 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
     let mut paths: Vec<Vec<[f32; 2]>> = Vec::new();
     let (mut out, mut gap) = (false, f32::INFINITY);
     let mut between: Vec<[f32; 2]> = Vec::new();
+    // The near-tip path the pen takes after the second barb's return closes; it is checked like
+    // the one between the barbs.
+    let mut trailing: Vec<[f32; 2]> = Vec::new();
     // The point that closes an excursion is where the barb's return leg ends; keep it with the
     // path so the outgoing leg and the return can be fitted separately.
     // A sparse return can overshoot the tip by a point or two; count that as the return too, or
@@ -416,6 +419,8 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
                 }
             } else if barbs.len() == 1 {
                 between.push(*q);
+            } else if barbs.len() == 2 {
+                trailing.push(*q);
             }
             out = false;
             if barbs.len() == 1 {
@@ -424,60 +429,11 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
         }
     }
     let &[(l1, b1), (l2, b2)] = barbs.as_slice() else { return None };
-    // The near-tip path between the barbs returns to the tip without a large detour. Straight
-    // travel from a tip overshoot into the second barb is fine even across a long step, while a
-    // detour that turns back along the shaft by more than the return zone is not. The swing is
-    // measured between turning points: the run that ends at the first turning point is the
-    // approach from the closing point, which may cross the tip, so it is not charged against the
-    // return zone.
-    if let Some(&closing) = paths[0].last() {
-        let dir = [(tip[0] - tail[0]) / shaft, (tip[1] - tail[1]) / shaft];
-        let along = |q: [f32; 2]| (q[0] - tip[0]) * dir[0] + (q[1] - tip[1]) * dir[1];
-        let hysteresis = (0.01 * shaft).max(0.5);
-        let allow = 1.5 * return_near;
-        // The closing point turns the path only when the first leg runs against the direction the
-        // path arrived in: a return leg that overshoots the tip arrives moving forward, so a leg
-        // that keeps moving forward is a straight continuation across the tip, while one that
-        // leaves backward turned at the closing point.
-        let arrived: i8 = paths[0].windows(2).last().map_or(0, |pair| {
-            let step = along(closing) - along(pair[0]);
-            if step.abs() <= hysteresis {
-                0
-            } else if step > 0.0 {
-                1
-            } else {
-                -1
-            }
-        });
-        let mut run_start = along(closing);
-        let mut extreme = run_start;
-        let mut run_direction = 0i8;
-        let mut saw_reversal = false;
-        for q in &between {
-            let current = along(*q);
-            if run_direction == 0 {
-                let displacement = current - run_start;
-                if displacement.abs() > hysteresis {
-                    run_direction = if displacement > 0.0 { 1 } else { -1 };
-                    extreme = current;
-                }
-            } else if (run_direction > 0 && current > extreme) || (run_direction < 0 && current < extreme) {
-                extreme = current;
-            } else {
-                let rewind = if run_direction > 0 { extreme - current } else { current - extreme };
-                if rewind > hysteresis {
-                    let closed_turn = !saw_reversal && arrived != 0 && run_direction == -arrived;
-                    if (saw_reversal || closed_turn) && (extreme - run_start).abs() > allow {
-                        return None;
-                    }
-                    saw_reversal = true;
-                    run_start = extreme;
-                    run_direction = -run_direction;
-                    extreme = current;
-                }
-            }
-        }
-        if saw_reversal && (extreme - run_start).abs() > allow {
+    // The near-tip path between the barbs returns to the tip without a large detour, and so must
+    // the near-tip path after the second barb closes.
+    for (path, near) in paths.iter().zip([between.as_slice(), trailing.as_slice()]) {
+        let Some(&closing) = path.last() else { continue };
+        if near_tip_detour(tail, tip, shaft, return_near, closing, path, near) {
             return None;
         }
     }
@@ -515,6 +471,63 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
     let ok = |l: f32, a: f32| (BARB_LEN.0 * shaft..=BARB_LEN.1 * shaft).contains(&l) && (BARB_ANGLE.0..=BARB_ANGLE.1).contains(&a);
     let similar = l1.max(l2) <= 2.5 * l1.min(l2) && (a1 - a2).abs() <= 35.0;
     (ok(l1, a1) && ok(l2, a2) && s1 * s2 < 0.0 && similar).then_some(InkShape::Arrow { a: tail, b: tip, head_at_end: true, head_at_start: false })
+}
+
+/// Whether the near-tip path `near` that leaves `closing` (the last point of `path`, one barb's
+/// return leg) turns back along the shaft by more than the return zone.
+///
+/// Straight travel from a tip overshoot into a barb is fine even across a long step, while a
+/// detour that turns back along the shaft by more than the return zone is not. The swing is
+/// measured between turning points: the run that ends at the first turning point is the approach
+/// from the closing point, which may cross the tip, so it is not charged against the return zone.
+fn near_tip_detour(tail: [f32; 2], tip: [f32; 2], shaft: f32, return_near: f32, closing: [f32; 2], path: &[[f32; 2]], near: &[[f32; 2]]) -> bool {
+    let dir = [(tip[0] - tail[0]) / shaft, (tip[1] - tail[1]) / shaft];
+    let along = |q: [f32; 2]| (q[0] - tip[0]) * dir[0] + (q[1] - tip[1]) * dir[1];
+    let hysteresis = (0.01 * shaft).max(0.5);
+    let allow = 1.5 * return_near;
+    // The closing point turns the path only when the first leg runs against the direction the
+    // path arrived in: a return leg that overshoots the tip arrives moving forward, so a leg that
+    // keeps moving forward is a straight continuation across the tip, while one that leaves
+    // backward turned at the closing point.
+    let arrived: i8 = path.windows(2).last().map_or(0, |pair| {
+        let step = along(closing) - along(pair[0]);
+        if step.abs() <= hysteresis {
+            0
+        } else if step > 0.0 {
+            1
+        } else {
+            -1
+        }
+    });
+    let mut run_start = along(closing);
+    let mut extreme = run_start;
+    let mut run_direction = 0i8;
+    let mut saw_reversal = false;
+    for q in near {
+        let current = along(*q);
+        if run_direction == 0 {
+            let displacement = current - run_start;
+            if displacement.abs() > hysteresis {
+                run_direction = if displacement > 0.0 { 1 } else { -1 };
+                extreme = current;
+            }
+        } else if (run_direction > 0 && current > extreme) || (run_direction < 0 && current < extreme) {
+            extreme = current;
+        } else {
+            let rewind = if run_direction > 0 { extreme - current } else { current - extreme };
+            if rewind > hysteresis {
+                let closed_turn = !saw_reversal && arrived != 0 && run_direction == -arrived;
+                if (saw_reversal || closed_turn) && (extreme - run_start).abs() > allow {
+                    return true;
+                }
+                saw_reversal = true;
+                run_start = extreme;
+                run_direction = -run_direction;
+                extreme = current;
+            }
+        }
+    }
+    saw_reversal && (extreme - run_start).abs() > allow
 }
 
 /// Left, top, width and height of `pts` (zero for none).
@@ -2187,6 +2200,19 @@ mod tests {
         let sampled = [[0.0, 0.0], [100.0, 0.0], [80.0, -20.0], [99.5, -5.0], [106.0, 0.0], [94.0, 0.0], [100.0, 0.0], [80.0, 20.0]];
         assert!(!matches!(recognise(&turn), Some(InkShape::Arrow { .. })), "{:?}", recognise(&turn));
         assert!(!matches!(recognise(&sampled), Some(InkShape::Arrow { .. })), "{:?}", recognise(&sampled));
+    }
+
+    #[test]
+    fn a_detour_after_the_second_barb_is_not_an_arrow() {
+        // The head is complete, then the pen returns to the tip and loops out past it and back: the
+        // same 12-point detour that is rejected between the barbs.
+        let after = [[0.0, 0.0], [100.0, 0.0], [80.0, -20.0], [100.0, 0.0], [80.0, 20.0], [100.0, 0.0], [106.0, 0.0], [94.0, 0.0], [100.0, 0.0]];
+        assert!(!matches!(recognise(&after), Some(InkShape::Arrow { .. })), "{:?}", recognise(&after));
+        // A closing return to the tip and a sub-point correction after it are still an arrow.
+        let closing = [[0.0, 0.0], [100.0, 0.0], [80.0, -20.0], [100.0, 0.0], [80.0, 20.0], [100.0, 0.0]];
+        assert!(matches!(recognise(&closing), Some(InkShape::Arrow { .. })), "{:?}", recognise(&closing));
+        let wobble = [[0.0, 0.0], [100.0, 0.0], [80.0, -20.0], [100.0, 0.0], [80.0, 20.0], [100.0, 0.0], [99.0, 0.0]];
+        assert!(matches!(recognise(&wobble), Some(InkShape::Arrow { .. })), "{:?}", recognise(&wobble));
     }
 
     #[test]
