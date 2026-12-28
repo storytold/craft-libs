@@ -616,3 +616,87 @@ fn click_and_name(h: &mut Harness, label: &str) -> bool {
     h.fixture.click(&h.target(label));
     h.fixture.has(stringify!(label: &str))
 }
+
+/// The function names the field itself, or takes the label of another one too.
+#[trial]
+fn functions_that_find_the_field_under_the_pointer() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(width_place(&h)), wheel_lines(1.0)]).idle(1);
+    assert!(close(h.number("Width"), 11.0));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(place_from(&h, "X position", "Width")), wheel_lines(1.0)]).idle(1);
+    assert!(close(h.number("Width"), 11.0));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.width_spot()), wheel_lines(1.0)]).idle(1);
+    assert!(close(h.number("Width"), 11.0));
+}
+
+fn width_place(h: &Harness) -> Pos2 {
+    h.target("Width").center()
+}
+
+fn place_from(h: &Harness, _from: &str, label: &str) -> Pos2 {
+    h.target(label).center()
+}
+
+impl Rig {
+    fn width_spot(&self) -> Pos2 {
+        self.target("Width").center()
+    }
+}
+
+/// The function leaves X focused, also when it gives its fixture to a local of the same name.
+#[trial]
+fn a_function_that_names_its_fixture_again() {
+    type_again(&mut h, "X position");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(close(h.number("Width"), 11.0));
+}
+
+fn type_again(h: &mut Harness, label: &str) -> bool {
+    let h = h;
+    h.fixture.click(&h.target(label));
+    h.fixture.type_text("130");
+    h.fixture.settled()
+}
+
+/// The width of the X field and a `find` of the fixture read no value.
+#[trial]
+fn places_made_from_the_focused_field() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_past_the_end(&mut h, "X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_place(&mut h, h.fixture.find("X position").center()));
+}
+
+fn click_past_the_end(h: &mut Harness, label: &str) -> bool {
+    h.fixture.click_at(h.target(label).center() + vec2(scale(h.target(label).rect().width()), 0.0));
+    h.fixture.settled()
+}
+
+/// The function reads another field, and `find` looks for Width in the panel that it returns.
+#[trial]
+fn a_panel_from_a_function_that_reads_another_field() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(checked_panel(&h).find("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(close(h.number("Width"), 11.0));
+}
+
+fn checked_panel(h: &Harness) -> Panel {
+    assert!(close(h.number("Height"), 10.0));
+    h.side()
+}
+
+/// The function asks a method that takes no label.
+#[trial]
+fn a_place_from_a_method_without_a_label() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(place_of_width(&h)), wheel_lines(1.0)]).idle(1);
+    assert!(close(h.number("Width"), 11.0));
+}
+
+fn place_of_width(h: &Harness) -> Pos2 {
+    h.width_spot()
+}

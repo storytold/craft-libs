@@ -83,7 +83,11 @@ A `proptest!` test runs with inputs that proptest makes from a seed. CI for pull
 
 ## Git downloads in CI
 
-A git download that stalls would keep a job waiting until its time limit. Every workflow with a job that runs cargo in its own steps sets five variables in its top-level `env`, so that cargo drops the download after 30 seconds and tries again. `scripts/test-git-downloads.py` lists them with the reason for each, and fails when a workflow lacks one. The shared workflows of craft-common-actions set their own; a job that gives the shared gate a `setup-command` that runs cargo passes the two variables of `git` in the gate's `env` input.
+A git download that stalls would keep a job waiting until its time limit. Every workflow with a job that runs cargo in its own steps sets five variables in its top-level `env`, so that cargo drops the download after 30 seconds and tries again, and `git` drops one that stays under 10,000 bytes a second for 60 seconds. `actions/checkout` then tries again. `scripts/test-git-downloads.py` lists them with the reason for each, and fails when a workflow lacks one. The shared workflows of craft-common-actions set their own; a job that gives the shared gate a `setup-command` that runs cargo passes the two variables of `git` in the gate's `env` input.
+
+## Ubuntu packages in CI
+
+A job with its own steps installs Ubuntu packages with the `install-apt-packages` action of craft-common-actions, not with `apt-get`. It keeps the downloaded packages in the Actions cache, and it stops and repeats a download from a slow mirror. The package lists and the packages each get three attempts of 5 minutes, so an install can take about 32 minutes when nothing is cached. The job's `timeout-minutes` leaves room for that on top of its tests. Jobs that need the same packages on the same runner image share one cache entry.
 
 ## What not to run locally
 
