@@ -713,7 +713,7 @@ pub(super) fn paint_ui<'a>(ui: &'a mut Ui, env: &'a Env, core: &'a CxCore<'_>, s
         rect: core.rect,
         record: &core.paint,
         // Button groups paint their individual controls as faces. Keep menus, list rows and preview faces immediate.
-        button_stage: (env.motion.controls.is_some() && matches!(role, Role::RADIO_GROUP | Role::GROUP)).then_some(&*core.memory),
+        button_stage: matches!(role, Role::RADIO_GROUP | Role::GROUP).then_some(&*core.memory),
         results: &core.results,
         response: &core.response,
         active: focus.filter(|_| core.state.flags.contains(crate::style::Flags::FOCUSED)),

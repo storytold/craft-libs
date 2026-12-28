@@ -1029,7 +1029,8 @@ pub(crate) fn paint_face<C: Show>(
     // look, a selected face the selected one.
     let flags = part_state.flags | source.flags | steps::value_flags(&face, &cx);
     let on = flags.intersects(Flags::ON) || source.on_look;
-    let state = if let Some(stage) = source.button_stage.filter(|_| C::ROLE == Role::BUTTON) {
+    let button_stage = source.button_stage.filter(|_| C::ROLE == Role::BUTTON);
+    let state = if let Some(stage) = button_stage.filter(|_| env.motion.controls.is_some()) {
         let driver = crate::runtime::motion::Driver { stage, base: id, policy: env.motion };
         let targets = [source.result.hovered, source.result.pressed() || flags.contains(Flags::OPEN), on, source.focus.is_some()];
         let ([hover, press, checked, focus], keyboard) = driver.child_feedback(
@@ -1044,6 +1045,9 @@ pub(crate) fn paint_face<C: Show>(
             (keyboard, None),
         )
     } else {
+        if let Some(stage) = button_stage {
+            crate::runtime::motion::forget_child_feedback(stage, id);
+        }
         StateSet::new(part_state.state, flags, crate::style::StateMix::new(part_state.t.hover, part_state.t.press, f32::from(u8::from(on))))
     };
     cx.core.state = state;
@@ -1289,6 +1293,9 @@ pub(crate) fn member_show<C: Show>(
         let ([hover, press, checked, _], _) = driver.child_feedback(targets, immediate, false, false);
         crate::style::StateMix::new(hover, press, checked)
     } else {
+        if C::ROLE == Role::LIST_ITEM {
+            crate::runtime::motion::forget_child_feedback(collection, id);
+        }
         crate::style::StateMix::new(part_state.t.hover, part_state.t.press, f32::from(u8::from(on)))
     };
     let state = StateSet::new(part_state.state, flags, mix);

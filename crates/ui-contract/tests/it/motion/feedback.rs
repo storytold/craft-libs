@@ -246,3 +246,26 @@ fn button_face_keeps_its_keyboard_look_while_focus_fades_out() {
     frames.idle(1, show);
     assert_eq!(value(), rest);
 }
+
+#[trial]
+fn restoring_a_profile_keeps_the_selection_painted_without_it() {
+    let mut frames = setup(MotionMode::Full);
+    let seen: [Cell<StateSet>; 2] = Default::default();
+    let picked = Cell::new(0);
+    let mut show = |ui: &mut egui::Ui| {
+        Choices { common: Common::new(), checked: picked.get(), seen: &seen }.show(ui);
+    };
+    let values = || seen.each_ref().map(|face| face.get().t.on);
+    frames.idle(2, &mut show);
+    let initial = values();
+    frames.root(RootEnv::default());
+    picked.set(1);
+    frames.idle(1, &mut show);
+    let immediate = values();
+    assert_ne!(initial, immediate);
+    let mut root = RootEnv::default();
+    root.control_motion = Some(&PROFILE);
+    frames.root(root);
+    frames.idle(1, show);
+    assert_eq!(values(), immediate);
+}

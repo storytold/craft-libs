@@ -384,6 +384,14 @@ struct ChildFeedback {
     keyboard: bool,
 }
 
+/// A profile can disappear while its group or row stays alive. The next profiled paint
+/// must start at the current targets, even if selection changed in the meantime.
+pub(crate) fn forget_child_feedback(stage: &MemoryStage, id: Id) {
+    if !stage.is_peek() && store::peek_copy::<ChildFeedback>(stage.ctx(), id).is_some() {
+        store::take::<ChildFeedback>(stage.ctx(), id);
+    }
+}
+
 /// Everything an `Animate` call needs from the context type that makes it.
 pub(crate) struct Driver<'a> {
     pub(crate) stage: &'a MemoryStage,

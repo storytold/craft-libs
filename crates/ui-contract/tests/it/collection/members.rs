@@ -362,14 +362,21 @@ fn member_selection_does_not_replay_after_immediate_feedback() {
 
     const CURVE: Transition = Transition::new(200, [20, 0, 80, 100]);
     static PROFILE: ControlMotion = ControlMotion::new(CURVE, CURVE);
-    for (mode, timing, enabled) in [(Full, Immediate, true), (Reduced, Control, true), (Off, Control, true), (Full, Control, false)] {
+    let profile = Some(&PROFILE);
+    for (mode, timing, enabled, active) in [
+        (Full, Immediate, true, profile),
+        (Reduced, Control, true, profile),
+        (Off, Control, true, profile),
+        (Full, Control, false, profile),
+        (Full, Control, true, None),
+    ] {
         let mut frames = Frames::new();
         frames.still_clock();
         let on = Rc::new(Cell::new(f32::NAN));
         let mut sample =
-            |mode, timing, enabled, selected| {
+            |mode, timing, enabled, selected, active| {
                 let mut root = RootEnv::default().motion(mode);
-                root.control_motion = Some(&PROFILE);
+                root.control_motion = active;
                 root.values.set(timing);
                 frames.root(root);
                 on.set(f32::NAN);
@@ -384,10 +391,10 @@ fn member_selection_does_not_replay_after_immediate_feedback() {
                 });
                 on.get()
             };
-        let rest = sample(Full, Control, true, false);
-        assert_eq!(sample(Full, Control, true, true), rest);
-        let selected = sample(mode, timing, enabled, true);
+        let rest = sample(Full, Control, true, false, profile);
+        assert_eq!(sample(Full, Control, true, true, profile), rest);
+        let selected = sample(mode, timing, enabled, true, active);
         assert!(selected > rest);
-        assert_eq!(sample(Full, Control, true, true), selected, "{mode:?} {timing:?} enabled={enabled}");
+        assert_eq!(sample(Full, Control, true, true, profile), selected, "{mode:?} {timing:?} enabled={enabled}");
     }
 }
