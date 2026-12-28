@@ -3,7 +3,7 @@
 
 use super::kit::{Dismissed, List, ROW_H, Row, Words};
 use craft_behavior::Selection;
-use craft_ui::contract::{Bind, CollectionEvent, CollectionResponse, PendingDrop, Props as _, SelectMode, ShowCollection as _};
+use craft_ui::contract::{Bind, CollectionEvent, CollectionResponse, PendingDrop, Props as _, Role, SelectMode, ShowCollection as _};
 use craft_ui::runtime::drag;
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::pointer::{moved, press, release};
@@ -64,6 +64,28 @@ fn show_grove(ui: &mut Ui, list: List<'_>, words: &Words, run: &Run) {
         });
         run.take(out);
     });
+}
+
+/// A tree's rows and its section rows state their depth, 0 at the top as AccessKit counts, and the tree has the number
+/// of its rows, which each row is counted in.
+#[trial]
+fn a_trees_rows_and_section_rows_state_their_depth_and_the_tree_their_number() {
+    let (mut words, run) = (grove(), Run::default());
+    words.sections = vec![1, 3];
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| show_grove(ui, List::new(SelectMode::Single).tree(), &words, &run);
+    frames.idle(3, &mut show);
+    let tree = frames.platform_tree();
+    let mut rows: Vec<_> = tree.with_role(Role::LIST_ITEM).into_iter().map(|row| (tree.position_of(row), tree.level_of(row))).collect();
+    rows.sort_unstable();
+    let row = |at: usize, depth: usize| (Some((at, 4)), Some(depth));
+    assert_eq!(rows, [row(0, 0), row(1, 1), row(2, 0), row(3, 0)], "a, c, e and H");
+    let mut headings: Vec<_> = tree.with_role(Role::HEADING).into_iter().map(|key| (tree.name_of(key), tree.level_of(key))).collect();
+    headings.sort_unstable();
+    assert_eq!(headings, [(Some("G"), Some(0)), (Some("d"), Some(1))]);
+    let sizes: Vec<_> = tree.with_role(Role::LIST_ITEM).into_iter().filter_map(|row| tree.set_size_of(row)).collect();
+    assert_eq!(sizes, [] as [usize; 0], "no row states the size");
+    assert_eq!(tree.with_role(Role::LIST).into_iter().map(|list| tree.set_size_of(list)).collect::<Vec<_>>(), [Some(4)]);
 }
 
 /// Presses on row `from`, drags to `to` and holds there; the caller reads the mark and releases.

@@ -12,7 +12,7 @@ use craft_ui::list::ListRow;
 use craft_ui::pickers::Select;
 use craft_ui::runtime::commands::Commands as _;
 use craft_ui::testing::focus::key_release;
-use craft_ui::testing::input::{key_press, text};
+use craft_ui::testing::input::{key_press, key_repeat, text};
 use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, trial};
 use egui::{Event, Key, Modifiers, Ui, Vec2};
 use std::cell::Cell;
@@ -100,6 +100,26 @@ fn keys_in_the_open_list_move_the_value_and_escape_puts_it_back() {
     fixture.settle();
     assert!(!list_open(&mut fixture), "Escape closes the list");
     assert_eq!(value(&mut fixture), 1, "and puts back the value from before the list opened");
+}
+
+#[trial]
+fn the_held_enter_that_opens_a_select_does_not_pick_its_current_row() {
+    let mut fixture = focused();
+    fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE)]).settle();
+    assert!(list_open(&mut fixture));
+
+    for modifiers in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT] {
+        fixture.frame(vec![key_repeat(Key::Enter, modifiers)]).settle();
+        assert!(list_open(&mut fixture), "holding the opener key leaves the list open with {modifiers:?}");
+    }
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(value(&mut fixture), 2, "navigation remains available");
+
+    fixture.frame(vec![key_repeat(Key::Enter, Modifiers::NONE), key_release(Key::Enter, Modifiers::NONE)]).settle();
+    assert!(list_open(&mut fixture), "a repeat just before key-up still leaves the list open");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!list_open(&mut fixture), "a fresh Enter picks the active option");
+    assert_eq!(value(&mut fixture), 2);
 }
 
 /// The list that Escape closed is closed for its field's keys while it still fades out: the Enter that follows at once
