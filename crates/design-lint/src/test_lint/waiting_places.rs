@@ -1,7 +1,10 @@
 //! `server/waiting-places`: servers that do not count the connections that have not signed in apart.
 
 use syn::visit::{self, Visit};
-use syn::{Arm, Block, Expr, ExprAssign, ExprCall, ExprForLoop, ExprMethodCall, Ident, ImplItemFn, Item, Local, Pat, PatIdent, Stmt, TraitItemFn};
+use syn::{
+    Arm, Block, Expr, ExprAssign, ExprCall, ExprForLoop, ExprLet, ExprMatch, ExprMethodCall, Ident, ImplItemFn, Item, Local, Pat, PatIdent,
+    PatTupleStruct, Stmt, TraitItemFn,
+};
 
 use super::{WAITING_PLACES, finding, for_tests, peel};
 use crate::report::Finding;
@@ -97,17 +100,24 @@ impl<'ast> Visit<'ast> for Incoming {
     }
 }
 
-/// Whether a pattern gives anything a name. `let Ok(_) = connections.admit_tcp(&stream) else { .. }` keeps no place.
-fn binds(pat: &Pat) -> bool {
-    struct Binds(bool);
-    impl<'ast> Visit<'ast> for Binds {
-        fn visit_pat_ident(&mut self, _: &'ast PatIdent) {
-            self.0 = true;
+/// Whether a pattern gives a place a name. `Ok(_)`, `Err(why)` and `None` keep no place.
+fn keeps(pat: &Pat) -> bool {
+    struct Keeps(bool);
+    impl<'ast> Visit<'ast> for Keeps {
+        fn visit_pat_ident(&mut self, name: &'ast PatIdent) {
+            // `None` looks like a name too.
+            self.0 |= !name.ident.to_string().starts_with(char::is_uppercase);
+        }
+
+        fn visit_pat_tuple_struct(&mut self, pat: &'ast PatTupleStruct) {
+            if pat.path.segments.last().is_none_or(|variant| variant.ident != "Err") {
+                visit::visit_pat_tuple_struct(self, pat);
+            }
         }
     }
-    let mut binds = Binds(false);
-    binds.visit_pat(pat);
-    binds.0
+    let mut keeps = Keeps(false);
+    keeps.visit_pat(pat);
+    keeps.0
 }
 
 /// Whether a loop's body gives a connection a place of `Connections`, in code that ships.
@@ -119,7 +129,7 @@ fn admits(body: &Block) -> bool {
                 Expr::Call(call) if is_admit_call(call) => visit::visit_expr_call(self, call),
                 Expr::MethodCall(call)
                     if (call.args.is_empty() && (call.method == "ok" || call.method == "unwrap"))
-                        || (call.method == "expect" && call.args.len() == 1) =>
+                        || (call.args.len() == 1 && ["expect", "inspect_err", "map_err"].iter().any(|name| call.method == name)) =>
                 {
                     self.visit_discarded(&call.receiver);
                     for arg in &call.args {
@@ -128,18 +138,48 @@ fn admits(body: &Block) -> bool {
                 }
                 Expr::MethodCall(call) if is_admit(&call.method) => visit::visit_expr_method_call(self, call),
                 Expr::Try(tried) => self.visit_discarded(&tried.expr),
-                Expr::Block(block) => match block.block.stmts.as_slice() {
-                    [stmts @ .., tail @ Stmt::Expr(expr, None)] => {
-                        for stmt in stmts {
-                            self.visit_stmt(stmt);
-                        }
-                        if !for_tests(stmt_attrs(tail)) {
-                            self.visit_discarded(expr);
-                        }
+                Expr::Block(block) => self.visit_discarded_block(&block.block),
+                Expr::If(e) => {
+                    self.visit_expr(&e.cond);
+                    self.visit_discarded_block(&e.then_branch);
+                    if let Some((_, other)) = &e.else_branch {
+                        self.visit_discarded(other);
                     }
-                    _ => self.visit_block(&block.block),
-                },
+                }
+                Expr::Match(e) => {
+                    self.visit_matched(e);
+                    for arm in e.arms.iter().filter(|arm| !for_tests(&arm.attrs)) {
+                        if let Some((_, guard)) = &arm.guard {
+                            self.visit_expr(guard);
+                        }
+                        self.visit_discarded(&arm.body);
+                    }
+                }
                 expr => self.visit_expr(expr),
+            }
+        }
+
+        /// Visits a block whose value is dropped.
+        fn visit_discarded_block(&mut self, block: &Block) {
+            match block.stmts.as_slice() {
+                [stmts @ .., tail @ Stmt::Expr(expr, None)] => {
+                    for stmt in stmts {
+                        self.visit_stmt(stmt);
+                    }
+                    if !for_tests(stmt_attrs(tail)) {
+                        self.visit_discarded(expr);
+                    }
+                }
+                _ => self.visit_block(block),
+            }
+        }
+
+        /// Visits the value that a `match` takes apart. It is dropped when no arm keeps a place of it.
+        fn visit_matched(&mut self, e: &ExprMatch) {
+            if e.arms.iter().any(|arm| !for_tests(&arm.attrs) && keeps(&arm.pat)) {
+                self.visit_expr(&e.expr);
+            } else {
+                self.visit_discarded(&e.expr);
             }
         }
     }
@@ -171,13 +211,28 @@ fn admits(body: &Block) -> bool {
 
         fn visit_local(&mut self, local: &'ast Local) {
             match &local.init {
-                Some(init) if !binds(&local.pat) => {
+                Some(init) if !keeps(&local.pat) => {
                     self.visit_discarded(&init.expr);
                     if let Some((_, other)) = &init.diverge {
                         self.visit_expr(other);
                     }
                 }
                 _ => visit::visit_local(self, local),
+            }
+        }
+
+        fn visit_expr_let(&mut self, e: &'ast ExprLet) {
+            if keeps(&e.pat) {
+                visit::visit_expr_let(self, e);
+            } else {
+                self.visit_discarded(&e.expr);
+            }
+        }
+
+        fn visit_expr_match(&mut self, e: &'ast ExprMatch) {
+            self.visit_matched(e);
+            for arm in &e.arms {
+                self.visit_arm(arm);
             }
         }
 

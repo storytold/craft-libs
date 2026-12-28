@@ -33,6 +33,29 @@ pub fn admits_or_ends(listener: &TcpListener, connections: &Connections) -> Resu
     Ok(())
 }
 
+pub fn admits_in_a_branch(listener: &TcpListener, connections: &Connections, counted: bool) {
+    for stream in listener.incoming().flatten() {
+        let seat = if counted { connections.admit_tcp(&stream) } else { continue };
+        serve((stream, seat));
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(seat) = connections.admit_tcp(&stream).map_err(report) {
+            serve((stream, seat));
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Err(why) => refuse(stream, why),
+            admitted => serve((stream, admitted)),
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        if let Err(why) = connections.admit_tcp(&stream).map(|seat| serve((stream, seat))) {
+            report(why);
+        }
+    }
+}
+
 pub fn admits_by_path(listener: &TcpListener, connections: &Connections) {
     for stream in listener.incoming().flatten() {
         let Ok(seat) = Connections::admit_tcp(connections, &stream) else { continue };

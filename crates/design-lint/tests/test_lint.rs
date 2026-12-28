@@ -464,7 +464,7 @@ fn a_random_value_that_can_repeat_is_checked() {
     };
     let lines = [
         8, 11, 15, 21, 27, 33, 35, 40, 41, 42, 43, 49, 50, 51, 56, 57, 58, 59, 60, 61, 62, 71, 73, 80, 88, 89, 105, 106, 107, 112, 118, 122, 127,
-        138, 146, 147, 151, 153, 158, 159, 160, 169, 178, 184, 189, 198, 203,
+        138, 146, 147, 151, 153, 158, 159, 160, 169, 178, 184, 189, 198, 203, 208, 214, 215,
     ];
     assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (RANDOM_SOURCE, line)));
     assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
@@ -480,7 +480,7 @@ fn a_server_without_places_for_waiting_connections_is_found() {
     let found = |dir: &str, path: &str| -> Vec<_> {
         analyze_tests(&fixture(dir, "waiting-places.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
     };
-    let lines = [6, 13, 23, 31, 40, 46, 58, 62, 66, 70, 74, 78, 82, 86, 90, 94, 98, 102, 108, 118, 122, 128, 132, 139];
+    let lines = [6, 13, 23, 31, 40, 46, 58, 62, 66, 70, 74, 78, 82, 86, 90, 94, 98, 102, 108, 118, 122, 128, 132, 139, 147, 151, 158, 162, 169, 176];
     assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (WAITING_PLACES, line)));
     assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
     assert_eq!(hits_at("crates/x/src/lib.rs", "fn f(service: &Service) { for r in service.incoming() { answer(r); } }"), []);
