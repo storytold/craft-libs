@@ -38,7 +38,7 @@ pub(super) fn parse_in(s: &str, images: ImageLoader, page: bool) -> Flow {
             break;
         }
         match t {
-            Tok::Text(t) => b.text(&t),
+            Tok::Text(t, kept) => b.text(&t, &kept),
             Tok::Start { name, attrs, self_close } => {
                 b.close_head_for_start(&name);
                 if craft_math::mathml::local(&name) == "math" && !self_close {
