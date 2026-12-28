@@ -10,7 +10,10 @@
 //!
 //! Levels: `info` for the app's own crates, `warn` for the rest (wgpu and naga are chatty).
 //! `RUST_LOG` replaces that with env_logger-style directives (`debug`, `warn,photocraft_gpu=trace`);
-//! a directive ending in `*` matches every target starting with it (`photocraft*=debug`).
+//! a directive ending in `*` matches every target starting with it (`photocraft*=debug`). No
+//! directive raises `ureq_proto::util` and `ureq::util` above `debug`. At `trace` the HTTP client
+//! writes request bytes under the first, access tokens included, and whole addresses in its other
+//! lines because of the second.
 //!
 //! Records logged before the directory is known are kept (up to [`MAX_PENDING`]) and written
 //! once the file is attached. Writing never panics: a file that can't be created or written
@@ -171,16 +174,20 @@ impl Filter {
     }
 
     /// The level for `target`: the most specific matching directive (`a` matches `a` and `a::b`,
-    /// not `ab`; `a*` matches every target starting with `a`), else the default.
+    /// not `ab`; `a*` matches every target starting with `a`), else the default. The HTTP client's
+    /// targets that can write a credential at trace level get at most debug, whatever a directive
+    /// says ([`craft_http_log::level_for`]).
     pub fn level_for(&self, target: &str) -> LevelFilter {
         // pc: apps/photocraft/src/logging.rs:70
-        self.directives.iter().filter(|(name, _)| matches(name, target)).max_by_key(|(name, _)| name.len()).map_or(self.default, |(_, level)| *level)
+        let matching = self.directives.iter().filter(|(name, _)| matches(name, target));
+        let level = matching.max_by_key(|(name, _)| name.len()).map_or(self.default, |(_, level)| *level);
+        craft_http_log::level_for(target, level)
     }
 
     /// The most verbose level any target can reach, for `log::set_max_level`.
     pub fn max(&self) -> LevelFilter {
         // pc: apps/photocraft/src/logging.rs:75
-        self.directives.iter().map(|(_, level)| *level).fold(self.default, Ord::max)
+        self.directives.iter().map(|(name, level)| craft_http_log::level_for(name, *level)).fold(self.default, Ord::max)
     }
 }
 
@@ -429,14 +436,13 @@ fn prune_instance_logs(dir: &Path, names: LogNames, protected: Option<&Path>) {
         }
         let Some(pid) = entry.file_name().to_str().and_then(|n| names.instance_pid(n)).filter(|&pid| pid != own) else { continue };
         // A missing lock file means nobody holds it; an unknown lock state counts as running.
-        // Opened only to write, as the instance does: it can hold a lock file that can't be read. Not a named pipe, whose
-        // open to write waits for a reader.
+        // Opened only to write, as the instance does: it can hold a lock file that can't be read.
         let lock_path = dir.join(names.instance_lock(pid));
-        let running = lock_path.is_file()
-            && match OpenOptions::new().write(true).open(&lock_path) {
-                Ok(lock) => !try_hold(&HeldFile(lock).0).unwrap_or(false),
-                Err(_) => false,
-            };
+        let running = match craft_atomic::open_existing_lock_file(OpenOptions::new().write(true), &lock_path) {
+            Ok(lock) => !try_hold(&HeldFile(lock).0).unwrap_or(false),
+            // A lock file is there that this process may not open, so its state is unknown.
+            Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
+        };
         // A restart marker younger than a minute means a Unix `exec` replacement is about to reopen
         // the log; its lock is released until then. An older marker was left by a handover whose
         // replacement never started, and its log is pruned like any other.

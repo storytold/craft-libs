@@ -319,6 +319,7 @@ fn save_file(conn: &zbus::blocking::Connection, req: &SaveRequest, cancel: &Canc
     let text = |e: zbus::Error| e.to_string();
     let unique = conn.unique_name().ok_or("Portal connection has no unique name")?.as_str().trim_start_matches(':').replace('.', "_");
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    // random/source: allow(the token only has to be unique on this bus connection)
     let token = format!("craft_dialogs_save_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
     let path = format!("/org/freedesktop/portal/desktop/request/{unique}/{token}");
     // Listen before asking, so a quick answer isn't missed: to the request's answer, and to the

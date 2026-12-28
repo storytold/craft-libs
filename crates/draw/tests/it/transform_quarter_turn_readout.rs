@@ -18,6 +18,9 @@ fn host(opt_in: bool) -> Host {
     host_of(FRAME, opt_in)
 }
 fn host_of(frame: Rect, opt_in: bool) -> Host {
+    host_with(frame, opt_in, TransformSettings::default())
+}
+fn host_with(frame: Rect, opt_in: bool, settings: TransformSettings) -> Host {
     let mut session = TransformSession::new(frame);
     if opt_in {
         session = session.paired_quarter_turn_readout();
@@ -25,7 +28,7 @@ fn host_of(frame: Rect, opt_in: bool) -> Host {
     let session = Rc::new(RefCell::new(session));
     let shown = session.clone();
     let mut fixture = Fixture::new(move |ui| {
-        let out = TransformBar::new("Transform", &*shown.borrow(), Bind::given(TransformSettings::default())).show(ui);
+        let out = TransformBar::new("Transform", &*shown.borrow(), Bind::given(settings.clone())).show(ui);
         for edit in out.edits {
             shown.borrow_mut().apply(edit, 0.0);
         }
@@ -293,6 +296,41 @@ fn a_flat_box_moved_after_a_pair_of_turns_keeps_its_readout() {
     type_into(&mut h, "Width", "-100");
     let (got, want) = (*h.session.borrow().state(), turned.moved(by));
     assert!((0..4).all(|i| got.quad[i].distance(want.quad[i]) < 1e-6), "{got:?} instead of {want:?}");
+}
+/// The session's parts read a mirrored flat box as the fields show it: before and after a turn past a quarter turn, after
+/// an undo and once the flat side is open again.
+#[trial]
+fn the_parts_of_a_turned_flat_box_are_the_ones_the_fields_show() {
+    fn assert_parts(h: &Host, want: [f64; 3], why: &str) {
+        let parts = h.session.borrow().parts();
+        let got = [parts.w * 100.0, parts.h * 100.0, parts.angle];
+        assert!(got.iter().zip(want).all(|(got, want)| (got - want).abs() < 1e-6), "{why}: {got:?} instead of {want:?}");
+    }
+    let settings = TransformSettings { aspect_linked: false, ..TransformSettings::default() };
+    for paired in [false, true] {
+        let mut h = host_with(FRAME, paired, settings.clone());
+        for (label, text) in [("Angle", "10"), ("Width", "-100"), ("Height", "0")] {
+            type_into(&mut h, label, text);
+        }
+        assert_reads(&h, [-100.0, 0.0, 10.0], "flat");
+        assert_parts(&h, [-100.0, 0.0, 10.0], "flat");
+        let turned = h.session.borrow().state().turned_about_pivot(100f64.to_radians());
+        h.session.borrow_mut().apply(TransformEdit::Box(EditEvent::set(Mixed::Mixed, turned, "Rotate".into(), None)), 0.0);
+        assert_parts(&h, [-100.0, 0.0, 110.0], "turned, before the session settles");
+        h.fixture.settle();
+        assert_reads(&h, [-100.0, 0.0, 110.0], "turned");
+        assert_parts(&h, [-100.0, 0.0, 110.0], "turned");
+        assert!(h.session.borrow_mut().undo());
+        h.fixture.settle();
+        assert_parts(&h, [-100.0, 0.0, 10.0], "after an undo");
+        assert!(h.session.borrow_mut().redo());
+        h.fixture.settle();
+        type_into(&mut h, "Height", "50");
+        // An open rectangle reads as its half turn only with the paired readout, in the fields as in the parts.
+        let opened = if paired { [-100.0, 50.0, 110.0] } else { [100.0, -50.0, -70.0] };
+        assert_reads(&h, opened, "opened");
+        assert_parts(&h, opened, "opened");
+    }
 }
 /// A field edit that changes nothing after a flat box was moved records no undo step: the next undo takes the move back.
 #[trial]

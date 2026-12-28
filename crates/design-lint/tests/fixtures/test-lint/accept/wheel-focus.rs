@@ -441,3 +441,251 @@ fn shows_after_a_click(h: &mut Harness, label: &str) -> bool {
     h.fixture.click(&h.target(label));
     h.fixture.by_label(&format!("{label}: 131")).is_some()
 }
+
+/// A local names the X of the fixture with the wheel.
+#[trial]
+fn a_target_of_the_same_fixture() {
+    let mut left = harness();
+    let mut right = harness();
+    right.type_into("X position", "130");
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    let field = left.target("X position");
+    assert_eq!(field.value, "131");
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    let field = left.target("X position");
+    let shown = field.value;
+    assert_eq!(shown, "131");
+}
+
+/// The functions take both fixtures, and read the X of the one with the wheel.
+#[trial]
+fn functions_that_take_two_fixtures() {
+    let mut left = harness();
+    let mut right = harness();
+    right.type_into("X position", "130");
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    check_second(&right, &left);
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    check_second_label(&right, &left, "X position");
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    check_both(&left, &right, "X position");
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center())]);
+    step_second(&mut left, &mut right);
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center())]);
+    step_second(&mut right, &mut left);
+    check_x(&left);
+}
+
+fn check_second(left: &Harness, right: &Harness) {
+    assert!(close(left.number("Width"), 100.0));
+    assert!(close(right.number("X position"), 131.0));
+}
+
+fn check_second_label(left: &Harness, right: &Harness, label: &str) {
+    assert!(close(left.number("Width"), 100.0));
+    assert!(close(right.number(label), 131.0));
+}
+
+fn check_both(left: &Harness, right: &Harness, label: &str) {
+    assert!(close(left.number(label), right.number(label) + 1.0));
+}
+
+fn step_second(left: &mut Harness, right: &mut Harness) {
+    right.fixture.frame(vec![wheel_lines(1.0)]).idle(1);
+    assert!(close(left.number("Width"), 100.0));
+}
+
+/// What the test reads is not the fixture with the wheel by its name, but can show the same field.
+#[trial]
+fn values_that_share_a_fixture() {
+    let app = open_app();
+    let mut rig = mount(app.clone());
+    rig.type_into("X position", "130");
+    rig.fixture.frame(vec![moved(rig.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(close(app.number("X position"), 131.0));
+    let mut log = Log::new();
+    rig.type_into("X position", "130");
+    rig.fixture.frame(vec![moved(rig.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    log.record(&rig);
+    assert!(close(log.number("X position"), 131.0));
+    let mut copy = Log::new();
+    rig.type_into("X position", "130");
+    rig.fixture.frame(vec![moved(rig.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    record_into(&mut copy, &rig);
+    assert!(close(copy.number("X position"), 131.0));
+    let mut last = Log::new();
+    rig.type_into("X position", "130");
+    rig.fixture.frame(vec![moved(rig.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    last.tree = rig.fixture.tree();
+    assert!(close(last.number("X position"), 131.0));
+    let shared = open_app();
+    let mut other = harness();
+    attach(&mut other, &shared);
+    other.type_into("X position", "130");
+    other.fixture.frame(vec![moved(other.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(close(shared.number("X position"), 131.0));
+    let shown = open_app();
+    let handle = shown.clone();
+    let mut third = mount(handle);
+    third.type_into("X position", "130");
+    third.fixture.frame(vec![moved(third.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(close(shown.number("X position"), 131.0));
+    let drawn = open_app();
+    let draw = || drawn.show();
+    let mut fourth = mount(draw);
+    fourth.type_into("X position", "130");
+    fourth.fixture.frame(vec![moved(fourth.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(close(drawn.number("X position"), 131.0));
+}
+
+fn record_into(copy: &mut Log, h: &Harness) {
+    copy.tree = h.fixture.tree();
+}
+
+/// The function reads X in the document that the fixture shows.
+fn a_parameter_that_shares_a_fixture(h: &mut Harness, document: &Document) {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(close(document.number("X position"), 131.0));
+}
+
+/// The place that another function finds holds the value of X, and the closures read the X that their function takes.
+#[trial]
+fn functions_that_read_the_focused_field_through_another_one() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_the_end(&mut h, "X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(shows_in_a_closure(&h, "X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_and_match_in_a_closure(&mut h, "X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_the_value_in_a_closure(&mut h, "X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.frame(vec![moved(beside_width(&h))]);
+}
+
+fn x_offset(h: &Harness) -> f32 {
+    h.number("X position") as f32
+}
+
+fn beside_width(h: &Harness) -> Pos2 {
+    h.target("Width").center() + vec2(x_offset(h), 0.0)
+}
+
+fn end_of(h: &Harness, label: &str) -> Pos2 {
+    let field = h.target(label);
+    field.center() + vec2(field.value.len() as f32, 0.0)
+}
+
+fn click_the_end(h: &mut Harness, label: &str) -> bool {
+    h.fixture.click_at(end_of(h, label));
+    h.fixture.settled()
+}
+
+fn shows_in_a_closure(h: &Harness, label: &str) -> bool {
+    let shows = |text: &str| h.target(label).value == text;
+    shows("131")
+}
+
+fn click_and_match_in_a_closure(h: &mut Harness, label: &str) -> bool {
+    let mut click = |wide: bool| {
+        h.fixture.click(&h.target(label));
+        matches!(h.fixture.text_at(label), Some("131") if wide)
+    };
+    click(true)
+}
+
+fn click_the_value_in_a_closure(h: &mut Harness, label: &str) -> bool {
+    let mut click = || h.fixture.click_at(h.target(label).center() + vec2(scale(label), 0.0));
+    click();
+    h.fixture.settled()
+}
+
+/// `scale` gets the label of X in another form.
+#[trial]
+fn functions_that_give_the_changed_label_to_another_one() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_by_the_trimmed_label(&mut h, "X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_by_a_part_of_the_label(&mut h, "X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_by_the_formatted_label(&mut h, "X position"));
+}
+
+fn click_by_the_trimmed_label(h: &mut Harness, label: &str) -> bool {
+    let mut click = || h.fixture.click_at(h.target(label).center() + vec2(scale(label.trim()), 0.0));
+    click();
+    h.fixture.settled()
+}
+
+fn click_by_a_part_of_the_label(h: &mut Harness, label: &str) -> bool {
+    h.fixture.click_at(h.target(label).center() + vec2(scale(&label[..1]), 0.0));
+    h.fixture.settled()
+}
+
+fn click_by_the_formatted_label(h: &mut Harness, label: &str) -> bool {
+    h.fixture.click_at(h.target(label).center() + vec2(scale(&format!("{}", label)), 0.0));
+    h.fixture.settled()
+}
+
+/// The pointer is over X, whatever label the function takes.
+#[trial]
+fn a_function_that_finds_the_focused_field_for_every_label() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(x_place(&h, "Width")), wheel_lines(1.0)]).idle(1);
+    assert!(close(h.number("Width"), 10.0));
+}
+
+fn x_place(h: &Harness, _beside: &str) -> Pos2 {
+    h.target("X position").center()
+}
+
+/// `find` looks for a digit in the value of X, and for no control.
+#[trial]
+fn a_digit_found_in_the_value() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_point(&mut h, h.target("Width").center() + vec2(first_one(&h).unwrap_or_default() as f32, 0.0)));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_point(&mut h, h.target("Width").center() + vec2(first_one_of_the_digits(&h).unwrap_or_default() as f32, 0.0)));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.click(&h.target("Height"));
+    let at = h.target("X position").value.find("131");
+    assert_eq!(at, Some(0));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.click(&h.target("Height"));
+    let stepped = h.target("X position").value;
+    let at = stepped.find("131");
+    assert_eq!(at, Some(0));
+}
+
+fn first_one(h: &Harness) -> Option<usize> {
+    h.number("X position").to_string().find("1")
+}
+
+fn digits(h: &Harness) -> String {
+    let stepped = h.number("X position");
+    stepped.to_string()
+}
+
+fn first_one_of_the_digits(h: &Harness) -> Option<usize> {
+    digits(h).find("1")
+}

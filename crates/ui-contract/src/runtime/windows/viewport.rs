@@ -197,9 +197,10 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         owner: builder_owner,
         modal: open.app_modal,
     });
+    let sent_at = (ctx.zoom_factor(), crate::runtime::egui::pass::now(ctx));
     let (window_state, recreated) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let owner_recreated = os == Os::Windows && record.owner_recreations.is_some_and(|previous| previous != owner_recreations);
-        let recreated = record.patch_builder(&builder, os, owner_recreated);
+        let recreated = record.patch_builder(&builder, os, owner_recreated, sent_at);
         record.owner_recreations = owned.then_some(owner_recreations);
         if recreated {
             record.recreations += 1;
@@ -425,7 +426,7 @@ pub(super) fn raise_appeared(ctx: &Context, windows: &[ViewportId], open: &[View
         return;
     }
     // An earlier pass of this frame may have raised an opener.
-    let raised: Vec<ViewportId> = shared(ctx, |shared| shared.raised.iter().filter(|raised| raised.fresh).map(|raised| raised.window).collect());
+    let raised: Vec<ViewportId> = shared(ctx, |shared| shared.raised.iter().filter(|raised| raised.at.fresh).map(|raised| raised.window).collect());
     let opener_first = |window: &ViewportId| {
         let openers = owner_chain(ctx, *window, |record| record.owner);
         openers.iter().any(|opener| due.contains(opener) || raised.contains(opener))
@@ -563,7 +564,7 @@ pub(super) struct Settling<'a> {
 /// reports the focus within [`super::FOCUS_HANDOFF_WAIT`] of being shown. A third window that reports the focus first
 /// ends the wait, and so does a press in `viewport`. A return that waits for a minimized window or a new report of the
 /// app's activity ([`return_focus`]) is decided only at the end of the root pass, which gives `settling`, and also ends
-/// once `viewport` loses the focus or the app is inactive.
+/// once `viewport` loses the focus, also where only the system tells so far ([`lost_focus_since`]), or the app is inactive.
 fn hand_focus_back(ctx: &Context, viewport: ViewportId, settling: Option<Settling<'_>>) {
     let waits = settling.is_some();
     let decides = |record: &mut Record| record.focus_back.is_some_and(|back| back.waits == waits);
@@ -595,12 +596,13 @@ fn hand_focus_back(ctx: &Context, viewport: ViewportId, settling: Option<Settlin
     let reports = shared(ctx, |shared| shared.activity_reports);
     let reported_away = reported_inactive(ctx);
     let newest = reported.iter().find(|(id, _)| *id == viewport).map(|(_, facts)| *facts);
+    let lost = lost_focus_since(ctx, viewport);
     let back = PerViewport::<Record>::with(ctx, viewport, |record| {
         let FocusBack { to, due, active_at, .. } = record.focus_back?;
         let elsewhere = reported.iter().any(|(id, facts)| *id != viewport && *id != to && facts.focus_reported);
         // Before the palette took the focus, only a report after an active one ends the return: the app may be coming back.
         let inactive = reported_away && active_at.map_or(waits, |at| at < reports);
-        let focused = newest.or(record.facts).is_some_and(|facts| facts.focus_reported);
+        let focused = !lost && newest.or(record.facts).is_some_and(|facts| facts.focus_reported);
         if now > due || elsewhere || pressed || inactive || (waits && !focused) {
             record.focus_back = None;
             return None;
@@ -642,6 +644,17 @@ fn active_now(ctx: &Context) -> Option<bool> {
     shared(ctx, |shared| shared.system.clone())?.app_active()
 }
 
+/// Whether the system tells that `window` does not have the focus now. The root's listing of a window in a deferred one's
+/// pass is as old as that pass, so it can still show a focus that another deferred window has taken. Asks the system
+/// outside the shared lock.
+fn lost_focus_since(ctx: &Context, window: ViewportId) -> bool {
+    // The app can have given the window another title than its mount.
+    let mounted = || PerViewport::<Record>::with_existing(ctx, window, |record| record.title.clone()).flatten();
+    let title = viewports::title_of(ctx, window).or_else(mounted);
+    let system = shared(ctx, |shared| shared.system.clone());
+    system.zip(title).and_then(|(system, title)| system.window_focused(&title)) == Some(false)
+}
+
 /// Whether the user pressed in `window` in this root frame or the last: a palette pressed before it gave the focus back is
 /// the window the user chose.
 fn pressed_lately(ctx: &Context, window: ViewportId) -> bool {
@@ -652,7 +665,8 @@ fn pressed_lately(ctx: &Context, window: ViewportId) -> bool {
 /// The pass of `viewport` runs with its current `facts`: a focus return decided before it ran ([`hand_focus_back`])
 /// gives it the focus now, if the palette still has the focus, no third window took it and the user has not pressed the
 /// palette. This pass's input tells whether a window has the focus that did not run in this root pass, in a deferred window
-/// for example. While the app is inactive, the return is left to the end of a root pass ([`return_focus`]).
+/// for example, and the system tells what no input does yet ([`lost_focus_since`]). While the app is inactive, the return is
+/// left to the end of a root pass ([`return_focus`]).
 pub(crate) fn take_pending_focus_return(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) {
     let now = crate::runtime::egui::pass::now(ctx);
     let pending = shared(ctx, |shared| {
@@ -667,7 +681,8 @@ pub(crate) fn take_pending_focus_return(ctx: &Context, viewport: ViewportId, fac
     // Another window can have taken the focus from the palette since the palette's pass.
     let elsewhere = newest.iter().any(|(window, facts)| ![viewport, from].contains(window) && facts.focus_reported);
     let palette = newest.iter().find(|(window, _)| *window == from).map(|(_, facts)| *facts).or_else(|| recorded(from));
-    if !elsewhere && palette.is_some_and(|facts| facts.focus_reported) && !pressed_lately(ctx, from) {
+    let focused = palette.is_some_and(|facts| facts.focus_reported) && !lost_focus_since(ctx, from);
+    if !elsewhere && focused && !pressed_lately(ctx, from) {
         return_focus(ctx, viewport, from, facts, (due, None));
     }
 }

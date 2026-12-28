@@ -62,7 +62,7 @@ pub use body::keep_inside;
 pub(crate) use canvas_layer::CanvasUnderlay;
 pub use canvas_layer::{CanvasControl, CanvasLayer, publish_canvas_underlay};
 // PLAN: assumed body::scroll::scroll_position(ctx: &Context, owner: Id) -> ScrollPos (widgets-w2)
-pub use body::scroll::{reset_scroll, scroll_extent, scroll_position, scroll_revealing};
+pub use body::scroll::{reset_scroll, scroll_extent, scroll_position, scroll_revealing, scrolled_down_around};
 #[doc(hidden)]
 pub use body::{STRIP_BACK, STRIP_FORWARD};
 pub use body::{WindowKeys, pad_of};
@@ -79,8 +79,8 @@ pub use container::InMenu;
 pub use container::{
     BandFill, Bracket, Collapse, ContainerProps, ContentAlign, DragBand, EndRegion, EnterConfirms, FooterPlace, FooterRegion, Gap, HeaderEdge,
     HeaderParts, HeaderRegion, HeaderRoom, LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges,
-    PaneEdge, PastEnd, PressKeepsFocus, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope,
-    WrapWidth,
+    PaneEdge, PanelRules, PastEnd, PressKeepsFocus, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing,
+    ThemeScope, WrapWidth,
 };
 pub use craft_tracked::{PlainData, Revision, Tracked};
 pub use craft_ui_macros::{CommandSet, Component, Pattern, PlainData, Props, register_contract};
@@ -731,6 +731,19 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// value and takes no rich tooltip.
     const MEMBERS: bool = false;
 
+    /// Opt draw-only items into a shared run in a transformed body. Unlike [`Self::MEMBERS`], these items can
+    /// extend past their row and use the body's view to clip their accessible bounds. A row with a rich
+    /// tooltip ([`ItemCx::tip`]) or an auto-height detail body ([`ItemCx::detail`]) keeps its own run.
+    ///
+    /// Switching between a shared run and a row's own run changes the row's accessibility ID even if
+    /// its key stays the same. Keep batching, the presence of a body transform and each row's eligibility
+    /// stable while an assistive client holds a target. If adding or removing a rich tooltip or opening
+    /// or closing a detail changes the run, reacquire the row from the updated tree before retrying
+    /// a click or focus request.
+    fn batch_transformed_items(&self) -> bool {
+        false
+    }
+
     /// Plain data: selection mode, reorder, rename, columns.
     fn items(&self) -> &CollectionProps;
 
@@ -802,7 +815,8 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
 
     /// Whether the layout sizes its items from their own measure: the items step measures every item at its ideal
     /// size and hands the largest to `item_layout_in_room` and `ideal_width`. The measure is kept while the items' inputs
-    /// hold (the rows stamp or the source's revision, the item count, the room, the env and `dress_inputs`).
+    /// hold (the rows stamp or the source's revision, the item count, the room, the env, `dress_inputs` and, in a view
+    /// `filtered` made, the items' positions in the caller's source).
     fn measures_items(&self) -> bool {
         false
     }
@@ -829,7 +843,9 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     }
 
     /// A view of `source` for this pass, such as the rows a filter keeps; `None` shows `source` as it is. `kept` is the
-    /// item whose rename runs: the view keeps it whether or not it matches, so it is named in place.
+    /// item whose rename runs: the view keeps it whether or not it matches, so it is named in place. `ItemCx::at` uses
+    /// the position returned by `ItemSource::given_at`. When that returns `None`, it uses the first position of the
+    /// item's key in `source`, or the position in the view if the key is absent.
     fn filtered<'s>(
         &self,
         _source: &'s dyn ItemSource<Self::Key>,

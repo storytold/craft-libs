@@ -44,6 +44,11 @@ over the target, so the target's directory entry is replaced rather than its byt
 overwritten. A rename only ever changes one name; it does not reach through to any other name,
 inside the root or out, that happens to point at the same inode.
 
+The name of that sibling file starts with a dot. A network share can mark such a file hidden, and
+keep the mark when the file is renamed. The save then uses a sibling whose name starts with `~`
+instead, so a visible document does not become hidden. A document that is hidden already stays
+hidden.
+
 ## New files
 
 A `Job::Create` writes and syncs a sibling temporary file, then gives that file its name in one

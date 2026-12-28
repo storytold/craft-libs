@@ -53,6 +53,18 @@ type SettleFn<'a> = Box<dyn FnMut(&mut BodyCx<'_>, &mut [FooterButton]) + 'a>;
 
 type RefusalFn<'a> = Box<dyn FnMut() -> Option<Label> + 'a>;
 
+/// Where dialogs open unless the caller chooses a viewport explicitly. Setting this in `RootEnv::values`
+/// also applies to dialogs built by patterns and prompts. A narrower scope can restore the layer default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum DialogPlacement {
+    /// On a layer inside the current window.
+    #[default]
+    Layer,
+    /// In a window of its own where available, with the same fallback layer as [`Dialog::viewport`].
+    Viewport,
+}
+
 /// Where a dialog's buttons stand. Wherever they stand, the dialog shows them: their roles, the platform's order,
 /// Enter and Escape, access keys, the close guard and `on_pick` are the dialog's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -69,8 +81,8 @@ pub enum ButtonPlace {
     Body,
 }
 
-/// A dialog on its own layer. It opens in the middle of the window, moves by its title band, scrolls its body when the
-/// window is smaller and traps the keyboard focus while it is open.
+/// A dialog on a layer or in its own window ([`DialogPlacement`]). By default it opens in the middle of the window,
+/// moves by its title band, scrolls its body when the window is smaller and traps the keyboard focus while open.
 ///
 /// - Open state: bound with [`opened`](Dialog::opened) to the app's value or the host's entry, else kept in a
 ///   session slot that starts open. The close action, Escape and `BodyCx::request_close` write `false`.
@@ -209,6 +221,7 @@ impl<'a> Dialog<'a> {
     }
 
     fn map_overlay(mut self, change: impl FnOnce(Overlay) -> Overlay) -> Self {
+        self.props.restore_layer();
         self.props = match std::mem::take(&mut self.props.mount) {
             Mount::Layer(overlay) => self.props.mount(Mount::Layer(change(overlay))),
             Mount::Viewport { fallback, spec } => self.props.mount(Mount::Viewport { fallback: change(fallback), spec }),
@@ -221,18 +234,23 @@ impl<'a> Dialog<'a> {
     /// unavailable. Call it after the settings that shape that layer, or before: later settings shape the fallback.
     #[must_use]
     pub fn viewport(self) -> Self {
-        let Mount::Layer(overlay) = self.props.mount.clone() else { return self };
-        // The window opens at the dialog's content size.
-        let mount = Mount::viewport(overlay.window_from_content());
-        Dialog { props: self.props.mount(mount), ..self }
+        self.request_viewport(None)
     }
 
-    /// [`viewport`](Self::viewport), with the OS window opening as `spec` says.
+    /// [`viewport`](Self::viewport), with the OS window opening as `spec` says. The last explicit spec wins.
     #[must_use]
     pub fn viewport_with(self, spec: windows::WindowSpec) -> Self {
-        let Mount::Layer(overlay) = self.props.mount.clone() else { return self };
-        let mount = Mount::viewport_with(overlay, spec);
-        Dialog { props: self.props.mount(mount), ..self }
+        self.request_viewport(Some(spec))
+    }
+
+    fn request_viewport(mut self, spec: Option<windows::WindowSpec>) -> Self {
+        self.props.restore_layer();
+        self.props.mount = match std::mem::take(&mut self.props.mount) {
+            Mount::Layer(layer) => Mount::Viewport { fallback: layer.window_from_content(), spec },
+            Mount::Viewport { fallback, spec: current } => Mount::Viewport { fallback, spec: spec.or(current) },
+            explicit => explicit,
+        };
+        self
     }
 
     /// A window of the app rather than a dialog: the body fills the window edge to edge, unpadded, and where the dialog
@@ -299,7 +317,8 @@ impl<'a> Dialog<'a> {
     /// every dialog is capped at; the user may resize it past that. In an OS window of its own
     /// ([`viewport`](Self::viewport)), with no size or position from its caller, it opens at its content's size, which
     /// is the least size the user may resize the window to; a size from its caller opens it at that size, with the
-    /// overlay's least size. Off, the dialog keeps the size its content gives.
+    /// overlay's least size. Off, the dialog keeps the size its content gives, and a `Dialog::new` does not restore a
+    /// size saved while it had grips, only its saved position.
     #[must_use]
     pub fn resizable(self, on: bool) -> Self {
         let fit = if on { OverlayFit::Resizable } else { Overlay::dialog().fit };
@@ -512,25 +531,32 @@ impl Dialog<'_> {
         }
     }
 
-    /// Whether the outer gesture runs: it was asked for and the dialog is not a modeless layer, whose open time would
-    /// fold edits made elsewhere into the step.
+    /// A modeless dialog allows edits elsewhere. Holding a gesture would undo those edits on Cancel.
     fn holds_outer_gesture(&self) -> bool {
-        self.props.outer_edit && !matches!(&self.props.mount, Mount::Layer(overlay) if !overlay.rank.is_modal())
+        self.props.outer_edit && !self.is_modeless()
     }
 
     /// Keeps the window draggable under a modal dialog: while the dialog is the top layer, each drag area of its
     /// window that the modal covers, less the caption buttons and the dialog itself, gets a [`ModalDragStrip`]. The
     /// dialog is the layer whose body runs, and its rect is the one the layer stack holds.
     fn keep_window_draggable(&self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
-        // A dialog in its own OS window covers no title bar of the window below.
+        let ctx = ui.ctx();
+        let Some(dialog) = overlay::drawing_parent(ctx) else { return };
+        let host = WindowHost::of(ctx);
+        let viewport = host.current();
+        // A viewport mount covers the opener's title bar only when it runs on its fallback layer.
+        let layer = match &self.props.mount {
+            Mount::Layer(layer) => layer,
+            Mount::Viewport { fallback, .. } if host.viewport_of(dialog) != Some(viewport) => fallback,
+            _ => return,
+        };
         // An absorbing backdrop owns presses over the window's title bar too. A drag strip would count
         // as a child of the dialog and turn that part of the backdrop into an inside press.
-        let covers_window =
-            matches!(&self.props.mount, Mount::Layer(overlay) if overlay.rank.is_modal() && overlay.dismiss.outside != Outside::Absorb);
-        let Some(dialog) = overlay::drawing_parent(&ctx).filter(|dialog| covers_window && on_top(&ctx, *dialog)) else { return };
-        let Some(entry) = overlay::entry(&ctx, dialog) else { return };
-        for (at, strip) in covered_strips(&ctx, WindowHost::of(&ctx).current(), entry.rect).into_iter().enumerate() {
+        if !layer.rank.is_modal() || layer.dismiss.outside == Outside::Absorb || !on_top(ctx, dialog) {
+            return;
+        }
+        let Some(entry) = overlay::entry(ctx, dialog) else { return };
+        for (at, strip) in covered_strips(ctx, viewport, entry.rect).into_iter().enumerate() {
             ModalDragStrip::new(strip).id(sub(dialog, ("drag_strip", at))).show(ui, |_, _| {});
         }
     }
@@ -712,6 +738,10 @@ impl Container for Dialog<'_> {
     }
 
     fn adapt(&mut self, env: &Env) {
+        match env.get::<DialogPlacement>() {
+            DialogPlacement::Layer => self.props.restore_layer(),
+            DialogPlacement::Viewport => self.props.prefer_viewport(),
+        }
         frame::adapt_header(&mut self.props, env);
     }
 

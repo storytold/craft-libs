@@ -147,8 +147,27 @@ pub trait Device<'a> {
     /// `transform` in a knockout group. A device that will draw it (it isn't skipped and it
     /// decodes) clears what the group drew under its placement rectangle first, so the image
     /// replaces it. Decided by the device, at the size it draws the image, so the draw reuses
-    /// that decode.
+    /// that decode. Only the default `knockout_image_shape` calls this.
     fn knockout_image(&mut self, _image: &crate::RasterImage<'_>, _transform: Affine) {}
+    /// Craft patch (image masks and the soft mask): as `knockout_image`, for an image that is
+    /// unmasked or colour keyed, with the `opacity`, `soft_mask` and `blend_mode` of the
+    /// transparency group it is then drawn in. The shape to clear is the placement rectangle,
+    /// without what a colour key leaves out ([`crate::RasterImage::is_color_keyed`]). With
+    /// [`crate::RasterImage::alpha_is_shape`] the opacity and the soft mask bound it as well.
+    ///
+    /// The default passes an unmasked image to `knockout_image`.
+    fn knockout_image_shape(
+        &mut self,
+        image: &crate::RasterImage<'_>,
+        transform: Affine,
+        _opacity: f32,
+        _soft_mask: Option<&SoftMask<'_>>,
+        _blend_mode: BlendMode,
+    ) {
+        if !image.is_color_keyed() {
+            self.knockout_image(image, transform);
+        }
+    }
     /// PdfCraft patch (39): whether a transparency group drawn now is an element of a knockout
     /// group that the device wants cleared under the group's shape first. If so the
     /// interpreter draws the group's content once between `begin_knockout_erase` and
@@ -174,6 +193,12 @@ pub trait Device<'a> {
     fn end_knockout_pass(&mut self) -> Vec<BlendMode> {
         Vec::new()
     }
+    /// Craft patch (skipped images): a form XObject begins. Also called for a form that is then not
+    /// drawn because the page's budget for nested content is spent, so a device that is given a
+    /// group's content several times can tell which form it is at.
+    fn begin_nested_content(&mut self) {}
+    /// Craft patch (skipped images): the form `begin_nested_content` announced ended.
+    fn end_nested_content(&mut self) {}
     /// PdfCraft patch (70): draw the contents of an isolated transparency group that blends
     /// in `DeviceCMYK` (ISO 32000-2 §11.3.4), already inside the layer it is composited
     /// through. Return `true` when the device drew them; on `false` (the default) the

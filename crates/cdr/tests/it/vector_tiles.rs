@@ -6,7 +6,7 @@ use std::sync::Arc;
 use craft_cdr::model::{Color, Drawing, Geometry, LeftOut, Matrix, Object, Pt, Shape, VectorTiles};
 use craft_cdr::synth::{self, Bitmap, Node, Tile, V, chunk, list};
 use craft_cdr::synth_cmx as cmx;
-use craft_cdr::{Limits, Warning, WriteError, read, write, write_cmx};
+use craft_cdr::{Limits, Warning, WriteError, read, read_with_blends, write, write_cmx};
 use proptest::prelude::*;
 
 /// Every layout of the records: before version 13, from it, and from 16 in data streams.
@@ -495,6 +495,53 @@ fn a_patterns_drawing_left_out_at_the_chunk_limit_counts_none_of_its_objects() {
         }
     }
     assert!(cut > 0 && whole > 0);
+}
+
+/// A pattern takes chunks between a blend and a text that both need the link table. At every limit
+/// the text follows its path, or not, as in a read without the blends.
+#[test]
+fn a_blend_before_a_pattern_does_not_change_which_text_follows_its_path() {
+    let v = V(1500);
+    let end = |number, x| synth::numbered(shape(v, 72.0, 36.0, [1.0, 0.0, 0.0, 1.0, x, 0.0]), number);
+    let plain = |number, x| synth::numbered(synth::object(v, 1, &[(30, v.rect(9.0, 9.0, 0.0))], Some([1.0, 0.0, 0.0, 1.0, x, 0.0])), number);
+    let blend = synth::blend(v, 7, &[(3000, synth::BlendSettings::even(4).record())]);
+    let paras = vec![synth::TxPara::plain(0x99, "along")];
+    let text = synth::text_object(v, 4, &[], None, &synth::TxText { frame: 1, artistic: true, on_path: true, frame_34: false, paras });
+    let text = synth::numbered(synth::on_path(v, text, 0.0, 0.0), 4);
+    let line = synth::object(v, 3, &[(30, v.points(&[(0.0, 0.0, 0x00), (50.0, 0.0, 0x40), (50.0, 80.0, 0x40)]))], Some(AT));
+    let blended = vec![plain(1, 0.0), blend, plain(2, 20.0)];
+    let followed = vec![synth::numbered(line, 5), text];
+    let file = |objects: Vec<Node>| {
+        let doc = vec![
+            list(b"filt", vec![chunk(b"fild", v.vector_pattern(1, TILE, PART, false))]),
+            list(b"vect", vec![synth::vpat(9, &square())]),
+            synth::link_table(&[[0x10, 7, 1, 2], [0x40, 4, 5, 0]]),
+        ];
+        synth::file_of(1500, vec![list(b"doc ", doc), synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "Art", objects)])])
+    };
+    let on_path = |d: &Drawing| d.pages[0].layers[0].objects.iter().any(|o| matches!(o, Object::Text(t) if t.on_path.is_some()));
+    // A blend after the pattern uses the links that the text before it read.
+    let bytes = file([followed.clone(), vec![end(3, 200.0)], blended.clone()].concat());
+    let mut read_links = 0;
+    for chunks in 1..300 {
+        let Ok(d) = read_with_blends(&bytes, Limits { chunks, ..Limits::default() }) else { continue };
+        assert_eq!(d.blends.len() == 1, on_path(&d.drawing), "{chunks}");
+        read_links += d.blends.len();
+    }
+    assert!(read_links > 0);
+
+    let bytes = file([blended, vec![end(3, 200.0)], followed].concat());
+    let (mut straight, mut along) = (0, 0);
+    for chunks in 1..300 {
+        let limits = Limits { chunks, ..Limits::default() };
+        let Ok(d) = read(&bytes, limits) else { continue };
+        let with_blends = read_with_blends(&bytes, limits).unwrap();
+        assert_eq!(with_blends.drawing.pages, d.pages, "{chunks}");
+        if with_blends.blends.len() == 1 {
+            *(if on_path(&d) { &mut along } else { &mut straight }) += 1;
+        }
+    }
+    assert!(straight > 0 && along > 0, "{straight} {along}");
 }
 
 /// The last shape of a clipped group shows the pattern and clips a group of its own. At every

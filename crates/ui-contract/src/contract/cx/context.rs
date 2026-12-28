@@ -121,6 +121,10 @@ pub struct CxCore<'a> {
     pub(crate) clip: Rect,
     /// Start and end geometry of the rect.
     pub flow: Flow,
+    /// The gap the enclosing `Stack` leaves before each of its children after the first. None outside a `Stack`'s flow
+    /// and for a component shown at a rect its caller gives (`Show::show_at`), which may touch what is around it.
+    #[doc(hidden)]
+    pub flow_gap: Option<f32>,
     /// The root widget's response.
     pub response: Response,
     /// The bound command, resolved at step 1.
@@ -249,6 +253,8 @@ pub struct CxCore<'a> {
     pub(crate) editor_inputs: Vec<(crate::contract::editor::Order, craft_behavior::EditorInput)>,
     /// The text part's draft is not a value of its codec.
     pub(crate) text_invalid: bool,
+    /// The text part's draft shows invalid though it parses (`Codec::misreads`).
+    pub(crate) text_misread: bool,
     /// The text part's `TextOptions::unparsed` while its draft does not parse: the refusal the pass reports when the
     /// binding gives none.
     pub(crate) text_unparsed: Option<crate::runtime::env::Message>,
