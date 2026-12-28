@@ -258,15 +258,27 @@ impl<V: Value> ValueCx<'_, '_, V> {
     /// Turns an adopted child event into the composite's own and records its gesture, as `begin`, `propose`, `commit`
     /// and `cancel` do for the component's own. The composite's gesture takes a fresh id; its `Commit` and `Cancel`
     /// carry the value the gesture began with, not the latest proposal. An event with no gesture of the composite's
-    /// to end is dropped.
+    /// to end is dropped, and so is the rest of a child gesture whose adopted gesture already ended here: the child does
+    /// not see the composite's value change when its own value stays the same.
     #[inline(never)]
     pub(crate) fn absorb(&mut self, event: EditEvent<V>) -> Option<EditEvent<V>> {
         let dead = self.core.press_held();
         let fresh = crate::runtime::edit::next_gesture_id(&self.core.ctx);
         let slot = self.gesture_slot();
+        if let EditEvent::Update { id, .. } | EditEvent::Commit { id, .. } | EditEvent::Cancel { id, .. } = &event {
+            if let Some((_, own)) = slot.adopted.filter(|(child, _)| child == id) {
+                if !matches!(event, EditEvent::Update { .. }) {
+                    slot.adopted = None;
+                }
+                if !slot.is_running() || slot.id != own {
+                    return None;
+                }
+            }
+        }
         match event {
-            EditEvent::Begin { before, label, doc_key, .. } => {
+            EditEvent::Begin { id, before, label, doc_key, .. } => {
                 *slot = slot.ended(false);
+                slot.adopted = Some((id, fresh));
                 slot.id = fresh;
                 slot.before = Some(before.clone());
                 Some(EditEvent::begin(fresh, before, label, doc_key))
@@ -300,6 +312,11 @@ impl<V: Value> ValueCx<'_, '_, V> {
                 Some(EditEvent::cancel(id, reason, began))
             }
             EditEvent::Set { before, after, label, doc_key, .. } => {
+                // The composite's binding can still refuse a `Set` sent during the child's gesture, so the commit after it
+                // counts. A gesture that was canceled before the `Set` stays canceled.
+                if slot.is_running() {
+                    slot.adopted = None;
+                }
                 *slot = slot.ended(false);
                 Some(EditEvent::set(before, after, label, doc_key))
             }

@@ -594,6 +594,10 @@ pub struct Gesture<V> {
     /// The running gesture is a wheel run (`Cx::wheel_run`); cleared when the gesture ends.
     #[doc(hidden)]
     pub wheel: bool,
+    /// The child gesture a composite adopted and the id its own gesture took for it, until the child ends its gesture. A
+    /// child gesture that outlives the composite's changes nothing, also while the composite runs another gesture.
+    #[doc(hidden)]
+    pub adopted: Option<(GestureId, GestureId)>,
     /// What the component says its running gesture is doing, beside the value (`Cx::propose_with`); cleared when the
     /// gesture ends.
     pub note: Option<GestureNote>,
@@ -641,15 +645,17 @@ impl<V> Default for Gesture<V> {
             cancel_seen: 0,
             watched: false,
             wheel: false,
+            adopted: None,
             note: None,
         }
     }
 }
 
 impl<V> Gesture<V> {
-    /// The gesture after it ended: no value, the id kept, and `dead` while the press that carried it is held.
+    /// The gesture after it ended: no value, its id and the record of the adopted child gesture kept, and `dead` while the
+    /// press that carried it is held.
     pub fn ended(&self, dead: bool) -> Gesture<V> {
-        Gesture { id: self.id, cancel_seen: self.cancel_seen, watched: self.watched, dead, ..Gesture::default() }
+        Gesture { id: self.id, cancel_seen: self.cancel_seen, watched: self.watched, adopted: self.adopted, dead, ..Gesture::default() }
     }
 
     /// A gesture is running.
