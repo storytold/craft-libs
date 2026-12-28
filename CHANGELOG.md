@@ -63,6 +63,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Replace `level(2)` for a level 2 heading with `level(OutlineLevel::from_one(2))`, and give a depth that counts from
   zero to `OutlineLevel::from_zero`. A test that compares `AccessTree::level_of` with a number counts from zero.
 - `AccessTree::set_size_of` reads the size of the set a node holds, and `position` and `position_of` take it from there.
+- A list that an app gave a size with AccessKit itself keeps it. Items in it that state another size keep theirs, and
+  `position`, `position_of` and `aria-setsize` say it.
 
 ### craft-testkit: `bin_path!` does not return another binary's file, and `wait_until` counts its limit from the call
 

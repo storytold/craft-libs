@@ -52,7 +52,7 @@ fn an_item_says_its_place_in_its_set_counted_from_one() {
 #[trial]
 fn an_item_says_the_size_its_holder_has() {
     let mut item = Node::new(Role::ListBoxOption);
-    let size = |item: &Node, role: &str, ancestors: &[&Node]| aria::set_size(item, Some(role), ancestors.iter().copied());
+    let size = |item: &Node, role: &str, ancestors: &[&Node]| aria::set_size(item, Some(role), None, ancestors.iter().copied());
     let (generic, mut list, mut outer) = (Node::new(Role::GenericContainer), Node::new(Role::ListBox), Node::new(Role::List));
     outer.set_size_of_set(9);
     assert_eq!(size(&item, "option", &[&outer]), None, "a node with no place in a set");
@@ -63,7 +63,9 @@ fn an_item_says_the_size_its_holder_has() {
     assert_eq!(size(&item, "row", &[&list]), None, "a row of a grid is in no set");
     item.set_size_of_set(5);
     assert_eq!(size(&item, "option", &[&list]).as_deref(), Some("3"), "an item that holds a set of five is one of three");
-    assert_eq!(size(&item, "option", &[&generic]).as_deref(), Some("5"), "an item that kept its size");
+    assert_eq!(size(&item, "option", &[&generic]).as_deref(), Some("5"), "no node holds the item");
+    let own = aria::set_size(&item, Some("option"), Some(2), [&generic, &list].into_iter());
+    assert_eq!(own.as_deref(), Some("2"), "an item of a set of two, in a list that a host gave a size of three");
 }
 
 /// AccessKit counts levels from zero and ARIA from one, on the roles that have a level.

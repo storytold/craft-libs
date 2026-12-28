@@ -29,7 +29,8 @@ impl Bridge {
             }
         });
     }
-    pub(super) fn output(&self, update: &TreeUpdate) {
+    /// Writes `update` to the page. `own_sizes` has the size of its own set for each item whose holder does not have it.
+    pub(super) fn output(&self, update: &TreeUpdate, own_sizes: &HashMap<NodeId, usize>) {
         if update.tree_id != TreeId::ROOT {
             return;
         }
@@ -38,7 +39,7 @@ impl Bridge {
                 hosts.remove(&self.0);
             }
             if let Some(host) = hosts.get_mut(&self.0) {
-                host.update(update);
+                host.update(update, own_sizes);
             }
         });
     }
@@ -83,6 +84,8 @@ struct Mirror {
     doc: Document,
     nodes: HashMap<NodeId, (Node, Element)>,
     parents: HashMap<NodeId, NodeId>,
+    /// The size of its own set for each item whose holder does not have it.
+    own_sizes: HashMap<NodeId, usize>,
     tree_root: Option<NodeId>,
     focus: Option<NodeId>,
     inbox: Rc<RefCell<Vec<egui::Event>>>,
@@ -126,6 +129,7 @@ impl Mirror {
             doc,
             nodes: HashMap::new(),
             parents: HashMap::new(),
+            own_sizes: HashMap::new(),
             tree_root: None,
             focus: None,
             inbox: Default::default(),
@@ -224,7 +228,7 @@ impl Mirror {
         }
         Some(host)
     }
-    fn update(&mut self, update: &TreeUpdate) {
+    fn update(&mut self, update: &TreeUpdate, own_sizes: &HashMap<NodeId, usize>) {
         let mut dirty = HashSet::new();
         let mut changed = Vec::new();
         let mut replaced = Vec::new();
@@ -321,7 +325,10 @@ impl Mirror {
                 }
             }
         }
-        self.say_set_sizes(&changed);
+        let differs = |id: &&NodeId| self.own_sizes.get(*id) != own_sizes.get(*id);
+        let resized: Vec<NodeId> = changed.iter().chain(self.own_sizes.keys().chain(own_sizes.keys()).filter(differs)).copied().collect();
+        self.own_sizes.clone_from(own_sizes);
+        self.say_set_sizes(&resized);
         let mut ancestors = HashSet::new();
         for id in changed {
             let mut at = Some(id);
@@ -377,7 +384,8 @@ impl Mirror {
         for id in items {
             let Some((node, el)) = self.nodes.get(&id) else { continue };
             let ancestors = std::iter::successors(self.parents.get(&id), |at| self.parents.get(at)).filter_map(|at| self.nodes.get(at));
-            attr(el, "aria-setsize", aria::set_size(node, role(node.role()), ancestors.map(|(node, _)| node)).as_deref());
+            let own = self.own_sizes.get(&id).copied();
+            attr(el, "aria-setsize", aria::set_size(node, role(node.role()), own, ancestors.map(|(node, _)| node)).as_deref());
         }
     }
     fn dom_id(&self, id: NodeId) -> String {

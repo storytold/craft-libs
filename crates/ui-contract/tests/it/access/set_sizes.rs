@@ -125,6 +125,64 @@ fn a_set_of_an_unknown_size_is_not_given_the_outer_sets() {
     assert_eq!(sizes, [None, Some(2), None, None]);
 }
 
+/// A list whose size a host wrote keeps it. The runtime's items in it that state another size keep theirs and are
+/// counted by it, and one that holds a set has that set's size. Items that state the host's size leave it to the list.
+#[trial]
+fn a_size_the_host_wrote_on_a_list_stays_beside_the_items_own() {
+    let under_nine = |lines: Vec<Line>| {
+        let mut fixture = Fixture::new(move |ui| {
+            let list = Outline { common: Common::new(), lines: lines.clone() }.label(LIST).show(ui);
+            ui.ctx().accesskit_node_builder(list.id, |node| node.set_size_of_set(9));
+        });
+        fixture.settle();
+        fixture
+    };
+    for (red, small) in [(2, 4), (2, 2), (9, 9)] {
+        let fixture = under_nine(vec![("Red", Role::LIST_ITEM, None, place(0, red)), ("Small", Role::LIST_ITEM, None, place(1, small))]);
+        let tree = fixture.tree();
+        let sizes = [LIST, "Red", "Small"].map(|name| tree.set_size_of(node(&fixture, name)));
+        let kept = |size: usize| (size != 9).then_some(size);
+        assert_eq!(sizes, [Some(9), kept(red), kept(small)], "items of {red} and {small}");
+        let places = ["Red", "Small"].map(|name| tree.position_of(node(&fixture, name)));
+        assert_eq!(places, [Some((0, red)), Some((1, small))], "items of {red} and {small}");
+    }
+
+    let fixture = under_nine(vec![("Build", Role::LIST_ITEM, None, place(0, 2)), ("Walls", Role::LIST_ITEM, Some("Build"), place(0, 3))]);
+    let tree = fixture.tree();
+    let sizes = [LIST, "Build", "Walls"].map(|name| tree.set_size_of(node(&fixture, name)));
+    assert_eq!(sizes, [Some(9), Some(3), None]);
+    assert_eq!(["Build", "Walls"].map(|name| tree.position_of(node(&fixture, name))), [Some((0, 2)), Some((0, 3))]);
+
+    // A set of an unknown size takes the size off the item that holds it, and not off the host's list.
+    let fixture =
+        under_nine(vec![("Build", Role::LIST_ITEM, None, place(0, 2)), ("Walls", Role::LIST_ITEM, Some("Build"), Some(SetPosition::new(0)))]);
+    let tree = fixture.tree();
+    let sizes = [LIST, "Build", "Walls"].map(|name| tree.set_size_of(node(&fixture, name)));
+    assert_eq!(sizes, [Some(9), None, None]);
+    assert_eq!(["Build", "Walls"].map(|name| tree.position_of(node(&fixture, name))), [Some((0, 2)), None]);
+}
+
+/// AccessKit's adapters pass over a generic container that a host gave a size, so it does not keep the outer size from
+/// the items of a set of an unknown size: the outer list has none either.
+#[trial]
+fn a_size_on_a_generic_container_does_not_stand_for_the_set_in_it() {
+    let mut fixture = Fixture::new(|ui| {
+        let lines = vec![
+            ("Plan", Role::LIST_ITEM, None, place(0, 2)),
+            ("Shell", Role::PASS_THROUGH, None, None),
+            ("Build", Role::LIST_ITEM, Some("Shell"), place(1, 2)),
+            ("Walls", Role::LIST_ITEM, Some("Build"), Some(SetPosition::new(0))),
+        ];
+        let list = Outline { common: Common::new(), lines }.label(LIST).show(ui);
+        let shell = craft_ui::runtime::access::sub_node_id(list.id, LINE.at(1));
+        ui.ctx().accesskit_node_builder(shell, |node| node.set_size_of_set(7));
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    let sizes = [LIST, "Plan", "Build", "Walls"].map(|name| tree.set_size_of(node(&fixture, name)));
+    assert_eq!(sizes, [None, Some(2), None, None], "no size above the unknown set");
+}
+
 /// A node a host writes itself has the size of what it holds, as AccessKit asks, also when it has a place in a set.
 #[trial]
 fn a_node_the_host_wrote_keeps_its_size() {

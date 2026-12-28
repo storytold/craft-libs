@@ -149,6 +149,8 @@ struct TreeSnapshot {
     hinted: HashSet<NodeId>,
     /// The clip each node showed under in the pass that made the update, as the platform's bounds are cut to it.
     clips: HashMap<NodeId, egui::Rect>,
+    /// The size of its own set for each item whose holder does not have it.
+    own_sizes: HashMap<NodeId, usize>,
 }
 
 impl TreeSnapshot {
@@ -167,7 +169,22 @@ impl TreeSnapshot {
 impl AccessTree {
     /// The tree with the clips its nodes showed under ([`AccessTree::clipped`]).
     pub(crate) fn new(update: TreeUpdate, hinted: HashSet<NodeId>, clips: HashMap<NodeId, egui::Rect>) -> Self {
-        AccessTree { snapshot: Arc::new(TreeSnapshot { update, rows: OnceLock::new(), below_hidden: OnceLock::new(), hinted, clips }) }
+        let own_sizes = HashMap::new();
+        AccessTree { snapshot: Arc::new(TreeSnapshot { update, rows: OnceLock::new(), below_hidden: OnceLock::new(), hinted, clips, own_sizes }) }
+    }
+
+    /// The tree with the sizes of the items whose holder does not have them (`sets::size_holders`).
+    pub(crate) fn with_own_sizes(mut self, own_sizes: HashMap<NodeId, usize>) -> Self {
+        if let Some(snapshot) = Arc::get_mut(&mut self.snapshot) {
+            snapshot.own_sizes = own_sizes;
+        }
+        self
+    }
+
+    /// The size of its own set for each item whose holder does not have it.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn own_sizes(&self) -> &HashMap<NodeId, usize> {
+        &self.snapshot.own_sizes
     }
 
     /// Whether the clip the node showed under cuts its laid-out bounds: a scrolling body hides part of it. A node
@@ -318,7 +335,10 @@ impl AccessTree {
     pub fn position_of(&self, key: NodeKey) -> Option<(usize, usize)> {
         let node = self.lookup(NodeId(key.0))?;
         let index = node.position_in_set()?;
-        // The node that holds the set has the size; items it holds that state different ones keep theirs.
+        // The node that holds the set has the size; items it holds that state another one keep theirs.
+        if let Some(size) = self.snapshot.own_sizes.get(&NodeId(key.0)) {
+            return Some((index, *size));
+        }
         let held = self.parent_of_key(key).and_then(|holder| self.set_size_of(holder));
         Some((index, held.or_else(|| node.size_of_set())?))
     }

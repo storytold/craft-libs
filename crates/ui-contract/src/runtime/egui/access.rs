@@ -144,6 +144,7 @@ pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
     // A closed window never runs again to replace or drop its entry, so the begin hook prunes the store to the viewports
     // that are open as a frame begins.
     crate::runtime::frame::register_prune(ctx, std::any::TypeId::of::<Settled>(), prune_settled);
+    let mut own_sizes = HashMap::new();
     if let Some(update) = output.platform_output.accesskit_update.as_mut() {
         let (bodies, items) = memory::with::<Settled, _>(ctx, |settled| {
             let viewport = settled.ending.last().copied();
@@ -154,7 +155,7 @@ pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
             layout::fold_bodies(update, &bodies);
         }
         if let Some(items) = items {
-            sets::size_holders(update, &items);
+            own_sizes = sets::size_holders(update, &items);
         }
     }
     let update = output.platform_output.accesskit_update.clone();
@@ -164,7 +165,8 @@ pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
         let clips = settled.clips.remove(&viewport);
         match update {
             Some(update) => {
-                settled.trees.insert(viewport, std::sync::Arc::new(AccessTree::new(update, hinted, clips.clone().unwrap_or_default())));
+                let tree = AccessTree::new(update, hinted, clips.clone().unwrap_or_default()).with_own_sizes(own_sizes);
+                settled.trees.insert(viewport, std::sync::Arc::new(tree));
             }
             None => {
                 settled.trees.remove(&viewport);

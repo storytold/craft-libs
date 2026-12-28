@@ -45,10 +45,12 @@ pub(super) fn placed(node: &Node, role: Option<&str>) -> [(&'static str, Option<
 }
 
 /// The `aria-setsize` of `item`, whose element has the role `role`. AccessKit has the size on the node that holds the
-/// set, the nearest of `ancestors` (the parent first) that is not a generic container, and ARIA on each item. An item
-/// keeps a size of its own where its holder's items state different ones. -1 is a set of an unknown size.
-pub(super) fn set_size<'a>(item: &Node, role: Option<&str>, mut ancestors: impl Iterator<Item = &'a Node>) -> Option<String> {
+/// set, the nearest of `ancestors` (the parent first) that is not a generic container, and ARIA on each item. `own` is
+/// the size of the item's set where its holder does not have it: it has none, or a host wrote another one. -1 is a set
+/// of an unknown size.
+pub(super) fn set_size<'a>(item: &Node, role: Option<&str>, own: Option<usize>, mut ancestors: impl Iterator<Item = &'a Node>) -> Option<String> {
     item.position_in_set().filter(|_| is_one_of(role, &SET_ITEMS))?;
     let held = ancestors.find(|node| node.role() != Role::GenericContainer).and_then(Node::size_of_set);
-    Some(held.or_else(|| item.size_of_set()).map_or_else(|| "-1".to_owned(), |size| size.to_string()))
+    let size = own.or(held).or_else(|| item.size_of_set());
+    Some(size.map_or_else(|| "-1".to_owned(), |size| size.to_string()))
 }
