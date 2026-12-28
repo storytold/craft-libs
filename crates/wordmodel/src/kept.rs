@@ -797,23 +797,15 @@ mod tests {
     #[test]
     fn page_fill_and_page_fingerprints_hash_media_bytes() {
         let mut d = crate::Document::new();
-        d.settings.page_pattern = Some(crate::pattern::PagePattern {
-            preset: "pct50".into(),
-            media: "tile.bmp".into(),
-            ..Default::default()
-        });
+        d.settings.page_pattern = Some(crate::pattern::PagePattern { preset: "pct50".into(), media: "tile.bmp".into(), ..Default::default() });
         d.media.insert("tile.bmp".into(), Arc::new(vec![1u8]));
         let fill = page_fill_fingerprint(&d);
         d.media.insert("tile.bmp".into(), Arc::new(vec![2u8]));
         assert_ne!(fill, page_fill_fingerprint(&d), "the pattern tile's bytes are hashed");
 
         d.settings.page_pattern = None;
-        d.settings.page_picture = Some(crate::PagePicture {
-            media: "pic.png".into(),
-            fill_type: "frame".into(),
-            title: String::new(),
-            transparency: 0.0,
-        });
+        d.settings.page_picture =
+            Some(crate::PagePicture { media: "pic.png".into(), fill_type: "frame".into(), title: String::new(), transparency: 0.0 });
         d.media.insert("pic.png".into(), Arc::new(vec![3u8]));
         let pages = pages_fingerprint(&d);
         d.media.insert("pic.png".into(), Arc::new(vec![4u8]));
