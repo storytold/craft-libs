@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-store, craft-metadata: Brotli's large-window extension is refused
+
+- `decode_woff2` and `decode_woff2_bounded` refuse a font whose table data uses Brotli's large-window extension, and
+  `craft-metadata` leaves out a compressed metadata box of a JPEG XL file that uses it. This applies to every window
+  size the extension declares. Standard Brotli windows, which go up to 16 MiB, are read as before.
+
 ### craft-jxl, craft-raw, craft-image-codecs: more JPEG XL buffers count toward the memory limit
 
 - `vendor/jxl-color`, `vendor/jxl-frame`, `vendor/jxl-render` and `vendor/jxl-oxide` are copies of the crates of
