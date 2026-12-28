@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-automation, craft-control, craft-ipc, craft-agent: a closed connection ends while a child process runs
+
+- On Windows, a child process that an app started while a local connection was open got a copy of its socket and kept
+  the connection open until the child exited. The servers and clients now use one socket handle for each connection,
+  and the servers shut it down when the connection is over.
+- `craft_control_protocol::connections::Connections::admit_tcp` takes `&Arc<TcpStream>` in place of `&TcpStream`. Wrap
+  the accepted stream in an `Arc`, and read and write through it.
+- `craft_control_protocol::serve_tcp` and `craft_control::server::Hub::serve` shut the socket down when they return, also
+  when the caller holds another handle to it.
+- `craft_automation::security::AuthDeadlineStream` accepts a `TcpStream` or an `Arc` of one, and the new `get_ref`
+  returns the socket for the replies.
+- Clippy reports `TcpStream::try_clone` in this workspace.
+
 ### craft-cloud-ui: every signature request has its own random number
 
 - The idempotency key of a request that the e-sign dialog sends holds a number from the system or, on the web, from

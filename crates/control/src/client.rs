@@ -163,7 +163,10 @@ pub struct Connection {
     document: &'static str,
     addr: String,
     port: u16,
-    conn: Option<(BufReader<TcpStream>, TcpStream)>,
+    /// The connection's one socket: requests go out through `get_ref`, the socket the reader
+    /// reads. A `try_clone` is inheritable on Windows (rust-lang/rust#70719), so a child process
+    /// started while the connection was open would hold it open after it was dropped.
+    conn: Option<BufReader<TcpStream>>,
     /// Counts the connections made, so a caller can tell a fresh one from the one it asked.
     serial: u64,
     next_id: u64,
@@ -272,8 +275,7 @@ impl Connection {
                 Ok(s) => {
                     s.set_nodelay(true).ok();
                     s.set_read_timeout(Some(READ_TIMEOUT)).ok();
-                    let read = s.try_clone()?;
-                    self.conn = Some((BufReader::new(read), s));
+                    self.conn = Some(BufReader::new(s));
                     self.serial += 1;
                     return Ok(());
                 }
@@ -332,7 +334,8 @@ impl Connection {
         if self.conn.is_none() {
             self.connect()?;
         }
-        let Some((reader, writer)) = self.conn.as_mut() else { return Err(std::io::Error::other("not connected")) };
+        let Some(reader) = self.conn.as_mut() else { return Err(std::io::Error::other("not connected")) };
+        let mut writer = reader.get_ref();
         // One write: a request that loses its newline still reaches the app as a request.
         let sent = writer.write_all(format!("{line}\n").as_bytes()).and_then(|()| writer.flush());
         if let Err(e) = sent {
@@ -355,8 +358,8 @@ impl Connection {
     }
 
     fn set_read_timeout(&self, t: Duration) {
-        if let Some((_, writer)) = &self.conn {
-            writer.set_read_timeout(Some(t)).ok();
+        if let Some(reader) = &self.conn {
+            reader.get_ref().set_read_timeout(Some(t)).ok();
         }
     }
 

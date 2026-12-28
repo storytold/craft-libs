@@ -99,12 +99,15 @@ impl Connections {
     }
 
     /// [`Self::admit`] for a TCP connection: closing it shuts its socket down both ways, which ends a read or a write
-    /// that waits on another thread. It is refused with [`Refused::Waiting`] when the system has no handle left to
-    /// close it with.
-    pub fn admit_tcp(&self, stream: &TcpStream) -> Result<Seat, Refused> {
-        let handle = stream.try_clone().map_err(|_| Refused::Waiting)?;
+    /// that waits on another thread. The place does not keep the socket open: it closes when the last [`Arc`] of
+    /// `stream` is dropped. Read and write through `stream` and not through a `try_clone` of it, which child processes
+    /// inherit on Windows (rust-lang/rust#70719).
+    pub fn admit_tcp(&self, stream: &Arc<TcpStream>) -> Result<Seat, Refused> {
+        let stream = Arc::downgrade(stream);
         self.admit(move || {
-            let _ = handle.shutdown(Shutdown::Both);
+            if let Some(stream) = stream.upgrade() {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
         })
     }
 }
@@ -238,18 +241,31 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let connect = || {
             let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-            (peer, listener.accept().unwrap().0)
+            (peer, Arc::new(listener.accept().unwrap().0))
         };
         let connections = Connections::new(1, 1);
-        let (_silent, mut waits) = connect();
+        let (_silent, waits) = connect();
         // Only stops a hung test.
         waits.set_read_timeout(Some(std::time::Duration::from_secs(60))).unwrap();
         let _seat = connections.admit_tcp(&waits).ok().unwrap();
-        let reads = std::thread::spawn(move || waits.read(&mut [0; 1]));
+        let reads = std::thread::spawn(move || (&*waits).read(&mut [0; 1]));
         let (_newer, stream) = connect();
         let _newer_seat = connections.admit_tcp(&stream).ok().unwrap();
         let read = reads.join().unwrap();
         assert!(!matches!(&read, Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)), "{read:?}");
+    }
+
+    #[test]
+    fn a_waiting_place_does_not_keep_a_dropped_connection_open() {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        // Only stops a hung test.
+        peer.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
+        let stream = Arc::new(listener.accept().unwrap().0);
+        let _seat = Connections::new(1, 1).admit_tcp(&stream).ok().unwrap();
+        drop(stream);
+        assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0);
     }
 
     #[test]
