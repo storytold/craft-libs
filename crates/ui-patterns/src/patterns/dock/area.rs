@@ -2822,7 +2822,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let place = after.place(unit.lead())?;
         let column = &shown_column_of(after.column(&place)?, scene.floats);
         let (grid, _) = scene.sizes.stepped(column, &spec)?;
-        let native = native::opens_os_windows(ui.ctx(), scene.config) && column.panels().all(|panel| scene.spec(panel).allow_native);
+        let native = native::allowed(ui.ctx(), scene.config, column.panels().map(|panel| scene.spec(panel)));
         let steps = if native {
             1
         } else {
@@ -4775,9 +4775,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let mut target = DockDropTarget::new(&ctx, dock, scene.layout, &policy);
             target.rtl = scene.rtl;
             target.space = Some(scene.space);
-            // An OS window's points are its own, while the floating layout is in the main window's.
+            // An OS window's points are its own, while the floating layout is in the main window's, but for the windows that
+            // show in an OS window. One kept in the app window can have a placement from before.
             let in_main = |at: Pos2, moved: Option<&Floating<P>>| {
-                native::to_main(&ctx, at, moved.and_then(|window| window.native.as_ref()).map(|native| native.scale)).unwrap_or(at)
+                let shows_natively = |window: &&Floating<P>| native::allowed(&ctx, scene.config, window.panels().map(|panel| scene.spec(panel)));
+                let placed = moved.filter(shows_natively).and_then(|window| window.native.as_ref()).map(|native| native.scale);
+                native::to_main(&ctx, at, placed).unwrap_or(at)
             };
             target.in_space = opening.spec.is_some().then_some(&in_main);
             target.float_on_empty = scene.config.float_on_empty_drop;
@@ -4798,7 +4801,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // The window's rect in the app window: for an OS window, where it would sit there.
             let in_app = opening.spec.as_ref().and_then(|_| native::in_app(&ctx, opening.rect)).unwrap_or(opening.rect);
             let (began_rect, began_edge) = began.map_or((in_app, window.edge), |began| (scene.origin.shown_rect(began.rect), began.edge));
-            let edge = began_edge.unwrap_or_else(|| WindowColumn::nearer_edge(began_rect, scene.bounds, scene.rtl));
+            // The dock's bounds where the window's rect is: an OS window's is in its own points.
+            let own_window = opening.spec.as_ref().and_then(|_| WindowHost::of(&ctx).viewport_of(group_id));
+            let bounds = own_window.map_or(scene.bounds, |viewport| native::bounds_for(&ctx, scene.bounds, viewport));
+            let edge = began_edge.unwrap_or_else(|| WindowColumn::nearer_edge(began_rect, bounds, scene.rtl));
             let shape = self.window_shape(ui, &window.column, edge, width, content);
             // The host's keys of the window's move band and resize grips, resolved here: the window's body step, which
             // emits their nodes, takes them as keys.
@@ -4931,7 +4937,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     {
                         // A resize of a collapsed window keeps its edge; a move ends where its strip was dropped.
                         let (rect, keeps) =
-                            if output.collapsed_width.is_some() { (rect, Some(edge)) } else { shape.dropped(rect, scene.bounds, scene.rtl) };
+                            if output.collapsed_width.is_some() { (rect, Some(edge)) } else { shape.dropped(rect, bounds, scene.rtl) };
                         kept.edge = keeps.unwrap_or(kept.edge);
                         self.report.actions.push(Action::move_floating_with_edge(anchor.clone(), rect, keeps).into());
                     }

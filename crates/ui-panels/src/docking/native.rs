@@ -43,8 +43,9 @@ pub struct Opening {
 /// Whether the groups of panels with `specs` open OS windows: the dock's `config` turns them on, the platform opens
 /// them over the dock's window this pass (the rule the group's mount falls back to a layer by) and reports where they
 /// are, and every panel allows it.
-pub(crate) fn allowed(ctx: &Context, config: &DockConfig, specs: &[PanelSpec]) -> bool {
-    opens_os_windows(ctx, config) && specs.iter().all(|spec| spec.allow_native)
+#[doc(hidden)]
+pub fn allowed<'s>(ctx: &Context, config: &DockConfig, specs: impl IntoIterator<Item = &'s PanelSpec>) -> bool {
+    opens_os_windows(ctx, config) && specs.into_iter().all(|spec| spec.allow_native)
 }
 
 /// Whether the dock opens its floating windows in OS windows: `config` asks for them, and the window host opens OS
@@ -79,18 +80,35 @@ pub fn in_app(ctx: &Context, desktop: Rect) -> Option<Rect> {
 
 /// The point `at` of the running OS window where the floating layout keeps it: the same place on the desktop, from the
 /// main window's corner. For a new window that is in the main window's points; the rect of an open native window is
-/// kept in the points of its own scale ([`in_app`]), so a point to move it to is given with that scale, `placed`.
+/// kept in the points of its own scale ([`in_app`]), so a point to move it to is given with that scale, `placed`. A
+/// window that shows in the app window ([`allowed`]) is in the main window's points, also while it has a placement.
 /// `None` while one of the two windows has not reported its place.
 #[doc(hidden)]
 pub fn to_main(ctx: &Context, at: Pos2, placed: Option<f32>) -> Option<Pos2> {
     let host = WindowHost::of(ctx);
     let (own, main) = (host.facts(ctx.viewport_id())?, host.facts(ViewportId::ROOT)?);
-    // On macOS every window's points are the desktop's; elsewhere each window's are at its own monitor's scale.
-    let ratio = match (own.scale, placed.or(main.scale)) {
-        (Some(own), Some(to)) if host.shell().os != Os::Mac && own > 0.0 && to > 0.0 => own / to,
+    Some((own.inner.min + at.to_vec2()) * points_in(&host, own.scale, placed.or(main.scale)) - main.inner.min.to_vec2())
+}
+
+/// `bounds`, in the main window's points, where the floating layout keeps the rect of the OS window `viewport`
+/// ([`in_app`]): in that window's own points, from the main window's corner. The edge of `bounds` nearer such a rect is
+/// told there. `bounds` itself while one of the two windows has not reported its place.
+#[doc(hidden)]
+pub fn bounds_for(ctx: &Context, bounds: Rect, viewport: ViewportId) -> Rect {
+    let host = WindowHost::of(ctx);
+    let (Some(own), Some(main)) = (host.facts(viewport), host.facts(ViewportId::ROOT)) else { return bounds };
+    let (ratio, corner) = (points_in(&host, main.scale, own.scale), main.inner.min.to_vec2());
+    let there = |at: Pos2| (at + corner) * ratio - corner;
+    Rect::from_min_max(there(bounds.min), there(bounds.max))
+}
+
+/// How many points of a window at the scale `to` one at the scale `from` is. On macOS every window's points are the
+/// desktop's; elsewhere each window's are at its own monitor's scale.
+fn points_in(host: &WindowHost, from: Option<f32>, to: Option<f32>) -> f32 {
+    match (from, to) {
+        (Some(from), Some(to)) if host.shell().os != Os::Mac && from > 0.0 && to > 0.0 => from / to,
         _ => 1.0,
-    };
-    Some((own.inner.min + at.to_vec2()) * ratio - main.inner.min.to_vec2())
+    }
 }
 
 /// Where `window` opens on the desktop, in desktop points: its saved placement [`place`]d against the connected

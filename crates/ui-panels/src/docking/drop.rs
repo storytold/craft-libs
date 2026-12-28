@@ -529,10 +529,11 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
     fn float_under(&self, unit: &DragUnit<P>, at: Pos2, drag: &impl DockDrag<P>) -> Option<DockDropped<P>> {
         let space = self.space?;
         let Some(in_space) = self.in_space else { return self.float(space, unit, at, drag) };
-        let to = in_space(at, self.whole_window(unit));
+        let (in_main, to) = (in_space(at, None), in_space(at, self.whole_window(unit)));
         let mut desktop = space.clone();
-        // Around the area's own centre, which splits the two edges.
-        let centre = space.area.center();
+        // Around the point that lies from `to` as the area's own centre, which splits the two edges, lies from the pointer
+        // in the main window: a moved window keeps its rect in points of its own scale.
+        let centre = to + (space.area.center() - in_main);
         desktop.area = Rect::from_center_size(centre, ((to - centre).abs() + space.area.size() * 2.0) * 2.0);
         let mut dropped = self.float(&desktop, unit, to, drag)?;
         let back = at - to;
