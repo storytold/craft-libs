@@ -11,7 +11,7 @@ use syn::visit::{self, Visit};
 use syn::visit_mut::VisitMut;
 use syn::{Attribute, BinOp, Expr, ExprCall, ExprMethodCall, Item, Lit, Macro, Meta, MetaList, Signature, Stmt, Token, UnOp};
 
-use super::{PRIVATE_MODE, finding, imports, is_test_fn, macro_args, peel};
+use super::{PRIVATE_MODE, finding, is_test_fn, macro_args, peel};
 use crate::report::Finding;
 use crate::rules::is_test_support_attr;
 use crate::time_bounds::{bound_name, expr_attrs, item_attrs, stmt_attrs};
@@ -48,7 +48,16 @@ pub(super) fn applies(src: &str) -> bool {
 
 /// The findings of a file that ships.
 pub(super) fn check(tree: &syn::File) -> Vec<Finding> {
-    let mut walk = Walk { names: Names::of(tree), on_windows: true, scope: Vec::new(), modules: 0, functions: Vec::new(), current: None };
+    let mut walk = Walk {
+        names: Names::of(tree),
+        on_windows: true,
+        on_unix: true,
+        has_bounds: false,
+        scope: Vec::new(),
+        modules: 0,
+        functions: Vec::new(),
+        current: None,
+    };
     walk.under(&tree.attrs, |walk| visit::visit_file(walk, tree));
     let mut functions = walk.functions;
     follow_calls(&mut functions);
@@ -112,28 +121,36 @@ struct Part {
     args: Vec<String>,
     /// The trait of an `impl Trait for Type`.
     of_trait: Option<String>,
+    /// Whether it is an `impl` or a trait. A name alone never means a function in one.
+    has_methods: bool,
 }
 
 impl Part {
     fn named(name: String) -> Self {
-        Self { name, args: Vec::new(), of_trait: None }
+        Self { name, args: Vec::new(), of_trait: None, has_methods: false }
+    }
+
+    fn of_trait(i: &syn::ItemTrait) -> Self {
+        let args = i.generics.params.iter().filter_map(parameter).map(|_| "_".to_owned()).collect();
+        Self { args, has_methods: true, ..Self::named(i.ident.to_string()) }
     }
 
     /// The name of an `impl`: that of its type.
     fn of_impl(i: &syn::ItemImpl) -> Self {
         let mut ty = (*i.self_ty).clone();
-        Parameters(i.generics.params.iter().filter_map(parameter).collect()).visit_type_mut(&mut ty);
+        Erase(i.generics.params.iter().filter_map(parameter).collect()).visit_type_mut(&mut ty);
         let args = if let syn::Type::Path(path) = &mut ty { path.path.segments.last_mut().map(take_args) } else { None };
         let of_trait = i.trait_.as_ref().map(|(_, path, _)| path.to_token_stream().to_string());
-        Self { name: ty.to_token_stream().to_string(), args: args.unwrap_or_default(), of_trait }
+        Self { name: ty.to_token_stream().to_string(), args: args.unwrap_or_default(), of_trait, has_methods: true }
     }
 
     /// The names in the path of a call. The arguments of the function itself are left out.
     fn of_call(path: &syn::Path) -> Vec<Self> {
+        let mut path = path.clone();
+        Erase(HashSet::new()).visit_path_mut(&mut path);
         let mut parts: Vec<Self> = path
             .segments
-            .iter()
-            .cloned()
+            .into_iter()
             .map(|mut segment| {
                 let args = take_args(&mut segment);
                 Self { args, ..Self::named(segment.ident.to_string()) }
@@ -166,18 +183,30 @@ fn parameter(param: &syn::GenericParam) -> Option<String> {
     }
 }
 
-/// Takes the arguments in `<..>` out of a segment of a path.
+/// Takes the arguments in `<..>` out of a segment of a path. A lifetime is left out.
 fn take_args(segment: &mut syn::PathSegment) -> Vec<String> {
     match std::mem::take(&mut segment.arguments) {
-        syn::PathArguments::AngleBracketed(args) => args.args.iter().map(|arg| arg.to_token_stream().to_string()).collect(),
+        syn::PathArguments::AngleBracketed(args) => {
+            args.args.iter().filter(|arg| !matches!(arg, syn::GenericArgument::Lifetime(_))).map(|arg| arg.to_token_stream().to_string()).collect()
+        }
         _ => Vec::new(),
     }
 }
 
-/// Puts `_` in the place of the parameters with these names.
-struct Parameters(HashSet<String>);
+/// Puts `_` in the place of the parameters with these names, and makes all lifetimes the same: no two methods of one name
+/// differ in the lifetimes of their type alone.
+struct Erase(HashSet<String>);
 
-impl VisitMut for Parameters {
+impl VisitMut for Erase {
+    fn visit_lifetime_mut(&mut self, lifetime: &mut syn::Lifetime) {
+        lifetime.ident = syn::Ident::new("_", lifetime.ident.span());
+    }
+
+    fn visit_type_reference_mut(&mut self, reference: &mut syn::TypeReference) {
+        reference.lifetime = None;
+        syn::visit_mut::visit_type_reference_mut(self, reference);
+    }
+
     fn visit_type_mut(&mut self, ty: &mut syn::Type) {
         if let syn::Type::Path(path) = ty
             && path.qself.is_none()
@@ -223,6 +252,10 @@ struct Function {
     path: Vec<Part>,
     /// How many names of `path` are those of modules.
     modules: usize,
+    /// How it takes `self`, such as `& self`.
+    receiver: Option<String>,
+    /// Whether the `impl` around it has bounds, `?Sized` included, so that it can be for other arguments than another one.
+    has_bounds: bool,
     /// Whether Windows can compile it.
     on_windows: bool,
     made: Vec<Made>,
@@ -237,7 +270,7 @@ struct Function {
 /// What a name in a function stands for while it is in scope.
 #[derive(Clone, Copy)]
 struct Local {
-    /// Whether it holds a `DirBuilder` (`true`) or `OpenOptions` (`false`); `None` for another value.
+    /// Whether it holds a `DirBuilder` (`true`) or `OpenOptions` (`false`) on Unix; `None` for another value.
     builder: Option<bool>,
     /// Whether the code that Windows compiles has it, so that the name is no function of the file or of an import there.
     on_windows: bool,
@@ -261,29 +294,62 @@ impl Function {
         if self.on_windows { covers(self) } else { functions.iter().filter(|other| other.on_windows && other.path == self.path).all(covers) }
     }
 
+    /// Whether it is in an `impl Trait for Type`.
+    fn is_of_trait(&self) -> bool {
+        matches!(self.path.as_slice(), [.., of, _] if of.of_trait.is_some())
+    }
+
     /// What the functions give that `call` can reach on Windows: what all of them give, when several have the name.
     fn guards_of(&self, call: &Call, functions: &[Self]) -> Guards {
-        let reach = |is_it: &dyn Fn(&[Part]) -> bool| {
-            functions.iter().filter(|other| other.on_windows && is_it(&other.path)).map(|other| other.guards).reduce(Guards::and)
-        };
+        let reach =
+            |is_it: &dyn Fn(&[Part]) -> bool| -> Vec<&Self> { functions.iter().filter(|other| other.on_windows && is_it(&other.path)).collect() };
         let found = match call {
-            Call::Own(name) => {
-                let [around @ .., own, _] = self.path.as_slice() else { return Guards::default() };
-                let method = |path: &[Part]| matches!(path, [.., of, last] if last.name == *name && of.is_called(own));
-                // The type's own module first. A child module can add methods to the type, and another type can have its name.
-                reach(&|path| method(path) && path.len() == self.path.len() && path.starts_with(around)).or_else(|| reach(&method))
-            }
-            // The first match from the innermost scope out.
-            Call::Path(names) => {
-                (0..=self.path.len()).rev().find_map(|depth| reach(&|path| path.starts_with(&self.path[..depth]) && same(&path[depth..], names)))
-            }
-            // `None` when the path leads out of the file.
-            Call::Above(up, names) => self.modules.checked_sub(*up).and_then(|depth| {
-                reach(&|path| path.len() == depth + names.len() && path[..depth] == self.path[..depth] && same(&path[depth..], names))
+            Call::Own(name) => self.own_methods(reach(&|path| matches!(path, [.., last] if last.name == *name))),
+            // The first match from the innermost scope out. The methods of an `impl` are not in the scope of its code.
+            Call::Path(names) => (0..=self.path.len())
+                .rev()
+                .filter(|depth| !self.path[..*depth].last().is_some_and(|scope| scope.has_methods))
+                .map(|depth| reach(&|path| path.starts_with(&self.path[..depth]) && same(&path[depth..], names)))
+                .find(|found| !found.is_empty())
+                .map_or_else(Vec::new, inherent_or_all),
+            // Nothing when the path leads out of the file.
+            Call::Above(up, names) => self.modules.checked_sub(*up).map_or_else(Vec::new, |depth| {
+                inherent_or_all(reach(&|path| {
+                    path.len() == depth + names.len() && path[..depth] == self.path[..depth] && same(&path[depth..], names)
+                }))
             }),
         };
-        found.unwrap_or_default()
+        found.into_iter().map(|function| function.guards).reduce(Guards::and).unwrap_or_default()
     }
+
+    /// Those of `named`, functions with the name of a call of `self` or `Self`, that the call can mean.
+    fn own_methods<'a>(&self, named: Vec<&'a Self>) -> Vec<&'a Self> {
+        let [around @ .., own, _] = self.path.as_slice() else { return Vec::new() };
+        let methods = named.into_iter().filter(|other| matches!(other.path.as_slice(), [.., of, _] if of.is_called(own)));
+        // The type's own module first. A child module can add methods to the type, and another type can have its name.
+        let (mut near, far): (Vec<&Self>, Vec<&Self>) =
+            methods.partition(|other| other.path.len() == self.path.len() && other.path.starts_with(around));
+        if near.is_empty() {
+            near = far;
+        } else if near.iter().all(|other| other.is_of_trait()) {
+            // A method of the type itself goes before these when it takes `self` in the same way. In a module that is not
+            // around this one or in it, the type is taken for another one.
+            let related = |other: &Self| other.path.split_last_chunk::<2>().is_some_and(|(at, _)| at.starts_with(around) || around.starts_with(at));
+            let inherent = |other: &&Self| !other.is_of_trait() && related(other) && near.iter().any(|method| method.receiver == other.receiver);
+            let before: Vec<&Self> = far.into_iter().filter(inherent).collect();
+            near.extend(before);
+            return near;
+        }
+        // With another kind of `self`, the method of the trait can be the one that is called.
+        if near.windows(2).all(|pair| pair[0].receiver == pair[1].receiver) { inherent_or_all(near) } else { near }
+    }
+}
+
+/// The methods of the type itself, which a call means before those of its traits; all of `methods` when it has none, or
+/// when bounds can leave only the one of a trait for some arguments of the type.
+fn inherent_or_all(methods: Vec<&Function>) -> Vec<&Function> {
+    let inherent: Vec<&Function> = methods.iter().copied().filter(|method| !method.is_of_trait()).collect();
+    if inherent.is_empty() || methods.iter().any(|method| method.has_bounds) { methods } else { inherent }
 }
 
 /// Whether the parts of a function's path are the names of a call's path.
@@ -312,8 +378,14 @@ fn follow_calls(functions: &mut [Function]) {
 /// The names that a file's imports and constants declare outside test code, wherever they are in the file.
 #[derive(Default)]
 struct Names {
-    /// The names that imports give [`MODULES`].
+    /// The imports, each with its whole path and its name in the file, until [`Self::read_imports`] sorts them.
+    imports: Vec<(Vec<String>, String)>,
+    /// The names that imports give [`MODULES`], and those of them that the file declares.
     modules: HashSet<String>,
+    /// The names of [`MODULES`] that imports give other modules.
+    others: HashSet<String>,
+    /// The names that imports give `craft_platform`.
+    platforms: HashSet<String>,
     /// The names that imports give the functions of [`MODULES`], with the function; `*` for a glob import.
     functions: HashMap<String, String>,
     /// The values of the constants that can be a mode.
@@ -326,6 +398,7 @@ impl Names {
     fn of(tree: &syn::File) -> Self {
         let mut names = Self::default();
         names.visit_file(tree);
+        names.read_imports();
         // A constant can name one that is declared after it, so each pass resolves one more step.
         for _ in 0..names.constants.len() {
             let mut modes: HashMap<String, BTreeSet<u32>> = HashMap::new();
@@ -340,20 +413,53 @@ impl Names {
         names
     }
 
+    /// Sorts the imports by what they name. One can use a name of `craft_platform` that comes after it. The other names
+    /// that imports give are not looked up in them: a module can use the name of another one's import for something else.
+    fn read_imports(&mut self) {
+        let imports = std::mem::take(&mut self.imports);
+        self.platforms.extend(imports.iter().filter(|(path, _)| *path == ["craft_platform"]).map(|(_, local)| local.clone()));
+        for (path, local) in imports {
+            let Some((name, module)) = path.split_last() else { continue };
+            if MODULES.contains(&name.as_str()) && self.is_of_platform(module) {
+                self.modules.insert(local);
+            } else if let Some((of, before)) = module.split_last()
+                && MODULES.contains(&of.as_str())
+                && self.is_of_platform(before)
+            {
+                self.functions.insert(local, name.clone());
+            } else if MODULES.contains(&local.as_str()) {
+                self.others.insert(local);
+            }
+        }
+    }
+
     /// What a path gives an access list of the user, when it names one of [`GUARDS`].
     fn guards(&self, path: &syn::Path) -> Option<Guards> {
-        let mut segments = path.segments.iter().rev().map(|segment| segment.ident.to_string());
-        let name = segments.next()?;
-        let name = match segments.next() {
-            Some(module) if MODULES.contains(&&*module) || self.modules.contains(&module) => name,
-            Some(_) => return None,
-            None => match self.functions.get(&name) {
-                Some(function) => function.clone(),
+        let segments: Vec<String> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+        let (name, module) = segments.split_last()?;
+        let name = match module {
+            [] => match self.functions.get(name) {
+                Some(function) => function,
                 None if self.functions.contains_key("*") => name,
                 None => return None,
             },
+            [alone] if self.others.contains(alone) && !self.modules.contains(alone) => return None,
+            _ if self.is_module(module) => name,
+            _ => return None,
         };
-        GUARDS.iter().find(|(guard, _)| *guard == name).map(|(_, guards)| *guards)
+        GUARDS.iter().find(|(guard, _)| guard == name).map(|(_, guards)| *guards)
+    }
+
+    /// Whether a path is one of [`MODULES`]: in `craft_platform`, or from the start of a path or of the crate. The one of
+    /// another module or crate can have functions of the same names that give nothing.
+    fn is_module(&self, path: &[String]) -> bool {
+        let Some((module, before)) = path.split_last() else { return false };
+        (MODULES.contains(&module.as_str()) || self.modules.contains(module)) && self.is_of_platform(before)
+    }
+
+    /// Whether the start of a path, before one of [`MODULES`], leads to no other module or crate.
+    fn is_of_platform(&self, before: &[String]) -> bool {
+        before.iter().all(|part| ["crate", "self", "super", "craft_platform"].contains(&part.as_str()) || self.platforms.contains(part))
     }
 
     /// Possible permission bits from integer literals in any radix, constants in the file, and bit operators.
@@ -413,13 +519,38 @@ impl<'ast> Visit<'ast> for Names {
     }
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-        for (parent, name, local) in imports(&item.tree, "") {
-            // `use owner_only::{self as private}` gives the module a name too.
-            if MODULES.contains(&&*name) || (MODULES.contains(&&*parent) && name == "self" && local != "self") {
-                self.modules.insert(local);
-            } else if MODULES.contains(&&*parent) {
-                self.functions.insert(local, name);
-            }
+        self.imports.extend(imported(&item.tree, &[]));
+    }
+
+    fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
+        let name = m.ident.to_string();
+        if MODULES.contains(&name.as_str()) {
+            self.modules.insert(name);
+        }
+        visit::visit_item_mod(self, m);
+    }
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if !for_tests(stmt_attrs(stmt)) {
+            visit::visit_stmt(self, stmt);
+        }
+    }
+
+    fn visit_expr(&mut self, e: &'ast Expr) {
+        if !for_tests(expr_attrs(e)) {
+            visit::visit_expr(self, e);
+        }
+    }
+
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        if !for_tests(&arm.attrs) {
+            visit::visit_arm(self, arm);
+        }
+    }
+
+    fn visit_field_value(&mut self, field: &'ast syn::FieldValue) {
+        if !for_tests(&field.attrs) {
+            visit::visit_field_value(self, field);
         }
     }
 
@@ -445,6 +576,21 @@ impl<'ast> Visit<'ast> for Names {
     }
 }
 
+/// What a `use` tree after the path `before` imports: the whole path of each name, `*` last for a glob, and the name it
+/// gets in the file. `self` in braces stands for the module before it.
+fn imported(tree: &syn::UseTree, before: &[String]) -> Vec<(Vec<String>, String)> {
+    let path_to = |name: &str| [before, &[name.to_owned()]].concat();
+    match tree {
+        syn::UseTree::Path(p) => imported(&p.tree, &path_to(&p.ident.to_string())),
+        syn::UseTree::Group(group) => group.items.iter().flat_map(|tree| imported(tree, before)).collect(),
+        syn::UseTree::Name(name) if name.ident == "self" => before.last().map(|module| (before.to_vec(), module.clone())).into_iter().collect(),
+        syn::UseTree::Name(name) => vec![(path_to(&name.ident.to_string()), name.ident.to_string())],
+        syn::UseTree::Rename(name) if name.ident == "self" => vec![(before.to_vec(), name.rename.to_string())],
+        syn::UseTree::Rename(name) => vec![(path_to(&name.ident.to_string()), name.rename.to_string())],
+        syn::UseTree::Glob(_) => vec![(path_to("*"), "*".to_owned())],
+    }
+}
+
 /// Whether code names the builder of a folder (`true`) or the options of a file (`false`).
 fn builder_in(code: &impl ToTokens) -> Option<bool> {
     let text = code.to_token_stream().to_string();
@@ -461,6 +607,10 @@ struct Walk {
     names: Names,
     /// Whether Windows can compile the current node, as far as the `cfg` attributes in the file tell.
     on_windows: bool,
+    /// The same for Unix.
+    on_unix: bool,
+    /// Whether the `impl` around the current node has bounds.
+    has_bounds: bool,
     /// The names of the modules, types and functions around the current node.
     scope: Vec<Part>,
     /// How many names of `scope` are those of modules.
@@ -476,10 +626,11 @@ impl Walk {
         if for_tests(attrs) {
             return;
         }
-        let around = self.on_windows;
-        self.on_windows &= !attrs.iter().any(leaves_out_windows);
+        let around = (self.on_windows, self.on_unix);
+        self.on_windows &= !attrs.iter().any(|attr| leaves_out(attr, System::Windows));
+        self.on_unix &= !attrs.iter().any(|attr| leaves_out(attr, System::Unix));
         walk(self);
-        self.on_windows = around;
+        (self.on_windows, self.on_unix) = around;
     }
 
     fn within(&mut self, part: Part, walk: impl FnOnce(&mut Self)) {
@@ -495,6 +646,8 @@ impl Walk {
             calls.functions.push(Function {
                 path: calls.scope.clone(),
                 modules: calls.modules,
+                receiver: None,
+                has_bounds: calls.has_bounds,
                 on_windows: calls.on_windows,
                 made: Vec::new(),
                 guards: Guards::default(),
@@ -508,9 +661,12 @@ impl Walk {
 
     fn function(&mut self, sig: &Signature, block: &syn::Block) {
         self.code_of(&sig.ident, |walk| {
+            if let Some(function) = walk.current() {
+                function.receiver = sig.receiver().map(|receiver| receiver.to_token_stream().to_string());
+            }
             for input in &sig.inputs {
                 if let syn::FnArg::Typed(input) = input {
-                    walk.binds(&input.pat, builder_in(&input.ty));
+                    walk.under(&input.attrs, |walk| walk.binds(&input.pat, builder_in(&input.ty)));
                 }
             }
             walk.visit_block(block);
@@ -526,11 +682,13 @@ impl Walk {
         let builder = builder.filter(|_| bound_name(pat).is_some());
         let mut names = Bound::default();
         names.visit_pat(pat);
-        let here = self.on_windows;
+        let (here_on_windows, here_on_unix) = (self.on_windows, self.on_unix);
         let Some(function) = self.current() else { return };
         for name in names.0 {
-            // A name that a `cfg` hides on Windows leaves the one before it there.
-            let on_windows = here || function.locals.get(&name).is_some_and(|before| before.on_windows);
+            // A name that a `cfg` hides on one system leaves the one before it there.
+            let before = function.locals.get(&name).copied();
+            let on_windows = here_on_windows || before.is_some_and(|before| before.on_windows);
+            let builder = if here_on_unix { builder } else { before.and_then(|before| before.builder) };
             function.locals.insert(name, Local { builder, on_windows });
         }
     }
@@ -599,12 +757,14 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+        let has_bounds = i.generics.where_clause.is_some() || i.generics.type_params().any(|param| !param.bounds.is_empty());
+        let around = std::mem::replace(&mut self.has_bounds, has_bounds);
         self.within(Part::of_impl(i), |walk| visit::visit_item_impl(walk, i));
+        self.has_bounds = around;
     }
 
     fn visit_item_trait(&mut self, i: &'ast syn::ItemTrait) {
-        let args = i.generics.params.iter().filter_map(parameter).map(|_| "_".to_owned()).collect();
-        self.within(Part { args, ..Part::named(i.ident.to_string()) }, |walk| visit::visit_item_trait(walk, i));
+        self.within(Part::of_trait(i), |walk| visit::visit_item_trait(walk, i));
     }
 
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
@@ -617,6 +777,16 @@ impl<'ast> Visit<'ast> for Walk {
 
     fn visit_item_static(&mut self, i: &'ast syn::ItemStatic) {
         self.code_of(&i.ident, |walk| walk.visit_expr(&i.expr));
+    }
+
+    fn visit_impl_item_const(&mut self, i: &'ast syn::ImplItemConst) {
+        self.under(&i.attrs, |walk| walk.code_of(&i.ident, |walk| walk.visit_expr(&i.expr)));
+    }
+
+    fn visit_trait_item_const(&mut self, i: &'ast syn::TraitItemConst) {
+        if let Some((_, value)) = &i.default {
+            self.under(&i.attrs, |walk| walk.code_of(&i.ident, |walk| walk.visit_expr(value)));
+        }
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
@@ -757,31 +927,46 @@ impl<'ast> Visit<'ast> for Walk {
     }
 }
 
-/// Whether an attribute is a `cfg` that does not hold on Windows outside tests.
-fn leaves_out_windows(attr: &Attribute) -> bool {
-    attr.path().is_ident("cfg") && attr.parse_args::<Meta>().is_ok_and(|condition| on_windows(&condition) == Some(false))
+/// A system that code is compiled for.
+#[derive(Clone, Copy, PartialEq)]
+enum System {
+    Windows,
+    /// Any of those with `cfg(unix)`.
+    Unix,
 }
 
-/// The value of a condition on Windows outside tests; `None` when it depends on something else.
-fn on_windows(condition: &Meta) -> Option<bool> {
+/// Whether an attribute is a `cfg` that does not hold on `system` outside tests.
+fn leaves_out(attr: &Attribute, system: System) -> bool {
+    attr.path().is_ident("cfg") && attr.parse_args::<Meta>().is_ok_and(|condition| holds_on(&condition, system) == Some(false))
+}
+
+/// The value of a condition on `system` outside tests; `None` when it depends on something else.
+fn holds_on(condition: &Meta, system: System) -> Option<bool> {
     match condition {
-        Meta::Path(path) if path.is_ident("windows") => Some(true),
-        Meta::Path(path) if path.is_ident("unix") || path.is_ident("test") => Some(false),
-        Meta::NameValue(pair) if pair.path.is_ident("target_os") || pair.path.is_ident("target_family") => match &pair.value {
-            Expr::Lit(syn::ExprLit { lit: Lit::Str(name), .. }) => Some(name.value() == "windows"),
+        Meta::Path(path) if path.is_ident("windows") => Some(system == System::Windows),
+        Meta::Path(path) if path.is_ident("unix") => Some(system == System::Unix),
+        Meta::Path(path) if path.is_ident("test") => Some(false),
+        Meta::NameValue(pair) if pair.path.is_ident("target_os") || pair.path.is_ident("target_family") => match (&pair.value, system) {
+            (Expr::Lit(syn::ExprLit { lit: Lit::Str(name), .. }), System::Windows) => Some(name.value() == "windows"),
+            (Expr::Lit(syn::ExprLit { lit: Lit::Str(name), .. }), System::Unix) => match name.value().as_str() {
+                "windows" => Some(false),
+                "unix" => Some(true),
+                // One of several systems.
+                _ => None,
+            },
             _ => None,
         },
-        Meta::List(list) if list.path.is_ident("not") => on_windows(&list.parse_args().ok()?).map(|holds| !holds),
-        Meta::List(list) if list.path.is_ident("all") => all_or_any(list, false),
-        Meta::List(list) if list.path.is_ident("any") => all_or_any(list, true),
+        Meta::List(list) if list.path.is_ident("not") => holds_on(&list.parse_args().ok()?, system).map(|holds| !holds),
+        Meta::List(list) if list.path.is_ident("all") => all_or_any(list, false, system),
+        Meta::List(list) if list.path.is_ident("any") => all_or_any(list, true, system),
         _ => None,
     }
 }
 
 /// The value of an `all(..)` or an `any(..)`, where one condition with the value `decides` settles it.
-fn all_or_any(list: &MetaList, decides: bool) -> Option<bool> {
+fn all_or_any(list: &MetaList, decides: bool, system: System) -> Option<bool> {
     let conditions = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated).ok()?;
-    let values: Vec<Option<bool>> = conditions.iter().map(on_windows).collect();
+    let values: Vec<Option<bool>> = conditions.iter().map(|condition| holds_on(condition, system)).collect();
     if values.contains(&Some(decides)) {
         Some(decides)
     } else if values.contains(&None) {

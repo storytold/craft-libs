@@ -198,6 +198,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `test-lint` reports `.mode(..)` with a mode for the owner alone, outside test code, when the function has no code for
   Windows that uses `owner_only`. `// file/private-mode: allow(<reason>)` accepts one finding, or every finding of a
   function when it stands above it.
+- It also reads the values of associated constants. A module `owner_only` counts only as the one of `craft_platform`, or
+  as one named from `crate`, `self` or `super`. An app that exports it from a module of its own imports it from
+  `craft_platform` in the files that use it, or marks the finding.
 
 ### craft-font-manager: the Glyphs panel's font and style lists fill the panel
 
