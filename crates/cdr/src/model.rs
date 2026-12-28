@@ -619,10 +619,12 @@ pub struct Extrusion {
     /// 80 % of the near one).
     pub depth: f64,
     /// The colour of the faces when they take one colour; `None` when they are shaded or the
-    /// record holds no colour the reader knows.
+    /// record holds no colour. A colour in a model the reader does not know is shown black, with
+    /// [`Warning::UnknownColors`].
     pub color: Option<Color>,
     /// The two colours the faces shade from, at the object and at the far face; `None` when they
-    /// take one colour.
+    /// take one colour. A colour in a model the reader does not know is shown black, with
+    /// [`Warning::UnknownColors`].
     pub shade: Option<[Color; 2]>,
     /// Whether the extrusion is hidden or locked.
     pub flags: Flags,

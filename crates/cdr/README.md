@@ -63,7 +63,8 @@ centered, aligned right or justified, and for fields that hold values no sample 
 
 The scale of a paragraph text's transform sizes its frame without stretching the letters. A scale
 that flattens a side stays in the matrix. Paragraph text of versions 7 to 15 in several columns reads
-as one column from the top of its frame, with the unsupported-objects warning.
+as one column from the top of its frame, with the unsupported-objects warning. A paragraph that
+flows inside a shape reads as editable text in a rectangular frame and gives the same warning.
 
 In text of version 16 and later, spacing between characters and words, indents, bullets, drop caps,
 hyphenation, tab characters, dashed text outlines, underlines, shifted or turned characters and colors
@@ -143,8 +144,8 @@ stores, whose unit the file does not name.
 
 An extrusion is read from the shape or text object's own `trfd` and the linked group of type 8 after
 it, which the link table names as kind 0x30. Its vanishing point is in the object's own space before
-its matrix; each point of the near face moves `Extrusion::depth` of the way towards it for the far
-face. The faces take one colour, or shade from two when the record's flags say so. Use
+its matrix (for paragraph text, the matrix after the scale moves into its frame); each point of the
+near face moves `Extrusion::depth` of the way towards it for the far face. The faces take one colour, or shade from two when the record's flags say so. Use
 `Extrusion::extruded` to find the object in the drawing. An extrusion is left out, counted and with
 the unsupported-objects warning when its record is not laid out as read, when its entry or record is
 cut short or its matrices flatten the object, when it is before version 16 or on an object that is

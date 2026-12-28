@@ -95,6 +95,24 @@ fn images(list: &DisplayList) -> Vec<&ImageItem> {
         .collect()
 }
 
+#[test]
+fn overlapping_type3_fill_and_stroke_glyphs_share_one_translucent_run() {
+    let resources = "/Font << /T 5 0 R >> /ExtGState << /Half << /ca 0.5 /CA 0.5 /TK false >> >>";
+    let font = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
+        /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 6 0 R >> \
+        /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 \
+        /Widths [500] /Resources << >> >>";
+    // The synthetic glyph's 700-unit fill is wider than its 500-unit advance.
+    let glyph = stream("", b"500 0 0 0 1000 1000 d1 100 w 100 100 700 700 re B");
+    let content = "/Half gs 0 g BT /T 20 Tf 5 5 Td (aa) Tj ET";
+    let (list, _) = read(&page_pdf(content, resources, "", &[font.to_vec(), glyph]));
+
+    let [Item::Group(group)] = list.items.as_slice() else { panic!("expected one translucent text run") };
+    assert_eq!(group.opacity, 0.5);
+    let [Item::Text(run)] = group.children.as_slice() else { panic!("expected the glyph shapes to share one text item") };
+    assert_eq!(run.glyphs.len(), 2);
+}
+
 /// A page draws one image three times, and then one that differs in one sample. The first three
 /// draws hold the same samples and the same alpha, also when the soft mask is resampled.
 #[test]

@@ -179,6 +179,8 @@ struct BlendRead {
     settings: HashMap<*const Chunk, Option<LinkedSettings>>,
     /// The matrices of shadow casters, by object chunk.
     caster_matrices: HashMap<*const Chunk, Option<Matrix>>,
+    /// The settings of extrusions, by the `trfd` chunk of the object they extrude.
+    extrusions: HashMap<*const Chunk, Option<extrusions::Settings>>,
     /// Path points and blend metadata lookups in clips, counted apart from the drawing.
     path_budget: Budget,
     /// Shadow and extrusion lookups in clips after reading the settings, and the numbers they
@@ -203,6 +205,7 @@ impl BlendRead {
             numbers: HashMap::new(),
             settings: HashMap::new(),
             caster_matrices: HashMap::new(),
+            extrusions: HashMap::new(),
             path_budget: Budget::new(limits),
             shadow_budget: Budget::new(limits),
             shadow_numbers: HashMap::new(),
@@ -281,6 +284,10 @@ struct LinkTable<'b> {
     text_lines: HashMap<u32, Option<TextLine>>,
     /// For each of those paths, the matrix of its object and whether text can lie along it there.
     own_places: HashMap<*const Geometry, (Matrix, bool)>,
+    /// The paragraph objects imported as rectangular frames, in drawing order.
+    paragraph_frames: Vec<&'b Chunk>,
+    /// The frames already recorded, including from clips reused by another object.
+    seen_paragraph_frames: HashSet<*const Chunk>,
 }
 
 impl<'b> LinkTable<'b> {
@@ -295,6 +302,15 @@ impl<'b> LinkTable<'b> {
             texts: HashMap::new(),
             text_lines: HashMap::new(),
             own_places: HashMap::new(),
+            paragraph_frames: Vec::new(),
+            seen_paragraph_frames: HashSet::new(),
+        }
+    }
+
+    /// Forgets frames first recorded while reading artwork that was discarded.
+    fn discard_paragraph_frames(&mut self, checkpoint: usize) {
+        for frame in self.paragraph_frames.drain(checkpoint..) {
+            self.seen_paragraph_frames.remove(&std::ptr::from_ref(frame));
         }
     }
 }
@@ -509,10 +525,12 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>, 
         let size = cx.page_size(page);
         let mut layers = Vec::new();
         for list in page_layers(ix, page) {
+            let paragraph_checkpoint = cx.links.paragraph_frames.len();
             let (mut layer, chains) = cx.layer(list);
             let location = if is_master {
                 guides.append(&mut layer.guides);
                 if layer.objects.is_empty() || layer.kind == LayerKind::Grid {
+                    cx.links.discard_paragraph_frames(paragraph_checkpoint);
                     // The blends, drop shadows and extrusions go with the layer.
                     for _ in 0..chains
                         .iter()
@@ -528,6 +546,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>, 
                 location
             } else {
                 if layer.objects.is_empty() && layer.guides.is_empty() && layer.kind != LayerKind::Drawing {
+                    cx.links.discard_paragraph_frames(paragraph_checkpoint);
                     continue;
                 }
                 let location = BlendLayer::Page { page: pages.len(), layer: layers.len() };
@@ -575,6 +594,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>, 
         push(cx.warn, Warning::Damaged);
         None
     });
+    cx.warn_shaped_paragraph_frames();
     let warnings = std::mem::take(cx.warn);
     let drawing = Drawing { version, page_size, open_curves_filled, pages, master, guides, warnings, left_out: cx.left_out };
     Ok(Blended { drawing, blends, shadows, extrusions })
@@ -1274,9 +1294,11 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let caster = frame.last?;
         let object = frame.objects.len().checked_sub(1)?;
         // Only shapes and text have the object's own space that the vanishing point is read in.
-        if !matches!(frame.objects.get(object), Some(Object::Shape(_) | Object::Text(_))) {
-            return None;
-        }
+        let matrix = match frame.objects.get(object) {
+            Some(Object::Shape(s)) => s.matrix,
+            Some(Object::Text(t)) => t.matrix,
+            _ => return None,
+        };
         self.extrusion_settings(list)?;
         if frame.around.has_matrix || !frame.around.read {
             return None;
@@ -1285,11 +1307,14 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let settings = self.extrusion_source(frame, list, caster);
         self.blends.swap_shadow_lookups();
         let s = settings?;
+        // Paragraph text moves the scale of its matrix into its frame after reading its
+        // `trfd`, so the point is taken into the space of the final matrix.
+        let vanishing = extrusions::local_vanishing(&matrix, s.vanishing)?;
         let extrusion = Extrusion {
             layer: BlendLayer::Master(0),
             parents: Vec::new(),
             object: 0,
-            vanishing: s.vanishing,
+            vanishing,
             depth: s.depth,
             color: s.color,
             shade: s.shade,
@@ -1311,7 +1336,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     fn extrusion_source(&mut self, frame: &Frame<'b>, list: &'b Chunk, caster: &'b Chunk) -> Option<extrusions::Settings> {
         let number = self.number(list)?;
         let links = self.links(Reads::Blends)?;
-        let whole = links.whole;
+        let whole = links.extrusions_whole();
         match number.and_then(|n| links.extrusions.get(&n).copied()) {
             Some(Some(n)) if self.number(caster)? == Some(n) => {}
             Some(_) => return None,
@@ -1321,8 +1346,14 @@ impl<'a, 'b> Ctx<'a, 'b> {
             None => {}
         }
         let c = self.blend_chunk(caster, Own::Trfd.ids(), true)??;
+        let key = std::ptr::from_ref(c);
+        if let Some(settings) = self.blends.extrusions.get(&key) {
+            return settings.clone();
+        }
         let ix = self.ix;
-        extrusions::settings(ix.data_for(Reads::Blends, c), &self.p, self.warn)
+        let settings = extrusions::settings(ix.data_for(Reads::Blends, c), &self.p, self.warn);
+        self.blends.extrusions.insert(key, settings.clone());
+        settings
     }
 
     /// The matrix `caster` keeps for itself, once it is known to cast the shadow of linked group
@@ -1541,6 +1572,25 @@ impl<'a, 'b> Ctx<'a, 'b> {
             return None;
         }
         self.links(Reads::Blends)
+    }
+
+    /// Reports the rectangular fallback after artwork, blends and preferences have had their share of the read
+    /// limits. Each paragraph's own number is only looked up once, even when multiple clips reuse it.
+    fn warn_shaped_paragraph_frames(&mut self) {
+        let ix = self.ix;
+        let profile = self.p;
+        let frames = std::mem::take(&mut self.links.paragraph_frames);
+        let mut numbers = frames.into_iter().filter_map(|list| spnd(ix, &profile, list, Reads::Drawing)).peekable();
+        // A frame without a readable object number cannot be named by the link table.
+        if numbers.peek().is_none() {
+            return;
+        }
+        let shaped = self
+            .links(Reads::Drawing)
+            .is_some_and(|links| !links.shaped_text_frames.is_empty() && numbers.any(|id| links.shaped_text_frames.contains(&id)));
+        if shaped {
+            push(self.warn, Warning::UnsupportedObjects);
+        }
     }
 
     /// The first object with `number`, for the texts and paths that the link table names.
@@ -2356,11 +2406,13 @@ impl<'a, 'b> Ctx<'a, 'b> {
         self.open_clips.push(id);
         let (ix, mark, counted, dropped, misplaced) = (self.ix, guides.len(), self.left_out, self.dropped, self.misplaced);
         let patterns = self.vectors.counted.len();
+        let paragraph_checkpoint = self.links.paragraph_frames.len();
         let (objects, mut clipped_chains) = self.objects(group, guides, around);
         self.misplaced = misplaced;
         self.open_clips.pop();
         if std::mem::take(&mut self.clip_cut) {
             guides.truncate(mark);
+            self.links.discard_paragraph_frames(paragraph_checkpoint);
             self.left_out = LeftOut { emptied_clips: counted.emptied_clips + 1, ..counted };
             // The losses of the patterns first shown in the group count with the next shape that
             // shows them.
@@ -2479,6 +2531,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         if t.frame_unread {
             push(self.warn, Warning::UnsupportedObjects);
+        }
+        if frame.is_some() && self.links.chunk.is_some() && self.links.seen_paragraph_frames.insert(std::ptr::from_ref(list)) {
+            self.links.paragraph_frames.push(list);
         }
         let mut paragraphs: Vec<Paragraph> = t.paras.iter().map(|p| self.paragraph(p, fill, outline)).collect();
         paragraphs.extend(t.styled.iter().map(|p| self.styled_paragraph(p, fill, outline)));

@@ -31,6 +31,22 @@ fn extruded_square(v: V, number: u32, before: &[[f64; 6]], record: &[u8], after:
     synth::numbered(synth::object_with_trfd(v, 1, &args, Some(v.trfd_extrusion(before, record, after))), number)
 }
 
+/// `node` with its `trfd` chunk replaced by `trfd`.
+fn with_trfd(node: Node, trfd: Vec<u8>) -> Node {
+    match node {
+        Node::Chunk(id, _) if &id == b"trfd" => Node::Chunk(id, trfd),
+        Node::List(form, kids) => Node::List(form, kids.into_iter().map(|k| with_trfd(k, trfd.clone())).collect()),
+        other => other,
+    }
+}
+
+/// A version 27 file with `link` as its link table chunk and `objects` on its page.
+fn file_with_link_chunk(link: Node, objects: Vec<Node>) -> Vec<u8> {
+    let v = V(2700);
+    let doc = vec![synth::mcfg(v, 612.0, 792.0), list(b"filt", vec![chunk(b"fild", v.fill(1, &synth::color(5, [0, 0, 255, 0])))]), link];
+    synth::file_of(2700, vec![list(b"doc ", doc), synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", objects)])])
+}
+
 const PLAIN: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
 fn only(d: &Blended) -> &Extrusion {
@@ -113,11 +129,16 @@ fn an_extrusion_that_is_not_read_is_left_out() {
     no_far[80..82].copy_from_slice(&0u16.to_le_bytes());
     let mut all_far = single.record();
     all_far[80..82].copy_from_slice(&100u16.to_le_bytes());
-    let mut cut = single.record();
-    cut.truncate(80);
-    for (what, record) in
-        [("another tag", wrong_tag), ("a short length", short_len), ("no far face", no_far), ("all far face", all_far), ("cut short", cut)]
-    {
+    let cut = |n: usize| single.record()[..n].to_vec();
+    for (what, record) in [
+        ("another tag", wrong_tag),
+        ("a short length", short_len),
+        ("no far face", no_far),
+        ("all far face", all_far),
+        ("cut to 80 bytes", cut(80)),
+        ("cut to 82 bytes", cut(82)),
+        ("cut before its declared end", cut(290)),
+    ] {
         let d = with_effects(&[[0x30, 7, 1]], vec![extruded_square(v, 1, &[PLAIN], &record, &[]), synth::extrusion(v, 7)]);
         assert!(d.extrusions.is_empty(), "{what}");
         assert_eq!((&d.drawing.warnings, d.drawing.left_out.linked_groups), (&vec![Warning::UnsupportedObjects], 1), "{what}");
@@ -146,6 +167,50 @@ fn an_extrusion_that_is_not_read_is_left_out() {
             ),
         ],
     );
+    let d = read_with_effects(&bytes, Limits::default()).unwrap();
+    assert!(d.extrusions.is_empty());
+    assert_eq!((&d.drawing.warnings, d.drawing.left_out.linked_groups), (&vec![Warning::UnsupportedObjects], 1));
+    // A matrix that moves the point past what a number holds leaves the extrusion out.
+    let d = with_effects(
+        &[[0x30, 7, 1]],
+        vec![extruded_square(v, 1, &[[1e-308, 0.0, 0.0, 1e308, 0.0, 0.0]], &single.record(), &[]), synth::extrusion(v, 7)],
+    );
+    assert!(d.extrusions.is_empty());
+    assert_eq!((&d.drawing.warnings, d.drawing.left_out.linked_groups), (&vec![Warning::UnsupportedObjects], 1));
+}
+
+/// Paragraph text moves the scale of its matrix into its frame after reading its `trfd`. The
+/// vanishing point stays at the same place on the page in the space of the final matrix.
+#[test]
+fn a_paragraph_texts_extrusion_follows_its_unstretched_frame() {
+    let v = V(2700);
+    let t = synth::Tx16Text::plain("one", false);
+    let matrix = [2.0, 0.0, 0.0, 2.0, 10.0, -20.0];
+    let text = synth::text_object16(v, 6, &[(20, 1u32.to_le_bytes().to_vec()), synth::frame_arg(v, 100.0, 50.0)], Some(matrix), &t);
+    let record = ExtrudeSettings::single([100.0, 20.0], synth::color(2, [0, 0, 0, 100])).record();
+    let object = synth::numbered(with_trfd(text, v.trfd_extrusion(&[matrix], &record, &[])), 1);
+    let d = with_effects(&[[0x30, 7, 1]], vec![object, synth::extrusion(v, 7)]);
+    let x = only(&d);
+    let Some(Object::Text(text)) = x.extruded(&d.drawing) else { panic!("not text") };
+    assert_eq!(text.frame.map(|(w, h)| (w.round() as i64, h.round() as i64)), Some((200, 100)));
+    near(text.matrix.apply(x.vanishing), [100.0, 20.0]);
+}
+
+/// A short extrusion link leaves the table whole for blends, so a blend without an entry still
+/// joins its adjoining objects, and keeps an extrusion without a usable link from falling back to
+/// the object before it.
+#[test]
+fn a_short_extrusion_link_leaves_blends_joined_and_hides_an_extrusion() {
+    let v = V(2700);
+    let table = || chunk(b"lnkt", [24u32, 1, 12, 20, 24, 0x30].iter().flat_map(|word| word.to_le_bytes()).collect());
+    let square = || synth::object(v, 1, &[(20, 1u32.to_le_bytes().to_vec()), (30, v.rect(10.0, 10.0, 0.0))], Some(PLAIN));
+    let blend = synth::blend(v, 7, &[(3000, synth::BlendSettings::even(2).record())]);
+    let bytes = file_with_link_chunk(table(), vec![square(), blend, square()]);
+    let d = read_with_blends(&bytes, Limits::default()).unwrap();
+    assert_eq!(d.blends.len(), 1);
+    assert_eq!((d.drawing.warnings, d.drawing.left_out), (vec![], LeftOut::default()));
+    let record = ExtrudeSettings::single([60.0, -30.0], synth::color(2, [0, 0, 0, 100])).record();
+    let bytes = file_with_link_chunk(table(), vec![extruded_square(v, 1, &[PLAIN], &record, &[]), synth::extrusion(v, 7)]);
     let d = read_with_effects(&bytes, Limits::default()).unwrap();
     assert!(d.extrusions.is_empty());
     assert_eq!((&d.drawing.warnings, d.drawing.left_out.linked_groups), (&vec![Warning::UnsupportedObjects], 1));
