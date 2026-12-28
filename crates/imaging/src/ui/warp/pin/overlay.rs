@@ -99,6 +99,8 @@ pub struct PinWarpStyle {
     turn_reach: f32,
     /// How far from a pin a press takes the mesh's pin hits.
     reach: f32,
+    /// Pointer travel tolerated on a Shift-click, even when a hold starts a drag.
+    slop: f32,
 }
 
 /// What the pins report beyond the edit of the pin list.
@@ -311,11 +313,12 @@ impl PinWarp<'_> {
 
     /// Follows or ends the drag of a press.
     fn track(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, phase: PressPhase) {
+        let slop = cx.style.slop;
         match phase {
             PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => {
                 let Some(mut drag) = cx.press_slot::<Drag>().clone() else { return };
                 // A timeout can start a drag while the pointer is still over the press point.
-                if !drag.began && pos == start.origin && matches!(drag.kind, Kind::Move { deselect_on_click: Some(_), .. }) {
+                if !drag.began && pos.distance(start.origin) <= slop && matches!(drag.kind, Kind::Move { deselect_on_click: Some(_), .. }) {
                     return;
                 }
                 if !drag.began {
@@ -326,11 +329,11 @@ impl PinWarp<'_> {
                 cx.propose(drag.value_at(drag.latest));
                 *cx.press_slot::<Drag>() = Some(drag);
             }
-            PressPhase::Release { start, pos, click, .. } => {
+            PressPhase::Release { start, pos, .. } => {
                 if let Some(Drag { began, kind: Kind::Move { deselect_on_click: Some(pin), .. }, .. }) = cx.press_slot::<Drag>()
                     && !*began
                 {
-                    if click || pos == start.origin {
+                    if pos.distance(start.origin) <= slop {
                         self.report.select = Some(self.selection().iter().copied().filter(|i| *i != *pin).collect());
                     } else {
                         // After a stationary hold, movement and release can arrive together.
@@ -492,6 +495,7 @@ impl Component for PinWarp<'_> {
             mesh: cx.color(overlay.line),
             turn_reach: tokens.size.handle.ring,
             reach: tokens.size.hit.target,
+            slop: tokens.size.hit.slop,
         }
     }
 
