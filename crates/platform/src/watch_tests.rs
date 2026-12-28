@@ -380,15 +380,26 @@ fn the_worker_reports_a_file_replaced_by_a_rename() {
 fn a_changed_file_past_the_reload_ceiling_is_not_read() {
     let dir = TempDir::new("craft-watch-test").unwrap();
     let path = file(&dir, "doc.pdf", "%%EOF");
-    let complete: Complete = std::sync::Arc::new(|_: &[u8]| true);
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let checked = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&checked);
+    let complete: Complete = Arc::new(move |_| {
+        seen.store(true, Ordering::Relaxed);
+        true
+    });
     let mut watch = FileWatch::new(Wake::none()).inline().read(ReadPolicy::Whole { tail: 8, complete });
     watch.known_now(1, &path);
     watch.set([(1, path.clone())]);
     settle(&mut watch);
     assert!(watch.take_changes().is_empty());
 
+    checked.store(false, Ordering::Relaxed);
     std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(MAX_RELOAD_BYTES as u64 + 1).unwrap();
     settle(&mut watch);
     settle(&mut watch);
     assert!(watch.take_changes().is_empty(), "a file past the ceiling is not delivered");
+    assert!(!checked.load(Ordering::Relaxed), "even the tail is left unread");
 }
