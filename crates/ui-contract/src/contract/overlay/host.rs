@@ -76,7 +76,17 @@ pub(super) struct LayerMemory {
     /// The anchor beside which the body of a layer without a measured size filled its room and covered the rect the layer
     /// avoids. The body is offered the room off that rect until the anchor moves or the layer hides, so one whose width
     /// follows its height does not alternate between the two rooms.
-    pub(super) off_avoided: Option<Rect>,
+    pub(super) off_avoided: Option<OffAvoided>,
+}
+
+/// The offer of the room off the rect a layer avoids ([`LayerMemory::off_avoided`]).
+#[derive(Clone, Copy)]
+pub(super) struct OffAvoided {
+    /// The anchor the offer is for.
+    pub(super) anchor: Rect,
+    /// The length the body took in that room, along the side of its anchor, when it was more than the room and still covers
+    /// the rect: it has its whole room back until the room off the rect holds this length.
+    pub(super) least: Option<f32>,
 }
 
 /// The opening top edge a centered float returns to when its content fits below it.

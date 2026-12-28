@@ -919,6 +919,11 @@ fn the_notches_of_two_turns_in_a_pass_step_in_order() {
             vec![last, (-1.0, WheelPhase::Start), (-1.0, WheelPhase::Move)],
         ),
         (
+            "part of a notch, and a third turn that begins as it is whole",
+            vec![vec![down(0.5, end, plain), down(0.25, go, plain)], vec![down(0.75, end, plain), down(-1.0, go, plain)]],
+            vec![last, (-1.0, WheelPhase::Start), (1.0, WheelPhase::Start)],
+        ),
+        (
             "a notch under Shift and part of a notch",
             vec![vec![down(0.5, end, plain), down(1.0, end, shift), down(0.25, go, plain)], vec![down(0.75, go, plain)]],
             vec![last, (-10.0, WheelPhase::Start), (-1.0, WheelPhase::Start)],

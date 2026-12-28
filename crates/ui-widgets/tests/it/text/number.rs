@@ -1092,6 +1092,39 @@ fn enter_closing_a_popup_slider_commits_its_held_chevron_scrub_once() {
 }
 
 /// How the popup slider is closed after a click near its track's end raised the value.
+/// Where a drag of the popup slider's arrow far to the right leaves a field at `start` in `range` whose popup slider has
+/// `track`, with whether the passes of the drag and then those of an arrow key report `NumberOutput::arrow_dragged`.
+fn arrow_drag(start: f64, range: std::ops::RangeInclusive<f64>, track: std::ops::RangeInclusive<f64>) -> (f64, bool, bool) {
+    use std::rc::Rc;
+    let (value, dragged) = (Rc::new(RefCell::new(start)), Rc::new(Cell::new(false)));
+    let (shown, seen) = (Rc::clone(&value), Rc::clone(&dragged));
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut held = Some(*shown.borrow());
+        let field = NumberField::new("Offset", Bind::bound(&mut held)).range(range.clone()).step(1.0).fixed_decimals(0);
+        let out = field.popup_slider(track.clone()).show(ui);
+        *shown.borrow_mut() = held.expect("a value");
+        seen.set(seen.get() || out.arrow_dragged);
+    });
+    fixture.settle();
+    let arrow = fixture.by_role(craft_ui::contract::Role::BUTTON).first().expect("the popup arrow").center();
+    fixture.drag_hold_at(arrow, egui::vec2(400.0, 0.0));
+    let (at, by_drag) = (*value.borrow(), dragged.get());
+    fixture.release_at(arrow + egui::vec2(400.0, 0.0)).settle();
+    assert_eq!(*value.borrow(), at, "the release keeps the value of the drag");
+    dragged.set(false);
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    (at, by_drag, dragged.get())
+}
+
+/// A drag of the popup slider's arrow ends on the track where rounding would leave it, and reports itself apart from a
+/// step of the keys. The field's own range comes first: a track outside it takes the value nowhere past the range.
+#[trial]
+fn a_drag_of_the_slider_arrow_stays_on_the_track_within_the_range() {
+    assert_eq!(arrow_drag(1.0, -10.0..=10.0, 0.6..=1.9), (1.9, true, false), "1.9 would round to 2");
+    assert_eq!(arrow_drag(5.0, 0.0..=10.0, 20.0..=30.0), (10.0, true, false), "the range ends before the track");
+}
+
 #[derive(Clone, Copy, Debug)]
 enum SliderClose {
     Escape,

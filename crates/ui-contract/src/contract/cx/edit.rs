@@ -18,6 +18,10 @@ struct WheelBlocked(Option<u64>);
 #[derive(Clone, Default)]
 struct WheelRunGesture(Option<u64>);
 
+/// The last wheel run an Escape cancelled.
+#[derive(Clone, Default)]
+struct EscapedWheelRun(Option<craft_behavior::GestureId>);
+
 impl CxCore<'_> {
     /// Blocks the rest of the wheel gesture this component owns when its edit target switches, so the gesture's later
     /// shares, momentum included, begin no run on the new target.
@@ -38,7 +42,9 @@ impl CxCore<'_> {
     pub(super) fn wheel_blocked(&mut self) -> bool {
         let id = sub(self.id, "wheel_blocked");
         let Some(blocked) = self.memory.recall::<WheelBlocked>(id).0 else { return false };
-        let same = blocked == crate::runtime::wheel::gesture_serial(&self.ctx);
+        // The share can hold the blocked gesture's last notches before those of the next one.
+        crate::runtime::wheel::drop_notches(&self.ctx, self.id, blocked);
+        let same = blocked == crate::runtime::wheel::read_gesture(&self.ctx, self.id);
         *self.memory.shown::<WheelBlocked>(id) = WheelBlocked(same.then_some(blocked));
         same
     }
@@ -369,6 +375,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
         // As a press's gesture stays canceled until the release, a wheel run Escape ended stays so for the wheel gesture
         // that ran it. A gesture that opened since, in the pass the Escape came in, is not blocked.
         if running.wheel && reason == CancelReason::Escape {
+            *self.core.memory.shown::<EscapedWheelRun>(sub(self.core.id, "escaped_wheel_run")) = EscapedWheelRun(Some(running.id));
             let id = sub(self.core.id, "wheel_run_gesture");
             if let Some(gesture) = self.core.memory.recall::<WheelRunGesture>(id).0 {
                 self.core.block_wheel_gesture(gesture);
@@ -550,7 +557,7 @@ impl<C: Component> Cx<'_, C> {
             let slot = self.gesture_slot();
             if slot.is_running() && !pressed {
                 slot.wheel = true;
-                let gesture = crate::runtime::wheel::gesture_serial(&self.core.ctx);
+                let gesture = crate::runtime::wheel::read_gesture(&self.core.ctx, self.core.id);
                 *self.core.memory.shown::<WheelRunGesture>(sub(self.core.id, "wheel_run_gesture")) = WheelRunGesture(Some(gesture));
             }
         }
@@ -577,6 +584,15 @@ impl<C: Component> Cx<'_, C> {
         if self.vals().take_proposal(v) {
             self.gesture_slot().note = Some(GestureNote::new(note));
         }
+    }
+
+    /// Whether the gesture of this pass is a press's, for which keys and the wheel wait: one that runs, or that ended in
+    /// this pass. A wheel run is none, also in the pass an Escape cancels it: a key or a new wheel gesture of that pass
+    /// is an edit of its own.
+    pub fn in_press_gesture(&self) -> bool {
+        let escaped = || self.core.memory.recall::<EscapedWheelRun>(sub(self.core.id, "escaped_wheel_run")).0;
+        let wheels = matches!(self.events.last(), Some(EditEvent::Cancel { id, .. }) if escaped() == Some(*id));
+        self.gesture().is_some() && !self.in_wheel_run() && !wheels
     }
 
     /// Whether the running gesture is a wheel run.

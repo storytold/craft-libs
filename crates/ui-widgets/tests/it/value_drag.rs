@@ -1154,6 +1154,33 @@ fn an_escape_before_a_waiting_wheel_notch_ends_only_the_gesture_before_it() {
     assert_eq!(*slider.value.borrow(), 49.0);
 }
 
+/// An Escape in the frame that has the last notch of a wheel gesture and the first of the next drops only the first of
+/// them, whether the second goes back or on.
+#[trial]
+fn an_escape_beside_two_wheel_gestures_drops_only_the_notch_of_the_first() {
+    for (lines, expected) in [(-1.0, 49.0), (1.0, 51.0)] {
+        let mut slider = WheeledSlider::new();
+        slider.fixture.frame(vec![WheeledSlider::turn(1.0, false)]);
+        let escape = |pressed| egui::Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        slider.fixture.frame(vec![escape(true), WheeledSlider::turn(1.0, true), WheeledSlider::turn(lines, false)]);
+        slider.fixture.frame(vec![escape(false)]);
+        slider.fixture.advance(craft_behavior::GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(*slider.ends.borrow(), [(false, expected), (true, expected)], "the notch of {lines} is an edit from 50");
+        assert_eq!(*slider.value.borrow(), expected);
+    }
+}
+
+/// An Escape that cancels a drag holds back the wheel of its frame, as the drag did.
+#[trial]
+fn an_escape_during_a_drag_leaves_the_value_it_puts_back() {
+    let mut slider = WheeledSlider::new();
+    slider.fixture.drag_hold_at(FIELD.center(), Vec2::new(20.0, 0.0));
+    assert_ne!(*slider.value.borrow(), 50.0, "CONTROL: the drag moves the value");
+    let escape = egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    slider.fixture.frame(vec![escape, WheeledSlider::turn(1.0, false)]);
+    assert_eq!((*slider.value.borrow(), slider.ends.borrow().clone()), (50.0, vec![(false, 50.0)]));
+}
+
 /// A gesture that begins once the gap ended the one before is an edit of its own, also when the frame has the start of a
 /// third gesture whose notch waits a pass.
 #[trial]
