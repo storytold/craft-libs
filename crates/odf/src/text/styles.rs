@@ -1536,6 +1536,9 @@ impl Styles {
                 if e.small_caps.is_some() && x.small_caps == Some(false) {
                     x.small_caps = None;
                 }
+                if e.no_proof.is_some() {
+                    x.no_proof = None;
+                }
             }
         }
         for (_, s) in chain.iter().take(at).rev() {

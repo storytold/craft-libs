@@ -1023,6 +1023,23 @@ fn checked_text_stays_checked_among_unchecked_text() {
     assert_eq!(d.para(StoryRef::Body, &Path::top(0)).unwrap().props_of_char(10).no_proof, Some(false));
 }
 
+/// A named character style decides for its text, whatever the paragraph says directly.
+#[test]
+fn a_character_style_says_whether_its_text_is_checked() {
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:style style:name="Code" style:family="text"><style:text-properties fo:language="zxx" fo:country="none"/></style:style><style:style style:name="English" style:family="text"><style:text-properties fo:language="en" fo:country="GB"/></style:style></office:styles></office:document-styles>"#
+    );
+    for (paragraph, span, unchecked) in [("en", "Code", true), ("zxx", "English", false)] {
+        let content = format!(
+            r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P1" style:family="paragraph"><style:text-properties fo:language="{paragraph}"/></style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="P1">plain <text:span text:style-name="{span}">styled</text:span></text:p></office:text></office:body></office:document-content>"#
+        );
+        let d = import(&crate::text::tests::package(&content, Some(&styles))).unwrap();
+        let p = d.body[0].as_para().unwrap();
+        let no_proof = |off: usize| d.styles.resolve_char(p.props.style.as_deref(), p.props_of_char(off)).no_proof;
+        assert_eq!((no_proof(0), no_proof(8)), (!unchecked, unchecked), "{span}");
+    }
+}
+
 /// What Normal says counts, over the document's defaults and under them.
 #[test]
 fn the_default_style_is_unchecked_as_normal_is() {
