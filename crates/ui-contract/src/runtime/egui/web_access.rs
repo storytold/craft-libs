@@ -156,6 +156,10 @@ impl Mirror {
                 if element.closest("[inert]").ok().flatten().is_some() || element.get_attribute("aria-disabled").as_deref() == Some("true") {
                     return;
                 }
+                if let Some(release) = event.dyn_ref::<KeyboardEvent>().and_then(|key_event| missed_release(key_event, &mut forwarded.borrow_mut())) {
+                    queue.borrow_mut().push(release);
+                    ctx.request_repaint();
+                }
                 if let Some(key_event) = event.dyn_ref::<KeyboardEvent>()
                     && let Some(key) = shortcut(key_event, &element, &mut forwarded.borrow_mut(), craft_keymap::egui::platform(&ctx))
                 {
@@ -494,6 +498,14 @@ fn clear_password(element: &Element) {
     {
         input.set_value("");
     }
+}
+
+/// The release the app is still owed for a forwarded key that goes down anew: its `keyup` went to an element outside the
+/// mirror. The key is no longer the app's then, so its new press and repeats go where a first press does.
+fn missed_release(event: &KeyboardEvent, forwarded: &mut HashSet<egui::Key>) -> Option<egui::Event> {
+    let key = egui::Key::from_name(&event.key())?;
+    let owed = event.type_() == "keydown" && !event.repeat() && forwarded.remove(&key);
+    owed.then_some(egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE })
 }
 
 fn shortcut(event: &KeyboardEvent, element: &Element, forwarded: &mut HashSet<egui::Key>, platform: craft_keymap::Platform) -> Option<egui::Event> {

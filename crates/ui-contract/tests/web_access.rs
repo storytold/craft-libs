@@ -466,6 +466,17 @@ fn a_slider_with_no_value_does_not_read_or_step_from_the_middle() {
         render(&mut frames, Some(30.0), None);
         assert_eq!(keys.take(), [(key, true, true), (key, true, true), (key, false, true)]);
         assert!(!send("keydown", name, false), "with a value the browser moves the input");
+
+        // The key went up outside the mirror, which saw no `keyup`.
+        render(&mut frames, None, None);
+        assert!(send("keydown", name, false));
+        render(&mut frames, Some(30.0), None);
+        assert_eq!(keys.take(), [(key, true, true)]);
+        assert!(!send("keydown", name, false), "a new press on a slider with a value is the browser's");
+        assert!(!send("keydown", name, true), "and so are its repeats");
+        assert!(!send("keyup", name, false), "and its release");
+        render(&mut frames, Some(30.0), None);
+        assert_eq!(keys.take(), [(key, false, false)], "the app gets the release it missed");
     }
     assert!(steps.take().is_empty());
     assert_eq!(spoken(), None);

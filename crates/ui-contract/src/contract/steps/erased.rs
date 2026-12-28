@@ -58,8 +58,9 @@ pub(crate) trait ValueSteps<'a> {
     fn cancel(&mut self, reason: CancelReason);
     /// Sets the binding's reset value, unless the value is already that.
     fn reset(&mut self);
-    /// A gesture canceled under its press is live again once `held` is false. A gesture canceled in the pass its press was
-    /// `released` in is live again from the next pass on, so the release changes nothing.
+    /// A gesture canceled under its press is live again once `held` is false: no press from an earlier pass is down. A
+    /// gesture canceled in the pass its press was `released` in is live again from the next pass on, so the release changes
+    /// nothing.
     fn revive_gesture(&mut self, held: bool, released: bool);
     /// Reads the component's scrub and keeps it for `kept_scrub`, `scrub_start` and `scrub_to`. False without one.
     fn read_scrub(&mut self) -> bool;

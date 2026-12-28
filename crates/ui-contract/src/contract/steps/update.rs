@@ -7,7 +7,7 @@ use crate::contract::{Component, Cx, EscapeEdit, Resolved};
 use crate::runtime::commands::CommandKind;
 use crate::runtime::focus::{self};
 use crate::runtime::keys;
-use craft_behavior::{CancelReason, GesturePhase, Input, Intent, PartRef};
+use craft_behavior::{CancelReason, GesturePhase, Input, Intent, PartRef, PressPhase};
 
 /// Whether the component takes edit activations (a click, a key, AccessKit `Click`): disabled and read-only ones refuse them.
 pub(crate) fn takes_activation(resolved: &Resolved<'_>) -> bool {
@@ -77,15 +77,18 @@ pub(crate) fn expand_clicks<C: Component>(comp: &C, core: &mut CxCore<'_>) {
 }
 
 /// Step 9, before the component: a gesture canceled under its press is live again once the press is released, and from
-/// the next pass on when both came in this pass.
+/// the next pass on when both came in this pass. A press that goes down in this pass did not carry that gesture, so it
+/// can start one of its own.
 pub(crate) fn gesture_gate<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
     gesture_gate_in(&mut cx.steps(comp));
 }
 
 /// [`gesture_gate`] apart from the component type.
 fn gesture_gate_in(v: &mut dyn ValueSteps<'_>) {
-    let held = v.core_ref().press_held()
-        || v.scrub_press().is_some_and(|(press, _)| press.phase.button_down() && !super::label::scrub_press_blocked(v.core_ref(), press));
+    let held = v.core_ref().press_carried()
+        || v.scrub_press().is_some_and(|(press, _)| {
+            press.phase.button_down() && !matches!(press.phase, PressPhase::Down { .. }) && !super::label::scrub_press_blocked(v.core_ref(), press)
+        });
     // A side label's release is left out: its scrub writes nothing on a release once its gesture has ended.
     let released = v.core_ref().press_released();
     v.revive_gesture(held, released);
@@ -129,6 +132,8 @@ fn edit_intents_in(v: &mut dyn ValueSteps<'_>, input: Input, escape: EscapeEdit)
             Some(reason) => v.cancel(reason),
             None => {}
         }
+        // An Escape in the pass of a new press ended the gesture from before it.
+        gesture_gate_in(v);
     }
     let core = v.core();
     let reset = core.intents.take_reset();

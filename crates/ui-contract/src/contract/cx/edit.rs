@@ -64,6 +64,15 @@ impl CxCore<'_> {
         held(self.press) || self.results.values().any(|result| held(result.press))
     }
 
+    /// A press that went down in an earlier pass is still down on the component or one of its parts: the press a gesture
+    /// from before this pass can have.
+    pub(crate) fn press_carried(&self) -> bool {
+        let carried = |press: craft_behavior::PressState| {
+            press.phase.button_down() && !matches!(press.phase, PressPhase::Down { .. }) && !crate::contract::steps::scrub_press_blocked(self, press)
+        };
+        carried(self.press) || self.results.values().any(|result| carried(result.press))
+    }
+
     /// The reason a press of the component or one of its parts was cancelled in this pass.
     pub(crate) fn press_cancelled(&self) -> Option<PressCancel> {
         let reason = |press: craft_behavior::PressState| match press.phase {

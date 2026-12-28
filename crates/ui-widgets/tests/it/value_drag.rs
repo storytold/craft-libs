@@ -1127,6 +1127,8 @@ fn a_slider_with_a_stepper_steps_once_per_wheel_notch() {
     fixture.settle();
     let two_shift_steps = half_stop_ladder(half_stop_ladder(two_steps, 1, 10.0), 1, 10.0);
     assert_eq!(*value.borrow(), two_shift_steps, "two Shift lines take two steps of ten");
+    // A value the app writes during a wheel gesture stands until the next one, so each gesture ends before the write.
+    fixture.advance(craft_behavior::GESTURE_GAP * 2.0).idle(3);
     *value.borrow_mut() = 0.0;
     fixture.settle();
     fixture.frame(vec![pointer::wheel_lines(5000.0)]);
@@ -1134,6 +1136,7 @@ fn a_slider_with_a_stepper_steps_once_per_wheel_notch() {
     let most = (0..1000).fold(0.0, |at, _| half_stop_ladder(at, 1, 1.0));
     assert_eq!(*value.borrow(), most, "one share takes at most 1000 steps");
     for start in [9999.0, 9998.0] {
+        fixture.advance(craft_behavior::GESTURE_GAP * 2.0).idle(3);
         *value.borrow_mut() = start;
         fixture.settle();
         fixture.frame(vec![pointer::wheel_lines(5.0)]);
@@ -1307,6 +1310,135 @@ fn a_release_in_the_pass_of_a_cancel_changes_nothing() {
         fixture.drag_at(center, Vec2::new(30.0, 0.0)).idle(2);
         assert!(slide.value() > START, "{reason:?}: a new thumb drag changes the value");
     }
+}
+
+/// Presses at `from` in a frame with `first`, drags right and releases, with no frame between that has no press.
+fn press_and_drag(fixture: &mut Fixture, mut first: Vec<egui::Event>, from: Pos2) {
+    first.push(pointer::press(from));
+    fixture.frame(first);
+    for x in [10.0, 20.0, 30.0] {
+        fixture.frame(vec![pointer::moved(from + Vec2::new(x, 0.0))]);
+    }
+    fixture.frame(vec![pointer::release(from + Vec2::new(30.0, 0.0))]).idle(2);
+}
+
+/// A press in the frame after a canceled drag's release drags the slider: the cancel ends with the release.
+#[trial]
+fn a_press_right_after_a_canceled_release_drags_the_slider() {
+    use craft_behavior::CancelReason;
+
+    for reason in [CancelReason::HostChanged, CancelReason::UndoDuringGesture] {
+        let slide = Rc::new(Slide::new(START));
+        let showing = slide.clone();
+        let mut fixture = Fixture::new(move |ui| showing.show(ui));
+        fixture.motion(MotionMode::Off).settle();
+        let center = FIELD.center();
+        fixture.drag_hold_at(center, Vec2::new(30.0, 0.0));
+        slide.events.borrow_mut().clear();
+        *slide.value.borrow_mut() = START;
+        if reason == CancelReason::UndoDuringGesture {
+            craft_ui::runtime::edit::cancel_all(fixture.ctx(), reason);
+        }
+        fixture.frame(vec![pointer::release(center)]);
+        let events = slide.events.take();
+        assert!(
+            matches!(events.as_slice(), [EditEvent::Cancel { reason: seen, .. }] if *seen == reason),
+            "{reason:?}: expected one cancel, got {events:?}"
+        );
+        assert_eq!(slide.value(), START, "{reason:?}: the release changes nothing");
+
+        press_and_drag(&mut fixture, Vec::new(), center);
+        assert!(slide.value() > START, "{reason:?}: the new press drags the thumb");
+        let events = slide.events.take();
+        assert!(matches!(events.last(), Some(EditEvent::Commit { .. })), "{reason:?}: the new drag commits, got {events:?}");
+    }
+}
+
+/// A press that goes down in the frame that cancels a wheel run drags the slider: the canceled run was not its own.
+#[trial]
+fn a_press_in_the_pass_that_cancels_a_wheel_run_drags_the_slider() {
+    use craft_behavior::CancelReason;
+    use craft_ui::testing::input::key_press;
+
+    for reason in [CancelReason::HostChanged, CancelReason::UndoDuringGesture, CancelReason::Escape] {
+        let slide = Rc::new(Slide::new(START));
+        let showing = slide.clone();
+        let mut fixture = Fixture::new(move |ui| showing.show(ui));
+        fixture.motion(MotionMode::Off).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let center = FIELD.center();
+        fixture.frame(vec![pointer::moved(center)]);
+        fixture.frame(vec![pointer::wheel_lines(1.0)]);
+        let stepped = slide.value();
+        assert_ne!(stepped, START, "{reason:?}: the notch moved the value");
+        slide.events.borrow_mut().clear();
+        let mut first = Vec::new();
+        let from = match reason {
+            CancelReason::HostChanged => {
+                *slide.value.borrow_mut() = START;
+                START
+            }
+            CancelReason::UndoDuringGesture => {
+                craft_ui::runtime::edit::cancel_all(fixture.ctx(), reason);
+                stepped
+            }
+            _ => {
+                first.push(key_press(Key::Escape, Modifiers::NONE));
+                START
+            }
+        };
+        press_and_drag(&mut fixture, first, center);
+        let events = slide.events.take();
+        assert!(
+            matches!(events.first(), Some(EditEvent::Cancel { reason: seen, .. }) if *seen == reason),
+            "{reason:?}: the wheel run is canceled first, got {events:?}"
+        );
+        assert!(slide.value() > from, "{reason:?}: the press drags the thumb from {from}, got {}", slide.value());
+    }
+}
+
+/// A press on a side label in the frame that cancels a wheel run of its number field scrubs the field.
+#[trial]
+fn a_label_press_in_the_pass_that_cancels_a_wheel_run_scrubs_the_field() {
+    use craft_behavior::CancelReason;
+    use craft_ui::contract::{Role, ShowContainer as _, SideLabel};
+    use craft_ui::form::Field;
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::text::NumberField;
+    use std::cell::Cell;
+
+    let value = Rc::new(Cell::new(Some(START)));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown, seen) = (value.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |set| set.wheel = Some(WheelScope::Free),
+            |ui| {
+                Field::new("Length").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+                    let mut now = shown.get();
+                    let out = NumberField::new("Length", Bind::bound(&mut now)).range(0.0..=500.0).step(1.0).scrub_by_label().show(ui);
+                    shown.set(now);
+                    seen.borrow_mut().extend(out.edit.events);
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let field = fixture.by_label("Length").expect("the number field").center();
+    let label = fixture.by_role(Role::LABEL).first().expect("the scrub label").center();
+    fixture.frame(vec![pointer::moved(field)]);
+    fixture.frame(vec![pointer::wheel_lines(1.0)]);
+    assert_ne!(value.get(), Some(START), "the notch moved the value");
+    events.borrow_mut().clear();
+    value.set(Some(START));
+    press_and_drag(&mut fixture, vec![pointer::moved(label)], label);
+    let events = events.take();
+    assert!(
+        matches!(events.first(), Some(EditEvent::Cancel { reason: CancelReason::HostChanged, .. })),
+        "the wheel run is canceled first, got {events:?}"
+    );
+    assert!(value.get() > Some(START), "the label press scrubs the field, got {:?}", value.get());
 }
 
 /// A host change, undo, or removal cancels the slider's wheel run. The remaining notches leave the value alone
