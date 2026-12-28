@@ -132,6 +132,14 @@ fn a_non_finite_value_opens_with_a_bare_track_and_returns_on_escape() {
         fixture.key(Key::Escape, Modifiers::NONE).settle();
         assert!(!slider_open(&fixture));
         assert_eq!(number(&value).map(f64::to_bits), Some(start.to_bits()));
+
+        open(&mut fixture);
+        let track = track(&fixture);
+        fixture.drag_at(track.center(), Vec2::new(track.width() * 0.25, 0.0)).settle();
+        assert!(number(&value).is_some_and(f64::is_finite), "the finished drag gave {start:?} a finite value");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert!(!slider_open(&fixture));
+        assert_eq!(number(&value).map(f64::to_bits), Some(start.to_bits()));
     }
 }
 
@@ -176,7 +184,8 @@ fn enter_on_the_first_drag_move_closes_the_mixed_slider_and_commits_once() {
             .popup_slider_close_on_enter(true)
             .show(ui);
         recorded.borrow_mut().extend(shown.edit.events.iter().filter_map(|event| match event {
-            EditEvent::Commit { after, .. } => Some(*after),
+            // A drag that begins and ends in one pass arrives as one `Set`.
+            EditEvent::Commit { before, after, .. } | EditEvent::Set { before, after, .. } => Some((*before, *after)),
             _ => None,
         }));
     });
@@ -191,7 +200,7 @@ fn enter_on_the_first_drag_move_closes_the_mixed_slider_and_commits_once() {
     assert_eq!(number(&value), Some(50.0));
     fixture.release_at(to).settle();
     assert_eq!(number(&value), Some(50.0));
-    assert_eq!(commits.borrow().as_slice(), &[Some(50.0)]);
+    assert_eq!(commits.borrow().as_slice(), &[(Mixed::Mixed, Some(50.0))]);
 }
 
 #[trial]
