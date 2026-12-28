@@ -18,6 +18,87 @@ All crates share the workspace version. See [the versioning policy](docs/version
   returns the socket for the replies.
 - Clippy reports `TcpStream::try_clone` in this workspace.
 
+### craft-testkit: `bin_path!` does not return another binary's file, and `wait_until` counts its limit from the call
+
+- When a package has both `cli-tool` and `cli_tool` and only `NEXTEST_BIN_EXE_cli_tool` is set, `bin_path!("cli-tool")`
+  uses the `cli-tool` file beside the one the variable names, or reads the next variable. It returned `cli_tool` before.
+- The limit of `wait_until` includes the time taken to read its variable.
+
+### craft-svg: the style limit of the options holds for the checks, and the caller's own selectors count
+
+- `tree::parse`, `parse_text`, `Preflight::parse` and both image resolvers check a drawing's style sheets against
+  `usvg::Options::max_style_parts`. Before, they always checked against 4,000,000: with a lower option a tree came back
+  with styles missing instead of `Error::Stylesheet`, and a higher option had no effect. An app that builds with the
+  crates.io usvg has no such option and keeps the 4,000,000.
+- The selectors of the caller's own `Options::style_sheet` count against the 5,000,000 selector tests of a drawing, and
+  for each SVG embedded in it.
+- The check of how deep a drawing nests tries fewer style rules on each element: only those with a combinator, and those
+  that set a property which names an element somewhere in the drawing. What it finds and refuses stays the same.
+- A `<style>` element with a `type` other than `text/css` takes no selector tests. The geometry reader in `paths` no
+  longer applies such a sheet. It still reads an empty `type` and `text/css` in capitals.
+- An embedded SVG whose style sheet is cut at the limit uses up what the others may have, also when its rules are too
+  many to put in order.
+
+### craft-memory, craft-dwg, craft-platform: mapped files count once in the memory a process can have on Linux
+
+- New `craft_memory::held_beyond_available()`: the part of the memory a process holds to add to `available()`. On Linux
+  it leaves out the pages of mapped files, the program itself among them, because `MemAvailable` counts them already.
+- On Linux, `craft_dwg::LimitOptions::for_saving` and the `available` figure of `craft_platform::usage::sample` use it.
+  Before, both were too high by the size of those pages. Where the limit of a cgroup gives less, `for_saving` still adds
+  all the memory the process holds, because the usage of a cgroup counts those pages too.
+
+### craft-mesh-ops: tiny UV triangles are covered, and tiny charts and far views are refused cleanly
+
+- `UvGBuffer` skipped a triangle of less than 5e-13 texels in area even where it held a texel center. It now skips only
+  triangles whose UVs lie exactly on one line, so such a triangle covers its texel and counts in `overlaps`.
+- `auto_unwrap` returns an error, with the mesh unchanged, when a chart is so small next to the others that its stored
+  UVs round to a short line. Before, only a chart that rounded to a point was refused.
+- `OrbitCamera::frame`, `frame_with_aspect`, `zoom` and the other camera moves no longer panic in an app that turns on
+  glam's assertions when the new view has no direction. They leave the camera unchanged, as they do without assertions.
+- A `Bvh` that keeps none of the triangles it was given releases the memory it reserved for them.
+
+### craft-raster3d: a render without supersampling keeps its buffers
+
+- `try_render_cpu` and `try_render_cpu_with_aux` return the renderer's own buffers when `Scene::ssaa` is 0 or 1. Before,
+  they allocated a second color and depth buffer, 320 MiB at `MAX_RENDER_PIXELS`, and a second set of auxiliary planes.
+  The returned values, the limits and the checks of a scene are the same as before. A render that ran out of memory only
+  for the second set of buffers now succeeds.
+
+### craft-pbr: `uv_of` stays below 1 at the seam of an environment
+
+- For a direction a tiny angle before the seam, such as `[1.0, 0.0, -1e-8]`, `uv_of` returned `u` = 1, which is outside
+  its documented range. It returns 0 now, the same column.
+- The documentation of `Limits::max_bytes` says that an image or slice passed by reference is not added to the bytes of
+  the call. The checks and the default limits are unchanged.
+
+### craft-prepress, craft-pdf: repeated images take the memory of one, and deep JPEG 2000 indices keep their colors
+
+- The transparency flattener holds the samples of an image once, however many times a page draws it. The soft mask,
+  the JPEG data and stencil masks read as images are shared in the same way.
+- A JPEG 2000 image in an Indexed color space whose indices have more than 8 bits takes the palette colors its indices
+  name. Before, they were rounded to 8 bits first. The image's `/BitsPerComponent` no longer changes the indices, and
+  such an image is always decoded at full size because the average of two indices is another color.
+
+### craft-aaf: lengths stay exact with very long items, and repeated names take limited memory
+
+- `aaf::read` gives a nested composition its true length when very long items and transitions cancel out. The sum used to
+  stop at the largest 64-bit number. The length is at most the time limit of other items, with a warning when it is cut.
+- An effect, a selector or a scope whose input is longer than itself is cut to its own length also when the cut goes past
+  a transition. It used to stay too long by the length of that transition. A gap that fills up a short input is never
+  longer than the time limit, and `aaf::read` reports a warning when it cuts the gap.
+- `aaf::read` and `omf::read` keep names and file paths up to the length of what the file stores plus 16 MiB. When many
+  clips or sources take one long name and there is no more room, the remaining names are left out with a warning.
+- `omf::read` reads up to 4,000,000 references to find the mobs that compositions use and the locators of media. When
+  there are more, it reports a warning, and a nested composition can be imported as one of its own, or audio without its
+  file path. When the file says which compositions are the primary ones, the others are not searched, and a reference in
+  them that leads nowhere is no longer reported.
+- `omf::read` reads a text only up to its first NUL, so a name is kept when the bytes after it are damaged. A name of more
+  than 16 MiB is still left out, now with a warning.
+- When two tracks of one master mob get to one source through different other mobs, the source keeps the name of the
+  mob nearest to the clip, and `omf::read` no longer reads that name again for every clip.
+- `omf::bento::Container` finds a property of an object by its id. It used to go through the object's properties one by
+  one for every lookup.
+
 ### vendor/simplecss, vendor/usvg: an app sets how many rules and declarations a drawing's styles may have
 
 - The new `simplecss::StyleSheet::with_limit` makes a style sheet that keeps up to the given number of rules and
@@ -28,6 +109,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The copy of usvg takes simplecss from `vendor/simplecss`. An app that patches usvg and simplecss sets both entries to
   the same `rev`.
 
+### craft-dxf: a damaged file is read within the caller's group-code limit
+
+- New `parse_recovering_with_limit` is `parse_recovering` with a group-code limit from the caller, as `parse_with_limit`
+  is for `parse`. A file converted from a large DWG can have more groups than the default limit of 100 million.
+
 ### craft-pdf: an app sets the limits for the cross-reference data of a PDF
 
 - `cos::Document::open_with_limits` opens a file with the caller's `cos::OpenLimits`: the rows and the sections of its
@@ -37,11 +123,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `open_with_same_credentials` uses the limits the document was opened with. `reopen_after_save` raises them to allow
   for the rows and sections a save adds, and the returned document keeps the raised limits.
 - A file with more cross-reference sections than the limit (10,000 by default) is read from its object headers. Before,
-  the older sections were left out, and objects that only they located read as null.
+  the older sections were left out, and objects that only they located read as null. The next save of such a file writes
+  it whole instead of appending to it, so the signatures in a signed file do not hold after the save.
+- New `cos::Document::rebuilt_at_limit`: the file was read from its object headers because its cross-reference data goes
+  past the limit of sections or rows. An app can then open it again with higher limits. If the rest of that data is not
+  damaged, saves append to the file again. `reconstructed` tells of every file that is read from its object headers,
+  also one that was opened again: check it before you save a signed file, and warn when it is true.
 - A hybrid file whose cross-reference stream takes it past the row limit is read from its object headers as well,
   instead of without the objects of that stream.
 - An encrypted file that is read from its object headers keeps the objects in its object streams. Before, they were
   looked for without the key, and read as null.
+
+### craft-pdf: a damaged encrypted PDF opens when its catalog is in an object stream
+
+- A file that is read from its object headers and whose catalog is in an encrypted object stream now opens with its
+  password, and asks for one when none is given. Before, it failed with "no document catalog found".
+- A damaged encrypted file whose trailer names a missing catalog keeps its encryption: it asks for the password, and a
+  save stays encrypted. Before, it opened without a password and its text was unreadable.
+- When a catalog in an encrypted object stream belongs to a trailer whose `/Encrypt` is missing, is no dictionary or
+  is another one, the document keeps the `/Encrypt` and `/ID` of the key that decoded the catalog.
 
 ### craft-font-manager: the Glyphs panel's font and style lists fill the panel
 
@@ -55,11 +155,34 @@ All crates share the workspace version. See [the versioning policy](docs/version
   comfortable density), the settings now go below the panes and the body scrolls as one. In a wider dialog they stay
   beside the panes.
 
+### craft-ui-contract: a web screen reader hears places in a set, orientation and sort order
+
+- In the web build, an item of a list, a menu, a tab list or a radio group says its place in its set, and how many
+  items the set has when that is known. A slider, a separator, a toolbar and the containers of such items say their
+  orientation, and the header of the sorted column says how it is sorted. The levels of headings and tree rows are not
+  written yet.
+- A read-only component no longer offers a Click on its own node when it would refuse it, as it already did with Expand
+  and Collapse. A row of a collection, a component with text and one with parts that take the focus keep it. Focus is
+  offered as before.
+
+### craft-theme-editor: a restore says when it cannot read the drafts
+
+- `Drafts::restore` leaves a note for `Drafts::take_note` when the browser's storage cannot be listed, or when the
+  record of a draft cannot be read. Before, those drafts were left out without a word. They stay for a later restore.
+  A record that another window removed in the meantime is no failure and leaves no note.
+
 ### craft-ui-contract: page keys pass through a scrolling body whose content fits
 
 - Page Up, Page Down, Home and End that a control does not use now reach the scrolling body around an inner one whose
   content fits its room. An inner body with content to scroll keeps the keys, also at its ends, and a layer's body never
   passes them on. A body that scrolls vertically counts its height, and one that scrolls only horizontally its width.
+
+### craft-design-lint: `test/wheel-focus` follows a click through another function or a closure
+
+- A function of the file that only finds a control or a place, such as `fn spot(h: &Rig, label: &str) -> Pos2`, no longer
+  counts as a reader of the field. A closure uses a label that its function takes as the function itself does, so one
+  that only clicks the field is no reader either. Two wheels over the wrong field passed before.
+- An offset from the place of a click counts as a read when another function computes it from the label.
 
 ### craft-psd: an app sets the decoded-byte, pixel and pattern limits
 
@@ -116,6 +239,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   as editable content. Text that a character limit cuts no longer has a second warning about invalid attribute ranges.
 - **Breaking:** code that names every field of `Limits` adds `..Limits::default()`.
 
+### craft-font-store: a WOFF2 font just under 128 MiB opens when its glyph offsets are short
+
+- `decode_woff2` opens a font whose rebuilt form is at most 128 MiB also when its glyph data has short offsets and is
+  larger than 128 KiB with each glyph at a four-byte boundary. Such a font is rebuilt with long offsets first, and was
+  refused when those took it past 128 MiB. The limit itself stays the same.
+
 ### craft-font-store, craft-metadata: Brotli's large-window extension is refused
 
 - `decode_woff2` and `decode_woff2_bounded` refuse a font whose table data uses Brotli's large-window extension, and
@@ -128,6 +257,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `use` elements copy included. The default is 1,000,000, the number that was fixed before. An app that opens larger
   drawings sets a higher number after it has checked the size of the drawing and the free memory.
 - Code that names every field of `usvg::Options` adds `..Default::default()`.
+
+### craft-pathops: a path of many copies of one shape is normalized in parts
+
+- `normalize`, `try_normalize` and the unions unite neighboring contours of a non-zero path first, and then those
+  unions with each other, when many segments overlap, no contour cancels another, and that saves at least half of the
+  overlapping pairs. Before, one sweep found every crossing of all the contours, and the time grew with the square of
+  the number of copies. The limit on overlapping segments (`TooComplex`) is the same.
 
 ### craft-design-lint: `root/unchecked` reports commands that run as root without a reason
 
@@ -178,7 +314,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the places for new connections with silent ones and checks that a client with the token is still served.
 - `test-lint` has the new rule `server/waiting-places`. Outside test code it reports a `for` loop over
   `listener.incoming()` that gives its connections no place of `craft_control_protocol::connections::Connections`.
-  A `// server/waiting-places: allow(<reason>)` marker exempts a loop.
+  A `// server/waiting-places: allow(<reason>)` marker exempts a loop. A place without a name, as in
+  `Ok(_) => log(&stream)`, does not count when the connection is served after that code.
 
 ### craft-ui-contract: keys sent to a dimmed or read-only field no longer hide its tooltip
 
@@ -872,6 +1009,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The scan-line and tile writers compress large blocks on the workers that did start, or on the calling thread when none
   did, when the system can't start another thread. The write failed with a "block writer panicked" error, and a program
   built with `panic = "abort"` ended.
+
+### craft-plotter: a nearly level line at a band edge is cut where it lies
+
+- `clip_band` took a line for level when half its height rounded to zero, which happens for a height next to the smallest
+  number above zero. It then left out a line that rises from a band's lower edge, or kept one that only touches a band
+  without height. A line is now level only when both its ends have the same y, and the points where such a line crosses
+  a band edge are measured without that rounding. Other lines are cut as before.
 
 ### craft-plotter: a long HP-GL path is written as several short instructions
 
@@ -2756,6 +2900,19 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   and that goes on to the app. `Fired::place` does not tell a hold from a tap: either binding can fire with or
   without a place.
 
+### winit: X11 window levels stay after a window is shown, and the pin's other fixes
+
+- Repinned winit at `b760984a9ed185e0ad3458b5f958f03a05a4cc61`, `craft::egui_fork::WINIT_REV`; egui stays. Apps that
+  patch winit set `rev` to this revision.
+- On X11, a window created hidden, or hidden and shown again, gets its window level when it is shown, so an
+  always-on-top window stays above the ordinary windows (storytold/winit#81).
+- Wayland and X11 gain an API to start a drag out of a window (storytold/winit#78).
+- On Windows, deleting the last character of an input method composition ends the composition (storytold/winit#41).
+- On macOS, Apple Korean key text that was dropped is committed (storytold/winit#87).
+- On macOS, the Space key types the character the keyboard layout gives, such as the zero-width non-joiner of
+  Shift+Space on the Persian layout (storytold/winit#82).
+- The pin also brings fixes for the Clippy lints of Rust 1.101 (storytold/winit#83).
+
 ### craft-suite-account: each service keeps its own account in use
 
 - `Store::shared_for_service`, `Store::sign_in_for_service` and `Store::set_active_for_service` work with the account of
@@ -3102,6 +3259,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - Files also go back without replacing anything on volumes that have no hard links, where the system has a rename that
   never replaces: on Windows, and on most file systems on Linux, Android and Apple systems. Elsewhere such a file stays
   in the folder that the error names.
+
+### craft-font-store: a removed Language pack's files stay until the removal is on the disk
+
+- When the record of a removal was saved but could not be flushed to the disk, the next operation on the store deleted
+  the pack's files all the same. After a power loss the earlier record could then list a pack without files. The files
+  are now deleted only after the record is flushed.
 
 ### craft-font-store: a Language pack can be removed from a store on a Windows network share
 
