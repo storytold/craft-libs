@@ -476,9 +476,9 @@ pub struct Fine<S: Simd, T: FineKernel<S>> {
     pub(crate) blend_buf: Vec<ScratchBuf<T::Numeric>>,
 
     /// Craft patch (knockout groups): the shapes of the topmost blend buffers, from the element of a
-    /// knockout group that is drawn ([`LayerKind::Shaped`]) to the innermost buffer. Empty outside
-    /// knockout groups. Each has the layout of a blend buffer, so that the same operations draw both,
-    /// and the shape is its alpha channel.
+    /// knockout group that is drawn ([`LayerKind::Shaped`] or [`LayerKind::ShapedFiltered`]) to the
+    /// innermost buffer. Empty outside knockout groups. Each has the layout of a blend buffer, so that
+    /// the same operations draw both, and the shape is its alpha channel.
     pub(crate) shape_buf: Vec<ScratchBuf<T::Numeric>>,
 
     /// Intermediate buffer used by painters to store generated pixel data before compositing.
@@ -540,10 +540,16 @@ impl<S: Simd, T: FineKernel<S>> Fine<S, T> {
     /// This copies pixel data from the tile region to the internal scratch buffer,
     /// performing the reverse operation of `pack`. This is typically used when a layer
     /// needs to be read back for further processing.
+    ///
+    /// Craft patch (knockout groups): the alpha of the region is its shape too, since a layer with a
+    /// filter is drawn into its region without a shape.
     pub fn unpack(&mut self, region: &mut Region<'_>) {
         let blend_buf = self.blend_buf.last_mut().unwrap();
 
         T::unpack(self.simd, region, blend_buf);
+        if let Some(shape) = self.shape_buf.last_mut() {
+            shape.copy_from_slice(blend_buf);
+        }
     }
 
     /// Apply a filter to a layer.
@@ -622,7 +628,9 @@ impl<S: Simd, T: FineKernel<S>> Fine<S, T> {
                 } else {
                     self.blend_buf.push([T::Numeric::ZERO; SCRATCH_BUF_SIZE]);
                 }
-                if !self.shape_buf.is_empty() || matches!(layer_kind, LayerKind::Shaped(_)) {
+                if !self.shape_buf.is_empty()
+                    || matches!(layer_kind, LayerKind::Shaped(_) | LayerKind::ShapedFiltered(_))
+                {
                     self.shape_buf.push([T::Numeric::ZERO; SCRATCH_BUF_SIZE]);
                 }
             }

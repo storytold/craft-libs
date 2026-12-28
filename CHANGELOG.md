@@ -12,12 +12,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   false, the default, a soft mask or an opacity no longer holds back the replacement. When it is true, they bound it, and
   the opacity of a nested group counts also when its content sets another one.
 - In a group that is not isolated, elements of several blend modes blend with what is under the group alone, also where
-  they cover a pixel in part.
+  they cover a pixel in part. This holds for a group drawn at full opacity, without a soft mask and in Normal mode that
+  is not an element of a knockout group itself. Any other group still starts transparent, so its elements don't blend
+  with what is under it.
+- The gaps in the cell of a tiling pattern no longer replace what is under them.
+- An image with JPEG 2000 data, `/SMaskInData` and a color key `/Mask` keeps what is under the part its key leaves out
+  when the data has no opacity.
 - A render that ends at `Options::max_coverage` no longer shows a hole where an element was to be drawn.
-- For an app with its own `hayro_interpret::Device`: `set_alpha_is_shape` and `push_knockout_over_backdrop` are new. The
-  methods for the clears and passes are gone: `knockout_shape`, `begin_knockout_erase`, `end_knockout_erase`,
-  `begin_knockout_pass`, `end_knockout_pass`, `begin_nested_content` and `end_nested_content`. `knockout_erase_wanted`
-  is still asked before each transparency group, and `true` now only gives the group a layer of its own.
+- For an app with its own `hayro_interpret::Device`: `set_alpha_is_shape`, `push_knockout_over_backdrop` and
+  `RasterImage::with_rgba_and_shape` are new. The methods for the clears and passes are gone: `knockout_shape`,
+  `begin_knockout_erase`, `end_knockout_erase`, `begin_knockout_pass`, `end_knockout_pass`, `begin_nested_content` and
+  `end_nested_content`. `knockout_erase_wanted` is still asked before each transparency group, and `true` now only gives
+  the group a layer of its own.
 
 ### craft-design-lint: `server/waiting-places` and `test/wheel-focus` follow more code
 

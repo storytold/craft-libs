@@ -350,7 +350,11 @@ impl SingleThreadedDispatcher {
             // Special handling for filtered layer composition.
             // Filtered layers have already been rendered and stored in layer_manager.
             // Here we composite them into the current buffer, with special handling for clipping.
-            if let Cmd::PushBuf(LayerKind::Filtered(child_layer_id), _) = cmd {
+            if let Cmd::PushBuf(
+                LayerKind::Filtered(child_layer_id) | LayerKind::ShapedFiltered(child_layer_id),
+                _,
+            ) = cmd
+            {
                 // Unlike above, the unwrap is safe here because as long as the filtered layer
                 // is referenced in the wide tile, it must have associated layer ranges.
                 let filtered_ranges = wtile.layer_cmd_ranges.get(child_layer_id).unwrap();
@@ -983,6 +987,7 @@ mod tests {
     use vello_common::color::palette::css::BLUE;
     use vello_common::color::{AlphaColor, Srgb};
     use vello_common::fearless_simd::{Fallback, dispatch};
+    use vello_common::filter_effects::FilterFunction;
     use vello_common::kurbo::Shape;
     use vello_common::paint::{NoOpImageResolver, PremulColor};
 
@@ -1127,6 +1132,116 @@ mod tests {
         assert!(seen[0] == seen[1], "no knockout group");
         for (a, b) in [(0, 2), (2, 3), (2, 4), (4, 5)] {
             assert!(seen[a] != seen[b], "scenes {a} and {b} differ");
+        }
+    }
+
+    /// Craft patch (knockout groups): the pixels at `xs` in row 20, with the filters of the scene drawn.
+    /// The scalar and the SIMD code draw the same ones.
+    fn row<const N: usize>(d: &SingleThreadedDispatcher, xs: [usize; N]) -> [[u8; 4]; N] {
+        fn all<S: Simd>(simd: S, d: &SingleThreadedDispatcher) -> Vec<u8> {
+            let mut buffer = vec![0; usize::from(WIDTH) * usize::from(HEIGHT) * 4];
+            d.rasterize_with::<S, U8Kernel>(simd, &mut buffer, WIDTH, HEIGHT, &[], &NoOpImageResolver);
+            buffer
+        }
+        let scalar = all(Fallback::new(), d);
+        for level in [Level::baseline(), Level::new()] {
+            assert!(dispatch!(level, simd => all(simd, d)) == scalar, "{level:?}");
+        }
+        xs.map(|x| {
+            let at = (20 * usize::from(WIDTH) + x) * 4;
+            scalar[at..at + 4].try_into().expect("four channels")
+        })
+    }
+
+    /// Pushes a layer with a clip path, a filter that changes nothing (a blur of radius 0), or both.
+    fn push_special(d: &mut SingleThreadedDispatcher, clip: Option<Rect>, filter: bool) {
+        d.push_layer(
+            clip.map(|rect| rect.to_path(0.1)).as_ref(),
+            Fill::NonZero,
+            Affine::IDENTITY,
+            BlendMode::default(),
+            1.0,
+            None,
+            None,
+            filter.then(|| Filter::from_function(FilterFunction::Blur { radius: 0.0 })),
+        );
+    }
+
+    const RED_PIXEL: [u8; 4] = [255, 0, 0, 255];
+    const BLUE_PIXEL: [u8; 4] = [0, 0, 255, 255];
+
+    /// Craft patch (knockout groups): in a layer with a clip and a filter the buffer of the next layer
+    /// is pushed at once, before `start_knockout_group` says that it starts from what is under it.
+    #[test]
+    fn a_knockout_group_in_a_clipped_filter_layer_starts_from_what_is_under_it() {
+        for knockout in KNOCKOUT {
+            let mut d = SingleThreadedDispatcher::new(WIDTH, HEIGHT, Level::baseline());
+            push_special(&mut d, Some(Rect::new(5.0, 5.0, 500.0, 35.0)), true);
+            fill(&mut d, Rect::new(0.0, 0.0, 600.0, 40.0), BLUE_PIXEL, None);
+            push(&mut d, Mix::Normal, 1.0, None);
+            if let Some(over_backdrop) = knockout {
+                d.start_knockout_group(over_backdrop);
+            }
+            push(&mut d, Mix::Normal, 1.0, None);
+            fill(&mut d, Rect::new(20.0, 0.0, 40.0, 40.0), RED_PIXEL, None);
+            d.pop_layer();
+            d.pop_layer();
+            d.pop_layer();
+            // Outside the clip, blue beside the element, the element, and blue in other wide tiles.
+            let expected = [[0; 4], BLUE_PIXEL, RED_PIXEL, BLUE_PIXEL, BLUE_PIXEL, [0; 4]];
+            assert_eq!(row(&d, [2, 10, 30, 100, 400, 550]), expected, "{knockout:?}");
+        }
+    }
+
+    /// Craft patch (knockout groups): the shape of a layer with a filter is what the filter leaves,
+    /// whether the layer is the element itself or a part of it, and with a clip path or without.
+    #[test]
+    fn a_filter_layer_replaces_what_is_under_its_result() {
+        for over_backdrop in [false, true] {
+            for (nested, clip) in [(false, false), (true, false), (false, true), (true, true)] {
+                let mut d = SingleThreadedDispatcher::new(WIDTH, HEIGHT, Level::baseline());
+                push(&mut d, Mix::Normal, 1.0, None);
+                d.start_knockout_group(over_backdrop);
+                push(&mut d, Mix::Normal, 1.0, None);
+                fill(&mut d, Rect::new(0.0, 0.0, 600.0, 40.0), RED_PIXEL, None);
+                d.pop_layer();
+                if nested {
+                    push(&mut d, Mix::Normal, 1.0, None);
+                }
+                push_special(&mut d, clip.then(|| Rect::new(5.0, 5.0, 400.0, 35.0)), true);
+                fill(&mut d, Rect::new(20.0, 0.0, 500.0, 40.0), BLUE_PIXEL, None);
+                d.pop_layer();
+                if nested {
+                    d.pop_layer();
+                }
+                d.pop_layer();
+                let clipped = if clip { RED_PIXEL } else { BLUE_PIXEL };
+                let what = format!("over the backdrop: {over_backdrop}, nested: {nested}, clip: {clip}");
+                let expected = [RED_PIXEL, BLUE_PIXEL, BLUE_PIXEL, clipped, RED_PIXEL];
+                assert_eq!(row(&d, [10, 30, 300, 450, 550]), expected, "{what}");
+            }
+        }
+    }
+
+    /// Craft patch (knockout groups): an element that is only clipped keeps its shape too. Half opaque
+    /// blue leaves nothing of the red inside the clip, and all of it outside.
+    #[test]
+    fn an_element_with_a_clip_path_replaces_what_is_inside_it() {
+        for (over_backdrop, page) in [(false, [0; 4]), (true, [0, 255, 0, 255])] {
+            let mut d = SingleThreadedDispatcher::new(WIDTH, HEIGHT, Level::baseline());
+            fill(&mut d, Rect::new(0.0, 0.0, 600.0, 40.0), page, None);
+            push(&mut d, Mix::Normal, 1.0, None);
+            d.start_knockout_group(over_backdrop);
+            push(&mut d, Mix::Normal, 1.0, None);
+            fill(&mut d, Rect::new(0.0, 0.0, 600.0, 40.0), RED_PIXEL, None);
+            d.pop_layer();
+            push_special(&mut d, Some(Rect::new(20.0, 5.0, 400.0, 35.0)), false);
+            fill(&mut d, Rect::new(0.0, 0.0, 600.0, 40.0), [0, 0, 255, 128], None);
+            d.pop_layer();
+            d.pop_layer();
+            let faded = if over_backdrop { [0, 127, 128, 255] } else { [0, 0, 128, 128] };
+            let expected = [RED_PIXEL, faded, faded, RED_PIXEL];
+            assert_eq!(row(&d, [10, 30, 300, 450]), expected, "over the backdrop: {over_backdrop}");
         }
     }
 

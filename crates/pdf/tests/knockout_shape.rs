@@ -23,6 +23,27 @@ const WHITE: [u8; 3] = [255; 3];
 const FULL: &str = "0 0 20 20 re f";
 const EDGE: &str = "10.5 0 9.5 20 re f";
 
+/// A JPEG 2000 codestream of one pixel with `components` 8-bit components, which are all 128: its
+/// packets are empty.
+fn jpx(components: u8) -> Vec<u8> {
+    // The start, and the image and tile size.
+    let mut out = vec![0xff, 0x4f, 0xff, 0x51, 0, 38 + 3 * components, 0, 0];
+    for side in [1_u32, 1, 0, 0, 1, 1, 0, 0] {
+        out.extend(side.to_be_bytes());
+    }
+    out.extend([0, components]);
+    for _ in 0..components {
+        out.extend([7, 1, 1]);
+    }
+    // No wavelet level and no quantization.
+    out.extend([0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 0, 4, 4, 0, 1, 0xff, 0x5c, 0, 4, 0x40, 0x40]);
+    // One tile, with an empty packet for each component, and the end.
+    out.extend([0xff, 0x90, 0, 10, 0, 0, 0, 0, 0, 14 + components, 0, 1, 0xff, 0x93]);
+    out.extend(vec![0; usize::from(components)]);
+    out.extend([0xff, 0xd9]);
+    out
+}
+
 /// A 20 × 20 pt page that runs `page` and then draws `/G`, a transparency group with the attributes
 /// `group` and the content `content`. Both have:
 ///
@@ -33,16 +54,29 @@ const EDGE: &str = "10.5 0 9.5 20 re f";
 ///   DeviceCMYK: cyan at half opacity over the page and over [`EDGE`]);
 /// - the images `/Keyed` (blue columns between columns that its color key leaves out, two to a pixel),
 ///   `/Soft` (blue, with an `/SMask` of a half) and `/Stencil` (paints everywhere), and the shading
-///   pattern `/Blue`.
+///   pattern `/Blue`;
+/// - the JPEG 2000 images `/JpxKeyed` (its data has no opacity, and its color key leaves out all of it)
+///   and `/JpxSoft` (gray, with an opacity of a half in its data), both with `/SMaskInData 1`;
+/// - the tiling patterns `/Gaps` (blue in the left 8 pt of its cell alone), `/Cover` (blue all over),
+///   `/Border` (blue over [`EDGE`]), `/Thin` (blue at half opacity all over) and `/Once` (as `/Thin`,
+///   with steps so large that the page shows one cell).
 fn file(page: &str, group: &str, content: &str) -> Vec<u8> {
     let states = "/ExtGState << /Half << /ca 0.5 >> /Shape << /AIS true >> /Masked << /SMask << /S /Luminosity /G 6 0 R >> >> \
                   /Difference << /BM /Difference >> /Normal << /BM /Normal >> >>";
     let function = "/FunctionType 2 /Domain [0 1] /C0 [0 0 1] /C1 [0 0 1] /N 1";
     let blue = format!("/ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 20 0] /Extend [true true] /Function << {function} >>");
     let resources = format!(
-        "/Resources << {states} /Pattern << /Blue << /PatternType 2 /Shading << {blue} >> >> >> /XObject << /G 5 0 R /Edge 7 0 R \
-         /Faded 8 0 R /Inner 9 0 R /Cmyk 10 0 R /Keyed 11 0 R /Soft 12 0 R /Stencil 14 0 R /CmykEdge 15 0 R >> >>"
+        "/Resources << {states} /Pattern << /Blue << /PatternType 2 /Shading << {blue} >> >> /Gaps 16 0 R /Cover 17 0 R \
+         /Border 18 0 R /Thin 19 0 R /Once 20 0 R >> /XObject << /G 5 0 R /Edge 7 0 R /Faded 8 0 R /Inner 9 0 R /Cmyk 10 0 R \
+         /Keyed 11 0 R /Soft 12 0 R /Stencil 14 0 R /CmykEdge 15 0 R /JpxKeyed 21 0 R /JpxSoft 22 0 R >> >>"
     );
+    let cell = |step: u32| {
+        format!(
+            "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20] /XStep {step} /YStep {step} \
+             /Resources << /ExtGState << /Half << /ca 0.5 >> >> >>"
+        )
+    };
+    let jpx_image = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /Filter /JPXDecode /SMaskInData 1";
     let form = |attributes: &str| format!("/Type /XObject /Subtype /Form /BBox [0 0 20 20] {resources} /Group << /S /Transparency {attributes} >>");
     let image = "/Type /XObject /Subtype /Image /BitsPerComponent 8";
     let columns = [[0, 0, 255], [255, 0, 0]].concat().repeat(20 * 40);
@@ -62,6 +96,13 @@ fn file(page: &str, group: &str, content: &str) -> Vec<u8> {
         .stream(&format!("{image} /Width 1 /Height 1 /ColorSpace /DeviceGray"), [128])
         .stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ImageMask true /BitsPerComponent 1", [0])
         .stream(&form("/I true /CS /DeviceCMYK"), format!("/Half gs 1 0 0 0 k {EDGE}"))
+        .stream(&cell(20), "0 0 1 rg 0 0 8 20 re f")
+        .stream(&cell(20), format!("0 0 1 rg {FULL}"))
+        .stream(&cell(20), format!("0 0 1 rg {EDGE}"))
+        .stream(&cell(20), format!("/Half gs 0 0 1 rg {FULL}"))
+        .stream(&cell(2_000_000_000), format!("/Half gs 0 0 1 rg {FULL}"))
+        .stream(&format!("{jpx_image} /Mask [128 128]"), jpx(1))
+        .stream(jpx_image, jpx(2))
         .build()
 }
 
@@ -215,6 +256,79 @@ fn a_render_budget_never_leaves_an_element_with_a_blend_mode_cleared_and_not_dra
     let (magenta, blue) = (format!("1 0 1 rg {FULL}"), format!("0 0 1 rg {FULL}"));
     let expected = [[0; 3], WHITE, [255, 0, 255], [0, 0, 255], [0, 255, 0]];
     assert_eq!(steps(&magenta, NON_ISOLATED, &format!("{blue} /Difference gs 1 g {FULL}")), expected);
+}
+
+/// The shape of a tiling pattern is that of what its cell draws (ISO 32000-2 §8.7.3 and §11.4.6): what
+/// is under a gap stays, and what is under a paint at half opacity goes.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_tiling_pattern_replaces_what_is_under_the_shape_of_its_cell() {
+    let red = format!("1 0 0 rg {FULL}");
+    let fill = |pattern: &str, path: &str| format!("{red} /Pattern cs /{pattern} scn {path}");
+    let stencil = image("Stencil");
+    let mut cases = vec![
+        (fill("Gaps", FULL), RED),
+        (fill("Gaps", &stencil), RED),
+        (format!("{red} /Pattern CS /Gaps SCN 20 w 0 10 m 20 10 l S"), RED),
+        (fill("Cover", FULL), [0, 0, 255]),
+        // The cell covers half of the pixel, and then the path does: 0.498 red + 0.502 blue.
+        (fill("Border", FULL), [127, 0, 128]),
+        (fill("Cover", EDGE), [127, 0, 128]),
+        // Alpha as shape: the same.
+        (format!("{red} /Shape gs /Half gs /Pattern cs /Cover scn {FULL}"), [127, 0, 128]),
+        (format!("{red} /Shape gs /Masked gs /Pattern cs /Cover scn {FULL}"), [127, 0, 128]),
+    ];
+    // 0.502 blue over the white page.
+    let faded = [127, 127, 255];
+    for pattern in ["Thin", "Once"] {
+        cases.push((fill(pattern, FULL), faded));
+        cases.push((fill(pattern, &stencil), faded));
+        // 0.498 red + 0.502 x (0.502 blue over the white page).
+        cases.push((fill(pattern, EDGE), [191, 64, 128]));
+        // The half of the graphics state is shape, and that of the cell is not: the same.
+        cases.push((format!("{red} /Shape gs /Half gs /Pattern cs /{pattern} scn {FULL}"), [191, 64, 128]));
+    }
+    for state in ["Half", "Masked"] {
+        cases.push((format!("{red} /{state} gs /Pattern cs /Cover scn {FULL}"), faded));
+        // 0.252 blue over the white page.
+        cases.push((format!("{red} /{state} gs /Pattern cs /Thin scn {FULL}"), [191, 191, 255]));
+    }
+    check("", &[ISOLATED, NON_ISOLATED], &cases);
+}
+
+/// White in Difference mode over the magenta page is green, and what is under a gap stays.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_tiling_pattern_blends_with_the_backdrop_alone() {
+    let content = |pattern: &str| format!("0 1 0 rg {FULL} /Difference gs /Pattern cs /{pattern} scn {FULL}");
+    // Blue in Difference mode over magenta is red.
+    let cases = [(content("Gaps"), [0, 255, 0]), (content("Cover"), RED)];
+    check(&format!("1 0 1 rg {FULL}"), &[NON_ISOLATED], &cases);
+}
+
+/// First the white page fits the budget, then the red and then the pattern, whose color and shape are
+/// two draws.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_render_budget_leaves_out_a_tiling_pattern_together_with_its_shape() {
+    let content = format!("1 0 0 rg {FULL} /Pattern cs /Thin scn {FULL}");
+    assert_eq!(steps("", ISOLATED, &content), [[0; 3], WHITE, RED, [127, 127, 255]]);
+}
+
+/// `/SMaskInData` selects an opacity that the data may not have: the color key applies then, which is
+/// shape. The opacity that the data has is a soft mask.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn the_alpha_of_a_jpeg_2000_image_is_what_decoding_it_finds() {
+    let red = format!("1 0 0 rg {FULL}");
+    let cases = [
+        (format!("{red} {}", image("JpxKeyed")), RED),
+        // 0.502 of the gray 128 over the white page.
+        (format!("{red} {}", image("JpxSoft")), [191; 3]),
+        // 0.498 red + 0.502 of the gray 128.
+        (format!("{red} /Shape gs {}", image("JpxSoft")), [191, 64, 64]),
+    ];
+    check("", &[ISOLATED, NON_ISOLATED], &cases);
 }
 
 /// The group blends in CMYK on canvases of its own, and its shape is still that of its content.

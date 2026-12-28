@@ -45,6 +45,8 @@ struct Layer {
     /// Craft patch (knockout groups): what the elements of this layer composite with, when it is a
     /// knockout group ([`Wide::start_knockout_group`]).
     knockout: Option<InitialBackdrop>,
+    /// Craft patch (knockout groups): whether the layer is an element of a knockout group.
+    element: bool,
     /// Craft patch (knockout groups): whether `opacity` and `mask` belong to the layer's shape.
     alpha_is_shape: bool,
 }
@@ -69,6 +71,9 @@ impl Layer {
             || self.mask.is_some()
             || self.filter.is_some()
             || !self.clip
+            // Craft patch (knockout groups): an element replaces what is under its shape, so it can't
+            // be drawn straight into its group.
+            || self.element
     }
 }
 
@@ -437,15 +442,12 @@ impl<const MODE: u8> Wide<MODE> {
     ///
     /// The initial backdrop is transparent, or with `over_backdrop` what is drawn under the layer. The
     /// layer must have no clip and no filter, and with `over_backdrop` no opacity, mask or blend mode
-    /// either, and it must not be an element of a knockout group itself. Filters and clips on the
-    /// elements are not supported.
+    /// either. In a layer that is an element of a knockout group itself the backdrop is transparent all
+    /// the same.
+    ///
+    /// The clip of an element bounds its shape. The shape of a layer with a filter is the alpha that the
+    /// filter leaves, so there an alpha below 1 is always shape.
     pub fn start_knockout_group(&mut self, over_backdrop: bool) {
-        let element = self
-            .layer_stack
-            .iter()
-            .rev()
-            .nth(1)
-            .is_some_and(|parent| parent.knockout.is_some());
         let Some(layer) = self.layer_stack.last_mut() else {
             return;
         };
@@ -453,10 +455,22 @@ impl<const MODE: u8> Wide<MODE> {
             !layer.clip && layer.filter.is_none(),
             "a knockout group has neither a clip nor a filter"
         );
-        layer.knockout = Some(if over_backdrop && !element {
+        layer.knockout = Some(if over_backdrop && !layer.element {
             // The buffer is pushed with the first drawing, so its kind can still change.
+            let kind = LayerKind::OverBackdrop(layer.layer_id);
             let layers = &mut self.layers_needing_buf_stack;
-            layers.stack[layers.len - 1].kind = LayerKind::OverBackdrop(layer.layer_id);
+            let pushed = &mut layers.stack[layers.len - 1];
+            pushed.kind = kind;
+            // In a layer with a clip and a filter it was pushed with the layer, as the last command.
+            for &tile_idx in &pushed.occupied_tiles {
+                let tile = &mut self.tiles[tile_idx];
+                if let (Some(Cmd::PushBuf(command, _)), Some(top)) =
+                    (tile.cmds.last_mut(), tile.layer_ids.last_mut())
+                {
+                    *command = kind;
+                    *top = kind;
+                }
+            }
             InitialBackdrop::Underlying
         } else {
             InitialBackdrop::Transparent
@@ -812,7 +826,9 @@ impl<const MODE: u8> Wide<MODE> {
             .layer_stack
             .last()
             .is_some_and(|parent| parent.knockout.is_some());
-        let layer_kind = if has_filter {
+        let layer_kind = if has_filter && element {
+            LayerKind::ShapedFiltered(layer_id)
+        } else if has_filter {
             LayerKind::Filtered(layer_id)
         } else if element {
             LayerKind::Shaped(layer_id)
@@ -842,6 +858,7 @@ impl<const MODE: u8> Wide<MODE> {
             filter,
             wtile_bbox: WideTilesBbox::INVERTED,
             knockout: None,
+            element,
             alpha_is_shape: self.alpha_is_shape,
         };
 
@@ -1800,7 +1817,7 @@ impl<const MODE: u8> WideTile<MODE> {
     #[inline(always)]
     fn push_buf(&mut self, layer_kind: LayerKind) {
         let top_layer = layer_kind.id();
-        if matches!(layer_kind, LayerKind::Filtered(_)) {
+        if matches!(layer_kind, LayerKind::Filtered(_) | LayerKind::ShapedFiltered(_)) {
             self.layer_cmd_ranges.insert(
                 top_layer,
                 LayerCommandRanges {
@@ -1976,6 +1993,9 @@ pub enum LayerKind {
     /// Craft patch (knockout groups): a regular layer that is an element of a knockout group. It
     /// and every buffer pushed inside it have a second buffer, for their shape.
     Shaped(LayerId),
+    /// Craft patch (knockout groups): a layer with filter effects ([`Self::Filtered`]) that is an
+    /// element of a knockout group ([`Self::Shaped`]).
+    ShapedFiltered(LayerId),
     /// Craft patch (knockout groups): a regular layer that is a knockout group and starts as a copy
     /// of the buffer below it.
     OverBackdrop(LayerId),
@@ -1991,6 +2011,7 @@ impl LayerKind {
             | Self::Filtered(id)
             | Self::Clip(id)
             | Self::Shaped(id)
+            | Self::ShapedFiltered(id)
             | Self::OverBackdrop(id) => *id,
         }
     }
@@ -2107,6 +2128,7 @@ impl Cmd {
                 (LayerKind::Clip(_), false) => "PushBuf(Clip, false)",
                 (LayerKind::Clip(_), true) => "PushBuf(Clip, true)",
                 (LayerKind::Shaped(_), _) => "PushBuf(Shaped)",
+                (LayerKind::ShapedFiltered(_), _) => "PushBuf(ShapedFiltered)",
                 (LayerKind::OverBackdrop(_), _) => "PushBuf(OverBackdrop)",
             },
             Self::PopBuf => "PopBuf",

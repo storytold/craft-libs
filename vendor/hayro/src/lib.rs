@@ -1103,7 +1103,7 @@ mod type3_one_bit_minification_tests {
 #[cfg(test)]
 mod skipped_image_tests {
     use super::renderer::skipped_image_tests::with_kept_logs;
-    use super::renderer::REFUSED_IMAGE_BUFFER;
+    use super::renderer::{CMYK_BANDS, REFUSED_IMAGE_BUFFER};
     use super::{InterpreterSettings, Pdf, Pixmap, RenderCache, RenderSettings, render};
     use hayro_interpret::InterpreterWarning;
     use std::sync::{Arc, Mutex};
@@ -1637,5 +1637,59 @@ mod skipped_image_tests {
         let (path, ink) = (pixmap.sample(15, 5), pixmap.sample(15, 15));
         assert_eq!([ink.r, ink.g, ink.b, ink.a], [path.r, path.g, path.b, path.a]);
         assert!(ink.r > ink.g && ink.g > ink.b, "{ink:?}");
+    }
+
+    /// Craft patch (knockout groups): in a knockout group the cell of a tiling pattern is drawn once for
+    /// its color and once for its shape, however often it is painted, and once outside such a group.
+    #[test]
+    fn a_tiling_cell_is_drawn_once_more_for_its_shape() {
+        let cells = |outer: &str, cell: &str| {
+            let pattern = stream(
+                "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 \
+                 /Resources << /ExtGState << /GS0 << /ca 0.5 >> >> >>",
+                cell.as_bytes(),
+            );
+            let group = stream(
+                &format!(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 40 20] /Group << /S /Transparency {outer} >> \
+                     /Resources << /Pattern << /P0 5 0 R >> >>"
+                ),
+                format!("/Pattern cs /P0 scn {}", "0 0 40 20 re f ".repeat(5)).as_bytes(),
+            );
+            let before = super::offscreen_draws().tiling_cells;
+            render_page("/Fm0 Do", "/XObject << /Fm0 6 0 R >>", vec![pattern, group]);
+            super::offscreen_draws().tiling_cells - before
+        };
+        for cell in ["0 0 1 rg 0 0 5 10 re f", "/GS0 gs 0 0 1 rg 0 0 5 10 re f"] {
+            assert_eq!(cells("/I true", cell), 1, "{cell}");
+            assert_eq!(cells("/K true /I true", cell), 2, "{cell}");
+        }
+    }
+
+    /// Craft patch (knockout groups): the shape of a DeviceCMYK group takes a third pass in each band,
+    /// so its bands are smaller, and none holds more than a band of a group without a shape.
+    #[test]
+    fn the_shape_of_a_cmyk_group_stays_within_the_memory_of_a_band() {
+        // Six rows of the page.
+        const BAND: usize = 240;
+        let bands = |outer: &str| {
+            super::set_cmyk_band_pixels(Some(BAND as u64));
+            CMYK_BANDS.take();
+            let before = super::offscreen_draws().pixels;
+            let nested = ("/I true /CS /DeviceCMYK", "1 0 0 0 k 0 0 40 20 re f");
+            render_knockout(gray(1, BLACK, ""), nested, (outer, "/Fm1 Do"), vec![]);
+            super::set_cmyk_band_pixels(None);
+            (CMYK_BANDS.take(), super::offscreen_draws().pixels - before)
+        };
+        // Two passes and the result at 4 bytes a pixel, the tints at 4 and their RGB at 3.
+        let whole = 19 * BAND;
+        let (plain, plain_pixels) = bands("/I true");
+        assert_eq!(plain, [whole, whole, whole, whole / 3]);
+        // The third pass adds 4 bytes, in bands of four rows.
+        let (shaped, shaped_pixels) = bands("/K true /I true");
+        assert_eq!(shaped, [23 * (BAND / 3 * 2); 5]);
+        assert!(shaped[0] <= whole, "{} bytes, not more than {whole}", shaped[0]);
+        // Over the whole group: the third pass, and the shape beside the finished group.
+        assert_eq!(shaped_pixels - plain_pixels, 2 * 40 * 20);
     }
 }

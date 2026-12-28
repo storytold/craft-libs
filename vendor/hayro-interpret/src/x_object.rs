@@ -893,12 +893,6 @@ impl<'a> ImageXObject<'a> {
         self.selects_opacity_in_data() || dict.get::<Stream<'_>>(SMASK).is_some() || dict.get::<Stream<'_>>(MASK).is_some()
     }
 
-    /// Craft patch (knockout groups): whether the image's own alpha is a soft mask: an `/SMask` or
-    /// opacity in the data, which both take the place of a `/Mask`.
-    pub(crate) fn has_soft_mask(&self) -> bool {
-        self.selects_opacity_in_data() || self.stream.dict().get::<Stream<'_>>(SMASK).is_some()
-    }
-
     fn has_mask(&self) -> bool {
         self.replaces_soft_mask() || self.stream.dict().get::<Array<'_>>(MASK).is_some()
     }
@@ -1025,6 +1019,9 @@ pub(crate) struct DecodedMask {
 pub(crate) struct DecodedRaster {
     pub(crate) image: ImageData,
     pub(crate) alpha: Option<LumaData>,
+    /// Craft patch (knockout groups): whether `alpha` is a soft mask: an `/SMask`, or the opacity that
+    /// `/SMaskInData` selects when the data has one. An explicit mask and a color key are not.
+    pub(crate) soft_mask: bool,
 }
 
 struct DecodeContext<'a> {
@@ -1532,7 +1529,8 @@ fn decode_raster(
         return None;
     }
 
-    Some(DecodedRaster { image, alpha })
+    let soft_mask = opacity_in_data || obj.stream.dict().get::<Stream<'_>>(SMASK).is_some();
+    Some(DecodedRaster { image, alpha, soft_mask })
 }
 
 /// PdfCraft patch (73): `obj`, and whether its mask, decoded with it or kept failed by the

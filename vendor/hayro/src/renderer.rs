@@ -324,6 +324,8 @@ const IMAGE_ALIASING_THRESHOLD: Option<u8> = Some(1);
 thread_local! {
     /// How many buffers `image_buffer` makes on this thread before it refuses one, if it is to.
     pub(crate) static REFUSED_IMAGE_BUFFER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// The bytes of pixels that each band of a DeviceCMYK group held on this thread (`cmyk_group_band`).
+    pub(crate) static CMYK_BANDS: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// PdfCraft patch: allocation failures in image conversion/resampling keep the renderer alive.
@@ -1095,7 +1097,7 @@ impl Edges {
 /// one. A handful of entries covers a run of fills with one pattern, and bounds what the cache
 /// keeps besides what the scene holds anyway.
 #[derive(Default)]
-struct TilingCells(Vec<(TilingCellKey, Arc<Pixmap>)>);
+struct TilingCells(Vec<(TilingCellKey, Option<Arc<Pixmap>>)>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct TilingCellKey {
@@ -1109,16 +1111,18 @@ struct TilingCellKey {
     /// `hayro-interpret` patch (107)), which the cell is drawn with, so a cached cell is never
     /// reused at another `ca`/`CA`.
     opacity: u64,
+    /// Craft patch (knockout groups): whether this is the cell's shape less its alpha.
+    rest: bool,
 }
 
 impl TilingCells {
     const MAX_ENTRIES: usize = 8;
 
-    fn get(&self, key: &TilingCellKey) -> Option<Arc<Pixmap>> {
+    fn get(&self, key: &TilingCellKey) -> Option<Option<Arc<Pixmap>>> {
         self.0.iter().find(|(k, _)| k == key).map(|(_, cell)| cell.clone())
     }
 
-    fn insert(&mut self, key: TilingCellKey, cell: Arc<Pixmap>) {
+    fn insert(&mut self, key: TilingCellKey, cell: Option<Arc<Pixmap>>) {
         if self.0.len() >= Self::MAX_ENTRIES {
             self.0.remove(0);
         }
@@ -1611,18 +1615,20 @@ impl Renderer {
 
     /// Craft patch (skipped images): the pixels `image` is drawn with, decoded at `size` and placed
     /// by `transform`, or `None` when it doesn't decode or is left out (see `prepare_image`).
+    ///
+    /// Craft patch (knockout groups): also whether the alpha of the image is part of its shape.
     fn prepare_raster(
         &self,
         image: &hayro_interpret::RasterImage<'_>,
         transform: Affine,
         size: (u32, u32),
-    ) -> Option<PreparedImage> {
+    ) -> Option<(PreparedImage, bool)> {
         let mut prepared = None;
-        image.with_rgba(
-            |image, alpha| {
+        image.with_rgba_and_shape(
+            |image, alpha, alpha_is_shape| {
                 let (sx, sy) = image.scale_factors();
                 let transform = transform * Affine::scale_non_uniform(sx as f64, sy as f64);
-                prepared = self.prepare_image(image, alpha, transform);
+                prepared = self.prepare_image(image, alpha, transform).map(|image| (image, alpha_is_shape));
             },
             Some(size),
         );
@@ -1950,6 +1956,11 @@ impl Renderer {
 
     /// PdfCraft patch (30): the cell pixmap of tiling pattern `t`, `size` pixels drawn at
     /// `initial_transform`; a cell with a `key` is drawn once and then taken from `tiling_cells`.
+    ///
+    /// Craft patch (knockout groups): with `rest` the cell's shape less its alpha instead, as the alpha
+    /// of a black pixmap, or `None` when that is 0 everywhere, as it is where every paint of the cell is
+    /// opaque. When the page's budget for nested content ends before this second drawing of the cell,
+    /// the rest is missing and a paint that isn't opaque leaves a part of what is under it.
     fn tiling_cell(
         &mut self,
         t: &hayro_interpret::pattern::TilingPattern<'_>,
@@ -1957,7 +1968,8 @@ impl Renderer {
         size: (u16, u16),
         initial_transform: Affine,
         is_stroke: bool,
-    ) -> Arc<Pixmap> {
+        rest: bool,
+    ) -> Option<Arc<Pixmap>> {
         if let Some(cell) = key.and_then(|key| self.tiling_cells.get(&key)) {
             return cell;
         }
@@ -1986,15 +1998,28 @@ impl Renderer {
             warning_sink: self.warning_sink.clone(),
         };
         renderer.ctx.set_aliasing_threshold(self.edges.threshold);
-        t.interpret(&mut renderer, initial_transform, is_stroke);
+        if rest {
+            renderer.knock_out_fill(|renderer| {
+                t.interpret(renderer, initial_transform, is_stroke);
+            });
+        } else {
+            t.interpret(&mut renderer, initial_transform, is_stroke);
+        }
         let mut pix = offscreen_pixmap(size.0, size.1, true);
         renderer.ctx.flush();
         let mut resources = vello_cpu::Resources::default();
         renderer.ctx.render_to_pixmap(&mut resources, &mut pix);
+        if rest {
+            // 1 - (q + 1 - f) = f - q.
+            for px in pix.data_mut() {
+                *px = PremulRgba8 { r: 0, g: 0, b: 0, a: 255 - px.a };
+            }
+        }
         // PdfCraft patch (79): the opacity belongs in the cell, and `TilingCellKey::opacity`
         // keeps a cell drawn at one `ca`/`CA` from being reused at another.
         apply_tiling_opacity(&mut pix, t.opacity);
-        let pix = Arc::new(pix);
+        let empty = rest && pix.data().iter().all(|px| px.a == 0);
+        let pix = (!empty).then(|| Arc::new(pix));
         if let Some(key) = key {
             self.tiling_cells.insert(key, pix.clone());
         }
@@ -2029,13 +2054,28 @@ impl Renderer {
             .fill_rect(&Rect::new(0.0, 0.0, width as f64, height as f64));
     }
 
+    /// Craft patch (knockout groups): draws `content` on this empty canvas as an element that knocks out
+    /// an opaque fill of it. Where the content has the shape `f` and the opacity `q`, the canvas then has
+    /// the opacity `q + 1 - f`, which tells the shape.
+    fn knock_out_fill(&mut self, content: impl FnOnce(&mut Self)) {
+        let canvas = Rect::new(0.0, 0.0, f64::from(self.ctx.width()), f64::from(self.ctx.height()));
+        self.push_transparency_group(1.0, None, BlendMode::Normal);
+        self.set_knockout();
+        self.ctx.set_paint(AlphaColor::<Srgb>::WHITE);
+        self.ctx.fill_rect(&canvas);
+        self.push_transparency_group(1.0, None, BlendMode::Normal);
+        self.set_blend_mode(BlendMode::Normal);
+        content(self);
+        self.pop_transparency_group();
+        self.pop_transparency_group();
+    }
+
     /// PdfCraft patch (27): one ink pass of `group` (see [`InkState`]) on a `width` × `height`
     /// canvas whose corner is device point `offset`; `None` when the group holds something the
     /// pass has no tints for.
     ///
     /// Craft patch (knockout groups): with `over_ink` the group knocks out an opaque fill of the
-    /// canvas. Its opacity is then not its own `q` but `q + 1 - f` with its shape `f`
-    /// (see `cmyk_group_band`).
+    /// canvas (`knock_out_fill`), whose opacity tells the group's shape (see `cmyk_group_band`).
     fn ink_pass(
         &self,
         group: &hayro_interpret::CmykGroup<'_, '_>,
@@ -2071,24 +2111,18 @@ impl Renderer {
             logged_kept_images: HashSet::new(),
         };
         renderer.ctx.set_aliasing_threshold(self.edges.threshold);
-        // Craft patch (knockout groups): the group is the element of a knockout group that is filled.
-        if over_ink {
-            renderer.push_transparency_group(1.0, None, BlendMode::Normal);
-            renderer.set_knockout();
-            renderer.ctx.set_paint(AlphaColor::<Srgb>::WHITE);
-            renderer.ctx.fill_rect(&Rect::new(0.0, 0.0, f64::from(width), f64::from(height)));
-            renderer.push_transparency_group(1.0, None, BlendMode::Normal);
-            renderer.set_blend_mode(BlendMode::Normal);
-        }
         // The pass draws inside a layer of its own. On the bare canvas, vello_cpu fills a tile
         // that a paint covers completely without the blend mode, so the middle of a group wider
         // than about two tiles lost its blend (#3777).
-        renderer.ctx.push_layer(None, None, None, None, None);
-        group.interpret(&mut renderer, offset);
-        renderer.ctx.pop_layer();
+        let content = |renderer: &mut Self| {
+            renderer.ctx.push_layer(None, None, None, None, None);
+            group.interpret(renderer, offset);
+            renderer.ctx.pop_layer();
+        };
         if over_ink {
-            renderer.pop_transparency_group();
-            renderer.pop_transparency_group();
+            renderer.knock_out_fill(content);
+        } else {
+            content(&mut renderer);
         }
         if renderer.ink.unsupported {
             return None;
@@ -2154,6 +2188,13 @@ impl Renderer {
             let premul = |v: u8| ((u32::from(v) * a + 127) / 255) as u8;
             *px = PremulRgba8 { r: premul(rgb[0]), g: premul(rgb[1]), b: premul(rgb[2]), a: coverage.a };
         }
+        // Every buffer of the band is held here.
+        #[cfg(test)]
+        {
+            let pixmaps = [Some(&cmy), Some(&k), rest.as_ref(), Some(&result)];
+            let held: usize = pixmaps.into_iter().flatten().map(|pixmap| size_of_val(pixmap.data())).sum();
+            CMYK_BANDS.with_borrow_mut(|bands| bands.push(held + tints.capacity() + rgb.capacity()));
+        }
         Some((result, rest))
     }
 
@@ -2204,23 +2245,26 @@ impl Renderer {
     /// clipped to the paint's own clip path with `clip_rule`.
     ///
     /// Craft patch (knockout groups): the drawing of an element of a knockout group (ISO 32000-2
-    /// §11.4.6). Each element is one draw, so the scene's coverage has room for all of it or for none.
-    /// Its shape is the coverage of the path, for a shading only where that paints, and with
-    /// `alpha_is_shape` also its opacity and its soft mask. Two draws straight into the group are
-    /// exact: `Compose::Copy` replaces what the coverage covers, and a paint whose whole alpha is
-    /// shape replaces that by compositing over it. Any other element gets a layer, which keeps its
-    /// shape apart: one with a soft mask that is opacity, and over a backdrop one with a blend mode or
-    /// with an alpha that is opacity.
+    /// §11.4.6). Each element is one draw, and a tiling pattern two that are left out together, so the
+    /// scene's coverage has room for all of it or for none. Its shape is the coverage of the path, for a
+    /// pattern only where that paints (§8.7.3 and §8.7.4), and with `alpha_is_shape` also its opacity
+    /// and its soft mask. Two ways to draw straight into the group are exact: `Compose::Copy` replaces
+    /// what the coverage covers, and a paint whose whole alpha is shape replaces that by compositing
+    /// over it. Any other element gets a layer, which keeps its shape apart: a tiling pattern, one with
+    /// a soft mask that is opacity, and over a backdrop one with a blend mode or with an alpha that is
+    /// opacity.
     ///
-    /// Inside an element the shape of each paint is told to the context. Only a faded shading needs a
-    /// layer there: its shape is where it paints, which its alpha tells only at full opacity.
+    /// Inside an element the shape of each paint is told to the context. Only a faded shading and a
+    /// tiling pattern need a layer there. The shape of a shading is where it paints, which its alpha
+    /// tells only at full opacity. In the cell of a tiling pattern a paint can have an opacity of its
+    /// own, so its shape can be more than its alpha also at full opacity (`add_tiling_shape`).
     fn paint_path(
         &mut self,
         paint: &Paint<'_>,
         path: &BezPath,
         is_stroke: bool,
         clip_rule: FillRule,
-        draw: impl FnOnce(&mut RenderContext),
+        draw: impl Fn(&mut RenderContext),
     ) {
         if !self.tracks_shape() {
             self.paint_path_now(paint, path, is_stroke, clip_rule, draw);
@@ -2229,13 +2273,18 @@ impl Renderer {
         let group = self.knockout_backdrop();
         let over_backdrop = group == Some(InitialBackdrop::Underlying);
         let shading = is_shading(paint);
+        let tiling = matches!(paint, Paint::Pattern(_)) && !shading;
         // Once a path was refused nothing more is drawn, so the shading needn't be sampled.
         if shading && self.ctx.coverage_full() {
             return;
         }
+        // Its color and the rest of its shape are left out together, before a cell is drawn.
+        if tiling && !self.ctx.room_to_draw_twice(path, is_stroke) {
+            return;
+        }
         let masked = self.cur_mask.is_some();
-        let faded = shading && !self.alpha_is_shape && (masked || paint_opacity(paint) < 1.0);
-        let alpha_shape = self.alpha_is_shape || shading;
+        let faded = tiling || (shading && !self.alpha_is_shape && (masked || paint_opacity(paint) < 1.0));
+        let alpha_shape = self.alpha_is_shape || shading || tiling;
         let own_layer = faded
             || (over_backdrop && self.blend_mode != BlendMode::Normal)
             || (group.is_some() && !alpha_shape && masked)
@@ -2254,7 +2303,7 @@ impl Renderer {
             } else {
                 convert_blend_mode(self.blend_mode)
             };
-            // The layer fades a shading. Any other paint keeps its opacity and its soft mask.
+            // The layer fades a pattern. Any other paint keeps its opacity and its soft mask.
             let mask = if faded { self.cur_mask.take() } else { None };
             let opacity = faded.then(|| paint_opacity(paint));
             self.ctx.push_layer(None, Some(layer_blend), opacity, mask.clone(), None);
@@ -2262,7 +2311,11 @@ impl Renderer {
             self.ctx.set_alpha_is_shape(alpha_shape);
             if faded {
                 self.ctx.reset_mask();
-                self.paint_path_now(&shape_of(paint), path, is_stroke, clip_rule, draw);
+                let paint = shape_of(paint);
+                self.paint_path_now(&paint, path, is_stroke, clip_rule, &draw);
+                if tiling {
+                    self.add_tiling_shape(&paint, path, is_stroke, draw);
+                }
             } else {
                 self.paint_path_now(paint, path, is_stroke, clip_rule, draw);
             }
@@ -2276,6 +2329,28 @@ impl Renderer {
         self.ctx.set_blend_mode(blend_mode);
     }
 
+    /// Craft patch (knockout groups): adds the shape that the tiling pattern `paint` has besides its
+    /// alpha, where a paint in its cell isn't opaque, to the layer that the pattern was just drawn into.
+    /// It is drawn in a layer whose opacity, 0, is not part of its shape, so it adds no color. The
+    /// layer is added to the shape (`Compose::Plus`), so that a pixel which the path covers in part has
+    /// that part of the whole shape.
+    fn add_tiling_shape(
+        &mut self,
+        paint: &Paint<'_>,
+        path: &BezPath,
+        is_stroke: bool,
+        draw: impl FnOnce(&mut RenderContext),
+    ) {
+        // The paint of a tiling pattern has no clip path.
+        let PaintSetup::Clip(_) = self.set_paint(paint, path, is_stroke, true) else { return };
+        self.ctx.set_alpha_is_shape(false);
+        let add = peniko::BlendMode::new(Mix::Normal, Compose::Plus);
+        self.ctx.push_layer(None, Some(add), Some(0.0), None, None);
+        self.ctx.set_alpha_is_shape(true);
+        draw(&mut self.ctx);
+        self.ctx.pop_layer();
+    }
+
     /// `paint_path` with the state of the context as it is.
     fn paint_path_now(
         &mut self,
@@ -2285,7 +2360,7 @@ impl Renderer {
         clip_rule: FillRule,
         draw: impl FnOnce(&mut RenderContext),
     ) {
-        let PaintSetup::Clip(clip_path) = self.set_paint(paint, path, is_stroke) else { return };
+        let PaintSetup::Clip(clip_path) = self.set_paint(paint, path, is_stroke, false) else { return };
         if let Some(clip_path) = clip_path.as_ref() {
             self.push_clip_path_inner(clip_path, clip_rule);
         }
@@ -2296,7 +2371,11 @@ impl Renderer {
     }
 
     /// The paint `paint` draws on `path` with, set on the context (see [`PaintSetup`]).
-    fn set_paint(&mut self, paint: &Paint<'_>, path: &BezPath, is_stroke: bool) -> PaintSetup {
+    ///
+    /// Craft patch (knockout groups): with `rest`, for a tiling pattern alone, the paint has the shape of
+    /// the pattern less its alpha as its alpha (`tiling_cell`). There is `Nothing` to paint when the
+    /// alpha is the whole shape.
+    fn set_paint(&mut self, paint: &Paint<'_>, path: &BezPath, is_stroke: bool, rest: bool) -> PaintSetup {
         let mut paint_transform = Affine::IDENTITY;
         let mut clip_path = None;
         // PdfCraft patch (19): `Extend::Repeat` tiles the texture over the path; a mesh texture
@@ -2442,8 +2521,12 @@ impl Renderer {
                                 pixels: (pix_width, pix_height),
                                 scale: (u64::from(xs.to_bits()), u64::from(ys.to_bits())),
                                 opacity: u64::from(t.opacity.to_bits()),
+                                rest,
                             });
-                            let pix = self.tiling_cell(&t, key, (pix_width, pix_height), initial_transform, is_stroke);
+                            let Some(pix) = self.tiling_cell(&t, key, (pix_width, pix_height), initial_transform, is_stroke, rest)
+                            else {
+                                return PaintSetup::Nothing;
+                            };
                             paint_transform = path_transform.inverse() * t.matrix * initial_transform.inverse();
                             let image = Image {
                                 image: ImageSource::Pixmap(pix),
@@ -2487,8 +2570,12 @@ impl Renderer {
                             scale: (xs.to_bits(), ys.to_bits()),
                             // PdfCraft patch (79): the cell carries the opacity it was drawn at.
                             opacity: u64::from(t.opacity.to_bits()),
+                            rest,
                         });
-                        let pix = self.tiling_cell(&t, key, (pix_width, pix_height), initial_transform, is_stroke);
+                        let Some(pix) = self.tiling_cell(&t, key, (pix_width, pix_height), initial_transform, is_stroke, rest)
+                        else {
+                            return PaintSetup::Nothing;
+                        };
 
                         // TODO: Fix these
                         if t.x_step < 0.0 {
@@ -2824,11 +2911,11 @@ impl<'a> Device<'a> for Renderer {
                 );
             }
             hayro_interpret::Image::Raster(r) => {
-                if let Some(mut prepared) = self.prepare_raster(&r, transform, (target_width, target_height)) {
+                if let Some((mut prepared, alpha_is_shape)) = self.prepare_raster(&r, transform, (target_width, target_height)) {
                     prepared.kept = prepared.kept && self.logged_kept_images.insert(image_placement(&r, transform));
                     // Craft patch (knockout groups): an image without a mask covers its rectangle, but
                     // in a Type 3 glyph the transparent frame around it is not part of it.
-                    self.ctx.set_alpha_is_shape(r.own_alpha_is_shape() || self.in_type3_glyph);
+                    self.ctx.set_alpha_is_shape(alpha_is_shape || self.in_type3_glyph);
                     self.draw_prepared_image(prepared);
                 }
             }

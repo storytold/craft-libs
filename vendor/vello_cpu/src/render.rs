@@ -470,8 +470,9 @@ impl RenderContext {
     ///
     /// The initial backdrop is transparent, or with `over_backdrop` what is drawn under the layer. Then
     /// the layer must have no opacity, mask or blend mode, and inside another knockout group the
-    /// backdrop is transparent all the same. Neither the group nor its elements can have a clip path or
-    /// a filter of their own. With worker threads the layer stays a regular one.
+    /// backdrop is transparent all the same. The group can't have a clip path or a filter of its own, but
+    /// its elements can: a clip path bounds the shape, and the shape of a layer with a filter is the
+    /// alpha that the filter leaves. With worker threads the layer stays a regular one.
     pub fn start_knockout_group(&mut self, over_backdrop: bool) {
         self.dispatcher.start_knockout_group(over_backdrop);
     }
