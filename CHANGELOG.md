@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pbr: `uv_of` stays below 1 at the seam of an environment
+
+- For a direction a tiny angle before the seam, such as `[1.0, 0.0, -1e-8]`, `uv_of` returned `u` = 1, which is outside
+  its documented range. It returns 0 now, the same column.
+- The documentation of `Limits::max_bytes` says that an image or slice passed by reference is not added to the bytes of
+  the call. The checks and the default limits are unchanged.
+
 ### vendor/simplecss, vendor/usvg: an app sets how many rules and declarations a drawing's styles may have
 
 - The new `simplecss::StyleSheet::with_limit` makes a style sheet that keeps up to the given number of rules and
