@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-design-lint: `root/unchecked` reports commands that run as root without a reason
+
+- Outside test code, `test-lint` reports each place that starts a command as root: `run_as_root`, a call of `pkexec()`
+  and the names `pkexec`, `sudo`, `doas` and `run0`. A `// root/unchecked: allow(<reason>)` marker says why no file that
+  the command takes can change after its checksum was checked.
+
 ### craft-control-protocol, craft-control, craft-win32: closing a connection on Windows ends its waiting reads and writes
 
 - On Windows, a connection that a server closed for a newer one, or because it stopped, kept its thread until its read
