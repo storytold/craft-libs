@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -145,6 +145,9 @@ pub(super) struct Work {
     /// take its result, but a wake can come after the next run has ended: with one entry for each
     /// run, no wake asks for the frame of a result the link can't take yet.
     frames: Mutex<VecDeque<Option<f64>>>,
+    /// The settings changed while a start was under way that they leave alone. If it fails, the next one runs at once and
+    /// as for new settings.
+    changed_meanwhile: AtomicBool,
     /// Held for a whole run.
     files: Mutex<Files>,
 }
@@ -178,9 +181,26 @@ impl Work {
     }
 
     /// When the results of the oldest run without a wake need a frame; `None` when they change
-    /// nothing shown. Each wake calls it once.
+    /// nothing shown. Each wake calls it once. After [`Self::set_changed_meanwhile`] that is now: a start that failed as
+    /// the last one did is followed by another one at once.
     pub(super) fn take_frame(&self) -> Option<f64> {
-        lock(&self.frames).pop_front().flatten()
+        let frame = lock(&self.frames).pop_front().flatten();
+        if self.is_changed_meanwhile() { Some(NOW) } else { frame }
+    }
+
+    /// Notes that the settings changed during a start. The link takes in the results that are there right after, so none
+    /// is left whose wake came too early to know.
+    pub(super) fn set_changed_meanwhile(&self) {
+        self.changed_meanwhile.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn is_changed_meanwhile(&self) -> bool {
+        self.changed_meanwhile.load(Ordering::SeqCst)
+    }
+
+    /// Whether the settings changed during a start, once.
+    pub(super) fn take_changed_meanwhile(&self) -> bool {
+        self.changed_meanwhile.swap(false, Ordering::SeqCst)
     }
 
     /// How many times recovery checked the token file's permissions.
@@ -428,6 +448,8 @@ pub(crate) mod tests {
     use craft_ui::testing::trial;
 
     use super::*;
+    #[cfg(unix)]
+    use crate::agents::{AgentLink, AgentSettings};
 
     /// A first start in `dir` on `port` (0 is any).
     fn start(work: &Work, dir: &Path, port: u16) -> Start {
@@ -475,6 +497,58 @@ pub(crate) mod tests {
             let waits = matches!(result, Some(Err(LinkProblem::TokenFileTimeout(_))));
             assert_eq!((waits, files.awaited_token), (!fresh, !fresh), "{result:?}");
             assert_eq!(std::fs::read(&path).expect("a token file") == [0xff, 0xfe], !fresh);
+        }
+    }
+
+    /// A change of the settings during a retry does what one after it does. The port stays, so the retry goes on.
+    #[cfg(unix)]
+    #[trial]
+    fn a_change_of_the_settings_during_a_retry_replaces_an_awaited_token_file() {
+        for during in [true, false] {
+            let dir = tempfile::tempdir().expect("a folder");
+            let path = dir.path().join(TOKEN_FILE);
+            std::fs::write(&path, [0xff, 0xfe]).expect("the file of another process");
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).expect("owner only");
+            let jobs = Arc::new(craft_host::ManualJobs::new());
+            let mut link = AgentLink::new(Some(dir.path().to_path_buf()), "x").jobs(jobs.clone());
+            let ctx = egui::Context::default();
+            let frames_now = Arc::new(AtomicU64::new(0));
+            let seen = frames_now.clone();
+            ctx.set_repaint_observer(move |info| {
+                if info.delay.is_zero() {
+                    seen.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+            let host = WindowHost::of(&ctx);
+            let mut wanted = AgentSettings::default();
+            wanted.control_port = 0;
+            // The last start lost its create to the other process, and its retry is due.
+            lock(&link.work.files).awaited_token = true;
+            link.applied = Some(Some(wanted.clone()));
+            link.retry_at = Some(motion::now());
+            link.sync(Some(&wanted), &host);
+            jobs.run_all();
+            link.sync(Some(&wanted), &host);
+            assert!(matches!(link.status().problem, Some(LinkProblem::TokenFileTimeout(_))), "{:?}", link.status());
+            assert_eq!(jobs.waiting(), 0, "the next retry comes later");
+            if during {
+                link.retry_at = Some(motion::now());
+                link.sync(Some(&wanted), &host);
+                assert_eq!(jobs.waiting(), 1);
+            }
+            wanted.read_root = "in".to_owned();
+            link.sync(Some(&wanted), &host);
+            if during {
+                frames_now.store(0, Ordering::Relaxed);
+                jobs.run_all();
+                assert_ne!(frames_now.load(Ordering::Relaxed), 0, "nothing wakes an idle window for the next start");
+                assert_eq!(std::fs::read(&path).expect("a token file"), [0xff, 0xfe], "the retry leaves the file");
+                link.sync(Some(&wanted), &host);
+            }
+            assert_eq!(jobs.waiting(), 1, "no start for the new settings, during the retry: {during}");
+            jobs.run_all();
+            assert!(link.sync(Some(&wanted), &host).requests.is_some(), "during the retry: {during}, {:?}", link.status());
+            assert_ne!(std::fs::read(&path).expect("a token file"), [0xff, 0xfe]);
         }
     }
 

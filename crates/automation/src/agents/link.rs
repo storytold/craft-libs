@@ -252,7 +252,7 @@ impl AgentLink {
     /// (`fresh_token`). One that still can't be used (a folder in its place, a folder that can't be
     /// written) schedules no retry: that lasts until someone changes it (photocraft#17006). A
     /// timed-out check is transient: it leaves the token untouched and schedules a slower retry.
-    /// Changing the settings tries again.
+    /// Changing the settings tries again, also when they change during a start that then fails.
     pub fn sync(&mut self, want: Option<&AgentSettings>, host: &WindowHost) -> LinkUpdate {
         let mut update = LinkUpdate::default();
         if self.launch.is_some() {
@@ -265,6 +265,10 @@ impl AgentLink {
         let port_wanted = |want: Option<&AgentSettings>| want.filter(|w| w.allow_agent_control).map(|w| w.control_port);
         if self.starting && port_wanted(want) != port_wanted(self.applied.as_ref().and_then(Option::as_ref)) {
             self.cancel();
+        }
+        // Before the results are taken in: a start whose wake came before this is one of them.
+        if self.starting && !unchanged {
+            self.work.set_changed_meanwhile();
         }
         self.collect(host, &mut update);
         let start_kept = self.starting;
@@ -336,6 +340,7 @@ impl AgentLink {
             return Err(LinkProblem::PortOutOfRange(want.control_port));
         };
         self.starting = true;
+        let changed_meanwhile = self.work.take_changed_meanwhile();
         let start = work::Start {
             generation: self.work.generation(),
             dir,
@@ -344,7 +349,7 @@ impl AgentLink {
             app: self.app.clone(),
             // Only a retry with the same settings reuses the token its failed start checked: after a
             // change (agents off and on again, another port) the file may hold another token by now.
-            fresh: !retrying,
+            fresh: !retrying || changed_meanwhile,
             retry: self.retry,
             shown: if retrying { self.status.problem.clone() } else { None },
             host: host.clone(),
@@ -380,6 +385,7 @@ impl AgentLink {
     /// not taken in, also while its connection file is being written.
     fn cancel(&mut self) {
         self.starting = false;
+        self.work.take_changed_meanwhile();
         self.checking = false;
         if let Some(started) = self.work.cancel() {
             self.take_down(started.id, started.server, started.dir);
@@ -424,13 +430,15 @@ impl AgentLink {
         self.status.starting = false;
         if let Err(problem) = result {
             log::warn!("{problem}");
-            if let Some(delay) = retry_delay(&problem, self.retry) {
+            let delay = if self.work.is_changed_meanwhile() { Some(Duration::ZERO) } else { retry_delay(&problem, self.retry) };
+            if let Some(delay) = delay {
                 self.retry_at = Some(ended + delay);
                 host.repaint_in(ViewportId::ROOT, delay.as_secs_f64());
             }
             self.status.problem = Some(problem);
         } else if let Some(work::Started { id, server, requests, dir, port_pref }) = self.work.take_started() {
             log::info!("agents can connect on {}", server.addr);
+            self.work.take_changed_meanwhile();
             self.running = Some(Running { id, server, dir, port_pref });
             self.status.problem = self.noted.clone();
             update.requests = Some(requests);

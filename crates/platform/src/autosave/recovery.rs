@@ -74,7 +74,11 @@ pub fn recovery_dir(
 /// move left unfinished is taken for that one and removed, unless it changed less than a minute ago:
 /// then another program can be about to write to it. While it stays, that copy stays in `legacy` for a
 /// later launch and the other copies move one by one. When another program wrote a newer copy at the
-/// old name meanwhile, the one that was moving gets the key `<key>-1`, or the next free number, and no sidecar.
+/// old name meanwhile, the one that was moving gets the key `<key>-1`, or the next free number, and no sidecar. So does
+/// one that a later launch finds set aside beside a copy of its key with another extension, unless the sidecar is its own.
+/// A copy also stays in `legacy` while `dir` has one of the same key with another extension, and nothing moves one by one
+/// while the names in one of the folders can't be read. A copy left under a `.checked` name in `dir` is put back by a
+/// later launch, also when `legacy` is gone by then.
 // pc: apps/photocraft/src/app_dirs.rs:133 adopt_legacy_recovery, :138 adopt_legacy_recovery_waiting (MIGRATION_LOCK :115, MIGRATION_WAIT :118)
 #[cfg(not(target_arch = "wasm32"))]
 pub fn adopt_legacy_recovery(legacy: &Path, dir: &Path) -> PathBuf {
@@ -357,7 +361,7 @@ fn lock_instance(dir: &Path, mut opened: impl FnMut(&Path)) -> std::io::Result<I
 #[derive(Serialize, Deserialize)]
 pub(super) struct Sidecar {
     #[serde(flatten)]
-    meta: RecoveryMeta,
+    pub(super) meta: RecoveryMeta,
     #[serde(default)]
     instance: Option<String>,
 }

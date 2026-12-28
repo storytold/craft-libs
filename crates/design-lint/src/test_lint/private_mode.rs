@@ -48,7 +48,15 @@ pub(super) fn applies(src: &str) -> bool {
 
 /// The findings of a file that ships.
 pub(super) fn check(tree: &syn::File) -> Vec<Finding> {
-    let mut walk = Walk { names: Names::of(tree), on_windows: true, scope: Vec::new(), modules: 0, functions: Vec::new(), current: None };
+    let mut walk = Walk {
+        names: Names::of(tree),
+        on_windows: true,
+        scope: Vec::new(),
+        modules: 0,
+        bounds: BTreeSet::new(),
+        functions: Vec::new(),
+        current: None,
+    };
     walk.under(&tree.attrs, |walk| visit::visit_file(walk, tree));
     let mut functions = walk.functions;
     follow_calls(&mut functions);
@@ -108,7 +116,7 @@ impl Made {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Part {
     name: String,
-    /// The arguments of a type or a trait. A parameter of its `impl` is `_`, which stands for every argument.
+    /// The arguments of a type or a trait. A parameter of its `impl` is a [`placeholder`].
     args: Vec<String>,
     /// The trait of an `impl Trait for Type`.
     of_trait: Option<String>,
@@ -119,13 +127,16 @@ impl Part {
         Self { name, args: Vec::new(), of_trait: None }
     }
 
-    /// The name of an `impl`: that of its type.
-    fn of_impl(i: &syn::ItemImpl) -> Self {
+    /// The name of an `impl`, which is that of its type, and its bounds.
+    fn of_impl(i: &syn::ItemImpl) -> (Self, BTreeSet<String>) {
         let mut ty = (*i.self_ty).clone();
-        Parameters(i.generics.params.iter().filter_map(parameter).collect()).visit_type_mut(&mut ty);
+        let mut parameters = Parameters { numbers: i.generics.params.iter().filter_map(parameter).map(|name| (name, None)).collect(), next: 0 };
+        // The type comes first, so that the parameters of two `impl` with the same arguments have the same numbers.
+        parameters.visit_type_mut(&mut ty);
         let args = if let syn::Type::Path(path) = &mut ty { path.path.segments.last_mut().map(take_args) } else { None };
         let of_trait = i.trait_.as_ref().map(|(_, path, _)| path.to_token_stream().to_string());
-        Self { name: ty.to_token_stream().to_string(), args: args.unwrap_or_default(), of_trait }
+        let part = Self { name: ty.to_token_stream().to_string(), args: args.unwrap_or_default(), of_trait };
+        (part, parameters.bounds(&i.generics))
     }
 
     /// The names in the path of a call. The arguments of the function itself are left out.
@@ -145,16 +156,61 @@ impl Part {
         parts
     }
 
-    /// Whether a call that names `called` surely means this one. The types of a call without arguments are inferred, and
-    /// another file can have an `impl` for other arguments than those here.
-    fn is_called(&self, called: &Self) -> bool {
-        let args = if called.args.is_empty() {
-            self.args.iter().all(|arg| arg == "_")
-        } else {
-            self.args.len() == called.args.len() && self.args.iter().zip(&called.args).all(|(arg, called)| arg == "_" || arg == called)
-        };
-        self.name == called.name && args
+    /// Whether a call that names `called` can mean this one by its name and arguments: `None` when it can't, else whether
+    /// it surely does. The types of a call without arguments are inferred, and another file can have an `impl` for other
+    /// arguments than those here. A parameter that is there twice takes one type only.
+    fn takes(&self, called: &Self) -> Option<bool> {
+        if self.name != called.name {
+            return None;
+        }
+        if called.args.is_empty() {
+            let distinct: HashSet<&String> = self.args.iter().collect();
+            return self.args.iter().all(|arg| is_placeholder(arg)).then_some(distinct.len() == self.args.len());
+        }
+        if self.args.len() != called.args.len() {
+            return None;
+        }
+        let is_inferred = |arg: &str| arg.split(' ').any(|token| token == "_");
+        let mut given: HashMap<&str, &str> = HashMap::new();
+        let mut surely = true;
+        for (arg, value) in self.args.iter().zip(&called.args) {
+            if !is_placeholder(arg) {
+                if arg != value {
+                    return None;
+                }
+            } else if let Some(before) = given.insert(arg, value) {
+                if is_inferred(before) || is_inferred(value) {
+                    surely = false;
+                } else if before != value {
+                    return None;
+                }
+            }
+        }
+        Some(surely)
     }
+
+    /// Whether a call that names `called` can mean this one.
+    fn is_called(&self, called: &Self) -> bool {
+        self.takes(called).is_some()
+    }
+
+    /// Whether this one and `other` can have the same method on two systems, for some arguments.
+    fn is_counterpart(&self, other: &Self) -> bool {
+        self.of_trait == other.of_trait && self.args.len() == other.args.len() && (self.is_called(other) || other.is_called(self))
+    }
+}
+
+/// How the name of a parameter starts in the arguments of an `impl` or a trait, before its number. Not a name that code
+/// has.
+const PLACEHOLDER: &str = "__parameter_of_an_impl_";
+
+/// What stands for the parameter with this number. It takes every argument.
+fn placeholder(number: usize) -> String {
+    format!("{PLACEHOLDER}{number}")
+}
+
+fn is_placeholder(arg: &str) -> bool {
+    arg.strip_prefix(PLACEHOLDER).is_some_and(|number| number.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The name of a type or constant parameter.
@@ -174,18 +230,65 @@ fn take_args(segment: &mut syn::PathSegment) -> Vec<String> {
     }
 }
 
-/// Puts `_` in the place of the parameters with these names.
-struct Parameters(HashSet<String>);
+/// Puts a [`placeholder`] in the place of the parameters of an `impl`, numbered in the order in which they are found.
+struct Parameters {
+    numbers: HashMap<String, Option<usize>>,
+    next: usize,
+}
+
+impl Parameters {
+    /// The placeholder of the parameter `name`; `None` for another name.
+    fn placeholder(&mut self, name: &str) -> Option<String> {
+        let number = self.numbers.get_mut(name)?;
+        let number = *number.get_or_insert_with(|| {
+            self.next += 1;
+            self.next - 1
+        });
+        Some(placeholder(number))
+    }
+
+    /// The bounds that can keep an `impl` with these generics from some arguments, each with its type. A lifetime or
+    /// `?Sized` does not.
+    fn bounds(&mut self, generics: &syn::Generics) -> BTreeSet<String> {
+        let mut bounds = BTreeSet::new();
+        for param in generics.type_params() {
+            let of = self.placeholder(&param.ident.to_string()).unwrap_or_default();
+            self.add_bounds(&of, &param.bounds, &mut bounds);
+        }
+        for predicate in generics.where_clause.iter().flat_map(|clause| &clause.predicates) {
+            if let syn::WherePredicate::Type(predicate) = predicate {
+                let mut of = predicate.bounded_ty.clone();
+                self.visit_type_mut(&mut of);
+                self.add_bounds(&of.to_token_stream().to_string(), &predicate.bounds, &mut bounds);
+            }
+        }
+        bounds
+    }
+
+    fn add_bounds(&mut self, of: &str, bounds: &Punctuated<syn::TypeParamBound, Token![+]>, found: &mut BTreeSet<String>) {
+        for bound in bounds {
+            if matches!(bound, syn::TypeParamBound::Lifetime(_))
+                || matches!(bound, syn::TypeParamBound::Trait(bound) if matches!(bound.modifier, syn::TraitBoundModifier::Maybe(_)))
+            {
+                continue;
+            }
+            let mut bound = bound.clone();
+            self.visit_type_param_bound_mut(&mut bound);
+            found.insert(format!("{of} : {}", bound.to_token_stream()));
+        }
+    }
+}
 
 impl VisitMut for Parameters {
-    fn visit_type_mut(&mut self, ty: &mut syn::Type) {
-        if let syn::Type::Path(path) = ty
-            && path.qself.is_none()
-            && path.path.get_ident().is_some_and(|name| self.0.contains(&name.to_string()))
+    fn visit_path_mut(&mut self, path: &mut syn::Path) {
+        if path.leading_colon.is_none()
+            && let Some(first) = path.segments.first_mut()
+            && first.arguments.is_none()
+            && let Some(name) = self.placeholder(&first.ident.to_string())
         {
-            *ty = syn::Type::Infer(syn::TypeInfer { underscore_token: <Token![_]>::default() });
+            first.ident = syn::Ident::new(&name, first.ident.span());
         }
-        syn::visit_mut::visit_type_mut(self, ty);
+        syn::visit_mut::visit_path_mut(self, path);
     }
 }
 
@@ -223,6 +326,8 @@ struct Function {
     path: Vec<Part>,
     /// How many names of `path` are those of modules.
     modules: usize,
+    /// The bounds of the `impl` whose method it is, each with its type.
+    bounds: BTreeSet<String>,
     /// Whether Windows can compile it.
     on_windows: bool,
     made: Vec<Made>,
@@ -257,32 +362,58 @@ impl<'ast> Visit<'ast> for Bound {
 impl Function {
     fn is_private_on_windows(&self, functions: &[Self], folder: bool) -> bool {
         let covers = |function: &Self| if folder { function.guards.folder } else { function.guards.file };
+        if self.on_windows {
+            return covers(self);
+        }
         // Code for Unix with no function of its name for Windows has no caller there.
-        if self.on_windows { covers(self) } else { functions.iter().filter(|other| other.on_windows && other.path == self.path).all(covers) }
+        let is_counterpart =
+            |other: &Self| self.path.len() == other.path.len() && self.path.iter().zip(&other.path).all(|(part, other)| part.is_counterpart(other));
+        functions.iter().filter(|other| other.on_windows && is_counterpart(other)).all(covers)
     }
 
-    /// What the functions give that `call` can reach on Windows: what all of them give, when several have the name.
+    /// Whether `call` in the code of `caller`, which can mean this function by its path, means it for sure. An `impl` with
+    /// bounds is not there for every argument, and this rule does not read which types have a trait. The bounds of the
+    /// caller's own `impl` hold in its code.
+    fn is_surely_called(&self, call: &Call, caller: &Self) -> bool {
+        match call {
+            Call::Own(_) => {
+                let ([.., of, _], [.., own, _]) = (self.path.as_slice(), caller.path.as_slice()) else { return false };
+                of.takes(own) == Some(true) && (self.bounds.is_empty() || of.args == own.args && self.bounds.is_subset(&caller.bounds))
+            }
+            Call::Path(names) | Call::Above(_, names) => {
+                self.bounds.is_empty() && self.path.iter().rev().zip(names.iter().rev()).all(|(part, name)| part.takes(name) == Some(true))
+            }
+        }
+    }
+
+    /// What the functions give that `call` can reach on Windows: what all of them give, when several have the name, and
+    /// nothing when it is not sure that the call means one of them.
     fn guards_of(&self, call: &Call, functions: &[Self]) -> Guards {
-        let reach = |is_it: &dyn Fn(&[Part]) -> bool| {
-            functions.iter().filter(|other| other.on_windows && is_it(&other.path)).map(|other| other.guards).reduce(Guards::and)
-        };
+        let reach =
+            |is_it: &dyn Fn(&[Part]) -> bool| -> Vec<&Self> { functions.iter().filter(|other| other.on_windows && is_it(&other.path)).collect() };
         let found = match call {
             Call::Own(name) => {
                 let [around @ .., own, _] = self.path.as_slice() else { return Guards::default() };
                 let method = |path: &[Part]| matches!(path, [.., of, last] if last.name == *name && of.is_called(own));
                 // The type's own module first. A child module can add methods to the type, and another type can have its name.
-                reach(&|path| method(path) && path.len() == self.path.len() && path.starts_with(around)).or_else(|| reach(&method))
+                let near = reach(&|path| method(path) && path.len() == self.path.len() && path.starts_with(around));
+                if near.is_empty() { reach(&method) } else { near }
             }
             // The first match from the innermost scope out.
-            Call::Path(names) => {
-                (0..=self.path.len()).rev().find_map(|depth| reach(&|path| path.starts_with(&self.path[..depth]) && same(&path[depth..], names)))
-            }
-            // `None` when the path leads out of the file.
-            Call::Above(up, names) => self.modules.checked_sub(*up).and_then(|depth| {
+            Call::Path(names) => (0..=self.path.len())
+                .rev()
+                .map(|depth| reach(&|path| path.starts_with(&self.path[..depth]) && same(&path[depth..], names)))
+                .find(|found| !found.is_empty())
+                .unwrap_or_default(),
+            // Nothing when the path leads out of the file.
+            Call::Above(up, names) => self.modules.checked_sub(*up).map_or_else(Vec::new, |depth| {
                 reach(&|path| path.len() == depth + names.len() && path[..depth] == self.path[..depth] && same(&path[depth..], names))
             }),
         };
-        found.unwrap_or_default()
+        if !found.iter().any(|function| function.is_surely_called(call, self)) {
+            return Guards::default();
+        }
+        found.into_iter().map(|function| function.guards).reduce(Guards::and).unwrap_or_default()
     }
 }
 
@@ -465,6 +596,8 @@ struct Walk {
     scope: Vec<Part>,
     /// How many names of `scope` are those of modules.
     modules: usize,
+    /// The bounds of the `impl` around the current node, outside its methods.
+    bounds: BTreeSet<String>,
     functions: Vec<Function>,
     /// The function that the current node is in.
     current: Option<usize>,
@@ -492,9 +625,12 @@ impl Walk {
     fn code_of(&mut self, name: &syn::Ident, walk: impl FnOnce(&mut Self)) {
         self.within(Part::named(name.to_string()), |calls| {
             let around = calls.current.replace(calls.functions.len());
+            // A function in the code of a method is there for every argument.
+            let bounds = std::mem::take(&mut calls.bounds);
             calls.functions.push(Function {
                 path: calls.scope.clone(),
                 modules: calls.modules,
+                bounds: bounds.clone(),
                 on_windows: calls.on_windows,
                 made: Vec::new(),
                 guards: Guards::default(),
@@ -502,6 +638,7 @@ impl Walk {
                 locals: HashMap::new(),
             });
             walk(calls);
+            calls.bounds = bounds;
             calls.current = around;
         });
     }
@@ -599,11 +736,14 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
-        self.within(Part::of_impl(i), |walk| visit::visit_item_impl(walk, i));
+        let (part, bounds) = Part::of_impl(i);
+        let around = std::mem::replace(&mut self.bounds, bounds);
+        self.within(part, |walk| visit::visit_item_impl(walk, i));
+        self.bounds = around;
     }
 
     fn visit_item_trait(&mut self, i: &'ast syn::ItemTrait) {
-        let args = i.generics.params.iter().filter_map(parameter).map(|_| "_".to_owned()).collect();
+        let args = i.generics.params.iter().filter_map(parameter).enumerate().map(|(number, _)| placeholder(number)).collect();
         self.within(Part { args, ..Part::named(i.ident.to_string()) }, |walk| visit::visit_item_trait(walk, i));
     }
 
