@@ -2611,6 +2611,34 @@ fn a_caller_sets_how_many_cross_reference_sections_a_file_may_have() {
     }
 }
 
+/// A save appends to a file within the limits and writes one past them whole, and the document tells
+/// which of the two it is, and whether the limits are why.
+#[test]
+fn a_file_rebuilt_at_a_limit_says_so_because_its_save_is_not_an_append() {
+    let bytes = Arc::new(three_table_chain(false).0);
+    let open = |bytes: &Arc<Vec<u8>>, xref_sections, xref_rows, compact_xref_rows| {
+        let limits = OpenLimits { xref_sections, xref_rows, compact_xref_rows, ..OpenLimits::default() };
+        Document::open_with_limits(bytes.clone(), None, &limits).unwrap()
+    };
+    for compact_xref_rows in [100, 0] {
+        for (sections, rows, rebuilt) in [(3, 4, false), (2, 4, true), (3, 3, true)] {
+            let mut doc = open(&bytes, sections, rows, compact_xref_rows);
+            assert_eq!((doc.reconstructed(), doc.rebuilt_at_limit()), (rebuilt, rebuilt), "{sections} {rows}: {:?}", doc.repair_log());
+            doc.set(ObjRef::new(4, 0), Object::Int(5));
+            let saved = crate::cos::write_incremental(&doc, &crate::cos::SaveOptions::default()).unwrap();
+            assert_eq!(saved.starts_with(&bytes), !rebuilt, "{sections} {rows}");
+            let reopened = doc.reopen_after_save(Arc::new(saved)).unwrap();
+            assert_eq!((reopened.reconstructed(), reopened.rebuilt_at_limit()), (false, false), "{sections} {rows}");
+        }
+    }
+    // Damage is no limit: `startxref` leads nowhere.
+    let mut damaged = bytes.to_vec();
+    let end = damaged.len();
+    damaged[end - 10..end - 7].copy_from_slice(b"999");
+    let doc = open(&Arc::new(damaged), 3, 4, 100);
+    assert_eq!((doc.reconstructed(), doc.rebuilt_at_limit()), (true, false), "{:?}", doc.repair_log());
+}
+
 #[test]
 fn reopening_after_a_linearized_save_allows_both_cross_reference_sections() {
     let source = Document::open(Arc::new(scanned_page())).unwrap();
@@ -3100,10 +3128,20 @@ fn a_table_subsection_may_list_as_many_rows_as_the_caller_allows() {
     let at = bytes.len();
     bytes.extend_from_slice(format!("xref\n0 10000001\ntrailer << /Size 5 /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n").as_bytes());
     let bytes = Arc::new(bytes);
-    for (xref_rows, refusal) in [(8_388_607, "invalid xref object range"), (10_000_001, "bad xref entry")] {
+    for (xref_rows, refusal, at_limit) in [(8_388_607, "invalid xref object range", true), (10_000_001, "bad xref entry", false)] {
         let doc = Document::open_with_limits(bytes.clone(), None, &OpenLimits { xref_rows, ..OpenLimits::default() }).unwrap();
         assert!(doc.repair_log().iter().any(|l| l.contains(refusal)), "{:?}", doc.repair_log());
+        assert_eq!((doc.reconstructed(), doc.rebuilt_at_limit()), (true, at_limit), "{xref_rows}");
     }
+    // With bytes before the header, the section is looked for at a second place, where none is.
+    let mut late = b"%\n".to_vec();
+    late.extend_from_slice(&bytes);
+    let digits = at.to_string().len() + b"\n%%EOF\n".len();
+    let start = late.len() - digits;
+    late.splice(start..start + at.to_string().len(), (at + 2).to_string().into_bytes());
+    let doc = Document::open(Arc::new(late)).unwrap();
+    assert!(doc.repair_log().iter().any(|l| l.contains("retrying relative to the header")), "{:?}", doc.repair_log());
+    assert_eq!((doc.reconstructed(), doc.rebuilt_at_limit()), (true, true), "{:?}", doc.repair_log());
 }
 
 /// What the compact reader keeps of cross-reference streams grows with its rows, from the default

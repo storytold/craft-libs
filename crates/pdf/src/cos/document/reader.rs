@@ -337,7 +337,7 @@ impl Document {
         if visited.len() >= self.limits.xref_sections {
             return Err(CosError::Syntax {
                 offset: usize::try_from(off).unwrap_or(usize::MAX),
-                detail: format!("cross-reference chain has more than {} sections", self.limits.xref_sections),
+                detail: format!("{SECTIONS_PAST_LIMIT} {} sections", self.limits.xref_sections),
             });
         }
         Ok(visited.insert(off))
@@ -395,7 +395,9 @@ impl Document {
                         sect.clear();
                         odd.clear();
                         merged_rows = rows_before;
-                        (self.read_section(off as usize + self.header_offset, &mut sect, &mut odd, &mut merged_rows, row_limit, log)?, true)
+                        let retried = self.read_section(off as usize + self.header_offset, &mut sect, &mut odd, &mut merged_rows, row_limit, log);
+                        // Without a section there either, a limit met at the first place is the reason.
+                        (retried.map_err(|second| if is_past_limit(&e) { e } else { second })?, true)
                     }
                     Err(e) => {
                         // An unreadable older section loses every object only it locates (the page
@@ -525,8 +527,12 @@ impl Document {
                 let (Ok(Object::Int(start)), Ok(Object::Int(count))) = (lx.object(), lx.object()) else {
                     return Err(CosError::Syntax { offset: lx.pos, detail: "bad xref subsection header".into() });
                 };
-                if !valid_xref_range(start, count) || usize::try_from(count).is_ok_and(|rows| rows > self.limits.subsection_rows()) {
+                if !valid_xref_range(start, count) {
                     return Err(CosError::Syntax { offset: lx.pos, detail: "invalid xref object range".into() });
+                }
+                let most = self.limits.subsection_rows();
+                if usize::try_from(count).is_ok_and(|rows| rows > most) {
+                    return Err(CosError::Syntax { offset: lx.pos, detail: format!("{SUBSECTION_PAST_LIMIT} {most} entries") });
                 }
                 let shifted = subsection_start(data, self.header_offset, lx.pos, start, count);
                 if shifted != start {
@@ -1167,7 +1173,19 @@ fn subsection_start(data: &[u8], header_offset: usize, rows: usize, start: i64, 
 
 /// The refusal of the section at `offset`, which takes the chain past `row_limit` rows.
 fn too_many_rows(offset: usize, row_limit: usize) -> CosError {
-    CosError::Syntax { offset, detail: format!("cross-reference chain lists more than {row_limit} entries") }
+    CosError::Syntax { offset, detail: format!("{ROWS_PAST_LIMIT} {row_limit} entries") }
+}
+
+/// How the refusals start that [`OpenLimits::xref_sections`](super::OpenLimits::xref_sections) and
+/// [`OpenLimits::xref_rows`](super::OpenLimits::xref_rows) give.
+const SECTIONS_PAST_LIMIT: &str = "cross-reference chain has more than";
+const ROWS_PAST_LIMIT: &str = "cross-reference chain lists more than";
+const SUBSECTION_PAST_LIMIT: &str = "invalid xref object range: one subsection lists more than";
+
+/// Whether the chain was refused with `error` because it goes past a limit, not for damage.
+pub(super) fn is_past_limit(error: &CosError) -> bool {
+    let CosError::Syntax { detail, .. } = error else { return false };
+    [SECTIONS_PAST_LIMIT, ROWS_PAST_LIMIT, SUBSECTION_PAST_LIMIT].iter().any(|start| detail.starts_with(start))
 }
 
 /// Object numbers must fit the representation used by references and the xref map.
