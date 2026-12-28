@@ -7,6 +7,8 @@
 //! mobs and file source mobs: here, a [`Source`] per essence, grouped into one media item by its
 //! key. All times are ticks; the format serialisers convert to and from edit units.
 
+use std::sync::Arc;
+
 use craft_timeline::{FrameRate, TICKS_PER_SECOND, Tick};
 
 /// Picture or sound.
@@ -198,10 +200,12 @@ pub struct Source {
     pub start_tc: Option<i64>,
     /// The rate `start_tc` counts in.
     pub tc_rate: FrameRate,
-    /// Essence data stored in the file itself.
-    pub embedded: Option<Vec<u8>>,
-    /// Markers on the source, at times in the essence.
-    pub markers: Vec<CMarker>,
+    /// Essence data stored in the file itself. Sources that a reader takes from the same data share
+    /// one copy of it.
+    pub embedded: Option<Arc<[u8]>>,
+    /// Markers on the source, at times in the essence. Sources that a reader takes from one master
+    /// mob share one list; [`Arc::make_mut`] gives a list to change.
+    pub markers: Arc<[CMarker]>,
     /// Not media but a nested composition: its index in [`Document::nested`]. `start` of a clip
     /// that uses it is a time in that composition.
     pub nested: Option<usize>,
