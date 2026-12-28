@@ -510,13 +510,13 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
     ]));
     let transform = context.get().ctm;
 
-    let has_alpha = x_object.has_mask();
-
     let mut soft_mask = std::mem::take(&mut context.get_mut().graphics_state.soft_mask);
     let blend_mode = std::mem::take(&mut context.get_mut().graphics_state.blend_mode);
 
-    // If image has smask, the soft mask from the graphics state should be discarde.
-    if has_alpha {
+    // Craft patch (image masks and the soft mask): a colour key keeps the soft mask of the graphics
+    // state; the other masks of an image replace it.
+    let replaces_soft_mask = x_object.replaces_soft_mask();
+    if replaces_soft_mask {
         soft_mask = None;
     }
 
@@ -530,8 +530,12 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
     // draws clears: one that doesn't decode (over `MAX_IMAGE_PIXELS`, damaged data) or that it
     // skips (a preview's tiny image) replaces nothing. The device decides, at its own draw size
     // (review on #2974: a full-size decode here cost a second decode of every downscaled image).
-    if !x_object.is_mask && !has_alpha && device.in_knockout_group() {
-        device.knockout_image(&RasterImage(x_object.clone(), alpha_is_shape), transform);
+    // Craft patch (image masks and the soft mask): a colour keyed image, which may be faded by the
+    // soft mask, replaces what is under the part its key leaves.
+    if !x_object.is_mask && !replaces_soft_mask && device.in_knockout_group() {
+        let opacity = context.get().graphics_state.non_stroke_alpha;
+        let image = RasterImage(x_object.clone(), alpha_is_shape);
+        device.knockout_image_shape(&image, transform, opacity, soft_mask.as_ref(), blend_mode);
     }
 
     device.push_transparency_group(
@@ -959,15 +963,30 @@ impl<'a> ImageXObject<'a> {
     /// PdfCraft patch (review on #3884): whether `resolve_alpha` may take this image's alpha from
     /// a colour-key `/Mask` array: no `/SMask` stream before it. With `/SMaskInData` it does when
     /// the data has no opacity, which isn't known before the decode.
-    fn has_colour_key_mask(&self) -> bool {
+    pub(crate) fn has_colour_key_mask(&self) -> bool {
         let dict = self.stream.dict();
         dict.get::<Stream<'_>>(SMASK).is_none() && dict.get::<SmallVec<[u16; 4]>>(MASK).is_some()
     }
 
-    fn has_mask(&self) -> bool {
+    /// Craft patch (image masks and the soft mask): whether `/SMaskInData` selects opacity in the
+    /// image data. Its default, 0, says to ignore that opacity, and the key has a meaning for JPEG
+    /// 2000 data only (ISO 32000-1 Table 89).
+    fn selects_opacity_in_data(&self) -> bool {
+        matches!(self.stream.dict().get::<u8>(SMASK_IN_DATA), Some(1 | 2)) && uses_jpx(&self.stream)
+    }
+
+    /// Craft patch (image masks and the soft mask): whether the image's own mask replaces the soft
+    /// mask of the graphics state. An `/SMask`, opacity in the data and a stencil `/Mask` do. ISO
+    /// 32000-1 §11.6.4.3 says so of a colour key `/Mask` too, but other readers draw such an image
+    /// through both, and so does this one.
+    fn replaces_soft_mask(&self) -> bool {
         let dict = self.stream.dict();
 
-        dict.contains_key(SMASK_IN_DATA) || dict.contains_key(SMASK) || dict.contains_key(MASK)
+        self.selects_opacity_in_data() || dict.get::<Stream<'_>>(SMASK).is_some() || dict.get::<Stream<'_>>(MASK).is_some()
+    }
+
+    fn has_mask(&self) -> bool {
+        self.replaces_soft_mask() || self.stream.dict().get::<Array<'_>>(MASK).is_some()
     }
 }
 

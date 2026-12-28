@@ -12,6 +12,41 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `listener.incoming()` that gives its connections no place of `craft_control_protocol::connections::Connections`.
   A `// server/waiting-places: allow(<reason>)` marker exempts a loop.
 
+### craft-ui-contract: keys sent to a dimmed or read-only field no longer hide its tooltip
+
+- A key pressed in a focused field that takes no text opened a typing run, although the text stayed as it was. The run
+  hid the field's tooltip, which can say why the field is dimmed. Such a field now opens no typing run. Typing into a
+  field that takes text still hides its tooltip.
+
+### craft-pathops: large curves keep every piece of their outline in the planar map
+
+- When Live Paint, Shape Builder and the gap search test whether a point lies on a curve, the accuracy of the nearest point
+  now follows the curve's size and the distance tested. On curves of about 16,000 pt and longer the distance could be off by
+  more than the map allows. A closed curve could then lose a piece of its outline, and the areas it divides came out as one.
+
+### craft-jxl, craft-raw, craft-image-codecs: more JPEG XL buffers count toward the memory limit
+
+- `vendor/jxl-color`, `vendor/jxl-frame`, `vendor/jxl-render` and `vendor/jxl-oxide` are copies of the crates of
+  jxl-oxide 0.12.6. They count the ICC profile, the splines, the patches and the noise lists of a file toward the
+  allocation limit the caller sets. A file whose buffers do not fit returns an error.
+- In `craft-jxl`, a buffer that does not fit in `DecodeLimits::max_tracked_bytes` returns `Error::LimitExceeded`. It
+  returned `Error::Malformed`. This includes a buffer of a reference frame that several frames read.
+- Each spline control point coordinate must be less than 2^23 in magnitude. A curve allows at most
+  `floor(2 × length) + 16` samples.
+- An ICC tag count or tag range that does not fit in 32 bits marks the profile as malformed. It could previously
+  cause a panic. The renderer substitutes sRGB or gray sRGB for a malformed embedded profile.
+- To get these changes, a workspace that takes craft-libs from git adds the four `[patch.crates-io]` entries in
+  `vendor/README.craft-jxl.md`.
+
+### craft-cdr: the setting for the fills of open curves is read
+
+- New `Drawing::open_curves_filled` says whether a `.cdr` drawing shows the fills of its open curves. It is `None` for a
+  file without the setting. An open curve keeps its fill in `Shape::fill`, so an app that draws every fill checks the
+  setting to show such a curve as its file does.
+- `write` writes the setting for a drawing that has it. A `.cmx` file does not hold it, so `write_cmx` sets
+  `Written::left_out` for a filled open curve of a drawing that does not show such fills.
+- Code that builds a `Drawing` field by field adds `open_curves_filled`, with `None` to write the same file as before.
+
 ### craft-ai, craft-publish, craft-update, craft-platform: access tokens stay out of a trace log
 
 - The HTTP client writes whole requests to the log at trace level. While the app's log records them,
@@ -75,6 +110,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   field keeps its focus. Without a key nothing changes.
 - `Cx::drop_edit` does this for a component of an app's own: it cancels the running edit, blocks the rest of the wheel
   gesture and reads the binding again.
+
+### craft-ui: a mixed slider shows no thumb
+
+- A mixed `Slider`, `SliderField`, or `ThumbnailSlider` shows the track without a thumb. The track follows its
+  configured press policy.
+- A keyed mixed `Slider` has no `<key>.thumb` node. A script uses `<key>.track` until the `<key>.thumb` node appears.
+- `Slider` does not declare its `Slider::THUMB` part while the value is mixed. Read it with `Pointer::part_if_declared`.
 
 ### craft-cutout: transparent pixels, and the traced shapes at another size
 
@@ -169,6 +211,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   by default. It reports progress, and canceling it stops the worker. `decode` and its limits do not change.
 - The worker's messages have a new version. An app that starts another program as its worker needs both built from the
   same craft-dwg.
+
+### craft-affinity and craft-doc: files are read by ranges
+
+- `craft_affinity::read_from`, `preview_from` and `container::Archive::open_from` read an Affinity file from a
+  `craft_media::ByteSource`: the header, the tables and the entries the document uses, not the whole file.
+  `preview_from` returns the new `OwnedPreview`.
+- `craft_doc::PcraftBundle` opens a `.pcraft` bundle from a `ByteSource` once and reads its document, previews, layers
+  and color profile from it. Entries that are not asked for are not read, except bytes of them in about the last 64 KiB
+  of a file that ends with a ZIP comment, and near the entries' headers when the ZIP central directory is missing or
+  damaged.
+- A source that can't be read gives the new `craft_affinity::Error::Io` or `craft_doc::Error::Read`. **Breaking:**
+  `craft_affinity::Error` is not `#[non_exhaustive]`, so a `match` that lists its variants needs an arm for `Io`.
+- The functions that take bytes read as before. Compressed entries are decoded as they are read.
 
 ### craft-ui-panels: dialog buttons keep their size when the footer shows a message
 
@@ -303,6 +358,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - New crate with the packages, graphs, nodes, connections, exposed inputs and typed parameters of a procedural material,
   moved from MaterialCraft with its tests. It reads no files and evaluates no graphs.
+- Graphs keep their per-axis pixel size and its inheritance mode. Older documents inherit the parent scale unchanged.
+  Code constructing or matching `GraphData` exhaustively needs the new `pixel_size` and `pixel_size_mode` fields.
+  `Graph::new` supplies both defaults. Graph and node scales share the limit `BaseParameters::MAX_PIXEL_SIZE`.
+  Saving a graph whose scale is beyond that limit or not finite fails, because reading it back would be refused.
 
 ### craft-sbs: read compiled packages
 
@@ -404,6 +463,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the leftover piece counted as a second gap; the gap count for such an outline is now one, and open outlines chain
   before closed ones, so loop order changes where an outline is open. A chain that reaches a vertex where an open
   outline ends stops there, so a closed loop sharing that vertex stays a separate loop. Closed outlines are unchanged.
+
+### craft-jxl, craft-raw: JPEG XL container boxes and extra channels no longer take memory outside the decoder's limit
+
+- `craft_jxl::decode` and `decode_with_color` give the decoder only the container signature and codestream boxes.
+  The file type, level, JPEG reconstruction data, and other boxes are left out to avoid untracked allocations.
+- `Metadata` holds the first Exif and XMP boxes that fit, wherever they are in the file. Plain and inflated payloads
+  share a separate per-file budget equal to the tracked decoder allocation limit. A box that exceeds either applicable
+  budget is skipped. Inflated bytes from skipped boxes count toward the shared 8 MiB Brotli budget, and a later
+  compressed box is read only if some of that budget remains.
+- The rendered frame is read a row at a time and holds the color channels and the first alpha channel. A copy of every
+  extra channel used to be made next to the result.
+- craft-raw passes only the JPEG XL signature and codestream boxes to the decoder in `decode` and the header probes.
+  Only `decode` reads rendered rows.
+- `craft_jxl::pixel_boxes` streams the container signature and codestream boxes to a decoder that accepts
+  a container without `ftyp`, such as jxl-oxide. Do not save this stream as a JPEG XL file. The new
+  `container` feature provides this API without building a decoder.
 
 ### craft-image-codecs: a small JPEG 2000 file can no longer take memory past `max_alloc`
 

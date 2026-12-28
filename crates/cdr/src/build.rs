@@ -26,7 +26,7 @@ use crate::riff::{Chunk, Index, push};
 use crate::script::{self, Script};
 use crate::styles::{ScriptFonts, Styles};
 use crate::{Error, Warning};
-use crate::{blends, cmx, crop, links, shadows, text, text16, tiles};
+use crate::{blends, cmx, crop, links, prefs, shadows, text, text16, tiles};
 
 /// Object types (R6).
 const RECTANGLE: u32 = 1;
@@ -533,7 +533,14 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>, 
             }
         }
     }
-    let drawing = Drawing { version, page_size, pages, master, guides, warnings: std::mem::take(cx.warn), left_out: cx.left_out };
+    // The setting comes last, so what a data stream of its own inflates to does not take from the
+    // drawing's share of the limits.
+    let open_curves_filled = found.pref.map_or(Ok(None), |c| prefs::open_curves_filled(ix.data(c))).unwrap_or_else(|prefs::UnknownValue| {
+        push(cx.warn, Warning::Damaged);
+        None
+    });
+    let warnings = std::mem::take(cx.warn);
+    let drawing = Drawing { version, page_size, open_curves_filled, pages, master, guides, warnings, left_out: cx.left_out };
     Ok(Blended { drawing, blends, shadows })
 }
 
@@ -546,6 +553,7 @@ struct Found<'i> {
     patterns: Vec<&'i Chunk>,
     vectors: Vec<&'i Chunk>,
     mcfg: Option<&'i Chunk>,
+    pref: Option<&'i Chunk>,
     guid: Option<&'i Chunk>,
     stlt: Option<&'i Chunk>,
     clpt: Vec<&'i Chunk>,
@@ -565,8 +573,8 @@ fn spnd_id(ix: &Index, c: &Chunk, p: &Profile, reads: Reads) -> Option<u32> {
 }
 
 /// Every fill, outline, arrowhead, bitmap, `bmpf` and `vpat` pattern, `font` record, `LIST clpt`
-/// and page in file order, and the first `mcfg`, `guid`, `lnkt` and `LIST stlt`; pages are not
-/// looked into.
+/// and page in file order, and the first `mcfg`, `pref`, `guid`, `lnkt` and `LIST stlt`; pages are
+/// not looked into.
 fn collect<'i>(ix: &'i Index, root: &'i Chunk, found: &mut Found<'i>) {
     let mut stack: Vec<&Chunk> = ix.children(root).iter().rev().collect();
     while let Some(c) = stack.pop() {
@@ -578,6 +586,7 @@ fn collect<'i>(ix: &'i Index, root: &'i Chunk, found: &mut Found<'i>) {
             b"bmpf" => found.patterns.push(c),
             b"vpat" => found.vectors.push(c),
             b"mcfg" => found.mcfg = found.mcfg.or(Some(c)),
+            b"pref" => found.pref = found.pref.or(Some(c)),
             b"guid" => found.guid = found.guid.or(Some(c)),
             b"lnkt" => found.links = found.links.or(Some(c)),
             b"font" => found.fonts.push(c),

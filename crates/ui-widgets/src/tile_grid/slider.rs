@@ -130,6 +130,8 @@ enum Ends {
 /// button. The value is the factor `TileGrid::zoom` takes; a double click on the slider restores the binding's reset
 /// value, the zoom's default without one. The buttons step `Out` and `In` by the zoom; a `Range` zoom's step is also the slider's arrow and wheel
 /// step, and a `Ladder` zoom's rungs are the slider's marks. The label names the slider.
+///
+/// A mixed value shows the track without a thumb until an edit gives it a value.
 #[derive(crate::contract::Component)]
 pub struct ThumbnailSlider<'a> {
     #[common]
