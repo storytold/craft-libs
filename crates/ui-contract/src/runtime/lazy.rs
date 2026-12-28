@@ -14,6 +14,7 @@
 //! or a later pass of the frame it ran in. It is settled when its props key is the one of that run and nothing else the
 //! framework tracks has changed for it since (`settled`). Its entry outlives a few frames of absence.
 
+use crate::layout::AskedWidth;
 use crate::runtime::egui::areas::Layer;
 use crate::runtime::egui::{input as input_state, pass};
 use crate::runtime::env::{Env, Flow};
@@ -420,13 +421,13 @@ pub(crate) struct ContentFacts {
     /// the view goes on and all stayed on that line; `None` when they kept their own heights, whose height the extent
     /// is.
     pub(crate) own_height: Option<f32>,
-    /// The widest request from a direct child cut to its grid cell's room, or zero if none asked for more.
-    pub(crate) asked_width: f32,
+    /// What its direct children cut to their room asked for past it.
+    pub(crate) asked_width: AskedWidth,
 }
 
 impl Default for ContentFacts {
     fn default() -> Self {
-        Self { one_line: true, single_grid_fill: false, centered: None, own_height: None, asked_width: 0.0 }
+        Self { one_line: true, single_grid_fill: false, centered: None, own_height: None, asked_width: AskedWidth::default() }
     }
 }
 
@@ -610,8 +611,8 @@ struct Settled {
     place: Place,
     /// The rect its content took.
     rect: Rect,
-    /// The width its content asked for in its grid cell.
-    asked_width: f32,
+    /// What its content asked for past its room.
+    asked_width: AskedWidth,
     /// A press held that started in it, or one of its stops was the target of a focus request: it runs again to show
     /// that they ended.
     engaged: bool,
@@ -1398,8 +1399,8 @@ pub(crate) struct Ran {
     pub(crate) seen: inputs::Seen,
     pub(crate) view: Option<View>,
     pub(crate) output: Option<Output>,
-    /// The width its content asked for in its grid cell.
-    pub(crate) asked_width: f32,
+    /// What its content asked for past its room.
+    pub(crate) asked_width: AskedWidth,
 }
 
 /// Keeps the real run `record` of the memoized view `id`, which ran at `place` and took `rect`. A run in a pass egui

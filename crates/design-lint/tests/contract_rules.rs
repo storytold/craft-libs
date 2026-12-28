@@ -31,7 +31,7 @@ fn rules_at(src: &str, path: &str, scope: &StaticScope) -> Vec<&'static str> {
 }
 
 /// Reject fixtures: file and the rules it must trigger (all of them, nothing else).
-const REJECT: [(&str, &[&str]); 20] = [
+const REJECT: [(&str, &[&str]); 21] = [
     ("behavior-pipeline-only.rs", &["behavior/pipeline-only"]),
     ("props-reserved-setter.rs", &["props/reserved-setter"]),
     ("props-hand-setter.rs", &["props/hand-setter"]),
@@ -52,6 +52,7 @@ const REJECT: [(&str, &[&str]); 20] = [
     ("contract-unsafe-allow.rs", &["contract/unsafe-allow"]),
     ("contract-registration.rs", &["contract/registration"]),
     ("contract-global-state.rs", &["contract/no-global-state"]),
+    ("layout-radio-row.rs", &["layout/radio-row"]),
 ];
 
 #[test]
@@ -73,9 +74,29 @@ fn unsafe_allow_is_accepted_only_in_the_ffi_crates() {
 
 #[test]
 fn accept_fixtures_pass() {
-    for file in ["behavior-pipeline-only.rs", "props.rs", "style.rs", "entry.rs", "global-state.rs"] {
+    for file in ["behavior-pipeline-only.rs", "props.rs", "style.rs", "entry.rs", "global-state.rs", "radio-row.rs"] {
         let findings = analyze_contract(&fixture("accept", file), Path::new(FAMILY), &scope(), false);
         assert!(findings.is_empty(), "{file}: {findings:?}");
+    }
+}
+
+#[test]
+fn every_unwrapped_row_of_radio_buttons_is_flagged() {
+    let found = analyze_contract(&fixture("reject", "layout-radio-row.rs"), Path::new(FAMILY), &scope(), false);
+    assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), [4, 11, 20, 30], "{found:?}");
+
+    let row = "Row::new().show(ui, |ui, _| { Radio::new(1).show(ui); Radio::new(2).show(ui); });";
+    for test in [
+        format!("#[cfg(test)] mod tests {{ fn f(ui: &mut Ui) {{ {row} }} }}"),
+        format!("#[test] fn f() {{ {row} }}"),
+        format!("#[cfg(test)] impl A {{ fn f(ui: &mut Ui) {{ {row} }} }}"),
+        format!("impl A {{ #[cfg(test)] fn f(ui: &mut Ui) {{ {row} }} }}"),
+    ] {
+        let hits = |include_tests| {
+            let found = analyze_contract(&test, Path::new(FAMILY), &scope(), include_tests);
+            found.iter().filter(|f| f.rule == "layout/radio-row").count()
+        };
+        assert_eq!((hits(false), hits(true)), (0, 1), "test code is checked where the config includes it: {test}");
     }
 }
 

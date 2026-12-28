@@ -680,6 +680,11 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     }
 
     #[inline(never)]
+    fn asked_past(&self) -> f32 {
+        self.hooks.asked_past()
+    }
+
+    #[inline(never)]
     fn overflow(&self) -> f32 {
         self.hooks.overflow()
     }

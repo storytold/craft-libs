@@ -420,6 +420,37 @@ fn another_section_opens_at_the_top() {
     assert!(in_view(&fixture, "General line 1", room), "a section shown again opens at the top, not where it was left");
 }
 
+/// The arrow keys start from the section the caller shows, also in a body that scrolls, where the list reveals no row.
+#[trial]
+fn the_arrow_keys_start_from_a_section_the_caller_shows() {
+    for scrolls in [false, true] {
+        let shown = Rc::new(Cell::new(0_usize));
+        let at = Rc::clone(&shown);
+        let mut fixture = Fixture::new(move |ui| {
+            let around = if scrolls { Stack::new().fill().scroll(Scroll::vertical()) } else { Stack::new().fill() };
+            around.show(ui, |ui, _| {
+                let key = SectionList::new("Sections", &Names, at.get()).show(
+                    ui,
+                    |key| ListRow::new(NAMES[*key]),
+                    |ui| {
+                        Text::new("Body").show(ui);
+                    },
+                );
+                if let Some(key) = key {
+                    at.set(key);
+                }
+            });
+        });
+        fixture.room(Vec2::new(700.0, 300.0)).settle();
+        let row = fixture.by_label("General").expect("the first row");
+        fixture.click(&row).settle();
+        shown.set(2);
+        fixture.settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(shown.get(), 3, "scrolling body {scrolls}: the arrow key goes to the section after the shown one");
+    }
+}
+
 /// Changing the arrangement keeps the body's scroll position. Picking another section in the select resets it.
 #[trial]
 fn the_body_keeps_its_scroll_when_the_select_replaces_the_list() {

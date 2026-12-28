@@ -2,15 +2,17 @@
 //! picture) leaves the others theirs, and a grid whose columns do not fit even at their least lays its cells out one
 //! under another. A picture takes the width it is given; a check box with its label after it takes the two's width.
 
-use craft_behavior::{ColumnWidth, Mixed};
+use craft_behavior::{ColumnKey, ColumnWidth, Mixed, keyed};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, MemoView, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, ColumnSpec, Entry, MemoView, Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Grid, Row, Stack};
-use craft_ui::pickers::ComboBox;
+use craft_ui::list::ListRow;
+use craft_ui::pickers::{ComboBox, Select};
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::{Direction, with_env};
+use craft_ui::table::Table;
 use craft_ui::testing::layout::Block;
 use craft_ui::testing::{Fixture, Frames, MemoRun, last_pass_memo_runs, shrink_least_runs, trial};
 use craft_ui::text::{NumberField, TextField};
@@ -159,6 +161,22 @@ enum Holds {
     Scrolled,
     /// A row that fills its column, scrolls along x and has a least width.
     ScrolledLeast,
+    /// A stack around a stack around a child of a fixed width; both stacks fill the width they are in.
+    Nested,
+    /// A row that fills its column with two children of half the width: one of a fixed width, and one in a stack that
+    /// takes the rest of the row.
+    InRow,
+    /// A stack around a memoized stack around a child of a fixed width; both stacks fill the width they are in.
+    NestedMemo,
+    /// `Nested` with an outer stack that scrolls along x.
+    NestedScrolled,
+}
+
+/// A stack that fills its width around a child `width` wide.
+fn filling_stack(width: &mut f32, ui: &mut Ui) {
+    Stack::new().fill_width().id_salt("inner").show(ui, |ui, _| {
+        Block::new(Vec2::new(*width, 20.0)).show(ui);
+    });
 }
 
 /// The width the first cell's content asks for in `containers_in_cells`.
@@ -177,6 +195,7 @@ fn containers_in_cells(columns: &'static [ColumnWidth], width: f32, holds: Holds
                     let block = |ui: &mut Ui, width: f32| {
                         Block::new(Vec2::new(width, 20.0)).show(ui);
                     };
+                    let (mut asks, mut half) = (ASKS, ASKS / 2.0);
                     let row = Row::new().id_salt("first").least_points(ASKS);
                     let stack = Stack::new().id_salt("first");
                     let first = match holds {
@@ -186,6 +205,24 @@ fn containers_in_cells(columns: &'static [ColumnWidth], width: f32, holds: Holds
                         Holds::Child(true) => stack.fill_width().show(ui, |ui, _| block(ui, ASKS)).output.rect,
                         Holds::Child(false) => stack.show(ui, |ui, _| block(ui, ASKS)).output.rect,
                         Holds::Scrolled => stack.fill_width().scroll(Scroll::horizontal()).show(ui, |ui, _| block(ui, ASKS)).output.rect,
+                        Holds::Nested => stack.fill_width().show(ui, |ui, _| filling_stack(&mut asks, ui)).output.rect,
+                        Holds::NestedScrolled => {
+                            let scrolled = stack.fill_width().scroll(Scroll::horizontal());
+                            scrolled.show(ui, |ui, _| filling_stack(&mut asks, ui)).output.rect
+                        }
+                        Holds::NestedMemo => {
+                            let around = stack.fill_width().show(ui, |ui, _| {
+                                MemoView::new("inner view", ASKS, filling_stack).show(ui);
+                            });
+                            around.output.rect
+                        }
+                        Holds::InRow => {
+                            let row = Row::new().id_salt("first").fill_width().show(ui, |ui, _| {
+                                block(ui, ASKS / 2.0);
+                                filling_stack(&mut half, ui);
+                            });
+                            row.output.rect
+                        }
                     };
                     let second = Stack::new().fill_width().id_salt("second").show(ui, |ui, _| block(ui, 20.0)).output.rect;
                     seen.set((first, second));
@@ -204,7 +241,16 @@ fn containers_in_cells(columns: &'static [ColumnWidth], width: f32, holds: Holds
 fn containers_wider_than_their_columns_make_the_grid_ask_for_their_least() {
     const FILLS: &[ColumnWidth] = &[ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
     for direction in [Direction::Ltr, Direction::Rtl] {
-        for holds in [Holds::Least(true), Holds::Least(false), Holds::ScrolledLeast, Holds::Child(true), Holds::Child(false)] {
+        for holds in [
+            Holds::Least(true),
+            Holds::Least(false),
+            Holds::ScrolledLeast,
+            Holds::Child(true),
+            Holds::Child(false),
+            Holds::Nested,
+            Holds::InRow,
+            Holds::NestedMemo,
+        ] {
             let what = format!("{holds:?}, {direction:?}");
             let (first, second, _) = containers_in_cells(FILLS, ASKS + 10.0, holds, direction);
             assert!(second.top() >= first.bottom() - SNAP, "{what}: the second goes under the first: {first:?} {second:?}");
@@ -217,19 +263,52 @@ fn containers_wider_than_their_columns_make_the_grid_ask_for_their_least() {
     }
 }
 
-/// A content-sized container in a content column that needs more than a fixed column leaves it stacks the grid.
-/// Regression: the grid counted the width the container was cut to, which always fits beside the fixed column.
+/// A container in a content column that needs more than a fixed column leaves it stacks the grid. Regression: the grid
+/// counted the width the container was cut to, which always fits beside the fixed column, and no width at all for one
+/// that fills the column.
 #[trial]
 fn a_container_wider_than_a_fixed_column_leaves_it_stacks_the_grid() {
     const BESIDE_FIXED: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::Fixed(60.0)];
     for direction in [Direction::Ltr, Direction::Rtl] {
-        for holds in [Holds::Least(false), Holds::Child(false)] {
+        for holds in [Holds::Least(false), Holds::Child(false), Holds::Least(true), Holds::Child(true), Holds::Nested] {
             let what = format!("{holds:?}, {direction:?}");
             let (first, second, _) = containers_in_cells(BESIDE_FIXED, ASKS + 10.0, holds, direction);
             assert!(second.top() >= first.bottom() - SNAP, "{what}: the second goes under the first: {first:?} {second:?}");
             assert!(first.width() >= ASKS - SNAP, "{what}: the first has the width it asks for: {first:?}");
         }
     }
+}
+
+/// A content column whose cells all fill it is as wide as the widest content of theirs, so the next column starts after
+/// it. With a cell that does not fill it the column keeps that cell's width. Regression: a column with filling cells
+/// alone measured no width, and the next column covered it.
+#[trial]
+fn a_content_column_of_filling_cells_takes_the_width_of_their_content() {
+    const BESIDE_FIXED: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::Fixed(60.0)];
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for holds in [Holds::Least(true), Holds::Child(true), Holds::Nested] {
+            let what = format!("{holds:?}, {direction:?}");
+            let (first, second, _) = containers_in_cells(BESIDE_FIXED, 2.0 * ASKS, holds, direction);
+            assert!(second.top() < first.bottom(), "{what}: they share a row: {first:?} {second:?}");
+            assert!((first.width() - ASKS).abs() <= SNAP, "{what}: the first is as wide as its content: {first:?}");
+            let after = if direction == Direction::Rtl { first.left() - second.right() } else { second.left() - first.right() };
+            assert!(after >= -SNAP, "{what}: the second stands after the first: {first:?} {second:?}");
+        }
+    }
+
+    let seen = Cell::new((Rect::NOTHING, Rect::NOTHING));
+    let _ = in_room(2.0 * ASKS, |ui| {
+        Grid::new(BESIDE_FIXED).show(ui, |ui, _| {
+            let filling = Stack::new().fill_width().show(ui, |ui, _| {
+                Block::new(Vec2::new(ASKS / 2.0, 20.0)).show(ui);
+            });
+            Block::new(Vec2::new(20.0, 20.0)).show(ui);
+            let own = Block::new(Vec2::new(ASKS, 20.0)).show(ui).rect;
+            seen.set((filling.output.rect, own));
+        });
+    });
+    let (filling, own) = seen.get();
+    assert!((filling.width() - own.width()).abs() <= SNAP, "the filling cell shows across the column: {filling:?} {own:?}");
 }
 
 /// A grid with a memoized container stacks its cells like the same grid with direct content, including on replay.
@@ -285,10 +364,76 @@ fn a_memoized_container_reports_the_same_width_as_a_direct_container() {
 #[trial]
 fn a_body_that_scrolls_along_x_fits_its_column() {
     const FILLS: &[ColumnWidth] = &[ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
-    let (first, second, frames) = containers_in_cells(FILLS, 1.5 * ASKS, Holds::Scrolled, Direction::Ltr);
-    assert!(second.top() < first.bottom(), "they share a row: {first:?} {second:?}");
-    assert!((first.width() - second.width()).abs() <= SNAP, "each column keeps its share: {first:?} {second:?}");
-    assert!(shrink_least_runs(&frames.ctx).is_empty(), "the grid measures once");
+    for holds in [Holds::Scrolled, Holds::NestedScrolled] {
+        let (first, second, frames) = containers_in_cells(FILLS, 1.5 * ASKS, holds, Direction::Ltr);
+        assert!(second.top() < first.bottom(), "{holds:?}: they share a row: {first:?} {second:?}");
+        assert!((first.width() - second.width()).abs() <= SNAP, "{holds:?}: each column keeps its share: {first:?} {second:?}");
+        assert!(shrink_least_runs(&frames.ctx).is_empty(), "{holds:?}: the grid measures once");
+    }
+}
+
+/// A table that takes its width from its columns counts them whole when the grid around it asks what its cells need, so
+/// it goes under the first cell where the two do not fit. Regression: a probe read no width for the columns that take
+/// their width from their cells.
+#[trial]
+fn a_table_sized_by_its_columns_counts_them_in_a_grid() {
+    const NAMES: [&str; 2] = ["Incomprehensibilities", "Counterrevolutionaries"];
+    for width in [ColumnWidth::Content, ColumnWidth::fill(1.0)] {
+        let seen = Cell::new((Rect::NOTHING, Rect::NOTHING));
+        let table = |ui: &mut Ui| {
+            let column = |key: &'static str| ColumnSpec::new(ColumnKey::new(key), "", width);
+            let keys = [0_usize, 1];
+            let source = keyed(&keys, |key: &usize| *key);
+            let shown =
+                Table::new("Terms", vec![column("a"), column("b")])
+                    .sizing(Sizing::Content)
+                    .header(false)
+                    .show_items(ui, &source, &mut |key, icx| ListRow::new(NAMES[*key]).cells(icx.cells()).cell(ColumnKey::new("b"), NAMES[1 - *key]));
+            shown.response.rect
+        };
+        let _ = in_room(1000.0, |ui| seen.set((table(ui), Rect::NOTHING)));
+        let natural = seen.get().0.width();
+        assert!(natural > 0.0, "{width:?}: the table shows");
+        let _ = in_room(natural + word_width() / 2.0, |ui| {
+            Grid::new(HALVES).show(ui, |ui, _| {
+                let first = Text::new(WORD).show(ui).rect;
+                seen.set((table(ui), first));
+            });
+        });
+        let (shown, first) = seen.get();
+        assert!(shown.top() >= first.bottom() - SNAP, "{width:?}: the table goes under the word: {first:?} {shown:?}");
+        assert!(shown.width() >= natural - SNAP, "{width:?}: the table keeps its columns: {natural} {shown:?}");
+    }
+}
+
+/// A list and a row of a field with its buttons that fill a column narrow with it: the grid keeps its label column
+/// beside them while their least fits the room.
+#[trial]
+fn a_list_and_a_field_with_buttons_narrow_in_a_grid() {
+    let choices = [Entry::new(0_u8, "Use the profile that is embedded in the document when there is one"), Entry::new(1, "None")];
+    let seen = Cell::new([Rect::NOTHING; 5]);
+    let room = 340.0;
+    let _ = in_room(room, |ui| {
+        Grid::new(SIDE_AND_MAIN).fill_width().show(ui, |ui, _| {
+            let profile = Text::new("Profile").show(ui).rect;
+            let list = Select::new("Profile", Bind::given(0_u8), &choices).sizing(Sizing::FillWidth).show(ui).response.rect;
+            let folder = Text::new("Folder").show(ui).rect;
+            let mut path = "/a/folder/with/a/long/name/that/the/field/does/not/show/whole".to_owned();
+            let row = Row::new().fill_width().show(ui, |ui, _| {
+                let field = TextField::new("Folder", Bind::bound(&mut path)).sizing(Sizing::FillWidth).show(ui).response.rect;
+                Button::new("Browse").show(ui);
+                Button::new("Reset").show(ui);
+                field
+            });
+            seen.set([profile, list, folder, row.output.rect, row.inner.unwrap_or(Rect::NOTHING)]);
+        });
+    });
+    let [profile, list, folder, row, field] = seen.get();
+    for (what, label, control) in [("the list", profile, list), ("the row", folder, row)] {
+        assert!(control.top() < label.bottom() && control.left() >= label.right() - SNAP, "{what} stands beside its label: {label:?} {control:?}");
+        assert!(control.right() <= room + SNAP, "{what} ends inside the room: {control:?}");
+    }
+    assert!(field.width() > 0.0 && field.right() <= row.right(), "the field keeps a width in its row: {field:?} {row:?}");
 }
 
 #[trial]

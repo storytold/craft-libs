@@ -2959,6 +2959,17 @@ pub(crate) fn in_grid_content_column(ctx: &egui::Context, env: &Env) -> bool {
     env.grid.is_some_and(|body| pass_state::with::<Cursors, _>(ctx, |cursors| cursors.0.get(&body).is_some_and(Cursor::in_content_column)))
 }
 
+/// Tells the `Grid` body that places the next child under `env` that the child fills its `Content` column and that its
+/// content is `width` wide (`GridCursor::fills_next`).
+pub(crate) fn fills_next_cell(ctx: &egui::Context, env: &Env, width: f32) {
+    let Some(grid) = env.grid else { return };
+    pass_state::with::<Cursors, _>(ctx, |cursors| {
+        if let Some(Cursor::Grid(cursor)) = cursors.0.get_mut(&grid) {
+            cursor.fills_next(width);
+        }
+    });
+}
+
 /// The cell the next child placed under `env` takes, when the body that places it is a `Grid`: the grid's body, the
 /// cell's column and whether the column is a `Content` one.
 pub(crate) fn grid_cell(ctx: &egui::Context, env: &Env) -> Option<(Id, usize, bool)> {
@@ -2981,26 +2992,79 @@ pub(crate) fn report_overhang(ctx: &egui::Context, env: &Env, content: Rect) -> 
     })
 }
 
-/// Reports the full width the child just placed under `env` asked for past its room. A grid counts it when checking
-/// whether its columns fit (`GridCursor::asks`). A memoized view in a cell keeps requests from its direct children.
-/// Ignores widths that are not finite or not above zero.
-pub(crate) fn report_asked_width(ctx: &egui::Context, env: &Env, width: f32) {
-    if !width.is_finite() || width <= 0.0 {
+/// What children cut to their room asked for past it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct AskedWidth {
+    /// The widest child at the full width it asked for; 0 where none asked for more than its room.
+    whole: f32,
+    /// The most one child asked for past the width it took.
+    past: f32,
+    /// What the children together asked for past the widths they took, for children beside each other.
+    past_in_row: f32,
+}
+
+impl AskedWidth {
+    /// The request of a child that asked for `whole`, `past` of it beyond the width its parent counts for it.
+    pub(crate) fn of(whole: f32, past: f32) -> Self {
+        Self { whole, past, past_in_row: past }
+    }
+
+    fn join(&mut self, other: Self) {
+        self.whole = self.whole.max(other.whole);
+        self.past = self.past.max(other.past);
+        self.past_in_row += other.past_in_row;
+    }
+
+    /// Whether it asks for a width: a finite one above zero.
+    fn asks(self) -> bool {
+        self.whole.is_finite() && self.past_in_row.is_finite() && self.whole > 0.0
+    }
+}
+
+/// What the children of each `Stack` or `Row` body asked for past their room in the body's sweep under way, by body id.
+/// A body none of whose children asked for more has no entry.
+#[derive(Default)]
+pub(crate) struct AskedWidths(IdMap<AskedWidth>);
+
+/// How much wider than it is the body `id`, laid out as `layout`, would be with each child at the width it asked for in
+/// the measuring sweep that just ended: the most one child of a column or a wrapping row asked for, or what the children
+/// of an unwrapped row asked for together.
+pub(crate) fn take_asked_width(ctx: &egui::Context, id: Id, layout: &BodyLayout) -> f32 {
+    let asked = pass_state::with::<AskedWidths, _>(ctx, |bodies| bodies.0.remove(&id)).unwrap_or_default();
+    match layout {
+        BodyLayout::Row { wrap: false, .. } | BodyLayout::TopRow => asked.past_in_row,
+        _ => asked.past,
+    }
+}
+
+/// Reports what the child just placed under `env` asked for past its room. A grid counts the full width when checking
+/// whether its columns fit (`GridCursor::asks`). A `Stack` or `Row` body keeps what the child asked for past the width
+/// it took, for its container's own request (`take_asked_width`), and a memoized view the requests of its direct
+/// children. Ignores a request that is not finite or not above zero.
+pub(crate) fn report_asked_width(ctx: &egui::Context, env: &Env, asked: AskedWidth) {
+    if !asked.asks() {
         return;
     }
     if let Some(grid) = env.grid {
-        pass_state::with::<Cursors, _>(ctx, |cursors| {
-            if let Some(Cursor::Grid(cursor)) = cursors.0.get_mut(&grid) {
-                cursor.asks(width);
+        let counted = pass_state::with::<Cursors, _>(ctx, |cursors| match cursors.0.get_mut(&grid) {
+            Some(Cursor::Grid(cursor)) => {
+                cursor.asks(asked.whole);
+                true
             }
+            _ => false,
         });
-    } else if let Some(view) = env.memo_child_owner
-        && env.flow_body.is_none()
-        && env.view_cell.is_some_and(|cell| cell.view == view)
-    {
+        if counted {
+            return;
+        }
+    }
+    if let Some(body) = env.flow_body {
+        if asked.past_in_row > 0.0 && measure::active(ctx) {
+            pass_state::with::<AskedWidths, _>(ctx, |bodies| bodies.0.entry(body).or_default().join(asked));
+        }
+    } else if let Some(view) = env.memo_child_owner {
         pass_state::with::<ViewChildren, _>(ctx, |children| {
             if let Some(count) = children.0.get_mut(&view) {
-                count.facts.asked_width = count.facts.asked_width.max(width);
+                count.facts.asked_width.join(asked);
             }
         });
     }
@@ -3502,6 +3566,9 @@ pub(crate) fn run_body_measured<R>(
         pass_state::with::<FlowStarts, _>(&ctx, |starts| starts.0.insert(id, after_rule));
         if bracket {
             pass_state::with::<Brackets, _>(&ctx, |brackets| brackets.0.insert(id, BracketTook::default()));
+        }
+        if sizing {
+            pass_state::with::<AskedWidths, _>(&ctx, |bodies| bodies.0.remove(&id));
         }
         body(ui)
     };

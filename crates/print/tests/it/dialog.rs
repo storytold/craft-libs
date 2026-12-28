@@ -277,6 +277,38 @@ fn the_sections_layout_shows_the_picked_section() {
     assert!(fixture.by_label("Copies").is_none(), "in place of the first");
 }
 
+/// In a narrow window a select stands above the shown section in place of the list, with the preview between them.
+#[trial]
+fn the_sections_layout_shows_a_select_in_a_narrow_window() {
+    use craft_ui::contract::Role;
+    let sections = vec![
+        PrintSection::new("General", vec![Param::number("copies", "Copies", 1.0, 1.0, 0)]),
+        PrintSection::new("Printing Marks", vec![Param::number("markWeight", "Mark weight", 0.25, 0.25, 2)]),
+    ];
+    let (mut fixture, _) = hosted_dialog(HostedPrint::new(State::default(), DialogFields::default(), sections).layout(PrintLayout::Sections));
+    assert!(fixture.by_label("Printing Marks").is_some(), "the list shows in a wide window");
+    let room = Vec2::new(340.0, 900.0);
+    fixture.room(room).settle();
+    assert!(fixture.by_label("Printing Marks").is_none(), "the other section waits in the select's menu");
+    let tree = fixture.tree();
+    let select = tree
+        .keys()
+        .into_iter()
+        .filter(|key| tree.role_of(*key) == Some(Role::COMBO_BOX))
+        .filter_map(|key| fixture.target(key))
+        .max_by(|a, b| a.rect.top().total_cmp(&b.rect.top()))
+        .expect("the section select");
+    let copies = fixture.by_label("Copies").expect("the shown section").rect;
+    assert!(copies.top() >= select.rect.bottom(), "the section stands under the select: {:?} {copies:?}", select.rect);
+    let next = fixture.by_label("Next").expect("the preview's pager").rect;
+    assert!(next.top() >= select.rect.bottom() && next.bottom() <= copies.top(), "the preview stands between them: {next:?}");
+    assert!(next.left() >= 0.0 && next.right() <= room.x, "the preview is inside the window: {next:?}");
+    fixture.click(&select).settle();
+    let marks = fixture.by_label("Printing Marks").expect("the menu names the other section");
+    fixture.click(&marks).settle();
+    assert!(fixture.by_label("Mark weight").is_some(), "the picked section shows");
+}
+
 /// In the sections layout the preset row, the printer row and the app's header rows share one label column: their
 /// captions end at one edge, where the controls start.
 #[trial]

@@ -442,7 +442,8 @@ pub struct SwatchTable<'a> {
     /// The selection the caller owns.
     #[prop]
     selection: Option<Bind<'a, Selection<usize>>>,
-    /// A fixed number of cells to a row instead of wrapping to the width.
+    /// A fixed number of cells to a row instead of as many as the width holds. A width too narrow for that many holds
+    /// fewer and wraps the rest, unless the cells `span` it.
     #[prop]
     per_row: Option<usize>,
     /// With `per_row`, the cells of a row divide the table's width among them, at the cell height.
@@ -560,8 +561,15 @@ impl<'a> SwatchTable<'a> {
             Some(columns) => {
                 let columns = columns.max(1);
                 let spans = self.span && width.is_finite() && width > 0.0;
-                let tile = if spans { Vec2::new((width - gap * (columns - 1) as f32) / columns as f32, cell) } else { Vec2::splat(cell) };
-                TileLayout::new(source, width, tile, gap).in_columns(columns)
+                if spans {
+                    let tile = Vec2::new((width - gap * (columns - 1) as f32) / columns as f32, cell);
+                    TileLayout::new(source, width, tile, gap).in_columns(columns)
+                } else {
+                    // Cells past the room's edge would be cut off and out of reach: a room for fewer takes more rows.
+                    let tiles = TileLayout::new(source, width, Vec2::splat(cell), gap);
+                    let fit = tiles.columns();
+                    tiles.in_columns(columns.min(fit))
+                }
             }
             None => TileLayout::new(source, width, Vec2::splat(cell), gap),
         };

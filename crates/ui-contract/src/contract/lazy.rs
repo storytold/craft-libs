@@ -481,7 +481,7 @@ fn place_skipped(ui: &mut Ui, env: &Env, (id, memo): (egui::Id, bool), rect: Rec
     }
     let mut content_facts = lazy::content_facts(ui.ctx(), id, ui.is_sizing_pass());
     // The remembered minimum stands for the requested width.
-    content_facts.asked_width = 0.0;
+    content_facts.asked_width = crate::layout::AskedWidth::default();
     let took = place_view(ui, env, rect, (own, content_facts));
     if let Some(Shrink::Count(row)) = env.shrink {
         let width = rect.width();
@@ -749,14 +749,12 @@ fn place_unit(
 /// `Grid` or spread `Row` body that encloses `ui` directly the view takes the next cell at its extent, as its content
 /// starts a layout room of its own and takes none; elsewhere the flow moves past `rect`, and in a wrapping `Row` the view
 /// counts on its line (`layout::take_view_in_flow`), where a memoized view whose content holds it counts it `own` tall.
-/// Once placed, it forwards the width its direct children asked for to the grid or to the view that holds it.
+/// Once placed, it forwards the width its direct children asked for to the body or the view that holds it.
 fn place_view(ui: &mut Ui, env: &Env, rect: Rect, (own, content): (f32, lazy::ContentFacts)) -> Rect {
     if take_cell(ui, env, rect.size()).is_none() {
         crate::layout::take_view_in_flow(ui, env, rect, own, content.centered);
     }
-    if content.asked_width > 0.0 {
-        crate::layout::report_asked_width(ui.ctx(), env, content.asked_width);
-    }
+    crate::layout::report_asked_width(ui.ctx(), env, content.asked_width);
     rect
 }
 

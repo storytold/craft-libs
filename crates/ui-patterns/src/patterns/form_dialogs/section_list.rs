@@ -262,8 +262,9 @@ where
         if let Some(id) = self.id {
             sections = sections.id(id);
         }
-        if reveal && !Env::of(ui).in_vertical_scroll() {
-            sections = sections.reveal(self.shown.clone());
+        if reveal {
+            // Inside a vertically scrolling body a reveal would scroll that body, so only the keyboard's row moves.
+            sections = if Env::of(ui).in_vertical_scroll() { sections.lead_to(self.shown.clone()) } else { sections.reveal(self.shown.clone()) };
         }
         let row = &mut self.row;
         let listed = sections.show_items(ui, self.source, &mut |key, _| row(key));
@@ -285,7 +286,7 @@ where
     }
 
     /// Whether the shown section changed since the last pass, or the list (`listed`) took the select's place, so the
-    /// list reveals the section's row. A change resets the scroll of the body `body_id` before the body is laid out. The
+    /// list reveals the section's row and its arrow keys start there. A change resets the scroll of the body `body_id` before the body is laid out. The
     /// last key is kept for the session, as the scroll position is, so hiding and showing the same section does not
     /// reset it. It is recorded before the reset, so reruns of this frame see the new key. A measuring run, in which
     /// `reset_scroll` does nothing, leaves it alone.

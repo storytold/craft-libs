@@ -1,8 +1,7 @@
 //! The largest item of a collection: the widest row of a content-sized collection, the cell of a collection that
 //! sizes its items from their measure. Measured, recorded, kept while the items' inputs hold, and read back.
 
-use super::ItemsHooks;
-use super::{header, rows};
+use super::{ItemsHooks, rows};
 use crate::contract::body::EnvFacts;
 use crate::contract::collection::{CollectionProps, Line, RowState};
 use crate::contract::run::{Measuring, ShowAt};
@@ -83,7 +82,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             let content: Vec<(usize, craft_behavior::ColumnKey)> = self.header.content_columns().map(|(at, key)| (at, key.clone())).collect();
             for (column_at, column) in content {
                 let wide = self.header.label_width(at.ui, &at.place.view(), column_at);
-                layout_memory::emit_record(&ctx, header::content_id(id, &column), layout_memory::Measured::new(room, Vec2::new(wide, 0.0)));
+                self.header.note_cells(&ctx, id, column, (room, wide));
             }
             return;
         }
@@ -115,7 +114,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// The largest row in the room `room`: what a record of this pass under `sub(id, "largest")` found when it serves
     /// the room (`Measured::serves`), else what the measure kept from an earlier pass gives while the items' inputs
     /// hold, else the rows built and measured now, recorded there and kept. The widest cell of each `Content` column,
-    /// or its header label when wider, is recorded with it (`header::content_id`). The caller measures the header first.
+    /// or its header label when wider, is recorded with it (`Header::note_cells`). The caller measures the header first.
     /// `env` is the env `ui`'s children are placed under, in the direction the rows lay out in (`kept_env`).
     pub(super) fn largest_in(&mut self, comp: &C, (ui, env): (&Ui, &Env), id: Id, room: Vec2) -> Vec2 {
         let ctx = ui.ctx().clone();
@@ -152,7 +151,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             for (at, column) in content {
                 let widest = cells.iter().find(|(held, _)| *held == column).map_or(0.0, |(_, width)| *width);
                 let wide = widest.max(self.header.label_width(ui, &env.view(), at));
-                layout_memory::emit_record(&ctx, header::content_id(id, &column), layout_memory::Measured::new(room, Vec2::new(wide, 0.0)));
+                self.header.note_cells(&ctx, id, column, (room, wide));
             }
             if let Some(inputs) = inputs {
                 layout_memory::end_measure(&ctx, key, inputs, room);

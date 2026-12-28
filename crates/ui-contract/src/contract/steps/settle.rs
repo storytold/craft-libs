@@ -26,7 +26,7 @@ fn settle_in(v: &mut dyn ValueSteps<'_>, in_flow: bool, overlays: bool) -> Value
         crate::contract::overlay::write_open(&mut *core.memory, id);
     }
     let mut focus_target = None;
-    if let Some(part) = focus::take_reveal_of(&core.ctx, id)
+    if let Some(part) = focus::take_reveal_of(&core.ctx, id, core.env.scroll_owner())
         && core.env.scroll_owner().is_none_or(|owner| !reset_in_pass(&core.ctx, owner))
     {
         // If a part took focus, keep its bounds on axes where the strip row cannot fit.

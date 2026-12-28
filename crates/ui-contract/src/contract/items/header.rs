@@ -202,6 +202,9 @@ pub(super) struct Header {
     /// (`ColumnSpec::min_width`) when wider, from the items' measure of this pass (`content_id`); zero for the other
     /// columns and while unknown. A `Fill` column's is only its natural width (`natural_width`): it still fills.
     content: Vec<f32>,
+    /// The widths this run's own measure of the items found for `content` (`note_cells`): a probe
+    /// (`layout_memory::probing`) reads no record of them.
+    cell_widths: Vec<(ColumnKey, f32)>,
     /// The column a double click on its edge fits to its widest cell in view, with its width as shown.
     pub(super) fit: Option<(ColumnKey, f32)>,
     /// The app's sort, drawn on the header and advanced by a press.
@@ -324,8 +327,19 @@ impl Header {
         }
     }
 
+    /// Records the widest cell `wide` of the column `key` that a measure of the items of the collection `id` found in
+    /// the room `room`, for `read_content` in this run and in the later runs of the pass.
+    pub(super) fn note_cells(&mut self, ctx: &Context, id: Id, key: ColumnKey, (room, wide): (Vec2, f32)) {
+        layout_memory::emit_record(ctx, content_id(id, &key), layout_memory::Measured::new(room, Vec2::new(wide, 0.0)));
+        match self.cell_widths.iter_mut().find(|(held, _)| *held == key) {
+            Some((_, held)) => *held = wide,
+            None => self.cell_widths.push((key, wide)),
+        }
+    }
+
     /// Reads the widest cell of each `Content`, `Even` and `Fill` column the items' measure recorded in this pass under
-    /// the collection `id`; every `Even` column takes the widest of theirs.
+    /// the collection `id`, or found in this run where a probe reads no record; every `Even` column takes the widest of
+    /// theirs.
     pub(super) fn read_content(&mut self, ctx: &Context, id: Id) {
         self.content = self
             .specs
@@ -334,7 +348,9 @@ impl Header {
                 if !(spec.width.from_cells() || matches!(spec.width, ColumnWidth::Fill { .. })) {
                     return 0.0;
                 }
-                layout_memory::measured(ctx, content_id(id, &spec.key)).map_or(0.0, |measured| measured.took.x).max(spec.min_width)
+                let found = || self.cell_widths.iter().find(|(key, _)| *key == spec.key).map(|(_, wide)| *wide);
+                let recorded = layout_memory::measured(ctx, content_id(id, &spec.key)).map(|measured| measured.took.x);
+                recorded.or_else(found).unwrap_or(0.0).max(spec.min_width)
             })
             .collect();
         let kinds: Vec<ColumnWidth> = self.specs.iter().map(|spec| spec.width).collect();

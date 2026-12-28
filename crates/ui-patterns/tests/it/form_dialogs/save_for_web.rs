@@ -209,6 +209,28 @@ fn select_table_colors(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture, he
     fixture.settle();
 }
 
+/// Every color of a full palette can be reached in a window narrower than the table's sixteen cells: they wrap inside it.
+#[trial]
+fn the_color_table_wraps_a_full_palette_in_a_narrow_window() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(256)));
+    let palette: Vec<[u8; 3]> = (0..=255).map(|at| [at, 255 - at, 128]).collect();
+    show_palette_with(&host, &mut fixture, &palette);
+    let cell = |fixture: &Fixture, at: usize| {
+        let [r, g, b] = palette[at];
+        fixture.by_label(&format!("{at} #{r:02x}{g:02x}{b:02x}")).expect("a color cell").rect
+    };
+    let same_row = |a: Rect, b: Rect| (a.top() - b.top()).abs() < 0.5;
+    assert!(same_row(cell(&fixture, 0), cell(&fixture, 15)), "sixteen cells share a row in a wide window");
+    assert!(!same_row(cell(&fixture, 0), cell(&fixture, 16)), "and no more");
+
+    let width = (cell(&fixture, 15).right() - cell(&fixture, 0).left()) * 0.8;
+    fixture.room(Vec2::new(width, 1000.0)).settle();
+    for at in 0..16 {
+        let rect = cell(&fixture, at);
+        assert!(rect.left() >= 0.0 && rect.right() <= width, "color {at} is inside the window: {rect:?}");
+    }
+}
+
 #[trial]
 fn the_web_shift_button_follows_the_selected_colors_reported_by_the_host() {
     let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8));

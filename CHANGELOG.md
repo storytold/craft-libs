@@ -13,6 +13,34 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `craft_behavior::grid::GridCursor::asks` reports the full width a cell's content asked for. A memoized view keeps
   that request with its measured extent and reports it when it takes the cell.
 
+### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: content stays whole and in reach in a narrow window
+
+- A `Stack` or `Row` that fills its width passes on what the containers in it ask for past their room, so a `Grid`
+  around it stacks its cells for a container nested at any depth. Before, only the container directly in the cell
+  counted. A horizontally scrolling body still asks for no more than its view.
+- A `Content` column of a `Grid` whose cells all fill it is as wide as the widest content of theirs. Before, it had no
+  width and the next column covered it. A column with another cell keeps that cell's width.
+  `craft_behavior::grid::GridCursor::fills_next` reports the content width of such a cell.
+- When a scroll body changes its size, it scrolls the control with the keyboard focus back into view if the control was
+  in view before. A control the user scrolled away from stays where it is.
+- `Field::trailing` under a label above the control is centered on the control. Before, it was centered on the label and
+  the control together.
+- `SwatchTable::per_row` wraps the cells in a room too narrow for that many, unless they `span` it. In Save for Web the
+  last colors of the Color Table were cut off in a narrow window.
+- `List::lead_to` moves the keyboard lead to a row without scrolling. A `SectionList` in a scrolling body uses it, so the
+  arrow keys start from the section the app shows.
+- The print dialog with sections and the preferences window show their list as a select above the page where the list
+  would leave the page less than a dock column.
+- The `Content`, `Even` and `Fill` columns of a table count at the width of their cells when a grid or a row asks what
+  the table needs.
+- The radio buttons of New Guide, Color Range, Selective Color, Color Balance, the layer styles and Page Setup wrap
+  instead of squeezing the last label.
+
+### craft-design-lint: `layout/radio-row` finds a row of radio buttons that does not wrap
+
+- A `Row` shown where it is built, with two or more `Radio::new` in its body and no `.wrap(..)`, is a finding. The fix
+  is `.wrap(true)`.
+
 ### craft-testkit: `bin_path!` does not return another binary's file, and `wait_until` counts its limit from the call
 
 - When a package has both `cli-tool` and `cli_tool` and only `NEXTEST_BIN_EXE_cli_tool` is set, `bin_path!("cli-tool")`

@@ -1091,7 +1091,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let id = cx.core.id;
         // A collection's focus move reveals through its lead (`page_reveal`), never the collection's whole rect. A
         // header cell's reveal moves the sideways offset the header and the rows share, to show the whole cell.
-        if let Some(Some(part)) = focus::take_reveal_of(&cx.core.ctx, id)
+        if let Some(Some(part)) = focus::take_reveal_of(&cx.core.ctx, id, cx.core.env.scroll_owner())
             && self.scrolls
             && let Some(by) = self.header.reveal_x(part, cx.core.flow.is_rtl())
         {

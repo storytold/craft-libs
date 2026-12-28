@@ -14,8 +14,8 @@ pub(crate) use nav::{enter_row, leave_row, roving_move, row_has_stops};
 pub(crate) use press::{held_draft, note_holds_drafts};
 pub(crate) use registration::{Group, Stop};
 
-use crate::runtime::egui::focus as egui_focus;
 use crate::runtime::egui::memory::FastMap;
+use crate::runtime::egui::{areas, focus as egui_focus};
 use crate::runtime::frame::PerViewport;
 use crate::runtime::inspect;
 use crate::style::log_once;
@@ -319,6 +319,9 @@ pub(crate) struct State {
     /// Last pass's `docs`: a focus request made between passes resolves against the components that last showed.
     pub(super) last_docs: FastMap<DocKey, Id>,
     pub(super) revealed: Option<StopKey>,
+    /// This pass's resize reveal and the scroll owner that asked for it.
+    revealed_again: Option<(StopKey, Id)>,
+    scrolled_bodies: IdSet,
     /// The egui roots of the last pass's stops that lie behind egui's modal layer (`BeginIn::behind_modal`), as the
     /// running pass's begin hook found them.
     pub(super) behind_modal: IdSet,
@@ -954,10 +957,11 @@ pub(crate) fn replay(ctx: &Context, transcript: &Transcript) {
     });
 }
 
-/// The component of the stop that holds focus and the component a request or Tab move asked its scroll owner to
-/// reveal. The focused stop, not the egui widget: the members of an arena share their root widget.
+/// The component of the stop that holds focus and the component a request, a Tab move or a resized view asked its
+/// scroll owner to reveal. The focused stop, not the egui widget: the members of an arena share their root widget.
 pub(crate) fn targets(ctx: &Context) -> [Option<Id>; 2] {
-    [focused_stop(ctx).map(|key| key.0), with(ctx, |state| state.revealed.map(|key| key.0))]
+    let revealed = |state: &mut State| state.revealed.or(state.revealed_again.map(|(key, _)| key)).map(|key| key.0);
+    [focused_stop(ctx).map(|key| key.0), with(ctx, revealed)]
 }
 
 /// The child of a scroll area a spatial roving move of the running pass went into before it ran: it runs in this pass.
@@ -1913,15 +1917,55 @@ pub(crate) fn typing_in_field(ctx: &Context, viewport: ViewportId) -> bool {
     })
 }
 
-/// Whether the last `request` or move of focus landed on component `id`, once, and on which of its parts: the
-/// component then asks the enclosing scroll owner to reveal it.
-pub(crate) fn take_reveal_of(ctx: &Context, id: Id) -> Option<Option<PartRef>> {
-    with(ctx, |state| {
-        state.revealed.filter(|key| key.0 == id).map(|key| {
-            state.revealed = None;
-            key.1
+/// Takes the reveal for component `id` and its part. A resize reveal gives way to scroll input on its way to `target`.
+pub(crate) fn take_reveal_of(ctx: &Context, id: Id, target: Option<Id>) -> Option<Option<PartRef>> {
+    use crate::contract::steps::scroll_owner::moves_queued;
+    let (requested, resized) = with(ctx, |state| {
+        let requested = state.revealed.take_if(|key| key.0 == id);
+        let resized = state.revealed_again.take_if(|(key, _)| key.0 == id).filter(|_| target.is_none_or(|id| !state.scrolled_bodies.contains(&id)));
+        (requested, resized)
+    });
+    requested
+        .or_else(|| {
+            let (key, owner) = resized?;
+            // The focused child can queue a key move after the body read its input.
+            (!moves_queued(ctx, owner) && target.is_none_or(|id| id == owner || !moves_queued(ctx, id))).then_some(key)
         })
-    })
+        .map(|key| key.1)
+}
+
+/// Marks a scroll move already read by a body, before its children settle.
+pub(crate) fn note_body_scroll(ctx: &Context, owner: Id) {
+    with(ctx, |state| state.scrolled_bodies.insert(owner));
+}
+
+/// Asks for a reveal of the focused stop, as a move of focus to it does, when the last pass showed its whole component
+/// inside `view`, in the resized scroll owner's `layer`. A native egui widget takes no reveal.
+pub(crate) fn reveal_again(ctx: &Context, owner: Id, layer: egui::LayerId, view: egui::Rect) {
+    let Some(key) = focused_stop(ctx) else { return };
+    // A member of an arena shows its own rect: the widget that holds its focus is the arena's root. A text part's stop
+    // has a component too, and only a component with no widget of its own is told by the holder.
+    let widget = egui_focus::last_widget(ctx, key.0).or_else(|| egui_focus::last_widget(ctx, egui_focus::focused(ctx)?));
+    // Within half a point the component shows whole.
+    let shown = widget.is_some_and(|widget| {
+        let (rect, interact) = if widget.layer_id == layer {
+            (widget.rect, widget.interact_rect)
+        } else if widget.layer_id == areas::body_layer(layer, owner) {
+            let into_owner = |rect| areas::between_layers(ctx, widget.layer_id, layer, rect);
+            (into_owner(widget.rect), into_owner(widget.interact_rect))
+        } else {
+            return false;
+        };
+        view.expand(0.5).contains_rect(rect) && interact.expand(0.5).contains_rect(rect)
+    });
+    if !shown {
+        return;
+    }
+    with(ctx, |state| {
+        if state.stops.iter().chain(&state.last_stops).any(|rec| rec.stop.key() == key && !rec.stop.host) {
+            state.revealed_again = Some((key, owner));
+        }
+    });
 }
 
 /// The stops registered so far in the running pass that keyboard focus reaches, in Tab order, among those of the
@@ -1953,6 +1997,8 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach,
     };
     let focused = input.focused;
     let (acts, announcements, host_focus) = with(ctx, |state| {
+        state.revealed_again = None;
+        state.scrolled_bodies.clear();
         state.own_arrival = None;
         state.awaited = None;
         state.awaited_child = None;
