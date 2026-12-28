@@ -36,8 +36,8 @@ One sample can't tell the last two 16-bit numbers from one 32-bit number of 0x00
 gives the same result either way for every stream it accepts, unless the reserved part is not 0.
 
 Reader policy, not format facts: a stream with other markers is refused, because no sample shows what
-follows them; the UTF-16 texts are optional, and are ignored when cut off or empty; the ANSI texts are
-read as Windows-1252; the size is not checked against the stream.
+follows them; the UTF-16 texts are optional, and are ignored when cut off, or one by one when empty;
+the ANSI texts are read as Windows-1252; the size is not checked against the stream.
 
 ## The sample
 
@@ -59,12 +59,14 @@ use streams built in the test code from made-up names and data, not this file.
 ## What is not known
 
 - Objects made by other versions of Word, by other programs, or on a Mac.
-- The markers of a linked file, and any other value of the two markers.
+- The markers of a linked file, and so whether the reader refuses one.
+- Any other value of the two markers.
 - Which writers leave the UTF-16 texts out.
 
 ## Source log
 
-UTC, in order. The pages for the Office stream names and Excel 5.0 are listed for completeness.
+UTC, in order. The pages for the Office stream names, Excel 5.0 and Microsoft Graph
+are listed for completeness.
 
 | Time | Lookup | Taken |
 |---|---|---|
@@ -79,3 +81,4 @@ UTC, in order. The pages for the Office stream names and Excel 5.0 are listed fo
 | 17:59 | [PRONOM fmt/59](https://www.nationalarchives.gov.uk/PRONOM/fmt/59) | an Excel 5.0/95 workbook is a `Book` stream |
 | 17:59 | search: `MS-DOC 2.1.1 "WordDocument Stream" MS-XLS 2.1.2 "Workbook Stream" MS-PPT 2.1.2 "PowerPoint Document Stream" openspecs section numbers` | the sections of the three streams |
 | 18:02 | [[MS-XLS] Workbook Stream](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/f682f4b0-8c6b-444e-83f8-52d156f1e8ba), [[MS-PPT] PowerPoint Document Stream](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-ppt/1fc22d56-28f9-4818-bd45-67c2bf721ccf) | the two names |
+| 2026-12-28 01:25 | review of the pull request: [[MS-OGRAPH] §2.1.7.3](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-ograph/c749013d-8f72-4a93-b2b2-92742fa2f2ea), [§2.3.2](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-ograph/353a8f1b-6b7b-4926-af5e-9b114a1bf85d), [§2.4.13](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-ograph/34aca0bb-b2e7-49a1-99fb-083c54d70d04), [[MS-XLS] §2.4.21](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/4d6a3d1e-d7c5-405f-bbae-d01e9cb79366) | a Graph chart's stream name, the number of its first record, and the versions of the two programs |

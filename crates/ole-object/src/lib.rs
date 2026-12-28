@@ -20,8 +20,9 @@ use craft_cfb::CompoundFile;
 #[non_exhaustive]
 pub enum Embedded {
     /// The storage itself is a document of this program. Save the bytes given to [`read`]. This is
-    /// told by the name of the document's main stream, whose contents are not checked: a damaged
-    /// document is still the author's file, and its program may be able to repair it.
+    /// told by the name of the document's main stream. Its contents are only checked to leave out a
+    /// Microsoft Graph chart, which uses Excel's name: a damaged document is still the author's
+    /// file, and its program may be able to repair it.
     Office(OfficeProgram),
     /// A file wrapped by the packager.
     Packaged(PackagedFile),
@@ -79,11 +80,14 @@ pub enum Error {
 /// The packager's stream ([MS-OLEDS] §2.3.6).
 const NATIVE: &str = "\u{1}Ole10Native";
 
+/// The main stream of an Excel workbook, and of a Microsoft Graph chart.
+const WORKBOOK: &str = "Workbook";
+
 /// The main stream of each kind of Office document: [MS-DOC] §2.1.1, [MS-XLS] §2.1.7.20, PRONOM fmt/59 for
 /// Excel 5.0 and 95, and [MS-PPT] §2.1.2.
 const OFFICE: [(&str, OfficeProgram); 4] = [
     ("WordDocument", OfficeProgram::Word),
-    ("Workbook", OfficeProgram::Excel),
+    (WORKBOOK, OfficeProgram::Excel),
     ("Book", OfficeProgram::Excel),
     ("PowerPoint Document", OfficeProgram::PowerPoint),
 ];
@@ -91,7 +95,10 @@ const OFFICE: [(&str, OfficeProgram); 4] = [
 /// Reads what the object's `storage` holds.
 pub fn read(storage: &[u8]) -> Result<Embedded, Error> {
     let file = CompoundFile::open(storage).map_err(Error::Storage)?;
-    if let Some((_, program)) = OFFICE.iter().find(|(stream, _)| file.has_stream(stream)) {
+    if let Some((stream, program)) = OFFICE.iter().find(|(stream, _)| file.has_stream(stream)) {
+        if *stream == WORKBOOK && is_graph(&file) {
+            return Err(Error::Unknown);
+        }
         return Ok(Embedded::Office(*program));
     }
     if !file.has_stream(NATIVE) {
@@ -99,6 +106,16 @@ pub fn read(storage: &[u8]) -> Result<Embedded, Error> {
     }
     let stream = file.read_path_capped(NATIVE, storage.len() as u64).map_err(Error::Storage)?;
     unpack(stream).map(Embedded::Packaged)
+}
+
+/// Whether the `Workbook` stream is a Microsoft Graph chart's ([MS-OGRAPH] §2.1.7.3). The version in
+/// its first record, BOF, is 0x0680 (§2.4.13) where Excel's is 0x0600 ([MS-XLS] §2.4.21). A stream
+/// that can't be read is not taken for a chart.
+fn is_graph(file: &CompoundFile) -> bool {
+    let mut start = Vec::new();
+    let read = file.find(WORKBOOK).and_then(|id| file.copy_stream_range(id, 0, 6, &mut start));
+    // The record's number, its length, and the version.
+    read.is_ok() && matches!(start[..], [0x09, 0x08, _, _, 0x80, 0x06])
 }
 
 /// The packager's stream: the size of the rest, a marker, the label and the source path, two more
@@ -122,7 +139,9 @@ fn unpack(mut stream: Vec<u8>) -> Result<PackagedFile, Error> {
     let _temporary_path = r.counted(1)?;
     let start = r.at + 4;
     let end = start + r.counted(1)?.len();
-    let (label, source_path) = r.utf16_names().unwrap_or((label, source_path));
+    let (wide_label, wide_source_path) = r.utf16_names().unwrap_or_default();
+    let label = if wide_label.is_empty() { label } else { wide_label };
+    let source_path = if wide_source_path.is_empty() { source_path } else { wide_source_path };
     stream.truncate(end);
     stream.drain(..start);
     Ok(PackagedFile { label, source_path, bytes: stream })
@@ -168,11 +187,10 @@ impl<'a> Reader<'a> {
         Ok(text)
     }
 
-    /// The label and source path in UTF-16, when both are there and not both empty.
+    /// The label and source path in UTF-16, when both are there. Either can be empty.
     fn utf16_names(&mut self) -> Option<(String, String)> {
         let _temporary_path = self.counted(2).ok()?;
-        let names = (utf16(self.counted(2).ok()?), utf16(self.counted(2).ok()?));
-        (names != Default::default()).then_some(names)
+        Some((utf16(self.counted(2).ok()?), utf16(self.counted(2).ok()?)))
     }
 }
 
