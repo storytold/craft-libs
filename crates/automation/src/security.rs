@@ -459,17 +459,19 @@ fn server_token_classified_with(
     };
     match read_token_file_classified(path) {
         Ok(existing) => Ok(existing.to_ascii_lowercase()),
-        Err(TokenFileError { error: AutomationError::Io(_), .. }) if !path.exists() => match create(path, &token) {
-            Ok(()) => Ok(token),
-            // Another process created the file first.
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.exists() => {
-                read_token_file_classified(path).map(|v| v.to_ascii_lowercase())
+        Err(TokenFileError { error: AutomationError::Io(_), kind }) if kind == Some(std::io::ErrorKind::NotFound) || !path.exists() => {
+            match create(path, &token) {
+                Ok(()) => Ok(token),
+                // Another process created the file first.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.exists() => {
+                    read_token_file_classified(path).map(|v| v.to_ascii_lowercase())
+                }
+                Err(e) => {
+                    let text = e.to_string();
+                    Err(TokenFileError::io(e, text))
+                }
             }
-            Err(e) => {
-                let text = e.to_string();
-                Err(TokenFileError::io(e, text))
-            }
-        },
+        }
         Err(e) => Err(e),
     }
 }

@@ -342,17 +342,23 @@ fn write_token_file_with(path: &Path, token: &str, replace: bool, create: impl F
 /// macOS a new `dir` does not get the access control list that the folder above gives new folders.
 fn create_token_dir(dir: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
-    if !dir.is_dir() {
+    {
+        if dir.is_dir() {
+            return Ok(());
+        }
         if let Some(above) = dir.parent() {
             std::fs::create_dir_all(above)?;
         }
-        return match craft_owner_only::create_private_dir_where_kept(dir) {
+        match craft_owner_only::create_private_dir_where_kept(dir) {
             // Another launch was faster.
             Err(e) if e.kind() == ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
             made => made,
-        };
+        }
     }
-    std::fs::create_dir_all(dir)
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::fs::create_dir_all(dir)
+    }
 }
 
 /// Remove a token file this launch wrote, and its process file, while it still holds `token`.

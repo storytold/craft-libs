@@ -110,8 +110,8 @@ pub fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), LinkErr
     Ok(())
 }
 
-/// Read `<dir>/<name>` when it is a regular file (not a symlink) that this user owns and no one
-/// else can access. A completed check that fails returns `Refused`. If the check cannot be
+/// Read `<dir>/<name>` after checking its file type, ownership, and permissions as described below.
+/// A completed check that fails returns `Refused`. If the check cannot be
 /// completed because the file is missing, the open fails, or the owner or access list cannot be
 /// read, the result is an I/O error.
 ///

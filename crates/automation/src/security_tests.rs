@@ -310,6 +310,19 @@ fn a_token_file_create_error_is_returned_even_when_it_left_a_valid_token() {
 }
 
 #[trial]
+fn a_token_file_create_that_finds_the_winners_file_reads_its_token() {
+    let dir = scratch_dir("token-create-race");
+    let file = dir.join("token");
+    let create = |p: &Path, _: &str| {
+        create_token_file(p, TOKEN).unwrap();
+        create_token_file(p, &"f".repeat(TOKEN_HEX_LEN))
+    };
+    assert_eq!(server_token_with(None, Some(&file), create).unwrap(), TOKEN);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{TOKEN}\n"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[trial]
 fn a_token_file_failure_retains_its_io_kind_without_changing_the_public_error() {
     let dir = scratch_dir("token-error-kind");
     for kind in [std::io::ErrorKind::TimedOut, std::io::ErrorKind::PermissionDenied] {
