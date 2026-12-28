@@ -1,12 +1,16 @@
 use jxl_bitstream::{Bitstream, unpack_signed};
+use jxl_grid::AllocTracker;
 use jxl_image::ImageHeader;
 use jxl_oxide_common::Bundle;
 
+use super::{AllocHandles, reserve_tracked};
 use crate::{FrameHeader, Result};
 
 #[derive(Debug)]
 pub struct Patches {
     pub patches: Vec<PatchRef>,
+    // Craft patch (tracked splines and patches)
+    _alloc_handles: AllocHandles,
 }
 
 #[derive(Debug)]
@@ -81,12 +85,18 @@ impl PatchBlendMode {
     }
 }
 
-impl Bundle<(&ImageHeader, &FrameHeader)> for Patches {
+// Craft patch (tracked splines and patches)
+fn too_many_patches(max_num_patches: u32) -> crate::Error {
+    tracing::error!(max_num_patches, "Too many patches");
+    jxl_bitstream::Error::ProfileConformance("too many patches").into()
+}
+
+impl Bundle<(&ImageHeader, &FrameHeader, Option<&AllocTracker>)> for Patches {
     type Error = crate::Error;
 
     fn parse(
         bitstream: &mut Bitstream,
-        (image_header, frame_header): (&ImageHeader, &FrameHeader),
+        (image_header, frame_header, tracker): (&ImageHeader, &FrameHeader, Option<&AllocTracker>),
     ) -> Result<Self> {
         let num_extra = image_header.metadata.ec_info.len();
         let alpha_channel_indices = image_header
@@ -103,7 +113,7 @@ impl Bundle<(&ImageHeader, &FrameHeader)> for Patches {
         let frame_width = frame_header.width;
         let frame_height = frame_header.height;
         let max_num_patch_refs =
-            (1 << 24).min((frame_width as u64 * frame_height as u64 / 16) as u32);
+            (1 << 24).min(frame_width as u64 * frame_height as u64 / 16) as u32;
         let max_num_patches = max_num_patch_refs * 4; // from libjxl limits
 
         let num_patch_refs = decoder.read_varint(bitstream, 0)?;
@@ -113,8 +123,15 @@ impl Bundle<(&ImageHeader, &FrameHeader)> for Patches {
             return Err(jxl_bitstream::Error::ProfileConformance("too many patches").into());
         }
 
+        // Craft patch (tracked splines and patches). Lists grow as entries are decoded.
+        let num_patch_refs = num_patch_refs as usize;
+        let num_blending = num_extra + 1;
+        let mut alloc_handles = AllocHandles::default();
+        let mut patches_handle = None;
+        let mut patches = Vec::new();
+
         let mut total_patches = 0u32;
-        let patches = std::iter::repeat_with(|| -> Result<_> {
+        for _ in 0..num_patch_refs {
             let ref_idx = decoder.read_varint(bitstream, 1)?;
             if ref_idx >= 4 {
                 tracing::error!(ref_idx, "PatchRef index out of bounds");
@@ -126,17 +143,21 @@ impl Bundle<(&ImageHeader, &FrameHeader)> for Patches {
             let y0 = decoder.read_varint(bitstream, 3)?;
             let width = decoder.read_varint(bitstream, 2)? + 1;
             let height = decoder.read_varint(bitstream, 2)? + 1;
-            let count = decoder.read_varint(bitstream, 7)? + 1;
+            let count = decoder.read_varint(bitstream, 7)?;
             tracing::trace!(ref_idx, x0, y0, width, height, count, "Patch target");
 
-            total_patches += count;
-            if total_patches > max_num_patches {
-                tracing::error!(total_patches, max_num_patches, "Too many patches");
-                return Err(jxl_bitstream::Error::ProfileConformance("too many patches").into());
-            }
+            // `count` is one less than the number of patches.
+            total_patches = total_patches
+                .checked_add(count)
+                .and_then(|total| total.checked_add(1))
+                .filter(|&total| total <= max_num_patches)
+                .ok_or_else(|| too_many_patches(max_num_patches))?;
+            let count = count as usize + 1;
 
+            let mut targets_handle = None;
+            let mut patch_targets = Vec::new();
             let mut prev_xy = None;
-            let patch_targets = std::iter::repeat_with(|| -> Result<_> {
+            for _ in 0..count {
                 let (x, y) = if let Some((px, py)) = prev_xy {
                     let dx = decoder.read_varint(bitstream, 6)?;
                     let dy = decoder.read_varint(bitstream, 6)?;
@@ -159,7 +180,9 @@ impl Bundle<(&ImageHeader, &FrameHeader)> for Patches {
                 };
                 prev_xy = Some((x, y));
 
-                let blending = std::iter::repeat_with(|| -> Result<_> {
+                let mut blending_handle = None;
+                let mut blending = Vec::new();
+                for _ in 0..num_blending {
                     let raw_mode = decoder.read_varint(bitstream, 5)?;
                     let mode = PatchBlendMode::try_from(raw_mode)?;
                     let alpha_channel = if raw_mode >= 4 && alpha_channel_indices.len() >= 2 {
@@ -173,33 +196,36 @@ impl Bundle<(&ImageHeader, &FrameHeader)> for Patches {
                         false
                     };
 
-                    Ok(BlendingModeInformation {
+                    reserve_tracked(&mut blending, num_blending, tracker, &mut blending_handle)?;
+                    blending.push(BlendingModeInformation {
                         mode,
                         alpha_channel,
                         clamp,
-                    })
-                })
-                .take(num_extra + 1)
-                .collect::<Result<Vec<_>>>()?;
+                    });
+                }
 
-                Ok(PatchTarget { x, y, blending })
-            })
-            .take(count as usize)
-            .collect::<Result<Vec<_>>>()?;
+                alloc_handles.keep(&mut blending_handle, tracker)?;
+                reserve_tracked(&mut patch_targets, count, tracker, &mut targets_handle)?;
+                patch_targets.push(PatchTarget { x, y, blending });
+            }
 
-            Ok(PatchRef {
+            alloc_handles.keep(&mut targets_handle, tracker)?;
+            reserve_tracked(&mut patches, num_patch_refs, tracker, &mut patches_handle)?;
+            patches.push(PatchRef {
                 ref_idx,
                 x0,
                 y0,
                 width,
                 height,
                 patch_targets,
-            })
-        })
-        .take(num_patch_refs as usize)
-        .collect::<Result<Vec<_>>>()?;
+            });
+        }
 
         decoder.finalize()?;
-        Ok(Self { patches })
+        alloc_handles.keep(&mut patches_handle, tracker)?;
+        Ok(Self {
+            patches,
+            _alloc_handles: alloc_handles,
+        })
     }
 }

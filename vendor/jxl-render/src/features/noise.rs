@@ -1,10 +1,18 @@
 use std::num::Wrapping;
 
 use jxl_frame::{FrameHeader, data::NoiseParameters};
-use jxl_grid::{AlignedGrid, AllocTracker, SharedSubgrid};
+use jxl_grid::{AlignedGrid, AllocTracker, MutableSubgrid, SharedSubgrid};
 use jxl_threadpool::JxlThreadPool;
 
+use super::track;
 use crate::{ImageWithRegion, Region, Result};
+
+// Craft patch (tracked noise)
+/// One group of one channel to convolve, and the groups around it.
+type NoiseJob<'out, 'noise> = (
+    MutableSubgrid<'out, f32>,
+    [Option<SharedSubgrid<'noise, f32>>; 9],
+);
 
 // Padding for 5x5 kernel convolution step
 const PADDING: usize = 2;
@@ -102,9 +110,18 @@ fn init_noise(
 
     let group_dim = header.group_dim() as usize;
     let groups_per_row = width.div_ceil(group_dim);
-    let num_groups = groups_per_row * height.div_ceil(group_dim);
+    // Craft patch (tracked noise): the list of groups, the three jobs of each group, and the list
+    // that `into_groups` returns for one channel
+    let num_groups = groups_per_row
+        .checked_mul(height.div_ceil(group_dim))
+        .ok_or(jxl_frame::Error::OutOfMemory)?;
+    let _lists_handle =
+        track::<(NoiseGroup, [NoiseJob; 3], MutableSubgrid<f32>)>(tracker, num_groups)?;
 
-    let mut noise_groups = Vec::with_capacity(num_groups);
+    let mut noise_groups = Vec::new();
+    noise_groups
+        .try_reserve_exact(num_groups)
+        .map_err(jxl_frame::Error::from)?;
     for group_idx in 0..num_groups {
         let group_x = group_idx % groups_per_row;
         let group_y = group_idx / groups_per_row;
@@ -125,7 +142,9 @@ fn init_noise(
     ];
 
     // Each channel is convolved by the 5×5 kernel
-    let mut jobs = Vec::with_capacity(num_groups * 3);
+    let mut jobs: Vec<NoiseJob> = Vec::new();
+    jobs.try_reserve_exact(num_groups * 3)
+        .map_err(jxl_frame::Error::from)?;
     for (channel_idx, out) in convolved.iter_mut().enumerate() {
         for (group_idx, out_subgrid) in out
             .as_subgrid_mut()
@@ -455,4 +474,45 @@ fn split_mix_64(z: Wrapping<u64>) -> Wrapping<u64> {
     let z = (z ^ (z >> 30)) * Wrapping(0xBF58476D1CE4E5B9);
     let z = (z ^ (z >> 27)) * Wrapping(0x94D049BB133111EB);
     z ^ (z >> 31)
+}
+
+// Craft patch (tracked noise)
+#[cfg(test)]
+mod tests {
+    use jxl_bitstream::Bitstream;
+    use jxl_image::ImageHeader;
+    use jxl_oxide_common::Bundle;
+
+    use super::*;
+    use crate::Error;
+
+    /// The header of a frame of the given size with default values, so with groups of 256×256.
+    fn frame_header(width: u32, height: u32) -> FrameHeader {
+        // Signature, 32 times 8 rows, square ratio, default metadata; the rest reads as zeros
+        let image = [0xff, 0x0a, 0x7f, 0x06, 0, 0, 0, 0];
+        let image_header = ImageHeader::parse(&mut Bitstream::new(&image), ()).unwrap();
+        let mut header =
+            FrameHeader::parse(&mut Bitstream::new(&[1, 0, 0, 0]), &image_header).unwrap();
+        header.width = width;
+        header.height = height;
+        header
+    }
+
+    #[test]
+    fn group_lists_count_against_the_limit() {
+        let header = frame_header(256 * 64, 8);
+        assert_eq!(header.group_dim(), 256);
+        let render = |limit| {
+            let tracker = AllocTracker::with_limit(limit);
+            init_noise(0, 0, &header, Some(&tracker), &JxlThreadPool::none())
+        };
+
+        // Three channels of noise and of convolved noise, and the rows and padding of the
+        // convolution
+        let pixels = 256 * 64 * 8 * 3 * 2 * 4 + 8192;
+        let lists = 64 * std::mem::size_of::<(NoiseGroup, [NoiseJob; 3], MutableSubgrid<f32>)>();
+        assert!(lists > 8192);
+        assert!(matches!(render(pixels), Err(Error::Buffer(_))));
+        assert!(render(pixels + lists).is_ok());
+    }
 }

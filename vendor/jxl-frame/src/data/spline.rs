@@ -1,28 +1,40 @@
 use jxl_bitstream::{Bitstream, unpack_signed};
 use jxl_coding::Decoder;
+use jxl_grid::AllocTracker;
 use jxl_oxide_common::Bundle;
 
+use super::{AllocHandles, reserve_tracked};
 use crate::{FrameHeader, Result};
 
 const MAX_NUM_SPLINES: usize = 1 << 24;
 const MAX_NUM_CONTROL_POINTS: usize = 1 << 20;
+// Craft patch (control point range)
+/// Control point coordinates stay below this value, as in libjxl, so that a step of one pixel along
+/// the curve changes them.
+const POSITION_LIMIT: i64 = 1 << 23;
 
 /// Holds quantized splines
 #[derive(Debug)]
 pub struct Splines {
     pub quant_splines: Vec<QuantSpline>,
     pub quant_adjust: i32,
+    // Craft patch (tracked splines and patches)
+    pub(super) _alloc_handles: AllocHandles,
 }
 
-impl Bundle<&FrameHeader> for Splines {
+impl Bundle<(&FrameHeader, Option<&AllocTracker>)> for Splines {
     type Error = crate::Error;
 
-    fn parse(bitstream: &mut Bitstream, header: &FrameHeader) -> Result<Self> {
+    fn parse(
+        bitstream: &mut Bitstream,
+        (header, tracker): (&FrameHeader, Option<&AllocTracker>),
+    ) -> Result<Self> {
         let mut decoder = jxl_coding::Decoder::parse(bitstream, 6)?;
         decoder.begin(bitstream)?;
 
         let num_splines = decoder.read_varint(bitstream, 2)? as usize;
-        let num_pixels = (header.width * header.height) as usize;
+        let num_pixels =
+            usize::try_from(header.width as u64 * header.height as u64).unwrap_or(usize::MAX);
         let max_num_splines = usize::min(MAX_NUM_SPLINES, num_pixels / 4);
         if num_splines >= max_num_splines {
             tracing::error!(num_splines, max_num_splines, "Too many splines");
@@ -30,44 +42,73 @@ impl Bundle<&FrameHeader> for Splines {
         }
         let num_splines = num_splines + 1;
 
-        let mut start_points = vec![(0i64, 0i64); num_splines];
+        // Craft patch (tracked splines and patches). Lists grow as entries are decoded.
+        let mut alloc_handles = AllocHandles::default();
+        let mut splines_handle = None;
+        let mut splines = Vec::new();
+        let mut start_points_handle = None;
+        let mut start_points = Vec::new();
         let mut prev_point = (
             decoder.read_varint(bitstream, 1)? as i64,
             decoder.read_varint(bitstream, 1)? as i64,
         );
-        start_points[0] = prev_point;
-        for next_point in &mut start_points[1..] {
+        reserve_tracked(
+            &mut start_points,
+            num_splines,
+            tracker,
+            &mut start_points_handle,
+        )?;
+        start_points.push(prev_point);
+        for _ in 1..num_splines {
             let x = decoder.read_varint(bitstream, 1)?;
             let y = decoder.read_varint(bitstream, 1)?;
             prev_point.0 += unpack_signed(x) as i64;
             prev_point.1 += unpack_signed(y) as i64;
-            *next_point = prev_point;
+            reserve_tracked(
+                &mut start_points,
+                num_splines,
+                tracker,
+                &mut start_points_handle,
+            )?;
+            start_points.push(prev_point);
         }
 
         let quant_adjust = unpack_signed(decoder.read_varint(bitstream, 0)?);
 
-        let mut splines: Vec<QuantSpline> = Vec::with_capacity(num_splines);
         let mut acc_control_points = 0usize;
         for start_point in start_points {
             let spline = QuantSpline::parse(
                 bitstream,
-                QuantSplineParams::new(start_point, num_pixels, &mut decoder, acc_control_points),
+                QuantSplineParams::new(
+                    start_point,
+                    num_pixels,
+                    &mut decoder,
+                    acc_control_points,
+                    tracker,
+                    &mut alloc_handles,
+                ),
             )?;
 
             acc_control_points += spline.quant_points.len();
+            reserve_tracked(&mut splines, num_splines, tracker, &mut splines_handle)?;
             splines.push(spline);
         }
+        drop(start_points_handle);
 
         decoder.finalize()?;
+        alloc_handles.keep(&mut splines_handle, tracker)?;
 
         Ok(Self {
             quant_adjust,
             quant_splines: splines,
+            _alloc_handles: alloc_handles,
         })
     }
 }
 
 impl Splines {
+    // Craft patch (spline area): the sums saturate, and a spline without color counts as one of
+    // the faintest color, as in libjxl, since its samples are drawn as well.
     pub(crate) fn estimate_area(&self, base_correlation_xb: Option<(f32, f32)>) -> u64 {
         let base_correlation_xb = base_correlation_xb.unwrap_or((0.0, 1.0));
         let corr_x = base_correlation_xb.0.abs().ceil() as u64;
@@ -81,22 +122,25 @@ impl Splines {
                     quant_color_dct
                         .into_iter()
                         .map(|q| div_ceil_qa(q.unsigned_abs(), quant_adjust))
-                        .sum()
+                        .fold(0, u64::saturating_add)
                 });
 
-                color_xyb[0] += corr_x * color_xyb[1];
-                color_xyb[2] += corr_b * color_xyb[1];
-                log2_ceil(1u64 + color_xyb.into_iter().max().unwrap()) as u64
+                color_xyb[0] = color_xyb[0].saturating_add(corr_x.saturating_mul(color_xyb[1]));
+                color_xyb[2] = color_xyb[2].saturating_add(corr_b.saturating_mul(color_xyb[1]));
+                let max_color = color_xyb.into_iter().max().unwrap();
+                u64::from(log2_ceil(max_color.saturating_add(1))).max(1)
             };
 
             let mut width_estimate = 0u64;
             for quant_sigma_dct in quant_spline.sigma_dct {
                 let quant_sigma_dct = quant_sigma_dct.unsigned_abs();
                 let weight = 1 + div_ceil_qa(quant_sigma_dct, quant_adjust);
-                width_estimate += weight * weight * log_color;
+                let area = weight.saturating_mul(weight).saturating_mul(log_color);
+                width_estimate = width_estimate.saturating_add(area);
             }
 
-            total_area += width_estimate * quant_spline.manhattan_distance;
+            total_area = total_area
+                .saturating_add(width_estimate.saturating_mul(quant_spline.manhattan_distance));
         }
 
         total_area
@@ -105,7 +149,8 @@ impl Splines {
 
 #[inline]
 fn log2_ceil(x: u64) -> u32 {
-    x.next_power_of_two().trailing_zeros()
+    x.checked_next_power_of_two()
+        .map_or(u64::BITS, u64::trailing_zeros)
 }
 
 #[inline]
@@ -115,7 +160,7 @@ fn div_ceil_qa(dividend: u32, quant_adjust: i32) -> u64 {
         let quant_adjust = quant_adjust as u64;
         (8 * dividend + 7 + quant_adjust) / (8 + quant_adjust)
     } else {
-        let abs_quant_adjust = (-quant_adjust) as u64;
+        let abs_quant_adjust = quant_adjust.unsigned_abs() as u64;
         dividend + (dividend * abs_quant_adjust).div_ceil(8)
     }
 }
@@ -125,6 +170,8 @@ struct QuantSplineParams<'d> {
     num_pixels: usize,
     decoder: &'d mut Decoder,
     acc_control_points: usize,
+    tracker: Option<&'d AllocTracker>,
+    alloc_handles: &'d mut AllocHandles,
 }
 
 impl<'d> QuantSplineParams<'d> {
@@ -133,13 +180,28 @@ impl<'d> QuantSplineParams<'d> {
         num_pixels: usize,
         decoder: &'d mut Decoder,
         acc_control_points: usize,
+        tracker: Option<&'d AllocTracker>,
+        alloc_handles: &'d mut AllocHandles,
     ) -> Self {
         Self {
             start_point,
             num_pixels,
             decoder,
             acc_control_points,
+            tracker,
+            alloc_handles,
         }
+    }
+}
+
+// Craft patch (control point range)
+fn check_position((x, y): (i64, i64)) -> Result<()> {
+    let range = 1 - POSITION_LIMIT..POSITION_LIMIT;
+    if range.contains(&x) && range.contains(&y) {
+        Ok(())
+    } else {
+        tracing::error!(x, y, "Spline control point out of range");
+        Err(jxl_bitstream::Error::ValidationFailed("spline control point out of range").into())
     }
 }
 
@@ -164,20 +226,31 @@ impl Bundle<QuantSplineParams<'_>> for QuantSpline {
             num_pixels,
             decoder,
             acc_control_points,
+            tracker,
+            alloc_handles,
         } = params;
 
         let num_points = decoder.read_varint(bitstream, 3)? as usize;
-        let acc_num_points = acc_control_points + num_points;
+        let acc_num_points = acc_control_points.saturating_add(num_points);
         let max_num_points = usize::min(MAX_NUM_CONTROL_POINTS, num_pixels / 2);
         if acc_num_points > max_num_points {
             tracing::error!(num_points, max_num_points, "Too many spline points");
             return Err(jxl_bitstream::Error::ProfileConformance("too many spline points").into());
         }
 
-        let mut quant_points = Vec::with_capacity(1 + num_points);
+        // Craft patch (tracked splines and patches). Points grow as they are decoded.
+        let mut points_handle = None;
+        let mut quant_points = Vec::new();
+        check_position(start_point)?;
         let mut cur_value = start_point;
         let mut cur_delta = (0, 0);
         let mut manhattan_distance = 0u64;
+        reserve_tracked(
+            &mut quant_points,
+            num_points + 1,
+            tracker,
+            &mut points_handle,
+        )?;
         quant_points.push(cur_value);
         for _ in 0..num_points {
             let prev_value = cur_value;
@@ -193,12 +266,19 @@ impl Bundle<QuantSplineParams<'_>> for QuantSpline {
             cur_value.1 = cur_value.1.checked_add(cur_delta.1).ok_or(
                 jxl_bitstream::Error::ValidationFailed("control point overflowed"),
             )?;
+            check_position(cur_value)?;
             if cur_value == prev_value {
                 return Err(jxl_bitstream::Error::ValidationFailed(
                     "two consecutive control points have the same value",
                 )
                 .into());
             }
+            reserve_tracked(
+                &mut quant_points,
+                num_points + 1,
+                tracker,
+                &mut points_handle,
+            )?;
             quant_points.push(cur_value);
         }
 
@@ -214,6 +294,7 @@ impl Bundle<QuantSplineParams<'_>> for QuantSpline {
             *i = unpack_signed(decoder.read_varint(bitstream, 5)?);
         }
 
+        alloc_handles.keep(&mut points_handle, tracker)?;
         Ok(Self {
             quant_points,
             manhattan_distance,

@@ -4,8 +4,10 @@ use jxl_frame::{
     FrameHeader,
     data::{QuantSpline, Splines},
 };
+use jxl_grid::{AllocHandle, AllocTracker};
 
-use crate::ImageWithRegion;
+use super::track;
+use crate::{ImageWithRegion, Result};
 
 /// Holds control point coordinates and dequantized DCT32 coefficients of XYB channels, σ parameter of the spline
 #[derive(Debug)]
@@ -35,6 +37,47 @@ impl std::fmt::Display for Spline {
 struct SplineArc {
     point: Point,
     length: f32,
+}
+
+// Craft patch (tracked splines)
+/// The samples of a spline, one per pixel of its length, recorded in an allocation tracker.
+struct SplineSamples {
+    samples: Vec<SplineArc>,
+    max_samples: usize,
+    tracker: Option<AllocTracker>,
+    alloc_handle: Option<AllocHandle>,
+}
+
+impl SplineSamples {
+    fn new(curve_length: f64, tracker: Option<&AllocTracker>) -> Self {
+        Self {
+            samples: Vec::new(),
+            // Far from the origin, rounding shortens the steps between samples, so a curve can have
+            // more samples than pixels of length. When rounding cancels the steps altogether, the
+            // curve never reaches its end, and `push` returns an error.
+            max_samples: ((curve_length * 2.0) as usize).saturating_add(16),
+            tracker: tracker.cloned(),
+            alloc_handle: None,
+        }
+    }
+
+    fn push(&mut self, sample: SplineArc) -> Result<()> {
+        let len = self.samples.len();
+        if len >= self.max_samples {
+            tracing::error!(len, "Spline has more samples than its length allows");
+            return Err(jxl_bitstream::Error::ValidationFailed("spline is too long").into());
+        }
+        if len == self.samples.capacity() {
+            let capacity = len.saturating_mul(2).clamp(16, self.max_samples);
+            let alloc_handle = track::<SplineArc>(self.tracker.as_ref(), capacity)?;
+            self.samples
+                .try_reserve_exact(capacity - len)
+                .map_err(jxl_frame::Error::from)?;
+            self.alloc_handle = alloc_handle;
+        }
+        self.samples.push(sample);
+        Ok(())
+    }
 }
 
 impl Spline {
@@ -86,15 +129,22 @@ impl Spline {
         }
     }
 
-    fn get_samples(&self) -> Vec<SplineArc> {
+    fn get_samples(&self, tracker: Option<&AllocTracker>) -> Result<SplineSamples> {
         let upsampled_points = self.get_upsampled_points();
+
+        // Craft patch (tracked splines)
+        let curve_length: f64 = upsampled_points
+            .windows(2)
+            .map(|points| f64::from((points[1] - points[0]).norm()))
+            .sum();
+        let mut all_samples = SplineSamples::new(curve_length, tracker);
 
         let mut current = upsampled_points[0];
         let mut next_idx = 0;
-        let mut all_samples = vec![SplineArc {
+        all_samples.push(SplineArc {
             point: current,
             length: 1f32,
-        }];
+        })?;
 
         while next_idx < upsampled_points.len() {
             let mut prev = current;
@@ -104,7 +154,7 @@ impl Spline {
                     all_samples.push(SplineArc {
                         point: prev,
                         length: arclength,
-                    });
+                    })?;
                     break;
                 }
                 let next = upsampled_points[next_idx];
@@ -116,7 +166,7 @@ impl Spline {
                     all_samples.push(SplineArc {
                         point: current,
                         length: 1.0,
-                    });
+                    })?;
                     break;
                 }
                 arclength += arclength_to_next;
@@ -124,7 +174,7 @@ impl Spline {
                 next_idx += 1;
             }
         }
-        all_samples
+        Ok(all_samples)
     }
 
     /// Returns the points for Cetripetal Catmull-Rom spline segments
@@ -137,7 +187,7 @@ impl Spline {
         let mut extended = Vec::with_capacity(s.len() + 2);
 
         extended.push(s[1].mirror(&s[0]));
-        extended.append(&mut s.clone());
+        extended.extend_from_slice(s);
         extended.push(s[s.len() - 2].mirror(&s[s.len() - 1]));
 
         let mut upsampled = Vec::with_capacity(16 * (extended.len() - 3) + 1);
@@ -184,12 +234,18 @@ pub fn render_spline(
     base_correlations_xb: Option<(f32, f32)>,
 ) -> crate::Result<()> {
     let region = base_grid.regions_and_shifts()[0].0;
+    let tracker = base_grid.alloc_tracker().cloned();
 
     for quant_spline in &splines.quant_splines {
+        // Craft patch (tracked splines): the points, a copy with the two mirrored ends, and 16
+        // upsampled points for each of them
+        let _points_handle =
+            track::<[Point; 18]>(tracker.as_ref(), quant_spline.quant_points.len())?;
         let spline = Spline::dequant(quant_spline, splines.quant_adjust, base_correlations_xb);
         tracing::trace!("{}", spline);
 
-        let all_samples = spline.get_samples();
+        let samples = spline.get_samples(tracker.as_ref())?;
+        let all_samples = &samples.samples;
         let arclength = all_samples.len() as f32 - 2.0 + all_samples.last().unwrap().length;
         for (i, arc) in all_samples.iter().enumerate() {
             let arclength_from_start = f32::min(1.0, (i as f32) / arclength);
@@ -328,4 +384,56 @@ fn erf(x: f32) -> f32 {
 
     // Change sign if needed.
     if x < 0.0 { -result } else { result }
+}
+
+// Craft patch (tracked splines)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Error;
+
+    fn spline(points: [(f32, f32); 2]) -> Spline {
+        Spline {
+            points: points.map(|(x, y)| Point::new(x, y)).to_vec(),
+            xyb_dct: [[0.0; 32]; 3],
+            sigma_dct: [0.0; 32],
+        }
+    }
+
+    #[test]
+    fn samples_count_against_the_limit() {
+        let spline = spline([(0.0, 0.0), (5000.0, 0.0)]);
+        let sample_size = std::mem::size_of::<SplineArc>();
+
+        let tracker = AllocTracker::with_limit(5000 * sample_size);
+        assert!(matches!(
+            spline.get_samples(Some(&tracker)),
+            Err(Error::Buffer(_))
+        ));
+
+        let limit = 20_000 * sample_size;
+        let tracker = AllocTracker::with_limit(limit);
+        let samples = spline.get_samples(Some(&tracker)).unwrap();
+        assert!((5000..5010).contains(&samples.samples.len()));
+        let recorded = samples.samples.capacity() * sample_size;
+        assert!(tracker.alloc::<u8>(limit - recorded + 1).is_err());
+        assert!(tracker.alloc::<u8>(limit - recorded).is_ok());
+        drop(samples);
+        assert!(tracker.alloc::<u8>(limit).is_ok());
+
+        let untracked = spline.get_samples(None).unwrap();
+        assert!((5000..5010).contains(&untracked.samples.len()));
+    }
+
+    #[test]
+    fn steps_lost_to_rounding_end_with_an_error() {
+        // At this distance from the origin, coordinates are multiples of 4.
+        let start = (1u32 << 25) as f32;
+        let spline = spline([(start, 0.0), (start + 400.0, 0.0)]);
+        let tracker = AllocTracker::with_limit(1 << 20);
+        assert!(matches!(
+            spline.get_samples(Some(&tracker)),
+            Err(Error::Bitstream(_))
+        ));
+    }
 }

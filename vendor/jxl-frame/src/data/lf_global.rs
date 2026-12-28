@@ -52,9 +52,10 @@ impl<S: Sample> Bundle<LfGlobalParams<'_, '_>> for LfGlobal<S> {
         let LfGlobalParams {
             image_header,
             frame_header: header,
+            tracker,
             ..
         } = params;
-        let image_size = (header.width * header.height) as u64;
+        let image_size = header.width as u64 * header.height as u64;
 
         let patches = header
             .flags
@@ -63,7 +64,7 @@ impl<S: Sample> Bundle<LfGlobalParams<'_, '_>> for LfGlobal<S> {
                 let span = tracing::span!(tracing::Level::TRACE, "Decode Patches");
                 let _guard = span.enter();
 
-                let patches = Patches::parse(bitstream, (image_header, header))?;
+                let patches = Patches::parse(bitstream, (image_header, header, tracker))?;
                 let it = patches
                     .patches
                     .iter()
@@ -90,7 +91,7 @@ impl<S: Sample> Bundle<LfGlobalParams<'_, '_>> for LfGlobal<S> {
                 let span = tracing::span!(tracing::Level::TRACE, "Decode Splines");
                 let _guard = span.enter();
 
-                Splines::parse(bitstream, header)
+                Splines::parse(bitstream, (header, tracker))
             })
             .transpose()?;
         let noise = header
@@ -133,7 +134,8 @@ impl<S: Sample> Bundle<LfGlobalParams<'_, '_>> for LfGlobal<S> {
             let estimated_area = splines.estimate_area(base_correlation_xb);
 
             // Maximum total_estimated_area_reached for Level 10
-            let max_estimated_area = (1u64 << 42).min(1024 * image_size + (1u64 << 32));
+            let max_estimated_area =
+                (1u64 << 42).min(image_size.saturating_mul(1024).saturating_add(1u64 << 32));
             if estimated_area > max_estimated_area {
                 tracing::error!(
                     estimated_area,

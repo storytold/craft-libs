@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use jxl_grid::{AllocHandle, AllocTracker};
+
 use crate::{
     ColorManagementSystem, ColourEncoding, ColourSpace, EnumColourEncoding, Error,
     OpsinInverseMatrix, PreparedTransform, RenderingIntent, Result, ToneMapping, TransferFunction,
@@ -45,15 +47,33 @@ impl ColorEncodingWithProfile {
     /// # Errors
     /// This function will return an error if it cannot parse the ICC profile.
     pub fn with_icc(icc_profile: &[u8]) -> Result<Self> {
+        Self::with_icc_and_tracker(icc_profile, None).map(|(encoding, _)| encoding)
+    }
+
+    // Craft patch (tracked ICC profile)
+    /// Creates a color encoding from ICC profile, recording the copy of the profile in `tracker`.
+    ///
+    /// The copy counts against the limit until the returned handle is dropped. A profile that enum
+    /// values can describe is not copied.
+    ///
+    /// # Errors
+    /// This function will return an error if it cannot parse the ICC profile, or if the copy
+    /// exceeds the limit of `tracker`.
+    pub fn with_icc_and_tracker(
+        icc_profile: &[u8],
+        tracker: Option<&AllocTracker>,
+    ) -> Result<(Self, Option<AllocHandle>)> {
         match crate::icc::parse_icc(icc_profile) {
-            Ok(encoding) => Ok(Self::new(encoding)),
+            Ok(encoding) => Ok((Self::new(encoding), None)),
             Err(Error::UnsupportedIccProfile) => {
                 let raw = crate::icc::parse_icc_raw(icc_profile)?;
-                Ok(Self {
+                let handle = crate::icc::track(tracker, icc_profile.len())?;
+                let encoding = Self {
                     encoding: ColourEncoding::IccProfile(raw.color_space()),
                     icc_profile: icc_profile.to_vec(),
                     is_cmyk: raw.is_cmyk(),
-                })
+                };
+                Ok((encoding, handle))
             }
             Err(e) => Err(e),
         }

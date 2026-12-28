@@ -331,7 +331,11 @@ impl Frame {
                 }
                 Err(e) if !loaded && e.unexpected_eof() => Err(e),
                 Err(e) => {
-                    self.all_group_offsets.has_error.store(1, Ordering::Relaxed);
+                    // Craft patch (single-entry TOC memory errors).
+                    // Return the memory error instead of HadError if the next parse runs out of memory.
+                    if !e.is_out_of_memory() {
+                        self.all_group_offsets.has_error.store(1, Ordering::Relaxed);
+                    }
                     Err(e)
                 }
             }
@@ -405,7 +409,11 @@ impl Frame {
                 }
                 Err(e) if !loaded && e.unexpected_eof() => None,
                 Err(e) => {
-                    self.all_group_offsets.has_error.store(2, Ordering::Relaxed);
+                    // Craft patch (single-entry TOC memory errors).
+                    // Return the memory error instead of HadError if the next parse runs out of memory.
+                    if !e.is_out_of_memory() {
+                        self.all_group_offsets.has_error.store(2, Ordering::Relaxed);
+                    }
                     Some(Err(e))
                 }
             }
@@ -524,7 +532,11 @@ impl Frame {
                 }
                 Err(e) if !loaded && e.unexpected_eof() => Err(e),
                 Err(e) => {
-                    self.all_group_offsets.has_error.store(3, Ordering::Relaxed);
+                    // Craft patch (single-entry TOC memory errors).
+                    // Return the memory error instead of HadError if the next parse runs out of memory.
+                    if !e.is_out_of_memory() {
+                        self.all_group_offsets.has_error.store(3, Ordering::Relaxed);
+                    }
                     Err(e)
                 }
             })

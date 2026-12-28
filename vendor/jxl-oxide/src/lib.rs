@@ -362,8 +362,12 @@ impl UninitializedJxlImage {
             }
         };
 
+        let mut icc_handle = None;
         let embedded_icc = if image_header.metadata.colour_encoding.want_icc() {
-            let icc = match jxl_color::icc::read_icc(&mut bitstream) {
+            // Craft patch (tracked ICC profile)
+            let tracker = self.tracker.as_ref();
+            let icc = jxl_color::icc::read_icc_with_tracker(&mut bitstream, tracker);
+            let (encoded_icc, _encoded_handle) = match icc {
                 Ok(x) => x,
                 Err(e) if e.unexpected_eof() => {
                     return Ok(InitializeResult::NeedMoreData(self));
@@ -373,7 +377,8 @@ impl UninitializedJxlImage {
                 }
             };
             tracing::debug!("Image has an embedded ICC profile");
-            let icc = jxl_color::icc::decode_icc(&icc)?;
+            let (icc, handle) = jxl_color::icc::decode_icc_with_tracker(&encoded_icc, tracker)?;
+            icc_handle = handle;
             Some(icc)
         } else {
             None
@@ -435,6 +440,7 @@ impl UninitializedJxlImage {
             reader: self.reader,
             image_header,
             ctx: Box::new(ctx),
+            _icc_handle: icc_handle,
             render_spot_color,
             inner: JxlImageInner {
                 end_of_image: false,
@@ -465,6 +471,8 @@ pub struct JxlImage {
     reader: ContainerParser,
     image_header: Arc<ImageHeader>,
     ctx: Box<RenderContext>,
+    // Craft patch (tracked ICC profile)
+    _icc_handle: Option<jxl_grid::AllocHandle>,
     render_spot_color: bool,
     inner: JxlImageInner,
 }

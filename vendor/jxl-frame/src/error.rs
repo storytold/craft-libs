@@ -80,6 +80,19 @@ impl std::error::Error for Error {
 }
 
 impl Error {
+    // Craft patch (single-entry TOC memory errors).
+    /// Returns whether a memory allocation failed during parsing.
+    pub fn is_out_of_memory(&self) -> bool {
+        matches!(
+            self,
+            Self::OutOfMemory
+                | Self::Buffer(_)
+                | Self::Modular(jxl_modular::Error::Buffer(_))
+                | Self::VarDct(jxl_vardct::Error::Buffer(_))
+                | Self::VarDct(jxl_vardct::Error::Modular(jxl_modular::Error::Buffer(_)))
+        )
+    }
+
     /// Returns whether the error is caused by the unexpected EOF of the bitstream.
     pub fn unexpected_eof(&self) -> bool {
         let bitstream_err = match self {
@@ -104,3 +117,28 @@ impl Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+// Craft patch (single-entry TOC memory errors).
+#[cfg(test)]
+mod tests {
+    use super::Error;
+
+    #[test]
+    fn detects_allocation_failures_in_nested_errors() {
+        let tracker = jxl_grid::AllocTracker::with_limit(0);
+        let exhausted = || tracker.alloc::<u8>(1).unwrap_err();
+        for error in [
+            Error::OutOfMemory,
+            Error::Buffer(exhausted()),
+            Error::Modular(jxl_modular::Error::Buffer(exhausted())),
+            Error::VarDct(jxl_vardct::Error::Buffer(exhausted())),
+            Error::VarDct(jxl_vardct::Error::Modular(jxl_modular::Error::Buffer(
+                exhausted(),
+            ))),
+        ] {
+            assert!(error.is_out_of_memory(), "{error}");
+        }
+        assert!(!Error::HadError.is_out_of_memory());
+        assert!(!Error::Modular(jxl_modular::Error::InvalidMaTree).is_out_of_memory());
+    }
+}

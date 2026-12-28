@@ -199,9 +199,11 @@ impl KnownIccTrc {
     }
 }
 
+// Craft patch (ICC tag list). Borrow the validated tag list from the profile.
 pub(crate) struct IccProfile<'a> {
     pub(crate) header: super::IccHeader,
-    tags: Vec<RawTag<'a>>,
+    profile: &'a [u8],
+    tag_bytes: &'a [u8],
 }
 
 impl IccProfile<'_> {
@@ -219,6 +221,16 @@ impl IccProfile<'_> {
     pub(crate) fn is_cmyk(&self) -> bool {
         &self.header.color_space == b"CMYK"
     }
+
+    fn tags(&self) -> impl Iterator<Item = RawTag<'_>> {
+        self.tag_bytes.chunks_exact(12).map(|raw_tag| {
+            let range = tag_range(raw_tag);
+            RawTag {
+                tag: [raw_tag[0], raw_tag[1], raw_tag[2], raw_tag[3]],
+                data: &self.profile[range.start as usize..range.end as usize],
+            }
+        })
+    }
 }
 
 struct RawTag<'a> {
@@ -226,13 +238,22 @@ struct RawTag<'a> {
     data: &'a [u8],
 }
 
-pub(crate) fn parse_icc_raw(profile: &[u8]) -> Result<IccProfile> {
+fn tag_range(raw_tag: &[u8]) -> std::ops::Range<u64> {
+    let offset = u32::from_be_bytes([raw_tag[4], raw_tag[5], raw_tag[6], raw_tag[7]]);
+    let tag_size = u32::from_be_bytes([raw_tag[8], raw_tag[9], raw_tag[10], raw_tag[11]]);
+    let offset = u64::from(offset);
+    offset..offset + u64::from(tag_size)
+}
+
+pub(crate) fn parse_icc_raw(profile: &[u8]) -> Result<IccProfile<'_>> {
     if profile.len() < 128 {
         return Err(Error::IccParseFailure("profile is too short"));
     }
 
-    let size = u32::from_be_bytes([profile[0], profile[1], profile[2], profile[3]]);
-    if profile.len() != size as usize {
+    let size = u64::from(u32::from_be_bytes([
+        profile[0], profile[1], profile[2], profile[3],
+    ]));
+    if profile.len() as u64 != size {
         return Err(Error::IccParseFailure("profile size mismatch"));
     }
 
@@ -254,38 +275,34 @@ pub(crate) fn parse_icc_raw(profile: &[u8]) -> Result<IccProfile> {
     if size < 0x84 {
         return Ok(IccProfile {
             header,
-            tags: Vec::new(),
+            profile,
+            tag_bytes: &[],
         });
     }
 
     let tag_count =
         u32::from_be_bytes([profile[0x80], profile[0x81], profile[0x82], profile[0x83]]);
-    if size < 0x84 + 12 * tag_count {
+    let tag_list_end = 0x84 + 12 * u64::from(tag_count);
+    if size < tag_list_end {
         return Err(Error::IccParseFailure(
             "unexpected end of profile while reading tag list",
         ));
     }
 
-    let mut tags = Vec::new();
-    let tag_bytes = &profile[0x84..][..12 * tag_count as usize];
+    let tag_bytes = &profile[0x84..tag_list_end as usize];
     for raw_tag in tag_bytes.chunks_exact(12) {
-        let tag = [raw_tag[0], raw_tag[1], raw_tag[2], raw_tag[3]];
-        let offset = u32::from_be_bytes([raw_tag[4], raw_tag[5], raw_tag[6], raw_tag[7]]);
-        let tag_size = u32::from_be_bytes([raw_tag[8], raw_tag[9], raw_tag[10], raw_tag[11]]);
-        let tag_end = offset + tag_size;
-        if size < tag_end {
+        if size < tag_range(raw_tag).end {
             return Err(Error::IccParseFailure(
                 "unexpected end of profile while reading tag data",
             ));
         }
-
-        tags.push(RawTag {
-            tag,
-            data: &profile[offset as usize..tag_end as usize],
-        });
     }
 
-    Ok(IccProfile { header, tags })
+    Ok(IccProfile {
+        header,
+        profile,
+        tag_bytes,
+    })
 }
 
 pub fn detect_profile_info(profile: &[u8]) -> Result<IccProfileInfo> {
@@ -299,7 +316,7 @@ pub fn detect_profile_info(profile: &[u8]) -> Result<IccProfileInfo> {
     let mut trcs: [Option<KnownIccTrc>; 4] = [None; 4];
     let mut xyzs: [Option<[i32; 3]>; 3] = [None; 3];
     let mut cicp: Option<[u8; 4]> = None;
-    for tag in profile.tags {
+    for tag in profile.tags() {
         let data = tag.data;
         let tag = tag.tag;
         if data.len() < 4 {
@@ -566,8 +583,38 @@ pub fn icc_tf(profile: &[u8]) -> Option<TransferFunction> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_icc;
+    use super::{parse_icc, parse_icc_raw};
     use crate::*;
+
+    #[test]
+    fn tag_count_overflow() {
+        let mut profile = [0; 0x84];
+        profile[..4].copy_from_slice(&0x84u32.to_be_bytes());
+        for tag_count in [(u32::MAX - 0x84) / 12 + 1, 1 << 30] {
+            profile[0x80..0x84].copy_from_slice(&tag_count.to_be_bytes());
+            assert!(matches!(
+                parse_icc_raw(&profile),
+                Err(Error::IccParseFailure(
+                    "unexpected end of profile while reading tag list"
+                ))
+            ));
+        }
+    }
+
+    #[test]
+    fn tag_range_overflow() {
+        let mut profile = [0; 0x90];
+        profile[..4].copy_from_slice(&0x90u32.to_be_bytes());
+        profile[0x80..0x84].copy_from_slice(&1u32.to_be_bytes());
+        profile[0x88..0x8c].copy_from_slice(&0x90u32.to_be_bytes());
+        profile[0x8c..0x90].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(matches!(
+            parse_icc_raw(&profile),
+            Err(Error::IccParseFailure(
+                "unexpected end of profile while reading tag data"
+            ))
+        ));
+    }
 
     #[test]
     fn srgb_rel() {

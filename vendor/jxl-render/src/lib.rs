@@ -7,7 +7,7 @@ use jxl_color::{
     EnumColourEncoding, RenderingIntent, TransferFunction,
 };
 use jxl_frame::{Frame, FrameContext, header::FrameType};
-use jxl_grid::AllocTracker;
+use jxl_grid::{AllocHandle, AllocTracker};
 use jxl_image::{ImageHeader, ImageMetadata};
 use jxl_modular::Sample;
 use jxl_oxide_common::Bundle;
@@ -52,6 +52,9 @@ pub struct RenderContext {
     requested_image_region: Region,
     embedded_icc: Vec<u8>,
     requested_color_encoding: ColorEncodingWithProfile,
+    // Craft patch (tracked ICC profile)
+    /// Record of the copy of the embedded profile in `requested_color_encoding`.
+    requested_icc_handle: Option<AllocHandle>,
     cms: Box<dyn ColorManagementSystem + Send + Sync>,
     cached_transform: Mutex<Option<ColorTransform>>,
     force_wide_buffers: bool,
@@ -100,13 +103,19 @@ impl RenderContextBuilder {
 
     pub fn build(self, image_header: Arc<ImageHeader>) -> Result<RenderContext> {
         let color_encoding = &image_header.metadata.colour_encoding;
+        let mut requested_icc_handle = None;
         let requested_color_encoding = match color_encoding {
             ColourEncoding::Enum(encoding) => ColorEncodingWithProfile::new(encoding.clone()),
             ColourEncoding::IccProfile(color_space) => {
                 let header_is_gray = *color_space == ColourSpace::Grey;
 
-                let parsed_icc = match ColorEncodingWithProfile::with_icc(&self.embedded_icc) {
-                    Ok(parsed_icc) => {
+                // Craft patch (tracked ICC profile)
+                let parsed_icc = match ColorEncodingWithProfile::with_icc_and_tracker(
+                    &self.embedded_icc,
+                    self.tracker.as_ref(),
+                ) {
+                    Err(e @ jxl_color::Error::Buffer(_)) => return Err(e.into()),
+                    Ok((parsed_icc, handle)) => {
                         let icc_is_gray = parsed_icc.is_grayscale();
                         if header_is_gray != icc_is_gray {
                             tracing::error!(
@@ -129,6 +138,9 @@ impl RenderContextBuilder {
 
                         let allow_parsed_icc =
                             !image_header.metadata.xyb_encoded || is_supported_icc;
+                        if allow_parsed_icc {
+                            requested_icc_handle = handle;
+                        }
                         allow_parsed_icc.then_some(parsed_icc)
                     }
                     Err(e) => {
@@ -181,6 +193,7 @@ impl RenderContextBuilder {
             requested_image_region: full_image_region,
             embedded_icc: self.embedded_icc,
             requested_color_encoding,
+            requested_icc_handle,
             cms: Box::new(jxl_color::NullCms),
             cached_transform: Mutex::new(None),
             force_wide_buffers: self.force_wide_buffers,
@@ -221,6 +234,7 @@ impl RenderContext {
     pub fn request_color_encoding(&mut self, encoding: ColorEncodingWithProfile) {
         *self.cached_transform.get_mut().unwrap() = None;
         self.requested_color_encoding = encoding;
+        self.requested_icc_handle = None;
     }
 
     #[inline]
@@ -897,12 +911,17 @@ impl RenderContext {
         let metadata = self.metadata();
         let header_color_encoding = &metadata.colour_encoding;
 
-        let frame_color_encoding = if metadata.xyb_encoded {
-            ColorEncodingWithProfile::new(EnumColourEncoding::xyb(RenderingIntent::Perceptual))
+        // Craft patch (tracked ICC profile): the handle lives as long as the copy of the profile.
+        let (frame_color_encoding, _frame_icc_handle) = if metadata.xyb_encoded {
+            let encoding = EnumColourEncoding::xyb(RenderingIntent::Perceptual);
+            (ColorEncodingWithProfile::new(encoding), None)
         } else if let ColourEncoding::Enum(encoding) = header_color_encoding {
-            ColorEncodingWithProfile::new(encoding.clone())
+            (ColorEncodingWithProfile::new(encoding.clone()), None)
         } else {
-            ColorEncodingWithProfile::with_icc(&self.embedded_icc)?
+            ColorEncodingWithProfile::with_icc_and_tracker(
+                &self.embedded_icc,
+                self.tracker.as_ref(),
+            )?
         };
         tracing::trace!(?frame_color_encoding);
         tracing::trace!(requested_color_encoding = ?self.requested_color_encoding);
@@ -1049,4 +1068,64 @@ struct ReferenceFrames<S: Sample> {
 struct Reference<S: Sample> {
     pub(crate) frame: Arc<IndexedFrame>,
     pub(crate) image: Arc<FrameRenderHandle<S>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The header of an 8×8 image whose color is described by an RGB profile.
+    fn header_with_profile() -> Arc<ImageHeader> {
+        let bytes = [0xff, 0x0a, 0x41, 0x06, 0, 0, 0, 0];
+        let mut header = ImageHeader::parse(&mut Bitstream::new(&bytes), ()).unwrap();
+        header.metadata.xyb_encoded = false;
+        header.metadata.colour_encoding = ColourEncoding::IccProfile(ColourSpace::Rgb);
+        Arc::new(header)
+    }
+
+    /// An RGB profile of 1000 bytes without tags, which enum values cannot describe.
+    fn profile_without_tags() -> Vec<u8> {
+        let mut profile = vec![0; 1000];
+        profile[..4].copy_from_slice(&1000u32.to_be_bytes());
+        profile[16..20].copy_from_slice(b"RGB ");
+        profile
+    }
+
+    fn context_within(tracker: &AllocTracker) -> Result<RenderContext> {
+        RenderContext::builder()
+            .embedded_icc(profile_without_tags())
+            .alloc_tracker(tracker.clone())
+            .build(header_with_profile())
+    }
+
+    #[test]
+    fn requested_profile_counts_until_it_is_replaced() {
+        let tracker = AllocTracker::with_limit(1000);
+        let mut context = context_within(&tracker).unwrap();
+        assert_eq!(context.requested_color_encoding().icc_profile().len(), 1000);
+        assert!(tracker.alloc::<u8>(1).is_err());
+
+        let srgb = EnumColourEncoding::srgb(RenderingIntent::Relative);
+        context.request_color_encoding(ColorEncodingWithProfile::new(srgb));
+        assert!(tracker.alloc::<u8>(1000).is_ok());
+    }
+
+    #[test]
+    fn requested_profile_past_the_limit_is_an_error() {
+        let result = context_within(&AllocTracker::with_limit(999));
+        assert!(matches!(
+            result,
+            Err(Error::Color(jxl_color::Error::Buffer(_)))
+        ));
+    }
+
+    #[test]
+    fn color_transform_counts_its_copy_of_the_profile() {
+        let tracker = AllocTracker::with_limit(1999);
+        let context = context_within(&tracker).unwrap();
+        assert!(matches!(
+            context.cache_color_transform(),
+            Err(Error::Color(jxl_color::Error::Buffer(_)))
+        ));
+    }
 }

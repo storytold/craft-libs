@@ -2,11 +2,41 @@ use std::io::Cursor;
 use std::io::prelude::*;
 
 use jxl_bitstream::Bitstream;
+use jxl_grid::{AllocHandle, AllocTracker};
 
 use crate::{Error, Result};
 
+// Craft patch (tracked ICC profile)
+/// Records a buffer of `bytes` bytes, or returns an error if it exceeds the limit of `tracker`.
+pub(crate) fn track(tracker: Option<&AllocTracker>, bytes: usize) -> Result<Option<AllocHandle>> {
+    let handle = tracker
+        .map(|tracker| tracker.alloc::<u8>(bytes))
+        .transpose()?;
+    Ok(handle)
+}
+
+// Craft patch (tracked ICC profile)
+/// Returns an error if `len` more bytes would make the profile longer than its declared size.
+fn check_room(out: &[u8], output_size: u64, len: usize) -> Result<()> {
+    if len as u64 > output_size.saturating_sub(out.len() as u64) {
+        return Err(Error::InvalidIccStream("decoded ICC profile size mismatch"));
+    }
+    Ok(())
+}
+
 /// Reads the encoded ICC profile stream from the given bitstream.
 pub fn read_icc(bitstream: &mut Bitstream) -> Result<Vec<u8>> {
+    read_icc_with_tracker(bitstream, None).map(|(encoded_icc, _)| encoded_icc)
+}
+
+// Craft patch (tracked ICC profile)
+/// Reads the encoded ICC profile stream from the given bitstream, recording the buffer in `tracker`.
+///
+/// The buffer counts against the limit until the returned handle is dropped.
+pub fn read_icc_with_tracker(
+    bitstream: &mut Bitstream,
+    tracker: Option<&AllocTracker>,
+) -> Result<(Vec<u8>, Option<AllocHandle>)> {
     let enc_size = bitstream.read_u64()?;
     tracing::trace!(enc_size);
 
@@ -63,6 +93,8 @@ pub fn read_icc(bitstream: &mut Bitstream) -> Result<Vec<u8>> {
     }
 
     // Read remaining data
+    let handle = track(tracker, enc_size as usize)?;
+    encoded_icc.reserve_exact(enc_size as usize - max_size_header_len);
     encoded_icc.resize(enc_size as usize, 0);
     for (idx, b) in encoded_icc.iter_mut().enumerate().skip(max_size_header_len) {
         let sym = decoder.read_varint(bitstream, get_icc_ctx(idx, b1, b2))?;
@@ -76,7 +108,7 @@ pub fn read_icc(bitstream: &mut Bitstream) -> Result<Vec<u8>> {
     }
 
     decoder.finalize()?;
-    Ok(encoded_icc)
+    Ok((encoded_icc, handle))
 }
 
 fn get_icc_ctx(idx: usize, b1: u8, b2: u8) -> u32 {
@@ -189,6 +221,17 @@ fn shuffle4(bytes: &[u8]) -> Vec<u8> {
 
 /// Decodes the given ICC profile stream.
 pub fn decode_icc(stream: &[u8]) -> Result<Vec<u8>> {
+    decode_icc_with_tracker(stream, None).map(|(icc, _)| icc)
+}
+
+// Craft patch (tracked ICC profile)
+/// Decodes the given ICC profile stream, recording the buffers in `tracker`.
+///
+/// The decoded profile counts against the limit until the returned handle is dropped.
+pub fn decode_icc_with_tracker(
+    stream: &[u8],
+    tracker: Option<&AllocTracker>,
+) -> Result<(Vec<u8>, Option<AllocHandle>)> {
     use std::num::Wrapping;
 
     const COMMON_TAGS: [&[u8]; 19] = [
@@ -219,6 +262,7 @@ pub fn decode_icc(stream: &[u8]) -> Result<Vec<u8>> {
     }
     let (header_data, mut data) = data.split_at(header_size);
     let mut commands_stream = Cursor::new(commands);
+    let handle = track(tracker, output_size as usize)?;
     let mut out = Vec::with_capacity(output_size as usize);
 
     // Header
@@ -227,7 +271,7 @@ pub fn decode_icc(stream: &[u8]) -> Result<Vec<u8>> {
         out.push(p.wrapping_add(e));
     }
     if output_size <= 128 {
-        return Ok(out);
+        return Ok((out, handle));
     }
 
     // Tag
@@ -237,6 +281,7 @@ pub fn decode_icc(stream: &[u8]) -> Result<Vec<u8>> {
             return Err(Error::InvalidIccStream("num_tags too large"));
         }
         let num_tags = num_tags as u32;
+        check_room(&out, output_size, 4)?;
         out.extend_from_slice(&num_tags.to_be_bytes());
 
         let mut prev_tagstart = num_tags * 12 + 128;
@@ -248,7 +293,7 @@ pub fn decode_icc(stream: &[u8]) -> Result<Vec<u8>> {
                 .read_exact(std::slice::from_mut(&mut command))
                 .is_err()
             {
-                return Ok(out);
+                return Ok((out, handle));
             }
             let tagcode = command & 63;
             let tag = match tagcode {
@@ -281,6 +326,10 @@ pub fn decode_icc(stream: &[u8]) -> Result<Vec<u8>> {
 
             prev_tagstart = tagstart;
             prev_tagsize = tagsize;
+
+            // Tag codes 2 and 3 write three tags of 12 bytes each.
+            let entry_len = if matches!(tagcode, 2 | 3) { 36 } else { 12 };
+            check_room(&out, output_size, entry_len)?;
 
             out.extend_from_slice(tag);
             out.extend_from_slice(&tagstart.to_be_bytes());
@@ -317,6 +366,7 @@ pub fn decode_icc(stream: &[u8]) -> Result<Vec<u8>> {
                 }
                 let (bytes, next_data) = data.split_at(num);
                 data = next_data;
+                check_room(&out, output_size, num)?;
                 out.extend_from_slice(bytes);
             }
             2 | 3 => {
@@ -326,6 +376,8 @@ pub fn decode_icc(stream: &[u8]) -> Result<Vec<u8>> {
                 }
                 let (bytes, next_data) = data.split_at(num);
                 data = next_data;
+                check_room(&out, output_size, num)?;
+                let _shuffled = track(tracker, num)?;
                 let bytes = if command == 2 {
                     shuffle2(bytes)
                 } else {
@@ -363,6 +415,8 @@ pub fn decode_icc(stream: &[u8]) -> Result<Vec<u8>> {
                 }
                 let (bytes, next_data) = data.split_at(num);
                 data = next_data;
+                check_room(&out, output_size, num)?;
+                let _shuffled = track(tracker, if width == 1 { 0 } else { num })?;
                 let shuffled;
                 let bytes = match width {
                     1 => bytes,
@@ -402,12 +456,14 @@ pub fn decode_icc(stream: &[u8]) -> Result<Vec<u8>> {
                 if data.len() < 12 {
                     return Err(Error::InvalidIccStream("stream is too short"));
                 }
+                check_room(&out, output_size, 20)?;
                 out.extend_from_slice(&[b'X', b'Y', b'Z', b' ', 0, 0, 0, 0]);
                 let (bytes, next_data) = data.split_at(12);
                 data = next_data;
                 out.extend_from_slice(bytes);
             }
             16..=23 => {
+                check_room(&out, output_size, 8)?;
                 out.extend_from_slice(COMMON_DATA[command as usize - 16]);
                 out.extend_from_slice(&[0, 0, 0, 0]);
             }
@@ -419,5 +475,123 @@ pub fn decode_icc(stream: &[u8]) -> Result<Vec<u8>> {
     if out.len() != output_size as usize {
         return Err(Error::InvalidIccStream("decoded ICC profile size mismatch"));
     }
-    Ok(out)
+    Ok((out, handle))
+}
+
+// Craft patch (tracked ICC profile)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Packs `(value, bit count)` fields, least significant bit first.
+    fn pack(fields: &[(u64, usize)]) -> Vec<u8> {
+        let bits: Vec<u8> = fields
+            .iter()
+            .flat_map(|&(value, count)| (0..count).map(move |bit| (value >> bit & 1) as u8))
+            .collect();
+        let mut bytes: Vec<u8> = bits
+            .chunks(8)
+            .map(|chunk| chunk.iter().rev().fold(0, |byte, bit| byte << 1 | bit))
+            .collect();
+        bytes.extend([0; 16]);
+        bytes
+    }
+
+    /// An encoded profile of 60000 bytes, each 100, whose code takes no bits per byte.
+    fn long_encoded_profile() -> Vec<u8> {
+        pack(&[
+            // Encoded size, 60000
+            (3, 2),
+            (60000 & 0xfff, 12),
+            (1, 1),
+            (60000 >> 12, 8),
+            (0, 1),
+            // No LZ77, one cluster for all contexts, prefix code, integers without extra bits
+            (0, 1),
+            (1, 1),
+            (0, 2),
+            (1, 1),
+            (15, 4),
+            // Alphabet of 256 symbols, of which only symbol 100 is used
+            (1, 1),
+            (7, 4),
+            (127, 7),
+            (1, 2),
+            (0, 2),
+            (100, 8),
+        ])
+    }
+
+    /// A profile of 1132 bytes, the last 1000 of them shuffled.
+    fn shuffled_profile() -> Vec<u8> {
+        // Decoded size, size of the commands, no tags, end of the tags, shuffle 1000 bytes
+        let mut stream = vec![0xec, 0x08, 5, 1, 0, 2, 0xe8, 0x07];
+        stream.extend([0; 1128]);
+        stream
+    }
+
+    #[test]
+    fn encoded_profile_counts_against_the_limit() {
+        let stream = long_encoded_profile();
+        let read = |limit| {
+            let tracker = AllocTracker::with_limit(limit);
+            let result = read_icc_with_tracker(&mut Bitstream::new(&stream), Some(&tracker));
+            (tracker, result)
+        };
+
+        assert!(matches!(read(59_999).1, Err(Error::Buffer(_))));
+
+        let (tracker, result) = read(60_000);
+        let (encoded_icc, handle) = result.unwrap();
+        assert_eq!(encoded_icc, vec![100; 60_000]);
+        assert!(tracker.alloc::<u8>(1).is_err());
+        drop(handle);
+        assert!(tracker.alloc::<u8>(60_000).is_ok());
+
+        let untracked = read_icc(&mut Bitstream::new(&stream)).unwrap();
+        assert_eq!(untracked, encoded_icc);
+    }
+
+    #[test]
+    fn decoded_profile_counts_against_the_limit() {
+        let stream = shuffled_profile();
+        let decode = |limit| {
+            let tracker = AllocTracker::with_limit(limit);
+            let result = decode_icc_with_tracker(&stream, Some(&tracker));
+            (tracker, result)
+        };
+
+        assert!(matches!(decode(1131).1, Err(Error::Buffer(_))));
+        // The profile fits, but the copy that puts the bytes in order does not.
+        assert!(matches!(decode(1132 + 999).1, Err(Error::Buffer(_))));
+
+        let (tracker, result) = decode(1132 + 1000);
+        let (icc, handle) = result.unwrap();
+        assert_eq!(icc.len(), 1132);
+        assert!(tracker.alloc::<u8>(1001).is_err());
+        assert!(tracker.alloc::<u8>(1000).is_ok());
+        drop(handle);
+        assert!(tracker.alloc::<u8>(1132 + 1000).is_ok());
+
+        assert_eq!(decode_icc(&stream).unwrap(), icc);
+    }
+
+    #[test]
+    fn profile_does_not_grow_past_its_declared_size() {
+        // 131 bytes are declared: the header takes 128 and the tag count 4.
+        let mut stream = vec![0x83, 0x01, 1, 1];
+        stream.extend([0; 128]);
+        assert!(matches!(
+            decode_icc(&stream),
+            Err(Error::InvalidIccStream(_))
+        ));
+
+        // 144 bytes are declared: one tag fits after the tag count, and tag code 2 writes three.
+        let mut stream = vec![0x90, 0x01, 2, 2, 2];
+        stream.extend([0; 128]);
+        assert!(matches!(
+            decode_icc(&stream),
+            Err(Error::InvalidIccStream(_))
+        ));
+    }
 }
