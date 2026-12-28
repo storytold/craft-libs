@@ -163,6 +163,29 @@ fn a_stack_without_candidates_discards_queued_fallback_copies() {
 }
 
 #[trial]
+fn a_replaced_loader_retires_its_queued_arabic_face() {
+    let files = Files::new(vec![("Arab", vec![write("retired-arabic.ttf", ARABIC)])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    frames.frame(vec![], |_| {});
+    frames.frame(vec![], |ui| {
+        ui.label("ع");
+    });
+    let (name, ..) = registered_names(&frames).pop().expect("the loader queued an Arabic fallback");
+    assert!(!frames.ctx.fonts(|fonts| fonts.definitions().font_data.contains_key(&name)));
+    OnDemandFonts::new(files, None).install(&frames.ctx);
+    let mut replacement = egui_face("Ubuntu-Light");
+    replacement.tweak.scale = 0.5;
+    UiFonts::new(&I18nScripts).app_face("ui", replacement, &[FontRef::proportional()]).system_fonts(SystemFonts::Off).install(&frames.ctx);
+    frames.frame(vec![], |ui| {
+        ui.ctx().fonts(|fonts| {
+            assert!(!fonts.definitions().font_data.contains_key(&name));
+            assert!(fonts.definitions().families.values().all(|chain| !chain.contains(&name)));
+        });
+    });
+}
+
+#[trial]
 fn a_candidate_is_read_once_per_install() {
     // A file is read once and its bytes are shared with egui.
     let missing = std::env::temp_dir().join("craft-on-demand-missing.ttf");

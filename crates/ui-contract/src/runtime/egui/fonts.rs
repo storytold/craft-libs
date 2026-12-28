@@ -44,10 +44,11 @@ pub(crate) fn set_definitions(ctx: &Context, definitions: FontDefinitions) {
     let pending = (ctx.cumulative_pass_nr() > 0 || frame::in_pass(ctx)) && ctx.fonts(|fonts| fonts.definitions() != &definitions);
     if pending {
         ensure_plugin(ctx);
-        memory::with::<Providers, _>(ctx, |providers| providers.pending_stack = true);
+        let pass = if frame::in_pass(ctx) { ctx.cumulative_pass_nr() } else { u64::MAX };
+        memory::with::<Providers, _>(ctx, |providers| providers.pending_stack = Some(pass));
         ctx.set_fonts(definitions.clone());
         if ctx.fonts(|fonts| fonts.definitions() == &definitions) {
-            memory::with::<Providers, _>(ctx, |providers| providers.pending_stack = false);
+            memory::with::<Providers, _>(ctx, |providers| providers.pending_stack = None);
         }
     } else {
         ctx.set_fonts(definitions);
@@ -136,7 +137,7 @@ struct Providers {
     /// context providers (such as eframe's system font provider) are preserved by appending instead of replacing.
     replaced: bool,
     /// A stack queued after layout will rebuild the provider cache at the next pass.
-    pending_stack: bool,
+    pending_stack: Option<u64>,
 }
 
 /// How to update egui's font providers on the context.
@@ -157,7 +158,9 @@ fn apply_provider_action(ctx: &Context, action: ProviderAction) {
             // extending the host's provider list.
             // A pending replacement already invalidates the cache. Cloning the
             // applied fonts here would overwrite that replacement in egui.
-            if (ctx.cumulative_pass_nr() > 0 || frame::in_pass(ctx)) && !memory::with::<Providers, _>(ctx, |providers| providers.pending_stack) {
+            if (ctx.cumulative_pass_nr() > 0 || frame::in_pass(ctx))
+                && !memory::with::<Providers, _>(ctx, |providers| providers.pending_stack.is_some())
+            {
                 let mut definitions = ctx.fonts(|fonts| fonts.definitions().clone());
                 let marker = FontFamily::Name("craft_ui.internal.reload".into());
                 if definitions.families.remove(&marker).is_none() {
@@ -395,8 +398,21 @@ impl Plugin for FontsPlugin {
     }
 
     fn on_begin_pass(&mut self, ui: &mut Ui) {
-        memory::with::<Providers, _>(ui.ctx(), |providers| providers.pending_stack = false);
-        crate::fonts::on_demand::before_pass(ui.ctx());
+        // Another begin-pass plugin can already have laid out text and queued a new
+        // stack. Wait for it to apply before cleaning retired copies or refitting.
+        let pass = ui.ctx().cumulative_pass_nr();
+        let deferred = memory::with::<Providers, _>(ui.ctx(), |providers| {
+            if providers.pending_stack == Some(pass) {
+                return true;
+            }
+            providers.pending_stack = None;
+            false
+        });
+        if deferred {
+            ui.ctx().request_repaint();
+        } else {
+            crate::fonts::on_demand::before_pass(ui.ctx());
+        }
         let steps = memory::with::<Steps, _>(ui.ctx(), |steps| steps.0.clone());
         for step in steps {
             step(ui.ctx());

@@ -230,11 +230,13 @@ impl OnDemandFonts {
             if let Some(mut old) = loader.active.take()
                 && old.adding
                 && let Some(face) = old.registered.pop()
-                && face.baseline.is_some()
-                && (self.cjk_rows == CjkRows::Fit || !face.rows.is_empty())
             {
-                self.registered.push(face);
-                self.adding = true;
+                if face.baseline.is_some() && (self.cjk_rows == CjkRows::Fit || !face.rows.is_empty()) {
+                    self.registered.push(face);
+                    self.adding = true;
+                } else {
+                    loader.discard.extend(face.copies);
+                }
             }
             loader.disabled = false;
             loader.active = Some(self);
@@ -424,7 +426,7 @@ pub(super) fn uninstall(ctx: &Context) {
         loader.disabled = true;
         let old = loader.active.take();
         if let Some(face) = old.as_ref().filter(|active| active.adding).and_then(|active| active.registered.last()) {
-            loader.discard.clone_from(&face.copies);
+            loader.discard.extend(face.copies.iter().cloned());
         }
         old
     });
