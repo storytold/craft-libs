@@ -1190,9 +1190,10 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
         k.style_ids = paras.chain(texts).collect();
     }
     doc.seal_kept();
-    let (prints, pages) = (super::package::style_prints(&doc), craft_wordmodel::kept::pages_fingerprint(&doc));
+    let (prints, pages, fills) =
+        (super::package::style_prints(&doc), craft_wordmodel::kept::pages_fingerprint(&doc), craft_wordmodel::kept::page_fill_fingerprint(&doc));
     if let Some(k) = doc.kept.get_mut() {
-        (k.style_prints, k.pages_fp) = (prints, Some(pages));
+        (k.style_prints, k.pages_fp, k.fill_fp) = (prints, Some(pages), Some(fills));
     }
     Ok(doc)
 }

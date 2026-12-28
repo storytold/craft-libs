@@ -84,6 +84,9 @@ pub struct KeptXml {
     /// The document's page setup's [`pages_fingerprint`] when read: while it is the same, the
     /// file's own page layouts and master pages can be written as they were.
     pub pages_fp: Option<u64>,
+    /// The document's page fill's [`page_fill_fingerprint`] when read: while it is the same, the
+    /// file's own page background markup is written as it was.
+    pub fill_fp: Option<u64>,
     /// Each section's master page, as the file named it where its section starts (`None`: the
     /// file's default), for a writer naming the file's own master pages.
     pub section_masters: Vec<Option<String>>,
@@ -270,6 +273,11 @@ impl KeptXml {
         let Some(fp) = self.pages_fp else { return false };
         let now = in_scope(doc, |sc| *sc.pages.get_or_insert_with(|| pages_fingerprint(doc))).unwrap_or_else(|| pages_fingerprint(doc));
         fp == now
+    }
+    /// Whether `doc`'s page fill (its gradient and pattern) is still as it was read.
+    pub fn fills_as_read(&self, doc: &crate::Document) -> bool {
+        let Some(fp) = self.fill_fp else { return false };
+        fp == page_fill_fingerprint(doc)
     }
 }
 
@@ -465,6 +473,17 @@ fn family_fingerprint(doc: &crate::Document, root: u32, replies: &HashMap<u32, V
         }
     }
     (h.finish(), ids.len())
+}
+
+/// What `doc`'s page fill is: its gradient and pattern, which a writer reapplies to kept layouts.
+pub fn page_fill_fingerprint(doc: &crate::Document) -> u64 {
+    let s = &doc.settings;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match serde_json::to_vec(&(&s.page_gradient, &s.page_pattern)) {
+        Ok(v) => v.hash(&mut h),
+        Err(_) => u64::MAX.hash(&mut h),
+    }
+    h.finish()
 }
 
 /// What `doc`'s page setup is: each section's setup (where it starts, its size, margins,

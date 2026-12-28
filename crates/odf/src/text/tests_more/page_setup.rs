@@ -1289,7 +1289,7 @@ fn a_gradient_or_pattern_change_replaces_the_kept_page_layout() {
 }
 
 /// Adding a gradient to an imported ODT keeps its master-page transition and both layouts while
-/// applying the new background to them.
+/// applying the new background to them; an unchanged save keeps each layout's own colour.
 #[test]
 fn a_page_fill_change_keeps_the_kept_master_pages() {
     use craft_wordmodel::fill::{Gradient, GradientFlip, GradientKind};
@@ -1297,12 +1297,14 @@ fn a_page_fill_change_keeps_the_kept_master_pages() {
 
     let ns = crate::text::tests::NS_T;
     let styles = format!(
-        r#"<office:document-styles {ns}><office:styles><style:style style:name="Opening" style:family="paragraph" style:master-page-name="First"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in" fo:margin-top="1in" fo:margin-bottom="1in" fo:margin-left="1in" fo:margin-right="1in"/></style:page-layout><style:page-layout style:name="pm2"><style:page-layout-properties fo:page-width="11in" fo:page-height="8.5in" fo:margin-top="0.5in" fo:margin-bottom="0.5in" fo:margin-left="0.5in" fo:margin-right="0.5in"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/><style:master-page style:name="First" style:page-layout-name="pm2" style:next-style-name="Standard"/></office:master-styles></office:document-styles>"#
+        r#"<office:document-styles {ns}><office:styles><style:style style:name="Opening" style:family="paragraph" style:master-page-name="First"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in" fo:margin-top="1in" fo:margin-bottom="1in" fo:margin-left="1in" fo:margin-right="1in" fo:background-color = '#ff0000'/></style:page-layout><style:page-layout style:name="pm2"><style:page-layout-properties fo:page-width="11in" fo:page-height="8.5in" fo:margin-top="0.5in" fo:margin-bottom="0.5in" fo:margin-left="0.5in" fo:margin-right="0.5in" fo:background-color='#0000ff'/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/><style:master-page style:name="First" style:page-layout-name="pm2" style:next-style-name="Standard"/></office:master-styles></office:document-styles>"#
     );
     let content = format!(
         r#"<office:document-content {ns}><office:body><office:text><text:p text:style-name="Opening">Opening</text:p><text:p>Body</text:p></office:text></office:body></office:document-content>"#
     );
     let mut d = import(&package(&content, Some(&styles))).unwrap();
+    let unchanged = crate::text::tests::entry(&export(&d).unwrap(), "styles.xml");
+    assert!(unchanged.contains("#ff0000") && unchanged.contains("#0000ff"), "per-layout colours stay: {unchanged}");
     d.settings.page_gradient = Some(Gradient {
         stops: vec![
             GradStop { pos: 0.0, color: Rgb(0x12, 0x34, 0x56), transparency: 0.0 },
@@ -1319,5 +1321,40 @@ fn a_page_fill_change_keeps_the_kept_master_pages() {
         "the master transition survives: {s}"
     );
     assert!(s.contains(r#"<style:page-layout style:name="pm2">"#), "the second layout survives: {s}");
-    assert!(s.matches(r##"fo:background-color="#123456""##).count() >= 2, "the new fallback is applied to both kept layouts: {s}");
+    assert!(s.matches("#ff0000").count() >= 2 && !s.contains("#0000ff"), "the global fallback is applied to both kept layouts: {s}");
+    for tag in s.split("<style:page-layout-properties").skip(1) {
+        let head = tag.split('>').next().unwrap_or("");
+        assert!(head.matches("fo:background-color").count() <= 1, "one background colour per layout: {head}");
+        assert!(head.matches("draw:fill=").count() <= 1, "one bitmap fill per layout: {head}");
+    }
+}
+
+/// A no-edit save of an imported bitmap background keeps one well-formed bitmap declaration
+/// per layout, and re-imports cleanly.
+#[test]
+fn an_unchanged_bitmap_background_keeps_one_declaration() {
+    let png = {
+        let img = image::RgbImage::from_pixel(8, 4, image::Rgb([200, 30, 30]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let ns = crate::text::tests::NS_T;
+    let nsd = r#"xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink""#;
+    let styles = format!(
+        r#"<office:document-styles {ns} {nsd}><office:styles><draw:fill-image draw:name="Bg1" xlink:href="Pictures/bg.png" xlink:type="simple"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in" fo:background-color = '#ffeecc' draw:fill="bitmap" draw:fill-image-name="Bg1" style:repeat="stretch"><style:background-image xlink:href="Pictures/bg.png" xlink:type="simple" xlink:actuate="onLoad" style:repeat="stretch"/></style:page-layout-properties></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {ns}><office:body><office:text><text:p>x</text:p></office:text></office:body></office:document-content>"#
+    );
+    let source = crate::text::tests::zip_of(&[("content.xml", content.as_bytes()), ("styles.xml", styles.as_bytes()), ("Pictures/bg.png", &png)]);
+    let d = import(&source).unwrap();
+    let saved = export(&d).unwrap();
+    let s = crate::text::tests::entry(&saved, "styles.xml");
+    for tag in s.split("<style:page-layout-properties").skip(1) {
+        let head = tag.split('>').next().unwrap_or("");
+        assert!(head.matches("draw:fill=").count() <= 1, "one draw:fill per layout: {head}");
+        assert!(head.matches("fo:background-color").count() <= 1, "one background colour per layout: {head}");
+    }
+    assert!(import(&saved).is_ok(), "the saved styles.xml stays readable: {s}");
 }

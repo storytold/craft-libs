@@ -1354,7 +1354,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     let styles = match kept.filter(|k| k.pages_as_read(doc)) {
         Some(k) => {
             let styles = super::kept::with_pages_as_read(&styles, &k.defs, &k.order);
-            page_fill_styles(doc, &mut w, styles)
+            if k.fills_as_read(doc) { styles } else { page_fill_styles(doc, &mut w, styles) }
         }
         None => styles,
     };
@@ -1418,6 +1418,107 @@ fn page_fallback_color(doc: &Document) -> Option<craft_wordmodel::props::Rgb> {
         .or_else(|| doc.settings.page_pattern.as_ref().map(|p| p.back))
 }
 
+/// Copy an XML opening tag (`<name ...`, without `>`), replacing, adding or removing the named
+/// attributes regardless of attribute order, whitespace or quote style.
+fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)]) -> String {
+    let bytes = open.as_bytes();
+    let mut i = 1usize;
+    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' && bytes[i] != b'/' {
+        i += 1;
+    }
+    let mut out = String::with_capacity(open.len() + 32);
+    out.push_str(&open[..i]);
+    let mut done = vec![false; updates.len()];
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] == b'>' || bytes[i] == b'/' {
+            break;
+        }
+        let start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' && bytes[i] != b'>' && bytes[i] != b'/' {
+            i += 1;
+        }
+        let name = &open[start..i];
+        let after_name = i;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let quote = bytes[i];
+                i += 1;
+                while i < bytes.len() && bytes[i] != quote {
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    i += 1;
+                }
+            } else {
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' && bytes[i] != b'/' {
+                    i += 1;
+                }
+            }
+        } else {
+            i = after_name;
+        }
+        if let Some(pos) = updates.iter().position(|(n, _)| *n == name) {
+            done[pos] = true;
+            if let Some(value) = updates[pos].1 {
+                out.push(' ');
+                out.push_str(name);
+                out.push_str("=\"");
+                out.push_str(value);
+                out.push('"');
+            }
+        } else {
+            out.push(' ');
+            out.push_str(&open[start..i]);
+        }
+    }
+    for (pos, (name, value)) in updates.iter().enumerate() {
+        if !done[pos]
+            && let Some(value) = value
+        {
+            out.push(' ');
+            out.push_str(name);
+            out.push_str("=\"");
+            out.push_str(value);
+            out.push('"');
+        }
+    }
+    out
+}
+
+/// Remove any `style:background-image` children from a page layout properties body.
+fn strip_background_images(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(at) = rest.find("<style:background-image") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at..];
+        if let Some(end) = after.find("/>") {
+            rest = &after[end + 2..];
+        } else if let Some(open_end) = after.find('>') {
+            let close = "</style:background-image>";
+            if let Some(c) = after[open_end + 1..].find(close) {
+                rest = &after[open_end + 1 + c + close.len()..];
+            } else {
+                rest = &after[open_end + 1..];
+            }
+        } else {
+            rest = "";
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Set (or remove) `fo:background-color` on every `style:page-layout-properties` tag in `styles`.
 fn set_page_background_color(styles: String, color: Option<craft_wordmodel::props::Rgb>) -> String {
     let value = color.map(|c| format!("#{}", c.hex().to_ascii_lowercase()));
@@ -1430,22 +1531,12 @@ fn set_page_background_color(styles: String, color: Option<craft_wordmodel::prop
             out.push_str(tail);
             return out;
         };
-        let (open, after) = tail.split_at(end + 1);
-        let close = if open.ends_with("/>") { "/>" } else { ">" };
-        let mut tag = open[..open.len() - close.len()].to_string();
-        let key = "fo:background-color=\"";
-        if let Some(i) = tag.find(key) {
-            let start = i + key.len();
-            if let Some(len) = tag[start..].find('"') {
-                let end = start + len + 1;
-                tag.replace_range(i..end, &value.as_ref().map(|v| format!("fo:background-color=\"{v}\"")).unwrap_or_default());
-            }
-        } else if let Some(v) = &value {
-            tag.push_str(&format!(" fo:background-color=\"{v}\""));
-        }
-        out.push_str(&tag);
+        let raw = &tail[..end + 1];
+        let close = if raw.ends_with("/>") { "/>" } else { ">" };
+        let open = &raw[..raw.len() - close.len()];
+        out.push_str(&set_tag_attributes(open, &[("fo:background-color", value.as_deref())]));
         out.push_str(close);
-        rest = after;
+        rest = &tail[end + 1..];
     }
     out.push_str(rest);
     out
@@ -1774,30 +1865,46 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
         "<style:background-image xlink:href=\"{}\" xlink:type=\"simple\" xlink:actuate=\"onLoad\" style:position=\"center center\" style:repeat=\"{repeat}\"{opacity}/>",
         x(&name)
     );
-    let fill_attrs = format!(" draw:fill=\"bitmap\" draw:fill-image-name=\"{}\" style:repeat=\"{repeat}\"", x(&fill_name));
-
-    // After each layout's properties' opening tag.
+    // Replace or add the bitmap attributes and background child on every layout, preserving
+    // unrelated properties and keeping only one background declaration.
     let mut out = String::with_capacity(styles.len() + bg_el.len() * 4);
     let mut rest = styles.as_str();
     while let Some(at) = rest.find("<style:page-layout-properties") {
-        let tag_start = at + "<style:page-layout-properties".len();
-        let Some(end) = rest.get(at..).and_then(|r| r.find('>')).map(|e| at + e) else { break };
-        let self_closing = rest.get(end.saturating_sub(1)..end) == Some("/");
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let Some(end) = tail.find('>') else {
+            out.push_str(tail);
+            return out;
+        };
+        let raw = &tail[..end + 1];
+        let self_closing = raw.ends_with("/>");
+        let close = if self_closing { "/>" } else { ">" };
+        let open = &raw[..raw.len() - close.len()];
+        let attrs = [
+            ("draw:fill", Some("bitmap")),
+            ("draw:fill-image-name", Some(fill_name.as_str())),
+            ("style:repeat", Some(repeat)),
+            ("draw:opacity", None),
+        ];
+        out.push_str(&set_tag_attributes(open, &attrs));
         if self_closing {
-            let before_slash = end.saturating_sub(1);
-            out.push_str(rest.get(..tag_start).unwrap_or_default());
-            out.push_str(&fill_attrs);
-            out.push_str(rest.get(tag_start..before_slash).unwrap_or_default());
             out.push('>');
             out.push_str(&bg_el);
             out.push_str("</style:page-layout-properties>");
+            rest = &tail[end + 1..];
         } else {
-            out.push_str(rest.get(..tag_start).unwrap_or_default());
-            out.push_str(&fill_attrs);
-            out.push_str(rest.get(tag_start..=end).unwrap_or_default());
+            out.push('>');
             out.push_str(&bg_el);
+            let after = &tail[end + 1..];
+            let close_tag = "</style:page-layout-properties>";
+            if let Some(rel) = after.find(close_tag) {
+                out.push_str(&strip_background_images(&after[..rel]));
+                out.push_str(close_tag);
+                rest = &after[rel + close_tag.len()..];
+            } else {
+                rest = after;
+            }
         }
-        rest = rest.get(end.saturating_add(1)..).unwrap_or_default();
     }
     out.push_str(rest);
     out
