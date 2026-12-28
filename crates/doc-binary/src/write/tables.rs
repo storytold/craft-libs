@@ -141,7 +141,6 @@ pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<B
     let mut op = cb.to_le_bytes().to_vec();
     op.extend_from_slice(&body);
     g.raw(T_DEF_TABLE, &op);
-    exact_borders(&mut g, &drawn);
 
     // Cell shading, in three arrays of up to 22 cells each.
     if cells.iter().any(|c| c.props.shading.is_some()) || tp.shading.is_some() {
@@ -181,6 +180,9 @@ pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<B
             g.var(T_VERT_ALIGN, &[i, i + 1, valign_bits(Some(v)) as u8]);
         }
     }
+    // Last: a row's properties are cut at the size a PAPX can have, and a border left out here keeps
+    // the nearest colour in its TC80.
+    exact_borders(&mut g, &drawn);
     g
 }
 

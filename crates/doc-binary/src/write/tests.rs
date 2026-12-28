@@ -680,6 +680,29 @@ fn a_cells_border_colour_is_written_exactly() {
     assert_eq!(starts, [&[11, 1, 3, 1, 0x4F, 0x81, 0xBD][..], &[11, 4, 5, 1, 0x4F, 0x81, 0xBD]]);
 }
 
+/// A row's properties are cut at the size a PAPX can have: exact border colours that don't fit don't
+/// push out the cells' shading and widths.
+#[test]
+fn many_border_colours_leave_the_cells_other_formatting() {
+    use craft_wordmodel::Rgb;
+    let fill = Rgb(0xEE, 0xDD, 0x00);
+    let framed = |i: u8| {
+        let mut c = cell("x");
+        let side = |s: u8| Some(Border { color: Some(Rgb(0x41 + i, 0x81, s)), ..Border::single(1.0) });
+        c.props.borders = Some(Borders { top: side(1), left: side(2), bottom: side(3), right: side(4), ..Default::default() });
+        c.props.shading = Some(fill);
+        c.props.width_pct = Some(20.0);
+        c
+    };
+    let t = table_of(vec![50.0; 5], vec![(0..5).map(framed).collect()]);
+    let mut d = Document::new();
+    d.body = vec![Arc::new(Block::Table(t)), para_block(para("after"))];
+    let r = round(&d);
+    let table = r.body.iter().find_map(|b| b.as_table()).expect("the table");
+    let kept: Vec<_> = table.rows[0].cells.iter().map(|c| (c.props.shading, c.props.width_pct)).collect();
+    assert_eq!(kept, vec![(Some(fill), Some(20.0)); 5]);
+}
+
 #[test]
 fn rows_wider_than_the_format_keep_their_first_cells() {
     let cells: Vec<Cell> = (0..80).map(|i| cell(&format!("c{i}"))).collect();
