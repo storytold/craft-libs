@@ -1001,7 +1001,8 @@ impl FooterBar {
     /// placed there by [`at_start`](FooterBar::at_start), under the same rule: a preset panel's size slider, a filter
     /// dialog's Preview box. `leading` gets the bar's body context. Returns what `leading` returned on its last run.
     /// The end group moves below the leading controls when they cannot fit beside its wrapped members, or when its
-    /// wrapped members would take three lines or more beside them.
+    /// wrapped members would take three lines or more beside them. Dialog buttons that do not fit beside the leading
+    /// controls on one line, with the labels of those controls whole, also move below them when they fit one line there.
     pub fn show_footer_leading<R>(self, ui: &mut Ui, leading: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> (FooterOutput, Option<R>) {
         self.show_footer_with(ui, Some(leading))
     }
@@ -1023,12 +1024,16 @@ impl FooterBar {
             // held in the flow (`show_end_group`).
             self.props.layout = self.props.layout.clone().align(RowAlign::Start);
         }
-        if matches!(content, Content::Buttons(_)) && !column && leading.is_none() && Env::of(ui).get::<DialogFooterLook>() == DialogFooterLook::Start
-        {
-            // The row of buttons stands at the start edge, across the width the dialog gives it: it wraps only where
-            // that runs out, not at the dialog's paragraph line.
-            self.props.layout = self.props.layout.clone().align(RowAlign::Start);
-            self.props = self.props.wrap_width(crate::contract::WrapWidth::Room);
+        if matches!(content, Content::Buttons(_)) && !column && leading.is_none() {
+            if Env::of(ui).get::<DialogFooterLook>() == DialogFooterLook::Start {
+                // The row of buttons stands at the start edge, across the width the dialog gives it: it wraps only
+                // where that runs out, not at the dialog's paragraph line.
+                self.props.layout = self.props.layout.clone().align(RowAlign::Start);
+                self.props = self.props.wrap_width(crate::contract::WrapWidth::Room);
+            } else {
+                // Buttons on more lines end each line at the end edge, so the last one stands in the dialog's corner.
+                self.props.layout = self.props.layout.clone().align(RowAlign::EndEachLine);
+            }
         }
         if matches!(content, Content::Actions(_)) {
             if all_start {
@@ -1065,7 +1070,7 @@ impl FooterBar {
                     }
                     show_actions(ui, actions, 0..start, &mut shown, base, key);
                     if start < actions.len() {
-                        show_end_group(ui, bar, end, false, |ui| show_actions(ui, actions, from_end(), &mut shown, base, key));
+                        show_end_group(ui, bar, end, None, |ui| show_actions(ui, actions, from_end(), &mut shown, base, key));
                     }
                 } else {
                     show_actions(ui, actions, from_end(), &mut shown, None, key);
@@ -1212,12 +1217,19 @@ impl FooterBar {
                         };
                         with_values(ui, beside_buttons, |ui| leading(ui, bar))
                     };
-                    let ran = run_leading(ui, bar, end, &mut leading);
                     let probe = !matches!(end, EndGroup::Show { .. });
+                    let whole = if matches!(end, EndGroup::Probe { .. }) {
+                        let unbounded = Proposal::Width(crate::contract::MAX_EXTENT);
+                        let mut line = Row::new().id(bar.id.with("footer.leading_line"));
+                        line.measure_in(ui, unbounded, |ui, _| drop(run_leading(ui, bar, end, &mut leading))).x
+                    } else {
+                        0.0
+                    };
+                    let ran = run_leading(ui, bar, end, &mut leading);
                     if !probe {
                         led = Some(ran);
                     }
-                    show_end_group(ui, bar, end, true, |ui| place(ui, &mut shown, base, probe));
+                    show_end_group(ui, bar, end, Some(whole), |ui| place(ui, &mut shown, base, probe));
                 } else {
                     place(ui, &mut shown, None, false);
                 }
@@ -1418,14 +1430,18 @@ fn run_leading<R>(ui: &mut Ui, bar: &mut BodyCx<'_>, end: EndGroup<'_>, leading:
 /// at its end edge, as `end` lays it out. The probe takes the group's place on one line instead: as long as the group
 /// is on one line, measured, with nothing shown.
 ///
-/// With `held_apart`, a group on one line does not fill: it stands in a place of the size the probe measured, and keeps
+/// `apart` holds dialog buttons apart from the leading controls, whose width with their labels whole it carries in the
+/// probe. With it, a group on one line does not fill: it stands in a place of the size the probe measured, and keeps
 /// the room between itself and the leading controls in the bar's flow in the real run, as wide as the line leaves past
 /// the group's one-line width. A bar its dialog sizes from its content gives a filling row no more than its own width,
 /// so without that room the group and the leading controls would stand together at one edge. The width is the probe's,
 /// not the one the group was last shown at: the room held before the group limits that one, so a group that grew would
-/// keep its old width and run past the bar's end.
-fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: bool, mut body: impl FnMut(&mut Ui)) {
-    let align = if held_apart { RowAlign::End } else { RowAlign::EndEachLine };
+/// keep its old width and run past the bar's end. A group held apart that does not fit beside the leading controls goes
+/// below them when the bar's own line holds it, so dialog buttons stay together. It also goes there where the leading
+/// controls would have to shorten their labels beside it and fit a line of the bar whole; a message longer than that
+/// line wraps beside the buttons instead.
+fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, apart: Option<f32>, mut body: impl FnMut(&mut Ui)) {
+    let align = RowAlign::EndEachLine;
     match end {
         EndGroup::Probe { ran_past, line_id, .. } => {
             let room = ui.max_rect();
@@ -1438,7 +1454,12 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: 
             let rect = crate::layout::place_in_flow(ui, Vec2::new(line.x, 0.0));
             if room.width().is_finite() {
                 // Half a point: less than a pixel shows at any scale the box runs.
-                ran_past.set(Some(rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5));
+                let past = rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5;
+                let shortens = apart.is_some_and(|whole| {
+                    let both = whole + ui.spacing().item_spacing.x + line.x;
+                    whole.max(line.x) <= room.width() && both > room.width() + 0.5
+                });
+                ran_past.set(Some(past || shortens));
             }
         }
         EndGroup::WrappedProbe(ran_past, _) => {
@@ -1451,12 +1472,13 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: 
                 body(ui);
                 let rect = ui.min_rect();
                 let past = rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5;
-                ran_past.set(Some(past || (line.y > 0.0 && rect.height() >= 3.0 * line.y)));
+                let one_line_below = apart.is_some() && line.x <= room.width();
+                ran_past.set(Some(past || one_line_below || (line.y > 0.0 && rect.height() >= 3.0 * line.y)));
             });
         }
         EndGroup::Show { wraps, line } => {
             let row = Row::new().align(align).wrap(wraps);
-            let Some(line) = line.filter(|_| held_apart && !wraps) else {
+            let Some(line) = line.filter(|_| apart.is_some() && !wraps) else {
                 row.fill_width().show(ui, |ui, _| body(ui));
                 return;
             };

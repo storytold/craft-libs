@@ -25,6 +25,9 @@ pub struct Document<'input> {
     nodes: Vec<NodeData>,
     attrs: Vec<Attribute<'input>>,
     links: HashMap<String, NodeId>,
+    // Craft patch (limit of a drawing)
+    /// The most elements in `nodes`, with the runs of text before the last of them.
+    max_elements: usize,
 }
 
 impl<'input> Document<'input> {

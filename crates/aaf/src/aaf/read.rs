@@ -108,6 +108,8 @@ struct R<'a> {
     picture_rated: HashSet<usize>,
     /// Nested compositions (their index in `doc.nested`) whose sample rate was assumed.
     assumed_rate: HashSet<usize>,
+    /// (source index, master mob id) pairs whose markers were read, also when there were none.
+    markers_read: HashSet<(usize, MobId)>,
 }
 
 struct NestClip<'a> {
@@ -183,6 +185,7 @@ pub(super) fn document(
         open: Vec::new(),
         picture_rated: HashSet::new(),
         assumed_rate: HashSet::new(),
+        markers_read: HashSet::new(),
     };
     // Top-level compositions: those no other composition uses, among the ones tagged top-level
     // when any are. (Premiere Pro tags a nested sequence's composition top-level too; it is still
@@ -653,16 +656,16 @@ impl R<'_> {
             if next == [0; 32] {
                 return None;
             }
-            let markers = mob
-                .objs(pid::SLOTS)
-                .iter()
-                .filter(|s| s.class == cls::EVENT_MOB_SLOT)
-                .flat_map(|s| s.strong(pid::SEGMENT).map(|g| markers_of(g, rate_of(s, pid::EVENT_EDIT_RATE).unwrap_or(rate))).unwrap_or_default())
-                .collect::<Vec<_>>();
             let r = self.resolve(next, next_slot, start + inner, kind, Some(key), depth + 1)?;
             let src = &mut self.doc.sources[r.0];
-            if src.markers.is_empty() {
-                src.markers = markers;
+            // read once per source, not for every clip that uses it
+            if src.markers.is_empty() && self.markers_read.insert((r.0, id)) {
+                src.markers = mob
+                    .objs(pid::SLOTS)
+                    .iter()
+                    .filter(|s| s.class == cls::EVENT_MOB_SLOT)
+                    .flat_map(|s| s.strong(pid::SEGMENT).map(|g| markers_of(g, rate_of(s, pid::EVENT_EDIT_RATE).unwrap_or(rate))).unwrap_or_default())
+                    .collect();
             }
             if src.name.is_empty()
                 && let Some(n) = mob.string(pid::MOB_NAME)
@@ -957,6 +960,8 @@ const MIN_AUDIO_RATE: u32 = 8000;
 
 fn markers_of(seg: &Obj, rate: (i64, i64)) -> Vec<CMarker> {
     let events: Vec<&Obj> = if seg.class == cls::SEQUENCE { seg.objs(pid::COMPONENTS).iter().collect() } else { vec![seg] };
+    #[cfg(test)]
+    crate::growth_tests::count(size_of_val(events.as_slice()));
     events
         .into_iter()
         .filter(|e| e.class == cls::COMMENT_MARKER || e.class == cls::DESCRIPTIVE_MARKER || e.get(pid::POSITION).is_some())

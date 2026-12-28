@@ -46,6 +46,7 @@ fn jpeg_xl_encoding_is_deterministic_and_converts_float_to_integer() {
 #[cfg(feature = "jxl-encode")]
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+#[expect(clippy::disallowed_methods, reason = "the test reads its own files with a decoder of its own")]
 fn jpeg_xl_decodes_losslessly_with_independent_decoder() {
     use jxl_oxide::JxlImage;
 
@@ -91,6 +92,7 @@ fn jpeg_xl_decodes_losslessly_with_independent_decoder() {
 #[cfg(feature = "jxl-encode")]
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+#[expect(clippy::disallowed_methods, reason = "the test reads its own files with a decoder of its own")]
 fn jpeg_xl_preserves_sixteen_bit_alpha_across_dimension_header_sizes() {
     use jxl_oxide::JxlImage;
 

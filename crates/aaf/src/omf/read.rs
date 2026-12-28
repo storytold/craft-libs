@@ -36,9 +36,61 @@ struct R<'a, 'b> {
     /// Visits and queued references left for source-clip searches over the whole document:
     /// distinct roots over one shared graph would otherwise each search it in full.
     search_budget: usize,
+    slots: SlotIndex,
+    /// Slots left to read from the slot lists of the mobs clips refer to. The index can drop a mob, and
+    /// its list is then read again.
+    slot_budget: usize,
+    /// The timecode of each tape mob that sources refer to, `None` for one without a timecode: many sources
+    /// can share one tape, whose slot list is read once.
+    tape_timecodes: HashMap<u32, Option<TapeTimecode>>,
     /// Whether any reference failed to resolve to an existing object.
     unresolved: Cell<bool>,
 }
+
+/// The timecode of a tape, before the offset of the source on it.
+#[derive(Clone, Copy)]
+struct TapeTimecode {
+    /// The frame the tape starts at.
+    start: i64,
+    fps: u16,
+    /// The edit rate of the timecode's slot, which goes before `fps` when it is valid.
+    edit_rate: Option<(i64, i64)>,
+}
+
+/// The slots of the mobs clips refer to, by track id, so a mob's slot list is not read for every clip.
+#[derive(Default)]
+struct SlotIndex {
+    mobs: HashMap<u32, MobSlots>,
+    /// Slots kept in all of `mobs`.
+    kept: usize,
+}
+
+struct MobSlots {
+    /// The first slot of each track id.
+    by_track: HashMap<u32, u32>,
+    /// Slots in the mob's list, also those without a track id of their own.
+    total: usize,
+}
+
+/// Most slots the index keeps: many mobs can name one long slot list, stored once in the file.
+const MAX_INDEXED_SLOTS: usize = 1 << 20;
+
+impl SlotIndex {
+    /// Keeps `slots` for `mob`. The mobs before it are dropped when they would not fit together.
+    fn insert(&mut self, mob: u32, slots: MobSlots) {
+        if self.kept.saturating_add(slots.by_track.len()) > MAX_INDEXED_SLOTS {
+            *self = SlotIndex::default();
+        }
+        self.kept += slots.by_track.len();
+        self.mobs.insert(mob, slots);
+    }
+}
+
+/// Slots one document may read for the mobs its clips refer to.
+const MAX_SLOT_READS: usize = 4_000_000;
+/// Reported when a slot list is longer than what is left of [`MAX_SLOT_READS`].
+const SLOT_WARNING: &str =
+    "OMF clips refer to mobs with too many slots to read them all (some clips are imported as gaps or without their source timecode)";
 
 /// Components one document may expand into timeline items; a small file can reference the same
 /// sequence from many places and would otherwise multiply without bound.
@@ -84,6 +136,9 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
         effect_budget: MAX_EFFECT_ENTRIES,
         clip_search: HashMap::new(),
         search_budget: MAX_DOCUMENT_SEARCH_WORK,
+        slots: SlotIndex::default(),
+        slot_budget: MAX_SLOT_READS,
+        tape_timecodes: HashMap::new(),
         unresolved: Cell::new(false),
     };
     let mob_list = r.refs(head, "OMFI:HEAD:Mobs");
@@ -436,10 +491,52 @@ impl R<'_, '_> {
         }
     }
 
-    fn slot_of(&self, mob: u32, track: u32) -> Option<u32> {
-        self.refs(mob, "OMFI:MOBJ:Slots")
-            .into_iter()
-            .find(|&s| self.r#ref(s, "OMFI:MSLT:TrackDesc").and_then(|t| self.u32(t, "OMFI:TRKD:TrackID")) == Some(track))
+    /// The slots of a mob that a clip refers to. Every one spends from the slot budget; `None`, with a
+    /// warning, when the mob has more slots than are left.
+    fn slot_refs(&mut self, mob: u32) -> Option<Vec<u32>> {
+        let n = self.u16(mob, "OMFI:MOBJ:Slots").map_or(0, usize::from);
+        let Some(left) = self.slot_budget.checked_sub(n) else {
+            self.report.warn(SLOT_WARNING);
+            return None;
+        };
+        self.slot_budget = left;
+        Some(self.refs(mob, "OMFI:MOBJ:Slots"))
+    }
+
+    /// The first timecode among the slots of the mob `tape`.
+    fn tape_timecode(&mut self, tape: u32) -> Option<TapeTimecode> {
+        if let Some(found) = self.tape_timecodes.get(&tape) {
+            return *found;
+        }
+        let slots = self.slot_refs(tape).unwrap_or_default();
+        let found = slots.into_iter().find_map(|s| {
+            let g = self.r#ref(s, "OMFI:MSLT:Segment")?;
+            (self.class(g) == *b"TCCP").then(|| TapeTimecode {
+                start: self.i32(g, "OMFI:TCCP:Start").unwrap_or(0),
+                fps: self.u16(g, "OMFI:TCCP:FPS").unwrap_or(25),
+                edit_rate: self.rational(s, "OMFI:MSLT:EditRate"),
+            })
+        });
+        self.tape_timecodes.insert(tape, found);
+        found
+    }
+
+    /// The first slot of `mob` with the track id `track`.
+    fn slot_of(&mut self, mob: u32, track: u32) -> Option<u32> {
+        if let Some(slots) = self.slots.mobs.get(&mob) {
+            return slots.by_track.get(&track).copied();
+        }
+        let mut by_track = HashMap::new();
+        let slots = self.slot_refs(mob)?;
+        let total = slots.len();
+        for s in slots {
+            if let Some(id) = self.r#ref(s, "OMFI:MSLT:TrackDesc").and_then(|t| self.u32(t, "OMFI:TRKD:TrackID")) {
+                by_track.entry(id).or_insert(s);
+            }
+        }
+        let slot = by_track.get(&track).copied();
+        self.slots.insert(mob, MobSlots { by_track, total });
+        slot
     }
 
     /// First source clip under `seg`, depth-first; a sequence referencing itself (directly or
@@ -568,7 +665,8 @@ impl R<'_, '_> {
                         break;
                     }
                 }
-                let sound_slots = self.refs(mob, "OMFI:MOBJ:Slots").len();
+                // `slot_of` has just found the slot in the index
+                let sound_slots = self.slots.mobs.get(&mob).map_or(0, |slots| slots.total);
                 let (file_channels, sample_rate, bits) = fmt.unwrap_or((1, file_rate.0 as u32, 16));
                 let channel = (file_channels > 1 && sound_slots > 1).then(|| track.saturating_sub(1).min(file_channels - 1));
                 // timecode of the physical source
@@ -576,22 +674,14 @@ impl R<'_, '_> {
                 let tc = first.and_then(|clip| {
                     let tid = self.uid(clip, "OMFI:SCLP:SourceID")?;
                     let tape = *self.mobs.get(&tid)?;
-                    let (start_tc, fps, trate) = self.refs(tape, "OMFI:MOBJ:Slots").into_iter().find_map(|s| {
-                        let g = self.r#ref(s, "OMFI:MSLT:Segment")?;
-                        (self.class(g) == *b"TCCP").then(|| {
-                            (
-                                self.i32(g, "OMFI:TCCP:Start").unwrap_or(0),
-                                self.u16(g, "OMFI:TCCP:FPS").unwrap_or(25),
-                                self.rational(s, "OMFI:MSLT:EditRate"),
-                            )
-                        })
-                    })?;
-                    let tcr = trate
+                    let timecode = self.tape_timecode(tape)?;
+                    let tcr = timecode
+                        .edit_rate
                         .filter(|r| r.0 > 0 && r.1 > 0)
                         .map(|r| FrameRate::new(r.0, r.1))
-                        .unwrap_or_else(|| FrameRate::new(fps.max(1) as i64, 1));
+                        .unwrap_or_else(|| FrameRate::new(timecode.fps.max(1) as i64, 1));
                     let off = units_to_ticks(self.i32(clip, "OMFI:SCLP:StartTime").unwrap_or(0), rate.0, rate.1);
-                    Some((start_tc + tcr.frame_at(off), tcr))
+                    Some((timecode.start + tcr.frame_at(off), tcr))
                 });
                 let mut s = Source {
                     key,
@@ -748,6 +838,9 @@ mod tests {
             effect_budget: MAX_EFFECT_ENTRIES,
             clip_search: HashMap::new(),
             search_budget: MAX_DOCUMENT_SEARCH_WORK,
+            slots: SlotIndex::default(),
+            slot_budget: MAX_SLOT_READS,
+            tape_timecodes: HashMap::new(),
             unresolved: Cell::new(false),
         };
         r.first_clip_within(root, max_visits, max_pending, &mut 0)
@@ -843,6 +936,9 @@ mod tests {
             effect_budget: MAX_EFFECT_ENTRIES,
             clip_search: HashMap::new(),
             search_budget: MAX_DOCUMENT_SEARCH_WORK,
+            slots: SlotIndex::default(),
+            slot_budget: MAX_SLOT_READS,
+            tape_timecodes: HashMap::new(),
             unresolved: Cell::new(false),
         };
         let first = r.first_clip(s).ok();
@@ -890,10 +986,106 @@ mod tests {
             effect_budget: MAX_EFFECT_ENTRIES,
             clip_search: HashMap::new(),
             search_budget,
+            slots: SlotIndex::default(),
+            slot_budget: MAX_SLOT_READS,
+            tape_timecodes: HashMap::new(),
             unresolved: Cell::new(false),
         };
         let out = f(&mut r);
         (out, report)
+    }
+
+    #[test]
+    fn the_first_slot_of_a_repeated_track_is_found_and_a_missing_track_is_not() {
+        let mut w = Writer::new();
+        let mob = obj(&mut w, b"SMOB");
+        let slots = [7u32, 8, 7].map(|track| {
+            let (slot, desc) = (obj(&mut w, b"MSLT"), obj(&mut w, b"TRKD"));
+            w.set(slot, "OMFI:MSLT:TrackDesc", "omfi:ObjRef", &desc.to_be_bytes());
+            w.set(desc, "OMFI:TRKD:TrackID", "omfi:UInt32", &track.to_be_bytes());
+            slot
+        });
+        let untracked = obj(&mut w, b"MSLT");
+        list(&mut w, mob, "OMFI:MOBJ:Slots", &[untracked, slots[0], slots[1], slots[2]]);
+        let bytes = w.finish();
+        // the first lookup reads the list, the later ones find it in the index
+        let (found, _) = with_reader(&bytes, 0, 0, |r| [7, 7, 8, 9].map(|track| r.slot_of(mob, track)));
+        assert_eq!(found, [Some(slots[0]), Some(slots[0]), Some(slots[1]), None]);
+        let (found, _) = with_reader(&bytes, 0, 0, |r| [9, 8].map(|track| r.slot_of(mob, track)));
+        assert_eq!(found, [None, Some(slots[1])]);
+        // a list read again after the index dropped it spends from the slot budget again
+        let (_, report) = with_reader(&bytes, 0, 0, |r| {
+            r.slot_budget = 9;
+            for (found, left) in [(Some(slots[1]), 5), (Some(slots[1]), 1), (None, 1)] {
+                assert_eq!((r.slot_of(mob, 8), r.slot_budget), (found, left));
+                r.slots = SlotIndex::default();
+            }
+        });
+        assert!(report.mentions(SLOT_WARNING), "{report}");
+    }
+
+    #[test]
+    fn the_slot_index_drops_earlier_mobs_at_its_limit() {
+        let slots = |n: usize| MobSlots { by_track: (0..n as u32).map(|track| (track, track)).collect(), total: n };
+        let mut index = SlotIndex::default();
+        index.insert(1, slots(MAX_INDEXED_SLOTS - 1));
+        index.insert(2, slots(1));
+        assert_eq!((index.mobs.len(), index.kept), (2, MAX_INDEXED_SLOTS));
+        index.insert(3, slots(2));
+        assert_eq!((index.mobs.len(), index.kept), (1, 2));
+        assert_eq!(index.mobs[&3].by_track.len(), 2);
+    }
+
+    #[test]
+    fn a_new_source_reads_the_slots_of_its_mob_once() {
+        let mut w = Writer::new();
+        let [mob, slot, track, fill, media] = [b"SMOB", b"MSLT", b"TRKD", b"FILL", b"WAVD"].map(|class| obj(&mut w, class));
+        w.set(slot, "OMFI:MSLT:TrackDesc", "omfi:ObjRef", &track.to_be_bytes());
+        w.set(slot, "OMFI:MSLT:Segment", "omfi:ObjRef", &fill.to_be_bytes());
+        w.set(track, "OMFI:TRKD:TrackID", "omfi:UInt32", &7u32.to_be_bytes());
+        w.set(media, "OMFI:MDFL:SampleRate", "omfi:Rational", &[48_000i32.to_be_bytes(), 1i32.to_be_bytes()].concat());
+        w.set(mob, "OMFI:SMOB:MediaDescription", "omfi:ObjRef", &media.to_be_bytes());
+        list(&mut w, mob, "OMFI:MOBJ:Slots", &[slot]);
+        with_reader(&w.finish(), 0, MAX_DOCUMENT_SEARCH_WORK, |r| {
+            r.slot_budget = 1;
+            r.mobs.insert([1; 12], mob);
+            assert_eq!(r.resolve([1; 12], 7, Tick::ZERO, None, 0), Some((0, Tick::ZERO)));
+            assert_eq!(r.slots.mobs[&mob].total, 1);
+        });
+    }
+
+    #[test]
+    fn sources_on_one_tape_read_its_slots_once() {
+        for (tape_segment, start_tcs) in [(b"TCCP", [Some(100), Some(150)]), (b"FILL", [None, None])] {
+            let mut w = Writer::new();
+            let [mob, media, tape, tape_slot, segment] = [b"SMOB", b"WAVD", b"SMOB", b"MSLT", tape_segment].map(|class| obj(&mut w, class));
+            w.set(media, "OMFI:MDFL:SampleRate", "omfi:Rational", &[48_000i32.to_be_bytes(), 1i32.to_be_bytes()].concat());
+            w.set(mob, "OMFI:SMOB:MediaDescription", "omfi:ObjRef", &media.to_be_bytes());
+            w.set(tape_slot, "OMFI:MSLT:Segment", "omfi:ObjRef", &segment.to_be_bytes());
+            w.set(segment, "OMFI:TCCP:Start", "omfi:Position32", &100i32.to_be_bytes());
+            list(&mut w, tape, "OMFI:MOBJ:Slots", &[tape_slot]);
+            // the second source starts two seconds, 50 frames, into the tape
+            let slots = [(1u32, 0i32), (2, 96_000)].map(|(track, start)| {
+                let [slot, desc, clip] = [b"MSLT", b"TRKD", b"SCLP"].map(|class| obj(&mut w, class));
+                w.set(slot, "OMFI:MSLT:TrackDesc", "omfi:ObjRef", &desc.to_be_bytes());
+                w.set(slot, "OMFI:MSLT:Segment", "omfi:ObjRef", &clip.to_be_bytes());
+                w.set(desc, "OMFI:TRKD:TrackID", "omfi:UInt32", &track.to_be_bytes());
+                w.set(clip, "OMFI:SCLP:SourceID", "omfi:UID", &[2; 12]);
+                w.set(clip, "OMFI:SCLP:StartTime", "omfi:Position32", &start.to_be_bytes());
+                slot
+            });
+            list(&mut w, mob, "OMFI:MOBJ:Slots", &slots);
+            let (_, report) = with_reader(&w.finish(), 0, MAX_DOCUMENT_SEARCH_WORK, |r| {
+                // the two slots of the sources' mob and the one of the tape
+                r.slot_budget = 3;
+                r.mobs.extend([([1; 12], mob), ([2; 12], tape)]);
+                for (track, source) in [(1, 0), (2, 1)] {
+                    assert_eq!(r.resolve([1; 12], track, Tick::ZERO, None, 0), Some((source, Tick::ZERO)));
+                }
+                assert_eq!([r.doc.sources[0].start_tc, r.doc.sources[1].start_tc], start_tcs);
+            });
+            assert!(!report.mentions(SLOT_WARNING), "{report}");
+        }
     }
 
     #[test]
