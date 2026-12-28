@@ -92,6 +92,15 @@ impl CItem {
             CItem::Transition(t) => t.len,
         }
     }
+
+    /// The length of `items` one after another. A transition overlaps its neighbours, so it takes
+    /// its length off. The sum is an `i128`, so long items and long transitions always cancel out.
+    pub(crate) fn total(items: &[CItem]) -> i128 {
+        items.iter().fold(0, |total, i| match i {
+            CItem::Transition(t) => total - i128::from(t.len.0),
+            _ => total + i128::from(i.len().0),
+        })
+    }
 }
 
 /// A clip: a stretch of one source on a track.
@@ -207,6 +216,11 @@ impl Source {
 
 /// The largest time read from a document (about 3.3 days).
 pub const MAX_TIME: Tick = Tick(1 << 56);
+
+/// A sum of times as a length: from zero to [`MAX_TIME`].
+pub(crate) fn length_of(ticks: i128) -> Tick {
+    Tick(ticks.clamp(0, i128::from(MAX_TIME.0)) as i64)
+}
 
 /// Ticks of `n` edit units at rate `num/den` (rounded to the nearest tick).
 pub fn units_to_ticks(n: i64, num: i64, den: i64) -> Tick {
