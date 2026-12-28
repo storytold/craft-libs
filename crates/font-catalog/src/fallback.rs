@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
-use crate::composition::composed;
+use crate::composition::{composed, compositions};
 
 /// Characters requiring their own glyph, after numeral or other caller-supplied mapping.
 /// Controls, joiners and variation selectors affect shaping but do not need a separate glyph.
@@ -23,7 +23,8 @@ fn draws_cluster(cluster: &str, has: impl Fn(char) -> bool) -> bool {
 
 /// Use the primary face if it draws the whole grapheme cluster. Otherwise, try fallbacks for the
 /// characters mapped by `map`, then for their final composition, then for their intermediate
-/// characters. Use `drawable_characters` to look up only drawable characters at each step.
+/// characters, then for the letters composed with only some of their marks.
+/// Use `drawable_characters` to look up only drawable characters at each step.
 /// Use the first fallback that draws the whole cluster.
 /// If none does, use the fallback for the first drawable character after mapping, if that fallback
 /// exists and the primary lacks that character. Otherwise, keep the primary.
@@ -55,9 +56,12 @@ pub fn cluster_face<F: Clone>(
     .into_iter()
     .collect();
     letters.extend(intermediate.into_inner());
+    // A face without one of these letters can have another that composes with a later mark. They are
+    // worked out only when no earlier character leads to a face.
+    let partial = std::iter::once_with(|| compositions(&mapped)).flatten();
     let mut tried = BTreeSet::new();
     let mut first_fallback = None;
-    for c in characters().chain(drawable_characters(&letters, |c| c)) {
+    for c in characters().chain(drawable_characters(&letters, |c| c)).chain(partial) {
         let first = tried.is_empty();
         if !tried.insert(c) {
             continue;
@@ -113,6 +117,16 @@ mod tests {
             _ => None,
         };
         assert_eq!(cluster_face("e\u{323}\u{302}", &"e", |c| c, |c| c == 'e', fallback, |face, c| face.contains(c)), "ẹ\u{302}");
+    }
+    #[test]
+    fn finds_the_fallback_for_a_letter_composed_with_a_later_mark() {
+        let mut asked = vec![];
+        let fallback = |c| {
+            asked.push(c);
+            (c == 'é').then_some("é\u{323}")
+        };
+        assert_eq!(cluster_face("e\u{323}\u{301}", &"e", |c| c, |c| c == 'e', fallback, |face, c| face.contains(c)), "é\u{323}");
+        assert_eq!(asked, ['e', '\u{323}', '\u{301}', 'ẹ', 'é']);
     }
     #[test]
     fn asks_once_for_the_fallback_of_each_character() {

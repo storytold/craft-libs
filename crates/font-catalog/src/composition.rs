@@ -2,6 +2,8 @@
 //! and U+0301) is drawn with the glyph of the composed letter (`é`) in a font that has one, so the
 //! font needs no glyph for the mark.
 
+use std::collections::BTreeMap;
+
 use icu_normalizer::properties::{CanonicalCombiningClassMap, CanonicalComposition, CanonicalDecomposition, Decomposed};
 use icu_properties::CodePointMapData;
 use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
@@ -49,12 +51,10 @@ fn decompose_in_font(c: char, has: &impl Fn(char) -> bool, parts: &mut Vec<char>
     true
 }
 
-/// Return the characters a font with the characters `has` uses to draw the grapheme cluster `cluster`.
-/// Compose letters with their marks one mark at a time when the font has the composed letter.
-/// Process marks in canonical order. A run of more than `MAX_ORDERED_MARKS` marks stays in typed order.
-/// The result may contain characters the font lacks. A caller can check for missing characters to
-/// tell whether the font can draw the cluster. Return a single character unchanged.
-pub(crate) fn composed(cluster: &str, has: impl Fn(char) -> bool) -> Vec<char> {
+/// The characters of `cluster`, each taken apart where a font with the characters `has` can draw the
+/// parts, with the marks in canonical order. A run of more than `MAX_ORDERED_MARKS` marks stays in
+/// typed order, and a single character stays whole.
+fn ordered_parts(cluster: &str, has: &impl Fn(char) -> bool) -> Vec<char> {
     let characters: Vec<char> = cluster.chars().collect();
     if characters.len() < 2 {
         return characters;
@@ -64,7 +64,7 @@ pub(crate) fn composed(cluster: &str, has: impl Fn(char) -> bool) -> Vec<char> {
     for letter in characters.chunk_by(|_, &next| is_mark(next)) {
         let has_selector = letter.iter().any(|c| matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}'));
         for &c in letter {
-            if has_selector || !decompose_in_font(c, &has, &mut parts) {
+            if has_selector || !decompose_in_font(c, has, &mut parts) {
                 parts.push(c);
             }
         }
@@ -74,10 +74,58 @@ pub(crate) fn composed(cluster: &str, has: impl Fn(char) -> bool) -> Vec<char> {
             marks.sort_by_key(|&c| combining_class(c));
         }
     }
+    parts
+}
+
+/// The letters that some font could compose from a letter of `cluster` and any of its marks, each
+/// once. A font without `ẹ` leaves U+0323 out of `e`, U+0323 and U+0301, and can still compose `é`.
+/// Syllables composed from jamo are not among them, because every font composes those.
+pub(crate) fn compositions(cluster: &str) -> Vec<char> {
+    let mut found = vec![];
+    // The letters the next mark could compose with. Each has the class of the last mark left out
+    // after it, the lowest one where there are several ways to the letter.
+    let mut letters: BTreeMap<char, Option<u8>> = BTreeMap::new();
+    for c in ordered_parts(cluster, &|_| true) {
+        let class = combining_class(c);
+        let mut next: BTreeMap<char, Option<u8>> = BTreeMap::new();
+        let mut keep = |letter: char, left_out: Option<u8>| {
+            next.entry(letter).and_modify(|lowest| *lowest = left_out.min(*lowest)).or_insert(left_out);
+        };
+        for (letter, left_out) in letters {
+            // A mark left out before this one, of the same class or a higher one, keeps them apart.
+            if left_out < Some(class)
+                && is_mark(c)
+                && !is_mark(letter)
+                && let Some(whole) = CanonicalComposition::new().compose(letter, c)
+            {
+                keep(whole, left_out);
+                if !found.contains(&whole) {
+                    found.push(whole);
+                }
+            }
+            if class != 0 {
+                keep(letter, Some(class));
+            }
+        }
+        // The next marks belong to this character.
+        if class == 0 {
+            keep(c, None);
+        }
+        letters = next;
+    }
+    found
+}
+
+/// Return the characters a font with the characters `has` uses to draw the grapheme cluster `cluster`.
+/// Compose letters with their marks one mark at a time when the font has the composed letter.
+/// Process marks in canonical order. A run of more than `MAX_ORDERED_MARKS` marks stays in typed order.
+/// The result may contain characters the font lacks. A caller can check for missing characters to
+/// tell whether the font can draw the cluster. Return a single character unchanged.
+pub(crate) fn composed(cluster: &str, has: impl Fn(char) -> bool) -> Vec<char> {
     let mut drawn: Vec<char> = vec![];
     // The place in `drawn` of the character the next marks compose with.
     let mut base = 0;
-    let mut parts = parts.into_iter().peekable();
+    let mut parts = ordered_parts(cluster, &has).into_iter().peekable();
     while let Some(c) = parts.next() {
         let class = combining_class(c);
         // A mark that stays between the two, of the same class or a higher one, keeps them apart.
@@ -177,6 +225,19 @@ mod tests {
             assert_eq!(shapes(characters, cluster), drawable, "the shaper, {cluster:?} in a font with {characters:?}");
             assert_eq!(composed(cluster, has).into_iter().all(has), drawable, "{cluster:?} in a font with {characters:?}");
         }
+    }
+
+    #[test]
+    fn compositions_leave_out_any_of_the_marks() {
+        let found = |cluster: &str| compositions(cluster).into_iter().collect::<String>();
+        assert_eq!(found("e\u{323}\u{301}"), "ẹé");
+        // é is missing: U+0302, which stays between the two, keeps U+0301 from the letter.
+        assert_eq!(found("e\u{323}\u{302}\u{301}"), "ẹêệế");
+        assert_eq!(found("ệ\u{301}"), "ẹêệế", "a composed letter is taken apart");
+        assert_eq!(found("e\u{301}\u{304}"), "é", "marks of the same class compose in order");
+        assert_eq!(found("e\u{301}\u{200D}a\u{323}"), "éạ", "each letter has its own marks");
+        assert_eq!(found("é"), "", "one character is drawn as itself");
+        assert_eq!(found("\u{1112}\u{1161}\u{11AB}"), "", "every font composes jamo");
     }
 
     #[test]
