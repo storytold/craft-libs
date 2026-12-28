@@ -290,17 +290,19 @@ const TOKEN_FILE_MAX_BYTES: u64 = 4096;
 pub(crate) struct TokenFileError {
     pub(crate) error: AutomationError,
     pub(crate) kind: Option<std::io::ErrorKind>,
+    /// Whether the file was missing and could not be made: nothing is known about a file at the path afterwards.
+    pub(crate) creating: bool,
 }
 
 impl From<AutomationError> for TokenFileError {
     fn from(error: AutomationError) -> Self {
-        Self { error, kind: None }
+        Self { error, kind: None, creating: false }
     }
 }
 
 impl TokenFileError {
     fn io(error: std::io::Error, text: String) -> Self {
-        Self { error: AutomationError::Io(text), kind: Some(error.kind()) }
+        Self { error: AutomationError::Io(text), kind: Some(error.kind()), creating: false }
     }
 }
 
@@ -309,7 +311,7 @@ impl TokenFileError {
 /// refused rather than trusted. Anything but a regular file is refused before it is opened (a FIFO
 /// would block the open).
 pub(crate) fn read_token_file(path: &Path) -> Result<String, AutomationError> {
-    read_token_file_classified(path).map_err(|TokenFileError { error, kind: _kind }| error)
+    read_token_file_classified(path).map_err(|TokenFileError { error, kind: _kind, creating: _creating }| error)
 }
 
 fn read_token_file_classified(path: &Path) -> Result<String, TokenFileError> {
@@ -432,7 +434,7 @@ fn server_token_with(
     token_file: Option<&Path>,
     create: impl FnOnce(&Path, &str) -> std::io::Result<()>,
 ) -> Result<String, AutomationError> {
-    server_token_classified_with(supplied, token_file, create).map_err(|TokenFileError { error, kind: _kind }| error)
+    server_token_classified_with(supplied, token_file, create).map_err(|TokenFileError { error, kind: _kind, creating: _creating }| error)
 }
 
 /// The server token with its original I/O failure kind, for the link's retry policy.
@@ -459,7 +461,7 @@ fn server_token_classified_with(
     };
     match read_token_file_classified(path) {
         Ok(existing) => Ok(existing.to_ascii_lowercase()),
-        Err(TokenFileError { error: AutomationError::Io(_), kind }) if kind == Some(std::io::ErrorKind::NotFound) || !path.exists() => {
+        Err(TokenFileError { error: AutomationError::Io(_), kind, .. }) if kind == Some(std::io::ErrorKind::NotFound) || !path.exists() => {
             match create(path, &token) {
                 Ok(()) => Ok(token),
                 // Another process created the file first.
@@ -468,7 +470,7 @@ fn server_token_classified_with(
                 }
                 Err(e) => {
                     let text = e.to_string();
-                    Err(TokenFileError::io(e, text))
+                    Err(TokenFileError { creating: true, ..TokenFileError::io(e, text) })
                 }
             }
         }
