@@ -328,6 +328,8 @@ pub struct Context<'a> {
     /// Craft patch (alpha is shape): the `AIS` at entry to page or nested content. The cells of the
     /// tiling patterns it sets start with it, whatever it sets itself (ISO 32000-2 §8.7.3.1).
     pub(crate) stream_alpha_is_shape: bool,
+    /// An uncolored Type 3 glyph uses the soft mask of the text that draws it.
+    pub(crate) inherits_type3_soft_mask: bool,
     // PdfCraft patch (63).
     /// This is the content of a luminosity soft mask whose group colour space is `/DeviceCMYK`,
     /// so a `/DeviceCMYK` fill or stroke colour paints as its gray (ISO 32000-2 §11.5.3,
@@ -421,6 +423,7 @@ impl<'a> Context<'a> {
             skipped_saves: Vec::new(),
             stream_floor: 0,
             stream_alpha_is_shape: false,
+            inherits_type3_soft_mask: false,
             luminosity_in_device_cmyk: false,
         }
     }

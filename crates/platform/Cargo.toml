@@ -25,7 +25,7 @@ js = ["craft-host/js"]
 # `SystemReader::report_contrast`, `report_reduced_motion` and `report_caret_blink`: preferences a test sets in place of an OS source.
 testing = ["appearance"]
 # `usage`: the process's memory use.
-usage = ["dep:sysinfo"]
+usage = ["dep:craft-memory"]
 # `diagnostics`: a system snapshot for an explicitly requested report.
 diagnostics = ["dep:sysinfo"]
 # Screen capture for the screen colour picker (`craft_platform::screen`).
@@ -58,6 +58,7 @@ craft-host = { workspace = true }
 # `logs`: the level the HTTP client's log targets are held to.
 craft-http-log = { workspace = true }
 craft-i18n = { workspace = true }
+craft-memory = { workspace = true, optional = true }
 serde ={ workspace = true }
 serde_json = { workspace = true }
 # `watch`: the digest of each version a document came from.
@@ -65,8 +66,10 @@ sha2 = { version = "0.10", default-features = false, features = ["std"] }
 # Wayland display handle passed to `SystemClipboard::wayland_display`, and the window a drag starts from (`drag_out`).
 raw-window-handle = { version = "0.6", optional = true }
 
-# Version eframe already pulls in; image data only (no default features beyond it).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Files and folders for the user only on Windows and macOS (`owner_only`).
+craft-owner-only = { workspace = true }
+# Version eframe already pulls in; image data only (no default features beyond it).
 arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"], optional = true }
 # The version arboard already pulls in: Windows clipboard bitmaps (`CF_DIB`, `CF_DIBV5`, PNG) and the opaque BMP beside a copy.
 image = { version = "0.25", default-features = false, features = ["bmp", "png"], optional = true }
@@ -119,14 +122,13 @@ craft-appkit = { workspace = true, optional = true }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "libc", "CGColorSpace", "CGDataProvider", "CGDirectDisplay", "CGDisplayConfiguration", "CGImage", "CGWindow"], optional = true }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFData"], optional = true }
 
-# Diagnostics uses sysinfo (MIT) on the desktop. On macOS and Windows usage also reads the available memory through it.
+# Diagnostics uses sysinfo (MIT) on the desktop.
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 sysinfo = { version = "=0.39.6", default-features = false, features = ["system"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = { version = "5.3.1", features = ["std"], optional = true }
-# The owner and access list of a file (`owner_only`), the clipboard's enhanced metafile records (`GetEnhMetaFileBits`),
-# and the caret's blink time.
+# The clipboard's enhanced metafile records (`GetEnhMetaFileBits`), and the caret's blink time.
 craft-win32 = { workspace = true }
 # The system's mode, reduced-motion, contrast and text size settings (`UISettings`, `AccessibilitySettings`).
 windows = { version = "0.62", features = ["UI_ViewManagement"], optional = true }

@@ -1,6 +1,8 @@
 //! Documents the tests write: what an editor's two-clip sequence with a dissolve looks like in
 //! the model.
 
+use std::sync::Arc;
+
 use craft_timeline::{FrameRate, Tick};
 
 use crate::Identity;
@@ -31,7 +33,7 @@ pub(crate) fn source(key: &str, path: &str, kind: CKind, rate: FrameRate, bits: 
         start_tc,
         tc_rate: rate,
         embedded: None,
-        markers: Vec::new(),
+        markers: Arc::default(),
         nested: None,
     }
 }
@@ -107,7 +109,7 @@ pub(crate) fn sound_only(embedded: Option<Vec<u8>>) -> Document {
     if let Some(pcm) = embedded {
         s.path = None;
         s.length = Tick::from_units((pcm.len() / 4) as i64, 48_000);
-        s.embedded = Some(pcm);
+        s.embedded = Some(pcm.into());
     }
     let mut items = two_clips(rate, 0, 50, 10, (10, 300), "constant_power");
     if let Some(CItem::Clip(c)) = items.first_mut() {

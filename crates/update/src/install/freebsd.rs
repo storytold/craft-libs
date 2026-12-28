@@ -1,6 +1,6 @@
 //! FreeBSD installs: the release `/usr/local` tree.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 
 use super::{App, Checked, Path, PathBuf, Paths, pkexec, process, root_step, run_as_root, tree};
 
@@ -10,18 +10,18 @@ use super::{App, Checked, Path, PathBuf, Paths, pkexec, process, root_step, run_
 pub fn install_tree(app: &App, download: &Checked, paths: &Paths) -> Result<(PathBuf, Vec<PathBuf>, bool), String> {
     let staging = paths.cache.join(format!("{}.new", app.id));
     let result = install_from(app, download, &staging);
-    let _ = std::fs::remove_dir_all(&staging);
+    let _ = tree::remove_staging(&staging);
     result
 }
 
 fn install_from(app: &App, download: &Checked, staging: &Path) -> Result<(PathBuf, Vec<PathBuf>, bool), String> {
-    let tree = tree::unpack(app, &download.file, staging)?;
+    let tree = tree::unpack(app, download, staging)?;
     let rel = tree::files(&tree)?;
     if pkexec().is_some() {
         // Root unpacks its own copy of the download: this process's user can write to `staging`.
         let prefix = PathBuf::from("/usr/local");
-        let args = root_step::unpack_into(app, &prefix, download);
-        run_as_root(&args.iter().map(OsString::as_os_str).collect::<Vec<_>>())?;
+        // root/unchecked: allow(install_tree takes a checked copy of the download)
+        root_step::install_tree(app, &prefix, download, &run_as_root)?;
         return Ok((prefix.join("bin").join(app.id), rel.iter().map(|r| prefix.join(r)).collect(), true));
     }
     let mut source = tree.into_os_string();
@@ -87,6 +87,7 @@ pub fn remove_files(files: &[PathBuf], needs_root: bool) -> Result<(), String> {
     if needs_root {
         let mut args: Vec<&OsStr> = vec![OsStr::new("/bin/rm"), OsStr::new("-f"), OsStr::new("--")];
         args.extend(safe_files.iter().map(|f| f.as_os_str()));
+        // root/unchecked: allow(it removes files and installs none)
         return run_as_root(&args);
     }
     for f in safe_files {

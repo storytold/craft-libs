@@ -9,7 +9,7 @@ pub const REV: &str = "3825167ffcd80f99c1c72993f084d7cd86c50ba9";
 pub const WINIT_GIT: &str = "https://github.com/storytold/winit.git";
 /// The commit of [`WINIT_GIT`], including `with_tool_window` and the X11 `with_skip_taskbar` for egui-winit at
 /// [`REV`].
-pub const WINIT_REV: &str = "60d49bec0ab21a0f085dd0f89587771d42fdeda4";
+pub const WINIT_REV: &str = "b760984a9ed185e0ad3458b5f958f03a05a4cc61";
 
 /// The egui-family packages an app takes from the fork. The workspace's `[patch.crates-io]` names
 /// [`GIT`] for the ones its own crate graph uses.

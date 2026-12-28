@@ -58,3 +58,50 @@ fn installed_indic_packs_keep_the_akshara_breaks() {
     // A run mixing the script with Latin is not a Gujarati word, even when the pack lists it.
     assert_eq!(installed_run_breaks("પુસ્\u{200D}તx", ProofLang::Gu), None);
 }
+
+#[test]
+fn installed_exceptions_match_canonically_equivalent_spellings() {
+    let _lock = crate::packs_lock();
+    let root = std::env::temp_dir().join(format!("craft-canonical-exception-packs-{}", std::process::id()));
+    let _packs = Packs(root.clone());
+    pack(&root.join("hi"), "hi", "1क \\hyphenation{\u{0958}-लम न\u{093C}-मन \u{0958}-सन क\u{093C}स-न}");
+    pack(&root.join("fr"), "fr", "\u{00E9}1l \\hyphenation{\u{00E9}-lan e\u{0301}la-n \u{01F0}-abcd j\u{030C}ab-cd}");
+    pack(&root.join("tr"), "tr", "1i \\hyphenation{İs-tan-bul ka-ta\u{0331}}");
+    craft_proof::packs::set_packs_dir(Some(root));
+
+    let cases = [("\u{0958}लम", 1), ("क\u{093C}लम", 2), ("\u{0929}मन", 1), ("न\u{093C}मन", 2), ("\u{0958}सन", 1), ("क\u{093C}सन", 3)];
+    for (word, after) in cases {
+        assert_eq!(installed_run_breaks(word, ProofLang::Hi), Some(vec![after]), "{word}");
+        assert_eq!(word_breaks_in(word, ProofLang::Hi), (vec![after], Source::Dictionary), "{word}");
+    }
+
+    let lang = ProofLang::from_tag(Some("fr"));
+    for (word, after) in [("\u{00E9}lan", 1), ("e\u{0301}lan", 2), ("j\u{030C}abcd", 2), ("J\u{030C}abcd", 2)] {
+        assert_eq!(installed_run_breaks(word, lang), Some(vec![after]), "{word}");
+        assert_eq!(word_breaks_in(word, lang), (vec![after], Source::Dictionary), "{word}");
+    }
+
+    for (word, stops) in [("İstanbul", [2, 5]), ("I\u{0307}stanbul", [3, 6])] {
+        assert_eq!(installed_run_breaks(word, ProofLang::Tr), Some(stops.to_vec()), "{word}");
+        assert_eq!(word_breaks_in(word, ProofLang::Tr), (stops.to_vec(), Source::Dictionary), "{word}");
+    }
+    let marked_turkish = "kata\u{0331}";
+    assert_eq!(installed_run_breaks(marked_turkish, ProofLang::Tr), Some(vec![2]));
+    assert_eq!(word_breaks_in(marked_turkish, ProofLang::Tr), (vec![2], Source::Dictionary));
+}
+
+#[test]
+fn installed_patterns_preserve_non_nfc_matches() {
+    let _lock = crate::packs_lock();
+    let root = std::env::temp_dir().join(format!("craft-non-nfc-patterns-{}", std::process::id()));
+    let _packs = Packs(root.clone());
+    pack(&root.join("el"), "el", "\u{1F71}1λφα \\hyphenation{α-\u{030A}λφα}");
+    pack(&root.join("pt"), "pt", "j\u{030C}1abcd");
+    craft_proof::packs::set_packs_dir(Some(root));
+
+    let lang = ProofLang::from_tag(Some("el"));
+    assert_eq!(word_breaks_in("\u{1F71}λφα", lang), (vec![1], Source::Patterns));
+    assert_eq!(word_breaks_in("α\u{030A}λφα", lang), (vec![], Source::Dictionary));
+    assert_eq!(installed_run_breaks("α\u{030A}λφα", lang), Some(vec![]));
+    assert_eq!(word_breaks_in("J\u{030C}abcd", ProofLang::Pt), (vec![2], Source::Patterns));
+}

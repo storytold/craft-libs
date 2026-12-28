@@ -117,6 +117,18 @@ opacity instead of the composited page. Changes that are not in #7292:
   `filter::jpx::tests::a_palette_column_gives_the_opacity_of_indices`,
   `filter::jpx::tests::the_opacity_of_palette_indices_deeper_than_8_bits_is_read_at_their_depth` and
   `filter::jpx::tests::indices_that_pass_the_output_limit_with_their_opacity_are_refused`.
+- The indices of an image in an Indexed color space are read at their own depth when it is more than
+  8 bits, with a second decode through a palette of their high and low bytes. They were scaled from
+  the decoder's 8-bit samples, so neighboring indices became one. When the second decode fails, as for
+  an index of 65535, they stay rounded and the log has a warning. `/BitsPerComponent` does not scale
+  indices of any depth, as JPXDecode ignores it (ISO 32000-2 §7.4.9), and an Indexed image is not
+  decoded at a reduced resolution, which averages indices. Indices of more than 16 bits are given in
+  16, the most that the interpreter reads. Tests:
+  `filter::jpx::tests::indices_deeper_than_8_bits_keep_their_values`,
+  `filter::jpx::tests::indices_deeper_than_16_bits_are_given_in_16`,
+  `filter::jpx::tests::a_dictionary_depth_does_not_scale_indices`,
+  `filter::jpx::tests::deep_indices_that_cannot_be_read_stay_rounded` and
+  `jpx_opacity_tests::palette_indices_deeper_than_8_bits_choose_their_own_color`.
 - A color-key `/Mask` is matched against the samples before `/Decode` for the drawn image as for its
   inks. An inverted `/Decode` array of an 8-bit image was applied first, for every image format.
   Test: `jpx_opacity_tests::a_color_key_is_matched_before_the_decode_array`.
