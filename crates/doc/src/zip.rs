@@ -218,6 +218,7 @@ impl<'a> Zip<'a> {
     /// Where the entries are, for [`Zip::indexed`], built in one walk of the central directory.
     #[cfg(feature = "pcraft-pixels")]
     pub(crate) fn index(&self, control: Option<&crate::cancel::Control<'_>>) -> Result<Index, Error> {
+        // random/source: allow(the hashes are only looked up in this index, and `indexed` compares the names)
         let hasher = RandomState::new();
         let mut places = HashMap::with_capacity(self.entries.len());
         for (i, e) in self.entries.iter().enumerate() {

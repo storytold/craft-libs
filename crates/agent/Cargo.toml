@@ -41,5 +41,6 @@ getrandom = "0.4"
 craft-platform = { workspace = true }
 
 [dev-dependencies]
+craft-testkit = { workspace = true }
 # The panel's render test shows it in the UI test fixture and reads its accessibility tree.
 craft-ui = { workspace = true, features = ["testing"] }
