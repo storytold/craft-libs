@@ -228,6 +228,8 @@ pub use craft_heif as heif;
 pub use craft_host as host;
 #[cfg(feature = "html")]
 pub use craft_html as html;
+#[cfg(feature = "http-log")]
+pub use craft_http_log as http_log;
 #[cfg(feature = "http-server")]
 pub use craft_http_server as http_server;
 #[cfg(feature = "http-url")]

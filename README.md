@@ -419,6 +419,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   catalog of CC0 materials: bounded search, exact-ID lookup, previews and texture archive downloads,
   with each request and redirect limited to the provider's HTTPS endpoints. The HTTPS client is behind
   the `net` feature; when to contact the service and where to install a material stay in the app.
+- [`craft-http-log`](crates/http-log/README.md): the log targets under which the HTTP client writes
+  request bytes and whole addresses, whether the app's log records them, and the level a logger gives
+  them. Crates that send a token ask it before each request.
 - [`craft-publish`](crates/publish/README.md): publishing media to video platforms: YouTube uploads
   that resume after a dropped connection or a restart, YouTube's metadata limits, and Google sign-in
   for installed apps (OAuth with PKCE and a loopback redirect). The HTTPS client is behind the `net`

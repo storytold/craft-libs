@@ -38,6 +38,11 @@ fn publish(client_json: &[u8], path: &str, meta: &VideoMetadata, control: &mut d
     provider, as in `craft-update`, and the operating system's certificate verifier. The app
     passes its `User-Agent`; characters a header can't carry (anything but visible ASCII and
     spaces) are left out.
+  - ureq writes whole requests and addresses to the `log` crate at trace level. While the app's log
+    records them, `UreqTransport` sends nothing, and the step ends at once with
+    `PublishError::LogRecordsRequests`. An upload under way can be resumed later. The level can be
+    raised while an answer is on its way, so the app's logger must also keep ureq's targets below
+    trace; see [`craft-http-log`](../http-log/README.md). The log of `craft-platform` does.
   - A transport of the app's own builds its answers with `Response::new` and its errors with
     `TransportError::new`.
   - The feature is off by default and in wasm builds.

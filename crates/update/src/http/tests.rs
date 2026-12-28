@@ -185,6 +185,29 @@ fn the_remote_agents_refuse_plain_http_before_connecting() {
 }
 
 #[trial]
+fn the_github_token_is_not_sent_while_the_log_records_requests() {
+    const API: &str = "https://api.github.com/repos/x/y/releases";
+    // Whether each request carried a token. The middleware answers, so nothing reaches the network.
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let seen = sent.clone();
+    let mut http = Http::build(crate::TEST_AGENT, true).unwrap();
+    http.small = ureq::Agent::config_builder()
+        .middleware(move |request: ureq::http::Request<ureq::SendBody>, _: ureq::middleware::MiddlewareNext| {
+            seen.lock().unwrap().push(request.headers().contains_key("authorization"));
+            Ok(ureq::http::Response::new(ureq::Body::builder().data("[]")))
+        })
+        .build()
+        .new_agent();
+    let ask = |http: &Http, level| craft_testkit::log::records(level, || http.get_api(API, None)).unwrap().0;
+    assert!(ask(&http, log::LevelFilter::Trace).is_ok(), "a request without a token goes out");
+    let http = http.with_github_token(Some("needle".into()));
+    let refused = ask(&http, log::LevelFilter::Trace).unwrap_err();
+    assert!(refused.contains("trace logging") && !refused.contains("needle"), "{refused}");
+    assert!(ask(&http, log::LevelFilter::Debug).is_ok());
+    assert_eq!(*sent.lock().unwrap(), [false, true]);
+}
+
+#[trial]
 fn https_only_still_reaches_a_loopback_link() {
     let (body, _) = body();
     let (url, _) = serve(body.clone(), vec![Reply::Full]);

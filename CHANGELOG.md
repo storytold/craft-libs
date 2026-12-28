@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ai, craft-publish, craft-update, craft-platform: access tokens stay out of a trace log
+
+- The HTTP client writes whole requests to the log at trace level. While the app's log records them,
+  `OpenAiCompat` sends no request with a token or with a user name or password in the endpoint and returns
+  `AiError::Http`, `Http::get_api` sends no request with the GitHub token and returns an error, and `UreqTransport`
+  sends nothing. An upload or a sign-in then ends at once with the new `PublishError::LogRecordsRequests`.
+- `craft_platform::logs::Filter` holds the targets `ureq_proto::util` and `ureq::util` at `debug` or lower. This also
+  covers a filter that names them, such as `RUST_LOG=ureq=trace`. An app that installs `craft_platform::logs` needs no
+  change.
+- An app with a logger of its own caps the level of each target with `level_for` of the new crate `craft-http-log`
+  (feature `http-log` of `craft`), because a level raised during a request is not seen before the next one.
+
 ### craft-image-codecs: listing a TIFF with many directories takes memory in proportion to the file
 
 - `tiff_info` copies at most as many ExtraSamples values as the file has bytes, plus 4,194,304. A page whose values do

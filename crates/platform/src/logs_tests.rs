@@ -60,6 +60,28 @@ fn filter_directives_follow_env_logger_and_hostile_specs_never_panic() {
     assert_eq!(Filter::parse("🦀=info").level_for("🦀::claw"), LevelFilter::Info);
 }
 
+// At trace the HTTP client writes whole requests under these targets, so no filter lets them past
+// debug, one that names them included.
+#[test]
+fn no_filter_records_the_http_clients_requests() {
+    let specs = [
+        ("trace", LevelFilter::Trace),
+        ("ureq_proto", LevelFilter::Trace),
+        ("ureq=trace", LevelFilter::Trace),
+        ("warn,ureq*=trace", LevelFilter::Trace),
+        ("ureq_proto::util=trace,ureq::util=trace", LevelFilter::Debug),
+    ];
+    for (spec, max) in specs {
+        let filter = Filter::parse(spec);
+        for target in ["ureq_proto::util", "ureq::util"] {
+            assert!(filter.level_for(target) <= LevelFilter::Debug, "{spec}: {target}");
+        }
+        assert_eq!(filter.max(), max, "{spec}: the most any target can log");
+    }
+    assert_eq!(Filter::parse("ureq=trace").level_for("ureq::run"), LevelFilter::Trace);
+    assert_eq!(Filter::parse("ureq=info").level_for("ureq::util"), LevelFilter::Info);
+}
+
 // Timestamps are UTC dates with milliseconds at the epoch, leap days (2000 is a leap year, 2100
 // is not), year ends, years past 9999 and the turn of a 400-year cycle; a clock before 1970 reads
 // as the epoch.
