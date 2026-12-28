@@ -1375,7 +1375,7 @@ mod store {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A download that ends after its source got another address, or was removed, saves no index for the old address.
+    /// A download for an address that left the list returns and saves no index.
     #[test]
     fn a_download_of_a_changed_source_saves_nothing() {
         use crate::store::INDEX_CACHE;
@@ -1393,22 +1393,24 @@ mod store {
         store.add_user_source(url).unwrap();
         let source = store.user_sources().remove(0);
         store.replace_user_source(url, "https://fonts.example.org/b.json").unwrap();
-        store.fetch_user(&source, &Cancel::new()).unwrap();
+        assert!(store.fetch_user(&source, &Cancel::new()).unwrap().is_none());
         assert_eq!(saved(), 0, "the old address keeps no index");
         assert_eq!(store.user_sources().remove(0).last_sha256, None, "the new address is not marked as downloaded");
 
         store.replace_user_source("https://fonts.example.org/b.json", url).unwrap();
-        store.fetch_user(&source, &Cancel::new()).unwrap();
+        assert!(store.fetch_user(&source, &Cancel::new()).unwrap().is_some());
         assert_eq!(saved(), 1);
         assert!(store.user_sources().remove(0).last_sha256.is_some());
         store.remove_user_source(url).unwrap();
-        store.fetch_user(&source, &Cancel::new()).unwrap();
+        assert!(store.fetch_user(&source, &Cancel::new()).unwrap().is_none());
         assert_eq!(saved(), 0);
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn a_refused_source_address_leaves_the_list_as_it_was() {
+        use crate::store::INDEX_CACHE;
+
         let dir = temp("source-addresses");
         let store = FontStore::new(dir.clone(), Caller::User);
         let urls = || store.user_sources().into_iter().map(|source| source.url).collect::<Vec<_>>();
@@ -1419,6 +1421,18 @@ mod store {
         store.replace_user_source(&address(1), " https://example.com/new.json ").unwrap();
         let changed = [address(0), "https://example.com/new.json".to_owned(), address(2)];
         assert_eq!(urls(), changed, "a changed source keeps its place");
+
+        let key: String = sha256_hex(address(0).as_bytes()).chars().take(16).collect();
+        let cache = dir.join(INDEX_CACHE).join(format!("user-{key}"));
+        std::fs::create_dir_all(dir.join(INDEX_CACHE)).unwrap();
+        std::fs::write(&cache, b"cached index").unwrap();
+        let listed = store.user_sources();
+        for bad in ["https://:/index.json", "https://example.com:99999/x.json", "https://example.com:port/x.json"] {
+            assert!(matches!(store.add_user_source(bad), Err(Error::BadUrl(_))), "{bad}");
+            assert!(matches!(store.replace_user_source(&address(0), bad), Err(Error::BadUrl(_))), "{bad}");
+            assert_eq!(store.user_sources(), listed);
+            assert_eq!(std::fs::read(&cache).unwrap(), b"cached index");
+        }
 
         assert!(matches!(store.replace_user_source(&address(0), "http://example.com/0.json"), Err(Error::BadUrl(_))));
         assert!(matches!(store.replace_user_source(&address(0), &address(2)), Err(Error::SourceListed(_))));
@@ -1434,6 +1448,18 @@ mod store {
         assert!(matches!(most, Some(Error::TooManySources(n)) if n == urls().len()), "a full list refuses a source: {most:?}");
         store.replace_user_source(&address(0), &address(1)).unwrap();
         assert_eq!(urls().first(), Some(&address(1)), "a full list still takes a changed address");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn source_addresses_accept_ports_and_ipv6() {
+        let dir = temp("source-hosts");
+        let store = FontStore::new(dir.clone(), Caller::User);
+        let addresses = ["https://sub.example.com:8443/index.json", "https://[::1]/index.json", "https://[2001:db8::1]:8443/index.json"];
+        for address in addresses {
+            store.add_user_source(address).unwrap();
+        }
+        assert_eq!(store.user_sources().into_iter().map(|source| source.url).collect::<Vec<_>>(), addresses);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -172,7 +172,7 @@ impl FontStore {
 
     /// Adds an index file at `url` as a source, from the user's own action; the next
     /// [`FontStore::fetch_indexes`] downloads it. Its families are never curated.
-    /// [`Error::NotAllowed`] for an agent, [`Error::BadUrl`] for an address that isn't https,
+    /// [`Error::NotAllowed`] for an agent, [`Error::BadUrl`] for an invalid HTTPS address,
     /// [`Error::SourceListed`] for one already added and [`Error::TooManySources`] for a full list.
     pub fn add_user_source(&self, url: &str) -> Result<(), Error> {
         let source = self.new_user_source(url)?;
@@ -193,7 +193,7 @@ impl FontStore {
     /// [`FontStore::fetch_indexes`] downloads its index, and the cached index of the old address is
     /// removed. The same address changes nothing. Families installed from it stay installed.
     ///
-    /// [`Error::NotAllowed`] for an agent, [`Error::BadUrl`] for a new address that isn't https,
+    /// [`Error::NotAllowed`] for an agent, [`Error::BadUrl`] for an invalid new HTTPS address,
     /// [`Error::SourceListed`] for one that another source has, and [`Error::SourceNotListed`] when
     /// `url` isn't in the list. The list stays as it was after each of them.
     pub fn replace_user_source(&self, url: &str, new_url: &str) -> Result<(), Error> {
@@ -219,7 +219,7 @@ impl FontStore {
             return Err(Error::NotAllowed);
         }
         let url = url.trim();
-        if !is_source_url(url) {
+        if !is_source_url(url) || !has_source_authority(url) {
             return Err(Error::BadUrl(shown_url(url)));
         }
         let added_at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -328,7 +328,8 @@ impl FontStore {
         self.write_file(&format!("{INDEX_CACHE}/{SOURCES_CACHE}"), &fetched.sources)?;
         for user in self.user_sources() {
             match self.fetch_user(&user, cancel) {
-                Ok(index) => parts.push(index),
+                Ok(Some(index)) => parts.push(index),
+                Ok(None) => {}
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
                 Err(e) => {
                     problems.push(SourceProblem { source: user.url.clone(), name: user.url.clone(), error: e.to_string(), kind: ProblemKind::Source })
@@ -393,13 +394,20 @@ impl FontStore {
         Ok((index, bytes))
     }
 
-    pub(crate) fn fetch_user(&self, user: &UserSource, cancel: &Cancel) -> Result<Index, Error> {
-        let bytes = self.fetch(std::slice::from_ref(&user.url), 0, MAX_INDEX_BYTES as u64, &user.url, cancel, &mut |_| {}, &|_| Ok(()))?;
-        let index = user_index(&bytes, user)?;
+    pub(crate) fn fetch_user(&self, user: &UserSource, cancel: &Cancel) -> Result<Option<Index>, Error> {
+        let bytes = self.fetch(std::slice::from_ref(&user.url), 0, MAX_INDEX_BYTES as u64, &user.url, cancel, &mut |_| {}, &|_| Ok(()));
+        let fetched = bytes.and_then(|bytes| {
+            let index = user_index(&bytes, user)?;
+            Ok((bytes, index))
+        });
+        if matches!(fetched, Err(Error::Cancelled)) {
+            return Err(Error::Cancelled);
+        }
         let _lock = self.lock_with_cancel(Some(cancel))?;
         let mut settings = self.settings();
-        // A source removed or given another address during the download keeps no index here.
-        let Some(saved) = settings.user_sources.iter_mut().find(|u| u.url == user.url) else { return Ok(index) };
+        // Skip a download whose address left the list.
+        let Some(saved) = settings.user_sources.iter_mut().find(|u| u.url == user.url) else { return Ok(None) };
+        let (bytes, index) = fetched?;
         if let Some(name) = self.user_cache(&user.url).file_name().and_then(|n| n.to_str()) {
             self.write_file(&format!("{INDEX_CACHE}/{name}"), &bytes)?;
         }
@@ -407,7 +415,28 @@ impl FontStore {
             saved.last_sha256 = Some(sha256_hex(&bytes));
             self.write_settings(&settings)?;
         }
-        Ok(index)
+        Ok(Some(index))
+    }
+}
+
+/// Checks the host and any explicit port using the downloader's URI parser.
+fn has_source_authority(url: &str) -> bool {
+    let Ok(uri) = url.parse::<ureq::http::Uri>() else { return false };
+    let Some(authority) = uri.authority() else { return false };
+    let host = authority.host();
+    if host.is_empty() {
+        return false;
+    }
+    if let Some(ip) = host.strip_prefix('[').and_then(|host| host.strip_suffix(']'))
+        && ip.parse::<std::net::Ipv6Addr>().is_err()
+    {
+        return false;
+    }
+    match authority.as_str().strip_prefix(host) {
+        // An empty port uses the HTTPS default.
+        Some("" | ":") => true,
+        Some(port) => port.strip_prefix(':').is_some_and(|port| port.parse::<u16>().is_ok()),
+        None => false,
     }
 }
 

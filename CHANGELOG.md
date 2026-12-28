@@ -27,7 +27,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `FontStore::replace_user_source`, which gives a source another address in its place in the list. It returns the
   new `Error::SourceNotListed` when the old address is not in the list.
 - A `match` that lists every variant of `Error` needs arms for the three new ones.
-- A download that ends after its source was removed or changed no longer saves an index for the old address.
+- An invalid HTTPS address is refused before it can replace a source or clear its cached index.
+- A download that ends after its address left the list is left out of the result and the cache.
 
 ### craft-ui: `Link::spoken`
 

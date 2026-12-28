@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use craft_font_manager::craft_font_catalog::Os;
 use craft_font_manager::index::{ProblemKind, SourceProblem};
@@ -163,7 +164,11 @@ fn a_click_on_an_address_edits_it_in_place() {
     assert!(!rig.shows(&field));
     assert!(rig.focused(&link_name(NEW)), "Enter keeps the keyboard in the row");
 
-    // Space and Enter open the field from the keyboard too.
+    rig.key(Key::Enter);
+    assert!(rig.focused(&format!("Address of {NEW}")));
+    rig.key(Key::Escape);
+    assert!(rig.focused(&link_name(NEW)));
+
     rig.key(Key::Space);
     assert!(rig.focused(&format!("Address of {NEW}")));
     rig.retype(SECOND);
@@ -239,6 +244,33 @@ fn remove_works_while_an_address_is_open() {
     let remove = rig.removes().remove(0);
     rig.fx.click(&remove).settle();
     assert_eq!(rig.urls(), [SECOND]);
+}
+
+#[trial]
+fn adding_a_listed_address_keeps_the_draft_and_shows_the_reason() {
+    let jobs = Arc::new(ManualJobs::new());
+    let mut rig = setup(store(&[FIRST]), jobs.clone());
+    rig.click("Index address");
+    rig.fx.type_text(FIRST).settle();
+    rig.click("Add");
+    assert_eq!(rig.fx.tree().value_of(rig.control("Index address").node), Some(FIRST));
+    assert!(rig.says("The source couldn't be added") && rig.says("already in the list"), "{:?}", rig.texts());
+    assert_eq!(rig.urls(), [FIRST]);
+    assert_eq!(jobs.waiting(), 0);
+    assert!(!rig.panel.borrow().is_busy());
+}
+
+#[trial]
+fn a_refused_removal_keeps_the_row_and_shows_the_reason() {
+    let jobs = Arc::new(ManualJobs::new());
+    let mut rig = setup(store(&[FIRST]), jobs.clone());
+    rig.store.fail_next_source_removal("the settings are read-only");
+    rig.click("Remove");
+    assert!(rig.shows(&link_name(FIRST)));
+    assert_eq!(rig.urls(), [FIRST]);
+    assert!(rig.says("The source couldn't be removed") && rig.says("the settings are read-only"), "{:?}", rig.texts());
+    assert_eq!(jobs.waiting(), 0);
+    assert!(!rig.panel.borrow().is_busy());
 }
 
 /// Injected input neither opens an address nor has its text saved by the user leaving the field.
@@ -325,7 +357,7 @@ fn a_source_removed_during_an_update_stays_removed() {
     });
     let queue = Arc::clone(&jobs);
     let update = std::thread::spawn(move || queue.run_next());
-    at_the_end.recv().expect("the update read the indexes");
+    at_the_end.recv_timeout(Duration::from_secs(30)).expect("the update did not reach the fetch hook");
     rig.click("Remove");
     go_on.send(()).unwrap();
     assert!(update.join().unwrap());
@@ -335,6 +367,29 @@ fn a_source_removed_during_an_update_stays_removed() {
     jobs.run_all();
     rig.fx.settle();
     assert_eq!(users(&rig), 0);
+    assert!(!rig.panel.borrow().is_busy());
+}
+
+#[trial]
+fn a_download_waiting_for_a_read_survives_another_read_request() {
+    let store = store(&[FIRST]);
+    store.allow_downloads(true).unwrap();
+    let jobs = Arc::new(ManualJobs::new());
+    let mut rig = setup(store, jobs.clone());
+    rig.panel.borrow_mut().set_index(Err("the file is damaged".to_owned()));
+    rig.fx.settle();
+    rig.click("Try Again");
+    rig.click("Update sources");
+    assert!(rig.panel.borrow().fetching_sources());
+    assert_eq!(jobs.waiting(), 1, "the download waits for the local read");
+    rig.click("Try Again");
+
+    assert!(jobs.run_next());
+    rig.fx.settle();
+    assert!(rig.panel.borrow().fetching_sources(), "the waiting download starts after the read");
+    assert!(jobs.run_next());
+    rig.fx.settle();
+    assert!(rig.says("Studio Fonts"));
     assert!(!rig.panel.borrow().is_busy());
 }
 
@@ -466,11 +521,13 @@ fn a_failed_update_of_the_built_in_list_is_told() {
     assert!(!rig.says("failed its check"));
     let failure = |source: &str, kind| SourceProblem { source: source.into(), name: source.into(), error: "it failed".into(), kind };
     let index = rig.store.indexes().unwrap();
-    let index = index.with_problems([failure("list", ProblemKind::NotVerified), failure("noto", ProblemKind::Source)]);
+    let orphan = SourceProblem { name: "Another font source".into(), ..failure(THIRD, ProblemKind::Source) };
+    let index = index.with_problems([failure("list", ProblemKind::NotVerified), failure("noto", ProblemKind::Source), orphan]);
     rig.panel.borrow_mut().set_index(Ok(index));
     rig.fx.settle();
     assert!(rig.says("A newer font list failed its check"), "{:?}", rig.texts());
     assert!(rig.says("noto") && rig.says("it failed"), "{:?}", rig.texts());
+    assert!(rig.says("Another font source"), "{:?}", rig.texts());
     let told = rig.texts().iter().filter(|text| text.contains("not downloaded yet")).count();
     assert_eq!(told, 1, "the user source's row alone says it: {:?}", rig.texts());
 }
@@ -478,12 +535,19 @@ fn a_failed_update_of_the_built_in_list_is_told() {
 /// A font list that could not be read is told with the reason, and Try Again reads it.
 #[trial]
 fn an_unreadable_font_list_is_told_and_read_again() {
-    let mut rig = setup(store(&[]), Arc::new(InlineJobs));
+    let jobs = Arc::new(Unreliable::default());
+    let mut rig = setup(store(&[]), jobs.clone());
     rig.panel.borrow_mut().set_index(Err("the file is damaged".to_owned()));
     rig.fx.settle();
     assert!(rig.says("the file is damaged"), "{:?}", rig.texts());
+    jobs.off.store(true, Ordering::SeqCst);
     rig.click("Try Again");
+    assert!(rig.says("the background job couldn't start"), "{:?}", rig.texts());
     assert!(!rig.says("the file is damaged"));
+    assert!(rig.panel.borrow().source_counts().is_empty());
+    jobs.off.store(false, Ordering::SeqCst);
+    rig.click("Try Again");
+    assert!(!rig.says("the background job couldn't start") && !rig.shows("Try Again"));
     assert!(!rig.panel.borrow().source_counts().is_empty());
 }
 

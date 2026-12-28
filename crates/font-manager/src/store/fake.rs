@@ -47,6 +47,8 @@ pub struct FakeStore {
     failure: Mutex<Option<Failure>>,
     #[cfg(feature = "suite")]
     removal_failure: Mutex<Option<Failure>>,
+    #[cfg(feature = "suite")]
+    source_removal_failure: Mutex<Option<StoreError>>,
     /// A google/fonts checkout to read files missing from `files` from.
     folder: Option<PathBuf>,
     /// The built-in indexes; the bundled ones when not given.
@@ -106,6 +108,8 @@ impl FakeStore {
             failure: Mutex::new(None),
             #[cfg(feature = "suite")]
             removal_failure: Mutex::new(None),
+            #[cfg(feature = "suite")]
+            source_removal_failure: Mutex::new(None),
             folder: None,
             builtin: None,
             served_indexes: HashMap::new(),
@@ -210,6 +214,21 @@ impl FakeStore {
     #[cfg(feature = "suite")]
     pub fn fail_next_removal_with(&self, failure: impl FnOnce() -> String + Send + 'static) {
         *self.removal_failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(failure));
+    }
+
+    /// Refuses the next attempt to remove a source.
+    #[cfg(feature = "suite")]
+    pub fn fail_next_source_removal(&self, error: &str) {
+        *self.source_removal_failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(StoreError::new(error));
+    }
+
+    /// Clears the download state for an address while the source list is locked.
+    fn forget_source(&self, url: &str) -> Result<(), StoreError> {
+        let mut fetched = self.fetched.lock().map_err(err)?;
+        let mut changed = self.changed.lock().map_err(err)?;
+        fetched.retain(|address| address != url);
+        changed.retain(|address| address != url);
+        Ok(())
     }
 
     /// The next [`Installer::make_available`] is refused for `conflicts`.
@@ -562,8 +581,9 @@ impl Installer for FakeStore {
         if !self.downloads_allowed() {
             return Err(StoreError("downloading fonts is turned off".into()));
         }
-        if let Ok(mut fetched) = self.fetched.lock() {
-            *fetched = self.user_sources().into_iter().map(|s| s.url).collect();
+        {
+            let user = self.user.lock().map_err(err)?;
+            *self.fetched.lock().map_err(err)? = user.iter().map(|s| s.url.clone()).collect();
         }
         let index = self.indexes();
         #[cfg(feature = "suite")]
@@ -591,12 +611,19 @@ impl Installer for FakeStore {
         let mut user = self.user.lock().map_err(err)?;
         check_new_address(&user, new_url)?;
         let source = user.iter_mut().find(|s| s.url == url).ok_or_else(|| StoreError(format!("{url} is no longer in the list")))?;
+        self.forget_source(url)?;
         *source = UserSource { url: new_url.to_owned(), added_at: 0, last_sha256: None };
         Ok(())
     }
 
     fn remove_user_source(&self, url: &str) -> Result<(), StoreError> {
-        self.user.lock().map_err(err)?.retain(|s| s.url != url);
+        #[cfg(feature = "suite")]
+        if let Some(error) = self.source_removal_failure.lock().map_err(err)?.take() {
+            return Err(error);
+        }
+        let mut user = self.user.lock().map_err(err)?;
+        self.forget_source(url)?;
+        user.retain(|s| s.url != url);
         Ok(())
     }
 

@@ -26,7 +26,7 @@ use craft_ui::style::{TypeRole, Variant};
 use craft_ui::text::{TextField, rename_field};
 use egui::{Response, Ui};
 
-use crate::index::{FontSource, ProblemKind};
+use crate::index::FontSource;
 use crate::panel::app::{FontsPanel, FontsPanelWords};
 use crate::panel::browse::{FontsBrowseWords, issued_date, problem_text};
 use crate::store::UserSource;
@@ -35,8 +35,6 @@ use crate::store::UserSource;
 const ADDRESS_EXAMPLE: &str = "https://example.org/fonts/index.json";
 /// What the store reports for a user source whose index has not been fetched yet: shown quietly, not as a failure.
 const NOT_DOWNLOADED: &str = "not downloaded yet";
-/// Stands for a source's address in an error shown beside that address.
-const THIS_ADDRESS: &str = "this address";
 /// The most characters of an address that the store's errors repeat.
 const ERROR_ADDRESS_CHARS: usize = 200;
 /// An address of at most this many characters stays in an error as it is.
@@ -77,6 +75,8 @@ craft_ui::words! {
         update: "fontSources.update" = "Update sources";
         allow_to_update: "fontSources.allowToUpdate" = "Allow downloads to update";
         added: "fontSources.added" = "Added. It downloads once downloads are allowed.";
+        /// Stands for a source's address in an error.
+        this_address: "fontSources.thisAddress" = "this address";
         /// `{error}`.
         couldnt_add: template "fontSources.couldntAdd" = "The source couldn't be added: {error}";
         /// `{error}`.
@@ -252,7 +252,7 @@ impl<'a> FontSources<'a> {
                                 Text::new(NOT_DOWNLOADED).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
                             }
                             (_, Some(error)) => {
-                                Text::new(without_address(error, &row.url)).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
+                                Text::new(without_address(ui, &words, error, &row.url)).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
                             }
                             (Some(src), None) => {
                                 Text::new(families(src.families)).shade(Shade::Faint).show(ui);
@@ -288,7 +288,7 @@ impl<'a> FontSources<'a> {
                 });
                 if !fetching && let Some(index) = &index {
                     // The rows of the user's sources show their own problems.
-                    let of_the_list = index.problems().iter().filter(|p| p.kind != ProblemKind::Source || !p.source.contains("://"));
+                    let of_the_list = index.problems().iter().filter(|p| !rows.iter().any(|row| row.url == p.source));
                     let mut lines = of_the_list.map(|problem| problem_text(&browse, index, problem));
                     if let Some(first) = lines.next() {
                         Notice::new(Tone::Warn, first).id_salt("built-in").lines(lines).announce(Politeness::Polite).show(ui);
@@ -334,7 +334,7 @@ impl<'a> FontSources<'a> {
                 RowAct::Cancel { .. } => {}
                 RowAct::Save { keyed } => save_address(panel, ui, &words, host.as_ref(), (key, keyed)),
                 RowAct::Edit => panel.source_rows.open(key),
-                RowAct::Remove => remove_source(panel, &words, host.as_ref(), key),
+                RowAct::Remove => remove_source(panel, ui, &words, host.as_ref(), key),
             }
         }
         if add {
@@ -345,7 +345,7 @@ impl<'a> FontSources<'a> {
                     panel.source_message = (!allowed).then(|| (false, env.view().resolve(&words.added).as_str().to_owned()));
                     panel.sources_changed(host.as_ref(), true);
                 }
-                Err(e) => panel.source_message = Some((true, words.couldnt_add.fill(&[("error", &without_address(&e.0, &url))]))),
+                Err(e) => panel.source_message = Some((true, words.couldnt_add.fill(&[("error", &without_address(ui, &words, &e.0, &url))]))),
             }
         }
         if update {
@@ -418,7 +418,7 @@ fn address(ui: &mut Ui, words: &FontSourcesWords, row: &mut SourceRow, called: &
         if row.refocus {
             row.refocus = !focus::request(&ctx, FocusTarget::Id(link.response.id));
         }
-        row.stood = Some((heads, ctx.memory(|memory| memory.has_focus(link.response.id))));
+        row.stood = Some((heads, link.response.has_focus()));
         if clicked(&link) {
             acts.push((RowAct::Edit, row.key));
         }
@@ -460,7 +460,7 @@ fn save_address(panel: &mut FontsPanel, ui: &Ui, words: &FontSourcesWords, host:
     let changed = address != row.url;
     if changed {
         if let Err(e) = panel.installer.replace_user_source(&row.url, &address) {
-            let error = words.couldnt_change.fill(&[("error", &without_address(&e.0, &address))]);
+            let error = words.couldnt_change.fill(&[("error", &without_address(ui, words, &e.0, &address))]);
             announce(ui.ctx(), error.clone(), Politeness::Assertive);
             edit.error = Some(error);
             return;
@@ -475,26 +475,27 @@ fn save_address(panel: &mut FontsPanel, ui: &Ui, words: &FontSourcesWords, host:
     }
 }
 
-fn remove_source(panel: &mut FontsPanel, words: &FontSourcesWords, host: Option<&Arc<Host>>, key: u64) {
+fn remove_source(panel: &mut FontsPanel, ui: &Ui, words: &FontSourcesWords, host: Option<&Arc<Host>>, key: u64) {
     let Some(url) = panel.source_rows.row(key).map(|row| row.url.clone()) else { return };
     match panel.installer.remove_user_source(&url) {
         Ok(()) => {
             panel.source_message = None;
             panel.sources_changed(host, false);
         }
-        Err(e) => panel.source_message = Some((true, words.couldnt_remove.fill(&[("error", &without_address(&e.0, &url))]))),
+        Err(e) => panel.source_message = Some((true, words.couldnt_remove.fill(&[("error", &without_address(ui, words, &e.0, &url))]))),
     }
 }
 
-/// `error` with [`THIS_ADDRESS`] for `url`, which stands beside it: a long address has no place to break a line at.
-fn without_address(error: &str, url: &str) -> String {
-    // A short draft such as "a" can also stand in the error's own words.
+/// Replaces a long address in an error with the translated text for "this address".
+fn without_address(ui: &Ui, words: &FontSourcesWords, error: &str, url: &str) -> String {
+    // A short draft such as "a" can also occur in the error's own words.
     if url.chars().count() <= SHORT_ADDRESS_CHARS {
         return error.to_owned();
     }
-    let error = error.replace(url, THIS_ADDRESS);
+    let address = Env::of(ui).view().resolve(&words.this_address);
+    let error = error.replace(url, address.as_str());
     match url.char_indices().nth(ERROR_ADDRESS_CHARS).and_then(|(end, _)| url.get(..end)) {
-        Some(start) => error.replace(start, THIS_ADDRESS),
+        Some(start) => error.replace(start, address.as_str()),
         None => error,
     }
 }

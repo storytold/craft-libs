@@ -921,7 +921,8 @@ impl FontsPanel {
         self.jobs.is_busy() || self.reading_sources()
     }
 
-    /// Takes the end of a read or an update of the sources, and returns whether the panel has another font list for it.
+    /// Takes the end of a read or an update of the sources. Returns true when the panel's font list changed or the
+    /// reason it has no list changed.
     /// [`FontSources`](crate::FontSources) and [`FontsPanelView`] call it in each pass; a host that shows neither calls it
     /// while [`FontsPanel::is_busy`] is true, so the list follows an update that ends after both were closed.
     pub fn poll_sources(&mut self) -> bool {
