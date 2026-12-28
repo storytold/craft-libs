@@ -159,8 +159,14 @@ impl Default for View3D {
     }
 }
 
-fn int_child(e: &El, name: &str) -> Option<i64> {
-    e.child(Local(name)).and_then(|c| c.attr_local("val")).and_then(value::to_i64_lossy)
+/// Reads an integer child; `None` when the element is absent, and `present_default` when the
+/// element is present without a `val` attribute (the schema's attribute default).
+fn int_child(e: &El, name: &str, present_default: i64) -> Option<i64> {
+    let c = e.child(Local(name))?;
+    match c.attr_local("val") {
+        Some(v) => value::to_i64_lossy(v),
+        None => Some(present_default),
+    }
 }
 
 fn flag_child(e: &El, name: &str, default: bool) -> bool {
@@ -168,9 +174,12 @@ fn flag_child(e: &El, name: &str, default: bool) -> bool {
 }
 
 /// Reads a percentage child whose value is a plain percentage number (`150`) or the strict form
-/// (`150%`), as `ST_HPercent` and `ST_DepthPercent` allow.
-fn percent_child(e: &El, name: &str) -> Option<f64> {
-    let raw = e.child(Local(name))?.attr_local("val")?.trim();
+/// (`150%`), as `ST_HPercent` and `ST_DepthPercent` allow. A present element without `val`
+/// takes `present_default`.
+fn percent_child(e: &El, name: &str, present_default: f64) -> Option<f64> {
+    let c = e.child(Local(name))?;
+    let Some(raw) = c.attr_local("val") else { return Some(present_default) };
+    let raw = raw.trim();
     value::to_f64(raw.strip_suffix('%').unwrap_or(raw))
 }
 
@@ -230,12 +239,14 @@ pub fn scene3d(e: &El) -> Scene3D {
 /// Reads `c:view3D`; `None` when the element is absent.
 pub fn view3d(e: &El) -> View3D {
     View3D {
-        rot_x: int_child(e, "rotX").unwrap_or(15).clamp(-90, 90) as i16,
-        height_percent: percent_child(e, "hPercent").map(|v| v.round().clamp(5.0, 500.0) as u16),
-        rot_y: int_child(e, "rotY").unwrap_or(20).clamp(0, 360) as i16,
-        depth_percent: percent_child(e, "depthPercent").map_or(100, |v| v.round().clamp(20.0, 2000.0) as u16),
+        // An absent child takes Excel's 3-D column default; a present child without `val` takes
+        // its schema attribute default (`CT_RotX@val` 0, `CT_RotY@val` 0, `CT_Perspective@val` 30).
+        rot_x: int_child(e, "rotX", 0).unwrap_or(15).clamp(-90, 90) as i16,
+        height_percent: percent_child(e, "hPercent", 100.0).map(|v| v.round().clamp(5.0, 500.0) as u16),
+        rot_y: int_child(e, "rotY", 0).unwrap_or(20).clamp(0, 360) as i16,
+        depth_percent: percent_child(e, "depthPercent", 100.0).map_or(100, |v| v.round().clamp(20.0, 2000.0) as u16),
         right_angle_axes: flag_child(e, "rAngAx", true),
-        perspective: int_child(e, "perspective").filter(|v| (0..=240).contains(v)).map(|v| v as u16),
+        perspective: int_child(e, "perspective", 30).filter(|v| (0..=240).contains(v)).map(|v| v as u16),
     }
 }
 
@@ -483,6 +494,23 @@ mod tests {
         write_view3d(&mut w, &View3D::default());
         let x = w.finish();
         assert!(!x.contains("c:hPercent"), "{x}");
+    }
+
+    #[test]
+    fn present_view3d_children_without_val_take_the_schema_defaults() {
+        let d = parse(br#"<c:view3D xmlns:c="c"><c:rotX/><c:hPercent/><c:rotY/><c:depthPercent/><c:rAngAx/><c:perspective/></c:view3D>"#).unwrap();
+        let view = view3d(&d);
+        assert_eq!(view, View3D { rot_x: 0, height_percent: Some(100), rot_y: 0, depth_percent: 100, right_angle_axes: true, perspective: Some(30) });
+        let mut w = Writer::new();
+        write_view3d(&mut w, &view);
+        let x = w.finish();
+        assert!(x.contains("<c:rotX val=\"0\"/><c:hPercent val=\"100\"/>"), "{x}");
+        assert!(x.contains("<c:rotY val=\"0\"/><c:depthPercent val=\"100\"/>"), "{x}");
+        assert!(x.contains("<c:perspective val=\"30\"/>"), "{x}");
+        // Absent children keep Excel's 3-D column defaults and automatic height.
+        let d = parse(br#"<c:view3D xmlns:c="c"/>"#).unwrap();
+        let view = view3d(&d);
+        assert_eq!((view.rot_x, view.height_percent, view.rot_y, view.perspective), (15, None, 20, None));
     }
 
     #[test]
