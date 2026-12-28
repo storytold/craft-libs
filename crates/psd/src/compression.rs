@@ -340,7 +340,7 @@ pub struct PlaneLayout {
 }
 
 impl PlaneLayout {
-    /// Bytes per row.
+    /// Bytes per row. For unsupported depths, counts whole bytes per sample with a minimum of one.
     pub fn row_bytes(&self) -> usize {
         row_bytes(self.width, self.depth)
     }
@@ -919,12 +919,13 @@ impl<'a> PlaneStream<'a> {
 /// * 32-bit: each row's samples are split into four byte planes (MSB plane
 ///   first) and the resulting row is byte-wise delta coded, as Photoshop does.
 pub fn predict(buf: &mut [u8], layout: &PlaneLayout) -> Result<()> {
+    check_depth(layout.depth)?;
     let rb = layout.row_bytes();
     if rb == 0 {
         return Ok(());
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if buf.len() >= 1 << 20 && matches!(layout.depth, 1 | 8 | 16 | 32) {
+    if buf.len() >= 1 << 20 {
         use rayon::prelude::*;
         let threads = rayon::current_num_threads().min(32);
         let rows = buf.len() / rb;
@@ -986,6 +987,7 @@ fn predict_rows(buf: &mut [u8], layout: &PlaneLayout) -> Result<()> {
 
 /// Reverses [`predict`] in place (decoder side).
 pub fn unpredict(buf: &mut [u8], layout: &PlaneLayout) -> Result<()> {
+    check_depth(layout.depth)?;
     let rb = layout.row_bytes();
     if rb == 0 {
         return Ok(());

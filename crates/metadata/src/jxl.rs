@@ -27,10 +27,11 @@ pub fn is_jxl_container(bytes: &[u8]) -> bool {
     bytes.starts_with(SIGNATURE)
 }
 
-/// The Exif and XMP blocks of a JPEG XL container: the first `Exif` box with a TIFF stream and the
-/// first `xml ` box of valid UTF-8, plain or inside `brob`. Anything malformed is left out rather
-/// than reported, except that when no `xml ` box is valid UTF-8, the first one is returned with
-/// replacement characters in place of its invalid bytes.
+/// Reads Exif and XMP blocks from a JPEG XL container, plain or inside `brob`. The first `Exif`
+/// box whose offset leaves a nonempty payload supplies Exif. The first `xml ` box with valid UTF-8
+/// supplies XMP. The reader checks the Exif offset and XMP encoding without parsing TIFF or XML.
+/// If no readable `xml ` box has valid UTF-8, the first readable one is returned with replacement
+/// characters in place of its invalid bytes.
 /// A `brob` box is left out if it uses Brotli's large-window extension or exceeds the per-box or
 /// remaining per-file budget. Each read error charges an extra 16 MiB against the 128 MiB per-file
 /// budget.
@@ -193,6 +194,18 @@ mod tests {
         let e = embedded(&f);
         assert_eq!(e.exif.as_deref(), Some(t.as_slice()));
         assert_eq!(e.xmp.as_deref(), Some(XMP));
+    }
+
+    #[test]
+    fn compressed_exif_counts_against_the_budget_for_compressed_xmp() {
+        let tiff = tiff("SONY");
+        let exif = exif_box(&tiff, 0);
+        let f = container(&[brob(b"Exif", &exif), brob(b"xml ", XMP.as_bytes())]);
+        let limit = exif.len() + XMP.len();
+        assert_eq!(metadata_within(&f, limit).xmp.as_deref(), Some(XMP));
+        let limited = metadata_within(&f, limit - 1);
+        assert_eq!(limited.exif.as_deref(), Some(tiff.as_slice()));
+        assert_eq!(limited.xmp, None);
     }
 
     /// The `Exif` prefix is an offset to the TIFF header, not always 0.

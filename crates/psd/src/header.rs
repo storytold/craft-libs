@@ -130,7 +130,8 @@ impl Header {
         Header { version, reserved: [0; 6], channels, height, width, depth, color_mode }
     }
 
-    /// Bytes per row of one channel plane.
+    /// Bytes per row of one channel plane. For unsupported depths, counts whole bytes per sample
+    /// with a minimum of one.
     pub fn row_bytes(&self) -> usize {
         row_bytes(self.width as usize, self.depth)
     }
@@ -187,8 +188,9 @@ pub(crate) fn check_depth(depth: u16) -> Result<()> {
     if matches!(depth, 1 | 8 | 16 | 32) { Ok(()) } else { Err(PsdError::invalid(format!("unsupported bit depth {depth}"))) }
 }
 
-/// Bytes per row for `width` samples at `depth` bits (1, 8, 16 or 32). The depth is not checked:
-/// [`crate::compression::PlaneLayout::total_bytes`] refuses any other.
+/// Bytes per row for `width` samples at `depth` bits. Depth 1 packs bits into bytes. Other depths
+/// count whole bytes per sample, with a minimum of one. [`crate::compression::PlaneLayout::total_bytes`]
+/// refuses depths other than 1, 8, 16 or 32.
 pub fn row_bytes(width: usize, depth: u16) -> usize {
     checked_row_bytes(width, depth).unwrap_or(usize::MAX)
 }

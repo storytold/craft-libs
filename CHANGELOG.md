@@ -6,16 +6,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### Image readers: decode memory, damaged XMP, lone real masks and unsupported depths
 
-- `craft-raster-codecs`: a decode no longer copies the samples, so it holds them once, as `Limits::max_alloc` counts them.
-- `craft-metadata` and `craft-heif` (`items::read`): when the first XMP block of a JPEG XL or HEIF file is not valid UTF-8, a
-  later valid one is returned. Before, the first was returned with replacement characters. It still is when no other is valid.
-- `craft-metadata`: the `brob` boxes of one JPEG XL file are decompressed to at most 128 MiB together. `craft-heif`: `items::read`
-  copies at most 64 MiB of EXIF items and 64 MiB of XMP items.
-- `craft-psd`: `layer_f32` applies the real user mask (channel -3) of a layer that has no channel -2. Before, the background
-  color of the mask was applied everywhere. A solid color fill layer without pixels is limited to the rectangle of its mask
-  only when the mask is enabled and hides what is outside. Before, a disabled mask with a black background limited it too.
-- `craft-psd`: `PlaneLayout::total_bytes`, and with it every encode and decode of planes, channels and filter-effect planes,
-  returns an error for a depth other than 1, 8, 16 or 32. Before, such a depth was taken as whole bytes, at least one.
+- `craft-raster-codecs`: the format modules' `decode` functions hold the decoded samples once, as `Limits::max_alloc` counts
+  them. `dds::decode_levels` still copies one 16-bit level at a time.
+- `craft-metadata`, `craft-jxl` and `craft-heif` prefer valid UTF-8 XMP. When no valid block fits, `craft-metadata` and
+  `craft-heif::items::read` use replacement characters, `craft-jxl` returns the first damaged box's bytes, and the HEIF
+  decoder leaves XMP absent. Before, the first block was taken even when a later one was valid.
+- `craft-metadata`: JPEG XL `brob` boxes share a 128 MiB decompression budget. Each read error counts an additional 16 MiB.
+  `craft-heif::items::read` has separate 64 MiB budgets for EXIF and XMP items.
+- `craft-psd`: `layer_f32` applies the real user mask (channel -3) when channel -2 is absent or has no data. If the real mask
+  fields are absent, it uses the mask record's rectangle, default color and flags. Truncated mask data returns an error.
+  A solid color fill layer without pixels is limited to the mask rectangle only when the mask is enabled and hides the outside.
+- `craft-psd`: `PlaneLayout::total_bytes`, plane, channel and filter-effect encoders and decoders, and `predict` and `unpredict`
+  reject sample depths other than 1, 8, 16 and 32, even for empty planes.
 
 ### craft-platform: a Wayland compositor that never answers no longer blocks a Copy or Paste
 

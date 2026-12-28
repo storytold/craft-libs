@@ -68,13 +68,12 @@ pub fn is_heif(bytes: &[u8]) -> bool {
     heif
 }
 
-/// The photo's EXIF (its TIFF stream, see [`exif_tiff`]) and XMP packet, as
-/// [`crate::read_metadata`] returns them: the primary image's items first, then those tied to no
-/// image; the first that reads well wins. When no XMP item is valid UTF-8, the first one is
-/// returned with replacement characters in place of its invalid bytes. An error when the file is
-/// not HEIF ([`is_heif`]) or has no `meta` box (an image sequence); an item that can't be read is
-/// left out rather than reported. So is one that is larger than [`MAX_ITEM`], or for which the
-/// earlier items of its kind left too little of [`MAX_SCANNED_BYTES`].
+/// The photo's EXIF (its TIFF stream, see [`exif_tiff`]) and XMP packet. The primary image's items
+/// come first, followed by those tied to no image. The first that reads well wins. When no XMP item
+/// is valid UTF-8, the first one is returned with replacement characters in place of its invalid
+/// bytes. An error when the file is not HEIF ([`is_heif`]) or has no `meta` box (an image sequence).
+/// The reader leaves out unreadable items, items larger than [`MAX_ITEM`], and items that exceed
+/// the remaining [`MAX_SCANNED_BYTES`] budget for their kind.
 pub fn read(bytes: &[u8]) -> Result<(Option<Vec<u8>>, Option<String>), Error> {
     read_within(bytes, MAX_SCANNED_BYTES)
 }

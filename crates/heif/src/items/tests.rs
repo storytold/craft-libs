@@ -273,6 +273,7 @@ fn the_scan_byte_budget() {
     assert_eq!(found[1].data, Err(Unreadable::TooLarge));
     let found: Vec<Item> = scan_within(&f, first + 12).unwrap().collect();
     assert_eq!(found[1].data.as_deref(), Ok(b"<x:xmpmeta/>".as_slice()));
+    assert_eq!(read_within(&f, first.max(12)).unwrap(), (Some(TIFF.to_vec()), Some("<x:xmpmeta/>".into())));
 }
 
 /// The box walk stops after MAX_BOXES boxes: a `meta` box after that many is not found.
@@ -318,6 +319,17 @@ fn agrees_with_the_decoders_read_metadata() {
     for file in files {
         assert_eq!(read(&file), crate::read_metadata(&file));
     }
+    let mime = ("application/rdf+xml", "");
+    let damaged = Heif::new()
+        .item(2, b"hvc1", b"thumbnail".to_vec(), Store::File, 1)
+        .xmp(10, mime, b"<thumb/>".to_vec())
+        .xmp(12, mime, b"<bad\xff/>".to_vec())
+        .cdsc(10, &[2])
+        .cdsc(12, &[1]);
+    assert_eq!(crate::read_metadata(&damaged.build()).unwrap().1, None);
+    let file = damaged.xmp(13, mime, b"<primary/>\0".to_vec()).cdsc(13, &[1]).build();
+    assert_eq!(crate::read_metadata(&file).unwrap().1.as_deref(), Some("<primary/>"));
+    assert_eq!(read(&file), crate::read_metadata(&file));
     let sequence = b"\0\0\0\x18ftypmsf1\0\0\0\0msf1hevc";
     assert_eq!(read(sequence), crate::read_metadata(sequence));
 }

@@ -37,9 +37,6 @@ mod vui;
 mod ycc;
 
 #[cfg(feature = "decode")]
-use std::borrow::Cow;
-
-#[cfg(feature = "decode")]
 use heic_rs::context::Context;
 #[cfg(feature = "decode")]
 use heic_rs::hevc::Frame;
@@ -979,17 +976,21 @@ fn colour(p: &ItemProps<'_>, coded: &ItemProps<'_>) -> Colour {
 /// The primary image's EXIF (TIFF structure) and XMP packet. Metadata is a courtesy: a broken
 /// metadata item never fails a decode whose pixels came out fine.
 fn metadata(ctx: &Context<'_>) -> (Option<Vec<u8>>, Option<String>) {
+    use heic_rs::meta::iref::RefKind;
     let id = ctx.meta.primary;
     // Metadata is best effort, so an item that would cost too much to rebuild is skipped, not an error.
     let mut visits = 0_usize;
     let cheap = |item: Option<u32>, visits: &mut usize| item.is_none_or(|item| item_visits(ctx, item, 0, visits).is_ok());
     let exif = if cheap(ctx.exif_item(id), &mut visits) { ctx.exif(id).ok().flatten().map(<[u8]>::to_vec) } else { None };
-    let xmp_item = ctx.xmp_item(id).filter(|&x| cheap(Some(x), &mut visits));
-    let xmp = xmp_item.and_then(|x| ctx.item_data(x).ok()).and_then(|d| match d {
-        Cow::Borrowed(b) => String::from_utf8(b.to_vec()).ok(),
-        Cow::Owned(b) => String::from_utf8(b).ok(),
+    // The first packet attached to the primary image that is valid UTF-8. All of them share the
+    // limit on the extents read.
+    let attached = ctx.meta.refs.iter().filter(|r| r.kind == RefKind::Cdsc && r.to.contains(&id)).map(|r| r.from);
+    let is_xmp = |item: &u32| ctx.meta.item(*item).is_some_and(|i| i.item_type == *b"mime" && heic_rs::metadata::is_xmp(i.content_type));
+    let xmp = attached.filter(is_xmp).find_map(|item| {
+        let data = if cheap(Some(item), &mut visits) { ctx.item_data(item).ok()? } else { return None };
+        Some(std::str::from_utf8(&data).ok()?.trim_end_matches('\0').to_owned())
     });
-    (exif, xmp.map(|x| x.trim_end_matches('\0').to_string()))
+    (exif, xmp)
 }
 
 #[cfg(test)]

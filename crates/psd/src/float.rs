@@ -187,15 +187,16 @@ struct RasterMask<'a> {
 }
 
 impl<'a> RasterMask<'a> {
-    /// Channel -2, or channel -3 with its own rectangle, background and flags when there is no -2.
+    /// Channel -2, or channel -3 when -2 is absent or has no data. Channel -3 uses its own
+    /// rectangle, background and flags when the record provides them.
     /// A channel -3 without data counts as absent.
     fn of(l: &'a LayerRecord) -> Option<Self> {
         let m = l.layer_mask()?;
         let channel = l.channel(CHANNEL_USER_MASK);
-        let real = l.channel(CHANNEL_REAL_USER_MASK).filter(|c| channel.is_none() && c.compression.is_some());
+        let real = l.channel(CHANNEL_REAL_USER_MASK).filter(|c| channel.is_none_or(|c| c.compression.is_none()) && c.compression.is_some());
         Some(match (real, m.real) {
             (Some(c), Some(r)) => RasterMask { channel: Some(c), rect: r.rect, default_color: r.background, flags: r.flags },
-            _ => RasterMask { channel: channel.or(real), rect: m.rect, default_color: m.default_color, flags: m.flags },
+            _ => RasterMask { channel: real.or(channel), rect: m.rect, default_color: m.default_color, flags: m.flags },
         })
     }
 
@@ -809,13 +810,27 @@ mod tests {
         assert_eq!(alpha(&file), [0.2, 1.0, 1.0, 1.0], "both channels");
         file.layers_mut()[0].channels.retain(|c| c.id != CHANNEL_USER_MASK);
         assert_eq!(alpha(&file), [0.0, 1.0, 0.2, 0.0]);
+        file.layers_mut()[0].channels.push(ChannelData::new(CHANNEL_USER_MASK, None, Vec::new()));
+        assert_eq!(alpha(&file), [0.0, 1.0, 0.2, 0.0], "channel -2 has no data");
         let layer = &mut file.layers_mut()[0];
         let crate::layer::MaskData::Mask(m) = &mut layer.mask else { panic!("no mask record") };
         m.real = m.real.map(|r| crate::layer::RealMask { flags: LayerMask::FLAG_DISABLED, ..r });
         assert_eq!(alpha(&file), [1.0; 4], "disabled");
         let layer = &mut file.layers_mut()[0];
+        let crate::layer::MaskData::Mask(m) = &mut layer.mask else { panic!("no mask record") };
+        m.real = None;
+        m.flags = LayerMask::FLAG_INVERT;
+        m.default_color = 0;
+        assert_eq!(alpha(&file), [0.0, 1.0, 1.0, 1.0], "without real fields, use the mask record");
+        let layer = &mut file.layers_mut()[0];
+        let real = layer.channels.iter_mut().find(|c| c.id == CHANNEL_REAL_USER_MASK).unwrap();
+        *real = ChannelData::new(CHANNEL_REAL_USER_MASK, Some(Compression::Raw), Vec::new());
+        assert!(matches!(file.layer_f32(0, true), Err(PsdError::UnexpectedEof { .. })));
+        let layer = &mut file.layers_mut()[0];
         layer.channels.retain(|c| c.id != CHANNEL_REAL_USER_MASK);
         layer.channels.push(ChannelData::new(CHANNEL_REAL_USER_MASK, None, Vec::new()));
+        assert_eq!(file.layer_f32(0, true).err(), Some(PsdError::invalid("channel has no data")));
+        file.layers_mut()[0].channels.retain(|c| c.id != CHANNEL_USER_MASK);
         assert_eq!(alpha(&file), [1.0; 4], "without data, the default of the mask record applies");
     }
 
