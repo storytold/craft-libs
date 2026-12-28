@@ -1375,6 +1375,68 @@ mod store {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A download that ends after its source got another address, or was removed, saves no index for the old address.
+    #[test]
+    fn a_download_of_a_changed_source_saves_nothing() {
+        use crate::store::INDEX_CACHE;
+        let (server, dir) = (Server::start(), temp("source-during-download"));
+        let store = user_store(&server, &dir);
+        std::fs::create_dir_all(dir.join(INDEX_CACHE)).unwrap();
+        let index = json!({
+            "schema": 1, "version": "1.3", "source": "studio/fonts", "commit": COMMIT,
+            "source_info": {"id": "studio/fonts", "name": "Studio", "file_urls": ["https://cdn.jsdelivr.net/gh/studio/fonts@{ref}/{path}"]},
+            "languages": [], "scripts": [], "families": []
+        });
+        server.serve("user", "a.json", Reply::Ok(index.to_string().into_bytes()));
+        let url = "https://fonts.example.org/a.json";
+        let saved = || entries(&dir.join(INDEX_CACHE)).into_iter().filter(|name| name.starts_with("user-")).count();
+        store.add_user_source(url).unwrap();
+        let source = store.user_sources().remove(0);
+        store.replace_user_source(url, "https://fonts.example.org/b.json").unwrap();
+        store.fetch_user(&source, &Cancel::new()).unwrap();
+        assert_eq!(saved(), 0, "the old address keeps no index");
+        assert_eq!(store.user_sources().remove(0).last_sha256, None, "the new address is not marked as downloaded");
+
+        store.replace_user_source("https://fonts.example.org/b.json", url).unwrap();
+        store.fetch_user(&source, &Cancel::new()).unwrap();
+        assert_eq!(saved(), 1);
+        assert!(store.user_sources().remove(0).last_sha256.is_some());
+        store.remove_user_source(url).unwrap();
+        store.fetch_user(&source, &Cancel::new()).unwrap();
+        assert_eq!(saved(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_refused_source_address_leaves_the_list_as_it_was() {
+        let dir = temp("source-addresses");
+        let store = FontStore::new(dir.clone(), Caller::User);
+        let urls = || store.user_sources().into_iter().map(|source| source.url).collect::<Vec<_>>();
+        let address = |n: usize| format!("https://example.com/{n}.json");
+        for n in 0..3 {
+            store.add_user_source(&address(n)).unwrap();
+        }
+        store.replace_user_source(&address(1), " https://example.com/new.json ").unwrap();
+        let changed = [address(0), "https://example.com/new.json".to_owned(), address(2)];
+        assert_eq!(urls(), changed, "a changed source keeps its place");
+
+        assert!(matches!(store.replace_user_source(&address(0), "http://example.com/0.json"), Err(Error::BadUrl(_))));
+        assert!(matches!(store.replace_user_source(&address(0), &address(2)), Err(Error::SourceListed(_))));
+        assert!(matches!(store.replace_user_source(&address(1), &address(9)), Err(Error::SourceNotListed(_))));
+        assert!(matches!(store.replace_user_source(&address(1), &address(1)), Err(Error::SourceNotListed(_))));
+        assert!(matches!(store.add_user_source(&address(0)), Err(Error::SourceListed(_))));
+        let agent = FontStore::new(dir.clone(), Caller::Agent);
+        assert!(matches!(agent.replace_user_source(&address(0), &address(9)), Err(Error::NotAllowed)));
+        store.replace_user_source(&address(0), &address(0)).unwrap();
+        assert_eq!(urls(), changed);
+
+        let most = (3..).map(address).find_map(|url| store.add_user_source(&url).err());
+        assert!(matches!(most, Some(Error::TooManySources(n)) if n == urls().len()), "a full list refuses a source: {most:?}");
+        store.replace_user_source(&address(0), &address(1)).unwrap();
+        assert_eq!(urls().first(), Some(&address(1)), "a full list still takes a changed address");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_settings_file_that_does_not_parse_fails_closed() {
         let dir = temp("settings-broken");

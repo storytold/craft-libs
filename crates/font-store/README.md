@@ -22,7 +22,8 @@ A source the user adds is an index file at an https URL (`.json` or `.json.gz`).
 - it is never curated, whatever its file says, so the interface can mark its families "not curated";
 - its ID is prefixed with `user:<host>/`, so it can't stand in for a built-in source;
 - the sha256 of the file first fetched is kept, and a different file later shows as `FontSource::changed`;
-- only an app's own interface can add one (`add_user_source`); an agent gets `Error::NotAllowed`.
+- only an app's own interface can add one (`add_user_source`) or change its address (`replace_user_source`); an agent gets `Error::NotAllowed`;
+- an address that is already in the list is `Error::SourceListed`, and one more than the list holds (64) is `Error::TooManySources`.
 
 A source the build's host gives is for a build that has no font store folder of its own, a web build in a browser tab or a headless engine on a server, whose host page or service has the fonts its users' documents need ([RFC-0034](https://github.com/storytold/craft-libs/issues/2331)). `Index::from_host_bytes(bytes, id)` reads it (JSON or gzipped JSON) by the rules a user's source is read by, with one exception, and:
 
@@ -239,7 +240,7 @@ A Google Fonts family's folder is google/fonts' own folder name (`lato/`); anoth
 | `installed()`, `installed_family(source, name)`, `is_installed(family, file)` | Read the manifest. |
 | `remove_family(source, name)` | Moves the family folder out at once (for a family an app makes, the store's files in it), updates the manifest, withdraws the family's copies from the OS user font folder (user only when it has some), then deletes the files and the licence. When a step fails, the family goes back; files that can't go back stay under `.removing/`, which the error names. After a crash before the copies were withdrawn, the call withdraws them. `remove_files` withdraws the copies of the files it removes; when one can't be moved out, the others go back. |
 | `verify()` | Reads every installed file and reports the missing, damaged and unparseable ones. |
-| `user_sources()`, `add_user_source(url)`, `remove_user_source(url)` | The sources the user added. Removing one leaves its installed families installed. |
+| `user_sources()`, `add_user_source(url)`, `replace_user_source(url, new_url)`, `remove_user_source(url)` | The sources the user added. A source with a new address keeps its place in the list, and is otherwise a source just added. Changing or removing one leaves its installed families installed. |
 
 ## Telling the catalog
 

@@ -107,6 +107,10 @@ pub struct Link {
     /// a line still breaks.
     #[prop(flag)]
     keep_together: bool,
+    /// The accessible name in place of the link's text, for a link whose text is the value it edits (an address): the
+    /// name says what the link does. A link in a sentence keeps its own text.
+    #[prop(into)]
+    spoken: Option<Label>,
     /// The text before and after the link when it sits in a sentence.
     sentence: Option<(Label, Label)>,
     laid: Laid,
@@ -128,6 +132,7 @@ impl Link {
             expanded: None,
             muted_sentence: false,
             keep_together: false,
+            spoken: None,
             sentence: None,
             laid: Laid::default(),
         }
@@ -303,11 +308,14 @@ impl Component for Link {
         self.expanded
     }
 
-    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         if self.sentence.is_some() {
             // The paragraph is named by its text, so the link's name is its own `Link` node's alone.
             access.role(Role::PARAGRAPH).name(Name::Text(self.laid.lines.iter().map(|line| line.text.as_str()).collect()));
         } else {
+            if let Some(spoken) = &self.spoken {
+                access.name(Name::Text(cx.env.resolve(spoken).as_str().to_owned()));
+            }
             if let Some(url) = &self.url {
                 access.url(url);
             }

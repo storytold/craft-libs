@@ -132,10 +132,34 @@ impl FontStore {
     }
 
     fn change_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<(), Error> {
+        self.try_change_settings(|settings| {
+            change(settings);
+            Ok(())
+        })
+    }
+
+    /// Saves the settings as `change` leaves them; an error it returns saves nothing.
+    fn try_change_settings(&self, change: impl FnOnce(&mut Settings) -> Result<(), Error>) -> Result<(), Error> {
         let _lock = self.lock()?;
         let mut settings = self.settings();
-        change(&mut settings);
-        let bytes = serde_json::to_vec_pretty(&settings).map_err(|e| io("saving the setting")(std::io::Error::other(e)))?;
+        change(&mut settings)?;
+        self.write_settings(&settings)
+    }
+
+    /// [`FontStore::try_change_settings`] that takes the source at `url` out of the list, with its cached index: no
+    /// download of a source added at `url` again comes between the two.
+    fn drop_source(&self, url: &str, change: impl FnOnce(&mut Settings) -> Result<(), Error>) -> Result<(), Error> {
+        let _lock = self.lock()?;
+        let mut settings = self.settings();
+        change(&mut settings)?;
+        self.write_settings(&settings)?;
+        let _ = std::fs::remove_file(self.user_cache(url));
+        Ok(())
+    }
+
+    /// Saves `settings`; the caller holds the store's lock.
+    fn write_settings(&self, settings: &Settings) -> Result<(), Error> {
+        let bytes = serde_json::to_vec_pretty(settings).map_err(|e| io("saving the setting")(std::io::Error::other(e)))?;
         self.write_file(SETTINGS, &bytes)
     }
 
@@ -148,29 +172,67 @@ impl FontStore {
 
     /// Adds an index file at `url` as a source, from the user's own action; the next
     /// [`FontStore::fetch_indexes`] downloads it. Its families are never curated.
-    /// [`Error::NotAllowed`] for an agent.
+    /// [`Error::NotAllowed`] for an agent, [`Error::BadUrl`] for an address that isn't https,
+    /// [`Error::SourceListed`] for one already added and [`Error::TooManySources`] for a full list.
     pub fn add_user_source(&self, url: &str) -> Result<(), Error> {
+        let source = self.new_user_source(url)?;
+        self.try_change_settings(|s| {
+            if s.user_sources.iter().any(|u| u.url == source.url) {
+                return Err(Error::SourceListed(shown_url(&source.url)));
+            }
+            if s.user_sources.len() >= MAX_USER_SOURCES {
+                return Err(Error::TooManySources(MAX_USER_SOURCES));
+            }
+            s.user_sources.push(source);
+            Ok(())
+        })
+    }
+
+    /// Gives the source the user added at `url` the address `new_url`, from the user's own action.
+    /// It keeps its place in the list, and is otherwise a source just added: the next
+    /// [`FontStore::fetch_indexes`] downloads its index, and the cached index of the old address is
+    /// removed. The same address changes nothing. Families installed from it stay installed.
+    ///
+    /// [`Error::NotAllowed`] for an agent, [`Error::BadUrl`] for a new address that isn't https,
+    /// [`Error::SourceListed`] for one that another source has, and [`Error::SourceNotListed`] when
+    /// `url` isn't in the list. The list stays as it was after each of them.
+    pub fn replace_user_source(&self, url: &str, new_url: &str) -> Result<(), Error> {
+        let source = self.new_user_source(new_url)?;
+        if source.url == url {
+            return if self.user_sources().iter().any(|u| u.url == url) { Ok(()) } else { Err(Error::SourceNotListed(shown_url(url))) };
+        }
+        self.drop_source(url, |s| {
+            if s.user_sources.iter().any(|u| u.url == source.url) {
+                return Err(Error::SourceListed(shown_url(&source.url)));
+            }
+            let Some(old) = s.user_sources.iter_mut().find(|u| u.url == url) else {
+                return Err(Error::SourceNotListed(shown_url(url)));
+            };
+            *old = source;
+            Ok(())
+        })
+    }
+
+    /// A source at `url` as added now, checked: only the user adds one, at an https address.
+    fn new_user_source(&self, url: &str) -> Result<UserSource, Error> {
         if self.caller != Caller::User {
             return Err(Error::NotAllowed);
         }
         let url = url.trim();
         if !is_source_url(url) {
-            return Err(Error::BadUrl(url.chars().take(200).collect()));
+            return Err(Error::BadUrl(shown_url(url)));
         }
         let added_at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        self.change_settings(|s| {
-            if !s.user_sources.iter().any(|u| u.url == url) && s.user_sources.len() < MAX_USER_SOURCES {
-                s.user_sources.push(UserSource { url: url.to_string(), added_at, last_sha256: None });
-            }
-        })
+        Ok(UserSource { url: url.to_string(), added_at, last_sha256: None })
     }
 
     /// Removes a source the user added, and its cached index. Families installed from it stay
     /// installed.
     pub fn remove_user_source(&self, url: &str) -> Result<(), Error> {
-        self.change_settings(|s| s.user_sources.retain(|u| u.url != url))?;
-        let _ = std::fs::remove_file(self.user_cache(url));
-        Ok(())
+        self.drop_source(url, |s| {
+            s.user_sources.retain(|u| u.url != url);
+            Ok(())
+        })
     }
 
     fn user_cache(&self, url: &str) -> PathBuf {
@@ -334,19 +396,24 @@ impl FontStore {
     pub(crate) fn fetch_user(&self, user: &UserSource, cancel: &Cancel) -> Result<Index, Error> {
         let bytes = self.fetch(std::slice::from_ref(&user.url), 0, MAX_INDEX_BYTES as u64, &user.url, cancel, &mut |_| {}, &|_| Ok(()))?;
         let index = user_index(&bytes, user)?;
+        let _lock = self.lock_with_cancel(Some(cancel))?;
+        let mut settings = self.settings();
+        // A source removed or given another address during the download keeps no index here.
+        let Some(saved) = settings.user_sources.iter_mut().find(|u| u.url == user.url) else { return Ok(index) };
         if let Some(name) = self.user_cache(&user.url).file_name().and_then(|n| n.to_str()) {
             self.write_file(&format!("{INDEX_CACHE}/{name}"), &bytes)?;
         }
-        if user.last_sha256.is_none() {
-            let sha = sha256_hex(&bytes);
-            self.change_settings(|s| {
-                if let Some(u) = s.user_sources.iter_mut().find(|u| u.url == user.url && u.last_sha256.is_none()) {
-                    u.last_sha256 = Some(sha);
-                }
-            })?;
+        if user.last_sha256.is_none() && saved.last_sha256.is_none() {
+            saved.last_sha256 = Some(sha256_hex(&bytes));
+            self.write_settings(&settings)?;
         }
         Ok(index)
     }
+}
+
+/// `url` as an error shows it: its first 200 characters.
+fn shown_url(url: &str) -> String {
+    url.chars().take(200).collect()
 }
 
 /// What [`FontStore::fetch_builtin_set`] downloaded.

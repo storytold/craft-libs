@@ -83,6 +83,8 @@ pub struct FakeStore {
     #[cfg(feature = "suite")]
     after_download: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(feature = "suite")]
+    after_fetch: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(feature = "suite")]
     hide_removal_target: bool,
     #[cfg(feature = "suite")]
     no_os_fonts: bool,
@@ -130,6 +132,8 @@ impl FakeStore {
             after_install: Mutex::new(None),
             #[cfg(feature = "suite")]
             after_download: Mutex::new(None),
+            #[cfg(feature = "suite")]
+            after_fetch: Mutex::new(None),
             #[cfg(feature = "suite")]
             hide_removal_target: false,
             #[cfg(feature = "suite")]
@@ -263,6 +267,12 @@ impl FakeStore {
         *self.after_download.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(after));
     }
 
+    /// Runs `after` once the next download of the sources' indexes has read them, before it returns them.
+    #[cfg(feature = "suite")]
+    pub fn after_next_fetch(&self, after: impl FnOnce() + Send + 'static) {
+        *self.after_fetch.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(after));
+    }
+
     /// Downloads report half their bytes, then wait until [`FakeStore::release`] or their cancel flag (with
     /// `Runner::Thread`).
     pub fn hold(&self) {
@@ -380,6 +390,17 @@ impl FakeStore {
     fn in_store(&self, path: &Path) -> bool {
         path.starts_with(&self.dir)
     }
+}
+
+/// Refuses what the real store refuses of an address for the list `user`: one that isn't https, or is in it already.
+fn check_new_address(user: &[UserSource], url: &str) -> Result<(), StoreError> {
+    if !url.starts_with("https://") {
+        return Err(StoreError("an index address starts with https://".into()));
+    }
+    if user.iter().any(|s| s.url == url) {
+        return Err(StoreError(format!("{url} is already in the list")));
+    }
+    Ok(())
 }
 
 impl Installer for FakeStore {
@@ -544,7 +565,15 @@ impl Installer for FakeStore {
         if let Ok(mut fetched) = self.fetched.lock() {
             *fetched = self.user_sources().into_iter().map(|s| s.url).collect();
         }
-        self.indexes()
+        let index = self.indexes();
+        #[cfg(feature = "suite")]
+        {
+            let after = self.after_fetch.lock().map_err(err)?.take();
+            if let Some(after) = after {
+                after();
+            }
+        }
+        index
     }
 
     fn user_sources(&self) -> Vec<UserSource> {
@@ -552,13 +581,17 @@ impl Installer for FakeStore {
     }
 
     fn add_user_source(&self, url: &str) -> Result<(), StoreError> {
-        if !url.starts_with("https://") {
-            return Err(StoreError("an index address starts with https://".into()));
-        }
         let mut user = self.user.lock().map_err(err)?;
-        if !user.iter().any(|s| s.url == url) {
-            user.push(UserSource { url: url.to_owned(), added_at: 0, last_sha256: None });
-        }
+        check_new_address(&user, url)?;
+        user.push(UserSource { url: url.to_owned(), added_at: 0, last_sha256: None });
+        Ok(())
+    }
+
+    fn replace_user_source(&self, url: &str, new_url: &str) -> Result<(), StoreError> {
+        let mut user = self.user.lock().map_err(err)?;
+        check_new_address(&user, new_url)?;
+        let source = user.iter_mut().find(|s| s.url == url).ok_or_else(|| StoreError(format!("{url} is no longer in the list")))?;
+        *source = UserSource { url: new_url.to_owned(), added_at: 0, last_sha256: None };
         Ok(())
     }
 
