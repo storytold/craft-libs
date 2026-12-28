@@ -113,8 +113,10 @@ impl Stack {
     ///
     /// The stack's system font provider (the `system_fonts` feature on desktop, or
     /// [`super::UiFonts::system_provider`]) replaces the context's font providers, such as the one
-    /// eframe adds, as does [`SystemFonts::Off`]. Without one, the context keeps its providers and
-    /// the stack's faces are asked after them.
+    /// eframe adds, as does [`SystemFonts::Off`]. Without one, the context keeps the providers an
+    /// earlier stack gave it and the stack's faces are asked after them. egui does not tell which
+    /// providers it has, so any install drops those the app or eframe gave the context with egui's
+    /// own calls: give the app's provider to [`super::UiFonts::system_provider`] instead.
     ///
     /// A stack with [`super::UiFonts::served_faces`] and a [`super::UiFonts::fetcher`] also fetches
     /// them (see there); the faces already fetched for an earlier stack are added at once.

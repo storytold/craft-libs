@@ -4,15 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-platform, craft-appkit, craft-cloud-local: a stale press starts no drag, and saved documents stay visible
+### vendor/simplecss, vendor/usvg: an app sets how many rules and declarations a drawing's styles may have
 
-- On macOS, `SystemDragSource` starts no drag when the button was released while the drag was made ready, also when it
-  is down again by then. `craft_appkit::drag_out` has a new `PrimaryPress` for this and `begin_for_press`, which takes
-  it. `begin` is deprecated.
-- On Linux, when the settings portal connects again and gives a new caret time before the caret switch, an app that
-  becomes active no longer publishes that time with the switch of the earlier connection.
-- `craft-cloud-local`: a save on a network share that marks files hidden when their names start with a dot no longer
-  hides the document.
+- The new `simplecss::StyleSheet::with_limit` makes a style sheet that keeps up to the given number of rules and
+  declarations. `StyleSheet::new` and `StyleSheet::parse` keep 4,000,000, as before.
+- The copy of usvg has a new option, `usvg::Options::max_style_parts`: the most rules and declarations the style sheets
+  of a drawing keep together. The default is 4,000,000, the number that was fixed before. The new
+  `usvg::Tree::styles_truncated` tells whether rules past that number are missing.
+- The copy of usvg takes simplecss from `vendor/simplecss`. An app that patches usvg and simplecss sets both entries to
+  the same `rev`.
 
 ### craft-pdf: an app sets the limits for the cross-reference data of a PDF
 
@@ -28,6 +28,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
   instead of without the objects of that stream.
 - An encrypted file that is read from its object headers keeps the objects in its object streams. Before, they were
   looked for without the key, and read as null.
+
+### craft-font-manager: the Glyphs panel's font and style lists fill the panel
+
+- The two lists share the panel's width on one line where both have room. In a narrower panel each takes a line of its
+  own, as wide as the panel. They were at most as wide as a standard list before, with empty room beside them.
+
+### craft-platform, craft-appkit, craft-cloud-local: a stale press starts no drag, and saved documents stay visible
+
+- On macOS, `SystemDragSource` starts no drag when the button was released while the drag was made ready, also when it
+  is down again by then. `craft_appkit::drag_out` has a new `PrimaryPress` for this and `begin_for_press`, which takes
+  it. `begin` is deprecated.
+- On Linux, when the settings portal connects again and gives a new caret time before the caret switch, an app that
+  becomes active no longer publishes that time with the switch of the earlier connection.
+- `craft-cloud-local`: a save on a network share that marks files hidden when their names start with a dot no longer
+  hides the document.
 
 ### craft-ui-patterns: Save for Web puts its settings below the previews in a small window
 
