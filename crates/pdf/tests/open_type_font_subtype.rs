@@ -227,6 +227,19 @@ fn a_font_file3_open_type_program_with_true_type_outlines_draws_as_true_type() {
     assert!(file2 == reference, "/OpenType with a FontFile2 drew another face than its program");
 }
 
+/// Review on craft-libs#2702: a descriptor with a `FontFile` beside a `FontFile3 /OpenType` with
+/// TrueType outlines draws that program, as the Type 1 reader would take the `FontFile3` first.
+/// It went to the Type 1 reader, which couldn't read TrueType outlines, and drew the stand-in.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_true_type_font_file3_beside_a_font_file_draws_as_true_type() {
+    let program = true_type();
+    let reference = pixels(font_page("TrueType", SYMBOLIC, Some((&program, "FontFile2", ""))));
+    // Both keys name the one program (`font_page` writes `/{key} 7 0 R`).
+    let rgba = pixels(font_page("OpenType", SYMBOLIC, Some((&program, "FontFile 7 0 R /FontFile3", "/Subtype /OpenType"))));
+    assert!(rgba == reference, "a FontFile3 /OpenType beside a FontFile drew another face than its program");
+}
+
 /// A `FontFile3 /OpenType` program with TrueType outlines behind Flate and a PNG predictor
 /// (ISO 32000-2 §7.4.4.4), or behind two filters (§7.3.8.2), draws as TrueType: its sfnt tag is
 /// read from the decoded program, where the predictor gives nothing from the first four inflated

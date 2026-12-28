@@ -961,9 +961,12 @@ pub(crate) fn normalized_glyph_name(mut name: &str) -> &str {
 pub(crate) const TRUE_TYPE_SFNT_TAGS: [&[u8]; 3] = [&[0, 1, 0, 0], b"true", b"ttcf"];
 
 /// PdfCraft patch (111): whether a font descriptor embeds a CFF or Type 1 program rather than
-/// TrueType outlines: a `FontFile`, or a `FontFile3` (`Type1C`, or `OpenType` with a "CFF "
-/// table: ISO 32000-2 §9.9, Table 124) that doesn't begin with a TrueType sfnt tag. A
-/// `FontFile2` is TrueType. Decoding stops after the tag where the program's filters allow:
+/// TrueType outlines: a `FontFile3` (`Type1C`, or `OpenType` with a "CFF " table: ISO 32000-2
+/// §9.9, Table 124) that doesn't begin with a TrueType sfnt tag, or else a `FontFile`. A
+/// `FontFile2` is TrueType. A `FontFile3` the descriptor can read decides over a `FontFile`, as
+/// the Type 1 reader takes the `FontFile3` first (review on craft-libs#2702: one with TrueType
+/// outlines beside a `FontFile` went to the Type 1 reader, which couldn't read it, and the
+/// stand-in was drawn). Decoding stops after the tag where the program's filters allow:
 /// each filter stops at four bytes, so when that leaves fewer than four (a PNG predictor that
 /// needs a whole row, or a filter after one whose output was cut short) the program is decoded
 /// again within the usual stream limit.
@@ -974,19 +977,17 @@ fn embeds_cff_or_type1_program(dict: &Dict<'_>) -> bool {
     if descriptor.contains_key(FONT_FILE2) {
         return false;
     }
-    if descriptor.contains_key(FONT_FILE) {
-        return true;
+    let font_file3_head = descriptor.get::<Stream<'_>>(FONT_FILE3).and_then(|program| {
+        program
+            .decoded_within(4)
+            .ok()
+            .filter(|head| head.len() >= 4)
+            .or_else(|| program.decoded().ok())
+    });
+    match font_file3_head {
+        Some(head) => !TRUE_TYPE_SFNT_TAGS.iter().any(|tag| head.starts_with(tag)),
+        None => descriptor.contains_key(FONT_FILE),
     }
-    descriptor
-        .get::<Stream<'_>>(FONT_FILE3)
-        .and_then(|program| {
-            program
-                .decoded_within(4)
-                .ok()
-                .filter(|head| head.len() >= 4)
-                .or_else(|| program.decoded().ok())
-        })
-        .is_some_and(|head| !TRUE_TYPE_SFNT_TAGS.iter().any(|tag| head.starts_with(tag)))
 }
 
 #[cfg(test)]
@@ -1035,5 +1036,10 @@ mod open_type_subtype_tests {
         assert!(!cff_or_type1("/FontFile3 8 0 R", open_type, b"OTTO"));
         // An empty program isn't TrueType: the Type 1 reader's stand-in draws.
         assert!(cff_or_type1("/FontFile3 7 0 R", open_type, b""));
+        // Beside a `FontFile`, a `FontFile3` with TrueType outlines is TrueType, one with CFF
+        // is CFF (review on craft-libs#2702), and one that can't be read leaves the `FontFile`.
+        assert!(!cff_or_type1("/FontFile 7 0 R /FontFile3 7 0 R", open_type, b"\0\x01\0\0\0\x05"));
+        assert!(cff_or_type1("/FontFile 7 0 R /FontFile3 7 0 R", open_type, b"OTTO\0\x01\0\0"));
+        assert!(cff_or_type1("/FontFile 7 0 R /FontFile3 8 0 R", "", b"%!PS-AdobeFont-1.0"));
     }
 }
