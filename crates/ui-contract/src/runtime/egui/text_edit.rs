@@ -225,7 +225,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         room.set(width);
         let (galley, cut) = cut_line(&job, width, rtl, &lay);
         elided.set(cut);
-        galley
+        // The adapter notes the full text of the cut line it is given back (`painted::note_elided`).
+        if cut { super::painted::own_run(&galley) } else { galley }
     };
     let hint_text = hint.map(|hint| egui::RichText::new(hint).font(FontId::proportional(font_id.size)));
     // A single-line edit runs in a rect one text row tall, or the part's height when that is taller, placed so the

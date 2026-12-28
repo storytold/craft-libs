@@ -1031,10 +1031,21 @@ pub struct LayoutRun {
     pub widths: Vec<f32>,
 }
 
-/// Records that the galley of `layout` was painted on `layer`, and its full text when the layout cut text.
-pub(crate) fn note_painted(ctx: &Context, layer: crate::runtime::egui::LayerId, layout: &TextLayout) {
+/// The galley to paint `layout` with, given the one it would be painted with (`galley`: the layout's own, or the same
+/// text laid out at a zoom). When the layout cut text, records the full text of the run the returned galley paints.
+pub(crate) fn note_painted(ctx: &Context, galley: Arc<Galley>, layout: &TextLayout) -> Arc<Galley> {
+    if !layout.elided {
+        return galley;
+    }
+    let galley = crate::runtime::egui::painted::own_run(&galley);
+    note_full_text(ctx, &galley, layout);
+    galley
+}
+
+/// Records the full text of the run painted with `galley`, its own, when `layout` cut text.
+pub(super) fn note_full_text(ctx: &Context, galley: &Arc<Galley>, layout: &TextLayout) {
     if layout.elided {
-        crate::runtime::egui::painted::note_elided(ctx, layer, &layout.galley, layout.full());
+        crate::runtime::egui::painted::note_elided(ctx, galley, layout.full());
     }
 }
 
