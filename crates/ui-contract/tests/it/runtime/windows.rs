@@ -10775,6 +10775,30 @@ fn floating_document() -> WindowSpec {
     WindowSpec::document().level(WindowLevel::Palette).owned(true)
 }
 
+#[trial]
+fn an_owned_x11_tool_window_stays_with_its_owner_when_the_app_loses_focus() {
+    let shell = ShellInfo::default().os(Os::Linux).backend(Backend::X11).caps(Caps::native(Os::Linux));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    windows.root_info(x11_info(600.0, true));
+    windows.child_info(x11_info(300.0, false));
+    let settle = || {
+        after_frames(8, || {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            })
+        })
+    };
+    let level = |out: &Out| builder_titled(out, "tool").1.window_level;
+    assert_eq!(level(&settle()), Some(egui::WindowLevel::AlwaysOnTop));
+
+    own_windows_on_x11(&windows.ctx);
+    assert_eq!(level(&settle()), Some(egui::WindowLevel::AlwaysOnTop));
+    windows.root_info(x11_info(600.0, false));
+    assert_eq!(level(&settle()), Some(egui::WindowLevel::Normal));
+    windows.root_info(x11_info(600.0, true));
+    assert_eq!(level(&settle()), Some(egui::WindowLevel::AlwaysOnTop));
+}
+
 /// A main window on X11 with ordinary document windows and one titled "floating", which the window manager keeps above
 /// the main window once it is marked as belonging to it. All of them overlap.
 struct DocumentsOnX11 {

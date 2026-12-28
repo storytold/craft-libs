@@ -540,6 +540,36 @@ fn a_short_component_in_a_master_mob_ends_with_a_gap() {
     }
 }
 
+/// Each component ends where it says, also when the clip in it is longer and when nothing follows.
+#[test]
+fn a_component_in_a_longer_one_ends_with_a_gap_in_a_master_mob() {
+    let with_length = |omf: &mut Omf, component: u32, units: u32| {
+        omf.w.replace(component, "OMFI:CPNT:Length", &(units * SAMPLES).to_be_bytes());
+        component
+    };
+    for class in [b"NEST", b"SEQU", b"EFFE"] {
+        for last in [false, true] {
+            let (items, _) = uses_of_master(&[(0, 100), (50, 20)], |omf| {
+                let long = master_component(omf, b"SCLP", 1000, 100);
+                let inner = match class {
+                    b"NEST" => nest(omf, &[long]),
+                    b"SEQU" => omf.sequence(&[long]),
+                    _ => gain(omf, long),
+                };
+                let inner = with_length(omf, inner, 40);
+                let outer = nest(omf, &[inner]);
+                let outer = with_length(omf, outer, 100);
+                if last {
+                    return outer;
+                }
+                let next = master_component(omf, b"SCLP", 3000, 100);
+                omf.sequence(&[outer, next])
+            });
+            assert_eq!(spans(&items), [(Some(1000), 40), (None, 60), (None, 20)], "{class:?}, last: {last}");
+        }
+    }
+}
+
 #[test]
 fn a_gain_on_a_scope_with_several_clips_is_on_each_of_them() {
     let (items, report) = track(|omf| {

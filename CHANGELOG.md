@@ -23,7 +23,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   master mob is left out with a warning, and its source clip is used.
 - `omf::read` takes the part of a sequence in a master mob that a clip starts in, and makes several items of a clip that
   goes through more than one part. It always took the first source clip of the sequence before. A sequence inside another
-  one is as long as it says.
+  one is as long as it says, and a part of a master mob that ends early has a gap after it.
 - `aaf::read` and `omf::read` keep a constant gain around several clips on each of them.
 - `omf::bento::Writer::finish` panics when the container would have more than 4 GiB, and the new `try_finish` returns
   `None`. `finish` returned damaged bytes before.
@@ -155,6 +155,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   embedded audio over 16 MiB is still left out, with a warning, also when it overlaps nothing. When the event slots of an
   AAF master mob have no edit rate, the markers are read again for each edit rate of its other slots. These further lists
   may take 16 MiB, and sources past that have no markers, with a warning.
+
+### craft-aaf: OMF sound imports with its own channels, and files with many sources are written with less work
+
+- `omf::read` no longer takes a stereo file as mono because its file mob also has a timecode slot. Only sound slots count.
+- `omf::read` takes the channel of a source from the physical track of its slot, and from the track ID only when the slot
+  has none. Before, two channels on track IDs 10 and 20 both became the last channel. `aaf::read` already did both.
+- `aaf::write` and `omf::write` no longer search all media items for each source, and `aaf::write` no longer searches all
+  files of the media item and all slots of the file. The written files stay the same.
 
 ### craft-aaf: long edits of files with many slots or shared markers take less work
 

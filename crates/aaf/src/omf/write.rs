@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use craft_timeline::Tick;
 
 use super::bento;
+use crate::grouped::Grouped;
 use crate::model::{CItem, CKind, Document, Gain, Source, ticks_to_units};
 use crate::{Error, Identity, Report, Result};
 
@@ -224,17 +225,14 @@ pub(super) fn container(doc: &Document, identity: &Identity<'_>, report: &mut Re
     let mut media_data = Vec::new();
     let mut master_ref: HashMap<usize, (Uid, u32)> = HashMap::new();
     // media
-    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut groups = Grouped::new();
     for (i, s) in doc.sources.iter().enumerate() {
         if s.kind != CKind::Sound {
             continue;
         }
-        match groups.iter_mut().find(|(k, _)| *k == s.key) {
-            Some((_, v)) => v.push(i),
-            None => groups.push((s.key.clone(), vec![i])),
-        }
+        groups.entry(s.key.as_str(), Vec::new).push(i);
     }
-    for (_, members) in &groups {
+    for members in groups.into_values() {
         let first = &doc.sources[members[0]];
         let master = new_uid();
         let tc = members.iter().find_map(|&i| doc.sources[i].start_tc.map(|t| (t, doc.sources[i].tc_rate)));

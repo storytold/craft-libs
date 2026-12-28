@@ -8,7 +8,7 @@ use super::testbento::{PROPERTY_NAME, Standard, TYPE_NAME};
 use super::*;
 use crate::growth_tests::Omf;
 use crate::model::{CItem, Gain};
-use crate::testdoc::{IDENTITY, pcm_ramp, sound_only};
+use crate::testdoc::{IDENTITY, channels_of_files, pcm_ramp, sound_only};
 
 /// Every object of a class written has the properties the specification requires of it.
 fn assert_required_properties(c: &Container<'_>, by_class: &HashMap<String, Vec<u32>>) {
@@ -465,6 +465,103 @@ fn a_tracks_channel_is_one_of_the_embedded_audio() {
         let channels: Vec<_> = doc.sources.iter().map(|s| (s.channel, s.channels, s.file_channels)).collect();
         assert_eq!(channels, expected, "{described} described, {stored} stored");
     }
+}
+
+/// What a slot of a stereo file has: a source clip or a timecode, with or without its data kind.
+#[derive(Clone, Copy, Debug)]
+enum In {
+    Sound,
+    ClipWithoutKind,
+    Timecode,
+    TimecodeWithoutKind,
+}
+
+/// The channel and channel count of the sources that clips on the source clips' tracks of a stereo file
+/// give. Each of `tracks` is the track id, the physical track and what its slot has.
+fn channels_of_stereo_file(tracks: &[(u32, Option<u32>, In)]) -> Vec<(Option<u32>, u32)> {
+    let mut omf = Omf::new();
+    let id = [1; 12];
+    let desc = omf.obj(b"WAVD");
+    omf.w.set(desc, "OMFI:WAVD:Summary", "omfi:DataValue", &craft_audio::pcm_wav_file(&[], 2, 48_000, 16));
+    omf.w.set(desc, "OMFI:MDFL:SampleRate", "omfi:Rational", &[48_000i32.to_be_bytes(), 1i32.to_be_bytes()].concat());
+    let timecode_kind = omf.obj(b"DDEF");
+    omf.w.set(timecode_kind, "OMFI:DDEF:DataKindID", "omfi:UniqueName", b"omfi:data:Timecode\0");
+    let slots: Vec<_> = tracks
+        .iter()
+        .map(|&(track, physical, content)| {
+            let segment = match content {
+                In::Sound => omf.component(b"SCLP"),
+                In::ClipWithoutKind => omf.obj(b"SCLP"),
+                In::Timecode | In::TimecodeWithoutKind => omf.obj(b"TCCP"),
+            };
+            if matches!(content, In::Timecode) {
+                omf.w.set(segment, "OMFI:CPNT:DataKind", "omfi:ObjRef", &timecode_kind.to_be_bytes());
+            }
+            (track, physical, segment)
+        })
+        .collect();
+    let file = omf.mob_with_tracks(b"SMOB", &id, &slots);
+    omf.w.set(file, "OMFI:SMOB:MediaDescription", "omfi:ObjRef", &desc.to_be_bytes());
+    let clips: Vec<u32> = tracks
+        .iter()
+        .filter(|(_, _, content)| matches!(content, In::Sound | In::ClipWithoutKind))
+        .map(|(track, ..)| {
+            let clip = omf.component(b"SCLP");
+            omf.w.set(clip, "OMFI:SCLP:SourceID", "omfi:UID", &id);
+            omf.w.set(clip, "OMFI:SCLP:SourceTrackID", "omfi:UInt32", &track.to_be_bytes());
+            clip
+        })
+        .collect();
+    let composition = omf.mob(b"CMOB", &[0xFF; 12], &clips);
+    let mut report = Report::default();
+    let doc = read(&omf.finish(&[file, composition]), &mut report).unwrap();
+    assert!(!report.has_warnings(), "{report}");
+    doc.sources.iter().map(|s| (s.channel, s.channels)).collect()
+}
+
+#[test]
+fn a_timecode_slot_does_not_make_a_stereo_file_mono() {
+    for timecode in [In::Timecode, In::TimecodeWithoutKind] {
+        for tracks in [[(1, Some(1), In::Sound), (2, None, timecode)], [(1, None, timecode), (2, Some(1), In::Sound)]] {
+            assert_eq!(channels_of_stereo_file(&tracks), [(None, 2)], "{tracks:?}");
+        }
+    }
+}
+
+/// The specification requires the data kind, but a file without it still has its channels.
+#[test]
+fn a_source_clip_without_a_data_kind_counts_as_sound() {
+    let tracks = [(1, None, In::Sound), (2, None, In::ClipWithoutKind)];
+    assert_eq!(channels_of_stereo_file(&tracks), [(Some(0), 1), (Some(1), 1)]);
+}
+
+#[test]
+fn a_sources_channel_is_its_physical_track() {
+    for (physical, expected) in [
+        ([Some(1), Some(2)], [0, 1]),
+        ([Some(2), Some(1)], [1, 0]),
+        // the file has two channels
+        ([Some(0), Some(9)], [0, 1]),
+        // without a physical track the track id counts
+        ([None, Some(1)], [1, 0]),
+    ] {
+        let tracks = [(10, physical[0], In::Sound), (20, physical[1], In::Sound), (30, None, In::Timecode)];
+        assert_eq!(channels_of_stereo_file(&tracks), expected.map(|channel| (Some(channel), 1)), "{physical:?}");
+    }
+}
+
+/// Each source comes from another media item than the one before it.
+#[test]
+fn media_items_are_written_in_the_order_of_their_first_sources() {
+    let bytes = write(&channels_of_files(4, 1), &IDENTITY, &mut Report::default()).unwrap();
+    let c = Container::open(&bytes).unwrap();
+    let mut mobs: Vec<u32> = c.objects.keys().copied().filter(|&o| c.has(o, "OMFI:MOBJ:Name")).collect();
+    mobs.sort_unstable();
+    let names: Vec<_> = mobs.iter().map(|&o| bento::text(&c.get(o, "OMFI:MOBJ:Name").unwrap())).collect();
+    // the file mob of each channel, the master mob and the tape
+    let mut expected: Vec<_> = (0..4).flat_map(|m| [".wav", ".wav", ".wav", ""].map(|end| format!("{m}-0{end}"))).collect();
+    expected.push("S".into());
+    assert_eq!(names, expected);
 }
 
 #[test]

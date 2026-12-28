@@ -4,10 +4,10 @@
 //! In test builds these places report to [`count`]: each read of a Bento reference list, value or start
 //! of a value, each AAF stream, text value, weak reference path and list of marker components, and each
 //! list of source markers that the AAF writer goes through. Scans of objects already in memory are not
-//! counted, but [`pass_property`] counts the properties that a lookup in an OMF or AAF object compares. A
-//! case builds one shape of file with [`N`], `2 * N`
-//! and `4 * N` references. The second step adds twice as many references as the first, so it adds
-//! about twice as many bytes. A reader that reads a whole list again for each of its entries adds
+//! counted, but [`pass_property`] counts the properties that a lookup in an OMF or AAF object compares, and
+//! [`compare_key`] the keys that the writers compare to put sources together. A case builds one shape of
+//! file with [`N`], `2 * N` and `4 * N` references. The second step adds twice as many references as the
+//! first, so it adds about twice as many bytes. A reader that reads a whole list again for each of its entries adds
 //! about four times as many, and the case fails.
 
 use std::cell::Cell;
@@ -16,7 +16,7 @@ use craft_timeline::{FrameRate, Tick};
 
 use crate::model::{CItem, CKind, CMarker, Document};
 use crate::omf::bento::Writer;
-use crate::testdoc::{IDENTITY, clip, composition, sound_only, source, track};
+use crate::testdoc::{IDENTITY, channels_of_files, clip, composition, sound_only, source, track};
 use crate::{Report, aaf, omf};
 
 /// References in the smallest file of each case.
@@ -25,6 +25,22 @@ const N: usize = 64;
 thread_local! {
     static COUNTED: Cell<usize> = const { Cell::new(0) };
     static PASSED: Cell<usize> = const { Cell::new(0) };
+    static KEYS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Adds one to the keys this thread's writers compared.
+pub(crate) fn compare_key() {
+    KEYS.set(KEYS.get().saturating_add(1));
+}
+
+/// The keys that a writer compared in `run`. Each source whose key came before takes at least one
+/// comparison, `repeats` in all; fewer mean that the writer searches in a way that is not counted.
+pub(crate) fn keys_compared(repeats: usize, run: impl FnOnce()) -> usize {
+    KEYS.set(0);
+    run();
+    let compared = KEYS.get();
+    assert!(compared >= repeats, "{compared} keys compared for {repeats} repeated ones");
+    compared
 }
 
 /// Adds one to the properties this thread's lookups in OMF and AAF objects compared.
@@ -128,6 +144,15 @@ fn omf_clips_of_one_source() {
     });
 }
 
+#[test]
+fn the_omf_writer_does_not_search_all_media_items_for_each_source() {
+    // eight sources in each media item
+    assert_linear(|n| {
+        let doc = channels_of_files(n, 4);
+        keys_compared(7 * n, || assert!(omf::write(&doc, &IDENTITY, &mut Report::default()).is_ok()))
+    });
+}
+
 /// Builds OMF files with structures the writer does not make.
 pub(crate) struct Omf {
     pub(crate) w: Writer,
@@ -177,13 +202,22 @@ impl Omf {
 
     /// A mob of `class` with the slots of [`Omf::composition`].
     pub(crate) fn mob(&mut self, class: &[u8; 4], id: &[u8; 12], segments: &[u32]) -> u32 {
-        let slots: Vec<u32> = (1u32..)
-            .zip(segments)
-            .map(|(number, segment)| {
+        let tracks: Vec<_> = (1u32..).zip(segments).map(|(number, &segment)| (number, None, segment)).collect();
+        self.mob_with_tracks(class, id, &tracks)
+    }
+
+    /// A mob of `class` with a slot for each track id, physical track and segment in `tracks`.
+    pub(crate) fn mob_with_tracks(&mut self, class: &[u8; 4], id: &[u8; 12], tracks: &[(u32, Option<u32>, u32)]) -> u32 {
+        let slots: Vec<u32> = tracks
+            .iter()
+            .map(|(number, physical, segment)| {
                 let (slot, desc) = (self.obj(b"MSLT"), self.obj(b"TRKD"));
                 self.w.set(slot, "OMFI:MSLT:Segment", "omfi:ObjRef", &segment.to_be_bytes());
                 self.w.set(slot, "OMFI:MSLT:TrackDesc", "omfi:ObjRef", &desc.to_be_bytes());
                 self.w.set(desc, "OMFI:TRKD:TrackID", "omfi:UInt32", &number.to_be_bytes());
+                if let Some(physical) = physical {
+                    self.w.set(desc, "OMFI:TRKD:PhysicalTrack", "omfi:UInt32", &physical.to_be_bytes());
+                }
                 slot
             })
             .collect();
