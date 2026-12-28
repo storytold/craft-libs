@@ -151,8 +151,8 @@ fn address() -> impl Strategy<Value = PostalAddress> {
 
 fn contact() -> impl Strategy<Value = Contact> {
     let names = (line(), line(), line(), line(), line(), line(), line(), line());
-    let emails = proptest::collection::vec((label(&["work", "home", "other"]), filled_line()), 0..4);
-    let phones = proptest::collection::vec((label(&["mobile", "work", "home", "fax", "pager", "other"]), filled_line()), 0..4);
+    let emails = proptest::collection::vec((label(&["work", "home", "other"]), filled_line(), any::<bool>()), 0..4);
+    let phones = proptest::collection::vec((label(&["mobile", "work", "home", "fax", "pager", "other"]), filled_line(), any::<bool>()), 0..4);
     let lists = (
         emails,
         phones,
@@ -165,7 +165,8 @@ fn contact() -> impl Strategy<Value = Contact> {
         let (display_name, first, middle, last, nickname, company, title, department) = names;
         let (emails, phones, addresses, websites, categories) = lists;
         let (birthday, notes, favorite, uid) = rest;
-        let labeled = |list: Vec<(String, String)>| list.into_iter().map(|(label, value)| Labeled { label, value, preferred: false }).collect();
+        let labeled =
+            |list: Vec<(String, String, bool)>| list.into_iter().map(|(label, value, preferred)| Labeled { label, value, preferred }).collect();
         Contact {
             display_name,
             first,
