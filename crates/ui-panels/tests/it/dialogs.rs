@@ -8,7 +8,7 @@ use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, UnfocusedEscape,
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::stories::hosted;
 use craft_ui::dialog::{
-    Alert, ChildDialog, CloseAnswer, CloseScope, Dialog, DialogHost, DialogId, DialogResult, DialogStack, HoldsOk, HostedAlert,
+    Alert, ChildDialog, CloseAnswer, CloseScope, Dialog, DialogHost, DialogId, DialogPlacement, DialogResult, DialogStack, HoldsOk, HostedAlert,
     HostedUnsavedChangesDialog, JobAnswer, JobProgress, Prompt, PromptChoice, PromptKind, RecoveredDocument, RecoveryAnswer, RecoveryChoice,
     RecoveryDialog, StackDialog, StandardPrompt, StartupStage, UnsavedChangesDialog, dialog_id,
 };
@@ -755,18 +755,23 @@ impl Component for DragBar {
 /// chrome class.
 #[trial]
 fn a_hosted_modal_over_the_title_bar_shows_drag_strips() {
-    let host = Rc::new(RefCell::new(DialogHost::new()));
-    let shown = Rc::clone(&host);
-    let mut fixture = Fixture::new(move |ui| {
-        DragBar { common: Common::new() }.id_salt("bar").show(ui);
-        shown.borrow_mut().run(ui);
-    });
-    fixture.chrome(WindowChrome::Integrated);
-    host.borrow_mut().open(StandardPrompt::new(PromptKind::TrashMask));
-    fixture.idle(6);
-    let ctx = fixture.ctx().clone();
-    let moves = WindowHost::of(&ctx).caption_regions(ViewportId::ROOT).map_or(0, |regions| regions.moves.len());
-    assert!(moves > 1, "the hosted modal shows a drag strip over the bar");
+    for placement in [DialogPlacement::Layer, DialogPlacement::Viewport] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| {
+            DragBar { common: Common::new() }.id_salt("bar").show(ui);
+            shown.borrow_mut().run(ui);
+        });
+        fixture.chrome(WindowChrome::Integrated);
+        fixture.ctx().set_embed_viewports(true);
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.values.set(placement);
+        fixture.root(root);
+        host.borrow_mut().open(StandardPrompt::new(PromptKind::TrashMask));
+        fixture.idle(6);
+        let moves = WindowHost::of(fixture.ctx()).caption_regions(ViewportId::ROOT).map_or(0, |regions| regions.moves.len());
+        assert!(moves > 1, "the hosted modal shows a drag strip over the bar with {placement:?}");
+    }
 }
 
 /// `run` shows every open dialog once per pass, a frame's second pass included, and the child over its parent is on
@@ -3926,6 +3931,273 @@ fn holds_the_content(size: Vec2) -> bool {
     size.x > WINDOW_CONTENT.x && size.y > WINDOW_CONTENT.y + 24.0 && size.x < WINDOW_CONTENT.x * 1.25
 }
 
+/// A wrapper that makes its own dialog follows the app's placement. The window with the answer also receives Escape.
+#[trial]
+fn dialog_placement_keeps_the_alert_and_its_keys_in_the_same_window() {
+    use craft_host::target::{Caps, ShellInfo};
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::testing::input::key_press;
+
+    let mac = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    for shell in [ShellInfo::default(), mac] {
+        let os = shell.os;
+        for (prefer_window, embedded) in [(false, false), (true, false), (true, true)] {
+            let windows = craft_ui_test_kit::windows::Windows::with(craft_ui::runtime::InstallSpec::new(
+                shell.clone(),
+                Arc::new(craft_ui::testing::windows::FakeSystem::new()),
+            ));
+            windows.ctx.set_embed_viewports(embedded);
+            if prefer_window {
+                let mut root = RootEnv::default();
+                root.values.set(DialogPlacement::Viewport);
+                windows.root_env(root);
+            }
+
+            let mut open = true;
+            let mut frame = |root_keys, child_keys| {
+                windows.frame(root_keys, child_keys, |ui| {
+                    Alert::new("Missing preset", "Choose a different preset.").ok_label("Dismiss").opened(Bind::bound(&mut open)).show(ui);
+                })
+            };
+            let mut out = frame(vec![], vec![]);
+            for _ in 0..3 {
+                out = frame(vec![], vec![]);
+            }
+            let (owner, _) = out
+                .trees
+                .iter()
+                .find(|(_, tree)| tree.with_role(Role::BUTTON).into_iter().any(|button| tree.name_of(button) == Some("Dismiss")))
+                .expect("the alert has an accessible answer");
+            let own_window = prefer_window && !embedded;
+            assert_eq!(*owner != ViewportId::ROOT, own_window, "{os:?}, preference {prefer_window}, embedded {embedded}");
+
+            windows.focus(*owner);
+            let escape = vec![key_press(egui::Key::Escape, Modifiers::NONE)];
+            if own_window {
+                frame(vec![], escape);
+            } else {
+                frame(escape, vec![]);
+            }
+            assert!(!open, "Escape in the window showing the alert dismisses it on {os:?}");
+        }
+    }
+}
+
+/// A native host whose application prefers dialogs in separate windows.
+fn dialog_windows() -> craft_ui_test_kit::windows::Windows {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let mut root = craft_ui::runtime::env::RootEnv::default();
+    root.values.set(DialogPlacement::Viewport);
+    windows.root_env(root);
+    windows
+}
+
+/// The scope that shows a dialog decides its placement, even when another scope measured it first.
+#[trial]
+fn measuring_a_dialog_does_not_choose_its_window() {
+    use craft_ui::runtime::env::with_env;
+    use craft_ui::runtime::windows::WindowSpec;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Request {
+        Inherit,
+        Window,
+        Tool,
+    }
+    for (request, before) in
+        [(Request::Inherit, false), (Request::Window, true), (Request::Window, false), (Request::Tool, true), (Request::Tool, false)]
+    {
+        let windows = dialog_windows();
+        let mut owner = None;
+        let out = windows.frame(vec![], vec![], |ui| {
+            let choose = |dialog: Dialog<'static>| match request {
+                Request::Inherit => dialog,
+                Request::Window => dialog.viewport(),
+                Request::Tool => dialog.viewport_with(WindowSpec::tool().takes_focus(false)),
+            };
+            let mut dialog = Dialog::new("Inspector").modeless();
+            if before {
+                dialog = choose(dialog);
+            }
+            dialog.measure_in(ui, craft_behavior::Proposal::Ideal, |ui, _| Text::new("Details").show(ui));
+            if !before {
+                dialog = choose(dialog);
+            }
+            with_env(
+                ui,
+                |scope| {
+                    scope.values.set(DialogPlacement::Layer);
+                },
+                |ui| {
+                    dialog.show(ui, |ui, _| {
+                        Text::new("Details").show(ui);
+                        owner = Some(WindowHost::of(ui.ctx()).current());
+                    });
+                },
+            );
+        });
+        let owner = owner.expect("the dialog showed its contents");
+        assert_eq!(owner == ViewportId::ROOT, matches!(request, Request::Inherit), "{request:?}, requested before measure: {before}");
+        if matches!(request, Request::Tool) {
+            let (_, builder) = out.builders.iter().find(|(id, _)| *id == owner).expect("the tool opened");
+            assert_eq!(builder.active, Some(false), "the tool retained its focus policy, requested before measure: {before}");
+        }
+    }
+}
+
+/// A tool explicitly opened without focus should not take focus under the app's window preference.
+#[trial]
+fn dialog_placement_preserves_an_explicit_window_spec() {
+    use craft_ui::runtime::windows::WindowSpec;
+
+    let windows = dialog_windows();
+    let out = windows.frame(vec![], vec![], |ui| {
+        Dialog::new("Inspector").modeless().viewport_with(WindowSpec::tool().takes_focus(false)).show(ui, |ui, _| {
+            Text::new("Details").show(ui);
+        });
+    });
+    let (_, builder) = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Inspector")).expect("the tool opened");
+    assert_eq!(builder.active, Some(false), "the tool opened without taking focus");
+}
+
+/// A builder adding an explicit spec to a prepared dialog controls the final window.
+#[trial]
+fn dialog_placement_uses_the_last_explicit_window_spec() {
+    use craft_ui::runtime::windows::WindowSpec;
+
+    for existing_spec in [false, true] {
+        let windows = craft_ui_test_kit::windows::Windows::new();
+        let out = windows.frame(vec![], vec![], |ui| {
+            let tool = Dialog::new("Inspector").modeless();
+            let tool = if existing_spec { tool.viewport_with(WindowSpec::tool().takes_focus(true)) } else { tool.viewport() };
+            tool.viewport_with(WindowSpec::tool().takes_focus(false)).viewport().show(ui, |ui, _| {
+                Text::new("Details").show(ui);
+            });
+        });
+        let (_, builder) = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Inspector")).expect("the tool opened");
+        assert_eq!(builder.active, Some(false), "the last explicit spec controls focus, existing spec: {existing_spec}");
+    }
+}
+
+#[trial]
+fn dialog_placement_keeps_a_refused_full_window_on_the_opener() {
+    use craft_ui::contract::Overlay;
+
+    let frame = |windows: &craft_ui_test_kit::windows::Windows| {
+        windows.frame(vec![], vec![], |ui| {
+            Dialog::new("Details").overlay(|layer| Overlay::full_window(layer.focus)).show(ui, |ui, _| {
+                Text::new("Document settings").show(ui);
+            });
+        })
+    };
+    let first = frame(&dialog_windows());
+    let child = first.builders.iter().find(|(_, spec)| spec.title.as_deref() == Some("Details")).expect("the window opens").0;
+    let windows = dialog_windows();
+    windows.refuse(child);
+    for _ in 0..5 {
+        frame(&windows);
+    }
+    let out = frame(&windows);
+    assert_eq!(windows.refused_attempts(child), 1, "the full-window fallback lasts until the user closes it");
+    assert!(out.texts.iter().any(|(id, texts)| {
+        *id == ViewportId::ROOT && texts.iter().any(|painted| painted.text == "Document settings" && painted.visible_bounds.is_positive())
+    }));
+}
+
+/// An externally controlled dialog can close and reopen before the frame retires unused fallbacks.
+#[trial]
+fn reopening_a_bound_dialog_retries_its_refused_window_in_the_same_frame() {
+    let show = |ui: &mut Ui, mut open: bool| {
+        Dialog::new("Details").opened(Bind::bound(&mut open)).show(ui, |ui, _| {
+            Text::new("Document settings").show(ui);
+        });
+    };
+    let first = dialog_windows().frame(vec![], vec![], |ui| show(ui, true));
+    let child = first.builders.iter().find(|(_, spec)| spec.title.as_deref() == Some("Details")).expect("the window opens").0;
+    let windows = dialog_windows();
+    windows.refuse(child);
+    for _ in 0..4 {
+        windows.frame(vec![], vec![], |ui| show(ui, true));
+    }
+    assert_eq!(windows.refused_attempts(child), 1);
+    windows.ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN.saturating_add(2));
+    let mut passes = 0;
+    windows.frame(vec![], vec![], |ui| {
+        let pass = ui.ctx().current_pass_index();
+        passes += 1;
+        show(ui, pass != 1);
+        if pass < 2 {
+            ui.ctx().request_discard("close and reopen the bound dialog in separate passes");
+        }
+    });
+    assert_eq!(passes, 3, "the frame shows, closes and reopens the dialog");
+    assert_eq!(windows.refused_attempts(child), 2, "reopening through the binding starts a new native attempt");
+}
+
+/// A host can retire an opening directly, without running its dialog's close path.
+#[trial]
+fn a_replaced_dialog_retries_its_refused_window_after_host_cancellation() {
+    let alert = || HostedAlert::new(Alert::new("Not saved", "Choose a different path."));
+    let setup = || {
+        let windows = dialog_windows();
+        let mut host = DialogHost::new();
+        host.open(alert());
+        (windows, host)
+    };
+    let (windows, mut host) = setup();
+    let out = windows.frame(vec![], vec![], |ui| host.run(ui));
+    let child = out.builders.iter().find(|(_, spec)| spec.title.as_deref() == Some("Not saved")).expect("the alert opened").0;
+    for before_layer in [false, true] {
+        let (windows, mut host) = setup();
+        windows.refuse(child);
+        if before_layer {
+            windows.ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+        }
+        let frames = if before_layer { 1 } else { 4 };
+        for _ in 0..frames {
+            windows.frame(vec![], vec![], |ui| host.run(ui));
+        }
+        assert_eq!(windows.refused_attempts(child), 1);
+        let mut replace = true;
+        windows.frame(vec![], vec![], |ui| {
+            if std::mem::take(&mut replace) {
+                assert!(host.cancel::<HostedAlert>(ui.ctx()));
+                host.take::<HostedAlert>();
+                host.open(alert());
+            }
+            host.run(ui);
+        });
+        assert_eq!(windows.refused_attempts(child), 2, "the replacement starts a fresh opening, before_layer: {before_layer}");
+    }
+}
+
+/// A child can replace an alert whose turn in the current host run is still pending. Retiring
+/// the previous alert on the next pass must leave the child's fallback intact.
+#[trial]
+fn a_replacement_alert_keeps_its_refused_window_on_the_opener() {
+    let setup = || {
+        let windows = dialog_windows();
+        let child = HostedAlert::new(Alert::new("Not saved", "Choose a different path."));
+        let mut host = DialogHost::new();
+        host.open(Asker { ask: false, child: Some(ChildDialog::new(child)), finish: None });
+        host.open(HostedAlert::new(Alert::new("Previous alert", "The file changed.")));
+        (windows, host)
+    };
+    let (windows, mut host) = setup();
+    let out = windows.frame(vec![], vec![], |ui| host.run(ui));
+    let child = out.builders.iter().find(|(_, spec)| spec.title.as_deref() == Some("Not saved")).expect("the replacement alert opened").0;
+
+    let (windows, mut host) = setup();
+    windows.refuse(child);
+    for _ in 0..4 {
+        windows.frame(vec![], vec![], |ui| host.run(ui));
+    }
+
+    assert_eq!(host.take::<HostedAlert>(), Some(DialogResult::Cancel), "the original alert was replaced");
+    assert!(host.is_open::<HostedAlert>(), "the replacement still needs an answer");
+    assert_eq!(windows.refused_attempts(child), 1, "the replacement stays on its fallback after its first refusal");
+}
+
 /// A dialog sized by its content opens at that size in a window of its own and keeps it, also when it is shown from a
 /// flow with no room left. Measured in that flow, its footer buttons stacked and the window lost the difference to
 /// the footer it showed in every frame; the window was also as wide as the room it was first given.
@@ -4394,4 +4666,24 @@ fn page_keys_on_a_footer_button_scroll_the_dialogs_body() {
     fixture.key(egui::Key::Tab, Modifiers::NONE).settle();
     assert_ne!(fixture.tree().focused_key(), done, "Tab moves on to the header's Close");
     assert_eq!(press(&mut fixture, egui::Key::PageDown), [false, false], "Page Down on the header's button scrolls the body too");
+}
+
+/// An explicit window spec keeps the dialog's natural opening and minimum size, even without a preceding viewport request.
+#[trial]
+fn an_explicit_window_spec_keeps_the_dialog_sized_to_its_content() {
+    use craft_ui::runtime::windows::WindowSpec;
+
+    for prepared in [true, false] {
+        let windows = craft_ui_test_kit::windows::Windows::new();
+        let first = windows.frame(vec![], vec![], |ui| {
+            let dialog = Dialog::new("Options").resizable(true);
+            let dialog = if prepared { dialog.viewport() } else { dialog };
+            dialog.viewport_with(WindowSpec::dialog()).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+                ui.allocate_exact_size(WINDOW_CONTENT, egui::Sense::hover());
+            });
+        });
+        let (_, builder) = first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Options")).expect("the dialog opened");
+        assert!(builder.inner_size.is_some_and(holds_the_content), "opening size with prior viewport request {prepared}: {:?}", builder.inner_size);
+        assert!(builder.min_inner_size.is_some_and(holds_the_content), "the minimum size keeps the content and footer visible");
+    }
 }

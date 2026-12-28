@@ -21,6 +21,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Cx::drop_edit` does this for a component of an app's own: it cancels the running edit, blocks the rest of the wheel
   gesture and reads the binding again.
 
+### craft-cutout: transparent pixels, and the traced shapes at another size
+
+- `trace_covered` extends shapes into transparent pixels, which count for no shape's color, area, or shared borders.
+- `Traced::scaled` gives the shapes traced on a small copy of a picture at the full picture's size, with sharp edges. An
+  app that traces at a fixed resolution draws the same shapes at every resolution.
+
 ### craft-image-codecs: listing a TIFF with many directories takes memory in proportion to the file
 
 - `tiff_info` copies at most as many ExtraSamples values as the file has bytes, plus 4,194,304. A page whose values do
