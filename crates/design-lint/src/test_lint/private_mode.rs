@@ -486,6 +486,8 @@ struct Function {
     guards: Guards,
     /// The calls in its code for that system.
     calls: HashSet<Call>,
+    /// The functions its code names as values.
+    references: HashSet<Call>,
     /// The locals and parameters in scope at the current node.
     locals: HashMap<String, Local>,
 }
@@ -603,7 +605,7 @@ fn follow_calls(functions: &mut [Function]) {
 fn checked_with_callers(functions: &[Function]) -> Vec<bool> {
     let mut callers: Vec<Vec<usize>> = vec![Vec::new(); functions.len()];
     for (at, function) in functions.iter().enumerate() {
-        for called in function.calls.iter().flat_map(|call| function.called(call, functions)) {
+        for called in function.calls.union(&function.references).flat_map(|call| function.called(call, functions)) {
             if functions[called].file_only {
                 callers[called].push(at);
             }
@@ -840,6 +842,7 @@ impl Walk<'_> {
                 places: Vec::new(),
                 guards: Guards::default(),
                 calls: HashSet::new(),
+                references: HashSet::new(),
                 locals: HashMap::new(),
             });
             walk(calls);
@@ -933,6 +936,21 @@ impl Walk<'_> {
             && let Some(function) = self.current()
         {
             function.calls.insert(call);
+        }
+    }
+
+    fn uses_path(&mut self, path: &syn::Path, as_value: bool) {
+        if !self.on_system || self.is_local(path) {
+            return;
+        }
+        let guards = self.names.guards(path, self.system);
+        if let Some(function) = self.current() {
+            if let Some(guards) = guards {
+                function.guards = function.guards.or(guards);
+            }
+            if as_value {
+                function.references.insert(Call::of(path));
+            }
         }
     }
 }
@@ -1085,8 +1103,13 @@ impl<'ast> Visit<'ast> for Walk<'_> {
                 _ if self.is_local(&function.path) => {}
                 _ => self.calls(Call::of(&function.path)),
             }
+            self.under(&function.attrs, |walk| walk.uses_path(&function.path, false));
+            for arg in &e.args {
+                self.visit_expr(arg);
+            }
+        } else {
+            visit::visit_expr_call(self, e);
         }
-        visit::visit_expr_call(self, e);
     }
 
     fn visit_expr_binary(&mut self, e: &'ast syn::ExprBinary) {
@@ -1101,15 +1124,8 @@ impl<'ast> Visit<'ast> for Walk<'_> {
         visit::visit_expr_binary(self, e);
     }
 
-    // Also a function passed on as a value, as in `create_within(path, owner_only::create_private_file)`.
     fn visit_expr_path(&mut self, e: &'ast syn::ExprPath) {
-        if self.on_system
-            && !self.is_local(&e.path)
-            && let Some(guards) = self.names.guards(&e.path, self.system)
-            && let Some(function) = self.current()
-        {
-            function.guards = function.guards.or(guards);
-        }
+        self.uses_path(&e.path, true);
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {

@@ -137,9 +137,10 @@ fn check_plain(name: &str) -> std::io::Result<()> {
 /// Whether `meta` is a folder the app may reuse: a directory, not a symlink, with no group or
 /// other permission bits (always true for a directory on platforms without Unix modes). `meta`
 /// must come from `std::fs::symlink_metadata`: `std::fs::metadata` follows a symlink, so its
-/// `is_symlink()` is never true. `meta` doesn't say whether the folder has an access control list,
-/// which on macOS can let other users in whatever the mode is: remove it there with
-/// `craft_platform::owner_only::remove_access_list_that_allows` before use.
+/// `is_symlink()` is never true. On macOS, an entry in the access control list can let other users
+/// in whatever the mode is. The caller must use
+/// `craft_platform::owner_only::remove_access_list_that_allows` to remove a list that lets other
+/// users in. If that fails, the caller must not use the folder.
 // cadcraft: crates/ui-egui/src/control.rs:609 is_private_shot_dir
 pub fn is_private_dir(meta: &Metadata) -> bool {
     // A real directory, so nothing is followed, whose mode grants group and other nothing; the

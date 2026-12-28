@@ -416,10 +416,12 @@ fn a_file_that_is_private_on_unix_alone_is_checked() {
         10, 17, 25, 26, 33, 43, 51, 67, 82, 96, 109, 116, 136, 141, 148, 153, 163, 172, 186, 193, 201, 213, 222, 231, 240, 258, 265, 278, 286, 295,
         309, 316, 323, 329, 350,
     ];
-    // These fixtures have code for Windows and none for macOS.
+    // Keep `cfg(unix)` mode settings out of the macOS walk.
     let without_macos = |src: &str| src.replace("cfg(unix)", "cfg(all(unix, not(target_os = \"macos\")))");
     assert_eq!(found(&without_macos(&fixture("accept", "private-mode.rs")), "crates/x/src/lib.rs"), []);
-    assert_eq!(found(&without_macos(&reject), "crates/x/src/lib.rs"), lines.map(|line| (PRIVATE_MODE, line)));
+    let findings = analyze_tests(&without_macos(&reject), Path::new("crates/x/src/lib.rs"), false, &|_| true);
+    assert_eq!(findings.iter().map(|f| (f.rule, f.line)).collect::<Vec<_>>(), lines.map(|line| (PRIVATE_MODE, line)));
+    assert!(findings.iter().all(|f| f.message.contains("on Windows")), "{findings:?}");
     for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
         assert_eq!(found(&reject, path), [], "{path}");
     }
@@ -445,7 +447,7 @@ fn a_file_that_is_private_on_unix_alone_is_checked() {
 fn a_private_file_that_keeps_an_access_control_list_on_macos_is_checked() {
     let found = |src: &str| analyze_tests(src, Path::new("crates/x/src/lib.rs"), false, &|_| true);
     let lines = |src: &str| -> Vec<_> { found(src).into_iter().map(|f| (f.rule, f.line)).collect() };
-    let expected = [9, 16, 24, 32, 38, 44, 54, 62, 70, 88, 93, 98, 114, 121, 137].map(|line| (PRIVATE_MODE, line));
+    let expected = [9, 16, 24, 32, 38, 44, 54, 62, 70, 88, 93, 98, 114, 122, 138, 144].map(|line| (PRIVATE_MODE, line));
     let reject = fixture("reject", "private-mode-macos.rs");
     assert_eq!(lines(&reject), expected);
     assert!(found(&reject).iter().all(|f| f.message.contains("macOS") && !f.message.contains("Windows")));

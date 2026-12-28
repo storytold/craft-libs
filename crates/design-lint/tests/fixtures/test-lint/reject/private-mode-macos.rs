@@ -116,6 +116,7 @@ fn opens_then_removes_the_list(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Another file can call this function.
 #[cfg(target_os = "macos")]
 pub(crate) fn checks_only_the_mode(meta: &Metadata) -> bool {
     MetadataExt::mode(meta) & 0o077 == 0
@@ -136,4 +137,20 @@ fn keeps_the_file_builder(dir: &Path) -> io::Result<()> {
     owner_only::create_private_dir_where_kept(dir)?;
     builder.mode(0o700);
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn is_private_by_mode(meta: Metadata) -> bool {
+    meta.mode() & 0o077 == 0
+}
+
+#[cfg(target_os = "macos")]
+fn removes_the_list_before_calling(path: &Path) -> io::Result<bool> {
+    owner_only::remove_access_list(path)?;
+    Ok(is_private_by_mode(fs::metadata(path)?))
+}
+
+#[cfg(target_os = "macos")]
+fn passes_the_check_without_removing_the_list(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(is_private_by_mode)
 }
