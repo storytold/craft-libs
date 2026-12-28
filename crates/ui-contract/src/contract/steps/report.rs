@@ -1,9 +1,10 @@
 //! Step 16, report: the AccessKit node and its sub-nodes.
 
+use super::ShapeKind;
 use super::stops::takes_focus;
 use crate::contract::cx::{CxCore, Decls, PartExtras};
 use crate::contract::run::{ErasedPass, TypeFacts};
-use crate::contract::{Resolved, Validity};
+use crate::contract::{Resolved, Tooltip, Validity};
 use crate::primitives::FaceRecord;
 use crate::primitives::sensing::PartDecl;
 use crate::runtime::access::{self, Access, FaceFacts, Own, Politeness, Role, SetPosition, SubDecl, SubNode, scope};
@@ -46,6 +47,11 @@ fn command_facts<'a>(ctx: &egui::Context, command: &'a ResolvedCommand) -> (Opti
     #[cfg(not(feature = "testing"))]
     let _ = ctx;
     (command.hint.as_deref(), text)
+}
+
+/// Whether a press on a shape that senses `sense` leaves key focus where it is (`PressFocus::Keep`).
+fn keeps_focus(sense: Sense) -> bool {
+    sense.contains(Sense::KEEP_FOCUS) && !sense.contains(Sense::TAKE_FOCUS)
 }
 
 /// The message of a validity that warns, refuses or errs, and whether it warns.
@@ -197,6 +203,8 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
     let (hint, shortcut) = core.command.as_deref().map_or((None, None), |command| command_facts(ctx, command));
     let tooltip_text = resolved.tooltip.map(|tooltip| core.env.resolve(&tooltip.spec().text));
     let tooltip = tooltip_text.as_ref().map(Label::as_str);
+    let field_tooltip = resolved.tooltip.is_none().then(|| scope::field_tooltip(ctx)).flatten().map(|(_, tooltip)| tooltip);
+    let field_tooltip_text = field_tooltip.as_ref().map(|tooltip| core.env.resolve(&tooltip.spec().text));
     // A member of a roving group that gives no place of its own takes it from the group's owner, which knows the
     // members of the pass only after they all ran; its item facts' place stands until then.
     let group_place = input.group.filter(|_| access.position.is_none());
@@ -221,6 +229,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         _ => None,
     };
     let live_state = flags.contains(Flags::RECORDING).then(|| core.env.words::<crate::runtime::words::CommonWords>().recording.clone());
+    let item_view = core.env.facts_of(id).map(|facts| facts.view);
     let own = Own {
         id,
         component: facts.name,
@@ -232,13 +241,14 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         rect: crate::runtime::egui::areas::out_of_sublayer(
             ctx,
             core.response.layer_id,
-            access.bounds.unwrap_or_else(|| item_share(core, id, core.rect)),
+            access.bounds.unwrap_or_else(|| item_share(item_view, core.rect)),
         ),
         clip: crate::runtime::egui::areas::out_of_sublayer(ctx, core.response.layer_id, core.clip),
         label: resolved.label,
         automation_key: resolved.automation_key.filter(|_| !access.key_moved),
         names_nothing: access.value.is_none() && carried.as_deref() == Some(resolved.label),
         tooltip,
+        field_tooltip: field_tooltip_text.as_ref().map(Label::as_str),
         elided: paint.elided.as_deref(),
         description: resolved.description,
         validity: validity.as_deref(),
@@ -250,10 +260,16 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         enabled: resolved.enabled,
         input_disabled: !input.text_enabled || folded.as_ref().is_some_and(|folded| folded.disabled),
         read_only: resolved.read_only,
+        item: core.env.is_item(id),
         focusable,
         // A component kept enabled for another action (a split button's independent menu) offers no Click while its
         // bound command is unavailable: the click would run nothing.
-        clickable: resolved.enabled && resolved.command_enabled() && input.sense.contains(Sense::CLICK),
+        clickable: resolved.enabled && resolved.command_enabled() && input.sense.contains(Sense::CLICK) && !access.no_click,
+        reads_click: core.editor.is_some()
+            || core.text_access.borrow().is_some()
+            || folded.is_some()
+            // A sole part that opens the popup has Expand and Collapse for it.
+            || (toggle.is_none() && input.decls.iter().any(|(_, extras)| extras.focusable)),
         context_menu: crate::runtime::egui::access::offers_context_menu(ctx, id),
         keeps_name: resolved.keeps_name || access.keeps_name,
         scrolls: input.scrolls,
@@ -283,6 +299,10 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         }
     } else {
         access::report(ctx, &own);
+        // A collection's own Click asks for the focus, its lead row's with it; a row's click is the row node's.
+        if keeps_focus(input.sense) && p.shape() != ShapeKind::Item {
+            keys::register_keeps_focus(ctx, id);
+        }
         if let Some(group) = group_place {
             focus::takes_group_position(ctx, id, group);
         }
@@ -323,7 +343,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         };
     }
     let parent = access::fold::owner_of(ctx, id).unwrap_or(id);
-    report_parts(core, input.decls, &mut access.nodes, &paint.faces, parent);
+    report_parts(core, input.decls, &mut access.nodes, &paint.faces, parent, item_view);
 }
 
 /// The declaration and the painted face of each of a component's parts, by part. For a part declared or painted more
@@ -372,16 +392,26 @@ impl<'a> PartIndex<'a> {
 
 /// The sub-nodes of a component's parts: the nodes its `access` declared, each with the face painted for it, then a
 /// node for every other face. `parent` is the node a part attaches to unless it names one (`SubNode::under`).
-pub(crate) fn report_parts(core: &CxCore<'_>, decls: &Decls, nodes: &mut [SubNode], faces: &[FaceRecord], parent: Id) {
+pub(crate) fn report_parts(core: &CxCore<'_>, decls: &Decls, nodes: &mut [SubNode], faces: &[FaceRecord], parent: Id, item_view: Option<Rect>) {
+    if nodes.is_empty() && faces.is_empty() && decls.parts().is_empty() {
+        return;
+    }
     let index = PartIndex::new(decls, faces);
+    // A part without a tooltip shows its component's when hovered, or its field's (`tooltip::run`), so it is hinted by
+    // that one (L-196: a slider's keyed thumb says what its slider's tooltip says).
+    let says = |tip: &Tooltip| !core.env.resolve(&tip.spec().text).as_str().is_empty();
+    let hinted = match core.resolved.tooltip {
+        Some(tip) => says(tip),
+        None => scope::field_tooltip(&core.ctx).is_some_and(|(_, tip)| says(&tip)),
+    };
     let mut seen = HashSet::with_capacity(nodes.len());
     for node in nodes {
         seen.insert(node.part);
         let face = index.face(node.part);
-        report_sub(core, &index, node, face, parent);
+        report_sub(core, &index, node, face, (parent, hinted, item_view));
     }
     for face in faces.iter().filter(|face| !seen.contains(&face.part)) {
-        report_sub(core, &index, &mut SubNode::new(face.part, face.role), Some(face), parent);
+        report_sub(core, &index, &mut SubNode::new(face.part, face.role), Some(face), (parent, hinted, item_view));
     }
     for (decl, extras) in decls {
         let part = PartRef { key: decl.key, index: decl.index };
@@ -394,23 +424,30 @@ pub(crate) fn report_parts(core: &CxCore<'_>, decls: &Decls, nodes: &mut [SubNod
         if let Some(key) = &extras.node_key {
             node.full_key(key.clone());
         }
-        report_sub(core, &index, &mut node, None, parent);
+        report_sub(core, &index, &mut node, None, (parent, hinted, item_view));
     }
     #[cfg(feature = "testing")]
     crate::runtime::measure::count_part_reads(&core.ctx, index.reads.get());
 }
 
-/// The share of `rect` that the collection showing the item `id` shows in its view (`ItemFacts::view`), for the item's
+/// The share of `rect` that the collection showing the item shows in its view (`ItemFacts::view`), for the item's
 /// node and its parts' nodes: the whole of `rect` outside a collection's run, or where the view shows none of it (a
 /// lead row kept built out of view). The view is the collection's own, not the clip of the code around it, so the
 /// bounds move with the collection and a replay at a moved place reports what a run there does.
-fn item_share(core: &CxCore<'_>, id: Id, rect: Rect) -> Rect {
-    let Some(facts) = core.env.facts_of(id) else { return rect };
-    let shown = rect.intersect(facts.view);
+pub(crate) fn item_share(view: Option<Rect>, rect: Rect) -> Rect {
+    let Some(view) = view else { return rect };
+    let shown = rect.intersect(view);
     if shown.is_positive() { shown } else { rect }
 }
 
-fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &mut SubNode, face: Option<&FaceRecord>, parent: Id) {
+/// Reports one part's node under `parent`; `hinted` says the component shows a tooltip over a part with none.
+fn report_sub(
+    core: &CxCore<'_>,
+    index: &PartIndex<'_>,
+    node: &mut SubNode,
+    face: Option<&FaceRecord>,
+    (parent, hinted, item_view): (Id, bool, Option<Rect>),
+) {
     let key = (node.part.key, node.part.index);
     let result = core.results.get(&key);
     let declared = index.decl(node.part);
@@ -421,15 +458,19 @@ fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &mut SubNode, face
         node.key = node.key_part.as_deref().zip(core.resolved.automation_key).map(|(part, owner)| access::part_key(owner, part));
     }
     // An item row's part reports the share of it the view shows.
-    let rect = item_share(core, core.id, result.map_or(core.rect, |result| result.rect));
+    let rect = item_share(item_view, result.map_or(core.rect, |result| result.rect));
     let body = declared.is_some_and(|(decl, _)| decl.body);
-    node.ltr_axis |= body && core.body_document;
+    node.ltr_axis |= (body && core.body_document) || face.is_some_and(|face| face.ltr_axis);
     let rect = if body {
         crate::primitives::sensing::body_rect_in_root(&core.ctx, core.id, rect)
     } else {
         crate::runtime::egui::areas::out_of_sublayer(&core.ctx, core.response.layer_id, rect)
     };
     node.bounds = node.bounds.map(|bounds| crate::runtime::egui::areas::out_of_sublayer(&core.ctx, core.response.layer_id, bounds));
+    let focusable = takes_focus(core.resolved) && node.enabled && declared.is_some_and(|(_, extras)| extras.focusable);
+    // Expand and Collapse are the component's activation on a focus stop and may be a click elsewhere; a read-only
+    // component refuses both. The other parts take the request itself.
+    node.refuses_expand = core.resolved.read_only && (focusable || node.expands_by_click);
     let decl = SubDecl {
         owner: core.id,
         component: "",
@@ -437,10 +478,10 @@ fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &mut SubNode, face
         rect,
         clip: crate::runtime::egui::areas::out_of_sublayer(&core.ctx, core.response.layer_id, core.clip),
         enabled: core.resolved.enabled && node.enabled && face.is_none_or(|face| face.enabled),
-        focusable: takes_focus(core.resolved) && node.enabled && declared.is_some_and(|(_, extras)| extras.focusable),
+        focusable,
         clickable: core.resolved.enabled
             && node.enabled
-            && declared.is_some_and(|(decl, extras)| decl.sense.contains(Sense::CLICK) && !extras.no_access_click),
+            && declared.is_some_and(|(decl, extras)| node.click || (decl.sense.contains(Sense::CLICK) && !extras.no_access_click)),
         // A part's node offers the context menu only while one would open (`offer_part_context_menu` below).
         context_menu: false,
         active: core.active == Some(node.part),
@@ -457,6 +498,15 @@ fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &mut SubNode, face
         parent: node.under.map_or(parent, |under| access::sub_node_id(core.id, under)),
     };
     access::report_sub(&core.ctx, &decl);
+    if declared.is_some_and(|(decl, _)| keeps_focus(decl.sense)) {
+        keys::register_keeps_focus(&core.ctx, access::sub_node_id(core.id, node.part));
+    }
+    // A part with a tooltip (`PartBuilder::tooltip`) has a hint, as a component with one does: the flag rides beside
+    // the node, as the component's does.
+    let own = declared.is_some_and(|(_, extras)| extras.tooltip.as_ref().is_some_and(|tip| !tip.spec().text.as_str().is_empty()));
+    if own || hinted {
+        crate::runtime::egui::access::note_hinted(&core.ctx, access::sub_node_id(core.id, node.part));
+    }
     // A part that takes context requests offers the component's context menu on its own node.
     if decl.enabled && declared.is_some_and(|(decl, _)| decl.sense.contains(Sense::CONTEXT_CLICK)) {
         crate::runtime::egui::access::offer_part_context_menu(&core.ctx, core.id, access::sub_node_id(core.id, node.part));
@@ -481,6 +531,7 @@ pub(crate) fn report_inert(core: &CxCore<'_>, facts: &TypeFacts) {
             automation_key: None,
             names_nothing: false,
             tooltip: None,
+            field_tooltip: None,
             elided: None,
             description: None,
             validity: None,
@@ -492,8 +543,10 @@ pub(crate) fn report_inert(core: &CxCore<'_>, facts: &TypeFacts) {
             enabled: core.resolved.enabled,
             input_disabled: false,
             read_only: core.resolved.read_only,
+            item: false,
             focusable: false,
             clickable: false,
+            reads_click: false,
             context_menu: false,
             keeps_name: false,
             scrolls: (false, false),

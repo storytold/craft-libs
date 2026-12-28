@@ -49,6 +49,19 @@ pub enum DropdownArrow {
     Triangle,
 }
 
+/// Which arrow a menu row that opens a submenu shows at its end ([`DisclosureGlyph::submenu_of`]). An app sets it once
+/// at its root (`RootEnv::values`); the default is the filled arrow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum SubmenuArrow {
+    /// The filled arrow to the end of the line.
+    #[default]
+    Filled,
+    /// The stroked chevron to the end of the line, the dropdown chevron turned: LoopCraft's menus.
+    Chevron,
+}
+
 /// The arrow every component shows for something that opens or unfolds. The disclosure is a filled triangle that
 /// turns from pointing to the end of the line (closed) to pointing down (open) as `open` goes from 0 to 1; a
 /// dropdown's arrow is the open chevron; a submenu's is the filled arrow to the end of the line. Components name these
@@ -76,6 +89,9 @@ const MENU_BUTTON: DisclosureGlyph =
     DisclosureGlyph { open: 1.0, form: ArrowForm::Dropdown, stroke: StrokeWidth::Medium, turn: DisclosureTurn::Down };
 /// The submenu arrow.
 const SUBMENU: DisclosureGlyph = DisclosureGlyph { open: 0.0, form: ArrowForm::Submenu, stroke: StrokeWidth::Thin, turn: DisclosureTurn::Down };
+/// The submenu arrow under [`SubmenuArrow::Chevron`]: the dropdown chevron, pointing to the end of the line.
+const SUBMENU_CHEVRON: DisclosureGlyph =
+    DisclosureGlyph { open: 0.0, form: ArrowForm::Dropdown, stroke: StrokeWidth::Thin, turn: DisclosureTurn::Down };
 
 impl DisclosureGlyph {
     /// The disclosure triangle `open` of the way turned.
@@ -131,6 +147,15 @@ impl DisclosureGlyph {
     /// The icon of the arrow at the end of a menu row that opens a submenu.
     pub fn submenu() -> crate::primitives::IconSpec<'static> {
         crate::primitives::IconSpec::glyph(&SUBMENU)
+    }
+
+    /// The icon of the arrow at the end of a menu row that opens a submenu, in the form `arrow` names: a menu row
+    /// passes the scope's [`SubmenuArrow`].
+    pub fn submenu_of(arrow: SubmenuArrow) -> crate::primitives::IconSpec<'static> {
+        match arrow {
+            SubmenuArrow::Filled => crate::primitives::IconSpec::glyph(&SUBMENU),
+            SubmenuArrow::Chevron => crate::primitives::IconSpec::glyph(&SUBMENU_CHEVRON),
+        }
     }
 
     /// The outline in `rect`, reading in `direction`: a closed glyph points to the end of the line.
@@ -217,6 +242,8 @@ pub struct DisclosureStyle {
     /// The triangle.
     #[style(icon)]
     glyph: IconLook,
+    /// A disabled triangle is an outline: at high contrast.
+    hollows: bool,
     /// The side of the square the disclosure measures ([`Disclosure::side`]).
     side: f32,
 }
@@ -229,7 +256,8 @@ pub enum DisclosureTurn {
     #[default]
     Down,
     /// Along an axis: on `Axis::X` it points to the end edge while open and to the start edge while closed, mirrored in a
-    /// right-to-left interface; on `Axis::Y` it points down while open and up while closed.
+    /// right-to-left interface unless the disclosure declares `ltr_axis`; on `Axis::Y` it points down while open and up
+    /// while closed.
     Along(Axis),
 }
 
@@ -282,7 +310,8 @@ impl Component for Disclosure<'_> {
     fn style(cx: &StyleCx<'_>, _: DisclosureStyleKey) -> DisclosureStyle {
         let side = Self::side(cx.control());
         let metrics = Metrics::new().min_size(Vec2::splat(side));
-        DisclosureStyle { metrics, focus: cx.focus_look(), glyph: IconLook::new(side, cx.quiet_ink()), side }
+        let hollows = cx.contrast() == craft_theme::Contrast::High;
+        DisclosureStyle { metrics, focus: cx.focus_look(), glyph: IconLook::new(side, cx.quiet_ink()), hollows, side }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -314,8 +343,14 @@ impl Component for Disclosure<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let open = cx.anim_bool("open", cx.value().copied().unwrap_or(false), spec::OPEN_RISE);
         let rect = Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.glyph.side));
-        let points = DisclosureGlyph::new(open).turned(self.turn).path(rect, cx.env.direction());
-        ui.draw().fill(&PaintShape::Polygon(points), cx.resolve(&cx.style.glyph.color));
+        let points = DisclosureGlyph::new(open).turned(self.turn).outline(rect, cx.flow.is_rtl());
+        let (glyph, color) = (PaintShape::Polygon(points), cx.resolve(&cx.style.glyph.color));
+        // At high contrast a disabled triangle is hollow: its color alone stands only a small step from the enabled one.
+        if cx.state().is_disabled() && cx.style.hollows {
+            ui.draw().stroke(&glyph, StrokeWidth::Thin, color);
+        } else {
+            ui.draw().fill(&glyph, color);
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> EditResponse<bool> {

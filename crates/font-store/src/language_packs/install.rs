@@ -149,7 +149,10 @@ impl FontStore {
             sha256: pack.sha256.clone(),
             size: pack.size,
         };
-        let _lock = self.lock()?;
+        let _lock = self.lock_with_cancel(Some(cancel))?;
+        if !cancel.begin_commit() {
+            return Err(Error::Cancelled);
+        }
         // The record first: rebuilding a damaged one must not count the pack being installed.
         let mut installed = self.read_installed()?;
         let packs = self.language_packs_dir();

@@ -3,7 +3,7 @@
 
 use super::frame::{self, DialogOutput, FOOTER, FooterCx, FooterFn, FooterHooks, HEADER, REGION_GAP, SIDE_BUTTONS};
 use crate::contract::Remember as _;
-use crate::contract::overlay::{DragBounds, FloatPlace, OverlayFit, Place, UnfocusedEscape};
+use crate::contract::overlay::{DragBounds, FloatPlace, Outside, OverlayFit, Place, ResizeEdges, UnfocusedEscape};
 use crate::contract::{
     Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, FooterPlace, FooterRegion, Gap, HeaderRegion, Mount, Overlay,
     Pad, Props as _, Role, SaveKey, Show as _, ShowContainer as _,
@@ -20,9 +20,22 @@ use crate::runtime::words::CommonWords;
 use crate::sections::{DialogRole, FooterButton};
 use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::{CancelRule, Metrics, Sense};
-use craft_host::target::WindowState;
 use craft_theme::variant::Tone;
 use egui::{Align2, Context, Id, Pos2, Rangef, Rect, Response, Ui, Vec2, ViewportId};
+
+/// The least size a resize leaves a `Dialog::new` at, room for its title band and a footer of two buttons;
+/// `.overlay(|o| o.min_size(..))` sets another.
+const LEAST: Vec2 = Vec2::new(240.0, 120.0);
+
+/// The layer of a `Dialog::new`: sized from its content up to the dialog share of the window, with grips on its sides
+/// and bottom; the top strip stays the move band. A remembered size is fitted to the room it opens in, so a dialog
+/// enlarged in a big window does not run past the edge of a smaller one.
+fn default_overlay() -> Overlay {
+    Overlay::dialog()
+        .resize_edges(ResizeEdges::LEFT.union(ResizeEdges::RIGHT).union(ResizeEdges::BOTTOM))
+        .min_size(LEAST)
+        .fit_saved_layer_size_to_room(true)
+}
 
 /// The style of a dialog: the surface and padding come from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
@@ -40,6 +53,18 @@ type SettleFn<'a> = Box<dyn FnMut(&mut BodyCx<'_>, &mut [FooterButton]) + 'a>;
 
 type RefusalFn<'a> = Box<dyn FnMut() -> Option<Label> + 'a>;
 
+/// Where dialogs open unless the caller chooses a viewport explicitly. Setting this in `RootEnv::values`
+/// also applies to dialogs built by patterns and prompts. A narrower scope can restore the layer default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum DialogPlacement {
+    /// On a layer inside the current window.
+    #[default]
+    Layer,
+    /// In a window of its own where available, with the same fallback layer as [`Dialog::viewport`].
+    Viewport,
+}
+
 /// Where a dialog's buttons stand. Wherever they stand, the dialog shows them: their roles, the platform's order,
 /// Enter and Escape, access keys, the close guard and `on_pick` are the dialog's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -56,8 +81,8 @@ pub enum ButtonPlace {
     Body,
 }
 
-/// A dialog on its own layer. It opens in the middle of the window, moves by its title band, scrolls its body when the
-/// window is smaller and traps the keyboard focus while it is open.
+/// A dialog on a layer or in its own window ([`DialogPlacement`]). By default it opens in the middle of the window,
+/// moves by its title band, scrolls its body when the window is smaller and traps the keyboard focus while open.
 ///
 /// - Open state: bound with [`opened`](Dialog::opened) to the app's value or the host's entry, else kept in a
 ///   session slot that starts open. The close action, Escape and `BodyCx::request_close` write `false`.
@@ -137,10 +162,10 @@ pub struct Dialog<'a> {
 }
 
 impl<'a> Dialog<'a> {
-    /// A modal dialog titled `title`, with a close action; it moves by its title band and is not resizable until
-    /// `resizable` says so.
+    /// A modal dialog titled `title`, with a close action; it moves by its title band, and edge grips resize it from
+    /// the size its content gives until `resizable(false)` says not.
     pub fn new(title: impl Into<Label>) -> Self {
-        let overlay = Overlay::dialog().resizable(false);
+        let overlay = default_overlay();
         Dialog::on(title, overlay, HEADER.band(DragBand::Move))
     }
 
@@ -196,10 +221,11 @@ impl<'a> Dialog<'a> {
     }
 
     fn map_overlay(mut self, change: impl FnOnce(Overlay) -> Overlay) -> Self {
+        self.props.restore_layer();
         self.props = match std::mem::take(&mut self.props.mount) {
             Mount::Layer(overlay) => self.props.mount(Mount::Layer(change(overlay))),
             Mount::Viewport { fallback, spec } => self.props.mount(Mount::Viewport { fallback: change(fallback), spec }),
-            _ => self.props.mount(Mount::Layer(change(Overlay::dialog().resizable(false)))),
+            _ => self.props.mount(Mount::Layer(change(default_overlay()))),
         };
         self
     }
@@ -208,18 +234,23 @@ impl<'a> Dialog<'a> {
     /// unavailable. Call it after the settings that shape that layer, or before: later settings shape the fallback.
     #[must_use]
     pub fn viewport(self) -> Self {
-        let Mount::Layer(overlay) = self.props.mount.clone() else { return self };
-        // The window opens at the dialog's content size.
-        let mount = Mount::viewport(overlay.window_from_content());
-        Dialog { props: self.props.mount(mount), ..self }
+        self.request_viewport(None)
     }
 
-    /// [`viewport`](Self::viewport), with the OS window opening as `spec` says.
+    /// [`viewport`](Self::viewport), with the OS window opening as `spec` says. The last explicit spec wins.
     #[must_use]
     pub fn viewport_with(self, spec: windows::WindowSpec) -> Self {
-        let Mount::Layer(overlay) = self.props.mount.clone() else { return self };
-        let mount = Mount::viewport_with(overlay, spec);
-        Dialog { props: self.props.mount(mount), ..self }
+        self.request_viewport(Some(spec))
+    }
+
+    fn request_viewport(mut self, spec: Option<windows::WindowSpec>) -> Self {
+        self.props.restore_layer();
+        self.props.mount = match std::mem::take(&mut self.props.mount) {
+            Mount::Layer(layer) => Mount::Viewport { fallback: layer.window_from_content(), spec },
+            Mount::Viewport { fallback, spec: current } => Mount::Viewport { fallback, spec: spec.or(current) },
+            explicit => explicit,
+        };
+        self
     }
 
     /// A window of the app rather than a dialog: the body fills the window edge to edge, unpadded, and where the dialog
@@ -279,15 +310,26 @@ impl<'a> Dialog<'a> {
         })
     }
 
-    /// Whether edge grips resize the dialog, and the size the user leaves it at is saved. A dialog shown
-    /// in the window as a layer, with no size or position from its caller, opens from its content, up to the share of
-    /// the window's height every dialog is capped at; the user may resize it past that. In an OS window of its own
+    /// Whether edge grips resize the dialog. A `Dialog::new` starts with grips on its sides and bottom and a least size
+    /// of 240x120; on puts grips on every edge, drops that default least size (a least size set with `overlay` stays)
+    /// and keeps the size the user leaves it at, saved with `remember`. A dialog shown in the window as a
+    /// layer, with no size or position from its caller, opens from its content, up to the share of the window's height
+    /// every dialog is capped at; the user may resize it past that. In an OS window of its own
     /// ([`viewport`](Self::viewport)), with no size or position from its caller, it opens at its content's size, which
     /// is the least size the user may resize the window to; a size from its caller opens it at that size, with the
-    /// overlay's least size.
+    /// overlay's least size. Off, the dialog keeps the size its content gives, and a `Dialog::new` does not restore a
+    /// size saved while it had grips, only its saved position.
     #[must_use]
     pub fn resizable(self, on: bool) -> Self {
-        self.overlay(|overlay| if on { overlay.resizable(true).fit(OverlayFit::Resizable) } else { overlay.resizable(false) })
+        let fit = if on { OverlayFit::Resizable } else { Overlay::dialog().fit };
+        self.overlay(|mut overlay| {
+            // The default least size belongs to the default grips alone: with grips on every edge a dialog has the least
+            // size it had before (none), and a dialog without grips would be widened by it when small.
+            if overlay.size_limits.min == LEAST {
+                overlay.size_limits.min = Vec2::ZERO;
+            }
+            overlay.resizable(on).fit(fit)
+        })
     }
 
     /// The size a resizable dialog's body has until the user resizes the dialog, its title and footer around it
@@ -481,22 +523,40 @@ impl<'a> Dialog<'a> {
 }
 
 impl Dialog<'_> {
-    /// Whether the outer gesture runs: it was asked for and the dialog is not a modeless layer, whose open time would
-    /// fold edits made elsewhere into the step.
+    /// Whether the dialog is a modeless window, on a layer or in an OS window of its own.
+    fn is_modeless(&self) -> bool {
+        match &self.props.mount {
+            Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => !overlay.rank.is_modal(),
+            _ => false,
+        }
+    }
+
+    /// A modeless dialog allows edits elsewhere. Holding a gesture would undo those edits on Cancel.
     fn holds_outer_gesture(&self) -> bool {
-        self.props.outer_edit && !matches!(&self.props.mount, Mount::Layer(overlay) if !overlay.rank.is_modal())
+        self.props.outer_edit && !self.is_modeless()
     }
 
     /// Keeps the window draggable under a modal dialog: while the dialog is the top layer, each drag area of its
     /// window that the modal covers, less the caption buttons and the dialog itself, gets a [`ModalDragStrip`]. The
     /// dialog is the layer whose body runs, and its rect is the one the layer stack holds.
     fn keep_window_draggable(&self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
-        // A dialog in its own OS window covers no title bar of the window below.
-        let covers_window = matches!(&self.props.mount, Mount::Layer(overlay) if overlay.rank.is_modal());
-        let Some(dialog) = overlay::drawing_parent(&ctx).filter(|dialog| covers_window && on_top(&ctx, *dialog)) else { return };
-        let Some(entry) = overlay::entry(&ctx, dialog) else { return };
-        for (at, strip) in covered_strips(&ctx, WindowHost::of(&ctx).current(), entry.rect).into_iter().enumerate() {
+        let ctx = ui.ctx();
+        let Some(dialog) = overlay::drawing_parent(ctx) else { return };
+        let host = WindowHost::of(ctx);
+        let viewport = host.current();
+        // A viewport mount covers the opener's title bar only when it runs on its fallback layer.
+        let layer = match &self.props.mount {
+            Mount::Layer(layer) => layer,
+            Mount::Viewport { fallback, .. } if host.viewport_of(dialog) != Some(viewport) => fallback,
+            _ => return,
+        };
+        // An absorbing backdrop owns presses over the window's title bar too. A drag strip would count
+        // as a child of the dialog and turn that part of the backdrop into an inside press.
+        if !layer.rank.is_modal() || layer.dismiss.outside == Outside::Absorb || !on_top(ctx, dialog) {
+            return;
+        }
+        let Some(entry) = overlay::entry(ctx, dialog) else { return };
+        for (at, strip) in covered_strips(ctx, viewport, entry.rect).into_iter().enumerate() {
             ModalDragStrip::new(strip).id(sub(dialog, ("drag_strip", at))).show(ui, |_, _| {});
         }
     }
@@ -616,8 +676,8 @@ impl Container for ModalDragStrip {
         if cx.band_double_pressed() {
             let host = WindowHost::of(ui.ctx());
             let viewport = host.current();
-            let shell = windows::shell_of(ui.ctx(), viewport);
-            if let Some(action) = windows::double_click_action(&host.frame(), shell.double_click, shell.window.state == WindowState::Maximized) {
+            let setting = windows::shell_of(ui.ctx(), viewport).double_click;
+            if let Some(action) = windows::double_click_action(&host.frame(), setting, host.maximized_now(viewport)) {
                 host.act(viewport, action);
             }
         }
@@ -649,6 +709,14 @@ impl Component for Dialog<'_> {
 
     fn finish(self, mut cx: Cx<'_, Self>) -> DialogOutput {
         let output = DialogOutput { response: cx.response.clone(), closed: self.closed, picked: self.picked };
+        // A modeless dialog stands among the floating windows, so the front-to-back report names it: a host's dialog
+        // by the host's id, a tool window by its own. A dialog opened inside another layer's body (a tool window shown
+        // from a host dialog) is not the host's own dialog, so it keeps its own name.
+        if self.is_modeless() && self.closed.is_none() {
+            let core = &cx.core;
+            let name = if overlay::drawing_parent(&core.ctx).is_none() { overlay::running_dialog(&core.ctx).unwrap_or(core.id) } else { core.id };
+            crate::contract::overlay::note_floating_dialog(&core.ctx, name, core.id);
+        }
         if self.holds_outer_gesture() {
             // The dialog's answer decides the end: an OK commits, every other close cancels.
             let end = output.result(|| OuterEnd::Commit).map(|answer| answer.ok().unwrap_or(OuterEnd::Cancel));
@@ -670,6 +738,10 @@ impl Container for Dialog<'_> {
     }
 
     fn adapt(&mut self, env: &Env) {
+        match env.get::<DialogPlacement>() {
+            DialogPlacement::Layer => self.props.restore_layer(),
+            DialogPlacement::Viewport => self.props.prefer_viewport(),
+        }
         frame::adapt_header(&mut self.props, env);
     }
 
@@ -698,9 +770,13 @@ impl Container for Dialog<'_> {
     }
 
     /// The refusal notice, under the body and above the footer: the reason is read in every run, after the body ran.
+    /// Then, in an OS window of its own, the dialogs a host opened over this one.
     fn body_end(&mut self, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
         if let Some(reason) = self.refusal.as_mut().and_then(|reason| reason()) {
             Notice::new(Tone::Bad, reason).layout(NoticeLayout::Inline).show(ui);
+        }
+        if matches!(self.props.mount, Mount::Viewport { .. }) {
+            super::host::show_in_window(ui);
         }
     }
 

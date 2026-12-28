@@ -10,7 +10,7 @@ use std::sync::Arc;
 use craft_host::Host;
 use craft_theme::variant::{Emphasis, Tone};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, NoValue, Outcome, Politeness, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::{Badge, Shade, Spinner, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::notices::Notice;
@@ -20,7 +20,7 @@ use craft_ui::style::{TypeRole, Variant};
 use craft_ui::text::TextField;
 use egui::{Response, Ui};
 
-use crate::panel::app::FontsPanel;
+use crate::panel::app::{FontsPanel, FontsPanelWords};
 use crate::panel::browse::issued_date;
 
 /// The address shown in the empty add-source field.
@@ -93,6 +93,7 @@ impl<'a> FontSources<'a> {
         let env = Env::of(ui);
         let words = env.words::<FontSourcesWords>();
         let host: Option<Arc<Host>> = env.view().host().cloned();
+        panel.note_injected(ui.ctx());
         panel.poll_sources();
         let index = panel.index();
         let user = panel.installer.user_sources();
@@ -118,7 +119,7 @@ impl<'a> FontSources<'a> {
                 for added in &user {
                     let source = sources().find(|src| src.user_url.as_deref() == Some(added.url.as_str()));
                     let problem = index.iter().flat_map(|i| i.problems().iter()).find(|p| p.source == added.url);
-                    Stack::new().show(ui, |ui, _| {
+                    Stack::new().id_salt(("user-source", added.url.as_str())).show(ui, |ui, _| {
                         Row::new().show(ui, |ui, _| {
                             Text::new(source.map_or(added.url.clone(), |src| src.name.clone())).show(ui);
                             let button = Button::new(words.remove.clone())
@@ -178,13 +179,22 @@ impl<'a> FontSources<'a> {
                         }
                     }
                 });
-                if let Some((error, text)) = &message {
+                if panel.refused() {
+                    Notice::new(Tone::Bad, env.words::<FontsPanelWords>().only_the_user.clone()).announce(Politeness::Assertive).show(ui);
+                } else if let Some((error, text)) = &message {
                     Notice::new(if *error { Tone::Bad } else { Tone::Info }, text.clone()).show(ui);
                 }
             });
         });
 
         panel.source_url = url;
+        if add || update || remove.is_some() {
+            ui.ctx().request_repaint();
+        }
+        // A source is the user's own choice, and updating them writes to the font store.
+        if ((add || remove.is_some()) && panel.refuses_injected(true)) || (update && panel.refuses_injected(false)) {
+            return FontSourcesOutput { response: shown.output.response };
+        }
         if update {
             panel.fetch_sources(host.as_ref());
         }
