@@ -59,3 +59,42 @@ fn a_formula_wrapped_in_office_math_still_reads() {
         zip_of(&[("mimetype", b"application/vnd.oasis.opendocument.text"), ("content.xml", content.as_bytes()), ("Object 1/content.xml", math)]);
     assert_eq!(equations(&import(&bytes).unwrap()), [("x".to_string(), true)]);
 }
+
+/// A formula object with words beside it in its paragraph is part of the sentence, though its
+/// MathML says `display="block"` (writers that say so of every formula object); alone in its
+/// paragraph it is a display equation.
+#[test]
+fn a_formula_inside_a_sentence_is_inline() {
+    use crate::text::tests::{NS_T, zip_of};
+    let frame = |n: u8| format!(r#"<draw:frame text:anchor-type="as-char"><draw:object xlink:href="./Object {n}"/></draw:frame>"#);
+    let content = format!(
+        r#"<office:document-content {NS_T} xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:text><text:p>Half is {} of it.</text:p><text:p>{}</text:p><text:p> {} </text:p></office:text></office:body></office:document-content>"#,
+        frame(1),
+        frame(2),
+        frame(3)
+    );
+    let math = |inner: &str| format!(r#"<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics>{inner}</semantics></math>"#);
+    let (one, two, three) =
+        (math("<mfrac><mn>1</mn><mn>2</mn></mfrac>"), math("<msup><mi>x</mi><mn>2</mn></msup>"), math("<msqrt><mi>y</mi></msqrt>"));
+    let bytes = zip_of(&[
+        ("mimetype", b"application/vnd.oasis.opendocument.text"),
+        ("content.xml", content.as_bytes()),
+        ("Object 1/content.xml", one.as_bytes()),
+        ("Object 2/content.xml", two.as_bytes()),
+        ("Object 3/content.xml", three.as_bytes()),
+    ]);
+    let back = import(&bytes).unwrap();
+    let display: Vec<bool> = equations(&back).into_iter().map(|(_, display)| display).collect();
+    assert_eq!(display, [false, true, true]);
+    assert_eq!(back.body[0].as_para().unwrap().text.replace(OBJ, "#"), "Half is # of it.");
+}
+
+/// A display equation WordCraft wrote beside text (its own line of a paragraph, or with its
+/// number) is still one when read back: its formula says which it is.
+#[test]
+fn our_own_display_equation_beside_text_stays_display() {
+    let mut d = Document::new();
+    d.body = vec![eq_para("Area: ", "a/b", true), eq_para("Inline ", "x^2", false)];
+    let back = import(&export(&d).unwrap()).unwrap();
+    assert_eq!(equations(&back), [("a/b".to_string(), true), ("x^2".to_string(), false)]);
+}
