@@ -187,11 +187,15 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
             .unit_kind(UnitKind::Degrees)
             .enabled(picked.is_some())
             .show(ui);
-        let Some(i) = picked else { return };
-        let pin = pins[i];
-        let turned = |angle: Option<f64>| with_pin(pins, i, Pin { angle: angle.or(pin.angle), ..pin });
         for event in field.events.iter().cloned() {
-            let mut change = event.map(turned);
+            // Losing the single target still ends its preview. The session restores the pins from Begin.
+            if let EditEvent::Cancel { id, reason, .. } = event {
+                edits.push(PinEdit::Pins(EditEvent::cancel(id, reason, None)));
+                continue;
+            }
+            let Some(i) = picked else { continue };
+            let pin = pins[i];
+            let mut change = event.map(|angle| with_pin(pins, i, Pin { angle: angle.or(pin.angle), ..pin }));
             // The displayed zero can mean Auto. Keep the actual pins for a one-step edit.
             // After a preview, let EditHistory use the last settled pins as the undo point.
             match &mut change {
