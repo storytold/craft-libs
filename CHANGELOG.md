@@ -2896,6 +2896,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   call on; one that leaves it out tells no order. Without one, as on X11 without a running window manager that lists its
   windows (`_NET_CLIENT_LIST_STACKING`) and says so in `_NET_SUPPORTED`, the panel in front is the one that last opened, was
   pressed, got the focus, was raised, was shown again or took its level back.
+- A tab let go over a floating panel that covers another window's tab strip no longer joins that strip: where the panel takes
+  no drop, the tab tears off.
 - On X11 the main window is found in that order by its id (`X11Window::in_order`, `NativeWindow::of_x11_id`). The other
   windows are found by their titles (`NativeWindow::on_x11`), so two of them with one title keep the place the app knows,
   as does one the app titles through egui itself.
