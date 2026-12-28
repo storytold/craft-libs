@@ -213,7 +213,7 @@ pub fn units_to_ticks(n: i64, num: i64, den: i64) -> Tick {
     if num <= 0 || den <= 0 {
         return Tick::ZERO;
     }
-    let t = n as i128 * den as i128 * TICKS_PER_SECOND as i128;
+    let t = (n as i128 * den as i128).saturating_mul(TICKS_PER_SECOND as i128);
     let q = t.div_euclid(num as i128);
     let r = t.rem_euclid(num as i128);
     // documents are untrusted: keep every time far from overflow (±3 days)
