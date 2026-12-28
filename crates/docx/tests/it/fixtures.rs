@@ -3784,6 +3784,22 @@ fn cover_page_relative_position_and_freeform_drawn_back_to_its_start() {
     check(&craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap());
 }
 
+/// A path without `a:close` is filled too. With no outline it is read as closed, which is what
+/// fills it; with one it stays open, as closing it would draw a side the file doesn't have.
+#[test]
+fn an_open_path_without_an_outline_is_filled() {
+    let geom = r#"<a:custGeom><a:avLst/><a:pathLst><a:path w="100" h="100"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="100" y="0"/></a:lnTo><a:lnTo><a:pt x="100" y="100"/></a:lnTo></a:path></a:pathLst></a:custGeom><a:solidFill><a:srgbClr val="0E2841"/></a:solidFill>"#;
+    for (line, closed) in
+        [("<a:ln><a:noFill/></a:ln>", true), (r#"<a:ln w="12700"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln>"#, false)]
+    {
+        let d = read_body(&format!("<w:p>{}</w:p>", anchored_wsp("Freeform 1", 914400, 914400, &format!("{geom}{line}"), "", "<wps:cNvSpPr/>")));
+        for d in [&d, &craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap()] {
+            let InlineObject::Shape { freeform: Some(f), .. } = &paras(d)[0].objects[0] else { panic!("a freeform") };
+            assert_eq!(f.paths.iter().map(|p| p.closed).collect::<Vec<_>>(), [closed], "{line}");
+        }
+    }
+}
+
 #[test]
 fn embedded_fonts_survive_a_round_trip() {
     let table = r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:font w:name="Roboto"><w:embedRegular r:id="rId1"/><w:embedBold r:id="rId2"/></w:font></w:fonts>"#;

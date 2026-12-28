@@ -665,7 +665,7 @@ impl Reader<'_> {
         }
         extra.warp = wsp.child("wps:bodyPr").and_then(|b| b.child("a:prstTxWarp")).and_then(text_warp);
         // A freeform: its custom geometry (#743: in a group too).
-        let freeform = sppr.and_then(|s| crate::read::freeform::cust_geom(s, w, h)).map(|mut f| {
+        let freeform = sppr.and_then(|s| crate::read::freeform::cust_geom(s, w, h, stroke.is_some())).map(|mut f| {
             f.alpha = crate::read::freeform::line_alpha(ln);
             kind = ShapeKind::Freeform;
             Arc::new(f)

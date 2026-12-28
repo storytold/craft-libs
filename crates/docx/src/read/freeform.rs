@@ -14,8 +14,10 @@ const MAX_EMU: f64 = 1.0e12;
 /// The paths of the custom geometry in `sppr` (`wps:spPr`), read by `craft-drawingml` (guides,
 /// arcs as Bézier curves), mapped onto a `w` × `h` shape (points): each path in its own
 /// coordinate space (EMUs of the shape's size when it gives none). Curves are flattened. `None`
-/// when there is no `a:custGeom` or it has no points.
-pub fn cust_geom(sppr: &El, w: f32, h: f32) -> Option<Freeform> {
+/// when there is no `a:custGeom` or it has no points. A filled path is filled whether it is closed
+/// or not, but a [`FreePath`] only when it is closed: with no outline (`outlined`) to draw the
+/// closing side of, the paths left open are closed.
+pub fn cust_geom(sppr: &El, w: f32, h: f32, outlined: bool) -> Option<Freeform> {
     let cg = sppr.child("a:custGeom")?;
     let (w_emu, h_emu) = (w as f64 * 12_700.0, h as f64 * 12_700.0);
     let mut paths = Vec::new();
@@ -69,6 +71,7 @@ pub fn cust_geom(sppr: &El, w: f32, h: f32) -> Option<Freeform> {
         }
         let fill_none = p.fill == craft_drawingml::preset::FillMode::None;
         for (pts, closed) in done.into_iter().take(MAX_PATHS.saturating_sub(paths.len())) {
+            let closed = closed || (!outlined && pts.len() > 2);
             paths.push(FreePath { pts: pts.into_iter().take(MAX_POINTS).map(scale).collect(), closed: closed && !fill_none });
         }
     }
@@ -371,14 +374,14 @@ mod tests {
         // control polygon is capped, so flattening stays a handful of points and returns at once.
         let pts = "<a:pt x=\"1\" y=\"1\"/>".repeat(50_000);
         let sppr = sppr(&format!("<a:cubicBezTo>{pts}</a:cubicBezTo>"));
-        let f = cust_geom(&sppr, 100.0, 100.0).expect("a path");
+        let f = cust_geom(&sppr, 100.0, 100.0, true).expect("a path");
         assert!(f.paths.iter().all(|p| p.pts.len() <= 1 + CURVE_STEPS), "{:?}", f.paths.iter().map(|p| p.pts.len()).collect::<Vec<_>>());
     }
 
     #[test]
     fn a_conformant_cubic_still_flattens_to_a_curve() {
         let sppr = sppr("<a:cubicBezTo><a:pt x=\"0\" y=\"100\"/><a:pt x=\"100\" y=\"100\"/><a:pt x=\"100\" y=\"0\"/></a:cubicBezTo>");
-        let f = cust_geom(&sppr, 100.0, 100.0).expect("a path");
+        let f = cust_geom(&sppr, 100.0, 100.0, true).expect("a path");
         assert_eq!(f.paths.len(), 1);
         assert!(f.paths[0].pts.len() >= 2 && f.paths[0].pts.len() <= 1 + CURVE_STEPS);
     }
@@ -388,7 +391,7 @@ mod tests {
     #[test]
     fn arcs_and_guides_are_read() {
         let sppr = sppr("<a:arcTo wR=\"50\" hR=\"50\" stAng=\"10800000\" swAng=\"10800000\"/><a:close/>");
-        let f = cust_geom(&sppr, 100.0, 100.0).expect("a path");
+        let f = cust_geom(&sppr, 100.0, 100.0, true).expect("a path");
         assert!(f.paths[0].pts.len() > 3, "the arc is curved: {:?}", f.paths[0].pts);
         assert!(f.paths[0].closed);
         // From (0,0), half a circle of radius 50 starting at 180 degrees ends at (100,0) and
@@ -398,7 +401,7 @@ mod tests {
         let xml = "<wps:spPr xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\">\
             <a:custGeom><a:gdLst><a:gd name=\"mid\" fmla=\"val 50\"/></a:gdLst><a:pathLst><a:path w=\"100\" h=\"100\">\
             <a:moveTo><a:pt x=\"0\" y=\"0\"/></a:moveTo><a:lnTo><a:pt x=\"mid\" y=\"100\"/></a:lnTo></a:path></a:pathLst></a:custGeom></wps:spPr>";
-        let f = cust_geom(&crate::xml::parse(xml.as_bytes()).unwrap(), 100.0, 100.0).expect("a path");
+        let f = cust_geom(&crate::xml::parse(xml.as_bytes()).unwrap(), 100.0, 100.0, true).expect("a path");
         assert_eq!(f.paths[0].pts, vec![[0.0, 0.0], [50.0, 100.0]]);
     }
 }
