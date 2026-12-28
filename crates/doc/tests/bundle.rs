@@ -262,6 +262,28 @@ fn a_walk_of_many_local_headers_takes_few_reads() {
 }
 
 #[test]
+fn a_walk_past_large_entries_reads_little_of_their_data() {
+    const DATA: usize = 100_000;
+    let mut large = vec![0; 30 + DATA];
+    large[..4].copy_from_slice(b"PK\x03\x04");
+    let empty = large[..30].to_vec();
+    large[18..22].copy_from_slice(&(DATA as u32).to_le_bytes());
+    // No central directory follows the 20 large entries and the 1000 empty ones.
+    let source = Noted::new([large.repeat(20), empty.repeat(1000)].concat());
+    assert_eq!(PcraftBundle::open(&source, &Limits::default(), &|| false).err(), Some(Error::Unrecognized));
+
+    let reads = source.read.borrow();
+    // The signature of the file is read on its own before.
+    let walk = &reads[reads.iter().position(|r| *r == (0..30)).unwrap()..];
+    // Only the header of each large entry.
+    let headers: Vec<_> = (0..20).map(|k| k * large.len() as u64).map(|at| at..at + 30).collect();
+    assert_eq!(walk[..20], headers);
+    // The blocks grow again over the empty entries.
+    assert_eq!(walk.last().unwrap().end, source.len());
+    assert!(walk.len() < 40, "{} reads", walk.len());
+}
+
+#[test]
 fn a_list_of_entries_over_the_limit_is_not_read() {
     // A ZIP signature and an end record separated by a 65 MiB central directory.
     struct Sparse(Vec<u8>);

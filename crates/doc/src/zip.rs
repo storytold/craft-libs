@@ -303,7 +303,7 @@ impl<'a> Zip<'a> {
 /// Does a local header in `src` name `name`? Walks the local headers from the start, for a file
 /// whose central directory is missing or damaged; stops at an entry whose size is only in a data
 /// descriptor. The headers are read in blocks that grow to 64 KiB, so a file of many small entries takes
-/// few reads. A block can hold data of entries.
+/// few reads, and that start small again after an entry too long for a block. A block can hold data of entries.
 pub(crate) fn local_names_include(src: Src, name: &str, control: Option<&crate::cancel::Control<'_>>) -> Result<bool, Error> {
     let mut ahead = Ahead::new(src, LOCAL_LEN);
     let mut at = 0u64;
