@@ -549,6 +549,7 @@ pub(super) fn decode(bytes: &[u8], next: usize, limit: usize, estimate: bool) ->
         data
     };
     let mut data = Some(data);
+    #[expect(clippy::disallowed_methods, reason = "`data` is decompressed and within `limit`, and a rebuilt font over 128 MiB is an error")]
     let font = wuff::decompress_woff2_with_custom_brotli(&normalized, &mut |_, size| {
         data.take().filter(|data| data.len() == size).ok_or_else(|| Woff2DecodeError.into())
     })
@@ -796,12 +797,16 @@ mod tests {
     use skrifa::raw::tables::glyf::Glyph;
     use skrifa::{FontRef, GlyphId, Tag};
 
-    use super::super::{decode_woff2, decode_woff2_bounded};
+    use super::super::{BROTLI_STREAMS, decode_woff2, decode_woff2_bounded};
     use super::*;
 
     /// A Brotli stream that stores `data` in uncompressed meta-blocks (RFC 7932, section 9.2).
     fn stored_brotli(data: &[u8]) -> Vec<u8> {
-        let mut bits: Vec<bool> = vec![false];
+        stored_brotli_with_window(data, 0, 1)
+    }
+
+    fn stored_brotli_with_window(data: &[u8], header_bits: usize, header_bit_count: usize) -> Vec<u8> {
+        let mut bits = Vec::new();
         let mut out = Vec::new();
         let flush = |bits: &mut Vec<bool>, out: &mut Vec<u8>| {
             for byte in bits.chunks(8) {
@@ -810,6 +815,7 @@ mod tests {
             bits.clear();
         };
         let push = |bits: &mut Vec<bool>, value: usize, count: usize| bits.extend((0..count).map(|index| value >> index & 1 == 1));
+        push(&mut bits, header_bits, header_bit_count);
         for chunk in data.chunks(1 << 16) {
             push(&mut bits, 0, 1);
             push(&mut bits, 0, 2);
@@ -1019,11 +1025,65 @@ mod tests {
     }
 
     #[test]
+    fn brotli_large_window_extension_is_refused() {
+        let payload = b"font";
+        let normal = stored_brotli(payload);
+        let max_standard = stored_brotli_with_window(payload, 0b1111, 4);
+        assert_eq!(decode_brotli(&normal, payload.len()).as_deref(), Ok(payload.as_slice()));
+        assert_eq!(decode_brotli(&max_standard, payload.len()).as_deref(), Ok(payload.as_slice()));
+        for window in [24_usize, 25] {
+            // The extension marker takes one byte, followed by the six-bit window value.
+            let extended = stored_brotli_with_window(payload, 0x11 | (window << 8), 14);
+            assert_eq!(decode_brotli(&extended, payload.len()), Err(Woff2DecodeError), "a window of {window} bits");
+        }
+    }
+
+    #[test]
     fn the_limit_applies_before_the_stream_is_decompressed() {
         let table = [0; 1000];
         let damaged = woff2(&[(7, 1000, None, &table)], Some(&[0xff; 8]));
         assert_eq!(decode_woff2_bounded(&damaged, 999), Err(Woff2BoundedDecodeError::TooLarge));
         assert_eq!(decode_woff2_bounded(&damaged, 4096), Err(invalid()));
+    }
+
+    /// Every reader of a WOFF2 file refuses a declared size past a limit before it allocates the output or decompresses the
+    /// stream. The streams are damaged, so a size within the limits costs one attempt that fails.
+    #[test]
+    fn no_reader_decompresses_a_stream_past_a_limit() {
+        type Fails = fn(&[u8]) -> bool;
+        let readers: &[(&str, Fails)] = &[
+            ("decode_woff2", |file| decode_woff2(file).is_err()),
+            ("decode_woff2_bounded", |file| decode_woff2_bounded(file, usize::MAX).is_err()),
+            ("preflight_font", |file| crate::preflight_font(file).is_err()),
+            ("inspect_font", |file| crate::inspect_font(file).is_err()),
+            ("font_character_coverage", |file| crate::font_character_coverage(file, 0, usize::MAX).is_err()),
+            #[cfg(not(target_arch = "wasm32"))]
+            ("a preview", |file| crate::preview::decode(file).is_err()),
+        ];
+        let streams = |read: Fails, file: &[u8]| {
+            let before = BROTLI_STREAMS.get();
+            assert!(read(file));
+            BROTLI_STREAMS.get() - before
+        };
+        let declaring = |size: usize, stored: usize| woff2(&[(7, size as u32, None, &[])], Some(&vec![0xff; stored]));
+
+        // 100 times the size of the file. Both sizes take two bytes in the directory.
+        let ratio = 100 * declaring(6000, 8).len();
+        // 128 MiB, declared by a file that is large enough for the ratio.
+        let most = 128 << 20;
+        for &(name, read) in readers {
+            for (limit, stored) in [(ratio, 8), (most, 1_400_000)] {
+                assert_eq!(streams(read, &declaring(limit, stored)), 1, "{name} at {limit}");
+                assert_eq!(streams(read, &declaring(limit + 1, stored)), 0, "{name} past {limit}");
+            }
+        }
+
+        // The limit of the caller.
+        let file = declaring(1000, 8);
+        assert_eq!(streams(|file| decode_woff2_bounded(file, 1000).is_err(), &file), 1);
+        assert_eq!(streams(|file| decode_woff2_bounded(file, 999).is_err(), &file), 0);
+        assert_eq!(streams(|file| crate::font_character_coverage(file, 0, 1000).is_err(), &file), 1);
+        assert_eq!(streams(|file| crate::font_character_coverage(file, 0, 999).is_err(), &file), 0);
     }
 
     #[test]
