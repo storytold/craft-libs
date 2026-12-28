@@ -35,6 +35,8 @@ pub enum Lock {
     Refuses,
     /// Says it ran the work and did not.
     Skips,
+    /// Another app changes the sign-in before the work starts.
+    ChangesTo(Option<&'static str>),
 }
 
 impl TestStore {
@@ -108,6 +110,7 @@ impl SignInStore for TestStore {
         match self.lock {
             Lock::Refuses => return Err(self.refusal()),
             Lock::Skips => return Ok(()),
+            Lock::ChangesTo(session) => *self.held.lock().unwrap() = session.map(sign_in_of),
             Lock::Works => {}
         }
         assert!(!self.changing.swap(true, Ordering::SeqCst), "one change at a time");

@@ -1,5 +1,5 @@
 //! A sign-in with Craft ID in the browser: the link, the browser's return, and the tokens for its code.
-use super::{CraftId, Endpoints, Grant, Tokens, id_token};
+use super::{CraftId, Endpoints, Grant, Tokens, id_token, reply_token};
 use crate::{
     clock::CancelToken,
     error::{Error, ErrorKind},
@@ -90,9 +90,12 @@ impl BrowserReturn {
             (200, Err(fail)) => return Err(unsure(stopped(EndReason::Failed(fail.error)), true)),
             _ => return Err(stopped(EndReason::Failed(not_accepted())).into()),
         };
-        let grant = Tokens::read(&answer, None, 0, asked).map(|tokens| Grant::new(tokens, &craft_id.client));
-        let grant = grant.unwrap_or_else(|| Err(Fail::unexpected().error));
-        let grant = grant.map_err(|error| unsure(stopped(EndReason::Failed(error)), true))?;
+        let Some(tokens) = Tokens::read(&answer, None, 0, asked) else {
+            let revoked = reply_token(&answer, "refresh_token")
+                .is_some_and(|token| self.endpoints.revoke(&core.http, token, &craft_id.client.client_id).is_ok());
+            return Err(unsure(stopped(EndReason::Failed(Fail::unexpected().error)), !revoked));
+        };
+        let grant = Grant::new(tokens, &craft_id.client).map_err(|error| unsure(stopped(EndReason::Failed(error)), true))?;
         let unsaved = Unsaved::new(Arc::clone(core), Session::craft_id(grant));
         let now = server_time(reply.date.as_deref()).map_or_else(|| asked.cast_signed(), |date| date.as_second());
         match self.check(craft_id, core, &answer, now) {

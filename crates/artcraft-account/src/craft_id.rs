@@ -144,7 +144,7 @@ impl Tokens {
     /// Reads the answer of the token endpoint, asked at `from`. `old` is the refresh token that stays
     /// when the answer has none.
     fn read(body: &Value, old: Option<&Secret>, turn: u64, from: u64) -> Option<Self> {
-        let token = |field: &str| body.get(field).and_then(Value::as_str).filter(|text| is_token(text)).map(Secret::new);
+        let token = |field: &str| reply_token(body, field).map(Secret::new);
         let refresh = if body.get("refresh_token").is_some() { token("refresh_token") } else { old.cloned() };
         body.get("token_type").and_then(Value::as_str).filter(|kind| kind.eq_ignore_ascii_case("bearer"))?;
         let life = match body.get("expires_in") {
@@ -256,6 +256,10 @@ fn is_token(text: &str) -> bool {
     !text.is_empty() && text.len() <= MAX_TOKEN && text.bytes().all(|b| b.is_ascii_graphic())
 }
 
+fn reply_token<'a>(body: &'a Value, field: &str) -> Option<&'a str> {
+    body.get(field).and_then(Value::as_str).filter(|text| is_token(text))
+}
+
 /// Where the service answers, from its own discovery document.
 #[derive(Clone)]
 struct Endpoints {
@@ -282,6 +286,12 @@ impl Endpoints {
             revocation: address("revocation_endpoint")?,
             keys: address("jwks_uri")?,
         })
+    }
+
+    fn revoke(&self, http: &Http, token: &str, client_id: &str) -> Result<(), Fail> {
+        let body = form(&[("token", token), ("token_type_hint", "refresh_token"), ("client_id", client_id)]);
+        let reply = http.craft_id_request(&self.revocation, Some(&body))?;
+        if reply.status == 200 { Ok(()) } else { Err(Fail::refused_here(Error::new(ErrorKind::Provider, "Craft ID did not end the sign-in"))) }
     }
 }
 
@@ -311,7 +321,7 @@ impl CraftId {
         }
         let issuer = &self.client.issuer;
         let reply = http.craft_id_request(&format!("{issuer}{DISCOVERY}"), None)?;
-        let found = Some(reply.body?).filter(|_| reply.status == 200).and_then(|body| Endpoints::read(&body, issuer));
+        let found = (reply.status == 200).then_some(reply.body?).and_then(|body| Endpoints::read(&body, issuer));
         let found = found.ok_or_else(Fail::unexpected)?;
         *known = Some(found.clone());
         Ok(found)
@@ -439,17 +449,13 @@ impl CraftId {
             Some((id, newer)) if *id == grant.id && newer.turn > tokens.turn => newer,
             _ => &tokens,
         };
-        let body = form(&[("token", tokens.refresh.expose()), ("token_type_hint", "refresh_token"), ("client_id", &grant.client_id)]);
-        let reply = http.craft_id_request(&endpoints.revocation, Some(&body))?;
-        if reply.status == 200 && tokens.refresh_state != RefreshState::Ready {
+        endpoints.revoke(http, tokens.refresh.expose(), &grant.client_id)?;
+        if tokens.refresh_state != RefreshState::Ready {
             let message = "the newest tokens of this sign-in were not saved, so it can still be open at Craft ID";
             return Err(Fail::refused_here(Error::new(ErrorKind::Storage, message)));
         }
-        if reply.status == 200 {
-            let _ = unsaved.take_if(|(id, _)| *id == grant.id);
-            return Ok(());
-        }
-        Err(Fail::refused_here(Error::new(ErrorKind::Provider, "Craft ID did not end the sign-in")))
+        let _ = unsaved.take_if(|(id, _)| *id == grant.id);
+        Ok(())
     }
 }
 

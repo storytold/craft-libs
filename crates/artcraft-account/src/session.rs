@@ -95,6 +95,7 @@ pub(crate) fn hidden(error: Error, saved: &Secret) -> Error {
             let [access, refresh] = grant.secrets();
             error.hiding(&[&access, &refresh])
         }
+        None if craft_id::is_saved_form(saved.expose()) => Error { message: "the saved Craft ID sign-in is unreadable".into(), ..error },
         _ => error,
     }
 }
@@ -182,5 +183,19 @@ impl StillOpen {
 impl fmt::Debug for StillOpen {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StillOpen").field("error", &self.0.error).finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unreadable_craft_id_sign_in_hides_its_tokens() {
+        let saved = Secret::new(r#"craft-id:{"format":2,"access":"needle-access"}"#);
+        let error = Error { retry_after_secs: Some(30), ..Error::new(ErrorKind::Storage, "could not store needle-access") };
+        let hidden = hidden(error, &saved);
+        assert!(!hidden.message.contains("needle-access"));
+        assert_eq!((hidden.kind, hidden.retry_after_secs), (ErrorKind::Storage, Some(30)));
     }
 }

@@ -1,7 +1,7 @@
 //! Signing in with Craft ID, against a stand-in for that service and for ArtCraft on one address.
 use crate::fake::{APPROVAL, CHECK, CREDITS, LOGOUT, SESSION, START, TestClock, approved, created, cut_off, json, link, signed_in, status};
 use crate::server::{Recorded, Reply, Server};
-use crate::stores::TestStore;
+use crate::stores::{Lock, TestStore};
 use aws_lc_rs::{
     rand::SystemRandom,
     rsa::{KeyPair as RsaKeyPair, KeySize},
@@ -630,6 +630,21 @@ fn a_sign_out_ends_the_newest_token_and_a_failed_one_keeps_the_sign_in() {
 }
 
 #[test]
+fn a_sign_out_ends_the_session_even_if_the_store_no_longer_holds_it() {
+    for newer in [None, Some(SESSION)] {
+        let mut store = TestStore::holding(Some(SAVED)).writes(&[true]);
+        store.lock = Lock::ChangesTo(newer);
+        let id = Id::with(store);
+        id.state.lock().unwrap().open = Some(0);
+
+        id.app(SignInWay::CraftId).sign_out(&*id.store).unwrap();
+        assert!(!id.is_open());
+        assert_eq!(id.store.held().as_deref(), newer);
+        assert_eq!(id.store.writes_left(), 1);
+    }
+}
+
+#[test]
 fn sign_out_reports_an_ended_session_when_the_store_cannot_delete_it() {
     let id = Id::with(TestStore::default().writes(&[false, true]));
     let (app, _) = id.signed_in();
@@ -752,6 +767,16 @@ fn an_answer_without_the_access_that_was_asked_for_ends_the_session() {
 }
 
 #[test]
+fn an_answer_with_a_zero_token_lifetime_ends_the_session() {
+    let id = Id::new();
+    id.state.lock().unwrap().life = Some(0);
+    let ended = id.sign_in().unwrap_err();
+    assert_eq!(failed_kind(&ended), Some(ErrorKind::Provider));
+    assert!(!ended.maybe_open && !id.is_open());
+    assert_eq!(id.asked(REVOKE), 1);
+}
+
+#[test]
 fn a_lost_answer_about_the_code_is_reported_and_not_asked_for_again() {
     for reply in [cut_off(), json("{}")] {
         let id = Id::new();
@@ -759,6 +784,7 @@ fn a_lost_answer_about_the_code_is_reported_and_not_asked_for_again() {
         let ended = id.sign_in().unwrap_err();
         assert!(failed_kind(&ended).is_some() && ended.maybe_open);
         assert_eq!(id.asked(TOKEN), 1);
+        assert_eq!(id.asked(REVOKE), 0);
     }
 }
 

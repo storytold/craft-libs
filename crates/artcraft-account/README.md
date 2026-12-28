@@ -282,8 +282,9 @@ match generator.submit(approval, &cancel)? {
 folder and the session in the operating system's keychain. An ArtCraft sign-in or sign-out leaves the account
 of every other service, such as cloud storage, as it is, and the reverse.
 
-A Craft ID sign-in has an entry of its own in that list. Apps with an earlier version of this crate only read website
-sign-ins. When such an app signs in through the website, that later sign-in counts for all.
+A Craft ID sign-in has an entry of its own in that list. When an app with an earlier version of this crate signs in
+through the website over a Craft ID sign-in, both entries stay and the one with the later date counts. The next
+sign-out or sign-in removes the Craft ID entry, but Craft ID accepts that session until it expires.
 
 A portable folder has its own sign-in, which its apps share. Signing in or out there leaves the installed apps
 as they are, also with the same account. There are two exceptions:

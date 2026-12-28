@@ -200,7 +200,7 @@ impl ArtCraftAccount {
         http.craft_id().and_then(|craft_id| craft_id.prepare(http)).map_err(|fail| before(fail.error))?;
         let signed_out = exclusively(store, || {
             let Some(now) = Session::load(store).map_err(before)?.filter(|now| now.is(session)) else {
-                return Ok(());
+                return self.core.end_once(session).map_err(before);
             };
             self.core.end_once(&now).map_err(before)?;
             remove(&now, store).map_err(|error| SignOutFailed { error, ended: true })
