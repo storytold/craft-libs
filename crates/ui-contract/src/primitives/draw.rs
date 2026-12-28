@@ -609,13 +609,13 @@ impl<'a> Draw<'a> {
             record.elided = Some(layout.full().to_owned());
         }
         drop(record);
-        super::text::note_painted(self.painter.ctx(), self.painter.layer_id(), layout);
         // A run cut to nothing (an elided label in no room) has no glyphs, and egui gives it NaN bounds.
         if !layout.galley.mesh_bounds.is_finite() {
             return;
         }
         let ink = ink_color(self.env.tokens, self.env.ink);
         let (galley, scale) = painted.unwrap_or_else(|| self.sharp(layout));
+        let galley = super::text::note_painted(self.painter.ctx(), galley, layout);
         // The marks lie under the letters as painted, whose rows a zoom can place elsewhere than the layout's.
         let flagged = (!layout.flags.is_empty()).then(|| galley.clone());
         let mut shape = egui::epaint::TextShape::new(Pos2::new(pos.x * scale, pos.y * scale), galley, ink);

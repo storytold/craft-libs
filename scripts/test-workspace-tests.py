@@ -84,10 +84,14 @@ def lint(os_name, fail="", source=None):
 
 # Stand-ins for the programs the test steps start: each prints its arguments (cargo without its
 # name, as above), and cargo fails with 17 on the command named in $FAIL. `nextest archive` writes
-# an empty file at its --archive-file path.
+# an empty file at its --archive-file path. Told to print Cargo's JSON messages, cargo prints one
+# before that line, with its arguments.
 FAKE_CARGO = """#!/usr/bin/env bash
 line="$*"
 if [ -n "${CRAFT_UI_AUDIT_REPLAY:-}" ]; then line="AUDIT $line"; fi
+case "$line" in
+  *message-format*) printf '{"reason":"compiler-artifact","args":"%s"}\\n' "$line" ;;
+esac
 printf '%s\\n' "$line"
 if [ -n "${FAIL:-}" ] && [ "$line" = "$FAIL" ]; then exit 17; fi
 if [ "${1:-} ${2:-}" = "nextest archive" ]; then
@@ -114,7 +118,7 @@ def step(name, os_name="Linux", fail="", tests="all", test_filter="all()", inspe
             ["bash", str(SCRIPT), name],
             env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "RUNNER_OS": os_name, "FAIL": fail,
                  "CRAFT_TESTS": tests, "CRAFT_TEST_FILTER": test_filter, "CRAFT_IMAGE_CODECS": "true",
-                 "NEXTEST_ARCHIVE_DIR": str(archives), "NEXTEST_ARCHIVE_NAME": "a.tar.zst", **env},
+                 "CRAFT_CACHE_UNITS": "", "NEXTEST_ARCHIVE_DIR": str(archives), "NEXTEST_ARCHIVE_NAME": "a.tar.zst", **env},
             text=True, capture_output=True, check=False, cwd=ROOT,
         )
         made = sorted(p.name for p in archives.iterdir()) if archives.exists() else []
@@ -361,6 +365,38 @@ class WorkspaceTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 17, result.stderr)
                     self.assertEqual(result.stdout.splitlines(), archive_commands(tmp + "/archives")[:index + 1])
 
+    def test_a_job_that_saves_the_cache_records_the_units_of_every_build(self):
+        # The gate's cache-trim removes the units that the record does not name, and nothing without one.
+        def with_format(command):
+            option = "--cargo-message-format" if command.startswith("nextest ") else "--message-format"
+            return f"{command} {option} json-render-diagnostics"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            record = Path(tmp) / "units.jsonl"
+            archives = f"{tmp}/archives"
+            full = [f"nextest run {ALL} --no-tests=warn {TARGETS}",
+                    f"nextest run -p craft-aep -p craft-video {EXAMPLES} --all-features --locked --profile ci {CONFIG} --no-tests=warn"]
+            platform = f"nextest archive {ALL} {TARGETS} {EXAMPLES} -E all() --archive-file {os.devnull}"
+            recorded = []
+            for name, commands in (("run", run_commands()), ("archive", archive_commands(archives)), ("doctest", [DOCTESTS]),
+                                   ("platform-archive", [platform]), ("platform-rest", run_commands()[2:]), ("full", full)):
+                with self.subTest(step=name):
+                    result, _ = step(name, CRAFT_CACHE_UNITS=str(record), NEXTEST_ARCHIVE_DIR=archives,
+                                     NEXTEST_ARCHIVE_FILE=os.devnull)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    # The messages go to the record, after those of the steps before; the rest is still printed.
+                    expected = [with_format(command) for command in commands]
+                    self.assertEqual(result.stdout.splitlines(), expected)
+                    recorded += [f'{{"reason":"compiler-artifact","args":"{line}"}}' for line in expected]
+                    self.assertEqual(record.read_text().splitlines(), recorded)
+
+    def test_a_failed_build_stays_fatal_while_it_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            command = f"{DOCTESTS} --message-format json-render-diagnostics"
+            result, _ = step("platform-rest", "macOS", fail=command, CRAFT_CACHE_UNITS=f"{tmp}/units.jsonl")
+            self.assertEqual(result.returncode, 17, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), [command])
+
     def test_workflow_source_is_rejected_before_starting_any_process(self):
         source = WORKFLOW.read_text()
         for payload in ("cargo fmt --check; echo injected", "cargo fmt $(echo injected)",
@@ -482,6 +518,9 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("      deps-profile: ${{ steps.audit.outputs.deps-profile }}\n", source)
         self.assertNotIn("      cache-version: *cache-version\n", source)
         # Only the Linux leg keeps workspace crates; the cache budget has no room for the others.
+        # The size limit keeps that entry small enough for the others to stay.
+        linux = source[source.index("\n  native:\n"):source.index("\n  native-windows:\n")]
+        self.assertRegex(linux, r"\n      cache-max-size: [\"']?[1-9]\d*[\"']?\n")
         self.assertEqual(source.count("cache-workspace-crates: true"), 1)
         self.assertIn("  msrv:", source)
         self.assertIn("  wasm:", source)

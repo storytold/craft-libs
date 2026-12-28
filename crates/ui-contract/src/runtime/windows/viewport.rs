@@ -159,7 +159,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         // The builder names the current opener while owned. After conversion it names itself to replace the old owner.
         // Eframe opens a self-owned viewport without an owner, and resolves a windowless root to no OS owner.
         let builder_owner = record.owned.then_some(owner).or_else(|| record.builder.as_ref()?.owner.map(|_| viewport));
-        let standing = level.standing(modal_lowers, AppState { away, ..state }, os, record.kept_above_owner(os));
+        let standing = level.standing(modal_lowers, AppState { away, ..state }, os, record.stands_at_owner_level(os, away));
         // A popup that waits for its opener keeps the level it has, which a modal may have lowered.
         let behind = away != state.away && record.stood_away.is_some_and(|(stood, _)| stood == away);
         let kept = record.stood_at.filter(|_| behind);
@@ -197,13 +197,14 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         owner: builder_owner,
         modal: open.app_modal,
     });
-    let sent_at = (ctx.zoom_factor(), crate::runtime::egui::pass::now(ctx));
+    let sending = super::Sending::now(ctx);
     let (window_state, recreated) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let owner_recreated = os == Os::Windows && record.owner_recreations.is_some_and(|previous| previous != owner_recreations);
-        let recreated = record.patch_builder(&builder, os, owner_recreated, sent_at);
+        let recreated = record.patch_builder(&builder, os, owner_recreated, sending).is_some();
         record.owner_recreations = owned.then_some(owner_recreations);
         if recreated {
             record.recreations += 1;
+            record.recreated_in = Some(sending.frame);
             record.native = None;
             record.sink = None;
             record.searched = None;

@@ -75,13 +75,12 @@ pub(crate) fn with_fill_stroke_group<'a, D: Device<'a>>(
     );
 
     device.set_soft_mask(None);
-    device.push_transparency_group(1.0, soft_mask.clone(), blend_mode);
-    device.set_knockout();
+    device.push_fill_stroke_group(soft_mask.clone(), blend_mode);
     device.set_blend_mode(BlendMode::Normal);
 
     f(context, device);
 
-    device.pop_transparency_group();
+    device.pop_fill_stroke_group();
     context.get_mut().graphics_state.soft_mask = soft_mask.clone();
     context.get_mut().graphics_state.blend_mode = blend_mode;
     device.set_soft_mask(soft_mask);
