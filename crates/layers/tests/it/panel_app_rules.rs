@@ -144,8 +144,9 @@ fn a_shift_range_starts_where_the_last_pick_did_until_the_app_selects_something_
     });
     fixture.room(Vec2::new(420.0, 560.0)).settle();
     // The steps after a click on One, the row of the Shift click after them, and the first and last row it picks.
-    let cases: [(&str, &[Step], usize, [usize; 2]); 5] = [
+    let cases: [(&str, &[Step], usize, [usize; 2]); 6] = [
         ("takes a part", &[Shift(3, Select(&[0, 2]))], 4, [0, 4]),
+        ("takes a part, which the app leaves and goes back to", &[Shift(3, Select(&[0, 2])), Own(&[1]), Own(&[0, 2])], 4, [2, 4]),
         ("refuses, then selects a part", &[Shift(3, Refuse), Own(&[0, 2])], 4, [2, 4]),
         ("takes two later", &[Shift(2, Later), Shift(3, Later), Late(Take), Late(Take)], 1, [0, 1]),
         ("a menu outside a part, then goes back", &[Shift(2, Select(&[0, 2])), Menu(4), Own(&[0, 2])], 3, [2, 3]),

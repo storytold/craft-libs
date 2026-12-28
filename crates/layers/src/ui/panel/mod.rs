@@ -181,12 +181,14 @@ impl<Id: Clone + PartialEq> Session<Id> {
     }
 
     /// Reads the app's answer to the last pick from the selection of the first pass after it. A part of the pick with the
-    /// anchor in it, which can be the selection the app had before, then stands for the pick beside the pick itself. Any
-    /// later selection is the app's own, also one that is part of the pick.
+    /// anchor in it, which can be the selection the app had before, then stands for the pick beside the pick itself, until
+    /// the selection is neither of the two. Any later selection is the app's own, also one that is part of the pick.
     fn settle(&mut self, selected: &[Id]) {
         if std::mem::take(&mut self.asked) {
             let anchored = self.anchor.as_ref().is_some_and(|anchor| selected.contains(anchor.layer()));
             self.kept = (anchored && selected.iter().all(|id| self.produced.contains(id))).then(|| selected.to_vec());
+        } else if self.kept.as_ref().is_some_and(|kept| !same_layers(kept, selected)) && !same_layers(&self.produced, selected) {
+            self.kept = None;
         }
     }
 
