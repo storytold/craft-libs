@@ -99,6 +99,13 @@ impl Offer {
         Self { state: platform::State::new() }
     }
 
+    /// Sets how long a question to the Wayland compositor waits for its answer.
+    #[cfg(test)]
+    #[cfg(target_os = "linux")]
+    pub(super) fn set_compositor_wait(&mut self, wait: std::time::Duration) {
+        self.state.set_compositor_wait(wait);
+    }
+
     #[cfg(all(unix, not(target_os = "macos")))]
     pub(super) fn track_offers(&mut self) {
         self.state.track_offers();
@@ -252,6 +259,28 @@ pub(super) fn write(
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     let index = platform::write(&mut offer.state, &plan, owner)?;
     Ok(plan.written(index))
+}
+
+/// Opens arboard's clipboard; on Linux and the BSDs a Wayland compositor that does not answer can't hold the caller.
+pub(super) fn open_arboard(offer: &Offer) -> Result<arboard::Clipboard, String> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return offer.state.open_arboard();
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = offer;
+        arboard::Clipboard::new().map_err(|error| error.to_string())
+    }
+}
+
+/// Whether a Wayland compositor still owes an answer, so a call through an open arboard clipboard could wait for good.
+pub(super) fn compositor_silent(offer: &Offer) -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::compositor_silent(&offer.state);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = offer;
+        false
+    }
 }
 
 /// Whether the regular Wayland `wl_data_device` backend is active on this offer.
