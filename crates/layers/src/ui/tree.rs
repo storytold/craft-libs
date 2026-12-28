@@ -220,9 +220,9 @@ pub struct LayerInfo {
     pub background: bool,
     /// The app's own words on what the layer's own lock means, for a lock the user may not read as a full one
     /// (PhotoCraft's Background: its pixels can still be painted, and the lock converts it to a normal layer). The
-    /// tooltip and screen-reader name of the lock indicator, or of the lock column's cell, give them after "Unlock {row}".
-    /// Read only while `locks` has a
-    /// lock; `None` (the default) or an empty text names the indicator "Unlock {row}" alone.
+    /// tooltip and screen-reader name of the lock indicator give them after "Unlock {row}", those of the lock column's
+    /// cell after "Lock {row}". Read only while `locks` has a lock; `None` (the default) or an empty text leaves the name
+    /// without them.
     pub lock_hint: Option<String>,
     /// Whether a double click or F2 renames the layer in place.
     pub renamable: bool,

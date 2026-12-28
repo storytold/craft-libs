@@ -410,8 +410,7 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
     }
     let mut row = row.toggle(eye);
     if cx.lock_column {
-        // A lock with a hint reads as the indicator at the row's end does where there is no column.
-        let name = unlock_hint(words, info).unwrap_or_else(|| named(&words.lock_cell, &info.name));
+        let name = with_hint(&words.lock_cell_hint, info).unwrap_or_else(|| named(&words.lock_cell, &info.name));
         row = row.toggle(ToggleCell::lock(LOCK, info.locks.any() || info.inherited_lock).name(name));
     }
     row
@@ -451,10 +450,11 @@ fn with_extra<'r>(row: ListRow<'r>, aspect: Option<ThumbAspect>, paint: impl FnO
     }
 }
 
-/// "Unlock {row}" with the app's hint on the layer's own lock ([`LayerInfo::lock_hint`]); `None` without a lock or a hint.
-fn unlock_hint(words: &LayersPanelWords, info: &LayerInfo) -> Option<Label> {
+/// `pattern` with the row's name and the app's hint on the layer's own lock ([`LayerInfo::lock_hint`]); `None` without a
+/// lock or a hint.
+fn with_hint(pattern: &Label, info: &LayerInfo) -> Option<Label> {
     let hint = info.lock_hint.as_deref().filter(|hint| info.locks.any() && !hint.is_empty())?;
-    Some(Label::from(craft_i18n::fmt(words.unlock_hint.as_str(), &[("row", info.name.as_str()), ("hint", hint)])))
+    Some(Label::from(craft_i18n::fmt(pattern.as_str(), &[("row", info.name.as_str()), ("hint", hint)])))
 }
 
 /// The row's lock indicator, the outermost trailing item. Lock All shows a filled lock, a partial lock set (the
@@ -467,7 +467,7 @@ fn lock_indicator<'r, T: LayerTree>(cx: &PanelContext<'_, T>, row: ListRow<'r>, 
     }
     let words = cx.words;
     if info.locks.any() {
-        let name = unlock_hint(words, info).unwrap_or_else(|| named(&words.unlock, &info.name));
+        let name = with_hint(&words.unlock_hint, info).unwrap_or_else(|| named(&words.unlock, &info.name));
         let icon = IconId::new(if info.locks.all { "lock_filled" } else { "lock" });
         let part = TrailingPart::new(LOCK_PART);
         row.trailing_part(part, TrailingFace::Icon(IconSpec::svg(icon)), name).part_on(part, true)
