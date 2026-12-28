@@ -10,6 +10,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   now follows the curve's size and the distance tested. On curves of about 16,000 pt and longer the distance could be off by
   more than the map allows. A closed curve could then lose a piece of its outline, and the areas it divides came out as one.
 
+### craft-jxl, craft-raw, craft-image-codecs: more JPEG XL buffers count toward the memory limit
+
+- `vendor/jxl-color`, `vendor/jxl-frame`, `vendor/jxl-render` and `vendor/jxl-oxide` are copies of the crates of
+  jxl-oxide 0.12.6. They count the ICC profile, the splines, the patches and the noise lists of a file toward the
+  allocation limit the caller sets. A file whose buffers do not fit returns an error.
+- In `craft-jxl`, a buffer that does not fit in `DecodeLimits::max_tracked_bytes` returns `Error::LimitExceeded`. It
+  returned `Error::Malformed`. This includes a buffer of a reference frame that several frames read.
+- Each spline control point coordinate must be less than 2^23 in magnitude. A curve allows at most
+  `floor(2 × length) + 16` samples.
+- An ICC tag count or tag range that does not fit in 32 bits marks the profile as malformed. It could previously
+  cause a panic. The renderer substitutes sRGB or gray sRGB for a malformed embedded profile.
+- To get these changes, a workspace that takes craft-libs from git adds the four `[patch.crates-io]` entries in
+  `vendor/README.craft-jxl.md`.
+
 ### craft-ai, craft-publish, craft-update, craft-platform: access tokens stay out of a trace log
 
 - The HTTP client writes whole requests to the log at trace level. While the app's log records them,
