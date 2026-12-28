@@ -366,6 +366,18 @@ impl<'a> Container<'a> {
         self.copy_value(p, copied, self.data.len()).map(Some)
     }
 
+    fn segment<'b>(&'b self, segment: &'b Seg) -> Result<&'b [u8], String> {
+        match segment {
+            Seg::Imm(bytes) => Ok(bytes),
+            Seg::At(off, len) => {
+                let start = usize::try_from(*off).map_err(|_| "value offset too large")?;
+                self.data
+                    .get(start..start.checked_add(*len as usize).ok_or("bad value length")?)
+                    .ok_or_else(|| "a value lies outside the file".into())
+            }
+        }
+    }
+
     fn copy_value(&self, p: &Prop, spent: &std::cell::Cell<usize>, limit: usize) -> Result<Vec<u8>, String> {
         let total = p.segs.iter().try_fold(0usize, |total, s| {
             let len = match s {
@@ -377,6 +389,10 @@ impl<'a> Container<'a> {
         if total > MAX_VALUE_BYTES {
             return Err("Bento value exceeds the decoded-value budget".into());
         }
+        // Invalid values cost no copy budget. Check every range before copying even a prefix.
+        for segment in &p.segs {
+            self.segment(segment)?;
+        }
         let read = spent.get().saturating_add(total);
         if read > limit {
             spent.set(usize::MAX);
@@ -384,18 +400,10 @@ impl<'a> Container<'a> {
         }
         let mut out = Vec::new();
         out.try_reserve_exact(total).map_err(|_| "cannot allocate Bento value")?;
-        for s in &p.segs {
-            match s {
-                Seg::Imm(b) => out.extend_from_slice(b),
-                Seg::At(off, len) => {
-                    let start = usize::try_from(*off).map_err(|_| "value offset too large")?;
-                    let b =
-                        self.data.get(start..start.checked_add(*len as usize).ok_or("bad value length")?).ok_or("a value lies outside the file")?;
-                    out.extend_from_slice(b);
-                }
-            }
-        }
         spent.set(read);
+        for segment in &p.segs {
+            out.extend_from_slice(self.segment(segment)?);
+        }
         Ok(out)
     }
 
@@ -483,7 +491,7 @@ mod tests {
         let data = vec![0u8; MAX_VALUE_BYTES];
         let c = Container { data: &data, objects: BTreeMap::new(), names: HashMap::new(), by_name: HashMap::new(), read: std::cell::Cell::new(0) };
         let p = Prop { prop: 1, ty: 1, segs: vec![Seg::At(0, MAX_VALUE_BYTES as u32)] };
-        let broken = Prop { prop: 1, ty: 1, segs: vec![Seg::At(data.len() as u64, 1)] };
+        let broken = Prop { prop: 1, ty: 1, segs: vec![Seg::At(0, MAX_VALUE_BYTES as u32 - 1), Seg::At(data.len() as u64, 1)] };
         assert!(c.value(&broken).is_err());
         assert_eq!(c.read.get(), 0, "an invalid segment spends nothing");
         let fits = MAX_TOTAL_VALUE_BYTES / MAX_VALUE_BYTES;

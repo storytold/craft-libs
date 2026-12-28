@@ -85,10 +85,16 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
     let audio_bytes = std::cell::Cell::new(0);
     for m in md {
         let Some(id) = r.uid(m, "OMFI:MDAT:MobID") else { continue };
-        if let Some(d) = c.audio(m, "OMFI:WAVE:Data", &audio_bytes).map_err(perr)? {
-            r.media.insert(id, d);
-        } else if let Some(d) = c.audio(m, "OMFI:AIFC:Data", &audio_bytes).map_err(perr)? {
-            r.media.insert(id, d);
+        for property in ["OMFI:WAVE:Data", "OMFI:AIFC:Data"] {
+            match c.audio(m, property, &audio_bytes) {
+                Ok(Some(data)) => {
+                    r.media.insert(id, data);
+                    break;
+                }
+                Ok(None) => {}
+                Err(error) if audio_bytes.get() == usize::MAX => return Err(perr(error)),
+                Err(_) => r.report.warn("an unreadable embedded OMF audio value was skipped"),
+            }
         }
     }
     let cmobs: Vec<u32> = mob_list.iter().copied().filter(|&m| class_of(m) == Some(*b"CMOB")).collect();
