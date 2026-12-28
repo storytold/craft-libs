@@ -3,11 +3,13 @@
 //! a file links or embeds the same content. Original synthetic documents in the reader's
 //! accepted schema; no Affinity software or files were used.
 
+use std::io;
+
 use crate::text_fixture::*;
 use craft_affinity::{
-    Document, Error, Limits,
+    ByteSource, Document, Error, Limits,
     model::{Kind, Node},
-    read,
+    read, read_from,
     synth::{self, F, Method, tag},
 };
 
@@ -168,6 +170,36 @@ fn an_embedded_documents_content_stays_with_its_node() {
     let node = &d.spreads[0].nodes[0];
     assert_eq!(node.children.len(), 3, "its own child and the embedded document's two shapes");
     assert!(node.children.iter().all(|c| c.children.is_empty()));
+}
+
+#[test]
+fn an_unreadable_embedded_entry_fails_the_range_read() {
+    struct BrokenEntry<'a> {
+        bytes: &'a [u8],
+        at: u64,
+    }
+
+    impl ByteSource for BrokenEntry<'_> {
+        fn len(&self) -> u64 {
+            self.bytes.len() as u64
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            if (offset..offset + buf.len() as u64).contains(&self.at) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            self.bytes.read_at(offset, buf)
+        }
+    }
+
+    let inner = file(vec![rect(10.0)], &[]);
+    let outer = embedding(&inner, vec![embedded(Vec::new())]);
+    let marker = b"#FilEmDc\0\0\0\0";
+    let at = outer.windows(marker.len()).position(|part| part == marker).unwrap() + marker.len();
+    let limits = Limits::default();
+    assert_eq!(read_from(&outer, limits).unwrap().spreads[0].nodes[0].children.len(), 1);
+    let broken = BrokenEntry { bytes: &outer, at: at as u64 };
+    assert_eq!(read_from(&broken, limits).unwrap_err(), Error::Io(io::ErrorKind::PermissionDenied));
 }
 
 #[test]

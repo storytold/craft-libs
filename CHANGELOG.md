@@ -107,6 +107,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `test-lint` reports an `unwrap`, `expect` or `panic!` under a `cfg` such as `#[cfg(all(test, unix))]`, which clippy
   refuses on that system alone. Write `#[cfg(test)]` and `#[cfg(unix)]` as two attributes.
 
+### craft-automation, craft-control, craft-agent, craft-ipc: a client with the token connects while others that never sign in stay open
+
+- The control servers, the agent's tool endpoint and the app link count signed-in clients and connections that have not
+  signed in yet apart. When every place for the latter is taken, a new connection closes the one that has waited
+  longest. It is refused only while as many closed connections have not ended yet. Before, connections that never sent
+  the token could take every place, and a client with the token was refused until they ran into the sign-in deadline.
+  The agent's endpoint had no such deadline and kept a silent connection for 15 minutes; a connection to it now has 10
+  seconds to start the request that shows the token.
+- `MAX_CONNECTIONS` in each crate now limits signed-in clients. Beside them, 16 connections may wait to sign in, or 4 in
+  craft-ipc (`Limits::max_unauthenticated`), where they were part of the 16 before.
+- craft-ipc's client returns `LinkError::Busy` when the server has no free slot for it. It returned `LinkError::Auth`, as
+  for a wrong token.
+- craft-automation releases held input when the last authenticated client leaves, also while a connection that never
+  authenticated is still open.
+- craft-control-protocol has the new module `connections` with `Connections`, `Seat`, `Refused` and `discard_received`,
+  for a server that accepts connections itself.
+
 ### craft-control: an app's CLI starts the closed app from inside a Flatpak
 
 - `agents::launcher` starts the app through `flatpak-spawn --host flatpak run` when the app file is beside the CLI in a
@@ -144,6 +161,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   by default. It reports progress, and canceling it stops the worker. `decode` and its limits do not change.
 - The worker's messages have a new version. An app that starts another program as its worker needs both built from the
   same craft-dwg.
+
+### craft-affinity and craft-doc: files are read by ranges
+
+- `craft_affinity::read_from`, `preview_from` and `container::Archive::open_from` read an Affinity file from a
+  `craft_media::ByteSource`: the header, the tables and the entries the document uses, not the whole file.
+  `preview_from` returns the new `OwnedPreview`.
+- `craft_doc::PcraftBundle` opens a `.pcraft` bundle from a `ByteSource` once and reads its document, previews, layers
+  and color profile from it. Entries that are not asked for are not read, except bytes of them in about the last 64 KiB
+  of a file that ends with a ZIP comment, and near the entries' headers when the ZIP central directory is missing or
+  damaged.
+- A source that can't be read gives the new `craft_affinity::Error::Io` or `craft_doc::Error::Read`. **Breaking:**
+  `craft_affinity::Error` is not `#[non_exhaustive]`, so a `match` that lists its variants needs an arm for `Io`.
+- The functions that take bytes read as before. Compressed entries are decoded as they are read.
 
 ### craft-ui-panels: dialog buttons keep their size when the footer shows a message
 

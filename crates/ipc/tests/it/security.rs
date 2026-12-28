@@ -232,10 +232,12 @@ fn tcp_is_not_published_when_it_is_off() {
     running.server.shutdown().unwrap();
 }
 
+/// A client with the token is served while silent TCP connections hold every unauthenticated slot:
+/// each new connection closes the one that has waited longest.
 #[test]
-fn silent_tcp_connections_hit_the_unauthenticated_cap() {
+fn silent_tcp_connections_make_place_for_a_client_with_the_token() {
     const REFUSAL: &str = "too many unauthenticated connections";
-    // No silent peer reaches its auth deadline here, so the server closes one only to refuse it or to stop.
+    // No silent peer reaches its auth deadline here, so the server closes one only for a newer one or to stop.
     let running = boot_with_limits(Some(0), Limits { auth_deadline: Duration::from_secs(600), ..Limits::default() });
     let port = running.server.tcp_port().expect("tcp port");
     // One silent peer more than the cap. Each reports what the server sent once its connection is closed.
@@ -250,17 +252,18 @@ fn silent_tcp_connections_hit_the_unauthenticated_cap() {
         });
     }
     drop(closed);
-    // The refusal shows that the server holds as many silent peers as it admits.
-    let refused = answers.recv_timeout(Duration::from_secs(20)).expect("no silent peer was refused");
-    assert!(refused.contains(REFUSAL), "{refused}");
-    // The server accepts connections in order. Its answer to one more shows that it has admitted or
-    // refused every peer above, so none of them is still waiting when it stops.
-    let last = tcp_exchange(port, b"");
-    assert!(last.contains(REFUSAL), "{last}");
+    let made_place = || answers.recv_timeout(Duration::from_secs(20)).expect("no silent peer was closed");
+    // The last silent peer closed the first one, and every unauthenticated slot is taken.
+    let first = made_place();
+    assert!(first.contains(REFUSAL), "{first}");
+    let client = craft_ipc::client::Client::connect_tcp(running.server.record()).expect("the client with the token is served");
+    let second = made_place();
+    assert!(second.contains(REFUSAL), "{second}");
     running.server.shutdown().unwrap();
-    let admitted: Vec<String> = answers.iter().collect();
-    assert_eq!(admitted.len(), craft_ipc::wire::MAX_UNAUTHENTICATED, "{admitted:?}");
-    assert!(admitted.iter().all(|text| !text.contains(REFUSAL)), "a peer below the cap was refused: {admitted:?}");
+    let waited: Vec<String> = answers.iter().collect();
+    assert_eq!(waited.len(), craft_ipc::wire::MAX_UNAUTHENTICATED - 1, "{waited:?}");
+    assert!(waited.iter().all(|text| !text.contains(REFUSAL)), "a peer was closed that did not have to make place: {waited:?}");
+    drop(client);
 }
 
 #[test]
