@@ -99,11 +99,18 @@ fn invalid(why: impl Into<String>) -> EncodeError {
     EncodeError::Invalid(why.into())
 }
 
-/// The quantizer of a `quality`: 6 steps halve the precision.
+/// The quantizer of a `quality`, on the scale JPEG encoders use, so that a number means about the same in both: from the
+/// percentage libjpeg scales its tables by. Fitted to luma SSIM on eight 24 MP raws, where 90 makes files of about 3 MB, as
+/// phones do.
 fn qp(quality: u8) -> u8 {
     let q = f32::from(quality.clamp(1, 100));
-    (QP_WORST - q * (QP_WORST - QP_BEST) / 100.0).round() as u8
+    let percent = if q < 50.0 { 5000.0 / q } else { (200.0 - 2.0 * q).max(1.0) };
+    (QP_AT_90 + QP_PER_DOUBLING * (percent / 20.0).log2()).round().clamp(QP_BEST, QP_WORST) as u8
 }
+/// The quantizer at quality 90, where the tables are at 20 %.
+const QP_AT_90: f32 = 23.0;
+/// Steps of the quantizer for tables twice as coarse.
+const QP_PER_DOUBLING: f32 = 3.8;
 const QP_WORST: f32 = 48.0;
 const QP_BEST: f32 = 6.0;
 
