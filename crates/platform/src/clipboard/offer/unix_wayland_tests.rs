@@ -19,6 +19,7 @@ use wayland_protocols::ext::data_control::v1::server::{
 use wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use wayland_server::protocol::wl_data_device::WlDataDevice;
 use wayland_server::protocol::wl_data_device_manager::{self as device_manager, WlDataDeviceManager};
+use wayland_server::protocol::wl_data_offer::{self as core_offer, WlDataOffer};
 use wayland_server::protocol::wl_seat::WlSeat;
 use wayland_server::{Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource};
 
@@ -48,13 +49,16 @@ struct Compositor {
     /// The bytes of the PNG on offer; without any, nothing comes and the pipe stays open ([`HELD`]).
     png: Option<Vec<u8>>,
     device: Option<ExtDataControlDeviceV1>,
+    /// Whether the core data device has an offer too, whose pipes stay open without a byte ([`HELD`]).
+    holds_core: bool,
     /// The types of the copy the client makes, before it selects it.
     offered: Vec<String>,
     /// The file that gets the types of a copy the client selected ([`copied_file`]).
     copied: PathBuf,
 }
 
-/// The pipes of [`Session::Holds`], which stay open after the client that asked for the data has disconnected.
+/// The pipes of [`Session::Holds`] and [`Session::HoldsAttached`], which stay open after the client that asked for the
+/// data has disconnected.
 static HELD: Mutex<Vec<OwnedFd>> = Mutex::new(Vec::new());
 
 /// The bitmap of [`Session::Picture`].
@@ -76,7 +80,8 @@ impl Compositor {
         };
         let svg: &'static [u8] = if session == Session::EmptySvg { b"" } else { SVG_BYTES };
         let png = (session == Session::Picture).then(|| super::encode_png(&picture()).unwrap());
-        Self { formats, replaces, svg, png, device: None, offered: Vec::new(), copied }
+        let holds_core = session == Session::HoldsAttached;
+        Self { formats, replaces, svg, png, device: None, holds_core, offered: Vec::new(), copied }
     }
 
     /// Makes a new offer the selection.
@@ -151,16 +156,32 @@ impl Dispatch<ExtDataControlSourceV1, ()> for Compositor {
 
 impl Dispatch<WlDataDeviceManager, ()> for Compositor {
     fn request(
-        _: &mut Self,
-        _: &Client,
+        state: &mut Self,
+        client: &Client,
         _: &WlDataDeviceManager,
         request: device_manager::Request,
         _: &(),
-        _: &DisplayHandle,
+        display: &DisplayHandle,
         init: &mut DataInit<'_, Self>,
     ) {
         if let device_manager::Request::GetDataDevice { id, .. } = request {
-            init.init(id, ());
+            let device = init.init(id, ());
+            if state.holds_core {
+                let offer = client.create_resource::<WlDataOffer, _, Self>(display, 1, ()).unwrap();
+                device.data_offer(&offer);
+                for format in [PNG, TEXT, HTML, SVG] {
+                    offer.offer(format.to_owned());
+                }
+                device.selection(Some(&offer));
+            }
+        }
+    }
+}
+
+impl Dispatch<WlDataOffer, ()> for Compositor {
+    fn request(_: &mut Self, _: &Client, _: &WlDataOffer, request: core_offer::Request, _: &(), _: &DisplayHandle, _: &mut DataInit<'_, Self>) {
+        if let core_offer::Request::Receive { fd, .. } = request {
+            HELD.lock().unwrap().push(fd);
         }
     }
 }
@@ -254,6 +275,8 @@ enum Session {
     Picture,
     /// [`Session::Both`] offering a PNG whose pipe the owner neither writes to nor closes.
     Holds,
+    /// [`Session::Both`], where the core data device offers types whose pipes the owner neither writes to nor closes.
+    HoldsAttached,
     /// [`Session::Both`] without a seat.
     Seatless,
 }
@@ -665,6 +688,56 @@ fn a_read_that_is_over_asks_the_attached_display_nothing() {
     assert_eq!(types(&mut state), None);
     assert_eq!(super::read_wayland_image(&mut state, 1024), Some(Err(ClipboardError::TimedOut)), "X11 is not asked instead");
     assert!(super::uses_data_device(&mut state), "arboard is not opened for a read that is over");
+}
+
+/// Each kind of content reads from a client of its own, so the reads wait for the silent owner at the same time.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_deferred_read_through_the_attached_display_times_out_when_the_owner_sends_nothing() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_deferred_read_through_the_attached_display_times_out_when_the_owner_sends_nothing", Session::HoldsAttached);
+    }
+    type Read = fn(&mut State) -> Option<ClipboardError>;
+    let reads: [(&str, Read); 4] = [
+        ("bitmap", |state| super::read_wayland_image(state, 1024)?.err()),
+        ("text", |state| super::read_wayland_text(state, 1024)?.err()),
+        ("HTML", |state| super::read_wayland_html(state, 1024)?.err()),
+        ("SVG", |state| super::wayland_read(state, SVG, 1024).err()),
+    ];
+    let failed = std::thread::scope(|scope| {
+        let running = reads.map(|(kind, read)| {
+            scope.spawn(move || {
+                let mut state = in_read(Duration::MAX / 4);
+                state.data_control = Some(false);
+                state.wayland = Some(Arc::new(WaylandClipboard::start_data_control("craft-attached-display").unwrap().unwrap()));
+                state.set_deferred(true);
+                (kind, read(&mut state))
+            })
+        });
+        running.map(|read| read.join().unwrap())
+    });
+    assert_eq!(failed, ["bitmap", "text", "HTML", "SVG"].map(|kind| (kind, Some(ClipboardError::TimedOut))));
+}
+
+/// The read is over before the display is asked for its formats, so whether it has the type is not known.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_deferred_read_that_ends_before_the_attached_display_lists_its_types_times_out() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_deferred_read_that_ends_before_the_attached_display_lists_its_types_times_out", Session::Both);
+    }
+    let mut clipboard = SystemClipboard::new();
+    let state = &mut clipboard.offer_mut().state;
+    state.data_control = Some(false);
+    state.wayland = Some(Arc::new(WaylandClipboard::start_data_control("craft-attached-display").unwrap().unwrap()));
+    state.set_deferred(true);
+    for mime in [SVG, URI_LIST] {
+        assert_eq!(clipboard.read(&[mime], 1024), Ok(None), "the display answers that it has no {mime}");
+    }
+    clipboard.offer_mut().state.deferred_wait = Duration::ZERO;
+    for mime in [SVG, URI_LIST] {
+        assert_eq!(clipboard.read(&[mime], 1024), Err(ClipboardError::TimedOut), "{mime}");
+    }
 }
 
 /// arboard uses X11 when the compositor has no seat, so the bitmap may be there.

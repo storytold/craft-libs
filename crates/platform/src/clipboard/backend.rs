@@ -691,6 +691,13 @@ impl SystemClipboard {
         self.offer.set_deferred_image_stall(stall);
     }
 
+    /// The offer this clipboard reads.
+    #[cfg(test)]
+    #[cfg(target_os = "linux")]
+    pub(in crate::clipboard) fn offer_mut(&mut self) -> &mut offer::Offer {
+        &mut self.offer
+    }
+
     /// The copied files from the URI list on Linux and the BSDs, or arboard on Windows and macOS.
     /// GNOME Files' list is read only when the URI list names no local file. On Linux and the
     /// BSDs, at most `limit` + 1 paths are kept. `None` when neither list is on offer.
@@ -875,8 +882,9 @@ impl ClipboardBackend for SystemClipboard {
                 _ => None,
             })
         });
+        let ran_out = matches!(result, Ok(None)) && self.offer.attached_read_ran_out();
         self.offer.end_read();
-        result
+        if ran_out { Err(ClipboardError::TimedOut) } else { result }
     }
 
     // pc: apps/photocraft/src/services.rs:714 clipboard_get_image, :536 wayland_clipboard_image, :601 clipboard_read

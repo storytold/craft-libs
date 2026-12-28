@@ -24,7 +24,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `craft_wayland::pipe` holds `read_pipe`, `ReadError` and `READ_STALL_TIMEOUT`, and builds on the BSDs too.
   `craft_wayland::clipboard` still exports them.
 - A read through an attached Wayland display whose owner does not send everything in time fails with
-  `ClipboardError::TimedOut` instead of `ClipboardError::Other`, for a bitmap, text, HTML and every other type.
+  `ClipboardError::TimedOut` instead of `ClipboardError::Other`, for a bitmap, text, HTML and every other type. So does
+  a deferred read that is over before the display lists its formats, which counted as nothing on offer.
   `craft_wayland::pipe::ReadError` has a new variant for it, `TimedOut`, so a `match` on it needs one more arm.
 
 ### craft-automation, craft-control, craft-ipc, craft-agent: a closed connection ends while a child process runs

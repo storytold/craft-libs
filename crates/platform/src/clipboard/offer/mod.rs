@@ -184,6 +184,15 @@ impl Offer {
         self.state.end_read();
     }
 
+    /// Whether the deferred read that runs is over while only the attached Wayland display can answer it. A type it found
+    /// nothing for may be on offer then.
+    pub(super) fn attached_read_ran_out(&mut self) -> bool {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        return platform::attached_read_ran_out(&mut self.state);
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        false
+    }
+
     pub(super) fn attach_wayland_display<D>(&mut self, display: std::sync::Arc<D>)
     where
         D: raw_window_handle::HasDisplayHandle + Send + Sync + 'static,

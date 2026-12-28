@@ -288,7 +288,7 @@ impl WaylandClipboard {
         let (reply, read) = mpsc::channel();
         self.send_and_wake(Command::ReadOffer { generation: receipt.offer.generation, mime: mime.to_owned(), limit, end, reply })
             .map_err(|()| ReadError::Failed("Wayland clipboard worker stopped".to_owned()))?;
-        recv_bounded(&read, end.saturating_duration_since(Instant::now())).map_err(ReadError::Failed)?
+        recv_read(&read, end)
     }
 
     /// Observes pending selection events and checks the receipt without fetching a payload.
@@ -304,7 +304,7 @@ impl WaylandClipboard {
         let (reply, read) = mpsc::channel();
         self.send_and_wake(Command::ValidateOffer { generation: receipt.offer.generation, end, reply })
             .map_err(|()| ReadError::Failed("Wayland clipboard worker stopped".to_owned()))?;
-        recv_bounded(&read, end.saturating_duration_since(Instant::now())).map_err(ReadError::Failed)?
+        recv_read(&read, end)
     }
 
     /// MIME types offered by the current clipboard selection.
@@ -329,7 +329,7 @@ impl WaylandClipboard {
     }
 
     /// Reads the bytes of `mime` from the current clipboard selection, up to `limit` bytes, giving up at `end` (a
-    /// transfer unfinished then is [`ReadError::Failed`]). A caller that reads several types gives each the same
+    /// transfer unfinished then is [`ReadError::TimedOut`]). A caller that reads several types gives each the same
     /// `end`, so a stalled owner costs the whole read once.
     pub fn read(&self, mime: &str, limit: u64, end: Instant) -> Result<Option<Vec<u8>>, ReadError> {
         self.read_with_marker(mime, None, limit, end)
@@ -344,10 +344,7 @@ impl WaylandClipboard {
         let (reply_tx, reply_rx) = mpsc::channel();
         self.send_and_wake(Command::Read { mime: mime.to_owned(), marker: marker.map(str::to_owned), limit, end, reply: reply_tx })
             .map_err(|()| ReadError::Failed("Wayland clipboard worker stopped".to_owned()))?;
-        match recv_bounded(&reply_rx, end.saturating_duration_since(Instant::now())) {
-            Ok(result) => result,
-            Err(reason) => Err(ReadError::Failed(reason)),
-        }
+        recv_read(&reply_rx, end)
     }
 
     /// Publishes `offer` as a single multi-MIME clipboard selection; an empty slice clears it. More than 512 distinct
@@ -412,6 +409,15 @@ fn recv_bounded<T>(rx: &Receiver<T>, timeout: Duration) -> Result<T, String> {
         Ok(value) => Ok(value),
         Err(RecvTimeoutError::Timeout) => Err("timed out waiting for the Wayland clipboard worker".to_owned()),
         Err(RecvTimeoutError::Disconnected) => Err("the Wayland clipboard worker stopped".to_owned()),
+    }
+}
+
+/// The worker's answer to a read that ends at `end`, [`ReadError::TimedOut`] when none came by then.
+fn recv_read<T>(rx: &Receiver<Result<T, ReadError>>, end: Instant) -> Result<T, ReadError> {
+    match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        Ok(answer) => answer,
+        Err(RecvTimeoutError::Timeout) => Err(ReadError::TimedOut),
+        Err(RecvTimeoutError::Disconnected) => Err(ReadError::Failed("the Wayland clipboard worker stopped".to_owned())),
     }
 }
 
@@ -927,9 +933,9 @@ fn validate_receipt(
     end: Instant,
     stop: &AtomicBool,
 ) -> Result<bool, ReadError> {
-    let wait =
-        end.checked_duration_since(Instant::now()).ok_or_else(|| ReadError::Failed("timed out checking Wayland clipboard offer".to_owned()))?;
-    sync_bounded(queue, state, display, wait, stop, None).map_err(ReadError::Failed)?;
+    let wait = end.checked_duration_since(Instant::now()).ok_or(ReadError::TimedOut)?;
+    sync_bounded(queue, state, display, wait, stop, None)
+        .map_err(|reason| if Instant::now() >= end { ReadError::TimedOut } else { ReadError::Failed(reason) })?;
     state.publish_offer();
     let current = state.generation == generation && state.published_identity.is_some();
     // Without the focus, the compositor doesn't tell whether another copy replaced the offer.
@@ -1086,7 +1092,7 @@ fn receive_offer(
     receive: impl FnOnce(std::os::fd::BorrowedFd<'_>),
 ) -> Result<Option<Vec<u8>>, ReadError> {
     if Instant::now() >= end {
-        return Err(ReadError::Failed("timed out reading Wayland clipboard offer".to_owned()));
+        return Err(ReadError::TimedOut);
     }
     let (read_fd, write_fd) = pipe_with(PipeFlags::CLOEXEC).map_err(|e| ReadError::Failed(e.to_string()))?;
     let read_flags = fcntl_getfl(&read_fd).map_err(|e| ReadError::Failed(e.to_string()))?;
@@ -1104,7 +1110,7 @@ fn receive_offer(
         }
         Ok(())
     })?;
-    bytes.map(Some).ok_or_else(|| ReadError::Failed("timed out reading Wayland clipboard offer".to_owned()))
+    bytes.map(Some).ok_or(ReadError::TimedOut)
 }
 
 fn sync_bounded(
@@ -2340,7 +2346,7 @@ mod tests {
         assert_eq!(stale_valid, Ok(false));
         assert_eq!(original_read, Ok(OfferRead::Current(Some(original))));
         assert_eq!(absent_after_deadline, Ok(OfferRead::Current(None)), "a type the offer doesn't list needs no time");
-        assert!(matches!(listed_after_deadline, Err(ReadError::Failed(_))), "{listed_after_deadline:?}");
+        assert_eq!(listed_after_deadline, Err(ReadError::TimedOut));
         assert_eq!(stale_read, Ok(OfferRead::Changed));
         assert_eq!(replacement_read, Some(Ok(OfferRead::Current(Some(replacement)))));
     }

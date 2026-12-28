@@ -20,6 +20,9 @@ pub const READ_STALL_TIMEOUT: Duration = Duration::from_secs(2);
 pub enum ReadError {
     /// The payload exceeded the caller's byte limit.
     TooLarge,
+    /// The read's deadline passed, or the owner stopped sending, before the whole payload arrived. [`read_pipe`] gives
+    /// `Ok(None)` for it.
+    TimedOut,
     /// Protocol, pipe, or worker failure.
     Failed(String),
 }
@@ -28,6 +31,7 @@ impl std::fmt::Display for ReadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::TooLarge => f.write_str("the clipboard payload exceeded the size limit"),
+            Self::TimedOut => f.write_str("the clipboard payload did not arrive in time"),
             Self::Failed(reason) => f.write_str(reason),
         }
     }

@@ -217,6 +217,8 @@ pub(super) struct State {
     /// How long a data-control owner may send nothing during a deferred bitmap read: the whole read,
     /// [`x11::PIECES_WAIT`], as an app can take a while to encode a large picture, or what a test sets.
     deferred_image_stall: Duration,
+    /// How long a deferred read lasts, [`x11::PIECES_WAIT`], or what a test sets.
+    pub(super) deferred_wait: Duration,
     #[cfg(test)]
     fake: Option<FakeOffer>,
 }
@@ -336,6 +338,7 @@ impl State {
             given_up: false,
             deferred: false,
             deferred_image_stall: x11::PIECES_WAIT,
+            deferred_wait: x11::PIECES_WAIT,
             #[cfg(test)]
             fake: None,
         }
@@ -460,7 +463,7 @@ impl State {
     }
 
     pub(super) fn pieces_wait(&self) -> std::time::Duration {
-        if self.deferred { x11::PIECES_WAIT } else { x11::SYNC_PIECES_WAIT }
+        if self.deferred { self.deferred_wait } else { x11::SYNC_PIECES_WAIT }
     }
 
     #[cfg(target_os = "linux")]
@@ -1049,6 +1052,20 @@ fn attached_read_over(state: &mut State, end: Option<Instant>) -> bool {
     state.question_wait(end).is_none() && state.wayland_clipboard().is_some()
 }
 
+/// Whether a deferred read is over while only the attached display can answer it.
+pub(super) fn attached_read_ran_out(state: &mut State) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let end = state.read_end.filter(|_| state.deferred);
+        (state.data_control == Some(false) || std::env::var_os("WAYLAND_DISPLAY").is_none()) && attached_read_over(state, end)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = state;
+        false
+    }
+}
+
 /// Whether reads use the attached display. In a read that is over they do whenever there is one, without a question.
 pub(super) fn uses_data_device(state: &mut State) -> bool {
     #[cfg(target_os = "linux")]
@@ -1202,6 +1219,7 @@ pub(super) fn data_control_bytes(
 fn wayland_read_error(error: WaylandReadError, limit: u64) -> ClipboardError {
     match error {
         WaylandReadError::TooLarge => ClipboardError::TooLarge { limit },
+        WaylandReadError::TimedOut => ClipboardError::TimedOut,
         WaylandReadError::Failed(reason) => ClipboardError::Other(reason),
     }
 }
@@ -1398,8 +1416,7 @@ pub(super) fn read_wayland_text(state: &mut State, limit: u64) -> Option<Result<
         let bytes = match wl.read(mime, limit, state.read_deadline()) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return Some(Ok(None)),
-            Err(WaylandReadError::TooLarge) => return Some(Err(ClipboardError::TooLarge { limit })),
-            Err(WaylandReadError::Failed(reason)) => return Some(Err(ClipboardError::Other(reason))),
+            Err(error) => return Some(Err(wayland_read_error(error, limit))),
         };
         let text = match String::from_utf8(bytes) {
             Ok(text) => text,
@@ -1424,8 +1441,7 @@ pub(super) fn read_wayland_html(state: &mut State, limit: u64) -> Option<Result<
         let bytes = match wl.read(mime, limit, state.read_deadline()) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return Some(Ok(None)),
-            Err(WaylandReadError::TooLarge) => return Some(Err(ClipboardError::TooLarge { limit })),
-            Err(WaylandReadError::Failed(reason)) => return Some(Err(ClipboardError::Other(reason))),
+            Err(error) => return Some(Err(wayland_read_error(error, limit))),
         };
         let html = decode_html_bytes(bytes);
         if html.len() as u64 > limit {
@@ -1468,17 +1484,12 @@ pub(super) fn read_wayland_image(state: &mut State, limit: u64) -> Option<Result
         let bytes = match wl.read(mime, MAX_ENCODED_IMAGE_BYTES, state.read_deadline()) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return Some(Ok(None)),
-            Err(WaylandReadError::TooLarge) => return Some(Err(ClipboardError::TooLarge { limit: MAX_ENCODED_IMAGE_BYTES })),
-            Err(WaylandReadError::Failed(reason)) => return Some(Err(ClipboardError::Other(reason))),
+            Err(error) => return Some(Err(wayland_read_error(error, MAX_ENCODED_IMAGE_BYTES))),
         };
         return Some(decode_image_bytes(&bytes, format, limit).map(Some));
     }
-    #[cfg(target_os = "linux")]
-    if (state.data_control == Some(false) || std::env::var_os("WAYLAND_DISPLAY").is_none()) && attached_read_over(state, end) {
-        return Some(Err(ClipboardError::TimedOut));
-    }
-    let _ = (state, limit);
-    None
+    let _ = limit;
+    attached_read_ran_out(state).then_some(Err(ClipboardError::TimedOut))
 }
 
 /// The bitmap of a data-control offer in a deferred read, from its PNG; `None` where arboard reads it from X11: outside
