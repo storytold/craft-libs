@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, Politeness, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Entry, Politeness, Props as _, Scroll, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::{Divider, Text};
 use craft_ui::form::{Field, SliderField, SliderFieldLayout};
 use craft_ui::layout_components::{Row, Stack};
@@ -139,12 +139,12 @@ impl Items<'_> {
             }
             _ if id.is_empty() => {}
             "button" => {
-                if Button::new(label).id_salt((self.key, id)).enabled(enabled).show(ui).clicked() {
+                if clicked(&Button::new(label).id_salt((self.key, id)).enabled(enabled).show(ui)) {
                     self.out.events.push(PanelEvent::Click { target: id.to_owned() });
                 }
             }
             "file" => {
-                if Button::new(label).id_salt((self.key, id)).enabled(enabled && self.files).show(ui).clicked() {
+                if clicked(&Button::new(label).id_salt((self.key, id)).enabled(enabled && self.files).show(ui)) {
                     self.out.file = Some(FileRequest { target: id.to_owned(), extensions: extensions(item) });
                 }
             }
