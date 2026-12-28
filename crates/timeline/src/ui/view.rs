@@ -1414,7 +1414,8 @@ impl Component for TimelineView<'_> {
             let pointer = wheel.at.unwrap_or_else(|| cx.rect.center());
             let beside_rows = cx.memory::<PaneSpans>().0.iter().flatten().any(|pane| pane.contains(pointer.y));
             let headers = cx.flow.span(0.0, self.inset()).x_range();
-            let over_headers = self.header_tracks && beside_rows && headers.contains(pointer.x);
+            // The line between the two is the time area's.
+            let over_headers = self.header_tracks && beside_rows && headers.contains(pointer.x) && !(left..span.right()).contains(&pointer.x);
             // Only the header wheel marks the view's gesture, so a marked one began on a header and stays the panel's
             // wherever the pointer and the rows have gone.
             let turning = wheel.moved;

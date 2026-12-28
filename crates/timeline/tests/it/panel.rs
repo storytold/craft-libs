@@ -785,6 +785,10 @@ fn the_alt_wheel_over_the_headers_sizes_the_track_there() {
     turn_wheel(&mut panel, at, Modifiers::ALT, WHEEL_STEP);
     assert!(panel.wheel_heights().is_empty(), "over the clips no track changes its height: {:?}", panel.wheel_heights());
     assert!(zoom_of(&panel) > before, "over the clips the turn still zooms in from {before}");
+    let (before, row) = (zoom_of(&panel), panel.shown_row(A1));
+    turn_wheel(&mut panel, Pos2::new(row.lane_left, row.rect.center().y), Modifiers::ALT, WHEEL_STEP);
+    assert!(panel.wheel_heights().is_empty(), "the line where the clips begin is theirs: {:?}", panel.wheel_heights());
+    assert!(zoom_of(&panel) > before, "on that line the turn zooms in from {before}");
     let at = over_header(&panel, A1, panel.row("A1").center().y);
     turn_wheel(&mut panel, at, Modifiers::NONE, WHEEL_STEP);
     assert!(panel.wheel_heights().is_empty(), "the plain wheel changes no height: {:?}", panel.wheel_heights());
