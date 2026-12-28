@@ -826,7 +826,7 @@ impl ItemSource<TrackId> for Tracks<'_> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum GroupAction {
-    /// The fold disclosure was pressed (a click, or Enter or Space on it).
+    /// The fold disclosure was pressed (a click, or Enter on it).
     Fold,
     /// The name was clicked (or Enter, the Menu key or Shift+F10 on it): the host opens the group's menu from this rect.
     Menu(Rect),
