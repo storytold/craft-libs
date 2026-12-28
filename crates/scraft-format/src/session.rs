@@ -364,7 +364,7 @@ fn read_originals<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<s
         Invalid(IgnoredAny),
     }
 
-    let Archive::Records(records) = Archive::deserialize(deserializer)? else {
+    let Archive::Records(records) = Archive::deserialize(deserializer).map_err(|e| serde::de::Error::custom(format!("originals: {e}")))? else {
         return Ok(BTreeMap::new());
     };
     Ok(records
@@ -378,6 +378,49 @@ fn read_originals<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<s
             Some((SourceId(id), record))
         })
         .collect())
+}
+
+/// Only used on a failed archive read, after the version pass has already checked
+/// the JSON structure. Let serde_json find the end of each value without converting
+/// its numbers to f64. Object keys can themselves contain escaped punctuation.
+fn member_ranges(text: &str) -> impl Iterator<Item = (String, std::ops::Range<usize>)> {
+    let mut rest = text.trim_start().strip_prefix('{').unwrap_or_default();
+    std::iter::from_fn(move || {
+        let mut keys = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+        let name = keys.next()?.ok()?;
+        let tail = rest.get(keys.byte_offset()..)?.trim_start().strip_prefix(':')?.trim_start();
+        let mut values = serde_json::Deserializer::from_str(tail).into_iter::<serde::de::IgnoredAny>();
+        values.next()?.ok()?;
+        let (value, after) = tail.split_at_checked(values.byte_offset())?;
+        rest = after.trim_start().strip_prefix(',').unwrap_or_default();
+        let start = text.len() - tail.len();
+        Some((name, start..start + value.len()))
+    })
+}
+
+/// An untagged receipt buffers numbers before it can ignore a bad record. Retry
+/// with the archive read one entry at a time, leaving all other fields unchanged.
+fn recover_originals(text: &str) -> Option<Session> {
+    let (_, range) = member_ranges(text).find(|(key, _)| key == "originals")?;
+    let archive = text.get(range.clone())?;
+    let mut document = String::with_capacity(text.len() - archive.len() + 2);
+    document.push_str(text.get(..range.start)?);
+    document.push_str("{}");
+    document.push_str(text.get(range.end..)?);
+    let mut session: Session = serde_json::from_str(&document).ok()?;
+    for (key, entry) in member_ranges(archive) {
+        let value = archive.get(entry)?;
+        if let Ok(id) = key.parse::<u64>()
+            && id.to_string() == key
+        {
+            if let Ok(record) = serde_json::from_str(value) {
+                session.originals.insert(SourceId(id), record);
+            } else {
+                session.originals.remove(&SourceId(id));
+            }
+        }
+    }
+    Some(session)
 }
 
 /// The document.
@@ -1013,7 +1056,15 @@ impl Session {
         if ver > u64::from(Self::FORMAT_VERSION) {
             return Err(SessionError::Version(u32::try_from(ver).unwrap_or(u32::MAX)));
         }
-        let mut s: Session = serde_json::from_str(text).map_err(|e| SessionError::Format(e.to_string()))?;
+        let mut s: Session = serde_json::from_str(text).or_else(|e| {
+            let detail = e.to_string();
+            if detail.starts_with("originals: ")
+                && let Some(recovered) = recover_originals(text)
+            {
+                return Ok(recovered);
+            }
+            Err(SessionError::Format(detail))
+        })?;
         s.sanitize();
         s.validate()?;
         Ok(s)

@@ -236,6 +236,17 @@ mod tests {
         let recovered = Session::from_json(&damaged.to_string()).unwrap();
         assert_eq!(recovered.originals, saved.originals);
         assert_eq!(recovered.sources, saved.sources);
+        // A number too large for f64 is still JSON. Neither a damaged receipt
+        // nor its neighbours should affect the playable session.
+        let overflow = damaged.to_string().replace(r#"{"blake3":[0]}"#, r#"{"bytes":1e400}"#);
+        assert!(overflow.contains("1e400"));
+        let overflow = overflow.replace(r#""originals":"#, r#""orig\u0069nals":"#);
+        let recovered = Session::from_json(&overflow).unwrap();
+        let broken = overflow.replace(r#""sources":"#, r#""sources":false,"extra":"#);
+        assert!(Session::from_json(&broken).is_err());
+        assert!(Session::from_json(&overflow.replace("1e400", "1e+")).is_err());
+        assert_eq!(recovered.originals, saved.originals);
+        assert_eq!(recovered.sources, saved.sources);
         for invalid in [serde_json::json!({"1": {"bytes": "unknown"}}), serde_json::json!(false)] {
             damaged["originals"] = invalid;
             let recovered = Session::from_json(&damaged.to_string()).unwrap();
