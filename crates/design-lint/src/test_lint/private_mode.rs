@@ -38,7 +38,7 @@ fn for_tests(attrs: &[Attribute]) -> bool {
 
 /// Whether a file can hold a finding.
 pub(super) fn applies(src: &str) -> bool {
-    src.contains("mode") && src.contains("0o")
+    src.contains("mode") && src.contains("cfg")
 }
 
 /// The findings of a file that ships.
@@ -248,13 +248,11 @@ impl Names {
         GUARDS.iter().find(|(guard, _)| *guard == name).map(|(_, guards)| *guards)
     }
 
-    /// Possible permission bits from octal numbers, zero, constants in the file, and bit operators.
+    /// Possible permission bits from integer literals in any radix, constants in the file, and bit operators.
     fn values(&self, mode: &Expr) -> BTreeSet<u32> {
         let last = |block: &syn::Block| if let Some(Stmt::Expr(value, None)) = block.stmts.last() { self.values(value) } else { BTreeSet::new() };
         match peel(mode) {
-            Expr::Lit(syn::ExprLit { lit: Lit::Int(lit), .. }) if lit.base10_digits() == "0" || lit.to_string().starts_with("0o") => {
-                lit.base10_parse::<u32>().into_iter().map(|bits| bits & PERMISSIONS).collect()
-            }
+            Expr::Lit(syn::ExprLit { lit: Lit::Int(lit), .. }) => lit.base10_parse::<u32>().into_iter().map(|bits| bits & PERMISSIONS).collect(),
             Expr::Path(path) => path.path.segments.last().and_then(|name| self.modes.get(&name.ident.to_string())).cloned().unwrap_or_default(),
             Expr::Cast(cast) => self.values(&cast.expr),
             Expr::Unary(unary) if matches!(unary.op, UnOp::Not(_)) => self.values(&unary.expr).into_iter().map(|bits| !bits & PERMISSIONS).collect(),
@@ -291,6 +289,18 @@ impl<'ast> Visit<'ast> for Names {
     fn visit_item(&mut self, item: &'ast Item) {
         if !for_tests(item_attrs(item)) {
             visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+        if !for_tests(&f.attrs) {
+            visit::visit_impl_item_fn(self, f);
+        }
+    }
+
+    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
+        if !for_tests(&f.attrs) {
+            visit::visit_trait_item_fn(self, f);
         }
     }
 
@@ -471,6 +481,14 @@ impl<'ast> Visit<'ast> for Walk {
     fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
         if let Some(block) = &f.default {
             self.under(&f.attrs, |walk| walk.function(&f.sig, block));
+        }
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        let builders = self.current().map(|function| function.builders.clone());
+        visit::visit_block(self, block);
+        if let (Some(builders), Some(function)) = (builders, self.current()) {
+            function.builders = builders;
         }
     }
 

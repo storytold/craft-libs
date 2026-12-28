@@ -142,3 +142,13 @@ fn a_zero_in_the_mode(path: &Path, shared: bool) -> io::Result<File> {
     #[cfg(windows)]
     File::create_new(path)
 }
+
+fn private_mode_from_a_match(path: &Path, shared: bool) {
+    #[cfg(unix)]
+    OpenOptions::new().mode(match shared { true => 0o644, false => 0x180 }).open(path);
+}
+
+fn private_mode_from_xor(path: &Path) {
+    #[cfg(unix)]
+    OpenOptions::new().mode(0o666 ^ 0o066).open(path);
+}

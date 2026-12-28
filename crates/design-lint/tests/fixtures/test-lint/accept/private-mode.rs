@@ -136,3 +136,77 @@ mod tests {
         OpenOptions::new().mode(0o600).open(path);
     }
 }
+
+fn restricts_a_file_and_folder(path: &Path, dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        OpenOptions::new().mode(0o600).open(path)?;
+        DirBuilder::new().mode(0o700).create(dir)?;
+    }
+    #[cfg(windows)]
+    {
+        let user = owner_only::current_user_sid()?;
+        owner_only::restrict_to_owner(path, &user)?;
+        owner_only::restrict_to_owner(dir, &user)?;
+    }
+    Ok(())
+}
+
+fn mixed_radix_mask(path: &Path) {
+    #[cfg(unix)]
+    OpenOptions::new().mode(0o600 & 0x007).open(path);
+}
+
+impl Store {
+    #[cfg(test)]
+    fn test_mode() {
+        const IMPL_MODE: u32 = 0o600;
+    }
+}
+
+trait TestSupport {
+    #[cfg(test)]
+    fn test_mode() {
+        const TRAIT_MODE: u32 = 0o600;
+    }
+}
+
+fn ignores_modes_from_test_methods(path: &Path) {
+    const IMPL_MODE: u32 = 0o644;
+    const TRAIT_MODE: u32 = 0o644;
+    #[cfg(unix)]
+    {
+        OpenOptions::new().mode(IMPL_MODE).open(path);
+        OpenOptions::new().mode(TRAIT_MODE).open(path);
+    }
+}
+
+fn a_shadowed_file_builder(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    return owner_only::open_new_private_file(path);
+    #[cfg(unix)]
+    {
+        let mut options = OpenOptions::new();
+        {
+            let options = DirBuilder::new();
+            drop(options);
+        }
+        options.mode(0o700).open(path)
+    }
+}
+
+fn a_private_file(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    OpenOptions::new().mode(0o600).open(path)?;
+    #[cfg(windows)]
+    owner_only::create_private_file(path, &owner_only::current_user_sid()?, b"")?;
+    Ok(())
+}
+
+fn an_unsynced_private_file(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    OpenOptions::new().mode(0o600).open(path)?;
+    #[cfg(windows)]
+    owner_only::create_private_file_unsynced(path, b"")?;
+    Ok(())
+}

@@ -601,9 +601,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// However the private create fails, the token is in no file afterward, in the app's data folder
-    /// and in a folder that `CONTROL_DIR` names. The create fails after it wrote the token to its own
-    /// file, with an error of its own, by stopping its thread, or by taking longer than the limit.
+    /// In both control folders, a private create leaves no new file if it writes and then fails
+    /// or panics, or if it writes after the caller stops waiting. A failed replacement keeps the
+    /// old discovery file.
     #[test]
     fn a_failed_private_create_leaves_no_file_in_any_folder() {
         use std::sync::atomic::AtomicUsize;
@@ -619,11 +619,15 @@ mod tests {
         ROOT.set(root.path().to_owned()).unwrap();
         let default = App { data_dir: || Some(folder("data")), ..TEST };
         let named = App { env: |name| (name == "CONTROL_DIR").then(|| folder("named").into_os_string()), ..default };
-        for app in [default, named] {
+        for (app, expected) in [(default, folder("data").join("control")), (named, folder("named"))] {
             let path = app.token_path(7881).unwrap();
+            let discovery = app.current_port_path().unwrap();
             let dir = path.parent().unwrap();
+            assert_eq!(dir, expected);
+            assert_eq!(discovery.parent().unwrap(), expected);
+            let files = || std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>();
             let assert_empty = |case: &str| {
-                let files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+                let files = files();
                 assert!(files.is_empty(), "{case} in {}: {files:?}", dir.display());
             };
             let kinds = [
@@ -637,8 +641,8 @@ mod tests {
                 ErrorKind::TimedOut,
                 ErrorKind::Other,
             ];
+            static STUCK: AtomicUsize = AtomicUsize::new(0);
             for kind in kinds {
-                static STUCK: AtomicUsize = AtomicUsize::new(0);
                 let fails = move |p: &Path, contents: &[u8]| -> Result<()> {
                     create_new_file(p, contents)?;
                     Err(kind.into())
@@ -647,6 +651,17 @@ mod tests {
                 assert_eq!(made.unwrap_err().kind(), kind);
                 assert_empty(&kind.to_string());
             }
+
+            std::fs::write(&discovery, b"7878\n").unwrap();
+            let fails = |p: &Path, contents: &[u8]| -> Result<()> {
+                create_new_file(p, contents)?;
+                Err(ErrorKind::PermissionDenied.into())
+            };
+            let made = write_token_file_with(&discovery, "7881", true, |p, c| create_within(p, c, true, LONG, &STUCK, fails).0);
+            assert_eq!(made.unwrap_err().kind(), ErrorKind::PermissionDenied);
+            assert_eq!(files(), ["current.port"]);
+            assert_eq!(std::fs::read(&discovery).unwrap(), b"7878\n");
+            std::fs::remove_file(&discovery).unwrap();
 
             static STOPPED: AtomicUsize = AtomicUsize::new(0);
             let (wrote, written) = channel();
