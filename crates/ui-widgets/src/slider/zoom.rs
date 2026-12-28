@@ -152,9 +152,12 @@ impl<'a> ZoomBar<'a> {
             }
             let track_width = slider_width.max(2.0 * THUMB_RADIUS + 4.0);
             let (slider_id, slider_rect) = ui.allocate_space(vec2(track_width, HEIGHT));
-            // Handle `+` before drawing the slider so a click updates the thumb and its
-            // accessibility value in the same frame, while keeping the visual order − track + %.
-            if glyph_button(ui, true, labels.zoom_in, style)
+            // Reserve the `+` slot now (visual order − track + %), but register its focus after the
+            // slider so Tab follows that same order. The click is already known from this pass's
+            // interaction snapshot, so the slider still draws the final value this frame.
+            let (plus_id, plus_rect) = ui.allocate_space(vec2(BUTTON, BUTTON));
+            let plus_clicked = ui.ctx().read_response(plus_id).is_some_and(|r| r.clicked());
+            if plus_clicked
                 && let Some(up_to) = up_to
                 && up_to != *percent
             {
@@ -176,6 +179,7 @@ impl<'a> ZoomBar<'a> {
                 // rewrite the caller's value. Keep the slider's room so the block keeps its size.
                 ui.interact(slider_rect, slider_id, Sense::hover())
             };
+            glyph_button_at(ui, plus_id, plus_rect, true, labels.zoom_in, style);
             changed |= r.changed();
             ui.add_space(2.0 * GAP);
             let (rect, resp, visible) = control(ui, vec2(label_w, size.y));
@@ -208,7 +212,14 @@ fn control(ui: &mut Ui, size: Vec2) -> (Rect, Response, bool) {
 
 /// A thin `−` or `+` button with a hover fill; returns whether it was clicked.
 fn glyph_button(ui: &mut Ui, plus: bool, label: &str, style: &ZoomBarStyle) -> bool {
-    let (rect, resp, visible) = control(ui, vec2(BUTTON, BUTTON));
+    let (id, rect) = ui.allocate_space(vec2(BUTTON, BUTTON));
+    glyph_button_at(ui, id, rect, plus, label, style)
+}
+
+/// The glyph button in an already-allocated slot, registering its focus in call order.
+fn glyph_button_at(ui: &mut Ui, id: egui::Id, rect: Rect, plus: bool, label: &str, style: &ZoomBarStyle) -> bool {
+    let visible = ui.clip_rect().intersect(rect).is_positive();
+    let resp = ui.interact(rect, id, if visible { Sense::click() } else { Sense::hover() });
     if resp.hovered() || resp.has_focus() {
         ui.painter().rect_filled(rect, CornerRadius::same(3), style.hover);
     }

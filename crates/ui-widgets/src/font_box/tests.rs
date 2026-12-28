@@ -686,3 +686,123 @@ fn enter_in_the_same_frame_as_the_edit_commits_it() {
     assert!(changed, "Enter commits the edit made in the same frame");
     assert_ne!(size, Some(11.0), "the typed size reached the caller");
 }
+
+/// A glyph button fully clipped outside a scroll area drops focus, cannot be activated and reads
+/// as disabled.
+#[test]
+fn a_clipped_glyph_button_drops_focus_and_ignores_activation() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = FontBoxStyle::from_visuals(&egui::Visuals::light());
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(200.0, 100.0));
+    let clip = Rect::from_min_size(pos2(120.0, 0.0), vec2(80.0, 100.0));
+    let frame = |events: Vec<egui::Event>, clip: Option<Rect>| -> (egui::FullOutput, egui::Id, bool) {
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let mut id = egui::Id::NULL;
+        let mut clicked = false;
+        let mut full = ctx.run_ui(input, |ui| {
+            if let Some(clip) = clip {
+                ui.set_clip_rect(clip);
+            }
+            let r = glyph_button(ui, &style, Glyph::Grow, "Increase Font Size");
+            id = r.id;
+            clicked = r.clicked();
+        });
+        full.textures_delta.clear();
+        (full, id, clicked)
+    };
+    let (_, id, _) = frame(vec![], None);
+    ctx.memory_mut(|m| m.request_focus(id));
+    frame(vec![], None);
+    assert_eq!(ctx.memory(|m| m.focused()), Some(id), "the glyph button takes focus before clipping");
+    let (full, _, _) = frame(vec![], Some(clip));
+    assert_ne!(ctx.memory(|m| m.focused()), Some(id), "a fully clipped glyph button drops focus");
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let node = update.nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some("Increase Font Size")).expect("the glyph node");
+    assert!(node.is_disabled(), "the clipped glyph button reads as disabled");
+    let enter = egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let (_, _, clicked) = frame(vec![enter], Some(clip));
+    assert!(!clicked, "a clipped glyph button cannot be activated");
+}
+
+/// A fully clipped FontBox skips Tab navigation and never changes a value by keyboard.
+#[test]
+fn a_fully_clipped_font_box_is_skipped_by_tab_and_inert() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = FontBoxStyle::from_visuals(&egui::Visuals::light());
+    let labels =
+        FontBoxLabels { font: "Font", size: "Font Size", grow: "Increase Font Size", shrink: "Decrease Font Size", clear: "Clear Formatting" };
+    let families = vec!["Inter".to_string(), "Georgia".to_string()];
+    let (mut family, mut size) = ("Inter".to_string(), Some(11.0));
+    let clipped = Rect::from_min_size(pos2(500.0, 500.0), vec2(10.0, 10.0));
+    let mut frame = |events: Vec<egui::Event>| {
+        let input =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(500.0, 400.0))), events, ..Default::default() };
+        let mut out = FontBoxResponse::default();
+        let mut full = ctx.run_ui(input, |ui| {
+            ui.set_clip_rect(clipped);
+            out = FontBox::new(&mut family, &mut size, &families, &style, labels).clear(true).show(ui);
+        });
+        full.textures_delta.clear();
+        let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on").clone();
+        (out, update)
+    };
+    let frame_node = |update: &egui::accesskit::TreeUpdate, label: &str| {
+        update.nodes.iter().map(|(_, n)| n.clone()).find(|n| n.label() == Some(label)).expect("the node")
+    };
+    let (_, update) = frame(vec![]);
+    for label in ["Font", "Font Size", "Increase Font Size", "Decrease Font Size", "Clear Formatting"] {
+        assert!(frame_node(&update, label).is_disabled(), "the clipped {label} control reads as disabled");
+    }
+    let tab = egui::Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    for _ in 0..8 {
+        frame(vec![tab.clone()]);
+    }
+    assert!(ctx.memory(|m| m.focused()).is_none(), "Tab does not focus a fully clipped FontBox control");
+    let enter = egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let (r, _) = frame(vec![enter]);
+    assert!(!r.family_changed && !r.size_changed && !r.clear_clicked, "Enter activates nothing while clipped");
+    assert_eq!((family.as_str(), size), ("Inter", Some(11.0)), "the values survive a clipped activation");
+}
+
+/// A FontBox control scrolled out of a horizontal scroll area is revealed when keyboard focus
+/// reaches it.
+#[test]
+fn a_scrolled_out_font_box_control_scrolls_into_view_on_focus() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = FontBoxStyle::from_visuals(&egui::Visuals::light());
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(200.0, 100.0));
+    let frame = |events: Vec<egui::Event>| -> (egui::Id, Rect, Rect) {
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let (mut target, mut control, mut viewport) = (egui::Id::NULL, Rect::NOTHING, Rect::NOTHING);
+        let mut full = ctx.run_ui(input, |ui| {
+            egui::ScrollArea::horizontal().max_width(40.0).min_scrolled_width(0.0).animated(false).show(ui, |ui| {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                    ui.add_space(100.0);
+                    let r = glyph_button(ui, &style, Glyph::Grow, "Increase Font Size");
+                    target = r.id;
+                    control = r.rect;
+                    viewport = ui.clip_rect();
+                });
+            });
+        });
+        full.textures_delta.clear();
+        (target, control, viewport)
+    };
+    let (target, control, viewport) = frame(vec![]);
+    assert!(control.left() >= viewport.right(), "the control starts scrolled out: {control:?} vs {viewport:?}");
+    let tab = egui::Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    frame(vec![tab]);
+    assert_eq!(ctx.memory(|m| m.focused()), Some(target), "Tab reaches the scrolled-out FontBox control");
+    let mut control = control;
+    let mut viewport = viewport;
+    for _ in 0..3 {
+        let (_, c, v) = frame(vec![]);
+        control = c;
+        viewport = v;
+    }
+    let visible = viewport.intersect(control).width() >= control.width() - 0.5;
+    assert!(visible, "focusing the scrolled-out control scrolls it into view: {control:?} vs {viewport:?}");
+}

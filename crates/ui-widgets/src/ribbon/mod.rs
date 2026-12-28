@@ -217,7 +217,10 @@ impl<'a> Ribbon<'a> {
                 ui.shrink_clip_rect(body);
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 let row = |ui: &mut Ui| {
+                    // Only the horizontal axis scrolls this row; controls clipped vertically are
+                    // fixed and stay inert.
                     ui.data_mut(|d| {
+                        d.insert_temp(ui.unique_id().with("scroll-axes"), [true, false]);
                         d.insert_temp(captions_id(), captions);
                         d.insert_temp(levels_id(), levels);
                         d.insert_temp(group_index_id(), 0usize);
@@ -419,6 +422,9 @@ impl<'a> RibbonGroup<'a> {
                 .min_scrolled_width(0.0)
                 .max_height(viewport)
                 .show(ui, |ui| {
+                    // The folded popup scrolls on both axes, so controls clipped either way stay
+                    // reachable and are revealed on focus.
+                    ui.data_mut(|d| d.insert_temp(ui.unique_id().with("scroll-axes"), [true, true]));
                     ui.horizontal_wrapped(|ui| {
                         ui.scope_builder(
                             // The same explicit scope as the rows path: a control inside the group
@@ -477,10 +483,39 @@ fn focus_ring(painter: &egui::Painter, style: &RibbonStyle, response: &Response,
     }
 }
 
+/// Whether a control rect is reachable: at least partly inside the clip, or fully clipped only on
+/// an axis an enclosing scroll area can actually scroll.
+pub(crate) fn control_reachable(ui: &Ui, rect: Rect) -> bool {
+    let clip = ui.clip_rect();
+    if clip.intersect(rect).is_positive() {
+        return true;
+    }
+    let clipped = [rect.max.x <= clip.min.x || rect.min.x >= clip.max.x, rect.max.y <= clip.min.y || rect.min.y >= clip.max.y];
+    (0..2).all(|axis| !clipped[axis] || axis_scrolls(ui, axis))
+}
+
+/// Whether an enclosing scroll area can scroll `axis` (0 horizontal, 1 vertical). The ribbon's
+/// own scroll areas tag their axes; an untagged scroll area can only be known to scroll an axis
+/// when its clip is narrower than the parent (its viewport is observable), which keeps a fixed
+/// axis in a full-width vertical scroll area inert.
+fn axis_scrolls(ui: &Ui, axis: usize) -> bool {
+    ui.stack().iter().any(|node| {
+        if node.kind() != Some(egui::UiKind::ScrollArea) {
+            return false;
+        }
+        if let Some(axes) = ui.data(|d| d.get_temp::<[bool; 2]>(node.unique_id.with("scroll-axes"))) {
+            return axes[axis];
+        }
+        let parent_size = node.parent.as_ref().map_or(node.max_rect.size()[axis], |parent| parent.max_rect.size()[axis]);
+        ui.clip_rect().size()[axis] + 0.5 < parent_size
+    })
+}
+
 /// Whether a ribbon control is reachable: in a scrolling row a scrolled-out control stays
-/// focusable so the scroll area can reveal it; in a fixed row a fully clipped control is inert.
+/// focusable so the scroll area can reveal it; in a fixed row (or on a fixed axis) a fully
+/// clipped control is inert.
 fn control_sense(ui: &Ui, rect: Rect) -> (Sense, bool) {
-    let reachable = ui.stack().contained_in(egui::UiKind::ScrollArea) || ui.clip_rect().intersect(rect).is_positive();
+    let reachable = control_reachable(ui, rect);
     (if reachable { Sense::click() } else { Sense::hover() }, reachable)
 }
 

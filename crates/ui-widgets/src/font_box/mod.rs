@@ -336,12 +336,20 @@ fn field(
 
     let chevron = Rect::from_min_max(pos2(rect.right() - CHEVRON_W, rect.top()), rect.max);
     let text_rect = Rect::from_min_max(pos2(rect.left() + 6.0, rect.top()), pos2(chevron.left(), rect.bottom()));
+    // A fully clipped control outside a scroll area that can reveal it is inert, and a clipped
+    // control inside one asks the scroll area to reveal it when keyboard focus arrives.
+    let text_reachable = crate::ribbon::control_reachable(ui, text_rect);
+    let chevron_reachable = crate::ribbon::control_reachable(ui, chevron);
     // The fill goes under the text edit; the border is drawn over it below, once its state is known.
     ui.painter().rect_filled(rect, CornerRadius::same(style.radius), style.fill);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text_rect).layout(egui::Layout::left_to_right(Align::Center)));
+    if !text_reachable {
+        child.disable();
+    }
     let edit = child.add(
         TextEdit::singleline(&mut buf)
             .id(id.with("edit"))
+            .interactive(ui.is_enabled() && text_reachable)
             .frame(egui::Frame::NONE)
             .margin(vec2(0.0, 0.0))
             .align(egui::Align2::LEFT_CENTER)
@@ -350,7 +358,13 @@ fn field(
             .desired_width(text_rect.width()),
     );
     let edit = edit.on_hover_text(label);
-    let chev = ui.interact(chevron, id.with("chevron"), Sense::click());
+    if edit.gained_focus() {
+        edit.scroll_to_me(None);
+    }
+    let chev = ui.interact(chevron, id.with("chevron"), if chevron_reachable { Sense::click() } else { Sense::hover() });
+    if chev.gained_focus() {
+        chev.scroll_to_me(None);
+    }
     let hovered = edit.hovered() || chev.hovered();
 
     let painter = ui.painter();
@@ -367,7 +381,7 @@ fn field(
     painter.rect_stroke(rect, CornerRadius::same(style.radius), stroke, StrokeKind::Inside);
     let c = chevron.center();
     painter.line(vec![pos2(c.x - 4.0, c.y - 2.0), pos2(c.x, c.y + 2.0), pos2(c.x + 4.0, c.y - 2.0)], Stroke::new(1.2, style.chevron));
-    chev.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), label));
+    chev.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled() && chevron_reachable, label));
 
     let mut committed = None;
     let sizing = ui.is_sizing_pass();
@@ -493,7 +507,12 @@ enum Glyph {
 
 /// A 24×24 button with an `A` and a small mark: ▲ grow, ▼ shrink, an eraser for clear.
 fn glyph_button(ui: &mut Ui, style: &FontBoxStyle, glyph: Glyph, label: &str) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(style.height, style.height), Sense::click());
+    let (id, rect) = ui.allocate_space(vec2(style.height, style.height));
+    let reachable = crate::ribbon::control_reachable(ui, rect);
+    let response = ui.interact(rect, id, if reachable { Sense::click() } else { Sense::hover() });
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
     let painter = ui.painter();
     if response.hovered() {
         painter.rect_filled(rect, CornerRadius::same(style.radius), style.hover);
@@ -523,7 +542,7 @@ fn glyph_button(ui: &mut Ui, style: &FontBoxStyle, glyph: Glyph, label: &str) ->
             painter.rect_filled(r, CornerRadius::same(1), style.mark);
         }
     }
-    let (label, enabled) = (label.to_string(), ui.is_enabled());
+    let (label, enabled) = (label.to_string(), ui.is_enabled() && reachable);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
     response.on_hover_text(label)
 }

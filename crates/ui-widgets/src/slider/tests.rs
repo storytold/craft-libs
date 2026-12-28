@@ -204,9 +204,15 @@ fn a_focused_field_increment_publishes_the_snapped_value_in_that_frame() {
     frame(vec![Event::PointerMoved(p), pointer(p, true)]);
     frame(vec![pointer(p, false)]);
     let up = Event::Key { key: Key::ArrowUp, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
-    let (r, _) = frame(vec![up]);
+    let (r, full) = frame(vec![up]);
     assert_eq!(value, 110.0, "103 + step 10 snaps to 110");
     assert!(r.changed(), "the increment is reported in the same frame");
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let spin = update.nodes.iter().map(|(_, n)| n).find(|n| n.role() == egui::accesskit::Role::SpinButton).expect("the field node");
+    assert_eq!(spin.value(), Some("110"), "the field displays the accepted snapped value in that frame");
+    assert_eq!(spin.numeric_value(), Some(110.0), "the field publishes the accepted snapped value in that frame");
+    let slider = update.nodes.iter().map(|(_, n)| n).find(|n| n.role() == egui::accesskit::Role::Slider).expect("the slider node");
+    assert_eq!(slider.value(), Some("110"), "the slider also reports the accepted value");
 }
 
 /// Escape discards a typed off-grid draft instead of committing it on focus loss.
@@ -495,6 +501,48 @@ fn editing_a_pending_draft_back_to_the_model_value_clears_it() {
     assert_eq!(value, 100.0, "the stale draft must not commit 120");
 }
 
+/// A typed draft retired by a setting change does not return when the first setting comes back.
+#[test]
+fn a_draft_does_not_return_after_switching_settings() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut value = 100.0;
+    let mut frame = |events: Vec<Event>, label: &'static str| -> (FullOutput, f64) {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            Slider::new(&mut value, 0.0..=400.0, label, &style).width(200.0).step(10.0).editable(0, "").show(ui);
+        });
+        out.textures_delta.clear();
+        (out, value)
+    };
+    let (full, _) = frame(vec![], "A");
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let b = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == egui::accesskit::Role::SpinButton)
+        .and_then(|(_, n)| n.bounds())
+        .expect("the editable field bounds");
+    let p = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    frame(vec![Event::PointerMoved(p), pointer(p, true)], "A");
+    frame(vec![pointer(p, false)], "A");
+    for digit in ["1", "2", "3"] {
+        frame(vec![Event::Text(digit.into())], "A");
+    }
+    frame(vec![], "B");
+    frame(vec![key(Key::Tab)], "B");
+    let (_, value) = frame(vec![], "B");
+    assert_eq!(value, 100.0, "blurring under another setting does not commit the retired draft");
+    let (full, _) = frame(vec![], "A");
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let spin = update.nodes.iter().map(|(_, n)| n).find(|n| n.role() == egui::accesskit::Role::SpinButton).expect("the field node");
+    assert_eq!(spin.value(), Some("100"), "restoring the setting shows the model value, not the retired draft");
+    frame(vec![key(Key::Tab)], "A");
+    let (_, value) = frame(vec![], "A");
+    assert_eq!(value, 100.0, "the retired draft does not commit after the setting returns");
+}
+
 /// Disabling an editable slider mid-drag retires the saved field drag: releasing the pointer
 /// while disabled does not write the dragged value or report drag-stopped.
 #[test]
@@ -641,6 +689,52 @@ fn a_saved_field_drag_does_not_replay_when_the_range_returns() {
     let (_, commits, committed) = frame(vec![pointer(away, false)], range.clone());
     assert_eq!(commits, commits_after_change, "the retired drag must not fire on an unrelated release");
     assert_eq!(committed, committed_after_change, "the model value must not change on an unrelated release: {committed}");
+}
+
+/// Releasing a field drag after the same slider is rebound to a setting with the same field
+/// configuration does not write the old drag value into the replacement binding.
+#[test]
+fn a_field_drag_does_not_write_into_a_rebound_slider() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut first = 100.0;
+    let mut second = 200.0;
+    let mut commits = 0;
+    let mut committed = 0.0;
+    let mut frame = |events: Vec<Event>, second_binding: bool| -> (FullOutput, usize, f64) {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            let model = if second_binding { &mut second } else { &mut first };
+            let mut local = *model;
+            let resp = Slider::new(&mut local, 0.0..=400.0, "Zoom", &style).width(200.0).step(10.0).editable(0, "").show(ui);
+            if resp.drag_stopped() {
+                *model = local;
+                committed = local;
+                commits += 1;
+            }
+        });
+        out.textures_delta.clear();
+        (out, commits, committed)
+    };
+    let (full, _, _) = frame(vec![], false);
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let b = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == egui::accesskit::Role::SpinButton)
+        .and_then(|(_, n)| n.bounds())
+        .expect("the editable field bounds");
+    let p = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    frame(vec![Event::PointerMoved(p), pointer(p, true)], false);
+    for dx in [5.0, 10.0, 15.0, 20.0] {
+        frame(vec![Event::PointerMoved(pos2(p.x + dx, p.y))], false);
+    }
+    let (_, commits, committed) = frame(vec![pointer(pos2(p.x + 20.0, p.y), false)], true);
+    drop(frame);
+    assert_eq!(commits, 0, "no completion is reported on the replacement binding");
+    assert_eq!(first, 100.0, "the original binding is untouched");
+    assert_eq!(second, 200.0, "the replacement binding keeps its own value: {committed}");
 }
 
 /// The field is measured with DragValue's own text style, not Body, so a larger drag-value font
@@ -1372,4 +1466,41 @@ fn a_wrapping_parent_reserves_the_fields_minimum_width() {
     let rect = rect.unwrap();
     assert!(rect.right() <= row.right() + 0.01, "inside the parent: {rect:?} in {row:?}");
     assert!(rect.top() >= row.top() + HEIGHT / 2.0, "the whole slider moved to the next row: {rect:?}");
+}
+
+/// Tab visits the zoom bar's controls in visual order: −, slider, +, percentage.
+#[test]
+fn zoom_bar_tab_order_matches_visual_order() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = ZoomBarStyle {
+        slider: SliderStyle::from_visuals(&egui::Visuals::light()),
+        icon: Color32::GRAY,
+        hover: Color32::LIGHT_GRAY,
+        text: Color32::GRAY,
+        font: 12.0,
+    };
+    let labels = ZoomBarLabels { zoom: "Zoom", zoom_in: "Zoom In", zoom_out: "Zoom Out" };
+    let mut p = 100.0;
+    let tab = key(Key::Tab);
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        let mut out = ctx.run_ui(
+            RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 100.0))), events: vec![tab.clone()], ..Default::default() },
+            |ui| {
+                ZoomBar::new(&mut p, 10.0..=400.0, labels, &style).percent_label("Zoom level").show(ui);
+            },
+        );
+        out.textures_delta.clear();
+        let update = out.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+        let focused = ctx.memory(|m| m.focused()).expect("Tab focuses a control");
+        let node = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == focused.accesskit_id())
+            .map(|(_, n)| n)
+            .expect("the focused control is in the accessibility tree");
+        seen.push(node.label().unwrap_or_default().to_string());
+    }
+    assert_eq!(seen, ["Zoom Out", "Zoom", "Zoom In", "Zoom level"], "Tab follows the visual order");
 }

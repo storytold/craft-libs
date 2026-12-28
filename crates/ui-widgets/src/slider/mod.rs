@@ -47,6 +47,20 @@ fn parse_typed(text: &str, suffix: &str) -> Option<f64> {
     number.replace(',', ".").parse().ok()
 }
 
+/// Snap `v` to `step` and clamp it into `lo..=hi`.
+fn snap_to(v: f64, lo: f64, hi: f64, step: Option<f64>) -> f64 {
+    let v = match step {
+        // A step below the value's resolution makes the quotient overflow: keep the value as it
+        // is instead of turning it into infinity and clamping to the end of the range.
+        Some(s) => {
+            let snapped = (v / s).round() * s;
+            if snapped.is_finite() { snapped } else { v }
+        }
+        None => v,
+    };
+    if hi >= lo { v.clamp(lo, hi) } else { lo }
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -114,6 +128,7 @@ pub struct Slider<'a> {
 struct FieldEdit {
     v: f64,
     snapped: f64,
+    settings_id: Id,
     draft_id: Id,
     draft: Option<f64>,
     field_enabled: bool,
@@ -131,7 +146,8 @@ fn drag_button(pointer: &egui::PointerState) -> Option<PointerButton> {
 /// Apply a DragValue field edit to `value`, keeping an off-grid draft out of the caller's model
 /// until commit. Returns whether the model value changed.
 fn apply_field_value(ui: &mut Ui, field: &mut Response, response: &mut Response, value: &mut f64, edit: FieldEdit) -> bool {
-    let FieldEdit { v, snapped, draft_id, draft, field_enabled, increment, field_drag_id } = edit;
+    let FieldEdit { v, snapped, settings_id, draft_id, draft, field_enabled, increment, field_drag_id } = edit;
+    let incoming = *value;
     let editing = field.has_focus() && !field.lost_focus();
     let cancel_id = draft_id.with("escape");
     let cancelled_prev = ui.data_mut(|d| d.remove_temp::<bool>(cancel_id)).unwrap_or(false);
@@ -149,24 +165,24 @@ fn apply_field_value(ui: &mut Ui, field: &mut Response, response: &mut Response,
             if increment {
                 // Keyboard and accessibility increments publish their snapped result immediately,
                 // even when the current value was off the step grid.
-                ui.data_mut(|d| d.remove::<(f64, f64)>(draft_id));
+                ui.data_mut(|d| d.remove::<(Id, f64, f64)>(draft_id));
                 if snapped != *value {
                     *value = snapped;
                     response.mark_changed();
                     applied = true;
                 }
             } else if snapped == v {
-                ui.data_mut(|d| d.remove::<(f64, f64)>(draft_id));
+                ui.data_mut(|d| d.remove::<(Id, f64, f64)>(draft_id));
                 if v != *value {
                     *value = v;
                     response.mark_changed();
                     applied = true;
                 }
             } else {
-                ui.data_mut(|d| d.insert_temp(draft_id, (*value, v)));
+                ui.data_mut(|d| d.insert_temp(draft_id, (settings_id, incoming, v)));
             }
         } else if field.lost_focus() && draft.is_some() {
-            ui.data_mut(|d| d.remove::<(f64, f64)>(draft_id));
+            ui.data_mut(|d| d.remove::<(Id, f64, f64)>(draft_id));
             if snapped != *value {
                 *value = snapped;
                 response.mark_changed();
@@ -178,23 +194,24 @@ fn apply_field_value(ui: &mut Ui, field: &mut Response, response: &mut Response,
             applied = true;
         }
     } else {
-        ui.data_mut(|d| d.remove::<(f64, f64)>(draft_id));
+        ui.data_mut(|d| d.remove::<(Id, f64, f64)>(draft_id));
     }
     if field.lost_focus() {
-        ui.data_mut(|d| d.remove::<(f64, f64)>(draft_id));
+        ui.data_mut(|d| d.remove::<(Id, f64, f64)>(draft_id));
     }
     // Replay a value-field drag on the release frame for a release-only caller, just as the
     // track path does with its saved fraction. A release after the field was clipped still
     // completes the gesture that began while visible; a release after the slider was disabled,
-    // its target setting changed, or another button was released while the drag's own button is
-    // still held does not. The saved entry carries its target and initiating button, so a drag
-    // left under an earlier range cannot fire on an unrelated release either.
-    let saved = ui.data(|d| d.get_temp::<(Id, PointerButton, f64)>(field_drag_id));
-    let released = saved.is_some_and(|(_, button, _)| ui.input(|i| i.pointer.button_released(button)));
+    // its target setting or starting value changed, or another button was released while the
+    // drag's own button is still held does not. The saved entry carries its target setting,
+    // initiating button and starting value, so a drag left under an earlier range or binding
+    // cannot fire there.
+    let saved = ui.data(|d| d.get_temp::<(Id, PointerButton, f64, f64)>(field_drag_id));
+    let released = saved.is_some_and(|(_, button, _, _)| ui.input(|i| i.pointer.button_released(button)));
     // egui's interaction bookkeeping ends a drag on any button's release. While the saved drag's
     // own button is still held, that release is not this gesture's completion, so neither a replay
     // nor the field's transient drag-stopped flag may complete it.
-    if let Some((_, button, _)) = saved
+    if let Some((_, button, _, _)) = saved
         && ui.is_enabled()
         && !released
         && ui.input(|i| i.pointer.button_down(button))
@@ -202,24 +219,31 @@ fn apply_field_value(ui: &mut Ui, field: &mut Response, response: &mut Response,
         field.flags.remove(egui::response::Flags::DRAG_STOPPED);
     }
     if ui.is_enabled() && released {
-        ui.data_mut(|d| d.remove::<(Id, PointerButton, f64)>(field_drag_id));
-        if let Some((target, _, saved)) = saved
-            && target == draft_id
-            && saved != *value
+        ui.data_mut(|d| d.remove::<(Id, PointerButton, f64, f64)>(field_drag_id));
+        if let Some((target, _, base, saved)) = saved
+            && target == settings_id
+            && base.to_bits() == incoming.to_bits()
         {
-            *value = saved;
-            response.mark_changed();
-            response.flags.insert(egui::response::Flags::DRAG_STOPPED);
-            applied = true;
+            if saved != *value {
+                *value = saved;
+                response.mark_changed();
+                response.flags.insert(egui::response::Flags::DRAG_STOPPED);
+                applied = true;
+            }
+        } else {
+            // A retired drag (its setting or starting value changed) must neither write nor
+            // report completion for the replacement binding.
+            field.flags.remove(egui::response::Flags::DRAG_STOPPED);
         }
     } else if !ui.is_enabled() {
-        ui.data_mut(|d| d.remove::<(Id, PointerButton, f64)>(field_drag_id));
+        ui.data_mut(|d| d.remove::<(Id, PointerButton, f64, f64)>(field_drag_id));
     } else if field.dragged() && field.changed() {
         if let Some(button) = ui.input(|i| drag_button(&i.pointer)) {
-            ui.data_mut(|d| d.insert_temp(field_drag_id, (draft_id, button, *value)));
+            let base = saved.map_or(incoming, |(_, _, base, _)| base);
+            ui.data_mut(|d| d.insert_temp(field_drag_id, (settings_id, button, base, *value)));
         }
     } else if !field.dragged() && !ui.input(|i| i.pointer.any_down()) {
-        ui.data_mut(|d| d.remove::<(Id, PointerButton, f64)>(field_drag_id));
+        ui.data_mut(|d| d.remove::<(Id, PointerButton, f64, f64)>(field_drag_id));
     }
     applied
 }
@@ -317,17 +341,7 @@ impl<'a> Slider<'a> {
     }
 
     fn snap(&self, v: f64) -> f64 {
-        let (lo, hi) = (*self.range.start(), *self.range.end());
-        let v = match self.step {
-            // A step below the value's resolution makes the quotient overflow: keep the value as it
-            // is instead of turning it into infinity and clamping to the end of the range.
-            Some(s) => {
-                let snapped = (v / s).round() * s;
-                if snapped.is_finite() { snapped } else { v }
-            }
-            None => v,
-        };
-        if hi >= lo { v.clamp(lo, hi) } else { lo }
+        snap_to(v, *self.range.start(), *self.range.end(), self.step)
     }
 
     fn text(&self, v: f64, decimals: usize, suffix: &str) -> String {
@@ -492,10 +506,11 @@ impl<'a> Slider<'a> {
         if let Some((decimals, suffix)) = self.field {
             // A fixed width (the wider end of the range), so the field never resizes.
             let field_width = self.field_width(ui, decimals, suffix);
-            // The draft is keyed to the target setting, so reusing the Slider ID for another
-            // range, label, step or suffix cannot pick up the predecessor's pending edit.
-            let draft_id = response.id.with((
-                "field-draft",
+            // The draft and saved drag are keyed by the widget, with the target settings stored
+            // inside them, so switching settings retires the old entry instead of leaving it to
+            // return when the settings come back.
+            let settings_id = response.id.with((
+                "field-settings",
                 self.label,
                 suffix,
                 decimals,
@@ -503,19 +518,32 @@ impl<'a> Slider<'a> {
                 self.range.end().to_bits(),
                 self.step.map(f64::to_bits),
             ));
+            let draft_id = response.id.with("field-draft");
             let suffix_owned = suffix.to_string();
             let typed_suffix = suffix.trim().to_string();
             let range = self.range.clone();
-            let stored = ui.data(|d| d.get_temp::<(f64, f64)>(draft_id));
+            let stored = ui.data(|d| d.get_temp::<(Id, f64, f64)>(draft_id));
             let draft = match stored {
-                Some((base, draft)) if base.to_bits() == self.value.to_bits() => Some(draft),
+                Some((settings, base, draft)) if settings == settings_id && base.to_bits() == self.value.to_bits() => Some(draft),
                 Some(_) => {
-                    ui.data_mut(|d| d.remove::<(f64, f64)>(draft_id));
+                    ui.data_mut(|d| d.remove::<(Id, f64, f64)>(draft_id));
                     None
                 }
                 None => None,
             };
             let field_drag_id = response.id.with("field-drag");
+            let field_id_key = draft_id.with("field-id");
+            let prev_field_id = ui.data(|d| d.get_temp::<Id>(field_id_key));
+            let field_focused = prev_field_id.is_some_and(|id| ui.memory(|m| m.has_focus(id)));
+            let arrow_increment = field_focused && ui.input(|i| i.num_presses(Key::ArrowUp) + i.num_presses(Key::ArrowDown) > 0);
+            let access_increment = prev_field_id.is_some_and(|id| {
+                ui.input(|i| {
+                    use egui::accesskit::Action;
+                    i.num_accesskit_action_requests(id, Action::Increment) + i.num_accesskit_action_requests(id, Action::Decrement) > 0
+                })
+            });
+            let increment = arrow_increment || access_increment;
+            let (snap_lo, snap_hi, snap_step) = (*self.range.start(), *self.range.end(), self.step);
             let mut v = draft.unwrap_or(*self.value);
             let drag_speed = self.step.unwrap_or(1.0).abs().max(f64::EPSILON);
             let cursor = ui.cursor();
@@ -526,7 +554,6 @@ impl<'a> Slider<'a> {
             };
             let field_visible = ui.clip_rect().intersect(field_rect).is_positive();
             let field_enabled = ui.is_enabled() && field_visible;
-            let arrow_increment = ui.input(|i| i.num_presses(Key::ArrowUp) + i.num_presses(Key::ArrowDown) > 0);
             let mut field = ui
                 .add_enabled_ui(field_visible, |ui| {
                     ui.add_sized(
@@ -540,7 +567,12 @@ impl<'a> Slider<'a> {
                             // the field must not clamp an untouched value.
                             .clamp_existing_to_range(false)
                             .speed(drag_speed)
-                            .custom_formatter(move |v, _| format!("{v:.decimals$}{suffix_owned}"))
+                            .custom_formatter(move |v, _| {
+                                // Increments report the accepted snapped result in the same frame;
+                                // typed off-grid drafts keep showing exactly what was typed.
+                                let v = if increment { snap_to(v, snap_lo, snap_hi, snap_step) } else { v };
+                                format!("{v:.decimals$}{suffix_owned}")
+                            })
                             .custom_parser(move |t| parse_typed(t, &typed_suffix)),
                     )
                 })
@@ -549,13 +581,13 @@ impl<'a> Slider<'a> {
             // A typed value that snaps back to the current one (100.4 with a step of 1) is no
             // change: the field stays in the response (its rect and interaction) but its own
             // changed flag is not passed on. A disabled or clipped field cannot change anything.
-            let access_increment = ui.input(|i| {
-                use egui::accesskit::Action;
-                i.num_accesskit_action_requests(field.id, Action::Increment) + i.num_accesskit_action_requests(field.id, Action::Decrement) > 0
-            });
             let snapped = self.snap(v);
-            let edit = FieldEdit { v, snapped, draft_id, draft, field_enabled, increment: arrow_increment || access_increment, field_drag_id };
+            let edit = FieldEdit { v, snapped, settings_id, draft_id, draft, field_enabled, increment, field_drag_id };
             field_applied = apply_field_value(ui, &mut field, &mut response, self.value, edit);
+            ui.data_mut(|d| d.insert_temp(field_id_key, field.id));
+            if field_applied && increment {
+                ui.ctx().accesskit_node_builder(field.id, |builder| builder.set_numeric_value(*self.value));
+            }
             if field.changed() && !field_applied {
                 field.flags.remove(egui::response::Flags::CHANGED);
             }

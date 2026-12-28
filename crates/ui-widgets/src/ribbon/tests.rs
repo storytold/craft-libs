@@ -594,18 +594,60 @@ fn clipped_ribbon_controls_are_inert_outside_scroll_areas() {
     let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
     let (_, _, clicked) = run(away, vec![enter]);
     assert!(!clicked, "the clipped toggle cannot take Enter");
-    // A scrolled-out control inside a ScrollArea stays enabled for keyboard/scroll access.
+    // A control scrolled out along a scrollable (horizontal) axis stays enabled for keyboard
+    // access, and focusing it scrolls it into view.
     let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
     let mut out = ctx.run_ui(input, |ui| {
-        egui::ScrollArea::horizontal().max_width(40.0).show(ui, |ui| {
-            ui.add_space(100.0);
-            toggle(ui, &style, false, "Italic", |_, _, _| {});
+        egui::ScrollArea::horizontal().max_width(40.0).min_scrolled_width(0.0).show(ui, |ui| {
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                ui.add_space(100.0);
+                toggle(ui, &style, false, "Italic", |_, _, _| {});
+            });
         });
     });
     out.textures_delta.clear();
     let update = out.platform_output.accesskit_update.as_ref().expect("accesskit is on");
     let node = update.nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some("Italic")).expect("the scrolled toggle node");
-    assert!(!node.is_disabled(), "a scrolled-out ribbon control stays enabled inside a scroll area");
+    assert!(!node.is_disabled(), "a horizontally scrolled-out ribbon control stays enabled inside a scroll area");
+}
+
+/// A control fully clipped on a fixed axis (horizontally inside a vertical-only scroll area)
+/// stays inert: scrolling cannot reveal it.
+#[test]
+fn a_horizontally_clipped_control_in_a_vertical_scroll_area_is_inert() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = RibbonStyle::from_visuals(&egui::Visuals::light());
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(100.0, 100.0));
+    let frame = |events: Vec<egui::Event>| -> (egui::FullOutput, egui::Id, bool) {
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let mut id = egui::Id::NULL;
+        let mut clicked = false;
+        let mut full = ctx.run_ui(input, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(200.0);
+                    let r = toggle(ui, &style, false, "Italic", |_, _, _| {});
+                    id = r.id;
+                    clicked = r.clicked();
+                });
+            });
+        });
+        full.textures_delta.clear();
+        (full, id, clicked)
+    };
+    let (full, target, _) = frame(vec![]);
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let node = update.nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some("Italic")).expect("the toggle node");
+    assert!(node.is_disabled(), "a horizontally clipped control in a vertical scroll area is inert");
+    let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    for _ in 0..4 {
+        frame(vec![tab.clone()]);
+    }
+    assert_ne!(ctx.memory(|m| m.focused()), Some(target), "Tab skips the unreachable control");
+    let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let (_, _, clicked) = frame(vec![enter]);
+    assert!(!clicked, "Enter cannot activate the unreachable control");
 }
 
 /// Disabling the ribbon disables the contents of an already-open folded popup.
