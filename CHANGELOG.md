@@ -2969,6 +2969,9 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   pressed, got the focus, was raised, was shown again or took its level back.
 - A tab let go over a floating panel that covers another window's tab strip no longer joins that strip: where the panel takes
   no drop, the tab tears off.
+- Once the button went up over a target, a loss of the focus no longer takes the drop away before the target gets it, as an
+  Escape did not. That holds for every framework drag. `drag::cancel` and `drag::cancel_from` with `CancelReason::Escape` or
+  `CancelReason::Blur` then end nothing; with any other reason they end the session.
 - On X11 the main window is found in that order by its id (`X11Window::in_order`, `NativeWindow::of_x11_id`). The other
   windows are found by their titles (`NativeWindow::on_x11`), so two of them with one title keep the place the app knows,
   as does one the app titles through egui itself.
