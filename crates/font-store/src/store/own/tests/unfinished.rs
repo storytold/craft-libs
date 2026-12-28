@@ -625,8 +625,9 @@ fn what_a_removal_cant_delete_as_it_ends_is_deleted_by_a_later_call() {
         f.store.remove_family(SOURCE, "My Sans").unwrap();
         f.store.before_write = None;
         assert_eq!(f.store.installed(), []);
-        // The family is installed again before the removed files can go.
-        f.store.write_manifest(&Manifest { version: 1, families: vec![family.clone()] }).unwrap();
+        // The family is installed again before the removed files can go, by an app that doesn't know the list of
+        // saved removals: the record says so as well.
+        f.store.write_manifest(&Manifest { version: 1, families: vec![family.clone()], removed: Vec::new() }).unwrap();
         drop(f.store.lock().unwrap());
         if let Some(id) = entries(&removing).first() {
             let stage = removing.join(id);
@@ -641,6 +642,262 @@ fn what_a_removal_cant_delete_as_it_ends_is_deleted_by_a_later_call() {
         if is_link {
             assert_eq!(entries(&elsewhere), names(&family));
         }
+    }
+}
+
+/// Whether this user can change what its permissions forbid, as the superuser can.
+#[cfg(unix)]
+fn is_superuser(f: &Fixture) -> bool {
+    let probe = f.root.join("probed");
+    std::fs::create_dir_all(&probe).unwrap();
+    set_mode(&probe, 0o500);
+    writes_anyway(&probe)
+}
+
+/// Removes the family `name` of `source` while its temporary folder has the permissions `stage` and the record in
+/// it `record`, both from right before the manifest is saved. Returns the temporary folder.
+#[cfg(unix)]
+fn remove_with_modes(f: &mut Fixture, (source, name): (&str, &str), stage: u32, record: u32) -> PathBuf {
+    let removing = f.store.dir.join(REMOVING);
+    f.store.before_write = Some(Box::new({
+        let removing = removing.clone();
+        move |path| {
+            if path.file_name().is_some_and(|name| name == MANIFEST) {
+                let dir = removing.join(&entries(&removing)[0]);
+                set_mode(&dir.join(".removal.json"), record);
+                set_mode(&dir, stage);
+            }
+        }
+    }));
+    f.store.remove_family(source, name).unwrap();
+    f.store.before_write = None;
+    if is_superuser(f) { removing.join("gone") } else { stage_of(&f.store) }
+}
+
+/// What a saved removal couldn't delete can't list a family again, so a withdrawal doesn't look into it.
+#[cfg(unix)]
+#[test]
+fn a_withdrawal_passes_over_a_removal_that_was_saved() {
+    let mut f = Fixture::new();
+    install_with_system_fonts(&f);
+    f.add_indexed("an-index", "Indexed");
+    let stage = remove_with_modes(&mut f, ("an-index", "Indexed"), 0o500, 0o600);
+    if !is_superuser(&f) {
+        set_mode(&stage, 0o000);
+    }
+    assert_eq!(f.store.withdraw(SOURCE, "My Sans").unwrap(), Vec::<PathBuf>::new());
+    assert!(!f.store.is_available(SOURCE, "My Sans"));
+    if !is_superuser(&f) {
+        set_mode(&stage, 0o700);
+    }
+    drop(f.store.lock().unwrap());
+    assert_no_stages(&f.store);
+}
+
+/// The record can't be marked as the removal ends, and nothing can be deleted. The manifest tells all the same
+/// that the removal was saved, so an earlier build doesn't go back into the family that is installed again.
+#[cfg(unix)]
+#[test]
+fn a_saved_removal_whose_record_cant_be_marked_stays_saved() {
+    let mut f = Fixture::new();
+    let (old_bytes, bytes) = (font("My Sans", "Regular", 500), font("My Sans", "Regular", 600));
+    let old = f.install(&[&old_bytes]);
+    let family = f.install(&[&bytes]);
+    std::fs::write(f.folder(&family).join(&old.files[0].name), old_bytes).unwrap();
+    let stage = remove_with_modes(&mut f, (SOURCE, "My Sans"), 0o500, 0o400);
+
+    assert_eq!(f.install(&[&bytes]).files, family.files);
+    drop(f.store.lock().unwrap());
+    assert_eq!(entries(&f.folder(&family)), names(&family), "the earlier build doesn't come back");
+    if !is_superuser(&f) {
+        assert_eq!(entries(&stage).len(), 3, "the record and both files are still there");
+        set_mode(&stage, 0o700);
+    }
+    drop(f.store.lock().unwrap());
+    assert_no_stages(&f.store);
+    assert_eq!(entries(&f.folder(&family)), names(&family));
+    assert_eq!(f.store.verify(), []);
+    // The next write leaves out the folder that is gone.
+    f.store.write_manifest(&f.store.read_manifest()).unwrap();
+    assert_eq!(f.store.read_manifest().removed, [""; 0]);
+}
+
+/// A removal that was saved waits for the manifest too, also when its record says that it was saved.
+#[cfg(unix)]
+#[test]
+fn a_saved_removal_waits_for_a_manifest_that_can_be_read() {
+    let mut f = Fixture::new();
+    f.install(&[&font("My Sans", "Regular", 600)]);
+    let stage = remove_with_modes(&mut f, (SOURCE, "My Sans"), 0o500, 0o600);
+    if !is_superuser(&f) {
+        assert!(std::fs::read(stage.join(".removal.json")).unwrap().ends_with(b"\n"), "the record is marked");
+        set_mode(&stage, 0o700);
+        let left = entries(&stage);
+        assert_eq!(left.len(), 2);
+        let (manifest, aside) = (f.store.dir.join(MANIFEST), f.store.dir.join("aside"));
+        std::fs::rename(&manifest, &aside).unwrap();
+        for unreadable in [None, Some("{")] {
+            if let Some(text) = unreadable {
+                std::fs::write(&manifest, text).unwrap();
+            }
+            drop(f.store.lock().unwrap());
+            assert_eq!(entries(&stage), left, "{unreadable:?}: nothing goes");
+        }
+        std::fs::rename(&aside, &manifest).unwrap();
+    }
+    drop(f.store.lock().unwrap());
+    assert_no_stages(&f.store);
+    assert_eq!(f.store.installed(), []);
+}
+
+/// A new removal takes no name that the manifest still lists for a saved one, or it would count as saved before it
+/// is.
+#[test]
+fn a_new_removal_takes_no_name_of_a_saved_one() {
+    let mut f = Fixture::new();
+    f.install(&[&font("My Sans", "Regular", 600)]);
+    f.add_indexed("an-index", "Indexed");
+    f.store.remove_family("an-index", "Indexed").unwrap();
+    let saved = f.store.read_manifest().removed;
+    assert_eq!(saved.len(), 1);
+    let (process, number) = saved[0].split_once('-').unwrap();
+    let mut manifest = f.store.read_manifest();
+    // The names that this process gives next, as if an earlier process of that number had used them. Every
+    // folder has to be there as the list is written, or the write leaves it out.
+    let next: Vec<String> = (1..500).map(|step| format!("{process}-{}", number.parse::<u64>().unwrap() + step)).collect();
+    let removing = f.store.dir.join(REMOVING);
+    next.iter().for_each(|id| std::fs::create_dir_all(removing.join(id)).unwrap());
+    manifest.removed.extend(next.iter().cloned());
+    f.store.write_manifest(&manifest).unwrap();
+    next.iter().for_each(|id| std::fs::remove_dir(removing.join(id)).unwrap());
+
+    let [unsaved, _] = interrupted(&f.root, &mut f.store, |store| store.remove_family(SOURCE, "My Sans"));
+    let stage = stage_of(&unsaved);
+    assert!(!next.iter().any(|id| stage.ends_with(id)), "{}", stage.display());
+    drop(unsaved.lock().unwrap());
+    assert_eq!(unsaved.verify(), []);
+    assert_no_stages(&unsaved);
+}
+
+/// The files are back, but neither their second names in the temporary folder nor the ledger's backup can be
+/// deleted there. The record stays, so that a later call clears the folder.
+#[cfg(unix)]
+#[test]
+fn what_an_undone_removal_cant_clear_is_cleared_by_a_later_call() {
+    use super::super::super::LEDGER_BACKUP;
+    // With a backup that can be emptied, only the files' second names are left.
+    for (has_files, backup) in [(true, 0o600), (true, 0o400), (false, 0o400)] {
+        let f = Fixture::new();
+        let family = install_with_system_fonts(&f);
+        let before = ledger(&f.store);
+        if !has_files {
+            // A folder in the place of a file stays, so the removal takes out no file at all.
+            for name in names(&family) {
+                let file = f.folder(&family).join(name);
+                std::fs::remove_file(&file).unwrap();
+                std::fs::create_dir(&file).unwrap();
+            }
+        }
+        let [store, _] = interrupted(&f.root, &mut f.agent(), |agent| agent.remove_family(SOURCE, "My Sans"));
+        let stage = stage_of(&store);
+        set_mode(&stage.join(LEDGER_BACKUP), backup);
+        set_mode(&stage, 0o500);
+        drop(store.lock().unwrap());
+        assert_eq!(entries(&store.dir.join(&family.dir)), names(&family), "has_files: {has_files}");
+        assert_eq!(ledger(&store), before, "has_files: {has_files}: the family is available again");
+        if !is_superuser(&f) {
+            assert!(std::fs::metadata(stage.join(".removal.json")).unwrap().len() > 0, "has_files: {has_files}: the record stays");
+            set_mode(&stage, 0o700);
+        }
+        drop(store.lock().unwrap());
+        assert_eq!(ledger(&store), before, "has_files: {has_files}");
+        assert_no_stages(&store);
+    }
+}
+
+/// Where only the temporary folder can't be changed, the ledger's backup and the record are emptied, and a later
+/// call deletes them with the folder.
+#[cfg(unix)]
+#[test]
+fn an_emptied_backup_goes_with_its_folder() {
+    let f = Fixture::new();
+    install_with_system_fonts(&f);
+    let before = ledger(&f.store);
+    let [store, _] = interrupted(&f.root, &mut f.agent(), |agent| agent.remove_family(SOURCE, "My Sans"));
+    let stage = stage_of(&store);
+    // The files are gone from the temporary folder, so only the ledger is left to restore.
+    for file in names(&store.read_manifest().families[0]) {
+        std::fs::rename(stage.join(&file), store.dir.join(&store.read_manifest().families[0].dir).join(&file)).unwrap();
+    }
+    set_mode(&stage, 0o500);
+    drop(store.lock().unwrap());
+    assert_eq!(ledger(&store), before);
+    if !is_superuser(&f) {
+        let sizes: Vec<u64> = entries(&stage).iter().map(|left| std::fs::metadata(stage.join(left)).unwrap().len()).collect();
+        assert_eq!(sizes, [0, 0], "the backup and the record are empty");
+        set_mode(&stage, 0o700);
+    }
+    drop(store.lock().unwrap());
+    assert_no_stages(&store);
+}
+
+/// What keeps a withdrawal from reaching the backup of the ledger.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Closed {
+    Removing,
+    Stage,
+    Record,
+    Backup,
+}
+
+/// A withdrawal that can't keep an unfinished removal from listing the family again says so, and the next one
+/// makes up for it.
+#[cfg(unix)]
+#[test]
+fn a_withdrawal_that_cant_reach_the_ledgers_backup_is_an_error() {
+    use super::super::super::LEDGER_BACKUP;
+    for closed in [Closed::Removing, Closed::Stage, Closed::Record, Closed::Backup] {
+        let f = Fixture::new();
+        let family = install_with_system_fonts(&f);
+        let [store, _] = interrupted(&f.root, &mut f.agent(), |agent| agent.remove_family(SOURCE, "My Sans"));
+        let store = store.with_os_fonts(Fixture::os_fonts(&f.root));
+        // The place of a file is taken, so the removal can't be undone yet.
+        let taken = store.dir.join(&family.dir).join(&family.files[0].name);
+        std::fs::write(&taken, b"mine").unwrap();
+        let (removing, stage) = (store.dir.join(REMOVING), stage_of(&store));
+        let (path, open) = match closed {
+            Closed::Removing => (removing, 0o700),
+            Closed::Stage => (stage.clone(), 0o700),
+            Closed::Record => (stage.join(".removal.json"), 0o600),
+            Closed::Backup => (stage.join(LEDGER_BACKUP), 0o600),
+        };
+        if closed == Closed::Backup {
+            set_mode(&path, 0o400);
+            set_mode(&stage, 0o500);
+        } else {
+            set_mode(&path, 0o000);
+        }
+        let withdrawn = store.withdraw(SOURCE, "My Sans");
+        if is_superuser(&f) {
+            assert_eq!(withdrawn.unwrap(), Vec::<PathBuf>::new(), "{closed:?}");
+        } else {
+            assert!(matches!(withdrawn, Err(Error::Io { .. })), "{closed:?}: {withdrawn:?}");
+        }
+        assert!(!store.is_available(SOURCE, "My Sans"), "{closed:?}: the family is withdrawn");
+        if closed == Closed::Backup {
+            set_mode(&stage, 0o700);
+        }
+        if path.exists() {
+            set_mode(&path, open);
+        }
+
+        assert_eq!(store.withdraw(SOURCE, "My Sans").unwrap(), Vec::<PathBuf>::new(), "{closed:?}");
+        std::fs::remove_file(&taken).unwrap();
+        drop(store.lock().unwrap());
+        assert_eq!(store.verify(), [], "{closed:?}");
+        assert_no_stages(&store);
+        assert!(!store.is_available(SOURCE, "My Sans"), "{closed:?}: it stays withdrawn");
     }
 }
 

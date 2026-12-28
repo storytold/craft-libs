@@ -30,6 +30,7 @@ impl Manifest {
     fn safe(mut self) -> Self {
         self.families
             .retain(|f| safe_dir(&f.dir) && f.files.iter().all(|x| safe_file_name(&x.name)) && f.license_file.as_deref().is_none_or(safe_file_name));
+        self.removed.retain(|id| Stage::valid_name(id));
         self
     }
 }
@@ -136,7 +137,17 @@ impl FontStore {
     }
 
     pub(super) fn write_manifest(&self, manifest: &Manifest) -> Result<(), Error> {
-        let manifest = Manifest { version: 1, families: manifest.families.clone() };
+        self.write_manifest_with(manifest, None)
+    }
+
+    /// [`FontStore::write_manifest`], which also saves the removal whose temporary folder is `saved`. The
+    /// folders of earlier ones that are gone leave [`Manifest::removed`].
+    fn write_manifest_with(&self, manifest: &Manifest, saved: Option<&Stage>) -> Result<(), Error> {
+        let removing = self.dir.join(REMOVING);
+        let is_gone = |id: &str| std::fs::symlink_metadata(removing.join(id)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        let saved = saved.and_then(|stage| stage.dir.file_name()).map(|id| id.to_string_lossy().into_owned());
+        let removed = manifest.removed.iter().filter(|id| !is_gone(id)).cloned().chain(saved).collect();
+        let manifest = Manifest { version: 1, families: manifest.families.clone(), removed };
         let bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| io("saving the manifest")(std::io::Error::other(e)))?;
         self.write_file(MANIFEST, &bytes)
     }
@@ -195,7 +206,7 @@ impl FontStore {
             }
             taken.ledger = Some(backup);
         }
-        self.write_manifest(manifest)?;
+        self.write_manifest_with(manifest, Some(stage))?;
         let Err(error) = self.withdraw_for_removal(source, name, copies) else {
             taken.kept = true;
             return Ok(());

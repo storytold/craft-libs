@@ -133,7 +133,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `.removing/` for good. The next call that locks the store now puts the files back while `manifest.json` still lists
   them, and deletes them once it doesn't. It replaces no file, and leaves what a failed removal kept for recovery.
 - Removed files that can't be deleted yet stay in `.removing/`, not in `.staging/`, and the next call that locks the store
-  tries again.
+  tries again. Until then `manifest.json` names their folder in a new list, `removed`, so they don't go back into a family
+  that was installed again.
+- `FontStore::withdraw` gives `Error::Io` when it can't keep an agent's removal that was cut short from listing the
+  family's references to system files again. The family's copies are gone then, and another call tries again.
 
 ### craft-ui-contract: a web screen reader hears places in a set, orientation and sort order
 

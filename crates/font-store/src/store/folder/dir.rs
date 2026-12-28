@@ -66,7 +66,7 @@ impl Dir {
     }
 
     pub(in crate::store) fn names(&self) -> io::Result<Vec<OsString>> {
-        Ok(cap_primitives::fs::read_base_dir(&self.file)?.flatten().map(|e| e.file_name()).collect())
+        cap_primitives::fs::read_base_dir(&self.file)?.map(|entry| Ok(entry?.file_name())).collect()
     }
 
     /// What `name` is. A link isn't followed.
@@ -219,7 +219,7 @@ impl Dir {
     }
 
     pub(in crate::store) fn names(&self) -> io::Result<Vec<OsString>> {
-        Ok(std::fs::read_dir(&self.real)?.flatten().map(|e| e.file_name()).collect())
+        std::fs::read_dir(&self.real)?.map(|entry| Ok(entry?.file_name())).collect()
     }
 
     /// What `name` is. A link isn't followed.

@@ -239,6 +239,10 @@ pub struct InstalledFamily {
 struct Manifest {
     version: u32,
     families: Vec<InstalledFamily>,
+    /// The temporary folders in [`REMOVING`] of removals that were saved, each until it is gone: what is left
+    /// there never goes back. A new removal takes none of these names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    removed: Vec<String>,
 }
 
 fn google_fonts() -> String {
@@ -729,7 +733,7 @@ impl FontStore {
         self.check_withdrawal(source, name, None)?;
         let entry = manifest.families.remove(pos);
         let folder = self.dir.join(&entry.dir);
-        let stage = Stage::in_dir(&self.dir.join(REMOVING))?;
+        let stage = Stage::in_dir_excluding(&self.dir.join(REMOVING), &manifest.removed)?;
         let store = Folder::ByPath(self.dir.clone());
         let moving = [(folder, stage.dir.join(WHOLE))];
         let unlisted: Vec<String> = entry.files.into_iter().map(|f| f.name).collect();
@@ -783,7 +787,7 @@ impl FontStore {
         let name = removal.name;
         let aside = self.dir.join(REMOVING);
         // Never deleted with what is in it, which may not be the store's.
-        let stage = Stage::in_dir(&aside)?.keep_for_recovery();
+        let stage = Stage::in_dir_excluding(&aside, &removal.manifest.removed)?.keep_for_recovery();
         let dir = stage.dir.clone();
         let moved = dir.join(WHOLE);
         let store = Folder::ByPath(self.dir.clone());
@@ -861,7 +865,7 @@ impl FontStore {
         // Files are read and move through the folder held here, also when a link takes its place later.
         let own = own::is_own_source(source);
         let held = if own { Folder::hold(&folder).map_err(io(format!("removing {name}")))? } else { Folder::ByPath(folder.clone()) };
-        let stage = Stage::in_dir(&self.dir.join(REMOVING))?;
+        let stage = Stage::in_dir_excluding(&self.dir.join(REMOVING), &manifest.removed)?;
         let taking = |n: &OsStr| (folder.join(n), stage.dir.join(n));
         let mut moving: Vec<(PathBuf, PathBuf)> = removing.iter().map(|f| taking(f.as_ref())).collect();
         if own {

@@ -797,22 +797,24 @@ impl FontStore {
     /// Takes the family's copies out of the OS user font folder, from the user's own action. Only
     /// files the ledger lists go, and only while unchanged: returns the ones left in place because
     /// they changed since (or were moved or linked elsewhere). [`Error::NotAllowed`] for an agent,
-    /// [`Error::Io`] when a copy can't be read or deleted.
+    /// [`Error::Io`] when a copy can't be read or deleted. It is also returned after the copies went
+    /// when a removal of the family by an agent that was cut short could still list its references to
+    /// system files again: withdraw the family once more when the folder the error names can be changed.
     /// It blocks: call it off the UI thread.
     pub fn withdraw(&self, source: &str, name: &str) -> Result<Vec<PathBuf>, Error> {
         if self.caller != Caller::User {
             return Err(Error::NotAllowed);
         }
         let folder = self.os_fonts.as_ref().map_err(|reason| Error::Unsupported(reason.clone()))?;
-        let kept = {
+        let (kept, forgotten) = {
             let _lock = self.lock()?;
             let kept = self.unshare_locked(folder, source, name, None)?;
-            self.forget_ledger_backups(source, name);
-            kept
+            (kept, self.forget_ledger_backups(source, name))
         };
+        // The copies are gone also when the withdrawal can't be kept from being undone.
         folder.refresh();
         self.rescan();
-        Ok(kept)
+        forgotten.map(|()| kept)
     }
 
     /// After the user's install: copies new styles of an available family and brings its copies
