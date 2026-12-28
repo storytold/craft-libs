@@ -5,7 +5,8 @@ use crate::contract::{Component, EditResponse, Pointer as _, Validity, ValueOf};
 use crate::primitives::Adopted;
 use crate::runtime::memory::{MemoryStage, sub};
 use craft_behavior::{
-    CancelReason, EditEvent, Gesture, GestureNote, GesturePhase, Mixed, PartRef, PointerButton, PressCancel, PressPhase, Sense, Value, WheelPhase,
+    CancelReason, EditEvent, Gesture, GestureId, GestureNote, GesturePhase, Mixed, PartRef, PointerButton, PressCancel, PressPhase, Sense, Value,
+    WheelPhase,
 };
 use egui::{Id, Pos2};
 use std::sync::Arc;
@@ -283,7 +284,8 @@ impl<V: Value> ValueCx<'_, '_, V> {
     /// and `cancel` do for the component's own. The composite's gesture takes a fresh id; its `Commit` and `Cancel`
     /// carry the value the gesture began with, not the latest proposal. An event with no gesture of the composite's
     /// to end is dropped, and so is the rest of a child gesture whose adopted gesture already ended here: the child does
-    /// not see the composite's value change when its own value stays the same.
+    /// not see the composite's value change when its own value stays the same. A proposal after the child's `Set` opens a
+    /// gesture of its own.
     #[inline(never)]
     pub(crate) fn absorb(&mut self, event: EditEvent<V>) -> Option<EditEvent<V>> {
         let dead = self.core.press_held();
@@ -307,7 +309,14 @@ impl<V: Value> ValueCx<'_, '_, V> {
                 slot.before = Some(before.clone());
                 Some(EditEvent::begin(fresh, before, label, doc_key))
             }
-            EditEvent::Update { value, .. } => {
+            EditEvent::Update { id, value, .. } => {
+                if !slot.is_running() {
+                    if slot.dead {
+                        return None;
+                    }
+                    self.begin_adopted(id, fresh);
+                }
+                let slot = self.gesture_slot();
                 slot.proposal = Some(value.clone());
                 Some(EditEvent::update(slot.id, value))
             }
@@ -346,6 +355,19 @@ impl<V: Value> ValueCx<'_, '_, V> {
             }
             _ => None,
         }
+    }
+
+    /// Opens the gesture `fresh` for a child whose gesture `child` goes on after its `Set` ended the one adopted from it,
+    /// as a proposal of the component's own opens one when none runs.
+    fn begin_adopted(&mut self, child: GestureId, fresh: GestureId) {
+        let before = self.before();
+        let (label, doc_key) = (self.core.label_arc(), self.core.resolved.doc_key);
+        let slot = self.gesture_slot();
+        *slot = slot.ended(false);
+        slot.adopted = Some((child, fresh));
+        slot.id = fresh;
+        slot.before = Some(before.clone());
+        self.queue(EditEvent::begin(fresh, before, label, doc_key));
     }
 
     /// [`Edit::set`].
