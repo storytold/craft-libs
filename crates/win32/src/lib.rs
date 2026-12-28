@@ -17,11 +17,13 @@ use std::mem::transmute;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use winsafe::{self as w, co, msg};
 
+/// Regional, file-locking and automation helpers shared by native VBA hosts.
+pub mod vba;
+
 pub mod display;
 pub mod keyboard;
 pub mod pointer_hooks;
 pub mod security;
-pub mod vba;
 
 /// Tells this crate's subclass from another one on the same window.
 const SUBCLASS_ID: usize = 0x4352_5733;
