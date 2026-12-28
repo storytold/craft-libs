@@ -1,13 +1,16 @@
-//! JPEG XL container metadata (ISO/IEC 18181-2): the `Exif` and `xml ` boxes.
+//! JPEG XL [codestream header](fn@header) and container metadata (ISO/IEC 18181-2).
 //!
-//! A JPEG XL file is either a bare codestream (`FF 0A`, no metadata) or an ISO base media file
+//! A JPEG XL file is either a bare codestream (`FF 0A`, no boxes) or an ISO base media file
 //! that starts with the 12-byte `JXL ` signature box. Its metadata boxes may be stored as they
 //! are, or wrapped in a `brob` box: the real box type followed by a Brotli stream of the payload.
 //! An `Exif` payload starts with a four-byte big-endian `tiff_header_offset`: the TIFF header
 //! begins that many bytes after the prefix.
 
 use crate::container::Embedded;
-use crate::cr3::{MAX_BOXES, be32, boxes};
+use crate::cr3::{MAX_BOXES, be32, box_iter};
+
+mod header;
+pub use header::{Header, HeaderError, header};
 
 /// The signature box every JPEG XL container starts with.
 const SIGNATURE: &[u8; 12] = b"\0\0\0\x0cJXL \r\n\x87\n";
@@ -15,7 +18,7 @@ const SIGNATURE: &[u8; 12] = b"\0\0\0\x0cJXL \r\n\x87\n";
 /// A decompressed `brob` payload larger than this is left out, as too large for metadata.
 const MAX_BROB: usize = 32 << 20;
 
-/// Whether `bytes` are a JPEG XL container (a bare codestream is not: it carries no metadata).
+/// Whether `bytes` are a JPEG XL container (a bare codestream carries no boxes).
 pub fn is_jxl_container(bytes: &[u8]) -> bool {
     bytes.starts_with(SIGNATURE)
 }
@@ -28,7 +31,7 @@ pub fn metadata(bytes: &[u8]) -> Embedded {
         return out;
     }
     let mut budget = MAX_BOXES;
-    for b in boxes(bytes, SIGNATURE.len(), bytes.len(), &mut budget) {
+    for b in box_iter(bytes, SIGNATURE.len(), bytes.len(), &mut budget) {
         if out.exif.is_some() && out.xmp.is_some() {
             break;
         }
@@ -169,6 +172,39 @@ mod tests {
         assert_eq!(e.xmp.as_deref(), Some("<one/>"));
         assert_eq!(embedded(&[0xff, 0x0a, 1, 2, 3, 4]), Embedded::default());
         assert!(!is_jxl_container(b"\0\0\0\x0cJXL \r\n\x87"));
+    }
+
+    #[test]
+    fn animated_float_header_uses_the_canvas_and_finds_alpha_after_depth() {
+        // Original synthetic prefix, fields in wire order, least significant bit first.
+        let mut bits = Vec::new();
+        let mut put = |n, value: u32| bits.extend((0..n).map(|i| ((value >> i) & 1) as u8));
+        put(16, 0x0aff);
+        put(9, 0b101000101); // height 24, 16:9
+        put(6, 0b100010); // extra fields, normal orientation, intrinsic size follows
+        put(9, 0b001000001); // 8 by 8 intrinsic
+        put(1, 0); // no preview
+        put(8, 1); // animation, 100 ticks per second, loop forever, no timecodes
+        put(7, 0b0100011); // binary16
+        put(7, 0b0000100); // wide buffers, two extra channels
+        put(10, 0b0000000010); // depth, 8 bits, full resolution, unnamed
+        put(1, 1); // default alpha
+        put(5, 0b01100); // no XYB, embedded grayscale profile
+        let bytes: Vec<u8> = bits.chunks(8).map(|chunk| chunk.iter().rev().fold(0, |acc, &b| (acc << 1) | b)).collect();
+        let info = header(&bytes).unwrap();
+        assert_eq!(info.display_size(), (24 * 16 / 9, 24));
+        assert!(info.animated && info.float_samples && info.has_alpha);
+        assert_eq!((info.bits_per_sample, info.color_channels), (16, 1));
+    }
+
+    #[test]
+    fn excessive_dimensions_and_channel_counts_are_refused() {
+        // Synthetic square of side 2^30, then an 8x8 canvas declaring 4096 extra channels.
+        assert!(header(&[0xff, 0x0a, 0xfe, 0xff, 0xff, 0xff, 0x13]).is_err());
+        let mut stream = vec![0xff, 0x0a, 0x41];
+        stream.extend_from_slice(&[0x80, 0xff, 0xff]); // fourteenth count bit followed by default alpha flags
+        stream.extend_from_slice(&[0xff; 514]); // enough default alpha bundles to complete the header
+        assert!(header(&stream).is_err());
     }
 
     #[test]

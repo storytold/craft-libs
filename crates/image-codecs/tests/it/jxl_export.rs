@@ -1,6 +1,9 @@
 //! Lossless JPEG XL export and honest export-only capability reporting.
 
-use craft_image_codecs::{ASYMMETRIC_EXCEPTIONS, ChannelLayout, CodecError, Format, SampleType, caps, decode, detect, from_extension};
+use craft_image_codecs::{
+    ASYMMETRIC_EXCEPTIONS, ChannelLayout, CodecError, Format, SampleType, caps, decode, detect, from_extension, jxl_header, probe_allocation_size,
+    probe_size,
+};
 #[cfg(feature = "jxl-encode")]
 use craft_image_codecs::{EncodeOptions, Image, encode};
 
@@ -78,6 +81,12 @@ fn jpeg_xl_decodes_losslessly_with_independent_decoder() {
             let encoded = encode(&input, Format::Jxl, &EncodeOptions::default()).unwrap();
             let decoder = JxlImage::builder().read(&encoded[..]).unwrap();
             assert_eq!((decoder.width(), decoder.height()), (w, h));
+            let header = jxl_header(&encoded).unwrap();
+            assert_eq!(header.display_size(), (decoder.width(), decoder.height()));
+            assert_eq!(header.bits_per_sample as usize, sample.bytes() * 8);
+            assert_eq!(header.color_channels, if layout == ChannelLayout::Gray { 1 } else { 3 });
+            assert_eq!(header.has_alpha, output_channels == 4);
+            assert!(!header.float_samples && !header.animated);
             let render = decoder.render_frame(0).unwrap();
             let mut stream = render.stream();
             assert_eq!(stream.channels() as usize, output_channels, "{layout:?} {sample:?}");
@@ -119,4 +128,67 @@ fn jpeg_xl_rejects_one_pixel_images_without_panicking() {
     // zune-jpegxl currently requires at least two pixels on each axis.
     let image = Image::from_u8(1, 1, ChannelLayout::Rgb, vec![42, 100, 255]).unwrap();
     assert!(matches!(encode(&image, Format::Jxl, &EncodeOptions::default()), Err(CodecError::Encode { format: Format::Jxl, .. })));
+}
+
+#[cfg(feature = "jxl-encode")]
+#[test]
+fn feature_config_jxl_orientation_survives_box_boundaries() {
+    // Our encoder's corrected 16-bit RGBA header for two small dimensions (see
+    // correct_16_bit_alpha_header). Insert orientation 6 and default tone mapping,
+    // then repad to a byte boundary without changing the encoded frame.
+    let input = Image::from_u16(3, 2, ChannelLayout::Rgba, &[12345; 24]).unwrap();
+    let mut bare = encode(&input, Format::Jxl, &EncodeOptions::default()).unwrap();
+    let mut bits: Vec<u8> = (0..78).map(|i| (bare[i / 8] >> (i % 8)) & 1).collect();
+    bits.insert(75, 1); // tone_mapping.all_default
+    bits.splice(43..44, [1, 1, 0, 1, 0, 0, 0]); // extra_fields, orientation-1, no intrinsic size, preview or animation
+    bare.splice(..10, bits.chunks(8).map(|chunk| chunk.iter().rev().fold(0, |acc, &b| (acc << 1) | b)));
+
+    let container = b"\0\0\0\x0cJXL \r\n\x87\n\0\0\0\x14ftypjxl \0\0\0\0jxl ";
+    let whole = [container.as_slice(), b"\0\0\0\0jxlc", &bare].concat();
+    let mut split = container.to_vec();
+    for (tag, data) in [(0u32, &bare[..1]), (1, &bare[1..6]), (0x80000002, &bare[6..])] {
+        split.extend_from_slice(&(12 + data.len() as u32).to_be_bytes());
+        split.extend_from_slice(b"jxlp");
+        split.extend_from_slice(&tag.to_be_bytes());
+        split.extend_from_slice(data);
+    }
+    for bytes in [&bare, &whole, &split] {
+        let info = jxl_header(bytes).unwrap();
+        assert_eq!(info.stored_size, input.dimensions());
+        assert_eq!(probe_allocation_size(bytes).unwrap(), input.dimensions());
+        assert_eq!(info.orientation.to_exif(), 6);
+        assert_eq!(info.display_size(), (input.height(), input.width()));
+        assert!(info.has_alpha);
+        #[cfg(feature = "jxl")]
+        {
+            let size = decode(bytes).unwrap().dimensions();
+            assert_eq!(info.display_size(), size);
+            assert_eq!(probe_size(bytes).unwrap(), size);
+        }
+        #[cfg(not(feature = "jxl"))]
+        assert!(matches!(probe_size(bytes), Err(CodecError::Unsupported { format: Format::Jxl, .. })));
+    }
+    // A missing middle part or a premature last flag must not join unrelated data.
+    let first_tag = container.len() + 8;
+    split[first_tag + 13 + 3] = 2;
+    assert!(jxl_header(&split).is_err());
+    split[first_tag + 13 + 3] = 1;
+    split[first_tag] = 0x80;
+    assert!(jxl_header(&split).is_err());
+    for end in 0..11 {
+        assert!(jxl_header(&bare[..end]).is_err());
+    }
+}
+
+#[test]
+fn feature_config_jxl_header_can_report_a_canvas_beyond_decode_limits() {
+    // Synthetic 1 by 2^30 canvas with default metadata, no frame.
+    let bytes = [0xff, 0x0a, 0xfe, 0xff, 0xff, 0xff, 0x01, 0x80];
+    let header = jxl_header(&bytes).unwrap();
+    assert_eq!(header.display_size(), (1, 1 << 30));
+    assert_eq!(probe_allocation_size(&bytes).unwrap(), header.stored_size);
+    #[cfg(feature = "jxl")]
+    assert!(matches!(probe_size(&bytes), Err(CodecError::LimitExceeded(_))));
+    #[cfg(not(feature = "jxl"))]
+    assert!(matches!(probe_size(&bytes), Err(CodecError::Unsupported { format: Format::Jxl, .. })));
 }
