@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### winit: X11 window levels stay after a window is shown, and the pin's other fixes
+
+- Repinned winit at `e4bb65fefc3423acc6be89f4e7a2101b9bdb7fd3`, `craft::egui_fork::WINIT_REV`; egui stays. Apps that
+  patch winit set `rev` to this revision.
+- On X11, a window created hidden, or hidden and shown again, gets its window level when it is shown, so an
+  always-on-top window stays above the ordinary windows (storytold/winit#81).
+- Wayland and X11 gain an API to start a drag out of a window (storytold/winit#78).
+- On Windows, deleting the last character of an input method composition ends the composition (storytold/winit#41).
+- On macOS, Apple Korean key text that was dropped is committed (storytold/winit#87).
+- The pin also brings fixes for the Clippy lints of Rust 1.101 (storytold/winit#83).
+
 ### vendor/simplecss, vendor/usvg: an app sets how many rules and declarations a drawing's styles may have
 
 - The new `simplecss::StyleSheet::with_limit` makes a style sheet that keeps up to the given number of rules and
