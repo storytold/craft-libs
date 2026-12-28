@@ -14,7 +14,7 @@ use crate::{ChannelLayout, DecodeOptions, Format, Limits, SampleType, decode_wit
 pub fn embedded_icc(bytes: &[u8]) -> Result<Option<Vec<u8>>, CodecError> {
     if crate::detect(bytes) == Some(Format::Png) {
         let cap = crate::codecs::via_image::MAX_ICC_BYTES.min(Limits::default().max_alloc);
-        crate::codecs::via_image::png_profile_fits(bytes, 0, cap, &mut 0, &mut std::collections::HashSet::new())?;
+        crate::codecs::via_image::png_profile_fits(bytes, 0, cap, &mut 0, &mut 0, &mut std::collections::HashSet::new())?;
     }
     Ok(decode_with(bytes, &DecodeOptions::default())?.icc)
 }

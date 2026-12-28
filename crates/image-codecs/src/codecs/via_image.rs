@@ -139,7 +139,7 @@ pub(crate) fn gif_plausible(bytes: &[u8], w: u32, h: u32, bpp: u64) -> Result<()
 /// Most bytes one embedded iCCP profile of an icon may inflate to: 255 APP2 segments of a JPEG,
 /// the largest profile any of our formats carries, and far past any real one.
 const MAX_ICO_ICC_BYTES: u64 = 255 * 65_519;
-/// Most bytes hashed and inflated together while checking an icon's embedded iCCP profiles.
+/// Most bytes hashed, and independently most bytes inflated, while checking an icon's embedded iCCP profiles.
 /// Entries may point into overlapping chunk chains, so this bounds the check's own work.
 const MAX_ICO_ICC_TOTAL: u64 = 64 << 20;
 
@@ -152,6 +152,7 @@ pub(crate) fn png_profile_fits(
     start: usize,
     cap: u64,
     total: &mut u64,
+    hashed: &mut u64,
     visited: &mut std::collections::HashSet<usize>,
 ) -> Result<(), CodecError> {
     const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
@@ -175,8 +176,8 @@ pub(crate) fn png_profile_fits(
                 let Some(next) = end.checked_add(4) else { break };
                 // Distinct nested entries can overlap even if no chunk header is visited twice.
                 // Reserve all hashing work before reading the payload, including rejected CRCs.
-                *total = total.saturating_add(u64::from(len) + 4);
-                if *total > MAX_ICO_ICC_TOTAL {
+                *hashed = hashed.saturating_add(u64::from(len) + 4);
+                if *hashed > MAX_ICO_ICC_TOTAL {
                     return Err(CodecError::LimitExceeded("embedded colour profiles exceed the checking budget".into()));
                 }
                 if be32(end) != Some(crc32fast::hash(&b[at + 4..end])) {
@@ -222,10 +223,11 @@ fn ico_png_profiles_fit(b: &[u8], limits: &Limits) -> Result<(), CodecError> {
     offsets.sort_unstable();
     offsets.dedup();
     let mut total = 0u64;
+    let mut hashed = 0u64;
     // Chunk offsets already walked by any start: a walk from here repeats the earlier one, so stop.
     let mut visited = std::collections::HashSet::new();
     for start in offsets {
-        png_profile_fits(b, start, cap, &mut total, &mut visited)?;
+        png_profile_fits(b, start, cap, &mut total, &mut hashed, &mut visited)?;
     }
     Ok(())
 }
@@ -542,12 +544,15 @@ mod indexed_tests {
         let start = 22 + 33;
         let end = start + 12 + u32::from_be_bytes(small[start..start + 4].try_into().unwrap()) as usize;
         let mut both = [&small[..end], &large[start..]].concat();
-        let check = |bytes: &[u8]| png_profile_fits(bytes, 22, 64, &mut 0, &mut Default::default());
+        let check = |bytes: &[u8]| png_profile_fits(bytes, 22, 64, &mut 0, &mut 0, &mut Default::default());
         assert!(check(&both).is_ok());
+        let mut inflated = MAX_ICO_ICC_TOTAL - 32;
+        assert!(png_profile_fits(&small, 22, 64, &mut inflated, &mut 0, &mut Default::default()).is_ok());
+        assert_eq!(inflated, MAX_ICO_ICC_TOTAL);
         both[end - 1] ^= 1;
         assert!(matches!(check(&both), Err(CodecError::LimitExceeded(_))));
-        let mut total = MAX_ICO_ICC_TOTAL - 1;
-        let bad = png_profile_fits(&both[..end], 22, 64, &mut total, &mut Default::default());
+        let mut hashed = MAX_ICO_ICC_TOTAL - 1;
+        let bad = png_profile_fits(&both[..end], 22, 64, &mut 0, &mut hashed, &mut Default::default());
         assert!(matches!(bad, Err(CodecError::LimitExceeded(_))), "even a rejected chunk spends the hash budget");
     }
 
