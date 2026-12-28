@@ -175,6 +175,7 @@ pub fn header(bytes: &[u8]) -> Result<Header, Error> {
 }
 
 impl<'a> Archive<'a> {
+    /// Read the header and index the allocation tables in `bytes`. Entries are extracted on demand.
     pub fn open(bytes: &'a [u8], limits: Limits) -> Result<Self, Error> {
         Self::open_src(Src::Bytes(bytes), limits)
     }
@@ -313,7 +314,6 @@ impl<'a> Archive<'a> {
         self.extracted
     }
 
-    /// Extract an entry by name: decompress, undo the byte predictor and verify the CRC.
     /// What is left of the limits for documents embedded in this one.
     pub(crate) fn remaining(&self) -> Limits {
         Limits { max_total: self.limits.max_total.saturating_sub(self.extracted), ..self.limits }
@@ -329,6 +329,11 @@ impl<'a> Archive<'a> {
         Ok(())
     }
 
+    /// Extract an entry by name. Decompress it as needed, undo its byte predictor, and verify its CRC.
+    /// Check the entry's declared unpacked size against both size limits and charge it to the
+    /// total budget before extraction. If extraction fails, keep the charge and return the
+    /// same error on later requests. Missing entries return [`Error::Malformed`], exceeded
+    /// limits return [`Error::Limit`], and source read failures return [`Error::Io`].
     pub fn read(&mut self, name: &str) -> Result<Vec<u8>, Error> {
         if let Some(e) = self.failed.get(name) {
             return Err(*e);

@@ -327,3 +327,26 @@ pub(crate) fn local_names_include(head: &[u8], name: &str, control: Option<&crat
     }
     Ok(false)
 }
+
+#[cfg(all(test, feature = "pcraft-pixels"))]
+mod tests {
+    use super::*;
+    use crate::integration::common::{store, zip};
+
+    #[test]
+    fn indexed_lookup_keeps_the_first_duplicate_after_a_hash_collision() {
+        let name = "duplicate";
+        let bytes = zip(&[store("other", b""), store(name, b"first"), store(name, b"second")]);
+        let zip = Zip::open(Src::Bytes(&bytes), None).unwrap();
+        let first = zip.find(name, None).unwrap().unwrap();
+        assert!(std::ptr::eq(first, &zip.entries[1]));
+
+        let mut index = zip.index(None).unwrap();
+        let indexed = |index: &Index| zip.indexed(index, name, None).unwrap().unwrap();
+        assert!(std::ptr::eq(first, indexed(&index)));
+
+        // Make the name's hash point to the earlier entry with a different name.
+        index.places.insert(index.hasher.hash_one(name.as_bytes()), 0);
+        assert!(std::ptr::eq(first, indexed(&index)));
+    }
+}

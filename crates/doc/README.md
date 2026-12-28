@@ -84,8 +84,9 @@ ZIP central directory, and each call then reads the entries it needs. The other 
   `icc_profile()` and `layers()` need the feature `pcraft-pixels` and give what
   `pcraft_icc_profile` and `PcraftLayers::open_with_cancel` give. The limits cover one call. An
   entry that is larger packed than unpacked counts with its packed size.
-- `manifest_size()`, `directory_size()` and `padding()` tell how many bytes reading the bundle
-  takes, for a caller that limits its work.
+- The ZIP directory metadata includes `manifest_size()` (the declared unpacked size of `manifest.json`),
+  `directory_size()` (the size of the central directory), and `padding()` (the sum of the
+  positive differences between packed and unpacked sizes across all entries).
 - The callback `cancelled` covers the opening and every call.
 - A source that can't be read gives `Error::Read` with the message of its error.
 - The place of an entry is checked when the entry is read. The calls that take bytes check all

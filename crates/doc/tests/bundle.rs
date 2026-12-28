@@ -113,7 +113,7 @@ fn an_entry_larger_packed_than_unpacked_counts_as_what_is_read_of_it() {
 }
 
 #[test]
-fn a_bundle_tells_the_sizes_that_reading_it_takes() {
+fn a_bundle_reports_sizes_from_its_directory() {
     let manifest = pcraft_manifest(1, "[]", "");
     // Compressed, these bytes take more than they are.
     let packed = noise(1);
@@ -186,21 +186,21 @@ fn a_bundle_cut_short_or_damaged_gives_the_error_of_the_whole_file() {
 
 #[test]
 fn a_list_of_entries_over_the_limit_is_not_read() {
-    // An end record that gives a list of 65 MiB, before which the source has only zeros.
+    // A ZIP signature and an end record separated by a 65 MiB central directory.
     struct Sparse(Vec<u8>);
     const SIZE: u32 = 65 << 20;
+    const START: u32 = 4;
+    const END: u64 = (START + SIZE) as u64;
     impl ByteSource for Sparse {
         fn len(&self) -> u64 {
-            u64::from(SIZE) + self.0.len() as u64
+            END + self.0.len() as u64
         }
 
         fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
-            assert!(buf.len() < SIZE as usize, "the list was read");
-            for (at, b) in (offset..).zip(buf) {
-                *b = match at {
-                    0..4 => b"PK\x03\x04"[at as usize],
-                    _ => at.checked_sub(u64::from(SIZE)).map_or(0, |i| self.0[i as usize]),
-                };
+            match (offset, buf.len()) {
+                (0, 4) => buf.copy_from_slice(b"PK\x03\x04"),
+                (END, len) if len == self.0.len() => buf.copy_from_slice(&self.0),
+                _ => panic!("unexpected read at {offset} for {} bytes", buf.len()),
             }
             Ok(())
         }
@@ -208,6 +208,7 @@ fn a_list_of_entries_over_the_limit_is_not_read() {
     let mut end = zip(&[]);
     end[10] = 1;
     end[12..16].copy_from_slice(&SIZE.to_le_bytes());
+    end[16..20].copy_from_slice(&START.to_le_bytes());
     let result = PcraftBundle::open(&Sparse(end), &Limits::default(), &|| false).err();
     assert!(matches!(&result, Some(Error::LimitExceeded(why)) if why.contains("central directory")), "{result:?}");
 }

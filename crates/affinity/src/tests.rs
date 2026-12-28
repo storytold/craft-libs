@@ -1,6 +1,43 @@
 //! Unit tests on synthetic inputs; `tests/it/real_files.rs` covers public Affinity documents.
 
+use std::io;
+use std::ops::Range;
+use std::sync::Mutex;
+
+use crate::ByteSource;
+
+/// A source that records attempted reads and fails any read that reaches `broken`.
+struct Noted {
+    bytes: Vec<u8>,
+    reported_len: u64,
+    read: Mutex<Vec<Range<u64>>>,
+    broken: Option<u64>,
+}
+
+impl Noted {
+    fn new(bytes: Vec<u8>, broken: Option<u64>) -> Self {
+        Self { reported_len: bytes.len() as u64, bytes, read: Mutex::default(), broken }
+    }
+}
+
+impl ByteSource for Noted {
+    fn len(&self) -> u64 {
+        self.reported_len
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        let range = offset..offset + buf.len() as u64;
+        let broken = self.broken.is_some_and(|at| range.contains(&at));
+        self.read.lock().unwrap().push(range);
+        if broken {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.bytes.read_at(offset, buf)
+    }
+}
+
 mod preview {
+    use super::Noted;
     use crate::container::header;
     use crate::*;
     use proptest::prelude::*;
@@ -55,6 +92,25 @@ mod preview {
             assert!(preview(&b[..end]).is_err(), "{end}");
             assert!(preview_from(&&b[..end]).is_err(), "{end}");
         }
+    }
+
+    #[test]
+    fn ranged_preview_stops_on_read_failures_and_oversized_payloads() {
+        let bytes = fixture();
+        let reads = [0..72, 72..101, 101..bytes.len() as u64];
+        for (i, range) in reads.iter().enumerate() {
+            let source = Noted::new(bytes.clone(), Some(range.start));
+            assert_eq!(preview_from(&source), Err(Error::Io(std::io::ErrorKind::PermissionDenied)));
+            assert_eq!(source.read.lock().unwrap().as_slice(), &reads[..=i]);
+        }
+
+        let mut source = Noted::new(bytes, Some(101));
+        let size = MAX_PREVIEW_BYTES as u32 + 1;
+        source.bytes[84..88].copy_from_slice(&(size + 13).to_le_bytes());
+        source.bytes[96..100].copy_from_slice(&size.to_le_bytes());
+        source.reported_len = 101 + u64::from(size);
+        assert!(matches!(preview_from(&source), Err(Error::Limit(_))));
+        assert_eq!(source.read.lock().unwrap().as_slice(), &reads[..2]);
     }
 
     #[test]
@@ -189,11 +245,12 @@ mod preview {
 }
 
 mod archive {
+    use super::Noted;
+    use crate::Error;
     use crate::container::{Archive, Limits};
     use crate::source::Src;
     use crate::stream::{self, Kind, Tag, Value};
     use crate::synth::{self, F, Method, tag};
-    use crate::{ByteSource, Error};
     use proptest::prelude::*;
 
     fn doc() -> Vec<u8> {
@@ -294,34 +351,6 @@ mod archive {
         assert_eq!(Archive::open_within(src, Limits::default(), 2, 306).unwrap_err(), Error::Limit("archive entry names too long"));
     }
 
-    /// A file that notes the ranges read of it, and fails the reads that reach `broken`.
-    struct Noted {
-        bytes: Vec<u8>,
-        read: std::sync::Mutex<Vec<std::ops::Range<u64>>>,
-        broken: Option<u64>,
-    }
-
-    impl Noted {
-        fn new(bytes: Vec<u8>, broken: Option<u64>) -> Self {
-            Self { bytes, read: Default::default(), broken }
-        }
-    }
-
-    impl ByteSource for Noted {
-        fn len(&self) -> u64 {
-            self.bytes.len() as u64
-        }
-
-        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
-            let range = offset..offset + buf.len() as u64;
-            if self.broken.is_some_and(|at| range.contains(&at)) {
-                return Err(std::io::ErrorKind::PermissionDenied.into());
-            }
-            self.read.lock().unwrap().push(range);
-            self.bytes.read_at(offset, buf)
-        }
-    }
-
     /// Bytes that don't compress, so an entry of them takes its size in the file.
     fn noise(len: usize) -> Vec<u8> {
         let mut x = 1u32;
@@ -381,6 +410,30 @@ mod archive {
             let read = |opened: Result<Archive, Error>| opened.and_then(|mut a| a.read("doc.dat")).unwrap_err();
             assert_eq!(read(Archive::open_from(&cut, Limits::default())), read(Archive::open(&cut, Limits::default())), "{end}");
         }
+    }
+
+    #[test]
+    fn a_directory_record_can_skip_beyond_the_read_window_but_not_eof() {
+        let mut bytes = synth::container(&[], None);
+        let fat = u64::from_le_bytes(bytes[16..24].try_into().unwrap()) as usize;
+        bytes[fat + 56..fat + 58].copy_from_slice(&2u16.to_le_bytes());
+        bytes.extend(700u16.to_le_bytes());
+        bytes.extend([0; 10]);
+        bytes.extend([b'd'; 700]);
+        let second = bytes.len();
+        bytes.extend(1u16.to_le_bytes());
+        bytes.extend([0; 10]);
+        bytes.push(b'e');
+
+        let file = Noted::new(bytes, Some(second as u64 - 1));
+        Archive::open_from(&file, Limits::default()).unwrap();
+        assert!(file.read.lock().unwrap().iter().any(|range| range.start == second as u64));
+
+        let mut bytes = file.bytes;
+        bytes[fat + 56..fat + 58].copy_from_slice(&1u16.to_le_bytes());
+        bytes.truncate(second - 1);
+        let truncated = Noted::new(bytes, None);
+        assert_eq!(Archive::open_from(&truncated, Limits::default()).unwrap_err(), Error::Malformed("truncated data"));
     }
 
     // Regression test for #1710: ruzstd 0.9.0 let a block decompress to more than its frame's

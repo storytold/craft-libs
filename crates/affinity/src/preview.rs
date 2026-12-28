@@ -46,8 +46,11 @@ pub fn preview(bytes: &[u8]) -> Result<Preview<'_>, Error> {
 /// [`Preview`] with bytes of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnedPreview {
+    /// Encoded PNG bytes of the thumbnail.
     pub png: Vec<u8>,
+    /// Thumbnail width in pixels.
     pub width: u32,
+    /// Thumbnail height in pixels.
     pub height: u32,
 }
 
