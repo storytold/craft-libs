@@ -559,6 +559,58 @@ fn a_node_says_its_place_and_orientation_while_its_role_takes_them() {
     canvas.remove();
 }
 
+/// The size of a set is on the list's node, past a generic container, and each item's element says it. The items' own
+/// nodes stay the same when the list grows, and their elements say the new size.
+#[wasm_bindgen_test]
+fn an_items_element_follows_the_size_its_list_has() {
+    use accesskit::Role;
+    let (canvas, mut frames) = mirror();
+    let render = |frames: &mut Frames, size: usize| {
+        frames.frame(vec![], |ui| {
+            let list = ui.allocate_response(egui::vec2(100.0, 48.0), egui::Sense::hover()).id;
+            let (row, item) = (list.with("row"), list.with("item"));
+            ui.ctx().register_accesskit_parent(row, list);
+            ui.ctx().register_accesskit_parent(item, row);
+            ui.ctx().accesskit_node_builder(list, |node| {
+                node.set_role(Role::List);
+                node.set_size_of_set(size);
+            });
+            ui.ctx().accesskit_node_builder(row, |node| node.set_role(Role::GenericContainer));
+            ui.ctx().accesskit_node_builder(item, |node| {
+                node.set_role(Role::ListItem);
+                node.set_label("Harbour");
+                node.set_position_in_set(1);
+            });
+        });
+    };
+    render(&mut frames, 4);
+    let root = canvas.next_element_sibling().unwrap();
+    let item = root.query_selector("[aria-label=Harbour]").unwrap().unwrap();
+    let place = || ["aria-posinset", "aria-setsize"].map(|name| item.get_attribute(name));
+    assert_eq!(place(), [Some("2".to_owned()), Some("4".to_owned())]);
+    render(&mut frames, 5);
+    assert_eq!(place(), [Some("2".to_owned()), Some("5".to_owned())], "a list that grew");
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
+/// A heading's element says its level counted from one, and says none once the role has no level.
+#[wasm_bindgen_test]
+fn a_heading_says_its_level_counted_from_one() {
+    let (canvas, mut frames) = mirror();
+    describe(&mut frames, |node| {
+        node.set_role(accesskit::Role::Heading);
+        node.set_level(1);
+    });
+    let root = canvas.next_element_sibling().unwrap();
+    let control = root.query_selector("[aria-label='More options']").unwrap().unwrap();
+    assert_eq!(control.get_attribute("aria-level").as_deref(), Some("2"));
+    describe(&mut frames, |node| node.set_level(1));
+    assert!(!control.has_attribute("aria-level"), "a button has no level");
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
 #[wasm_bindgen_test]
 fn a_meter_follows_the_displayed_range_and_clears_a_stale_reading() {
     let (canvas, mut frames) = mirror();
