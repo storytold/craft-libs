@@ -66,6 +66,13 @@ impl Dir {
         cap_primitives::fs::open(&self.file, name, &options)
     }
 
+    /// Opens the file `name`, which is there, for writing. An error for a link.
+    pub(super) fn open_file_to_write(&self, name: &Path) -> io::Result<File> {
+        let mut options = OpenOptions::new();
+        options.write(true)._cap_fs_ext_follow(FollowSymlinks::No);
+        cap_primitives::fs::open(&self.file, name, &options)
+    }
+
     /// Makes the file `name` for writing. An error when something is there.
     pub(super) fn create_file(&self, name: &Path) -> io::Result<File> {
         cap_primitives::fs::open(&self.file, name, OpenOptions::new().write(true).create_new(true))
@@ -203,6 +210,14 @@ impl Dir {
     pub(super) fn open_file(&self, name: &Path) -> io::Result<File> {
         let file = File::open(self.real.join(name))?;
         if self.find(name)?.is_symlink() { Err(io::ErrorKind::InvalidInput.into()) } else { Ok(file) }
+    }
+
+    /// Opens the file `name`, which is there, for writing. An error for a link.
+    pub(super) fn open_file_to_write(&self, name: &Path) -> io::Result<File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        // `FILE_FLAG_OPEN_REPARSE_POINT` opens a link itself, not what it leads to.
+        let file = std::fs::OpenOptions::new().write(true).custom_flags(0x0020_0000).open(self.real.join(name))?;
+        if file.metadata()?.is_symlink() { Err(io::ErrorKind::InvalidInput.into()) } else { Ok(file) }
     }
 
     /// Makes the file `name` for writing. An error when something is there.

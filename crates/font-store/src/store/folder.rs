@@ -155,6 +155,29 @@ impl Folder {
         file_id(a).is_some_and(|there| Some(there) == file_id(b))
     }
 
+    /// Whether the file or link at `staged`, in the temporary folder open as `stage`, has the folder's
+    /// file `to` as a second name, or for a link another link there with its target, so that nothing is
+    /// lost when the staged name goes. A link at `to` isn't followed. Only Unix makes a second name on
+    /// the way back ([`Folder::put_in`]).
+    pub(super) fn has_second_name(&self, stage: &Dir, staged: &Path, to: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            use cap_primitives::fs::MetadataExt;
+            let (Ok(file), Ok(there)) = (find_staged(stage, staged), self.find(to)) else { return false };
+            if file.is_symlink() {
+                // [`Dir::rename_new`] makes a new link where links can't have two names.
+                return std::fs::read_link(staged).is_ok_and(|target| std::fs::read_link(to).is_ok_and(|there| there == target));
+            }
+            // With one name left, both paths lead to that name, as through a link to the temporary folder.
+            file.nlink() > 1 && (file.dev(), file.ino()) == (there.dev(), there.ino())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (stage, staged, to);
+            false
+        }
+    }
+
     /// Whether a folder, or a link to one, is at `path`, one of the folder's files.
     pub(super) fn has_folder(&self, path: &Path) -> bool {
         match self {
@@ -288,6 +311,16 @@ pub(super) fn move_between(stage: &Dir, path: &Path, to: &Dir) -> io::Result<()>
 /// something is there.
 pub(super) fn create_staged(stage: &Dir, path: &Path) -> io::Result<File> {
     stage.create_file(split(path)?.1)
+}
+
+/// Empties the regular file at `path` in the temporary folder open as `stage`. That needs no right to
+/// change the folder, which deleting the file does.
+pub(super) fn empty_staged(stage: &Dir, path: &Path) -> io::Result<()> {
+    let name = split(path)?.1;
+    if !stage.find(name)?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    stage.open_file_to_write(name)?.set_len(0)
 }
 
 /// Deletes the file or the link at `path` in the temporary folder open as `stage`.

@@ -151,6 +151,112 @@ fn a_file_that_a_later_call_removed_does_not_come_back() {
     assert_no_stages(&store);
 }
 
+/// An earlier build has another name than the listed file, and goes with it.
+#[test]
+fn an_earlier_build_of_a_style_that_a_later_call_removed_does_not_come_back() {
+    let mut f = Fixture::new();
+    let old_bytes = font("My Sans", "Regular", 500);
+    let old = f.install(&[&old_bytes]).files.remove(0).name;
+    let family = f.install(&[&font("My Sans", "Regular", 600), &font("My Sans", "Bold", 500)]);
+    std::fs::write(f.folder(&family).join(&old), old_bytes).unwrap();
+    let (regular, bold): (Vec<String>, Vec<String>) = names(&family).into_iter().partition(|name| same_face(name, &old));
+    assert_eq!((regular.len(), bold.len()), (1, 1));
+    let [store, _] = interrupted(&f.root, &mut f.store, |store| store.remove_family(SOURCE, "My Sans"));
+    let folder = store.dir.join(&family.dir);
+    for name in [&old, &regular[0], &bold[0]] {
+        std::fs::write(folder.join(name), b"mine").unwrap();
+    }
+    store.remove_files(SOURCE, "My Sans", &regular).unwrap();
+    for name in [&old, &bold[0]] {
+        std::fs::remove_file(folder.join(name)).unwrap();
+    }
+    drop(store.lock().unwrap());
+    assert_eq!(entries(&folder), bold);
+    assert_eq!(store.verify(), []);
+    assert_no_stages(&store);
+}
+
+/// The folder of an app's family is held, and the one of an index's is found by its path.
+#[test]
+fn files_go_back_into_a_family_folder_that_is_gone() {
+    let mut f = Fixture::new();
+    f.install(&[&font("My Sans", "Regular", 600), &font("My Sans", "Bold", 500)]);
+    f.add_indexed("an-index", "Indexed");
+    for (source, name) in [(SOURCE, "My Sans"), ("an-index", "Indexed")] {
+        let family = f.store.installed_family(source, name).unwrap();
+        let [store, _] = interrupted(&f.root.join(name), &mut f.store, |store| store.remove_files(source, name, &names(&family)));
+        let folder = store.dir.join(&family.dir);
+        std::fs::remove_dir(&folder).unwrap();
+        drop(store.lock().unwrap());
+        assert_eq!(entries(&folder), names(&family));
+        assert_eq!(store.verify(), []);
+        assert_no_stages(&store);
+    }
+}
+
+/// A link that leads to the file in the temporary folder is not a second name for it, and neither is
+/// that file's own name in a folder that is a link to the temporary one.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_file_in_the_temporary_folder_does_not_delete_it() {
+    let mut f = Fixture::new();
+    let family = f.install(&[&font("My Sans", "Regular", 600)]);
+    let [store, _] = interrupted(&f.root, &mut f.store, |store| store.remove_family(SOURCE, "My Sans"));
+    let name = &family.files[0].name;
+    let (staged, link) = (stage_of(&store).join(name), store.dir.join(&family.dir).join(name));
+    std::os::unix::fs::symlink(&staged, &link).unwrap();
+    drop(store.lock().unwrap());
+    assert_eq!(sha256_hex(&std::fs::read(&staged).unwrap()), family.files[0].sha256);
+    assert_eq!(std::fs::read_link(&link).unwrap(), staged);
+
+    let (_, bytes) = f.add_indexed("an-index", "Indexed");
+    let removed = ["Indexed.ttf".to_owned()];
+    let [store, _] = interrupted(&f.root.join("index"), &mut f.store, |store| store.remove_files("an-index", "Indexed", &removed));
+    let (stage, folder) = (stage_of(&store), store.dir.join("indexed"));
+    std::fs::remove_dir(&folder).unwrap();
+    std::os::unix::fs::symlink(&stage, &folder).unwrap();
+    drop(store.lock().unwrap());
+    assert_eq!(std::fs::read(stage.join("Indexed.ttf")).unwrap(), bytes);
+}
+
+/// A failed removal keeps its files for recovery, also when its record can't be deleted.
+#[cfg(unix)]
+#[test]
+fn a_kept_backup_whose_record_cant_be_deleted_is_left_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut f = Fixture::new();
+    let family = f.install(&[&font("My Sans", "Regular", 600)]);
+    let name = &family.files[0].name;
+    let (dir, taken) = (f.store.dir.clone(), f.folder(&family).join(name));
+    let (manifest, aside) = (dir.join(MANIFEST), dir.join("aside"));
+    f.store.before_write = Some(Box::new({
+        let (dir, taken, manifest, aside) = (dir.clone(), taken.clone(), manifest.clone(), aside.clone());
+        move |path| {
+            if path == manifest {
+                // Folders stop the manifest and the file on its way back.
+                std::fs::rename(&manifest, &aside).unwrap();
+                std::fs::create_dir(&manifest).unwrap();
+                std::fs::create_dir(&taken).unwrap();
+                let removing = dir.join(REMOVING);
+                let stage = removing.join(&entries(&removing)[0]);
+                std::fs::set_permissions(stage, std::fs::Permissions::from_mode(0o500)).unwrap();
+            }
+        }
+    }));
+    let error = f.store.remove_family(SOURCE, "My Sans").unwrap_err().to_string();
+    f.store.before_write = None;
+    let stage = stage_of(&f.store);
+    assert!(error.contains(&stage.display().to_string()), "{error}");
+    std::fs::set_permissions(&stage, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::remove_dir(&manifest).unwrap();
+    std::fs::rename(&aside, &manifest).unwrap();
+    std::fs::remove_dir(&taken).unwrap();
+
+    drop(f.store.lock().unwrap());
+    assert!(!taken.exists());
+    assert_eq!(sha256_hex(&std::fs::read(stage.join(name)).unwrap()), family.files[0].sha256);
+}
+
 /// On Unix a file moves back by a second name for it, and then loses the first.
 #[cfg(unix)]
 #[test]
@@ -161,6 +267,26 @@ fn a_file_with_both_names_loses_the_one_in_the_temporary_folder() {
     let name = &family.files[0].name;
     std::fs::hard_link(stage_of(&store).join(name), store.dir.join(&family.dir).join(name)).unwrap();
     drop(store.lock().unwrap());
+    assert_eq!(store.verify(), []);
+    assert_no_stages(&store);
+}
+
+/// A link in the place of a file moves back too, and a new link with its target can be its second name.
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_place_of_a_file_loses_the_one_in_the_temporary_folder() {
+    let mut f = Fixture::new();
+    let (file, _) = f.add_indexed("an-index", "Indexed");
+    let elsewhere = f.root.join("elsewhere.ttf");
+    std::fs::rename(&file, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+    let removed = ["Indexed.ttf".to_owned()];
+    let [store, _] = interrupted(&f.root, &mut f.store, |store| store.remove_files("an-index", "Indexed", &removed));
+    let link = store.dir.join("indexed/Indexed.ttf");
+    assert_eq!(std::fs::read_link(stage_of(&store).join("Indexed.ttf")).unwrap(), elsewhere);
+    std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+    drop(store.lock().unwrap());
+    assert_eq!(std::fs::read_link(&link).unwrap(), elsewhere);
     assert_eq!(store.verify(), []);
     assert_no_stages(&store);
 }
