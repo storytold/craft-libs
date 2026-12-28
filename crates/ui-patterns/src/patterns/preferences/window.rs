@@ -115,6 +115,15 @@ impl PreferencesState {
         self.results = None;
         self.located = Some(super::results::Located::new(page, key));
     }
+
+    /// [`pick_result`](Self::pick_result) that also gives the keyboard focus to the setting's control, for an app that
+    /// opens the window at a setting (a Show Me button). The focus goes to the first control of the row when its page
+    /// shows, instead of to the control the window opens on, and it stays where it is when the row has no control that
+    /// takes it, as a disabled row. The layouts that highlight no row move no focus either.
+    pub fn focus_result(&mut self, page: &str, key: &str) {
+        self.pick_result(page, key);
+        self.located = self.located.take().map(super::results::Located::focused);
+    }
 }
 
 /// The preferences window: a search field over a page list and the shown page, with OK, Cancel and Apply under them.

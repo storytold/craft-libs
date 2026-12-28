@@ -4,6 +4,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels: dialog buttons stay whole beside footer controls that wrap
+
+- In a dialog too narrow for its footer's leading controls and buttons beside each other, the buttons move below
+  controls that wrap by themselves, such as a check box and a link in a wrapping `Row`. Before, the last button was cut
+  off at the dialog's edge. The What's New dialog cut off its Close button this way in a window about 420 points wide.
+- Dialog buttons that go below the leading controls and fit one line stand at the footer's end edge. Before, in a dialog
+  sized from its content they stood at the start edge.
+
+### craft-ui-patterns: a preferences window can open with the focus on a setting
+
+- `PreferencesState::focus_result` reveals and highlights a setting, as `pick_result` does, and gives the keyboard focus
+  to the first control of its row. `pick_result` still leaves the focus where it is.
+
+### craft-ui-patterns: whole-number fields take `4.0`, and a refusal names the range
+
+- `set_param_field` and the hosted dialogs take a whole number written with a zero fraction for `Int`, `Channel` and
+  `Grid` rows, and so do the `number` of a Guide Layout group, `noise` of Image Size, `frame` of Save for Web and the tab
+  index of a properties dialog. Before, they refused `4.0`.
+- The refusal of a number row ends with the numbers the row takes, such as `it takes a whole number from 0 to 50`.
+
 ### craft-platform: a Wayland compositor that never answers no longer blocks a Copy or Paste
 
 - On Linux and the BSDs, `SystemClipboard` waits up to 2 s for the compositor's answer about the data-control

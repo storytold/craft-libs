@@ -14,6 +14,7 @@ use super::{
 use crate::contract::Bind;
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field};
 use crate::patterns::form_dialogs::LinkedSize;
+use crate::patterns::form_dialogs::fields::whole_number;
 use crate::patterns::form_dialogs::host_requests::HostRequests;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::memory::SaveKey;
@@ -475,7 +476,8 @@ impl StackDialog for HostedSaveForWeb {
             }
             // The panes show the frame from the next pass; one past the last frame is the last, as Play keeps it.
             "frame" => {
-                let frame = value.as_u64().ok_or_else(rejected)?;
+                let whole = || whole_number(&value).and_then(|frame| u64::try_from(frame).ok());
+                let frame = value.as_u64().or_else(whole).ok_or_else(rejected)?;
                 let last = self.animation.map_or(0, |animation| animation.frames.saturating_sub(1));
                 self.frame = u32::try_from(frame).unwrap_or(u32::MAX).min(last);
                 Ok(())

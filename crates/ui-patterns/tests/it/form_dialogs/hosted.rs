@@ -415,6 +415,15 @@ fn hosted_forms_answer_ok_with_their_values() {
     assert_eq!(canvas, Some(PixelSize::new(2000, 900)), "Canvas Size answers the set width; its sides are not linked");
     let layout = automate(guide_layout(), "centerColumns", json!(true)).map(|result| (result.options.center_columns, result.guides.is_empty()));
     assert_eq!(layout, Some((true, false)), "Guide Layout answers its options and the guides they make");
+    let length = json!({ "value": 0.0, "unit": UnitKind::Pixels });
+    let mut layout = guide_layout();
+    let mut columns = |number: Value| {
+        let columns = json!({ "enabled": true, "number": number, "size": null, "gutter": length });
+        layout.set_json_field(&egui::Context::default(), "columns", columns).ok()?;
+        layout.json_fields().map(|fields| fields["columns"]["number"].clone())
+    };
+    assert_eq!(columns(json!(3.0)), Some(json!(3)), "a column count written with a zero fraction is taken");
+    assert_eq!(columns(json!(3.5)), None, "one with a fraction is refused");
     let guide = automate(new_guide(), "position", json!(250.0)).map(|guide| guide.position);
     assert_eq!(guide, Some(250.0), "New Guide answers the guide at the set position");
 }
