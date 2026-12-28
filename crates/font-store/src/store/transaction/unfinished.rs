@@ -2,10 +2,26 @@
 //! temporary folder before it takes a file out. The next call that locks the store reads the record:
 //! while the manifest still lists the files they go back, and once it doesn't they are deleted. A
 //! folder without a record is one a failed removal or install kept for recovery, and stays.
+//!
+//! What a removal that stopped can leave, and what the next call does:
+//!
+//! - Nothing but a part of the record, or no record yet: nothing was taken out, so the temporary folder
+//!   goes.
+//! - A file, a family's folder or a link that is out: it goes back, also when the folders above its place
+//!   are gone. One that never went out, or is back already, is skipped.
+//! - Something else in its place, or a place that leads into the temporary folder through a link:
+//!   nothing moves or goes, and a later call tries again.
+//! - A file that a later call removed while this one waited: it is deleted, and doesn't go back.
+//! - An agent's change of the ledger: the entries it took out are listed again, but none that went since,
+//!   and none once the user withdrew the family.
+//! - A removal that was saved: what is still in the temporary folder is deleted. What can't be deleted
+//!   stays there with the record, which says so ([`SAVED`]), so that a later call tries again and nothing
+//!   goes back into a family that was installed again.
 
+use cap_primitives::fs::Metadata;
 use serde::{Deserialize, Serialize};
 
-use super::super::folder::{empty_staged, open_folder, put_back};
+use super::super::folder::{append_staged, empty_staged, make_again, open_folder, put_back};
 use super::super::own::{is_own_source, same_face};
 use super::{
     Dir, Error, Folder, FontStore, InstalledFamily, LEDGER_BACKUP, MANIFEST, MAX_MANIFEST_BYTES, Manifest, Path, PathBuf, REMOVING, Removal,
@@ -15,12 +31,14 @@ use crate::store::os_fonts::MAX_LEDGER_BYTES;
 
 /// The record's name in a removal's stage. Managed file names cannot start with a dot.
 const RECORD: &str = ".removal.json";
+/// What the record gets at its end once the removal was saved. The JSON before it has no line break.
+const SAVED: u8 = b'\n';
 /// The name a whole family folder, or a link in its place, has in a removal's stage.
 pub(in crate::store) const WHOLE: &str = "removed";
 
 /// What a removal takes out of the store.
 #[derive(Serialize, Deserialize)]
-pub(super) struct Record {
+pub(in crate::store) struct Record {
     source: String,
     family: String,
     /// The family's folder in the store.
@@ -30,10 +48,17 @@ pub(super) struct Record {
     /// The files taken out of the folder, which keep their names in the stage. `None` when the
     /// folder itself, or a link in its place, is taken out as [`WHOLE`].
     files: Option<Vec<String>>,
+    /// The store files whose entries in the ledger go too; `None` for all of the family.
+    copies: Option<Vec<String>>,
+    /// The removal was saved ([`SAVED`]).
+    #[serde(skip)]
+    is_saved: bool,
 }
 
 impl Record {
-    pub(super) fn new(store: &Path, removal: &Removal<'_>, moving: &[(PathBuf, PathBuf)]) -> Self {
+    /// `in_ledger` are the family's store files in the ledger. A caller can name any others, so only these
+    /// are written.
+    fn new(store: &Path, removal: &Removal<'_>, moving: &[(PathBuf, PathBuf)], in_ledger: Vec<String>) -> Self {
         let folder = store.join(removal.dir);
         let name = |(from, _): &(PathBuf, PathBuf)| {
             if *from == folder {
@@ -47,6 +72,8 @@ impl Record {
             dir: removal.dir.to_owned(),
             unlisted: removal.unlisted.to_vec(),
             files: moving.iter().map(name).collect(),
+            copies: removal.copies.map(|copies| in_ledger.into_iter().filter(|name| copies.contains(name)).collect()),
+            is_saved: false,
         }
     }
 
@@ -63,7 +90,8 @@ impl Record {
     /// `None` when there is none, or one that isn't safe to act on.
     fn read(stage: &Dir, dir: &Path) -> Option<Self> {
         let bytes = read_staged(stage, &dir.join(RECORD), MAX_MANIFEST_BYTES).ok()??;
-        let record: Self = serde_json::from_slice(&bytes).ok()?;
+        let mut record: Self = serde_json::from_slice(&bytes).ok()?;
+        record.is_saved = bytes.ends_with(&[SAVED]);
         let mut names = record.files.iter().flatten().chain(&record.unlisted);
         let safe = safe_dir(&record.dir) && names.all(|name| safe_file_name(name));
         safe.then_some(record)
@@ -85,6 +113,49 @@ impl Record {
         let of_its_style = || self.unlisted.iter().find(|file| is_own_source(&self.source) && same_face(file, name));
         let was_listed = self.unlisted.iter().find(|file| *file == name).or_else(of_its_style);
         was_listed.is_some_and(|file| !family.files.iter().any(|f| f.name == *file))
+    }
+
+    /// Whether the removal takes the entry of the store file `name` out of the ledger.
+    fn takes_entry_out(&self, name: &String) -> bool {
+        self.copies.as_ref().is_none_or(|copies| copies.contains(name))
+    }
+
+    /// Whether what the removal took out, `there` in its stage, is the store's to delete. A folder with a
+    /// file's name isn't, and only a link goes out of an app's family whole.
+    fn is_the_stores(&self, there: &Metadata) -> bool {
+        if self.files.is_some() { !there.is_dir() } else { there.is_symlink() || !is_own_source(&self.source) }
+    }
+
+    /// Deletes what the removal, which was saved, took out of the store, in its stage at `dir`, open as
+    /// `stage`, and tells whether nothing of it is left there. The record says so from the start, and goes
+    /// last: the next call that locks the store tries again what can't be deleted now.
+    pub(in crate::store) fn finish(&self, stage: &Dir, dir: &Path) -> bool {
+        if !self.is_saved
+            && let Err(error) = append_staged(stage, &dir.join(RECORD), &[SAVED])
+        {
+            log::warn!("cannot mark the font removal in {} as saved: {error}", dir.display());
+        }
+        let whole = [WHOLE.to_owned()];
+        let mut is_gone = true;
+        for name in self.files.as_deref().unwrap_or(&whole) {
+            let staged = dir.join(name);
+            let removed = match find_staged(stage, &staged) {
+                Ok(there) if !self.is_the_stores(&there) => Ok(()),
+                Ok(there) if there.is_dir() => stage.remove_dir_all(Path::new(name)),
+                Ok(_) => remove_staged(stage, &staged),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            };
+            if let Err(error) = removed {
+                log::warn!("cannot delete the removed fonts in {}: {error}", dir.display());
+                is_gone = false;
+            }
+        }
+        if is_gone {
+            let _ = remove_staged(stage, &dir.join(LEDGER_BACKUP));
+            forget(stage, dir);
+        }
+        is_gone
     }
 
     /// Moves what is in the stage at `dir`, open as `stage`, back into the store, never over
@@ -117,7 +188,7 @@ impl Record {
 /// if it is gone. A move back that was cut short can leave the file with both names, and only the
 /// staged one goes then.
 fn put_file_back(folder: &mut Folder, stage: &Dir, staged: &Path, to: &Path) -> std::io::Result<()> {
-    folder.create()?;
+    folder.make_again(stage)?;
     match folder.put_in(stage, staged, to) {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && folder.has_second_name(stage, staged, to) => remove_staged(stage, staged),
         moved => moved,
@@ -125,12 +196,15 @@ fn put_file_back(folder: &mut Folder, stage: &Dir, staged: &Path, to: &Path) -> 
 }
 
 /// Moves `staged`, a family's folder or a link in its place, in the temporary folder open as `stage`,
-/// back to `path`. The files named in `removed` are deleted from the folder first, and what a link leads
-/// to stays. A move back that was cut short can leave an empty folder at `path`, or the same link, which
-/// give way.
+/// back to `path`. The folder above it is made again if it is gone. The files named in `removed` are
+/// deleted from the folder first, and what a link leads to stays. A move back that was cut short can leave
+/// an empty folder at `path`, or the same link, which give way.
 fn put_folder_back<'a>(stage: &Dir, staged: &Path, path: &Path, removed: impl Iterator<Item = &'a String>) -> std::io::Result<()> {
     if !is_staged(stage, staged)? {
         return Ok(());
+    }
+    if let Some(above) = path.parent() {
+        make_again(above, stage)?;
     }
     if find_staged(stage, staged)?.is_symlink() {
         let is_same = std::fs::read_link(path).is_ok_and(|target| std::fs::read_link(staged).is_ok_and(|staged| staged == target));
@@ -170,23 +244,40 @@ fn is_staged(stage: &Dir, path: &Path) -> std::io::Result<bool> {
     }
 }
 
-/// Deletes the record in the temporary folder at `dir`, open as `stage`, which then stays as it is. A
-/// record that can't be deleted is emptied, and no call acts on an empty one.
+/// Deletes the record in the temporary folder at `dir`, open as `stage`, which then stays as it is.
 pub(in crate::store) fn forget(stage: &Dir, dir: &Path) {
-    let record = dir.join(RECORD);
-    if remove_staged(stage, &record).is_ok() || matches!(is_staged(stage, &record), Ok(false)) {
+    remove_or_empty(stage, &dir.join(RECORD));
+}
+
+/// Deletes the store's own file at `path` in the temporary folder open as `stage`. One that can't be
+/// deleted is emptied, and no call acts on an empty one.
+fn remove_or_empty(stage: &Dir, path: &Path) {
+    if remove_staged(stage, path).is_ok() || matches!(is_staged(stage, path), Ok(false)) {
         return;
     }
-    if let Err(error) = empty_staged(stage, &record) {
-        log::warn!("cannot delete the record of a font removal in {}: {error}", dir.display());
+    if let Err(error) = empty_staged(stage, path) {
+        log::warn!("cannot delete {}: {error}", path.display());
     }
+}
+
+/// Whether the temporary folder open as `stage` holds nothing but a record, or nothing at all.
+fn holds_only_a_record(stage: &Dir) -> bool {
+    stage.names().is_ok_and(|names| names.iter().all(|name| name == RECORD))
 }
 
 impl FontStore {
     /// Records `removal`, which moves the files in `moving`, in the temporary folder at `dir`, open as
     /// `stage`, before the first one moves.
-    pub(in crate::store) fn note_removal(&self, removal: &Removal<'_>, moving: &[(PathBuf, PathBuf)], stage: &Dir, dir: &Path) -> Result<(), Error> {
-        Record::new(&self.dir, removal, moving).save(stage, dir)
+    pub(in crate::store) fn note_removal(
+        &self,
+        removal: &Removal<'_>,
+        moving: &[(PathBuf, PathBuf)],
+        stage: &Dir,
+        dir: &Path,
+    ) -> Result<Record, Error> {
+        let record = Record::new(&self.dir, removal, moving, self.shared_store_files(removal.source, removal.name)?);
+        record.save(stage, dir)?;
+        Ok(record)
     }
 
     /// Finishes or undoes each removal whose process ended before it was through. Called only with the
@@ -199,11 +290,22 @@ impl FontStore {
             let Some(id) = id.to_str().filter(|id| Stage::valid_name(id)) else { continue };
             let dir = removing.join(id);
             let Ok(stage) = open_stage(&dir) else { continue };
-            let Some(record) = Record::read(&stage, &dir) else { continue };
-            // Without a manifest nothing tells whether the removal was saved.
-            let Some(manifest) = self.manifest_on_disk() else { return };
-            let Some(family) = record.unsaved(&manifest) else {
-                if self.finish_removed(&record, stage, &dir) {
+            let Some(record) = Record::read(&stage, &dir) else {
+                if holds_only_a_record(&stage) {
+                    forget(&stage, &dir);
+                    drop(stage);
+                    let _ = stages.remove_dir(Path::new(id));
+                }
+                continue;
+            };
+            let manifest = if record.is_saved { None } else { self.manifest_on_disk() };
+            if manifest.is_none() && !record.is_saved {
+                // Nothing tells whether the removal was saved.
+                continue;
+            }
+            let Some(family) = manifest.as_ref().and_then(|manifest| record.unsaved(manifest)) else {
+                if record.finish(&stage, &dir) {
+                    drop(stage);
                     let _ = stages.remove_dir(Path::new(id));
                 }
                 continue;
@@ -228,41 +330,18 @@ impl FontStore {
         Some(serde_json::from_slice::<Manifest>(&bytes).ok()?.safe())
     }
 
-    /// Deletes what a removal that was saved took out of the store, in its stage at `dir`, open as
-    /// `stage`, and tells whether the stage is still there with nothing of the removal in it. The record
-    /// goes last, so the next call tries again what can't be deleted now.
-    fn finish_removed(&self, record: &Record, mut stage: Dir, dir: &Path) -> bool {
-        // What is at the path of a stage that was renamed isn't the store's.
-        if !stage.in_place() {
-            return false;
-        }
-        // Only a link goes out of an app's family whole. Anything else there isn't the store's.
-        let of_a_link = record.files.is_none() && is_own_source(&record.source);
-        let files: Vec<PathBuf> = match &record.files {
-            Some(files) => files.iter().map(|name| dir.join(name)).collect(),
-            None if of_a_link && !find_staged(&stage, &dir.join(WHOLE)).is_ok_and(|there| there.is_symlink()) => Vec::new(),
-            None => vec![dir.join(WHOLE)],
-        };
-        if !of_a_link {
-            // Closes the stage, which moves.
-            drop(stage);
-            self.discard_removed(dir, &files);
-            stage = match open_stage(dir) {
-                Ok(left) => left,
-                // It moved.
-                Err(_) => return false,
-            };
-        }
-        for file in &files {
-            let removed = remove_staged(&stage, file).or_else(|_| stage.remove_dir_all(Path::new(WHOLE)));
-            if removed.is_err() && !matches!(is_staged(&stage, file), Ok(false)) {
-                log::warn!("cannot delete the removed fonts in {}", dir.display());
-                return false;
+    /// As the user withdraws the family, with the store locked: a removal of it that is undone later no
+    /// longer lists it in the ledger again.
+    pub(in crate::store) fn forget_ledger_backups(&self, source: &str, name: &str) {
+        let removing = self.dir.join(REMOVING);
+        let Ok(stages) = open_folder(&removing, STAGE_NAMES - 1) else { return };
+        for id in stages.names().unwrap_or_default() {
+            let Some(dir) = id.to_str().filter(|id| Stage::valid_name(id)).map(|id| removing.join(id)) else { continue };
+            let Ok(stage) = open_stage(&dir) else { continue };
+            if Record::read(&stage, &dir).is_some_and(|record| record.source == source && record.family.to_lowercase() == name.to_lowercase()) {
+                remove_or_empty(&stage, &dir.join(LEDGER_BACKUP));
             }
         }
-        let _ = remove_staged(&stage, &dir.join(LEDGER_BACKUP));
-        forget(&stage, dir);
-        true
     }
 
     /// Puts back the files of a removal that was not saved, and the references an agent's removal
@@ -272,7 +351,7 @@ impl FontStore {
         let backup = dir.join(LEDGER_BACKUP);
         if is_staged(stage, &backup).map_err(io("reading the OS font ledger's backup"))? {
             let bytes = read_staged(stage, &backup, MAX_LEDGER_BYTES).map_err(io("reading the OS font ledger's backup"))?;
-            let is_back = |name: &String| !record.is_removed_later(family, name);
+            let is_back = |name: &String| record.takes_entry_out(name) && !record.is_removed_later(family, name);
             self.relist_in_ledger(&bytes.unwrap_or_default(), &record.source, &record.family, &is_back)?;
             let _ = remove_staged(stage, &backup);
         }

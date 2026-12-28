@@ -132,6 +132,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - When a process ended during a font removal, the family could stay listed without its files, or the files could stay in
   `.removing/` for good. The next call that locks the store now puts the files back while `manifest.json` still lists
   them, and deletes them once it doesn't. It replaces no file, and leaves what a failed removal kept for recovery.
+- Removed files that can't be deleted yet stay in `.removing/`, not in `.staging/`, and the next call that locks the store
+  tries again.
 
 ### craft-ui-contract: a web screen reader hears places in a set, orientation and sort order
 

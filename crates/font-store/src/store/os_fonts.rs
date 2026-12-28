@@ -806,7 +806,9 @@ impl FontStore {
         let folder = self.os_fonts.as_ref().map_err(|reason| Error::Unsupported(reason.clone()))?;
         let kept = {
             let _lock = self.lock()?;
-            self.unshare_locked(folder, source, name, None)?
+            let kept = self.unshare_locked(folder, source, name, None)?;
+            self.forget_ledger_backups(source, name);
+            kept
         };
         folder.refresh();
         self.rescan();

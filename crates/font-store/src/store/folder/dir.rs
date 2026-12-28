@@ -45,17 +45,24 @@ impl Dir {
         std::fs::symlink_metadata(&self.path).map(id).ok().is_some_and(|there| self.file.metadata().map(id).ok() == Some(there))
     }
 
-    /// Whether this and `other` are two folders. False also when that can't be read.
+    /// Whether the folder at `path` is this one or one in it, also through a link.
     #[cfg(unix)]
-    pub(super) fn is_other_than(&self, other: &Self) -> bool {
+    pub(super) fn holds(&self, path: &Path) -> io::Result<bool> {
         use std::os::unix::fs::MetadataExt;
-        let id = |dir: &Self| dir.file.metadata().map(|m| (m.dev(), m.ino())).ok();
-        id(self).zip(id(other)).is_some_and(|(this, other)| this != other)
+        let id = |m: std::fs::Metadata| (m.dev(), m.ino());
+        let this = id(self.file.metadata()?);
+        Ok(std::fs::canonicalize(path)?.ancestors().any(|above| std::fs::metadata(above).is_ok_and(|there| id(there) == this)))
     }
 
     #[cfg(not(unix))]
     pub(in crate::store) fn in_place(&self) -> bool {
         true
+    }
+
+    /// This system can't tell, and has no move that needs to know ([`Dir::rename_new`]).
+    #[cfg(not(unix))]
+    pub(super) fn holds(&self, _path: &Path) -> io::Result<bool> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 
     pub(in crate::store) fn names(&self) -> io::Result<Vec<OsString>> {
@@ -203,6 +210,12 @@ impl Dir {
     /// Whether the folder is still the one at its path.
     pub(in crate::store) fn in_place(&self) -> bool {
         true
+    }
+
+    /// Whether the folder at `path` is this one or one in it, also through a link.
+    pub(super) fn holds(&self, path: &Path) -> io::Result<bool> {
+        // As [`Dir::open`] has it, where a file system gives no path without links.
+        Ok(std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()).starts_with(&self.real))
     }
 
     pub(in crate::store) fn names(&self) -> io::Result<Vec<OsString>> {

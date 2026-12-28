@@ -1,8 +1,8 @@
 //! Removals whose process ended before they were through, of an app's family and an index's.
 
-#[cfg(unix)]
-use super::super::super::WHOLE;
 use super::super::super::{MANIFEST, REMOVING, STAGING};
+#[cfg(unix)]
+use super::super::super::{Manifest, WHOLE};
 use super::*;
 
 /// Copies the store, but not its lock file, which Windows doesn't let another handle read.
@@ -210,14 +210,14 @@ fn a_removal_that_stopped_is_undone_whatever_became_of_its_place() {
                 assert_eq!(entries(&stage), staged, "{case}: nothing moves or goes");
                 if place == Place::Taken {
                     assert_eq!(std::fs::read(&file).unwrap(), b"mine", "{case}");
-                    std::fs::remove_dir_all(&above).unwrap();
+                    std::fs::remove_dir_all(&folder).unwrap();
                 } else {
                     // On Windows a link to a folder is deleted as a folder is.
                     std::fs::remove_file(&above).or_else(|_| std::fs::remove_dir(&above)).unwrap();
                 }
                 drop(store.lock().unwrap());
             }
-            assert_eq!(std::fs::read(&file).ok(), Some(bytes), "{case}");
+            assert_eq!(std::fs::read(&file).ok().map(|back| sha256_hex(&back)), Some(sha256_hex(&bytes)), "{case}");
             #[cfg(unix)]
             assert_eq!(super::super::is_link(&folder), out == Out::Link, "{case}");
             assert_eq!(store.verify(), [], "{case}");
@@ -625,6 +625,9 @@ fn what_a_removal_cant_delete_as_it_ends_is_deleted_by_a_later_call() {
         f.store.remove_family(SOURCE, "My Sans").unwrap();
         f.store.before_write = None;
         assert_eq!(f.store.installed(), []);
+        // The family is installed again before the removed files can go.
+        f.store.write_manifest(&Manifest { version: 1, families: vec![family.clone()] }).unwrap();
+        drop(f.store.lock().unwrap());
         if let Some(id) = entries(&removing).first() {
             let stage = removing.join(id);
             assert!(!writes_anyway(&stage));
@@ -634,6 +637,7 @@ fn what_a_removal_cant_delete_as_it_ends_is_deleted_by_a_later_call() {
         }
         drop(f.store.lock().unwrap());
         assert_no_stages(&f.store);
+        assert!(!f.folder(&family).exists(), "is_link: {is_link}: what was removed doesn't come back");
         if is_link {
             assert_eq!(entries(&elsewhere), names(&family));
         }
@@ -695,6 +699,51 @@ fn the_ledger_does_not_list_a_file_again_that_a_later_call_removed() {
     drop(store.lock().unwrap());
     assert_eq!(files_in_ledger(&store), [second.as_str()]);
     assert_eq!(store.verify(), []);
+    assert_no_stages(&store);
+}
+
+/// A caller can name files that nobody has, however many. The record has to stay small enough to read.
+#[test]
+fn names_that_the_store_doesnt_know_dont_keep_a_removal_from_being_undone() {
+    let mut f = Fixture::new();
+    let family = f.install(&[&font("My Sans", "Regular", 600), &font("My Sans", "Bold", 500)]);
+    let unknown = "a".repeat(usize::try_from(super::super::super::MAX_MANIFEST_BYTES).unwrap());
+    let files = [family.files[0].name.clone(), unknown];
+    let [store, _] = interrupted(&f.root, &mut f.store, |store| store.remove_files(SOURCE, "My Sans", &files));
+    assert_eq!(store.verify().len(), 1);
+    drop(store.lock().unwrap());
+    assert_eq!(store.verify(), []);
+    assert_no_stages(&store);
+}
+
+/// A withdrawal that fails leaves the family available, so what the agent took out of the ledger is still
+/// listed again.
+#[test]
+fn a_withdrawal_that_fails_keeps_what_goes_back_into_the_ledger() {
+    let f = Fixture::new();
+    let family = install_with_system_fonts(&f);
+    let [store, _] = interrupted(&f.root, &mut f.agent(), |agent| agent.remove_family(SOURCE, "My Sans"));
+    let mut store = store.with_os_fonts(Fixture::os_fonts(&f.root));
+    let taken = store.dir.join(&family.dir).join(&family.files[0].name);
+    std::fs::write(&taken, b"mine").unwrap();
+    let (path, aside) = (store.dir.join(super::super::super::os_fonts::LEDGER), store.dir.join("aside"));
+    store.before_write = Some(Box::new({
+        let (path, aside) = (path.clone(), aside.clone());
+        move |written| {
+            if written == path {
+                // A folder stops the ledger.
+                std::fs::rename(&path, &aside).unwrap();
+                std::fs::create_dir(&path).unwrap();
+            }
+        }
+    }));
+    assert!(matches!(store.withdraw(SOURCE, "My Sans"), Err(Error::Io { .. })));
+    store.before_write = None;
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&aside, &path).unwrap();
+    std::fs::remove_file(&taken).unwrap();
+    drop(store.lock().unwrap());
+    assert_eq!(files_in_ledger(&store), names(&family));
     assert_no_stages(&store);
 }
 

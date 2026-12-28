@@ -16,7 +16,8 @@
 //! language-packs.json  which Language packs are installed, from which index entry
 //! .staging/            downloads being installed; nothing a font scan picks up
 //! .removing/           staged font removals, and what a failed one or a failed install couldn't put
-//!                      back; swept only for a removal whose process ended before it was through
+//!                      back; swept only for a removal that ended before it was through or before all
+//!                      its files could be deleted
 //! .lock                held while the store changes
 //! ```
 
@@ -68,8 +69,9 @@ const PREVIEWS: &str = "previews";
 const SOURCES_CACHE: &str = "sources.json";
 const STAGING: &str = ".staging";
 /// Where a removal moves files, or a link in the place of an app family's folder, and where a failed
-/// install leaves a file it can't put back. Unlike in [`STAGING`], only the folder of a removal whose
-/// process ended before it was through is cleared (`FontStore::settle_unfinished_removals`).
+/// install leaves a file it can't put back. Unlike in [`STAGING`], only the folder of a removal that ended
+/// before it was through, or before all its files could be deleted, is cleared
+/// (`FontStore::settle_unfinished_removals`).
 const REMOVING: &str = ".removing";
 const LOCK: &str = ".lock";
 const MAX_MANIFEST_BYTES: u64 = 16 << 20;
@@ -787,7 +789,7 @@ impl FontStore {
         let store = Folder::ByPath(self.dir.clone());
         let mut taken = TakenOut::new(&store, &stage)?;
         let moving = [(link.clone(), moved.clone())];
-        self.note_removal(removal, &moving, &taken.stage, &dir)?;
+        let record = self.note_removal(removal, &moving, &taken.stage, &dir)?;
         let result = taken.take(&moving, before).and_then(|()| {
             let gone_or_link = match find_staged(&taken.stage, &moved) {
                 Ok(there) => there.is_symlink(),
@@ -806,11 +808,13 @@ impl FontStore {
             })
         });
         let result = if taken.kept {
-            if result.is_ok() && find_staged(&taken.stage, &moved).is_ok_and(|there| there.is_symlink()) {
-                let _ = remove_staged(&taken.stage, &moved);
+            if result.is_ok() {
+                // A link that can't be deleted now stays with the record, and the next call tries again.
+                record.finish(&taken.stage, &dir);
+            } else {
+                let _ = remove_staged(&taken.stage, &dir.join(LEDGER_BACKUP));
+                forget(&taken.stage, &dir);
             }
-            let _ = remove_staged(&taken.stage, &dir.join(LEDGER_BACKUP));
-            forget(&taken.stage, &dir);
             // Closes the stage, which is deleted below.
             drop(taken);
             result

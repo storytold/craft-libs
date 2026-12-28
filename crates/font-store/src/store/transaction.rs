@@ -5,8 +5,8 @@ use std::fs::TryLockError;
 use std::time::Duration;
 
 use super::folder::{
-    BeforeMove, Dir, Folder, STAGE_NAMES, create_staged, find_staged, move_between, move_staged, open_or_create_folder, open_stage, read_staged,
-    remove_stage, remove_staged, sweep_stages,
+    BeforeMove, Dir, Folder, STAGE_NAMES, create_staged, find_staged, move_between, open_or_create_folder, open_stage, read_staged,
+    remove_empty_stage, remove_stage, remove_staged, sweep_stages,
 };
 use super::os_fonts::LEDGER;
 use super::own::regular_file_sha256;
@@ -154,7 +154,7 @@ impl FontStore {
         before: BeforeMove<'_>,
     ) -> Result<(), Error> {
         let mut taken = TakenOut::new(folder, &stage)?;
-        self.note_removal(removal, moving, &taken.stage, &stage.dir)?;
+        let record = self.note_removal(removal, moving, &taken.stage, &stage.dir)?;
         let result = taken.take(moving, before).and_then(|()| self.record_removal(&stage, &mut taken, removal));
         if !taken.kept {
             return result.map_err(|error| self.put_removal_back(stage, taken, error));
@@ -165,23 +165,13 @@ impl FontStore {
             stage.keep_for_recovery();
             return result;
         }
-        // Closes the stage, which moves.
+        // What can't be deleted now stays in the stage with the record, and the next call tries again.
+        stage.keep();
+        record.finish(&taken.stage, &stage.dir);
+        // Closes the stage, which goes once it is empty.
         drop(taken);
-        let files: Vec<PathBuf> = moving.iter().map(|(_, to)| to.clone()).collect();
-        self.discard_removed(&stage.dir, &files);
+        let _ = remove_empty_stage(&stage.dir);
         result
-    }
-
-    /// Moves the stage at `dir` of a removal that was saved, or else its `files`, into a temporary
-    /// folder that is deleted, and that [`FontStore::sweep_staging`] deletes if this is interrupted.
-    fn discard_removed(&self, dir: &Path, files: &[PathBuf]) {
-        let Ok(cleanup) = Stage::new(&self.dir) else { return };
-        // Windows doesn't move a folder while a file in it is mapped, but it moves the files.
-        if move_staged((dir, STAGE_NAMES - 1), (&cleanup.dir.join("removal"), STAGE_NAMES)).is_err() {
-            for file in files {
-                let _ = file.file_name().map(|name| move_staged((file, STAGE_NAMES), (&cleanup.dir.join(name), STAGE_NAMES)));
-            }
-        }
     }
 
     /// Records the removal of the files in `taken`: an agent's ledger first, then the manifest,
