@@ -296,11 +296,8 @@ impl Stop {
         self.shared.stopped.store(true, Ordering::SeqCst);
         // The listener waits in `accept`: a connection of our own wakes it to see the flag. Once
         // that connection is made, the listener accepts it and ends however busy the machine is.
-        if TcpStream::connect_timeout(&self.addr, Duration::from_secs(1)).is_ok() {
-            let _ = self.closed.recv();
-        } else {
-            let _ = self.closed.recv_timeout(Duration::from_secs(2));
-        }
+        let _ = TcpStream::connect_timeout(&self.addr, Duration::from_secs(1));
+        let _ = self.closed.recv_timeout(Duration::from_secs(2));
         self.shared.close_all();
         self.shared.wait_served(Duration::from_secs(2));
     }
@@ -1845,11 +1842,7 @@ mod tests {
         std::thread::spawn(move || {
             let _requests_open = requests_open;
             for req in rx {
-                let result = if req.method == "control.subscribe" {
-                    json!({"document_id": "d-1", "revision": 1})
-                } else {
-                    json!(req.method)
-                };
+                let result = if req.method == "control.subscribe" { json!({"document_id": "d-1", "revision": 1}) } else { json!(req.method) };
                 let _ = req.reply.send(json!({"ok": true, "result": result}));
             }
         });
@@ -1879,5 +1872,42 @@ mod tests {
         // `stop` returns once the port is closed.
         let bound = reserved.listen();
         assert!(bound.is_ok(), "the port is free again: {:?}", bound.err());
+    }
+
+    /// Stopping while a request is still being answered returns within its bound rather than
+    /// hanging on the reply; the connection ends once the reply lands, and only then is the
+    /// port free to bind again.
+    #[test]
+    fn stopping_with_a_reply_pending_returns_within_its_bound() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let reserved = craft_testkit::port::ReservedPort::new().unwrap();
+        let listener = reserved.listen().unwrap();
+        let port = reserved.port();
+        let (tx, rx) = channel::<ControlRequest>();
+        let (gate_tx, gate_rx) = channel::<()>();
+        let (requests_open, requests_ended) = channel::<()>();
+        std::thread::spawn(move || {
+            let _requests_open = requests_open;
+            for req in rx {
+                let _ = gate_rx.recv();
+                let _ = req.reply.send(json!({"ok": true, "result": req.method}));
+            }
+        });
+        let stop = hub(Waits::default(), &DOCUMENT_WATCH).listen_stoppable(listener, token.into(), tx, false).unwrap();
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        writeln!(client, "{}", json!({"id": 1, "method": "ui.view", "token": token})).unwrap();
+        let started = Instant::now();
+        stop.stop();
+        assert!(started.elapsed() < Duration::from_secs(10), "stop returns within its bound, took {:?}", started.elapsed());
+        // The reply lands: the connection ends and its thread with it.
+        gate_tx.send(()).unwrap();
+        let mut l = String::new();
+        let _ = BufReader::new(&client).read_line(&mut l);
+        let ended = requests_ended.recv_timeout(Duration::from_secs(60));
+        assert_eq!(ended, Err(std::sync::mpsc::RecvTimeoutError::Disconnected), "the connection's thread ends");
+        drop(client);
+        let bound = reserved.listen();
+        assert!(bound.is_ok(), "the port is free once the connection ends: {:?}", bound.err());
     }
 }
