@@ -726,7 +726,10 @@ fn strip_resources(resources: &[u8], metadata: bool, icc: bool) -> Result<Cow<'_
     while at < resources.len() {
         let tail = &resources[at..];
         if tail.iter().all(|&b| b == 0) {
-            out.extend_from_slice(tail);
+            // A reader needs a resource signature. Do not emit a tag of just padding.
+            if !out.is_empty() {
+                out.extend_from_slice(tail);
+            }
             break;
         }
         let len = resource_len(tail).ok_or_else(|| CodecError::encode(F, "malformed TIFF image resources"))?;
@@ -773,6 +776,7 @@ mod tests {
         assert_eq!(&*strip_resources(&r, true, false).unwrap(), keep.as_slice());
         let padded = [r.as_slice(), &[0; 16]].concat();
         assert_eq!(&*strip_resources(&padded, true, false).unwrap(), [keep.as_slice(), &[0; 16]].concat());
+        assert!(strip_resources(&padded[keep.len()..], true, false).unwrap().is_empty());
         r.pop();
         r.pop();
         assert!(strip_resources(&r, true, false).is_err());

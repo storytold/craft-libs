@@ -39,7 +39,7 @@ fn extended_xmp_segments(bytes: &[u8]) -> usize {
             break;
         }
         let len = usize::from(u16::from_be_bytes([hi, lo]));
-        if marker == 0xE1 && bytes.get(at + 4..).is_some_and(|p| p.starts_with(SIGNATURE)) {
+        if marker == 0xE1 && bytes.get(at + 4..at.saturating_add(2 + len)).is_some_and(|p| p.starts_with(SIGNATURE)) {
             found += 1;
         }
         at = at.saturating_add(2 + len.max(2));
@@ -205,6 +205,12 @@ mod tests {
         jpeg.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 1, 1, 0, 0, 63, 0]); // SOS
         jpeg.extend_from_slice(&[0x00, 0xFF, 0xD9]); // scan + EOI
         jpeg
+    }
+
+    #[test]
+    fn extended_xmp_signature_must_fit_inside_its_segment() {
+        let jpeg = b"\xff\xd8\xff\xe1\0\x02http://ns.adobe.com/xmp/extension/\0";
+        assert_eq!(extended_xmp_segments(jpeg), 0);
     }
 
     /// A header read refuses a file with more Extended XMP segments than it goes through, however
