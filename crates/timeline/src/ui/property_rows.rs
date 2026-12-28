@@ -14,7 +14,7 @@ use craft_ui::buttons::{ActiveLook, IconButton, ToggleButton};
 use craft_ui::contract::{
     Access, Bind, BodyCx, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnEvent, ColumnSpec, Common, Component,
     ContainerProps, Cx, ItemKeys, ItemOutput, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props, Role, Scroll, SelectMode,
-    Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
+    Show as _, ShowCollection as _, ShowContainer as _, Sizing, SpaceAction, clicked,
 };
 use craft_ui::controls::disclosure::Disclosure;
 use craft_ui::layout_components::Stack;
@@ -921,7 +921,9 @@ impl RowsCollection {
         RowsCollection {
             common: Common::new(),
             props: ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical()),
-            items: CollectionProps::new().select(SelectMode::None).columns(columns).header(false).item_keys(ItemKeys::Owner),
+            // Space is the app's (a transport's play), as it is on a timeline's lanes: the collection picks and activates
+            // nothing with it.
+            items: CollectionProps::new().select(SelectMode::None).columns(columns).header(false).item_keys(ItemKeys::Owner).space(SpaceAction::None),
             heights,
         }
         .label(label)

@@ -1544,7 +1544,8 @@ impl<'r> TrackRow<'r> {
 impl Component for TrackRow<'_> {
     const ROLE: Role = Role::ROW;
     /// Delete and Backspace reach the row: the focus of a value line's key is in the row, and Delete removes it.
-    const KEYS: KeyUse = KeyUse::of(Self::INPUT).with_deletes();
+    /// Space stays with timeline playback instead of activating the row.
+    const KEYS: KeyUse = KeyUse::of(Self::INPUT).with_activate(ActivateKeys::Enter).with_deletes();
     const OVERLAYS: bool = false;
     type Style = TrackRowStyle;
     type Output = TrackOut;

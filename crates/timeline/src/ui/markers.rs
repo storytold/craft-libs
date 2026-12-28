@@ -20,7 +20,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{IconSpec, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
-use craft_ui::runtime::focus::KeyUse;
+use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
 use craft_ui::style::{ComponentStyle, DataColor, Flags, StyleColor, StyleCx, TypeRole};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2};
 
@@ -496,7 +496,7 @@ impl<'a> MarkerStrip<'a> {
 impl Component for MarkerStrip<'_> {
     const ROLE: Role = Role::LIST_BOX;
     const OVERLAYS: bool = false;
-    const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_deletes();
+    const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_activate(ActivateKeys::Enter).with_deletes();
     const SINGLE_VALUE: bool = true;
     type Style = MarkerStripStyle;
     type Output = MarkerStripOutput;
