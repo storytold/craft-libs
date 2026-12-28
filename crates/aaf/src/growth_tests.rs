@@ -114,27 +114,27 @@ fn omf_clips_of_one_source() {
 }
 
 /// Builds OMF files with structures the writer does not make.
-struct Omf {
-    w: Writer,
+pub(crate) struct Omf {
+    pub(crate) w: Writer,
     sound: u32,
 }
 
 impl Omf {
-    fn new() -> Omf {
+    pub(crate) fn new() -> Omf {
         let mut omf = Omf { w: Writer::new(), sound: 0 };
         omf.sound = omf.obj(b"DDEF");
         omf.w.set(omf.sound, "OMFI:DDEF:DataKindID", "omfi:UniqueName", b"omfi:data:Sound\0");
         omf
     }
 
-    fn obj(&mut self, class: &[u8; 4]) -> u32 {
+    pub(crate) fn obj(&mut self, class: &[u8; 4]) -> u32 {
         let id = self.w.new_object();
         self.w.set(id, "OMFI:OOBJ:ObjClass", "omfi:ClassID", class);
         id
     }
 
     /// A sound component of 100 samples.
-    fn component(&mut self, class: &[u8; 4]) -> u32 {
+    pub(crate) fn component(&mut self, class: &[u8; 4]) -> u32 {
         let id = self.obj(class);
         self.w.set(id, "OMFI:CPNT:DataKind", "omfi:ObjRef", &self.sound.to_be_bytes());
         self.w.set(id, "OMFI:CPNT:Length", "omfi:Length32", &100u32.to_be_bytes());
@@ -156,6 +156,11 @@ impl Omf {
 
     /// A composition mob with one slot for each of `segments`, on tracks 1, 2 and so on.
     fn composition(&mut self, id: u8, segments: &[u32]) -> u32 {
+        self.mob(b"CMOB", &[id; 12], segments)
+    }
+
+    /// A mob of `class` with the slots of [`Omf::composition`].
+    pub(crate) fn mob(&mut self, class: &[u8; 4], id: &[u8; 12], segments: &[u32]) -> u32 {
         let slots: Vec<u32> = (1u32..)
             .zip(segments)
             .map(|(number, segment)| {
@@ -166,13 +171,13 @@ impl Omf {
                 slot
             })
             .collect();
-        let mob = self.obj(b"CMOB");
-        self.w.set(mob, "OMFI:MOBJ:MobID", "omfi:UID", &[id; 12]);
+        let mob = self.obj(class);
+        self.w.set(mob, "OMFI:MOBJ:MobID", "omfi:UID", id);
         self.list(mob, "OMFI:MOBJ:Slots", &slots);
         mob
     }
 
-    fn finish(mut self, mobs: &[u32]) -> Vec<u8> {
+    pub(crate) fn finish(mut self, mobs: &[u32]) -> Vec<u8> {
         let head = self.obj(b"HEAD");
         self.list(head, "OMFI:HEAD:Mobs", mobs);
         self.w.finish()

@@ -16,7 +16,7 @@ fn document() -> Document {
     picture_and_sound_cut(FrameRate::FPS_24, 48, 12, (10, 200))
 }
 
-fn written(doc: &Document, small_sectors: bool) -> Vec<u8> {
+pub(super) fn written(doc: &Document, small_sectors: bool) -> Vec<u8> {
     let mut report = Report::default();
     let bytes = write(doc, &WriteOptions { identity: IDENTITY, small_sectors }, &mut report).unwrap();
     assert!(!report.has_warnings(), "{report}");
@@ -56,11 +56,11 @@ fn rich_document() -> Document {
     let mut doc = document();
     let marker =
         |name: &str| CMarker { start: rate.tick_of(30), duration: rate.tick_of(10), name: name.into(), comment: "colour".into(), color: None };
-    doc.sources[0].markers.push(marker("Note"));
+    doc.sources[0].markers = [marker("Note")].into();
     let mut embedded = source("item:2", "/m/b.wav", CKind::Sound, rate, 16, None);
     embedded.path = None;
     embedded.length = Tick::from_units(48_000, 48_000);
-    embedded.embedded = Some(crate::testdoc::pcm_ramp(48_000, 2, 1));
+    embedded.embedded = Some(crate::testdoc::pcm_ramp(48_000, 2, 1).into());
     doc.sources.push(embedded);
     let comp = &mut doc.compositions[0];
     comp.markers.push(marker("Fix this"));
@@ -618,14 +618,14 @@ fn store_round_trips_every_stored_form() {
 }
 
 /// The property `p` of `o` as a list of objects, to change.
-fn objs_mut(o: &mut Obj, p: u16) -> &mut Vec<Obj> {
+pub(super) fn objs_mut(o: &mut Obj, p: u16) -> &mut Vec<Obj> {
     match o.props.iter_mut().find(|(k, _)| *k == p).map(|(_, v)| v) {
         Some(Value::StrongVec(v)) | Some(Value::StrongSet(v, _)) => v,
         _ => panic!("no object list {p:#06x}"),
     }
 }
 
-fn strong_mut(o: &mut Obj, p: u16) -> &mut Obj {
+pub(super) fn strong_mut(o: &mut Obj, p: u16) -> &mut Obj {
     match o.props.iter_mut().find(|(k, _)| *k == p).map(|(_, v)| v) {
         Some(Value::Strong(v)) => v,
         _ => panic!("no object {p:#06x}"),
@@ -641,7 +641,7 @@ fn mob_named<'a>(root: &'a mut Obj, name: &str) -> &'a mut Obj {
 }
 
 /// The components of the first track with a source clip in a composition mob.
-fn clip_components(mob: &mut Obj) -> &mut Vec<Obj> {
+pub(super) fn clip_components(mob: &mut Obj) -> &mut Vec<Obj> {
     let segment = objs_mut(mob, pid::SLOTS)
         .iter_mut()
         .map(|s| strong_mut(s, pid::SEGMENT))
@@ -813,7 +813,7 @@ fn clips_of_one_source_with_events_that_are_not_markers() {
 fn markers_of_an_outer_master_mob_are_read_when_the_inner_one_has_none() {
     let rate = FrameRate::FPS_25;
     let mut sound = source("item:1", "/m/a.wav", CKind::Sound, rate, 16, None);
-    sound.markers = vec![CMarker { start: rate.tick_of(5), duration: Tick::ZERO, name: "m".into(), comment: String::new(), color: None }];
+    sound.markers = [CMarker { start: rate.tick_of(5), duration: Tick::ZERO, name: "m".into(), comment: String::new(), color: None }].into();
     let tracks = vec![track(CKind::Sound, "A1", 1, crate::growth_tests::clips(0, 2))];
     let doc = Document { compositions: vec![composition("S", rate, tracks)], sources: vec![sound], nested: Vec::new() };
     let mut root = store::read(&written(&doc, false)).unwrap();
@@ -1014,7 +1014,7 @@ fn picture_clocked_sound(media_rate: u32) -> Obj {
     root
 }
 
-fn read_with_report(root: &Obj) -> (Document, Report) {
+pub(super) fn read_with_report(root: &Obj) -> (Document, Report) {
     let mut report = Report::default();
     let doc = read(&store::write(root, craft_cfb::Version::V4).unwrap(), &mut report).unwrap();
     (doc, report)
@@ -1372,7 +1372,7 @@ fn preview_skips_essence_and_reads_only_the_selected_pcm_frames() {
         let reads = Arc::new(Mutex::new(Vec::new()));
         let mut expected = read_clean(&bytes);
         let [source] = expected.sources.as_mut_slice() else { panic!("expected one source") };
-        assert_eq!(source.embedded.take().unwrap(), pcm);
+        assert_eq!(source.embedded.take().unwrap()[..], pcm[..]);
         let input = Observed { file: Cursor::new(bytes), reads: Arc::clone(&reads) };
         let preview = preview::Preview::open(input, &ReadOptions::default(), &mut Report::default()).unwrap();
         assert_eq!(preview.document(), &expected);
