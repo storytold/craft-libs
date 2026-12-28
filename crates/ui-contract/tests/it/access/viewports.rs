@@ -80,3 +80,40 @@ fn a_second_window_adds_no_nodes_to_the_main_windows_tree_and_leaves_its_order()
     let order: Vec<NodeKey> = below(main, NodeKey::of(panel)).into_iter().filter(|key| keys.contains(key)).collect();
     assert_eq!(order, keys, "the probes keep their show order below the container");
 }
+
+/// A view settled before a reader attached builds its nodes in show order on
+/// attachment and keeps them in that order on subsequent replays.
+#[trial]
+fn a_reader_attaching_to_a_settled_view_gets_its_controls_in_order() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::runtime::windows::WindowHost;
+    use craft_ui::testing::{Frames, MemoRun, last_frame_memo_runs};
+
+    let mut frames = Frames::new();
+    let host = WindowHost::of(&frames.ctx);
+    let mut show = |ui: &mut egui::Ui| {
+        MemoView::new("reader", (), |_, ui| {
+            for name in ["First", "Second"] {
+                let seen = RefCell::new(Seen::default());
+                Probe::new(&seen).label(name).automation_key(name).show(ui);
+            }
+        })
+        .show(ui);
+    };
+    let replayed = |frames: &Frames| last_frame_memo_runs(&frames.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed);
+    for _ in 0..2 {
+        frames.ctx.disable_accesskit();
+        frames.idle(30, &mut show);
+        assert!(replayed(&frames) && host.access_tree(ViewportId::ROOT).is_none());
+        host.keep_access_tree();
+        for passes in [1, 30] {
+            frames.idle(passes, &mut show);
+            let tree = host.access_tree(ViewportId::ROOT).expect("the attached reader gets the view");
+            let root = tree.root_key().expect("a tree root");
+            let keys: Vec<_> =
+                below(&tree, root).into_iter().filter_map(|node| tree.key_of(node)).filter(|key| matches!(*key, "First" | "Second")).collect();
+            assert_eq!(keys, ["First", "Second"]);
+        }
+        assert!(replayed(&frames));
+    }
+}

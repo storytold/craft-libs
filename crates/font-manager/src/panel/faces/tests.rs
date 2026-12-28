@@ -113,6 +113,27 @@ fn maps(face: &FaceBytes, text: &str) -> bool {
     present(font, "an sfnt").is_some_and(|font| text.chars().all(|c| font.charmap().map(c).is_some()))
 }
 
+/// The strips a sample fades out in cover its rect once, on whole pixels, each fainter than the one before it by the
+/// same small step.
+#[trial]
+fn a_fading_sample_is_painted_in_whole_pixel_strips() {
+    for pixels in [1.0, 1.25, 1.5, 2.0] {
+        for rtl in [false, true] {
+            let rect = egui::Rect::from_min_max(egui::pos2(10.3, 4.0), egui::pos2(211.7, 40.0));
+            let mut strips = super::faded_strips(rect, rtl, pixels);
+            assert_eq!(strips.first().map(|(_, share)| *share), Some(1.0));
+            let whole = |x: f32| (x * pixels - (x * pixels).round()).abs() < 0.01;
+            let steps: Vec<f32> = strips.windows(2).map(|pair| pair[0].1 - pair[1].1).collect();
+            assert!(steps.iter().all(|step| *step > 0.0 && (step - steps[0]).abs() < 0.001), "{pixels} {rtl}: {steps:?}");
+            if rtl {
+                strips.reverse();
+            }
+            assert!(strips.iter().all(|(strip, _)| whole(strip.left()) && whole(strip.right())), "{pixels} {rtl}: {strips:?}");
+            assert!(strips.windows(2).all(|pair| (pair[0].0.right() - pair[1].0.left()).abs() < 0.01), "{pixels} {rtl}: {strips:?}");
+        }
+    }
+}
+
 #[trial]
 fn a_face_of_a_file_too_large_to_draw_whole_draws_each_sample_from_its_own_cut() {
     assert!(each_sample_is_drawn_from_its_own_cut().is_some());
@@ -158,6 +179,30 @@ fn lacking_the_sample_shows_what_the_whole_face_would() -> Option<()> {
     let whole = present(chosen(file), "the whole face's choice")?;
     assert_eq!(whole, shown, "the whole face, lacking the sample, shows its name");
     assert_eq!(chosen(file - 1).as_deref(), Some(shown), "a cut face shows what the whole face would");
+    Some(())
+}
+
+/// The painter has no Mac Roman support, so no letter is chosen from a face whose only character table is Mac Roman.
+#[trial]
+fn a_sample_is_not_chosen_from_letters_the_painter_cannot_map() {
+    assert!(a_mac_roman_face_has_no_sample().is_some());
+}
+
+fn a_mac_roman_face_has_no_sample() -> Option<()> {
+    let mut bytes = present(std::fs::read(SARABUN).ok(), "the test face")?;
+    let glyph = present(skrifa::FontRef::new(&bytes).ok()?.charmap().map('H'), "the glyph of H")?;
+    let choose = sample_choice("H", "H");
+    assert_eq!(choose(&FaceBytes::new(bytes.clone().into(), 0)), "H");
+    // A format 6 Mac Roman table that maps only `H`, at the end of the file, in place of the face's own `cmap`.
+    let cmap = [0u16, 1, 1, 0, 0, 12, 6, 12, 0, u16::from(b'H'), 1, glyph.to_u32() as u16].map(u16::to_be_bytes).concat();
+    let offset = (bytes.len() as u32).to_be_bytes();
+    let record = present(bytes.windows(4).position(|tag| tag == b"cmap"), "the cmap record")?;
+    bytes.get_mut(record + 8..record + 12)?.copy_from_slice(&offset);
+    bytes.get_mut(record + 12..record + 16)?.copy_from_slice(&(cmap.len() as u32).to_be_bytes());
+    bytes.extend(cmap);
+    let mac_only = skrifa::FontRef::new(&bytes).ok()?;
+    assert_eq!(craft_font_cmap::CharacterMap::new(&mac_only).map('H'), Some(glyph), "the font does map H");
+    assert_eq!(choose(&FaceBytes::new(bytes.into(), 0)), "");
     Some(())
 }
 

@@ -636,6 +636,61 @@ fn is_picture(o: &Obj) -> bool {
     o.weak_key(pid::DATA_DEFINITION) == Some(&ddef::PICTURE[..])
 }
 
+/// A source whose event slot holds no marker is searched for markers once, not for every clip.
+#[test]
+fn clips_of_one_source_with_events_that_are_not_markers() {
+    crate::growth_tests::assert_linear(|n| {
+        let rate = FrameRate::FPS_25;
+        let mut sound = source("item:1", "/m/a.wav", CKind::Sound, rate, 16, None);
+        sound.markers = (0..n)
+            .map(|i| CMarker { start: rate.tick_of(i as i64), duration: Tick::ZERO, name: "m".into(), comment: String::new(), color: None })
+            .collect();
+        let tracks = vec![track(CKind::Sound, "A1", 1, crate::growth_tests::clips(0, n))];
+        let doc = Document { compositions: vec![composition("S", rate, tracks)], sources: vec![sound], nested: Vec::new() };
+        let mut root = store::read(&written(&doc, false)).unwrap();
+        let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+        let master = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::MASTER_MOB).unwrap();
+        let events = objs_mut(master, pid::SLOTS).iter_mut().find(|s| s.class == cls::EVENT_MOB_SLOT).unwrap();
+        let events = objs_mut(strong_mut(events, pid::SEGMENT), pid::COMPONENTS);
+        assert_eq!(events.len(), n);
+        for event in events {
+            event.class = cls::FILLER;
+            event.props.retain(|(p, _)| *p != pid::POSITION);
+        }
+        let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+        let (back, counted) = crate::growth_tests::read(&bytes, read);
+        assert_eq!((back.compositions[0].tracks[0].items.len(), back.sources[0].markers.len()), (n, 0));
+        counted
+    });
+}
+
+/// Clips reach the file through two master mobs. The inner one has no markers, and the outer one's
+/// are still read.
+#[test]
+fn markers_of_an_outer_master_mob_are_read_when_the_inner_one_has_none() {
+    let rate = FrameRate::FPS_25;
+    let mut sound = source("item:1", "/m/a.wav", CKind::Sound, rate, 16, None);
+    sound.markers = vec![CMarker { start: rate.tick_of(5), duration: Tick::ZERO, name: "m".into(), comment: String::new(), color: None }];
+    let tracks = vec![track(CKind::Sound, "A1", 1, crate::growth_tests::clips(0, 2))];
+    let doc = Document { compositions: vec![composition("S", rate, tracks)], sources: vec![sound], nested: Vec::new() };
+    let mut root = store::read(&written(&doc, false)).unwrap();
+    let mobs = objs_mut(strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT), pid::MOBS);
+    let outer = mobs.iter_mut().find(|m| m.class == cls::MASTER_MOB).unwrap();
+    let mut inner = outer.clone();
+    inner.set(pid::MOB_ID, Value::Data(vec![0x5A; 32]));
+    objs_mut(&mut inner, pid::SLOTS).retain(|s| s.class != cls::EVENT_MOB_SLOT);
+    let slot = objs_mut(outer, pid::SLOTS).iter_mut().find(|s| s.class != cls::EVENT_MOB_SLOT).unwrap();
+    let id = slot.data(pid::SLOT_ID).unwrap().to_vec();
+    let to_inner = strong_mut(slot, pid::SEGMENT);
+    assert_eq!(to_inner.class, cls::SOURCE_CLIP);
+    to_inner.set(pid::SOURCE_ID, Value::Data(vec![0x5A; 32]));
+    to_inner.set(pid::SOURCE_MOB_SLOT_ID, Value::Data(id));
+    mobs.push(inner);
+    let back = read_clean(&store::write(&root, craft_cfb::Version::V4).unwrap());
+    assert!(back.compositions[0].tracks[0].items.iter().all(|i| matches!(i, CItem::Clip(_))));
+    assert_eq!(back.sources.iter().map(|s| s.markers.len()).collect::<Vec<_>>(), [1]);
+}
+
 /// How Premiere Pro 26.5.2 lays a sequence with a nested sequence out in AAF (seen in a file it
 /// exported): every composition is tagged top-level, the nested one too; all video tracks of a
 /// composition are in ONE slot, a nested scope with a segment per track, lowest first; a clip of

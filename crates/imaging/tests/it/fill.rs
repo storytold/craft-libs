@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use egui::{Color32, ColorImage, Key, Modifiers, Pos2, vec2};
 
-use craft_behavior::PixelSize;
 use craft_behavior::geometry::selection_op::SelectionOperation;
 use craft_behavior::kurbo::Rect;
+use craft_behavior::{CancelReason, PixelSize};
 use craft_imaging::ui::fill::{
     ColorAdaptation, ContentAwareFillWorkspace, FillAreaEdit, FillCommands, FillEvent, FillLimit, FillLimits, FillOpen, FillOutputTo, FillOverlay,
     FillPreviewPane, FillPreviewRequest, FillSession, FillSettings, FillSource, FillStrokeEvent, PreviewFraming, RotationAdaptation, SamplingMode,
@@ -417,6 +417,94 @@ fn automation_lasso_uses_the_bars_edge_options() {
     let edges: Vec<_> = edits.iter().map(|edit| serde_json::to_value(edit).unwrap()).collect();
     assert_eq!((edges[0]["feather"].as_f64(), edges[0].get("antiAlias")), (Some(4.0), None));
     assert_eq!((edges[1]["feather"].as_f64(), edges[1]["antiAlias"].as_bool()), (Some(4.0), Some(true)));
+}
+
+/// Sets `list` on the hosted workspace, as `ui.dialog.set` does.
+fn set_list(rig: &Rig, list: &[(&str, serde_json::Value)]) -> Result<(), String> {
+    let list: Vec<_> = list.iter().map(|(field, value)| ((*field).to_owned(), value.clone())).collect();
+    rig.host.borrow_mut().get_mut::<Hosted>().expect("the workspace is open").set_json_fields(rig.fixture.ctx(), &list)
+}
+
+/// The refused list's last stroke goes past the limit of two. The strokes, the step Redo goes to, the settings and the
+/// bar stay as they were, the panel shows no limit, and the app hears of none of it.
+#[trial]
+fn a_refused_list_leaves_the_fill_and_its_history() {
+    let mut rig = Rig::new(FillSettings::default(), FillLimits::new(2, 100));
+    rig.set("tool", serde_json::json!("lasso"));
+    rig.set("tool", serde_json::json!("samplingBrush"));
+    let stroke = |x: f64| ("stroke", serde_json::json!({ "points": [[x, 10.0], [x, 20.0]] }));
+    let yes = serde_json::json!(true);
+    assert_eq!(set_list(&rig, &[stroke(10.0), stroke(20.0)]), Ok(()));
+    let strokes = rig.with(|work| work.session().clone());
+    assert_eq!(set_list(&rig, &[("undo", yes.clone())]), Ok(()));
+    rig.fixture.settle();
+    rig.events();
+    let shown = |rig: &Rig| rig.fixture.texts().iter().map(|run| run.text.clone()).collect::<Vec<_>>();
+    let texts = shown(&rig);
+
+    let state = |rig: &Rig| {
+        let host = rig.host.borrow();
+        let hosted = host.get::<Hosted>().expect("the workspace is open");
+        (hosted.json_fields(), hosted.workspace().session().clone())
+    };
+    let before = state(&rig);
+    let list = [
+        ("tool", serde_json::json!("polygonalLasso")),
+        ("lassoFeather", serde_json::json!(4.0)),
+        ("brushMode", serde_json::json!("add")),
+        ("opacity", serde_json::json!(20.0)),
+        ("expand", serde_json::json!(3.0)),
+        ("apply", yes.clone()),
+        stroke(30.0),
+        stroke(40.0),
+    ];
+    let limit = FillLimit::Strokes(2).message(&Env::of_root(rig.fixture.ctx()));
+    assert_eq!(set_list(&rig, &list), Err(limit), "a third stroke is past the limit");
+    assert_eq!(state(&rig), before);
+    rig.fixture.settle();
+    assert_eq!(rig.events(), Vec::new(), "the app hears of no edit, no Apply and no refusal");
+    assert_eq!(shown(&rig), texts, "the panel shows no limit");
+    assert_eq!(set_list(&rig, &[("redo", yes)]), Ok(()));
+    assert_eq!(rig.with(|work| work.session().clone()), strokes, "Redo still brings back the undone stroke");
+    let hand = rig.fixture.by_label("Hand Tool").expect("the Hand tool remains available");
+    rig.fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &hand).idle(2);
+    rig.fixture.key(egui::Key::L, NONE).idle(2);
+    assert_eq!(rig.tool(), "lasso", "L recalls the member selected before the refused list");
+}
+
+/// A stroke under way goes on through a refused list whose undo abandoned it. A refused list whose tool ended it in the
+/// tool host leaves it canceled, and the app hears of the cancel once.
+#[trial]
+fn a_refused_list_during_a_stroke_keeps_it_or_reports_its_cancel() {
+    let mut rig = Rig::new(FillSettings::default(), FillLimits::new(10, 100));
+    let info = craft_host::AppInfo { id: "trial", name: "Trial", version: "0" };
+    // Previews finish in the pass that asks for them, so a resting stroke waits for nothing.
+    rig.fixture.host(Arc::new(craft_host::Host::builder(info).jobs(Arc::new(craft_host::InlineJobs)).build())).settle();
+    let unknown = ("noSuchField", serde_json::json!(1));
+    let at = rig.canvas();
+    let to = at + vec2(30.0, 0.0);
+    let ended = |rig: &Rig| {
+        let events = rig.events().into_iter();
+        events.filter(|event| !matches!(event, FillEvent::Stroke(FillStrokeEvent::Begin(_) | FillStrokeEvent::Update(_)))).collect::<Vec<_>>()
+    };
+    for (list, canceled) in [(("undo", serde_json::json!(true)), false), (("tool", serde_json::json!("hand")), true)] {
+        rig.fixture.frame(vec![pointer::moved(at)]);
+        rig.fixture.frame(vec![pointer::press(at)]);
+        rig.fixture.frame(vec![pointer::moved(to)]).settle();
+        assert!(!rig.fixture.ctx().has_requested_repaint(), "a resting stroke asks for no pass");
+        assert!(set_list(&rig, &[list, unknown.clone()]).is_err());
+        assert_eq!(rig.fixture.ctx().has_requested_repaint(), canceled, "only a cancel waits for a pass");
+        assert_eq!(rig.tool(), "samplingBrush");
+        rig.fixture.frame(vec![pointer::release(to)]);
+        rig.fixture.idle(1);
+        let events = ended(&rig);
+        if canceled {
+            assert_eq!(events, [FillEvent::Stroke(FillStrokeEvent::Cancel(CancelReason::Removed))]);
+        } else {
+            assert!(matches!(events.as_slice(), [FillEvent::Stroke(FillStrokeEvent::Commit(_))]), "the release commits the stroke: {events:?}");
+        }
+        assert_eq!(rig.with(|work| work.session().strokes.len()), 1, "only the first stroke is recorded");
+    }
 }
 
 /// The Sampling Brush's two mode buttons are named like the reference application's options bar buttons (Add to

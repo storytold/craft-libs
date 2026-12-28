@@ -612,6 +612,20 @@ impl StackDialog for CheckSpellingDialog {
         }
     }
 
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back Change To, Check All
+    /// Layers, the misspelling shown and the action the app has not taken as they were before the first, so the app is
+    /// not asked for a new list.
+    fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let before = (self.change_to.clone(), self.all_layers, self.index, self.action.clone());
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.change_to, self.all_layers, self.index, self.action) = before;
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     fn confirm(&mut self, _: &Context) -> Option<()> {
         Some(())
     }

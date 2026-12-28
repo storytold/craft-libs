@@ -40,6 +40,8 @@ pub use panel::{
 /// The registered stories and trials of this crate.
 #[cfg(feature = "screen-testing")]
 pub mod testing {
+    #[cfg(all(feature = "suite", not(target_arch = "wasm32")))]
+    pub use crate::panel::subsets::selected_subset_after_trim;
 
     #[cfg(feature = "suite")]
     craft_ui::registry!();

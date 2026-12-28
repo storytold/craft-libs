@@ -35,6 +35,7 @@ pub use crate::dict;
 
 pub use crate::patterns;
 
+use crate::work::Counted;
 use std::sync::OnceLock;
 
 pub use crate::lang::ProofLang;
@@ -405,6 +406,7 @@ pub fn word_breaks_in(word: &str, lang: ProofLang) -> (Vec<usize>, Source) {
         }
         let mut j = i;
         while j < chars.len() && is_word_char_in(chars[j], lang) {
+            crate::work::steps(1);
             j += 1;
         }
         let (mut a, mut b) = (i, j);
@@ -449,7 +451,7 @@ fn points_with_caps(word: &str, lim: &Limits, lang: ProofLang, all_caps: bool) -
 
 /// Map a bounded run through normalization and pattern matching to source offsets.
 fn points_for_run(word: &str, lim: &Limits, lang: ProofLang, all_caps: bool) -> Vec<usize> {
-    let chars: Vec<char> = word.chars().collect();
+    let chars = Counted::new(word.chars().collect::<Vec<char>>());
     let (pts, _) = word_breaks_in(word, lang);
     if pts.is_empty() {
         return pts;
@@ -458,9 +460,10 @@ fn points_for_run(word: &str, lim: &Limits, lang: ProofLang, all_caps: bool) -> 
     let min_after = lim.before_last.max(1);
     // Counted once, so each point's checks take constant time however long the word: letters and
     // uppercase letters before each char, and the letter run (trimmed of apostrophes) of each char.
-    let (mut letters, mut upper) = (Vec::with_capacity(chars.len() + 1), Vec::with_capacity(chars.len() + 1));
+    let mut letters = Counted::new(Vec::with_capacity(chars.len() + 1));
+    let mut upper = Counted::new(Vec::with_capacity(chars.len() + 1));
     let (mut l, mut u) = (0usize, 0usize);
-    for c in &chars {
+    for c in chars.iter() {
         letters.push(l);
         upper.push(u);
         if c.is_alphabetic() {
@@ -489,7 +492,8 @@ fn points_for_run(word: &str, lim: &Limits, lang: ProofLang, all_caps: bool) -> 
         }
         i = j.max(i + 1);
     }
-    let count = |v: &[usize], a: usize, b: usize| v.get(b).zip(v.get(a)).map_or(0, |(y, x)| y.saturating_sub(*x));
+    let run_of = Counted::new(run_of);
+    let count = |v: &Counted<Vec<usize>>, a: usize, b: usize| v.get(b).zip(v.get(a)).map_or(0, |(y, x)| y.saturating_sub(*x));
     pts.into_iter()
         .filter(|&p| {
             // A point lies between two letters of one run; the char after it gives the run.
@@ -523,9 +527,11 @@ pub fn hyphenate_word_in(word: &str, lim: &Limits, lang: ProofLang) -> String {
 fn hyphenated_output(word: &str, mut pts: Vec<Opportunity>) -> String {
     pts.sort_unstable_by_key(|p| p.at);
     // Walk the points alongside the chars rather than searching them for each char.
-    let mut next = pts.into_iter().peekable();
+    let pts = Counted::new(pts);
+    let mut next = pts.iter().peekable();
     let mut s = String::with_capacity(word.len() + 8);
     for (i, ch) in word.chars().enumerate() {
+        crate::work::steps(1);
         if next.peek().is_some_and(|p| p.at == i) {
             if let Some(p) = next.next() {
                 s.push_str(&p.suffix);
@@ -566,11 +572,12 @@ fn onset_pair(a: char, b: char) -> bool {
 
 /// Syllable heuristic: V-CV ("ty-po"), VC-CV ("hap-pen"), keeping onset clusters ("gra-phy").
 fn heuristic_points(c: &[char]) -> Vec<usize> {
+    let c = Counted::new(c);
     let n = c.len();
     if n < 4 || !c.iter().all(|c| c.is_alphabetic()) {
         return vec![];
     }
-    let v: Vec<bool> = c.iter().map(|&x| is_vowel(x)).collect();
+    let v = Counted::new(c.iter().map(|&x| is_vowel(x)).collect::<Vec<bool>>());
     // Both parts need a sounded vowel: a trailing silent `e`, `ed` or `es` doesn't count. The part
     // after `i` is `c[i..end]`, `end` before that ending; computed once, so each point is O(1).
     let end = |i: usize| {
@@ -585,7 +592,7 @@ fn heuristic_points(c: &[char]) -> Vec<usize> {
     // UTF-8 bytes before each char, and the first vowel at or after each char.
     let mut bytes = Vec::with_capacity(n + 1);
     let mut acc = 0usize;
-    for ch in c {
+    for ch in c.iter() {
         bytes.push(acc);
         acc += ch.len_utf8();
     }
@@ -594,6 +601,7 @@ fn heuristic_points(c: &[char]) -> Vec<usize> {
     for i in (0..n).rev() {
         next_vowel[i] = if v[i] { i } else { next_vowel[i + 1] };
     }
+    let (bytes, next_vowel) = (Counted::new(bytes), Counted::new(next_vowel));
     let mut out = vec![];
     let mut vowel_before = false;
     for i in 1..n {

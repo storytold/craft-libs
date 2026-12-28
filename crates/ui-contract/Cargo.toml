@@ -29,6 +29,9 @@ suite = ["testing", "dep:libtest-mimic", "dep:craft-testkit", "snapshot"]
 snapshot = ["dep:egui_kittest", "dep:image"]
 # Draw colour glyphs (COLR, sbix, CBDT), e.g. colour emoji.
 color_fonts = ["dep:epaint", "epaint/color_fonts"]
+# Take egui's default faces (Hack, Ubuntu Light, egui's icons) from egui's `default_fonts`, for an app that builds egui
+# with it: the app then has one copy of them. Without this, the crate embeds copies of its own.
+egui_fonts = ["egui/default_fonts"]
 # Find installed fonts for characters the app's faces lack (desktop only).
 system_fonts = ["dep:fontique"]
 
@@ -76,8 +79,8 @@ serde = { workspace = true }
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
 # The installed font folders, for the on-demand font candidates (`fonts::SystemCandidates`).
 craft-font-catalog = { path = "../font-catalog", default-features = false }
-# The craft-fonts faces (`fonts::EmbeddedFace`, `fonts::ServedFace`).
-craft-fonts-build = { workspace = true }
+# The craft-fonts faces (`fonts::EmbeddedFace`, `fonts::PackedFace`, `fonts::ServedFace`).
+craft-fonts-build = { workspace = true, features = ["packed"] }
 # Only `color_fonts` reads it: the feature turns on epaint's colour glyphs.
 epaint = { version = "0.37", default-features = false, optional = true }
 # The combining marks a clamped run looks past at the end of a row (`Wrap::Clamp`).

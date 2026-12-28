@@ -20,6 +20,8 @@ pub(crate) struct HeaderCell<'a> {
     pub active: bool,
     /// The column is the sorted one: `true` when it sorts descending.
     pub sort: Option<bool>,
+    /// The tooltip the cell shows: its node's description, and the node is hinted.
+    pub tip: Option<&'a str>,
 }
 
 /// The `ColumnHeader` sub-nodes of the collection `owner`, clamped into `clip`. Every cell is a focus stop of the
@@ -33,6 +35,7 @@ pub(crate) fn report_header(ctx: &Context, owner: Id, owner_key: Option<&str>, (
         node.name = Name::Text(cell.name.to_owned());
         node.sort = cell.sort;
         node.sortable = cell.clickable;
+        node.description = cell.tip.map(str::to_owned);
         report_sub(
             ctx,
             &SubDecl {
@@ -52,6 +55,9 @@ pub(crate) fn report_header(ctx: &Context, owner: Id, owner_key: Option<&str>, (
                 parent: owner,
             },
         );
+        if cell.tip.is_some() {
+            crate::runtime::egui::access::note_hinted(ctx, sub_node_id(owner, cell.part));
+        }
     }
 }
 

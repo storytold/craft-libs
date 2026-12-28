@@ -447,3 +447,120 @@ fn mirror_keys_reach_the_app_while_browser_editing_and_tab_stay_native() {
     frames.ctx.on_exit();
     canvas.remove();
 }
+
+#[wasm_bindgen_test]
+fn a_reused_button_announces_pressed_separately_from_checked() {
+    use accesskit::{Role, Toggled};
+    let (canvas, mut frames) = mirror();
+    let render = |frames: &mut Frames, role, state| {
+        frames.frame(vec![], |ui| {
+            let control = ui.allocate_response(egui::vec2(100.0, 24.0), egui::Sense::click());
+            ui.ctx().accesskit_node_builder(control.id, |node| {
+                node.set_role(role);
+                node.set_label("Show browser");
+                node.set_toggled(state);
+            });
+        });
+    };
+    render(&mut frames, Role::Button, Toggled::True);
+    let root = canvas.next_element_sibling().unwrap();
+    let control = root.query_selector("[role=button][aria-label='Show browser']").unwrap().unwrap();
+    assert_eq!(control.get_attribute("aria-pressed").as_deref(), Some("true"));
+    assert!(!control.has_attribute("aria-checked"));
+
+    render(&mut frames, Role::CheckBox, Toggled::Mixed);
+    assert!(!control.has_attribute("aria-pressed"));
+    assert_eq!(control.get_attribute("aria-checked").as_deref(), Some("mixed"));
+
+    render(&mut frames, Role::Button, Toggled::False);
+    assert_eq!(control.get_attribute("aria-pressed").as_deref(), Some("false"));
+    assert!(!control.has_attribute("aria-checked"));
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
+/// Renders one button described by `describe`; the mirror keeps the same element for it.
+fn describe(frames: &mut Frames, describe: impl Fn(&mut accesskit::Node)) {
+    frames.frame(vec![], |ui| {
+        let control = ui.allocate_response(egui::vec2(100.0, 24.0), egui::Sense::click());
+        ui.ctx().accesskit_node_builder(control.id, |node| {
+            node.set_role(accesskit::Role::Button);
+            node.set_label("More options");
+            describe(node);
+        });
+    });
+}
+
+#[wasm_bindgen_test]
+fn a_button_says_which_kind_of_popup_it_opens() {
+    use accesskit::HasPopup;
+    let (canvas, mut frames) = mirror();
+    describe(&mut frames, |_| {});
+    let root = canvas.next_element_sibling().unwrap();
+    let control = root.query_selector("[role=button][aria-label='More options']").unwrap().unwrap();
+    assert!(!control.has_attribute("aria-haspopup"));
+    let kinds =
+        [(HasPopup::Menu, "menu"), (HasPopup::Listbox, "listbox"), (HasPopup::Tree, "tree"), (HasPopup::Grid, "grid"), (HasPopup::Dialog, "dialog")];
+    for (kind, name) in kinds {
+        describe(&mut frames, |node| node.set_has_popup(kind));
+        assert_eq!(control.get_attribute("aria-haspopup").as_deref(), Some(name));
+    }
+    describe(&mut frames, |_| {});
+    assert!(!control.has_attribute("aria-haspopup"), "a node that opens no popup any more says so");
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
+#[wasm_bindgen_test]
+fn a_node_says_its_states() {
+    use accesskit::{AriaCurrent, Invalid};
+    let (canvas, mut frames) = mirror();
+    describe(&mut frames, |node| {
+        node.set_required();
+        node.set_busy();
+        node.set_invalid(Invalid::Spelling);
+        node.set_aria_current(AriaCurrent::Page);
+    });
+    let root = canvas.next_element_sibling().unwrap();
+    let control = root.query_selector("[role=button][aria-label='More options']").unwrap().unwrap();
+    let said = [("aria-required", "true"), ("aria-busy", "true"), ("aria-invalid", "spelling"), ("aria-current", "page")];
+    for (name, value) in said {
+        assert_eq!(control.get_attribute(name).as_deref(), Some(value), "{name}");
+    }
+    describe(&mut frames, |_| {});
+    for (name, _) in said {
+        assert!(!control.has_attribute(name), "{name} goes with the fact it says");
+    }
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
+#[wasm_bindgen_test]
+fn a_meter_follows_the_displayed_range_and_clears_a_stale_reading() {
+    let (canvas, mut frames) = mirror();
+    let render = |frames: &mut Frames, level: Option<f64>| {
+        frames.frame(vec![], |ui| {
+            let control = ui.allocate_response(egui::vec2(100.0, 24.0), egui::Sense::hover());
+            ui.ctx().accesskit_node_builder(control.id, |node| {
+                node.set_role(accesskit::Role::Meter);
+                node.set_label("Output peak");
+                node.set_min_numeric_value(-48.0);
+                node.set_max_numeric_value(6.0);
+                if let Some(value) = level {
+                    node.set_numeric_value(value);
+                }
+            });
+        });
+    };
+    render(&mut frames, Some(-120.0));
+    let root = canvas.next_element_sibling().unwrap();
+    let meter = root.query_selector("[role=meter][aria-label='Output peak']").unwrap().unwrap();
+    assert_eq!(meter.get_attribute("aria-valuenow").unwrap(), meter.get_attribute("aria-valuemin").unwrap());
+    render(&mut frames, Some(-12.0));
+    assert_eq!(meter.get_attribute("aria-valuenow").as_deref(), Some("-12"));
+    render(&mut frames, None);
+    assert!(!meter.has_attribute("aria-valuenow"));
+    assert!(root.query_selector("[role=meter][aria-label='Output peak']").unwrap().is_none());
+    frames.ctx.on_exit();
+    canvas.remove();
+}

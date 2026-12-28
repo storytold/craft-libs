@@ -9,7 +9,7 @@
 
 use std::borrow::Cow;
 
-use crate::compression::{Compression, MAX_DECODED_BYTES, PlaneLayout, decode_planes, packbits};
+use crate::compression::{Compression, MAX_DECODED_BYTES, PlaneLayout, decode_planes_within, packbits};
 use crate::error::{PsdError, Result};
 use crate::header::Version;
 use crate::layer::ChannelData;
@@ -68,6 +68,8 @@ pub struct RowDecoder<'a> {
     kind: Kind<'a>,
     row_bytes: usize,
     height: usize,
+    /// The most bytes of one band.
+    max_bytes: u64,
 }
 
 impl ChannelData {
@@ -75,12 +77,18 @@ impl ChannelData {
     /// [`Self::decode`] would on everything it can check without decoding the rows (sizes, the
     /// RLE count table, the whole of a ZIP stream); a damaged row fails when its band is decoded.
     pub fn row_decoder(&self, width: usize, height: usize, depth: u16, version: Version) -> Result<RowDecoder<'_>> {
+        self.row_decoder_within(width, height, depth, version, MAX_DECODED_BYTES)
+    }
+
+    /// [`Self::row_decoder`] with the caller's limit in place of [`MAX_DECODED_BYTES`]: on each
+    /// band of rows, and on the whole plane of a ZIP channel.
+    pub fn row_decoder_within(&self, width: usize, height: usize, depth: u16, version: Version, max_bytes: u64) -> Result<RowDecoder<'_>> {
         let layout = PlaneLayout { planes: 1, width, height, depth, version };
         let bytes = match &self.stored {
             Some(s) => Bytes::Source(s),
             None => Bytes::Memory(&self.data),
         };
-        RowDecoder::new(self.compression, bytes, &layout, || self.encoded())
+        RowDecoder::new(self.compression, bytes, &layout, max_bytes, || self.encoded())
     }
 }
 
@@ -89,12 +97,18 @@ impl crate::image_data::ImageData {
     /// `r` is row `p × height + r`. As [`ChannelData::row_decoder`]; only a ZIP merged image is
     /// decoded whole (and so only one within `MAX_DECODED_BYTES`).
     pub fn row_decoder(&self, header: &crate::header::Header) -> Result<RowDecoder<'_>> {
+        self.row_decoder_within(header, MAX_DECODED_BYTES)
+    }
+
+    /// [`Self::row_decoder`] with the caller's limit in place of [`MAX_DECODED_BYTES`]: on each
+    /// band of rows, and on all planes together of a ZIP merged image.
+    pub fn row_decoder_within(&self, header: &crate::header::Header, max_bytes: u64) -> Result<RowDecoder<'_>> {
         let layout = Self::layout(header);
         let bytes = match &self.stored {
             Some(s) => Bytes::Source(s),
             None => Bytes::Memory(&self.data),
         };
-        RowDecoder::new(Some(self.compression), bytes, &layout, || self.encoded())
+        RowDecoder::new(Some(self.compression), bytes, &layout, max_bytes, || self.encoded())
     }
 }
 
@@ -103,6 +117,7 @@ impl<'a> RowDecoder<'a> {
         compression: Option<Compression>,
         bytes: Bytes<'a>,
         layout: &PlaneLayout,
+        max_bytes: u64,
         encoded: impl FnOnce() -> Result<Cow<'a, [u8]>>,
     ) -> Result<Self> {
         // The whole-plane cap applies to a whole decode (ZIP) only: rows are decoded a band at a
@@ -155,9 +170,13 @@ impl<'a> RowDecoder<'a> {
                 }
                 Kind::Rle { bytes, offsets }
             }
-            Some(c) => Kind::Decoded(decode_planes(c, &encoded()?, layout)?),
+            Some(c) => {
+                // Refused before bytes left in the source are read.
+                layout.decoded_len_within(max_bytes)?;
+                Kind::Decoded(decode_planes_within(c, &encoded()?, layout, max_bytes)?)
+            }
         };
-        Ok(RowDecoder { kind, row_bytes, height })
+        Ok(RowDecoder { kind, row_bytes, height, max_bytes })
     }
 }
 
@@ -178,8 +197,8 @@ impl RowDecoder<'_> {
             return Err(PsdError::invalid(format!("rows {r0}..{r1} outside 0..{}", self.height)));
         }
         let n = (r1 - r0).checked_mul(self.row_bytes).ok_or(PsdError::LimitExceeded("band size overflow"))?;
-        if n as u64 > MAX_DECODED_BYTES {
-            return Err(PsdError::LimitExceeded("decoded channel data exceeds MAX_DECODED_BYTES"));
+        if n as u64 > self.max_bytes {
+            return Err(PsdError::LimitExceeded("decoded channel data exceeds the decoded-byte limit"));
         }
         let mut out = Vec::new();
         out.try_reserve_exact(n).map_err(|_| PsdError::OutOfMemory("not enough memory for the decoded channel data"))?;

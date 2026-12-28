@@ -5,16 +5,18 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use craft_keymap::Mods;
 use craft_theme::{Contrast, Mode, TypeRole};
 use craft_timeline::interchange::MarkerKind;
 use craft_timeline::ui::{
     DragEvent, InOutDrag, MarkerDialog, MarkerDialogAction, MarkerDraft, MarkerEdit, MarkerFields, MarkerPlacement, MarkerStrip, MarkerWords,
-    RangeGrab, RulerLook, RulerWithMarkers, SplitMarks, TimeAxis, TimelineLook, TimelineRuler, TimelineView, ruler_ladder, ruler_ticks,
+    RangeGrab, RulerLook, RulerSpan, RulerWithMarkers, SplitMarks, SweepSnap, TimeAxis, TimelineLook, TimelineRuler, TimelineView, ruler_ladder,
+    ruler_ticks,
 };
 use craft_timeline::{FrameRate, Marker, MarkerId, SnapTargets, Tick, TimeFormat, TimeRange, TimeView};
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::dialog::{DialogStack, StackDialog as _};
-use craft_ui::runtime::env::with_env;
+use craft_ui::runtime::env::{Direction, with_env};
 use craft_ui::runtime::open::OpenRequest;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect, pos2, vec2};
@@ -235,6 +237,10 @@ struct Setup {
     scrub_snap: Option<Tick>,
     /// The view's points a second, [`POINTS_PER_SECOND`] when not given.
     zoom: Option<f64>,
+    /// The spans a press with these mods sweeps.
+    sweeps: &'static [(Mods, RulerSpan)],
+    /// A beat grid, with the given snapping policy for sweeps.
+    sweep_grid: Option<SweepSnap>,
 }
 
 /// What the ruler reported, in the order of the passes.
@@ -243,24 +249,31 @@ struct Seen {
     context: Vec<Tick>,
     work_area: Vec<DragEvent<TimeRange>>,
     in_out: Vec<DragEvent<InOutDrag>>,
+    sweep_click: Vec<(RulerSpan, Tick)>,
 }
 
-/// A ruler as `Setup` gives inside a strip view over 60 s at 30 fps, its playhead bound and its reports kept.
+/// A ruler as `Setup` gives inside a strip view over 60 s at 30 fps, its playhead bound and its reports kept; with
+/// `rerun` set each frame runs a second pass.
 struct Ruler {
     fixture: Fixture,
     playhead: Rc<RefCell<Tick>>,
     seen: Rc<RefCell<Seen>>,
+    rerun: Rc<Cell<bool>>,
     in_out_body_movable: Rc<Cell<Option<bool>>>,
 }
 
 fn ruler_with(setup: Setup) -> Ruler {
     let playhead = Rc::new(RefCell::new(setup.playhead));
     let seen = Rc::new(RefCell::new(Seen::default()));
-    let (bound, report) = (playhead.clone(), seen.clone());
+    let rerun = Rc::new(Cell::new(false));
+    let (bound, report, again) = (playhead.clone(), seen.clone(), rerun.clone());
     let in_out_body_movable = Rc::new(Cell::new(setup.in_out_body_movable));
     let body_movable = in_out_body_movable.clone();
     let mut view = TimeView::new(Tick::ZERO, setup.zoom.unwrap_or(POINTS_PER_SECOND));
     let mut fixture = Fixture::new(move |ui| {
+        if again.get() && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the trial runs the pass again");
+        }
         let mut playhead = bound.borrow_mut();
         let format = TimeFormat::timecode(FrameRate::FPS_30);
         TimelineView::new("Time", Bind::bound(&mut view), format, secs(60.0)).strip().show(ui, |ui, _| {
@@ -268,6 +281,9 @@ fn ruler_with(setup: Setup) -> Ruler {
             // the playhead is one of the app's targets, as the panel lists it
             targets.push(*playhead);
             targets.extend(setup.snap);
+            if setup.sweep_grid.is_some() {
+                targets.grid(std::sync::Arc::new(super::grid::Meter::new(secs(1.0), 4)));
+            }
             let mut scrub_targets = SnapTargets::new();
             scrub_targets.extend(setup.scrub_snap);
             let ruler = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead))
@@ -277,12 +293,17 @@ fn ruler_with(setup: Setup) -> Ruler {
                 .automation_key("ruler")
                 .playhead_key("source.playhead")
                 .range_keys("source.range.in", "source.range.out")
-                .range_body_key("source.range.body");
+                .range_body_key("source.range.body")
+                .sweeps(setup.sweeps);
             let ruler = match body_movable.get() {
                 Some(movable) => ruler.in_out_body_movable(movable),
                 None => ruler,
             };
-            let ruler = if setup.snap.is_some() { ruler.snap(&targets) } else { ruler };
+            let ruler = match setup.sweep_grid {
+                Some(grid) => ruler.snap(&targets).sweep_snap(grid),
+                None if setup.snap.is_some() => ruler.snap(&targets),
+                None => ruler,
+            };
             let ruler = if setup.scrub_snap.is_some() { ruler.scrub_snap(&scrub_targets, true) } else { ruler };
             let ruler = match setup.work_area {
                 Some(area) => ruler.work_area(area),
@@ -293,11 +314,12 @@ fn ruler_with(setup: Setup) -> Ruler {
             seen.context.extend(out.context);
             seen.work_area.extend(out.work_area);
             seen.in_out.extend(out.in_out);
+            seen.sweep_click.extend(out.sweep_click);
         });
     });
     fixture.room(vec2(600.0, 120.0));
     fixture.settle();
-    Ruler { fixture, playhead, seen, in_out_body_movable }
+    Ruler { fixture, playhead, seen, rerun, in_out_body_movable }
 }
 
 #[trial]
@@ -396,6 +418,31 @@ fn escape_during_a_scrub_gives_back_the_time_it_began_at() {
     assert_eq!(ruler.playhead(), began, "the release after Escape scrubs nothing");
 }
 
+/// Time runs left to right on the ruler in either direction of the interface, so Right Arrow steps the playhead to a
+/// later frame and Left Arrow to an earlier one, five frames with Shift.
+#[trial]
+fn the_arrow_keys_step_the_playhead_along_the_ruler_in_either_direction() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut ruler = ruler_with(Setup::default());
+        ruler.fixture.direction(direction).settle();
+        // A click focuses the ruler and puts the playhead under the pointer.
+        let clicked = ruler.at(secs(5.0), ruler.rect().height() / 4.0);
+        ruler.fixture.click_at(clicked).settle();
+        let from = FrameRate::FPS_30.frame_at(ruler.playhead());
+        assert!(from > 5, "{direction:?}: the click moved the playhead: frame {from}");
+        for (key, mods, frames) in [
+            (Key::ArrowRight, Modifiers::NONE, 1),
+            (Key::ArrowLeft, Modifiers::NONE, 0),
+            (Key::ArrowLeft, Modifiers::SHIFT, -5),
+            (Key::ArrowRight, Modifiers::SHIFT, 0),
+        ] {
+            ruler.fixture.key(key, mods).settle();
+            let at = FrameRate::FPS_30.frame_at(ruler.playhead());
+            assert_eq!(at - from, frames, "{direction:?}: {key:?} with {mods:?} steps along the time axis");
+        }
+    }
+}
+
 /// With Snap on, a scrub ends on a target it comes near, and moves freely where none is near, even with the
 /// playhead itself among the targets (it used to snap onto its own position and move only in jumps).
 #[trial]
@@ -411,6 +458,86 @@ fn a_scrub_snaps_to_a_target_in_reach_and_moves_freely_away_from_it() {
     ruler.fixture.drag_hold_at(from, vec2(-40.0, 0.0));
     ruler.fixture.release_at(from + vec2(-40.0, 0.0));
     assert!(ruler.playhead() < secs(14.0) && ruler.playhead() > cut, "a scrub far from every target follows the pointer: {:?}", ruler.playhead());
+}
+
+/// A sweep can round both ends to the nearest beat while a point target still wins in reach.
+#[trial]
+fn grid_sweeps_can_choose_nearest_edges_while_scrubs_keep_the_cell_start() {
+    let cut = secs(8.25);
+    let sweeps: &'static [(Mods, RulerSpan)] = &[(Mods::ALT, RulerSpan::InOut)];
+    let mut ruler = ruler_with(Setup { snap: Some(cut), sweeps, sweep_grid: Some(SweepSnap::Nearest), ..Setup::default() });
+    let y = ruler.rect().height() / 2.0;
+    let from = ruler.at(secs(2.75), y);
+    let to = ruler.at(secs(6.75), y);
+    ruler.fixture.hold(Modifiers::ALT);
+    ruler.fixture.drag_at(from, to - from);
+    let range = ruler.in_out_commits().pop().expect("the sweep committed").range;
+    assert_eq!(range, TimeRange::from_bounds(secs(3.0), secs(7.0)));
+
+    ruler.forget();
+    ruler.fixture.drag_at(from, ruler.at(cut, y) + vec2(2.0, 0.0) - from);
+    let range = ruler.in_out_commits().pop().expect("the second sweep committed").range;
+    assert_eq!(range.end(), cut, "the nearby cut wins over the grid");
+
+    ruler.fixture.hold(Modifiers::NONE);
+    ruler.fixture.click_at(to);
+    assert_eq!(ruler.playhead(), secs(6.0), "a plain scrub takes the start of the same cell");
+}
+
+/// A press with exactly a sweep's mods sweeps its span from the press to the pointer, snapped as a scrub, and leaves
+/// the playhead alone; a plain press still scrubs; a press with the mods released within slop reports where it
+/// clicked and sweeps nothing. The sweep's frames run a second pass, which reports nothing again.
+#[trial]
+fn a_modified_sweep_marks_its_own_range_and_a_click_reports_its_time() {
+    let (began, cut, pressed) = (secs(5.0), secs(10.0), secs(12.0));
+    let sweeps: &'static [(Mods, RulerSpan)] = &[(Mods::ALT, RulerSpan::WorkArea)];
+    let mut ruler = ruler_with(Setup { playhead: began, snap: Some(cut), sweeps, ..Setup::default() });
+    let y = ruler.rect().height() / 2.0;
+    let commits = |ruler: &Ruler| -> Vec<TimeRange> {
+        ruler.seen.borrow().work_area.iter().filter_map(|event| if let DragEvent::Commit(range) = event { Some(*range) } else { None }).collect()
+    };
+
+    // Alt-drag from 12 s back to just past the target at 10 s
+    let from = ruler.at(pressed, y);
+    let to = ruler.at(cut, y) + vec2(3.0, 0.0);
+    ruler.rerun.set(true);
+    ruler.fixture.hold(Modifiers::ALT);
+    ruler.fixture.drag_hold_at(from, to - from);
+    ruler.fixture.release_at(to);
+    ruler.fixture.hold(Modifiers::NONE);
+    ruler.rerun.set(false);
+    let swept = commits(&ruler);
+    assert_eq!(swept.len(), 1, "one sweep commits once, whatever the passes: {swept:?}");
+    assert_eq!(swept[0].start, cut, "the pointer's end snapped onto the target in reach: {:?}", swept[0]);
+    assert!((swept[0].end().seconds() - pressed.seconds()).abs() < 0.05, "the range runs back to the press: {:?}", swept[0]);
+    assert_eq!(ruler.playhead(), began, "a sweep scrubs nothing");
+    assert!(ruler.seen.borrow().sweep_click.is_empty(), "a drag is no click");
+
+    // a plain press is no sweep: it scrubs
+    ruler.forget();
+    ruler.fixture.advance(1.0);
+    let from = ruler.at(secs(14.0), y);
+    ruler.fixture.drag_at(from, vec2(-40.0, 0.0));
+    assert!(ruler.playhead() > cut && ruler.playhead() < secs(14.0), "a plain press scrubs: {:?}", ruler.playhead());
+    assert!(ruler.seen.borrow().work_area.is_empty(), "a plain press sweeps nothing");
+
+    // an Alt click, on the ruler and away from every snap target, reports its time and moves nothing
+    ruler.forget();
+    ruler.fixture.advance(1.0);
+    let scrubbed = ruler.playhead();
+    let clicked = secs(7.0);
+    assert!(ruler.rect().contains(ruler.at(clicked, y)), "the click lands on the ruler");
+    ruler.fixture.hold(Modifiers::ALT);
+    ruler.fixture.click_at(ruler.at(clicked, y));
+    ruler.fixture.hold(Modifiers::NONE);
+    let seen = ruler.seen.borrow();
+    assert!(
+        matches!(seen.sweep_click[..], [(RulerSpan::WorkArea, at)] if (at.seconds() - clicked.seconds()).abs() < 0.05),
+        "the click reports its span and time once: {:?}",
+        seen.sweep_click
+    );
+    assert!(seen.work_area.is_empty(), "a click sweeps no range: {:?}", seen.work_area);
+    assert_eq!(*ruler.playhead.borrow(), scrubbed, "an Alt click scrubs nothing");
 }
 
 /// The playhead's own targets ([`TimelineRuler::scrub_snap`]) are what it snaps to and hold no entry for the playhead
@@ -859,6 +986,15 @@ fn in_the_ruler_a_marker_over_the_work_area_bar_takes_the_double_click() {
     assert!(seen.contains(&MarkerEdit::Pressed(MarkerId(8))), "a press on the end seeks to its marker: {seen:?}");
     assert!(seen.contains(&MarkerEdit::Open(MarkerId(8))), "the double click on the end opens its marker: {seen:?}");
     assert!(work.borrow().is_empty(), "the bar under the end takes nothing: {:?}", work.borrow());
+
+    // An assistive technology's or a script's click on the flag's node is a press: it seeks, and opens nothing.
+    edits.borrow_mut().clear();
+    fixture.advance(1.0);
+    let flag = fixture.target(fixture.tree().find_key("markers.marker.7")[0]).expect("the flag's node");
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &flag).settle();
+    let seen = edits.borrow().clone();
+    assert!(seen.contains(&MarkerEdit::Pressed(MarkerId(7))), "a click on the flag's node seeks to its marker: {seen:?}");
+    assert!(!seen.contains(&MarkerEdit::Open(MarkerId(7))), "a click on the flag's node opens nothing: {seen:?}");
 }
 
 impl Strip {
