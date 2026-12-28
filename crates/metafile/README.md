@@ -16,6 +16,13 @@ CGM, and writers for EMF, WMF and QuickDraw pictures (PICT).
   `is_cgm(bytes)` read binary Computer Graphics Metafiles (see [CGM](#cgm)), into the same
   `Picture`. `parse_pict_blended(bytes)` also gives the blend each item of a QuickDraw picture
   needs (see [QuickDraw pictures](#quickdraw-pictures)).
+- `PartReader::new(source)` reads a metafile from a source that can seek (`Read + Seek`), such as a
+  file on disk. Its `parse`, `parse_pict`, `parse_pict_blended`, `parse_cgm`, `unit_facts`,
+  `ends_early` and `sniff` give what the functions of those names give for the same bytes. It holds
+  the first 64 KiB of the file and one part of it, which is 64 KiB or the largest record. An EMF
+  inside a WMF (at most 16 MiB) and the parameters of a CGM element are put together in memory.
+  The source must not change while the reader is in use. An error of the source is returned as it
+  is, also in place of a picture that was partly read. A source that returns `ErrorKind::Interrupted` is read again.
 
 The crate depends on `kurbo`, `thiserror`, `encoding_rs` (the code pages of 8-bit text) and `image`
 (PNG, JPEG, GIF, TIFF and BMP decoders, for the image files that EMF+ and `BI_JPEG`/`BI_PNG`

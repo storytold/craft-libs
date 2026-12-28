@@ -24,10 +24,12 @@
 //! A polygon set inside a figure adds its boundary to the figure, which is outlined as one shape:
 //! the edges the polygon set flags hidden are outlined with the rest.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
+use crate::parts::{Body, Input};
 use crate::text::{Font, HAlign, Text, VAlign};
 use crate::{Cap, Item, Join, LineStyle, MAX_BITMAP_SIDE, MAX_BYTES, Picture, Seg, TruncationReason};
 
@@ -148,15 +150,22 @@ pub fn is_cgm(bytes: &[u8]) -> bool {
     false
 }
 
-/// Does `bytes` begin like a clear text CGM: BEGMF (or BEG_MF) after any white space and
+/// Does `file` begin like a clear text CGM: BEGMF (or BEG_MF) after any white space and
 /// `%`-delimited comments, in either case?
-fn is_clear_text(bytes: &[u8]) -> bool {
-    let mut rest = bytes.trim_ascii_start();
-    while let Some(comment) = rest.strip_prefix(b"%") {
-        let Some(end) = comment.iter().position(|b| *b == b'%') else { return false };
-        rest = comment.get(end + 1..).unwrap_or_default().trim_ascii_start();
-    }
-    rest.iter().filter(|b| **b != b'_').take(5).map(u8::to_ascii_uppercase).eq(*b"BEGMF")
+fn is_clear_text(file: &mut Body<'_>) -> bool {
+    let mut bytes = (0..file.len()).map_while(|at| file.slice(at, 1)?.first().copied());
+    let first = loop {
+        match bytes.next() {
+            Some(b'%') => {
+                if !bytes.any(|b| b == b'%') {
+                    return false;
+                }
+            }
+            Some(b) if b.is_ascii_whitespace() => {}
+            other => break other,
+        }
+    };
+    first.into_iter().chain(bytes).filter(|b| *b != b'_').take(5).map(|b| b.to_ascii_uppercase()).eq(*b"BEGMF")
 }
 
 /// The class and id of the element at `at`, moving `at` past it without reading its
@@ -204,23 +213,29 @@ fn element_id(b: &[u8], at: &mut usize, partitions: &mut usize) -> Option<(u8, u
 /// Read the first picture of a binary CGM. A picture without a metric scale is scaled so its
 /// longer side is `abstract_side` points (72 when that is not a positive number).
 pub fn parse(bytes: &[u8], abstract_side: f64) -> Result<Cgm, CgmError> {
-    parse_with(bytes, abstract_side, MAX_ELEMENT)
+    parse_input(Input::memory(bytes), abstract_side)
+}
+
+/// [`parse`] for a file in memory or read in parts.
+pub(crate) fn parse_input(input: Input<'_>, abstract_side: f64) -> Result<Cgm, CgmError> {
+    parse_with(input, abstract_side, MAX_ELEMENT)
 }
 
 /// [`parse`] with `max_element` as the most bytes one element's joined parameters may take.
-pub(crate) fn parse_with(bytes: &[u8], abstract_side: f64, max_element: usize) -> Result<Cgm, CgmError> {
-    let mut els = Elements::new(bytes);
-    els.max = max_element;
+pub(crate) fn parse_with(input: Input<'_>, abstract_side: f64, max_element: usize) -> Result<Cgm, CgmError> {
+    let head = input.head;
+    let input_len = input.body.len();
+    let mut els = Elements { file: input.body, at: 0, done: false, max: max_element };
     let strings = match els.next() {
         Some(Ok(e)) if (e.class, e.id) == (0, 1) => string_encoding(&e.params),
         _ => {
             // The character encoding's BEGIN METAFILE is the bytes 3/0 2/0.
-            return Err(if is_clear_text(bytes) || bytes.starts_with(&[0x30, 0x20]) { CgmError::NotBinary } else { CgmError::NotCgm });
+            return Err(if is_clear_text(&mut els.file) || head.starts_with(&[0x30, 0x20]) { CgmError::NotBinary } else { CgmError::NotCgm });
         }
     };
     let side = if abstract_side.is_finite() && abstract_side > 0.0 { abstract_side } else { 72.0 };
     let mut p = Player::new(side);
-    p.input_len = bytes.len();
+    p.input_len = input_len;
     p.strings = strings;
     let mut count = 0usize;
     for e in els.by_ref() {
@@ -260,7 +275,7 @@ pub(crate) fn parse_with(bytes: &[u8], abstract_side: f64, max_element: usize) -
 struct Element<'a> {
     class: u8,
     id: u8,
-    params: std::borrow::Cow<'a, [u8]>,
+    params: Cow<'a, [u8]>,
     /// Offsets in `params`, up to [`MAX_PAD_AT`], where an odd-length partition ended and its pad
     /// byte was left out.
     pads: Vec<usize>,
@@ -278,7 +293,7 @@ enum Broken {
 /// The elements of a binary CGM in order. An element that runs past the end of the file, or
 /// whose parameters grow past [`MAX_ELEMENT`], ends the walk with an error.
 struct Elements<'a> {
-    b: &'a [u8],
+    file: Body<'a>,
     at: usize,
     done: bool,
     /// Most bytes one element's joined parameters may take.
@@ -287,19 +302,19 @@ struct Elements<'a> {
 
 impl<'a> Elements<'a> {
     fn new(b: &'a [u8]) -> Self {
-        Self { b, at: 0, done: false, max: MAX_ELEMENT }
+        Self { file: Body::Memory(b), at: 0, done: false, max: MAX_ELEMENT }
     }
 
     fn word(&mut self) -> Option<u16> {
-        let w = self.b.get(self.at..self.at.checked_add(2)?)?;
+        let w = self.file.slice(self.at, 2)?;
         self.at += 2;
         Some(u16::from_be_bytes([*w.first()?, *w.get(1)?]))
     }
 
     /// `n` bytes of data and, after an odd count, the pad byte.
-    fn data(&mut self, n: usize) -> Option<&'a [u8]> {
-        let d = self.b.get(self.at..self.at.checked_add(n)?)?;
-        self.at += n + (n & 1);
+    fn data(&mut self, n: usize) -> Option<Cow<'a, [u8]>> {
+        let d = self.file.kept(self.at, n)?;
+        self.at = self.at.checked_add(n + (n & 1))?;
         Some(d)
     }
 
@@ -308,7 +323,7 @@ impl<'a> Elements<'a> {
         let (class, id, len) = ((h >> 12) as u8, ((h >> 5) & 0x7F) as u8, usize::from(h & 0x1F));
         if len < 31 {
             let d = self.data(len).ok_or(Broken::Eof)?;
-            return Ok(Element { class, id, params: std::borrow::Cow::Borrowed(d), pads: Vec::new() });
+            return Ok(Element { class, id, params: d, pads: Vec::new() });
         }
         // The long form: partitions of up to 32767 bytes, each but the last flagged.
         let mut joined: Vec<u8> = Vec::new();
@@ -321,15 +336,15 @@ impl<'a> Elements<'a> {
                 if d.len() > self.max {
                     return Err(Broken::TooLong);
                 }
-                return Ok(Element { class, id, params: std::borrow::Cow::Borrowed(d), pads });
+                return Ok(Element { class, id, params: d, pads });
             }
             first = false;
             if joined.len() + d.len() > self.max {
                 return Err(Broken::TooLong);
             }
-            joined.extend_from_slice(d);
+            joined.extend_from_slice(&d);
             if w & 0x8000 == 0 {
-                return Ok(Element { class, id, params: std::borrow::Cow::Owned(joined), pads });
+                return Ok(Element { class, id, params: Cow::Owned(joined), pads });
             }
             // Only the offsets a cell array's parameters can reach are kept.
             if d.len() % 2 == 1 && joined.len() <= MAX_PAD_AT {
@@ -343,7 +358,7 @@ impl<'a> Iterator for Elements<'a> {
     type Item = Result<Element<'a>, Broken>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.done || self.at >= self.b.len() {
+        if self.done || self.at >= self.file.len() {
             return None;
         }
         let r = self.read();

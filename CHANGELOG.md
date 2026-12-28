@@ -31,6 +31,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   system can't start a thread to write its request or read its reply. They panicked, and a worker that was already being
   sent a large file could hold the call up until it ended.
 
+### craft-metafile: files are read in parts
+
+- New `PartReader` reads EMF, WMF, QuickDraw PICT and binary CGM files from any source that can seek. It takes one record
+  at a time, so the file is not held in memory whole. Its methods give what `parse`, `parse_pict`, `parse_pict_blended`,
+  `parse_cgm`, `unit_facts`, `ends_early` and `sniff` give for the same bytes. An error of the source ends the read and is
+  returned, so a caller can cancel a read. The functions that take a slice do not change.
+
 ### craft-ui: an item's `at` is its position in the app's source under a filter, groups or another order
 
 - `ItemCx::at` is the item's position in the source passed to `show_items`. In a `TileGrid` with groups it also counted
