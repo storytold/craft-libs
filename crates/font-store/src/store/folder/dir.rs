@@ -45,6 +45,14 @@ impl Dir {
         std::fs::symlink_metadata(&self.path).map(id).ok().is_some_and(|there| self.file.metadata().map(id).ok() == Some(there))
     }
 
+    /// Whether this and `other` are two folders. False also when that can't be read.
+    #[cfg(unix)]
+    pub(super) fn is_other_than(&self, other: &Self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let id = |dir: &Self| dir.file.metadata().map(|m| (m.dev(), m.ino())).ok();
+        id(self).zip(id(other)).is_some_and(|(this, other)| this != other)
+    }
+
     #[cfg(not(unix))]
     pub(in crate::store) fn in_place(&self) -> bool {
         true

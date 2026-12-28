@@ -477,7 +477,7 @@ pub(super) struct Removal<'a> {
     pub(super) name: &'a str,
     /// The family's folder in the store.
     pub(super) dir: &'a str,
-    /// The files that `manifest` no longer lists; empty when the family goes as a whole folder or link.
+    /// The files that `manifest` no longer lists.
     pub(super) unlisted: &'a [String],
     /// The store files whose copies in the OS user font folder go too; `None` for all.
     pub(super) copies: Option<&'a [String]>,

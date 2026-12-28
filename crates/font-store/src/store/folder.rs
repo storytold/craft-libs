@@ -163,12 +163,21 @@ impl Folder {
         #[cfg(unix)]
         {
             use cap_primitives::fs::MetadataExt;
+            // Through a link to the temporary folder, both paths lead to one name.
+            let is_elsewhere = match self {
+                Self::ByPath(_) => split(to).and_then(|(folder, _)| Dir::open(folder)).is_ok_and(|folder| folder.is_other_than(stage)),
+                Self::Held(dir) => dir.is_other_than(stage),
+                Self::Missing(_) => false,
+            };
+            if !is_elsewhere {
+                return false;
+            }
             let (Ok(file), Ok(there)) = (find_staged(stage, staged), self.find(to)) else { return false };
             if file.is_symlink() {
                 // [`Dir::rename_new`] makes a new link where links can't have two names.
                 return std::fs::read_link(staged).is_ok_and(|target| std::fs::read_link(to).is_ok_and(|there| there == target));
             }
-            // With one name left, both paths lead to that name, as through a link to the temporary folder.
+            // The last name of a file never goes.
             file.nlink() > 1 && (file.dev(), file.ino()) == (there.dev(), there.ino())
         }
         #[cfg(not(unix))]

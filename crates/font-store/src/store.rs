@@ -730,7 +730,8 @@ impl FontStore {
         let stage = Stage::in_dir(&self.dir.join(REMOVING))?;
         let store = Folder::ByPath(self.dir.clone());
         let moving = [(folder, stage.dir.join(WHOLE))];
-        let removal = Removal { manifest: &manifest, source, name, dir: &entry.dir, unlisted: &[], copies: None };
+        let unlisted: Vec<String> = entry.files.into_iter().map(|f| f.name).collect();
+        let removal = Removal { manifest: &manifest, source, name, dir: &entry.dir, unlisted: &unlisted, copies: None };
         self.commit_removal(stage, &store, &moving, &removal, &go_on)
     }
 
@@ -850,7 +851,7 @@ impl FontStore {
         }
         if linked {
             manifest.families.remove(pos);
-            let removal = Removal { manifest: &manifest, source, name, dir: &dir, unlisted: &[], copies: None };
+            let removal = Removal { manifest: &manifest, source, name, dir: &dir, unlisted: &removing, copies: None };
             return self.take_link_out(&removal, folder, before);
         }
         // Files are read and move through the folder held here, also when a link takes its place later.

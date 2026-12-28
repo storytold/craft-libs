@@ -25,8 +25,7 @@ pub(super) struct Record {
     family: String,
     /// The family's folder in the store.
     dir: String,
-    /// The files the manifest no longer lists once the removal is saved; empty when the whole
-    /// family goes.
+    /// The files the manifest no longer lists once the removal is saved.
     unlisted: Vec<String>,
     /// The files taken out of the folder, which keep their names in the stage. `None` when the
     /// folder itself, or a link in its place, is taken out as [`WHOLE`].
@@ -65,14 +64,17 @@ impl Record {
     fn read(stage: &Dir, dir: &Path) -> Option<Self> {
         let bytes = read_staged(stage, &dir.join(RECORD), MAX_MANIFEST_BYTES).ok()??;
         let record: Self = serde_json::from_slice(&bytes).ok()?;
-        let safe = safe_dir(&record.dir) && record.files.iter().flatten().all(|name| safe_file_name(name));
+        let mut names = record.files.iter().flatten().chain(&record.unlisted);
+        let safe = safe_dir(&record.dir) && names.all(|name| safe_file_name(name));
         safe.then_some(record)
     }
 
     /// The manifest's entry of the family while the removal isn't saved; `None` once it is.
     fn unsaved<'m>(&self, manifest: &'m Manifest) -> Option<&'m InstalledFamily> {
         let family = manifest.families.iter().find(|f| f.is(&self.source, &self.family))?;
-        let listed = self.unlisted.is_empty() || family.files.iter().any(|f| self.unlisted.contains(&f.name));
+        // A folder or a link goes out with the whole entry.
+        let whole = self.files.is_none() || self.unlisted.is_empty();
+        let listed = whole || family.files.iter().any(|f| self.unlisted.contains(&f.name));
         listed.then_some(family)
     }
 
@@ -90,7 +92,11 @@ impl Record {
     /// instead. The first error is returned once the others are back.
     fn put_back(&self, store: &Path, family: &InstalledFamily, stage: &Dir, dir: &Path) -> std::io::Result<()> {
         let path = store.join(&self.dir);
-        let Some(files) = &self.files else { return put_folder_back(stage, &dir.join(WHOLE), &path) };
+        let Some(files) = &self.files else {
+            // Only a link goes out of an app's family whole. The files in a folder there aren't the store's.
+            let is_removed = |name: &&String| !is_own_source(&self.source) && self.is_removed_later(family, name);
+            return put_folder_back(stage, &dir.join(WHOLE), &path, self.unlisted.iter().filter(is_removed));
+        };
         // The files a link leads to aren't the store's.
         let mut folder = if is_own_source(&self.source) { Folder::hold(&path)? } else { Folder::ByPath(path.clone()) };
         let mut result = Ok(());
@@ -119,9 +125,10 @@ fn put_file_back(folder: &mut Folder, stage: &Dir, staged: &Path, to: &Path) -> 
 }
 
 /// Moves `staged`, a family's folder or a link in its place, in the temporary folder open as `stage`,
-/// back to `path`. A move back that was cut short can leave an empty folder there, or the same link,
-/// which give way.
-fn put_folder_back(stage: &Dir, staged: &Path, path: &Path) -> std::io::Result<()> {
+/// back to `path`. The files named in `removed` are deleted from the folder first, and what a link leads
+/// to stays. A move back that was cut short can leave an empty folder at `path`, or the same link, which
+/// give way.
+fn put_folder_back<'a>(stage: &Dir, staged: &Path, path: &Path, removed: impl Iterator<Item = &'a String>) -> std::io::Result<()> {
     if !is_staged(stage, staged)? {
         return Ok(());
     }
@@ -129,11 +136,29 @@ fn put_folder_back(stage: &Dir, staged: &Path, path: &Path) -> std::io::Result<(
         let is_same = std::fs::read_link(path).is_ok_and(|target| std::fs::read_link(staged).is_ok_and(|staged| staged == target));
         return if is_same { remove_staged(stage, staged) } else { put_back(stage, staged, path) };
     }
+    remove_from_staged_folder(stage, removed)?;
     if std::fs::symlink_metadata(path).is_ok_and(|there| there.is_dir()) {
         // Fails, and leaves the folder, when it holds anything.
         let _ = std::fs::remove_dir(path);
     }
     put_back(stage, staged, path)
+}
+
+/// Deletes the files `names` from the family's folder in the temporary folder open as `stage`. One that
+/// isn't there is skipped, and so is a folder with a file's name, which isn't the store's.
+fn remove_from_staged_folder<'a>(stage: &Dir, names: impl Iterator<Item = &'a String>) -> std::io::Result<()> {
+    let mut names = names.map(Path::new).peekable();
+    if names.peek().is_none() {
+        return Ok(());
+    }
+    // Closed at the end: Windows doesn't move a folder that is held open.
+    let folder = stage.open_dir(Path::new(WHOLE))?;
+    for name in names {
+        if is_staged(&folder, name)? && !find_staged(&folder, name)?.is_dir() {
+            remove_staged(&folder, name)?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether something is at `path` in the temporary folder open as `stage`.
