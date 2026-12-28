@@ -325,12 +325,15 @@ pub fn key_move(len: usize, tree: Option<&dyn NavOutline>, places: &[usize], tow
 }
 
 /// [`key_move`] for items that stay in their group: `places` are siblings, and one place is past the sibling before or
-/// after them, with everything in it. `None` when they are already at that end of the group.
+/// after them, with everything in it. `None` when they are already at that end of the group, or not all of one group.
 pub(crate) fn key_move_among_siblings(outline: &dyn NavOutline, places: &[usize], toward_end: bool, all_the_way: bool) -> Option<KeyGap> {
     let (&first, &last) = (places.first()?, places.last()?);
     let (mut siblings, end) = siblings_of(outline, first);
     // The rows of a group's own parts share its children's depth.
     siblings.retain(|&row| !outline.is_part(row));
+    if places.iter().any(|row| siblings.binary_search(row).is_err()) {
+        return None;
+    }
     let place = |row: usize| siblings.iter().position(|&sibling| sibling == row);
     let (from, to) = (place(first)?, place(last)?);
     let packed = to - from + 1 == places.len();

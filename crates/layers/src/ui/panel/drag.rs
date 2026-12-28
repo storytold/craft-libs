@@ -210,7 +210,8 @@ pub(super) fn layer_drop<K: Clone + PartialEq>(
 
 /// Whether dragged rows may land before position `insert` of `order`, the keys of the displayed `rows`. A pointer
 /// lands above or among a layer's effects or Smart Filter rows only over that layer's own row, which goes into it.
-/// A stacking key redirected from the top level to the owner's first slot also sets `over` to that row. Otherwise
+/// A stacking key that takes effects or Smart Filter rows from the top level to a layer's first slot also sets `over` to
+/// that layer's row. Otherwise
 /// (`over` is `None`), it may land right below the owner's row only when it has children and is open; a gap among its
 /// later effects or Smart Filter rows lands before the owner (see `host_place`). Smart Filter rows released on the
 /// top half of their own layer's row stay there: that gap would hand them to the layer above.
@@ -249,11 +250,13 @@ pub(super) fn share_group<T: LayerTree>(tree: &T, a: &LayerRowKey<T::Id>, b: &La
 
 /// Whether the tree takes the drop the list would report as `mv`, with the modifiers held during the hover. The tree is
 /// asked about the layer drop `mv` means ([`layer_drop`], with the same `order` and `relaxed`), in the group it lands in.
+/// A move `by_key` leaves rows the tree keeps off the top level in the group that holds them, also where a filter lists
+/// them without it.
 pub(super) fn accepts_drop<T: LayerTree>(
     tree: &T,
     mv: &ReorderMove<LayerRowKey<T::Id>>,
     order: &[LayerRowKey<T::Id>],
-    relaxed: bool,
+    (relaxed, by_key): (bool, bool),
     mods: Mods,
 ) -> bool {
     let parent_of = |id: &T::Id| tree.parent(id);
@@ -265,7 +268,9 @@ pub(super) fn accepts_drop<T: LayerTree>(
             };
             // Check the resolved parent even when a flattened view matches neighbors alone: a drop beside a top-level
             // layer must still obey the tree's top-level restrictions, as must a gap below its effects.
-            if parent.is_none() && !tree.top_level_takes(&mv.keys) || parent.is_some() && only_on_top(tree, &mv.keys) {
+            let leaves_group = || mv.keys.iter().any(|row| tree.parent(row.layer()) != parent);
+            if (parent.is_none() || (by_key && leaves_group())) && !tree.top_level_takes(&mv.keys) || parent.is_some() && only_on_top(tree, &mv.keys)
+            {
                 return false;
             }
             tree.accepts_drop(&mv.clone().in_group(parent.map(LayerRowKey::Layer)), mods)

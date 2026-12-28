@@ -1124,6 +1124,12 @@ pub fn drop_modifiers(ctx: &Context) -> Mods {
     }
 }
 
+/// Whether a collection is asking whether it takes a stacking key's move, not a drop: what `accepts_move` reads to rule
+/// on the two differently.
+pub fn judges_key(ctx: &Context) -> bool {
+    board(ctx, |board| board.key_mods.is_some())
+}
+
 /// Runs `judge`, the acceptance of a stacking key's move, with [`drop_modifiers`] giving the key's modifiers `mods`.
 pub(crate) fn with_key_modifiers<R>(ctx: &Context, mods: Mods, judge: impl FnOnce() -> R) -> R {
     struct Judging<'a>(&'a Context);

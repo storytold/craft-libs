@@ -20,8 +20,8 @@ use crate::runtime::egui::areas;
 use crate::runtime::env::Label;
 use crate::runtime::toggle_sweep::{self, Segment, Travel};
 use craft_behavior::{
-    Axis, CancelReason, ColumnKey, CopyKeys, DropOperation, EditEvent, Flow, GestureId, ItemLayout, Mixed, NavShape, Outline, PointerButton,
-    PressPhase, ScrollPos,
+    Axis, CancelReason, ColumnKey, CopyKeys, DropOperation, EditEvent, Flow, GestureId, ItemLayout, Mixed, NavOutline as _, NavShape, Outline,
+    PointerButton, PressPhase, ScrollPos,
 };
 use egui::{Pos2, Rect, Vec2};
 use std::any::Any;
@@ -1120,8 +1120,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// A stacking key on the lead row `at`: the rows `acted_on` names move, as a row drag takes them
-    /// (`reorder::key_move`). Items that lie only at the top level go past whole root rows
-    /// (`reorder::key_move_among_siblings`).
+    /// (`reorder::key_move`). Items that lie only at the top level go past whole root rows, and those that may not lie
+    /// there stay in the group that holds them (`reorder::key_move_among_siblings`); a group's own parts move by
+    /// `key_move`.
     pub(super) fn key_reorder(&mut self, comp: &C, cx: &mut Cx<'_, C>, props: &CollectionProps, at: usize, mv: reorder::ItemMove) {
         let groups = props.reorder.is_some_and(|rule| rule.into_groups);
         let outline = Outline::new(&*self.source);
@@ -1146,12 +1147,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let toward_end = mv.toward_end(self.overflow);
         let (keys, key) = (self.keys_at(&places), self.source.key(at));
         let drag = ListDrag::new(cx.core.id, keys.clone(), key.clone());
-        let gap = if groups && comp.top_level_only(&drag) {
+        let on_top = groups && comp.top_level_only(&drag);
+        let stay = groups && !on_top && !comp.top_level_takes(&drag) && !places.iter().any(|&row| outline.is_part(row));
+        let gap = if on_top || stay {
             reorder::key_move_among_siblings(&outline, &places, toward_end, mv.all_the_way)
         } else {
             reorder::key_move(self.source.len(), tree, &places, toward_end, mv.all_the_way)
         };
-        let gap = gap.and_then(|gap| self.key_drop_gap(comp, &drag, gap, groups));
+        let gap = gap.and_then(|gap| if stay { gap.parent.map(|_| (gap, None)) } else { self.key_drop_gap(comp, &drag, gap, groups) });
         // The root row the gap moved into can be one of the moved rows.
         let Some((gap, over)) = gap.filter(|(gap, _)| !groups || !self.inside_dragged(&drag, gap.parent)) else { return };
         let Some(&from) = places.first() else { return };

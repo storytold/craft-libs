@@ -8,7 +8,7 @@ use craft_layers::ui::options::{LayersOptions, LayersSettings};
 use craft_layers::ui::panel::{CellMenu, LayerDrop, LayerMove, LayerPosition, LayerRowLook, LayersEvent, LayersPanel, RenameOn};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection, MaskInfo};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, DragScope, Entry, MemoProps, MemoView, Outbox, Tracked};
+use craft_ui::contract::{Bind, DragScope, Entry, MemoProps, MemoView, Outbox, Show as _, Tracked};
 use craft_ui::list::{ThumbSize, TreeLeaves};
 use craft_ui::menu::MenuRow;
 use craft_ui::runtime::access::Role;

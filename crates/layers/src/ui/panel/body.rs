@@ -108,7 +108,10 @@ pub(super) fn show_body<T: LayerTree>(
         })
         .rename_draft(|key| key.is_layer().then(|| tree.info(key.layer()).rename_draft).flatten())
         .accepts(|drag: &ListDrag<LayerRowKey<T::Id>>, over, insert| accepts_gap(drag, rows, order, (over, insert)))
-        .accepts_move(|mv| accepts_drop(tree, mv, order, relaxed, craft_ui::runtime::drag::drop_modifiers(&ctx)))
+        .accepts_move(|mv| {
+            let by_key = craft_ui::runtime::drag::judges_key(&ctx);
+            accepts_drop(tree, mv, order, (relaxed, by_key), craft_ui::runtime::drag::drop_modifiers(&ctx))
+        })
         .top_level_takes(|drag| relaxed || tree.top_level_takes(&drag.keys))
         .top_level_only(|drag| only_on_top(tree, &drag.keys))
         .drag_payload({
