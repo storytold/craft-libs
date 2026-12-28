@@ -144,7 +144,7 @@ rfd = { version = "0.17.2", default-features = false, features = ["file-handle-i
 wasm-bindgen-futures = { version = "0.4", optional = true }
 
 [dev-dependencies]
-craft-testkit = { workspace = true }
+craft-testkit = { workspace = true, features = ["log"] }
 # Reads back the TIFF a macOS copy puts on the pasteboard, in the tests of every platform.
 craft-tiff = { workspace = true }
 

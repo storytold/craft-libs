@@ -23,6 +23,57 @@ All crates share the workspace version. See [the versioning policy](docs/version
   over then gives `ClipboardError::TimedOut`. `craft_wayland::clipboard::WaylandClipboard::formats_until` is new.
 - `craft_wayland::pipe` holds `read_pipe`, `ReadError` and `READ_STALL_TIMEOUT`, and builds on the BSDs too.
   `craft_wayland::clipboard` still exports them.
+- A read through an attached Wayland display whose owner does not send everything in time fails with
+  `ClipboardError::TimedOut` instead of `ClipboardError::Other`, for a bitmap, text, HTML and every other type.
+  `craft_wayland::pipe::ReadError` has a new variant for it, `TimedOut`, so a `match` on it needs one more arm.
+
+### craft-automation, craft-control, craft-ipc, craft-agent: a closed connection ends while a child process runs
+
+- On Windows, a child process that an app started while a local connection was open got a copy of its socket and kept
+  the connection open until the child exited. The servers and clients now use one socket handle for each connection,
+  and the servers shut it down when the connection is over.
+- `craft_control_protocol::connections::Connections::admit_tcp` takes `&Arc<TcpStream>` in place of `&TcpStream`. Wrap
+  the accepted stream in an `Arc`, and read and write through it.
+- `craft_control_protocol::serve_tcp` and `craft_control::server::Hub::serve` shut the socket down once they have
+  served the connection, also when the caller holds another handle to it. A read or a write that waits on that handle
+  ends too.
+- `craft_automation::security::AuthDeadlineStream` accepts a `TcpStream` or an `Arc` of one, and the new `get_ref`
+  returns the socket for the replies.
+- Clippy reports `TcpStream::try_clone` in this workspace.
+
+### craft-platform: a recovery copy that may not survive a power loss is reported
+
+- `RecoveryStore::write` logs a warning when a copy and its sidecar are written, but the folder that holds them could not
+  be flushed. Before, nothing told of it. The copy still counts as written.
+- New `RecoveryStore::write_reported`, which returns that error to the caller and logs nothing.
+
+### craft-metafile: a CGM file that uses bundled attributes is noted
+
+- The new `CgmNotes::bundled_attributes` is set when the first picture or the metafile's defaults have ASPECT SOURCE
+  FLAGS, a bundle index or a bundle's representation. WebCGM prohibits them and `parse_cgm` does not apply them. The
+  picture is drawn in the individual attributes, as before.
+
+### craft-metafile: CGM figures outline only their visible edges
+
+- `parse_cgm` no longer outlines the edges that a polygon set in a figure flags as hidden. Its visible edges take the
+  edge attributes in effect at the polygon set.
+- The straight line over a gap between two lines of a figure, and the one that closes a region, only bound the fill.
+  They are outlined after CONNECTING EDGE, which used to be counted in `skipped_records`.
+- A figure whose boundary is not outlined all round in one style is now several items: its fill, then its edges.
+- The lines of a disjoint polyline in a figure bound one region together. Each used to be a region of its own.
+
+### craft-mesh-ops: narrow UV overlaps count, overlapping charts split into fewer pieces, `try_weld_ids`
+
+- `UvGBuffer::overlaps` counts a texel whose center lies on the edges or corners of two triangles that overlap there by
+  any width. An overlap narrower than 1e-7 radians was taken for a touch, and so was one between two corners whose edges
+  round to neighboring angles. `shared_surfaces` was true for these texels when the triangles do not share the edge or
+  corner, and is now true for all of them.
+- `unwrap::auto_unwrap` cuts a chart whose layers overlap into fewer charts when the faces of the layers are listed in
+  turn. It cut both layers into single faces.
+- When a chart's overlap search runs out of work, the parts that it already checked stay whole. Each of their faces became
+  a chart of its own.
+- `unwrap::try_weld_ids` returns `GeomError::OutOfMemory` when the memory cannot be reserved, and `auto_unwrap` uses it.
+  `unwrap::weld_ids` is deprecated and keeps its result.
 
 ### craft-platform: a Wayland compositor that never answers no longer blocks a Copy or Paste
 
@@ -75,6 +126,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - When a package has both `cli-tool` and `cli_tool` and only `NEXTEST_BIN_EXE_cli_tool` is set, `bin_path!("cli-tool")`
   uses the `cli-tool` file beside the one the variable names, or reads the next variable. It returned `cli_tool` before.
 - The limit of `wait_until` includes the time taken to read its variable.
+
+### craft-svg, vendor/usvg, vendor/simplecss: an element is matched only with the style rules it can match
+
+- The copy of usvg, the check of how deep a drawing nests, the count of the caller's own selectors and the geometry
+  reader in `paths` look rules up by class, id, attribute value or element name. They tried every rule on every element
+  before. Rules that ask for the same thing are still tried together, and a rule that asks for none of these is tried on
+  every element. What matches, what is drawn and what is refused stays the same.
+- The copy of usvg matches an element once, however many copies `use` elements make of it. Of the rules with one
+  selector it applies only the declarations that the others do not override.
+- The copy of simplecss has `StyleSheet::index` and `RuleIndex::candidates` for this, and its selectors are `Eq` and
+  `Hash`. An app that patches usvg and simplecss sets both entries to the same revision.
+- The `usvg` command line fails when `--stylesheet` or `--resources-dir` has no value. It went on without it before.
 
 ### craft-svg: the style limit of the options holds for the checks, and the caller's own selectors count
 
@@ -146,6 +209,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   16 MiB of embedded audio, so only audio that overlaps in part can be left out, with a warning. When the event slots of
   an AAF master mob have no edit rate, the markers are read again for each edit rate of its other slots. These further
   lists may take 16 MiB, and sources past that have no markers, with a warning.
+
+### craft-aaf: OMF sound imports with its own channels, and files with many sources are written with less work
+
+- `omf::read` no longer takes a stereo file as mono because its file mob also has a timecode slot. Only sound slots count.
+- `omf::read` takes the channel of a source from the physical track of its slot, and from the track ID only when the slot
+  has none. Before, two channels on track IDs 10 and 20 both became the last channel. `aaf::read` already did both.
+- `aaf::write` and `omf::write` no longer search all media items for each source, and `aaf::write` no longer searches all
+  files of the media item and all slots of the file. The written files stay the same.
 
 ### craft-aaf: long edits of files with many slots or shared markers take less work
 
@@ -253,7 +324,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `server_token` of `craft-automation` returns the error of a failed create, also when a file is at the path afterward. It
   reads the file there only when another process created it first.
 - An app's agent link does not remove a token file that another process made while its own create failed, also when that
-  file is still empty. The link then tries again a minute later.
+  file is still empty or can't be read yet. The link then tries again a minute later. A change of the settings ends that
+  wait, also one made while a start is under way: if that start fails, the next one follows at once.
 - New `craft_atomic::WriteOptions::write_new_no_follow` is `write_new` for a name where a symbolic link counts as an
   existing file.
 - New `craft_owner_only::remove_access_list_of` on macOS removes the list of an open file or folder.
@@ -283,7 +355,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   it was not offered again.
 - `adopt_legacy_recovery` removes an empty file at the name of such a copy, whichever program made it, so that the copy
   can move. A file that changed less than a minute ago stays, because another program can be about to write to it. The
-  copy then waits for a later launch.
+  copy then waits for a later launch. A copy that another program gives the name during the removal stays too.
+- When another program writes a newer copy at the old name while `adopt_legacy_recovery` moves a recovery copy, and the
+  move fails, the copy that was moving gets a free key, such as `<key>-1`, and both are offered. Before, it was offered
+  only after the newer one was saved or discarded.
+- The parts of a recovery copy that is still set aside stay in the earlier folder together, also when a copy with another
+  extension has the same key.
+- `adopt_legacy_recovery` leaves a recovery copy in the earlier folder while the new folder has a copy of the same key
+  with another extension, which would hide it. It moves no copies while it can't list one of the two folders.
+- A recovery copy that a cut-short move left aside in the new folder is put back by a later launch, also when the
+  earlier folder is gone by then. It gets a free key when a copy with another extension has its key.
 - `RecoveryStore::leftovers` does not list an empty file without a readable sidecar.
 - New in `craft_owner_only` on macOS: `has_access_list`, `remove_access_list`, `restrict_to_owner_where_kept`,
   `open_new_file_without_list`, `replace_if_listed`, `create_private_dir_where_kept` and
@@ -312,7 +393,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   an existing folder that other users can read. So are the copies made when an earlier recovery folder is moved to
   another volume.
 - On a volume that keeps no access lists (FAT32, exFAT) these files and folders are ordinary ones, as before. On any
-  other volume, a file or folder that does not get its list is removed and the call fails.
+  other volume, a file or folder that does not get its list is removed and the call fails. An empty file that another
+  program opened meanwhile without sharing deletion can't be removed; it stays, and the error says so.
 - `craft_platform::owner_only` is now the crate `craft-owner-only`; its path in `craft-platform` is unchanged. New
   `open_new_private_file_where_kept`, `create_private_dir_where_kept` and `create_private_dir_all_where_kept` also work
   on a volume that keeps no access lists. Write a credential with the other functions, which fail there.
@@ -387,6 +469,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Page Up, Page Down, Home and End that a control does not use now reach the scrolling body around an inner one whose
   content fits its room. An inner body with content to scroll keeps the keys, also at its ends, and a layer's body never
   passes them on. A body that scrolls vertically counts its height, and one that scrolls only horizontally its width.
+
+### craft-ui-contract, craft-ui-patterns: the newest of a scroll reset and a reveal places the body
+
+- `reset_scroll` drops every request to scroll the body that was made before it: also one on its way through a scrolling
+  body inside, a component's own `reveal`, and focus asked for in an earlier pass, which still moves the focus. A request
+  made after the reset scrolls the body.
+- In a Preferences window with `descriptions`, Tab goes from a row to its description when the line cuts it. Page Up,
+  Page Down, Home and End scroll it, and the line keeps the text while it has the focus.
 
 ### craft-ui-contract: a rename that goes on after Shift+Enter reports its begin
 
@@ -480,6 +570,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `use` elements copy included. The default is 1,000,000, the number that was fixed before. An app that opens larger
   drawings sets a higher number after it has checked the size of the drawing and the free memory.
 - Code that names every field of `usvg::Options` adds `..Default::default()`.
+
+### craft-pathops: `try_normalize_in_parts` resolves a path past the limit on overlapping segments
+
+- `try_normalize_in_parts` takes what `try_normalize` takes. A non-zero path that `try_normalize` refuses with
+  `TooComplex`, such as 1,000 copies of one shape, is united a few contours at a time, when those sweeps together stay
+  within the limit, and so do the pairs of a curve of the result and a curve of the path whose bounds overlap.
+  `try_normalize` still refuses such a path.
 
 ### craft-ui: an app sets the look of the rules in a bar and a tool rail
 
@@ -619,6 +716,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   that ends the CLI's process tree then ends the app too. Under a Microsoft Store client the app runs in the client's
   container, where Windows keeps new files under `%APPDATA%` in the client's package.
 - `agents::launcher` itself is unchanged.
+
+### craft-cfb, craft-aaf: long embedded audio is copied in small parts without repeated work
+
+- `CompoundFile::copy_stream_range` followed the stream's sector chain from the start for every range, and
+  `aaf::preview::Preview::copy_pcm` uses it. A long recording copied in small parts took time that grew with the square
+  of its length. The followed part of each chain is now remembered.
+
+### craft-ui-contract: a disabled command leaves its key to an enabled command around it
+
+- A focused control that leaves a key to the commands around it, such as an arrow or Tab, asked only about the nearest
+  command. When that one was disabled, the control took the key, and an enabled command of a panel further out did not
+  run. `commands::binds_scoped` now passes over disabled commands, as the shortcuts themselves do.
+- In the first frame after the focus went into or out of a modeless dialog, a control leaves a key only to a command that
+  runs from there. Before, it went by the place the focus had before, and the press could do nothing.
 
 ### craft-aaf: OMF 2.0 files that other programs wrote open
 

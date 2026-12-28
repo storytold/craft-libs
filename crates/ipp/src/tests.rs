@@ -494,6 +494,7 @@ fn requests_start_with_the_mandatory_attributes() {
 /// the last chunk. The fake holds every connection open until `printers` has returned, so a
 /// client that waited for the close would get a read timeout instead of the list.
 #[test]
+#[expect(clippy::disallowed_methods, reason = "the test keeps the copy to hold the connection open")]
 fn replies_end_at_content_length_or_the_last_chunk_without_waiting_for_close() {
     for chunked in [false, true] {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
