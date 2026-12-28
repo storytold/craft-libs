@@ -8524,26 +8524,29 @@ fn a_full_window_viewports_first_window_fits_the_work_area_of_its_openers_monito
 
 /// #3580 on Wayland: the opener reports no rect there and the platform gives no window positions, so a full-window
 /// container's first window is fitted in size alone, to the work area of the monitor of the opener's scale, and is
-/// sent to no place.
+/// sent to no place. At interface zoom 2 its size in points is half the area's.
 #[trial]
 fn a_full_window_viewports_first_window_without_an_opener_rect_fits_the_work_area_in_size() {
     use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::runtime::env::{RootEnv, Scale};
     let work = Vec2::new(800.0, 500.0);
-    let system = Arc::new(FakeSystem::new());
-    let monitor = Monitor::new(MonitorKey::new("only", [800, 600]), [0, 0], [800, 600], 1.0).with_work_px([0, 0], [800, 500]);
-    system.set_monitors(vec![monitor]);
-    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Linux).backend(Backend::Wayland), system));
-    windows.root_info(ViewportInfo { native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
-    let frame = || {
-        windows.frame(vec![], vec![], |ui| {
+    for zoom in [1.0, 2.0] {
+        let system = Arc::new(FakeSystem::new());
+        let monitor = Monitor::new(MonitorKey::new("only", [800, 600]), [0, 0], [800, 600], 1.0).with_work_px([0, 0], [800, 500]);
+        system.set_monitors(vec![monitor]);
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Linux).backend(Backend::Wayland), system));
+        windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+        windows.root_info(ViewportInfo { native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+        // The zoom applies before the window opens.
+        windows.frame(vec![], vec![], |_| {});
+        let out = windows.frame(vec![], vec![], |ui| {
             Palette::full_window("Workspace").show(ui, |_, _| {});
-        })
-    };
-    let out = frame();
-    let (_, builder) = builder_titled(&out, "Workspace");
-    let size = builder.inner_size.expect("the window opens at a size");
-    assert!(size.x <= work.x && size.y <= work.y, "the window opens inside the work area {work:?}: {size:?}");
-    assert_eq!(builder.position, None, "no place is asked of a platform that keeps window positions to itself");
+        });
+        let (_, builder) = builder_titled(&out, "Workspace");
+        let size = builder.inner_size.expect("the window opens at a size") * zoom;
+        assert!(size.x <= work.x && size.y <= work.y, "the window opens inside the work area {work:?} at zoom {zoom}: {size:?}");
+        assert_eq!(builder.position, None, "no place is asked of a platform that keeps window positions to itself");
+    }
 }
 
 /// #3580 on Wayland, with two monitors: the window can open on either, so a size that fits one of them is left as it
@@ -8579,50 +8582,65 @@ fn a_full_window_viewports_size_without_an_opener_rect_shrinks_only_when_no_moni
 /// The dialog's native frame has a title bar all the same: it and its frame open inside the work area.
 #[trial]
 fn a_native_dialog_from_a_maximized_opener_that_draws_its_own_frame_keeps_room_for_its_title_bar() {
-    let (work, opened, size) = first_dialog_of_maximized_opener(WindowSpec::dialog());
-    // A native title bar and borders take about 39 points of height at 100 %.
-    let frame = Vec2::new(16.0, 39.0);
-    let outer = Rect::from_min_size(opened, size + frame);
-    assert!(work.contains_rect(outer), "the window and a native frame open inside the work area {work:?}: {outer:?}");
+    // A native title bar and borders take about 39 pixels of height at 100 %, whatever the interface zoom.
+    first_dialogs_of_maximized_opener(&WindowSpec::dialog(), Vec2::new(16.0, 39.0));
 }
 
 /// #3580: a dialog that draws its own frame has no native frame to overhang with, so it does not start at the corner
 /// of a maximized Windows opener, which lies past the work area.
 #[trial]
 fn a_dialog_that_draws_its_own_frame_opens_inside_the_work_area_from_a_maximized_opener() {
-    let (work, opened, size) = first_dialog_of_maximized_opener(WindowSpec::dialog().chrome(WindowChrome::Integrated));
-    let outer = Rect::from_min_size(opened, size);
-    assert!(work.contains_rect(outer), "the window opens inside the work area {work:?}: {outer:?}");
+    first_dialogs_of_maximized_opener(&WindowSpec::dialog().chrome(WindowChrome::Integrated), Vec2::ZERO);
 }
 
-/// The corner and inner size a full-window container's first window opens at, from a maximized opener on Windows
-/// that draws its own frame, on an 800x600 work area: `(work area, corner, size)`.
-fn first_dialog_of_maximized_opener(spec: WindowSpec) -> (Rect, Pos2, Vec2) {
+/// Checks that a full-window container's first window opened as `spec` tells lies inside the work area with `frame`
+/// pixels around it, and covers as many pixels at interface zoom 2 as at zoom 1, also when it opens in the pass that
+/// changes the zoom.
+fn first_dialogs_of_maximized_opener(spec: &WindowSpec, frame: Vec2) {
+    let (work, opened, size) = first_dialog_of_maximized_opener(spec, 1.0, 1.0);
+    let outer = Rect::from_min_size(opened, size + frame);
+    assert!(work.contains_rect(outer), "the window and its frame open inside the work area {work:?}: {outer:?}");
+    for before in [2.0, 1.0] {
+        let (_, corner, zoomed) = first_dialog_of_maximized_opener(spec, before, 2.0);
+        assert_eq!((corner, zoomed), (opened, size), "the window takes the same pixels at zoom 2, opened from zoom {before}");
+    }
+}
+
+/// The corner and inner size a full-window container's first window opens at, from a maximized opener on Windows that
+/// draws its own frame, on an 800x600 work area: `(work area, corner, size)`, all in pixels. The interface zoom goes
+/// from `before` to `zoom` in the pass that opens the window. A lower monitor lies to the left, where the opener's
+/// corner in points at zoom 2 would be if they were pixels.
+fn first_dialog_of_maximized_opener(spec: &WindowSpec, before: f32, zoom: f32) -> (Rect, Pos2, Vec2) {
     use craft_behavior::{Monitor, MonitorKey};
-    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    use craft_ui::runtime::env::{RootEnv, Scale};
+    let work = Rect::from_min_size(Pos2::new(1000.0, 0.0), Vec2::new(800.0, 600.0));
     let system = Arc::new(FakeSystem::new());
-    system.set_monitors(vec![Monitor::new(MonitorKey::new("only", [800, 600]), [0, 0], [800, 600], 1.0).with_work_px([0, 0], [800, 600])]);
+    system.set_monitors(vec![
+        Monitor::new(MonitorKey::new("left", [1000, 400]), [0, 0], [1000, 400], 1.0).with_work_px([0, 0], [1000, 400]),
+        Monitor::new(MonitorKey::new("right", [800, 600]), [1000, 0], [800, 600], 1.0).with_work_px([1000, 0], [800, 600]),
+    ]);
     let shell = ShellInfo::default()
         .os(Os::Windows)
         .caps(Caps::native(Os::Windows))
         .window(WindowInfo::new(WindowKind::Main).chrome(WindowChrome::Integrated));
     let windows = Windows::with(InstallSpec::new(shell, system));
+    windows.root_env(RootEnv::new().scale(Scale::new(before)));
     windows.root_info(ViewportInfo {
-        inner_rect: Some(work),
-        outer_rect: Some(work.expand(8.0)),
+        inner_rect: Some(work / before),
+        outer_rect: Some(work.expand(8.0) / before),
         native_pixels_per_point: Some(1.0),
         maximized: Some(true),
         ..ViewportInfo::default()
     });
-    let frame = || {
-        windows.frame(vec![], vec![], |ui| {
-            Palette::full_window_with("Workspace", spec.clone()).show(ui, |_, _| {});
-        })
-    };
-    frame();
-    let out = frame();
+    windows.frame(vec![], vec![], |_| {});
+    windows.frame(vec![], vec![], |_| {});
+    windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+    let out = windows.frame(vec![], vec![], |ui| {
+        Palette::full_window_with("Workspace", spec.clone()).show(ui, |_, _| {});
+    });
     let (_, builder) = builder_titled(&out, "Workspace");
-    (work, builder.position.expect("the window opens at a place"), builder.inner_size.expect("the window opens at a size"))
+    let corner = builder.position.expect("the window opens at a place") * zoom;
+    (work, corner, builder.inner_size.expect("the window opens at a size") * zoom)
 }
 
 /// The monitor a window with a reported scale lies on, on a desktop of two monitors at different scales. On Windows a

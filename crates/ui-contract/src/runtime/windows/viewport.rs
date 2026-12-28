@@ -1422,13 +1422,16 @@ fn frame_around(ctx: &Context, opener: ViewportId, facts: &viewports::Facts, chr
 /// own frame opens at the opener's inner corner, as its outer rect is its inner one. Where the platform gives no window
 /// positions (Wayland) the opener reports no rect: the size stays as it is unless it fits no listed monitor
 /// ([`fitted_to_a_monitor`]). `None` (the system places the window) where the opener has not reported its place or the
-/// platform lists no monitor.
+/// platform lists no monitor. The fit is in points at zoom 1, as the monitors' areas are at their scales.
 fn opening_geometry(ctx: &Context, open: &ViewportOpen<'_>, chrome: WindowChrome) -> Option<OpeningGeometry> {
     let at = |size: Vec2, pos, scale| OpeningGeometry { size, pos, maximized: false, scale, covered: size };
     if !open.fits_opener || open.position.is_some() {
         return None;
     }
-    let size = open.size?;
+    // The window's own sizes are in points at the current zoom, and its opener's rects at the zoom they were recorded at.
+    let zoom = ctx.zoom_factor().max(f32::EPSILON);
+    let size = open.size? * zoom;
+    let min = open.limits.0.map_or(Vec2::splat(1.0), |min| min * zoom);
     let opener = crate::runtime::egui::pass::current_viewport(ctx);
     let facts = PerViewport::<Record>::with(ctx, opener, |record| record.facts)?;
     let positions = base_shell(ctx).window_positions();
@@ -1442,29 +1445,30 @@ fn opening_geometry(ctx: &Context, open: &ViewportOpen<'_>, chrome: WindowChrome
         if positions {
             return None;
         }
-        return fitted_to_a_monitor(size, open.limits.0, &facts, &monitors).map(|size| at(size, None, 1.0));
+        return fitted_to_a_monitor(size, min, &facts, &monitors).map(|size| at(size / zoom, None, 1.0));
     };
     let outer = facts.outer.unwrap_or(inner);
     let scale = scale_of(ctx, &facts)?;
-    let outer_px = Rect::from_min_max(outer.min * scale, outer.max * scale);
+    let recorded = facts.zoom.unwrap_or(zoom);
+    let to_px = recorded * scale;
+    let outer_px = Rect::from_min_max(outer.min * to_px, outer.max * to_px);
     let monitor = monitor_of(&monitors, outer_px)?;
-    let frame = frame_around(ctx, opener, &facts, chrome);
+    let frame = frame_around(ctx, opener, &facts, chrome) * recorded;
     let corner = if chrome == WindowChrome::Native { outer.min } else { inner.min };
     let mut opening = Placement::new((size + frame).into(), scale);
-    opening.position_px = Some([(corner.x * scale).round() as i32, (corner.y * scale).round() as i32]);
+    opening.position_px = Some([(corner.x * to_px).round() as i32, (corner.y * to_px).round() as i32]);
     opening.monitor = Some(monitor.key.clone());
-    let min = open.limits.0.unwrap_or(Vec2::splat(1.0)) + frame;
-    let defaults = Defaults::new(opening.normal.size, min.into()).with_no_position(!positions);
+    let defaults = Defaults::new(opening.normal.size, (min + frame).into()).with_no_position(!positions);
     let placed = place(Some(&opening), &monitors, None, &defaults);
     let size = (Vec2::from(placed.normal.size) - frame).max(Vec2::splat(1.0));
-    Some(at(size, placed.position().filter(|_| positions).map(Pos2::from), placed.scale))
+    Some(at(size / zoom, placed.position().filter(|_| positions).map(|pos| Pos2::from(pos) / zoom), placed.scale))
 }
 
 /// Where the opener's place is unknown: `size` as it is when it fits the work area of some listed monitor, measured
 /// in points at the opener's reported scale (the scale of the primary monitor, with none reported). Else `size`
 /// fitted to the largest such area, no smaller than `min` unless the area is. The window can open on any monitor
-/// then, so only a size no monitor holds is shrunk. `None` leaves the size alone.
-fn fitted_to_a_monitor(size: Vec2, min: Option<Vec2>, facts: &viewports::Facts, monitors: &[Monitor]) -> Option<Vec2> {
+/// then, so only a size no monitor holds is shrunk. `None` leaves the size alone. The sizes are in points at zoom 1.
+fn fitted_to_a_monitor(size: Vec2, min: Vec2, facts: &viewports::Facts, monitors: &[Monitor]) -> Option<Vec2> {
     let primary = monitors.iter().find(|monitor| monitor.pos_px == [0, 0]).or(monitors.first())?;
     let scale = facts.native_scale.filter(|scale| scale.is_finite() && *scale > 0.0).unwrap_or(primary.scale.max(f32::EPSILON));
     let areas = monitors.iter().map(|monitor| {
@@ -1475,7 +1479,6 @@ fn fitted_to_a_monitor(size: Vec2, min: Option<Vec2>, facts: &viewports::Facts, 
         return None;
     }
     let room = areas.max_by(|a, b| (a.x * a.y).total_cmp(&(b.x * b.y)))?;
-    let min = min.unwrap_or(Vec2::splat(1.0));
     Some(size.min(room).max(min.min(room)).max(Vec2::splat(1.0)))
 }
 
