@@ -37,8 +37,8 @@ fn drawn(events: &[SliceEvent]) -> Option<Rect> {
 }
 
 /// A new slice is rounded by its style: Fixed Ratio keeps the ratio on whole pixels and a click makes none; Fixed Size
-/// is exactly its pixels on the press's pixel, drawn up and left too, and a click makes it; a Normal drag no wider
-/// and no taller than two pixels is a click that selects.
+/// is exactly its pixels on the press's pixel, drawn up and left too, and a click makes it; a Normal drag of no more
+/// than three screen points on both axes is a click that selects.
 /// A style case: its name, constraint, drag start, drag delta and the slice it draws.
 type StyleCase = (&'static str, Constraint, (f64, f64), (f32, f32), Option<Rect>);
 
@@ -51,7 +51,7 @@ fn a_slice_is_drawn_by_its_style() {
         ("Fixed Size drawn up and left", Constraint::Size(20.0, 10.0), (60.4, 60.6), (-5.0, -5.0), Some(Rect::new(41.0, 51.0, 61.0, 61.0))),
         ("Fixed Size by a click", Constraint::Size(20.0, 10.0), (50.4, 50.6), (0.0, 0.0), Some(Rect::new(50.0, 50.0, 70.0, 60.0))),
         ("Normal drag of two pixels", Constraint::Free, (50.1, 50.1), (1.8, 1.8), None),
-        ("Normal drag of three pixels", Constraint::Free, (50.1, 50.1), (3.0, 3.0), Some(Rect::new(50.0, 50.0, 54.0, 54.0))),
+        ("Normal drag of four pixels", Constraint::Free, (50.1, 50.1), (4.0, 4.0), Some(Rect::new(50.0, 50.0, 55.0, 55.0))),
     ];
     for (name, style, (x, y), (dx, dy), expected) in cases {
         let mut tool = SliceTool::new();
