@@ -126,8 +126,18 @@ struct FieldEdit {
 fn apply_field_value(ui: &mut Ui, field: &Response, response: &mut Response, value: &mut f64, edit: FieldEdit) -> bool {
     let FieldEdit { v, snapped, draft_id, draft, field_enabled, increment, field_drag_id } = edit;
     let editing = field.has_focus() && !field.lost_focus();
+    let cancel_id = draft_id.with("escape");
+    let cancelled_prev = ui.data_mut(|d| d.remove_temp::<bool>(cancel_id)).unwrap_or(false);
+    let escape_pressed = ui.input(|i| i.key_pressed(Key::Escape));
+    let escape_cancels = escape_pressed && (field.lost_focus() || draft.is_some());
+    if escape_cancels {
+        // DragValue keeps its own edit text and, after Escape, can still emit a focus-loss commit
+        // on the following frame; suppress that delayed change as well.
+        ui.data_mut(|d| d.insert_temp(cancel_id, true));
+    }
+    let cancelled = cancelled_prev || escape_cancels;
     let mut applied = false;
-    if field_enabled {
+    if field_enabled && !cancelled {
         if editing && field.changed() {
             if increment {
                 // Keyboard and accessibility increments publish their snapped result immediately,
@@ -146,11 +156,11 @@ fn apply_field_value(ui: &mut Ui, field: &Response, response: &mut Response, val
                     applied = true;
                 }
             } else {
-                ui.data_mut(|d| d.insert_temp(draft_id, v));
+                ui.data_mut(|d| d.insert_temp(draft_id, (*value, v)));
             }
         } else if field.lost_focus() && draft.is_some() {
             ui.data_mut(|d| d.remove::<f64>(draft_id));
-            if !ui.input(|i| i.key_pressed(Key::Escape)) && snapped != *value {
+            if snapped != *value {
                 *value = snapped;
                 response.mark_changed();
                 applied = true;
@@ -167,18 +177,22 @@ fn apply_field_value(ui: &mut Ui, field: &Response, response: &mut Response, val
         ui.data_mut(|d| d.remove::<f64>(draft_id));
     }
     // Replay a value-field drag on the release frame for a release-only caller, just as the
-    // track path does with its saved fraction.
-    if field.drag_stopped() {
+    // track path does with its saved fraction. A release after the field was clipped still
+    // completes the gesture that began while visible.
+    let saved = ui.data(|d| d.get_temp::<f64>(field_drag_id));
+    let released = ui.input(|i| i.pointer.any_released());
+    if field.drag_stopped() || (saved.is_some() && released) {
         if let Some(saved) = ui.data_mut(|d| d.remove_temp::<f64>(field_drag_id))
             && saved != *value
         {
             *value = saved;
             response.mark_changed();
+            response.flags.insert(egui::response::Flags::DRAG_STOPPED);
             applied = true;
         }
     } else if field.dragged() && field.changed() {
         ui.data_mut(|d| d.insert_temp(field_drag_id, *value));
-    } else if !field.dragged() {
+    } else if !field.dragged() && !ui.input(|i| i.pointer.any_down()) {
         ui.data_mut(|d| d.remove::<f64>(field_drag_id));
     }
     applied
@@ -449,7 +463,6 @@ impl<'a> Slider<'a> {
 
         let mut field_response = None;
         let mut field_applied = false;
-        let field_drag_id = response.id.with("field-drag");
         if let Some((decimals, suffix)) = self.field {
             // A fixed width (the wider end of the range), so the field never resizes.
             let field_width = self.field_width(ui, decimals, suffix);
@@ -467,7 +480,16 @@ impl<'a> Slider<'a> {
             let suffix_owned = suffix.to_string();
             let typed_suffix = suffix.trim().to_string();
             let range = self.range.clone();
-            let draft = ui.data(|d| d.get_temp::<f64>(draft_id));
+            let stored = ui.data(|d| d.get_temp::<(f64, f64)>(draft_id));
+            let draft = match stored {
+                Some((base, draft)) if base.to_bits() == self.value.to_bits() => Some(draft),
+                Some(_) => {
+                    ui.data_mut(|d| d.remove::<(f64, f64)>(draft_id));
+                    None
+                }
+                None => None,
+            };
+            let field_drag_id = draft_id.with("drag");
             let mut v = draft.unwrap_or(*self.value);
             let drag_speed = self.step.unwrap_or(1.0).abs().max(f64::EPSILON);
             let cursor = ui.cursor();

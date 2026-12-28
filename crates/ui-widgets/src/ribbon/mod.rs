@@ -396,7 +396,11 @@ impl<'a> RibbonGroup<'a> {
         // scrolls: the popup never draws past the screen's edge, nor shrinks a group that fits.
         let margin = egui::Frame::popup(ui.style()).total_margin().sum();
         let max_width = (ui.ctx().content_rect().width() - 16.0 - margin.x).max(0.0);
+        let ribbon_enabled = ui.is_enabled();
         let popup = egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::IgnoreClicks).show(|ui| {
+            if !ribbon_enabled {
+                ui.disable();
+            }
             ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
             ui.set_max_width(max_width);
             // Only the scroll area scrolls: the caption band under it is a footer, so its height and

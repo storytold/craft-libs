@@ -608,6 +608,52 @@ fn clipped_ribbon_controls_are_inert_outside_scroll_areas() {
     assert!(!node.is_disabled(), "a scrolled-out ribbon control stays enabled inside a scroll area");
 }
 
+/// Disabling the ribbon disables the contents of an already-open folded popup.
+#[test]
+fn disabling_the_ribbon_disables_an_open_folded_popup() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = RibbonStyle::from_visuals(&egui::Visuals::light());
+    let group_id = egui::Id::unique("disabled_popup_group");
+    let frame = |enabled: bool, events: Vec<egui::Event>| {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 200.0))), events, ..Default::default() };
+        let mut full = ctx.run_ui(input, |ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                RibbonGroup::new("Font", &style).show_folded(
+                    ui,
+                    |ui| {
+                        ui.add(egui::Button::new("Inside"));
+                    },
+                    group_id,
+                );
+            });
+        });
+        full.textures_delta.clear();
+        full
+    };
+    let full = frame(true, vec![]);
+    let trigger = full
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .and_then(|u| u.nodes.iter().find(|(_, n)| n.label() == Some("Font")).and_then(|(_, n)| n.bounds()))
+        .map(|b| egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
+        .expect("folded trigger");
+    frame(true, vec![egui::Event::PointerMoved(trigger), click(trigger, true)]);
+    frame(true, vec![click(trigger, false)]);
+    let full = frame(true, vec![]);
+    let node = |full: &egui::FullOutput| {
+        full.platform_output
+            .accesskit_update
+            .as_ref()
+            .and_then(|u| u.nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some("Inside")))
+            .map(|n| n.is_disabled())
+    };
+    assert_eq!(node(&full), Some(false), "the popup content starts enabled");
+    let full = frame(false, vec![]);
+    assert_eq!(node(&full), Some(true), "disabling the ribbon disables the open popup content");
+}
+
 /// A keyboard-focused ribbon control draws a focus ring, even over its selected outline.
 #[test]
 fn a_focused_ribbon_control_shows_its_focus_ring() {

@@ -319,6 +319,135 @@ fn a_right_to_left_row_keeps_the_field_enabled() {
     assert_eq!(value, 25.0, "the visible field is editable in a right-to-left row");
 }
 
+/// An external model change invalidates a pending typed draft instead of overwriting it on blur.
+#[test]
+fn an_external_value_change_discards_a_pending_draft() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut value = 100.0;
+    let mut frame = |events: Vec<Event>, set: Option<f64>| {
+        if let Some(v) = set {
+            value = v;
+        }
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            Slider::new(&mut value, 0.0..=400.0, "Zoom", &style).width(200.0).step(10.0).editable(0, "").show(ui);
+        });
+        out.textures_delta.clear();
+        out
+    };
+    let full = frame(vec![], None);
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let b = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == egui::accesskit::Role::SpinButton)
+        .and_then(|(_, n)| n.bounds())
+        .expect("the editable field bounds");
+    let p = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    frame(vec![Event::PointerMoved(p), pointer(p, true)], None);
+    frame(vec![pointer(p, false)], None);
+    for digit in ["1", "2", "3"] {
+        frame(vec![Event::Text(digit.into())], None);
+    }
+    frame(vec![], Some(200.0));
+    let tab = Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    frame(vec![tab], None);
+    frame(vec![], None);
+    drop(frame);
+    assert_eq!(value, 200.0, "the caller's external value survives the stale draft");
+}
+
+/// A saved field drag is invalidated when the range changes before release.
+#[test]
+fn a_saved_field_drag_is_invalidated_when_the_range_changes() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut model = 100.0;
+    let mut range = 0.0..=400.0;
+    let mut commits = 0;
+    let mut committed = 100.0;
+    let mut frame = |events: Vec<Event>, range: std::ops::RangeInclusive<f64>| -> (FullOutput, usize, f64) {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            let mut local = model;
+            let r = range.clone();
+            let resp = Slider::new(&mut local, r, "Zoom", &style).width(200.0).step(10.0).editable(0, "").show(ui);
+            if resp.drag_stopped() {
+                model = local;
+                committed = local;
+                commits += 1;
+            }
+        });
+        out.textures_delta.clear();
+        (out, commits, committed)
+    };
+    let (full, _, _) = frame(vec![], range.clone());
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let b = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == egui::accesskit::Role::SpinButton)
+        .and_then(|(_, n)| n.bounds())
+        .expect("the editable field bounds");
+    let p = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    frame(vec![Event::PointerMoved(p), pointer(p, true)], range.clone());
+    for dx in [5.0, 10.0, 15.0, 20.0] {
+        frame(vec![Event::PointerMoved(pos2(p.x + dx, p.y))], range.clone());
+    }
+    range = 0.0..=120.0;
+    let (_, commits, committed) = frame(vec![pointer(pos2(p.x + 20.0, p.y), false)], range.clone());
+    assert!(committed <= 120.0 && committed >= 0.0, "the model never receives an out-of-range drag: {committed}");
+    assert!(commits <= 1, "the invalidated drag commits at most once");
+}
+
+/// A field drag that is clipped before release still completes for a release-only caller.
+#[test]
+fn a_clipped_field_drag_still_completes_on_release() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut model = 100.0;
+    let mut commits = 0;
+    let mut committed = 100.0;
+    let mut frame = |events: Vec<Event>, clip: Option<Rect>| -> (FullOutput, usize, f64) {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            if let Some(clip) = clip {
+                ui.set_clip_rect(clip);
+            }
+            let mut local = model;
+            let resp = Slider::new(&mut local, 0.0..=400.0, "Zoom", &style).width(200.0).step(10.0).editable(0, "").show(ui);
+            if resp.drag_stopped() {
+                model = local;
+                committed = local;
+                commits += 1;
+            }
+        });
+        out.textures_delta.clear();
+        (out, commits, committed)
+    };
+    let (full, _, _) = frame(vec![], None);
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let b = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == egui::accesskit::Role::SpinButton)
+        .and_then(|(_, n)| n.bounds())
+        .expect("the editable field bounds");
+    let p = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    frame(vec![Event::PointerMoved(p), pointer(p, true)], None);
+    for dx in [5.0, 10.0, 15.0, 20.0] {
+        frame(vec![Event::PointerMoved(pos2(p.x + dx, p.y))], None);
+    }
+    let clip = Rect::from_min_size(egui::pos2(300.0, 0.0), vec2(100.0, 100.0));
+    let (_, commits, committed) = frame(vec![pointer(pos2(p.x + 20.0, p.y), false)], Some(clip));
+    assert_eq!(commits, 1, "the clipped release completes the field drag once");
+    assert_ne!(committed, 100.0, "the release applies the dragged value: {committed}");
+}
+
 /// The field is measured with DragValue's own text style, not Body, so a larger drag-value font
 /// still fits its widest value.
 #[test]

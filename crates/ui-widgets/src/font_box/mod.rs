@@ -413,8 +413,16 @@ fn field(
         ui.data_mut(|d| d.insert_temp(lost_id, true));
     }
     if chev.clicked() {
+        let lost = ui.data(|d| d.get_temp::<bool>(lost_id)).unwrap_or(false);
+        if open && lost && edited && buf != shown {
+            committed = Some((buf.clone(), None));
+            clear_pending(ui, buf_id, edited_id);
+        }
         open = !open;
-        ui.data_mut(|d| d.remove::<String>(filter_id));
+        ui.data_mut(|d| {
+            d.remove::<String>(filter_id);
+            d.remove::<bool>(lost_id);
+        });
     }
 
     if open {
