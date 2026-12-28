@@ -422,7 +422,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   move fails, the copy that was moving gets a free key, such as `<key>-1`, and both are offered. Before, it was offered
   only after the newer one was saved or discarded.
 - The parts of a recovery copy that is still set aside stay in the earlier folder together, also when a copy with another
-  extension has the same key.
+  extension has the same key, and when an earlier launch was cut short while it removed an empty file.
 - `adopt_legacy_recovery` leaves a recovery copy in the earlier folder while the new folder has a copy of the same key
   with another extension, which would hide it. It moves no copies while it can't list one of the two folders.
 - A recovery copy that a cut-short move left aside in the new folder is put back by a later launch, also when the
@@ -478,6 +478,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `test-lint` reports `.mode(..)` with a mode for the owner alone, outside test code, when the function has no code for
   Windows that uses `owner_only`. `// file/private-mode: allow(<reason>)` accepts one finding, or every finding of a
   function when it stands above it.
+- It also reads the values of associated constants. A module `owner_only` counts only as the one of `craft_platform`, or
+  as one named from `crate`, `self` or `super`. An app that exports it from a module of its own imports it from
+  `craft_platform` in the files that use it, or marks the finding.
 
 ### craft-pdf: a damaged encrypted PDF opens when its catalog is in an object stream
 
