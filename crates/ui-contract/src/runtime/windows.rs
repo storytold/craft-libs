@@ -475,16 +475,26 @@ impl FocusedAt {
 #[derive(Clone, Copy)]
 struct Deadline {
     at: f64,
-    /// Whether it counts from a report of a size that a limit may not have changed yet. It starts over once the limit does or
-    /// the user moves or resizes the window.
-    early: bool,
+    from: WaitFrom,
+}
+
+/// What a [`Deadline`] counts from. A later one replaces an earlier one that has not passed, and none replaces one of its
+/// own kind.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum WaitFrom {
+    /// The window's first report since the app sent the place ([`SentPlaces::UNANSWERED_WAIT`]).
+    Report,
+    /// A report of a size that a limit may not have changed yet.
+    NearLimit,
+    /// A move or resize by the user, or by a limit.
+    Change,
 }
 
 /// A corner or size the app sent a window to.
 struct Sent<T> {
     to: T,
-    /// Until when the window can still come there, once the user moved or resized it or it came to a size it has
-    /// `if_refused`: the window system may have refused the place.
+    /// Until when the window can still come there, once it reported its place after the app sent it: the window system may
+    /// have refused the place.
     until: Option<Deadline>,
     /// Whether it is the size a limit gives a window that refused the last size sent ([`SentPlaces::add_if_refused`]).
     if_refused: bool,
@@ -500,13 +510,13 @@ impl<T> Sent<T> {
             sent.drain(..reached.map_or(sent.len(), |at| at + 1));
         }
         for sent in sent {
-            sent.wait_until(until);
+            sent.wait_until(until, WaitFrom::Change);
         }
     }
 
-    /// Keeps the place until `until` at the latest. One that has its time already keeps it, unless that is an early one.
-    fn wait_until(&mut self, until: f64) {
-        self.until = self.until.filter(|until| !until.early).or(Some(Deadline { at: until, early: false }));
+    /// Keeps the place until `at` at the latest, counted from `from`. One that has its time from there or later keeps it.
+    fn wait_until(&mut self, at: f64, from: WaitFrom) {
+        self.until = self.until.filter(|until| until.from >= from).or(Some(Deadline { at, from }));
     }
 
     /// Whether the window can still come there at `now`.
@@ -553,6 +563,11 @@ impl SentPlaces {
     /// sent away and back lies there both before it leaves and, where the window system ran the two at once, for good.
     const SETTLE_WAIT: f64 = 0.5;
 
+    /// How long, in seconds, a window that nothing moved or resized since the app sent it to a place can still come there,
+    /// from its first report after that. Longer than [`SentPlaces::SETTLE_WAIT`]: a slow window system answers late, and no
+    /// other sign tells that it refused the place.
+    const UNANSWERED_WAIT: f64 = 2.0;
+
     /// Adds a corner and a size. One that equals the last one sent is that one sent again: it starts no new wait
     /// ([`SentPlaces::settle`]), so an app that sends the same place in every frame does not keep the ones before it.
     fn add(&mut self, corner: Option<Pos2>, size: Option<[Vec2; 2]>) {
@@ -590,13 +605,23 @@ impl SentPlaces {
         let sent_in = |size: &Sent<[Vec2; 2]>| size.sent_in;
         if let Some(limited_in) = self.sizes.iter().filter(|size| size.came_to_limit(last, place)).map(sent_in).max() {
             for size in self.sizes.iter_mut().filter(|size| size.sent_in <= limited_in) {
-                size.wait_until(until);
+                size.wait_until(until, WaitFrom::Change);
             }
         } else if let Some(limited_in) = self.sizes.iter().filter(|size| size.is_limit_reached(place)).map(sent_in).max() {
             for size in self.sizes.iter_mut().filter(|size| size.sent_in <= limited_in && !size.if_refused) {
-                size.until.get_or_insert(Deadline { at: until, early: true });
+                size.wait_until(until, WaitFrom::NearLimit);
             }
         }
+    }
+
+    /// Gives the places without a deadline [`SentPlaces::UNANSWERED_WAIT`] to come, from a report at `at` that finds the
+    /// window at `place`. A report without the corner of the window's frame tells nothing of a sent corner.
+    fn wait_after_report(&mut self, place: FocusedAt, at: f64) {
+        let until = at + Self::UNANSWERED_WAIT;
+        if place.corner.is_some() {
+            self.corners.iter_mut().for_each(|corner| corner.wait_until(until, WaitFrom::Report));
+        }
+        self.sizes.iter_mut().for_each(|size| size.wait_until(until, WaitFrom::Report));
     }
 
     fn same_sizes(one: &[Vec2; 2], other: &[Vec2; 2]) -> bool {
@@ -1024,6 +1049,9 @@ impl Record {
             }
         } else {
             self.counted_place = now;
+        }
+        if let Some(place) = now {
+            self.sent_places.wait_after_report(place, at);
         }
         self.sent_places.settle(now, at)
     }
