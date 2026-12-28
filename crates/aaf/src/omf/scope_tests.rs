@@ -198,6 +198,90 @@ fn a_scope_reference_after_the_start_of_its_slot_is_a_gap_with_a_warning() {
     }
 }
 
+/// Rates whose edit unit is not a whole number of ticks. Two units are a tick more than twice one unit at the
+/// first rate, and a tick less at the second.
+const UNEVEN_RATES: [u32; 2] = [44_101, 44_056];
+
+/// `omf` with a component of `class` that is `units` long.
+fn of_length(omf: &mut Omf, class: &[u8; 4], units: u32) -> u32 {
+    let component = omf.component(class);
+    omf.w.replace(component, "OMFI:CPNT:Length", &units.to_be_bytes());
+    component
+}
+
+/// The transition takes back both gaps, so the reference starts with its slot, also when the times of the parts are
+/// rounded.
+#[test]
+fn rounded_times_do_not_move_a_scope_reference_from_the_start() {
+    for rate in UNEVEN_RATES {
+        assert_ne!(units_to_ticks(1, rate.into(), 1) + units_to_ticks(1, rate.into(), 1), units_to_ticks(2, rate.into(), 1));
+        let (items, report) = track(|omf| {
+            omf.rate = Some(rate);
+            let first = clip(omf, 5);
+            let parts = [of_length(omf, b"FILL", 1), of_length(omf, b"FILL", 1), of_length(omf, b"TRAN", 2), reference(omf, 0, 1)];
+            let sequence = omf.sequence(&parts);
+            nest(omf, &[first, sequence])
+        });
+        assert!(!report.has_warnings(), "{rate}: {report}");
+        let starts: Vec<Tick> = items.iter().filter_map(|item| if let CItem::Clip(c) = item { Some(c.start) } else { None }).collect();
+        assert_eq!(starts, [units_to_ticks(5, rate.into(), 1)], "{rate}");
+    }
+}
+
+/// Where the length before a reference cannot be read, its start is not known, and it is a gap.
+#[test]
+fn a_scope_reference_with_an_unknown_start_is_a_gap_with_a_warning() {
+    let (items, report) = track(|omf| {
+        let first = clip(omf, 5);
+        let gap = omf.component(b"FILL");
+        omf.w.replace(gap, "OMFI:CPNT:Length", &[1]);
+        let parts = [gap, reference(omf, 0, 1)];
+        let sequence = omf.sequence(&parts);
+        nest(omf, &[first, sequence])
+    });
+    assert!(items.iter().all(|item| matches!(item, CItem::Filler(_))), "{items:?}");
+    assert_eq!(CItem::total(&items), i128::from(time(100).0));
+    assert!(report.mentions("scope reference"), "{report}");
+}
+
+/// A clip of one unit from unit 1 of a master mob, whose clip can start at unit 1 of a second master mob. The last one
+/// has two parts of a file, the second from unit 2. The clip plays one of them, and not a tick of the other.
+#[test]
+fn rounded_times_do_not_add_a_part_of_a_master_mob() {
+    const SECOND: [u8; 12] = [5; 12];
+    for rate in UNEVEN_RATES {
+        for (chained, expected) in [(false, 11), (true, 50)] {
+            let mut omf = Omf::new();
+            omf.rate = Some(rate);
+            let parts = [(10, 2u32), (50, 100)].map(|(start, units)| {
+                let part = clip(&mut omf, start);
+                omf.w.replace(part, "OMFI:CPNT:Length", &units.to_be_bytes());
+                part
+            });
+            let sequence = omf.sequence(&parts);
+            let master = if chained {
+                let through = clip(&mut omf, 1);
+                omf.w.replace(through, "OMFI:SCLP:SourceID", &SECOND);
+                [omf.mob(b"MMOB", &MASTER, &[through]), omf.mob(b"MMOB", &SECOND, &[sequence])]
+            } else {
+                let unused = clip(&mut omf, 1);
+                [omf.mob(b"MMOB", &MASTER, &[sequence]), omf.mob(b"MMOB", &SECOND, &[unused])]
+            };
+            let segment = master_use(&mut omf, 1, 1);
+            let mobs = [file_mob(&mut omf), master[0], master[1], omf.composition(2, &[segment])];
+            let mut report = Report::default();
+            let doc = read(&omf.finish(&mobs), &mut report).unwrap();
+            let times: Vec<(Tick, Tick)> = doc.compositions[0].tracks[0]
+                .items
+                .iter()
+                .filter_map(|item| if let CItem::Clip(c) = item { Some((c.start, c.len)) } else { None })
+                .collect();
+            let units = |units| units_to_ticks(units, rate.into(), 1);
+            assert_eq!(times, [(units(expected), units(1))], "{rate}, chained: {chained}: {report}");
+        }
+    }
+}
+
 #[test]
 fn a_scope_is_as_long_as_it_says() {
     for (slots, expected) in [(2, vec![(Some(5), 100)]), (0, vec![(None, 100)])] {

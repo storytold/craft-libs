@@ -18,6 +18,10 @@ type Uid = [u8; 12];
 
 const MAX_REFERENCE_VISITS: usize = 65_536;
 
+/// The most ticks that rounding moves a time that was added up on the way through the mobs of a source clip.
+/// It is less than an edit unit at every rate that a file can have.
+const MAX_ROUNDING: Tick = Tick(16);
+
 /// A source-clip search stopped at its work limit.
 #[derive(Clone, Copy, Debug)]
 struct SearchLimit;
@@ -198,8 +202,9 @@ struct Scope {
     slots: Vec<Option<u32>>,
     /// The slot that is read. A scope reference in it can name the slots before it.
     at: usize,
-    /// Where the component that is read starts in that slot.
-    start: i128,
+    /// Where the component that is read starts in that slot, in edit units: the sum of rounded times can miss zero.
+    /// `None` when that is not known.
+    start: Option<i64>,
 }
 
 /// Embedded PCM, which all sources of the same bytes share.
@@ -714,8 +719,9 @@ impl R<'_, '_> {
                         // what follows starts after the declared length, as in `sequence_parts`
                         items = self.fitted(c, items, units_to_ticks(self.len(c), rate.0, rate.1));
                     }
+                    let advance = self.advance(c);
                     if let Some(scope) = self.scopes.last_mut() {
-                        scope.start += CItem::total(&items);
+                        scope.start = scope.start.zip(advance).map(|(start, advance)| start + advance);
                     }
                     out.extend(items);
                 }
@@ -734,7 +740,7 @@ impl R<'_, '_> {
                     return vec![CItem::Filler(len)];
                 };
                 let at = slots.len() - 1;
-                self.scopes.push(Scope { slots, at, start: 0 });
+                self.scopes.push(Scope { slots, at, start: Some(0) });
                 let items = self.segment(last, rate, depth + 1);
                 self.scopes.pop();
                 self.fitted(seg, items, len)
@@ -799,7 +805,7 @@ impl R<'_, '_> {
         let around = self.scopes.get(index..)?;
         let at = around[0].at.checked_sub(back)?;
         let slot = around[0].slots[at]?;
-        if around.iter().any(|scope| scope.start != 0) {
+        if around.iter().any(|scope| scope.start != Some(0)) {
             return None;
         }
         // the slot is read in its own scope, without the scopes inside that one
@@ -1204,12 +1210,16 @@ impl R<'_, '_> {
             b"MMOB" => {
                 let key = master.unwrap_or_else(|| id.iter().map(|b| format!("{b:02x}")).collect());
                 let time = |units: i128| units_to_ticks(i64::try_from(units).unwrap_or(i64::MAX), rate.0, rate.1);
-                // the unit that `start` is in, not the nearest one
+                // The unit that `start` is in, not the nearest one. A start that only rounding keeps off a unit is on it.
                 let units = i128::from(ticks_to_units(start, rate.0, rate.1).0);
-                let at = if time(units) > start { units - 1 } else { units };
+                let off = start - time(units);
+                let at = if off < -MAX_ROUNDING { units - 1 } else { units };
+                let into_unit = if off >= -MAX_ROUNDING && off <= MAX_ROUNDING { Tick::ZERO } else { start - time(at) };
                 let piece = self.master_piece(seg, at.max(0));
-                if let Some(left) = piece.until.map(|until| time(until) - start).filter(|&left| left > Tick::ZERO) {
-                    self.room = self.room.min(left);
+                // a part that only rounding makes shorter than the clip is as long as the clip
+                let left = piece.until.map(|until| time(until) - start);
+                if let Some(left) = left.filter(|&left| left > Tick::ZERO && self.room - left > MAX_ROUNDING) {
+                    self.room = left;
                 }
                 let FoundClip { clip, start: clip_start, in_effect } = match piece.found {
                     Ok(Some(found)) => found,
@@ -1225,10 +1235,11 @@ impl R<'_, '_> {
                 if in_effect {
                     self.report.warn("an effect in a master mob was not imported (its input is used)");
                 }
-                let inner = units_to_ticks(self.i32(clip, "OMFI:SCLP:StartTime").unwrap_or(0), rate.0, rate.1);
+                let inner = i128::from(self.i32(clip, "OMFI:SCLP:StartTime").unwrap_or(0));
                 let next = self.uid(clip, "OMFI:SCLP:SourceID")?;
                 let next_track = self.u32(clip, "OMFI:SCLP:SourceTrackID")?;
-                let r = self.resolve(next, next_track, start - time(clip_start) + inner, Some(key), depth + 1)?;
+                let start = time(at - clip_start + inner) + into_unit;
+                let r = self.resolve(next, next_track, start, Some(key), depth + 1)?;
                 // Read once per source, not for every clip that uses it, and again only when the mob is nearer
                 // to the clip than before. The name of the nearest mob counts, also when another track gets
                 // to the source through other mobs.
