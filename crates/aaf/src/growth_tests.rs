@@ -2,9 +2,10 @@
 //! tests count bytes and never measure time.
 //!
 //! In test builds these places report to [`count`]: each read of a Bento reference list, value or start
-//! of a value, and each AAF stream, text value, weak reference path and list of marker components. Scans
-//! of objects already in memory are not counted, but [`pass_property`] counts the values that a lookup
-//! in an OMF object compares. A case builds one shape of file with [`N`], `2 * N`
+//! of a value, each AAF stream, text value, weak reference path and list of marker components, and each
+//! list of source markers that the AAF writer goes through. Scans of objects already in memory are not
+//! counted, but [`pass_property`] counts the properties that a lookup in an OMF or AAF object compares. A
+//! case builds one shape of file with [`N`], `2 * N`
 //! and `4 * N` references. The second step adds twice as many references as the first, so it adds
 //! about twice as many bytes. A reader that reads a whole list again for each of its entries adds
 //! about four times as many, and the case fails.
@@ -26,9 +27,23 @@ thread_local! {
     static PASSED: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Adds one to the values this thread's lookups in OMF objects compared.
+/// Adds one to the properties this thread's lookups in OMF and AAF objects compared.
 pub(crate) fn pass_property() {
     PASSED.set(PASSED.get().saturating_add(1));
+}
+
+/// The properties that lookups compared in `run`.
+pub(crate) fn passed(run: impl FnOnce()) -> usize {
+    PASSED.set(0);
+    run();
+    PASSED.get()
+}
+
+/// The bytes counted in `run`.
+pub(crate) fn counted(run: impl FnOnce()) -> usize {
+    COUNTED.set(0);
+    run();
+    COUNTED.get()
 }
 
 /// Adds `bytes` to the bytes this thread's readers went through.

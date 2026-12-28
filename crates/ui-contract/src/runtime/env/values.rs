@@ -160,8 +160,8 @@ pub enum RowPressed {
 
 /// Set by a bar for its body: its fields put `space.gap.item` between a caption and the control, a vertical divider
 /// takes a box wider than its line, a select fits its widest entry up to a field length, a rule shows only with the
-/// member after it, and a row too long for its room narrows its last units first. A layer or pane opened from the bar
-/// starts without it.
+/// member after it, and a row too long for its room narrows its last units first. The look of the bar's rules is in
+/// `BarRules`. A layer or pane opened from the bar starts without it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
 #[doc(hidden)]
 pub struct InBar(pub bool);

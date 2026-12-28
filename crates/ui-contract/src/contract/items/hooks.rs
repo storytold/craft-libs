@@ -1631,7 +1631,8 @@ fn middle_scroll(core: &mut CxCore<'_>, props: &CollectionProps, offset: &mut f6
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// Goes on renaming after a Shift+Enter commit: the field `field` keeps the focus and holds the applied name `name`,
-    /// selected as when the rename opened, so typing replaces it, and the next commit is its own undo step.
+    /// selected as when the rename opened, so typing replaces it, and the next commit is its own undo step. That step
+    /// begins at the first change of the name (`begin_continued`).
     fn continue_rename(&mut self, ctx: &Context, field: Id, name: String) {
         crate::contract::text::arrive_again(ctx, field);
         self.renaming.original = Some(name.clone());
@@ -1639,7 +1640,21 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.renaming.focused = false;
         self.renaming.proposed = false;
         self.renaming.gesture = crate::runtime::edit::next_gesture_id(ctx);
+        self.renaming.unbegun = true;
         self.refocus = false;
+    }
+
+    /// Reports the begin of the rename of `key` that goes on after a Shift+Enter commit, once its name is no longer the
+    /// applied one: the name `accepted` that the editor reports in this pass, else the draft.
+    fn begin_continued(&mut self, key: &C::Key, accepted: Option<&str>) {
+        let renaming = &mut self.renaming;
+        if !renaming.unbegun || renaming.original.as_deref() == Some(accepted.unwrap_or(&renaming.draft)) {
+            return;
+        }
+        renaming.unbegun = false;
+        let before = Rename { key: key.clone(), name: renaming.original.clone().unwrap_or_default() };
+        let begin = EditEvent::begin(renaming.gesture, Mixed::Same(before), Arc::clone(&renaming.label), None);
+        self.events.push(CollectionEvent::Rename(begin));
     }
 
     /// A rename left by Tab continues on the next renamable row that is shown, past the rows of a closed group; past
@@ -1689,6 +1704,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after.as_str()),
                 _ => None,
             });
+            self.begin_continued(key, accepted_name);
             if let Some(proposal) = accepted_name.or_else(|| editor.submitted.then_some(self.renaming.draft.as_str()))
                 && (self.renaming.proposed || self.renaming.original.as_deref() != Some(proposal))
                 && let Some(message) = comp.rename_problem(key, proposal)

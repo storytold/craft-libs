@@ -6,6 +6,7 @@ use std::sync::Arc;
 use craft_timeline::{FrameRate, Tick};
 
 use super::ids::{cls, ddef, def, pid};
+use super::mobs::{Mob, Mobs};
 use super::store::{self, Auid, Obj, Value, rational_of, utf16_len, utf16_of};
 use crate::model::{
     CClip, CItem, CKind, CMarker, CTrack, CTransition, Composition, Document, Gain, MAX_TIME, Source, apply_gain, length_of, units_to_ticks,
@@ -13,7 +14,7 @@ use crate::model::{
 use crate::names::Names;
 use crate::{Error, Report, Result};
 
-type MobId = [u8; 32];
+pub(super) type MobId = [u8; 32];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DataKind {
@@ -33,7 +34,7 @@ pub(super) fn data_kind(o: &Obj) -> DataKind {
     }
 }
 
-fn len_of(o: &Obj) -> i64 {
+pub(super) fn len_of(o: &Obj) -> i64 {
     o.i64(pid::LENGTH).unwrap_or(0).max(0)
 }
 
@@ -69,10 +70,11 @@ fn indirect_f64(d: &[u8]) -> Option<f64> {
     }
 }
 
-struct R<'a> {
+/// Reads the file whose objects live for `'f`.
+struct R<'a, 'f> {
     report: &'a mut Report,
     options: super::ReadOptions,
-    mobs: HashMap<MobId, &'a Obj>,
+    mobs: &'a Mobs<'f>,
     essence: HashMap<MobId, &'a [u8]>,
     doc: Document,
     references: Option<&'a mut BTreeMap<usize, super::FileReference>>,
@@ -153,7 +155,7 @@ struct NestClip<'a> {
     slot_id: u32,
     rate: (i64, i64),
     kind: CKind,
-    mob: &'a Obj,
+    mob: &'a Mob<'a>,
 }
 
 /// Compositions nested deeper than this are read as gaps.
@@ -199,12 +201,7 @@ pub(super) fn document(
 ) -> Result<Document> {
     let header = root.strong(pid::ROOT_HEADER).ok_or_else(|| Error::Parse { format: "AAF", message: "no header object".into() })?;
     let content = header.strong(pid::CONTENT).ok_or_else(|| Error::Parse { format: "AAF", message: "no content storage".into() })?;
-    let mut mobs = HashMap::new();
-    for m in content.objs(pid::MOBS) {
-        if let Some(id) = m.mob_id(pid::MOB_ID) {
-            mobs.insert(id, m);
-        }
-    }
+    let mobs = Mobs::new(content.objs(pid::MOBS));
     let mut essence = HashMap::new();
     for e in content.objs(pid::ESSENCE_DATA) {
         if let (Some(id), Some(d)) = (e.mob_id(pid::ESSENCE_MOB_ID), e.stream(pid::ESSENCE_STREAM)) {
@@ -216,7 +213,7 @@ pub(super) fn document(
         deferred,
         deferred_rate,
         options: *options,
-        mobs,
+        mobs: &mobs,
         essence,
         references,
         doc: Document::default(),
@@ -256,8 +253,8 @@ pub(super) fn document(
         return Err(Error::Empty);
     }
     for ((id, _, _), index) in &r.sources {
-        if let Some(desc) = r.mobs.get(id).and_then(|mob| mob.strong(pid::ESSENCE_DESCRIPTION)) {
-            file(*index, *id, desc);
+        if let Some(desc) = mobs.get(id).and_then(|mob| mob.descriptor.as_ref()) {
+            file(*index, *id, desc.obj);
         }
     }
     Ok(r.doc)
@@ -290,7 +287,7 @@ fn data_bytes(o: &Obj) -> usize {
     })
 }
 
-fn rate_of(o: &Obj, p: u16) -> Option<(i64, i64)> {
+pub(super) fn rate_of(o: &Obj, p: u16) -> Option<(i64, i64)> {
     o.rational(p).filter(|r| r.0 > 0 && r.1 > 0)
 }
 
@@ -299,7 +296,7 @@ fn event_slots(mob: &Obj) -> impl Iterator<Item = &Obj> {
     mob.objs(pid::SLOTS).iter().filter(|s| s.class == cls::EVENT_MOB_SLOT)
 }
 
-impl R<'_> {
+impl R<'_, '_> {
     /// The markers of the master mob `mob` for a source that a slot at `rate` leads to. `None`, with a
     /// warning, when they would have to be read again for this rate and do not fit.
     fn markers(&mut self, id: MobId, mob: &Obj, rate: (i64, i64)) -> Option<Arc<[CMarker]>> {
@@ -342,10 +339,10 @@ impl R<'_> {
         Some(audio)
     }
 
-    /// A name or path in `o` that several clips or sources can take. It spends the length of its text
-    /// from `names`; `None`, with a warning, when it does not fit.
-    fn name(&mut self, o: &Obj, p: u16) -> Option<String> {
-        let stored = o.data(p)?;
+    /// The `stored` name or path, which several clips or sources can take. It spends the length of its
+    /// text from `names`; `None`, with a warning, when it does not fit.
+    fn name(&mut self, stored: Option<&[u8]>) -> Option<String> {
+        let stored = stored?;
         // counted before the text is made, and no further than what is left
         let bytes = utf16_len(stored, self.names.left());
         self.names.take(bytes, self.report).then(|| utf16_of(stored))
@@ -353,7 +350,7 @@ impl R<'_> {
 
     /// The composition `c`, and whether its audio sample rate was found rather than assumed.
     fn composition(&mut self, c: &Obj, slot: Option<u32>) -> (Composition, bool) {
-        let name = self.name(c, pid::MOB_NAME).unwrap_or_else(|| "Sequence".into());
+        let name = self.name(c.data(pid::MOB_NAME)).unwrap_or_else(|| "Sequence".into());
         let slots = c.objs(pid::SLOTS);
         let primary_clock = if self.deferred.is_some() {
             slots
@@ -620,15 +617,11 @@ impl R<'_> {
         if id == [0; 32] {
             return CItem::Filler(len);
         }
-        if let Some(mob) = self.mobs.get(&id).copied().filter(|m| m.class == cls::COMPOSITION_MOB) {
+        let mob = self.mobs.get(&id);
+        if let Some(mob) = mob.filter(|m| m.obj.class == cls::COMPOSITION_MOB) {
             return self.nest_clip(c, NestClip { mob, mob_id: id, slot_id: slot, rate, kind });
         }
-        let source_rate = self
-            .mobs
-            .get(&id)
-            .and_then(|mob| mob.objs(pid::SLOTS).iter().find(|s| s.u32(pid::SLOT_ID) == Some(slot)))
-            .and_then(|s| rate_of(s, pid::EDIT_RATE))
-            .unwrap_or(rate);
+        let source_rate = mob.and_then(|mob| mob.rate_of_slot(slot)).unwrap_or(rate);
         let source_rate = if self.options.source_slot_rate { source_rate } else { rate };
         let start = units_to_ticks(c.i64(pid::START_TIME).unwrap_or(0), source_rate.0, source_rate.1);
         let Some((source, start)) = self.resolve(id, slot, start, kind, master_key, 0) else { return CItem::Filler(len) };
@@ -639,11 +632,7 @@ impl R<'_> {
     /// when the clip is kept, since the name of the mob spends from `names`.
     fn clip_name(&mut self, c: &Obj, id: MobId) -> String {
         let own = tagged_values(c, pid::COMPONENT_USER_COMMENTS).into_iter().find(|(k, _)| k == "Clip Name").map(|(_, v)| v);
-        let name = if own.is_none() && self.options.infer_clip_name {
-            self.mobs.get(&id).copied().and_then(|mob| self.name(mob, pid::MOB_NAME))
-        } else {
-            own
-        };
+        let name = if own.is_none() && self.options.infer_clip_name { self.mobs.get(&id).and_then(|mob| self.name(mob.name)) } else { own };
         name.unwrap_or_default()
     }
 
@@ -664,7 +653,7 @@ impl R<'_> {
                     return CItem::Filler(len);
                 }
                 self.open.push(id);
-                let (comp, rate_known) = self.composition(mob, selected_slot);
+                let (comp, rate_known) = self.composition(mob.obj, selected_slot);
                 self.open.pop();
                 let i = self.doc.nested.len();
                 self.doc.nested.push(comp);
@@ -676,8 +665,7 @@ impl R<'_> {
             }
         };
         // the start counts edit units of the slot the clip points at
-        let slot_rate =
-            mob.objs(pid::SLOTS).iter().find(|s| s.u32(pid::SLOT_ID) == Some(slot_id)).and_then(|s| rate_of(s, pid::EDIT_RATE)).unwrap_or(rate);
+        let slot_rate = mob.rate_of_slot(slot_id).unwrap_or(rate);
         let start = units_to_ticks(c.i64(pid::START_TIME).unwrap_or(0), slot_rate.0, slot_rate.1);
         let skey = (id, selected_slot.unwrap_or(if kind == CKind::Picture { 0 } else { 1 }), "composition".to_string());
         let source = match self.sources.get(&skey) {
@@ -731,37 +719,32 @@ impl R<'_> {
         if depth > 16 {
             return None;
         }
-        let Some(mob) = self.mobs.get(&id).copied() else {
+        let Some(mob) = self.mobs.get(&id) else {
             self.report.warn("a clip references a mob that is not in the file (imported as a gap)");
             return None;
         };
-        let slot = mob.objs(pid::SLOTS).iter().find(|s| s.u32(pid::SLOT_ID) == Some(slot_id))?;
-        let rate = rate_of(slot, pid::EDIT_RATE).unwrap_or((25, 1));
-        let seg = slot.strong(pid::SEGMENT)?;
-        if mob.class == cls::COMPOSITION_MOB {
+        let slot = mob.slots.get(&slot_id)?;
+        let rate = slot.rate.unwrap_or((25, 1));
+        let seg = slot.segment.as_ref()?;
+        if mob.obj.class == cls::COMPOSITION_MOB {
             self.report.warn("nested compositions are not supported (imported as gaps)");
             return None;
         }
-        if mob.class == cls::MASTER_MOB {
+        if mob.obj.class == cls::MASTER_MOB {
             let key = master_key.unwrap_or_else(|| hex(&id));
-            let clip = first_clip(seg)?;
-            let next = clip.mob_id(pid::SOURCE_ID)?;
-            let next_slot = clip.u32(pid::SOURCE_MOB_SLOT_ID)?;
-            let source_rate = self
-                .mobs
-                .get(&next)
-                .and_then(|m| m.objs(pid::SLOTS).iter().find(|s| s.u32(pid::SLOT_ID) == Some(next_slot)))
-                .and_then(|s| rate_of(s, pid::EDIT_RATE))
-                .unwrap_or(rate);
+            let clip = seg.clip.as_ref()?;
+            let next = *clip.mob?;
+            let next_slot = clip.slot?;
+            let source_rate = self.mobs.get(&next).and_then(|m| m.rate_of_slot(next_slot)).unwrap_or(rate);
             let source_rate = if self.options.source_slot_rate { source_rate } else { rate };
-            let inner = units_to_ticks(clip.i64(pid::START_TIME).unwrap_or(0), source_rate.0, source_rate.1);
+            let inner = units_to_ticks(clip.start, source_rate.0, source_rate.1);
             if next == [0; 32] {
                 return None;
             }
             let r = self.resolve(next, next_slot, start + inner, kind, Some(key), depth + 1)?;
             // looked up once per source, not for every clip that uses it
             if self.doc.sources[r.0].markers.is_empty() && !self.markers_left_out.contains(&r.0) && self.markers_read.insert((r.0, id)) {
-                match self.markers(id, mob, rate) {
+                match self.markers(id, mob.obj, rate) {
                     Some(markers) => self.doc.sources[r.0].markers = markers,
                     // the markers of a mob further out do not take their place
                     None => {
@@ -770,20 +753,16 @@ impl R<'_> {
                 }
             }
             if self.doc.sources[r.0].name.is_empty()
-                && let Some(n) = self.name(mob, pid::MOB_NAME)
+                && let Some(n) = self.name(mob.name)
             {
                 self.doc.sources[r.0].name = n;
             }
             return Some(r);
         }
         // a source mob: file (has a file descriptor) or physical (tape / import)
-        let desc = mob.strong(pid::ESSENCE_DESCRIPTION);
-        let is_file = desc.is_some_and(|d| {
-            d.get(pid::SAMPLE_RATE).is_some()
-                || d.get(pid::LOCATOR).is_some()
-                || self.essence.contains_key(&id)
-                || self.deferred.is_some_and(|streams| streams.contains_key(&id))
-        });
+        let desc = mob.descriptor.as_ref();
+        let is_file =
+            desc.is_some_and(|d| d.of_file || self.essence.contains_key(&id) || self.deferred.is_some_and(|streams| streams.contains_key(&id)));
         if !is_file {
             return None;
         }
@@ -793,63 +772,50 @@ impl R<'_> {
             return Some((i, start));
         }
         let d = desc?;
-        let seg_kind = match data_kind(seg) {
+        let seg_kind = match seg.kind {
             DataKind::Picture => CKind::Picture,
             DataKind::Sound => CKind::Sound,
             _ => kind,
         };
-        let path = d
-            .objs(pid::LOCATOR)
-            .iter()
-            .find(|l| l.data(pid::URL_STRING).is_some())
-            .and_then(|l| self.name(l, pid::URL_STRING))
+        let path = self
+            .name(d.url)
             .map(|u| if self.options.decode_relative_locator { locator_path(&u) } else { craft_timeline::path::file_url_to_path(&u) });
-        let file_rate = rate_of(d, pid::SAMPLE_RATE).unwrap_or(rate);
-        let length = d
-            .i64(pid::FILE_LENGTH)
-            .map(|l| units_to_ticks(l, file_rate.0, file_rate.1))
-            .unwrap_or_else(|| units_to_ticks(len_of(seg), rate.0, rate.1));
-        let sound_slots = mob.objs(pid::SLOTS).iter().filter(|s| s.strong(pid::SEGMENT).is_some_and(|g| data_kind(g) == DataKind::Sound)).count();
-        let file_channels = d.u32(pid::CHANNELS).unwrap_or(1).max(1);
-        let channel = (seg_kind == CKind::Sound && file_channels > 1 && sound_slots > 1)
-            .then(|| slot.u32(pid::PHYSICAL_TRACK_NUMBER).unwrap_or(slot_id).saturating_sub(1).min(file_channels - 1));
-        let mut layout = d.u8(pid::FRAME_LAYOUT).unwrap_or(0);
+        let file_rate = d.rate.unwrap_or(rate);
+        let length = d.length.map(|l| units_to_ticks(l, file_rate.0, file_rate.1)).unwrap_or_else(|| units_to_ticks(seg.length, rate.0, rate.1));
+        let file_channels = d.channels.unwrap_or(1).max(1);
+        let channel = (seg_kind == CKind::Sound && file_channels > 1 && mob.sound_slots > 1)
+            .then(|| slot.track.unwrap_or(slot_id).saturating_sub(1).min(file_channels - 1));
+        let mut layout = d.layout.unwrap_or(0);
         if layout > 4 {
             layout = 0;
         }
-        let stored_h = d.u32(pid::STORED_HEIGHT).unwrap_or(0);
+        let stored_h = d.height.unwrap_or(0);
         let fr = FrameRate::new(file_rate.0, file_rate.1);
         // timecode from the physical source mob
-        let tc = first_clip(seg).and_then(|clip| {
-            let tid = clip.mob_id(pid::SOURCE_ID)?;
-            let tape = self.mobs.get(&tid)?;
-            let tslot = tape.objs(pid::SLOTS).iter().find_map(|s| {
-                let g = s.strong(pid::SEGMENT)?;
-                let t = find_class(g, cls::TIMECODE)?;
-                Some((t.i64(pid::TC_START).unwrap_or(0), t.u16(pid::TC_FPS).unwrap_or(25).max(1) as i64, rate_of(s, pid::EDIT_RATE)))
-            })?;
-            let off = units_to_ticks(clip.i64(pid::START_TIME).unwrap_or(0), rate.0, rate.1);
-            let tcr = tslot.2.map(|r| FrameRate::new(r.0, r.1)).unwrap_or_else(|| FrameRate::new(tslot.1, 1));
-            Some((tslot.0 + tcr.frame_at(off), tcr))
+        let tc = seg.clip.as_ref().and_then(|clip| {
+            let timecode = self.mobs.get(clip.mob?)?.timecode?;
+            let off = units_to_ticks(clip.start, rate.0, rate.1);
+            let tcr = timecode.rate.map(|r| FrameRate::new(r.0, r.1)).unwrap_or_else(|| FrameRate::new(timecode.fps, 1));
+            Some((timecode.start + tcr.frame_at(off), tcr))
         });
-        let audio_rate = d.rational(pid::AUDIO_SAMPLING_RATE).filter(|r| r.1 > 0 && r.0 > 0).map(|r| (r.0 / r.1) as u32).or_else(|| summary_rate(d));
+        let audio_rate = d.audio_rate;
         // A SampleRate that isn't a whole number a second is a picture rate, not the media's. A
         // whole one may be stored unreduced, such as 88200/2.
         let whole_rate = (file_rate.0 > 0 && file_rate.1 > 0 && file_rate.0 % file_rate.1 == 0).then(|| (file_rate.0 / file_rate.1) as u32);
         let mut rate_known = audio_rate.is_some() || whole_rate.is_some();
         let mut s = Source {
             key,
-            name: self.name(mob, pid::MOB_NAME).unwrap_or_default(),
+            name: self.name(mob.name).unwrap_or_default(),
             kind: seg_kind,
             path,
             channel,
             channels: if channel.is_some() { 1 } else { file_channels },
             file_channels,
-            width: d.u32(pid::STORED_WIDTH).unwrap_or(0),
+            width: d.width.unwrap_or(0),
             height: if matches!(layout, 1 | 3) { stored_h.saturating_mul(2) } else { stored_h },
             frame_rate: if seg_kind == CKind::Picture { fr } else { FrameRate::FPS_25 },
             sample_rate: audio_rate.or(whole_rate).unwrap_or(file_rate.0 as u32),
-            bits: d.u32(pid::QUANTIZATION_BITS).unwrap_or(16).clamp(8, 32) as u16,
+            bits: d.bits.unwrap_or(16).clamp(8, 32) as u16,
             length,
             offset: Tick::ZERO,
             start_tc: tc.map(|t| t.0),
@@ -885,7 +851,7 @@ impl R<'_> {
         }
         let i = self.doc.sources.len();
         if let Some(refs) = &mut self.references
-            && mob.class == cls::SOURCE_MOB
+            && mob.obj.class == cls::SOURCE_MOB
             && id != [0; 32]
         {
             refs.insert(i, super::FileReference { file_package_umid: package_umid(id), source_slot: slot_id });
@@ -947,7 +913,7 @@ fn refers_to_scope(o: &Obj, depth: usize) -> bool {
     })
 }
 
-fn first_clip(seg: &Obj) -> Option<&Obj> {
+pub(super) fn first_clip(seg: &Obj) -> Option<&Obj> {
     if seg.class == cls::SOURCE_CLIP {
         return Some(seg);
     }
@@ -958,7 +924,7 @@ fn first_clip(seg: &Obj) -> Option<&Obj> {
     seg.objs(0x0501).iter().find_map(first_clip).or_else(|| seg.objs(pid::INPUT_SEGMENTS).iter().find_map(first_clip))
 }
 
-fn find_class(seg: &Obj, class: Auid) -> Option<&Obj> {
+pub(super) fn find_class(seg: &Obj, class: Auid) -> Option<&Obj> {
     if seg.class == class {
         return Some(seg);
     }
@@ -968,7 +934,7 @@ fn find_class(seg: &Obj, class: Auid) -> Option<&Obj> {
 /// The sample rate in a WAVE or AIFC descriptor's summary: the header of the media file, which
 /// these descriptors carry instead of a sound descriptor's AudioSamplingRate. Only the format
 /// chunk is read, since a summary may end there, before any sample data.
-fn summary_rate(d: &Obj) -> Option<u32> {
+pub(super) fn summary_rate(d: &Obj) -> Option<u32> {
     let rate = if d.class == cls::WAVE_DESCRIPTOR {
         wave_rate(d.data(pid::WAVE_SUMMARY)?)?
     } else if d.class == cls::AIFC_DESCRIPTOR {

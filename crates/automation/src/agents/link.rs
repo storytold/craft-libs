@@ -37,9 +37,8 @@ const TOKEN_RETRY: Duration = Duration::from_secs(60);
 /// nothing listens on.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
-/// How long recovery keeps the refusal of an unchanged token file before checking it again. A
-/// change to the file's size, time, mode, attributes or contents is checked at once; a change to a
-/// Windows access list alone is seen at this later check.
+/// How long recovery keeps a refusal with a matching token stamp. Recovery checks the file again
+/// as soon as the stamp no longer matches.
 const REFUSED_RECHECK: Duration = Duration::from_secs(60);
 
 /// Why agents cannot connect, or what the app could not apply. `Display` is the English sentence
@@ -54,7 +53,8 @@ pub enum LinkProblem {
     /// The token file could not be read or written.
     TokenFile(String),
     /// The system ended a token-file operation with a timeout, as it does for a network drive that
-    /// gave up; a later attempt must check it again. The operations have no time limit of their own.
+    /// gave up, or another process has made the file and not finished it; a later attempt must check it again. The
+    /// operations have no time limit of their own.
     TokenFileTimeout(String),
     /// The control server could not listen on `port`.
     Listen {
@@ -526,16 +526,22 @@ fn retry_delay(problem: &LinkProblem, retry: Duration) -> Option<Duration> {
     }
 }
 
-/// A token file's resolved path, size, modification time, permissions (the Unix mode, or the
-/// Windows file attributes) and contents, read without starting a process. A change to a Windows
-/// access list alone does not change it; a symbolic link pointed at another file does. Its `Debug`
-/// leaves the contents out: they are the token.
+/// Records a token file's resolved path, size, modification time, permissions and contents.
+/// On Windows it also records the owner and access control list. On macOS it records whether a
+/// list is present. A read error counts as present, and recovery only caches stamps with no list.
+/// `Debug` omits the token.
 #[derive(Clone, PartialEq, Eq)]
 struct TokenStamp {
     target: Option<std::path::PathBuf>,
     len: u64,
     modified: Option<std::time::SystemTime>,
     permissions: u32,
+    /// Whether the file has an access control list, or one that can't be read.
+    #[cfg(target_os = "macos")]
+    listed: bool,
+    /// The file's owner and access list.
+    #[cfg(windows)]
+    access: String,
     bytes: Vec<u8>,
 }
 
@@ -568,6 +574,10 @@ fn token_stamp(path: &Path) -> Option<TokenStamp> {
     }
     let file = std::fs::File::open(path).ok()?;
     let meta = file.metadata().ok().filter(|meta| meta.is_file() && meta.len() <= TOKEN_STAMP_MAX_BYTES)?;
+    #[cfg(target_os = "macos")]
+    let listed = craft_platform::owner_only::has_access_list(target.as_deref().unwrap_or(path)).unwrap_or(true);
+    #[cfg(windows)]
+    let access = craft_platform::owner_only::sddl_of_file(&file).ok()?;
     let mut bytes = Vec::new();
     file.take(TOKEN_STAMP_MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
     if bytes.len() as u64 > TOKEN_STAMP_MAX_BYTES {
@@ -579,20 +589,33 @@ fn token_stamp(path: &Path) -> Option<TokenStamp> {
     let permissions = std::os::windows::fs::MetadataExt::file_attributes(&meta);
     #[cfg(not(any(unix, windows)))]
     let permissions = u32::from(meta.permissions().readonly());
-    Some(TokenStamp { target, len: meta.len(), modified: meta.modified().ok(), permissions, bytes })
+    Some(TokenStamp {
+        target,
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        permissions,
+        #[cfg(target_os = "macos")]
+        listed,
+        #[cfg(windows)]
+        access,
+        bytes,
+    })
 }
 
 /// Runs `check` on the token file at `path` and returns its result with the file's stamp. The
 /// stamp is `None` when the file changed while the check ran (a mode widened from `0600` to
-/// `0644`, new contents), and on Unix when the stamp's mode is open to group or others, so the
-/// next recovery checks the file again. A file that `check` itself created has no stamp before the
-/// check, and its stamp is the one read after it.
+/// `0644`, new contents, an access control list that the check removed on macOS), on Unix when the
+/// stamp's mode is open to group or others, and on macOS when the file has an access control list,
+/// so the next recovery checks the file again. A file that `check` itself created has no stamp
+/// before the check, and its stamp is the one read after it.
 fn stamped<T>(path: &Path, check: impl FnOnce() -> T) -> (T, Option<TokenStamp>) {
     let before = token_stamp(path);
     let result = check();
     let after = token_stamp(path).filter(|after| before.as_ref().is_none_or(|before| before == after));
     #[cfg(unix)]
     let after = after.filter(|after| after.permissions & 0o077 == 0);
+    #[cfg(target_os = "macos")]
+    let after = after.filter(|after| !after.listed);
     (result, after)
 }
 
@@ -610,7 +633,9 @@ fn check_token(token_file: &Path, expected: &str) -> Result<(), String> {
 /// older app wrote with its folder's access list on Windows, open to Administrators, or a damaged
 /// token) is replaced with a new token, once: the token is only this link's secret, and a client
 /// reads the new one from the file. Kept, its refusal would keep agents out until someone deleted
-/// the file. Anything else in the way (a folder, a link) is reported, not removed.
+/// the file. Anything else in the way (a folder, a link) is reported, not removed. When the file was
+/// missing and could not be made, one that is there now is another process's: it is read once and not removed. When that
+/// process made it first and has not finished it, a later start tries again.
 fn fresh_token(token_file: &Path) -> Result<String, LinkProblem> {
     fresh_token_with(token_file, || security::server_token_classified(token_file))
 }
@@ -624,11 +649,14 @@ fn token_problem(error: security::TokenFileError) -> LinkProblem {
 }
 
 fn fresh_token_with(token_file: &Path, mut read: impl FnMut() -> Result<String, security::TokenFileError>) -> Result<String, LinkProblem> {
-    let mut read = || read().map_err(token_problem);
-    let problem = match read() {
+    let error = match read() {
         Ok(token) => return Ok(token),
-        Err(problem) => problem,
+        Err(error) => error,
     };
+    let creating = error.creating;
+    let another_was_first = creating && error.kind == Some(std::io::ErrorKind::AlreadyExists);
+    let problem = token_problem(error);
+    let mut read = || read().map_err(token_problem);
     // A slow check says nothing about whether the token is usable. Do not replace it or run
     // another potentially blocking check immediately; the link schedules a later retry.
     if matches!(problem, LinkProblem::TokenFileTimeout(_)) {
@@ -636,6 +664,13 @@ fn fresh_token_with(token_file: &Path, mut read: impl FnMut() -> Result<String, 
     }
     if !std::fs::symlink_metadata(token_file).is_ok_and(|meta| meta.is_file()) {
         return Err(problem);
+    }
+    if creating {
+        return read().map_err(|problem| match problem {
+            // The other process can still be writing the token, so a later start reads it.
+            LinkProblem::TokenFile(error) if another_was_first => LinkProblem::TokenFileTimeout(error),
+            problem => problem,
+        });
     }
     log::warn!("{problem}; writing a new token file");
     std::fs::remove_file(token_file).map_err(|e| LinkProblem::TokenFile(format!("{}: {e}", token_file.display())))?;
@@ -650,7 +685,7 @@ pub(crate) mod tests {
     use crate::agents::TOKEN_FILE;
 
     fn token_error(kind: std::io::ErrorKind) -> security::TokenFileError {
-        security::TokenFileError { error: security::AutomationError::Io("token check failed".into()), kind: Some(kind) }
+        security::TokenFileError { error: security::AutomationError::Io("token check failed".into()), kind: Some(kind), creating: false }
     }
 
     #[trial]
@@ -689,6 +724,39 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(&path).expect("the token was not removed"), b"first\n");
     }
 
+    /// The file at the path is the one another process made while this create failed.
+    #[trial]
+    fn a_failed_create_does_not_remove_another_processs_token_file() {
+        let (_dir, path) = token_file();
+        let failed = || security::TokenFileError { creating: true, ..token_error(std::io::ErrorKind::PermissionDenied) };
+        let mut answers = vec![Ok("first".to_owned()), Err(failed())];
+        let result = fresh_token_with(&path, || answers.pop().expect("two reads"));
+        assert!(matches!(result.as_deref(), Ok("first")), "the token of the other process is used");
+        assert_eq!(std::fs::read(&path).expect("the token was not removed"), b"first\n");
+        let mut calls = 0;
+        let result = fresh_token_with(&path, || {
+            calls += 1;
+            Err(failed())
+        });
+        assert!(matches!(result, Err(LinkProblem::TokenFile(_))));
+        assert_eq!(calls, 2);
+        assert_eq!(std::fs::read(&path).expect("the token was not removed"), b"first\n");
+    }
+
+    /// Without the retry the link would stay stopped although the other process finishes its token.
+    #[trial]
+    fn an_unfinished_token_file_of_another_process_is_read_again_later() {
+        let (_dir, path) = token_file();
+        std::fs::write(&path, b"").expect("an empty file");
+        let first = security::TokenFileError { creating: true, ..token_error(std::io::ErrorKind::AlreadyExists) };
+        let refused = security::TokenFileError { kind: None, ..token_error(std::io::ErrorKind::Other) };
+        let mut answers = vec![refused, first];
+        let problem = fresh_token_with(&path, || Err(answers.pop().expect("two reads"))).expect_err("no token yet");
+        assert_eq!(retry_delay(&problem, RETRY), Some(TOKEN_RETRY));
+        assert_eq!(answers.len(), 0);
+        assert_eq!(std::fs::read(&path).expect("the file was not removed"), b"");
+    }
+
     fn token_file() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::Builder::new().prefix("craft-agents-stamp-").tempdir().expect("a temp dir");
         let path = dir.path().join(TOKEN_FILE);
@@ -716,6 +784,21 @@ pub(crate) mod tests {
         let (_dir, path) = token_file();
         let ((), stamp) = stamped(&path, || std::fs::write(&path, "second\n").expect("rewrite"));
         assert_eq!(stamp, None, "the state the check read is not the state stamped");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[trial]
+    fn a_file_with_an_access_control_list_has_no_stamp_after_the_check() {
+        let dir = tempfile::Builder::new().prefix("craft-agents-stamp-list-").tempdir().expect("a temp dir");
+        craft_testkit::temp::share_new_entries(dir.path()).expect("chmod");
+        let path = dir.path().join(TOKEN_FILE);
+        std::fs::write(&path, "first\n").expect("token file");
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).expect("owner only");
+        let listed = token_stamp(&path).expect("a stamp");
+        assert_eq!(stamped(&path, || ()).1, None, "a file with a list is never remembered as checked");
+        let ((), removed) = stamped(&path, || craft_platform::owner_only::remove_access_list(&path).expect("removed"));
+        assert_eq!(removed, None, "the check changed the file");
+        assert_ne!(stamped(&path, || ()).1.expect("a stamp"), listed);
     }
 
     #[cfg(unix)]
