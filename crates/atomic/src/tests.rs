@@ -60,6 +60,9 @@ struct Faulty {
     fail_recovery_create: bool,
     #[cfg(unix)]
     remove_after_create: Option<PathBuf>,
+    /// Give this file an access control list at the first flush after a refused rename.
+    #[cfg(target_os = "macos")]
+    share_after_rename: Option<PathBuf>,
     /// Simulate a share that refuses new staging files in this folder.
     refuse_stage_in: Option<PathBuf>,
     /// The kind of that refusal, `PermissionDenied` when unset.
@@ -79,12 +82,13 @@ struct Faulty {
     fail_set_group: bool,
 }
 
-/// A file gets a new name on a volume with and without hard links, also where the rename is refused, and never
-/// replaces another.
+/// A file gets a new name on a volume with and without hard links, and never replaces another. Where the renames are
+/// refused too, it keeps its name.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_file_gets_a_new_name_without_hard_links_and_never_replaces_another() {
     for (refuse_hard_links, refuse_renames) in [(false, false), (true, false), (true, true)] {
+        let works = !refuse_renames;
         let d = TempDir::new("rename-new");
         let (from, to, taken) = (d.0.join("from"), d.0.join("to"), d.0.join("taken"));
         std::fs::write(&from, b"work").unwrap();
@@ -93,9 +97,9 @@ fn a_file_gets_a_new_name_without_hard_links_and_never_replaces_another() {
         let case = format!("refuse_hard_links: {refuse_hard_links}, refuse_renames: {refuse_renames}");
         assert_eq!(rename_new_custom(&fs, &from, &taken).unwrap_err().kind(), io::ErrorKind::AlreadyExists, "{case}");
         assert_eq!((std::fs::read(&from).unwrap(), std::fs::read(&taken).unwrap()), (b"work".to_vec(), b"other".to_vec()), "{case}");
-        rename_new_custom(&fs, &from, &to).unwrap();
-        assert_eq!(std::fs::read(&to).unwrap(), b"work", "{case}");
-        assert!(!from.exists(), "{case}");
+        assert_eq!(rename_new_custom(&fs, &from, &to).is_ok(), works, "{case}");
+        assert_eq!(std::fs::read(if works { &to } else { &from }).unwrap(), b"work", "{case}");
+        assert_eq!((from.exists(), to.exists()), (!works, works), "{case}");
         assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 2, "{case}: no other file is left");
     }
 }
@@ -193,7 +197,7 @@ fn a_new_name_on_another_volume_is_an_error_and_leaves_nothing_there() {
     assert!(!to.exists());
 }
 
-/// Their empty file has the name when the refused rename is over, so nothing is copied into it.
+/// Their empty file has the name when the refused rename is over, so it is not removed.
 #[cfg(any(unix, windows))]
 #[test]
 fn an_empty_file_of_another_program_at_the_new_name_stays() {
@@ -272,6 +276,37 @@ mod folder_entries {
             assert_eq!(private.atomic_write_custom(&refused, NO_RETRY, &path, b"new").is_err(), shared);
             assert_eq!(std::fs::read(&path).unwrap(), if shared { b"old" } else { b"new" });
         }
+    }
+
+    /// The file gets a list after the rename was refused, while the recovery copies are made.
+    #[test]
+    fn a_private_save_is_not_copied_into_a_file_that_gets_them_meanwhile() {
+        let private = copying().with_new_file_permissions(NewFilePermissions::Private);
+        let d = TempDir::new("folder-entries-late");
+        let path = d.0.join("doc");
+        std::fs::write(&path, b"old").unwrap();
+        let fs = Faulty { refuse_renames: true, refuse_hard_links: true, share_after_rename: Some(path.clone()), ..Default::default() };
+        private.atomic_write_custom(&fs, NO_RETRY, &path, b"new").unwrap_err();
+        assert!(has_entries(&path));
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        let new = names(&d.0).into_iter().find(|name| name.ends_with(".new")).unwrap();
+        assert_eq!(std::fs::read(d.0.join(new)).unwrap(), b"new");
+    }
+
+    /// The folder lets no other folder be made in it, so the created file can't be replaced.
+    #[test]
+    fn a_new_private_file_that_would_keep_them_is_an_error_that_names_the_new_content() {
+        let private = copying().with_new_file_permissions(NewFilePermissions::Private);
+        let d = shared_folder("folder-entries-new-refused");
+        let chmod = std::process::Command::new("/bin/chmod").args(["+a", "everyone deny add_subdirectory"]).arg(&d.0).output().unwrap();
+        assert!(chmod.status.success(), "{}", String::from_utf8_lossy(&chmod.stderr));
+        let path = d.0.join("doc");
+        let fs = Faulty { refuse_stage_in: Some(std::fs::canonicalize(&d.0).unwrap()), ..Default::default() };
+        let e = private.atomic_write_custom(&fs, NO_RETRY, &path, b"new").unwrap_err();
+        assert!(!path.exists());
+        let kept = e.to_string().split_once("the new content is kept in ").map(|(_, rest)| PathBuf::from(rest.trim_end_matches(')'))).unwrap();
+        assert_eq!(std::fs::read(&kept).unwrap(), b"new");
+        std::fs::remove_file(kept).unwrap();
     }
 
     #[test]
@@ -369,6 +404,11 @@ impl AtomicFs for Faulty {
                 return Err(io::Error::new(io::ErrorKind::StorageFull, "injected: the flush failed"));
             }
             self.syncs_left.set(Some(left - 1));
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(path) = self.share_after_rename.as_ref().filter(|_| self.renames.get() > 0) {
+            let chmod = std::process::Command::new("/bin/chmod").args(["+a", "everyone allow read"]).arg(path).output()?;
+            assert!(chmod.status.success(), "{}", String::from_utf8_lossy(&chmod.stderr));
         }
         RealFs.sync(file)
     }

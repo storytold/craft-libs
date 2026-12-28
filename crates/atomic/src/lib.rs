@@ -217,8 +217,9 @@ impl AtomicFs for RealFs {
                 }
             }
             renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(|e| match e {
-                // Linux answers `EINVAL` for a file system that does not know the flag.
-                Errno::INVAL | Errno::NOSYS | Errno::NOTSUP => io::Error::new(io::ErrorKind::Unsupported, io::Error::from(e)),
+                // Linux answers `EINVAL` for a file system that does not know the flag, and for a folder renamed into itself.
+                Errno::INVAL if cfg!(target_os = "linux") => io::Error::new(io::ErrorKind::Unsupported, io::Error::from(e)),
+                Errno::NOSYS | Errno::NOTSUP => io::Error::new(io::ErrorKind::Unsupported, io::Error::from(e)),
                 e => e.into(),
             })
         }
@@ -890,7 +891,7 @@ fn stage(
         };
         let mut file = match created {
             Ok(f) => f,
-            Err(e) => match stage_elsewhere(fs, options.copy_when_refused, &e, name, keep, stays_private) {
+            Err(e) => match stage_elsewhere(fs, options.copy_when_refused, &e, name, keep) {
                 Some((other, f)) => {
                     tmp = other;
                     refused = Some(write_error(e, path, dir, existed));
@@ -1050,17 +1051,10 @@ struct Destination<'a> {
 /// The stage in the system's temporary folder, for a folder that refused it with `refused`. `None`
 /// without `elsewhere`, for a folder that is missing or a volume that is full (nothing can be saved
 /// there), on `wasm32`, or when the system's folder refuses it too.
-fn stage_elsewhere(
-    fs: &dyn AtomicFs,
-    elsewhere: bool,
-    refused: &io::Error,
-    name: &str,
-    keep: Option<&std::fs::Metadata>,
-    stays_private: bool,
-) -> Option<(PathBuf, File)> {
+fn stage_elsewhere(fs: &dyn AtomicFs, elsewhere: bool, refused: &io::Error, name: &str, keep: Option<&std::fs::Metadata>) -> Option<(PathBuf, File)> {
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (fs, elsewhere, refused, name, keep, stays_private);
+        let _ = (fs, elsewhere, refused, name, keep);
         None
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -1069,7 +1063,7 @@ fn stage_elsewhere(
             return None;
         }
         let tmp = std::env::temp_dir().join(temp_name(name));
-        let file = fs.create_new_keeping(&tmp, NewFilePermissions::Private, keep).and_then(|f| without_folder_entries(&tmp, f, stays_private));
+        let file = fs.create_new_keeping(&tmp, NewFilePermissions::Private, keep).and_then(|f| without_folder_entries(&tmp, f, true));
         file.ok().map(|f| (tmp, f))
     }
 }
@@ -1107,8 +1101,8 @@ fn stage_elsewhere(
 /// never replacing a file that appeared in the meantime, and locked like an existing one before the
 /// copy. On Unix it takes the stage's mode where that differs. On Windows it is created with
 /// `new_permissions`. When a file appeared in the meantime,
-/// another writer wrote into the created file first, or the created file disappears while its
-/// access list is removed, the new content stays and the error names it. It also stays until
+/// another writer wrote into the created file first, or the created file disappears or can't be
+/// replaced with one without its folder's access list, the new content stays and the error names it. It also stays until
 /// the folder holding `target` is flushed. When the created file cannot be
 /// locked (a volume without file locks), it stays at the name, empty or as another writer left it.
 ///
@@ -1151,7 +1145,8 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
                 let why = format!("cannot save {}: the file already exists (the new content is kept in {})", path.display(), new.display());
                 return Err(io::Error::new(e.kind(), RecoveryError(why)));
             }
-            Err(e) if was_created && not_there(&e) => {
+            // The created file is gone, or can't be replaced with one without the folder's list.
+            Err(e) if was_created => {
                 let why = format!("{} (the new content is kept in {})", cannot_save(&e, path), new.display());
                 return Err(io::Error::new(e.kind(), RecoveryError(why)));
             }
@@ -1854,10 +1849,9 @@ pub fn write_new_checked(path: &Path, write_fn: impl FnOnce(&mut File) -> io::Re
 /// Where the volume refuses that rename too, as exFAT and FAT32 do on macOS, an empty private file is created at `to`, and
 /// `from` is renamed over it. This is not one step: bytes that another program puts in the empty file right before the
 /// rename are replaced, and a process that ends between the two leaves the empty file at `to` and `from` in place. If
-/// that rename is refused as well, the content is copied into the empty file, which gets the mode of `from` but not its
-/// access list.
+/// that rename is refused as well, the empty file is removed and the call fails.
 ///
-/// Nothing is flushed, except such a copy. Fails with [`io::ErrorKind::CrossesDevices`] for a `to` on another volume.
+/// Nothing is copied or flushed. Fails with [`io::ErrorKind::CrossesDevices`] for a `to` on another volume.
 ///
 /// ```no_run
 /// # fn main() -> std::io::Result<()> {
@@ -1873,23 +1867,23 @@ pub fn rename_new_custom(fs: &dyn AtomicFs, from: &Path, to: &Path) -> io::Resul
     let final_answer = |e: &io::Error| e.kind() == io::ErrorKind::AlreadyExists || is_cross_device(e);
     let meta = std::fs::symlink_metadata(from)?;
     let source = id_at(from);
-    let copied = match fs.hard_link(from, to) {
-        Ok(()) => true,
-        Err(e) if final_answer(&e) => return Err(e),
-        Err(_) => match fs.rename_exclusive(from, to) {
-            Ok(()) => false,
-            Err(e) if final_answer(&e) || !meta.is_file() => return Err(e),
-            Err(_) => {
-                let dir = to.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-                place_new(fs, from, dir, to, NewFilePermissions::Private, None, true)? == Placed::Copied
+    match fs.hard_link(from, to) {
+        Ok(()) => {
+            // Another file can have the old name by now.
+            if source.is_some() && id_at(from) == source {
+                let _ = fs.remove(from);
             }
+            Ok(())
+        }
+        Err(e) if final_answer(&e) => Err(e),
+        Err(_) => match fs.rename_exclusive(from, to) {
+            Err(e) if !final_answer(&e) && meta.is_file() => {
+                let dir = to.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+                place_new(fs, from, dir, to, NewFilePermissions::Private, None, true)
+            }
+            renamed => renamed,
         },
-    };
-    // Another file can have the old name by now, always after a rename.
-    if copied && source.is_some() && id_at(from) == source {
-        let _ = fs.remove(from);
     }
-    Ok(())
 }
 
 /// The create path behind every `write_new*` function: stage the content beside the target,
@@ -1927,7 +1921,7 @@ fn create_with_options(
     let mut refused = None;
     let placed = match fs.hard_link(&tmp.path, &target) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => match run_check(check, &dir, &target, identity) {
-            Ok(()) => place_new(fs, &tmp.path, &dir, &target, new_permissions, identity, false).map(drop),
+            Ok(()) => place_new(fs, &tmp.path, &dir, &target, new_permissions, identity, false),
             Err(e) => {
                 refused = Some(e);
                 Ok(())
@@ -1960,8 +1954,8 @@ fn create_with_options(
 ///
 /// Where the rename is refused too, `tmp` is copied into the empty file and flushed. A partly
 /// written `target` is removed as [`remove_stage`] removes a stage, so a file at `target` in a
-/// replacement of `dir` stays. With `same_volume`, a rename refused because `target` is on another
-/// volume is that error instead, and the empty file is removed.
+/// replacement of `dir` stays. With `rename_only`, nothing is copied: the empty file is removed and
+/// the error of the rename returned.
 fn place_new(
     fs: &dyn AtomicFs,
     tmp: &Path,
@@ -1969,8 +1963,8 @@ fn place_new(
     target: &Path,
     permissions: NewFilePermissions,
     folder: Option<FolderIdentity>,
-    same_volume: bool,
-) -> io::Result<Placed> {
+    rename_only: bool,
+) -> io::Result<()> {
     let create_empty = || {
         let to = fs.create_new(target, permissions)?;
         without_folder_entries(target, to, permissions == NewFilePermissions::Private)
@@ -1999,16 +1993,13 @@ fn place_new(
         {
             restore_kept_attributes(target, empty);
         }
-        return renamed.map(|()| Placed::Renamed);
+        return renamed;
     }
-    if let Err(e) = renamed
-        && same_volume
-        && is_cross_device(&e)
-    {
+    if rename_only {
         if !someone_elses() {
             let _ = fs.remove(target);
         }
-        return Err(e);
+        return renamed;
     }
     #[cfg(windows)]
     let to = if someone_elses() { Err(io::Error::from(io::ErrorKind::AlreadyExists)) } else { reopen_empty(target, permissions) };
@@ -2021,16 +2012,7 @@ fn place_new(
         Err(e) if e.kind() == io::ErrorKind::NotFound && tmp.exists() && folder_still_here(dir, folder) => create_empty()?,
         to => to?,
     };
-    fill_new(fs, tmp, to, target, permissions, false, Some((dir, folder))).map(|()| Placed::Copied)
-}
-
-/// How [`place_new`] gave a file its new name.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Placed {
-    /// The old name is gone.
-    Renamed,
-    /// The file is still at the old name too.
-    Copied,
+    fill_new(fs, tmp, to, target, permissions, false, Some((dir, folder)))
 }
 
 /// The empty file [`place_new`] created at `target`, opened again to copy into it, with the retries

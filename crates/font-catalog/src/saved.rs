@@ -341,7 +341,8 @@ fn open_list(path: &Path) -> io::Result<std::fs::File> {
 /// The bytes of the list in `dir`; `None` when there is none, one larger than [`MAX_LIST`], or a link in its place.
 pub(crate) fn read(dir: &Path) -> Option<Vec<u8>> {
     use std::io::Read as _;
-    let file = open_list(&dir.join(LIST_FILE)).ok()?;
+    let path = dir.join(LIST_FILE);
+    let file = open_list(&path).ok()?;
     let limit = MAX_LIST as u64;
     let meta = file.metadata().ok()?;
     if meta.len() > limit {
@@ -352,6 +353,8 @@ pub(crate) fn read(dir: &Path) -> Option<Vec<u8>> {
     if is_open_to_others(&meta) {
         let _ = make_private(&file);
     }
+    #[cfg(target_os = "macos")]
+    let _ = craft_owner_only::remove_access_list(&path);
     let mut bytes = Vec::new();
     // The file can grow after its size was looked at.
     file.take(limit + 1).read_to_end(&mut bytes).ok()?;

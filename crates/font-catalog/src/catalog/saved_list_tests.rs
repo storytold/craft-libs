@@ -565,7 +565,7 @@ fn only_the_user_can_read_the_list_on_windows() {
 }
 
 /// In a folder whose access control list gives every new file and folder an entry, the folder of the list and the list get
-/// none, and a list that has one loses it when it is written again.
+/// none, and a list that has one loses it when it is read or written again.
 #[cfg(target_os = "macos")]
 #[test]
 fn the_list_and_its_folder_get_no_access_control_list() {
@@ -583,6 +583,11 @@ fn the_list_and_its_folder_get_no_access_control_list() {
     }
 
     let list = root.join(saved::LIST_FILE);
+    std::fs::write(&list, b"first").unwrap();
+    assert!(has_access_list(&list).unwrap());
+    assert_eq!(saved::read(&root).unwrap(), b"first");
+    assert!(!has_access_list(&list).unwrap());
+    std::fs::remove_file(&list).unwrap();
     std::fs::write(&list, b"first").unwrap();
     assert!(has_access_list(&list).unwrap());
     saved::write(&root, b"second").unwrap();

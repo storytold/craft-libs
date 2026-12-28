@@ -12,7 +12,7 @@
 //! `craft_win32::security`, and start no other program. `runs_at_high_integrity` reads the
 //! integrity level from the process's access token the same way.
 //!
-//! FAT32 and exFAT keep no access lists. Only the `_where_kept` functions that create a file or folder give you an
+//! FAT32 and exFAT keep no access lists. On Windows, only the `_where_kept` functions that create a file or folder give you an
 //! ordinary one there. When creating a file or folder, they ask the volume whether it keeps access lists only if the
 //! new file or folder did not get its list. `restrict_to_owner_where_kept` leaves an existing file or folder there as it
 //! is. Use the strict creation functions for credentials.
@@ -21,7 +21,7 @@
 //! `has_access_list` tells whether a file or folder has entries, and `remove_access_list` takes the whole list away.
 //! `open_new_file_without_list` creates a file with mode 0600 and no list, `replace_if_listed` replaces a new, empty file
 //! that got one, and `create_private_dir_where_kept` and `create_private_dir_all_where_kept` create folders with mode 0700
-//! and no list.
+//! and no list. On FAT32 and exFAT these succeed, and the volume keeps no permissions for the file or folder.
 #![warn(missing_docs)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 

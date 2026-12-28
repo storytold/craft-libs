@@ -55,7 +55,7 @@ pub fn open_new_file_without_list(path: &Path) -> io::Result<File> {
 /// from the open folder `dir`; a file that another program put there or wrote to is not replaced, and the call fails.
 ///
 /// The new file never has a list, so nobody can have it open from before the list was gone. It is created in a private
-/// folder beside `path` and renamed over `file`. When that fails, `file` is removed.
+/// folder beside `path` and renamed over `file`. When that fails, `file` is removed where the folder allows it.
 pub fn replace_if_listed(dir: BorrowedFd<'_>, path: &Path, file: File) -> io::Result<File> {
     let ours = fstat(&file)?;
     let meta = file.metadata()?;
