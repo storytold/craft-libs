@@ -365,14 +365,16 @@ struct AreaMemory<P> {
     in_flyout: Option<P>,
     /// The running resize or keyboard move of a floating window.
     moving: Option<Moving<P>>,
-    /// Where the pointer was when another action committed the resize of a floating window ([`window_change`]), while it
-    /// is still held there.
-    committed_at: Option<Pos2>,
+    /// Where another action committed the resize of a floating window ([`window_change`]), until the resize changes
+    /// something again or ends.
+    committed_at: Option<CommittedAt>,
     /// The running drag of a divider in a column, a flyout or an accordion.
     resizing: Option<Resizing<P>>,
     /// The splits that a running drag of a split's divider resized, each by its path from the root and at the size last
     /// reported.
     split_told: Vec<(Vec<bool>, SplitSize)>,
+    /// The running drag of a split's divider.
+    split: Option<SplitDrag<P>>,
     /// A change of the host ended a divider drag that the pointer still holds: the last pass that showed the area. The
     /// dividers set no size until the release.
     ended_drag: Option<u64>,
@@ -387,6 +389,15 @@ struct AreaMemory<P> {
     column_runs: u64,
     /// Whether the config laid the docks over the canvas in the last pass ([`DockConfig::docks_over_canvas`]).
     docks_over: Option<bool>,
+}
+
+impl<P> AreaMemory<P> {
+    /// Whether the resize of a floating window runs, or the drag of a split's divider among the `dividers` this pass
+    /// showed ([`Report::dividers`]): one that no longer shows does not report its end.
+    fn gesture_open(&self, dividers: Option<bool>) -> bool {
+        let split = self.split.as_ref().filter(|held| dividers == Some(held.over));
+        self.moving.is_some() || split.is_some_and(|held| held.reported.is_some())
+    }
 }
 
 /// A floating window's gesture and its geometry when the gesture began.
@@ -457,6 +468,54 @@ struct WindowChange<P> {
     size: Option<Action<P>>,
 }
 
+/// Where a window's resize stood when another action committed it ([`window_change`]).
+#[derive(Clone, Copy)]
+struct CommittedAt {
+    window: u64,
+    /// Where the pointer is held; `None` for a resize by keys.
+    pointer: Option<Pos2>,
+    /// The rect the commit gave the window.
+    rect: Rect,
+}
+
+impl CommittedAt {
+    /// Whether `moved` reports no change since the commit. A held pointer reports its place in each pass. A resize by
+    /// keys reports only its end then, at the rect it left the window at or the one the window has in `current` since.
+    fn rests<P: Clone + Eq + Hash>(&self, moved: &WindowChange<P>, current: &Workspace<P>) -> bool {
+        let Some(window) = current.layout().floating.iter().find(|window| window.id == self.window && window.contains(&moved.panel)) else {
+            return false;
+        };
+        let change = &moved.change;
+        if change.pointer != self.pointer {
+            return false;
+        }
+        let same = |rect: Rect| (rect.min - change.rect.min).abs().max_elem() <= 0.5 && (rect.max - change.rect.max).abs().max_elem() <= 0.5;
+        match change.phase {
+            _ if self.pointer.is_some() => true,
+            GesturePhase::Cancel => true,
+            GesturePhase::Commit => same(self.rect) || same(window.rect),
+            _ => false,
+        }
+    }
+}
+
+/// The drag of a split's divider. Its `SplitArea` owns the gesture, and another action of a pass can end it for the host
+/// before the release ([`split_commit`]).
+#[derive(Clone)]
+struct SplitDrag<P> {
+    /// The gesture of the `SplitArea`.
+    own: GestureId,
+    /// That `SplitArea` is the one that shows the dividers over the canvas ([`Pass::over_dividers`]).
+    over: bool,
+    /// The gesture the area reports for it. `None` once an action ended that one, until the divider moves again.
+    reported: Option<GestureId>,
+    label: Arc<str>,
+    /// The workspace the reported gesture began with.
+    start: Arc<Workspace<P>>,
+    /// The workspace with the sizes the divider proposed last, before the binding's check.
+    last: Arc<Workspace<P>>,
+}
+
 /// A divider drag's gesture and what its commit needs of the drag's start.
 #[derive(Clone)]
 struct Resizing<P> {
@@ -504,6 +563,7 @@ impl<P> Default for AreaMemory<P> {
             committed_at: None,
             resizing: None,
             split_told: Vec::new(),
+            split: None,
             ended_drag: None,
             window_floor: 0,
             focused: None,
@@ -657,6 +717,9 @@ struct Report<P> {
     picks: Vec<(Id, P)>,
     /// The divider edits of the docked tree this pass.
     split: EditEvents<Layout<P>>,
+    /// Whether the dividers of the docked tree showed over the canvas ([`Pass::over_dividers`]) this pass; `None` when none
+    /// showed.
+    dividers: Option<bool>,
     /// Whether a memoized column ran this pass rather than replaying ([`column_view`]).
     column_ran: bool,
     /// The docks and groups that lie over the canvas ([`TreeAt::over`]), each with its frame: the tree lays them out and
@@ -2078,6 +2141,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
             apart: Vec::new(),
             picks: Vec::new(),
             split: EditEvents::new(),
+            dividers: None,
             column_ran: false,
             over: Vec::new(),
         },
@@ -2187,7 +2251,9 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         let _ = next.apply_all(resized, false, |_| Permissions::ALL);
         Arc::new(next)
     });
-    let mut edit: EditEvents<Arc<Workspace<P>>> = split.into_iter().filter_map(judge).collect();
+    let (drag, told, over) = (&mut memory.split, &memory.split_told, pass.report.dividers == Some(true));
+    let mut edit: EditEvents<Arc<Workspace<P>>> =
+        split.into_iter().flat_map(|event| split_events(ctx, (drag, over), told, event, current)).filter_map(judge).collect();
     let mut geometry = split_resizes(current, &edit, &mut memory.split_told);
     // Only a float in this pass's in-app view can deliver the end of its gesture.
     let shown_width = |column: &Column<P>| sizes.expanded_width(column, &|panel: &P| spec_in(specs, unnamed, panel).clone());
@@ -2212,6 +2278,9 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         moved.change.rect = origin.stored_rect(moved.change.rect);
         moved
     });
+    let (ended, resized) = split_followed(&mut memory, !report.actions.is_empty(), edit.landed().unwrap_or(current), judge);
+    edit.extend(ended);
+    geometry.extend(resized);
     let (moved, untouched) = window_change(&mut memory, moved, !report.actions.is_empty(), edit.landed().unwrap_or(current));
     edit.extend(untouched.map(|id| EditEvent::cancel(id, CancelReason::Unchanged, None)));
     if let Some(moved) = moved {
@@ -2275,6 +2344,8 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         edit.extend(events);
         fitted = if memory.resizing.is_none() { others } else { Vec::new() };
     }
+    // They wait for the end of a window's resize and of a split's drag as well.
+    fitted.retain(|_| !memory.gesture_open(report.dividers));
 
     // The panel the area itself proposes for the open flyout, which the host's check has yet to judge.
     let mut proposed: Option<Option<P>> = None;
@@ -3755,7 +3826,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 DockTargets::<P>::register(&ctx, scene.dock, DockSpot::Blocked, rect);
             }
         });
-        self.report_dividers(area.output);
+        self.report_dividers(area.output, (!bare).then_some(false));
     }
 
     /// The dividers of the groups that lie over the canvas ([`TreeAt::over`]), shown after those groups in `rect`, the
@@ -3782,14 +3853,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 })
             })
             .inner;
-        self.report_dividers(area.output);
+        self.report_dividers(area.output, Some(true));
     }
 
-    /// Reports the dividers a split area showed and what the pointer or the keys did to them.
-    fn report_dividers(&mut self, area: SplitAreaOutput<P>) {
+    /// Reports the dividers a split area showed and what the pointer or the keys did to them. `over` is
+    /// [`Report::dividers`].
+    fn report_dividers(&mut self, area: SplitAreaOutput<P>, over: Option<bool>) {
         let splits = area.dividers.into_iter().map(|(path, rect, node)| DockSource::new(SourceKind::Divider(DividerKind::Split(path)), rect, node));
         self.report.sources.extend(splits);
         self.report.split = area.edit.events;
+        self.report.dividers = over;
     }
 
     /// The root's target cannot see through the revealed layer, so take its spots on that layer.
@@ -5154,6 +5227,121 @@ fn split_resizes<P>(current: &Workspace<P>, edit: &EditEvents<Arc<Workspace<P>>>
     changes.into_iter().map(|(path, size)| Action::resize_split(path, size)).collect()
 }
 
+/// `workspace` with the splits that `sizes` name by their paths at those sizes. A path that leads to no split is skipped.
+fn with_splits<P: Clone + Eq + Hash>(workspace: &Workspace<P>, sizes: impl IntoIterator<Item = (Vec<bool>, SplitSize)>) -> Arc<Workspace<P>> {
+    let mut next = workspace.clone();
+    for (path, size) in sizes {
+        // The tree can have changed since the drag told the size.
+        let _ = next.apply(Action::resize_split(path, size), false, |_| Permissions::ALL);
+    }
+    Arc::new(next)
+}
+
+/// The size that the split at `path` has in `start`; `None` where `workspace` holds another split there, one that shares no
+/// panel with it on either side. A panel closed or moved since can change the paths of the splits.
+fn split_size_in<P: PartialEq>(start: &Workspace<P>, workspace: &Workspace<P>, path: &[bool]) -> Option<SplitSize> {
+    let (was, now) = (node_at(start.layout().root.as_ref()?, path)?, node_at(workspace.layout().root.as_ref()?, path)?);
+    let (Node::Split { size, first, second, .. }, Node::Split { first: first_now, second: second_now, .. }) = (was, now) else { return None };
+    let shares = |was: &Node<P>, now: &Node<P>| {
+        let now = tree_panels(now);
+        tree_panels(was).iter().any(|panel| now.contains(panel))
+    };
+    (shares(first, first_now) && shares(second, second_now)).then_some(*size)
+}
+
+/// `workspace` with the splits that `told` names at the sizes they have in `start`, keeping its other edits.
+fn splits_restored<P: Clone + Eq + Hash>(workspace: &Workspace<P>, start: &Workspace<P>, told: &[(Vec<bool>, SplitSize)]) -> Arc<Workspace<P>> {
+    with_splits(workspace, told.iter().filter_map(|(path, _)| Some((path.clone(), split_size_in(start, workspace, path)?))))
+}
+
+/// The events the area reports for `event` of a split's divider, whose drag `drag` keeps. They are the same until an
+/// action ended the gesture ([`split_commit`]). After that, the next change begins another gesture, which starts at
+/// `current`, and an end with no change since reports nothing. `told` are the sizes the running gesture reported
+/// ([`split_resizes`]).
+fn split_events<P: Clone + Eq + Hash>(
+    ctx: &Context,
+    (drag, over): (&mut Option<SplitDrag<P>>, bool),
+    told: &[(Vec<bool>, SplitSize)],
+    event: EditEvent<Arc<Workspace<P>>>,
+    current: &Arc<Workspace<P>>,
+) -> EditEvents<Arc<Workspace<P>>> {
+    let mut events = EditEvents::new();
+    if let EditEvent::Begin { id, label, .. } = &event {
+        let (start, last) = (Arc::clone(current), Arc::clone(current));
+        *drag = Some(SplitDrag { own: *id, over, reported: Some(*id), label: Arc::clone(label), start, last });
+    }
+    let ends = matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. });
+    let Some(held) = drag.as_mut().filter(|held| event.id() == Some(held.own)) else {
+        events.push(event);
+        return events;
+    };
+    // The divider still proposes a size that the check refused, so that size alone is no change.
+    let moved = event.value().is_some_and(|value| {
+        let last = std::mem::replace(&mut held.last, Arc::clone(value));
+        let roots = last.layout().root.as_ref().zip(value.layout().root.as_ref());
+        value != current && roots.is_some_and(|(last, value)| !split_changes(last, value).is_empty())
+    });
+    if held.reported == Some(held.own) {
+        events.push(event);
+    } else if held.reported.is_some() || moved {
+        let id = *held.reported.get_or_insert_with(|| {
+            let id = crate::runtime::edit::next_gesture_id(ctx);
+            held.start = Arc::clone(current);
+            events.push(EditEvent::begin(id, Mixed::Same(Arc::clone(current)), Arc::clone(&held.label), None));
+            id
+        });
+        let before = || Mixed::Same(splits_restored(current, &held.start, told));
+        events.push(match event {
+            EditEvent::Update { value, .. } => EditEvent::update(id, value),
+            EditEvent::Commit { after, .. } => EditEvent::commit(id, before(), after),
+            EditEvent::Cancel { reason, before: restores, .. } => EditEvent::cancel(id, reason, restores.map(|_| before())),
+            other => other,
+        });
+    }
+    if ends {
+        *drag = None;
+    }
+    events
+}
+
+/// The end of the gesture of a split's divider when another action of the pass, which `followed` tells, follows it: an
+/// undo history ends the gesture at that action. So the gesture is committed before it, at the sizes it `told`, as those of
+/// the other dividers are ([`Report::drag_end`]). A host's change that took a dragged split away cancels it. `None` when no
+/// gesture is open.
+fn split_commit<P: Clone + Eq + Hash>(
+    drag: &mut Option<SplitDrag<P>>,
+    told: &[(Vec<bool>, SplitSize)],
+    followed: bool,
+    current: &Workspace<P>,
+) -> Option<EditEvent<Arc<Workspace<P>>>> {
+    let held = drag.as_mut().filter(|_| followed)?;
+    let id = held.reported.take()?;
+    let stays = |(path, _): &(Vec<bool>, SplitSize)| split_size_in(&held.start, current, path).is_some();
+    if held.start.generation() != current.generation() || !told.iter().all(stays) {
+        return Some(EditEvent::cancel(id, CancelReason::HostChanged, None));
+    }
+    let (before, after) = (splits_restored(current, &held.start, told), with_splits(current, told.iter().cloned()));
+    Some(if before == after {
+        EditEvent::cancel(id, CancelReason::Unchanged, (!told.is_empty()).then(|| Mixed::Same(before)))
+    } else {
+        EditEvent::commit(id, Mixed::Same(before), after)
+    })
+}
+
+/// The end that [`split_commit`] gives the drag of a split's divider on `current`, as `judge` leaves it, with the resizes
+/// it makes for a host that replays them ([`split_resizes`]).
+fn split_followed<P: Clone + Eq + Hash>(
+    memory: &mut AreaMemory<P>,
+    followed: bool,
+    current: &Workspace<P>,
+    judge: &Judge<'_, P>,
+) -> (EditEvents<Arc<Workspace<P>>>, Vec<Action<P>>) {
+    let ended: EditEvents<Arc<Workspace<P>>> =
+        split_commit(&mut memory.split, &memory.split_told, followed, current).and_then(judge).into_iter().collect();
+    let resized = if ended.is_empty() { Vec::new() } else { split_resizes(current, &ended, &mut memory.split_told) };
+    (ended, resized)
+}
+
 /// `column` as a window shows it: with the panels `floats` tells, or all of them where it tells none, and with the
 /// selected panel still selected when it shows.
 fn shown_column_of<P: Clone + PartialEq>(column: &Column<P>, floats: &dyn Fn(&P) -> bool) -> Column<P> {
@@ -5222,16 +5410,21 @@ fn window_change<P: Clone + Eq + Hash>(
     current: &Workspace<P>,
 ) -> (Option<WindowChange<P>>, Option<GestureId>) {
     let committed = memory.committed_at.take();
-    // A held pointer reports its place in each pass. It gives the window no size again until it moves.
-    let rests = moved.take_if(|moved| committed.is_some() && moved.change.pointer == committed);
-    memory.committed_at = committed.filter(|_| rests.is_some_and(|rests| rests.change.phase == GesturePhase::Update));
+    // The window takes no size again until the pointer or a key changes it.
+    let rests = moved.take_if(|moved| committed.is_some_and(|committed| committed.rests(moved, current)));
+    memory.committed_at = committed.filter(|committed| match &rests {
+        Some(rests) => rests.change.phase == GesturePhase::Update,
+        // Keys report nothing between two of them, and a held pointer reports in each pass.
+        None => committed.pointer.is_none() && moved.is_none(),
+    });
     if !followed {
         return (moved, None);
     }
     moved = moved.filter(|moved| moved.change.phase != GesturePhase::Begin).or_else(|| memory.moving.as_ref()?.resting(current));
     if let Some(moved) = moved.as_mut().filter(|moved| moved.change.phase == GesturePhase::Update) {
         moved.change.phase = GesturePhase::Commit;
-        memory.committed_at = moved.change.pointer;
+        let window = current.layout().floating.iter().find(|window| window.contains(&moved.panel));
+        memory.committed_at = window.map(|window| CommittedAt { window: window.id, pointer: moved.change.pointer, rect: moved.change.rect });
     }
     let untouched = if moved.is_none() { memory.moving.take() } else { None };
     (moved, untouched.map(|held| held.id))
