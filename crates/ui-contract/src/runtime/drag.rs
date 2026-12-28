@@ -79,6 +79,8 @@ pub enum DragBadgeLook {
 }
 
 /// A source that draws its own target outline and insertion lines for one payload type.
+/// Only marks in the source window are replaced. The ghost draws the standard outline
+/// in other windows because the source paints in its own window's coordinates.
 /// The ghost keeps region fills, tab tints and the payload preview. The target's mark
 /// remains available for hit testing, accessibility and [`mark`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
@@ -849,8 +851,8 @@ pub(crate) fn state(ctx: &Context) -> DragState {
     })
 }
 
-/// The mark of the target that would take a drop now, in screen space: `None` while no target accepts the payload, and
-/// once the release was seen and the drop only waits to be delivered.
+/// The mark of the target that would take a drop now, in the target window's screen space. Returns `None`
+/// when no target accepts the payload or when the release has been seen and delivery is pending.
 pub fn mark(ctx: &Context) -> Option<DropMark> {
     if delivering(ctx) {
         return None;
@@ -1850,7 +1852,7 @@ pub(crate) fn ghost(ctx: &Context) -> Option<Ghost> {
         return None;
     }
     let viewport = pass::current_viewport(ctx);
-    let (preview, env, mark, moves_this, would_take, payload) = board(ctx, |board| {
+    let (preview, env, mark, moves_this, would_take, source, payload) = board(ctx, |board| {
         board.session.as_ref().map(|session| {
             (
                 session.preview.clone(),
@@ -1858,11 +1860,14 @@ pub(crate) fn ghost(ctx: &Context) -> Option<Ghost> {
                 session.mark.clone(),
                 session.moving.viewport == Some(viewport),
                 session.would_take,
+                session.viewport,
                 Any::type_id(&*session.payload),
             )
         })
     })?;
-    let custom_outline = env.as_ref().is_some_and(|env| env.view().get::<CustomDropMark>().0 == Some(payload));
+    let custom_outline = source == viewport
+        && mark.as_ref().is_some_and(|mark| mark.viewport == viewport)
+        && env.as_ref().is_some_and(|env| env.view().get::<CustomDropMark>().0 == Some(payload));
     let mark = mark.and_then(|mark| {
         let shown = if mark.viewport == viewport {
             mark.shown

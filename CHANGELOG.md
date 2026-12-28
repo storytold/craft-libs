@@ -17,15 +17,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `RootEnv::control_motion` takes an optional `ControlMotion`: curves for gaining, losing and expanding a state
   (`Transition`, a duration and the control points of a cubic Bézier) and a hover and press dwell. With it set and
   motion at full, a control's hover, press, checked and focus looks, the button faces of a group, popup fades and
-  disclosures follow those curves, and a hover or press shorter than its dwell paints nothing. Hover, press and focus
-  themselves change at once; only what is painted waits. Menu items and list box options stay immediate, and so do
-  list items unless their scope sets `ListItemMotion::Control`. Reduced or no motion skips the dwell and all profile
-  transitions, including fades.
+  disclosures follow those curves. Hover and press wait for their dwell only when starting from zero.
+  Reversing a fade starts immediately. Hover, press and focus change at once. Only the paint waits.
+  Menu items and list box options stay immediate, as do list items unless their scope sets `ListItemMotion::Control`.
+  Reduced or no motion skips the dwell and all profile transitions, including fades.
   Without a profile nothing changes.
 - `ControlMotion::feedback` runs a part the app paints itself on the same clock.
 - With `CustomDropMark::for_payload::<P>()` in the env of the scope a drag starts in, the ghost layer leaves out its
-  outline and insertion lines while the primary payload is a `P`. Region fills, tab tints and the payload preview
-  remain visible. `drag::mark`, hit testing, accessibility and the drop are unchanged.
+  outline and insertion lines for a primary payload of type `P` in the source window. Other windows keep the
+  standard outline. Region fills, tab tints and the payload preview remain visible.
+  `drag::mark`, hit testing, accessibility and the drop are unchanged.
 
 ### craft-mesh-ops: tiny UV triangles are covered, and tiny charts and far views are refused cleanly
 

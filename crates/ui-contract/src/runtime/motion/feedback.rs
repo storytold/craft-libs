@@ -47,12 +47,14 @@ impl Transition {
 }
 
 /// Paint timing for controls and overlays. An absent profile preserves the theme's motion tokens.
+/// With a profile, reduced and disabled motion skip delays and transitions, including fades.
+/// Hover and press delays apply only when starting from zero. Reversing a fade starts immediately.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct ControlMotion {
     /// Timing for gaining a state.
     pub enter: Transition,
-    /// Timing for losing a state.
+    /// Timing for losing a state or closing a disclosure.
     pub exit: Transition,
     /// Timing for expanding a collapsed section.
     pub expand: Transition,
