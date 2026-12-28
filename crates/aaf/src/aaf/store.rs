@@ -162,6 +162,8 @@ pub(crate) fn utf16z(s: &str) -> Vec<u8> {
 }
 
 pub(crate) fn utf16_of(d: &[u8]) -> String {
+    #[cfg(test)]
+    crate::growth_tests::count(d.len());
     let u: Vec<u16> = d.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
     String::from_utf16_lossy(&u)
 }
@@ -477,6 +479,8 @@ impl R<'_, '_> {
             .checked_add(data.len())
             .filter(|&n| n <= self.budget)
             .ok_or_else(|| bad("AAF materialized stream data exceeds the memory limit"))?;
+        #[cfg(test)]
+        crate::growth_tests::count(data.len());
         Ok(data)
     }
 
@@ -487,6 +491,8 @@ impl R<'_, '_> {
         if self.path_bytes > MAX_PATH_BYTES {
             return Err(bad("weak reference paths exceed the memory limit"));
         }
+        #[cfg(test)]
+        crate::growth_tests::count(path.len() * 2);
         Ok(path)
     }
 
