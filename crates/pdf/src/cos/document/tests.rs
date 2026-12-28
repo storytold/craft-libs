@@ -2926,8 +2926,8 @@ fn another_encryption() -> Vec<u8> {
 
 /// A catalog that the key in use did not decode says nothing about its encryption, so its trailer keeps
 /// the dictionary that it names: for a catalog outside object streams, also when a reference of another
-/// generation names the dictionary, and for one in an object stream that is not encrypted or that names a
-/// crypt filter whose method is not known.
+/// generation names the dictionary, and for one in an object stream that is not encrypted, that names a
+/// crypt filter whose method is not known or that was read without a key.
 #[test]
 fn a_catalog_read_without_the_key_keeps_the_encryption_of_its_trailer() {
     // The cross-reference data gives a key and no catalog.
@@ -2941,34 +2941,44 @@ fn a_catalog_read_without_the_key_keeps_the_encryption_of_its_trailer() {
     };
     let member = "96 0 << /Type /Catalog /Pages 2 0 R >>";
     let stream = format!("\n95 0 obj\n<< /Type /ObjStm /N 1 /First 5 /Length {} >>\nstream\n{member}\nendstream\nendobj", member.len());
-    // The key's dictionary has another crypt filter, with a method that is not known. Its data stays as stored.
-    let unknown_method = |mut bytes: Vec<u8>| {
+    let with_filters = |mut bytes: Vec<u8>, filters: &[u8]| {
         let method = find(&bytes, b"/CFM", 0, bytes.len()).unwrap();
         let from = rfind(&bytes[..method], b"/StdCF", 0).unwrap();
         let to = find(&bytes, b">>", method, bytes.len()).unwrap() + 2;
-        let filters = b"/StdCF<</CFM/AESV3>>/Odd<</CFM/Odd>>";
         assert!(filters.len() <= to - from, "no offset in the file changes");
         bytes[from..to].fill(b' ');
         bytes[from..from + filters.len()].copy_from_slice(filters);
         bytes
     };
-    let odd_stream = stream.replace("/N 1", "/Filter /Crypt /DecodeParms << /Name /Odd >> /N 1");
+    let naming = |filter: &str| stream.replace("/N 1", &format!("/Filter /Crypt /DecodeParms << /Name /{filter} >> /N 1"));
+    // The key's dictionary has another crypt filter, with a method that is not known. Its data stays as stored.
+    let unknown_method = with_filters(whole.clone(), b"/StdCF<</CFM/AESV3>>/Odd<</CFM/Odd>>");
+    // Only embedded files are encrypted, so the file opens without a password and has no key.
+    let only_files = |bytes: Vec<u8>| {
+        let mut bytes = with_filters(streams_as_stored(bytes), b"/StdCF<</CFM/AESV3/AuthEvent/EFOpen>>");
+        let at = find(&bytes, b"/StrF", 0, bytes.len()).unwrap();
+        bytes[at + 4] = b'X';
+        bytes
+    };
+    let user = Some("user");
     let cases = [
-        ("outside", whole.clone(), another_encryption(), String::new(), first, 0),
-        ("generation", whole.clone(), another_encryption(), "\n90 0 obj\n<< /Old true >>\nendobj".to_owned(), first, 1),
-        ("unknown method", unknown_method(whole.clone()), another_encryption(), odd_stream, 96, 0),
-        ("in a stream", streams_as_stored(whole), streams_as_stored(another_encryption()), stream, 96, 0),
+        ("outside", user, whole.clone(), another_encryption(), String::new(), first, 0),
+        ("generation", user, whole.clone(), another_encryption(), "\n90 0 obj\n<< /Old true >>\nendobj".to_owned(), first, 1),
+        ("unknown method", user, unknown_method, another_encryption(), naming("Odd"), 96, 0),
+        ("no key", None, only_files(whole.clone()), only_files(another_encryption()), naming("StdCF"), 96, 0),
+        ("in a stream", user, streams_as_stored(whole), streams_as_stored(another_encryption()), stream.clone(), 96, 0),
     ];
-    for (case, mut bytes, encryption, before, root, generation) in cases {
+    for (case, password, mut bytes, encryption, before, root, generation) in cases {
         bytes.extend_from_slice(format!("{before}\n90 {generation} obj").as_bytes());
         bytes.extend_from_slice(&encryption);
         bytes.extend_from_slice(format!("endobj\ntrailer\n<< /Root {root} 0 R /Encrypt 90 {generation} R >>\n").as_bytes());
-        let doc = Document::open_with_password(Arc::new(bytes), Some("user")).unwrap();
+        let doc = Document::open_with_password(Arc::new(bytes), password).unwrap();
         let log = doc.repair_log();
         assert!(log.iter().any(|line| line.starts_with("cross-reference data does not lead to a valid catalog")), "{case}: {log:?}");
         assert_eq!(doc.root(), Some(ObjRef::new(root, 0)), "{case}: {log:?}");
         assert!(doc.root_is_catalog(), "{case}: {log:?}");
         assert_eq!(doc.trailer().reference(b"Encrypt"), Some(ObjRef::new(90, generation)), "{case}: {log:?}");
+        assert_eq!(doc.security().is_some_and(crate::crypt::SecurityHandler::has_key), password.is_some(), "{case}: {log:?}");
     }
 }
 
