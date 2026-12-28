@@ -338,6 +338,7 @@ impl Reader {
                 }
             }
             Dest::ShpSn | Dest::ShpSv => self.shape_text(s),
+            Dest::Math => self.math_text(s),
             Dest::Skip | Dest::InfoRoot | Dest::Created | Dest::ListTable | Dest::ListOverride | Dest::OldProps(_) | Dest::ShpInst => {}
         }
     }

@@ -118,6 +118,8 @@ pub(super) enum Dest {
     ShpInst,
     ShpSn,
     ShpSv,
+    /// A math zone (`\mmath`, `\moMath`): its groups are read as Office Math.
+    Math,
 }
 
 /// A footnote, endnote or comment group being read into an output of its own.
@@ -211,6 +213,8 @@ pub(super) struct Output {
 #[derive(Clone, Debug)]
 pub(super) struct St {
     pub(super) dest: Dest,
+    /// Inside a math paragraph (`\moMathPara`): its equations are display equations.
+    pub(super) math_display: bool,
     pub(super) fmt: Fmt,
     pub(super) rev: RevSt,
     /// Tracked change of the character formatting (reset by `\plain`). Its old formatting is
@@ -266,6 +270,7 @@ pub(super) struct St {
 impl Default for St {
     fn default() -> Self {
         St {
+            math_display: false,
             dest: Dest::Body,
             fmt: Fmt::default(),
             rev: RevSt::default(),
