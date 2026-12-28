@@ -18,6 +18,10 @@ const STAGED: &str = ".moving";
 /// because it may be the only copy.
 const HELD: &str = ".held";
 
+/// Suffix of an empty file set aside to be looked at once more before it is removed. If left behind, it is put back
+/// unless it is still an old empty file: another program can have given the name a copy just before.
+const CHECKED: &str = ".checked";
+
 /// How long an empty file at the name of a held original stays: a running program can have just made it to write to it.
 const NEW_FILE: Duration = Duration::from_secs(60);
 
@@ -78,15 +82,42 @@ fn adopt_locked(legacy: &Path, dir: &Path) -> PathBuf {
     adopt_locked_with(legacy, dir, |path| remove_if_old(path, SystemTime::now()))
 }
 
-/// Removes the empty file `path` unless it changed less than [`NEW_FILE`] before `now`. A time after `now` counts by its
-/// distance too, or a wrong clock would keep the file for good.
+/// Removes the empty file `path` unless it changed less than [`NEW_FILE`] before `now`. The file is set aside and looked
+/// at again first, so a copy that another program gives the name meanwhile is put back.
 fn remove_if_old(path: &Path, now: SystemTime) -> std::io::Result<()> {
+    remove_if_old_with(path, now, |path, aside| std::fs::rename(path, aside))
+}
+
+/// [`remove_if_old`] with `set_aside` to rename the file.
+fn remove_if_old_with(path: &Path, now: SystemTime, set_aside: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
+    is_old_and_empty(path, now)?;
+    let aside = side_path(path, CHECKED)?;
+    set_aside(path, &aside)?;
+    remove_checked(&aside, path, now)
+}
+
+/// Removes `aside`, the file set aside from `path`, or puts it back when it is no old empty file. When `path` is taken
+/// again, `aside` stays.
+fn remove_checked(aside: &Path, path: &Path, now: SystemTime) -> std::io::Result<()> {
+    let removed = is_old_and_empty(aside, now).and_then(|()| std::fs::remove_file(aside));
+    if removed.is_err() {
+        put_back(aside, path);
+    }
+    removed
+}
+
+/// An error unless `path` is an empty file that changed at least [`NEW_FILE`] before `now`. A time after `now` counts by
+/// its distance too, or a wrong clock would keep the file for good.
+fn is_old_and_empty(path: &Path, now: SystemTime) -> std::io::Result<()> {
     let changed = std::fs::symlink_metadata(path)?.modified()?;
     let age = now.duration_since(changed).unwrap_or_else(|ahead| ahead.duration());
     if age < NEW_FILE {
         return Err(std::io::Error::other(format!("{} was just made", path.display())));
     }
-    std::fs::remove_file(path)
+    if !is_empty_file(path) {
+        return Err(std::io::Error::other(format!("{} is not an empty file", path.display())));
+    }
+    Ok(())
 }
 
 /// [`adopt_locked`] with `remove` to remove an empty file that an unfinished move left.
@@ -134,19 +165,23 @@ fn adopt_locked_with(legacy: &Path, dir: &Path, remove: impl Fn(&Path) -> std::i
 /// it: a copy is written under another name first, so an empty file at its name is no copy. While the empty file is
 /// there the part stays held, or a later launch would take the file for a copy. Returns whether a part is still held.
 fn put_back_parts(legacy: &Path, dir: &Path, remove: impl Fn(&Path) -> std::io::Result<()>) -> bool {
-    let held_parts: Vec<(PathBuf, String)> = std::fs::read_dir(legacy)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.file_name().to_str().and_then(|n| side_of(n, HELD)).map(|orig| (e.path(), orig.to_owned())))
-        .collect();
-    let mut still_held = false;
-    for (held, original) in held_parts {
-        let names = [dir.join(&original), legacy.join(&original)];
-        for reserved in names.iter().filter(|name| is_reserved(&held, name)) {
+    let held_parts = side_parts(legacy, HELD);
+    let names_of = |original: &str| [dir.join(original), legacy.join(original)];
+    for (held, original) in &held_parts {
+        for reserved in names_of(original).iter().filter(|name| is_reserved(held, name)) {
             let _ = remove(reserved);
         }
-        if !names.iter().any(|name| is_reserved(&held, name)) {
+    }
+    // A launch that ended while it looked at such an empty file left it aside. When it is a copy, it is newer than the
+    // held part, so it gets the name first.
+    for folder in [legacy, dir] {
+        for (aside, original) in side_parts(folder, CHECKED) {
+            let _ = remove_checked(&aside, &folder.join(original), SystemTime::now());
+        }
+    }
+    let mut still_held = false;
+    for (held, original) in held_parts {
+        if !names_of(&original).iter().any(|name| is_reserved(&held, name)) {
             put_back(&held, &legacy.join(original));
         }
         still_held |= std::fs::symlink_metadata(&held).is_ok();
@@ -230,6 +265,16 @@ fn side_of<'a>(side: &'a str, suffix: &str) -> Option<&'a str> {
     let (pid, n) = ids.split_once('-')?;
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     (!name.is_empty() && digits(pid) && digits(n)).then_some(name)
+}
+
+/// The side paths with `suffix` in `folder`, each with the name it was made from.
+fn side_parts(folder: &Path, suffix: &str) -> Vec<(PathBuf, String)> {
+    std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().and_then(|n| side_of(n, suffix)).map(|original| (e.path(), original.to_owned())))
+        .collect()
 }
 
 /// The side paths with `suffix` in `folder` made from `of`.
@@ -508,8 +553,8 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        HELD, adopt_locked, adopt_locked_with, copy_tree, move_entries, move_path_with, put_back, put_back_parts, remove_if_old, rename_new_folder,
-        side_of, side_path,
+        HELD, adopt_locked, adopt_locked_with, copy_tree, move_entries, move_path_with, put_back, put_back_parts, remove_if_old, remove_if_old_with,
+        rename_new_folder, side_of, side_path,
     };
 
     /// [`adopt_locked`] in a later launch, when the empty file of an unfinished move is old.
@@ -546,6 +591,63 @@ mod tests {
             assert_eq!(names(&to), ["a.pcraft"]);
             assert_eq!(std::fs::read(to.join("a.pcraft")).unwrap(), b"work");
             assert!(!from.exists());
+        }
+    }
+
+    /// Another program finishes a copy at the name between the look at the empty file and its removal.
+    #[test]
+    fn a_copy_published_during_the_removal_of_an_empty_file_stays() {
+        let scratch = craft_testkit::temp::TempDir::new("recovery-published-meanwhile").unwrap();
+        let (path, finished) = (scratch.path().join("a.pcraft"), scratch.path().join("finished"));
+        let made = std::fs::File::create(&path).unwrap().metadata().unwrap().modified().unwrap();
+        let later = made + 2 * super::NEW_FILE;
+        let publish_first = |path: &std::path::Path, aside: &std::path::Path| {
+            std::fs::write(&finished, b"copy")?;
+            std::fs::rename(&finished, path)?;
+            std::fs::rename(path, aside)
+        };
+        assert!(remove_if_old_with(&path, later, publish_first).is_err(), "nothing was removed");
+        assert_eq!(names(scratch.path()), ["a.pcraft"]);
+        assert_eq!(std::fs::read(&path).unwrap(), b"copy");
+
+        // The name is taken once more before the copy is back: both files stay.
+        std::fs::File::create(&path).unwrap().set_modified(made).unwrap();
+        let publish_twice = |path: &std::path::Path, aside: &std::path::Path| {
+            publish_first(path, aside)?;
+            std::fs::write(path, b"newer")
+        };
+        assert!(remove_if_old_with(&path, later, publish_twice).is_err(), "nothing was removed");
+        assert_eq!(std::fs::read(&path).unwrap(), b"newer");
+        let aside: Vec<_> = names(scratch.path()).into_iter().filter(|name| name != "a.pcraft").collect();
+        assert_eq!(aside.iter().map(|name| side_of(name, super::CHECKED)).collect::<Vec<_>>(), [Some("a.pcraft")]);
+        assert_eq!(std::fs::read(scratch.path().join(&aside[0])).unwrap(), b"copy");
+    }
+
+    /// The process ended while an empty file was set aside. A copy goes back to its name before the held original does,
+    /// also when an old empty file has the name, and an old empty file goes.
+    #[test]
+    fn a_file_set_aside_by_an_ended_launch_is_settled_by_the_next_one() {
+        for in_old_folder in [true, false] {
+            let scratch = craft_testkit::temp::TempDir::new("recovery-set-aside").unwrap();
+            let (from, to) = (scratch.path().join("from"), scratch.path().join("to"));
+            for dir in [&from, &to] {
+                std::fs::create_dir(dir).unwrap();
+            }
+            for name in [".a.pcraft.1-0.held", ".b.pcraft.1-1.held", ".c.pcraft.1-2.held"] {
+                std::fs::write(from.join(name), b"work").unwrap();
+            }
+            let taken = if in_old_folder { &from } else { &to };
+            for name in [".a.pcraft.1-3.checked", ".c.pcraft.1-4.checked"] {
+                std::fs::write(taken.join(name), b"copy").unwrap();
+            }
+            for name in [".b.pcraft.1-5.checked", "c.pcraft"] {
+                let old = std::fs::File::create(taken.join(name)).unwrap();
+                old.set_modified(old.metadata().unwrap().modified().unwrap() - 2 * super::NEW_FILE).unwrap();
+            }
+            assert_eq!(adopt_locked(&from, &to), to);
+            let copies = ["a.pcraft", "b.pcraft", "c.pcraft"];
+            assert_eq!(names(&to), copies, "in the old folder: {in_old_folder}");
+            assert_eq!(copies.map(|name| std::fs::read(to.join(name)).unwrap()), [b"copy", b"work", b"copy"]);
         }
     }
 

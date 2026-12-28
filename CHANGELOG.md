@@ -141,7 +141,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   it was not offered again.
 - `adopt_legacy_recovery` removes an empty file at the name of such a copy, whichever program made it, so that the copy
   can move. A file that changed less than a minute ago stays, because another program can be about to write to it. The
-  copy then waits for a later launch.
+  copy then waits for a later launch. A copy that another program gives the name during the removal stays too.
 - `RecoveryStore::leftovers` does not list an empty file without a readable sidecar.
 - New in `craft_owner_only` on macOS: `has_access_list`, `remove_access_list`, `restrict_to_owner_where_kept`,
   `open_new_file_without_list`, `replace_if_listed`, `create_private_dir_where_kept` and

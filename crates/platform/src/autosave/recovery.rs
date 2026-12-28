@@ -62,7 +62,8 @@ pub fn recovery_dir(
 /// doesn't exist and nothing can be moving (the move failed, or its lock can't be made). Two
 /// launches at once are kept apart by `recovery-migration.lock` beside `dir`, waiting at most 5 s;
 /// with a link in place of that file, nothing moves and `dir` is returned. Entries move through
-/// `.moving` and `.held` names so a half-done move is finished by the next launch. What moves
+/// `.moving` and `.held` names, and an empty file in the way through a `.checked` name, so a half-done
+/// move is finished by the next launch. What moves
 /// becomes private, whatever access the older folder gave: the copies, their sidecars and, when it
 /// moves as a whole, the folder. On macOS they also lose their access control list. On a Windows
 /// volume that keeps no access lists, it stays ordinary.

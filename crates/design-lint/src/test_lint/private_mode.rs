@@ -143,8 +143,28 @@ struct Function {
     guards: Guards,
     /// The calls in its code for Windows.
     calls: HashSet<Call>,
-    /// The locals and parameters that hold a `DirBuilder` (`true`) or `OpenOptions` (`false`).
-    builders: HashMap<String, bool>,
+    /// The locals and parameters in scope at the current node.
+    locals: HashMap<String, Local>,
+}
+
+/// What a name in a function stands for while it is in scope.
+#[derive(Clone, Copy)]
+struct Local {
+    /// Whether it holds a `DirBuilder` (`true`) or `OpenOptions` (`false`); `None` for another value.
+    builder: Option<bool>,
+    /// Whether the code that Windows compiles has it, so that the name is no function of the file or of an import there.
+    on_windows: bool,
+}
+
+/// The names that a pattern binds, with the constants and variants that it names alone.
+#[derive(Default)]
+struct Bound(Vec<String>);
+
+impl<'ast> Visit<'ast> for Bound {
+    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+        self.0.push(pat.ident.to_string());
+        visit::visit_pat_ident(self, pat);
+    }
 }
 
 impl Function {
@@ -397,7 +417,7 @@ impl Walk {
                 made: Vec::new(),
                 guards: Guards::default(),
                 calls: HashSet::new(),
-                builders: HashMap::new(),
+                locals: HashMap::new(),
             });
             walk(calls);
             calls.current = around;
@@ -419,13 +439,33 @@ impl Walk {
         self.functions.get_mut(self.current?)
     }
 
+    /// Brings the names of `pat` into scope. A pattern that is one name holds `builder`, and the parts of another one none.
     fn binds(&mut self, pat: &syn::Pat, builder: Option<bool>) {
-        if let (Some(name), Some(function)) = (bound_name(pat), self.current()) {
-            match builder {
-                Some(folder) => function.builders.insert(name.to_string(), folder),
-                None => function.builders.remove(&name.to_string()),
-            };
+        let builder = builder.filter(|_| bound_name(pat).is_some());
+        let mut names = Bound::default();
+        names.visit_pat(pat);
+        let here = self.on_windows;
+        let Some(function) = self.current() else { return };
+        for name in names.0 {
+            // A name that a `cfg` hides on Windows leaves the one before it there.
+            let on_windows = here || function.locals.get(&name).is_some_and(|before| before.on_windows);
+            function.locals.insert(name, Local { builder, on_windows });
         }
+    }
+
+    /// Runs a walk whose names go out of scope at its end.
+    fn scoped(&mut self, walk: impl FnOnce(&mut Self)) {
+        let locals = self.current().map(|function| function.locals.clone());
+        walk(self);
+        if let (Some(locals), Some(function)) = (locals, self.current()) {
+            function.locals = locals;
+        }
+    }
+
+    /// Whether `path` is a local in the code for Windows, which hides a function with its name.
+    fn is_local(&mut self, path: &syn::Path) -> bool {
+        let Some(name) = path.get_ident().map(ToString::to_string) else { return false };
+        self.current().is_some_and(|function| function.locals.get(&name).is_some_and(|local| local.on_windows))
     }
 
     /// Whether a value builds a folder or opens a file.
@@ -437,7 +477,7 @@ impl Walk {
         if let Expr::Path(path) = start
             && let Some(name) = path.path.get_ident()
         {
-            return self.current()?.builders.get(&name.to_string()).copied();
+            return self.current()?.locals.get(&name.to_string())?.builder;
         }
         builder_in(start)
     }
@@ -508,11 +548,45 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_block(&mut self, block: &'ast syn::Block) {
-        let builders = self.current().map(|function| function.builders.clone());
-        visit::visit_block(self, block);
-        if let (Some(builders), Some(function)) = (builders, self.current()) {
-            function.builders = builders;
+        self.scoped(|walk| visit::visit_block(walk, block));
+    }
+
+    fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
+        self.scoped(|walk| {
+            for input in &closure.inputs {
+                let builder = if let syn::Pat::Type(typed) = input { builder_in(&typed.ty) } else { None };
+                walk.binds(input, builder);
+            }
+            walk.visit_expr(&closure.body);
+        });
+    }
+
+    fn visit_expr_let(&mut self, e: &'ast syn::ExprLet) {
+        visit::visit_expr_let(self, e);
+        self.binds(&e.pat, None);
+    }
+
+    fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
+        self.scoped(|walk| {
+            walk.visit_expr(&e.cond);
+            walk.visit_block(&e.then_branch);
+        });
+        // The names of an `if let` are not in scope here.
+        if let Some((_, other)) = &e.else_branch {
+            self.visit_expr(other);
         }
+    }
+
+    fn visit_expr_while(&mut self, e: &'ast syn::ExprWhile) {
+        self.scoped(|walk| visit::visit_expr_while(walk, e));
+    }
+
+    fn visit_expr_for_loop(&mut self, e: &'ast syn::ExprForLoop) {
+        self.visit_expr(&e.expr);
+        self.scoped(|walk| {
+            walk.binds(&e.pat, None);
+            walk.visit_block(&e.body);
+        });
     }
 
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {
@@ -523,6 +597,12 @@ impl<'ast> Visit<'ast> for Walk {
         visit::visit_local(self, local);
         let typed = if let syn::Pat::Type(typed) = &local.pat { builder_in(&typed.ty) } else { None };
         let builder = typed.or_else(|| local.init.as_ref().and_then(|init| self.builder(&init.expr)));
+        // Another name of a function, as in `let open = open;`, counts as a call of it.
+        if let Some(Expr::Path(value)) = local.init.as_ref().map(|init| peel(&init.expr))
+            && !self.is_local(&value.path)
+        {
+            self.calls(Call::of(value.path.segments.iter().map(|segment| segment.ident.to_string()).collect()));
+        }
         self.binds(&local.pat, builder);
     }
 
@@ -531,7 +611,12 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_arm(&mut self, arm: &'ast syn::Arm) {
-        self.under(&arm.attrs, |walk| visit::visit_arm(walk, arm));
+        self.under(&arm.attrs, |walk| {
+            walk.scoped(|walk| {
+                walk.binds(&arm.pat, None);
+                visit::visit_arm(walk, arm);
+            });
+        });
     }
 
     fn visit_field_value(&mut self, field: &'ast syn::FieldValue) {
@@ -561,6 +646,7 @@ impl<'ast> Visit<'ast> for Walk {
                         self.sets_mode(Some(owner == "DirBuilderExt"), mode, e.func.span());
                     }
                 }
+                _ if self.is_local(&function.path) => {}
                 _ => self.calls(Call::of(names)),
             }
         }
@@ -570,6 +656,7 @@ impl<'ast> Visit<'ast> for Walk {
     // Also a function passed on as a value, as in `create_within(path, owner_only::create_private_file)`.
     fn visit_expr_path(&mut self, e: &'ast syn::ExprPath) {
         if self.on_windows
+            && !self.is_local(&e.path)
             && let Some(guards) = self.names.guards(&e.path)
             && let Some(function) = self.current()
         {
