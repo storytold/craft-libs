@@ -338,6 +338,42 @@ fn a_root_step_runs_nothing_when_one_download_changed_or_is_gone() {
     assert!(!out.exists());
 }
 
+/// A stand-in `timeout` puts a named pipe in the download's place after the root step has tested the
+/// file, then runs the real `timeout` with a shorter limit.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[trial]
+fn a_root_step_gives_up_on_a_download_replaced_by_a_pipe_after_its_test() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let download = checked_download(dir.path().join("app.deb"), "checked");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let real = find_in(&SYSTEM_BIN_DIRS, "timeout".as_ref()).unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+dir=${{0%/*}}
+shift
+rm "$dir/../app.deb" && mkfifo "$dir/../app.deb" || exit 1
+{} 1 "$@"
+code=$?
+echo "$code" > "$dir/code"
+exit "$code"
+"#,
+        real.display()
+    );
+    let stand_in = bin.join("timeout");
+    std::fs::write(&stand_in, script).unwrap();
+    std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let args = root_step::with_checked_copies(&listing(&out), &[root_step::target(&download)]);
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let status = std::process::Command::new(&args[0]).args(&args[1..]).env("PATH", path).status().unwrap();
+    // 124: the limit ended the wait for a writer.
+    assert_eq!(std::fs::read_to_string(bin.join("code")).unwrap(), "124\n");
+    assert_eq!(status.code(), Some(NOT_COPIED));
+    assert!(!out.exists());
+}
+
 #[cfg(target_os = "linux")]
 #[trial]
 fn a_package_changed_while_the_password_prompt_is_open_is_not_installed() {
