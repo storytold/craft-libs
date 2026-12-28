@@ -40,9 +40,9 @@ pub enum DxfError {
     /// The memory for `tags` group codes couldn't be had: an error, not the process ending.
     #[error("not enough memory to read this drawing's {tags} DXF group codes")]
     OutOfMemory { tags: usize },
-    /// An invalid integer value ([`Value::Invalid`]) cannot be encoded in binary DXF
-    /// because binary integer fields have no non-finite sentinel.
-    #[error("cannot encode invalid integer tag (group {code}) as binary DXF: `{text}`")]
+    /// An invalid integer or boolean value ([`Value::Invalid`]) cannot be encoded in binary DXF
+    /// because binary integer and boolean fields have no non-finite sentinel.
+    #[error("cannot encode invalid integer or boolean tag (group {code}) as binary DXF: `{text}`")]
     InvalidInteger { code: i32, text: String },
 }
 
@@ -242,10 +242,33 @@ fn typed(code: i32, text: &str) -> Value {
                 },
             }
         }
-        Kind::Bool => Value::Bool(t.parse::<i64>().unwrap_or(0) != 0),
+        // Booleans accept finite whole numbers, with zero meaning false.
+        Kind::Bool => whole_number_is_nonzero(t).map_or_else(|| Value::Invalid(t.to_string()), Value::Bool),
         Kind::Hex => Value::Hex(normalize_hex(t)),
         Kind::Str => Value::Str(text.trim_end_matches(['\r', '\n']).to_string()),
     }
+}
+
+/// Whether the whole number that `text` spells differs from zero, or `None` when `text` is no finite
+/// whole number. The digits decide, because an `f64` rounds `1.0000000000000001` to 1 and `1e-400` to 0.
+fn whole_number_is_nonzero(text: &str) -> Option<bool> {
+    text.parse::<f64>().ok().filter(|f| f.is_finite())?;
+    let (digits, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    // How many places the last digit other than 0 is above the ones, below them when negative.
+    let place = match fraction.trim_end_matches('0').len() {
+        0 => {
+            let significant = whole.trim_end_matches('0');
+            if !significant.contains(|c: char| c.is_ascii_digit()) {
+                return Some(false);
+            }
+            i64::try_from(whole.len() - significant.len()).ok()?
+        }
+        places => -i64::try_from(places).ok()?,
+    };
+    // The number is finite and not 0, so only an exponent far below zero can be out of range.
+    let exponent = exponent.parse().unwrap_or(i64::MIN);
+    (place.saturating_add(exponent) >= 0).then_some(true)
 }
 
 const BINARY_SENTINEL: &[u8] = b"AutoCAD Binary DXF\r\n\x1a\0";
@@ -332,7 +355,9 @@ fn count_ascii_pairs(bytes: &[u8]) -> usize {
         }
         let Some(value) = lines.next() else { break };
         tags += 1;
-        if code == b"0" && value.trim_ascii() == b"EOF" {
+        // The parser takes any spelling of the number 0, such as `000`.
+        let zero = || std::str::from_utf8(code).is_ok_and(|c| c.parse::<i32>() == Ok(0));
+        if value.trim_ascii() == b"EOF" && zero() {
             break;
         }
     }
@@ -551,12 +576,15 @@ fn unescape_invalid(code: i32, s: String) -> String {
     }
     let becomes_valid_numeric = match kind_of(code) {
         Kind::Real => unescaped.trim().parse::<f64>().ok().filter(|v| v.is_finite()).is_some(),
-        Kind::Int16 | Kind::Int32 | Kind::Int64 => {
+        Kind::Int16 | Kind::Int32 | Kind::Int64 | Kind::Bool => {
             unescaped.trim().parse::<i64>().is_ok() || unescaped.trim().parse::<f64>().ok().filter(|f| f.is_finite()).is_some()
         }
         _ => false,
     };
-    if becomes_valid_numeric { s } else { unescaped }
+    // A decoded line break could not be written back in one line, and the next reading would trim
+    // decoded whitespace at either end.
+    let changes_when_read_again = unescaped.contains(['\r', '\n']) || unescaped.trim() != unescaped;
+    if becomes_valid_numeric || changes_when_read_again { s } else { unescaped }
 }
 
 /// The value of a group from its line in an ASCII file.
@@ -966,9 +994,9 @@ fn ascii(tags: &[Tag], strings: Strings) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// Returns [`DxfError::InvalidInteger`] if any integer tag holds an invalid value ([`Value::Invalid`]),
-/// because binary DXF integer representations have no IEEE-754 non-finite sentinel. Callers who
-/// want invalid integers normalized to `0` can use [`write_binary_lossy`].
+/// Returns [`DxfError::InvalidInteger`] if any integer or boolean tag holds an invalid value
+/// ([`Value::Invalid`]), because binary DXF integer and boolean representations have no IEEE-754
+/// non-finite sentinel. Callers who want them normalized to `0` can use [`write_binary_lossy`].
 pub fn write_binary(tags: &[Tag], utf8: bool) -> Result<Vec<u8>> {
     binary(tags, if utf8 { Strings::Utf8 } else { Strings::Escaped(None) }, false)
 }
@@ -978,12 +1006,12 @@ pub fn write_binary(tags: &[Tag], utf8: bool) -> Result<Vec<u8>> {
 ///
 /// # Errors
 ///
-/// Returns [`DxfError::InvalidInteger`] if any integer tag holds an invalid value ([`Value::Invalid`]).
+/// Returns [`DxfError::InvalidInteger`] if any integer or boolean tag holds an invalid value ([`Value::Invalid`]).
 pub fn write_binary_in(tags: &[Tag], code_page: &str) -> Result<Vec<u8>> {
     binary(tags, Strings::Escaped(codepage::encoder(code_page)), false)
 }
 
-/// Write tags as binary DXF, normalizing invalid integer tags ([`Value::Invalid`]) to `0`
+/// Write tags as binary DXF, normalizing invalid integer and boolean tags ([`Value::Invalid`]) to `0`
 /// instead of returning an error.
 pub fn write_binary_lossy(tags: &[Tag], utf8: bool) -> Vec<u8> {
     binary(tags, if utf8 { Strings::Utf8 } else { Strings::Escaped(None) }, true).unwrap_or_default()
@@ -1050,7 +1078,12 @@ fn binary(tags: &[Tag], strings: Strings, normalize_invalid_integers: bool) -> R
             }
             Kind::Bool => {
                 out.extend_from_slice(&code_bytes);
-                out.push(u8::from(t.value.as_i64() != 0));
+                let b = match &t.value {
+                    Value::Invalid(_) if normalize_invalid_integers => false,
+                    Value::Invalid(s) => return Err(DxfError::InvalidInteger { code: t.code, text: s.clone() }),
+                    v => v.as_i64() != 0,
+                };
+                out.push(u8::from(b));
             }
             Kind::Hex => {
                 let bytes = hex_bytes(&t.value.as_str());
