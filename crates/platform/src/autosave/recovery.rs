@@ -1,7 +1,7 @@
 //! Where recovery copies go and the folder of copies: sidecars, orphans and removal.
 
 #[cfg(not(target_arch = "wasm32"))]
-use craft_atomic::{NewFilePermissions, WriteOptions, written_but_not_flushed};
+use craft_atomic::{AtomicFs, NewFilePermissions, RealFs, RenameRetry, WriteOptions, written_but_not_flushed};
 use serde::{Deserialize, Serialize};
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
@@ -165,9 +165,34 @@ impl RecoveryStore {
     }
 
     /// Writes a copy of document `id`; call from a job. Makes the folder again if it was removed
-    /// since the store opened.
-    // pdfcraft: crates/ui-egui/src/persist/recovery.rs:215 (create_dir before the write)
+    /// since the store opened. A copy that is in place counts as written when only the flush of the folder failed: the
+    /// log then warns that it may not survive a power loss. [`write_reported`](Self::write_reported) returns that instead.
     pub fn write(&self, id: u64, meta: &RecoveryMeta, bytes: &[u8]) -> std::io::Result<()> {
+        self.write_logged(&RealFs, id, meta, bytes)
+    }
+
+    /// [`write`](Self::write) through `fs`.
+    fn write_logged(&self, fs: &dyn AtomicFs, id: u64, meta: &RecoveryMeta, bytes: &[u8]) -> std::io::Result<()> {
+        if let Some(unflushed) = self.write_with(fs, id, meta, bytes)? {
+            // Not the error itself: its message has the path, and a home folder is named after its user.
+            let why = unflushed.get_ref().and_then(|error| error.source()).map_or_else(|| unflushed.kind().to_string(), ToString::to_string);
+            log::warn!("a recovery copy was written, but its folder could not be flushed, so it may not survive a power loss ({why})");
+        }
+        Ok(())
+    }
+
+    /// [`write`](Self::write) for a caller that tells its user when a copy may not survive a power loss, and logs nothing.
+    /// `Ok(None)` is a copy that is written with its sidecar and no flush failed. A file system that can't flush folders
+    /// at all counts as no failure, as in [`craft_atomic::atomic_write`]. `Ok(Some(error))` is a copy that is written
+    /// with its sidecar too, so a later run's [`leftovers`](Self::leftovers) offers it, but whose folder could not be
+    /// flushed. `error` is the first such failure, and its message has the path of the file.
+    pub fn write_reported(&self, id: u64, meta: &RecoveryMeta, bytes: &[u8]) -> std::io::Result<Option<std::io::Error>> {
+        self.write_with(&RealFs, id, meta, bytes)
+    }
+
+    /// [`write_reported`](Self::write_reported) through `fs`.
+    // pdfcraft: crates/ui-egui/src/persist/recovery.rs:215 (create_dir before the write)
+    fn write_with(&self, fs: &dyn AtomicFs, id: u64, meta: &RecoveryMeta, bytes: &[u8]) -> std::io::Result<Option<std::io::Error>> {
         create_private_dir(&self.dir)?;
         let key = self.key(id);
         let mut meta = meta.clone();
@@ -175,10 +200,15 @@ impl RecoveryStore {
         let copy = self.dir.join(format!("{key}.{}", meta.extension));
         // An adopted copy can come from a folder where others could read it.
         let private = WriteOptions::default().with_new_file_permissions(NewFilePermissions::Private).with_private_replacement(true);
-        private.atomic_write(&copy, bytes).or_else(|e| if written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
+        let write = |path: &Path, bytes: &[u8]| match private.atomic_write_custom(fs, RenameRetry::platform(), path, bytes) {
+            Err(e) if written_but_not_flushed(&e) => Ok(Some(e)),
+            written => written.map(|()| None),
+        };
+        let unflushed = write(&copy, bytes)?;
         let sidecar = Sidecar { meta, instance: Some(self.instance.clone()) };
         let json = serde_json::to_vec(&sidecar).map_err(std::io::Error::other)?;
-        private.atomic_write(&self.dir.join(format!("{key}.json")), &json).or_else(|e| if written_but_not_flushed(&e) { Ok(()) } else { Err(e) })
+        let sidecar_unflushed = write(&self.dir.join(format!("{key}.json")), &json)?;
+        Ok(unflushed.or(sidecar_unflushed))
     }
 
     /// Removes document `id`'s copy (saved or closed). After an error the document keeps the copy it adopted, so
@@ -474,6 +504,77 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("craft-recovery-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    /// The real file system, where the folder flushes counted in `failing` fail; the first is number 1.
+    struct FailingFlush {
+        failing: std::ops::RangeInclusive<usize>,
+        flushes: std::cell::Cell<usize>,
+    }
+
+    impl AtomicFs for FailingFlush {
+        fn create_new(&self, path: &Path, permissions: NewFilePermissions) -> std::io::Result<std::fs::File> {
+            RealFs.create_new(path, permissions)
+        }
+        fn sync(&self, file: &std::fs::File) -> std::io::Result<()> {
+            RealFs.sync(file)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+            RealFs.rename(from, to)
+        }
+        fn hard_link(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+            RealFs.hard_link(from, to)
+        }
+        fn remove(&self, path: &Path) -> std::io::Result<()> {
+            RealFs.remove(path)
+        }
+        fn sync_dir(&self, _: &Path) -> std::io::Result<()> {
+            let flush = self.flushes.get() + 1;
+            self.flushes.set(flush);
+            if self.failing.contains(&flush) { Err(std::io::Error::other(format!("flush {flush} failed"))) } else { Ok(()) }
+        }
+        fn set_permissions(&self, file: &std::fs::File, perms: std::fs::Permissions) -> std::io::Result<()> {
+            RealFs.set_permissions(file, perms)
+        }
+        #[cfg(unix)]
+        fn set_group(&self, file: &std::fs::File, gid: u32) -> std::io::Result<()> {
+            RealFs.set_group(file, gid)
+        }
+    }
+
+    // The copy and its sidecar are each flushed once.
+    #[test]
+    fn a_written_copy_whose_folder_flush_fails_is_reported() {
+        let dir = scratch("unflushed");
+        let store = RecoveryStore::open(&dir).unwrap();
+        let meta = RecoveryMeta { name: "a.psd".into(), original: None, extension: "pcraft".into(), revision: 1, protected: false };
+        let key = store.key(1);
+        for (failing, reported) in [(1..=1, Some((1, "pcraft"))), (2..=2, Some((2, "json"))), (1..=2, Some((1, "pcraft"))), (3..=3, None)] {
+            let fs = FailingFlush { failing: failing.clone(), flushes: std::cell::Cell::new(0) };
+            let bytes = format!("{failing:?}");
+            let unflushed = store.write_with(&fs, 1, &meta, bytes.as_bytes()).unwrap();
+            assert_eq!(fs.flushes.get(), 2, "{failing:?}");
+            assert_eq!(unflushed.is_some(), reported.is_some(), "{failing:?}: {unflushed:?}");
+            if let (Some(error), Some((flush, extension))) = (unflushed, reported) {
+                let error = error.into_inner().unwrap().downcast::<craft_atomic::NotFlushed>().unwrap();
+                assert_eq!(error.path(), dir.join(format!("{key}.{extension}")), "{failing:?}");
+                assert_eq!(std::error::Error::source(&*error).unwrap().to_string(), format!("flush {flush} failed"));
+            }
+            assert_eq!(std::fs::read(dir.join(format!("{key}.pcraft"))).unwrap(), bytes.as_bytes());
+            assert_eq!(read_sidecar(&dir.join(format!("{key}.json"))).unwrap().0.meta, meta);
+        }
+        assert!(store.write_reported(1, &meta, b"work").unwrap().is_none());
+        // `write` gives the caller no error and logs it, without the path of the folder.
+        for (failing, logged) in [(2..=2, vec![true]), (3..=3, Vec::new())] {
+            let fs = FailingFlush { failing, flushes: std::cell::Cell::new(0) };
+            let (written, warnings) = craft_testkit::log::warnings(|| store.write_logged(&fs, 1, &meta, b"work")).unwrap();
+            written.unwrap();
+            let folder = dir.display().to_string();
+            let about: Vec<bool> = warnings.iter().map(|warning| warning.contains("(flush 2 failed)") && !warning.contains(&folder)).collect();
+            assert_eq!(about, logged, "{warnings:?}");
+        }
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // Another run lists leftovers between the creation of a starting run's lock file and its lock.

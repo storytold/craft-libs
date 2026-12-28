@@ -6,6 +6,7 @@ use crate::contract::steps::scroll_owner;
 use crate::contract::{Collection, Cx};
 use crate::runtime::env::{Env, EnvView};
 use crate::runtime::memory::MemoryStage;
+use crate::runtime::moment::Moment;
 use crate::runtime::{focus, lazy};
 use craft_behavior::{ItemLayout, PartRef, Proposal, ScrollPos};
 use egui::{Id, Pos2, Rect, Ui, Vec2};
@@ -22,7 +23,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             self.lead.key = Some(key);
             self.lead.at = at;
+            let queued = self.page_reveal.take();
             self.reveal_with(layout, at);
+            // The app asks as it shows the collection, not with the pass's input. A row that is not shown leaves the
+            // reveal the input queued as it was.
+            self.page_reveal = self.page_reveal.map(|(at, _)| (at, Moment::now())).or(queued);
         }
     }
 
@@ -40,7 +45,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 self.revealing = Some(Revealing::Row(at));
             }
         } else {
-            self.page_reveal = Some(at);
+            self.page_reveal = Some((at, self.input_at));
         }
     }
 
@@ -91,23 +96,24 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 
     /// Takes the reveal of the focus on the collection itself, of its lead row or of one of its parts. A header cell
     /// moves the columns sideways into view. After a resize of a scroll body around, what the collection shows of the
-    /// focus also goes on to that body, unless the body was reset in this pass. Keeps where the focus shows for the next
-    /// resize (`focus::reveal_again`).
+    /// focus also goes on to that body, unless the body was reset since (`Reveal::asked`). Keeps where the focus shows
+    /// for the next resize (`focus::reveal_again`).
     pub(super) fn settle_reveal(&mut self, cx: &mut Cx<'_, C>) {
         let (id, ctx, rtl) = (cx.core.id, cx.core.ctx.clone(), cx.core.flow.is_rtl());
         let (owner, offset_before) = (cx.core.env.scroll_owner(), self.offset_x);
-        if let Some((part, resized)) = focus::take_reveal_of(&ctx, id, owner, scroll_owner::moves_queued) {
+        if let Some(focus::Revealed { part, asked, resized }) = focus::take_reveal_of(&ctx, id, owner, scroll_owner::moves_queued) {
             if let Some(by) = part.filter(|_| self.scrolls).and_then(|part| self.header.reveal_x(part, rtl)) {
                 let max = self.max_offset_x(self.rows_rect(cx).width());
                 self.offset_x = (self.offset_x + by).clamp(0.0, max);
                 crate::runtime::egui::repaint::request(&ctx);
             }
-            if resized && cx.core.reveal.is_none() && owner.is_none_or(|owner| !scroll_owner::reset_in_pass(&ctx, owner)) {
+            if resized && cx.core.reveal.is_none() {
                 let moved = (self.offset_x - offset_before) as f32;
-                cx.core.reveal = match part {
+                let shown = match part {
                     Some(part) => self.part_shown(cx, part, if rtl { moved } else { -moved }),
                     None => self.lead_shown(cx, rtl),
                 };
+                cx.core.reveal = shown.map(|rect| scroll_owner::AskedRect { rect, asked });
             }
         }
         if focus::facts(&ctx, id).focused && !cx.core.memory.is_peek() && !crate::runtime::measure::active(&ctx) {
@@ -149,9 +155,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     self.aim_reveal(layout, at, view.height(), center);
                     Some(at)
                 }
-                Revealing::Tail(top, bottom) => {
+                Revealing::Tail(span) => {
                     let start = self.tail_top(comp, &ctx, id, layout);
-                    self.aim_span(start + top, start + bottom, view.height());
+                    self.aim_span(start + span.top, start + span.bottom, view.height());
                     None
                 }
             };

@@ -17,7 +17,7 @@
 //! [`triangulate_best_effort`] runs the same steps without the checks on the contours' shape, for
 //! callers that would rather draw contours that cross, touch or fold than nothing.
 
-use crate::mesh::two_sum;
+use crate::exact::{self, two_sum};
 use crate::{GeomError, MAX_TRIANGLES, Result};
 
 type P = [f64; 2];
@@ -101,23 +101,6 @@ pub(crate) fn try_filled<T: Clone>(len: usize, value: T, what: &'static str) -> 
     let mut v = try_vec(len, what)?;
     v.resize(len, value);
     Ok(v)
-}
-
-/// The sum of `N` terms, kept exactly as an expansion of non-overlapping parts (Shewchuk's
-/// grow-expansion, <https://people.eecs.berkeley.edu/~jrs/papers/robustr.pdf>) and added from the
-/// smallest part up: the sign is exact and the value is the exact sum rounded about once.
-fn exact_sum<const N: usize>(terms: &[f64; N]) -> f64 {
-    let mut parts = [0.0f64; N];
-    for (len, &t) in terms.iter().enumerate() {
-        let mut q = t;
-        for p in &mut parts[..len] {
-            let (s, e) = two_sum(q, *p);
-            *p = e;
-            q = s;
-        }
-        parts[len] = q;
-    }
-    parts.iter().sum()
 }
 
 /// Twice the signed area of a closed contour (last point not repeated): positive when the points
@@ -352,9 +335,9 @@ fn small_cross_sign(o: P, a: P, b: P) -> f64 {
 /// `(a - o) × (b - o)` from the exact differences of the coordinates: each difference is split
 /// into its rounded value and its rounding error, each of the eight products of those parts into
 /// its rounded value and its rounding error, and the sixteen parts are added exactly
-/// ([`exact_sum`]).
+/// ([`exact::Expansion`]).
 fn exact_cross(o: P, a: P, b: P) -> f64 {
-    exact_sum(&exact_cross_parts(o, a, b))
+    exact::Expansion::<16>::of(exact_cross_parts(o, a, b)).value()
 }
 
 /// The sixteen parts whose exact sum is `(a - o) × (b - o)`, as [`exact_cross`] describes them.

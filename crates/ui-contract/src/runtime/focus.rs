@@ -18,6 +18,7 @@ use crate::runtime::egui::memory::FastMap;
 use crate::runtime::egui::{areas, focus as egui_focus};
 use crate::runtime::frame::PerViewport;
 use crate::runtime::inspect;
+use crate::runtime::moment::Moment;
 use crate::style::log_once;
 use craft_behavior::{DocKey, OwnerClass, PartRef};
 use egui::{Context, Id, IdSet, ViewportId};
@@ -313,25 +314,28 @@ pub(crate) struct State {
     pub(crate) last_row_sets: Vec<RowGroups>,
     pub(crate) focused: FastMap<Id, StopKey>,
     pub(crate) focus_now: Option<Id>,
-    /// The target the next begin hook moves the focus to, and whether it was asked for or gets the focus back.
-    pub(super) pending: Option<(FocusTarget, FocusOrigin)>,
+    /// The target the next begin hook moves the focus to, whether it was asked for or gets the focus back, and when.
+    pub(super) pending: Option<(FocusTarget, FocusOrigin, Moment)>,
     pub(super) docs: FastMap<DocKey, Id>,
     /// Last pass's `docs`: a focus request made between passes resolves against the components that last showed.
     pub(super) last_docs: FastMap<DocKey, Id>,
-    pub(super) revealed: Option<StopKey>,
-    /// This pass's resize reveal and the scroll owner that asked for it.
-    revealed_again: Option<(StopKey, Id)>,
+    /// The stop the last request or move of focus landed on, until its component takes the reveal, and when focus was
+    /// asked to go there: a scroll owner reset since then stays where it is.
+    pub(super) revealed: Option<(StopKey, Moment)>,
+    /// This pass's resize reveal, the scroll owner that asked for it and when it did.
+    revealed_again: Option<(StopKey, Id, Moment)>,
     scrolled_bodies: IdSet,
     /// The egui roots of the last pass's stops that lie behind egui's modal layer (`BeginIn::behind_modal`), as the
     /// running pass's begin hook found them.
     pub(super) behind_modal: IdSet,
     /// The stop a request of the running pass named before any pass registered it: it takes the focus when it
     /// registers later in the pass. A component asks for its own focus from `update`, and its stops register after.
-    pub(super) awaited: Option<StopKey>,
+    /// With it, when it was asked: its reveal is that old, not as new as the stop.
+    pub(super) awaited: Option<(StopKey, Moment)>,
     /// A child of a scroll area that a spatial roving move of the running pass went into before it ran (`lazy::Beside`),
     /// and the place, in its run's stops, of the member the move goes to: the child runs in this pass, in view or not,
-    /// and that stop takes the focus once it registered (`arrive_in_child`).
-    pub(super) awaited_child: Option<(Id, usize)>,
+    /// and that stop takes the focus once it registered (`arrive_in_child`). With them, when the move was made.
+    pub(super) awaited_child: Option<(Id, usize, Moment)>,
     /// The window the window cycle landed on in the running pass, by its pane's owner and key, until the owner takes it.
     pub(super) brought: Option<(Id, u64)>,
     /// The pane whose window the window cycle brought forward in the running pass: its first stop takes the focus at the
@@ -552,11 +556,14 @@ impl State {
         self.stop_ids.insert(stop.id);
         self.stop_roots.insert(stop.root);
         let rec = StopRec { stop, scope, group_position: false };
-        let acts = if self.awaited == Some(rec.stop.key()) {
-            self.awaited = None;
-            self.focus_stop(rec.clone())
-        } else {
-            Vec::new()
+        let acts = match self.awaited {
+            Some((key, asked)) if key == rec.stop.key() => {
+                self.awaited = None;
+                let acts = self.focus_stop(rec.clone());
+                self.date_reveal(asked);
+                acts
+            }
+            _ => Vec::new(),
         };
         self.stops.push(rec);
         acts
@@ -960,13 +967,16 @@ pub(crate) fn replay(ctx: &Context, transcript: &Transcript) {
 /// The component of the stop that holds focus and the component a request, a Tab move or a resized view asked its
 /// scroll owner to reveal. The focused stop, not the egui widget: the members of an arena share their root widget.
 pub(crate) fn targets(ctx: &Context) -> [Option<Id>; 2] {
-    let revealed = |state: &mut State| state.revealed.or(state.revealed_again.map(|(key, _)| key)).map(|key| key.0);
+    let revealed = |state: &mut State| {
+        let requested = state.revealed.map(|(key, _)| key.0);
+        requested.or(state.revealed_again.map(|(key, ..)| key.0))
+    };
     [focused_stop(ctx).map(|key| key.0), with(ctx, revealed)]
 }
 
 /// The child of a scroll area a spatial roving move of the running pass went into before it ran: it runs in this pass.
 pub(crate) fn awaited_child(ctx: &Context) -> Option<Id> {
-    with(ctx, |state| state.awaited_child.map(|(child, _)| child))
+    with(ctx, |state| state.awaited_child.map(|(child, ..)| child))
 }
 
 /// After a real run of the child `child` of a scroll area that registered `ran`: when a spatial roving move awaits the
@@ -974,10 +984,12 @@ pub(crate) fn awaited_child(ctx: &Context) -> Option<Id> {
 /// stop is revealed as any focus move's is.
 pub(crate) fn arrive_in_child(ctx: &Context, child: Id, ran: &Transcript) {
     let acts = with(ctx, |state| {
-        let (_, at) = state.awaited_child.filter(|(awaited, _)| *awaited == child)?;
+        let (_, at, asked) = state.awaited_child.filter(|(awaited, ..)| *awaited == child)?;
         state.awaited_child = None;
         let rec = ran.stops.get(at).or(ran.stops.last())?.clone();
-        Some(state.focus_stop(rec))
+        let acts = state.focus_stop(rec);
+        state.date_reveal(asked);
+        Some(acts)
     });
     if let Some(acts) = acts {
         apply(ctx, acts);
@@ -1431,7 +1443,7 @@ fn request_from(ctx: &Context, target: FocusTarget, origin: FocusOrigin) -> bool
         apply(ctx, acts);
         return true;
     }
-    with(ctx, |state| state.pending = Some((target, origin)));
+    with(ctx, |state| state.pending = Some((target, origin, Moment::now())));
     crate::runtime::egui::repaint::request_of(ctx, crate::runtime::egui::pass::current_viewport(ctx));
     true
 }
@@ -1917,26 +1929,35 @@ pub(crate) fn typing_in_field(ctx: &Context, viewport: ViewportId) -> bool {
     })
 }
 
-/// Takes the reveal for component `id`, which `target` scrolls: its part and whether a resize asked for it. A resize
-/// reveal gives way to scroll input, `moves_queued` telling whether a key move waits for a scroll body.
-pub(crate) fn take_reveal_of(
-    ctx: &Context,
-    id: Id,
-    target: Option<Id>,
-    moves_queued: impl Fn(&Context, Id) -> bool,
-) -> Option<(Option<PartRef>, bool)> {
+/// A reveal of the focus that its component takes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Revealed {
+    /// The focused part, or `None` for the component itself.
+    pub(crate) part: Option<PartRef>,
+    /// When focus was asked to go there, or the scroll owner changed its size: a scroll owner reset since then stays
+    /// where it is.
+    pub(crate) asked: Moment,
+    /// Whether a resized scroll owner asked for it, not a move of focus.
+    pub(crate) resized: bool,
+}
+
+/// Takes the reveal for component `id`, which `target` scrolls, once: that of the last `request` or move of focus that
+/// landed on it, or that of a resize. The component then asks the enclosing scroll owner to reveal it. A resize reveal
+/// gives way to scroll input, `moves_queued` telling whether a key move waits for a scroll body.
+pub(crate) fn take_reveal_of(ctx: &Context, id: Id, target: Option<Id>, moves_queued: impl Fn(&Context, Id) -> bool) -> Option<Revealed> {
     let (requested, resized) = with(ctx, |state| {
-        let requested = state.revealed.take_if(|key| key.0 == id);
-        let resized = state.revealed_again.take_if(|(key, _)| key.0 == id);
+        let requested = state.revealed.take_if(|(key, _)| key.0 == id);
+        let resized = state.revealed_again.take_if(|(key, ..)| key.0 == id);
         let scrolled = |id: &Id| state.scrolled_bodies.contains(id);
         // A collection that holds the focus itself scrolls its rows under its own id.
-        let resized = resized.filter(|(_, owner)| !scrolled(&id) && !scrolled(owner) && !target.is_some_and(|id| scrolled(&id)));
+        let resized = resized.filter(|(_, owner, _)| !scrolled(&id) && !scrolled(owner) && !target.is_some_and(|id| scrolled(&id)));
         (requested, resized)
     });
-    requested.map(|key| (key.1, false)).or_else(|| {
-        let (key, owner) = resized?;
+    requested.map(|(key, asked)| Revealed { part: key.1, asked, resized: false }).or_else(|| {
+        let (key, owner, asked) = resized?;
         // The focused child can queue a key move after the body read its input.
-        (!moves_queued(ctx, owner) && target.is_none_or(|id| id == owner || !moves_queued(ctx, id))).then_some((key.1, true))
+        let still = !moves_queued(ctx, owner) && target.is_none_or(|id| id == owner || !moves_queued(ctx, id));
+        still.then_some(Revealed { part: key.1, asked, resized: true })
     })
 }
 
@@ -1958,8 +1979,9 @@ pub(crate) fn note_scroll_around(ctx: &Context, inner: Id, around: Id) {
 /// Asks for a reveal of the focused stop, as a move of focus to it does, when the last pass showed what holds the focus
 /// whole inside `view`: the focused part, the lead row of a focused collection as far as the collection shows it, or the
 /// component. It counts in the resized scroll owner's `layer`: on that layer, or in a transformed body on it at any
-/// depth. An overlay is neither. A native egui widget takes no reveal.
-pub(crate) fn reveal_again(ctx: &Context, owner: Id, layer: areas::Layer, view: egui::Rect) {
+/// depth. An overlay is neither. A native egui widget takes no reveal. `asked` is the pass's input moment, before every
+/// reset made in the pass, so a reset body keeps its start.
+pub(crate) fn reveal_again(ctx: &Context, owner: Id, layer: areas::Layer, view: egui::Rect, asked: Moment) {
     let Some(key) = focused_stop(ctx) else { return };
     let Some(record) = stop_rec(ctx, key).filter(|rec| !rec.stop.host) else { return };
     let root = record.stop.root;
@@ -1994,7 +2016,7 @@ pub(crate) fn reveal_again(ctx: &Context, owner: Id, layer: areas::Layer, view: 
         view.expand(0.5).contains_rect(rect) && clip.expand(0.5).contains_rect(rect)
     });
     if shown {
-        with(ctx, |state| state.revealed_again = Some((key, owner)));
+        with(ctx, |state| state.revealed_again = Some((key, owner, asked)));
     }
 }
 
@@ -2007,7 +2029,7 @@ pub(crate) fn tab_order(ctx: &Context, of: impl Fn(Id) -> bool) -> Vec<StopKey> 
 /// The component the last `request` or Tab move asked the enclosing scroll owner to reveal.
 #[cfg_attr(not(feature = "testing"), expect(dead_code, reason = "the component pipeline (F3) registers and reads it"))]
 pub(crate) fn take_reveal(ctx: &Context) -> Option<StopKey> {
-    with(ctx, |state| state.revealed.take())
+    with(ctx, |state| state.revealed.take()).map(|(key, _)| key)
 }
 
 /// The begin hook: applies a pending request and this pass's Tab and F6 moves, then classifies the press.
