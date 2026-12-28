@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-design-lint: `server/waiting-places` and `test/wheel-focus` follow more code
+
+- `server/waiting-places` reports a loop that serves a connection after its place is gone in more cases: a `break` out
+  of a labeled block ended the code with the place, or that code gives the connection away only on one branch, on one arm,
+  in the body of a `while` or a `for`, or behind a further condition.
+- A `break` in the expression that an inner `for` loops over now leaves the accepting loop, so such a loop with a place is
+  no longer reported.
+- `test/wheel-focus` takes the control that a place function of the file finds, not the label that it gets. A wheel over
+  the focused field is no longer reported there, and a wheel over a field that the function names itself now is.
+- A label given to another function as `label.trim()`, `&label[..1]` or `format!("{}", label)` in the offset of a click
+  counts as a read, and `find` on the text of a control looks for no control. A function that gives its fixture to a local
+  of the same name still leaves its field focused.
+
 ### craft-testkit: `bin_path!` does not return another binary's file, and `wait_until` counts its limit from the call
 
 - When a package has both `cli-tool` and `cli_tool` and only `NEXTEST_BIN_EXE_cli_tool` is set, `bin_path!("cli-tool")`
