@@ -267,7 +267,6 @@ mod archive {
     use super::Noted;
     use crate::Error;
     use crate::container::{Archive, Limits};
-    use crate::source::Src;
     use crate::stream::{self, Kind, Tag, Value};
     use crate::synth::{self, F, Method, tag};
     use proptest::prelude::*;
@@ -364,10 +363,37 @@ mod archive {
         let d = doc();
         let long = "n".repeat(300);
         let file = synth::container(&[("doc.dat", &d, Method::Stored), (&long, b"tile", Method::Stored)], None);
-        let src = Src::Bytes(&file);
-        Archive::open_within(src, Limits::default(), 2, 307).unwrap();
-        assert_eq!(Archive::open_within(src, Limits::default(), 1, 1 << 20).unwrap_err(), Error::Limit("too many archive entries"));
-        assert_eq!(Archive::open_within(src, Limits::default(), 2, 306).unwrap_err(), Error::Limit("archive entry names too long"));
+        let open = |max_records, max_record_name_bytes| {
+            let limits = Limits { max_records, max_record_name_bytes, ..Limits::default() };
+            let ranges = Archive::open_from(&file, limits).map(|a| a.revisions);
+            assert_eq!(Archive::open(&file, limits).map(|a| a.revisions), ranges);
+            ranges
+        };
+        assert_eq!(open(2, 307), Ok(1));
+        assert_eq!(open(1, 1 << 20), Err(Error::Limit("too many archive entries")));
+        assert_eq!(open(2, 306), Err(Error::Limit("archive entry names too long")));
+    }
+
+    #[test]
+    fn a_stream_is_read_within_the_objects_and_values_of_its_limits() {
+        // The root and two objects; four fields and an array of three values.
+        let point = || F::Obj(tag(b"Pnt_"), vec![(tag(b"X___"), F::F64(1.0))]);
+        let d = synth::stream(&[(tag(b"A___"), point()), (tag(b"B___"), F::Obj(tag(b"Pnt_"), vec![])), (tag(b"C___"), F::U8s(vec![1, 2, 3]))]);
+        let parse =
+            |max_objects, max_values| stream::parse_within(&d, &Limits { max_objects, max_values, ..Limits::default() }).map(|s| s.objects.len());
+        assert_eq!(parse(3, 7), Ok(3));
+        assert_eq!(parse(2, 7), Err(Error::Limit("too many objects")));
+        assert_eq!(parse(3, 6), Err(Error::Limit("too many values in the document stream")));
+        // The fields of an object past the limit are not read: these can't be.
+        for object in [F::Obj(tag(b"Pnt_"), vec![(tag(b"X___"), F::Raw(vec![0x7f; 8]))]), F::Pos(vec![F::Null])] {
+            let nested = F::Obj(tag(b"Outr"), vec![(tag(b"In__"), object.clone())]);
+            for (object, count) in [(object, 2), (nested, 3)] {
+                let d = synth::stream(&[(tag(b"A___"), object)]);
+                let parse = |max_objects| stream::parse_within(&d, &Limits { max_objects, ..Limits::default() }).map(|s| s.objects.len());
+                assert!(matches!(parse(count), Err(Error::Malformed(_) | Error::Unsupported(_))));
+                assert_eq!(parse(count - 1), Err(Error::Limit("too many objects")));
+            }
+        }
     }
 
     /// Bytes that don't compress, so an entry of them takes its size in the file.

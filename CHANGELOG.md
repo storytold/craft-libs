@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-affinity: an app sets every limit of a document
+
+- `craft_affinity::Limits` has eleven new fields for limits that were fixed: the records and names of an archive's
+  tables (`max_records`, `max_record_name_bytes`), the objects and values of a stream (`max_objects`, `max_values`), and
+  the layers, curve nodes, characters, table cells, pressure points, work and layer names of a document (`max_layers`,
+  `max_outline_nodes`, `max_chars`, `max_cells`, `max_pressure_points`, `max_work`, `max_layer_name_chars`). The defaults
+  are the numbers that were fixed before. An app that opens larger documents raises them with the size of the file and
+  the free memory.
+- New `craft_affinity::stream::parse_within` parses an object stream within the limits it is given.
+- The warning about a curve with too many nodes no longer names a number. A document whose layer names are cut by
+  `max_layer_name_chars` now has a warning, and so does one with an embedded document that a limit kept from being read
+  as editable content.
+- **Breaking:** code that names every field of `Limits` adds `..Limits::default()`.
+
 ### vendor/usvg: an app sets how many elements a drawing may have
 
 - The copy of usvg has a new option, `usvg::Options::max_elements`: the most elements a drawing may have, those that

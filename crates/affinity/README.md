@@ -162,19 +162,37 @@ Affinity has never opened their output, so they are test fixtures, not an export
 
 ## Safety limits
 
-Every size is checked before it is allocated: 256 MiB per archive entry and 1 GiB per import by
-default (`Limits`), a 64 MiB zstd window, 4096 saved revisions, array lengths no longer than the
-bytes left, 16 777 216 decoded values per document stream (fields and array elements together, counted before
+A caller passes `Limits` to `read`, `read_from`, `Archive::open` and `stream::parse_within`, and raises
+its fields for a large file. These are the defaults:
+
+| Field | Default | Holds for |
+|---|---|---|
+| `max_entry` | 256 MiB | one archive entry |
+| `max_total` | 1 GiB | all bytes extracted in one import |
+| `max_pixel_bytes` | 2 GiB (512 megapixels as RGBA) | all pixel layers |
+| `max_records` | 4 194 304 | the allocation records of one archive |
+| `max_record_name_bytes` | 16 MiB | the entry names of one archive |
+| `max_objects` | 8 000 000 | the objects of one stream |
+| `max_values` | 16 777 216 | the fields and array elements of one stream |
+| `max_layers` | 500 000 | all layers |
+| `max_outline_nodes` | 4 000 000 | the nodes of one curve, and the geometry work of one outline |
+| `max_chars` | 16 777 216 | the characters of all stories |
+| `max_cells` | 262 144 | the cells of all tables |
+| `max_pressure_points` | 1 048 576 | the points of all pressure curves |
+| `max_work` | 16 777 216 | slots of object lists, page rectangles and outline segments of shapes |
+| `max_layer_name_chars` | 16 777 216 | the characters of all layer names |
+
+Every size is checked before it is allocated. Values are counted before
 anything is allocated: a value takes about 40 bytes in memory however few it took in the file; the largest of
-those 189 public documents uses 3.3 million), 384 levels of object nesting, 128 levels of layers, 500 000 layers, four million curve
-nodes per curve; compound outlines also cap recursion at 128 levels, operand visits at 100 000
-and cumulative geometry work at four million, rejecting cycles and partial results on limits.
+those 189 public documents uses 3.3 million. These limits are fixed: a 64 MiB zstd window, 4096 saved revisions,
+array lengths no longer than the bytes left, 384 levels of object nesting and 128 levels of layers;
+compound outlines also cap recursion at 128 levels and operand visits at 100 000,
+rejecting cycles and partial results on limits.
 Pie sweeps normalize finite angles in constant time. Pixel layers are decoded at no more than 64
 megapixels each (cropped to their content first; larger ones are read at a half, a quarter… of
-their resolution) and `Limits::max_pixel_bytes` for the whole document (2 GiB as RGBA, 512
-megapixels, by default); pixel masks are read only over what
+their resolution); pixel masks are read only over what
 they mask (all of it under artistic text, whose glyphs only the layout places). One budget covers
-the whole read: layers, pixels, 16 million characters of stories and 262 144 table cells, so
+the whole read for layers, pixels, text, table cells, pressure points, work and layer names, so
 content that many layers link, or a document embedded many times, can't multiply them. Embedded
 documents nest four deep at most; both of their readings are charged to that budget and to the
 importing document's archive limits, also when they fail part of the way. Tables have at most
