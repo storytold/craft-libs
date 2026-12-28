@@ -236,6 +236,7 @@ pub(crate) fn update_flatpak_bundle(download: &Checked, id: &str, system: bool, 
 
 /// An app never uninstalls itself here: its download goes after this, so a failed install would
 /// leave nothing. "Already installed" means an earlier update landed and never restarted.
+/// `system` is `None` for a per-user install and otherwise finds the `pkexec` for a system-wide install.
 pub(crate) fn update_flatpak_bundle_via(
     root: &Root<'_>,
     download: &Checked,

@@ -419,6 +419,13 @@ fn a_root_command_needs_a_marker() {
     assert_eq!(hits(&rejected, &[]), []);
     let unused = "// root/unchecked: allow(it takes no file)\nfn f() {}\n";
     assert_eq!(hits_at(UPDATER, unused), [(TEST_MARKER, 1)]);
+    let both = r#"// root/unchecked: allow(it takes no file)
+fn f(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    run_as_root(&[]);
+    craft_atomic::atomic_write(path, bytes).map_err(|e| e.to_string())
+}
+"#;
+    assert_eq!(hits_at(UPDATER, both), [(TEST_MARKER, 1), (ROOT_UNCHECKED, 3), (UNFLUSHED, 4)]);
 }
 
 /// The two functions that find and start `pkexec` are the ones the rule sends other code to.

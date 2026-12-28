@@ -482,7 +482,10 @@ fn every_system_wide_install_refuses_a_download_changed_during_the_password_prom
                 let pkexec = dir.path().join("pkexec");
                 program(&pkexec, r#"printf changed > "${0%/*}/app.flatpak"; exec "$@""#);
                 let queue = crate::queue::Queue::new();
-                let root = linux::Root { queue: &queue, run: &|_| Ok(()), flatpak: &|| std::process::Command::new("false") };
+                let root = linux::Root { queue: &queue, run: &|_| Ok(()), flatpak: &|| panic!("ran per-user Flatpak") };
+                let missing = || Err("pkexec lookup failed".into());
+                let result = linux::update_flatpak_bundle_via(&root, &bundle, FLATPAK_ID, Some(&missing), &Stop::default(), &mut |_| {});
+                assert_eq!(result, Err("pkexec lookup failed".into()), "{kind:?}");
                 let find_pkexec = || Ok(Some(pkexec.clone()));
                 let result = linux::update_flatpak_bundle_via(&root, &bundle, FLATPAK_ID, Some(&find_pkexec), &Stop::default(), &mut |_| {});
                 assert_eq!(result, changed, "{kind:?}");
@@ -500,7 +503,14 @@ fn every_system_wide_install_refuses_a_download_changed_during_the_password_prom
                 assert_eq!(root_step::install_tree(&crate::suite::PHOTOCRAFT, &prefix, &download, &run), changed, "{kind:?}");
                 assert!(!prefix.exists(), "{kind:?}");
             }
-            SystemWide::NoRootCommand => assert!(linux::install_command(kind).is_none(), "{kind:?}"),
+            SystemWide::NoRootCommand => {
+                assert!(linux::install_command(kind).is_none(), "{kind:?}");
+                let download = checked_download(dir.path().join("app.package"), "checked");
+                let queue = crate::queue::Queue::new();
+                let root = linux::Root { queue: &queue, run: &|_| panic!("ran as root"), flatpak: &|| panic!("ran Flatpak") };
+                let result = linux::install_package_with(&[], &root, kind, &download, None, &Stop::default(), &mut |_| {});
+                assert_eq!(result, Err(format!("{} isn't a system package", kind.label())), "{kind:?}");
+            }
         }
     }
 }

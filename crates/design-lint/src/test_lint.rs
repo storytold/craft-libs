@@ -98,10 +98,11 @@
 //!   why no file the command takes can change after its checksum was checked. In `craft-update`, `with_checked_copies`
 //!   builds a command that compares the SHA-256 again as root. The rule finds `run_as_root`, the field `run` of
 //!   `Root` (only in `craft-update` files), a call of `pkexec()` other than `pkexec().is_some()` and `pkexec().is_none()`,
-//!   and a string that is the name or the path of `pkexec`, `sudo`, `doas` or `run0`. Renamed imports of `run_as_root`
-//!   and `pkexec` in the same file are checked where the alias is used. The two functions that find and start `pkexec`,
-//!   in `craft-update`'s `src/install.rs`, pass. A shell script in a string and a macro whose arguments are not
-//!   expressions are not read.
+//!   and a string that is the name or the path of `pkexec`, `sudo`, `doas` or `run0`. The rule goes by names, so it also
+//!   reports uses of another function named `run_as_root` or, in `craft-update`, another field named `run`.
+//!   Renamed imports of `run_as_root` and `pkexec` in the same file are checked where the alias is used. The two functions
+//!   that find and start `pkexec`, in `craft-update`'s `src/install.rs`, pass. A shell script in a string and a macro whose
+//!   arguments are not expressions are not read.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
@@ -109,10 +110,10 @@
 //! Test code is what [`check_time_bounds`](crate::check_time_bounds) takes as test code.
 //!
 //! The marker `// <rule>: allow(<reason>)`, such as `// test/sleep: allow(the pause is what the test measures)`, covers
-//! the findings of that rule on its line, or on the next code line when it stands alone. Alone above a function in test
-//! code, or above one with an `atomic/unflushed` finding, it covers the whole function. A `thread/spawn` marker alone
-//! above a function with a `thread/spawn` finding covers the whole function for that rule. `test/marker` reports a marker
-//! that has no reason or covers nothing.
+//! the findings of that rule on its line, or on the next code line when it stands alone. A `root/unchecked` marker
+//! covers a single line. A `thread/spawn` marker alone above a function with a `thread/spawn` finding covers the whole
+//! function for that rule. Other markers alone above a function in test code, or above one with an `atomic/unflushed`
+//! finding, cover the whole function. `test/marker` reports a marker that has no reason or covers nothing.
 
 mod held_folder;
 mod random_seed;
@@ -491,7 +492,11 @@ impl FileScan {
         let mut out = Vec::new();
         for ((form, rule), markers) in FORMS.iter().zip(RULES).zip(&self.markers) {
             let of_rule = findings.iter().filter(|f| f.rule == rule).cloned().collect();
-            let functions = if rule == THREAD_SPAWN { &self.spawn_functions } else { &self.functions };
+            let functions: &[_] = match rule {
+                ROOT_UNCHECKED => &[],
+                THREAD_SPAWN => &self.spawn_functions,
+                _ => &self.functions,
+            };
             out.extend(apply_markers(form, markers, of_rule, functions));
         }
         out.sort_by_key(|f| (f.line, f.column));
