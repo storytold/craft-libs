@@ -608,7 +608,14 @@ impl PsdFile {
 
     /// Decodes the merged image into planar big-endian samples.
     pub fn decode_merged(&self) -> Result<Vec<u8>> {
-        self.image_data.decode(&self.header)
+        self.decode_merged_within(MAX_DECODED_BYTES)
+    }
+
+    /// [`Self::decode_merged`] with the caller's limit on the decoded bytes of all channels
+    /// together, in place of [`MAX_DECODED_BYTES`]. Parsing does not check a ZIP merged image
+    /// over [`MAX_DECODED_BYTES`], so a damaged one is an error here.
+    pub fn decode_merged_within(&self, max_bytes: u64) -> Result<Vec<u8>> {
+        self.image_data.decode_within(&self.header, max_bytes)
     }
 
     /// `true` if the merged image carries a transparency channel: its first extra channel, when
@@ -678,7 +685,9 @@ impl PsdFile {
     /// Checks structural invariants that the writer relies on.
     pub fn validate(&self) -> Result<()> {
         self.header.validate()?;
-        if self.header.version == Version::Psd && (self.header.width > 30_000 || self.header.height > 30_000) {
+        if self.header.version == Version::Psd
+            && (self.header.width > self.header.version.max_dimension() || self.header.height > self.header.version.max_dimension())
+        {
             return Err(PsdError::LimitExceeded("PSD dimensions exceed 30000; use PSB"));
         }
         if self.header.color_mode == ColorMode::Indexed && self.color_mode_data.len() != 768 {

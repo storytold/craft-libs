@@ -1,0 +1,342 @@
+//! The widths of dock columns and the heights of the groups stacked in one.
+
+use crate::contract::SizeLimits;
+use crate::docking::{DockGrid, DockHeights, DockSizes, PanelSpec};
+use craft_behavior::Flow;
+use craft_behavior::dock::{Action, Column, DockEdge, Layout};
+use egui::{Pos2, Rect};
+use std::hash::Hash;
+
+/// The width bounds of an expanded column: no narrower than `least` or the widest minimum of its panels, no wider
+/// than the narrowest maximum.
+pub fn width_bounds(least: f32, limits: impl IntoIterator<Item = SizeLimits>) -> (f32, f32) {
+    let (mut lo, mut hi) = (least, f32::INFINITY);
+    for limit in limits {
+        lo = lo.max(limit.min.x);
+        hi = hi.min(limit.max.map_or(f32::INFINITY, |max| max.x));
+    }
+    (lo, hi.max(lo))
+}
+
+/// Column widths that fit `room`. Each entry is `(width, floor)`: a column with a floor shrinks in proportion, never
+/// below its floor; one without keeps its width. A dock saved on a larger screen still fits as far as the floors
+/// allow.
+pub fn fit_widths(columns: &[(f32, Option<f32>)], room: f32) -> Vec<f32> {
+    let total: f32 = columns.iter().map(|(width, _)| *width).sum();
+    if total <= room {
+        return columns.iter().map(|(width, _)| *width).collect();
+    }
+    let bounded: Vec<(f32, (f32, f32))> =
+        columns.iter().map(|&(width, floor)| (width, (floor.map_or(width, |floor| floor.min(width)), width))).collect();
+    scale_widths(&bounded, room)
+}
+
+/// The cells of a dock's columns in the dock's `rect`, from its window edge `edge` inwards, each the dock's full
+/// height: the columns' natural widths ([`DockSizes::natural`]) fitted into the dock's width ([`fit_widths`]). `flow`
+/// is the flow of the area the dock is in, which mirrors the edges for right-to-left.
+pub fn column_cells<P>(
+    columns: &[Column<P>],
+    rect: Rect,
+    edge: DockEdge,
+    flow: Flow,
+    sizes: &DockSizes,
+    spec: &dyn Fn(&P) -> PanelSpec,
+) -> Vec<Rect> {
+    let widths = fit_widths(&sizes.natural(columns, spec), rect.width());
+    let reading = flow.to_physical(rect);
+    let start = edge == DockEdge::Start;
+    let mut cursor = if start { reading.left() } else { reading.right() };
+    widths
+        .into_iter()
+        .map(|width| {
+            let span = if start { (cursor, cursor + width) } else { (cursor - width, cursor) };
+            cursor = if start { span.1 } else { span.0 };
+            flow.to_physical(Rect::from_x_y_ranges(span.0..=span.1, reading.y_range()))
+        })
+        .collect()
+}
+
+impl DockSizes {
+    /// The grid and steps of a stepped column: its [`Column::steps`] and the [`DockGrid`] of its first panel that
+    /// declares a valid one, in these sizes (a [`DockGrid::rail`] takes their rail widths). `None` for a column without
+    /// steps or whose panels declare none, which sizes as any other. Every dock reads a panel's grid through here.
+    pub fn stepped<P>(&self, column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec) -> Option<(DockGrid, u16)> {
+        let steps = column.steps?;
+        let grid = column.panels().find_map(|panel| self.grid(panel, spec))?;
+        Some((grid, grid.clamp(steps)))
+    }
+
+    /// The valid grid `panel` declares, in these sizes.
+    fn grid<P>(&self, panel: &P, spec: &dyn Fn(&P) -> PanelSpec) -> Option<DockGrid> {
+        spec(panel).grid.map(|grid| grid.resolved(self)).filter(|grid| grid.valid())
+    }
+
+    /// The action that gives steps to the toolbar column that a move of `moved`, from `before` to `after`, left
+    /// without them; `moved` is the panel the move names. The column gets one step. In a floating window exactly as wide
+    /// as a higher count of steps it gets that count: a dock area opens such a window for a toolbar that is too tall for
+    /// the area at one step. The steps are those of the grid the window shows with, of its first panel that is `shown`:
+    /// a panel the area hides stays in the column. Where none is shown they are those of its first panel: a revealed dock
+    /// hides again as the drop that took a toolbar out of it is applied.
+    ///
+    /// A toolbar column is one whose panels all declare a valid [`DockGrid`]. Only a column holds steps, so a toolbar
+    /// that leaves a frame of the tree (the bottom of the window), or a column it shared with a panel without a grid,
+    /// brings none. A toolbar column a host set without steps keeps the width it was given: when it moves, when another
+    /// toolbar joins it, and in the column a toolbar that leaves it gets. Apply the action after the move; a dock area
+    /// does so for its own moves.
+    pub fn missing_steps<P: Clone + Eq + Hash>(
+        &self,
+        before: &Layout<P>,
+        after: &Layout<P>,
+        moved: &P,
+        spec: &dyn Fn(&P) -> PanelSpec,
+        shown: &dyn Fn(&P) -> bool,
+    ) -> Option<Action<P>> {
+        // The toolbar column without steps that `panel` is in.
+        let unstepped = |layout: &Layout<P>, panel: &P| {
+            let column = layout.place(panel).and_then(|place| layout.column(&place).cloned())?;
+            (column.steps.is_none() && column.panels().all(|panel| self.grid(panel, spec).is_some())).then_some(column)
+        };
+        if before.same_arrangement(after) {
+            return None;
+        }
+        let made = unstepped(after, moved)?;
+        let kept = made.panels().any(|panel| unstepped(before, panel).is_some());
+        if kept {
+            return None;
+        }
+        let window = after.floating.iter().find(|window| window.contains(moved)).map(|window| window.rect.width());
+        let first = made.panels().find(|panel| shown(panel)).or_else(|| made.panels().next());
+        let grid = first.and_then(|panel| self.grid(panel, spec));
+        let steps = window.zip(grid).and_then(|(width, grid)| {
+            let steps = grid.steps_within(width);
+            ((grid.width(steps) - width).abs() <= 0.5).then_some(steps)
+        });
+        Some(Action::set_column_steps(moved.clone(), steps.unwrap_or(1)))
+    }
+}
+
+/// Column widths that add up to `total` as far as their bounds allow. Each entry is `(width, (lo, hi))`. The
+/// columns that can still move towards `total` scale by one factor; a column that reaches a bound stops there and
+/// the others take the rest, so a total past the bounds ends at their sum.
+pub fn scale_widths(columns: &[(f32, (f32, f32))], total: f32) -> Vec<f32> {
+    let bounds: Vec<(f32, f32)> = columns.iter().map(|&(_, (lo, hi))| (lo, hi.max(lo))).collect();
+    let mut widths: Vec<f32> = columns.iter().zip(&bounds).map(|((width, _), (lo, hi))| width.clamp(*lo, *hi)).collect();
+    // Every pass that misses the total pins at least one more column to a bound.
+    for _ in 0..=columns.len() {
+        let sum: f32 = widths.iter().sum();
+        let grow = total > sum;
+        let free = |(width, (lo, hi)): (&f32, &(f32, f32))| if grow { *width < *hi } else { *width > *lo };
+        let flex: f32 = widths.iter().zip(&bounds).filter(|pair| free(*pair)).map(|(width, _)| *width).sum();
+        if (total - sum).abs() < 0.01 || flex <= 0.0 {
+            break;
+        }
+        let scale = ((total - (sum - flex)) / flex).max(0.0);
+        let free_now: Vec<bool> = widths.iter().zip(&bounds).map(free).collect();
+        for ((width, (lo, hi)), free) in widths.iter_mut().zip(&bounds).zip(free_now) {
+            if free {
+                *width = (*width * scale).clamp(*lo, *hi);
+            }
+        }
+    }
+    widths
+}
+
+/// A group of a column as [`group_heights`] sizes it. Heights include the tab strip.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct GroupSize {
+    /// Only the strip shows.
+    pub minimized: bool,
+    /// The height the user set; `None` or not finite when the group was never resized.
+    pub saved: Option<f32>,
+    /// The least height.
+    pub min: f32,
+    /// The heights the panels ask for, with the strip added to `fill` only when it is above 0, so 0 still means the
+    /// group asks for no more than its minimum when it fills the column.
+    pub content: Option<DockHeights>,
+}
+
+impl GroupSize {
+    /// The least height while scrolling, including a finite height assigned by the user.
+    pub(super) fn floor(&self, strip: f32) -> f32 {
+        if self.minimized { strip } else { self.saved.filter(|height| height.is_finite()).map_or(self.min, |height| height.max(self.min)) }
+    }
+
+    /// An open group no shorter than `min` that was never resized and asks for no heights.
+    pub fn new(min: f32) -> Self {
+        GroupSize { minimized: false, saved: None, min, content: None }
+    }
+}
+
+/// The heights of stacked groups in a column body `room` high. The column's last open group fills it: it takes what
+/// is left, and asks for its fill height (its minimum when its fill is 0). Groups the user never resized that ask
+/// for no heights share what is left with it. Minimized groups take `strip`, other groups with a saved height keep
+/// it, and the rest take their default height. Default heights shrink towards their compact heights until the
+/// filling groups get their fill height, nearest the filling groups first; then every height shrinks in proportion
+/// towards its minimum.
+pub fn group_heights(groups: &[GroupSize], strip: f32, room: f32) -> Vec<f32> {
+    let saved = |group: &GroupSize| group.saved.filter(|height| height.is_finite());
+    let open: Vec<usize> = (0..groups.len()).filter(|at| groups.get(*at).is_some_and(|group| !group.minimized)).collect();
+    let last = open.last().copied();
+    let shared: Vec<usize> = open
+        .iter()
+        .copied()
+        .filter(|at| Some(*at) == last || groups.get(*at).is_some_and(|group| saved(group).is_none() && group.content.is_none()))
+        .collect();
+    let sized: Vec<usize> = open.iter().copied().filter(|at| !shared.contains(at)).collect();
+    let mut defaulted: Vec<usize> = sized.iter().copied().filter(|at| groups.get(*at).is_some_and(|group| saved(group).is_none())).collect();
+    let mut heights: Vec<f32> = groups
+        .iter()
+        .enumerate()
+        .map(|(at, group)| {
+            if group.minimized {
+                strip
+            } else if shared.contains(&at) {
+                0.0
+            } else {
+                saved(group).or(group.content.map(|content| content.default)).unwrap_or(group.min).max(group.min)
+            }
+        })
+        .collect();
+    let mins: Vec<f32> = groups.iter().map(|group| if group.minimized { strip } else { group.min }).collect();
+    let compacts: Vec<f32> = groups.iter().zip(&mins).map(|(group, min)| group.content.map_or(*min, |content| content.compact).max(*min)).collect();
+    let fill: f32 =
+        shared.iter().filter_map(|at| groups.get(*at)).map(|group| group.content.map_or(group.min, |content| content.fill).max(group.min)).sum();
+    defaulted.sort_by_key(|at| shared.iter().map(|shared| shared.abs_diff(*at)).min());
+    let mut deficit = heights.iter().sum::<f32>() + fill - room;
+    for at in defaulted {
+        if deficit <= 0.0 {
+            break;
+        }
+        if let (Some(height), Some(floor)) = (heights.get_mut(at), compacts.get(at)) {
+            let give = (*height - floor).clamp(0.0, deficit);
+            *height -= give;
+            deficit -= give;
+        }
+    }
+    let shared_min: f32 = shared.iter().filter_map(|at| mins.get(*at)).sum();
+    give_way(&mut heights, &sized, &mins, shared_min - room);
+    let free = (room - heights.iter().sum::<f32>()).max(0.0);
+    // The shared groups split what is left evenly, each at least its minimum: groups whose minimum is above the even
+    // share take their minimum and the rest split the remainder.
+    let mut floors: Vec<f32> = shared.iter().filter_map(|at| mins.get(*at).copied()).collect();
+    floors.sort_by(|a, b| b.total_cmp(a));
+    let (mut rest, mut count) = (free, floors.len());
+    for floor in floors {
+        if count > 1 && floor > rest / count as f32 {
+            rest -= floor;
+            count -= 1;
+        } else {
+            break;
+        }
+    }
+    let share = rest / count.max(1) as f32;
+    for at in &shared {
+        if let (Some(height), Some(min)) = (heights.get_mut(*at), mins.get(*at)) {
+            *height = share.max(*min);
+        }
+    }
+    heights
+}
+
+/// Shrinks the `which` heights in proportion towards their `floors` until the column's heights plus `extra` fit, or
+/// every one is at its floor.
+fn give_way(heights: &mut [f32], which: &[usize], floors: &[f32], extra: f32) {
+    let deficit = heights.iter().sum::<f32>() + extra;
+    let slack: f32 = which.iter().filter_map(|at| Some((heights.get(*at)? - floors.get(*at)?).max(0.0))).sum();
+    if deficit > 0.0 && slack > 0.0 {
+        let take = deficit.min(slack) / slack;
+        for at in which {
+            if let (Some(height), Some(floor)) = (heights.get_mut(*at), floors.get(*at)) {
+                *height -= (*height - floor).max(0.0) * take;
+            }
+        }
+    }
+}
+
+/// The rects of groups `heights` high, stacked from the top of `area`.
+pub fn stacked(area: Rect, heights: &[f32]) -> Vec<Rect> {
+    let mut top = area.top();
+    heights
+        .iter()
+        .map(|height| {
+            let rect = Rect::from_min_max(Pos2::new(area.left(), top), Pos2::new(area.right(), top + height));
+            top += height;
+            rect
+        })
+        .collect()
+}
+
+/// The height of the groups of `column` stacked at their least heights: each minimized group's strip, and each open
+/// group's minimum or the height the user gave it, whichever is taller. The last open group counts only its minimum,
+/// since it fills the column whatever height it was given. A scrolling body needs at least this height to hold those
+/// floors. A scrolling [`DockColumn`](super::DockColumn) uses
+/// [`saved_height_floors`](super::DockColumn::saved_height_floors) to enforce them in its sizing plan.
+pub fn stacked_height<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec, sizes: &DockSizes) -> f32 {
+    floors(&group_sizes(column, spec, sizes), sizes.strip).iter().sum()
+}
+
+/// [`stacked_height`] with the last open group at the height the user gave it too: the least height of a body that is
+/// sized to its groups, such as a floating window that fits its content. A divider moved up in such a body gives the
+/// last group the height it takes from the group above, so the body keeps its height and the divider can go back. A
+/// group open alone has no divider, so it counts its minimum as in [`stacked_height`].
+pub fn stacked_saved_height<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec, sizes: &DockSizes) -> f32 {
+    if column.groups.iter().filter(|group| !group.minimized).count() < 2 {
+        return stacked_height(column, spec, sizes);
+    }
+    group_sizes(column, spec, sizes).iter().map(|group| group.floor(sizes.strip)).sum()
+}
+
+/// Whether groups that need the height `least` scroll in a column `room` high. A drag of a divider to its limit makes
+/// the two equal, so a rounding error between them does not start a scroll.
+pub fn column_scrolls(least: f32, room: f32) -> bool {
+    /// Points: above the rounding of sums of heights, below what shows on a screen.
+    const ROUNDING: f32 = 0.1;
+    least > room + ROUNDING
+}
+
+/// The [`GroupSize::floor`] of each group, except that the last open group counts only its minimum: it fills the
+/// column, and [`group_heights`] does not read its saved height.
+fn floors(groups: &[GroupSize], strip: f32) -> Vec<f32> {
+    let filling = groups.iter().rposition(|group| !group.minimized);
+    groups.iter().enumerate().map(|(at, group)| if Some(at) == filling { group.min } else { group.floor(strip) }).collect()
+}
+
+/// The heights of stacked groups in a scrolling column body `room` high: their [`floors`], with the room those leave
+/// given to the last open group. The other groups take none of it, so while the body keeps its height during a divider
+/// drag, only the groups the divider moves change.
+pub(super) fn scrolled_heights(groups: &[GroupSize], strip: f32, room: f32) -> Vec<f32> {
+    let mut heights = floors(groups, strip);
+    let spare = (room - heights.iter().sum::<f32>()).max(0.0);
+    if let Some(filling) = groups.iter().rposition(|group| !group.minimized).and_then(|at| heights.get_mut(at)) {
+        *filling += spare;
+    }
+    heights
+}
+
+/// The sizes of the groups of `column` for [`group_heights`]: the strip added to the tallest minimum of a group's
+/// panels, and the largest of each of their [`DockHeights`] with the strip added.
+pub(super) fn group_sizes<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec, sizes: &DockSizes) -> Vec<GroupSize> {
+    column
+        .groups
+        .iter()
+        .map(|group| {
+            let specs: Vec<PanelSpec> = group.panels.iter().map(spec).collect();
+            let body = specs.iter().map(|spec| spec.limits.min.y).fold(sizes.least, f32::max);
+            let content = specs
+                .iter()
+                .filter_map(|spec| spec.heights.filter(|heights| heights.valid()))
+                .reduce(|a, b| DockHeights::new(a.default.max(b.default)).compact(a.compact.max(b.compact)).fill(a.fill.max(b.fill)))
+                .map(|heights| {
+                    DockHeights::new(heights.default + sizes.strip)
+                        .compact(heights.compact.min(heights.default) + sizes.strip)
+                        .fill(if heights.fill > 0.0 { heights.fill + sizes.strip } else { 0.0 })
+                });
+            let mut size = GroupSize::new(sizes.strip + body);
+            size.minimized = group.minimized;
+            size.saved = group.height;
+            size.content = content;
+            size
+        })
+        .collect()
+}

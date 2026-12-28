@@ -1,0 +1,76 @@
+{
+  "schema": "craft-design-theme",
+  "schema_version": 1,
+  "id": "craft.classic",
+  "name": "Classic",
+  "version": 1,
+  "variants": "light",
+  "contrast_intent": "standard",
+  "seeds": {
+    "accent": "#0a246a",
+    "neutral": "#d4d0c8",
+    "status": {
+      "bad": "#a00000",
+      "good": "#4e712e",
+      "info": "#0a246a",
+      "warn": "#806000"
+    }
+  },
+  "shape": {
+    "edge": {
+      "bevel": {
+        "width": 1.0
+      }
+    },
+    "radius": {
+      "button": 0.0,
+      "control": 0.0,
+      "panel": 0.0,
+      "pill": 0.0,
+      "surface": 0.0,
+      "window": 0.0
+    },
+    "knob": "tab"
+  },
+  "light": {
+    "accent.indicator": "#0a246a",
+    "accent.soft": "{accent.indicator}",
+    "bevel.dark": "#404040",
+    "bevel.light": "#ffffff",
+    "bevel.shadow": "#808080",
+    "caption.close_hover": "#c42b1c",
+    "caption.close_text": "#ffffff",
+    "line.border": "#808080",
+    "line.control_edge": "{line.border}",
+    "line.divider": "{line.border}",
+    "line.default_edge": "{text.normal}",
+    "state.hover": "#e2ded6",
+    "state.pressed": "#bebab2",
+    "state.selected": "{accent.indicator}",
+    "state.selected_hover": "{accent.indicator}",
+    "surface.background": "{surface.panel}",
+    "surface.canvas": "#808080",
+    "surface.knob": "{surface.panel}",
+    "surface.panel": "#d4d0c8",
+    "surface.primary": "{surface.raised}",
+    "surface.primary_disabled": "{surface.raised}",
+    "surface.primary_hover": "{state.hover}",
+    "surface.primary_pressed": "{state.pressed}",
+    "surface.raised": "{surface.panel}",
+    "surface.shadow": "#00000000",
+    "surface.sunken": "#ffffff",
+    "text.disabled": "#808080",
+    "text.faint": "#4b4b4b",
+    "text.muted": "#3c3c3c",
+    "text.normal": "#000000",
+    "text.on_primary": "{text.normal}",
+    "text.on_selected": "{text.on_accent_indicator}"
+  },
+  "apps": {
+    "photocraft": {
+      "light": {
+        "overlay.cursor": "#ffffff"
+      }
+    }
+  }
+}

@@ -5,7 +5,7 @@ mod literal;
 use alloc::vec::Vec;
 
 use crate::error::{Error, Result};
-use crate::reader::Reader;
+use crate::reader::{Reader, is_whitespace};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StringInner<'a> {
@@ -84,6 +84,9 @@ pub(crate) fn parse_ascii85<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
         let b = r.read_byte()?;
         if b == b'~' {
             let end = r.offset() - 1;
+            // Craft patch (split ASCII85 end mark): white space inside the data
+            // is ignored, so a line may end between the `~` and the `>`.
+            r.forward_while(is_whitespace);
             r.forward_tag(b">")?;
             return r.range(start..end);
         }
@@ -188,6 +191,21 @@ mod tests {
     }
 
     #[test]
+    fn literal_octal_overflow_keeps_the_low_eight_bits() {
+        assert_eq!(decode_literal(b"(\\737)").unwrap(), b"\xDF");
+        assert_eq!(decode_literal(b"(\\400\\777)").unwrap(), b"\x00\xFF");
+        assert_eq!(decode_literal(b"(\\1234)").unwrap(), b"S4");
+    }
+
+    #[test]
+    fn literal_octal_short_escape_stops_at_a_non_octal_byte() {
+        assert_eq!(
+            decode_literal(b"(\\36a\\3z\\0089)").unwrap(),
+            b"\x1ea\x03z\x0089"
+        );
+    }
+
+    #[test]
     fn literal_line_continuation_lf() {
         assert_eq!(decode_literal(b"(Hi \\\nthere)").unwrap(), b"Hi there");
     }
@@ -284,5 +302,37 @@ mod tests {
     #[test]
     fn ascii85_with_whitespace() {
         assert_eq!(decode_a85(b"<~87cU RDZ~>").unwrap(), b"Hello");
+    }
+
+    #[test]
+    fn ascii85_end_mark_split_by_whitespace() {
+        for input in [
+            &b"<~87cURDZ~\n>"[..],
+            b"<~87cURDZ~\r\n>",
+            b"<~87cURDZ\n~ \t\x0C\0>",
+        ] {
+            assert_eq!(decode_a85(input).unwrap(), b"Hello", "{input:?}");
+        }
+        assert_eq!(decode_a85(b"<~~\n>").unwrap(), b"");
+    }
+
+    #[test]
+    fn ascii85_split_end_mark_leaves_the_next_object() {
+        let mut s = crate::Scanner::new(b"<~87cURDZ~\r\n> 42 [<~z~\n> 7] /A");
+        assert_eq!(s.parse_string().unwrap().decode().unwrap(), b"Hello");
+        assert_eq!(s.parse_number().unwrap().as_i32(), 42);
+        let mut inner = s.parse_array().unwrap().objects();
+        assert_eq!(inner.parse_string().unwrap().decode().unwrap(), &[0; 4]);
+        assert_eq!(inner.parse_number().unwrap().as_i32(), 7);
+        assert!(inner.at_end());
+        assert_eq!(s.parse_name().unwrap().as_str(), Some("A"));
+        assert!(s.at_end());
+    }
+
+    #[test]
+    fn ascii85_without_a_whole_end_mark_is_an_error() {
+        for input in [&b"<~87cURDZ~"[..], b"<~87cURDZ~\n", b"<~87~\ncURDZ~>"] {
+            assert_eq!(decode_a85(input), Err(Error::SyntaxError), "{input:?}");
+        }
     }
 }

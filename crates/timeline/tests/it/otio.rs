@@ -1,14 +1,17 @@
 //! OpenTimelineIO: a hand-written plain OTIO document (from the public OTIO schema docs) with gaps,
 //! transitions, markers and legacy `Clip.1`; lossless round trips through `metadata.<namespace>`.
 
-use crate::support;
+use super::support;
 
-use craft_timeline::model::{
-    ClipId, Generator, ItemId, Keyframe, Label, Marker, MarkerId, MarkerKind, MediaRef, Param, ParamValue, Project, TrackKind, TransitionAlign,
+use craft_timeline::interchange::{
+    AudioChannels, ClipId, Generator, ItemId, Keyframe, Label, Marker, MarkerId, MarkerKind, MediaRef, Param, ParamValue, Project, TrackKind,
+    TransitionAlign,
 };
-use craft_timeline::time::{FrameRate, TICKS_PER_SECOND, Tick};
 use craft_timeline::{ExportOptions, Format, detect_text as detect};
+use craft_timeline::{FrameRate, TICKS_PER_SECOND, Tick};
+use craft_ui::testing::trial;
 use proptest::prelude::*;
+#[allow(clippy::wildcard_imports, reason = "tests use most of the module under test and its helpers")]
 use support::*;
 
 fn rt(v: f64, rate: f64) -> String {
@@ -99,7 +102,7 @@ fn doc() -> String {
     )
 }
 
-#[test]
+#[trial]
 fn golden_gaps_and_transitions() {
     let d = doc();
     assert_eq!(detect(d.as_bytes(), Some("otio")), Some(Format::Otio));
@@ -199,6 +202,7 @@ fn project() -> (Project, ItemId) {
         n.speed = 1.5;
         q.video_tracks[1].locked = true;
         q.audio_tracks[1].ext = Some(r#"{"volume_db":-3.0}"#.into());
+        q.audio_tracks[1].channels = AudioChannels::Surround71;
         q.markers.push(Marker {
             url: String::new(),
             author: "Editor 日本語".into(),
@@ -215,7 +219,7 @@ fn project() -> (Project, ItemId) {
     (p, s)
 }
 
-#[test]
+#[trial]
 fn lossless_roundtrip_with_application_metadata() {
     let (p, s) = project();
     let (imp, text, rep) = roundtrip(&p, s, Format::Otio, &xopts());
@@ -238,6 +242,7 @@ fn lossless_roundtrip_with_application_metadata() {
     );
     assert!(qs.video_tracks[1].locked);
     assert_eq!(qs.audio_tracks[1].ext.as_deref(), Some(r#"{"volume_db":-3.0}"#));
+    assert_eq!(qs.audio_tracks[1].channels, AudioChannels::Surround71);
     // clip-level fields restored exactly
     let (qa, pa) = (&qs.video_tracks[0].items[0], &ps.video_tracks[0].items[0]);
     assert_eq!(format!("{:?}", qa.effects), format!("{:?}", pa.effects)); // NaN auto points compare unequal
@@ -268,7 +273,67 @@ fn lossless_roundtrip_with_application_metadata() {
     assert_eq!(structure(&imp2.project, imp2.sequences[0], TrackKind::Video), structure(&p, s, TrackKind::Video));
 }
 
-#[test]
+// Ported from vbasky's FilmCraft #947, which fixed FilmCraft #901.
+#[trial]
+fn nested_sequence_markers_stay_separate_from_clip_instance_markers() {
+    let rate = FrameRate::FPS_24;
+    let mut project = Project::new("Marker ownership");
+    let source = media(&mut project, "/m/a.mov", true, false, rate);
+    let nested = sequence(&mut project, "Nested", rate, false);
+    clip(&mut project, nested, TrackKind::Video, 0, source, 0..48, 0);
+
+    let marker = |id, name: &str, frame| Marker {
+        id: MarkerId(id),
+        start: rate.tick_of(frame),
+        duration: Tick::ZERO,
+        name: name.into(),
+        comment: String::new(),
+        kind: MarkerKind::Comment,
+        color: Label::Yellow,
+        url: String::new(),
+        author: String::new(),
+        ext: None,
+    };
+    let sequence_marker = marker(project.alloc_id(), "Sequence marker", 12);
+    project.sequence_mut(nested).unwrap().markers.push(sequence_marker.clone());
+
+    let outer = sequence(&mut project, "Outer", rate, false);
+    clip(&mut project, outer, TrackKind::Video, 0, nested, 0..24, 0);
+    let marked = clip(&mut project, outer, TrackKind::Video, 0, nested, 24..48, 0);
+    let instance_marker = marker(project.alloc_id(), "Clip marker", 6);
+    let (_, item) = project.sequence_mut(outer).unwrap().find_item_mut(marked).unwrap();
+    item.markers.push(instance_marker.clone());
+
+    let (imported, text, _) = roundtrip(&project, outer, Format::Otio, &xopts());
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let stacks = json["tracks"]["children"][0]["children"].as_array().unwrap();
+    assert_eq!(stacks.len(), 2);
+    for stack in stacks {
+        let markers = stack["markers"].as_array().unwrap();
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0]["name"], sequence_marker.name);
+    }
+    assert!(stacks[0]["metadata"][NS]["clip"]["markers"].as_array().unwrap().is_empty());
+    let markers = stacks[1]["metadata"][NS]["clip"]["markers"].as_array().unwrap();
+    assert_eq!(markers.len(), 1);
+    assert_eq!(markers[0]["name"], instance_marker.name);
+
+    let outer = imported.project.sequence(only_seq(&imported)).unwrap();
+    let instances = &outer.video_tracks[0].items;
+    assert_eq!(instances.len(), 2);
+    assert!(instances[0].markers.is_empty());
+    assert_eq!(instances[1].markers.len(), 1);
+    assert_eq!(instances[1].markers[0].name, instance_marker.name);
+    assert_eq!(instances[1].markers[0].start, instance_marker.start);
+    for instance in instances {
+        let markers = &imported.project.sequence(instance.item).unwrap().markers;
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].name, sequence_marker.name);
+        assert_eq!(markers[0].start, sequence_marker.start);
+    }
+}
+
+#[trial]
 fn collections_and_bare_tracks() {
     let one = r#"{"OTIO_SCHEMA": "SerializableCollection.1", "name": "Bundle", "children": [
         {"OTIO_SCHEMA": "Timeline.1", "name": "T1", "tracks": {"OTIO_SCHEMA": "Stack.1", "children": [
@@ -292,7 +357,7 @@ fn collections_and_bare_tracks() {
 /// OTIO, and so is a global start time at that rate. No sequence runs at 48 000 fps, so these do
 /// not set the sequence rate (it was 48 000, and importing the file into a project failed); the
 /// items keep their exact times.
-#[test]
+#[trial]
 fn items_at_a_sample_rate_do_not_set_the_sequence_rate() {
     let (sr, fps) = (48_000.0, 25.0);
     for global_start in ["null".to_string(), rt(3600.0 * sr, sr)] {
@@ -320,7 +385,7 @@ fn items_at_a_sample_rate_do_not_set_the_sequence_rate() {
 
 /// What an application wrote for itself next to the model's fields (FilmCraft's saved palette on a
 /// timeline) comes back in `ext`, and is written back.
-#[test]
+#[trial]
 fn unknown_metadata_keys_come_back_in_ext() {
     use serde_json::json;
     let doc = json!({"OTIO_SCHEMA":"Timeline.1","name":"T","metadata":{"testapp":{"label":"Teal","custom_colors":["#FFFFFE"],"custom_color_names":{"#FFFFFE":"Sea"}},"other":{"x":1}},
@@ -342,13 +407,13 @@ fn unknown_metadata_keys_come_back_in_ext() {
 }
 
 /// JSON nesting beyond serde_json's limit is a parse error, not a deep recursion.
-#[test]
+#[trial]
 fn deep_nesting_is_an_error() {
     let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
     assert!(import(deep.as_bytes(), Format::Otio, None).is_err());
 }
 
-#[test]
+#[trial]
 fn review_generator_preset_labels_survive_otio_round_trip() {
     let mut p = Project::new("Generator labels");
     let s = sequence(&mut p, "Main", FrameRate::FPS_25, false);
@@ -376,7 +441,7 @@ fn review_generator_preset_labels_survive_otio_round_trip() {
     }
 }
 
-#[test]
+#[trial]
 fn review_distinct_identical_generators_keep_identity_and_shared_references() {
     let mut p = Project::new("Generator identity");
     let s = sequence(&mut p, "Main", FrameRate::FPS_25, false);
@@ -413,7 +478,7 @@ fn review_distinct_identical_generators_keep_identity_and_shared_references() {
     }
 }
 
-#[test]
+#[trial]
 fn review_generators_without_valid_item_ids_keep_legacy_sharing() {
     use serde_json::json;
     let mut p = Project::new("Legacy generators");
@@ -476,63 +541,98 @@ fn gen_clip() -> impl Strategy<Value = G> {
     )
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
-    #[test]
-    fn otio_roundtrip(clips in prop::collection::vec(gen_clip(), 1..20), ri in 0usize..5) {
-        let rate = [FrameRate::FPS_23_976, FrameRate::FPS_25, FrameRate::FPS_29_97, FrameRate::FPS_59_94, FrameRate::FPS_24][ri];
-        let mut p = Project::new("P");
-        let ms = [media(&mut p, "/x/one.mov", true, true, rate), media(&mut p, "/x/two.mov", true, true, rate), media(&mut p, "/y/three four.mxf", true, true, rate)];
-        let s = sequence(&mut p, "S", rate, rate == FrameRate::FPS_29_97);
-        let mut ends = [0i64; 3];
-        let mut prev: [Option<ClipId>; 3] = [None; 3];
-        let mut aend = [Tick::ZERO; 3];
-        for g in &clips {
-            let t = ends[g.track] + g.gap;
-            let v = clip(&mut p, s, TrackKind::Video, g.track, ms[g.media], t..t + (g.dur), g.src);
-            {
-                let q = p.sequence_mut(s).unwrap();
-                let (_, it) = q.find_item_mut(v).unwrap();
-                it.enabled = g.enabled;
-                match g.speed {
-                    1 => it.speed = 2.0,
-                    2 => it.speed = 0.5,
-                    3 => it.reverse = true,
-                    4 => it.frame_hold = Some(rate.tick_of(g.src + 3)),
+#[trial]
+fn otio_roundtrip() {
+    let mut config = ProptestConfig::with_cases(48);
+    config.source_file = Some(file!());
+    let mut runner = proptest::test_runner::TestRunner::new(config);
+    runner
+        .run(&(prop::collection::vec(gen_clip(), 1..20), 0usize..5), |(clips, ri)| {
+            let rate = [FrameRate::FPS_23_976, FrameRate::FPS_25, FrameRate::FPS_29_97, FrameRate::FPS_59_94, FrameRate::FPS_24][ri];
+            let mut p = Project::new("P");
+            let ms = [
+                media(&mut p, "/x/one.mov", true, true, rate),
+                media(&mut p, "/x/two.mov", true, true, rate),
+                media(&mut p, "/y/three four.mxf", true, true, rate),
+            ];
+            let s = sequence(&mut p, "S", rate, rate == FrameRate::FPS_29_97);
+            let mut ends = [0i64; 3];
+            let mut prev: [Option<ClipId>; 3] = [None; 3];
+            let mut aend = [Tick::ZERO; 3];
+            for g in &clips {
+                let t = ends[g.track] + g.gap;
+                let v = clip(&mut p, s, TrackKind::Video, g.track, ms[g.media], t..t + (g.dur), g.src);
+                {
+                    let q = p.sequence_mut(s).unwrap();
+                    let (_, it) = q.find_item_mut(v).unwrap();
+                    it.enabled = g.enabled;
+                    match g.speed {
+                        1 => it.speed = 2.0,
+                        2 => it.speed = 0.5,
+                        3 => it.reverse = true,
+                        4 => it.frame_hold = Some(rate.tick_of(g.src + 3)),
+                        _ => {}
+                    }
+                }
+                let d = g.tr_len;
+                let adjacent = g.gap == 0 && prev[g.track].is_some();
+                match g.tr {
+                    0 if adjacent => transition(
+                        &mut p,
+                        s,
+                        (TrackKind::Video, g.track),
+                        "cross_dissolve",
+                        (prev[g.track], Some(v)),
+                        t - d / 2..t - d / 2 + (d),
+                        TransitionAlign::CenterAtCut,
+                    ),
+                    1 if adjacent => transition(
+                        &mut p,
+                        s,
+                        (TrackKind::Video, g.track),
+                        "dip_to_white",
+                        (prev[g.track], Some(v)),
+                        t..t + (d),
+                        TransitionAlign::StartAtCut,
+                    ),
+                    2 if adjacent => transition(
+                        &mut p,
+                        s,
+                        (TrackKind::Video, g.track),
+                        "push",
+                        (prev[g.track], Some(v)),
+                        t - d..t - d + (d),
+                        TransitionAlign::EndAtCut,
+                    ),
+                    3 if !adjacent => {
+                        transition(&mut p, s, (TrackKind::Video, g.track), "cross_dissolve", (None, Some(v)), t..t + (d), TransitionAlign::StartAtCut)
+                    }
                     _ => {}
                 }
+                // Audio at sample (not frame) positions, linked to the video.
+                let at = rate.tick_of(t) + Tick(TICKS_PER_SECOND / 48_000 * g.subframe % rate.frame_duration().0.max(1));
+                if g.audio && aend[g.track] <= at {
+                    let a = clip(&mut p, s, TrackKind::Audio, g.track, ms[g.media], t..t + (g.dur), g.src);
+                    let q = p.sequence_mut(s).unwrap();
+                    let (_, ai) = q.find_item_mut(a).unwrap();
+                    ai.start = at;
+                    aend[g.track] = ai.end();
+                    link(&mut p, s, &[v, a]);
+                }
+                ends[g.track] = t + g.dur;
+                prev[g.track] = Some(v);
             }
-            let d = g.tr_len;
-            let adjacent = g.gap == 0 && prev[g.track].is_some();
-            match g.tr {
-                0 if adjacent => transition(&mut p, s, (TrackKind::Video, g.track), "cross_dissolve", (prev[g.track], Some(v)), t - d / 2..t - d / 2 + (d), TransitionAlign::CenterAtCut),
-                1 if adjacent => transition(&mut p, s, (TrackKind::Video, g.track), "dip_to_white", (prev[g.track], Some(v)), t..t + (d), TransitionAlign::StartAtCut),
-                2 if adjacent => transition(&mut p, s, (TrackKind::Video, g.track), "push", (prev[g.track], Some(v)), t - d..t - d + (d), TransitionAlign::EndAtCut),
-                3 if !adjacent => transition(&mut p, s, (TrackKind::Video, g.track), "cross_dissolve", (None, Some(v)), t..t + (d), TransitionAlign::StartAtCut),
-                _ => {}
-            }
-            // Audio at sample (not frame) positions, linked to the video.
-            let at = rate.tick_of(t) + Tick(TICKS_PER_SECOND / 48_000 * g.subframe % rate.frame_duration().0.max(1));
-            if g.audio && aend[g.track] <= at {
-                let a = clip(&mut p, s, TrackKind::Audio, g.track, ms[g.media], t..t + (g.dur), g.src);
-                let q = p.sequence_mut(s).unwrap();
-                let (_, ai) = q.find_item_mut(a).unwrap();
-                ai.start = at;
-                aend[g.track] = ai.end();
-                link(&mut p, s, &[v, a]);
-            }
-            ends[g.track] = t + g.dur;
-            prev[g.track] = Some(v);
-        }
-        let (imp, text, _) = roundtrip(&p, s, Format::Otio, &xopts());
-        let si = only_seq(&imp);
-        prop_assert_eq!(structure(&imp.project, si, TrackKind::Video), structure(&p, s, TrackKind::Video), "{}", text);
-        prop_assert_eq!(structure(&imp.project, si, TrackKind::Audio), structure(&p, s, TrackKind::Audio));
-        prop_assert_eq!(links(&imp.project, si), links(&p, s));
-    }
+            let (imp, text, _) = roundtrip(&p, s, Format::Otio, &xopts());
+            let si = only_seq(&imp);
+            prop_assert_eq!(structure(&imp.project, si, TrackKind::Video), structure(&p, s, TrackKind::Video), "{}", text);
+            prop_assert_eq!(structure(&imp.project, si, TrackKind::Audio), structure(&p, s, TrackKind::Audio));
+            prop_assert_eq!(links(&imp.project, si), links(&p, s));
+            Ok(())
+        })
+        .unwrap();
 }
 
-#[test]
+#[trial]
 fn marker_urls_roundtrip_in_otio_and_warn_in_other_formats() {
     let (mut p, s) = project();
     let sequence_url = "https://example.com/sequence?q=日本語#review";
@@ -559,7 +659,7 @@ fn marker_urls_roundtrip_in_otio_and_warn_in_other_formats() {
 }
 
 /// filmcraft#2195: a relative `target_url` is a URL: `Clip%20A.mov` is the file `Clip A.mov`.
-#[test]
+#[trial]
 fn relative_target_urls_are_percent_decoded() {
     let doc = r#"{"OTIO_SCHEMA": "Timeline.1", "name": "T", "tracks": {"OTIO_SCHEMA": "Stack.1", "children": [
         {"OTIO_SCHEMA": "Track.1", "kind": "Video", "children": [
@@ -571,7 +671,7 @@ fn relative_target_urls_are_percent_decoded() {
     assert_eq!(media_key(p, clip.item), "/proj/media/Clip A.mov");
 }
 
-#[test]
+#[trial]
 fn optional_report_limit_bounds_distinct_otio_diagnostics_without_changing_default() {
     let children: Vec<_> = (0..10).map(|i| serde_json::json!({"OTIO_SCHEMA": format!("Unsupported{i}.1")})).collect();
     let doc = serde_json::json!({"OTIO_SCHEMA":"Timeline.1", "tracks":{"OTIO_SCHEMA":"Stack.1", "children":[{"OTIO_SCHEMA":"Track.1", "kind":"Video", "children":children}]}}).to_string();

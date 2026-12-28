@@ -23,6 +23,8 @@
 mod bytes;
 #[cfg(any(feature = "lenient-bzip2", feature = "lenient-lzma", feature = "lenient-zstd"))]
 mod decode;
+#[cfg(feature = "lenient-bzip2")]
+pub use decode::{DecompressError, bzip2};
 pub mod file;
 
 use crate::lenient::bytes::Reader;
@@ -170,16 +172,21 @@ fn recover_zip64_record(data: &[u8], loc: usize, disk_entries: u64, total: u64, 
 
 /// Parse the central directory, keeping at most `max_entries`.
 pub fn parse(data: &[u8], max_entries: usize) -> Result<ZipArchive, ZipError> {
-    parse_directory(data, max_entries, None)
+    parse_directory(data, max_entries, None, None)
 }
 
 /// Search the validated directory while retaining only the requested entry.
 pub fn has_entry(data: &[u8], name: &str) -> bool {
-    parse_directory(data, 1, Some(name)).is_ok_and(|archive| !archive.entries.is_empty())
+    parse_directory(data, 1, Some(name), None).is_ok_and(|archive| !archive.entries.is_empty())
 }
 
 /// List directory entries, optionally retaining only a matching decoded name.
-fn parse_directory(data: &[u8], max_entries: usize, name_filter: Option<&str>) -> Result<ZipArchive, ZipError> {
+fn parse_directory(
+    data: &[u8],
+    max_entries: usize,
+    name_filter: Option<&str>,
+    mut raw_records: Option<&mut Vec<(usize, Vec<u8>)>>,
+) -> Result<ZipArchive, ZipError> {
     let r = Reader::new(data);
     let eocd = find_eocd(data).ok_or(ZipError::NotZip)?;
     let mut disk = u32::from(r.u16_le(eocd + 4).ok_or(ZipError::Truncated("end record"))?);
@@ -349,12 +356,13 @@ fn parse_directory(data: &[u8], max_entries: usize, name_filter: Option<&str>) -
         if entry_disk != 0 {
             return Err(ZipError::Unsupported("multi-volume ZIP archives".into()));
         }
+        if let Some(records) = raw_records.as_deref_mut() {
+            records.push((pos, name_bytes.to_vec()));
+        }
         let name = unicode_name.map(str::to_owned).unwrap_or_else(|| decode_name(name_bytes, flags)).replace('\\', "/");
         if name_filter.is_none_or(|wanted| wanted == name) {
             entries.push(ZipEntry {
-                is_dir: name.ends_with('/')
-                    || unix_mode.is_some_and(|m| m & 0o170000 == 0o040000)
-                    || (matches!(host, 0 | 10 | 14) && attrs & 0x10 != 0),
+                is_dir: crate::entry::is_directory_record(name.as_bytes(), host, attrs),
                 name,
                 method,
                 flags,

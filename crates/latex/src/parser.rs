@@ -5,6 +5,47 @@ use super::units::{length_pt, parse_color, size_of};
 use super::{Align, Document, FBlock, Flow, Fmt, Inline, Kind, ListInfo, Para, model};
 use craft_math::latex_text::latex_to_linear;
 
+// Each visit in the two backward bookmark scans, not the number of source bytes.
+#[cfg(test)]
+std::thread_local! {
+    static LABEL_SCAN_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// Each byte read while looking for an optional argument's `[`, its `]` and the text after it.
+#[cfg(test)]
+std::thread_local! {
+    static OPT_ARG_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` bytes read while reading optional arguments (tests check that they stay linear).
+fn opt_arg_reads(n: usize) {
+    #[cfg(test)]
+    OPT_ARG_READS.with(|reads| reads.set(reads.get().saturating_add(n)));
+    #[cfg(not(test))]
+    let _ = n;
+}
+
+// Each token visited while looking for the `}` that closes a `{…}` argument.
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static ARG_TOKEN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` tokens visited while looking for an argument's closing `}`.
+fn arg_token_reads(n: usize) {
+    #[cfg(test)]
+    ARG_TOKEN_READS.with(|reads| reads.set(reads.get().saturating_add(n)));
+    #[cfg(not(test))]
+    let _ = n;
+}
+
+/// `s` without its leading whitespace. Counts the whitespace and the byte after it as read.
+fn skip_blank(s: &str) -> &str {
+    let rest = s.trim_start();
+    opt_arg_reads(s.len().saturating_sub(rest.len()).saturating_add(1));
+    rest
+}
+
 // =============================================================================================
 // Import
 
@@ -184,7 +225,18 @@ impl<'a> Parser<'a> {
     /// [`MAX_ANCHOR_RUN`] in a row further ones are left out (thousands of labels with no text
     /// between them made reading a file take time quadratic in its size).
     fn anchor(&mut self, name: String) {
-        let run = self.para.inlines.iter().rev().take(MAX_ANCHOR_RUN).take_while(|i| matches!(i, Inline::Anchor(_))).count();
+        let run = self
+            .para
+            .inlines
+            .iter()
+            .rev()
+            .take(MAX_ANCHOR_RUN)
+            .take_while(|i| {
+                #[cfg(test)]
+                LABEL_SCAN_STEPS.with(|steps| steps.set(steps.get().saturating_add(1)));
+                matches!(i, Inline::Anchor(_))
+            })
+            .count();
         if run < MAX_ANCHOR_RUN {
             self.para.inlines.push(Inline::Anchor(name));
         }
@@ -192,7 +244,11 @@ impl<'a> Parser<'a> {
 
     fn text(&mut self, s: &str) {
         // Spaces collapse, and none start a paragraph (as in TeX).
-        let after_space = match self.para.inlines.iter().rev().find(|i| !matches!(i, Inline::Anchor(_))) {
+        let after_space = match self.para.inlines.iter().rev().find(|i| {
+            #[cfg(test)]
+            LABEL_SCAN_STEPS.with(|steps| steps.set(steps.get().saturating_add(1)));
+            !matches!(i, Inline::Anchor(_))
+        }) {
             Some(Inline::Text(t, _)) => t.is_empty() || t.ends_with([' ', '\n']),
             Some(_) => false,
             None => true,
@@ -245,7 +301,7 @@ impl<'a> Parser<'a> {
         if let Some(p) = self.pending.take() {
             // Text left after the previous argument's `]` comes first: in `\makebox[3cm][l]` the
             // second argument is in the first one's token and waits there.
-            let Some(body) = p.trim_start().strip_prefix('[') else {
+            let Some(body) = skip_blank(p).strip_prefix('[') else {
                 self.pending = Some(p);
                 return None;
             };
@@ -261,7 +317,7 @@ impl<'a> Parser<'a> {
             };
             // LaTeX skips spaces before an optional argument, and in `\\begin{figure} [h]` the
             // space and the `[` share one text token.
-            let Some(body) = s.trim_start().strip_prefix('[') else {
+            let Some(body) = skip_blank(s).strip_prefix('[') else {
                 self.pos = save;
                 return None;
             };
@@ -301,14 +357,16 @@ impl<'a> Parser<'a> {
     /// text after it then comes next (tokens are shared, so it waits in `pending`).
     fn close_opt(&mut self, s: &'a str, out: &mut String) -> bool {
         let Some(end) = s.find(']') else {
+            opt_arg_reads(s.len());
             out.push_str(s);
             return false;
         };
+        opt_arg_reads(end + 1);
         out.push_str(s.get(..end).unwrap_or(""));
         let rest = s.get(end + 1..).unwrap_or("");
         // Checked from the start only: a no-break space stays in its token, so the end can be a
         // long run of whitespace that every argument in a row would read again.
-        if !rest.trim_start().is_empty() {
+        if !skip_blank(rest).is_empty() {
             self.pending = Some(rest);
         }
         true
@@ -328,6 +386,7 @@ impl<'a> Parser<'a> {
                         Tok::Close => {
                             depth -= 1;
                             if depth == 0 {
+                                arg_token_reads(i + 1 - self.pos);
                                 self.pos = i + 1;
                                 return self.t.get(start..i).unwrap_or_default();
                             }
@@ -336,6 +395,7 @@ impl<'a> Parser<'a> {
                     }
                     i += 1;
                 }
+                arg_token_reads(i - self.pos);
                 self.pos = self.t.len();
                 self.t.get(start..).unwrap_or_default()
             }
@@ -987,4 +1047,85 @@ pub fn parse(src: &str) -> Flow {
 
 fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The backward bookmark scans grow linearly with a run of labels.
+    /// Count the actual scan visits so machine speed cannot decide whether this test passes.
+    #[test]
+    fn latex_labels_in_a_row_are_read_in_linear_time() -> Result<(), &'static str> {
+        let counted = |src: &str| {
+            LABEL_SCAN_STEPS.with(|steps| steps.set(0));
+            assert!(import(src.as_bytes()).body.len() <= 2);
+            LABEL_SCAN_STEPS.with(std::cell::Cell::get)
+        };
+        let cases: [fn(usize) -> String; 3] =
+            [|n| "\\label{a} ".repeat(n) + "x", |n| "\\label{a}".repeat(n) + "x", |n| "\\hypertarget{a}{} ".repeat(n)];
+        let counts: Vec<_> = cases
+            .into_iter()
+            .map(|make| {
+                let n = 128;
+                (counted(&make(n)), counted(&make(n * 8)))
+            })
+            .collect();
+        let d = import("\\label{one}First \\label{two}second \\label{three}third.".as_bytes());
+        let p = d.para_at(&craft_wordmodel::Pos::body(0, 0)).ok_or("the imported paragraph is missing")?;
+        let names: Vec<&str> = p
+            .objects
+            .iter()
+            .filter_map(|o| if let craft_wordmodel::InlineObject::BookmarkStart { name } = o { Some(name.as_str()) } else { None })
+            .collect();
+        assert_eq!(names, ["one", "two", "three"]);
+        assert_eq!(d.plain_text(craft_wordmodel::StoryRef::Body).replace('\u{FFFC}', ""), "First second third.");
+        for (shape, (small, large)) in counts.into_iter().enumerate() {
+            // Eight times the labels may double the linear ratio while the bounded scans
+            // reach their steady state; a quadratic rescan instead approaches 64 times.
+            assert!(small > 0 && large > small && large <= small * 16, "label shape {shape}: {small} scan visits at n, {large} at 8n");
+        }
+        Ok(())
+    }
+
+    /// Empty optional arguments in a row after a definition are skipped in linear time: the text after
+    /// each `]` is read where it lies in the token, not copied, and a run of no-break spaces at the
+    /// token's end is not read again for each argument. The bytes read are counted, not timed.
+    #[test]
+    fn latex_optional_arguments_in_a_row_are_read_in_linear_time() {
+        let counted = |src: &str| {
+            OPT_ARG_READS.with(|reads| reads.set(0));
+            assert!(import(src.as_bytes()).body.len() <= 2);
+            OPT_ARG_READS.with(std::cell::Cell::get)
+        };
+        let cases: [fn(usize) -> String; 3] = [
+            |n| "\\newcommand{\\foo}".to_string() + &"[]".repeat(n) + "x",
+            |n| "\\usepackage".to_string() + &"[] ".repeat(n) + "x",
+            |n| "\\newcommand{\\foo}".to_string() + &"[]".repeat(n) + &"\u{a0}".repeat(n) + "\n\nx",
+        ];
+        for (shape, make) in cases.into_iter().enumerate() {
+            assert_eq!(import(make(3).as_bytes()).plain_text(Default::default()), "x", "shape {shape}");
+            let (small, large) = (counted(&make(1_000)), counted(&make(8_000)));
+            // Each source byte is read a few times at most; a rescan of the rest of the token for
+            // each argument reads millions of bytes at 8,000 arguments.
+            let size = make(8_000).len();
+            assert!(small > 0 && large <= size * 3, "shape {shape}: {large} bytes read for a source of {size}");
+            assert!(large <= small * 16, "shape {shape}: {small} bytes read at 1,000 arguments, {large} at 8,000");
+        }
+    }
+
+    /// A run of `\begin{` never closed is read in linear time: the search for each one's `}` reads
+    /// a bounded number of bytes, counted here rather than timed.
+    #[test]
+    fn unclosed_begin_braces_in_a_row_are_read_in_linear_time() {
+        use crate::lex::ENV_NAME_READS;
+        let counted = |n: usize| {
+            ENV_NAME_READS.with(|reads| reads.set(0));
+            let _ = import("\\begin{".repeat(n).as_bytes());
+            ENV_NAME_READS.with(std::cell::Cell::get)
+        };
+        let (small, large) = (counted(1_000), counted(8_000));
+        assert!(small > 0 && large <= 8_000 * 65, "{large} bytes read for 8,000 unclosed braces");
+        assert!(large <= small * 16, "{small} bytes read for 1,000 unclosed braces, {large} for 8,000");
+    }
 }

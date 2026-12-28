@@ -42,7 +42,9 @@ without heic-rs:
 
 - `items::read` returns the photo's own EXIF and XMP: the items `cdsc` ties to the primary image or
   to an image it is made from (`dimg`: grid tiles, `iden`, `iovl`, `tmap`), else those tied to no
-  image. A thumbnail's or depth map's metadata is not the photo's.
+  image. A thumbnail's or depth map's metadata is not the photo's. The first XMP packet that is valid
+  UTF-8 wins. When none is valid, `items::read` returns the first one with replacement characters, and
+  the decoder's `read_metadata` returns no XMP.
 - `items::scan` returns every EXIF and XMP item, whichever image it describes, and says when it
   can't be sure it saw them all: `Scan::complete` is false for an incomplete or damaged item
   catalog, and an item whose bytes can't be read comes back as `Unreadable`. An app that must
@@ -63,8 +65,8 @@ feature's former name, `testdata`, still turns it on until every crate that enab
 ## Why it is a separate, optional crate
 
 - **A young decoder.** heic-rs is new and has a single maintainer. It is pinned exactly
-  (`=0.1.4`); moving the pin is a reviewed change (re-run the crate tests and each app's HEIF tests,
-  e.g. `cargo test -p lightcraft-codecs --features heif`). The other permissive candidates were
+  in the workspace's `Cargo.toml`; moving the pin is a reviewed change (re-run the crate tests and
+  each app's HEIF tests, e.g. `cargo test -p lightcraft-codecs --features heif`). The other permissive candidates were
   rejected: heif-oxide's HEVC decoder (rust_h265) follows FFmpeg's (LGPL) code structure, and
   gamut-heic has no HEVC decoder of its own.
 - **HEVC patents are a distributor's call.** Apps use this crate only behind a non-default

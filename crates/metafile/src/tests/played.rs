@@ -209,12 +209,16 @@ fn huge_counts_sizes_and_offsets_are_refused_not_allocated() {
     assert!(parse(b"not a metafile").is_err());
 }
 
+/// STRETCHDIBITS with an operation that reads no bitmap (BLACKNESS, WHITENESS, PATCOPY and the
+/// inverted brush) fills the destination, which has to have a size.
 #[test]
-fn a_run_of_clip_rectangles_stays_one_region() {
-    // 200,000 INTERSECTCLIPRECT records nest nothing: the region is still one rectangle.
-    let mut records = vec![(30, le(&[0, 0, 1500, 1500])); 200_000];
-    records.push((43, le(&[100, 100, 200, 200])));
-    let p = parse(&hand_emf(5000, 3000, &records)).unwrap();
-    let Item::Path { region: Some(r), clips, .. } = &p.items[0] else { panic!("a clipped path") };
-    assert_eq!((r.len(), clips.len()), (1, 0));
+fn fills_without_a_bitmap_need_a_width_and_a_height() {
+    for rop in [0x0000_0042, 0x00FF_0062, 0x00F0_0021, 0x000F_0001] {
+        for (w, h, items) in [(0, 0, 0), (0, 10, 0), (10, 0, 0), (10, 10, 1), (-10, 10, 1)] {
+            let mut body = [0; 18];
+            [body[4], body[5], body[15], body[16], body[17]] = [20, 20, rop, w, h];
+            let p = parse(&hand_emf(100, 100, &[(81, le(&body))])).unwrap();
+            assert_eq!(p.items.len(), items, "operation {rop:#x}, {w} x {h}");
+        }
+    }
 }

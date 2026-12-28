@@ -67,7 +67,9 @@ pub fn write_file_json<'a>(
 /// of the file's top-level object; newlines only occur between tokens, inside strings they are
 /// escaped.
 pub struct Indent<W: Write> {
+    /// The writer the indented text goes to.
     pub inner: W,
+    /// Whether to indent (pretty output); off passes the text through unchanged.
     pub on: bool,
 }
 
@@ -102,7 +104,9 @@ const TAG: &[u8] = b"\"key\":";
 /// depth (what the images a document uses are named by). Quotes inside JSON strings are escaped,
 /// so every match is a real member.
 pub struct KeyScan<W: Write> {
+    /// The writer the text is passed on to.
     pub inner: W,
+    /// The `"key"` values seen so far.
     pub keys: HashSet<String>,
     /// Looking for keys (else it only passes the text on).
     pub active: bool,
@@ -116,6 +120,7 @@ pub struct KeyScan<W: Write> {
 }
 
 impl<W: Write> KeyScan<W> {
+    /// A scan that passes text on to `inner`, looking for keys from the start.
     pub fn new(inner: W) -> Self {
         Self { inner, keys: HashSet::new(), active: true, matched: 0, after_tag: false, value: None, escaped: false }
     }
@@ -202,15 +207,25 @@ impl Envelope {
         Self { pretty, first: true }
     }
 
-    /// Serialize a member directly to the output without buffering the full value.
+    /// Serialize a member directly to the output without buffering the full value. After a failed
+    /// write, `out` gets no more calls: the rest of the member is dropped.
     pub fn field(&mut self, out: &mut impl Write, key: &str, value: &impl Serialize) -> io::Result<()> {
         self.key(out, key)?;
         // serde_json emits small writes; keep compression and underlying I/O efficient while
         // bounding temporary memory independently of the serialized table size.
         let mut buffered = io::BufWriter::with_capacity(64 << 10, out);
         let indented = Indent { inner: &mut buffered, on: self.pretty };
-        if self.pretty { serde_json::to_writer_pretty(indented, value) } else { serde_json::to_writer(indented, value) }.map_err(io::Error::other)?;
-        buffered.into_inner().map(|_| ()).map_err(|e| e.into_error())
+        let written = if self.pretty { serde_json::to_writer_pretty(indented, value) } else { serde_json::to_writer(indented, value) };
+        // Dropping a `BufWriter` writes what it still holds; taking it apart does not.
+        if let Err(error) = written {
+            let _ = buffered.into_parts();
+            return Err(io::Error::other(error));
+        }
+        buffered.into_inner().map(|_| ()).map_err(|failed| {
+            let (error, buffered) = failed.into_parts();
+            let _ = buffered.into_parts();
+            error
+        })
     }
 
     /// The start of member `key` (a plain name): its value follows, indented one level when

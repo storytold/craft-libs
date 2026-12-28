@@ -29,6 +29,7 @@
 //!
 //! Colour (camera matrices, profiles) is out of scope: the file carries none, and the app owns
 //! its colour model.
+#![warn(missing_docs)]
 
 mod tables;
 #[cfg(test)]
@@ -105,13 +106,18 @@ impl Cfa {
 /// A rectangle in sensor pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rect {
+    /// Left edge, in sensor pixels from the sensor's origin.
     pub x: usize,
+    /// Top edge, in sensor pixels from the sensor's origin.
     pub y: usize,
+    /// Width in sensor pixels.
     pub width: usize,
+    /// Height in sensor pixels.
     pub height: usize,
 }
 
 impl Rect {
+    /// A rectangle from its left edge, top edge, width and height.
     pub const fn new(x: usize, y: usize, width: usize, height: usize) -> Self {
         Self { x, y, width, height }
     }
@@ -125,6 +131,7 @@ impl Rect {
 /// level through [`BlackLevel::at`] rather than pairing the two by index.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BlackLevel {
+    /// The four levels, row-major, in sensor sample units.
     pub values: [f32; 4],
 }
 
@@ -176,6 +183,7 @@ pub struct Header {
 /// A decoded CRW.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Image {
+    /// The file's parsed header.
     pub header: Header,
     /// `width × height` sensor samples, row-major, `bits` deep (10 or 12), black not subtracted.
     pub samples: Vec<u16>,
@@ -249,6 +257,8 @@ fn walk(bytes: &[u8], start: usize, len: usize, o: Order, depth: usize, budget: 
     for k in 0..n as usize {
         let Some(left) = budget.checked_sub(1) else { return };
         *budget = left;
+        #[cfg(test)]
+        tests::count_record_visit();
         let at = abs_tbl + 2 + k * 10;
         let (Some(tc), Some(rl), Some(ro)) = (u16_at(bytes, at, o), u32_at(bytes, at + 2, o), u32_at(bytes, at + 6, o)) else { return };
         if tc & 0xc000 != 0 {
@@ -585,7 +595,7 @@ fn black_from_borders(data: &[u16], w: usize, h: usize, active: Rect) -> BlackLe
                 cnt += 1;
             }
         }
-        (cnt > 0).then(|| sum / cnt as f64)
+        (cnt > 0).then_some(sum / cnt as f64)
     };
     let mut strips: Vec<(f64, std::ops::Range<usize>, std::ops::Range<usize>)> = Vec::new();
     let rows = active.y..active.y.saturating_add(active.height).min(h);
@@ -775,3 +785,10 @@ impl Chains {
         }
     }
 }
+
+#[cfg(test)]
+extern crate self as craft_crw;
+
+#[cfg(test)]
+#[path = "../tests/main.rs"]
+mod integration;

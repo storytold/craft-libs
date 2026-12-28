@@ -410,7 +410,7 @@ impl<'d> Text<'d> {
     fn object(&mut self, o: &InlineObject, props: &CharProps, chpx: usize) {
         match o {
             InlineObject::Field { instr, result, locked, dirty, .. } => self.field(instr, Some(result), *locked, *dirty, chpx),
-            InlineObject::FieldStart { instr, locked, dirty } => {
+            InlineObject::FieldStart { instr, locked, dirty, .. } => {
                 if self.open_fields >= MAX_FIELD_DEPTH {
                     self.open_fields += 1;
                     return;

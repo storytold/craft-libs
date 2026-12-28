@@ -43,6 +43,9 @@ impl Flavor {
 pub enum ReadNote {
     /// A numeric keypad key was read as the main key of the same name.
     Numpad,
+    /// A character with no key of its own (`À`, `"`, `*`, `<`) was read as the key that types it on
+    /// a French AZERTY keyboard, the press it stands for there ([`AZERTY_KEYS`]).
+    Azerty,
 }
 
 /// Why foreign key text could not be read.
@@ -50,12 +53,22 @@ pub enum ReadNote {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum ForeignError {
+    /// The text is empty.
     Empty,
     /// Longer than [`MAX_CHORD_TEXT`].
     TooLong,
+    /// A key name with no counterpart here, as written.
     UnknownKey(String),
     /// A modifier with no counterpart here, such as the Windows key.
     UnsupportedModifier(String),
+    /// A key whose key code (`key`) or modifier code (`mods`) the reader leaves undecided; the decided
+    /// half is `None`.
+    Undecided {
+        /// The key code, when decided.
+        key: Option<u32>,
+        /// The modifier code, when decided.
+        mods: Option<u32>,
+    },
 }
 
 impl std::fmt::Display for ForeignError {
@@ -65,6 +78,7 @@ impl std::fmt::Display for ForeignError {
             ForeignError::TooLong => write!(f, "shortcut longer than {MAX_CHORD_TEXT} bytes"),
             ForeignError::UnknownKey(k) => write!(f, "unknown key `{k}`"),
             ForeignError::UnsupportedModifier(m) => write!(f, "unsupported modifier `{m}`"),
+            ForeignError::Undecided { .. } => f.write_str("undecided key code"),
         }
     }
 }
@@ -116,6 +130,28 @@ const FOREIGN_KEYS: &[(&str, Key)] = &[
     ("help", Key::Insert),
 ];
 
+/// Characters a set saved on a French AZERTY keyboard writes for keys that have no [`Key`] of
+/// their own, with the key and Shift a press of that character arrives as: egui names none of
+/// them and reports the key's position instead (`Ctrl+À` is `Ctrl+0`, `Ctrl+*` is `Ctrl+\`). The
+/// ISO key next to left Shift types `<` and, with Shift, `>` on most European layouts; it stays
+/// `IntlBackslash` with Shift kept, as the layout rules read those presses. Characters a US
+/// keyboard types with Shift (`"`, `*`, `(`, `<`) read the AZERTY way: a US set names their base
+/// key and Shift instead.
+pub const AZERTY_KEYS: &[(char, Key, bool)] = &[
+    ('&', Key::Num1, false),
+    ('é', Key::Num2, false),
+    ('"', Key::Num3, false),
+    ('(', Key::Num5, false),
+    ('è', Key::Num7, false),
+    ('ç', Key::Num9, false),
+    ('à', Key::Num0, false),
+    ('ù', Key::Quote, false),
+    ('²', Key::Backtick, false),
+    ('*', Key::Backslash, false),
+    ('<', Key::IntlBackslash, false),
+    ('>', Key::IntlBackslash, true),
+];
+
 /// Reads one shortcut as another application writes it: `Shift+Ctrl+S`, `Ctrl+Num 5`,
 /// `Page Down`, `⇧⌘S`, `Opt-Left`. `flavor` decides what `Ctrl` means. The notes say what was
 /// approximated.
@@ -153,6 +189,10 @@ pub fn read_foreign(text: &str, flavor: Flavor) -> Result<(Trigger, Vec<ReadNote
         }
         break;
     }
+    if let Some((key, shift)) = azerty_key(rest) {
+        mods.shift |= shift;
+        return Ok((Trigger::single(Chord::new(mods, key)), vec![ReadNote::Azerty]));
+    }
     let (key, numpad) = foreign_key(rest).ok_or_else(|| ForeignError::UnknownKey(rest.trim().to_owned()))?;
     let notes = if numpad { vec![ReadNote::Numpad] } else { Vec::new() };
     Ok((Trigger::single(Chord::new(mods, key)), notes))
@@ -177,6 +217,14 @@ fn apply(mods: &mut Mods, word: Word, flavor: Flavor, written: &str) -> Result<(
         Word::Unsupported => return Err(ForeignError::UnsupportedModifier(written.to_owned())),
     }
     Ok(())
+}
+
+/// The [`AZERTY_KEYS`] row for a single character, either case (`À` is `à`).
+fn azerty_key(name: &str) -> Option<(Key, bool)> {
+    let mut chars = name.trim().chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return None };
+    let c = c.to_lowercase().next().unwrap_or(c);
+    AZERTY_KEYS.iter().find(|&&(ch, _, _)| ch == c).map(|&(_, key, shift)| (key, shift))
 }
 
 /// The key a foreign key name stands for, and whether it was on the numeric keypad.

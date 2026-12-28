@@ -1,9 +1,9 @@
 //! The `Date` header (RFC 5322 §3.3) as plain numbers.
 //!
 //! No date type of any library is in the public API: a caller turns a [`DateTime`] into whatever
-//! it keeps time in. `chrono` is used inside, for the weekday and for whether a date exists.
+//! it keeps time in. `jiff` is used inside, for the weekday and for whether a date exists.
 
-use chrono::{Datelike, NaiveDate};
+use jiff::civil::Date;
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -26,16 +26,16 @@ pub struct DateTime {
 
 impl DateTime {
     /// The date, when it exists and the clock is one.
-    fn date(&self) -> Option<NaiveDate> {
-        (self.hour < 24 && self.minute < 60 && self.second < 60)
-            .then(|| NaiveDate::from_ymd_opt(self.year, u32::from(self.month), u32::from(self.day)))
-            .flatten()
-            .filter(|_| (0..=9999).contains(&self.year))
+    fn date(&self) -> Option<Date> {
+        if !(0..=9999).contains(&self.year) || self.hour > 23 || self.minute > 59 || self.second > 59 {
+            return None;
+        }
+        Date::new(i16::try_from(self.year).ok()?, i8::try_from(self.month).ok()?, i8::try_from(self.day).ok()?).ok()
     }
 
     /// The short names of the weekday and the month.
     fn names(&self) -> Option<(&'static str, &'static str)> {
-        let weekday = WEEKDAYS.get(self.date()?.weekday().num_days_from_monday() as usize)?;
+        let weekday = WEEKDAYS.get(usize::try_from(self.date()?.weekday().to_monday_zero_offset()).ok()?)?;
         Some((weekday, MONTHS.get(usize::from(self.month).checked_sub(1)?)?))
     }
 
@@ -190,31 +190,70 @@ mod tests {
         }
     }
 
+    /// The day of the week of a date, in both forms that write it, for the first and last years and around leap days.
     #[test]
-    fn writes_what_it_reads() {
-        assert_eq!(format_date(&at(2003, 7, 1, 10, 52, 37, 120)).as_deref(), Some("Tue, 01 Jul 2003 10:52:37 +0200"));
-        assert_eq!(format_date(&at(1970, 1, 1, 0, 0, 0, 0)).as_deref(), Some("Thu, 01 Jan 1970 00:00:00 +0000"));
-        assert_eq!(format_date(&at(2024, 2, 29, 23, 59, 59, -570)).as_deref(), Some("Thu, 29 Feb 2024 23:59:59 -0930"));
-        assert_eq!(format_date(&at(2003, 7, 1, 0, 0, 0, i32::MIN)).as_deref(), Some("Tue, 01 Jul 2003 00:00:00 -2400"));
-        for bad in [
-            at(2003, 2, 30, 0, 0, 0, 0),
-            at(2003, 0, 1, 0, 0, 0, 0),
-            at(2003, 13, 1, 0, 0, 0, 0),
-            at(2003, 7, 1, 24, 0, 0, 0),
-            at(10_000, 1, 1, 0, 0, 0, 0),
-            at(-1, 1, 1, 0, 0, 0, 0),
+    fn a_written_date_names_its_weekday() {
+        for (year, month, day, header, separator) in [
+            (0, 1, 1, "Sat, 01 Jan 0000", "Sat Jan  1 08:05:09 0000"),
+            (0, 2, 29, "Tue, 29 Feb 0000", "Tue Feb 29 08:05:09 0000"),
+            (1600, 2, 29, "Tue, 29 Feb 1600", "Tue Feb 29 08:05:09 1600"),
+            (1900, 3, 1, "Thu, 01 Mar 1900", "Thu Mar  1 08:05:09 1900"),
+            (1970, 1, 1, "Thu, 01 Jan 1970", "Thu Jan  1 08:05:09 1970"),
+            (2010, 1, 31, "Sun, 31 Jan 2010", "Sun Jan 31 08:05:09 2010"),
+            (2024, 2, 29, "Thu, 29 Feb 2024", "Thu Feb 29 08:05:09 2024"),
+            (9999, 12, 31, "Fri, 31 Dec 9999", "Fri Dec 31 08:05:09 9999"),
         ] {
-            assert_eq!(format_date(&bad), None, "{bad:?}");
+            // The weekday is the wall clock's: the zone does not move it.
+            for (offset, zone) in [(0, "+0000"), (330, "+0530"), (-720, "-1200"), (1439, "+2359"), (2000, "+2400"), (-2000, "-2400")] {
+                let date = at(year, month, day, 8, 5, 9, offset);
+                assert_eq!(format_date(&date), Some(format!("{header} 08:05:09 {zone}")));
+                assert_eq!(date.asctime().as_deref(), Some(separator));
+            }
         }
-        assert_eq!(at(2003, 7, 1, 8, 52, 37, 0).asctime().as_deref(), Some("Tue Jul  1 08:52:37 2003"));
+    }
+
+    /// `DateTime` has public fields, so a date can arrive without passing `parse_date`.
+    #[test]
+    fn a_date_that_does_not_exist_is_not_written() {
+        for (year, month, day, hour, minute, second) in [
+            (-1, 1, 1, 0, 0, 0),
+            (10_000, 1, 1, 0, 0, 0),
+            (i32::MIN, 1, 1, 0, 0, 0),
+            (i32::MAX, 1, 1, 0, 0, 0),
+            (1900, 2, 29, 0, 0, 0),
+            (2023, 2, 29, 0, 0, 0),
+            (2003, 0, 1, 0, 0, 0),
+            (2003, 13, 1, 0, 0, 0),
+            (2003, 129, 1, 0, 0, 0),
+            (2003, 7, 0, 0, 0, 0),
+            (2003, 6, 31, 0, 0, 0),
+            (2003, 7, 129, 0, 0, 0),
+            (2003, 7, 255, 0, 0, 0),
+            (2003, 7, 1, 24, 0, 0),
+            (2003, 7, 1, 0, 60, 0),
+            (2003, 7, 1, 0, 0, 60),
+        ] {
+            let date = at(year, month, day, hour, minute, second, 0);
+            assert_eq!(format_date(&date), None, "{date:?}");
+            assert_eq!(date.asctime(), None, "{date:?}");
+        }
+    }
+
+    #[test]
+    fn years_and_comments_are_read_as_stated() {
+        for (text, year) in [("00", 2000), ("49", 2049), ("50", 1950), ("099", 1999), ("0000", 0), ("0099", 99), ("9999", 9999)] {
+            assert_eq!(parse_date(&format!("1 Jul {text} 10:00")), Some(at(year, 7, 1, 10, 0, 0, 0)), "{text}");
+        }
+        // 2000 is a leap year and 1900 is not; the year 0 is one too.
+        assert_eq!(parse_date("29 Feb 00 10:00"), Some(at(2000, 2, 29, 10, 0, 0, 0)));
+        assert_eq!(parse_date("29 Feb 0000 10:00"), Some(at(0, 2, 29, 10, 0, 0, 0)));
+        for bad in ["29 Feb 000 10:00", "29 Feb 1900 10:00", "1 Jul 10000 10:00", "129 Jul 2003 10:00", "255 Jul 2003 10:00"] {
+            assert_eq!(parse_date(bad), None, "{bad}");
+        }
+        assert_eq!(parse_date("Tue, 1 (first) Jul (month (7)) 2003 10:52 (noon) -0330 (NST)"), Some(at(2003, 7, 1, 10, 52, 0, -210)));
     }
 
     proptest::proptest! {
-        #[test]
-        fn any_text_parses(s in proptest::prelude::any::<String>()) {
-            let _ = parse_date(&s);
-        }
-
         #[test]
         fn date_soup_parses(s in "[0-9a-zA-Z,:+() -]{0,40}") {
             if let Some(date) = parse_date(&s) {

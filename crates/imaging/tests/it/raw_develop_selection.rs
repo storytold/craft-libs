@@ -1,0 +1,323 @@
+//! The RAW Develop filmstrip's selection: several raws selected beside the one shown, an edit that changes each of them
+//! in one history step, Open naming the selected raws, and the same through the automation fields.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use craft_behavior::{PixelSize, Selection};
+use craft_imaging::raw::{Demosaic, RawDevelopSettings};
+use craft_imaging::scopes::ClippingMask;
+use craft_imaging::ui::raw_develop::{
+    RawDevelopEvent, RawDevelopOpen, RawDevelopSource, RawDevelopWorkspace, RawFilmItem, RawFilmstrip, RawPreviewRequest, RawTarget,
+};
+use craft_imaging::ui::scopes::{ScopeFrame, ScopeReadout};
+use craft_imaging::ui::wide_angle::PreviewDone;
+use craft_ui::canvas::{PixelRect, RasterSource};
+use craft_ui::contract::Bind;
+use craft_ui::dialog::{DialogHost, DialogResult, FullWindowWorkspace as _, HostedWorkspace};
+use craft_ui::primitives::Revision;
+use craft_ui::runtime::access::Role;
+use craft_ui::runtime::pending::Job;
+use craft_ui::testing::{Fixture, Target, trial};
+use egui::{Color32, ColorImage, Key, Modifiers, Vec2};
+use serde_json::json;
+
+const IMAGE: [u32; 2] = [400, 200];
+const NAMES: [&str; 4] = ["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0003.CR3", "IMG_0004.CR3"];
+
+/// A flat grey picture.
+struct Grey;
+
+impl RasterSource for Grey {
+    fn size(&self) -> PixelSize {
+        PixelSize::new(IMAGE[0], IMAGE[1])
+    }
+
+    fn revision(&self) -> Revision {
+        Revision::new(1)
+    }
+
+    fn damage(&self, since: Revision) -> Option<PixelRect> {
+        (since == self.revision()).then(PixelRect::default)
+    }
+
+    fn read(&self, _: PixelRect, _: u32, out: &mut ColorImage) {
+        out.pixels.fill(Color32::from_gray(0x80));
+    }
+}
+
+/// The app's side: one picture for before and after, Auto that changes nothing.
+struct Source(Grey);
+
+impl RawDevelopSource for Source {
+    fn after(&self) -> &dyn RasterSource {
+        &self.0
+    }
+
+    fn before(&self) -> &dyn RasterSource {
+        &self.0
+    }
+
+    fn develop(&self, _: &RawPreviewRequest) -> Job<PreviewDone, String> {
+        Job::new(|_, _| Ok(PreviewDone::new(Duration::from_millis(5))))
+    }
+
+    fn auto(&self, settings: &RawDevelopSettings) -> RawDevelopSettings {
+        settings.clone()
+    }
+
+    fn scope(&self, _: bool, _: bool, _: Option<[f64; 2]>, show: &mut dyn FnMut(Option<ScopeFrame<'_>>)) {
+        show(None);
+    }
+
+    fn clipping(&self) -> Option<(Arc<ClippingMask>, Revision)> {
+        None
+    }
+
+    fn sample(&self, _: [f64; 2], _: bool, _: bool) -> Option<ScopeReadout> {
+        None
+    }
+
+    fn has_selection(&self) -> bool {
+        false
+    }
+}
+
+type Hosted = HostedWorkspace<RawDevelopWorkspace>;
+
+/// Settings with `exposure` and `contrast`.
+fn settings(exposure: f32, contrast: f32) -> RawDevelopSettings {
+    RawDevelopSettings { exposure, contrast, ..Default::default() }
+}
+
+/// Four raws being opened, the first shown; the second and third start with their own settings.
+fn open() -> RawDevelopOpen {
+    let mut items: Vec<RawFilmItem> = NAMES.into_iter().map(RawFilmItem::new).collect();
+    items[1] = RawFilmItem::new(NAMES[1]).settings(settings(0.3, 20.0)).demosaic(Demosaic::Ahd);
+    items[2] = RawFilmItem::new(NAMES[2]).settings(settings(-0.5, 0.0)).demosaic(Demosaic::Ahd);
+    RawDevelopOpen::new(NAMES[0], PixelSize::new(IMAGE[0], IMAGE[1]), RawTarget::OpenRaw, RawDevelopSettings::default())
+        .demosaic(Demosaic::Ahd)
+        .filmstrip(items, 0)
+}
+
+struct Harness {
+    host: Rc<RefCell<DialogHost>>,
+    fixture: Fixture,
+}
+
+impl Harness {
+    fn new(open: RawDevelopOpen) -> Self {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(Vec2::new(1400.0, 1000.0));
+        host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open), Arc::new(Source(Grey))));
+        fixture.idle(10);
+        Harness { host, fixture }
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut Hosted) -> R) -> R {
+        f(self.host.borrow_mut().get_mut::<Hosted>().expect("the workspace is open"))
+    }
+
+    fn selected(&self) -> Vec<usize> {
+        self.with(|hosted| hosted.workspace().selected())
+    }
+
+    fn events(&self) -> Vec<RawDevelopEvent> {
+        self.with(Hosted::take_events)
+    }
+
+    fn tile(&self, index: usize) -> Target {
+        let tree = self.fixture.tree();
+        let tiles = [Role::LIST_BOX_OPTION, Role::LIST_ITEM].into_iter().flat_map(|role| self.fixture.by_role(role));
+        let found = tiles.into_iter().find(|target| tree.name_of(target.node).is_some_and(|name| name.contains(NAMES[index])));
+        found.unwrap_or_else(|| panic!("no filmstrip tile {index}"))
+    }
+
+    fn click_tile(&mut self, index: usize, modifiers: Modifiers) {
+        let tile = self.tile(index);
+        self.fixture.hold(modifiers).click(&tile).hold(Modifiers::NONE).idle(4);
+    }
+
+    /// Whether a node of the accessibility tree is named with `text` in it: the title row, an announcement.
+    fn shows(&self, text: &str) -> bool {
+        let tree = self.fixture.tree();
+        tree.keys().into_iter().any(|key| tree.name_of(key).is_some_and(|name| name.contains(text)))
+    }
+
+    /// Answers a filmstrip pick as the app does: shows the raw with the settings the workspace reported for it.
+    fn show(&mut self, index: usize, settings: RawDevelopSettings) {
+        self.with(|hosted| hosted.workspace_mut().show_item(index, settings.clone(), settings, Some(Demosaic::Ahd)));
+        self.fixture.idle(4);
+    }
+
+    fn set(&mut self, field: &str, value: serde_json::Value) -> Result<(), String> {
+        let ctx = self.fixture.ctx().clone();
+        let result = self.with(|hosted| {
+            let source = hosted.source().clone();
+            hosted.workspace_mut().set_json_field(&ctx, &*source, field, value)
+        });
+        self.fixture.idle(2);
+        result
+    }
+
+    fn focus_canvas(&mut self) {
+        let canvas = self.fixture.by_role(Role::CANVAS).into_iter().next().expect("the workspace shows a canvas");
+        self.fixture.click(&canvas).idle(2);
+    }
+}
+
+/// The settings the events last reported for filmstrip raw `index`.
+fn reported(events: &[RawDevelopEvent], index: usize) -> Option<RawDevelopSettings> {
+    events.iter().rev().find_map(|event| match event {
+        RawDevelopEvent::Item { index: at, settings, .. } if *at == index => Some((**settings).clone()),
+        _ => None,
+    })
+}
+
+#[trial]
+fn modified_clicks_select_beside_the_shown_raw_and_a_plain_click_shows_one() {
+    let mut harness = Harness::new(open());
+    assert!(harness.shows("IMG_0001.CR3 (1 of 4)"), "one raw selected: the title names its place");
+
+    harness.click_tile(2, Modifiers::COMMAND);
+    assert_eq!(harness.selected(), vec![0, 2], "Cmd/Ctrl-click adds a raw beside the shown one");
+    assert!(harness.shows("(2/4 Selected)"), "the title counts the selection");
+    let tree = harness.fixture.tree();
+    for (index, selected) in [(0, true), (1, false), (2, true), (3, false)] {
+        assert_eq!(tree.selected_of(harness.tile(index).node), Some(selected), "tile {index} reports its selected state");
+    }
+    assert!(!harness.events().iter().any(|event| matches!(event, RawDevelopEvent::Show(_))), "a modified click shows no other raw");
+    let focused = tree.name_of(tree.focused_key()).unwrap_or_default().to_owned();
+    assert!(focused.contains(NAMES[0]), "the keyboard focus stays on the shown raw: {focused}");
+
+    let _ = craft_ui::runtime::frame::take_output(harness.fixture.ctx());
+    harness.click_tile(3, Modifiers::SHIFT);
+    assert_eq!(harness.selected(), vec![0, 1, 2, 3], "Shift-click selects the range from the shown raw");
+    let announced = craft_ui::runtime::frame::take_output(harness.fixture.ctx()).announcements;
+    assert!(announced.iter().any(|text| text.contains("4 of 4 selected")), "a change of the count is announced: {announced:?}");
+
+    harness.click_tile(0, Modifiers::COMMAND);
+    assert!(harness.selected().contains(&0), "the shown raw stays selected");
+    harness.click_tile(2, Modifiers::COMMAND);
+    assert_eq!(harness.selected(), vec![0, 1, 3], "Cmd/Ctrl-click takes a selected raw out");
+
+    harness.click_tile(1, Modifiers::NONE);
+    assert!(harness.events().contains(&RawDevelopEvent::Show(1)), "a plain click shows the raw");
+    harness.show(1, settings(0.3, 20.0));
+    assert_eq!(harness.selected(), vec![1], "the raw shown is selected alone");
+    assert!(harness.shows("IMG_0002.CR3 (2 of 4)"), "the title follows the raw shown");
+}
+
+#[trial]
+fn cmd_a_selects_every_raw() {
+    let mut harness = Harness::new(open());
+    harness.focus_canvas();
+    harness.fixture.key(Key::A, Modifiers::COMMAND).idle(4);
+    assert_eq!(harness.selected(), vec![0, 1, 2, 3]);
+    assert!(harness.shows("(4/4 Selected)"));
+}
+
+#[trial]
+fn an_edit_with_several_selected_changes_each_and_one_undo_restores_each() {
+    let mut harness = Harness::new(open());
+    harness.click_tile(1, Modifiers::COMMAND);
+    harness.click_tile(2, Modifiers::COMMAND);
+    let _ = harness.events();
+
+    let slider = {
+        let tree = harness.fixture.tree();
+        harness.fixture.by_role(Role::SLIDER).into_iter().find(|target| tree.name_of(target.node) == Some("Exposure")).expect("an Exposure slider")
+    };
+    harness.fixture.click_at(slider.center() + Vec2::new(40.0, 0.0)).idle(4);
+    let shown = harness.with(|hosted| hosted.workspace().session().exposure);
+    assert!(shown > 0.0, "the click sets Exposure");
+    let events = harness.events();
+    let second = reported(&events, 1).expect("the second raw is reported");
+    let third = reported(&events, 2).expect("the third raw is reported");
+    assert_eq!((second.exposure, third.exposure), (shown, shown), "each selected raw takes the new Exposure");
+    assert_eq!(second.contrast, 20.0, "and keeps its other settings");
+    assert!(reported(&events, 3).is_none(), "a raw not selected is left alone");
+
+    harness.focus_canvas();
+    harness.fixture.key(Key::Z, Modifiers::COMMAND).idle(4);
+    let events = harness.events();
+    assert_eq!(harness.with(|hosted| hosted.workspace().session().exposure), 0.0, "undo steps the shown raw back");
+    assert_eq!(reported(&events, 1).map(|s| s.exposure), Some(0.3), "and each other raw to its own Exposure");
+    assert_eq!(reported(&events, 2).map(|s| s.exposure), Some(-0.5));
+
+    harness.fixture.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT).idle(4);
+    assert_eq!(reported(&harness.events(), 1).map(|s| s.exposure), Some(shown), "redo applies it to them again");
+}
+
+#[trial]
+fn open_names_the_selected_raws() {
+    let mut harness = Harness::new(open());
+    harness.click_tile(2, Modifiers::COMMAND);
+    let button = harness.fixture.by_label("Open").expect("Open");
+    harness.fixture.click(&button).idle(4);
+    let result = harness.host.borrow_mut().take::<Hosted>().and_then(DialogResult::ok).expect("Open finishes");
+    assert_eq!(result.selected, vec![0, 2]);
+}
+
+#[trial]
+fn automation_selects_shows_and_edits_the_selection() {
+    let mut harness = Harness::new(open());
+    harness.set("select", json!([3])).expect("select");
+    let fields = harness.with(|hosted| hosted.workspace().json_fields(&**hosted.source())).expect("fields");
+    assert_eq!(fields["filmstrip"]["selected"], json!([0, 3]), "the shown raw stays selected: {fields}");
+    assert_eq!(fields["filmstrip"]["items"][3]["selected"], json!(true));
+
+    harness.set("exposure", json!(1.0)).expect("exposure");
+    let held = harness.with(|hosted| hosted.workspace().item_settings(3).map(|s| s.exposure));
+    assert_eq!(held, Some(1.0), "the workspace hands out the changed settings at once");
+    let events = harness.events();
+    assert_eq!(reported(&events, 3).map(|s| s.exposure), Some(1.0), "a field set with several selected changes each");
+    assert!(reported(&events, 1).is_none());
+
+    assert!(harness.set("select", json!([9])).is_err(), "a place past the filmstrip is refused");
+    assert_eq!(harness.selected(), vec![0, 3], "and changes nothing");
+    harness.set("selectAll", json!(true)).expect("selectAll");
+    assert_eq!(harness.selected(), vec![0, 1, 2, 3]);
+    harness.set("show", json!(2)).expect("show");
+    assert!(harness.events().contains(&RawDevelopEvent::Show(2)));
+
+    let filter = RawDevelopOpen::new("Layer 1", PixelSize::new(IMAGE[0], IMAGE[1]), RawTarget::Filter, RawDevelopSettings::default());
+    let mut harness = Harness::new(filter);
+    assert!(harness.set("select", json!([0])).is_err(), "a filter has no filmstrip to select in");
+}
+
+#[trial]
+fn a_plain_click_selects_the_incoming_raw_alone_in_a_standalone_filmstrip() {
+    let items: Vec<RawFilmItem> = NAMES.into_iter().map(RawFilmItem::new).collect();
+    let state = Rc::new(RefCell::new((0_usize, Selection::new(vec![0, 2], Some(0), Some(0)))));
+    let shown = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = shown.borrow_mut();
+        let (current, selected) = &mut *held;
+        let _ = RawFilmstrip::new(&items, Bind::bound(current)).selected(selected).show(ui);
+    });
+    fixture.room(Vec2::new(400.0, 1000.0));
+    fixture.idle(4);
+    let tree = fixture.tree();
+    let tiles = [Role::LIST_BOX_OPTION, Role::LIST_ITEM].into_iter().flat_map(|role| fixture.by_role(role));
+    let second = tiles.into_iter().find(|target| tree.name_of(target.node).is_some_and(|name| name.contains(NAMES[1]))).expect("tile 1");
+    fixture.click(&second).idle(4);
+    let (current, selected) = state.borrow().clone();
+    assert_eq!(current, 1, "the plain click shows the raw");
+    assert_eq!(selected.items, vec![1], "and selects it alone");
+}
+
+#[trial]
+fn the_shown_tile_follows_a_demosaic_change() {
+    let mut harness = Harness::new(open());
+    harness.set("select", json!([1])).expect("select");
+    harness.set("demosaic", json!("mhc")).expect("demosaic");
+    let tiles: Vec<Option<Demosaic>> = harness.with(|hosted| hosted.workspace().filmstrip().iter().map(|tile| tile.demosaic).collect());
+    assert_eq!(tiles[0], Some(Demosaic::Mhc), "the shown raw's tile");
+    assert_eq!(tiles[1], Some(Demosaic::Mhc), "the other selected raw's tile");
+    assert_eq!(tiles[2], Some(Demosaic::Ahd), "a raw not selected keeps its own");
+}

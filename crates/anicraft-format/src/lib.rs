@@ -7,6 +7,7 @@
 //! [`read`] passes the actual nested Serde deserializer to the caller's [`PayloadDecoder`]. That
 //! keeps payload parsing in the app's model crate while preserving the original stream order,
 //! global JSON error locations, and path-table guard lifetime.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use serde::{
     Serialize,
@@ -34,7 +35,12 @@ struct EnvelopeOut<'a, P, T> {
 
 /// Serializes the envelope in its stable wire order and uses AniCraft's compact/pretty threshold.
 pub fn write<P: Serialize, T: Serialize>(generator: &str, paths: &[P], document: &T) -> Result<String, serde_json::Error> {
-    let envelope = EnvelopeOut { format: FORMAT_NAME, version: FORMAT_VERSION, generator, paths, document };
+    write_version(FORMAT_VERSION, generator, paths, document)
+}
+
+/// Serializes the envelope with an explicit format version and AniCraft's compact/pretty threshold.
+pub fn write_version<P: Serialize, T: Serialize>(version: u32, generator: &str, paths: &[P], document: &T) -> Result<String, serde_json::Error> {
+    let envelope = EnvelopeOut { format: FORMAT_NAME, version, generator, paths, document };
     let compact = serde_json::to_string(&envelope)?;
     if compact.len() < PRETTY_LIMIT { serde_json::to_string_pretty(&envelope) } else { Ok(compact) }
 }

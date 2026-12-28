@@ -114,6 +114,15 @@ pub const CUSTOM_XML_ROOTS: &str = "wordcraft:customXml.roots";
 /// The original `word/settings.xml` when it holds settings the model doesn't (merged into on
 /// save by `write::settings_merge`). Not a package part: WordCraft's own bookkeeping.
 pub const SETTINGS_ORIG: &str = "wordcraft:settings.orig";
+/// Retained relationship map for mail-merge sources referenced by the original settings.
+pub const MAIL_MERGE_RELS: &str = "wordcraft:settings.mailMerge.rels";
+/// The theme's East Asian, complex-script and per-script fonts (`a:ea`, `a:cs`, `a:font
+/// script="Hans"` in `a:majorFont` / `a:minorFont`), which the model doesn't hold: `major|minor
+/// \tface\tea|cs\ttypeface` and `major|minor\tscript\t<script>\ttypeface` lines (per font, at
+/// most 256 script ids of 8 characters or fewer and 256 longer ones, such as `zh-Hant-TW`). Written back into the theme on save, so the
+/// `w:eastAsiaTheme` and `w:cstheme` slots a save keeps still name a font in Word. Not a package
+/// part: WordCraft's own bookkeeping.
+pub const THEME_FONTS: &str = "wordcraft:theme.fonts";
 /// Extended properties (`docProps/app.xml`) the model doesn't hold but a save keeps
 /// ([`APP_KEPT_PROPS`]): `name\tvalue` lines. Not a package part: WordCraft's own bookkeeping.
 pub const APP_KEPT: &str = "wordcraft:app.kept";
@@ -317,6 +326,19 @@ impl Package {
         match self.get(name) {
             Some(b) => {
                 let (el, count) = xml::parse_counted(b, self.budget.get().min(xml::MAX_ELEMENTS))?;
+                self.charge(count)?;
+                Ok(Some(el))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// [`Package::xml`] with the names and namespace declarations as written
+    /// ([`xml::parse_as_written_counted`]), charged against the same budget.
+    pub(crate) fn xml_as_written(&self, name: &str) -> Result<Option<craft_xml::El>, DocxError> {
+        match self.get(name) {
+            Some(b) => {
+                let (el, count) = xml::parse_as_written_counted(b, self.budget.get().min(xml::MAX_ELEMENTS))?;
                 self.charge(count)?;
                 Ok(Some(el))
             }

@@ -1,5 +1,5 @@
 use super::export::HEAD_SIZES;
-use super::state::St;
+use super::state::{Dest, ListLevel, St};
 use super::{Fmt, Kind, ListInfo, Para, Reader, model};
 
 impl Reader {
@@ -31,6 +31,7 @@ impl Reader {
             out.size = out.size.or(d.size);
             out.font = out.font.or(d.font);
             out.rtl = out.rtl.or(d.rtl);
+            out.widow = out.widow.or(d.widow);
             cur = d.based_on;
         }
         out
@@ -91,13 +92,22 @@ impl Reader {
         // Direct `\rtlpar`/`\ltrpar` wins over the style's direction.
         p.rtl = st.rtldir.or_else(|| self.file_style(st.style).rtl).unwrap_or(false);
         p.page_break = st.pagebb;
+        // The widow words carry the state: the paragraph's own `\widctlpar`/`\nowidctlpar`
+        // wins, then its style's, then the document-level `\widowctrl` (which `\pard` leaves
+        // alone) decides — off by default, not every paragraph importing as on (#7098).
+        let x = p.extra.get_or_insert_with(Default::default);
+        x.widow_control = Some(st.widctlpar.or_else(|| self.file_style(st.style).widow).unwrap_or(st.widow_doc));
         p.spacing = spacing(st);
         p.borders = st.borders.any_visible().then_some(st.borders);
         if let Some(ls) = st.ls {
             let list = self.overrides.get(&ls).and_then(|id| self.lists.get(id));
             let lv = st.ilvl.min(8);
-            let ordered = list.and_then(|l| l.get(lv as usize).copied()).unwrap_or(false);
-            p.list = Some(ListInfo { ordered, level: lv, start: 1, ..Default::default() });
+            let level = list.and_then(|l| l.get(lv as usize));
+            let ordered = level.is_some_and(|l| l.ordered);
+            // The level's start number and label (#2085); a level without level text keeps none.
+            let start = level.map_or(1, |l| l.start);
+            let label = level.and_then(ListLevel::label);
+            p.list = Some(ListInfo { ordered, level: lv, start, label, ..Default::default() });
         }
         p
     }
@@ -140,6 +150,8 @@ pub(super) struct StyleDef {
     pub(super) font: Option<i32>,
     /// `\rtlpar` (`Some(true)`) or `\ltrpar`: the paragraph direction the style sets.
     pub(super) rtl: Option<bool>,
+    /// `\widctlpar` (`Some(true)`) or `\nowidctlpar`: the widow control the style sets.
+    pub(super) widow: Option<bool>,
 }
 
 /// Clear from `f` the formatting a paragraph of kind `kind` gets from its style, whose
@@ -208,6 +220,9 @@ pub(super) fn is_format_word(w: &str) -> bool {
             | "s"
             | "outlinelevel"
             | "pagebb"
+            | "widowctrl"
+            | "widctlpar"
+            | "nowidctlpar"
             | "rtlpar"
             | "ltrpar"
             | "rtldir"
@@ -226,6 +241,9 @@ pub(super) fn is_format_word(w: &str) -> bool {
             | "fi"
             | "brdrw"
             | "brdrcf"
+            // A character border is character formatting: `\chbrdr` and the border words that
+            // follow it are replayed from an `\oldcprops` group.
+            | "chbrdr"
     ) || (w.starts_with("ul") && w.len() <= 8)
         || w.starts_with("brdr")
 }
@@ -251,7 +269,11 @@ pub(super) fn is_char_format_word(w: &str) -> bool {
             | "chcbpat"
             | "cb"
             | "v"
+            // A character border is character formatting: `\chbrdr` and the border words that
+            // follow it belong in an `\oldcprops` group's replay.
+            | "chbrdr"
     ) || (w.starts_with("ul") && w.len() <= 8)
+        || w.starts_with("brdr")
 }
 
 /// The spacing and indents in points of the paragraph formatting `st`.
@@ -259,12 +281,14 @@ fn spacing(st: &St) -> model::Spacing {
     use craft_wordmodel::props::LineSpacing;
     let pt = |v: i32| (v as f32 / 20.0).clamp(-1584.0, 1584.0);
     let gap = |v: Option<i32>| v.map(|v| pt(v).max(0.0));
-    let sl = st.sl;
+    let old = st.dest == Dest::OldProps(true);
+    let sl = st.sl.unwrap_or(0);
     let line = if sl == 0 {
-        None
+        (old && st.sl == Some(0) && st.slmult == Some(false)).then_some(LineSpacing::AtLeast(0.0))
     } else if sl < 0 {
-        Some(LineSpacing::Exactly(pt(sl.saturating_neg()).max(1.0)))
-    } else if st.slmult {
+        let min = if old { 0.7 } else { 1.0 };
+        Some(LineSpacing::Exactly(pt(sl.saturating_neg()).max(min)))
+    } else if st.slmult == Some(true) {
         // \sl240\slmult1 is single spacing.
         Some(LineSpacing::Multiple((sl as f32 / 240.0).clamp(0.06, 132.0)))
     } else {

@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 pub(crate) mod flate {
     use super::*;
-    use crate::filter::lzw_flate::{PredictorParams, apply_predictor};
+    use crate::filter::lzw_flate::{PredictorParams, apply_predictor, untagged_png_rows};
 
     pub(crate) use fallback::FlateState;
 
@@ -17,66 +17,116 @@ pub(crate) mod flate {
     }
     use crate::object::Dict;
 
-    /// PdfCraft patch: `limit` is the most bytes inflated (see `filter::decode_limit`).
-    #[cfg(feature = "unsafe")]
-    pub(crate) fn decode(data: &[u8], params: &Dict<'_>, limit: usize) -> Option<Vec<u8>> {
-        decode_controlled(data, params, limit, None)
+    /// PdfCraft patch: `limit` is the most bytes inflated (see `filter::decode_limit`), and `rows`
+    /// the `/Height` of the image the data is the samples of, if it is (see [`untagged_png_rows`]).
+    #[cfg(test)]
+    pub(crate) fn decode(
+        data: &[u8],
+        params: &Dict<'_>,
+        limit: usize,
+        rows: Option<usize>,
+    ) -> Option<Vec<u8>> {
+        decode_controlled(data, params, limit, None, rows, &mut false)
     }
 
+    pub(crate) fn decode_controlled(
+        data: &[u8],
+        params: &Dict<'_>,
+        limit: usize,
+        control: Option<&crate::cancel::Control>,
+        rows: Option<usize>,
+        cut: &mut bool,
+    ) -> Option<Vec<u8>> {
+        let mut output_cut = false;
+        #[cfg(feature = "unsafe")]
+        let (data, complete) = {
+            let decoded = inflate(data, limit, control, &mut output_cut)?;
+            // Craft patch (cut images): a zero-byte read can mean EOF. Check for a final block
+            // when a cut in the input matters, keeping the bytes from the normal decoder.
+            let complete = if *cut && !output_cut {
+                let mut state = FlateState::new(data);
+                let mut probe = Vec::new();
+                state.decode_into_controlled(data, &mut probe, decoded.len().saturating_add(1), control);
+                crate::cancel::check(control)?;
+                state.complete() && probe == decoded
+            } else {
+                false
+            };
+            (decoded, complete)
+        };
+        #[cfg(not(feature = "unsafe"))]
+        let (data, complete) = fallback::decode(data, limit, control, &mut output_cut)?;
+        // PdfCraft patch: output cut at the limit is reported, never dropped silently.
+        if output_cut {
+            warn!("flate stream stopped at its decode limit of {limit} bytes");
+        }
+        let mut params = PredictorParams::from_params(params);
+        params.control = control.cloned();
+        // Craft patch (cut images): the length of cut data doesn't say whether its rows have tags.
+        // A complete Flate stream can still be read when an earlier filter cut trailing bytes.
+        let rows = rows.filter(|_| !output_cut && (!*cut || complete));
+        *cut = output_cut || (*cut && !complete);
+        undo_predictor(data, &params, rows)
+    }
+
+    /// The inflated data before any predictor is undone.
     #[cfg(feature = "unsafe")]
-    pub(crate) fn decode_controlled(data: &[u8], params: &Dict<'_>, limit: usize, control: Option<&crate::cancel::Control>) -> Option<Vec<u8>> {
+    fn inflate(data: &[u8], limit: usize, control: Option<&crate::cancel::Control>, cut: &mut bool) -> Option<Vec<u8>> {
         use flate2::read::{DeflateDecoder, ZlibDecoder};
         use std::io::Read;
 
-        // Read in chunks and never past `limit`, so the buffer doesn't grow past it either.
-        fn read_up_to(mut decoder: impl Read, limit: usize, control: Option<&crate::cancel::Control>) -> Option<Vec<u8>> {
+        // Craft patch (cut images): read in chunks, with at most one byte past the limit to tell
+        // whether the stream goes on.
+        fn read_up_to(
+            mut decoder: impl Read,
+            limit: usize,
+            control: Option<&crate::cancel::Control>,
+            cut: &mut bool,
+        ) -> Option<Vec<u8>> {
             let mut result = Vec::new();
             let mut chunk = vec![0; 64 * 1024];
-            while result.len() < limit {
+            loop {
                 crate::cancel::check(control)?;
-                let n = decoder.read(&mut chunk).ok()?;
-                if n == 0 {
-                    break;
+                let left = limit.saturating_sub(result.len());
+                let request = chunk.len().min(left.saturating_add(1));
+                let n = match decoder.read(&mut chunk[..request]) {
+                    Ok(0) => return Some(result),
+                    Ok(n) => n,
+                    // Broken past the limit: what it holds up to there is read.
+                    Err(_) if left == 0 && !result.is_empty() => return Some(result),
+                    Err(_) => return None,
+                };
+                result.extend_from_slice(chunk.get(..n.min(left))?);
+                if n > left {
+                    *cut = true;
+                    return Some(result);
                 }
-                let take = n.min(limit - result.len());
-                result.extend_from_slice(chunk.get(..take)?);
             }
-            Some(result)
         }
-        let zlib_stream = |data: &[u8]| read_up_to(ZlibDecoder::new(crate::cancel::Input::new(data, control)), limit, control);
-        let deflate_stream = |data: &[u8]| read_up_to(DeflateDecoder::new(crate::cancel::Input::new(data, control)), limit, control);
-
-        let decoded = zlib_stream(data)
-            .or_else(|| deflate_stream(data))
+        read_up_to(ZlibDecoder::new(crate::cancel::Input::new(data, control)), limit, control, cut)
+            .or_else(|| read_up_to(DeflateDecoder::new(crate::cancel::Input::new(data, control)), limit, control, cut))
             .or_else(|| {
                 warn!("flate stream is broken, decoding with fallback");
 
-                fallback::decode(data, limit, control)
-            })?;
-        // PdfCraft patch: output cut at the limit is reported, never dropped silently.
-        if decoded.len() >= limit {
-            warn!("flate stream stopped at its decode limit of {limit} bytes");
-        }
-        let mut params = PredictorParams::from_params(params);
-        params.control = control.cloned();
-        apply_predictor(decoded, &params)
+                fallback::decode(data, limit, control, cut).map(|(decoded, _)| decoded)
+            })
     }
 
-    #[cfg(not(feature = "unsafe"))]
-    pub(crate) fn decode(data: &[u8], params: &Dict<'_>, limit: usize) -> Option<Vec<u8>> {
-        decode_controlled(data, params, limit, None)
-    }
-
-    #[cfg(not(feature = "unsafe"))]
-    pub(crate) fn decode_controlled(data: &[u8], params: &Dict<'_>, limit: usize, control: Option<&crate::cancel::Control>) -> Option<Vec<u8>> {
-        let decoded = fallback::decode(data, limit, control)?;
-        // PdfCraft patch: output cut at the limit is reported, never dropped silently.
-        if decoded.len() >= limit {
-            warn!("flate stream stopped at its decode limit of {limit} bytes");
+    /// PdfCraft patch: the predictor undone, unless the image's rows carry none
+    /// ([`untagged_png_rows`]): the data is then its samples as they are, which is reported.
+    fn undo_predictor(
+        decoded: Vec<u8>,
+        params: &PredictorParams,
+        rows: Option<usize>,
+    ) -> Option<Vec<u8>> {
+        if untagged_png_rows(params, decoded.len(), rows) {
+            warn!(
+                "flate image rows carry no PNG predictor tags, read as stored ({} rows)",
+                rows.unwrap_or(0)
+            );
+            return Some(decoded);
         }
-        let mut params = PredictorParams::from_params(params);
-        params.control = control.cloned();
-        apply_predictor(decoded, &params)
+        apply_predictor(decoded, params)
     }
 
     /// Ported from <https://github.com/mozilla/pdf.js/blob/master/src/core/flate_stream.js>
@@ -85,17 +135,25 @@ pub(crate) mod flate {
         use alloc::vec;
         use alloc::vec::Vec;
 
-        pub(crate) fn decode(data: &[u8], limit: usize, control: Option<&crate::cancel::Control>) -> Option<Vec<u8>> {
-            flate_decode(data, limit, control)
-        }
-
-        fn flate_decode(data: &[u8], limit: usize, control: Option<&crate::cancel::Control>) -> Option<Vec<u8>> {
+        pub(super) fn decode(
+            data: &[u8],
+            limit: usize,
+            control: Option<&crate::cancel::Control>,
+            cut: &mut bool,
+        ) -> Option<(Vec<u8>, bool)> {
             let mut state = FlateState::new(data);
             let mut output = Vec::new();
             state.decode_into_controlled(data, &mut output, limit, control);
+            // Craft patch (cut images): one more byte says whether the stream goes on past the
+            // limit.
+            let mut next = Vec::new();
+            if output.len() >= limit {
+                state.decode_into_controlled(data, &mut next, 1, control);
+            }
 
             crate::cancel::check(control)?;
-            Some(output)
+            *cut = !next.is_empty();
+            Some((output, state.complete()))
         }
 
         /// PdfCraft patch: where a Flate stream is between two calls of [`FlateState::decode_into`].
@@ -913,21 +971,31 @@ pub(crate) mod lzw {
     /// Decode a LZW-encoded stream. PdfCraft patch: `limit` is the most bytes produced (see
     /// `filter::decode_limit`); with a full table every 12-bit code can repeat an entry of
     /// thousands of bytes.
+    #[cfg(test)]
     pub(crate) fn decode(data: &[u8], params: &Dict<'_>, limit: usize) -> Option<Vec<u8>> {
-        decode_controlled(data, params, limit, None)
+        decode_controlled(data, params, limit, None, &mut false)
     }
 
-    pub(crate) fn decode_controlled(data: &[u8], params: &Dict<'_>, limit: usize, control: Option<&crate::cancel::Control>) -> Option<Vec<u8>> {
+    pub(crate) fn decode_controlled(
+        data: &[u8],
+        params: &Dict<'_>,
+        limit: usize,
+        control: Option<&crate::cancel::Control>,
+        cut: &mut bool,
+    ) -> Option<Vec<u8>> {
         let mut params = PredictorParams::from_params(params);
         params.control = control.cloned();
 
-        let decoded = decode_impl(data, params.early_change, limit, control)?;
+        let mut output_cut = false;
+        let (data, complete) = decode_impl(data, params.early_change, limit, control, &mut output_cut)?;
         // PdfCraft patch: output cut at the limit is reported, never dropped silently.
-        if decoded.len() >= limit {
+        if output_cut {
             warn!("LZW stream stopped at its decode limit of {limit} bytes");
         }
 
-        apply_predictor(decoded, &params)
+        // Craft patch (cut images): the EOD code makes any missing suffix irrelevant.
+        *cut = output_cut || (*cut && !complete);
+        apply_predictor(data, &params)
     }
 
     const CLEAR_TABLE: usize = 256;
@@ -935,7 +1003,13 @@ pub(crate) mod lzw {
     const MAX_ENTRIES: usize = 4096;
     const INITIAL_SIZE: u16 = 258;
 
-    fn decode_impl(data: &[u8], early_change: bool, limit: usize, control: Option<&crate::cancel::Control>) -> Option<Vec<u8>> {
+    fn decode_impl(
+        data: &[u8],
+        early_change: bool,
+        limit: usize,
+        control: Option<&crate::cancel::Control>,
+        cut: &mut bool,
+    ) -> Option<(Vec<u8>, bool)> {
         let mut table = Table::new(early_change);
         let mut bit_size = table.code_length();
         let mut reader = BitReader::new(data);
@@ -950,14 +1024,11 @@ pub(crate) mod lzw {
             checks.at(codes)?;
             output_checks.at(decoded.len())?;
             codes += 1;
-            if decoded.len() >= limit {
-                return Some(decoded);
-            }
             let next = match reader.read(bit_size) {
                 Some(code) => code as usize,
                 None => {
                     warn!("premature EOF in LZW stream, EOD code missing");
-                    return Some(decoded);
+                    return Some((decoded, false));
                 }
             };
 
@@ -967,7 +1038,12 @@ pub(crate) mod lzw {
                     prev = None;
                     bit_size = table.code_length();
                 }
-                EOD => return Some(decoded),
+                EOD => return Some((decoded, true)),
+                // Craft patch (cut images): the stream goes on past the limit, if the code is one.
+                code if decoded.len() >= limit => {
+                    *cut = code < table.size() || (code == table.size() && prev.is_some());
+                    return Some((decoded, false));
+                }
                 new => {
                     if new > table.size() {
                         warn!("invalid LZW code: {} (table size: {})", new, table.size());
@@ -976,10 +1052,12 @@ pub(crate) mod lzw {
 
                     // PdfCraft patch: never past `limit`.
                     let left = limit.saturating_sub(decoded.len());
+                    let produced;
                     if new < table.size() {
                         let entry = table.get(new)?;
                         let first_byte = entry[0];
-                        decoded.extend_from_slice(entry.get(..entry.len().min(left))?);
+                        produced = entry.len();
+                        decoded.extend_from_slice(entry.get(..produced.min(left))?);
 
                         if let Some(prev_code) = prev {
                             table.register(prev_code, first_byte);
@@ -990,10 +1068,16 @@ pub(crate) mod lzw {
                         let first_byte = prev_entry[0];
 
                         let new_entry = table.register(prev_code, first_byte)?;
-                        decoded.extend_from_slice(new_entry.get(..new_entry.len().min(left))?);
+                        produced = new_entry.len();
+                        decoded.extend_from_slice(new_entry.get(..produced.min(left))?);
                     } else {
                         warn!("LZW decode error: code {new} not found and prev is None");
                         return None;
+                    }
+                    // Craft patch (cut images): part of this entry is past the limit.
+                    if produced > left {
+                        *cut = true;
+                        return Some((decoded, false));
                     }
 
                     bit_size = table.code_length();
@@ -1117,6 +1201,21 @@ impl PredictorParams {
     }
 }
 
+/// PdfCraft patch: whether `len` bytes of an image `rows` high (`None` for data that isn't an
+/// image's samples) are its rows without the filter-type byte each row starts with under a PNG
+/// predictor (ISO 32000-2 §7.4.4.4): exactly `rows` × the row's bytes, where the predicted data
+/// would be `rows` × (the row's bytes + 1). Some writers declare `/Predictor 15` without applying
+/// it; read with the predictor, every row's first byte was taken for a filter type, the image
+/// shifted a byte a row and came out short, drawn in fragments. PDFium, MuPDF and Poppler read
+/// such data as the samples it is. Any other length is decoded with the predictor, as before.
+fn untagged_png_rows(params: &PredictorParams, len: usize, rows: Option<usize>) -> bool {
+    let row_len = params.row_length_in_bytes();
+    params.predictor >= 10
+        && matches!(params.bits_per_component, 1 | 2 | 4 | 8 | 16)
+        && row_len > 0
+        && rows.filter(|&r| r > 0).and_then(|r| r.checked_mul(row_len)) == Some(len)
+}
+
 fn apply_predictor(data: Vec<u8>, params: &PredictorParams) -> Option<Vec<u8>> {
     crate::cancel::check(params.control.as_ref())?;
     match params.predictor {
@@ -1151,15 +1250,31 @@ fn apply_predictor(data: Vec<u8>, params: &PredictorParams) -> Option<Vec<u8>> {
                 return None;
             }
 
-            let (bit_size, chunk_len) = if is_png_predictor {
-                (
-                    8,
-                    // PdfCraft patch: in usize (the u8 product overflowed).
-                    (usize::from(params.colors) * usize::from(params.bits_per_component)).div_ceil(8),
-                )
-            } else {
-                (params.bits_per_component, params.colors as usize)
-            };
+            if is_png_predictor {
+                // PdfCraft patch: PNG predictors work on bytes whatever the bit depth, so they are
+                // undone a row at a time on byte slices instead of through the bit-level readers.
+                // In usize (the u8 product overflowed).
+                let bpp = (usize::from(params.colors) * usize::from(params.bits_per_component))
+                    .div_ceil(8);
+                return unfilter_png(&data, row_len, bpp, params.control.as_ref());
+            }
+
+            if i == 2
+                && matches!(params.bits_per_component, 8 | 16)
+                && params.control.is_none()
+                && !bit_level_only()
+            {
+                // PdfCraft patch: whole-byte samples are undone a row at a time on byte slices
+                // instead of through the bit-level readers, which packed samples need.
+                let sample_len = usize::from(params.bits_per_component / 8);
+                let pixel_len = usize::from(params.colors).saturating_mul(sample_len);
+                return Some(undo_tiff_bytes(data, row_len, pixel_len, sample_len));
+            }
+
+            #[cfg(all(test, feature = "std"))]
+            BIT_LEVEL_TIFF_ROWS.with(|rows| rows.set(rows.get().saturating_add(num_rows)));
+
+            let (bit_size, chunk_len) = (params.bits_per_component, params.colors as usize);
             let zero_row = vec![0; row_len];
             let mut prev_row = BitChunks::new(&zero_row, bit_size, chunk_len)?;
             let zero_col = BitChunk::new(0, chunk_len);
@@ -1169,56 +1284,7 @@ fn apply_predictor(data: Vec<u8>, params: &PredictorParams) -> Option<Vec<u8>> {
 
             for in_row in data.chunks_exact(total_row_len) {
                 crate::cancel::check(params.control.as_ref())?;
-                if is_png_predictor {
-                    let predictor = in_row[0];
-                    let in_data = &in_row[1..];
-                    let in_data_chunks = BitChunks::new(in_data, bit_size, chunk_len)?;
-
-                    match predictor {
-                        1 => apply::<Sub>(
-                            prev_row,
-                            zero_col.clone(),
-                            zero_col.clone(),
-                            in_data_chunks,
-                            &mut writer,
-                            run,
-                        )?,
-                        2 => apply::<Up>(
-                            prev_row,
-                            zero_col.clone(),
-                            zero_col.clone(),
-                            in_data_chunks,
-                            &mut writer,
-                            run,
-                        )?,
-                        3 => apply::<Avg>(
-                            prev_row,
-                            zero_col.clone(),
-                            zero_col.clone(),
-                            in_data_chunks,
-                            &mut writer,
-                            run,
-                        )?,
-                        4 => apply::<Paeth>(
-                            prev_row,
-                            zero_col.clone(),
-                            zero_col.clone(),
-                            in_data_chunks,
-                            &mut writer,
-                            run,
-                        )?,
-                        _ => {
-                            // Just copy the data.
-                            let mut reader = BitReader::new(in_data);
-                            let mut checks = crate::cancel::Checkpoints::new(params.control.as_ref());
-
-                            while let Some(data) = reader.read(bit_size) {
-                                checks.at(writer.cur_pos())?;
-                                writer.write(data);
-                            }
-                        }
-                    }
-                } else if i == 2 {
+                if i == 2 {
                     apply::<Sub>(
                         prev_row,
                         zero_col.clone(),
@@ -1251,6 +1317,179 @@ struct PredictorRun<'a> {
     chunk_len: usize,
     bit_size: u8,
     control: Option<&'a crate::cancel::Control>,
+}
+
+
+/// PdfCraft patch: undoes TIFF predictor 2 (ISO 32000-2 §7.4.4.4, Table 10; TIFF 6.0 §14)
+/// for 8- and 16-bit samples, in rows of `row_len` bytes holding pixels of `pixel_len` bytes,
+/// each sample `sample_len` bytes (1 or 2, big-endian): every sample is added to the same
+/// component of the pixel to its left, wrapping at the sample's width. Bytes after the last
+/// complete row are dropped, as the bit-level path drops them.
+fn undo_tiff_bytes(
+    mut data: Vec<u8>,
+    row_len: usize,
+    pixel_len: usize,
+    sample_len: usize,
+) -> Vec<u8> {
+    let num_rows = data.len() / row_len.max(1);
+    data.truncate(num_rows.saturating_mul(row_len));
+    if pixel_len == 0 {
+        return data;
+    }
+
+    for row in data.chunks_exact_mut(row_len) {
+        let mut pixels = row.chunks_exact_mut(pixel_len);
+        let Some(mut left) = pixels.next() else {
+            continue;
+        };
+        for px in pixels {
+            if sample_len == 2 {
+                for (c, l) in px.chunks_exact_mut(2).zip(left.chunks_exact(2)) {
+                    if let ([c0, c1], [l0, l1]) = (c, l) {
+                        let sum = u16::from_be_bytes([*c0, *c1])
+                            .wrapping_add(u16::from_be_bytes([*l0, *l1]));
+                        [*c0, *c1] = sum.to_be_bytes();
+                    }
+                }
+            } else {
+                for (c, l) in px.iter_mut().zip(left.iter()) {
+                    *c = c.wrapping_add(*l);
+                }
+            }
+            left = px;
+        }
+    }
+
+    data
+}
+
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    /// PdfCraft patch tests: rows the bit-level TIFF predictor path has undone on this thread.
+    static BIT_LEVEL_TIFF_ROWS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    /// PdfCraft patch tests: send whole-byte TIFF samples through the bit-level path too.
+    static BIT_LEVEL_ONLY: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// PdfCraft patch: whether whole-byte TIFF samples must take the bit-level path (only when a
+/// test compares the two paths).
+#[cfg(all(test, feature = "std"))]
+fn bit_level_only() -> bool {
+    BIT_LEVEL_ONLY.with(core::cell::Cell::get)
+}
+
+#[cfg(not(all(test, feature = "std")))]
+fn bit_level_only() -> bool {
+    false
+}
+
+/// PdfCraft patch: undoes PNG row filters (ISO 32000-2 §7.4.4.4, PNG specification §9) in
+/// rows of `row_len` bytes, each after its filter-type byte, with `bpp` bytes per complete pixel
+/// (at least 1). An unknown filter type copies the row as it is. Bytes after the last complete
+/// row are dropped.
+fn unfilter_png(
+    data: &[u8],
+    row_len: usize,
+    bpp: usize,
+    control: Option<&crate::cancel::Control>,
+) -> Option<Vec<u8>> {
+    let bpp = bpp.max(1);
+    let in_row_len = row_len.saturating_add(1);
+    let num_rows = data.len() / in_row_len;
+    let mut out = vec![0; num_rows.saturating_mul(row_len)];
+    let zero_row = vec![0; row_len];
+    let mut prev: &[u8] = &zero_row;
+    let mut checks = crate::cancel::Checkpoints::new(control);
+    let mut work = 0usize;
+
+    for (cur, in_row) in out
+        .chunks_exact_mut(row_len)
+        .zip(data.chunks_exact(in_row_len))
+    {
+        let Some((&filter, src)) = in_row.split_first() else {
+            break;
+        };
+
+        match filter {
+            1 => {
+                let mut left: &[u8] = &zero_row;
+                for (px, src) in cur.chunks_mut(bpp).zip(src.chunks(bpp)) {
+                    for ((c, s), l) in px.iter_mut().zip(src).zip(left) {
+                        checks.at(work)?;
+                        work = work.saturating_add(1);
+                        *c = s.wrapping_add(*l);
+                    }
+                    left = px;
+                }
+            }
+            2 => {
+                for ((c, s), u) in cur.iter_mut().zip(src).zip(prev) {
+                    checks.at(work)?;
+                    work = work.saturating_add(1);
+                    *c = s.wrapping_add(*u);
+                }
+            }
+            3 => {
+                let mut left: &[u8] = &zero_row;
+                for ((px, src), up) in cur
+                    .chunks_mut(bpp)
+                    .zip(src.chunks(bpp))
+                    .zip(prev.chunks(bpp))
+                {
+                    for (((c, s), l), u) in px.iter_mut().zip(src).zip(left).zip(up) {
+                        checks.at(work)?;
+                        work = work.saturating_add(1);
+                        // The sum is taken before halving, without wrapping.
+                        let avg = (u16::from(*l) + u16::from(*u)) / 2;
+                        *c = s.wrapping_add(avg as u8);
+                    }
+                    left = px;
+                }
+            }
+            4 => {
+                let mut left: &[u8] = &zero_row;
+                let mut up_left: &[u8] = &zero_row;
+                for ((px, src), up) in cur
+                    .chunks_mut(bpp)
+                    .zip(src.chunks(bpp))
+                    .zip(prev.chunks(bpp))
+                {
+                    for ((((c, s), l), u), ul) in
+                        px.iter_mut().zip(src).zip(left).zip(up).zip(up_left)
+                    {
+                        checks.at(work)?;
+                        work = work.saturating_add(1);
+                        *c = s.wrapping_add(paeth_byte(*l, *u, *ul));
+                    }
+                    left = px;
+                    up_left = up;
+                }
+            }
+            _ => {
+                for (c, s) in cur.iter_mut().zip(src) {
+                    checks.at(work)?;
+                    work = work.saturating_add(1);
+                    *c = *s;
+                }
+            }
+        }
+
+        prev = cur;
+    }
+
+    Some(out)
+}
+
+/// The Paeth predictor on bytes: the neighbour nearest `left + up - up_left`, preferring left,
+/// then up.
+fn paeth_byte(left: u8, up: u8, up_left: u8) -> u8 {
+    let (a, b, c) = (i16::from(left), i16::from(up), i16::from(up_left));
+    let pa = (b - c).abs();
+    let pb = (a - c).abs();
+    let pc = (a + b - c - c).abs();
+
+    let not_left = if pb <= pc { up } else { up_left };
+    if pa <= pb && pa <= pc { left } else { not_left }
 }
 
 fn apply<'a, T: Predictor>(
@@ -1304,58 +1543,80 @@ impl Predictor for Sub {
     }
 }
 
-struct Up;
-impl Predictor for Up {
-    fn predict(cur_row: u16, prev_row: u16, _: u16, _: u16) -> u16 {
-        cur_row.wrapping_add(prev_row)
-    }
-}
-
-struct Avg;
-impl Predictor for Avg {
-    fn predict(cur_row: u16, prev_row: u16, prev_col: u16, _: u16) -> u16 {
-        cur_row.wrapping_add(((prev_col as u32 + prev_row as u32) / 2) as u16)
-    }
-}
-
-struct Paeth;
-impl Predictor for Paeth {
-    fn predict(cur_row: u16, prev_row: u16, prev_col: u16, top_left: u16) -> u16 {
-        fn paeth(a: u16, b: u16, c: u16) -> u16 {
-            let a = a as i32;
-            let b = b as i32;
-            let c = c as i32;
-
-            let p = a + b - c;
-            let pa = (p - a).abs();
-            let pb = (p - b).abs();
-            let pc = (p - c).abs();
-
-            if pa <= pb && pa <= pc {
-                a as u16
-            } else if pb <= pc {
-                b as u16
-            } else {
-                c as u16
-            }
-        }
-
-        cur_row.wrapping_add(paeth(prev_col, prev_row, top_left))
-    }
-}
-
 #[cfg(test)]
 #[rustfmt::skip]
 mod tests {
+    use crate::filter::{Filter, JpxOpacity};
     use crate::filter::lzw_flate::{PredictorParams, apply_predictor, flate, lzw};
-    use crate::object::Dict;
+    use crate::object::stream::{DecodeFailure, ImageDecodeParams};
+    use crate::object::{Dict, FromBytes};
+
+    const LZW_INPUT: [u8; 9] = [0x80, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85, 0x01];
 
     #[test]
     fn decode_lzw() {
-        let input = [0x80, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85, 0x01];
-        let decoded = lzw::decode(&input, &Dict::default(), usize::MAX).unwrap();
+        let decoded = lzw::decode(&LZW_INPUT, &Dict::default(), usize::MAX).unwrap();
 
         assert_eq!(decoded, vec![45, 45, 45, 45, 45, 65, 45, 45, 45, 66]);
+    }
+
+    /// Craft patch (cut images): the raw Deflate retry still supplies the bytes after an input cut.
+    #[cfg(feature = "unsafe")]
+    #[test]
+    fn cut_input_keeps_the_raw_flate_retry() {
+        // The low three bits of 0x78 mark a non-final stored block. LEN is 156 and NLEN is 0xFF63.
+        let mut input = vec![0x78, 0x9c, 0x00, 0x63, 0xff];
+        input.extend_from_slice(&[b'A'; 156]);
+        // A final stored block has one byte with LEN 1 and NLEN 0xFFFE.
+        input.extend_from_slice(&[0x01, 0x01, 0x00, 0xfe, 0xff, b'B']);
+        let mut expected = vec![b'A'; 156];
+        expected.push(b'B');
+        for input_cut in [false, true] {
+            let mut cut = input_cut;
+            let decoded = flate::decode_controlled(&input, &Dict::default(), usize::MAX, None, None, &mut cut).unwrap();
+            assert_eq!(decoded, expected);
+            // The fallback reads 0x78 0x9C as a zlib header and cannot verify this raw stream.
+            assert_eq!(cut, input_cut);
+        }
+    }
+
+    /// Craft patch (cut images): output is cut only when the data holds more bytes than the limit,
+    /// whether the limit falls inside a code's bytes or between two codes.
+    #[test]
+    fn only_a_limit_that_leaves_bytes_out_cuts() {
+        let whole = lzw::decode(&LZW_INPUT, &Dict::default(), usize::MAX).unwrap();
+        for limit in 0..=whole.len() + 1 {
+            let mut cut = false;
+            let decoded = lzw::decode_controlled(&LZW_INPUT, &Dict::default(), limit, None, &mut cut).unwrap();
+            assert_eq!(decoded, whole[..limit.min(whole.len())]);
+            assert_eq!(cut, limit < whole.len(), "LZW, limit {limit}");
+        }
+        // The limit falls inside the copies of one back-reference, or at the end of the block.
+        for limit in [0, 1, 100, 299, 300, 301] {
+            let mut cut = false;
+            let decoded = flate::decode_controlled(&ZEROS_300, &Dict::default(), limit, None, None, &mut cut).unwrap();
+            assert_eq!(decoded, vec![0; limit.min(300)]);
+            assert_eq!(cut, limit < 300, "Flate, limit {limit}");
+        }
+    }
+
+    /// Craft patch (cut images): a predictor that rejects a zero-width row still reports the cut.
+    fn assert_cut_on_predictor_failure(filter: Filter, input: &[u8]) {
+        let params = Dict::from_bytes(b"<< /Predictor 15 /Columns 0 >>").unwrap();
+        let mut cut = false;
+        let decoded = filter.apply(input, &params, &ImageDecodeParams::default(), 1, u64::MAX, None, None, JpxOpacity::Ignore, &mut cut);
+        assert!(matches!(decoded, Err(DecodeFailure::StreamDecode)));
+        assert!(cut);
+    }
+
+    #[test]
+    fn flate_reports_a_cut_when_the_predictor_fails() {
+        assert_cut_on_predictor_failure(Filter::FlateDecode, &ZEROS_300);
+    }
+
+    #[test]
+    fn lzw_reports_a_cut_when_the_predictor_fails() {
+        assert_cut_on_predictor_failure(Filter::LzwDecode, &LZW_INPUT);
     }
 
     #[test]
@@ -1364,7 +1625,7 @@ mod tests {
             0x78, 0x9c, 0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x7, 0x0, 0x5, 0x8c, 0x1, 0xf5,
         ];
 
-        let decoded = flate::decode(&input, &Dict::default(), usize::MAX).unwrap();
+        let decoded = flate::decode(&input, &Dict::default(), usize::MAX, None).unwrap();
         assert_eq!(decoded, b"Hello");
     }
 
@@ -1372,7 +1633,7 @@ mod tests {
     fn decode_flate() {
         let input = [0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x7, 0x0];
 
-        let decoded = flate::decode(&input, &Dict::default(), usize::MAX).unwrap();
+        let decoded = flate::decode(&input, &Dict::default(), usize::MAX, None).unwrap();
         assert_eq!(decoded, b"Hello");
     }
     
@@ -1522,5 +1783,394 @@ mod tests {
                 4, 3, 1, 252, 5, 253, 6, 1, 229, 254,
             ],
         );
+    }
+}
+
+/// PdfCraft patch tests: PNG predictors are undone byte by byte (`unfilter_png`).
+#[cfg(test)]
+mod pdfcraft_png_predictor_tests {
+    use crate::filter::lzw_flate::{PredictorParams, apply_predictor, flate, untagged_png_rows};
+    use crate::object::{Dict, FromBytes};
+
+    /// `data` as one stored (uncompressed) deflate block, at most 65,535 bytes.
+    fn stored(data: &[u8]) -> Vec<u8> {
+        let len = u16::try_from(data.len()).unwrap();
+        let mut out = vec![1];
+        out.extend(len.to_le_bytes());
+        out.extend((!len).to_le_bytes());
+        out.extend(data);
+        out
+    }
+
+    /// `data` inflated and its PNG predictor undone, as the last filter of an image `rows` high.
+    fn inflate(parms: &[u8], data: &[u8], rows: Option<usize>) -> Option<Vec<u8>> {
+        let parms = Dict::from_bytes(parms).unwrap();
+        flate::decode(&stored(data), &parms, usize::MAX, rows)
+    }
+
+    const RGB3: &[u8] = b"<< /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns 3 >>";
+
+    #[test]
+    fn an_image_whose_rows_carry_no_png_tags_is_read_as_its_samples() {
+        // Three RGB pixels a row, four rows: 36 bytes, where the predictor would need 40. Every
+        // row starts with a byte above 4, which the predictor took for a filter type, so the
+        // image came out three rows of shifted samples.
+        let samples: Vec<u8> = (0..36).map(|i| 200 - i as u8).collect();
+        assert_eq!(inflate(RGB3, &samples, Some(4)).unwrap(), samples);
+        let params = PredictorParams {
+            predictor: 15,
+            colors: 3,
+            bits_per_component: 8,
+            columns: 3,
+            early_change: false,
+            control: None,
+        };
+        assert!(
+            untagged_png_rows(&params, 36, Some(4)),
+            "the repair is reported"
+        );
+        // Not an image's samples (no height known): the predictor is undone, as before.
+        assert_eq!(
+            inflate(RGB3, &samples, None).unwrap(),
+            apply_predictor(samples.clone(), &params).unwrap()
+        );
+        assert!(!untagged_png_rows(&params, 36, None));
+    }
+
+    #[test]
+    fn an_image_whose_rows_carry_png_tags_still_has_its_predictor_undone() {
+        // The same four rows, each filtered None, then Sub: 40 bytes.
+        let samples: Vec<u8> = (0..36).map(|i| 200 - i as u8).collect();
+        let mut tagged = Vec::new();
+        for row in samples.chunks(9) {
+            tagged.push(1);
+            let mut left = [0u8; 3];
+            for px in row.chunks(3) {
+                tagged.extend(px.iter().zip(left).map(|(s, l)| s.wrapping_sub(l)));
+                left.copy_from_slice(px);
+            }
+        }
+        assert_eq!(tagged.len(), 40);
+        assert_eq!(inflate(RGB3, &tagged, Some(4)).unwrap(), samples);
+
+        // Craft patch (cut images): cut to the length of the image without tags, it still has them.
+        let parms = Dict::from_bytes(RGB3).unwrap();
+        let mut cut = false;
+        let decoded = flate::decode_controlled(&stored(&tagged), &parms, 36, None, Some(4), &mut cut).unwrap();
+        assert!(cut);
+        assert_eq!(decoded, samples[..27]);
+    }
+
+    #[test]
+    fn data_of_neither_length_decodes_as_it_did() {
+        let params = PredictorParams {
+            predictor: 15,
+            colors: 3,
+            bits_per_component: 8,
+            columns: 3,
+            early_change: false,
+            control: None,
+        };
+        // Short of the untagged length, past it, or between it and the tagged one.
+        for len in [0, 1, 9, 27, 35, 37, 39, 41, 72] {
+            let data: Vec<u8> = (0..len).map(|i| (i * 7) as u8 % 5).collect();
+            assert!(!untagged_png_rows(&params, len, Some(4)), "{len} bytes");
+            assert_eq!(
+                inflate(RGB3, &data, Some(4)),
+                apply_predictor(data.clone(), &params),
+                "{len} bytes"
+            );
+        }
+        // Rows of the untagged length for another height.
+        assert!(!untagged_png_rows(&params, 36, Some(3)));
+        assert!(!untagged_png_rows(&params, 36, Some(0)));
+        // No PNG predictor, or one with an invalid depth.
+        for (predictor, bits_per_component) in [(1, 8), (2, 8), (15, 3), (15, 0)] {
+            let params = PredictorParams {
+                predictor,
+                bits_per_component,
+                colors: params.colors,
+                columns: params.columns,
+                early_change: params.early_change,
+                control: None,
+            };
+            assert!(!untagged_png_rows(&params, 36, Some(4)));
+        }
+    }
+
+    #[test]
+    fn rows_of_no_bytes_or_of_more_than_memory_holds_do_not_panic() {
+        for (colors, bits_per_component, columns) in [
+            (0, 8, 3),
+            (3, 8, 0),
+            (255, 16, usize::MAX),
+            (1, 1, usize::MAX),
+            (3, 8, usize::MAX / 24 + 1),
+        ] {
+            let params = PredictorParams {
+                predictor: 15,
+                colors,
+                bits_per_component,
+                columns,
+                early_change: false,
+                control: None,
+        };
+            for rows in [None, Some(0), Some(1), Some(4), Some(usize::MAX)] {
+                for len in [0, 1, 36, usize::MAX] {
+                    let _ = untagged_png_rows(&params, len, rows);
+                }
+            }
+        }
+        let zero = b"<< /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns 0 >>";
+        let huge =
+            b"<< /Predictor 15 /Colors 255 /BitsPerComponent 16 /Columns 9223372036854775807 >>";
+        for parms in [&zero[..], &huge[..]] {
+            for rows in [None, Some(0), Some(4), Some(usize::MAX)] {
+                let _ = inflate(parms, &[7; 36], rows);
+            }
+        }
+    }
+
+    /// PNG unfiltering written out from the PNG specification (§9.2–9.4), one byte at a time.
+    fn reference(data: &[u8], row_len: usize, bpp: usize) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new();
+        for (r, row) in data.chunks_exact(row_len + 1).enumerate() {
+            let start = r * row_len;
+            for x in 0..row_len {
+                let left = if x >= bpp { out[start + x - bpp] } else { 0 };
+                let up = if r > 0 { out[start + x - row_len] } else { 0 };
+                let up_left = if r > 0 && x >= bpp {
+                    out[start + x - row_len - bpp]
+                } else {
+                    0
+                };
+                let predicted = match row[0] {
+                    1 => left,
+                    2 => up,
+                    3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
+                    4 => {
+                        let p = i16::from(left) + i16::from(up) - i16::from(up_left);
+                        let (pa, pb, pc) = (
+                            (p - i16::from(left)).abs(),
+                            (p - i16::from(up)).abs(),
+                            (p - i16::from(up_left)).abs(),
+                        );
+                        if pa <= pb && pa <= pc {
+                            left
+                        } else if pb <= pc {
+                            up
+                        } else {
+                            up_left
+                        }
+                    }
+                    _ => 0,
+                };
+                out.push(row[1 + x].wrapping_add(predicted));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn png_predictors_match_the_specification_at_every_depth_and_pixel_size() {
+        let mut seed: u32 = 0x2545_f491;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for case in 0..400 {
+            let colors = 1 + (next() % 4) as u8;
+            let bits_per_component = [1u8, 2, 4, 8, 16][(next() % 5) as usize];
+            let columns = 1 + (next() % 40) as usize;
+            let bpp = (usize::from(colors) * usize::from(bits_per_component)).div_ceil(8);
+            let row_len =
+                (columns * usize::from(colors) * usize::from(bits_per_component)).div_ceil(8);
+            let rows = 1 + (next() % 6) as usize;
+            let mut data = Vec::new();
+            for _ in 0..rows {
+                // Filter types 0–4, and 5–7, which are not PNG filters and copy the row.
+                data.push((next() % 8) as u8);
+                data.extend((0..row_len).map(|_| next() as u8));
+            }
+            // A partial row at the end is not decoded.
+            let tail = (next() % 3) as usize;
+            data.extend((0..tail.min(row_len)).map(|_| next() as u8));
+
+            let params = PredictorParams {
+                predictor: 10 + (next() % 6) as u8,
+                colors,
+                bits_per_component,
+                columns,
+                early_change: false,
+                control: None,
+        };
+            let got = apply_predictor(data.clone(), &params).unwrap();
+            assert_eq!(
+                got,
+                reference(&data, row_len, bpp),
+                "case {case}: {colors} colours at {bits_per_component} bits, {columns} columns"
+            );
+        }
+    }
+
+    #[test]
+    fn a_row_ending_part_way_through_a_pixel_keeps_its_last_byte() {
+        // Three 4-bit samples are a byte and a half, so a three-column row is five bytes and ends
+        // half-way through a two-byte pixel. Each row is filtered Up.
+        let data = [
+            2, 10, 11, 12, 13, 14, //
+            2, 20, 21, 22, 23, 24, //
+            2, 30, 31, 32, 33, 34,
+        ];
+        let params = PredictorParams {
+            predictor: 15,
+            colors: 3,
+            bits_per_component: 4,
+            columns: 3,
+            early_change: false,
+            control: None,
+        };
+        assert_eq!(
+            apply_predictor(data.to_vec(), &params).unwrap(),
+            [10, 11, 12, 13, 14, 30, 32, 34, 36, 38, 60, 63, 66, 69, 72]
+        );
+    }
+
+    #[test]
+    fn png_average_and_paeth_carry_the_left_pixel_across_a_wide_row() {
+        // Three 16-bit samples (6 bytes) per pixel: the left neighbour is six bytes back.
+        let row_len = 6 * 3;
+        let mut data = vec![3u8];
+        data.extend((0..row_len).map(|i| (i * 37 + 200) as u8));
+        data.push(4);
+        data.extend((0..row_len).map(|i| (255 - i * 11) as u8));
+        let params = PredictorParams {
+            predictor: 15,
+            colors: 3,
+            bits_per_component: 16,
+            columns: 3,
+            early_change: false,
+            control: None,
+        };
+        assert_eq!(
+            apply_predictor(data.clone(), &params).unwrap(),
+            reference(&data, row_len, 6)
+        );
+    }
+}
+
+/// PdfCraft patch tests: TIFF predictor 2 on 8- and 16-bit samples is undone on byte rows
+/// (`undo_tiff_bytes`), with the same output as the bit-level path.
+#[cfg(all(test, feature = "std"))]
+mod pdfcraft_tiff_predictor_tests {
+    use super::{BIT_LEVEL_ONLY, BIT_LEVEL_TIFF_ROWS};
+    use crate::filter::lzw_flate::{PredictorParams, apply_predictor};
+
+    fn tiff(colors: u8, bits_per_component: u8, columns: usize) -> PredictorParams {
+        PredictorParams {
+            predictor: 2,
+            colors,
+            bits_per_component,
+            columns,
+            early_change: false,
+            control: None,
+        }
+    }
+
+    /// Both paths' output, the byte path's first; `None` from either is kept.
+    fn both(data: &[u8], params: &PredictorParams) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+        let fast = apply_predictor(data.to_vec(), params);
+        BIT_LEVEL_ONLY.with(|only| only.set(true));
+        let bits = apply_predictor(data.to_vec(), params);
+        BIT_LEVEL_ONLY.with(|only| only.set(false));
+        (fast, bits)
+    }
+
+    #[test]
+    fn whole_byte_samples_match_the_bit_level_path_on_random_rows() {
+        let mut seed: u32 = 0x9e37_79b9;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for case in 0..600 {
+            let colors = [1u8, 2, 3, 4, 5, 7][(next() % 6) as usize];
+            let bits_per_component = [8u8, 16][(next() % 2) as usize];
+            let columns = 1 + (next() % 50) as usize;
+            let row_len = columns * usize::from(colors) * usize::from(bits_per_component) / 8;
+            let rows = (next() % 7) as usize;
+            // A partial row at the end, or none.
+            let tail = (next() % 4) as usize % row_len;
+            let data: Vec<u8> = (0..rows * row_len + tail).map(|_| next() as u8).collect();
+            let params = tiff(colors, bits_per_component, columns);
+            let (fast, bits) = both(&data, &params);
+            assert_eq!(
+                fast, bits,
+                "case {case}: {colors} colours at {bits_per_component} bits, {columns} columns,                  {rows} rows and {tail} bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn whole_byte_samples_add_to_the_same_component_of_the_pixel_to_their_left() {
+        // Two 8-bit colours, three columns, two rows; sums wrap at 256.
+        let data = [10, 20, 1, 2, 3, 4, /* row 2 */ 5, 5, 250, 10, 1, 1];
+        assert_eq!(
+            apply_predictor(data.to_vec(), &tiff(2, 8, 3)).unwrap(),
+            [10, 20, 11, 22, 14, 26, 5, 5, 255, 15, 0, 16]
+        );
+        // One 16-bit colour: a carry crosses the byte boundary and the sum wraps at 65,536.
+        let data = [
+            0x01, 0x00, 0xff, 0xff, 0x00, 0x02, /* row 2 */ 0x00, 0xff, 0x00, 0x01, 0, 0,
+        ];
+        assert_eq!(
+            apply_predictor(data.to_vec(), &tiff(1, 16, 3)).unwrap(),
+            [
+                0x01, 0x00, 0x00, 0xff, 0x01, 0x01, 0x00, 0xff, 0x01, 0x00, 0x01, 0x00
+            ]
+        );
+    }
+
+    #[test]
+    fn whole_byte_samples_do_not_take_the_bit_level_path() {
+        let start = BIT_LEVEL_TIFF_ROWS.with(core::cell::Cell::get);
+        for bits_per_component in [8, 16] {
+            let data = vec![7; 3 * 4 * usize::from(bits_per_component) / 8 * 5];
+            apply_predictor(data, &tiff(3, bits_per_component, 4)).unwrap();
+        }
+        assert_eq!(BIT_LEVEL_TIFF_ROWS.with(core::cell::Cell::get), start);
+
+        // Packed samples still do.
+        apply_predictor(vec![0x5f; 4], &tiff(1, 4, 2)).unwrap();
+        assert_eq!(BIT_LEVEL_TIFF_ROWS.with(core::cell::Cell::get), start + 4);
+    }
+
+    #[test]
+    fn rows_without_a_complete_row_of_data_are_dropped_on_both_paths() {
+        for (data, params, want) in [
+            // Shorter than one row: nothing.
+            (vec![1, 2, 3], tiff(1, 8, 4), Some(vec![])),
+            (vec![1, 2, 3], tiff(1, 16, 2), Some(vec![])),
+            // A zero-width row is refused.
+            (vec![1, 2, 3], tiff(1, 8, 0), None),
+            (vec![], tiff(1, 16, 0), None),
+            // No data at all.
+            (vec![], tiff(3, 8, 2), Some(vec![])),
+            // The trailing partial row is dropped.
+            (
+                vec![1, 1, 1, 1, 2, 2],
+                tiff(1, 8, 4),
+                Some(vec![1, 2, 3, 4]),
+            ),
+            (vec![0, 1, 0, 1, 9], tiff(1, 16, 2), Some(vec![0, 1, 0, 2])),
+        ] {
+            let (fast, bits) = both(&data, &params);
+            assert_eq!(fast, want, "{data:?}");
+            assert_eq!(bits, want, "{data:?}");
+        }
     }
 }

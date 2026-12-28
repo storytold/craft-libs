@@ -111,6 +111,68 @@ fn cmyk_builder_inverts_ink() {
 }
 
 #[test]
+fn gray_and_cmyk_composites_are_matted_on_white() {
+    // Gray: black at half coverage, then fully transparent black.
+    let gray = vec![0, 128, 0, 0];
+    let mut b = PsdBuilder::new(2, 1).color_mode(ColorMode::Grayscale);
+    b.push_layer(LayerSpec::new("g", 0, 0, 2, 1, PixelData::GrayA8(gray.clone())));
+    b.composite(PixelData::GrayA8(gray));
+    let f = built(&b);
+    // Stored over white: a middle gray where half covered, the color kept where transparent.
+    assert_eq!(&f.decode_merged().unwrap()[..2], &[127, 0]);
+    assert_eq!(f.composite_rgba8().unwrap().data, [0, 0, 0, 128, 0, 0, 0, 0], "the matte comes off");
+    let p = f.composite_f32().unwrap().data[0];
+    assert!(p[..3].iter().all(|c| c.abs() < 0.01) && (p[3] - 128.0 / 255.0).abs() < 1e-6, "{p:?}");
+
+    // CMYK: black ink at half coverage, as ink on white paper (stored inverted).
+    let ink = vec![0, 0, 0, 255, 128];
+    let mut b = PsdBuilder::new(1, 1).color_mode(ColorMode::Cmyk);
+    b.push_layer(LayerSpec::new("c", 0, 0, 1, 1, PixelData::Cmyka8(ink.clone())));
+    b.composite(PixelData::Cmyka8(ink));
+    let f = built(&b);
+    assert_eq!(&f.decode_merged().unwrap()[..4], &[255, 255, 255, 127], "half the ink");
+    assert_eq!(f.composite_rgba8().unwrap().data, [0, 0, 0, 128], "full black under half alpha");
+    let p = f.composite_f32().unwrap().data[0];
+    assert!(p[..3].iter().all(|c| c.abs() < 0.01), "{p:?}");
+
+    // 16-bit gray is matted at its own depth.
+    let mut b = PsdBuilder::new(1, 1).color_mode(ColorMode::Grayscale).depth(16);
+    b.push_layer(LayerSpec::new("g", 0, 0, 1, 1, PixelData::GrayA16(vec![0, 32768])));
+    b.composite(PixelData::GrayA16(vec![0, 32768]));
+    let f = built(&b);
+    assert_eq!(&f.decode_merged().unwrap()[..2], &32767u16.to_be_bytes());
+    assert_eq!(f.composite_rgba8().unwrap().data, [0, 0, 0, 128]);
+}
+
+#[test]
+fn a_transparent_composite_without_layers_drops_its_alpha_and_keeps_the_white_matte() {
+    // Black at half coverage, then a transparent pixel.
+    let px = vec![0, 0, 0, 128, 0, 0, 0, 0];
+    let mut b = PsdBuilder::new(2, 1);
+    b.composite(PixelData::Rgba8(px.clone()));
+    let f = built(&b);
+    assert_eq!(f.header.channels, 3, "no alpha plane");
+    assert!(!f.merged_has_alpha());
+    assert_eq!(f.composite_rgba8().unwrap().data, [127, 127, 127, 255, 255, 255, 255, 255], "the colors on white");
+    // Gray and CMYK the same way.
+    let mut b = PsdBuilder::new(1, 1).color_mode(ColorMode::Grayscale);
+    b.composite(PixelData::GrayA8(vec![0, 128]));
+    let f = built(&b);
+    assert_eq!((f.header.channels, f.decode_merged().unwrap()), (1, vec![127]));
+    let mut b = PsdBuilder::new(1, 1).color_mode(ColorMode::Cmyk);
+    b.composite(PixelData::Cmyka8(vec![0, 0, 0, 255, 128]));
+    let f = built(&b);
+    assert_eq!((f.header.channels, f.decode_merged().unwrap()), (4, vec![255, 255, 255, 127]));
+    // With a layer the alpha plane stays.
+    let mut b = PsdBuilder::new(2, 1);
+    b.push_layer(LayerSpec::new("l", 0, 0, 2, 1, PixelData::Rgba8(px.clone())));
+    b.composite(PixelData::Rgba8(px));
+    let f = built(&b);
+    assert_eq!(f.header.channels, 4);
+    assert!(f.merged_has_alpha());
+}
+
+#[test]
 fn cmyk16_builder() {
     let px = vec![0u16, 0, 0, 0, 65535];
     let mut b = PsdBuilder::new(1, 1).color_mode(ColorMode::Cmyk).depth(16);
@@ -228,6 +290,8 @@ fn composite_opaque_drops_alpha() {
 fn composite_16bit() {
     let px: Vec<u16> = vec![65535, 0, 0, 65535, 0, 65535, 0, 32768];
     let mut b = PsdBuilder::new(2, 1).depth(16);
+    // A layer, so the composite keeps its alpha plane.
+    b.push_layer(LayerSpec::new("l", 0, 0, 2, 1, PixelData::Rgba16(px.clone())));
     b.composite(PixelData::Rgba16(px));
     let f = built(&b);
     assert_eq!(f.composite_rgba8().unwrap().data, vec![255, 0, 0, 255, 0, 255, 0, 128]);
@@ -293,6 +357,32 @@ fn group_properties() {
 }
 
 #[test]
+fn group_dividers_mark_their_pixels_irrelevant() {
+    let mut b = PsdBuilder::new(1, 1);
+    b.begin_group(GroupSpec { visible: false, ..GroupSpec::new("G") });
+    b.push_layer(LayerSpec::new("x", 0, 0, 1, 1, PixelData::Rgba8(vec![0; 4])));
+    b.end_group().unwrap();
+    let f = built(&b);
+    for i in [0, 2] {
+        let flags = f.layers()[i].flags;
+        assert!(flags.bit4_useful() && flags.pixel_data_irrelevant(), "divider {i}");
+    }
+    assert!(f.layers()[2].flags.hidden());
+    assert!(!f.layers()[1].flags.pixel_data_irrelevant());
+}
+
+#[test]
+fn a_resolution_a_file_cant_hold_is_an_error() {
+    for dpi in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -300.0, 0.000_001, 65_536.0] {
+        assert!(PsdBuilder::new(1, 1).resolution(dpi).build().is_err(), "{dpi}");
+    }
+    for dpi in [1.0 / 65536.0, 30_001.0, 65_535.0] {
+        let f = built(&PsdBuilder::new(1, 1).resolution(dpi));
+        assert!((f.resolution().unwrap().v_res() - dpi).abs() < 1e-9, "{dpi}");
+    }
+}
+
+#[test]
 fn psb_builder_large_canvas_header() {
     let b = PsdBuilder::new(40_000, 1).version(Version::Psb).compression(Compression::Rle);
     let f = built(&b);
@@ -325,7 +415,117 @@ fn a_huge_default_composite_is_an_error_not_an_allocation() {
 #[test]
 fn the_default_composite_follows_the_decoded_size_limit() {
     // 40000 x 40000 CMYK at 16-bit is 12.8 GB: over the encoder's limit, refused before the buffer.
-    let e = PsdBuilder::new(40_000, 40_000).color_mode(ColorMode::Cmyk).depth(16).build().unwrap_err();
+    // A 40000 px canvas needs PSB.
+    let e = PsdBuilder::new(40_000, 40_000).version(Version::Psb).color_mode(ColorMode::Cmyk).depth(16).build().unwrap_err();
     // The early refusal, not the encoder's later one.
     assert!(matches!(e, PsdError::LimitExceeded("default composite exceeds MAX_DECODED_BYTES")), "{e:?}");
+}
+
+#[test]
+fn long_unicode_name_is_cut_on_a_character_boundary() {
+    // 254 units, then a character of two: the pair would pass 255 units and is left out whole.
+    let name = "a".repeat(254) + "\u{1F600}";
+    let mut b = PsdBuilder::new(4, 4);
+    b.push_layer(LayerSpec::new(name.clone(), 0, 0, 1, 1, PixelData::Rgba8(vec![0, 0, 0, 255])));
+    b.begin_group(GroupSpec::new(name));
+    b.end_group().unwrap();
+    let f = built(&b);
+    let names: Vec<String> = f.iter_layers().map(|l| l.name()).collect();
+    assert_eq!(names[0], "a".repeat(254));
+    assert_eq!(names[2], "a".repeat(254), "the group's name");
+    // The legacy name is cut at the same place: 127 emoji (254 units), then "AB".
+    let name = "\u{1F600}".repeat(127) + "AB";
+    let mut b = PsdBuilder::new(4, 4);
+    b.push_layer(LayerSpec::new(name, 0, 0, 1, 1, PixelData::Rgba8(vec![0, 0, 0, 255])));
+    let f = built(&b);
+    assert_eq!(f.layer(0).unwrap().record.name, [b"?".repeat(127), b"A".to_vec()].concat());
+    // A name of exactly 255 units is kept whole.
+    let full = "b".repeat(253) + "\u{1F600}";
+    let mut b = PsdBuilder::new(4, 4);
+    b.push_layer(LayerSpec::new(full.clone(), 0, 0, 1, 1, PixelData::Rgba8(vec![0, 0, 0, 255])));
+    assert_eq!(built(&b).layer(0).unwrap().name(), full);
+}
+
+#[test]
+fn a_solid_layer_writes_the_same_file_as_its_pixels() {
+    let (w, h) = (300u32, 7u32);
+    let n = (w * h) as usize;
+    let cases: [(ColorMode, u16, PixelData, PixelData); 3] = [
+        (ColorMode::Rgb, 8, PixelData::Rgba8(vec![10, 20, 30, 200]), PixelData::Rgba8([10, 20, 30, 200].repeat(n))),
+        (ColorMode::Cmyk, 8, PixelData::Cmyka8(vec![0, 50, 100, 255, 255]), PixelData::Cmyka8([0, 50, 100, 255, 255].repeat(n))),
+        (ColorMode::Grayscale, 16, PixelData::GrayA16(vec![1234, 65535]), PixelData::GrayA16([1234, 65535].repeat(n))),
+    ];
+    for (mode, depth, one, all) in cases {
+        for version in [Version::Psd, Version::Psb] {
+            for compression in [Compression::Rle, Compression::Raw, Compression::Zip, Compression::ZipPrediction] {
+                let file = |pixels: PixelData| {
+                    let mut b = PsdBuilder::new(w, h).color_mode(mode).depth(depth).version(version).compression(compression);
+                    b.push_layer(LayerSpec::new("Background", 0, 0, w, h, pixels));
+                    b.to_bytes().unwrap()
+                };
+                let solid = file(PixelData::Solid(Box::new(one.clone())));
+                assert_eq!(solid, file(all.clone()), "{mode:?} {depth} {version:?} {compression:?}");
+                PsdFile::from_bytes(&solid).unwrap();
+            }
+        }
+    }
+    // Not the composite.
+    let mut b = PsdBuilder::new(2, 2);
+    b.composite(PixelData::Solid(Box::new(PixelData::Rgba8(vec![0, 0, 0, 255]))));
+    assert!(b.build().is_err());
+    // A solid fill holds exactly one pixel.
+    for bad in [PixelData::Rgba8(vec![0; 8]), PixelData::Solid(Box::new(PixelData::Rgba8(vec![0; 4])))] {
+        let mut b = PsdBuilder::new(2, 2);
+        b.push_layer(LayerSpec::new("x", 0, 0, 2, 2, PixelData::Solid(Box::new(bad))));
+        assert!(b.build().is_err());
+    }
+}
+
+#[test]
+fn layer_geometry_is_validated_before_pixels() {
+    for (version, left, top, width, height) in [
+        (Version::Psb, 0, 0, 300_001, 1),
+        (Version::Psb, 0, 0, 1, 300_001),
+        (Version::Psd, 0, 0, 300_001, 1),
+        (Version::Psd, 0, 0, 1, 300_001),
+        (Version::Psb, i32::MAX - 1, 0, 2, 1),
+        (Version::Psb, 0, i32::MAX - 1, 1, 2),
+    ] {
+        for pixels in [PixelData::Solid(Box::new(PixelData::Rgba8(vec![0; 4]))), PixelData::Rgba8(Vec::new())] {
+            let mut b = PsdBuilder::new(1, 1).version(version);
+            b.push_layer(LayerSpec::new("x", left, top, width, height, pixels));
+            assert!(matches!(b.build().unwrap_err(), PsdError::LimitExceeded(_)), "{version:?} {left} {top} {width} {height}");
+        }
+    }
+}
+
+/// The 30,000 px PSD limit is the canvas's: a layer may reach past a PSD canvas.
+#[test]
+fn a_psd_layer_wider_than_30000_px_is_written_and_read_back() {
+    for (width, height) in [(30_001u32, 1u32), (1, 30_001)] {
+        for pixels in [PixelData::Solid(Box::new(PixelData::Rgba8(vec![1, 2, 3, 255]))), PixelData::Rgba8([1, 2, 3, 255].repeat(30_001))] {
+            let mut b = PsdBuilder::new(10, 10).version(Version::Psd);
+            b.push_layer(LayerSpec::new("Wide", -5, -5, width, height, pixels));
+            let bytes = b.to_bytes().unwrap_or_else(|e| panic!("{width}x{height}: {e:?}"));
+            let f = PsdFile::from_bytes(&bytes).unwrap();
+            assert_eq!(f.layers()[0].rect.size().unwrap(), (width as usize, height as usize));
+        }
+    }
+}
+
+#[test]
+fn a_solid_layer_past_the_decoded_size_limit_is_written_from_one_row() {
+    // 300,000 x 30,000 gray is 9 GB a plane, past MAX_DECODED_BYTES: the layer is never drawn.
+    let (w, h) = (300_000u32, 30_000u32);
+    let layer = || LayerSpec::new("Background", 0, 0, w, h, PixelData::Solid(Box::new(PixelData::GrayA8(vec![200, 255]))));
+    let mut b = PsdBuilder::new(1, 1).color_mode(ColorMode::Grayscale).version(Version::Psb);
+    b.push_layer(layer());
+    let f = b.build().unwrap();
+    assert_eq!(f.layers()[0].channels.len(), 2);
+    // Raw and ZIP hold the whole plane, so they are refused before the allocation.
+    for compression in [Compression::Raw, Compression::Zip] {
+        let mut b = PsdBuilder::new(1, 1).color_mode(ColorMode::Grayscale).version(Version::Psb).compression(compression);
+        b.push_layer(layer());
+        assert!(matches!(b.build().unwrap_err(), PsdError::LimitExceeded(_)), "{compression:?}");
+    }
 }

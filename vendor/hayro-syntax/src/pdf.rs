@@ -1,12 +1,13 @@
 //! The starting point for reading PDF files.
 
 use crate::PdfData;
-use crate::object::Object;
+use crate::object::{Object, ObjectIdentifier};
 use crate::page::Pages;
 use crate::page::cached::CachedPages;
 use crate::reader::Reader;
 use crate::sync::Arc;
-use crate::xref::{XRef, XRefError};
+use crate::xref::{XRef, XRefError, cut_off_update_follows, fallback_controlled, root_xref_controlled};
+use alloc::vec::Vec;
 
 pub use crate::crypto::DecryptionError;
 use crate::metadata::Metadata;
@@ -21,15 +22,46 @@ use crate::metadata::Metadata;
 /// same stream and does use this limit, so the two paths can produce different lengths.
 /// These limits do not impose a total document memory or execution-time limit.
 ///
-/// The image limits bound one image `XObject` or mask of known size: the bytes its last Flate,
-/// LZW or RunLength filter may produce, and the pixels the interpreter decodes, whatever its
-/// filters. Their defaults are 1 GiB and 2^28 pixels. A caller that can hold larger images
-/// raises them; where pointers are narrower than 64 bits, a raise is clamped to the default.
+/// The image limits bound one image `XObject`, inline image or mask of known size: the bytes its
+/// last Flate, LZW or RunLength filter or its JPEG 2000 decoder may produce, and the pixels the
+/// interpreter decodes, whatever its filters. Their defaults are 1 GiB and 2^28 pixels. A
+/// JPEG 2000 decoder may produce up to 64 MiB even when the byte limit is lower
+/// ([`Self::with_max_decoded_image`]). A caller that can hold larger images raises the limits;
+/// where pointers are narrower than 64 bits, a raise is clamped to the default.
+///
+/// A caller can also raise them for the images whose encoded data is long enough
+/// ([`Self::with_decoded_image_raise`], [`Self::with_image_pixels_raise`]), so a short stream that
+/// declares a huge size keeps the lower limit, however long the rest of the file is.
+///
+/// An inline image of a content stream has its document's limits without a raise, in the
+/// interpreter and in `Page::operations` and `Page::typed_operations`. A content iterator that a
+/// caller makes from bytes gives its inline images the default limits until its
+/// `set_decode_limits` is called; the interpreter keeps limits set that way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecodeLimits {
     max_decoded_stream: usize,
     max_decoded_image: u64,
     max_image_pixels: u64,
+    decoded_image_raise: Raise,
+    image_pixels_raise: Raise,
+}
+
+/// How far the length of an image's encoded data raises one of its limits: `per_byte` for each
+/// byte, up to `max`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Raise {
+    per_byte: u64,
+    max: u64,
+}
+
+impl Raise {
+    const NONE: Self = Self { per_byte: 0, max: 0 };
+
+    /// The limit of an image with `encoded_len` bytes of data whose limit is otherwise `limit`.
+    fn apply(self, limit: u64, encoded_len: usize) -> u64 {
+        let encoded_len = u64::try_from(encoded_len).unwrap_or(u64::MAX);
+        limit.max(encoded_len.saturating_mul(self.per_byte).min(self.max))
+    }
 }
 
 impl DecodeLimits {
@@ -38,6 +70,8 @@ impl DecodeLimits {
         max_decoded_stream: crate::filter::MAX_DECODED_STREAM,
         max_decoded_image: crate::filter::MAX_DECODED_IMAGE,
         max_image_pixels: crate::filter::MAX_IMAGE_PIXELS,
+        decoded_image_raise: Raise::NONE,
+        image_pixels_raise: Raise::NONE,
     };
 
     /// Lower the maximum expanded bytes per ordinary stream. Requests above the existing
@@ -54,13 +88,19 @@ impl DecodeLimits {
 
     /// Set the most bytes the last Flate, LZW or RunLength filter of an image of known size may
     /// produce, lower or (with 64-bit pointers) higher than the 1 GiB default. The filter also
-    /// stops at twice the image's own pixel bytes.
+    /// stops at twice the image's own pixel bytes. A JPEG 2000 image that decodes to
+    /// more than its limit is refused. Its limit is twice its pixel bytes, with a depth below 8
+    /// counted as 8, when its dictionary has both a color space and a bit depth, and otherwise
+    /// `max`; it is at most `max`, and never below 64 MiB. With 32-bit pointers the ordinary
+    /// stream limit takes the place of `max` when either entry is missing, and the depth counts
+    /// as it is.
     pub const fn with_max_decoded_image(self, max: u64) -> Self {
         Self { max_decoded_image: narrow_clamp(max, crate::filter::MAX_DECODED_IMAGE), ..self }
     }
 
     /// The most bytes the last Flate, LZW or RunLength filter of an image of known size may
-    /// produce.
+    /// produce, before any raise for the length of the image's data ([`Self::for_image_data`]).
+    /// [`Self::with_max_decoded_image`] says how it applies to a JPEG 2000 image.
     pub const fn max_decoded_image(self) -> u64 {
         self.max_decoded_image
     }
@@ -69,13 +109,43 @@ impl DecodeLimits {
     /// (with 64-bit pointers) higher than the 2^28 default, up to 2^32. A larger image is
     /// skipped with an image decode warning.
     pub const fn with_max_image_pixels(self, max: u64) -> Self {
-        let max = if max > MAX_RAISED_IMAGE_PIXELS { MAX_RAISED_IMAGE_PIXELS } else { max };
-        Self { max_image_pixels: narrow_clamp(max, crate::filter::MAX_IMAGE_PIXELS), ..self }
+        Self { max_image_pixels: clamp_pixels(max), ..self }
     }
 
-    /// The most pixels an image or mask may have for the interpreter to decode it.
+    /// The most pixels an image or mask may have for the interpreter to decode it, before any raise
+    /// for the length of the image's data ([`Self::for_image_data`]).
     pub const fn max_image_pixels(self) -> u64 {
         self.max_image_pixels
+    }
+
+    /// Let an image go past [`Self::max_decoded_image`] when its own encoded data is long enough:
+    /// to `per_byte` bytes for each byte of that data, and at most `max` bytes in all. The raise
+    /// never lowers the limit, and a `per_byte` or `max` of 0 (the default) raises nothing.
+    /// `max` is clamped as in [`Self::with_max_decoded_image`].
+    pub const fn with_decoded_image_raise(self, per_byte: u64, max: u64) -> Self {
+        Self { decoded_image_raise: Raise { per_byte, max: narrow_clamp(max, crate::filter::MAX_DECODED_IMAGE) }, ..self }
+    }
+
+    /// Let an image or mask go past [`Self::max_image_pixels`] when its own encoded data is long
+    /// enough: to `per_byte` pixels for each byte of that data, and at most `max` pixels in all.
+    /// The raise never lowers the limit, and a `per_byte` or `max` of 0 (the default) raises nothing.
+    /// `max` is clamped as in [`Self::with_max_image_pixels`].
+    pub const fn with_image_pixels_raise(self, per_byte: u64, max: u64) -> Self {
+        Self { image_pixels_raise: Raise { per_byte, max: clamp_pixels(max) }, ..self }
+    }
+
+    /// The limits of one image whose encoded data is `encoded_len` bytes long, as it is stored in
+    /// the file: [`Self::max_decoded_image`] and [`Self::max_image_pixels`] of the result include
+    /// what that length raises them to, and the result has no raise of its own.
+    #[must_use]
+    pub fn for_image_data(self, encoded_len: usize) -> Self {
+        Self {
+            max_decoded_image: self.decoded_image_raise.apply(self.max_decoded_image, encoded_len),
+            max_image_pixels: self.image_pixels_raise.apply(self.max_image_pixels, encoded_len),
+            decoded_image_raise: Raise::NONE,
+            image_pixels_raise: Raise::NONE,
+            ..self
+        }
     }
 }
 
@@ -89,6 +159,12 @@ impl Default for DecodeLimits {
 /// such an image (up to 32 components of 4 bytes) fit a 64-bit `usize`.
 const MAX_RAISED_IMAGE_PIXELS: u64 = 1 << 32;
 
+/// `max` pixels within what a caller may set on this target.
+const fn clamp_pixels(max: u64) -> u64 {
+    let max = if max > MAX_RAISED_IMAGE_PIXELS { MAX_RAISED_IMAGE_PIXELS } else { max };
+    narrow_clamp(max, crate::filter::MAX_IMAGE_PIXELS)
+}
+
 /// `max`, or `default` when `max` is higher and pointers are narrower than 64 bits: the sizes
 /// derived from a larger image overflow `usize` there.
 const fn narrow_clamp(max: u64, default: u64) -> u64 {
@@ -101,6 +177,8 @@ pub struct Pdf {
     header_version: PdfVersion,
     pages: CachedPages,
     data: PdfData,
+    /// PdfCraft patch: (hayro-syntax (45)) see [`Pdf::rebuilt_unlinked_update`].
+    rebuilt_unlinked_update: bool,
 }
 
 /// An error that occurred while loading a PDF file.
@@ -173,12 +251,46 @@ impl Pdf {
     fn load(data: PdfData, password: &str, limits: DecodeLimits, control: Option<crate::cancel::Control>) -> Result<Self, LoadPdfError> {
         let password = password.as_bytes();
         let version = find_version(data.as_ref()).unwrap_or(PdfVersion::Pdf10);
-        let xref = match crate::xref::root_xref_controlled(data.clone(), password, limits, control.clone()) {
-            Ok(x) => x,
+        // PdfCraft patch: (hayro-syntax (43)) a last update cut off before its trailer is read by
+        // rebuilding the table from object headers, the latest definition of each object
+        // winning, as the document model reads such a file. Only when that finds no page is the
+        // older table the last `startxref` names read instead (a file cut short in the middle of
+        // the update, whose new page tree names pages that are not there).
+        // The table the last `startxref` names is read first either way: a wrong password is
+        // refused through it, and the rebuilt table must be encrypted exactly when it is, so a
+        // rebuild that missed the encryption dictionary is not taken.
+        let root = root_xref_controlled(data.clone(), password, limits, control.clone());
+        if let Err(XRefError::Encryption(e)) = root {
+            return Err(LoadPdfError::Decryption(e));
+        }
+        let root_encrypted = root.as_ref().ok().map(|(x, _)| x.has_decryptor());
+        // PdfCraft patch: (hayro-syntax (45)) said of the file whichever table is kept, as
+        // `pdfcraft-cos` says it under the same conditions.
+        let rebuilt_unlinked_update = root.as_ref().is_ok_and(|(_, rebuilt)| *rebuilt);
+        if cut_off_update_follows(data.as_ref())
+            && let Some(xref) = fallback_controlled(data.clone(), password, limits, control.clone())
+                .filter(|x| root_encrypted.is_none_or(|e| e == x.has_decryptor()))
+        {
+            let xref = Arc::new(xref);
+            crate::cancel::check(control.as_ref()).ok_or(LoadPdfError::Invalid)?;
+            if let Some(pages) = CachedPages::new(xref.clone())
+                && !pages.get().is_empty()
+            {
+                return Ok(Self {
+                    xref,
+                    header_version: version,
+                    pages,
+                    data,
+                    rebuilt_unlinked_update,
+                });
+            }
+        }
+        let xref = match root {
+            Ok((x, _)) => x,
             Err(e) => match e {
                 XRefError::Unknown => {
                     crate::cancel::check(control.as_ref()).ok_or(LoadPdfError::Invalid)?;
-                    crate::xref::fallback_controlled(data.clone(), password, limits, control.clone()).ok_or(LoadPdfError::Invalid)?
+                    fallback_controlled(data.clone(), password, limits, control.clone()).ok_or(LoadPdfError::Invalid)?
                 }
                 XRefError::Encryption(e) => return Err(LoadPdfError::Decryption(e)),
             },
@@ -188,12 +300,19 @@ impl Pdf {
         crate::cancel::check(control.as_ref()).ok_or(LoadPdfError::Invalid)?;
         let pages = CachedPages::new(xref.clone()).ok_or(LoadPdfError::Invalid)?;
 
-        Ok(Self { xref, header_version: version, pages, data })
+        Ok(Self { xref, header_version: version, pages, data, rebuilt_unlinked_update })
     }
 
     /// Return this document's immutable stream expansion limits.
     pub fn decode_limits(&self) -> DecodeLimits {
         self.xref.decode_limits()
+    }
+
+    /// PdfCraft patch: (hayro-syntax (45)) whether the newest cross-reference section has no
+    /// `/Prev`, so the page tree in the revisions before it could only be found by rebuilding the
+    /// table from the file's objects.
+    pub fn rebuilt_unlinked_update(&self) -> bool {
+        self.rebuilt_unlinked_update
     }
 
     /// Return the number of objects present in the PDF file.
@@ -204,6 +323,22 @@ impl Pdf {
     /// Return an iterator over all objects defined in the PDF file.
     pub fn objects(&self) -> impl IntoIterator<Item = Object<'_>> {
         self.xref.objects()
+    }
+
+    /// Read every in-use object from a small, single-revision PDF with a classic xref table.
+    ///
+    /// Returns `None` for unsupported storage, malformed object framing, exceeded limits or
+    /// cancellation. The entry limit counts parsed xref entries. The byte limit covers the
+    /// whole file. Objects are read without resolving references, repairing the table or decoding
+    /// streams. Consumers must check nested values and references for their own proof.
+    /// Cancellation is checked between object reads and before returning the complete list.
+    pub fn bounded_direct_objects(
+        &self,
+        max_entries: usize,
+        max_bytes: usize,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Vec<(ObjectIdentifier, Object<'_>)>> {
+        self.xref.bounded_direct_objects(max_entries, max_bytes, cancelled)
     }
 
     /// Return the version of the PDF file.
@@ -299,13 +434,14 @@ impl PdfVersion {
 #[cfg(test)]
 mod tests {
     use crate::pdf::{Pdf, PdfVersion};
+    use alloc::vec::Vec;
 
     #[test]
     fn issue_49() {
         let _ = Pdf::new(Vec::new());
     }
 
-    fn version_pdf(header: &str, catalog_version: &str) -> alloc::vec::Vec<u8> {
+    fn version_pdf(header: &str, catalog_version: &str) -> Vec<u8> {
         alloc::format!(
             "%PDF-{header}\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R {catalog_version} >>\nendobj\n\
              2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n\

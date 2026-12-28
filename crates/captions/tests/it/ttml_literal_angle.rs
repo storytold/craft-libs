@@ -66,11 +66,10 @@ fn whitespace_after_lt_is_literal_text() {
     }
 }
 
+/// The work for this text is checked in `ttml.rs`'s `many_unmatched_angle_brackets_before_one_gt_are_read_once`.
 #[test]
-fn many_unmatched_lt_is_fast() {
+fn many_unmatched_lt_stay_text() {
     let input = format!("{}>", "<".repeat(256_000));
-    let start = std::time::Instant::now();
     let text = export(&input, Format::Ttml);
-    assert!(start.elapsed() < std::time::Duration::from_secs(2), "took {:?}", start.elapsed());
     assert!(text.contains(&format!("{}&gt;", "&lt;".repeat(256_000))));
 }

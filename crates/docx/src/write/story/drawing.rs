@@ -1,7 +1,7 @@
 use super::object::ink_name;
 use super::{
-    AltText, Anchor, Fill, Float, GradientFlip, GradientKind, InlineObject, PartRels, PathShape, Rgb, ShapeEffects, ShapeKind, W, Wrap, Writer, emu,
-    n, rt,
+    AltText, Anchor, Fill, Float, GradientFlip, GradientKind, InlineObject, MAX_DEPTH, PartRels, PathShape, Rgb, ShapeEffects, ShapeKind, W, Wrap,
+    Writer, emu, n, rt,
 };
 
 pub(super) struct DrawingInfo<'a> {
@@ -11,6 +11,14 @@ pub(super) struct DrawingInfo<'a> {
     pub name: &'a str,
     pub alt: &'a str,
     /// The relationship id of the drawing's hyperlink (`a:hlinkClick`), see [`Writer::drawing_link`].
+    pub link: Option<&'a str>,
+}
+
+/// The non-visual identity, placement and hyperlink relationship of one group member.
+/// Top-level objects keep their link on `wp:docPr` instead.
+pub(super) struct MemberInfo<'a> {
+    pub id: Option<&'a str>,
+    pub off: (f32, f32),
     pub link: Option<&'a str>,
 }
 
@@ -24,13 +32,13 @@ impl Writer<'_> {
     }
 
     /// A picture's `pic:pic` (the image in `media/{file}`), at `off` in its group (or 0, 0).
-    pub(super) fn pic(&mut self, w: &mut W, o: &InlineObject, file: &str, off: (f32, f32), rels: &mut PartRels) {
+    pub(super) fn pic(&mut self, w: &mut W, o: &InlineObject, file: &str, member: MemberInfo<'_>, rels: &mut PartRels) {
         let InlineObject::Image { media, w: iw, h: ih, alt, crop, float, fx, .. } = o else { return };
         let rid = rels.add(rt::IMAGE, &format!("media/{file}"), false);
         self.used_media.insert(media.clone());
         w.open("pic:pic", &[]);
         w.open("pic:nvPicPr", &[]);
-        nv_props(w, "pic:cNvPr", ("0", file), alt, &float.alt, float.hidden, None);
+        nv_props(w, "pic:cNvPr", (member.id.unwrap_or("0"), file), alt, &float.alt, float.hidden, member.link);
         w.open("pic:cNvPicPr", &[]);
         w.empty("a:picLocks", &[("noChangeAspect", "1"), ("noChangeArrowheads", "1")]);
         w.close("pic:cNvPicPr");
@@ -39,7 +47,7 @@ impl Writer<'_> {
         // Brightness, contrast and transparency (#1711, #1766) as `a:blip` effects (ECMA-376
         // §20.1.8.13 CT_Blip: an unbounded choice of effects, in any order).
         let fx = fx.clamped();
-        if fx.is_identity() {
+        if !fx.changes_pixels() && fx.transparency == 0 {
             w.empty("a:blip", &[("r:embed", &rid)]);
         } else {
             w.open("a:blip", &[("r:embed", &rid)]);
@@ -60,10 +68,15 @@ impl Writer<'_> {
         w.close("a:stretch");
         w.close("pic:blipFill");
         w.open("pic:spPr", &[("bwMode", "auto")]);
-        xfrm(w, off, *iw, *ih, float.spin());
+        xfrm(w, member.off, *iw, *ih, float.spin());
         w.open("a:prstGeom", &[("prst", "rect")]);
         w.empty("a:avLst", &[]);
         w.close("a:prstGeom");
+        if let Some(radius) = fx.soft_edge_emu {
+            w.open("a:effectLst", &[]);
+            w.empty("a:softEdge", &[("rad", &n(i64::from(radius)))]);
+            w.close("a:effectLst");
+        }
         w.close("pic:spPr");
         w.close("pic:pic");
     }
@@ -75,17 +88,18 @@ impl Writer<'_> {
         &mut self,
         w: &mut W,
         o: &InlineObject,
-        id: Option<&str>,
-        off: (f32, f32),
+        member: MemberInfo<'_>,
         rels: &mut PartRels,
         depth: usize,
     ) -> Option<std::ops::Range<usize>> {
         let InlineObject::Shape { kind, w: sw, h: sh, fill, stroke, stroke_width, story, effects, float, freeform, extra } = o else { return None };
+        // Taken first, so it never carries over to another shape (or one inside this box).
+        let box_del = self.box_del.take();
         let geom = freeform.as_deref().filter(|_| *kind == ShapeKind::Freeform);
         w.open("wps:wsp", &[]);
-        if let Some(id) = id {
+        if let Some(id) = member.id {
             let name = shape_name(*kind, freeform.as_deref(), id);
-            nv_props(w, "wps:cNvPr", (id, &name), &float.alt.text, &float.alt, float.hidden, None);
+            nv_props(w, "wps:cNvPr", (id, &name), &float.alt.text, &float.alt, float.hidden, member.link);
         }
         if kind.is_connector() {
             // A connector's glued ends (ECMA-376 §20.1.2.2.8 `cNvCxnSpPr`).
@@ -107,7 +121,7 @@ impl Writer<'_> {
             w.empty("wps:cNvSpPr", &[]);
         }
         w.open("wps:spPr", &[]);
-        xfrm(w, off, *sw, *sh, float.spin());
+        xfrm(w, member.off, *sw, *sh, float.spin());
         let prst = match kind {
             ShapeKind::Rectangle | ShapeKind::TextBox | ShapeKind::Freeform => "rect",
             ShapeKind::RoundedRectangle => "roundRect",
@@ -209,7 +223,10 @@ impl Writer<'_> {
             let start = w.s.len();
             w.open("w:txbxContent", &[]);
             if self.written_boxes.insert(id) {
-                let blocks = part.blocks.clone();
+                let blocks = match box_del {
+                    Some(del) => deleted_blocks(&part.blocks, del, 0),
+                    None => part.blocks.clone(),
+                };
                 self.blocks(w, &blocks, rels, false, depth + 1);
             } else {
                 w.empty("w:p", &[]);
@@ -254,12 +271,12 @@ impl Writer<'_> {
 
     /// A `w:drawing` holding `graphic` (an `a:graphic`) in a frame of the object's size and place.
     pub(super) fn graphic_frame(&mut self, w: &mut W, info: DrawingInfo<'_>, graphic: &crate::xml::El) {
-        let inline = info.float.wrap == Wrap::Inline;
+        let float = info.float;
         w.open("w:drawing", &[]);
         self.drawing_open(w, info);
         w.empty("wp:cNvGraphicFramePr", &[]);
         w.raw(&graphic.to_xml());
-        w.close(if inline { "wp:inline" } else { "wp:anchor" });
+        close_frame(w, float);
         w.close("w:drawing");
     }
 
@@ -328,9 +345,9 @@ impl Writer<'_> {
             }
         }
         w.empty("wp:extent", &[("cx", &cx), ("cy", &cy)]);
-        // Word's effect extent also covers a rotated object's overhang (its rotated bounds), unless
+        // Word's effect extent also covers a rotated object's overhang (`Float::effect_spin_pad`), unless
         // the file it came from kept none.
-        let (px, py) = if float.is_bare_turn() { (0.0, 0.0) } else { float.spin_pad(iw, ih) };
+        let (px, py) = if float.is_bare_turn() { (0.0, 0.0) } else { float.effect_spin_pad(iw, ih) };
         let [el, et, er, eb] = float.effect_extent();
         let [el, et, er, eb] = [el + px, et + py, er + px, eb + py].map(emu);
         w.empty("wp:effectExtent", &[("l", &el), ("t", &et), ("r", &er), ("b", &eb)]);
@@ -359,6 +376,78 @@ impl Writer<'_> {
         }
         nv_props(w, "wp:docPr", (docpr, name), alt, &float.alt, float.hidden, link);
     }
+}
+
+/// Close a drawing's frame (`wp:inline` or `wp:anchor`), an anchored one after its relative size
+/// (`wp14:sizeRelH`, `wp14:sizeRelV`), which follows its graphic.
+pub(super) fn close_frame(w: &mut W, float: &Float) {
+    if float.wrap == Wrap::Inline {
+        w.close("wp:inline");
+        return;
+    }
+    for (tag, share, rel) in [("wp14:sizeRelH", "wp14:pctWidth", float.rel_w), ("wp14:sizeRelV", "wp14:pctHeight", float.rel_h)] {
+        if let Some(rel) = rel {
+            w.open(tag, &[("relativeFrom", rel.from.ooxml())]);
+            w.leaf(share, &[], &rel.pct.to_string());
+            w.close(tag);
+        }
+    }
+    w.close("wp:anchor");
+}
+
+/// The blocks of a text box whose shape is deleted, with every run deleted by `del`: the box goes
+/// with its anchor, so its text is written in `w:del` / `w:delText`, where readers
+/// look for deleted text. Runs already deleted keep their own revision (a move source stays `w:moveFrom` / `w:t`).
+fn deleted_blocks(blocks: &[std::sync::Arc<craft_wordmodel::Block>], del: u32, depth: usize) -> craft_wordmodel::Blocks {
+    // Cells can hold the same Arc<Block> (a shared child table at every level would
+    // otherwise be re-transformed once per referencing cell, exponentially up to the
+    // depth cap): memoize by Arc identity and depth for this one call, so each shared
+    // block transforms once per depth and the output keeps the shared references.
+    let mut memo = std::collections::HashMap::new();
+    deleted_blocks_memo(blocks, del, depth, &mut memo)
+}
+
+fn deleted_blocks_memo(
+    blocks: &[std::sync::Arc<craft_wordmodel::Block>],
+    del: u32,
+    depth: usize,
+    memo: &mut std::collections::HashMap<(usize, usize), std::sync::Arc<craft_wordmodel::Block>>,
+) -> craft_wordmodel::Blocks {
+    use craft_wordmodel::Block;
+    blocks
+        .iter()
+        .map(|b| {
+            let key = (std::sync::Arc::as_ptr(b) as usize, depth);
+            if let Some(hit) = memo.get(&key) {
+                return hit.clone();
+            }
+            let out = match &**b {
+                Block::Para(p) => {
+                    let mut p = p.clone();
+                    let len = p.len();
+                    let _ = p.format(0, len, &|c| {
+                        if c.del.is_none() {
+                            c.del = Some(del);
+                        }
+                    });
+                    if p.mark.del.is_none() {
+                        p.mark.del = Some(del);
+                    }
+                    std::sync::Arc::new(Block::Para(p))
+                }
+                Block::Table(t) if depth < MAX_DEPTH => {
+                    let mut t = t.clone();
+                    for c in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
+                        c.blocks = deleted_blocks_memo(&c.blocks, del, depth + 1, memo);
+                    }
+                    std::sync::Arc::new(Block::Table(t))
+                }
+                Block::Table(_) => b.clone(),
+            };
+            memo.insert(key, out.clone());
+            out
+        })
+        .collect()
 }
 
 /// A shape's `cNvPr`/`docPr` name: ink is "Ink <pen> <id>" (and "#<order>" when its drawing
@@ -636,5 +725,66 @@ pub(super) fn write_fill(w: &mut W, f: Option<&Fill>) {
             }
             w.close("a:gradFill");
         }
+    }
+}
+
+#[cfg(test)]
+mod deleted_blocks_tests {
+    use super::deleted_blocks;
+    use craft_wordmodel::{Block, Paragraph, Table, para_block};
+    use std::sync::Arc;
+
+    #[test]
+    fn shared_blocks_are_transformed_once_and_stay_shared() {
+        // Two cells holding the SAME inner table Arc: the transformed output must hold
+        // one shared Arc for both (transformed once), with the leaf text marked deleted.
+        let leaf = para_block(Paragraph::with_text("leaf", Default::default()));
+        let mut inner = Table::new(1, 1, 50.0);
+        inner.rows[0].cells[0].blocks = vec![leaf];
+        let inner = Arc::new(Block::Table(inner));
+        let mut outer = Table::new(1, 2, 100.0);
+        outer.rows[0].cells[0].blocks = vec![inner.clone()];
+        outer.rows[0].cells[1].blocks = vec![inner];
+        let out = deleted_blocks(&[Arc::new(Block::Table(outer))], 7, 0);
+        let outer = out[0].as_table().unwrap();
+        let a = &outer.rows[0].cells[0].blocks[0];
+        let b = &outer.rows[0].cells[1].blocks[0];
+        assert!(Arc::ptr_eq(a, b), "shared inner table was transformed more than once");
+        let inner = a.as_table().unwrap();
+        let para = inner.rows[0].cells[0].blocks[0].as_para().unwrap();
+        assert_eq!(para.props_at(0).del, Some(7));
+    }
+
+    #[test]
+    fn paragraph_marks_are_marked_deleted_with_their_runs() {
+        // The mark is part of the paragraph: a deleted box deletes the marks too (an empty
+        // paragraph has nothing else to delete). A mark already carrying its own revision
+        // keeps it, like a run that is already deleted.
+        let plain = para_block(Paragraph::with_text("leaf", Default::default()));
+        let empty = para_block(Paragraph::with_text("", Default::default()));
+        let mut own = Paragraph::with_text("own", Default::default());
+        own.mark.del = Some(3);
+        let own = para_block(own);
+        let out = deleted_blocks(&[plain, empty, own], 7, 0);
+        assert_eq!(out[0].as_para().unwrap().mark.del, Some(7));
+        assert_eq!(out[1].as_para().unwrap().mark.del, Some(7));
+        assert_eq!(out[2].as_para().unwrap().mark.del, Some(3));
+    }
+
+    #[test]
+    fn tables_nested_as_deep_as_the_writer_goes_are_marked_deleted() {
+        // Nest the leaf paragraph in as many tables as the writer writes (the reader keeps 24).
+        let mut block = para_block(Paragraph::with_text("leaf", Default::default()));
+        for _ in 0..super::MAX_DEPTH {
+            let mut t = Table::new(1, 1, 50.0);
+            t.rows[0].cells[0].blocks = vec![block];
+            block = Arc::new(Block::Table(t));
+        }
+        let out = deleted_blocks(&[block], 7, 0);
+        let mut cur = &out[0];
+        while let Some(t) = cur.as_table() {
+            cur = &t.rows[0].cells[0].blocks[0];
+        }
+        assert_eq!(cur.as_para().unwrap().props_at(0).del, Some(7));
     }
 }

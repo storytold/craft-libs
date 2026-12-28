@@ -1,6 +1,7 @@
 //! Media references in interchange documents: `file://` URLs, absolute and relative paths.
 //!
 //! Lexical only (no file system access): a document read on one machine names media on another.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 fn is_windows_abs(p: &str) -> bool {
     let b = p.as_bytes();
@@ -223,10 +224,11 @@ pub fn extension(path: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use craft_ui::testing::trial;
 
-    #[test]
+    #[trial]
     fn percent_decode_requires_hex_digits() {
         assert_eq!(file_url_to_path("file:///a/100%+5x.mov"), "/a/100%+5x.mov");
         assert_eq!(file_url_to_path("file:///a/100%-1x.mov"), "/a/100%-1x.mov");
@@ -234,7 +236,7 @@ mod tests {
         assert_eq!(file_url_to_path("file:///a/b%20c.mov"), "/a/b c.mov");
     }
 
-    #[test]
+    #[trial]
     fn urls() {
         assert_eq!(file_url_to_path("file://localhost/Users/me/My%20Clip.mov"), "/Users/me/My Clip.mov");
         assert_eq!(file_url_to_path("file:///C:/Media/a.mxf"), "C:/Media/a.mxf");
@@ -249,7 +251,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[trial]
     fn file_url_localhost_prefix_host_is_kept() {
         assert_eq!(file_url_to_path("file://localhost-nas/share/a.mov"), "//localhost-nas/share/a.mov");
         assert_eq!(file_url_to_path("file://LOCALHOSTX/a"), "//LOCALHOSTX/a");
@@ -257,7 +259,7 @@ mod tests {
         assert_eq!(file_url_to_path("file://LocalHost/a"), "/a");
     }
 
-    #[test]
+    #[trial]
     fn paths() {
         assert_eq!(resolve_path("media/a.mov", Some("/proj")), "/proj/media/a.mov");
         assert_eq!(resolve_path("../a.mov", Some("/proj/x/")), "/proj/a.mov");
@@ -272,55 +274,21 @@ mod tests {
         assert_eq!(file_stem("/x/y/Clip 01.final.mov"), "Clip 01.final");
     }
 
-    /// `join` over the path forms a document folder can take. Each row is (folder, reference,
-    /// expected, the rule it shows).
-    #[test]
+    /// `join` over the path forms a document folder can take. Each row of `testdata/join-rows.tsv`
+    /// is (folder, reference, expected, the rule it shows), tab-separated; lines starting with `#`
+    /// are comments.
+    #[trial]
     fn relative_references_join_their_folder() {
-        const ROWS: &[(&str, &str, &str, &str)] = &[
-            // POSIX, absolute
-            ("/proj", "media/a.mov", "/proj/media/a.mov", "names are appended to the folder"),
-            ("/proj/x/", "../a.mov", "/proj/a.mov", "a trailing separator ends the folder; `..` takes off its last name"),
-            ("/proj//x", "../a.mov", "/proj/a.mov", "repeated separators are one: `..` takes off `x`, not an empty name"),
-            ("/proj/./x", "./a.mov", "/proj/x/a.mov", "`.` is dropped in the folder and in the reference"),
-            ("/", "a.mov", "/a.mov", "the root alone"),
-            ("/proj", "../../a.mov", "/a.mov", "`..` at an absolute root is dropped"),
-            ("/work/edit/..", "../media/b.mov", "/media/b.mov", "the folder's own `..` (std::path::absolute keeps it) is resolved first"),
-            ("/work/..", "../media/b.mov", "/media/b.mov", "so the reference never climbs above the root"),
-            // POSIX, relative
-            ("edit", "../media/a.mov", "media/a.mov", "`..` takes off a relative folder's first name too"),
-            ("a/edit", "../../a.mov", "a.mov", "and every name after it"),
-            ("edit", "../../a.mov", "../a.mov", "past the start of a relative folder `..` is kept"),
-            ("..", "../a.mov", "../../a.mov", "after a `..`, another `..` is kept"),
-            ("../", "clip.mov", "../clip.mov", "a `../` folder"),
-            (".", "../a.mov", "../a.mov", "a `.` folder is the current one"),
-            ("./", "clip.mov", "clip.mov", "and so is `./`: it is not the root"),
-            ("edit//sub", "../a.mov", "edit/a.mov", "repeated separators in a relative folder are one too"),
-            ("edit/sub/../..", "../a.mov", "../a.mov", "a relative folder's own `..` is resolved first"),
-            ("edit", "..", ".", "a reference that comes back to the start is the current folder"),
-            // Windows drives, either separator
-            (r"C:\proj", r"media\a.mov", r"C:\proj\media\a.mov", "a drive folder keeps its `\\`"),
-            (r"C:\proj", r"..\..\a.mov", r"C:\a.mov", "`..` stops at the drive's root"),
-            (r"C:\proj\..\..", "a.mov", r"C:\a.mov", "and so does the folder's own `..`"),
-            (r"C:\", "a.mov", r"C:\a.mov", "the drive's root alone"),
-            ("C:/proj/edit", "../media/a.mov", "C:/proj/media/a.mov", "a drive written with `/` keeps it"),
-            (r"C:edit\sub", r"..\a.mov", r"C:edit\a.mov", "a drive-relative folder keeps its drive and is relative below it"),
-            // shares and `\\?\` prefixes
-            (r"\\srv\share\..\edit", "a.mov", r"\\srv\share\edit\a.mov", "the share is part of the root: `..` can't take it off"),
-            (r"\\srv\share", r"..\a.mov", r"\\srv\share\a.mov", "`..` stops at the share"),
-            (r"\\srv\share\d", r"..\x\a.mov", r"\\srv\share\x\a.mov", "below the share, `..` takes off names"),
-            ("//srv/share/edit", "../../a.mov", "//srv/share/a.mov", "a share written with `/`"),
-            (r"\\?\C:\proj", r"..\..\a.mov", r"\\?\C:\a.mov", r"a `\\?\` drive's root is the drive"),
-            (r"\\?\UNC\srv\share\d", r"..\..\a.mov", r"\\?\UNC\srv\share\a.mov", r"a `\\?\UNC` root runs to the share"),
-            // separator styles
-            (r"proj\edit", r"..\media\a.mov", r"proj\media\a.mov", "a relative folder written with `\\` keeps it"),
-            ("/proj", r"media\a.mov", "/proj/media/a.mov", "either separator in the reference; the folder's style wins"),
-        ];
-        for &(folder, reference, expected, rule) in ROWS {
+        let rows: Vec<Vec<&str>> =
+            include_str!("testdata/join-rows.tsv").lines().filter(|line| !line.starts_with('#')).map(|line| line.split('\t').collect()).collect();
+        assert_eq!(rows.len(), 32);
+        for row in rows {
+            let [folder, reference, expected, rule] = row[..] else { panic!("not four columns: {row:?}") };
             assert_eq!(resolve_path(reference, Some(folder)), expected, "{rule}: {folder:?} + {reference:?}");
         }
     }
 
-    #[test]
+    #[trial]
     fn unicode_file_urls_do_not_panic_or_lose_the_path() {
         for (url, path) in [("file://srv/日本語.mov", "//srv/日本語.mov"), ("file://localhost/media/漢字.mov", "/media/漢字.mov")] {
             assert_eq!(file_url_to_path(url), path);
