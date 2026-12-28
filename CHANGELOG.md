@@ -89,8 +89,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `adopt_legacy_recovery` leaves a recovery copy that an unfinished move set aside in the earlier folder when it can't
   be put back yet, and moves the other copies one by one. Before, the whole folder could move with that copy in it, and
   it was not offered again.
-- `adopt_legacy_recovery` does not remove an empty file at the name of such a copy when the file changed less than a
-  minute ago, because another program can be about to write to it. The copy waits for a later launch.
+- `adopt_legacy_recovery` removes an empty file at the name of such a copy, whichever program made it, so that the copy
+  can move. A file that changed less than a minute ago stays, because another program can be about to write to it. The
+  copy then waits for a later launch.
 - `RecoveryStore::leftovers` does not list an empty file without a readable sidecar.
 - New in `craft_owner_only` on macOS: `has_access_list`, `remove_access_list`, `restrict_to_owner_where_kept`,
   `open_new_file_without_list`, `replace_if_listed`, `create_private_dir_where_kept` and
