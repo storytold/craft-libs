@@ -96,7 +96,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `aaf::read` reads the markers of a master mob once for each source. It used to read them again for every clip of that
   source, so the time to import a file grew with the number of clips times the number of markers.
 - `omf::read` keeps the slots of the mobs that clips refer to, up to 1,048,576 slots. It used to read a mob's slot list
-  again for every clip.
+  again for every clip. It looks up the timecode of a tape once for all sources on that tape.
 - `omf::read` reads up to 4,000,000 slots for the clips of a document. When it would need more, it reports a warning, and
   a clip can become a gap or lose its source timecode.
 
