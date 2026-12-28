@@ -2,7 +2,7 @@
 //! opens at the top, and a list longer than the room scrolls on its own.
 
 use craft_behavior::{DisplayOrder, ItemSource};
-use craft_ui::contract::{Scroll, Show as _, ShowContainer as _};
+use craft_ui::contract::{Role, Scroll, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout_components::Stack;
 use craft_ui::list::ListRow;
@@ -151,6 +151,12 @@ fn a_narrow_room_shows_the_sections_as_a_select() {
     assert_eq!(*picks.borrow(), vec![1], "the pick is reported once");
     assert!(rect_of(&fixture, "Compression body").is_some(), "the picked section shows");
 
+    let select = fixture.by_label("Sections").expect("the select still shows");
+    fixture.click(&select).settle();
+    let row = fixture.by_label("Compression").expect("the menu lists the shown section");
+    fixture.click(&row).settle();
+    assert_eq!(*picks.borrow(), vec![1], "picking the shown section reports no pick");
+
     let focused = fixture.focused().expect("the select keeps the keyboard focus");
     fixture.room(Vec2::new(700.0, 300.0)).settle();
     assert_eq!(fixture.focused(), Some(focused), "the list takes the focus over");
@@ -159,6 +165,64 @@ fn a_narrow_room_shows_the_sections_as_a_select() {
     assert_eq!(*picks.borrow(), vec![1], "a change of room picks nothing");
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
     assert_eq!(*picks.borrow(), vec![1, 0], "the arrow keys move in the list");
+}
+
+#[trial]
+fn the_select_takes_keyboard_focus_when_it_replaces_the_list() {
+    let mut fixture = Fixture::new(|ui| {
+        let _ = SectionList::new("Sections", &Names, 0).select_when_narrow(|key| Label::from(NAMES[*key])).show(
+            ui,
+            |key| ListRow::new(NAMES[*key]),
+            |ui| {
+                Text::new("Body").show(ui);
+            },
+        );
+    });
+    fixture.room(Vec2::new(700.0, 300.0)).settle();
+    let list = fixture.by_label("Sections").expect("the list shows in the wide room");
+    assert_eq!(fixture.tree().role_of(list.node), Some(Role::LIST));
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let row = fixture.by_label("General").expect("the shown row in the list");
+    assert!([list.node, row.node].contains(&fixture.tree().focused_key()), "Tab focuses the list");
+
+    fixture.room(Vec2::new(360.0, 300.0)).settle();
+    let select = fixture.by_label("Sections").expect("the select shows in the narrow room");
+    assert_eq!(fixture.tree().role_of(select.node), Some(Role::COMBO_BOX));
+    assert_eq!(fixture.tree().focused_key(), select.node, "the select takes the keyboard focus");
+    assert!(fixture.by_label("Compression").is_none(), "the menu starts closed");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Compression").is_some(), "Enter opens the section menu");
+}
+
+#[trial]
+fn a_framed_section_list_moves_its_foot_between_the_select_and_the_body() {
+    let mut fixture = Fixture::new(|ui| {
+        let _ = SectionList::new("Sections", &Names, 0)
+            .framed()
+            .foot(|ui| {
+                Text::new("Foot").show(ui);
+            })
+            .select_when_narrow(|key| Label::from(NAMES[*key]))
+            .show(
+                ui,
+                |key| ListRow::new(NAMES[*key]),
+                |ui| {
+                    Text::new("Body").show(ui);
+                },
+            );
+    });
+    fixture.room(Vec2::new(700.0, 300.0)).settle();
+    let row = rect_of(&fixture, "Output").expect("the framed list shows its last row");
+    let (foot, body) = (rect_of(&fixture, "Foot").expect("the foot"), rect_of(&fixture, "Body").expect("the body"));
+    assert!(row.right().max(foot.right()) <= body.left(), "the framed column stands beside the body: {row:?}, {foot:?}, {body:?}");
+    assert!(row.bottom() <= foot.top() && body.top() < foot.top(), "the foot stands below the list in the column: {row:?}, {foot:?}, {body:?}");
+
+    fixture.room(Vec2::new(360.0, 300.0)).settle();
+    assert!(rect_of(&fixture, "Output").is_none(), "the list gives way to the select");
+    let select = fixture.by_label("Sections").expect("the section select");
+    assert_eq!(fixture.tree().role_of(select.node), Some(Role::COMBO_BOX));
+    let (foot, body) = (rect_of(&fixture, "Foot").expect("the foot"), rect_of(&fixture, "Body").expect("the body"));
+    assert!(select.rect.bottom() <= foot.top() && foot.bottom() <= body.top(), "select, foot, body: {:?}, {foot:?}, {body:?}", select.rect);
 }
 
 /// A section picked in the select while the list was away has its row in view when a wide room brings the list back.

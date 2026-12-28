@@ -196,16 +196,19 @@ impl Outcome for PropertiesOutput {
 }
 
 /// A properties dialog: a builder over a tabbed [`ParamDialog`] ([`into_param_dialog`](PropertiesDialog::into_param_dialog)),
-/// a `TabStrip` over the tabs (none with one tab) and the rows of the shown tab over the values of all of them.
+/// with a tab strip above the rows by default. With [`TabLayout::List`], a list of sections stands beside the rows when
+/// there is room, and a select stands above the rows in a narrow window. A single tab needs no navigation control.
 ///
-/// - Keys: Tab walks the rows of the shown tab, arrows on the strip switch tabs, Enter is OK, Escape cancels.
+/// - Keys: Tab walks the controls of the shown tab. Arrows on the strip switch tabs. In the sections list, Up and Down
+///   move through sections and Enter picks the focused row. In the select, Space opens the options, arrows move
+///   through them, and Enter picks one.
+///   Enter accepts the dialog and Escape cancels when the focused control leaves the key to the dialog.
 /// - Read-only: the dialog has one button, and every row shows its value without a control; whichever way it closes
 ///   it answers with empty values. A [`PropertiesTab::read_only`] tab shows its values only, under its note.
 /// - Values: the `values` binding holds them; the first pass fills the rows' defaults for keys it lacks. Alt turns
 ///   Cancel into Reset, which restores the values from when the dialog opened.
 /// - Shared rows: the [`shared`](PropertiesDialog::shared) rows show with every tab, where `shared_rows` puts them.
-/// - Tab: the `tab` binding says which tab shows; without it the shown tab is kept while the dialog is open; with
-///   [`TabLayout::List`] the tabs stand as a list of sections at the start edge instead of a strip.
+/// - Tab: the `tab` binding says which tab shows. Without it, the shown tab is kept while the dialog is open.
 /// - Reset Panel: a footer button, enabled while the shown tab is [`resettable`](PropertiesTab::resettable); it puts
 ///   that tab's keys back to their rows' defaults, and Alt on Cancel still restores the values from when the dialog
 ///   opened.

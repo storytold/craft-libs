@@ -83,11 +83,10 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
     }
 
     /// Shows the sections as a select above the body, named as the list, where the list leaves the body less than a
-    /// dock column's width (`size.dock.column`). `title` labels a section in the select, where the source's section
-    /// headers are captions and its disabled entries show dimmed. The content under the list stands between the select
-    /// and the body. The keyboard focus moves between the list and the select with the arrangement. The width is
-    /// found while the container around the list measures its content; outside any container the list stays. Off by
-    /// default.
+    /// dock column's width (`size.dock.column`). `title` labels a section in the select. A section header is a caption
+    /// unless the source makes it selectable (`selectable_section`). Disabled entries show dimmed. The foot stands
+    /// between the select and the body. Keyboard focus follows the arrangement. The section list draws a container
+    /// that measures the layout, including when shown directly in a root `Ui`. Off by default.
     pub fn select_when_narrow(mut self, title: impl Fn(&K) -> Label + 'a) -> Self {
         self.select_title = Some(Box::new(title));
         self

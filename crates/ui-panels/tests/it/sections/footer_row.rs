@@ -10,7 +10,7 @@ use craft_ui::dialog::Dialog;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::sections::{
-    DialogRole, DropAction, FooterAction, FooterBar, FooterButton, ReorderableSections, SectionKey, SectionLayout, SectionSpec,
+    DialogFooterLook, DialogRole, DropAction, FooterAction, FooterBar, FooterButton, ReorderableSections, SectionKey, SectionLayout, SectionSpec,
 };
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::tile_grid::{ThumbnailSlider, TileZoom};
@@ -692,9 +692,9 @@ fn a_footer_bar_beside_leading_controls_in_a_content_column_settles_at_every_wid
 
 #[trial]
 fn a_footer_bar_moves_its_buttons_below_leading_controls_when_they_do_not_fit_beside_them() {
-    let (_, wide) = dialog_buttons(900.0, false);
+    let (_, wide) = dialog_buttons(900.0, false, None);
     let width = wide.iter().map(Rect::width).fold(0.0, f32::max) + 8.0;
-    let (bar, buttons) = dialog_buttons(width, true);
+    let (bar, buttons) = dialog_buttons(width, true, None);
     assert!(buttons.iter().all(|rect| bar.expand(0.5).contains_rect(*rect)), "buttons overflow the bar {bar:?}: {buttons:?}");
 }
 
@@ -732,8 +732,8 @@ fn a_focused_leading_control_keeps_its_focus_when_the_end_group_moves_below_it()
 }
 
 /// The rect of a bar of four dialog buttons and the rect of each button, in a room `width` wide; `leading` puts a
-/// control at the start of the buttons' line.
-fn dialog_buttons(width: f32, leading: bool) -> (Rect, Vec<Rect>) {
+/// control at the start of the buttons' line. `look` selects the footer convention when given.
+fn dialog_buttons(width: f32, leading: bool, look: Option<DialogFooterLook>) -> (Rect, Vec<Rect>) {
     let seen = Rc::new(RefCell::new(Rect::NOTHING));
     let out = Rc::clone(&seen);
     let mut fixture = Fixture::new(move |ui| {
@@ -750,6 +750,9 @@ fn dialog_buttons(width: f32, leading: bool) -> (Rect, Vec<Rect>) {
         };
         *out.borrow_mut() = output.response.rect;
     });
+    if let Some(look) = look {
+        fixture.root_value(look);
+    }
     fixture.room(Vec2::new(width, 200.0)).settle();
     let buttons = DIALOG_BUTTONS.iter().map(|label| fixture.by_label(label).map_or(Rect::NOTHING, |target| target.rect)).collect();
     (*seen.borrow(), buttons)
@@ -760,7 +763,7 @@ fn dialog_buttons(width: f32, leading: bool) -> (Rect, Vec<Rect>) {
 #[trial]
 fn a_footer_bar_too_narrow_for_its_dialog_buttons_keeps_them_inside_it() {
     for leading in [false, true] {
-        let (bar, buttons) = dialog_buttons(240.0, leading);
+        let (bar, buttons) = dialog_buttons(240.0, leading, None);
         for (label, rect) in DIALOG_BUTTONS.iter().zip(&buttons) {
             assert!(rect.is_positive(), "leading {leading}: {label} is shown: {rect:?}");
             assert!(bar.expand(0.5).contains_rect(*rect), "leading {leading}: {label} at {rect:?} lies outside the bar {bar:?}");
@@ -769,10 +772,27 @@ fn a_footer_bar_too_narrow_for_its_dialog_buttons_keeps_them_inside_it() {
         let top_line = buttons.iter().map(|rect| rect.max.y).fold(f32::INFINITY, f32::min);
         assert!(buttons.iter().any(|rect| rect.min.y > top_line - 0.5), "leading {leading}: the buttons take more lines: {buttons:?}");
 
-        let (bar, buttons) = dialog_buttons(900.0, leading);
+        let (bar, buttons) = dialog_buttons(900.0, leading, None);
         assert!(buttons.iter().all(|rect| (rect.min.y - buttons[0].min.y).abs() < 0.5), "leading {leading}: one line in a wide bar: {buttons:?}");
         let end = buttons.iter().map(|rect| rect.max.x).fold(f32::NEG_INFINITY, f32::max);
         assert!(end > bar.max.x - 1.0, "leading {leading}: the buttons end at {end}, short of the bar's end {}", bar.max.x);
+    }
+}
+
+#[trial]
+fn wrapped_dialog_buttons_without_leading_controls_align_each_line_to_the_configured_edge() {
+    for look in [DialogFooterLook::Start, DialogFooterLook::End] {
+        let (bar, buttons) = dialog_buttons(240.0, false, Some(look));
+        assert!(buttons.iter().all(|rect| rect.is_positive() && bar.expand(0.5).contains_rect(*rect)), "{look:?}: inside {bar:?}: {buttons:?}");
+        assert!(buttons.iter().any(|rect| (rect.top() - buttons[0].top()).abs() > 0.5), "{look:?}: the buttons wrap: {buttons:?}");
+
+        let distance_to_edge = |rect: &Rect| {
+            if look == DialogFooterLook::Start { rect.left() - bar.left() } else { bar.right() - rect.right() }
+        };
+        for button in &buttons {
+            let distance = buttons.iter().filter(|rect| (rect.top() - button.top()).abs() < 0.5).map(distance_to_edge).fold(f32::INFINITY, f32::min);
+            assert!(distance.abs() <= 0.5, "{look:?}: each line reaches the edge of {bar:?}: {buttons:?}");
+        }
     }
 }
 
@@ -780,16 +800,16 @@ fn a_footer_bar_too_narrow_for_its_dialog_buttons_keeps_them_inside_it() {
 /// buttons that take more lines end each line at the bar's end edge.
 #[trial]
 fn dialog_buttons_that_leave_the_leading_line_stay_together_at_the_end_edge() {
-    let (_, wide) = dialog_buttons(900.0, false);
+    let (_, wide) = dialog_buttons(900.0, false, None);
     let button = wide[0].width();
     // Room for the four buttons and the space between them, and none for the control beside them.
     let line = wide.iter().map(Rect::right).fold(f32::NEG_INFINITY, f32::max) - wide.iter().map(Rect::left).fold(f32::INFINITY, f32::min);
-    let (bar, buttons) = dialog_buttons(line + 4.0, true);
+    let (bar, buttons) = dialog_buttons(line + 4.0, true, None);
     assert!(buttons.iter().all(|rect| (rect.center().y - buttons[0].center().y).abs() < 0.5), "one line below the control: {buttons:?}");
     assert!(buttons.iter().all(|rect| bar.expand(0.5).contains_rect(*rect)), "inside {bar:?}: {buttons:?}");
 
     for leading in [false, true] {
-        let (bar, buttons) = dialog_buttons(line - button / 2.0, leading);
+        let (bar, buttons) = dialog_buttons(line - button / 2.0, leading, None);
         let lines: Vec<f32> = buttons.iter().map(|rect| rect.top()).collect();
         assert!(lines.iter().any(|top| (top - lines[0]).abs() > 0.5), "leading {leading}: more than one line: {buttons:?}");
         for top in lines {

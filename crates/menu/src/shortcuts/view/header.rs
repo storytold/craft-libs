@@ -46,7 +46,7 @@ fn holds(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
     let mut on = was_on;
     let mut delay = Some(was_delay);
-    Row::new().show(ui, |ui, _| {
+    Row::new().wrap(true).wrap_width(WrapWidth::Room).show(ui, |ui, _| {
         Switch::new(Bind::bound(&mut on)).label(words.hold_shortcuts.clone()).id_salt("holds").show(ui);
         if was_on {
             let label = words.hold_delay.clone();
