@@ -58,6 +58,38 @@ impl<'a> Src<'a> {
     }
 }
 
+/// Short ranges of a [`Src`], each at or after the start of the one before. It holds one block of the file at a
+/// time, and each block is twice as long as the one before, up to [`cancel::CHUNK`]. A walk over any number of
+/// ranges then takes about as many reads as reading the whole file does.
+pub(crate) struct Ahead<'a> {
+    src: Src<'a>,
+    block: Cow<'a, [u8]>,
+    /// Where the block starts in the file.
+    start: u64,
+    /// The size of the next block.
+    step: usize,
+}
+
+impl<'a> Ahead<'a> {
+    /// Reads `src` in blocks, the first of `first` bytes.
+    pub(crate) fn new(src: Src<'a>, first: usize) -> Self {
+        Self { src, block: Cow::Borrowed(&[]), start: 0, step: first }
+    }
+
+    /// The `len` bytes at `at`, as [`Src::range`] gives them.
+    pub(crate) fn range(&mut self, at: u64, len: usize, control: Option<&Control<'_>>) -> Result<&[u8], Error> {
+        let end = self.src.end_of(at, len as u64).ok_or_else(truncated)?;
+        if at < self.start || end > self.start + self.block.len() as u64 {
+            let left = usize::try_from(self.src.len() - at).unwrap_or(usize::MAX);
+            self.block = self.src.range(at, self.step.max(len).min(left), control)?;
+            self.start = at;
+            self.step = (self.step * 2).min(cancel::CHUNK);
+        }
+        let from = usize::try_from(at - self.start).map_err(|_| truncated())?;
+        self.block.get(from..from + len).ok_or_else(truncated)
+    }
+}
+
 /// The bytes from `at` to `end` of a [`Src`] in order.
 pub(crate) struct Reader<'a> {
     pub(crate) src: Src<'a>,

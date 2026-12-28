@@ -238,6 +238,30 @@ fn a_walk_of_the_local_headers_stops_on_a_failed_read_and_on_a_cancel() {
 }
 
 #[test]
+fn a_walk_of_many_local_headers_takes_few_reads() {
+    const SIZE: usize = 3_000_000;
+    let limits = Limits::default();
+    for data in [0, 600] {
+        let mut header = vec![0; 30 + data];
+        header[..4].copy_from_slice(b"PK\x03\x04");
+        header[18..22].copy_from_slice(&(data as u32).to_le_bytes());
+        let mut bytes = header.repeat(SIZE / header.len());
+        for (name, bundle) in [("other.json", false), ("manifest.json", true)] {
+            // No central directory follows.
+            let named = zip(&[store(name, b"{}")]);
+            bytes.extend(&named[..30 + name.len() + 2]);
+            let source = Noted::new(bytes.clone());
+            let error = PcraftBundle::open(&source, &limits, &|| false).err().unwrap();
+            assert_eq!(matches!(error, Error::Malformed(_)), bundle, "{data} {error:?}");
+            assert_eq!(pcraft_document::<serde::de::IgnoredAny>(&bytes, &limits).err(), Some(error));
+            // The file is 46 blocks of 64 KiB. The rest are the smaller first blocks and the end of the file.
+            let reads = source.read.borrow().len();
+            assert!(reads < 80, "{data}: {reads} reads");
+        }
+    }
+}
+
+#[test]
 fn a_list_of_entries_over_the_limit_is_not_read() {
     // A ZIP signature and an end record separated by a 65 MiB central directory.
     struct Sparse(Vec<u8>);

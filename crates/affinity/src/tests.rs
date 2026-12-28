@@ -395,8 +395,14 @@ mod archive {
             for name in std::iter::once("doc.dat").chain(names.iter().map(String::as_str)) {
                 assert_eq!(ranges.read(name).unwrap(), memory.read(name).unwrap(), "{name}");
             }
-            let read: u64 = file.read.lock().unwrap().iter().map(|r| r.end - r.start).sum();
-            assert!(read < unused.len() as u64, "{read} bytes read");
+            // The data of the first entry, from its place and packed size in the table's first record.
+            let field = |at: usize| u64::from_le_bytes(file.bytes[at..at + 8].try_into().unwrap());
+            let record = field(16) as usize + 59;
+            let data = field(record + 5) + 4;
+            let data = data..data + field(record + 21);
+            assert!(data.end - data.start > 900_000, "{data:?}");
+            let read = file.read.lock().unwrap().clone();
+            assert_eq!(read.iter().find(|r| r.start < data.end && data.start < r.end), None, "{data:?}");
             assert_eq!(ranges.read("unused").unwrap(), unused);
         }
     }

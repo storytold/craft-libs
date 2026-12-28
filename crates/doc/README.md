@@ -81,7 +81,8 @@ let outline = craft_doc::outline(&bytes, &limits)?;
 ZIP central directory, and each call then reads the entries it needs. The other entries are not read.
 When the file does not end with the plain ZIP end record, for example because of a ZIP comment, the
 opening looks for the record in up to about the last 64 KiB, which can hold bytes of other entries.
-When the central directory is missing or damaged, the opening reads the header in front of each entry.
+When the central directory is missing or damaged, the opening reads the header in front of each entry,
+in blocks of at most 64 KiB that can hold bytes of the entries too.
 A file without a `manifest.json` there gives `Unrecognized`, as from the calls that take bytes.
 
 - `document::<D>()` and `rendition(kind)` give what `pcraft_document` and `rendition` give.

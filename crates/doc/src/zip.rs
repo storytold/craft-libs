@@ -10,7 +10,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::io::Read;
 use std::ops::Range;
 
-use crate::source::{self, Src};
+use crate::source::{self, Ahead, Src};
 use crate::{Budget, Error, malformed};
 
 const LOCAL_SIG: u32 = 0x0403_4b50;
@@ -302,22 +302,24 @@ impl<'a> Zip<'a> {
 
 /// Does a local header in `src` name `name`? Walks the local headers from the start, for a file
 /// whose central directory is missing or damaged; stops at an entry whose size is only in a data
-/// descriptor. No data of an entry is read, and a name only when it is as long as `name`.
+/// descriptor. The headers are read in blocks that grow to 64 KiB, so a file of many small entries takes
+/// few reads. A block can hold data of entries.
 pub(crate) fn local_names_include(src: Src, name: &str, control: Option<&crate::cancel::Control<'_>>) -> Result<bool, Error> {
+    let mut ahead = Ahead::new(src, LOCAL_LEN);
     let mut at = 0u64;
     while let Some(left) = src.len().checked_sub(at) {
-        let header = src.range(at, usize::try_from(left).unwrap_or(usize::MAX).min(LOCAL_LEN), control)?;
-        if u32_at(&header, 0) != Some(LOCAL_SIG) {
+        let header = ahead.range(at, usize::try_from(left).unwrap_or(usize::MAX).min(LOCAL_LEN), control)?;
+        if u32_at(header, 0) != Some(LOCAL_SIG) {
             break;
         }
         crate::cancel::check(control)?;
         let (Some(flags), Some(compressed), Some(name_len), Some(extra_len)) =
-            (u16_at(&header, 6), u32_at(&header, 18), u16_at(&header, 26), u16_at(&header, 28))
+            (u16_at(header, 6), u32_at(header, 18), u16_at(header, 26), u16_at(header, 28))
         else {
             break;
         };
         let name_fits = left - header.len() as u64 >= u64::from(name_len);
-        if usize::from(name_len) == name.len() && name_fits && src.range(at + LOCAL_LEN as u64, name.len(), control)?.as_ref() == name.as_bytes() {
+        if usize::from(name_len) == name.len() && name_fits && ahead.range(at + LOCAL_LEN as u64, name.len(), control)? == name.as_bytes() {
             return Ok(true);
         }
         if flags & 8 != 0 {
