@@ -323,13 +323,12 @@ pub fn decode_png_rows<E: From<CodecError>>(
     png::decode_rows(bytes, &opts.limits, group, begin, rows)
 }
 
-/// The upright pixel size [`decode`] would return, read from the file's header without decoding
-/// pixels, for PNG, JPEG, TIFF (the page [`decode`] opens), WebP, OpenEXR (flat), AVIF (with
-/// `avif-decode`) and the GIF/BMP/TGA/ICO/QOI/HDR family. It runs the same header reads and size
-/// checks as the decoder (default [`Limits`]) and swaps the size for an orientation of 5–8 (EXIF,
-/// the TIFF page's own tag, or AVIF's container `clap` and `irot`), so wherever [`decode`]
-/// succeeds the two agree. Other formats (and deep EXR) return [`CodecError::Unsupported`]:
-/// decode those to learn their size.
+/// The upright pixel size [`decode`] would return, read without decoding pixels, for PNG,
+/// JPEG, JPEG XL (with `jxl`), TIFF (the page [`decode`] opens), WebP, OpenEXR (flat), AVIF
+/// (with `avif-decode`) and the GIF/BMP/TGA/ICO/QOI/HDR family. Applies default [`Limits`]
+/// and accounts for EXIF orientation, the JPEG XL codestream orientation, the TIFF page's
+/// own tag or AVIF's container `clap` and `irot`. Other formats (and deep EXR) return
+/// [`CodecError::Unsupported`]. For JPEG XL without the decoder, use [`jxl_header`].
 pub fn probe_size(bytes: &[u8]) -> Result<(u32, u32), CodecError> {
     let format = detect(bytes).ok_or(CodecError::UnknownFormat)?;
     if !caps(format).read {
@@ -339,6 +338,14 @@ pub fn probe_size(bytes: &[u8]) -> Result<(u32, u32), CodecError> {
     let (w, h, exif) = match format {
         Format::Png => png::probe(bytes, l)?,
         Format::Jpeg => jpeg::probe(bytes, l)?,
+        Format::Jxl => {
+            let header = jxl_header(bytes)?;
+            let (w, h) = header.display_size();
+            let channels = u64::from(header.color_channels) + u64::from(header.has_alpha);
+            let sample = jxl::sample_type(header.float_samples, header.bits_per_sample);
+            l.check_bytes(w, h, channels * sample.bytes() as u64)?;
+            return Ok((w, h));
+        }
         Format::Tiff => {
             let (w, h, o) = tiff::probe(bytes, l)?;
             return Ok(if (5..=8).contains(&o) { (h, w) } else { (w, h) });
@@ -360,6 +367,15 @@ pub fn probe_size(bytes: &[u8]) -> Result<(u32, u32), CodecError> {
 /// This compatibility policy differs from the decoder's own RAW rejection policy.
 pub fn legacy_tiff_raw_hint(bytes: &[u8]) -> bool {
     tiff::legacy_camera_raw(bytes)
+}
+
+pub use craft_metadata::jxl::Header as JxlHeader;
+
+/// Read a JPEG XL sample description and canvas without a decoder or pixel allocation.
+/// Available even without the `jxl` feature. Unlike [`probe_size`], applies only the
+/// format bounds, leaving the choice of [`Limits`] to the caller.
+pub fn jxl_header(bytes: &[u8]) -> Result<JxlHeader, CodecError> {
+    craft_metadata::jxl::header(bytes).map_err(|e| CodecError::malformed(Format::Jxl, e))
 }
 
 /// A JPEG's frame as its header declares it, read without decoding pixels: the stored size, the

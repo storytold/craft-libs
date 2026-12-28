@@ -17,9 +17,9 @@ use crate::error::CodecError;
 #[cfg(feature = "jxl-encode")]
 use crate::fidelity::Plan;
 use crate::format::Format;
-use crate::image::Image;
 #[cfg(any(feature = "jxl", feature = "jxl-encode"))]
-use crate::image::{ChannelLayout, SampleType};
+use crate::image::ChannelLayout;
+use crate::image::{Image, SampleType};
 
 const F: Format = Format::Jxl;
 
@@ -181,6 +181,14 @@ fn decode_err(e: craft_jxl::Error) -> CodecError {
     }
 }
 
+pub(crate) fn sample_type(float_samples: bool, bit_depth: u8) -> SampleType {
+    match (float_samples, bit_depth) {
+        (true, _) => SampleType::F32,
+        (false, 0..=8) => SampleType::U8,
+        (false, _) => SampleType::U16,
+    }
+}
+
 /// Decodes the first frame. The codestream's orientation is already applied to the pixels, so the
 /// Exif and XMP orientation are rewritten to 1 (the same promise as HEIF without `keep_orientation`).
 #[cfg(feature = "jxl")]
@@ -193,11 +201,7 @@ pub(crate) fn decode(bytes: &[u8], limits: &crate::options::Limits) -> Result<Im
         craft_jxl::Layout::Rgb => ChannelLayout::Rgb,
         craft_jxl::Layout::Rgba => ChannelLayout::Rgba,
     };
-    let sample = match (decoded.float_samples, decoded.bit_depth) {
-        (true, _) => SampleType::F32,
-        (false, 0..=8) => SampleType::U8,
-        (false, _) => SampleType::U16,
-    };
+    let sample = sample_type(decoded.float_samples, decoded.bit_depth);
     limits.check(decoded.width, decoded.height, layout, sample)?;
     let mut pixels = decoded.pixels;
     if decoded.pixels_premultiplied {

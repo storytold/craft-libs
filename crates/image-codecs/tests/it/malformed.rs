@@ -37,6 +37,10 @@ fn samples() -> Vec<(Format, Vec<u8>)> {
 }
 
 fn no_panic(f: Format, bytes: &[u8]) {
+    if f == Format::Jxl {
+        let _ = jxl_header(bytes);
+        let _ = probe_size(bytes);
+    }
     let _ = decode_with(bytes, &tight());
     let _ = decode_as_with(f, bytes, &tight());
 }

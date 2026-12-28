@@ -266,35 +266,37 @@ pub(crate) struct BoxRef {
 
 /// The boxes directly inside `[from, to)`; stops at the first malformed header.
 pub(crate) fn boxes(bytes: &[u8], from: usize, to: usize, budget: &mut usize) -> Vec<BoxRef> {
-    let mut out = Vec::new();
-    let mut at = from;
+    box_iter(bytes, from, to, budget).collect()
+}
+
+/// Lazy for readers that need only a prefix. CR3 collects siblings before descending
+/// so nested boxes continue to share the same budget in the original order.
+pub(crate) fn box_iter(bytes: &[u8], mut at: usize, to: usize, budget: &mut usize) -> impl Iterator<Item = BoxRef> {
     let to = to.min(bytes.len());
-    while at.saturating_add(8) <= to && *budget > 0 {
+    std::iter::from_fn(move || {
+        if at.checked_add(8)? > to || *budget == 0 {
+            return None;
+        }
         *budget -= 1;
-        let (Some(size), Some(kind)) = (be32(bytes, at), bytes.get(at + 4..at + 8)) else { break };
-        let mut kind4 = [0u8; 4];
-        kind4.copy_from_slice(kind);
-        let (len, mut hdr) = match size {
+        let size = be32(bytes, at)?;
+        let kind = bytes.get(at + 4..at + 8)?.try_into().ok()?;
+        let (len, hdr) = match size {
             0 => (to - at, 8),
-            1 => match be64(bytes, at + 8).and_then(|v| usize::try_from(v).ok()) {
-                Some(l) => (l, 16),
-                None => break,
-            },
+            1 => (usize::try_from(be64(bytes, at + 8)?).ok()?, 16),
             n => (n as usize, 8),
         };
-        let Some(end) = at.checked_add(len).filter(|&e| e <= to && len >= hdr) else { break };
-        let mut uuid = None;
-        if &kind4 == b"uuid" {
-            let Some(u) = bytes.get(at + hdr..at + hdr + 16).filter(|_| at + hdr + 16 <= end) else { break };
-            let mut a = [0u8; 16];
-            a.copy_from_slice(u);
-            uuid = Some(a);
-            hdr += 16;
-        }
-        out.push(BoxRef { kind: kind4, body: at + hdr, end, uuid });
+        let end = at.checked_add(len).filter(|&e| e <= to && len >= hdr)?;
+        let mut body = at + hdr;
+        let uuid = if &kind == b"uuid" {
+            let id = bytes.get(body..end)?.first_chunk::<16>()?;
+            body += 16;
+            Some(*id)
+        } else {
+            None
+        };
         at = end;
-    }
-    out
+        Some(BoxRef { kind, body, end, uuid })
+    })
 }
 
 fn moov<'a>(bytes: &'a [u8], m: &BoxRef, out: &mut Cr3<'a>, budget: &mut usize) {
