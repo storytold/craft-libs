@@ -28,7 +28,7 @@ use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleKind, Styl
 use crate::tabs::PanelTabLook;
 use craft_behavior::dock::{Column, DockEdge, Group};
 use craft_behavior::overlay::Side;
-use craft_behavior::{Axis, CursorIcon, DockSide, GesturePhase, Metrics, PartKey, PressPhase, Sense, Value};
+use craft_behavior::{Axis, CancelReason, CursorIcon, DockSide, GesturePhase, Metrics, PartKey, PressPhase, Sense, Value};
 use craft_theme::ControlSize;
 use egui::{Id, IdMap, Pos2, Rect, Response, Ui, UiBuilder, Vec2};
 use std::cell::Cell;
@@ -357,6 +357,10 @@ pub struct IconicColumnOutput<P> {
     /// The pointer drags the column's inner edge or an edge of the open flyout, also in a pass without a move; not set
     /// in the pass of the release or for a key's move.
     pub dragging: bool,
+    /// The drag of the inner edge or of an edge of the open flyout ended in this pass without a release, by Escape for
+    /// one, and why (`Dismissed` for the flyout): the host gives back the size the drag began with. `None` when the host
+    /// ended the press on the inner edge, which keeps the width.
+    pub canceled: Option<CancelReason>,
 }
 
 /// The size the user gave an open flyout.
@@ -520,6 +524,8 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     flyout: Option<FlyoutResize<P>>,
     /// What [`IconicColumnOutput::dragging`] reports.
     dragging: bool,
+    /// What [`IconicColumnOutput::canceled`] reports.
+    canceled: Option<CancelReason>,
     /// In rail mode, what a click on an icon asked for this pass: the column collapsed (`true`) or expanded.
     rail_iconic: Option<bool>,
     /// In rail mode, the panel a click on its icon brought to the front this pass.
@@ -634,6 +640,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             expand: false,
             flyout: None,
             dragging: false,
+            canceled: None,
             rail_iconic: None,
             front: None,
             icon_menu: None,
@@ -1050,6 +1057,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         if self.bar == ColumnBar::Own {
             let edge = self.edge_divider(rect, &sizes.column);
             self.dragging = divider::dragged(cx, EDGE, 0);
+            self.canceled = divider::canceled(cx, EDGE, 0);
             if let Some(coord) = divider::pointer_coord(cx, EDGE, 0, &edge) {
                 self.move_edge(rect, &edge, coord);
             }
@@ -1275,6 +1283,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let mut dismissed = false;
         let mut resized = None;
         let mut dragging = false;
+        let mut canceled = false;
         for (at, plan) in plans.into_iter().enumerate() {
             let Some(FlyoutPlan { group, top_left, size, least, fixed, growth, icons_top }) = plan else { continue };
             let flyout = Flyout::new(opens, size, auto_collapse)
@@ -1311,6 +1320,12 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             {
                 // The keyboard's Size mode has no pointer: each of its steps is a whole resize.
                 dragging |= change.pointer.is_some() && matches!(change.phase, GesturePhase::Begin | GesturePhase::Update);
+                // A canceled drag reports the rect it began with, which is no size the user gave. The Size mode reports it
+                // too, and its steps have to go back.
+                if change.phase == GesturePhase::Cancel && change.kind != PlacementKind::Keyboard {
+                    canceled = true;
+                    continue;
+                }
                 // Only the dimensions the dragged edge moves are reported, and only when they differ from what the column
                 // placed: the body may take another height at a new width, which is not a height the user gave.
                 let (across, down) = moves(change.kind);
@@ -1329,6 +1344,8 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         }
         self.flyout = resized;
         self.dragging |= dragging;
+        // The layer that runs the resize does not say why it was canceled.
+        self.canceled = self.canceled.or(canceled.then_some(CancelReason::Dismissed));
     }
 
     /// A context request on an icon or its name is kept for the next pass's `update` to open the icon's menu under it:
@@ -1378,6 +1395,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             width: self.width,
             flyout: self.flyout,
             dragging: self.dragging,
+            canceled: self.canceled,
         }
     }
 }

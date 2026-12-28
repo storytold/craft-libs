@@ -606,6 +606,9 @@ struct Report<P> {
     resizes: Vec<Action<P>>,
     /// How many dividers of columns, flyouts and accordions the pointer drags. A view's replay adds its run's.
     drags: usize,
+    /// Why the drag of one of those dividers ended in this pass without a release. Not part of what a view's replay
+    /// adds: a drag ends in the pass that runs its view.
+    canceled: Option<CancelReason>,
     /// The proposed rect changes for in-app windows sized by their content ([`shown_size_edit`]), applied before
     /// `actions` so a drop that moves a panel elsewhere leaves the edit with the window it measured.
     fitted: Vec<Fit<P>>,
@@ -2039,6 +2042,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
             actions: Vec::new(),
             resizes: Vec::new(),
             drags: 0,
+            canceled: None,
             fitted: Vec::new(),
             events: Vec::new(),
             pressed: None,
@@ -2221,6 +2225,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         // windows wait for the drag's end: an edit beside a gesture would end it.
         let (fits, others): (Vec<Fit<P>>, Vec<Fit<P>>) =
             fitted.into_iter().partition(|fit| Resizing::sizes_window(memory.resizing.as_ref(), &resizes, current, fit.window));
+        let end = report.drag_end(memory.resizing.is_some());
         let fits = fits.into_iter().map(|fit| Action::move_floating_with_edge(fit.panel, fit.rect, fit.edge));
         let label = Arc::from(body.words::<DockWords>().resize.as_str());
         let base = Arc::clone(edit.landed().unwrap_or(current));
@@ -2231,7 +2236,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
             (rights, model.locked),
             &mut memory.resizing,
             fits.chain(resizes.iter().cloned()).collect(),
-            report.drags > 0 && report.actions.is_empty(),
+            end,
             label,
         );
         let events: EditEvents<Arc<Workspace<P>>> = events.into_iter().filter_map(judge).collect();
@@ -2720,6 +2725,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     }
                 });
                 self.report.drags += usize::from(shown.output.dragging);
+                self.report.canceled = self.report.canceled.or(shown.output.canceled);
                 for (at, height) in shown.output.resized {
                     if let Some(entry) = entries.get(at) {
                         self.report.resizes.push(Action::resize_stack(entry.panel.clone(), Some(height)));
@@ -4427,6 +4433,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let work = if column.iconic {
             let Some(output) = icons(cell, open, card) else { return };
             self.report.drags += usize::from(output.dragging);
+            self.report.canceled = self.report.canceled.or(output.canceled);
             self.report.flyout.extend(output.edit.events);
             self.rail_work(output.front);
             let width = output.width.map(|width| width - inset);
@@ -4454,6 +4461,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 // The rail stands square at the window edge; the expanded column's card is inward of it.
                 let Some(output) = icons(rail_cell, None, None) else { return };
                 self.report.drags += usize::from(output.dragging);
+                self.report.canceled = self.report.canceled.or(output.canceled);
                 self.rail_work(output.front);
                 // The rail's inner edge sets its own width, not the expanded column's.
                 let work = ColumnWork {
@@ -4563,6 +4571,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 output
             };
             self.report.drags += usize::from(output.dragged.is_some());
+            self.report.canceled = self.report.canceled.or(output.canceled);
             // The drag's own press: another button held beside it neither keeps the drag going nor makes a key's move one.
             let dragging = matches!(output.dragged, Some(DividerKind::Groups(_)));
             if crate::runtime::measure::effect(&ctx, "dock::divided_height") {
@@ -4601,8 +4610,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     Some(unsized_groups) => Some(unsized_groups),
                     None => divided.map(|divided| divided.unsized_groups),
                 };
-                // A drag along the divider in a column with room for its groups moved nothing, so it saves nothing.
-                let ended = ended.filter(|_| tight || moves);
+                // A drag along the divider in a column with room for its groups moved nothing, so it saves nothing, and a
+                // canceled drag keeps nothing it showed.
+                let ended = ended.filter(|_| (tight || moves) && output.canceled.is_none());
                 // The move ended. Where the groups fit, they would share the free room with the groups that were never
                 // resized. The heights of those that would change are saved, so they and the divider stay where the move
                 // showed them. A saved height changes how the others share the room, so the groups are laid out again after
@@ -5386,18 +5396,41 @@ impl<P: Clone + Eq + Hash> Resizing<P> {
     }
 }
 
+/// Where the drag of a divider of a column, a flyout or an accordion stands after a pass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DragEnd {
+    /// The pointer still drags the divider, and no other action of the pass has to follow the gesture's commit.
+    Running,
+    /// The drag was released, or another action of the pass follows it: its sizes are committed.
+    Committed,
+    /// The drag ended without a release, by Escape for one: its sizes go back to its start.
+    Canceled(CancelReason),
+}
+
+impl<P> Report<P> {
+    /// Where the divider drag stands after this pass; `running` tells whether its gesture is open. A cancel counts only
+    /// for an open gesture and while no other divider is dragged.
+    fn drag_end(&self, running: bool) -> DragEnd {
+        match self.canceled.filter(|_| running && self.drags == 0) {
+            Some(reason) => DragEnd::Canceled(reason),
+            None if self.drags > 0 && self.actions.is_empty() => DragEnd::Running,
+            None => DragEnd::Committed,
+        }
+    }
+}
+
 /// Applies `resizes` to `base`, the workspace after this pass's earlier edits. Returns the edit events and the first
 /// resize of each size the gesture has changed so far. A resize starts a gesture if none is running. The gesture ends
-/// after this pass's resizes unless `goes_on`: the pointer still drags the divider and no other action of the pass has
-/// to follow the gesture's commit. The end commits changed sizes or cancels with `Unchanged`. [`EditEvents::push`] folds a
-/// gesture that begins and commits in one pass into one `Set`.
+/// after this pass's resizes unless `end` says that it runs on. A committed one commits changed sizes or cancels with
+/// `Unchanged`. A canceled one gives back the sizes the drag began with, keeping the other edits made meanwhile.
+/// [`EditEvents::push`] folds a gesture that begins and commits in one pass into one `Set`.
 fn resize_edit<P: Clone + Eq + Hash>(
     ctx: &Context,
     base: Arc<Workspace<P>>,
     (rights, locked): (&HashMap<P, Permissions>, bool),
     resizing: &mut Option<Resizing<P>>,
     resizes: Vec<Action<P>>,
-    goes_on: bool,
+    end: DragEnd,
     label: Arc<str>,
 ) -> (EditEvents<Arc<Workspace<P>>>, Vec<Action<P>>) {
     let policy = |panel: &P| rights.get(panel).copied().unwrap_or(Permissions::ALL);
@@ -5432,7 +5465,7 @@ fn resize_edit<P: Clone + Eq + Hash>(
         }
     }
     let resized = held.resized.clone();
-    if goes_on {
+    if end == DragEnd::Running {
         if !taken.is_empty() {
             events.push(EditEvent::update(held.id, next));
         }
@@ -5445,7 +5478,9 @@ fn resize_edit<P: Clone + Eq + Hash>(
         } else {
             held.start
         };
-        events.push(if before == next {
+        events.push(if let DragEnd::Canceled(reason) = end {
+            EditEvent::cancel(held.id, reason, Some(Mixed::Same(before)))
+        } else if before == next {
             // The resizes of this pass went back to the start, which the host does not hold yet.
             EditEvent::cancel(held.id, CancelReason::Unchanged, changed.then(|| Mixed::Same(next)))
         } else {

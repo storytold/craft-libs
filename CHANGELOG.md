@@ -2538,8 +2538,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `DockAreaOutput::edit` reports a drag of the divider between two groups of a column, of a column's or flyout's edge, or
   between two accordion sections as one gesture: `Begin`, an `Update` per move and a `Commit`. It sent a `Set` in each
   pass of the drag, so a host that records an undo step per edit got many for one drag. The `Commit` holds the heights
-  the area saves at the release. A key that moves a divider is still one `Set`, or while a pointer button is held one
-  gesture that ends at the release.
+  the area saves at the release. A key that moves a divider is still one `Set`, also while a pointer button is held
+  elsewhere.
+- Escape during such a drag, or the window losing the focus, ends the gesture with a `Cancel` and gives the sizes back,
+  as for the divider of a split. It committed the size the drag had reached. `DockColumnOutput::canceled`,
+  `StackSectionsOutput::canceled` and `IconicColumnOutput::canceled` tell a host that shows these parts itself.
 - A host that takes only commits (`EditPolicy::OnCommit`) now takes such a drag at its release. When a dock action
   such as closing a panel runs during the drag, the gesture ends before that action, at the sizes the drag has reached,
   while the button is still held.

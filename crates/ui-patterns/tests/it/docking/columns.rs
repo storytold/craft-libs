@@ -2233,43 +2233,139 @@ fn middle(pos: Pos2, pressed: bool) -> egui::Event {
     egui::Event::PointerButton { pos, button: PointerButton::Middle, pressed, modifiers: Modifiers::NONE }
 }
 
+/// The dividers whose drags the area reports as resizes of a dock column, a flyout or an accordion, as
+/// [`divider_workspace`] and [`divider_drag`] name them.
+const COLUMN_DIVIDERS: [&str; 5] = ["groups", "column edge", "sections", "collapsed column edge", "flyout"];
+
+/// A workspace that shows the divider named `divider`, one of [`COLUMN_DIVIDERS`].
+fn divider_workspace(divider: &str) -> SharedWorkspace {
+    match divider {
+        "sections" => Arc::new(Workspace::new(Layout::new(Some(Node::stack(vec![StackEntry::new(10), StackEntry::new(12)])), Vec::new()))),
+        "collapsed column edge" | "flyout" => {
+            let column = Column::new(vec![Group::new(vec![10], 0)]).with_iconic(true);
+            let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![column]));
+            Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))
+        }
+        _ => with_dock_width(&floor_workspace([None, Some(500.0), None]), 280.0),
+    }
+}
+
+/// The grip of the divider named `divider` in an area over its [`divider_workspace`], and a drag of it. Opens the flyout
+/// first where the divider is its edge.
+fn divider_drag(area: &mut RecordedArea, divider: &str) -> (Pos2, Vec2) {
+    match divider {
+        "groups" => (last_grip(&area.shown), Vec2::new(0.0, -250.0)),
+        "column edge" => (area.edge.get().expect("the column shows its edge").center(), Vec2::new(-40.0, 0.0)),
+        "flyout" => {
+            let tree = area.fixture.tree();
+            let named = |node| craft_ui::testing::access::name(tree, node) == Some("Panel 10");
+            let icon = area.fixture.by_role(Role::BUTTON).into_iter().find(|button| named(button.node)).expect("the column shows the panel's icon");
+            area.fixture.click(&icon).settle();
+            area.edits.borrow_mut().clear();
+            let flyout = area.view(10);
+            (Pos2::new(flyout.center().x, flyout.bottom()), Vec2::new(0.0, 60.0))
+        }
+        _ => {
+            let dividers = area.fixture.by_role(Role::SPLITTER);
+            let by = if divider == "sections" { Vec2::new(0.0, 40.0) } else { Vec2::new(-30.0, 0.0) };
+            (dividers.last().expect("the area shows the divider").rect.center(), by)
+        }
+    }
+}
+
+/// Escape, or the window losing the focus, ends the drag of a column's, a flyout's or an accordion's divider with a
+/// cancel and no edit: every size goes back to the drag's start, also for a host that waits for the commit, applies the
+/// edits itself or replays the area's actions, and the release that follows edits nothing.
+#[trial]
+fn a_canceled_column_divider_drag_goes_back_to_its_start() {
+    let cases = [
+        (Some(EditPolicy::WriteThrough), CancelReason::Escape),
+        (Some(EditPolicy::OnCommit), CancelReason::Escape),
+        (None, CancelReason::Escape),
+        (Some(EditPolicy::WriteThrough), CancelReason::Blur),
+    ];
+    for (policy, reason) in cases {
+        for divider in COLUMN_DIVIDERS {
+            let name = format!("{divider}, {policy:?}, {reason:?}");
+            let start = divider_workspace(divider);
+            let mut area = hosted_area(&start, policy, |_| Validity::Ok);
+            let (grip, by) = divider_drag(&mut area, divider);
+            area.fixture.drag_hold_at(grip, by);
+            assert_ne!(*area.replayed.borrow(), start, "{name}: the actions follow the drag");
+            if reason == CancelReason::Escape {
+                area.fixture.key(egui::Key::Escape, Modifiers::NONE);
+            } else {
+                area.fixture.frame(vec![egui::Event::WindowFocused(false)]);
+            }
+            area.fixture.release_at(grip + by).settle();
+            let events = std::mem::take(&mut *area.edits.borrow_mut());
+            let [EditEvent::Begin { id, .. }, updates @ .., EditEvent::Cancel { id: ended, reason: told, before, .. }] = events.as_slice() else {
+                panic!("{name}: one gesture from its begin to its cancel: {events:?}")
+            };
+            assert!(updates.iter().all(|event| matches!(event, EditEvent::Update { id: update, .. } if update == id)), "{name}: {updates:?}");
+            assert_eq!(ended, id, "{name}: the cancel ends the gesture that began");
+            // A flyout's edge is a resize of its layer, which does not say why it was canceled.
+            assert_eq!(*told, if divider == "flyout" { CancelReason::Dismissed } else { reason }, "{name}");
+            assert_eq!(*before, Some(Mixed::Same(Arc::clone(&start))), "{name}: the cancel holds the drag's start");
+            assert_eq!(*area.workspace.borrow(), start, "{name}");
+            assert_eq!(*area.replayed.borrow(), start, "{name}: the actions end where the edit does");
+        }
+    }
+}
+
+/// Escape after a dock command ended the gesture of a drag that is still held edits nothing more: the sizes the gesture
+/// committed stay, and the canceled drag saves no heights of its own.
+#[trial]
+fn escape_after_a_dock_command_ended_a_column_drag_edits_nothing() {
+    use craft_ui::docking::DockCommands;
+    use craft_ui::runtime::commands::{FireSource, fire};
+
+    for divider in ["groups", "flyout"] {
+        let start = divider_workspace(divider);
+        let mut area = recorded_area(&start, EditPolicy::WriteThrough);
+        let (grip, by) = divider_drag(&mut area, divider);
+        area.fixture.drag_hold_at(grip, by);
+        assert!(fire(area.fixture.ctx(), DockCommands::ClosePanel, FireSource::Key), "{divider}: a panel can close");
+        area.fixture.idle(2);
+        let after_command = Arc::clone(&area.workspace.borrow());
+        let left = after_command.layout().panels();
+        assert_eq!(left.len() + 1, start.layout().panels().len(), "{divider}: a panel closed while the divider was held");
+        assert!(left.contains(&&10), "{divider}: the column under the drag stays");
+        area.edits.borrow_mut().clear();
+        area.fixture.key(egui::Key::Escape, Modifiers::NONE).release_at(grip + by).settle();
+        assert_eq!(area.edits.borrow().len(), 0, "{divider}: Escape edits nothing: {:?}", area.edits.borrow());
+        assert_eq!(*area.workspace.borrow(), after_command, "{divider}");
+    }
+}
+
+/// A native dialog that opens during a divider's drag ends the press for the host, not for the user: the drag commits the
+/// size it reached.
+#[trial]
+fn a_native_dialog_during_a_column_divider_drag_commits_it() {
+    use craft_ui::runtime::frame::FrameInput;
+
+    let start = divider_workspace("column edge");
+    let mut area = recorded_area(&start, EditPolicy::WriteThrough);
+    let dialog = Rc::new(Cell::new(false));
+    let open = Rc::clone(&dialog);
+    area.fixture.app_input(move |_, _| FrameInput::new(RootEnv::new()).external_modal(open.get())).settle();
+    let (grip, by) = divider_drag(&mut area, "column edge");
+    area.fixture.drag_hold_at(grip, by);
+    dialog.set(true);
+    area.fixture.idle(2);
+    let (before, after) = area.gesture("the dialog opened");
+    assert_eq!(before, start, "the commit goes back to the drag's start");
+    assert_ne!(after, start, "the drag changed the width");
+    assert_eq!(after, *area.workspace.borrow(), "the size the drag reached stays");
+}
+
 /// A divider's drag ends at its own release: another button that is still held then neither delays the commit nor the
 /// heights the release saves.
 #[trial]
 fn a_divider_drag_ends_at_its_own_release_while_another_button_is_held() {
-    let start = floor_workspace([None, Some(500.0), None]);
-    let sections = Arc::new(Workspace::new(Layout::new(Some(Node::stack(vec![StackEntry::new(10), StackEntry::new(12)])), Vec::new())));
-    let icons = {
-        let column = Column::new(vec![Group::new(vec![10], 0)]).with_iconic(true);
-        let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![column]));
-        Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))
-    };
-    for divider in ["groups", "column edge", "sections", "collapsed column edge", "flyout"] {
-        let start = match divider {
-            "sections" => &sections,
-            "collapsed column edge" | "flyout" => &icons,
-            _ => &start,
-        };
-        let mut area = recorded_area(start, EditPolicy::WriteThrough);
-        let (grip, by) = match divider {
-            "groups" => (last_grip(&area.shown), Vec2::new(0.0, -250.0)),
-            "column edge" => (area.edge.get().expect("the column shows its edge").center(), Vec2::new(-40.0, 0.0)),
-            "flyout" => {
-                let tree = area.fixture.tree();
-                let named = |node| craft_ui::testing::access::name(tree, node) == Some("Panel 10");
-                let icon =
-                    area.fixture.by_role(Role::BUTTON).into_iter().find(|button| named(button.node)).expect("the column shows the panel's icon");
-                area.fixture.click(&icon).settle();
-                area.edits.borrow_mut().clear();
-                let flyout = area.view(10);
-                (Pos2::new(flyout.center().x, flyout.bottom()), Vec2::new(0.0, 60.0))
-            }
-            _ => {
-                let dividers = area.fixture.by_role(Role::SPLITTER);
-                let by = if divider == "sections" { Vec2::new(0.0, 40.0) } else { Vec2::new(-30.0, 0.0) };
-                (dividers.last().expect("the area shows the divider").rect.center(), by)
-            }
-        };
+    for divider in COLUMN_DIVIDERS {
+        let mut area = recorded_area(&divider_workspace(divider), EditPolicy::WriteThrough);
+        let (grip, by) = divider_drag(&mut area, divider);
         let started = Arc::clone(&area.workspace.borrow());
         area.fixture.drag_hold_at(grip, by).frame(vec![middle(grip + by, true)]);
         assert!(area.edits.borrow().iter().all(|event| !matches!(event, EditEvent::Commit { .. })), "{divider}: the drag goes on");
