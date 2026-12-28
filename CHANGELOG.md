@@ -81,6 +81,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   an AAF master mob have no edit rate, the markers are read again for each edit rate of its other slots. These further
   lists may take 16 MiB, and sources past that have no markers, with a warning.
 
+### craft-aaf: OMF sound imports with its own channels, and files with many sources are written with less work
+
+- `omf::read` no longer takes a stereo file as mono because its file mob also has a timecode slot. Only sound slots count.
+- `omf::read` takes the channel of a source from the physical track of its slot, and from the track ID only when the slot
+  has none. Before, two channels on track IDs 10 and 20 both became the last channel. `aaf::read` already did both.
+- `aaf::write` and `omf::write` no longer search all media items for each source, and `aaf::write` no longer searches all
+  files of the media item and all slots of the file. The written files stay the same.
+
 ### craft-aaf: long edits of files with many slots or shared markers take less work
 
 - `aaf::read`, `aaf::preview` and `aaf::turnover` look up the slots of a mob once. They used to go through its slot
