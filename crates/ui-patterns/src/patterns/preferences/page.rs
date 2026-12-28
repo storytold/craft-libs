@@ -112,7 +112,10 @@ pub struct PreferencesPage<'a> {
     /// each time focus enters its row, regardless of whether the ring shows.
     #[prop(flag)]
     descriptions: bool,
-    /// The window's line that shows the description ([`PreferencesPage::line`]).
+    /// Shows the description in this line of the window, whose text comes after the named row in the Tab order. While
+    /// the text has the focus, the page keeps naming its row as long as it shows the row, so the pointer resting on
+    /// another row does not take the text away.
+    #[prop(vis = "pub(super)")]
     line: Option<LineText>,
 }
 
@@ -209,14 +212,6 @@ impl<'a> PreferencesPage<'a> {
     /// A page over the host's `state`, laid out as [`PreferencesLayout::Paged`].
     pub fn new(state: Bind<'a, PreferencesState>) -> Self {
         PreferencesPage { state, layout: PreferencesLayout::default(), automation_key: None, search_slot: None, descriptions: false, line: None }
-    }
-
-    /// Shows the description in `line`, whose text comes after the named row in the Tab order. While the text has the
-    /// focus, the page keeps naming its row as long as it shows the row, so the pointer resting on another row does not
-    /// take the text away.
-    pub(super) fn line(mut self, line: LineText) -> Self {
-        self.line = Some(line);
-        self
     }
 
     /// Shows the page for this pass over `host`. The values the rows edit and Reset Section reach the host once, after
