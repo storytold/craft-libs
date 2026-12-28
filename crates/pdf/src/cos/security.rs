@@ -201,10 +201,10 @@ pub(crate) fn stream_reads_as_stored(doc: &Document, h: &SecurityHandler, source
     kind_is(doc, source, s, |kind| if h.has_key() { h.cannot_decrypt(kind) } else { h.decrypts(kind) })
 }
 
-/// Whether the data of `s` is encrypted under `h`, so that reading it took the file key. `source` is as
-/// for [`stream_reads_as_stored`].
+/// Whether the data of `s` is encrypted under `h` with a method that `h` can decrypt, so that reading it
+/// took the file key. `source` is as for [`stream_reads_as_stored`].
 pub(crate) fn stream_is_encrypted(doc: &Document, h: &SecurityHandler, source: Option<u32>, s: &Stream) -> bool {
-    kind_is(doc, source, s, |kind| h.decrypts(kind))
+    kind_is(doc, source, s, |kind| h.decrypts(kind) && !h.cannot_decrypt(kind))
 }
 
 /// What `test` says of the [`stream_kind`] of `s`, its `/Type` and `/Filter` followed.

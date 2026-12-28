@@ -2926,7 +2926,8 @@ fn another_encryption() -> Vec<u8> {
 
 /// A catalog that the key in use did not decode says nothing about its encryption, so its trailer keeps
 /// the dictionary that it names: for a catalog outside object streams, also when a reference of another
-/// generation names the dictionary, and for one in an object stream that is not encrypted.
+/// generation names the dictionary, and for one in an object stream that is not encrypted or that names a
+/// crypt filter whose method is not known.
 #[test]
 fn a_catalog_read_without_the_key_keeps_the_encryption_of_its_trailer() {
     // The cross-reference data gives a key and no catalog.
@@ -2940,9 +2941,22 @@ fn a_catalog_read_without_the_key_keeps_the_encryption_of_its_trailer() {
     };
     let member = "96 0 << /Type /Catalog /Pages 2 0 R >>";
     let stream = format!("\n95 0 obj\n<< /Type /ObjStm /N 1 /First 5 /Length {} >>\nstream\n{member}\nendstream\nendobj", member.len());
+    // The key's dictionary has another crypt filter, with a method that is not known. Its data stays as stored.
+    let unknown_method = |mut bytes: Vec<u8>| {
+        let method = find(&bytes, b"/CFM", 0, bytes.len()).unwrap();
+        let from = rfind(&bytes[..method], b"/StdCF", 0).unwrap();
+        let to = find(&bytes, b">>", method, bytes.len()).unwrap() + 2;
+        let filters = b"/StdCF<</CFM/AESV3>>/Odd<</CFM/Odd>>";
+        assert!(filters.len() <= to - from, "no offset in the file changes");
+        bytes[from..to].fill(b' ');
+        bytes[from..from + filters.len()].copy_from_slice(filters);
+        bytes
+    };
+    let odd_stream = stream.replace("/N 1", "/Filter /Crypt /DecodeParms << /Name /Odd >> /N 1");
     let cases = [
         ("outside", whole.clone(), another_encryption(), String::new(), first, 0),
         ("generation", whole.clone(), another_encryption(), "\n90 0 obj\n<< /Old true >>\nendobj".to_owned(), first, 1),
+        ("unknown method", unknown_method(whole.clone()), another_encryption(), odd_stream, 96, 0),
         ("in a stream", streams_as_stored(whole), streams_as_stored(another_encryption()), stream, 96, 0),
     ];
     for (case, mut bytes, encryption, before, root, generation) in cases {
