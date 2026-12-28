@@ -1797,6 +1797,12 @@ pub fn focus_within(ctx: &Context, id: Id) -> bool {
     with(ctx, |board| board.here.focused.iter().any(|(_, chain)| chain.contains(&id)))
 }
 
+/// Whether the container instance `id` ran, or was replayed, in the latest pass of its viewport; during a pass of that
+/// viewport, also when it ran in the pass before.
+pub(crate) fn instance_shows(ctx: &Context, id: Id) -> bool {
+    with(ctx, |board| board.instances.get(id).is_some_and(|instance| board.live(ctx, instance)))
+}
+
 /// Simulates a focus change after the command board's previous begin hook.
 #[cfg(feature = "testing")]
 #[doc(hidden)]
