@@ -485,6 +485,47 @@ fn serbian_latin_hyphenates_through_cyrillic_patterns() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// `installed_run_breaks` follows the Serbian rules too: never inside a one-letter digraph, in
+/// either script, through the other script's pack, and in the chars of a decomposed word.
+#[test]
+fn serbian_installed_run_breaks_follow_the_same_rules() {
+    crate::hold_dictionary_tests();
+    set_dictionaries_folder(Some(shared_test_folder()));
+    let root = std::env::temp_dir().join(format!("wc-proof-serbian-installed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    packs::set_packs_dir(Some(root.clone()));
+    let cyrillic: String = "абвгдђежзијклљмнњопрстћуфхцчџш".chars().map(|c| format!("1{c}\n")).collect();
+    let latin: String = "abcčćdđefghijklmnoprsštuvzž".chars().map(|c| format!("1{c}\n")).collect();
+    let (sr, sr_latn) = (ProofLang::from_tag(Some("sr")), ProofLang::from_tag(Some("sr-Latn")));
+    let installed = hyphen::installed_run_breaks;
+    assert_eq!(installed("pododbor", sr_latn), None, "no pack");
+    // Only the Latin pack.
+    write_pack(&root, "sr-latn", &[("hyphenation.pat", latin.as_bytes())]);
+    packs::reload();
+    assert_eq!(installed("konj", sr_latn), Some(vec![1, 2]), "k-o-nj");
+    assert_eq!(installed("коњ", sr_latn), Some(vec![1, 2]), "к-о-њ");
+    // Only the Cyrillic pack.
+    std::fs::remove_dir_all(root.join("sr-latn")).unwrap();
+    write_pack(&root, "sr", &[("hyphenation.pat", cyrillic.as_bytes())]);
+    packs::reload();
+    for (word, lang, breaks) in [
+        ("Kanjon", sr_latn, vec![1, 2, 4, 5]),
+        ("konjug", sr_latn, vec![1, 2, 3, 4, 5]),
+        ("preduslov", sr_latn, vec![1, 2, 3, 4, 6, 7, 8]),
+        ("предуслов", sr, vec![1, 2, 3, 4, 6, 7, 8]),
+        // `nadž-`: two letters, with `ž` as `z` + U+030C.
+        ("nadz\u{30C}iv", sr_latn, vec![1, 2, 3, 5, 6]),
+    ] {
+        assert_eq!(installed(word, lang), Some(breaks.clone()), "{word}");
+        assert_eq!(hyphen::word_breaks_in(word, lang).0, breaks, "{word}");
+    }
+    assert_eq!(installed("keyboard", sr_latn), None, "not in Serbian letters");
+    packs::set_packs_dir(None);
+    set_dictionaries_folder(Some(shared_test_folder()));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Each English accepts its own spellings and flags the other dialect's, suggesting its own
 /// first, as Word does (#1281, #1045).
 #[cfg_attr(not(craft_proof_data), ignore = "needs the Language data (CRAFT_I18N_DIR)")]

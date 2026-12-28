@@ -397,7 +397,8 @@ fn core_breaks_patterns(pats: &Patterns, core: &[char]) -> (Vec<usize>, Source) 
 /// margins and split punctuation. `None` lets the caller keep its existing fallback.
 /// `Some(vec![])` means the installed pack accepts the run but has no legal break points.
 /// In the Indic languages only a pack's exception words count: their akshara rules decide other
-/// words ([`hyphen_points_in`]), not the pack's patterns.
+/// words ([`hyphen_points_in`]), not the pack's patterns. A Serbian word may take its breaks from
+/// the pack of the other script ([`crate::sr`]).
 pub fn installed_run_breaks(run: &str, lang: ProofLang) -> Option<Vec<usize>> {
     use unicode_normalization::char::is_combining_mark;
 
@@ -412,16 +413,24 @@ pub fn installed_run_breaks(run: &str, lang: ProofLang) -> Option<Vec<usize>> {
         None if !chars.all(|c| c.is_alphabetic() || is_combining_mark(c)) => return None,
         _ => {}
     }
-    let patterns = crate::packs::hyphenation(lang)?;
     let lowered = run.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect::<Vec<_>>();
     let (core, starts) = composed_chars(&lowered);
+    let original =
+        |points: Vec<usize>| points.into_iter().filter(|&p| p > 0 && p < core.len()).filter_map(|p| starts.get(p).copied().flatten()).collect();
+    // A Serbian word takes the installed patterns of either script, as in [`word_breaks_in`].
+    if crate::sr::is_serbian(lang)
+        && let Some((points, _)) = serbian_core_breaks(&core, lang)
+    {
+        return Some(original(points));
+    }
+    let patterns = crate::packs::hyphenation(lang)?;
     let spelling = core.iter().collect::<String>();
     let points = match patterns.exception(&spelling) {
         Some(points) => points.to_vec(),
         None if pack_patterns_fit(lang.built_in(), &patterns, &core) => patterns.points(&core)?,
         None => return None,
     };
-    Some(points.into_iter().filter(|&p| p > 0 && p < core.len()).filter_map(|p| starts.get(p).copied().flatten()).collect())
+    Some(original(points))
 }
 
 /// Unrestricted break points of an English `word` ([`word_breaks_in`] with [`ProofLang::En`]).
