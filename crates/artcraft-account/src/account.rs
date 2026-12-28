@@ -1,11 +1,12 @@
 //! A signed-in account: who it is, what it has, and signing out.
 use crate::{
     config::AccountConfig,
+    craft_id::SignInWay,
     error::{Error, ErrorKind},
     http::Http,
     library::Library,
     service::Core,
-    session::Session,
+    session::{Session, hidden},
     sign_in::PendingSignIn,
     store::{SignInStore, exclusively},
 };
@@ -105,10 +106,20 @@ impl ArtCraftAccount {
     /// Sends nothing.
     ///
     /// # Errors
-    /// Refuses an address that is neither the ArtCraft service nor on this computer.
+    /// Refuses an address that is neither the ArtCraft service nor on this computer, and a Craft ID
+    /// address that is not the real one when the other is, or the reverse.
     pub fn new(config: AccountConfig) -> Result<Self, Error> {
         let local = config.is_local()?;
-        Ok(Self { core: Arc::new(Core { http: Http::new(&config, local), clock: config.clock, local }) })
+        if let Some(client) = &config.craft_id {
+            client.check(local)?;
+        }
+        Ok(Self { core: Arc::new(Core { http: Http::new(&config, local), clock: config.clock, local, sign_in: config.sign_in }) })
+    }
+
+    /// The way [`Self::start_sign_in`] goes, from [`AccountConfig::sign_in`]. [`Session::way`] says it
+    /// for the saved one.
+    pub fn sign_in_way(&self) -> SignInWay {
+        self.core.sign_in
     }
 
     /// The pictures and folders of the person this session belongs to. Sends nothing.
@@ -123,14 +134,16 @@ impl ArtCraftAccount {
         crate::generate::Generator::new(Arc::clone(&self.core), session.clone(), records.clone())
     }
 
-    /// Asks the server for a link to approve in the browser. Sends one request and never repeats
-    /// it, so a lost answer is an error and the person decides whether to start again.
+    /// Gives a link to open in the browser. [`AccountConfig::sign_in`] says where it leads. Sends one
+    /// request at most and never repeats it, so a lost answer is an error and the person decides
+    /// whether to start again.
     ///
     /// Call [`Session::load`] first. When the store cannot be read, the sign-in cannot be saved.
     ///
     /// # Errors
     /// No connection, too many attempts from this network, a server fault, or a link that does
-    /// not lead to the ArtCraft approval page.
+    /// not lead to the ArtCraft approval page. [`ErrorKind::Internal`] for [`SignInWay::CraftId`]
+    /// without [`AccountConfig::craft_id`], or when this computer cannot listen for the browser.
     pub fn start_sign_in(&self) -> Result<PendingSignIn, Error> {
         PendingSignIn::start(&self.core)
     }
@@ -171,8 +184,27 @@ impl ArtCraftAccount {
         let Some(session) = Session::load(store).map_err(before)? else {
             return Ok(());
         };
+        if session.way() == SignInWay::CraftId {
+            return self.sign_out_craft_id(&session, store);
+        }
         self.core.end_once(&session).map_err(before)?;
         exclusively(store, || remove(&session, store)).and_then(|removed| removed).map_err(|error| SignOutFailed { error, ended: true })
+    }
+
+    /// Ends a Craft ID session and removes it while no other app can renew it. A renewal meanwhile
+    /// would leave the token that was read here without effect.
+    fn sign_out_craft_id(&self, session: &Session, store: &dyn SignInStore) -> Result<(), SignOutFailed> {
+        let before = |error| SignOutFailed { error, ended: false };
+        let http = &self.core.http;
+        http.craft_id().and_then(|craft_id| craft_id.prepare(http)).map_err(|fail| before(fail.error))?;
+        let signed_out = exclusively(store, || {
+            let Some(now) = Session::load(store).map_err(before)?.filter(|now| now.is(session)) else {
+                return Ok(());
+            };
+            self.core.end_once(&now).map_err(before)?;
+            remove(&now, store).map_err(|error| SignOutFailed { error, ended: true })
+        });
+        signed_out.map_err(before)?
     }
 
     /// Removes a saved session from this computer only. ArtCraft accepts it until it expires, so say
@@ -211,7 +243,7 @@ fn remove(session: &Session, store: &dyn SignInStore) -> Result<(), Error> {
     if !session.is_saved(store)? {
         return Ok(());
     }
-    store.delete().map_err(|error| error.hiding(&[session.secret()]))?;
+    store.delete().map_err(|error| hidden(error, &session.to_saved()))?;
     // A store made of several can leave a place it is not allowed to write to.
     if session.is_saved(store)? { Err(Error::new(ErrorKind::Storage, NOT_REMOVED)) } else { Ok(()) }
 }

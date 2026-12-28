@@ -3,6 +3,7 @@
 use crate::{
     account::Account,
     config::SERVICE,
+    craft_id::SignInWay,
     error::{Error, ErrorKind},
     store::{SavedSignIn, SignInStore},
 };
@@ -16,12 +17,16 @@ const LOCK_FILE: &str = "artcraft-sign-in.lock";
 /// How long to wait for another app's change. The keychain can ask the person during one.
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 const LOCK_POLL: Duration = Duration::from_millis(20);
+/// What a Craft ID sign-in is filed under. A build from before Craft ID does not look here, so it never
+/// sends the tokens as if they were a session of the website.
+const CRAFT_ID_SERVICE: &str = "https://api.storyteller.ai/craft-id";
 
 /// The ArtCraft sign-in every Craft app shares.
 ///
 /// It is an account of the ArtCraft service in [`craft_suite_account::Store`], which keeps the account
 /// each service uses. The accounts of other services, such as cloud storage, stay as they are.
-/// One ArtCraft account is kept: saving another removes the one before.
+/// One ArtCraft account is kept, whichever [`SignInWay`] it came from: saving another removes the one
+/// before.
 ///
 /// It holds the sign-in of the ArtCraft service whatever [`crate::AccountConfig::base`] says. An app
 /// that talks to a test server needs both another folder ([`Store::at`]) and another token store, such
@@ -63,8 +68,16 @@ impl<S: TokenStore> SuiteStore<S> {
     /// The handles of the ArtCraft accounts on the list. There is one, unless a change was cut short.
     fn handles(&self) -> Result<Vec<String>, Error> {
         let list = self.accounts.accounts().map_err(refused)?;
-        let here = list.accounts.into_iter().filter(|account| accounts::normalise(&account.service) == SERVICE);
+        let here = list.accounts.into_iter().filter(|account| way_of(account).is_some());
         Ok(here.map(|account| account.id).collect())
+    }
+
+    /// The service whose account is the ArtCraft sign-in. A build from before Craft ID sees and removes
+    /// the website's account only, so it can leave one of each. The later one counts then.
+    fn service(&self) -> Result<&'static str, Error> {
+        let list = self.accounts.accounts().map_err(refused)?;
+        let ways = list.accounts.iter().filter_map(|account| Some((account.last_used, way_of(account)?)));
+        Ok(service_of(ways.max_by_key(|(used, _)| *used).map(|(_, way)| way).unwrap_or_default()))
     }
 
     /// Removes the ArtCraft accounts other than `kept`. Tries each, and returns the first error.
@@ -100,7 +113,16 @@ impl<S: TokenStore> SignInStore for SuiteStore<S> {
     /// Also an error on a computer that cannot keep a sign-in: see [`SuiteStore::usable`].
     fn get(&self) -> Result<Option<SavedSignIn>, Error> {
         self.usable()?;
-        let read = || self.accounts.shared_for_service(SERVICE).map_err(refused);
+        let read = || {
+            let service = self.service()?;
+            let found = self.accounts.shared_for_service(service).map_err(refused)?;
+            // Another app may have signed in the other way since the list was read, which removes this
+            // account.
+            match (&found, self.service()?) {
+                (Shared::None, now) if now != service => self.accounts.shared_for_service(now).map_err(refused),
+                _ => Ok(found),
+            }
+        };
         // The entry on the list is wrong for good, or what the keychain holds is not a session.
         // Otherwise the keychain refused for now, and it can ask the person a second time here.
         let damaged =
@@ -118,13 +140,14 @@ impl<S: TokenStore> SignInStore for SuiteStore<S> {
     }
 
     fn set(&self, saved: &SavedSignIn) -> Result<(), Error> {
+        let service = service_of(saved.way());
         let new = NewAccount {
-            service: SERVICE.to_owned(),
+            service: service.to_owned(),
             user: saved.account.id.clone(),
             display: saved.account.username.clone(),
             ..NewAccount::default()
         };
-        let id = accounts::handle(SERVICE, &new.user);
+        let id = accounts::handle(service, &new.user);
         let listed = self.accounts.accounts().map_err(refused)?.get(&id).is_some();
         if let Err(error) = self.accounts.sign_in_for_service(&new, &saved.session, now()) {
             // The session goes into the keychain before the list is written. With no entry on the
@@ -158,6 +181,20 @@ impl<S: TokenStore> SignInStore for SuiteStore<S> {
         let _ = lock.unlock();
         Ok(())
     }
+}
+
+/// The service the account list has for a sign-in of `way`.
+fn service_of(way: SignInWay) -> &'static str {
+    match way {
+        SignInWay::Website => SERVICE,
+        SignInWay::CraftId => CRAFT_ID_SERVICE,
+    }
+}
+
+/// The way an account of ArtCraft on the list signed in, and `None` for another service.
+fn way_of(account: &accounts::Account) -> Option<SignInWay> {
+    let service = accounts::normalise(&account.service);
+    [SignInWay::Website, SignInWay::CraftId].into_iter().find(|way| service_of(*way) == service)
 }
 
 fn signed_in(read: Shared) -> Option<SavedSignIn> {

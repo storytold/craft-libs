@@ -6,7 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use craft_publish::PublishError;
 use craft_publish::http::UreqTransport;
-use craft_publish::oauth::{ClientConfig, SignIn};
+use craft_publish::oauth::{ClientConfig, Loopback, Received, SignIn};
 use craft_publish::youtube::UPLOAD_SCOPE;
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -112,6 +112,42 @@ fn browser_returns(sign_in: &SignIn, query: impl FnOnce(&str) -> String + Send +
         let page = browse(&redirect, &format!("/?{}", query(&state)));
         (favicon, page)
     })
+}
+
+/// A client registered with a path gets the requests on that path only, and its text is escaped.
+#[test]
+fn a_redirect_address_with_a_path_takes_only_its_own_requests() {
+    for refused in ["back", "/back?x", "/there/../back", "/./back", "/back/.."] {
+        assert!(matches!(Loopback::bind_at("App", refused), Err(PublishError::Config(_))), "{refused}");
+    }
+
+    let loopback = Loopback::bind_at("App", "/back").unwrap();
+    let redirect = loopback.redirect_uri().unwrap();
+    let host = redirect.strip_suffix("/back").unwrap().to_owned();
+    let browser = std::thread::spawn(move || ["/?answer", "/back?early", "/back?answer"].map(|path| browse(&host, path)));
+    let read = |target: &str| match target {
+        "/back?answer" => Received::Answer { page: "<done>".into(), value: target.to_owned() },
+        _ => Received::NotOurs { page: "not yet".into() },
+    };
+    let value = loopback.receive(&read, &|| false, Duration::from_secs(20)).unwrap();
+    assert_eq!(value, "/back?answer");
+    let [other, early, page] = browser.join().unwrap();
+    assert!(other.starts_with("HTTP/1.1 404"), "{other}");
+    assert!(early.starts_with("HTTP/1.1 400") && early.contains("not yet"), "{early}");
+    assert!(page.starts_with("HTTP/1.1 200") && page.contains("&lt;done&gt;"), "{page}");
+}
+
+#[test]
+fn both_root_redirect_addresses_take_requests_on_the_slash() {
+    for (loopback, suffix) in [(Loopback::bind("App").unwrap(), ""), (Loopback::bind_at("App", "/").unwrap(), "/")] {
+        let redirect = loopback.redirect_uri().unwrap();
+        let host = redirect.strip_suffix(suffix).unwrap().to_owned();
+        assert!(host.strip_prefix("http://127.0.0.1:").unwrap().parse::<u16>().is_ok(), "{redirect}");
+        let browser = std::thread::spawn(move || browse(&host, "/?answer"));
+        let read = |target: &str| Received::Answer { page: "done".into(), value: target.to_owned() };
+        assert_eq!(loopback.receive(&read, &|| false, Duration::from_secs(20)).unwrap(), "/?answer");
+        assert!(browser.join().unwrap().starts_with("HTTP/1.1 200"));
+    }
 }
 
 #[test]

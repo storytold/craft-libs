@@ -66,6 +66,24 @@ fn another_person_replaces_the_one_before() {
     assert_eq!(store.get().unwrap(), None);
 }
 
+/// A build from before Craft ID keeps to the website's entry, and gets no tokens from this one.
+#[test]
+fn one_of_the_two_ways_to_sign_in_is_kept() {
+    let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());
+    let store = store(dir.path(), &tokens);
+    store.set(&saved("a", "first")).unwrap();
+    store.set(&saved("a", "craft-id:second")).unwrap();
+    assert_eq!(store.get().unwrap(), Some(saved("a", "craft-id:second")));
+    assert_eq!((tokens.count(), session_at(&store.accounts, SERVICE)), (1, None));
+
+    // The earlier build signs in a while later, and leaves the entry it does not know.
+    let new = NewAccount { service: SERVICE.to_owned(), user: "b".to_owned(), display: "name-b".to_owned(), ..NewAccount::default() };
+    store.accounts.sign_in_for_service(&new, &Secret::new("third"), now() + 60).unwrap();
+    assert_eq!(store.get().unwrap(), Some(saved("b", "third")));
+    store.delete().unwrap();
+    assert_eq!((store.get().unwrap(), tokens.count()), (None, 0));
+}
+
 #[test]
 fn cloud_storage_and_artcraft_keep_their_own_accounts() {
     let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());

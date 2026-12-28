@@ -37,7 +37,6 @@ impl Default for TestClock {
 
 impl TestClock {
     /// Moves the date alone, as while the computer sleeps or when its clock is set.
-    #[cfg(feature = "generate")]
     pub fn move_date(&self, seconds: i64) {
         *self.date.lock().unwrap() += seconds;
     }

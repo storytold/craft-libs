@@ -56,6 +56,42 @@ fn waiting_shows_the_code_spells_it_and_counts_down() {
     assert!(rig.is_open::<SignInDialog>());
 }
 
+/// The browser comes back to the app by itself, so there is nothing to compare.
+#[trial]
+fn a_request_without_a_code_asks_for_none_and_still_counts_down() {
+    let without_code = |trouble| SignInStage::Waiting(Approval::without_code(Duration::from_secs(1182)).trouble(trouble));
+    let mut rig = at(without_code(None));
+    assert!(!names(&rig.fixture).contains("this code"), "{}", names(&rig.fixture));
+    assert_eq!(focused(&rig.fixture), "Approve the sign-in in your browser.");
+    assert!(has(&rig.fixture, "19:42 left"), "{}", names(&rig.fixture));
+
+    press_by_keyboard(&mut rig.fixture, "Open Page Again");
+    assert_eq!(request(&mut rig), Some(SignInRequest::OpenPageAgain));
+    rig.with(|dialog: &mut SignInDialog| dialog.set_stage(without_code(Some(WaitTrouble::BrowserDidNotOpen))));
+    rig.fixture.idle(4).settle();
+    assert_eq!(focused(&rig.fixture), "Approve the sign-in in your browser.", "the pressed button is gone");
+    assert!(has(&rig.fixture, "Copy Link"));
+}
+
+#[trial]
+fn a_second_request_without_a_code_announces_its_own_last_minute() {
+    let last_minute = ["1 minute left to approve the sign-in."];
+    let without_code = |seconds| SignInStage::Waiting(Approval::without_code(Duration::from_secs(seconds)));
+    let mut rig = at(without_code(61));
+    said(&rig.fixture);
+    rig.fixture.advance(5.0).idle(2);
+    assert_eq!(said(&rig.fixture), last_minute);
+    rig.with(|dialog: &mut SignInDialog| dialog.set_stage(without_code(55)));
+    rig.fixture.idle(2);
+    assert!(said(&rig.fixture).is_empty(), "the same request is not announced again");
+
+    rig.with(|dialog: &mut SignInDialog| dialog.set_stage(without_code(70)));
+    rig.fixture.idle(2);
+    said(&rig.fixture);
+    rig.fixture.advance(11.0).idle(2);
+    assert_eq!(said(&rig.fixture), last_minute);
+}
+
 #[trial]
 fn the_time_is_announced_at_one_minute_and_at_the_end() {
     let mut rig = at(waiting(70, None));
