@@ -6,11 +6,13 @@ use crate::format::Format;
 /// The largest width and height any decoded frame can declare, without allocating pixel data.
 /// Animated GIF and WebP frames are inspected individually, including frames larger than the
 /// animation canvas. Other recognized raster formats use their container's image dimensions.
+/// For JPEG XL this is the stored canvas before orientation, even without the decoder.
 pub fn probe_allocation_size(bytes: &[u8]) -> Result<(u32, u32), CodecError> {
     let format = crate::detect(bytes).ok_or(CodecError::UnknownFormat)?;
     let (width, height) = match format {
         Format::Png => png_bounds(bytes)?,
         Format::Jpeg => jpeg_bounds(bytes)?,
+        Format::Jxl => crate::jxl_header(bytes)?.stored_size,
         Format::Gif => gif_bounds(bytes)?,
         Format::WebP => webp_bounds(bytes)?,
         _ => {

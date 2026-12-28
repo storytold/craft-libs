@@ -1,7 +1,8 @@
 //! Lossless JPEG XL export and honest export-only capability reporting.
 
 use craft_image_codecs::{
-    ASYMMETRIC_EXCEPTIONS, ChannelLayout, CodecError, Format, SampleType, caps, decode, detect, from_extension, jxl_header, probe_size,
+    ASYMMETRIC_EXCEPTIONS, ChannelLayout, CodecError, Format, SampleType, caps, decode, detect, from_extension, jxl_header, probe_allocation_size,
+    probe_size,
 };
 #[cfg(feature = "jxl-encode")]
 use craft_image_codecs::{EncodeOptions, Image, encode};
@@ -154,6 +155,7 @@ fn feature_config_jxl_orientation_survives_box_boundaries() {
     for bytes in [&bare, &whole, &split] {
         let info = jxl_header(bytes).unwrap();
         assert_eq!(info.stored_size, input.dimensions());
+        assert_eq!(probe_allocation_size(bytes).unwrap(), input.dimensions());
         assert_eq!(info.orientation.to_exif(), 6);
         assert_eq!(info.display_size(), (input.height(), input.width()));
         assert!(info.has_alpha);
@@ -184,6 +186,7 @@ fn feature_config_jxl_header_can_report_a_canvas_beyond_decode_limits() {
     let bytes = [0xff, 0x0a, 0xfe, 0xff, 0xff, 0xff, 0x01, 0x80];
     let header = jxl_header(&bytes).unwrap();
     assert_eq!(header.display_size(), (1, 1 << 30));
+    assert_eq!(probe_allocation_size(&bytes).unwrap(), header.stored_size);
     #[cfg(feature = "jxl")]
     assert!(matches!(probe_size(&bytes), Err(CodecError::LimitExceeded(_))));
     #[cfg(not(feature = "jxl"))]
