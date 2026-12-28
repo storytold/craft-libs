@@ -407,15 +407,13 @@ impl<'a> Slider<'a> {
             // change: the field stays in the response (its rect and interaction) but its own
             // changed flag is not passed on. A disabled or clipped field cannot change anything.
             let mut applied = false;
-            if field.changed() {
-                if field_enabled {
-                    let v = self.snap(v);
-                    if v != *self.value {
-                        *self.value = v;
-                        response.mark_changed();
-                        applied = true;
-                        field_applied = true;
-                    }
+            if field.changed() && field_enabled {
+                let v = self.snap(v);
+                if v != *self.value {
+                    *self.value = v;
+                    response.mark_changed();
+                    applied = true;
+                    field_applied = true;
                 }
             }
             if field.changed() && !applied {
