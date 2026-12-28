@@ -380,11 +380,12 @@ impl<T: Value + 'static> Component for SplitButton<'_, T> {
         let arrow_side = cx.style.face.arrow.unwrap_or(cx.style.icon.side);
         let (arrow, main) = Flow::new(cx.rect, rtl).take_end(arrow_side);
         let main = main.rect();
-        let main_fill = self.main_state(cx).resolve(&cx.style.part_fill);
+        let main_fill = cx.part_feedback(None, self.main_state(cx)).resolve(&cx.style.part_fill);
         Self::fill_part(ui, cx, main, Corners::Start.apply(cx.style.radius, direction), main_fill);
-        Self::fill_part(ui, cx, arrow, Corners::End.apply(cx.style.radius, direction), cx.resolve_part(ARROW, &cx.style.part_fill));
+        let menu = Self::menu_state(cx);
+        Self::fill_part(ui, cx, arrow, Corners::End.apply(cx.style.radius, direction), menu.resolve(&cx.style.part_fill));
         let area = Flow::new(main, rtl).inset(cx.style.metrics.padding);
-        let chevron = chevron(&cx.style.face).color(self.chevron_ink(cx));
+        let chevron = chevron(&cx.style.face).color(self.chevron_ink(cx, &menu));
         let (text, icon) = self.face_ink(cx);
         face::paint(ui, cx, (&text, &icon), &cx.style.face, &self.spec(cx.resolved.label, &chevron), area);
         let draw = ui.draw();
@@ -417,6 +418,11 @@ impl<T: Value + 'static> SplitButton<'_, T> {
             state.state = crate::style::State::Disabled;
         }
         state
+    }
+
+    fn menu_state(cx: &Cx<'_, Self>) -> crate::style::StateSet {
+        let part = ARROW.into();
+        cx.part_feedback(Some(part), cx.part_state(part))
     }
 
     fn arrow_state(&self, cx: &Cx<'_, Self>) -> crate::style::StateSet {
@@ -461,11 +467,11 @@ impl<T: Value + 'static> SplitButton<'_, T> {
         (text, icon)
     }
 
-    fn chevron_ink(&self, cx: &Cx<'_, Self>) -> StyleColor {
+    fn chevron_ink(&self, cx: &Cx<'_, Self>, menu: &crate::style::StateSet) -> StyleColor {
         match self.menu_enablement {
             SplitMenuEnablement::FollowCommand => cx.resolve(&cx.style.chevron),
             SplitMenuEnablement::Independent => {
-                let own = cx.resolve_part(ARROW, &cx.style.chevron);
+                let own = menu.resolve(&cx.style.chevron);
                 if self.menu_available() { own } else { Self::half_ink(cx, own) }
             }
         }
@@ -479,9 +485,16 @@ impl<T: Value + 'static> SplitButton<'_, T> {
         let arrow = cx.part_if_declared(ARROW).map_or(rect, |part| part.rect);
         let main = Rect::from_min_max(rect.min, Pos2::new(rect.right(), arrow.top().max(rect.top())));
         let radius = cx.style.radius;
-        Self::fill_part(ui, cx, main, CornerRadius { sw: 0, se: 0, ..radius }, self.main_state(cx).resolve(&cx.style.part_fill));
-        Self::fill_part(ui, cx, arrow, CornerRadius { nw: 0, ne: 0, ..radius }, cx.resolve_part(ARROW, &cx.style.part_fill));
-        let chevron = chevron(&cx.style.face).color(self.chevron_ink(cx));
+        Self::fill_part(
+            ui,
+            cx,
+            main,
+            CornerRadius { sw: 0, se: 0, ..radius },
+            cx.part_feedback(None, self.main_state(cx)).resolve(&cx.style.part_fill),
+        );
+        let menu = Self::menu_state(cx);
+        Self::fill_part(ui, cx, arrow, CornerRadius { nw: 0, ne: 0, ..radius }, menu.resolve(&cx.style.part_fill));
+        let chevron = chevron(&cx.style.face).color(self.chevron_ink(cx, &menu));
         let (text, icon) = self.face_ink(cx);
         face::paint(ui, cx, (&text, &icon), &cx.style.face, &self.spec(cx.resolved.label, &chevron), cx.content_rect);
         if main.height() > 0.0 {
