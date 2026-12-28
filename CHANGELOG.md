@@ -19,6 +19,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Loopback::bind_at` listens for a redirect address with a path, and `Loopback::receive` hands each request there to
   the caller. `Pkce::verifier`, `random_text`, `form` and `parse_query` are public.
 
+### craft-platform: a Wayland compositor that never answers no longer blocks a Copy or Paste
+
+- On Linux and the BSDs, `SystemClipboard` waits up to 2 s for the compositor's answer about the data-control
+  clipboard. Before, a compositor that accepted the connection and never answered blocked the calling thread for good.
+- Questions from several threads are asked one after the other, and the 2 s count from the call. After a question got no
+  answer in time, further ones fail at once until it ends, so repeated pastes add no threads or connections. A read of
+  text, HTML, a bitmap or copied files then gives `ClipboardError::Unavailable`, and `ClipboardProbe` waits before it
+  asks again, as after a failed connection.
+
 ### craft-gpu-wgpu: one rule for pending reads on a lost device
 
 - `WgpuContext::poll_reads` fails every pending read with `GpuFault::DeviceLost` when the device was already lost or
@@ -132,6 +141,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   16 MiB of embedded audio, so only audio that overlaps in part can be left out, with a warning. When the event slots of
   an AAF master mob have no edit rate, the markers are read again for each edit rate of its other slots. These further
   lists may take 16 MiB, and sources past that have no markers, with a warning.
+
+### craft-aaf: long edits of files with many slots or shared markers take less work
+
+- `aaf::read`, `aaf::preview` and `aaf::turnover` look up the slots of a mob once. They used to go through its slot
+  list again for every clip or source, so a file with many clips and many slots took very long. The other properties of
+  a mob that `aaf::read` needs are also read once.
+- `aaf::write` goes through a marker list that several sources share once, and no longer copies it.
+- `aaf::write` writes a marker that several sources of a media item have only once, also when another marker with the same
+  place and name comes between. Such markers used to be written once for each source.
 
 ### craft-aaf: lengths stay exact with very long items, and repeated names take limited memory
 
