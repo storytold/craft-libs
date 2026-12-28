@@ -1,9 +1,10 @@
 //! The stroke editor's dash fields: typing in the blank after the pattern adds an entry, clearing a later field ends
 //! the pattern there, and the first field never clears. Its Caps row on a solid closed path: disabled by default,
 //! enabled with `caps_on_closed`. Its labeled rows in a host's group: a label column of their own by default, the
-//! host group's with `host_labels`. A change of its edit target: the typed value and the invalid edit it drops.
+//! host group's with `host_labels`. The tooltips of its dash and gap fields. A change of its edit target: the typed value and the invalid edit it drops.
 
-use craft_draw::ui::stroke::{LineCap, StrokeEditor, StrokeSections, StrokeStyle};
+use craft_draw::ui::stroke::{LineCap, StrokeEditor, StrokeSections, StrokeStyle, StrokeWords};
+use craft_i18n::WordSet as _;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::testing::{Fixture, trial};
@@ -132,6 +133,53 @@ fn dash_fields_add_after_the_pattern_and_a_cleared_field_ends_it() {
     assert_eq!(style.borrow().dashes, [4.0], "clearing the second field ends the pattern there");
     type_into(&mut fixture, "Dash 1", "");
     assert_eq!(style.borrow().dashes, [4.0], "the first field never clears");
+}
+
+/// The tooltip of the dash or gap field named `label`, read as its accessible description.
+fn dash_tip(fixture: &Fixture, label: &str) -> String {
+    let node = fixture.by_label(label).unwrap_or_else(|| panic!("the editor shows {label}")).node;
+    fixture.tree().description_of(node).unwrap_or_else(|| panic!("{label} has a tooltip")).to_owned()
+}
+
+/// The six fields' tooltips name six places, those of the blank fields included. With an odd number of lengths each
+/// one adds how the pattern repeats and which gap is blank, until that gap is set.
+#[trial]
+fn dash_field_tooltips_name_the_place_and_how_an_odd_pattern_repeats() {
+    const FIELDS: [&str; 6] = ["Dash 1", "Gap 1", "Dash 2", "Gap 2", "Dash 3", "Gap 3"];
+    let words = StrokeWords::english();
+    let (fixture, _) = editor(vec![4.0, 2.0]);
+    let places = FIELDS.map(|label| dash_tip(&fixture, label));
+    for (at, (label, place)) in FIELDS.iter().zip(&places).enumerate() {
+        assert!(!places[..at].contains(place), "{label} has a tooltip of its own: {place:?}");
+    }
+    assert_eq!(places[2..4], [words.dash_tip.fill(&[("n", "2")]), words.gap_tip.fill(&[("n", "2")])], "Dash 2 and Gap 2");
+    let (fixture, _) = editor(vec![0.0]);
+    assert_eq!(dash_tip(&fixture, "Dash 1"), places[0], "a pattern with no length does not repeat");
+
+    let one = words.one_length_tip.as_str().to_owned();
+    let odd = |gap: &str| words.odd_lengths_tip.fill(&[("n", gap)]);
+    for (dashes, note) in [(vec![12.0], one), (vec![40.0, 22.0, 10.0], odd("2")), (vec![5.0, 4.0, 3.0, 2.0, 1.0], odd("3"))] {
+        let (fixture, _) = editor(dashes.clone());
+        for (label, place) in FIELDS.iter().zip(&places) {
+            assert_eq!(dash_tip(&fixture, label), format!("{place}\n{note}"), "{label} with {dashes:?}");
+        }
+    }
+
+    let (mut fixture, style) = editor(vec![40.0, 22.0, 10.0]);
+    type_into(&mut fixture, "Gap 2", "22");
+    assert_eq!(style.borrow().dashes, [40.0, 22.0, 10.0, 22.0]);
+    for (label, place) in FIELDS.iter().zip(&places) {
+        assert_eq!(&dash_tip(&fixture, label), place, "{label}: the note goes once the gap is set");
+    }
+}
+
+/// Nine lengths fill three rows and end with a dash: the gap after it shows in a fourth row and takes a length.
+#[trial]
+fn a_pattern_that_ends_a_row_with_a_dash_shows_the_blank_gap_after_it() {
+    let (mut fixture, style) = editor(vec![2.0; 9]);
+    type_into(&mut fixture, "Gap 5", "3");
+    let dashes = style.borrow().dashes.clone();
+    assert_eq!((dashes.len(), dashes.last()), (10, Some(&3.0)));
 }
 
 #[trial]

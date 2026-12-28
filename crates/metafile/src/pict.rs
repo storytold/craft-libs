@@ -21,6 +21,7 @@ use mode::{Inks, Mix};
 use crate::canvas::{Raw, RawClip, RawTile};
 use crate::dib::Rgba;
 use crate::geom::Op;
+use crate::parts::{Body, Input};
 use crate::text::{Font, HAlign, Text, VAlign};
 use crate::{Cap, Error, Frame, Join, LineStyle, MAX_BITMAP_SIDE, MAX_BYTES, MAX_ITEMS, MAX_PIXELS, Picture, clip, dib, f};
 
@@ -54,41 +55,43 @@ const TOLERANCE: f64 = 0.01;
 const SQUARE: u32 = 0x100;
 const FLAT: u32 = 0x200;
 
-/// Big-endian reads from a slice, never past its end.
+/// Big-endian reads from a slice or a file read in parts, never past its end.
 struct Be<'a> {
-    data: &'a [u8],
+    data: Body<'a>,
     pos: usize,
     eof: bool,
 }
 
 impl<'a> Be<'a> {
     fn new(data: &'a [u8], pos: usize) -> Self {
+        Self::over(Body::Memory(data), pos)
+    }
+    fn over(data: Body<'a>, pos: usize) -> Self {
         Self { data, pos, eof: false }
     }
-    fn bytes(&mut self, n: usize) -> Option<&'a [u8]> {
-        let end = self.pos.checked_add(n)?;
-        let b = match self.data.get(self.pos..end) {
-            Some(b) => b,
-            None => {
-                self.eof = true;
-                return None;
-            }
-        };
-        self.pos = end;
-        Some(b)
+    fn bytes(&mut self, n: usize) -> Option<&[u8]> {
+        let at = self.pos;
+        let b = self.data.slice(at, n);
+        match b {
+            Some(_) => self.pos = at + n,
+            None => self.eof = true,
+        }
+        b
     }
     fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
         let b = self.bytes(N)?;
         b.try_into().ok()
     }
     fn skip(&mut self, n: usize) -> Option<()> {
-        let end = self.pos.checked_add(n)?;
-        if end <= self.data.len() {
-            self.pos = end;
-            Some(())
-        } else {
-            self.eof = true;
-            None
+        match self.pos.checked_add(n).filter(|end| *end <= self.data.len()) {
+            Some(end) => {
+                self.pos = end;
+                Some(())
+            }
+            None => {
+                self.eof = true;
+                None
+            }
         }
     }
     fn u8(&mut self) -> Option<u8> {
@@ -1588,14 +1591,24 @@ pub struct Blended {
 /// a transfer mode that needs a [`Blend`] is drawn opaque and counted in
 /// [`Picture::unplayed_raster_ops`].
 pub fn parse(bytes: &[u8]) -> Result<Picture, Error> {
+    parse_input(Input::memory(bytes))
+}
+
+/// [`parse`] for a file in memory or read in parts.
+pub(crate) fn parse_input(input: Input<'_>) -> Result<Picture, Error> {
     start_budgets();
-    parse_nested(bytes)
+    parse_nested(input)
 }
 
 /// Read a QuickDraw picture with the blends its transfer modes need.
 pub fn parse_blended(bytes: &[u8]) -> Result<Blended, Error> {
+    parse_blended_input(Input::memory(bytes))
+}
+
+/// [`parse_blended`] for a file in memory or read in parts.
+pub(crate) fn parse_blended_input(input: Input<'_>) -> Result<Blended, Error> {
     start_budgets();
-    play(bytes, true)
+    play(input, true)
 }
 
 /// Starts the decode and work budgets of a picture that is a file of its own.
@@ -1605,14 +1618,14 @@ fn start_budgets() {
 }
 
 /// [`parse`] for a picture inside the metafile being parsed: it draws on the outer file's decode and work budgets.
-pub(crate) fn parse_nested(bytes: &[u8]) -> Result<Picture, Error> {
-    play(bytes, false).map(|b| b.picture)
+pub(crate) fn parse_nested(input: Input<'_>) -> Result<Picture, Error> {
+    play(input, false).map(|b| b.picture)
 }
 
-fn play(bytes: &[u8], blends: bool) -> Result<Blended, Error> {
-    let h = find(bytes).ok_or(Error::NotPict)?;
+fn play(input: Input<'_>, blends: bool) -> Result<Blended, Error> {
+    let h = find(input.head).ok_or(Error::NotPict)?;
     let mut q = Pict::new(h.frame, blends);
-    let mut r = Be::new(bytes, h.ops);
+    let mut r = Be::over(input.body, h.ops);
     let mut reached_end = false;
     let mut halted_for_record_error = false;
     let mut reason = None;

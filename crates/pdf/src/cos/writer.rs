@@ -1042,6 +1042,7 @@ fn id_salt(opts: &SaveOptions) -> u64 {
             if let Some(salt) = browser_salt() {
                 return salt;
             }
+            // random/source: allow(the system seeds the keys outside the browser, whose salt is above)
             std::collections::hash_map::RandomState::new().hash_one(COUNTER.fetch_add(1, Ordering::Relaxed))
         }
     }

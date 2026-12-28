@@ -436,6 +436,14 @@ the Resvg Authors" lines (2018 to 2025), and its LICENSE-MIT reads "Copyright 20
 Authors". See vendor/usvg/README.craft.md and vendor/usvg/SOURCE.json for provenance and the local
 patch.
 
+jxl-oxide
+
+jxl-color 0.11.0, jxl-frame 0.13.3, jxl-oxide 0.12.6 and jxl-render 0.12.4 (https://crates.io/crates/jxl-oxide,
+https://github.com/tirr-c/jxl-oxide) by Wonwoo Choi, MIT OR Apache-2.0, are stored in vendor/jxl-color,
+vendor/jxl-frame, vendor/jxl-oxide and vendor/jxl-render with their upstream license files and local
+patches. See vendor/README.craft-jxl.md and each crate's SOURCE.json for provenance and the local
+patches.
+
 Platform lifecycle source provenance
 
 The optional crates/platform services adapt the preserved local platform candidate
