@@ -5,12 +5,21 @@
 //! it (ISO 32000-1 §11.6.4.3 and Table 89).
 
 use craft_pdf::{
+    interpret::{
+        BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, RasterImage,
+        SoftMask, TransformExt, font::Glyph,
+    },
     open_slice,
     raster::{self, Options, RenderCache},
     testing::Pdf,
 };
+use kurbo::{Affine, BezPath, Rect};
 
 const WHITE: [u8; 3] = [255; 3];
+const GREEN: [u8; 3] = [0, 255, 0];
+/// The keys of a form that is a knockout group, and of one that is also isolated.
+const KNOCKOUT: Option<&str> = Some("/Group << /S /Transparency /K true >>");
+const ISOLATED_KNOCKOUT: Option<&str> = Some("/Group << /S /Transparency /K true /I true >>");
 
 /// A 2 × 2 image, red on the top row and blue on the bottom one, with `keys` in its dictionary.
 /// Object 7 is a stencil mask and object 8 a soft mask, both of which hide the bottom row.
@@ -41,12 +50,22 @@ fn jpeg_2000(components: u8, keys: &str) -> (String, Vec<u8>) {
 /// The RGB in the middle of the top left, top right, bottom left and bottom right of a 40 × 40 pt
 /// page over white that runs `before` and draws `image` over all of it: on the page, or inside a
 /// form with the keys `form`. `/Masked gs` sets a soft mask of 50 % on the left half and nothing on
-/// the right, and `/Half gs` a fill opacity of 50 %.
-fn draw(before: &str, (keys, data): &(String, Vec<u8>), form: Option<&str>) -> [[u8; 3]; 4] {
+/// the right, `/Half gs` a fill opacity of 50 %, `/Shape gs` that alpha is shape, and `/Multiply gs`
+/// that blend mode. `/In Do` draws `image` through `/Masked gs` in a transparency group of its own.
+fn draw(before: &str, image: &(String, Vec<u8>), form: Option<&str>) -> [[u8; 3]; 4] {
+    let pdf = open_slice(&page(before, image, form), None).unwrap();
+    let options = Options { background: [255; 4], ..Default::default() };
+    let page = raster::render(&pdf.pages()[0], &RenderCache::new(), &Default::default(), &options).unwrap();
+    [(10, 10), (30, 10), (10, 30), (30, 30)].map(|(x, y)| page.bytes()[(y * 40 + x) * 4..][..3].try_into().unwrap())
+}
+
+/// The file that `draw` renders.
+fn page(before: &str, (keys, data): &(String, Vec<u8>), form: Option<&str>) -> Vec<u8> {
     let content = format!("{before} q 40 0 0 40 0 0 cm /Im Do Q");
-    let states = "/ExtGState << /Masked << /SMask << /S /Luminosity /G 5 0 R >> >> /Half << /ca 0.5 >> >>";
-    let resources = format!("/Resources << {states} /XObject << /Im 6 0 R /Fm 9 0 R >> >>");
-    let bytes = Pdf::new()
+    let masked = "/Masked << /SMask << /S /Luminosity /G 5 0 R >> >>";
+    let states = format!("/ExtGState << {masked} /Half << /ca 0.5 >> /Shape << /AIS true >> /Multiply << /BM /Multiply >> >>");
+    let resources = format!("/Resources << {states} /XObject << /Im 6 0 R /Fm 9 0 R /In 10 0 R >> >>");
+    Pdf::new()
         .obj("<< /Type /Catalog /Pages 2 0 R >>")
         .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
         .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R {resources} >>"))
@@ -56,11 +75,47 @@ fn draw(before: &str, (keys, data): &(String, Vec<u8>), form: Option<&str>) -> [
         .stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ImageMask true /BitsPerComponent 1", [0x00, 0xc0])
         .stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8", [255, 255, 0, 0])
         .stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 40 40] {resources} {}", form.unwrap_or_default()), &content)
-        .build();
-    let pdf = open_slice(&bytes, None).unwrap();
-    let options = Options { background: [255; 4], ..Default::default() };
-    let page = raster::render(&pdf.pages()[0], &RenderCache::new(), &Default::default(), &options).unwrap();
-    [(10, 10), (30, 10), (10, 30), (30, 30)].map(|(x, y)| page.bytes()[(y * 40 + x) * 4..][..3].try_into().unwrap())
+        .stream(
+            &format!("/Type /XObject /Subtype /Form /BBox [0 0 40 40] {resources} /Group << /S /Transparency >>"),
+            "/Masked gs 40 0 0 40 0 0 cm /Im Do",
+        )
+        .build()
+}
+
+/// A device in a knockout group that has only the older hook, and counts its calls.
+struct OlderHook(usize);
+
+impl<'a> Device<'a> for OlderHook {
+    fn set_soft_mask(&mut self, _: Option<SoftMask<'a>>) {}
+    fn set_blend_mode(&mut self, _: BlendMode) {}
+    fn draw_path(&mut self, _: &BezPath, _: Affine, _: &Paint<'a>, _: &PathDrawMode) {}
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+    fn draw_glyph(&mut self, _: &Glyph<'a>, _: Affine, _: Affine, _: &Paint<'a>, _: &GlyphDrawMode) {}
+    fn draw_image(&mut self, _: Image<'a, '_>, _: Affine) {}
+    fn pop_clip_path(&mut self) {}
+    fn pop_transparency_group(&mut self) {}
+    fn in_knockout_group(&mut self) -> bool {
+        true
+    }
+    fn knockout_image(&mut self, _: &RasterImage<'_>, _: Affine) {
+        self.0 += 1;
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_device_with_only_the_older_knockout_hook_gets_the_unmasked_images() {
+    for (keys, calls) in [("", 1), ("/Mask [0 0 0 0 255 255]", 0), ("/Mask 7 0 R", 0), ("/SMask 8 0 R", 0)] {
+        let pdf = open_slice(&page("/Masked gs", &two_rows(keys), None), None).unwrap();
+        let page = &pdf.pages()[0];
+        let cache = InterpreterCache::new();
+        let area = Rect::new(0.0, 0.0, 40.0, 40.0);
+        let mut context = Context::new(page.initial_transform(true).to_kurbo(), area, &cache, page.xref(), InterpreterSettings::default());
+        let mut device = OlderHook(0);
+        craft_pdf::interpret_page(page, &mut context, &mut device).unwrap();
+        assert_eq!(device.0, calls, "{keys}");
+    }
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
@@ -79,10 +134,61 @@ fn a_color_keyed_image_is_drawn_through_the_soft_mask() {
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn a_color_keyed_image_preserves_artwork_under_its_transparent_row() {
     let keyed = two_rows("/Mask [0 0 0 0 255 255]");
-    let knockout = Some("/Group << /S /Transparency /K true >>");
     let red = [255, 0, 0];
-    let green = [0, 255, 0];
-    assert_eq!(draw("0 1 0 rg 0 0 40 40 re f", &keyed, knockout), [red, red, green, green]);
+    assert_eq!(draw("0 1 0 rg 0 0 40 40 re f", &keyed, KNOCKOUT), [red, red, GREEN, GREEN]);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_faded_color_keyed_image_knocks_out_what_is_under_its_other_colors() {
+    let keyed = two_rows("/Mask [0 0 0 0 255 255]");
+    let [masked, ..] = draw("/Masked gs", &keyed, None);
+    let [half, ..] = draw("/Half gs", &keyed, None);
+    for form in [KNOCKOUT, ISOLATED_KNOCKOUT] {
+        // Where the soft mask hides the image, its shape still removes the green.
+        assert_eq!(draw("0 1 0 rg 0 0 40 40 re f /Masked gs", &keyed, form), [masked, WHITE, GREEN, GREEN], "{form:?}");
+        assert_eq!(draw("0 1 0 rg 0 0 40 40 re f /Half gs", &keyed, form), [half, half, GREEN, GREEN], "{form:?}");
+        // In a group of its own. The clip leaves out the image that is drawn after it.
+        let nested = "0 1 0 rg 0 0 40 40 re f /In Do 50 50 1 1 re W n";
+        assert_eq!(draw(nested, &keyed, form), [masked, WHITE, GREEN, GREEN], "{form:?}");
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_soft_mask_that_is_opacity_does_not_hold_back_the_knockout() {
+    let image = jpeg_2000(3, "/SMaskInData 0");
+    let expected = draw("/Masked gs", &image, None);
+    assert!(expected[0] != WHITE && expected[1] == WHITE);
+    for form in [KNOCKOUT, ISOLATED_KNOCKOUT] {
+        assert_eq!(draw("0 1 0 rg 0 0 40 40 re f /Masked gs", &image, form), expected, "{form:?}");
+        // The path that is drawn last has the soft mask too.
+        let path_through_mask = "0 1 0 rg 0 0 40 40 re f /Masked gs 0 0 1 1 re f";
+        assert_eq!(draw(path_through_mask, &image, form), expected, "{form:?}");
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_soft_mask_that_is_shape_keeps_what_is_under_its_hidden_part() {
+    let keyed = two_rows("/Mask [0 0 0 0 255 255]");
+    for image in [jpeg_2000(3, "/SMaskInData 0"), two_rows(""), keyed] {
+        let over_green = "0 1 0 rg 0 0 40 40 re f /Shape gs /Masked gs";
+        // All alpha is shape, so the image replaces as much of the green as it paints.
+        let expected = draw(over_green, &image, None);
+        assert!(expected[0] != GREEN && expected[1] == GREEN && expected[3] == GREEN, "{}", image.0);
+        for form in [KNOCKOUT, ISOLATED_KNOCKOUT] {
+            assert_eq!(draw(over_green, &image, form), expected, "{} {form:?}", image.0);
+            // Both are multiplied with the white page, and not with each other.
+            let multiplied = "/Multiply gs 0 1 0 rg 0 0 40 40 re f /Shape gs /Masked gs";
+            assert_eq!(draw(multiplied, &image, form), expected, "{} {form:?}", image.0);
+            for before in ["0 1 0 rg 0 0 40 40 re f /Shape gs /Multiply gs /Masked gs", "0 1 0 rg 0 0 40 40 re f /Shape gs /In Do 50 50 1 1 re W n"] {
+                let [covered, right, _, bottom_right] = draw(before, &image, form);
+                assert_ne!(covered, GREEN, "{before} {} {form:?}", image.0);
+                assert_eq!([right, bottom_right], [GREEN; 2], "{before} {} {form:?}", image.0);
+            }
+        }
+    }
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]

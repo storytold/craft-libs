@@ -510,14 +510,13 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
     ]));
     let transform = context.get().ctm;
 
-    let has_alpha = x_object.has_mask();
-
     let mut soft_mask = std::mem::take(&mut context.get_mut().graphics_state.soft_mask);
     let blend_mode = std::mem::take(&mut context.get_mut().graphics_state.blend_mode);
 
     // Craft patch (image masks and the soft mask): a colour key keeps the soft mask of the graphics
     // state; the other masks of an image replace it.
-    if x_object.replaces_soft_mask() {
+    let replaces_soft_mask = x_object.replaces_soft_mask();
+    if replaces_soft_mask {
         soft_mask = None;
     }
 
@@ -531,8 +530,12 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
     // draws clears: one that doesn't decode (over `MAX_IMAGE_PIXELS`, damaged data) or that it
     // skips (a preview's tiny image) replaces nothing. The device decides, at its own draw size
     // (review on #2974: a full-size decode here cost a second decode of every downscaled image).
-    if !x_object.is_mask && !has_alpha && device.in_knockout_group() {
-        device.knockout_image(&RasterImage(x_object.clone(), alpha_is_shape), transform);
+    // Craft patch (image masks and the soft mask): a colour keyed image, which may be faded by the
+    // soft mask, replaces what is under the part its key leaves.
+    if !x_object.is_mask && !replaces_soft_mask && device.in_knockout_group() {
+        let opacity = context.get().graphics_state.non_stroke_alpha;
+        let image = RasterImage(x_object.clone(), alpha_is_shape);
+        device.knockout_image_shape(&image, transform, opacity, soft_mask.as_ref(), blend_mode);
     }
 
     device.push_transparency_group(
@@ -943,7 +946,7 @@ impl<'a> ImageXObject<'a> {
 
     /// PdfCraft patch (review on #3884): whether `resolve_alpha` takes this image's alpha from
     /// a colour-key `/Mask` array: no `/SMaskInData 1` and no `/SMask` stream before it.
-    fn has_colour_key_mask(&self) -> bool {
+    pub(crate) fn has_colour_key_mask(&self) -> bool {
         let dict = self.stream.dict();
         dict.get::<u8>(SMASK_IN_DATA) != Some(1)
             && dict.get::<Stream<'_>>(SMASK).is_none()
