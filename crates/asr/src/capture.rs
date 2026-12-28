@@ -111,14 +111,16 @@ pub struct Capture {
 
 impl Capture {
     /// Open `name` (a device as [`input_devices`] spells it), or the system default when `None`.
+    /// A name reported by more than one input is refused rather than picking one of them.
     pub fn open(name: Option<&str>) -> Result<Capture, AsrError> {
         let host = cpal::default_host();
         let device = match name.filter(|n| !n.trim().is_empty()) {
-            Some(wanted) => host
-                .input_devices()
-                .map_err(|e| AsrError::provider(format!("cannot list microphones: {e}")))?
-                .find(|d| d.description().is_ok_and(|desc| desc.name() == wanted))
-                .ok_or_else(|| AsrError::provider(format!("microphone `{wanted}` is not available")))?,
+            Some(wanted) => pick_named(
+                host.input_devices()
+                    .map_err(|e| AsrError::provider(format!("cannot list microphones: {e}")))?
+                    .filter_map(|d| d.description().ok().map(|desc| (desc.name().to_string(), d))),
+                wanted,
+            )?,
             None => host.default_input_device().ok_or_else(|| AsrError::provider("no microphone"))?,
         };
         let device_name = device.description().map(|desc| desc.name().to_string()).unwrap_or_else(|_| "Microphone".to_string());
@@ -140,6 +142,9 @@ impl Capture {
     }
 
     /// The next chunk, waiting at most `timeout` (zero returns what is queued right now).
+    ///
+    /// `None` does not mean the stream is healthy: poll [`Capture::take_error`] to learn of a
+    /// terminal error.
     pub fn recv(&self, timeout: Duration) -> Option<AudioBuffer> {
         wait_for_chunk(&self.queue, timeout)
     }
@@ -247,7 +252,24 @@ fn offer(queue: &Mutex<Queue>, chunk: AudioBuffer) {
     }
 }
 
-/// Every input device the host reports, by name.
+/// Pick the only input named `wanted`, refusing a name more than one input reports so the
+/// caller cannot silently open the wrong microphone.
+fn pick_named<T>(devices: impl Iterator<Item = (String, T)>, wanted: &str) -> Result<T, AsrError> {
+    let mut picked = None;
+    for (name, device) in devices {
+        if name != wanted {
+            continue;
+        }
+        if picked.is_some() {
+            return Err(AsrError::provider(format!("microphone `{wanted}` is ambiguous: more than one input reports that name")));
+        }
+        picked = Some(device);
+    }
+    picked.ok_or_else(|| AsrError::provider(format!("microphone `{wanted}` is not available")))
+}
+
+/// Every input device the host reports, by name, once per distinct name. A name shared by more
+/// than one input is listed once and [`Capture::open`] refuses it as ambiguous.
 pub fn input_devices() -> Vec<String> {
     let Ok(devices) = cpal::default_host().input_devices() else { return Vec::new() };
     let mut names: Vec<String> = devices.filter_map(|d| d.description().ok().map(|desc| desc.name().to_string())).collect();
@@ -412,6 +434,17 @@ mod tests {
         offer(&q, AudioBuffer::new(vec![0.25; 4], 16_000, 1));
         let chunk = wait_for_chunk(&q, Duration::ZERO);
         assert_eq!(chunk.map(|c| c.samples.len()), Some(4), "audio offered after the poison is queued");
+    }
+
+    #[test]
+    fn a_named_device_must_be_unique() {
+        let unique = [("built-in".to_string(), 1), ("usb mic".to_string(), 2)];
+        assert_eq!(pick_named(unique.into_iter(), "usb mic").unwrap(), 2, "the named device opens");
+        let missing = pick_named([("built-in".to_string(), 1)].into_iter(), "usb mic").unwrap_err().to_string();
+        assert!(missing.contains("not available"), "{missing}");
+        let duplicate = [("usb mic".to_string(), 1), ("usb mic".to_string(), 2)];
+        let ambiguous = pick_named(duplicate.into_iter(), "usb mic").unwrap_err().to_string();
+        assert!(ambiguous.contains("ambiguous"), "{ambiguous}");
     }
 
     #[test]
