@@ -272,13 +272,15 @@ pub fn simplify(p: &[[f32; 2]], eps: f32) -> Vec<[f32; 2]> {
 
 /// Distance from `p` to the segment `a`–`b`.
 pub fn seg_distance(a: [f32; 2], b: [f32; 2], p: [f32; 2]) -> f32 {
-    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let (ax, ay) = (a[0] as f64, a[1] as f64);
+    let (dx, dy) = (b[0] as f64 - ax, b[1] as f64 - ay);
     let len2 = dx * dx + dy * dy;
-    if len2 <= f32::EPSILON {
+    if len2 <= 0.0 {
         return dist(a, p);
     }
-    let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0);
-    dist([a[0] + dx * t, a[1] + dy * t], p)
+    let (px, py) = (p[0] as f64 - ax, p[1] as f64 - ay);
+    let t = ((px * dx + py * dy) / len2).clamp(0.0, 1.0);
+    (ax + dx * t - p[0] as f64).hypot(ay + dy * t - p[1] as f64) as f32
 }
 
 /// Whether the segment `a`–`b` passes through `r` (Liang–Barsky).
@@ -654,6 +656,16 @@ mod tests {
         assert!(inside(&square, 5.0, 5.0));
         assert!(!inside(&square, 15.0, 5.0));
         assert!((shoelace(&square).abs() - 200.0).abs() < 1e-3, "twice the 10 × 10 area");
+    }
+
+    #[test]
+    fn seg_distance_keeps_short_nonzero_segments() {
+        let end = seg_distance([0.0, 0.0], [0.0001, 0.0], [0.0001, 0.0]);
+        assert!(end.abs() < 1e-6, "the endpoint of a short segment is at distance 0, got {end}");
+        let mid = seg_distance([0.0, 0.0], [0.0001, 0.0], [0.00005, 0.0001]);
+        assert!((mid - 0.0001).abs() < 1e-7, "distance to the short segment, got {mid}");
+        let point = seg_distance([1.0, 1.0], [1.0, 1.0], [4.0, 5.0]);
+        assert!((point - 5.0).abs() < 1e-6, "a zero-length segment measures from its point, got {point}");
     }
 
     #[test]
