@@ -1,8 +1,9 @@
 //! The Win32 calls that need `unsafe`, behind a safe API: subclassing a window's procedure with a handler, making a
 //! window handle from its raw value, copying an enhanced metafile's records, the displays with their colour profiles
 //! (the `display` module), the pointer message hooks and pen flags for pen tablet input (`pointer_hooks`), the
-//! owner and access list of files (`security`), a printer's driver and raw print jobs (`spooler`), and the text caret's
-//! blink time. Windows only; the crate is empty elsewhere.
+//! owner and access list of files (`security`), ending the reads and writes that wait on a socket (`socket`), a
+//! printer's driver and raw print jobs (`spooler`), and the text caret's blink time. Windows only; the crate is empty
+//! elsewhere.
 //!
 //! This is one of the crates that may allow `unsafe`; the design-lint rule `contract/unsafe-allow` names it. Every
 //! block says why it is sound.
@@ -21,6 +22,7 @@ pub mod display;
 pub mod keyboard;
 pub mod pointer_hooks;
 pub mod security;
+pub mod socket;
 pub mod spooler;
 
 /// Tells this crate's subclass from another one on the same window.

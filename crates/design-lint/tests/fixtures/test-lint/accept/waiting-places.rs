@@ -75,6 +75,22 @@ pub fn admits_until_the_arm_ends(listener: &TcpListener, connections: &Connectio
             serve(stream);
         }
     }
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Ok(_) if serve(&stream) => (),
+            _ => report_unserved(),
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) && serve(&stream) {
+            report_served();
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) && ready && serve(&stream) {
+            report_served();
+        }
+    }
 }
 
 pub fn admits_by_path(listener: &TcpListener, connections: &Connections) {
