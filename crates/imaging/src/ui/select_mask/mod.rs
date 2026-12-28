@@ -571,7 +571,8 @@ impl SelectMaskWorkspace {
                         continue;
                     }
                     match command {
-                        SelectMaskCommands::SelectAll if fired.phase == FirePhase::Press => {
+                        // History waits for a canvas gesture or panel edit to settle. Keep Select All a separate step.
+                        SelectMaskCommands::SelectAll if fired.phase == FirePhase::Press && !work.canvas.busy() && !work.panel_open => {
                             // One additive lasso uses the same undo and OK paths as a hand-drawn selection.
                             let size = source.image().size();
                             let (w, h) = (f64::from(size.width), f64::from(size.height));
