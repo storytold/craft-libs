@@ -251,7 +251,8 @@ impl LimitOptions {
     /// (`craft_dxf::MAX_TAGS`) at or below the default DXF byte limit ([`Limits::DEFAULT`]), and
     /// grows in proportion to [`Self::max_dxf_bytes`] above that. The budget and the byte limit are
     /// independent ceilings: a rendition within one may be refused by the other. The default reader
-    /// budget is not raised for [`craft_dxf::parse`].
+    /// budget is not raised for [`craft_dxf::parse`]. A DXF with more group codes than this is not
+    /// converted to DWG.
     pub fn max_tags(&self) -> usize {
         self.max_tags
     }
@@ -709,7 +710,8 @@ mod native {
         let written = std::panic::catch_unwind(AssertUnwindSafe(|| {
             acadrust::DxfWriter::new(&doc).write_to_writer(&mut out)?;
             mtext_contents(&doc, &mut out)?;
-            table_style_xdata_to_dxf(&doc, &mut out)
+            table_style_xdata_to_dxf(&doc, &mut out)?;
+            add_header_vars(&mut out, &doc.header)
         }))
         .map_err(|_| "the DWG→DXF conversion failed on this file".to_string())?;
         if out.exceeded {
@@ -720,7 +722,8 @@ mod native {
             out = CappedWriter { buf: Vec::new(), limit: limits.max_dxf_bytes, exceeded: false };
             let written = std::panic::catch_unwind(AssertUnwindSafe(|| {
                 acadrust::DxfWriter::new_binary(&doc).write_to_writer(&mut out)?;
-                table_style_xdata_to_binary_dxf(&doc, &mut out)
+                table_style_xdata_to_binary_dxf(&doc, &mut out)?;
+                add_header_vars_binary(&mut out, &doc.header)
             }))
             .map_err(|_| "the DWG→DXF conversion failed on this file".to_string())?;
             if !out.exceeded {
@@ -730,7 +733,7 @@ mod native {
                     mb(out.buf.len() as u64),
                     mb(limits.max_dxf_bytes as u64)
                 ));
-                return Ok((add_header_vars_binary(out.buf, &doc.header), notes));
+                return Ok((out.buf, notes));
             }
         }
         // Only when the binary form passes the limit too does the conversion stop.
@@ -744,7 +747,7 @@ mod native {
             });
         }
         written.map_err(|e| format!("DWG→DXF: {e}"))?;
-        Ok((add_purge_preventers(add_header_vars(out.buf, &doc.header), &doc, limits.max_dxf_bytes), notes))
+        Ok((add_purge_preventers(out.buf, &doc, limits.max_dxf_bytes), notes))
     }
 
     /// Told how far the reading of a DWG is, in thousandths, from any thread of the reader.
@@ -2395,15 +2398,16 @@ mod native {
 
     /// Add the [`unwritten_header_vars`] to the HEADER section of acadrust's DXF text, before its
     /// ENDSEC; a variable the writer already wrote is left alone. Text of another layout than
-    /// acadrust's (`  0\r\nSECTION\r\n  2\r\nHEADER\r\n` … `  0\r\nENDSEC\r\n`) is returned unchanged.
-    fn add_header_vars(mut dxf: Vec<u8>, h: &acadrust::document::HeaderVariables) -> Vec<u8> {
+    /// acadrust's (`  0\r\nSECTION\r\n  2\r\nHEADER\r\n` … `  0\r\nENDSEC\r\n`) is left unchanged.
+    /// Fails when the variables would take the text past the limit of `out`.
+    fn add_header_vars(out: &mut CappedWriter, h: &acadrust::document::HeaderVariables) -> acadrust::Result<()> {
         const START: &[u8] = b"  0\r\nSECTION\r\n  2\r\nHEADER\r\n";
         const END: &[u8] = b"\r\n  0\r\nENDSEC\r\n";
-        if !dxf.starts_with(START) {
-            return dxf;
+        if !out.buf.starts_with(START) {
+            return Ok(());
         }
-        let Some(end) = dxf.windows(END.len()).position(|w| w == END).map(|p| p + 2) else { return dxf };
-        let section = dxf.get(..end).unwrap_or_default();
+        let Some(end) = out.buf.windows(END.len()).position(|w| w == END).map(|p| p + 2) else { return Ok(()) };
+        let section = out.buf.get(..end).unwrap_or_default();
         let mut add = String::new();
         for (name, code, value) in unwritten_header_vars(h) {
             let written = section.windows(name.len() + 2).any(|w| w.starts_with(name.as_bytes()) && w.ends_with(b"\r\n"));
@@ -2411,8 +2415,7 @@ mod native {
                 push_header_var(&mut add, name, code, &value);
             }
         }
-        dxf.splice(end..end, add.into_bytes());
-        dxf
+        Ok(out.insert(end, add.as_bytes())?)
     }
 
     /// Adds one header variable to `out` as DXF text, unless its value is not a finite number.
@@ -2585,15 +2588,16 @@ mod native {
     /// [`add_header_vars`] for acadrust's binary DXF: the same variables, added before the
     /// HEADER section's ENDSEC with two-byte group codes, values as 8-byte doubles (codes 40, 50)
     /// or 2-byte integers (code 70), little-endian; a variable already written is left alone.
-    /// Data of another layout (no sentinel, or a HEADER section not first) is returned unchanged.
-    fn add_header_vars_binary(mut dxf: Vec<u8>, h: &acadrust::document::HeaderVariables) -> Vec<u8> {
+    /// Data of another layout (no sentinel, or a HEADER section not first) is left unchanged.
+    /// Fails when the variables would take the data past the limit of `out`.
+    fn add_header_vars_binary(out: &mut CappedWriter, h: &acadrust::document::HeaderVariables) -> acadrust::Result<()> {
         const START: &[u8] = b"AutoCAD Binary DXF\r\n\x1a\0\0\0SECTION\0\x02\0HEADER\0";
         const END: &[u8] = b"\0\0ENDSEC\0";
-        if !dxf.starts_with(START) {
-            return dxf;
+        if !out.buf.starts_with(START) {
+            return Ok(());
         }
-        let Some(end) = dxf.windows(END.len()).position(|w| w == END) else { return dxf };
-        let section = dxf.get(..end).unwrap_or_default();
+        let Some(end) = out.buf.windows(END.len()).position(|w| w == END) else { return Ok(()) };
+        let section = out.buf.get(..end).unwrap_or_default();
         let mut add = Vec::new();
         for (name, code, value) in unwritten_header_vars(h) {
             let mut key = vec![9u8, 0];
@@ -2617,8 +2621,7 @@ mod native {
             add.extend_from_slice(&code.to_le_bytes());
             add.extend_from_slice(&bytes);
         }
-        dxf.splice(end..end, add);
-        dxf
+        Ok(out.insert(end, &add)?)
     }
 
     /// Collects the DXF text and fails the write once it would grow past `limit`.
@@ -2628,13 +2631,27 @@ mod native {
         exceeded: bool,
     }
 
-    impl Write for CappedWriter {
-        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            // Sticky: once over, every later write fails too.
-            if self.exceeded || self.buf.len().saturating_add(b.len()) > self.limit {
+    impl CappedWriter {
+        /// Fails when `more` bytes don't fit. Once over, every later call fails too.
+        fn check(&mut self, more: usize) -> std::io::Result<()> {
+            if self.exceeded || self.buf.len().saturating_add(more) > self.limit {
                 self.exceeded = true;
                 return Err(std::io::Error::other("DXF size limit reached"));
             }
+            Ok(())
+        }
+
+        /// Puts `b` into what is already written, before the byte at `at`.
+        fn insert(&mut self, at: usize, b: &[u8]) -> std::io::Result<()> {
+            self.check(b.len())?;
+            self.buf.splice(at..at, b.iter().copied());
+            Ok(())
+        }
+    }
+
+    impl Write for CappedWriter {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.check(b.len())?;
             self.buf.extend_from_slice(b);
             Ok(b.len())
         }
@@ -2679,7 +2696,8 @@ mod native {
     ///
     /// # Errors
     ///
-    /// Returns an error for an unsupported version, a DXF over `limits`, invalid DXF, or a DWG
+    /// Returns an error for an unsupported version, a DXF over `limits.max_dxf_bytes` or with more
+    /// group codes than [`LimitOptions::max_tags`] gives for these limits, invalid DXF, or a DWG
     /// write failure.
     pub fn dxf_to_dwg_noted_with(dxf: &[u8], version: &str, kept: Option<&str>, limits: Limits) -> Result<(Vec<u8>, super::Unwritten), String> {
         dxf_to_dwg_noted_options(dxf, version, kept, LimitOptions::fixed(limits))
@@ -2691,8 +2709,8 @@ mod native {
     ///
     /// # Errors
     ///
-    /// Returns an error for an unsupported version, a DXF over the DXF limit of `options`, invalid
-    /// DXF, or a DWG write failure.
+    /// Returns an error for an unsupported version, a DXF over the DXF limit of `options` or with
+    /// more group codes than [`LimitOptions::max_tags`], invalid DXF, or a DWG write failure.
     pub fn dxf_to_dwg_noted_options(
         dxf: &[u8],
         version: &str,
@@ -3404,6 +3422,8 @@ mod native {
             Some((k, d)) => (d, k >= acadrust::DxfVersion::AC1021),
             None => (dxf.to_vec(), false),
         };
+        // Before the scans below, which collect what they find.
+        refuse_exhausted_handles(&data, options.max_tags())?;
         // An older DXF read as 2007 or later: its escapes, decoded by the scans below, are text to
         // acadrust (0.6.9) in a UTF-8 DXF, so its reader gets them decoded.
         let escapes = legacy && older;
@@ -3414,7 +3434,6 @@ mod native {
         }))
         .map_err(|_| "the DXF proxy class conversion failed".to_string())?;
         let data = if escapes { std::str::from_utf8(&data).ok().and_then(decode_escapes).map_or(data, String::into_bytes) } else { data };
-        refuse_exhausted_handles(&data)?;
         let mut doc = std::panic::catch_unwind(move || acadrust::DxfReader::from_reader(Cursor::new(data)).and_then(acadrust::DxfReader::read))
             .map_err(|_| "the DXF→DWG conversion failed".to_string())?
             .map_err(|e| format!("DXF: {e}"))?;
@@ -3499,14 +3518,15 @@ mod native {
     /// below `u64::MAX`. acadrust's reader sets its allocator one above the largest handle without
     /// checking: at the top of the range that wraps to zero in a release build and the DWG
     /// writer renumbers the records that clash, so the save would succeed with changed handles
-    /// (cadcraft#4018). A DXF the scan can't parse is left to the reader to report.
+    /// (cadcraft#4018). A DXF the scan can't parse is left to the reader to report, but one with
+    /// more than `max_tags` group codes is refused, because its handles are not all checked.
     ///
     /// The header's `$HANDSEED` counts toward the headroom like a record handle.
-    fn refuse_exhausted_handles(dxf: &[u8]) -> Result<(), String> {
+    fn refuse_exhausted_handles(dxf: &[u8], max_tags: usize) -> Result<(), String> {
         let mut highest = 0u64;
         let mut seed = 0u64;
         let mut in_seed = false;
-        let scanned = craft_dxf::visit_with_limit(dxf, craft_dxf::max_tags(), |tag| {
+        let scanned = craft_dxf::visit_with_limit(dxf, max_tags, |tag| {
             if tag.code == 9 {
                 in_seed = matches!(&tag.value, craft_dxf::Value::Str(name) if name.trim() == "$HANDSEED");
             } else if let (5 | 105, craft_dxf::Value::Str(hex)) = (tag.code, &tag.value)
@@ -3520,10 +3540,11 @@ mod native {
                 in_seed = false;
             }
         });
-        if scanned.is_ok() && highest.max(seed) > u64::MAX - HANDLE_HEADROOM {
-            return Err(HANDLES_EXHAUSTED.to_string());
+        match scanned {
+            Err(e @ craft_dxf::DxfError::TooLarge { .. }) => Err(format!("DXF: {e}")),
+            Ok(()) if highest.max(seed) > u64::MAX - HANDLE_HEADROOM => Err(HANDLES_EXHAUSTED.to_string()),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// The highest handle among the records acadrust keeps at document level, which is what its
@@ -3926,15 +3947,48 @@ mod native {
             let mut without = written.clone();
             without.drain(at..at + var.len());
             assert!(!without.windows(var.len()).any(|w| w == var.as_slice()));
-            let back = add_header_vars_binary(without, &doc.header);
+            let add = |dxf: Vec<u8>, limit: usize| {
+                let mut out = CappedWriter { buf: dxf, limit, exceeded: false };
+                add_header_vars_binary(&mut out, &doc.header).map(|()| out.buf).map_err(|_| out.exceeded)
+            };
+            assert_eq!(add(without.clone(), written.len() - 1), Err(true), "one byte over the limit");
+            let back = add(without, written.len()).expect("the limit itself fits");
             assert_eq!(back.windows(var.len()).filter(|w| *w == var.as_slice()).count(), 1, "added back once");
             let endsec = back.windows(9).position(|w| w == b"\0\0ENDSEC\0".as_slice()).unwrap();
             let added = back.windows(var.len()).position(|w| w == var.as_slice()).unwrap();
             assert!(added < endsec, "inside the HEADER section");
             assert_eq!(back.len(), written.len(), "the same bytes, the variable at the section's end");
             // Nothing is added again, to the writer's own output either.
-            assert_eq!(add_header_vars_binary(back.clone(), &doc.header), back);
-            assert_eq!(add_header_vars_binary(written.clone(), &doc.header), written);
+            assert_eq!(add(back.clone(), back.len()), Ok(back));
+            assert_eq!(add(written.clone(), written.len()), Ok(written));
+        }
+
+        /// A header variable missing from the text form is added back there, and counts toward the
+        /// limit on the text.
+        #[test]
+        fn text_dxf_gets_a_missing_header_variable_back_within_the_limit() {
+            let mut doc = acadrust::CadDocument::new();
+            doc.header.fillet_radius = 2.5;
+            let mut written = Vec::new();
+            acadrust::DxfWriter::new(&doc).write_to_writer(&mut written).unwrap();
+            let var = b"  9\r\n$FILLETRAD\r\n 40\r\n2.5\r\n";
+            let name = b"  9\r\n$FILLETRAD\r\n";
+            let at = written.windows(name.len()).position(|w| w == name).expect("the writer writes $FILLETRAD");
+            // The variable is four lines: its group code and name, then the value's.
+            let len = written[at..].split_inclusive(|b| *b == b'\n').take(4).map(<[u8]>::len).sum::<usize>();
+            let mut without = written;
+            without.drain(at..at + len);
+            let whole = without.len() + var.len();
+            let add = |limit: usize| {
+                let mut out = CappedWriter { buf: without.clone(), limit, exceeded: false };
+                add_header_vars(&mut out, &doc.header).map(|()| out.buf).map_err(|_| out.exceeded)
+            };
+            assert_eq!(add(whole - 1), Err(true), "one byte over the limit");
+            let back = add(whole).expect("the limit itself fits");
+            assert_eq!(back.len(), whole);
+            let added = back.windows(var.len()).position(|w| w == var).expect("added back");
+            let endsec = back.windows(8).position(|w| w == b"ENDSEC\r\n").unwrap();
+            assert!(added < endsec, "inside the HEADER section");
         }
 
         /// Overlapping whole-table ranges can't make the merge pass visit more than its budget (#1934).
@@ -4950,6 +5004,30 @@ mod tests {
         dxf.insert_str(at, &bare.repeat(0x2000));
         let err = dxf_to_dwg(dxf.as_bytes()).unwrap_err();
         assert!(cfg!(debug_assertions) || err.contains("handles are too close"), "{err}");
+    }
+
+    /// The handle check reads as many group codes as the options allow. A DXF with more is refused
+    /// by name and not converted unchecked.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn a_dxf_over_the_group_code_budget_is_not_converted_unchecked() {
+        let dxf = line_at(0x100);
+        let tags = craft_dxf::parse(dxf.as_bytes()).unwrap();
+        let budget = tags.len();
+        let convert = |dxf: &[u8], max_tags: usize| {
+            let options = LimitOptions { max_tags, ..LimitOptions::fixed(Limits::DEFAULT) };
+            dxf_to_dwg_noted_options(dxf, "AC1032", None, options)
+        };
+        assert!(convert(dxf.as_bytes(), budget).is_ok(), "the budget itself fits");
+        let err = convert(dxf.as_bytes(), budget - 1).unwrap_err();
+        assert!(err.contains("DXF group codes"), "{err}");
+        let err = convert(line_at(u64::MAX).as_bytes(), budget).unwrap_err();
+        assert!(err.contains("handles are too close"), "{err}");
+
+        let binary = craft_dxf::write_binary(&tags, true).unwrap();
+        assert!(convert(&binary, budget).is_ok(), "the binary DXF fits at the budget");
+        let err = convert(&binary, budget - 1).unwrap_err();
+        assert!(err.contains("DXF group codes"), "{err}");
     }
 
     /// Below the headroom a large handle still saves and keeps its value.
