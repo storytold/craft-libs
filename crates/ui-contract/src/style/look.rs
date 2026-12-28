@@ -323,6 +323,8 @@ pub struct SurfaceLook {
     pub ring_width: f32,
     /// The surface casts no shadow, whatever its kind casts; its edge and fill stay the kind's.
     pub shadowless: bool,
+    /// The border and the inner line run along the bottom edge only (a field with a line below it).
+    pub border_bottom_only: bool,
 }
 
 impl SurfaceLook {
@@ -342,6 +344,7 @@ impl SurfaceLook {
             ring: None,
             ring_width: 0.0,
             shadowless: false,
+            border_bottom_only: false,
         }
     }
 

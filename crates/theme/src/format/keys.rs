@@ -103,6 +103,7 @@ spelled! {
         "edge" => ShapeField::Edge,
         "knob" => ShapeField::Knob,
         "wells" => ShapeField::Wells,
+        "field_line" => ShapeField::FieldLine,
     }
 }
 

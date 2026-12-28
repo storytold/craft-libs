@@ -390,3 +390,18 @@ fn another_schema_version_names_both_versions() {
     assert_eq!(older.to_string(), "schema_version: schema_version 1 is older than this build reads (2), and no migration reads it");
     assert!(older.file_level().is_some());
 }
+
+/// A theme that asks for fields with a line below resolves to tokens that say so; one that does not keeps framed fields.
+#[test]
+fn field_line_reaches_the_tokens_only_when_the_theme_asks() {
+    let appearance = super::semantic_tests::app(Mode::Light, Contrast::Standard);
+    let mut v = full();
+    v["shape"]["field_line"] = json!(false);
+    let off = parse_value(&v).unwrap();
+    v["shape"]["field_line"] = json!(true);
+    let on = parse_value(&v).unwrap();
+    assert!(!crate::resolve(&off.theme, appearance, None).tokens.shape.field_line);
+    assert!(crate::resolve(&on.theme, appearance, None).tokens.shape.field_line);
+    let written: Value = serde_json::from_str(&format::write(&on).unwrap()).unwrap();
+    assert_eq!(written.pointer("/shape/field_line"), Some(&json!(true)), "the flag survives a write");
+}

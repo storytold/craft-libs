@@ -145,7 +145,7 @@ pub fn shape_json(field: ShapeField, value: &ShapeValue) -> Value {
     debug_assert_eq!(field, value.field());
     match *value {
         ShapeValue::Radius(None) | ShapeValue::RadiusOffset(None) | ShapeValue::Edge(None) => Value::Null,
-        ShapeValue::Knob(None) | ShapeValue::Wells(None) => Value::Null,
+        ShapeValue::Knob(None) | ShapeValue::Wells(None) | ShapeValue::FieldLine(None) => Value::Null,
         ShapeValue::Radius(Some(r)) => {
             let mut m = Map::new();
             for (key, v) in RADIUS_KEYS.into_iter().zip([r.control, r.surface, r.window, r.panel, r.button, r.pill]) {
@@ -167,6 +167,7 @@ pub fn shape_json(field: ShapeField, value: &ShapeValue) -> Value {
         ShapeValue::Edge(Some(e)) => edge(e),
         ShapeValue::Knob(Some(k)) => k.spelling().into(),
         ShapeValue::Wells(Some(w)) => w.spelling().into(),
+        ShapeValue::FieldLine(Some(b)) => Value::Bool(b),
     }
 }
 
