@@ -223,3 +223,37 @@ fn the_content_of_a_shared_resource_is_read_once() {
         &["mask s", "filter f"],
     );
 }
+
+/// The options set how many elements a drawing may have, and an SVG image in it gets the same number.
+#[test]
+fn a_drawing_may_have_as_many_elements_as_its_options_say() {
+    let read = |copies: usize, max_elements: usize, nested: bool| {
+        let uses = r##"<use href="#r"/>"##.repeat(copies);
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><rect id="r" width="5" height="5"/>{uses}</svg>"#
+        );
+        let options = Options {
+            max_elements,
+            ..Options::default()
+        };
+        let tree = if nested {
+            Tree::from_data_nested(svg.as_bytes(), &options)
+        } else {
+            Tree::from_str(&svg, &options)
+        };
+        tree.map(|tree| tree.root().children().len())
+    };
+    // The `svg`, the `rect`, and a `use` with its copy of the `rect` for each copy.
+    for nested in [false, true] {
+        assert_eq!(read(3, 8, nested).unwrap(), 4);
+        let error = read(3, 7, nested).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                crate::Error::ParsingFailed(roxmltree::Error::NodesLimitReached)
+            ),
+            "{error}"
+        );
+    }
+    assert_eq!(Options::default().max_elements, 1_000_000);
+}
