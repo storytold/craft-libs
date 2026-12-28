@@ -1189,6 +1189,25 @@ struct ItemText {
     levels: [Option<f32>; 9],
     /// A table came after the last numbered paragraph: a list may have started anew since.
     past_table: bool,
+    /// The indent of the paragraph moved out of its item last, points, while no numbered paragraph
+    /// came after it. It ended the lists, but the next paragraphs may be moved out like it.
+    moved_out: Option<f32>,
+    /// By level, what [`next_list`] found last, so that many paragraphs in a row look once.
+    next: [Option<(usize, Option<f32>)>; 9],
+}
+
+impl ItemText {
+    /// Whether block `i` of `bl`, a paragraph of level `level` at `left`, heads the list that
+    /// follows: that list's text is no further in ([`next_list`]).
+    fn heads_next_list(&mut self, doc: &Document, bl: &Blocks, i: usize, (level, left): (u8, f32), opts: FlowOpts) -> bool {
+        let Some(next) = self.next.get_mut(usize::from(level)) else { return false };
+        let (_, text) = match *next {
+            // Only paragraphs without a number came since, which the search went past.
+            Some(found) if i < found.0 => found,
+            _ => *next.insert(next_list(doc, bl, i, level, opts)),
+        };
+        text.is_some_and(|text| left >= text - 0.5)
+    }
 }
 
 /// The level of numbered paragraph `p`, resolved as `rp`, and where its text starts, points.
@@ -1201,51 +1220,63 @@ fn numbered_text(doc: &Document, p: &Paragraph, rp: &ResolvedPara) -> Option<(u8
     Some((n.level, text))
 }
 
-/// Whether block `i` of `bl`, a paragraph of level `level` at `left`, heads the list that follows:
-/// the level's next numbered paragraph has its text no further in. Other paragraphs of the list's
-/// header and its deeper items may stand between; body text (a heading [`flow_list`] leaves out of
+/// Whether a paragraph of this kind without a number may be in a list item, as
+/// [`continues_list`](super::continues_list) has it.
+fn continues_item(kind: &Kind) -> bool {
+    matches!(kind, Kind::Normal | Kind::Quote | Kind::Heading(_))
+}
+
+/// The list that a paragraph of level `level` at block `i` of `bl` may be the header of: the block
+/// the search for it ended at, and where the text of the level's next numbered paragraph starts,
+/// points, when the search came to one. Other paragraphs of the list's header and its deeper items
+/// may stand between; body text (a heading [`flow_list`] leaves out of
 /// lists too, and a kind that [`continues_list`](super::continues_list) does), a page break inside
 /// a deeper item, a table, the end of a section, an item further out, one of another list and a list
 /// kept as read, which has its own header in it, end the search.
-fn heads_next_list(doc: &Document, bl: &Blocks, i: usize, (level, left): (u8, f32), opts: FlowOpts) -> bool {
+fn next_list(doc: &Document, bl: &Blocks, i: usize, level: u8, opts: FlowOpts) -> (usize, Option<f32>) {
     let mut list = None;
     let ends_section = |k: usize| bl.get(k).and_then(|b| b.as_para()).is_some_and(|p| p.section.is_some());
     for (k, b) in bl.iter().enumerate().skip(i + 1) {
-        let Block::Para(p) = &**b else { return false };
+        let Block::Para(p) = &**b else { return (k, None) };
         if ends_section(k - 1) || (opts.paras && kept_index(doc, bl, k).is_some()) {
-            return false;
+            return (k, None);
         }
         let (kind, info) = para_kind(doc, p);
         let Some((l, text)) = numbered_text(doc, p, &doc.styles.resolve_para(&p.props)) else {
-            if p.props.list_item.is_some_and(|l| l >= level) && matches!(kind, Kind::Normal | Kind::Quote | Kind::Heading(_)) {
+            if p.props.list_item.is_some_and(|l| l >= level) && continues_item(&kind) {
                 continue;
             }
-            return false;
+            return (k, None);
         };
         let id = info.map(|li| list_identity(doc, li.list));
         if l < level || *list.get_or_insert(id) != id || flow_list(doc, kind, info, p, opts).is_none() {
-            return false;
+            return (k, None);
         }
         if l == level {
-            return left >= text - 0.5;
+            return (k, Some(text));
         }
         // The text after a page break in a deeper item is body text ([`flow_paras_in`]).
         if p.text.contains(PAGE_BREAK) && flow_paras_in(doc, p, opts, &mut DrawingLinks::default()).len() > 1 {
-            return false;
+            return (k, None);
         }
     }
-    false
+    (bl.len(), None)
 }
 
 /// The flow paragraphs of `p`, block `i` of `bl`, a list item's further paragraph only while it
 /// still sits at its item's text: one moved out of it (Enter, then Decrease Indent to the margin,
 /// the ruler, the Paragraph dialog…) is body text after the list. Asked of the paragraph itself,
-/// so whichever command moved it, the paragraph is where it shows. After a table, one further out
-/// may also be the header of a new list ([`heads_next_list`]).
+/// so whichever command moved it, the paragraph is where it shows. Each of several in a row is
+/// compared with the item's text. After a table, or after one moved out to another indent, one
+/// further out may also be the header of a new list ([`ItemText::heads_next_list`]).
 fn flow_paras_at(doc: &Document, (bl, i, p): (&Blocks, usize, &Paragraph), opts: FlowOpts, at: &mut ItemText, links: &mut DrawingLinks) -> Vec<Para> {
     let rp = doc.styles.resolve_para(&p.props);
     let mut paras = flow_paras_in(doc, p, opts, links);
     if let Some((level, text)) = numbered_text(doc, p, &rp) {
+        if at.moved_out.is_some() {
+            // The lists before the paragraph moved out have ended: this one is in a list after it.
+            *at = ItemText::default();
+        }
         if let Some(t) = at.levels.get_mut(usize::from(level)) {
             *t = Some(text);
         }
@@ -1256,13 +1287,24 @@ fn flow_paras_at(doc: &Document, (bl, i, p): (&Blocks, usize, &Paragraph), opts:
         // Before any numbered paragraph, an explicit header has no prior baseline to outdent from.
         let in_item = at.levels.get(usize::from(l)).copied().flatten().is_none_or(|text| left >= text - 0.5);
         if !in_item {
-            if !(at.past_table && heads_next_list(doc, bl, i, (l, left), opts)) {
+            let new_list = at.past_table || at.moved_out.is_some_and(|m| (left - m).abs() > 0.5);
+            if new_list && at.heads_next_list(doc, bl, i, (l, left), opts) {
+                // The lists before the one it heads have ended.
+                *at = ItemText::default();
+            } else {
                 for q in &mut paras {
                     q.item = None;
                 }
+                if p.section.is_none() && paras.iter().any(|q| continues_item(&q.kind)) {
+                    at.moved_out = Some(left);
+                } else {
+                    // The next paragraph is in a new section, or this one's kind is never in an
+                    // item, so it is body text wherever it is.
+                    *at = ItemText::default();
+                }
             }
-            // Moved out of its item, it is body text, or it heads a new list: either way the lists
-            // before it have ended.
+        } else if at.moved_out.is_some() {
+            // Back in a list after the one moved out: the items before that one no longer count.
             *at = ItemText::default();
         }
     } else {

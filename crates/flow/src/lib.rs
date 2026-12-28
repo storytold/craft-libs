@@ -476,6 +476,26 @@ mod tests {
         assert_eq!(members(&[Num(0, 72.0), Table, Num(0, 72.0), Item(0, 36.0), Num(0, 36.0)]), [None]);
         // The item's own further paragraph after a table stays in it.
         assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 72.0), Num(0, 72.0)]), [Some(0)]);
+        // Each of several paragraphs in a row is moved out, with a table before them or not, also
+        // one of a deeper item.
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Item(0, 36.0)]), [None, None]);
+        assert_eq!(members(&[Num(0, 72.0), Item(0, 36.0), Item(0, 36.0), Item(0, 0.0)]), [None, None, None]);
+        assert_eq!(members(&[Num(0, 72.0), Item(0, 36.0), Item(0, 36.0), Num(0, 36.0)]), [None, None]);
+        assert_eq!(members(&[Num(0, 72.0), Num(1, 108.0), Item(0, 36.0), Item(1, 36.0)]), [None, None]);
+        // After one moved out, a paragraph at the item's text, or at another indent the next list's
+        // text is no further in than, is in a list.
+        assert_eq!(members(&[Num(0, 72.0), Item(0, 36.0), Item(0, 72.0)]), [None, Some(0)]);
+        assert_eq!(members(&[Num(0, 72.0), Item(0, 0.0), Item(0, 36.0), Num(0, 36.0)]), [None, Some(0)]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 0.0), Item(0, 36.0), Num(0, 36.0)]), [None, Some(0)]);
+        // One after a second table looks for its list again, past where the first search ended.
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Table, Item(0, 36.0), Num(0, 36.0)]), [None, Some(0)]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Table, Item(0, 36.0)]), [None, None]);
+        // The next section and a list gone back to have headers of their own.
+        assert_eq!(members(&[Num(0, 72.0), Last(0, 36.0), Item(0, 36.0), Num(0, 36.0)]), [None, Some(0)]);
+        assert_eq!(members(&[Num(0, 72.0), Item(0, 36.0), Item(0, 72.0), Item(0, 36.0), Num(0, 36.0)]), [None, Some(0), Some(0)]);
+        // A numbered paragraph or a title after them starts over.
+        assert_eq!(members(&[Num(1, 108.0), Item(1, 0.0), Num(0, 36.0), Item(1, 72.0)]), [None, Some(1)]);
+        assert_eq!(members(&[Num(0, 72.0), Title(0), Item(0, 36.0)]), [Some(0)]);
     }
 
     /// A list item's further paragraph in a table cell a table style formats stays one.

@@ -502,6 +502,18 @@ fn a_paragraph_moved_out_after_a_table_leaves_a_kept_list_and_a_heading_alone() 
     assert_eq!(xml.matches("<text:list-header>").count(), 0, "{xml}");
 }
 
+/// Two paragraphs in a row moved out of their item after a table are both body text in ODT written
+/// from the model.
+#[test]
+fn two_paragraphs_moved_out_after_a_table_written_from_the_model_are_body_text() {
+    let d = moved_out(moved_out(after_a_table("<text:p>Out</text:p><text:p>Too</text:p>"), "Out"), "Too");
+    let saved = crate::text::tests::export_model(&d).unwrap();
+    let back = import(&saved).unwrap();
+    let rows: Vec<_> = back.body.iter().filter_map(|b| b.as_para()).map(|p| (p.text.as_str(), p.props.list_item)).collect();
+    let xml = crate::text::tests::content_of(&saved);
+    assert_eq!(rows, [("One", None), ("Out", None), ("Too", None)], "{xml}");
+}
+
 /// A sublist's header, written from the model, stays with the sublist's items in the item the
 /// sublist is in: alone or of several paragraphs, below another header, and before the item goes
 /// on after the sublist.
