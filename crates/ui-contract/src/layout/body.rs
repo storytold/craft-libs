@@ -2875,6 +2875,22 @@ pub(crate) fn flow_region(ui: &Ui, env: &Env) -> Rect {
     cell.unwrap_or_else(|| ui.available_rect_before_wrap())
 }
 
+/// A rect of `size` in the corner of `room`: the top left one, or the top right one where `room` is open to the left, as
+/// a right-to-left probe's is (`GridCursor::region`). A rect built from that left edge has no right edge.
+pub(crate) fn corner_of(room: Rect, size: Vec2) -> Rect {
+    if room.min.x.is_finite() {
+        return Rect::from_min_size(room.min, size);
+    }
+    let end = room.max.x;
+    Rect::from_min_max(egui::pos2(end - size.x, room.min.y), egui::pos2(end, room.min.y + size.y))
+}
+
+/// `room` moved by `offset`, edge by edge: `Rect::translate` adds the width to the left edge, which is NaN for a room
+/// open to the left (`corner_of`).
+pub(crate) fn room_moved(room: Rect, offset: Vec2) -> Rect {
+    Rect::from_min_max(room.min + offset, room.max + offset)
+}
+
 /// Fresh Grid sweeps measure rows at a provisional origin. A lazy cell can still use the heights
 /// of earlier rows to decide whether it reaches the scroll viewport.
 pub(crate) fn grid_cull_offset(ui: &Ui, env: &Env) -> f32 {

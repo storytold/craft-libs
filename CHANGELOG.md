@@ -111,7 +111,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   which spans the padding already. A content-sized container whose header is its widest region is narrower by that
   padding.
 - `GridCursor::region` keeps the start edge of a cell in unbounded room finite in right-to-left layouts too, so a
-  memoized view in such a cell reports its least width and the grid stacks where it has to.
+  memoized view in such a cell reports its least width and the grid stacks where it has to. A control with its label
+  after it, `Pages`, `measure_slot`, `arrange` and a container measured at a given size take the same widths there as
+  left to right.
+- A control with its label after it, in a memoized view in unbounded room, measures as wide as the control and its label
+  in both directions. Before, it took the whole unbounded room.
 
 ### vendor/simplecss, vendor/usvg: an app sets how many rules and declarations a drawing's styles may have
 
