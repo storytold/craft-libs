@@ -555,7 +555,8 @@ pub struct FontsPanel {
     sources_next: Option<SourcesRequest>,
     /// The read to do when the download after a change of the sources fails, so that the list follows the change.
     sources_reread: Option<SourcesRequest>,
-    /// The source message is from a failed read: the list can be older than the sources.
+    /// A read of the indexes on this computer failed, and none has succeeded since: the list can be older than the
+    /// sources, and the source message has Try Again.
     pub(crate) sources_unread: bool,
     /// What the Sources settings show: the URL being typed, and the last problem.
     pub(crate) source_url: String,
@@ -809,6 +810,7 @@ impl FontsPanel {
         {
             self.request_sources(download);
         }
+        self.sources_next.take_if(|next| next.work == SourcesWork::Read);
         self.apply_index(index);
     }
 
@@ -862,6 +864,7 @@ impl FontsPanel {
             job.stale = true;
         }
         self.sources_next = None;
+        self.sources_unread = false;
         let request = |work| SourcesRequest { host: host.cloned(), work, injected: self.injected };
         let work = if downloads { SourcesWork::Download } else { SourcesWork::Read };
         self.sources_reread = downloads.then(|| request(SourcesWork::Read));
@@ -971,7 +974,7 @@ impl FontsPanel {
             }
             Some(Err(e)) => {
                 self.source_message = Some((true, e.0));
-                self.sources_unread = work == SourcesWork::Read;
+                self.sources_unread |= work == SourcesWork::Read;
                 false
             }
             None => {

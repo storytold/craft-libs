@@ -33,6 +33,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-ui: `Link::spoken`
 
 - `Link::spoken` gives a link an accessible name other than its text, for a link whose text is the value it edits.
+  A link inside a sentence keeps its text as its name.
 
 ### craft-automation, craft-control, craft-ipc, craft-agent: a closed connection ends while a child process runs
 

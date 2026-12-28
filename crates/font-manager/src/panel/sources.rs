@@ -341,7 +341,6 @@ impl<'a> FontSources<'a> {
         }
         if add {
             let url = panel.source_url.trim().to_owned();
-            panel.sources_unread = false;
             match panel.installer.add_user_source(&url) {
                 Ok(()) => {
                     panel.source_url.clear();
@@ -476,7 +475,6 @@ fn save_address(panel: &mut FontsPanel, ui: &Ui, words: &FontSourcesWords, host:
     row.edit = None;
     row.refocus = keyed;
     if changed {
-        panel.sources_unread = false;
         panel.source_message = None;
         panel.sources_changed(host, true);
     }
@@ -484,7 +482,6 @@ fn save_address(panel: &mut FontsPanel, ui: &Ui, words: &FontSourcesWords, host:
 
 fn remove_source(panel: &mut FontsPanel, ui: &Ui, words: &FontSourcesWords, host: Option<&Arc<Host>>, key: u64) {
     let Some(url) = panel.source_rows.row(key).map(|row| row.url.clone()) else { return };
-    panel.sources_unread = false;
     match panel.installer.remove_user_source(&url) {
         Ok(()) => {
             panel.source_message = None;

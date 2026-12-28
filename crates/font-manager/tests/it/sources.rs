@@ -524,13 +524,15 @@ fn an_index_from_the_host_drops_a_waiting_read() {
     rig.panel.borrow_mut().set_index(Err("the file is damaged".into()));
     rig.fx.settle();
     rig.click("Try Again");
+    // A second read waits for the first.
+    rig.click("Try Again");
     assert_eq!(jobs.waiting(), 1);
 
     rig.panel.borrow_mut().set_index(Err("the host could not read the list".into()));
     assert!(jobs.run_next());
     rig.fx.settle();
     assert!(rig.says("the host could not read the list"));
-    assert!(!rig.panel.borrow().is_busy());
+    assert!(!rig.panel.borrow().is_busy() && jobs.waiting() == 0);
 }
 
 /// Drops the jobs it is given while `off` is set, as a host whose thread can't start does.
@@ -567,6 +569,10 @@ fn a_failed_read_after_a_removal_can_be_repeated() {
         rig.click("Remove");
         assert!(rig.urls().is_empty() && users(&rig) == 1);
         assert!(rig.says("the background job couldn't start") && rig.shows("Try Again"), "{:?}", rig.texts());
+        rig.click("Index address");
+        rig.fx.type_text("a").settle();
+        rig.click("Add");
+        assert!(rig.says("The source couldn't be added") && rig.shows("Try Again"), "a refused address leaves Try Again");
         jobs.off.store(false, Ordering::SeqCst);
         recover(&mut rig);
         rig.fx.settle();
@@ -633,7 +639,8 @@ fn an_unreadable_font_list_is_told_and_read_again() {
 /// give way to them.
 #[trial]
 fn names_and_addresses_give_way_to_the_buttons() {
-    let store = store(&[LONG, FIRST, "https://fonts.example.org/studio/another-long-folder-name/for-a-source-without-a-name/index.json"]);
+    const NAMELESS: &str = "https://fonts.example.org/studio/another-long-folder-name/for-a-source-without-a-name/index.json";
+    let store = store(&[LONG, FIRST, NAMELESS]);
     store.allow_downloads(true).unwrap();
     store.fetch_indexes().unwrap();
     let mut rig = setup(store, Arc::new(InlineJobs));
@@ -641,9 +648,9 @@ fn names_and_addresses_give_way_to_the_buttons() {
     let whole = rig.removes()[0].rect.width();
     for width in [280.0, 360.0, 760.0] {
         rig.fx.room(Vec2::new(width, 1200.0)).settle();
-        for editing in [false, true] {
-            if editing {
-                rig.click(&link_name_of(LONG, LONG_NAME));
+        for editing in [None, Some(link_name_of(LONG, LONG_NAME)), Some(link_name(NAMELESS))] {
+            if let Some(link) = &editing {
+                rig.click(link);
             }
             let room = rig.fx.shown();
             let removes = rig.removes();
@@ -659,7 +666,7 @@ fn names_and_addresses_give_way_to_the_buttons() {
                 assert!(!(label && painted.elided), "at {width} the button `{}` is cut", painted.text);
                 assert!(painted.rect.right() <= room.right() + 0.5, "at {width} `{}` passes the edge", painted.text);
             }
-            if editing {
+            if editing.is_some() {
                 rig.key(Key::Escape);
             }
         }
