@@ -332,15 +332,26 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Tag>> {
 ///
 /// As [`parse`], except for damage after the first group of an ASCII file.
 pub fn parse_recovering(bytes: &[u8]) -> Result<(Vec<Tag>, Option<usize>)> {
+    parse_recovering_with_limit(bytes, max_tags())
+}
+
+/// [`parse_recovering`] with an explicit group-code limit, for a caller that reads a large DWG's
+/// rendition with [`parse_with_limit`] and wants what a damaged one still holds. The limit counts the
+/// groups of the whole ASCII file, those after the damage included.
+///
+/// # Errors
+///
+/// As [`parse_with_limit`], except for damage after the first group of an ASCII file.
+pub fn parse_recovering_with_limit(bytes: &[u8], max_tags: usize) -> Result<(Vec<Tag>, Option<usize>)> {
     if let Some(body) = bytes.strip_prefix(BINARY_SENTINEL) {
-        return parse_binary_with_limit(body, max_tags()).map(|tags| (tags, None));
+        return parse_binary_with_limit(body, max_tags).map(|tags| (tags, None));
     }
     let bytes = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
-    let (tags, limit) = (count_ascii_pairs(bytes), max_tags());
-    if tags > limit {
-        return Err(DxfError::TooLarge { tags, limit });
+    let tags = count_ascii_pairs(bytes);
+    if tags > max_tags {
+        return Err(DxfError::TooLarge { tags, limit: max_tags });
     }
-    ascii_tags(&codepage::decode_ascii_file(bytes), limit, tags, true)
+    ascii_tags(&codepage::decode_ascii_file(bytes), max_tags, tags, true)
 }
 
 /// The nonblank group-code/value pairs of an ASCII file (LF, CRLF and a lone CR each end a
