@@ -1,4 +1,4 @@
-use super::reader::find;
+use super::reader::{find, is_past_limit};
 use super::state::{Credentials, Slot};
 use super::xref::XrefIndex;
 use super::{Arc, BTreeMap, CosError, Dict, Document, HashSet, ObjRef, Object, OpenLimits};
@@ -22,6 +22,7 @@ impl Document {
             located: Arc::default(),
             repair_log: Arc::new(Vec::new()),
             unlinked_update: false,
+            rebuilt_at_limit: false,
             unsettled_generations: false,
             cache: Arc::default(),
             objstms: Arc::default(),
@@ -123,6 +124,7 @@ impl Document {
             located: Arc::default(),
             repair_log: Arc::new(Vec::new()),
             unlinked_update: false,
+            rebuilt_at_limit: false,
             unsettled_generations: false,
             cache: Arc::default(),
             objstms: Arc::default(),
@@ -171,6 +173,7 @@ impl Document {
                 catalog && !cut_off
             }
             Err(e) => {
+                doc.rebuilt_at_limit = is_past_limit(&e);
                 log.push(format!("cross-reference data unreadable ({e}); rebuilding from object headers"));
                 false
             }
