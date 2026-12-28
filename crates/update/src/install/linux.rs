@@ -49,20 +49,22 @@ fn remove_as_root(root: &Root<'_>, command: Vec<OsString>, package: &str, stop: 
 /// Runs `command copy` as root, where `copy` is a checked copy of `download` that only root can
 /// change (see [`root_step`]). Jobs waiting for the same command go into one call
 /// (`apt-get install a.deb b.deb`), so the password is asked for once. A command that adds the
-/// package repository does so only if `allowed` still says so when its turn comes
-/// ([`crate::repo::recheck_move`]).
+/// package repository does so only if `allowed` still says so when its turn comes, and holds the
+/// packages `pinned` names then ([`crate::repo::recheck_move`]).
 pub(super) fn install_as_root(
     root: &Root<'_>,
     command: &[impl AsRef<OsStr>],
     download: &Checked,
     allowed: &dyn Fn(&str) -> bool,
+    pinned: &dyn Fn(&str) -> Result<Vec<String>, String>,
     stop: &Stop,
     phase: &mut dyn FnMut(JobPhase),
 ) -> Result<(), String> {
     let command = command.iter().map(|arg| arg.as_ref().to_os_string()).collect();
     root.queue.batched(command, root_step::target(download), &cancelled(stop), &mut turn(phase, JobPhase::Installing), &|command, targets| {
-        let mut command: Vec<&OsStr> = command.iter().map(OsString::as_os_str).collect();
-        crate::repo::recheck_move(&mut command, allowed);
+        let mut command = command.to_vec();
+        crate::repo::recheck_move(&mut command, allowed, pinned);
+        let command: Vec<&OsStr> = command.iter().map(OsString::as_os_str).collect();
         let args = root_step::with_checked_copies(&with_absolute_program(&SYSTEM_BIN_DIRS, &command)?, targets);
         let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
         // root/unchecked: allow(the command takes the checked copies)
@@ -822,7 +824,9 @@ pub(super) fn install_package_with(
     phase: &mut dyn FnMut(JobPhase),
 ) -> Result<(), String> {
     if let Some(command) = install_command(kind) {
-        return install_as_root(root, &repo_install_command(programs, kind, hold, command)?, download, &crate::repo::allowed, stop, phase);
+        let command = repo_install_command(programs, kind, hold, command)?;
+        let pinned = |format: &str| crate::pins::Pins::default_path().map_or_else(|| Ok(Vec::new()), |path| super::packages_to_hold(&path, format));
+        return install_as_root(root, &command, download, &crate::repo::allowed, &pinned, stop, phase);
     }
     match kind {
         PackageKind::Flatpak => install_flatpak_bundle_via(root, download, bundle, None, stop, phase),

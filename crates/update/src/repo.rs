@@ -108,7 +108,8 @@ pub const FLATPAK_REMOTE: &str = "artcraft-oci";
 
 /// The root shell script that runs an install or removal command and then adds the repository for
 /// one package format. Run as `sh -c SETUP_SCRIPT sh <format> <move|stay> <hold|free|remove>
-/// <command...>` ([`wrap`] and [`wrap_removal`] build it).
+/// <command...>` ([`wrap`] and [`wrap_removal`] build it). `move:<package> <package>...` holds those
+/// packages before it adds the repository.
 pub const SETUP_SCRIPT: &str = concat!(
     "ARTCRAFT_FINGERPRINT='2B76741B414AAD6CD33E631213A005C0B9D7C3ED'\n",
     "ARTCRAFT_KEY_ASC='",
@@ -150,7 +151,8 @@ pub enum Hold {
 /// password once, with `hold` applied ([`Hold`]). The package files the command installs go
 /// after it, several in one call when their commands are equal. The repository is added only when
 /// the catalog lets this format move ([`allowed`]), which the installer asks again when the
-/// command's turn comes; holds are kept up either way. A kind with no
+/// command's turn comes; holds are kept up either way. The installer then also names the other
+/// pinned apps' packages, which are held before the repository is added. A kind with no
 /// repository gets `command` back unchanged.
 pub fn wrap(kind: PackageKind, hold: Hold, command: Vec<OsString>) -> Vec<OsString> {
     wrap_with(kind, format(kind).is_some_and(allowed), hold, command)
@@ -167,15 +169,24 @@ pub(crate) fn wrap_with(kind: PackageKind, moves: bool, hold: Hold, command: Vec
 
 /// Makes `command` install its package without adding the repository when `allowed` no longer lets
 /// its format move: a command from [`wrap`] can wait for other installs until the catalog that
-/// allowed the move is too old, or a newer one stops it. Any other command stays as it is.
+/// allowed the move is too old, or a newer one stops it. A move that is still allowed gets the
+/// packages `pinned` gives for its format, to hold before the repository is there; an error from
+/// `pinned` leaves the repository out. Any other command stays as it is.
 #[cfg(target_os = "linux")]
-pub(crate) fn recheck_move(command: &mut [&std::ffi::OsStr], allowed: &dyn Fn(&str) -> bool) {
-    if let [_, _, script, _, format, moves, ..] = command
-        && *script == SETUP_SCRIPT
-        && !format.to_str().is_some_and(allowed)
-    {
-        *moves = "stay".as_ref();
+pub(crate) fn recheck_move(command: &mut [OsString], allowed: &dyn Fn(&str) -> bool, pinned: &dyn Fn(&str) -> Result<Vec<String>, String>) {
+    let [_, _, script, _, format, moves, ..] = command else { return };
+    if *script != SETUP_SCRIPT || *moves != "move" {
+        return;
     }
+    *moves = match format.to_str().filter(|format| allowed(format)).map(pinned) {
+        None => "stay".into(),
+        Some(Ok(packages)) if packages.is_empty() => return,
+        Some(Ok(packages)) => format!("move:{}", packages.join(" ")).into(),
+        Some(Err(why)) => {
+            log::warn!("this install doesn't add the ArtCraft package repository: {why}");
+            "stay".into()
+        }
+    };
 }
 
 /// `command` (a root command line that removes packages of `kind`, whose names go after it) with

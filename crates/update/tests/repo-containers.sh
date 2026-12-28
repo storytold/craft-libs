@@ -17,7 +17,9 @@
 # - a key file that holds another key is neither trusted nor replaced (apt, dnf and zypper);
 # - an install stopped by SIGTERM leaves the hold and the trusted keys as they were, and after
 #   SIGKILL the next run puts them right (pacman's hold is never released during an install);
-# - the system upgrade replaces an older version, and leaves one that is held alone.
+# - the system upgrade replaces an older version, and leaves one that is held alone;
+# - an app pinned before the repository was there is held when another install adds it
+#   (`move:<package>...`), and an update releases it once the pin is gone.
 # The install commands skip dependency resolution: the check is about the repository, and rootless
 # containers can't unpack some dependencies (their files belong to unmapped users).
 #
@@ -118,6 +120,15 @@ curl -fsSLo /tmp/old.deb "$OLD_RELEASE.deb"
 setup deb move free dpkg --force-depends -i /tmp/old.deb >/dev/null 2>&1 || true
 out=$(upgrades 2>&1) || fail "$out"
 echo "$out" | grep -q "^Inst texturecraft \[${OLDER}-1\] (${VERSION}-1 " || fail "no upgrade for an older version: $out"
+# Pinned before the repository was there, and another app is installed now.
+rm -r /etc/apt/sources.list.d/mine.list /var/lib/artcraft
+setup deb "move:texturecraft cadcraft" free true; [ -e /etc/apt/sources.list.d/artcraft.sources ] || fail "no repository"
+apt-mark showhold | grep -qx texturecraft && lacks "^cadcraft$" apt-mark showhold || fail "other holds than for the installed package: $(apt-mark showhold)"
+apt-get -qq update 2>/dev/null
+apt-cache policy texturecraft | grep -q "getartcraft.com/apt" || fail "no repository entry"
+lacks "^\(Inst\|Remv\) texturecraft " upgrades || fail "upgraded or removed"; pass "an app pinned earlier is held when the repository is added"
+setup deb move free dpkg --force-depends -i /tmp/old.deb >/dev/null 2>&1 || true
+lacks "^texturecraft$" apt-mark showhold || fail "still held"; pass "an update releases the hold of an app that is not pinned any more"
 setup deb move hold dpkg --force-depends -i /tmp/old.deb >/dev/null 2>&1 || true
 apt-mark showhold | grep -qx texturecraft || fail "not held"; pass "a picked older version is held"
 [ "$(dpkg-query -W -f "\${Version}" texturecraft)" = "${OLDER}-1" ] || fail "another version is installed"
@@ -161,6 +172,13 @@ curl -fsSLo /tmp/old.rpm "$OLD_RELEASE.rpm"
 setup rpm move free rpm -U --oldpackage --nodeps /tmp/old.rpm
 rc=0; dnf -q check-update texturecraft </dev/null >/dev/null || rc=$?
 [ "$rc" = 100 ] || fail "no upgrade for an older version (dnf ended with $rc)"
+# Pinned before the repository was there, and another app is installed now.
+rm -r /etc/yum.repos.d/artcraft.repo /var/lib/artcraft
+setup rpm "move:texturecraft cadcraft" free true; [ -e /etc/yum.repos.d/artcraft.repo ] || fail "no repository"
+dnf -q versionlock list 2>/dev/null | grep -q texturecraft && lacks cadcraft dnf -q versionlock list || fail "other holds than for the installed package"
+dnf -q check-update texturecraft </dev/null || fail "an upgrade for the pinned version"; pass "an app pinned earlier is held when the repository is added"
+setup rpm move free rpm -U --oldpackage --replacepkgs --nodeps /tmp/old.rpm
+lacks texturecraft dnf -q versionlock list || fail "still held"; pass "an update releases the hold of an app that is not pinned any more"
 setup rpm move hold rpm -U --oldpackage --replacepkgs --nodeps /tmp/old.rpm
 dnf -q versionlock list 2>/dev/null | grep -q texturecraft || fail "not held"; pass "a picked older version is held"
 dnf -q check-update texturecraft </dev/null || fail "an upgrade for the picked version"; pass "the system upgrade leaves the picked version out"
@@ -209,6 +227,13 @@ zypper -n list-updates --all -r artcraft | grep -q texturecraft || fail "no upgr
 # conflict and ends with 4. -r leaves out the packages of the image (see the header), and the vendor
 # change is allowed because of the index (see above).
 upgrade() { out=$(zypper -n up --allow-vendor-change -r artcraft 2>&1) || fail "zypper ended with $?: $out"; }
+# Pinned before the repository was there, and another app is installed now.
+rm -r /etc/zypp/repos.d/artcraft.repo /var/lib/artcraft
+setup rpm "move:texturecraft cadcraft" free true; [ -e /etc/zypp/repos.d/artcraft.repo ] || fail "no repository"
+zypper -n locks | grep -q texturecraft && lacks cadcraft zypper -n locks || fail "other holds than for the installed package"
+upgrade; rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$OLDER" || fail "upgraded: $out"; pass "an app pinned earlier is held when the repository is added"
+setup rpm move free rpm -U --oldpackage --replacepkgs --nodeps /tmp/old.rpm
+lacks texturecraft zypper -n locks || fail "still held"; pass "an update releases the hold of an app that is not pinned any more"
 upgrade; rpm -q --qf "%{VERSION}" texturecraft | grep -qx "$VERSION" || fail "not upgraded without a hold: $out"
 setup rpm move hold zypper --non-interactive install --allow-unsigned-rpm --oldpackage /tmp/old.rpm >/dev/null
 zypper -n locks 2>/dev/null | grep -q texturecraft || fail "not held"; pass "a picked older version is held"
@@ -255,6 +280,13 @@ curl -fsSLo /tmp/old.pkg.tar.zst "$OLD_RELEASE.pkg.tar.zst"
 setup arch move free pacman -U -dd --noconfirm /tmp/old.pkg.tar.zst >/dev/null
 out=$(upgrades) || fail "pacman ended with $?: $out"
 echo "$out" | grep -q "^ai.storyteller.texturecraft ${VERSION}-" || fail "no upgrade for an older version: $out"
+# Pinned before the repository was there, and another app is installed now.
+sed -i "/artcraft.conf/d" /etc/pacman.conf; rm -r /etc/pacman.d/artcraft.conf /var/lib/artcraft
+setup arch "move:ai.storyteller.texturecraft ai.storyteller.cadcraft" free true; pacman-conf --repo-list | grep -qx artcraft || fail "no repository"
+[ "$(pacman-conf IgnorePkg)" = ai.storyteller.texturecraft ] || fail "other holds than for the installed package: $(pacman-conf IgnorePkg)"
+pacman -Sy >/dev/null; lacks "^ai.storyteller.texturecraft " upgrades || fail "upgraded"; pass "an app pinned earlier is held when the repository is added"
+setup arch move free pacman -U -dd --noconfirm /tmp/old.pkg.tar.zst >/dev/null
+lacks "^ai.storyteller.texturecraft$" pacman-conf IgnorePkg || fail "still held"; pass "an update releases the hold of an app that is not pinned any more"
 setup arch move hold pacman -U -dd --noconfirm /tmp/old.pkg.tar.zst >/dev/null
 pacman-conf IgnorePkg | grep -qx ai.storyteller.texturecraft || fail "not held"; pass "a picked older version is held"
 pacman -Q ai.storyteller.texturecraft | grep -q " ${OLDER}-" || fail "another version is installed"

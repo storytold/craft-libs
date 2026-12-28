@@ -694,6 +694,33 @@ fn an_unreadable_version_choice_counts_as_pinned() {
 
 #[cfg(target_os = "linux")]
 #[trial]
+fn the_packages_of_pinned_apps_are_named_from_the_built_in_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("versions.json");
+    assert_eq!(packages_to_hold(&path, "deb"), Ok(Vec::new()));
+    let choices = r#"{"apps":{"photocraft":{"Pinned":"v1.2.3"},"pdfcraft":"Nightly","wordcraft":"Future","artcraft-launcher":{"Pinned":"v1.0.0"}}}"#;
+    std::fs::write(&path, choices).unwrap();
+    for format in ["deb", "rpm"] {
+        assert_eq!(packages_to_hold(&path, format).unwrap(), ["artcraft-launcher", "photocraft", "wordcraft"], "{format}");
+    }
+    let arch = ["ai.storyteller.artcraft-launcher", "ai.storyteller.photocraft", "ai.storyteller.wordcraft"];
+    assert_eq!(packages_to_hold(&path, "arch").unwrap(), arch);
+
+    // A package that can't be named can't be held: every app in a damaged file, an app that isn't in
+    // the list, and a nightly build, which can be in a package of its own.
+    for (choices, why) in [
+        ("{", "can't be read"),
+        (r#"{"apps":{"photocraft":{"Pinned":"v1.2.3"},"bash":{"Pinned":"v5"}}}"#, "\"bash\" is pinned"),
+        (r#"{"apps":{"photocraft":{"Pinned":"v1.2.3-nightly.20261228"}}}"#, "\"photocraft\" is pinned"),
+    ] {
+        std::fs::write(&path, choices).unwrap();
+        let error = packages_to_hold(&path, "deb").unwrap_err();
+        assert!(error.contains(why), "{choices}: {error}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
 fn only_an_allowed_bundle_with_a_package_id_starts_a_flatpak_move() {
     let mut installed = Installed {
         version: None,
@@ -1952,6 +1979,7 @@ fn a_move_stopped_while_its_install_waits_is_not_made() {
     let dir = tempfile::tempdir().unwrap();
     let download = checked_download(dir.path().join("app"), "app");
     let command = crate::repo::wrap_with(PackageKind::Deb, true, Hold::Keep, vec!["/bin/true".into()]);
+    let pinned = std::sync::Mutex::new(Ok(Vec::new()));
     let installed_with = |queue: &crate::queue::Queue, allowed: &dyn Fn(&str) -> bool, phase: &mut dyn FnMut(JobPhase)| {
         let ran = std::sync::Mutex::new(Vec::new());
         let run = |args: &[&std::ffi::OsStr]| {
@@ -1959,14 +1987,20 @@ fn a_move_stopped_while_its_install_waits_is_not_made() {
             Ok(())
         };
         let root = linux::Root { queue, run: &run, flatpak: &process::flatpak_command_c };
-        linux::install_as_root(&root, &command, &download, allowed, &Stop::default(), phase).unwrap();
+        let pinned = |format: &str| if format == "deb" { pinned.lock().unwrap().clone() } else { Err(format!("asked for {format}")) };
+        linux::install_as_root(&root, &command, &download, allowed, &pinned, &Stop::default(), phase).unwrap();
         // After the root step and its checked download: the wrapped command.
         ran.into_inner().unwrap().split_off(6)
     };
     let expected = |moves| ["/bin/sh", "-c", crate::repo::SETUP_SCRIPT, "sh", "deb", moves, "hold", "/bin/true"];
     let queue = crate::queue::Queue::new();
     assert_eq!(installed_with(&queue, &|format| format == "deb", &mut |_| {}), expected("move"));
+    // The apps pinned when the turn comes are held first, and the repository stays out if they can't be.
+    *pinned.lock().unwrap() = Ok(vec!["one".to_string(), "two".to_string()]);
+    assert_eq!(installed_with(&queue, &|format| format == "deb", &mut |_| {}), expected("move:one two"));
     assert_eq!(stopped_while_waiting(installed_with), expected("stay"), "the package still goes in");
+    *pinned.lock().unwrap() = Err("no name".to_string());
+    assert_eq!(installed_with(&queue, &|format| format == "deb", &mut |_| {}), expected("stay"));
 
     let flatpak = |queue: &crate::queue::Queue, allowed: &dyn Fn(&str) -> bool, phase: &mut dyn FnMut(JobPhase)| {
         linux::flatpak_move_in_turn(queue, allowed, &Stop::default(), phase, |allowed| allowed)
@@ -2083,8 +2117,25 @@ impl Machine {
             r#"file=${2##*/} version=${2##*_}
 case "$3" in Version) echo "${version%.deb}" ;; *) echo "${file%%_*}" ;; esac"#,
         );
-        // `-W -f <format> <name>`: `version-<name>` is what a test says is installed.
-        machine.tool("dpkg-query", r#"cat "$root/version-$4" 2>/dev/null"#);
+        // `version-<name>` is what a test says is installed, and `status-<name>` is dpkg's state of it
+        // when that isn't `installed`. `fail-query` makes a listing of all packages fail half-way.
+        let list = r#"list() {
+    for file in "$root"/version-*; do
+        [ ! -e "$file" ] || echo "${file##*/version-}"
+    done
+    [ ! -e "$root/fail-query" ]
+}
+"#;
+        // `-W -f <format> <name>`, or all packages without a name.
+        machine.tool(
+            "dpkg-query",
+            &format!(
+                r#"{list}if [ $# = 4 ]; then cat "$root/version-$4" 2>/dev/null; exit; fi
+names=$(list) || exit 2
+for name in $names; do echo "$name $(cat "$root/status-$name" 2>/dev/null || echo installed)"; done"#
+            ),
+        );
+        machine.tool("pacman", &format!(r#"{list}[ "$*" = -Qq ] && list"#));
         machine.tool(
             "apt-mark",
             r#"touch "$root/holds"
@@ -2098,11 +2149,14 @@ esac"#,
         );
         machine.tool(
             "rpm",
-            r#"case "$1 $2" in
+            &format!(
+                r#"{list}case "$1 $2" in
 "-q gpg-pubkey") cat "$root/keys" 2>/dev/null ;;
 "--import "*) cp "$2" "$root/imported"; echo gpg-pubkey-b9d7c3ed-6aea4ad7 > "$root/keys" ;;
 "-e "*) rm "$root/keys" ;;
-esac"#,
+"-qa "*) list ;;
+esac"#
+            ),
         );
         machine.tool("dnf", r#"mkdir -p "$root/var/cache/libdnf5/artcraft-1/pubring""#);
         machine.tool("zypper", "exit 0");
@@ -2653,6 +2707,156 @@ fn only_a_hold_craft_made_is_released() {
     std::fs::write(&holds, "by-hand\none\n").unwrap();
     assert_eq!(install("free", "true"), 0);
     assert_eq!(machine.read("holds"), "by-hand\none\n");
+}
+
+/// Each format's repository file, on a system that uses it.
+#[cfg(target_os = "linux")]
+const REPOSITORY_FILES: [(&str, &str, &str); 4] = [
+    ("deb", FEDORA, "etc/apt/sources.list.d/artcraft.sources"),
+    ("rpm", FEDORA, "etc/yum.repos.d/artcraft.repo"),
+    ("rpm", SUSE, "etc/zypp/repos.d/artcraft.repo"),
+    ("arch", FEDORA, "etc/pacman.d/artcraft.conf"),
+];
+
+/// A machine with the packages `one`, `two` and `by-hand`, the last one held by hand, whose dnf and
+/// zypper keep their locks where its apt-mark does.
+#[cfg(target_os = "linux")]
+fn machine_with_a_hold_by_hand(os_release: &str) -> Machine {
+    let machine = Machine::new(os_release);
+    let locks = r#"case "$3" in
+list) cat "$root/holds" ;;
+locks) sed 's/.*/1 | & | package/' "$root/holds" ;;
+add | addlock) echo "$4" >> "$root/holds" ;;
+delete | removelock) grep -vxF -- "$4" "$root/holds" > "$root/left"; mv "$root/left" "$root/holds" ;;
+esac"#;
+    machine.tool("dnf", locks);
+    machine.tool("zypper", locks);
+    for package in ["one", "two", "by-hand"] {
+        std::fs::write(machine.path(&format!("version-{package}")), "1\n").unwrap();
+    }
+    std::fs::write(machine.path("holds"), "by-hand\n").unwrap();
+    std::fs::write(machine.path("etc/pacman.conf"), "[options]\nIgnorePkg = by-hand\n[core]\nInclude = mirrorlist\n").unwrap();
+    machine
+}
+
+/// The packages held for `format`, in order.
+#[cfg(target_os = "linux")]
+fn held(machine: &Machine, format: &str) -> Vec<String> {
+    let text = if format == "arch" { machine.read("etc/pacman.conf") } else { machine.read("holds") };
+    let prefix = if format == "arch" { "IgnorePkg = " } else { "" };
+    let mut held: Vec<String> = text.lines().filter_map(|line| line.strip_prefix(prefix)).map(str::to_string).collect();
+    held.sort();
+    held
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn apps_pinned_earlier_are_held_when_the_repository_is_added() {
+    for (format, os, repository) in REPOSITORY_FILES {
+        let machine = machine_with_a_hold_by_hand(os);
+        // `gone` was removed, and dpkg still knows it. `missing` was never there.
+        if format == "deb" {
+            std::fs::write(machine.path("version-gone"), "1\n").unwrap();
+            std::fs::write(machine.path("status-gone"), "config-files\n").unwrap();
+        }
+        assert_eq!(machine.run(&[format, "stay:one", "free", "true"]), 0);
+        assert_eq!(held(&machine, format), ["by-hand"], "{format} {os}: nothing is held without the repository");
+
+        assert_eq!(machine.run(&[format, "move:one two gone missing by-hand", "free", "true"]), 0);
+        assert!(machine.path(repository).exists(), "{format} {os}");
+        assert_eq!(held(&machine, format), ["by-hand", "one", "two"], "{format} {os}");
+        let marker = |package: &str| machine.path(&format!("var/lib/artcraft/held/{format}-{package}")).exists();
+        assert_eq!(["one", "two", "gone", "missing", "by-hand"].map(marker), [true, true, false, false, false], "{format} {os}");
+
+        // They are released like the hold of a version that was picked.
+        assert_eq!(machine.run(&[format, "stay", "remove", "/bin/sh", "-c", "true", "sh", "one", "by-hand"]), 0);
+        assert_eq!(held(&machine, format), ["by-hand", "two"], "{format} {os}");
+        assert!(!marker("one"), "{format} {os}");
+    }
+    let machine = machine_with_a_hold_by_hand(FEDORA);
+    assert_eq!(machine.run(&["deb", "move:one", "free", "true"]), 0);
+    assert_eq!(machine.run(&["deb", "move", "free", "true", "/x/one_2.deb"]), 0);
+    assert_eq!(held(&machine, "deb"), ["by-hand"], "an update releases the hold once the pin is gone");
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn an_app_pinned_earlier_that_cannot_be_held_keeps_the_repository_out() {
+    for (format, os, repository) in REPOSITORY_FILES {
+        let machine = machine_with_a_hold_by_hand(os);
+        // The marker can't be written, because a folder is in its place.
+        let marker = machine.path(&format!("var/lib/artcraft/held/{format}-two"));
+        std::fs::create_dir_all(&marker).unwrap();
+        let update = [format, "move:one two", "free", "true"];
+        let output = machine.command(&update).output().unwrap();
+        assert!(output.status.success(), "{format} {os}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Couldn't keep two at its version"), "{format} {os}: {output:?}");
+        assert!(!machine.path(repository).exists(), "{format} {os}");
+        assert_eq!(held(&machine, format), ["by-hand"], "{format} {os}: the hold on one is released again");
+        assert!(!machine.path(&format!("var/lib/artcraft/held/{format}-one")).exists(), "{format} {os}");
+
+        // The package tool can't say whether they are installed.
+        std::fs::remove_dir(&marker).unwrap();
+        std::fs::write(machine.path("fail-query"), "").unwrap();
+        let output = machine.command(&update).output().unwrap();
+        assert!(output.status.success(), "{format} {os}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Couldn't read which pinned apps are installed"), "{format} {os}: {output:?}");
+        assert!(!machine.path(repository).exists(), "{format} {os}");
+        assert_eq!(held(&machine, format), ["by-hand"], "{format} {os}");
+
+        // The next install tries again.
+        std::fs::remove_file(machine.path("fail-query")).unwrap();
+        assert_eq!(machine.run(&update), 0);
+        assert!(machine.path(repository).exists(), "{format} {os}");
+        assert_eq!(held(&machine, format), ["by-hand", "one", "two"], "{format} {os}");
+    }
+    // The package tool itself refuses.
+    let machine = machine_with_a_hold_by_hand(FEDORA);
+    std::fs::write(machine.path("fail-hold"), "").unwrap();
+    assert_eq!(machine.run(&["deb", "move:one", "free", "true"]), 0);
+    assert!(!machine.path("etc/apt/sources.list.d/artcraft.sources").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn holds_stay_when_another_run_adds_the_repository_first() {
+    let machine = machine_with_a_hold_by_hand(FEDORA);
+    let script = machine.path("script");
+    std::fs::write(&script, &machine.script).unwrap();
+    // The other run finds `one` held already, and adds the repository.
+    let hold = format!(
+        r#"case "$1" in
+showhold) cat "$root/holds" ;;
+hold) echo "$2" >> "$root/holds"; /bin/sh "{}" deb "move:one" free true ;;
+unhold) grep -vxF -- "$2" "$root/holds" > "$root/left"; mv "$root/left" "$root/holds" ;;
+esac"#,
+        script.display()
+    );
+    machine.tool("apt-mark", &hold);
+    assert_eq!(machine.run(&["deb", "move:one", "free", "true"]), 0);
+    assert!(machine.path("etc/apt/sources.list.d/artcraft.sources").exists());
+    assert_eq!(held(&machine, "deb"), ["by-hand", "one"]);
+    assert!(machine.path("var/lib/artcraft/held/deb-one").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn apps_pinned_earlier_are_not_held_when_no_repository_is_added() {
+    for (format, os, repository) in REPOSITORY_FILES {
+        // A file of someone's own is in its place.
+        let machine = machine_with_a_hold_by_hand(os);
+        std::fs::write(machine.path(repository), "a mirror\n").unwrap();
+        assert_eq!(machine.run(&[format, "move:one", "free", "true"]), 0);
+        assert_eq!(machine.read(repository), "a mirror\n", "{format} {os}");
+        assert_eq!(held(&machine, format), ["by-hand"], "{format} {os}");
+        assert!(!machine.path(&format!("var/lib/artcraft/held/{format}-one")).exists(), "{format} {os}");
+
+        // Someone took it out.
+        std::fs::remove_file(machine.path(repository)).unwrap();
+        assert_eq!(machine.run(&[format, "move:one", "free", "true"]), 0);
+        assert!(!machine.path(repository).exists(), "{format} {os}");
+        assert_eq!(held(&machine, format), ["by-hand"], "{format} {os}");
+    }
 }
 
 #[cfg(target_os = "linux")]

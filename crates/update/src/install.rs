@@ -90,7 +90,25 @@ pub(crate) fn flatpak_remote_version<'a>(
 
 #[cfg(target_os = "linux")]
 fn counts_as_pinned(path: &Path, app: &str) -> bool {
-    Pins::load_if_readable(path).is_none_or(|pins| matches!(pins.choice(app), Choice::Managed(VersionTrack::Pinned(_)) | Choice::Unknown))
+    Pins::load_if_readable(path).is_none_or(|pins| pins.is_pinned(app))
+}
+
+/// The packages the root step holds before it adds the repository for `format`, so the system's next
+/// update doesn't replace a version pinned earlier. The names come from the built-in list of apps,
+/// never from the file. An error says why a pinned package can't be named; the repository then stays
+/// out. A nightly build can be in a package of its own, whose name the list doesn't have.
+#[cfg(target_os = "linux")]
+fn packages_to_hold(path: &Path, format: &str) -> Result<Vec<String>, String> {
+    let pins = Pins::load_if_readable(path).ok_or("the version choices can't be read, so any app can be pinned")?;
+    pins.pinned()
+        .map(|id| {
+            let nightly = matches!(pins.choice(id), Choice::Managed(VersionTrack::Pinned(tag)) if tag.contains("nightly"));
+            match crate::suite::SUITE.iter().chain([&crate::suite::LAUNCHER]).find(|app| app.id == id) {
+                Some(app) if !nightly => Ok(if format == "arch" { app.bundle_id() } else { app.id.to_string() }),
+                _ => Err(format!("{id:?} is pinned, and the name of its package isn't known")),
+            }
+        })
+        .collect()
 }
 
 /// [`install`], with `commit` called once a portable ZIP's new files are in place and its version

@@ -139,6 +139,18 @@ impl Pins {
         }
     }
 
+    /// Whether `app` stays at the version it has: it is pinned, or this version can't read its entry.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn is_pinned(&self, app: &str) -> bool {
+        matches!(self.choice(app), Choice::Managed(VersionTrack::Pinned(_)) | Choice::Unknown)
+    }
+
+    /// Every app that [`Self::is_pinned`].
+    #[cfg(target_os = "linux")]
+    pub(crate) fn pinned(&self) -> impl Iterator<Item = &str> {
+        self.apps.keys().map(String::as_str).filter(|app| self.is_pinned(app))
+    }
+
     /// Sets `app`'s track. Stable removes the entry.
     pub fn set(&mut self, app: &str, track: &VersionTrack) {
         match track {

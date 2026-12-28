@@ -17,15 +17,22 @@
 # released: one someone made by hand stays. Except on Arch, a hold stops the package tool changing
 # the package, so ours is released for the command and made again when the command fails.
 #
+# `move:<package> <package>...` names packages of apps pinned earlier. Those that are installed are
+# held before the repository is added, because it would replace them. When one can't be held, none is
+# and the repository stays out. These holds are like the ones above: the next install, update or
+# removal of the package through ArtCraft releases them once the app isn't pinned any more.
+#
 # A command that fails, and HUP, INT, PIPE or TERM, undo what the script did before the command: the
 # script waits for a running command, then goes by its status. Nothing can undo it after SIGKILL or a
 # power loss. Records in $artcraft_state (`released-<format>-<package>` and `key-added`) say what
 # was left, and the next run for the same format puts it right: until then the package is not held,
 # and rpm trusts the release key. What such a run leaves without a record: a version it was picking
-# for the first time isn't held yet, or on Arch the version before it is held.
+# for the first time isn't held yet, or on Arch the version before it is held. A hold whose marker
+# wasn't written yet counts as one made by hand.
 umask 022
 artcraft_state=/var/lib/artcraft
-artcraft_format=$1 artcraft_move=$2 artcraft_want=$3
+artcraft_format=$1 artcraft_move=${2%%:*} artcraft_want=$3
+case "$2" in *:*) artcraft_pinned=${2#*:} ;; *) artcraft_pinned= ;; esac
 artcraft_held=$artcraft_state/held/$artcraft_format
 artcraft_released=$artcraft_state/released-$artcraft_format
 shift 3
@@ -212,8 +219,14 @@ artcraft_set_up() {
     if ! "artcraft_has_$artcraft_format"; then
         # It was there once and is gone: someone took it out.
         [ ! -e "$seen" ] || return 0
+        # A signal between a hold and its marker would leave a hold that nothing releases.
+        trap '' HUP INT PIPE TERM
+        artcraft_hold_pinned || { artcraft_free_pinned; return 0; }
+        trap : HUP INT PIPE TERM
         "artcraft_add_$artcraft_format"
-        case $? in
+        added=$?
+        [ "$added" -eq 0 ] || artcraft_free_pinned
+        case $added in
             0) ;;
             # Someone set it up another way. If they take that out later, it stays out too.
             2) artcraft_mark "$seen"; return ;;
@@ -265,6 +278,49 @@ artcraft_hold_arch() {
         && grep -Fqx "IgnorePkg = $1" /etc/pacman.conf
 }
 artcraft_free_arch() { artcraft_edit_pacman_conf '' grep -vxF -- "IgnorePkg = $1"; }
+
+# The names of all installed packages. Asked about one package, the tools give the same status for one
+# that isn't installed and for a database they can't read. dpkg also knows packages that were removed.
+artcraft_installed_deb() {
+    known=$(dpkg-query -W -f "\${Package} \${db:Status-Status}\n") || return 1
+    printf '%s\n' "$known" | sed -e '/ not-installed$/d' -e '/ config-files$/d' -e 's/ .*//'
+}
+artcraft_installed_rpm() { rpm -qa --qf '%{NAME}\n'; }
+artcraft_installed_arch() { pacman -Qq; }
+
+artcraft_hold_pinned() { # holds the installed packages of $artcraft_pinned; fails at the first it can't hold
+    held_pinned=
+    [ -n "$artcraft_pinned" ] || return 0
+    if ! installed=$("artcraft_installed_$artcraft_format"); then
+        echo "Couldn't read which pinned apps are installed, so the ArtCraft package repository isn't added." >&2
+        return 1
+    fi
+    for package in $artcraft_pinned; do
+        printf '%s\n' "$installed" | grep -Fxq -- "$package" || continue
+        "artcraft_hold_$artcraft_format" "$package"
+        case $? in
+            0)
+                if artcraft_mark "$artcraft_held-$package"; then
+                    held_pinned="$held_pinned $package"
+                    continue
+                fi
+                "artcraft_free_$artcraft_format" "$package"
+                ;;
+            2) continue ;;
+        esac
+        echo "Couldn't keep $package at its version, so the ArtCraft package repository isn't added." >&2
+        return 1
+    done
+}
+artcraft_free_pinned() { # the holds artcraft_hold_pinned made, when the repository isn't added
+    trap '' HUP INT PIPE TERM
+    # Unless another run added it in the meantime: that one found the packages held and left them so.
+    ! "artcraft_has_$artcraft_format" || return 0
+    for package in $held_pinned; do
+        # A hold that can't be released keeps its marker, so the package's next update releases it.
+        if "artcraft_free_$artcraft_format" "$package"; then rm -f "$artcraft_held-$package"; fi
+    done
+}
 
 artcraft_packages() { # command...: <name>=<version> of the packages it installs, <name>= of those it may remove
     for arg do
