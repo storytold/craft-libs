@@ -34,6 +34,7 @@ use crate::canvas::{MAX_CLIP_PATHS, Raw, RawClip, RawClipPath};
 use crate::cliprect::{MAX_AREA_CLIP_WORK, clip_polygon_within, is_rect, ops_bbox, pts_bbox, rect_poly};
 use crate::dib::Rgba;
 use crate::geom::{Op, P};
+use crate::limits;
 use crate::plusclip::{Area, Mode, STEPS_PER_POINT};
 use crate::text::{ETO_CLIPPED, Font};
 use crate::{ClipPath, Item, LineStyle, Picture, Seg, Tile};
@@ -781,7 +782,7 @@ impl Plus {
             let cost = Self::obj_cost(&new_obj);
             if matches!(new_obj, Obj::LostBrush) {
                 self.lost_brushes = self.lost_brushes.saturating_add(1);
-            } else if self.object_bytes.saturating_add(cost).saturating_add(canvas_used) <= crate::MAX_BYTES {
+            } else if self.object_bytes.saturating_add(cost).saturating_add(canvas_used) <= limits::count(crate::MAX_BYTES) {
                 self.object_bytes += cost;
                 *slot = Some(new_obj);
             } else if let Obj::Image(img) = &new_obj {
@@ -1670,8 +1671,15 @@ fn bitmap(r: Bytes) -> Option<Rgba> {
     } else {
         (Vec::new(), data)
     };
+    if !(matches!(bpp, 16 | 24 | 32) || matches!(bpp, 1 | 4 | 8) && !pal.is_empty()) {
+        return None;
+    }
     let row = (w.checked_mul(bpp)?).div_ceil(8);
     let stride_abs = (stride.unsigned_abs() as usize).max(row);
+    pixels.slice((h - 1).checked_mul(stride_abs)?, row)?;
+    if !limits::may_add(w * h * 4) {
+        return None;
+    }
     let mut px = Vec::with_capacity(w * h * 4);
     for y in 0..h {
         let line = pixels.slice(y.checked_mul(stride_abs)?, row)?;
@@ -1908,6 +1916,33 @@ mod cost_tests {
     use crate::{ClipPath, Tile};
 
     #[test]
+    fn only_a_readable_raw_bitmap_asks_for_room() {
+        thread_local! {
+            static ASKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        }
+
+        let data = |format, bytes| {
+            let mut data = [0u32, 0, 1, 2, 8, format, 0].map(u32::to_le_bytes).concat();
+            data.resize(data.len() + bytes, 0);
+            data
+        };
+        crate::Limits::for_chunks(std::num::NonZeroUsize::new(2).unwrap())
+            .with_room(|bytes| {
+                ASKED.set(ASKED.get() + bytes);
+                true
+            })
+            .run(|| {
+                assert!(limits::may_hold(crate::MAX_BYTES - 7));
+                assert!(bitmap(Bytes(&data(0x3000, 16))).is_none());
+                assert!(bitmap(Bytes(&data(0x2000, 11))).is_none());
+                assert_eq!(ASKED.get(), 0);
+                assert!(bitmap(Bytes(&data(0x2000, 12))).is_some());
+                assert_eq!(ASKED.get(), 2 * crate::MAX_BYTES as u64);
+            })
+            .unwrap();
+    }
+
+    #[test]
     fn a_shared_pattern_tile_and_clip_path_are_charged_once() {
         let tile = Arc::new(Tile { width: 512, height: 512, rgba: vec![0; 1 << 20], cell: [1.0, 1.0], origin: [0.0, 0.0], sampled: false });
         let clip = Arc::new(ClipPath { segs: vec![Seg::Close; 1 << 16], even_odd: false });
@@ -2096,6 +2131,13 @@ mod cost_tests {
         assert!(plus.objects[0].is_none() && plus.object_bytes == 0);
         plus.store(0, path(), 0);
         assert!(plus.objects[0].is_some());
+        // A file of two chunks may hold twice as much.
+        let stored = crate::Limits::for_chunks(std::num::NonZeroUsize::new(2).unwrap()).run(|| {
+            let mut plus = Plus::new(0);
+            plus.store(0, path(), crate::MAX_BYTES - 100);
+            plus.objects[0].is_some()
+        });
+        assert!(stored.unwrap());
     }
 
     #[test]
