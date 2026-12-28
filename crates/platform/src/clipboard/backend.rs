@@ -888,14 +888,15 @@ impl ClipboardBackend for SystemClipboard {
         if let Some(read) = offer::read_wayland_image(&mut self.offer, limit) {
             return read;
         }
-        // On Windows the bitmap is decoded here (`CF_DIB` too, and an untrusted header refused), not by arboard.
-        self.open()?;
-        if let Some(read) = offer::read_image(&mut self.offer, limit) {
-            return read;
-        }
+        // Before arboard opens, which asks the compositor on its own time.
         if self.deferred
             && let Some(read) = offer::read_deferred_image(&mut self.offer, limit)
         {
+            return read;
+        }
+        // On Windows the bitmap is decoded here (`CF_DIB` too, and an untrusted header refused), not by arboard.
+        self.open()?;
+        if let Some(read) = offer::read_image(&mut self.offer, limit) {
             return read;
         }
         let wait = (!self.deferred).then_some(IMAGE_WAIT);

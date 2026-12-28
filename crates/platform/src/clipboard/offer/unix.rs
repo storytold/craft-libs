@@ -414,6 +414,14 @@ impl State {
         self.read_end.unwrap_or_else(|| Instant::now() + self.pieces_wait())
     }
 
+    /// How long a question to the compositor waits in a read that ends at `end`: [`State::compositor_wait`], or what is
+    /// left of the read when that is less. `None` once the read is over.
+    fn question_wait(&self, end: Option<Instant>) -> Option<Duration> {
+        let Some(end) = end else { return Some(self.compositor_wait) };
+        let left = end.saturating_duration_since(Instant::now());
+        (!left.is_zero()).then(|| self.compositor_wait.min(left))
+    }
+
     fn read_content(&mut self, target: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
         self.ask_content(target, limit).map(x11::Content::bytes)
     }
@@ -956,12 +964,15 @@ fn has_data_control(error: &paste::Error) -> Option<bool> {
     }
 }
 
-fn data_control_types(state: &mut State, asker: Asker) -> Option<Vec<String>> {
+/// The types on offer through data control, where the question to the compositor ends at `end` ([`State::question_wait`]).
+/// `None` without data control or an answer. A question not asked because `end` has passed is no failed one for
+/// [`DataControlRetry`].
+fn data_control_types(state: &mut State, asker: Asker, end: Option<Instant>) -> Option<Vec<String>> {
     std::env::var_os("WAYLAND_DISPLAY")?;
     if state.data_control == Some(false) {
         return None;
     }
-    let wait = state.compositor_wait;
+    let wait = state.question_wait(end)?;
     let ask = || match questions::ask(wait, || get_mime_types_ordered(ClipboardType::Regular, Seat::Unspecified)) {
         Some(answer) => answer.map_err(TypesError::Failed),
         None => Err(TypesError::Silent),
@@ -995,7 +1006,21 @@ fn resolve_wayland(state: &mut State) -> Option<(WaylandBackend, Vec<String>)> {
 
 /// [`resolve_wayland`], where the paste probe asks for data control only once its wait is over ([`DataControlRetry`]).
 fn resolve_wayland_for(state: &mut State, asker: Asker) -> Option<(WaylandBackend, Vec<String>)> {
-    if let Some(types) = data_control_types(state, asker) {
+    resolve_wayland_until(state, asker, None)
+}
+
+/// [`resolve_wayland`] for the content of a type that is read by [`State::read_deadline`]: the question ends with the
+/// read, and nothing is asked once it is over. Text, HTML and bitmaps do not use it, as arboard reads them from data
+/// control with a time limit of their own.
+fn resolve_wayland_in_read(state: &mut State) -> Option<(WaylandBackend, Vec<String>)> {
+    let end = state.read_end;
+    state.question_wait(end)?;
+    resolve_wayland_until(state, Asker::User, end)
+}
+
+/// [`resolve_wayland_for`], where the question to the compositor ends at `end`.
+fn resolve_wayland_until(state: &mut State, asker: Asker, end: Option<Instant>) -> Option<(WaylandBackend, Vec<String>)> {
+    if let Some(types) = data_control_types(state, asker, end) {
         return Some((WaylandBackend::DataControl, types));
     }
     #[cfg(target_os = "linux")]
@@ -1021,7 +1046,8 @@ pub(super) fn compositor_silent(state: &State) -> bool {
 pub(super) fn uses_data_device(state: &mut State) -> bool {
     #[cfg(target_os = "linux")]
     {
-        matches!(resolve_wayland(state), Some((WaylandBackend::DataDevice(_), _)))
+        let end = state.read_end;
+        matches!(resolve_wayland_until(state, Asker::User, end), Some((WaylandBackend::DataDevice(_), _)))
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -1033,7 +1059,7 @@ pub(super) fn uses_data_device(state: &mut State) -> bool {
 /// The Wayland offer's MIME types, best first; `None` outside Wayland or without a data-control
 /// or `wl_data_device` backend, where X11 answers.
 fn wayland_types(state: &mut State) -> Option<Vec<String>> {
-    resolve_wayland(state).map(|(_, types)| types)
+    resolve_wayland_in_read(state).map(|(_, types)| types)
 }
 
 /// The first [`MAX_TYPES`] of a Wayland offer's `types`, followed by the file-list and owner
@@ -1092,37 +1118,62 @@ pub(super) fn read_marked(state: &mut State, mime: &str, marker: &str, limit: u6
     x11::read_marked(mime, marker, limit, Instant::now() + x11::ANSWER_WAIT)
 }
 
-/// The pipe that the owner of the data-control offer sends `mime` on; `Ok(None)` when it is not on offer, and
-/// [`ClipboardError::Unavailable`] when the compositor does not answer within `wait`.
-fn data_control_pipe(mime: &str, wait: Duration) -> Result<Option<impl std::os::fd::AsFd + use<>>, ClipboardError> {
-    let mime = mime.to_owned();
-    let ask = move || get_contents(ClipboardType::Regular, Seat::Unspecified, paste::MimeType::Specific(&mime));
-    match questions::ask(wait, ask) {
-        Some(Ok((pipe, _))) => Ok(Some(pipe)),
-        Some(Err(paste::Error::NoSeats | paste::Error::ClipboardEmpty | paste::Error::NoMimeType)) => Ok(None),
-        Some(Err(error)) => Err(ClipboardError::Other(error.to_string())),
+/// Why [`data_control_pipe`] gave no pipe.
+#[derive(Debug, PartialEq, Eq)]
+enum NoPipe {
+    /// The compositor has no seat, so it has no clipboard. arboard uses X11 then.
+    NoSeats,
+    /// The type is not on offer.
+    NotOffered,
+    /// The time of the read was over before the question.
+    OutOfTime,
+    /// [`ClipboardError::Unavailable`] when the compositor does not answer.
+    Failed(ClipboardError),
+}
+
+/// The pipe that the owner of the data-control offer sends `mime` on. The question waits for `wait`, which is
+/// [`State::question_wait`].
+fn data_control_pipe(mime: &str, wait: Option<Duration>) -> Result<impl std::os::fd::AsFd + use<>, NoPipe> {
+    let answer = match wait {
+        Some(wait) => {
+            let mime = mime.to_owned();
+            questions::ask(wait, move || get_contents(ClipboardType::Regular, Seat::Unspecified, paste::MimeType::Specific(&mime)))
+        }
+        // An earlier question can have used up the time without an answer.
+        None if questions::unanswered() => None,
+        None => return Err(NoPipe::OutOfTime),
+    };
+    match answer {
+        Some(Ok((pipe, _))) => Ok(pipe),
+        Some(Err(paste::Error::NoSeats)) => Err(NoPipe::NoSeats),
+        Some(Err(paste::Error::ClipboardEmpty | paste::Error::NoMimeType)) => Err(NoPipe::NotOffered),
+        Some(Err(error)) => Err(NoPipe::Failed(ClipboardError::Other(error.to_string()))),
         None => {
             log::debug!("no clipboard data: {NO_ANSWER}");
-            Err(ClipboardError::Unavailable)
+            Err(NoPipe::Failed(ClipboardError::Unavailable))
         }
     }
 }
 
 /// One Wayland MIME type's bytes, at most `limit` of them, read by [`State::read_deadline`]; `Ok(None)` once that has
-/// passed, as on X11. A question the compositor leaves without an answer ends after its own wait.
+/// passed, as on X11. A question the compositor leaves without an answer ends then too, or after its own wait when that
+/// is shorter.
 fn wayland_read(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
     let end = state.read_deadline();
     if Instant::now() >= end {
         return Ok(None);
     }
     #[cfg(target_os = "linux")]
-    if data_control_types(state, Asker::User).is_none()
+    if data_control_types(state, Asker::User, Some(end)).is_none()
         && let Some(wl) = state.wayland_clipboard()
     {
         return wl.read(mime, limit, end).map_err(|error| wayland_read_error(error, limit));
     }
-    let Some(pipe) = data_control_pipe(mime, state.compositor_wait)? else { return Ok(None) };
-    data_control_bytes(pipe, limit, end, READ_STALL_TIMEOUT)
+    match data_control_pipe(mime, state.question_wait(Some(end))) {
+        Ok(pipe) => data_control_bytes(pipe, limit, end, READ_STALL_TIMEOUT),
+        Err(NoPipe::NoSeats | NoPipe::NotOffered | NoPipe::OutOfTime) => Ok(None),
+        Err(NoPipe::Failed(error)) => Err(error),
+    }
 }
 
 /// The bytes a data-control owner sends on `pipe`, at most `limit` of them, read with the `wl_data_device` reader's
@@ -1392,10 +1443,17 @@ pub(super) fn decode_html_bytes(bytes: Vec<u8>) -> String {
     String::from_utf8_lossy(&bytes).trim_end_matches('\0').to_owned()
 }
 
-/// Reads a bitmap directly from `wl_data_device` when that backend is active (`None` otherwise).
+/// Reads a bitmap directly from `wl_data_device` when that backend is active (`None` otherwise). In a deferred read the
+/// question about data control ends with the read; once that is over, [`read_deferred_image`] answers.
 pub(super) fn read_wayland_image(state: &mut State, limit: u64) -> Option<Result<Option<ClipboardImage>, ClipboardError>> {
     #[cfg(target_os = "linux")]
-    if let Some((WaylandBackend::DataDevice(wl), types)) = resolve_wayland(state) {
+    let end = state.read_end.filter(|_| state.deferred);
+    #[cfg(target_os = "linux")]
+    if state.data_control != Some(false) {
+        state.question_wait(end)?;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some((WaylandBackend::DataDevice(wl), types)) = resolve_wayland_until(state, Asker::User, end) {
         let (mime, format) = if let Some(name) = offered_name(&types, PNG) {
             (name, image::ImageFormat::Png)
         } else if let Some(name) = BMP_ALIASES.into_iter().find_map(|alias| offered_name(&types, alias)) {
@@ -1415,31 +1473,30 @@ pub(super) fn read_wayland_image(state: &mut State, limit: u64) -> Option<Result
     None
 }
 
-/// The bitmap of a data-control offer in a deferred read, from its PNG; `None` outside Wayland and once the compositor
-/// is known to have no data control, where arboard reads it. arboard's data-control read has no time limit, and one on
-/// its worker would leave the worker and the pipe waiting. [`ClipboardError::TimedOut`] when the owner does not finish
-/// by [`State::read_deadline`].
+/// The bitmap of a data-control offer in a deferred read, from its PNG; `None` where arboard reads it from X11: outside
+/// Wayland, once the compositor is known to have no data control, and while it has no seat. arboard's data-control read
+/// has no time limit, and one on its worker would leave the worker and the pipe waiting. [`ClipboardError::TimedOut`]
+/// when the owner does not finish by [`State::read_deadline`], which the questions to the compositor count toward.
 pub(super) fn read_deferred_image(state: &mut State, limit: u64) -> Option<Result<Option<ClipboardImage>, ClipboardError>> {
     std::env::var_os("WAYLAND_DISPLAY")?;
+    let end = state.read_deadline();
     if state.data_control.is_none() {
-        data_control_types(state, Asker::User);
+        data_control_types(state, Asker::User, Some(end));
     }
     if state.data_control == Some(false) {
         return None;
     }
-    Some(data_control_image(state, limit).transpose())
-}
-
-/// The PNG is asked for by name, as arboard does: [`limit_types`] can cut it from the offer's list.
-fn data_control_image(state: &State, limit: u64) -> Option<Result<ClipboardImage, ClipboardError>> {
-    let end = state.read_deadline();
-    let pipe = match data_control_pipe(PNG, state.compositor_wait) {
-        Ok(pipe) => pipe?,
-        Err(error) => return Some(Err(error)),
+    // The PNG is asked for by name, as arboard does: `limit_types` can cut it from the offer's list.
+    let pipe = match data_control_pipe(PNG, state.question_wait(Some(end))) {
+        Ok(pipe) => pipe,
+        Err(NoPipe::NoSeats) => return None,
+        Err(NoPipe::NotOffered) => return Some(Ok(None)),
+        Err(NoPipe::OutOfTime) => return Some(Err(ClipboardError::TimedOut)),
+        Err(NoPipe::Failed(error)) => return Some(Err(error)),
     };
     let bytes = data_control_bytes(pipe, MAX_ENCODED_IMAGE_BYTES, end, state.deferred_image_stall);
     let png = bytes.and_then(|bytes| bytes.ok_or(ClipboardError::TimedOut));
-    Some(png.and_then(|png| decode_image_bytes(&png, image::ImageFormat::Png, limit)))
+    Some(png.and_then(|png| decode_image_bytes(&png, image::ImageFormat::Png, limit)).map(Some))
 }
 
 pub(super) fn decode_image_bytes(bytes: &[u8], format: image::ImageFormat, limit: u64) -> Result<ClipboardImage, ClipboardError> {
@@ -1623,7 +1680,7 @@ pub(super) fn offered(state: &mut State) -> Offered {
     offered_for(state, Asker::User)
 }
 
-/// [`offered`] for a content read: on X11 the targets are listed within the read's remaining
+/// [`offered`] for a content read: the types are listed within the read's remaining
 /// budget, and not at all once its deadline has passed.
 fn content_offered(state: &mut State) -> Offered {
     #[cfg(test)]
@@ -1631,7 +1688,7 @@ fn content_offered(state: &mut State) -> Offered {
         fake.listed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         return Offered { formats: fake.formats.clone(), data_device: false, wayland: false, whole: true };
     }
-    if let Some((backend, formats)) = resolve_wayland(state) {
+    if let Some((backend, formats)) = resolve_wayland_in_read(state) {
         return wayland_offered(formats, backend.is_data_device());
     }
     Offered { formats: state.content_targets().0, data_device: false, wayland: false, whole: false }

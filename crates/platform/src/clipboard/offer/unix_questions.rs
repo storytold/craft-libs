@@ -153,6 +153,12 @@ pub(super) fn silent(limit: Duration) -> bool {
     QUESTIONS.silent(limit)
 }
 
+/// Whether a question that got no answer in time still waits for one. Unlike [`silent`], this does not count one that
+/// another thread asks now, and it never waits.
+pub(super) fn unanswered() -> bool {
+    QUESTIONS.lock().silent()
+}
+
 /// Runs `write`, which puts a copy on the clipboard or clears it, as [`ask`] runs a question. After
 /// [`Missed::GivenUp`] it may still reach the clipboard while [`unfinished`].
 pub(super) fn publish<T: Send + 'static>(limit: Duration, write: impl FnOnce() -> T + Send + 'static) -> Result<T, Missed> {

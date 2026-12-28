@@ -24,7 +24,7 @@ use wayland_server::{Client, DataInit, Dispatch, Display, DisplayHandle, GlobalD
 
 use super::x11_receipt::ReceiptTracker;
 use super::{
-    ATTACHED_WAYLAND_CLIENT, DataControlRetry, MAX_TYPES, NOT_PUBLISHED, OWNER_MIME, State, TEXT_ALIASES, WAYLAND_DISPLAY, WaylandClipboard,
+    ATTACHED_WAYLAND_CLIENT, DataControlRetry, MAX_TYPES, NOT_PUBLISHED, NoPipe, OWNER_MIME, State, TEXT_ALIASES, WAYLAND_DISPLAY, WaylandClipboard,
     data_control, paste,
 };
 use crate::clipboard::backend::{ClipboardBackend, ProcessWide, SystemClipboard, latest_write};
@@ -254,6 +254,8 @@ enum Session {
     Picture,
     /// [`Session::Both`] offering a PNG whose pipe the owner neither writes to nor closes.
     Holds,
+    /// [`Session::Both`] without a seat.
+    Seatless,
 }
 
 /// Serves one client until it disconnects.
@@ -267,7 +269,9 @@ fn serve(mut stream: UnixStream, session: Session, copied: PathBuf) {
     }
     let mut display = Display::<Compositor>::new().unwrap();
     let mut handle = display.handle();
-    handle.create_global::<Compositor, WlSeat, ()>(5, ());
+    if session != Session::Seatless {
+        handle.create_global::<Compositor, WlSeat, ()>(5, ());
+    }
     if session != Session::Core {
         handle.create_global::<Compositor, ExtDataControlManagerV1, ()>(1, ());
     }
@@ -555,7 +559,100 @@ fn a_transfer_that_gets_no_answer_ends() {
     if std::env::var_os(CHILD).is_none() {
         return run_in_session("a_transfer_that_gets_no_answer_ends", Session::Silent);
     }
-    assert_eq!(super::data_control_pipe(TEXT, Duration::ZERO).err(), Some(ClipboardError::Unavailable));
+    let unavailable = Some(NoPipe::Failed(ClipboardError::Unavailable));
+    assert_eq!(super::data_control_pipe(TEXT, Some(Duration::ZERO)).err(), unavailable);
+    // Without time for a question of its own, a read still tells that the compositor owes an answer.
+    assert_eq!(super::data_control_pipe(TEXT, None).err(), unavailable);
+}
+
+/// A state in a read that ends `left` from now, where only the read's end can end a question.
+fn in_read(left: Duration) -> State {
+    let mut state = State::new();
+    state.set_compositor_wait(Duration::MAX);
+    state.read_end = Some(Instant::now() + left);
+    state
+}
+
+#[test]
+fn a_question_ends_with_the_read_that_asks_it() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_question_ends_with_the_read_that_asks_it", Session::Silent);
+    }
+    craft_testkit::with_deadline(Duration::from_secs(60), "a read whose question gets no answer", || {
+        let mut state = in_read(Duration::from_secs(1));
+        assert_eq!(super::wayland_read(&mut state, SVG, 1024), Err(ClipboardError::Unavailable));
+        assert_eq!(state.data_control_retry.failed.map(|(_, wait)| wait), Some(FIRST_WAIT), "the compositor gave no answer");
+    });
+}
+
+#[test]
+fn a_list_of_types_ends_with_the_read_that_asks_for_it() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_list_of_types_ends_with_the_read_that_asks_for_it", Session::Silent);
+    }
+    craft_testkit::with_deadline(Duration::from_secs(60), "a read whose list of types gets no answer", || {
+        let mut state = in_read(Duration::from_secs(1));
+        assert_eq!(super::file_list(&mut state, URI_LIST, 1024), Ok(None));
+        assert_eq!(state.data_control_retry.asked, 1);
+    });
+}
+
+#[test]
+fn a_transfer_question_ends_with_the_deferred_bitmap_read() {
+    if std::env::var_os(CHILD).is_none() {
+        // The first connection lists the types.
+        return run_in_session("a_transfer_question_ends_with_the_deferred_bitmap_read", Session::Answers(1));
+    }
+    craft_testkit::with_deadline(Duration::from_secs(60), "a bitmap read whose question gets no answer", || {
+        let mut state = in_read(Duration::MAX / 4);
+        assert_eq!(super::formats(&mut state), [SVG, TEXT]);
+        state.read_end = Some(Instant::now() + Duration::from_secs(1));
+        assert_eq!(super::read_deferred_image(&mut state, 1024), Some(Err(ClipboardError::Unavailable)));
+    });
+}
+
+#[test]
+fn a_deferred_bitmap_read_does_not_open_arboard_first() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_deferred_bitmap_read_does_not_open_arboard_first", Session::Silent);
+    }
+    let mut clipboard = SystemClipboard::new();
+    clipboard.set_compositor_wait(Duration::ZERO);
+    clipboard.defer_images(Duration::ZERO);
+    assert_eq!(clipboard.read_image(1024), Err(ClipboardError::Unavailable));
+    assert!(!clipboard.unreadable(), "opening arboard would have failed");
+}
+
+/// The compositor answers here, so only the read's end keeps a question from it.
+#[test]
+fn a_read_that_is_over_asks_the_compositor_nothing() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_read_that_is_over_asks_the_compositor_nothing", Session::Picture);
+    }
+    let mut state = in_read(Duration::ZERO);
+    assert_eq!(super::wayland_read(&mut state, PNG, 1024), Ok(None));
+    assert_eq!(super::file_list(&mut state, PNG, 1024), Ok(None));
+    assert_eq!(super::encoded(&mut state, PNG, 1024, &mut None), Ok(None));
+    assert!(!super::uses_data_device(&mut state));
+    state.set_deferred(true);
+    assert_eq!(super::read_wayland_image(&mut state, 1024), None);
+    assert_eq!(super::read_deferred_image(&mut state, 1024), Some(Err(ClipboardError::TimedOut)));
+    assert_eq!(state.data_control_retry.asked, 0);
+    assert_eq!(state.data_control_retry.failed, None, "the probe does not wait for a question that was not asked");
+    assert_eq!(super::data_control_pipe(PNG, None).err(), Some(NoPipe::OutOfTime));
+}
+
+/// arboard uses X11 when the compositor has no seat, so the bitmap may be there.
+#[test]
+fn a_deferred_bitmap_read_without_a_seat_is_left_to_x11() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_deferred_bitmap_read_without_a_seat_is_left_to_x11", Session::Seatless);
+    }
+    let mut state = State::new();
+    state.set_compositor_wait(Duration::MAX);
+    state.set_deferred(true);
+    assert_eq!(super::data_control_pipe(PNG, Some(Duration::MAX)).err(), Some(NoPipe::NoSeats));
+    assert_eq!(super::read_deferred_image(&mut state, 1024), None);
 }
 
 #[test]
