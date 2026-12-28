@@ -363,6 +363,8 @@ enum Footer {
 /// A change the passes ask of the workspace, applied after the dialog has been shown.
 enum Action {
     Preset(Option<usize>),
+    /// A comparison belongs to the displayed raw, even when the filmstrip selection changes.
+    PresetAmount(Box<EditEvent<RawDevelopSettings>>),
     /// An edit of the settings from the panel or the scope's tone zones.
     Edit(Box<EditEvent<RawDevelopSettings>>),
     /// The Auto button.
@@ -885,8 +887,8 @@ impl RawDevelopWorkspace {
     }
 
     /// Takes in one edit event of the panel or the scope strip: records it and moves the settings to what it says. A
-    /// finished edit changes the other selected raws too, in the same history step.
-    fn take_edit(&mut self, event: EditEvent<RawDevelopSettings>, alt: bool, name: &Arc<str>) -> Vec<RawDevelopEvent> {
+    /// finished panel edit changes the other selected raws too. Preset previews stay on the displayed raw.
+    fn take_edit(&mut self, event: EditEvent<RawDevelopSettings>, alt: bool, name: &Arc<str>, sync_selection: bool) -> Vec<RawDevelopEvent> {
         let mut items = Vec::new();
         match &event {
             EditEvent::Begin { id, label, doc_key, .. } => {
@@ -898,7 +900,9 @@ impl RawDevelopWorkspace {
             }
             EditEvent::Set { before, after, label, doc_key, .. } => {
                 let was = Develop { settings: before.same().cloned().unwrap_or_else(|| self.settings.clone()), items: self.items.clone() };
-                items = self.sync(&was.settings, after);
+                if sync_selection {
+                    items = self.sync(&was.settings, after);
+                }
                 self.settings = after.clone();
                 self.history.record(&EditEvent::set(Mixed::Same(was), self.develop(), label.clone(), *doc_key));
                 self.diagnostic = None;
@@ -906,7 +910,9 @@ impl RawDevelopWorkspace {
             EditEvent::Commit { id, before, after, .. } => {
                 let before_release = self.develop();
                 let was = Develop { settings: before.same().cloned().unwrap_or_else(|| self.settings.clone()), items: self.items.clone() };
-                items = self.sync(&was.settings, after);
+                if sync_selection {
+                    items = self.sync(&was.settings, after);
+                }
                 self.settings = after.clone();
                 // A settings command, or a step, that ran during the gesture closed it: the commit is its own step then,
                 // so what it changed on the other raws can be undone.
@@ -1633,7 +1639,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         }
         for action in actions.into_inner() {
             match action {
-                Action::Edit(event) => events.extend(self.take_edit(*event, alt, &Arc::from(words.name.as_str()))),
+                Action::Edit(event) => events.extend(self.take_edit(*event, alt, &Arc::from(words.name.as_str()), true)),
+                Action::PresetAmount(event) => events.extend(self.take_edit(*event, alt, &Arc::from(words.preset_amount.as_str()), false)),
                 Action::Demosaic(demosaic) => events.extend(self.set_demosaic(demosaic)),
                 Action::Preset(index) => {
                     let message = match self.choose_preset(&words, index) {
@@ -1952,10 +1959,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         let _ = (ctx, source);
         // A curve passes as stored or as the shown raw opened with it (Reset to Open after an edit reached it beside
         // another raw), so an older curve stays confirmable.
-        let opened = self.opened_of(self.current);
-        if self.settings.validate_changes(&self.stored).is_err() {
-            self.settings.validate_changes(&opened).ok()?;
-        }
+        self.validate_current(&self.settings).ok()?;
         Some(self.result(self.target.accept()))
     }
 }
@@ -2003,6 +2007,10 @@ impl RawDevelopWorkspace {
             return self.settings.clone();
         }
         self.items.get(index).cloned().flatten().unwrap_or_default()
+    }
+
+    fn validate_current(&self, next: &RawDevelopSettings) -> Result<(), String> {
+        next.validate_changes(&self.stored).or_else(|_| next.validate_changes(&self.opened_of(self.current)))
     }
 
     /// The settings raw `index` had when the window opened: its tile's, or the workspace's without a filmstrip.

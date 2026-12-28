@@ -586,3 +586,114 @@ fn user_presets_compare_without_stacking_and_restore_the_original() {
     w.choose_preset(&words, None).unwrap();
     assert_eq!(w.session(), &start);
 }
+
+fn preset_harness(start: RawDevelopSettings, full: RawDevelopSettings) -> super::raw_develop_sync::Harness {
+    let items = vec![RawFilmItem::new("A").settings(start.clone()), RawFilmItem::new("B").settings(RawDevelopSettings::default())];
+    let mut h =
+        super::raw_develop_sync::Harness::new(RawDevelopOpen::new("A", PixelSize::new(400, 200), RawTarget::OpenRaw, start).filmstrip(items, 0));
+    h.with(|hosted| {
+        let w = hosted.workspace_mut();
+        w.set_presets(vec!["Look".into()], move |_, _| Ok((full.clone(), vec![])));
+        w.choose_preset(&Default::default(), Some(0)).unwrap();
+    });
+    h.fixture.idle(8);
+    h
+}
+
+#[trial]
+fn user_presets_do_not_transfer_edits_when_the_selection_changes() {
+    let base = RawDevelopSettings { exposure: 0.5, ..Default::default() };
+    let full = RawDevelopSettings { exposure: 1., ..Default::default() };
+    let mut h = preset_harness(base.clone(), full);
+    let other = h.item(1);
+    h.select(&[1]);
+    h.with(|hosted| hosted.workspace_mut().choose_preset(&Default::default(), None)).unwrap();
+    assert_eq!(h.item(0), base);
+    assert_eq!(h.item(1), other);
+    h.with(|hosted| hosted.workspace_mut().choose_preset(&Default::default(), Some(0))).unwrap();
+    h.fixture.idle(6);
+    nudge(&mut h.fixture, "Amount");
+    assert!(h.item(0).exposure > 1.);
+    assert_eq!(h.item(1), other);
+    assert!(super::raw_develop_sync::reported(&h.events(), 1).is_none());
+}
+
+#[trial]
+fn user_presets_accept_a_preserved_opening_curve_but_reject_a_new_invalid_one() {
+    let legacy = RawDevelopSettings { point_curve: vec![[128., 140.]], ..Default::default() };
+    let mut w = RawDevelopWorkspace::new(open(RawTarget::OpenRaw).filmstrip(vec![RawFilmItem::new("A").settings(legacy.clone())], 0));
+    w.show_item(0, Default::default(), Default::default(), None);
+    w.load(&egui::Context::default(), legacy.clone());
+    w.set_presets(vec!["Exposure".into(), "Malformed".into()], |index, base| {
+        let mut next = base.clone();
+        next.exposure = 1.;
+        if index == 1 {
+            next.point_curve = vec![[1., 2.]];
+        }
+        Ok((next, vec![]))
+    });
+    w.choose_preset(&Default::default(), Some(0)).unwrap();
+    assert!(w.choose_preset(&Default::default(), Some(1)).is_err());
+    assert_eq!(w.session().point_curve, legacy.point_curve);
+    assert_eq!(w.session().exposure, 1.);
+}
+
+#[trial]
+fn user_presets_blend_the_starting_bend_and_keep_legacy_edits_confirmable() {
+    let dense = |offset: f32| {
+        (0..16)
+            .map(|i| {
+                let x = offset + 16. * i as f32;
+                [x, if i == 8 { 200. } else { x }]
+            })
+            .collect::<Vec<_>>()
+    };
+    for (curve, line) in
+        [(vec![[0., 0.], [128., 200.], [255., 255.]], vec![[0., 0.], [255., 255.]]), (vec![[128., 140.]], vec![]), (dense(0.), dense(8.))]
+    {
+        let start = RawDevelopSettings {
+            point_curve: curve.clone(),
+            point_curve_red: curve.clone(),
+            point_curve_green: curve.clone(),
+            point_curve_blue: curve.clone(),
+            ..Default::default()
+        };
+        let full = RawDevelopSettings {
+            point_curve: line.clone(),
+            point_curve_red: line.clone(),
+            point_curve_green: line.clone(),
+            point_curve_blue: line,
+            exposure: 1.,
+            ..Default::default()
+        };
+        let mut h = preset_harness(start.clone(), full.clone());
+        assert_eq!(h.item(0), full);
+        let row = slider(&h.fixture, "Amount");
+        h.fixture.click_at(row.center() - Vec2::new(40., 0.)).idle(5);
+        let mid = h.item(0);
+        assert!(mid.exposure > 0. && mid.exposure < 1.);
+        mid.validate().unwrap();
+        for points in [&mid.point_curve, &mid.point_curve_red, &mid.point_curve_green, &mid.point_curve_blue] {
+            if curve.len() == 1 {
+                assert!(points.iter().all(|[x, y]| (x - y).abs() < 0.001));
+            } else if curve.len() == 3 {
+                assert!(points.iter().any(|[x, y]| *x == 128. && *y > 128. && *y < 200.), "{points:?}");
+            }
+        }
+        h.fixture.click_at(egui::pos2(row.rect.left() + 1., row.center().y)).idle(4);
+        assert_eq!(h.item(0), start);
+    }
+}
+
+#[trial]
+fn user_presets_wheel_over_focused_amount_keeps_the_preview() {
+    let mut h = preset_harness(Default::default(), RawDevelopSettings { exposure: 1., ..Default::default() });
+    nudge(&mut h.fixture, "Amount");
+    let set = h.item(0);
+    assert!(set.exposure > 1.);
+    for turn in [pointer::wheel, pointer::trackpad] {
+        let row = slider(&h.fixture, "Amount");
+        h.fixture.frame(vec![pointer::moved(row.center())]).frame(vec![turn(-160.)]).idle(6);
+        assert_eq!(h.item(0).exposure, set.exposure);
+    }
+}

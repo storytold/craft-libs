@@ -1,9 +1,12 @@
 //! Session-local preset browser. Only the host knows how to read settings.
-//! Try each look over the same starting edit until a manual edit or a photo change.
+//! Each comparison affects only the displayed photo. A manual edit, switching photos,
+//! or navigating history to a different edit ends the comparison.
 use super::{Action, RawDevelopSettings as Settings, RawDevelopWords, RawDevelopWorkspace, controls};
-use crate::raw::GradeWheel;
+use crate::raw::{GradeWheel, MAX_CURVE_POINTS, validate_curve};
+use crate::ui::curve::Curve;
 use craft_ui::contract::{Bind, Props as _, Show as _, Sizing};
 use craft_ui::form::SliderField;
+use craft_ui::runtime::env::{WheelScope, with_env};
 use egui::{Button, ScrollArea, Ui};
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -40,26 +43,32 @@ impl RawDevelopWorkspace {
         self.presets = Some(Chooser { names, load: Box::new(load), browsing: true, query: String::new(), active: None, error: None });
     }
 
-    /// Apply one named look or restore the values from before browsing.
+    /// Apply or remove a look on the displayed raw only. After undo or redo changes
+    /// the settings, the next comparison starts from that history step.
     pub fn choose_preset(&mut self, words: &RawDevelopWords, index: Option<usize>) -> Result<(), String> {
         let chooser = self.presets.as_mut().ok_or_else(|| words.no_library.as_str().to_owned())?;
         chooser.reconcile(&self.settings);
         let base = chooser.active.as_ref().map_or(&self.settings, |a| &a.base).clone();
         let Some(index) = index else {
             chooser.clear();
-            self.apply(base, Arc::from(words.remove_preset.as_str()));
+            if base != self.settings {
+                self.apply_changes(vec![(self.current, base)], Arc::from(words.remove_preset.as_str()));
+            }
             return Ok(());
         };
         let name = chooser.names.get(index).ok_or_else(|| words.unknown_preset.as_str().to_owned())?.clone();
-        let (full, skipped) = (chooser.load)(index, &base)
-            .and_then(|(full, skipped)| {
-                full.validate_changes(&self.stored)?;
-                Ok((full, skipped))
-            })
-            .inspect_err(|e| chooser.error = Some(format!("{name} — {e}")))?;
+        let loaded = (chooser.load)(index, &base).and_then(|(full, skipped)| {
+            full.validate_changes(&base)?;
+            self.validate_current(&full)?;
+            Ok((full, skipped))
+        });
+        let chooser = self.presets.as_mut().ok_or_else(|| words.no_library.as_str().to_owned())?;
+        let (full, skipped) = loaded.inspect_err(|e| chooser.error = Some(format!("{name} — {e}")))?;
         chooser.active = Some(Active { index, base, full: full.clone(), amount: 100., skipped });
         chooser.error = None;
-        self.apply(full, Arc::from(name));
+        if full != self.settings {
+            self.apply_changes(vec![(self.current, full)], Arc::from(name));
+        }
         Ok(())
     }
 }
@@ -116,12 +125,18 @@ impl Chooser {
                     }
                     ui.add(egui::Label::new(egui::RichText::new(&self.names[a.index]).strong()).truncate());
                 });
-                let slider = SliderField::new(words.preset_amount.clone(), Bind::bound(&mut a.amount).reset(100.), 0.0..=200.0)
-                    .sizing(Sizing::FillWidth)
-                    .step(1.)
-                    .show(ui);
+                let slider = with_env(
+                    ui,
+                    |set| set.wheel = Some(WheelScope::Scroll),
+                    |ui| {
+                        SliderField::new(words.preset_amount.clone(), Bind::bound(&mut a.amount).reset(100.), 0.0..=200.0)
+                            .sizing(Sizing::FillWidth)
+                            .step(1.)
+                            .show(ui)
+                    },
+                );
                 let events = controls::lift(slider.edit.events, settings, &|s, v| *s = a.at(v));
-                actions.borrow_mut().extend(events.into_iter().map(|e| Action::Edit(Box::new(e))));
+                actions.borrow_mut().extend(events.into_iter().map(|e| Action::PresetAmount(Box::new(e))));
                 if !a.skipped.is_empty() {
                     ui.small(words.skipped.fill(&[("n", &a.skipped.len().to_string())])).on_hover_text(a.skipped.join(", "));
                 }
@@ -222,20 +237,39 @@ impl Active {
             (&mut out.point_curve_green, &base.point_curve_green),
             (&mut out.point_curve_blue, &base.point_curve_blue),
         ] {
-            if curve == from {
-                continue;
-            }
-            if curve.is_empty() {
-                *curve = from.iter().map(|[x, _]| [*x, *x]).collect();
-            }
-            for [x, y] in curve {
-                let start = from.windows(2).find(|p| p[0][0] <= *x && *x <= p[1][0]).map_or_else(
-                    || from.first().map_or(*x, |first| if *x < first[0] { first[1] } else { from.last().map_or(*x, |p| p[1]) }),
-                    |p| p[0][1] + (*x - p[0][0]) / (p[1][0] - p[0][0]) * (p[1][1] - p[0][1]),
-                );
-                *y = mix(start, *y).clamp(0., 255.);
+            if curve != from {
+                *curve = blend_curve(from, curve, t);
             }
         }
         out
     }
+}
+
+// Sample both monotone curves at their combined input levels. As in RAW Develop,
+// a legacy curve with fewer than two distinct inputs renders as a straight line.
+fn blend_curve(base: &[[f32; 2]], full: &[[f32; 2]], t: f32) -> Vec<[f32; 2]> {
+    let sample = |points: &[[f32; 2]]| {
+        let finite: Vec<_> = points.iter().copied().filter(|p| p.iter().all(|v| v.is_finite())).collect();
+        Curve::through(&finite, &[], |p| Curve::monotone(if p.len() < 2 { &[] } else { p }, 255.))
+    };
+    let (a, b) = (sample(base), sample(full));
+    let point = |x: usize| [x as f32, (a[x] + (b[x] - a[x]) * t).clamp(0., 255.)];
+    let mut levels = [false; 256];
+    levels[0] = true;
+    levels[255] = true;
+    for [x, _] in base.iter().chain(full) {
+        levels[x.round().clamp(0., 255.) as usize] = true;
+    }
+    let mut points: Vec<_> = (0..256).filter(|&x| levels[x]).map(point).collect();
+    // When the combined knots exceed the editor's limit, discard the least
+    // significant bend first. Keep the endpoints and the strongest features.
+    while points.len() > MAX_CURVE_POINTS {
+        let error = |p: &[[f32; 2]]| {
+            let fraction = (p[1][0] - p[0][0]) / (p[2][0] - p[0][0]);
+            (p[1][1] - (p[0][1] + fraction * (p[2][1] - p[0][1]))).abs()
+        };
+        let Some((i, _)) = points.windows(3).enumerate().min_by(|(_, a), (_, b)| error(a).total_cmp(&error(b))) else { break };
+        points.remove(i + 1);
+    }
+    if validate_curve(&points).is_ok() { points } else { base.to_vec() }
 }
