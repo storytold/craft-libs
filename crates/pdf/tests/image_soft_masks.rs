@@ -259,6 +259,36 @@ fn a_shading_that_paints_nothing_does_not_end_a_render_budget() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_shading_or_image_outside_the_clip_does_not_end_a_render_budget() {
+    let corner = "0 0 40 8 re 32 0 8 40 re W n";
+    let clipped_out = [
+        "50 50 1 1 re W n /Red sh".to_owned(),
+        "50 50 1 1 re W n /Mesh sh".to_owned(),
+        "50 50 1 1 re W n /Pattern CS /Red SCN 8 w 0 20 m 40 20 l S".to_owned(),
+        "0 0 40 8 re W n /Pattern cs /Red scn 0 20 40 20 re f".to_owned(),
+        // Inside the bounds of the clip, in the part that it leaves out.
+        format!("{corner} /Pattern cs /Red scn 4 20 12 12 re f"),
+        format!("{corner} /Pattern CS /Red SCN 4 w 4 24 m 20 24 l S"),
+        format!("{corner} /Half gs 12 0 0 12 4 20 cm /Im Do"),
+    ];
+    // The clip leaves out the image that is drawn last.
+    let green = "0 1 0 rg 0 0 40 40 re f 50 50 1 1 re W n";
+    for image in [two_rows(""), two_rows("/Mask [0 0 0 0 255 255]")] {
+        for paint in &clipped_out {
+            let before = format!("q {paint} Q {green}");
+            let mut painted = 0;
+            for max_coverage in (3_000..8_000).step_by(20) {
+                let (corners, _) = draw_within(Some(max_coverage), &before, &image, KNOCKOUT);
+                assert_eq!(corners, draw_within(Some(max_coverage), green, &image, KNOCKOUT).0, "{paint} {max_coverage}");
+                painted += usize::from(corners == [GREEN; 4]);
+            }
+            assert!((1..250).contains(&painted), "{paint}: the green fits some of the 250 budgets, not all");
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn opacity_in_the_data_replaces_the_masks_of_jpeg_2000_images_only() {
     let green = "0 1 0 rg 0 0 40 40 re f /Half gs";
     for mask in ["/Mask [0 0 0 0 255 255]", "/SMask 8 0 R", "/Mask 7 0 R"] {

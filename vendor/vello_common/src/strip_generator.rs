@@ -69,6 +69,25 @@ impl StripStorage {
         self.strips.is_empty() && self.alphas.is_empty()
     }
 
+    /// Craft patch (image masks and the soft mask): whether the strips of a path cover any part of a
+    /// pixel of a `width` x `height` surface. The tiles at its right and bottom edge can reach past
+    /// it, and what they store there is not on the surface.
+    pub fn covers_surface(&self, width: u16, height: u16) -> bool {
+        self.strips.windows(2).any(|pair| {
+            let (strip, next) = (&pair[0], &pair[1]);
+            let rows = usize::from(height.saturating_sub(strip.y).min(Tile::HEIGHT));
+            let alphas = &self.alphas[strip.alpha_idx() as usize..next.alpha_idx() as usize];
+            let columns = alphas.chunks_exact(usize::from(Tile::HEIGHT));
+            // The gap up to the next strip of the row is filled without alphas.
+            let gap = usize::from(strip.x) + columns.len();
+            let filled = next.fill_gap() && next.y == strip.y && gap < usize::from(next.x);
+            (filled && gap < usize::from(width) && rows > 0)
+                || columns
+                    .take(usize::from(width.saturating_sub(strip.x)))
+                    .any(|column| column[..rows].iter().any(|&alpha| alpha != 0))
+        })
+    }
+
     /// PdfCraft patch (2): whether these strips have room for the coverage of one more path on a
     /// `width` x `height` surface, which covers at most the whole surface (twice, to be safe). A
     /// strip packs its index into the alphas in 31 bits and [`Strip::new`] asserts that it fits:
@@ -478,6 +497,84 @@ mod tests {
 #[cfg(test)]
 mod pdfcraft_tests {
     use super::*;
+    use crate::clip::ClipContext;
+    use crate::kurbo::Shape;
+
+    /// Craft patch (image masks and the soft mask): what the strips of a path cover inside a clip.
+    #[test]
+    fn strips_cover_the_surface_only_where_the_path_meets_the_clip() {
+        let mut generator = StripGenerator::new(100, 100, Level::baseline());
+        let mut clip = ClipContext::new();
+        // The clip is all but the top left quarter, so the bounds of both paths are within its own.
+        let mut corner = Rect::new(0.0, 50.0, 100.0, 100.0).to_path(0.1);
+        corner.extend(Rect::new(50.0, 0.0, 100.0, 50.0).to_path(0.1));
+        clip.push_clip(
+            &corner,
+            &mut generator,
+            Fill::NonZero,
+            Affine::IDENTITY,
+            None,
+        );
+        let mut covered = |rect: Rect| {
+            let mut storage = StripStorage::default();
+            generator.generate_filled_path(
+                rect.to_path(0.1),
+                Fill::NonZero,
+                Affine::IDENTITY,
+                None,
+                &mut storage,
+                clip.get(),
+            );
+            storage.covers_surface(100, 100)
+        };
+        assert!(!covered(Rect::new(10.0, 10.0, 40.0, 40.0)));
+        // The last pixel of the path is in the clip, and shares its tile with others that are not.
+        assert!(covered(Rect::new(10.0, 10.0, 51.0, 40.0)));
+        assert!(!covered(Rect::new(10.0, 10.0, 50.0, 40.0)));
+        assert!(covered(Rect::new(0.0, 0.0, 100.0, 100.0)));
+        assert!(!covered(Rect::new(-50.0, 60.0, -10.0, 90.0)));
+    }
+
+    /// Craft patch (image masks and the soft mask): a 42 x 42 surface takes 11 x 11 tiles, which
+    /// reach 2 pixels past it.
+    #[test]
+    fn strips_past_the_edge_of_the_surface_do_not_cover_it() {
+        let mut generator = StripGenerator::new(42, 42, Level::baseline());
+        let mut covered = |rect: Rect| {
+            let mut storage = StripStorage::default();
+            generator.generate_filled_path(
+                rect.to_path(0.1),
+                Fill::NonZero,
+                Affine::IDENTITY,
+                None,
+                &mut storage,
+                None,
+            );
+            assert!(!storage.is_empty(), "{rect}: the path has strips");
+            storage.covers_surface(42, 42)
+        };
+        assert!(!covered(Rect::new(42.0, 10.0, 44.0, 30.0)));
+        assert!(!covered(Rect::new(43.0, 10.0, 60.0, 30.0)));
+        assert!(!covered(Rect::new(10.0, 42.0, 30.0, 60.0)));
+        assert!(covered(Rect::new(41.0, 10.0, 60.0, 30.0)));
+        assert!(covered(Rect::new(10.0, 41.0, 30.0, 60.0)));
+    }
+
+    /// Craft patch (image masks and the soft mask): a gap that is filled between two strips counts,
+    /// also when no alpha does.
+    #[test]
+    fn a_filled_gap_covers_the_surface_up_to_its_edge() {
+        let gap_after = |x| {
+            let mut storage = StripStorage::default();
+            storage.alphas.resize(16, 0);
+            storage.strips.push(Strip::new(x, 8, 0, false));
+            storage.strips.push(Strip::new(u16::MAX, 8, 16, true));
+            storage
+        };
+        assert!(gap_after(36).covers_surface(42, 42));
+        assert!(!gap_after(40).covers_surface(42, 42), "starts at 44");
+        assert!(!gap_after(36).covers_surface(42, 8), "is below");
+    }
 
     /// PdfCraft patch (2): room runs out a whole surface's coverage before the limit, so the path
     /// that would cross it is never generated; at the real limit, an index of `MAX_ALPHAS` would

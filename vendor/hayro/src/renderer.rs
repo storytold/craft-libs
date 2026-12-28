@@ -1194,6 +1194,15 @@ struct PreparedImage {
     kept: bool,
 }
 
+impl PreparedImage {
+    /// The rectangle of the pixels on the device, without the `frame` outermost ones.
+    fn outline(&self, frame: f64) -> BezPath {
+        let (width, height) = (self.pixels.width(), self.pixels.height());
+        let pixels = Rect::new(0.0, 0.0, f64::from(width), f64::from(height)).inflate(-frame, -frame);
+        self.transform * pixels.to_path(0.1)
+    }
+}
+
 /// Craft patch (skipped images): an image and the bits of its transform's coefficients.
 type ImagePlacement = (u128, [u64; 6]);
 
@@ -2501,31 +2510,24 @@ impl Renderer {
     /// caller paints nothing more.
     ///
     /// Craft patch (image masks and the soft mask): nothing is cleared when the scene's coverage has
-    /// no room for the paint after the clear. A shading with nothing on the canvas doesn't ask for
-    /// that room: a refusal ends the drawing of the scene.
+    /// no room for the paint after the clear. That ends the drawing of the scene, unless the shading
+    /// has nothing inside the clip.
     fn knockout_shading(&mut self, paint: &Paint<'_>, path: &BezPath, is_stroke: bool, paint_it: bool) {
         // Once a path was refused nothing more is drawn, so the shading needn't be sampled.
         if paint_it && self.ctx.coverage_full() {
             return;
         }
         let PaintSetup::Clip(clip) = self.paint_setup(&shape_of(paint), path, is_stroke) else { return };
-        if paint_it {
-            let mut area = self.painted_area(path, is_stroke);
-            if let Some(clip) = clip.as_ref() {
-                area = area.intersect(clip.bounding_box());
-            }
-            if !area.is_zero_area() && !self.ctx.room_for_paths(2) {
-                return;
-            }
-        }
         if let Some(clip) = clip.as_ref() {
             self.push_clip_path_inner(clip, FillRule::NonZero);
         }
-        self.ctx.set_blend_mode(peniko::BlendMode::new(Mix::Normal, Compose::DestOut));
-        self.draw_shape(path, is_stroke);
-        if paint_it && let PaintSetup::Clip(_) = self.paint_setup(paint, path, is_stroke) {
-            self.ctx.set_blend_mode(peniko::BlendMode::new(Mix::Normal, Compose::SrcOver));
+        if !paint_it || self.ctx.room_to_draw_twice(path, is_stroke) {
+            self.ctx.set_blend_mode(peniko::BlendMode::new(Mix::Normal, Compose::DestOut));
             self.draw_shape(path, is_stroke);
+            if paint_it && let PaintSetup::Clip(_) = self.paint_setup(paint, path, is_stroke) {
+                self.ctx.set_blend_mode(peniko::BlendMode::new(Mix::Normal, Compose::SrcOver));
+                self.draw_shape(path, is_stroke);
+            }
         }
         if clip.is_some() {
             self.ctx.pop_clip_path();
@@ -2533,17 +2535,20 @@ impl Renderer {
         self.ctx.set_blend_mode(knockout_blend_mode());
     }
 
-    /// Craft patch (image masks and the soft mask): the part of the canvas that `path` can paint, the
-    /// miters of a stroke included, which `shading_bbox` leaves out.
-    fn painted_area(&self, path: &BezPath, is_stroke: bool) -> Rect {
-        let transform = *self.ctx.transform();
-        let reach = if is_stroke {
-            transform.spectral_norm() * stroke_reach(self.ctx.stroke())
-        } else {
-            0.0
-        };
-        let canvas = Rect::new(0.0, 0.0, f64::from(self.ctx.width()), f64::from(self.ctx.height()));
-        (transform * path.clone()).bounding_box().inflate(reach, reach).intersect(canvas)
+    /// Craft patch (image masks and the soft mask): whether the scene's coverage has room to clear the
+    /// rectangle of `image` and to draw the image after that. Without it the drawing of the scene ends,
+    /// unless the image has nothing inside the clip.
+    fn room_for_cleared_image(&mut self, image: &PreparedImage) -> bool {
+        let old_transform = *self.ctx.transform();
+        let old_rule = *self.ctx.fill_rule();
+        self.ctx.set_transform(Affine::IDENTITY);
+        self.ctx.set_fill_rule(Fill::NonZero);
+        self.ctx.set_aliasing_threshold(IMAGE_ALIASING_THRESHOLD);
+        let room = self.ctx.room_to_draw_twice(&image.outline(0.0), false);
+        self.ctx.set_aliasing_threshold(self.edges.threshold);
+        self.ctx.set_fill_rule(old_rule);
+        self.ctx.set_transform(old_transform);
+        room
     }
 
     fn draw_shape(&mut self, path: &BezPath, is_stroke: bool) {
@@ -3372,9 +3377,7 @@ impl<'a> Device<'a> for Renderer {
         }
         // The clear and the draw take a path each. An image is left out when the scene's coverage has
         // no room for both, or the clear could take the room of the draw.
-        if prepared.is_some() && !self.ctx.room_for_paths(2) {
-            prepared = None;
-        }
+        prepared = prepared.filter(|image| self.room_for_cleared_image(image));
         if let Some(prepared) = &mut prepared {
             // The rectangle and edges the image is drawn with, so a pixel it doesn't paint, such as
             // one it was snapped away from, isn't cleared. A glyph's image fades into a transparent
@@ -3384,9 +3387,7 @@ impl<'a> Device<'a> for Renderer {
             } else {
                 (0.0, IMAGE_ALIASING_THRESHOLD)
             };
-            let (width, height) = (prepared.pixels.width(), prepared.pixels.height());
-            let pixels = Rect::new(0.0, 0.0, f64::from(width), f64::from(height)).inflate(-frame, -frame);
-            let shape = prepared.transform * pixels.to_path(0.1);
+            let shape = prepared.outline(frame);
             self.ctx.set_aliasing_threshold(if keyed { IMAGE_ALIASING_THRESHOLD } else { threshold });
             if keyed || alpha_shape {
                 let (opacity, mask) = if alpha_shape { (opacity, soft_mask) } else { (1.0, None) };
