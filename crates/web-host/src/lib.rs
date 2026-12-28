@@ -69,6 +69,8 @@ pub mod files;
 pub mod link;
 #[cfg(target_arch = "wasm32")]
 pub mod popup;
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) mod queue;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
