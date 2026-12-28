@@ -108,7 +108,14 @@
 //!   of a type of that name anywhere in the file. A mode can be a constant of the file, one of a type or trait included, a
 //!   choice, or integer literals in any radix with `&`, `|`, `^` and `!`. An import or a constant outside test code counts
 //!   in the whole file. A mode set with `set_permissions(..)` is not read, and neither is a function of another file or
-//!   one named by a path that starts with `crate`. The rule reads the files that `thread/spawn` reads;
+//!   one named by a path that starts with `crate`. The rule reads the files that `thread/spawn` reads.
+//!   On macOS the same calls are findings when macOS compiles them and the function's code for macOS makes nothing
+//!   without the access control list of its folder: there `create_private_dir*_where_kept`, `open_new_file_without_list`,
+//!   `replace_if_listed`, `restrict_to_owner_where_kept` and `remove_access_list*` count. A comparison of
+//!   `meta.mode() & 0o077`, written with the call of `mode` in it, is a finding on macOS too, unless its function, one
+//!   that this function calls or every one of the file that calls it reads or removes the list with `has_access_list`,
+//!   `remove_access_list*` or `restrict_to_owner_where_kept`. A place that is open to others on both systems gets one
+//!   finding;
 //! - `root/unchecked`: each place outside test code and test support that runs a command as root. A marker there says
 //!   why no file the command takes can change after its checksum was checked. In `craft-update`, `with_checked_copies`
 //!   builds a command that compares the SHA-256 again as root. The rule finds `run_as_root`, the field `run` of
@@ -242,7 +249,8 @@ pub const SYSTEM_UNWRAP: &str = "test/system-unwrap";
 pub const UNFLUSHED: &str = "atomic/unflushed";
 /// Rule id of a thread whose start panics when the system can start no more threads.
 pub const THREAD_SPAWN: &str = "thread/spawn";
-/// Rule id of a file or folder that is made for its user alone on Unix and not on Windows.
+/// Rule id of a file or folder that is private by its mode alone, and open to others through the access list of its folder
+/// on Windows or macOS.
 pub const PRIVATE_MODE: &str = "file/private-mode";
 /// Rule id of a place that runs a command as root and has no marker that says why its files cannot change.
 pub const ROOT_UNCHECKED: &str = "root/unchecked";
@@ -310,10 +318,10 @@ const USAGE: &str = "usage:
   craft-design-lint test-lint [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
       tests under <root>/crates that pass on one system or by luck of timing, or check nothing, atomic writes that
       report a file in place as a failed save, threads whose start panics when the system can start no more, files made
-      for their user alone on Unix and not on Windows, credentials sent without asking whether the log records them,
-      random values made from the time or the process id, servers that do not count the connections that have not signed
-      in apart, font store files used by path in a folder that is held open, and commands that run as root and do not say
-      in a marker why they are safe.
+      for their user alone by their mode and not on Windows or macOS, credentials sent without asking whether the log
+      records them, random values made from the time or the process id, servers that do not count the connections that
+      have not signed in apart, font store files used by path in a folder that is held open, and commands that run as
+      root and do not say in a marker why they are safe.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";

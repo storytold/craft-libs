@@ -1,7 +1,7 @@
-//! `file/private-mode`: files and folders that are made for the user alone on Unix and with their folder's access list on
-//! Windows.
+//! `file/private-mode`: files and folders that are made for the user alone by their mode, and with their folder's access
+//! list on Windows or macOS.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use proc_macro2::Span;
 use quote::ToTokens;
@@ -19,19 +19,37 @@ use crate::time_bounds::{bound_name, expr_attrs, item_attrs, stmt_attrs};
 /// The module of `craft_platform` that gives a file or a folder an access list of its user, and the crate that it is.
 const MODULES: [&str; 2] = ["owner_only", "craft_owner_only"];
 
-/// The functions of [`MODULES`] that give one, with what they give it to.
-const GUARDS: [(&str, Guards); 10] = [
-    ("create_private_dir", Guards { folder: true, file: false }),
-    ("create_private_dir_where_kept", Guards { folder: true, file: false }),
-    ("create_private_dir_all_where_kept", Guards { folder: true, file: false }),
-    ("open_new_private_file_where_kept", Guards { folder: false, file: true }),
-    ("create_private_file", Guards { folder: false, file: true }),
-    ("create_private_file_unsynced", Guards { folder: false, file: true }),
-    ("create_private_file_for_current_user", Guards { folder: false, file: true }),
-    ("open_new_private_file", Guards { folder: false, file: true }),
-    ("restrict_to_owner", Guards { folder: true, file: true }),
-    ("restrict_to_owner_where_kept", Guards { folder: true, file: true }),
+/// The functions of [`MODULES`] that give one on Windows, with what they give it to.
+const WINDOWS_GUARDS: [(&str, Guards); 10] = [
+    ("create_private_dir", Guards::FOLDER),
+    ("create_private_dir_where_kept", Guards::FOLDER),
+    ("create_private_dir_all_where_kept", Guards::FOLDER),
+    ("open_new_private_file_where_kept", Guards::FILE),
+    ("create_private_file", Guards::FILE),
+    ("create_private_file_unsynced", Guards::FILE),
+    ("create_private_file_for_current_user", Guards::FILE),
+    ("open_new_private_file", Guards::FILE),
+    ("restrict_to_owner", Guards::MADE),
+    ("restrict_to_owner_where_kept", Guards::MADE),
 ];
+
+/// The functions of [`MODULES`] that make something without an access control list on macOS, remove the list or read it.
+const MACOS_GUARDS: [(&str, Guards); 11] = [
+    ("create_private_dir_where_kept", Guards::FOLDER),
+    ("create_private_dir_all_where_kept", Guards::FOLDER),
+    ("open_new_file_without_list", Guards::FILE),
+    ("replace_if_listed", Guards::FILE),
+    ("restrict_to_owner_where_kept", Guards::ALL),
+    ("remove_access_list", Guards::ALL),
+    ("remove_access_list_that_allows", Guards::ALL),
+    ("remove_access_list_of", Guards::ALL),
+    ("remove_access_list_opened_at", Guards::ALL),
+    ("remove_access_list_if_private", Guards::ALL),
+    ("has_access_list", Guards::EXISTING),
+];
+
+/// The bits of a mode for the group and others.
+const OTHERS: u32 = 0o077;
 
 /// The bits of a mode for the owner, the group and others.
 const PERMISSIONS: u32 = 0o777;
@@ -48,59 +66,183 @@ pub(super) fn applies(src: &str) -> bool {
 
 /// The findings of a file that ships.
 pub(super) fn check(tree: &syn::File) -> Vec<Finding> {
-    let mut walk = Walk { names: Names::of(tree), on_windows: true, scope: Vec::new(), modules: 0, functions: Vec::new(), current: None };
-    walk.under(&tree.attrs, |walk| visit::visit_file(walk, tree));
-    let mut functions = walk.functions;
-    follow_calls(&mut functions);
-    let mut findings = Vec::new();
-    for function in &functions {
-        for made in &function.made {
-            if !function.is_private_on_windows(&functions, made.folder) {
-                findings.push(made.finding());
+    let names = Names::of(tree);
+    // One place can be open to others on both systems, and it gets one finding.
+    let mut open: BTreeMap<(usize, usize), (&Place, Vec<System>)> = BTreeMap::new();
+    let walked = [System::Windows, System::MacOs].map(|system| (system, functions(tree, &names, system)));
+    for (system, functions) in &walked {
+        let checked = checked_with_callers(functions);
+        for (function, checked) in functions.iter().zip(checked) {
+            let places = function.places.iter().filter(|place| match place.what {
+                What::Existing => !checked,
+                What::Folder | What::File => !function.is_private(functions, place.what),
+            });
+            for place in places {
+                let start = place.span.start();
+                open.entry((start.line, start.column)).or_insert_with(|| (place, Vec::new())).1.push(*system);
             }
         }
     }
-    findings
+    open.into_values().map(|(place, systems)| place.finding(&systems)).collect()
 }
 
-/// What code gives an access list of the user.
+/// The functions of a file with what they do on `system`.
+fn functions(tree: &syn::File, names: &Names, system: System) -> Vec<Function> {
+    let mut walk = Walk { names, system, on_system: true, on_windows: true, scope: Vec::new(), modules: 0, functions: Vec::new(), current: None };
+    walk.under(&tree.attrs, |walk| visit::visit_file(walk, tree));
+    let mut functions = walk.functions;
+    follow_calls(&mut functions);
+    functions
+}
+
+/// A system where a file can be open to others whatever its mode is.
+#[derive(Clone, Copy, PartialEq)]
+enum System {
+    Windows,
+    MacOs,
+}
+
+impl System {
+    /// The functions of [`MODULES`] that count there.
+    fn guards(self) -> &'static [(&'static str, Guards)] {
+        match self {
+            Self::Windows => &WINDOWS_GUARDS,
+            Self::MacOs => &MACOS_GUARDS,
+        }
+    }
+
+    /// Whether an attribute is a `cfg` that does not hold there outside tests.
+    fn is_left_out_by(self, attr: &Attribute) -> bool {
+        attr.path().is_ident("cfg") && attr.parse_args::<Meta>().is_ok_and(|condition| self.holds(&condition) == Some(false))
+    }
+
+    /// The value of a condition there outside tests; `None` when it depends on something else.
+    fn holds(self, condition: &Meta) -> Option<bool> {
+        match condition {
+            Meta::Path(path) if path.is_ident("windows") => Some(self == Self::Windows),
+            Meta::Path(path) if path.is_ident("unix") => Some(self == Self::MacOs),
+            Meta::Path(path) if path.is_ident("test") => Some(false),
+            Meta::NameValue(pair) => {
+                let Expr::Lit(syn::ExprLit { lit: Lit::Str(value), .. }) = &pair.value else { return None };
+                let (os, family, vendor) = match self {
+                    Self::Windows => ("windows", "windows", "pc"),
+                    Self::MacOs => ("macos", "unix", "apple"),
+                };
+                let value = value.value();
+                if pair.path.is_ident("target_os") {
+                    Some(value == os)
+                } else if pair.path.is_ident("target_family") {
+                    Some(value == family)
+                } else if pair.path.is_ident("target_vendor") {
+                    Some(value == vendor)
+                } else {
+                    None
+                }
+            }
+            Meta::List(list) if list.path.is_ident("not") => self.holds(&list.parse_args().ok()?).map(|holds| !holds),
+            Meta::List(list) if list.path.is_ident("all") => self.all_or_any(list, false),
+            Meta::List(list) if list.path.is_ident("any") => self.all_or_any(list, true),
+            _ => None,
+        }
+    }
+
+    /// The value of an `all(..)` or an `any(..)`, where one condition with the value `decides` settles it.
+    fn all_or_any(self, list: &MetaList, decides: bool) -> Option<bool> {
+        let conditions = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated).ok()?;
+        let values: Vec<Option<bool>> = conditions.iter().map(|condition| self.holds(condition)).collect();
+        if values.contains(&Some(decides)) {
+            Some(decides)
+        } else if values.contains(&None) {
+            None
+        } else {
+            Some(!decides)
+        }
+    }
+}
+
+/// What code keeps from other users: the folders and files it makes, and the access list of one that exists.
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Guards {
     folder: bool,
     file: bool,
+    existing: bool,
 }
 
 impl Guards {
+    const FOLDER: Self = Self { folder: true, file: false, existing: false };
+    const FILE: Self = Self { folder: false, file: true, existing: false };
+    const MADE: Self = Self { folder: true, file: true, existing: false };
+    const EXISTING: Self = Self { folder: false, file: false, existing: true };
+    const ALL: Self = Self { folder: true, file: true, existing: true };
+
     fn or(self, other: Self) -> Self {
-        Self { folder: self.folder || other.folder, file: self.file || other.file }
+        Self { folder: self.folder || other.folder, file: self.file || other.file, existing: self.existing || other.existing }
     }
 
     fn and(self, other: Self) -> Self {
-        Self { folder: self.folder && other.folder, file: self.file && other.file }
+        Self { folder: self.folder && other.folder, file: self.file && other.file, existing: self.existing && other.existing }
+    }
+
+    fn cover(self, what: What) -> bool {
+        match what {
+            What::Folder => self.folder,
+            What::File => self.file,
+            What::Existing => self.existing,
+        }
     }
 }
 
-/// A call that gives a new file or folder a mode for its owner alone, in code that Windows does not compile.
-struct Made {
-    folder: bool,
+/// What a mode is set for or read from.
+#[derive(Clone, Copy)]
+enum What {
+    /// A new folder.
+    Folder,
+    /// A new file.
+    File,
+    /// A file or folder that exists.
+    Existing,
+}
+
+/// A call that gives a new file or folder a mode for its owner alone, or a comparison that takes the mode of an existing
+/// one as the whole answer, in code that Windows does not compile.
+struct Place {
+    what: What,
     span: Span,
 }
 
-impl Made {
-    fn finding(&self) -> Finding {
-        let (what, instead) = if self.folder {
-            ("folder", "`owner_only::create_private_dir`")
-        } else {
-            ("file", "`owner_only::create_private_file_for_current_user` or `owner_only::open_new_private_file`")
+impl Place {
+    fn finding(&self, systems: &[System]) -> Finding {
+        let message = match self.what {
+            What::Existing => "this takes a file or folder as private by its mode, and on macOS its access control list can still let others in; \
+                               remove the list there with `remove_access_list_opened_at` of `craft_owner_only`"
+                .to_owned(),
+            What::Folder | What::File => {
+                let folder = matches!(self.what, What::Folder);
+                let on: Vec<&str> = systems
+                    .iter()
+                    .map(|system| match (system, folder) {
+                        (System::Windows, true) => {
+                            "on Windows it gets the access list of its folder, so make it there with `owner_only::create_private_dir` of \
+                             `craft_platform`"
+                        }
+                        (System::Windows, false) => {
+                            "on Windows it gets the access list of its folder, so make it there with \
+                             `owner_only::create_private_file_for_current_user` or `owner_only::open_new_private_file` of `craft_platform`"
+                        }
+                        (System::MacOs, true) => {
+                            "on macOS it also gets the access control list of its folder, so make it there with \
+                             `create_private_dir_where_kept` of `craft_owner_only`"
+                        }
+                        (System::MacOs, false) => {
+                            "on macOS it also gets the access control list of its folder, so make it there with \
+                             `open_new_file_without_list` of `craft_owner_only`"
+                        }
+                    })
+                    .collect();
+                format!("this {} is made for its user alone by its mode; {}", if folder { "folder" } else { "file" }, on.join("; "))
+            }
         };
-        finding(
-            PRIVATE_MODE,
-            self.span,
-            format!(
-                "this {what} is made for its user alone on Unix, and on Windows it gets the access list of the folder it is in; \
-                 make it there with {instead} of `craft_platform`"
-            ),
-        )
+        finding(PRIVATE_MODE, self.span, message)
     }
 }
 
@@ -223,12 +365,12 @@ struct Function {
     path: Vec<Part>,
     /// How many names of `path` are those of modules.
     modules: usize,
-    /// Whether Windows can compile it.
-    on_windows: bool,
-    made: Vec<Made>,
-    /// What its code for Windows gives an access list of the user, itself or through functions of the file.
+    /// Whether the system of the walk can compile it.
+    on_system: bool,
+    places: Vec<Place>,
+    /// What its code for that system keeps from other users, itself or through functions of the file.
     guards: Guards,
-    /// The calls in its code for Windows.
+    /// The calls in its code for that system.
     calls: HashSet<Call>,
     /// The locals and parameters in scope at the current node.
     locals: HashMap<String, Local>,
@@ -239,8 +381,9 @@ struct Function {
 struct Local {
     /// Whether it holds a `DirBuilder` (`true`) or `OpenOptions` (`false`); `None` for another value.
     builder: Option<bool>,
-    /// Whether the code that Windows compiles has it, so that the name is no function of the file or of an import there.
-    on_windows: bool,
+    /// Whether the code that the system of the walk compiles has it, so that the name is no function of the file or of an
+    /// import there.
+    on_system: bool,
 }
 
 /// The names that a pattern binds, with the constants and variants that it names alone.
@@ -255,20 +398,28 @@ impl<'ast> Visit<'ast> for Bound {
 }
 
 impl Function {
-    fn is_private_on_windows(&self, functions: &[Self], folder: bool) -> bool {
-        let covers = |function: &Self| if folder { function.guards.folder } else { function.guards.file };
+    /// Whether what it makes is for the user alone on the system of the walk.
+    fn is_private(&self, functions: &[Self], what: What) -> bool {
+        let covers = |function: &Self| function.guards.cover(what);
         // Code for Unix with no function of its name for Windows has no caller there.
-        if self.on_windows { covers(self) } else { functions.iter().filter(|other| other.on_windows && other.path == self.path).all(covers) }
+        if self.on_system { covers(self) } else { functions.iter().filter(|other| other.on_system && other.path == self.path).all(covers) }
     }
 
-    /// What the functions give that `call` can reach on Windows: what all of them give, when several have the name.
+    /// What the functions keep from others that `call` can reach: what all of them do, when several have the name.
     fn guards_of(&self, call: &Call, functions: &[Self]) -> Guards {
+        self.called(call, functions).into_iter().map(|at| functions[at].guards).reduce(Guards::and).unwrap_or_default()
+    }
+
+    /// The functions that `call` can reach on the system of the walk, as places in `functions`.
+    fn called(&self, call: &Call, functions: &[Self]) -> Vec<usize> {
         let reach = |is_it: &dyn Fn(&[Part]) -> bool| {
-            functions.iter().filter(|other| other.on_windows && is_it(&other.path)).map(|other| other.guards).reduce(Guards::and)
+            let found: Vec<usize> =
+                functions.iter().enumerate().filter(|(_, other)| other.on_system && is_it(&other.path)).map(|(at, _)| at).collect();
+            (!found.is_empty()).then_some(found)
         };
         let found = match call {
             Call::Own(name) => {
-                let [around @ .., own, _] = self.path.as_slice() else { return Guards::default() };
+                let [around @ .., own, _] = self.path.as_slice() else { return Vec::new() };
                 let method = |path: &[Part]| matches!(path, [.., of, last] if last.name == *name && of.is_called(own));
                 // The type's own module first. A child module can add methods to the type, and another type can have its name.
                 reach(&|path| method(path) && path.len() == self.path.len() && path.starts_with(around)).or_else(|| reach(&method))
@@ -309,6 +460,23 @@ fn follow_calls(functions: &mut [Function]) {
     }
 }
 
+/// Whether each function looks at the access list of an existing file, itself or in every function of the file that calls
+/// it.
+fn checked_with_callers(functions: &[Function]) -> Vec<bool> {
+    let mut callers: Vec<Vec<usize>> = vec![Vec::new(); functions.len()];
+    for (at, function) in functions.iter().enumerate() {
+        for called in function.calls.iter().flat_map(|call| function.called(call, functions)) {
+            callers[called].push(at);
+        }
+    }
+    let mut checked: Vec<bool> = functions.iter().map(|function| function.guards.existing).collect();
+    loop {
+        let found = (0..functions.len()).find(|&at| !checked[at] && !callers[at].is_empty() && callers[at].iter().all(|&caller| checked[caller]));
+        let Some(at) = found else { return checked };
+        checked[at] = true;
+    }
+}
+
 /// The names that a file's imports and constants declare outside test code, wherever they are in the file.
 #[derive(Default)]
 struct Names {
@@ -340,8 +508,8 @@ impl Names {
         names
     }
 
-    /// What a path gives an access list of the user, when it names one of [`GUARDS`].
-    fn guards(&self, path: &syn::Path) -> Option<Guards> {
+    /// What a path keeps from other users on `system`, when it names one of its functions.
+    fn guards(&self, path: &syn::Path, system: System) -> Option<Guards> {
         let mut segments = path.segments.iter().rev().map(|segment| segment.ident.to_string());
         let name = segments.next()?;
         let name = match segments.next() {
@@ -353,7 +521,7 @@ impl Names {
                 None => return None,
             },
         };
-        GUARDS.iter().find(|(guard, _)| *guard == name).map(|(_, guards)| *guards)
+        system.guards().iter().find(|(guard, _)| *guard == name).map(|(_, guards)| *guards)
     }
 
     /// Possible permission bits from integer literals in any radix, constants in the file, and bit operators.
@@ -389,7 +557,14 @@ impl Names {
 
     /// The first value of a mode that lets the owner alone read or write.
     fn private_mode(&self, mode: &Expr) -> Option<u32> {
-        self.values(mode).into_iter().find(|bits| bits & 0o600 != 0 && bits & 0o077 == 0)
+        self.values(mode).into_iter().find(|bits| bits & 0o600 != 0 && bits & OTHERS == 0)
+    }
+
+    /// Whether an expression takes the bits for the group and others out of the mode of a file, as in
+    /// `meta.mode() & 0o077`.
+    fn is_access_of_others(&self, e: &Expr) -> bool {
+        let Expr::Binary(syn::ExprBinary { left, op: BinOp::BitAnd(_), right, .. }) = peel(e) else { return false };
+        [(left, right), (right, left)].into_iter().any(|(mode, mask)| reads_mode(mode) && self.values(mask).contains(&OTHERS))
     }
 }
 
@@ -445,6 +620,18 @@ impl<'ast> Visit<'ast> for Names {
     }
 }
 
+/// Whether an expression is `meta.mode()` or `PermissionsExt::mode(&permissions)`.
+fn reads_mode(e: &Expr) -> bool {
+    match peel(e) {
+        Expr::MethodCall(call) => call.method == "mode" && call.args.is_empty(),
+        Expr::Call(call) => {
+            call.args.len() == 1 && matches!(&*call.func, Expr::Path(path) if path.path.segments.last().is_some_and(|name| name.ident == "mode"))
+        }
+        Expr::Cast(cast) => reads_mode(&cast.expr),
+        _ => false,
+    }
+}
+
 /// Whether code names the builder of a folder (`true`) or the options of a file (`false`).
 fn builder_in(code: &impl ToTokens) -> Option<bool> {
     let text = code.to_token_stream().to_string();
@@ -457,9 +644,13 @@ fn builder_in(code: &impl ToTokens) -> Option<bool> {
     }
 }
 
-struct Walk {
-    names: Names,
-    /// Whether Windows can compile the current node, as far as the `cfg` attributes in the file tell.
+struct Walk<'a> {
+    names: &'a Names,
+    /// The system whose code is read.
+    system: System,
+    /// Whether that system can compile the current node, as far as the `cfg` attributes in the file tell.
+    on_system: bool,
+    /// The same for Windows, which has no modes.
     on_windows: bool,
     /// The names of the modules, types and functions around the current node.
     scope: Vec<Part>,
@@ -470,16 +661,17 @@ struct Walk {
     current: Option<usize>,
 }
 
-impl Walk {
+impl Walk<'_> {
     /// Runs a walk over what has the attributes `attrs`, unless it is test code.
     fn under(&mut self, attrs: &[Attribute], walk: impl FnOnce(&mut Self)) {
         if for_tests(attrs) {
             return;
         }
-        let around = self.on_windows;
-        self.on_windows &= !attrs.iter().any(leaves_out_windows);
+        let around = (self.on_system, self.on_windows);
+        self.on_system &= !attrs.iter().any(|attr| self.system.is_left_out_by(attr));
+        self.on_windows &= !attrs.iter().any(|attr| System::Windows.is_left_out_by(attr));
         walk(self);
-        self.on_windows = around;
+        (self.on_system, self.on_windows) = around;
     }
 
     fn within(&mut self, part: Part, walk: impl FnOnce(&mut Self)) {
@@ -495,8 +687,8 @@ impl Walk {
             calls.functions.push(Function {
                 path: calls.scope.clone(),
                 modules: calls.modules,
-                on_windows: calls.on_windows,
-                made: Vec::new(),
+                on_system: calls.on_system,
+                places: Vec::new(),
                 guards: Guards::default(),
                 calls: HashSet::new(),
                 locals: HashMap::new(),
@@ -526,12 +718,12 @@ impl Walk {
         let builder = builder.filter(|_| bound_name(pat).is_some());
         let mut names = Bound::default();
         names.visit_pat(pat);
-        let here = self.on_windows;
+        let here = self.on_system;
         let Some(function) = self.current() else { return };
         for name in names.0 {
-            // A name that a `cfg` hides on Windows leaves the one before it there.
-            let on_windows = here || function.locals.get(&name).is_some_and(|before| before.on_windows);
-            function.locals.insert(name, Local { builder, on_windows });
+            // A name that a `cfg` hides on the system leaves the one before it there.
+            let on_system = here || function.locals.get(&name).is_some_and(|before| before.on_system);
+            function.locals.insert(name, Local { builder, on_system });
         }
     }
 
@@ -544,10 +736,10 @@ impl Walk {
         }
     }
 
-    /// Whether `path` is a local in the code for Windows, which hides a function with its name.
+    /// Whether `path` is a local in the code for the system, which hides a function with its name.
     fn is_local(&mut self, path: &syn::Path) -> bool {
         let Some(name) = path.get_ident().map(ToString::to_string) else { return false };
-        self.current().is_some_and(|function| function.locals.get(&name).is_some_and(|local| local.on_windows))
+        self.current().is_some_and(|function| function.locals.get(&name).is_some_and(|local| local.on_system))
     }
 
     /// Whether a value builds a folder or opens a file.
@@ -566,20 +758,24 @@ impl Walk {
 
     /// Reads a call that sets `mode`, for a folder when `folder` says so.
     fn sets_mode(&mut self, folder: Option<bool>, mode: &Expr, span: Span) {
-        // `mode` is there on Unix only. Without a `cfg` around the call, the whole file is for Unix.
-        if self.on_windows {
-            return;
-        }
-        if let Some(bits) = self.names.private_mode(mode)
+        if self.has_modes()
+            && let Some(bits) = self.names.private_mode(mode)
             && let Some(function) = self.current()
         {
             // The owner opens a folder with the execute bit, and few files have it.
-            function.made.push(Made { folder: folder.unwrap_or(bits & 0o100 != 0), span });
+            let what = if folder.unwrap_or(bits & 0o100 != 0) { What::Folder } else { What::File };
+            function.places.push(Place { what, span });
         }
     }
 
+    /// Whether the current node is code for Unix that can matter to the system. `mode` is there on Unix only: without a
+    /// `cfg` around the node, the whole file is for Unix systems that the file does not name.
+    fn has_modes(&self) -> bool {
+        !self.on_windows && (self.system == System::Windows || self.on_system)
+    }
+
     fn calls(&mut self, call: Call) {
-        if self.on_windows
+        if self.on_system
             && let Some(function) = self.current()
         {
             function.calls.insert(call);
@@ -587,7 +783,7 @@ impl Walk {
     }
 }
 
-impl<'ast> Visit<'ast> for Walk {
+impl<'ast> Visit<'ast> for Walk<'_> {
     fn visit_item(&mut self, item: &'ast Item) {
         self.under(item_attrs(item), |walk| visit::visit_item(walk, item));
     }
@@ -735,11 +931,23 @@ impl<'ast> Visit<'ast> for Walk {
         visit::visit_expr_call(self, e);
     }
 
+    fn visit_expr_binary(&mut self, e: &'ast syn::ExprBinary) {
+        if self.system == System::MacOs
+            && self.has_modes()
+            && matches!(e.op, BinOp::Eq(_) | BinOp::Ne(_) | BinOp::Gt(_) | BinOp::Ge(_) | BinOp::Lt(_) | BinOp::Le(_))
+            && [&e.left, &e.right].into_iter().any(|side| self.names.is_access_of_others(side))
+            && let Some(function) = self.current()
+        {
+            function.places.push(Place { what: What::Existing, span: e.span() });
+        }
+        visit::visit_expr_binary(self, e);
+    }
+
     // Also a function passed on as a value, as in `create_within(path, owner_only::create_private_file)`.
     fn visit_expr_path(&mut self, e: &'ast syn::ExprPath) {
-        if self.on_windows
+        if self.on_system
             && !self.is_local(&e.path)
-            && let Some(guards) = self.names.guards(&e.path)
+            && let Some(guards) = self.names.guards(&e.path, self.system)
             && let Some(function) = self.current()
         {
             function.guards = function.guards.or(guards);
@@ -754,39 +962,5 @@ impl<'ast> Visit<'ast> for Walk {
         for arg in macro_args(mac) {
             Walk::visit_expr(self, &arg);
         }
-    }
-}
-
-/// Whether an attribute is a `cfg` that does not hold on Windows outside tests.
-fn leaves_out_windows(attr: &Attribute) -> bool {
-    attr.path().is_ident("cfg") && attr.parse_args::<Meta>().is_ok_and(|condition| on_windows(&condition) == Some(false))
-}
-
-/// The value of a condition on Windows outside tests; `None` when it depends on something else.
-fn on_windows(condition: &Meta) -> Option<bool> {
-    match condition {
-        Meta::Path(path) if path.is_ident("windows") => Some(true),
-        Meta::Path(path) if path.is_ident("unix") || path.is_ident("test") => Some(false),
-        Meta::NameValue(pair) if pair.path.is_ident("target_os") || pair.path.is_ident("target_family") => match &pair.value {
-            Expr::Lit(syn::ExprLit { lit: Lit::Str(name), .. }) => Some(name.value() == "windows"),
-            _ => None,
-        },
-        Meta::List(list) if list.path.is_ident("not") => on_windows(&list.parse_args().ok()?).map(|holds| !holds),
-        Meta::List(list) if list.path.is_ident("all") => all_or_any(list, false),
-        Meta::List(list) if list.path.is_ident("any") => all_or_any(list, true),
-        _ => None,
-    }
-}
-
-/// The value of an `all(..)` or an `any(..)`, where one condition with the value `decides` settles it.
-fn all_or_any(list: &MetaList, decides: bool) -> Option<bool> {
-    let conditions = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated).ok()?;
-    let values: Vec<Option<bool>> = conditions.iter().map(on_windows).collect();
-    if values.contains(&Some(decides)) {
-        Some(decides)
-    } else if values.contains(&None) {
-        None
-    } else {
-        Some(!decides)
     }
 }

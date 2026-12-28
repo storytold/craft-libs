@@ -413,8 +413,10 @@ fn a_file_that_is_private_on_unix_alone_is_checked() {
         |src: &str, path: &str| -> Vec<_> { analyze_tests(src, Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect() };
     let reject = fixture("reject", "private-mode.rs");
     let lines = [10, 17, 25, 26, 33, 43, 51, 67, 82, 96, 109, 116, 136, 141, 148, 153, 163, 172, 186, 193, 201, 213, 222, 231, 240, 258, 265];
-    assert_eq!(found(&fixture("accept", "private-mode.rs"), "crates/x/src/lib.rs"), []);
-    assert_eq!(found(&reject, "crates/x/src/lib.rs"), lines.map(|line| (PRIVATE_MODE, line)));
+    // These fixtures have code for Windows and none for macOS.
+    let without_macos = |src: &str| src.replace("cfg(unix)", "cfg(all(unix, not(target_os = \"macos\")))");
+    assert_eq!(found(&without_macos(&fixture("accept", "private-mode.rs")), "crates/x/src/lib.rs"), []);
+    assert_eq!(found(&without_macos(&reject), "crates/x/src/lib.rs"), lines.map(|line| (PRIVATE_MODE, line)));
     for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
         assert_eq!(found(&reject, path), [], "{path}");
     }
@@ -433,6 +435,25 @@ fn a_file_that_is_private_on_unix_alone_is_checked() {
         let left: Vec<_> = found(&marked, "crates/x/src/lib.rs").into_iter().filter(|(rule, _)| [PRIVATE_MODE, TEST_MARKER].contains(rule)).collect();
         assert_eq!(left, [], "{marked}");
     }
+}
+
+/// On macOS a file can also get an access control list from its folder, which counts besides its mode.
+#[test]
+fn a_private_file_that_keeps_an_access_control_list_on_macos_is_checked() {
+    let found = |src: &str| analyze_tests(src, Path::new("crates/x/src/lib.rs"), false, &|_| true);
+    let lines = |src: &str| -> Vec<_> { found(src).into_iter().map(|f| (f.rule, f.line)).collect() };
+    let expected = [9, 16, 24, 32, 38, 44, 54, 62, 70, 88, 93, 98].map(|line| (PRIVATE_MODE, line));
+    let reject = fixture("reject", "private-mode-macos.rs");
+    assert_eq!(lines(&reject), expected);
+    assert!(found(&reject).iter().all(|f| f.message.contains("macOS") && !f.message.contains("Windows")));
+    assert_eq!(lines(&fixture("accept", "private-mode-macos.rs")), []);
+    // One finding names both systems.
+    let both = found("fn f(p: &Path) {\n    #[cfg(unix)]\n    OpenOptions::new().mode(0o600).open(p);\n}\n");
+    assert_eq!(both.len(), 1, "{both:?}");
+    assert!(both[0].message.contains("on Windows") && both[0].message.contains("on macOS"), "{both:?}");
+    let marked =
+        "#[cfg(unix)]\nfn f(m: &Metadata) -> bool {\n    // file/private-mode: allow(the caller has the path)\n    m.mode() & 0o077 == 0\n}\n";
+    assert_eq!(lines(marked), []);
 }
 
 const UPDATER: &str = "crates/update/src/install/linux.rs";

@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-design-lint: `file/private-mode` also checks macOS
+
+- `test-lint` reports `.mode(..)` with a mode for the owner alone when macOS compiles the call and the function has no
+  code for macOS that uses `craft_owner_only`. A file or folder made this way can get entries from the access control
+  list of its folder, and they count besides the mode.
+- It also reports a comparison of `meta.mode() & 0o077` in code for macOS, when neither the function nor each one of the
+  file that calls it reads or removes the access control list.
+- To fix a finding, use `create_private_dir_where_kept`, `open_new_file_without_list` or
+  `remove_access_list_opened_at` of `craft_owner_only` under `#[cfg(target_os = "macos")]`. The marker
+  `// file/private-mode: allow(<reason>)` covers these findings too.
+
 ### craft-platform: a Wayland compositor that never answers no longer blocks a Copy or Paste
 
 - On Linux and the BSDs, `SystemClipboard` waits up to 2 s for the compositor's answer about the data-control
