@@ -156,6 +156,10 @@ fn script_properties(a: &Attrs, x: &mut craft_wordmodel::props::CharProps, faces
     if let Some(l) = language_tag(a, "style:language-complex", "style:script-complex", "style:country-complex") {
         x.lang_bidi = Some(l);
     }
+    // Text in no language is text that isn't checked, for want of an attribute of its own.
+    if matches!(get(a, "fo:language").map(str::trim), Some("none" | "zxx")) {
+        x.no_proof = Some(true);
+    }
 }
 
 fn extra_text_properties(a: &Attrs, d: &mut FmtDelta) {

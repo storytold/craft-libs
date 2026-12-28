@@ -15,8 +15,10 @@ pub(super) use drawing::WATERMARK_NAME;
 use indexes::index_at;
 pub(super) use indexes::{IndexKind, index_instr};
 use notes::annotation_name;
+#[cfg(test)]
+pub(super) use props::lang_attrs;
 pub(super) use props::{
-    align_attr, border_attrs, generated_style, generating_style, is_script, lang_attrs, odf_border, odf_name, props_text, script_attrs,
+    align_attr, border_attrs, checked_lang_attrs, generated_style, generating_style, is_script, odf_border, odf_name, props_text, script_attrs,
     spacing_props, tab_stops,
 };
 use props::{parent_style, text_props};

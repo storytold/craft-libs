@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-odf: text that is not checked stays that way in ODT
+
+- Text marked as not to be checked is written in no language (`fo:language="zxx"`), as other applications do, and text in
+  no language is read as not checked. Before, saving as ODT dropped the mark.
+
 ### craft-ui-patterns: Save for Web puts its settings below the previews in a small window
 
 - In a narrow window the settings column left the preview panes a strip too small to use, and the panes began below the

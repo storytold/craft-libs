@@ -968,3 +968,25 @@ fn a_standard_style_without_languages_keeps_the_default_styles() {
     let d = import(&standard_over_default(r#"fo:font-size="12pt""#, r#"fo:font-size="12pt""#)).unwrap();
     assert_eq!(document_langs(&d), (None, None, None));
 }
+
+/// ODF states that text isn't checked as text in no language (`zxx`), which other applications
+/// read and write too. It used to be dropped both ways, so the text was checked again.
+#[test]
+fn unchecked_text_stays_unchecked() {
+    use craft_wordmodel::Pos;
+    let mut d = Document::from_text("checked unchecked");
+    d.format_range(&Pos::body(0, 8), &Pos::body(0, 17), &|c| (c.no_proof, c.lang) = (Some(true), Some("de-DE".into()))).unwrap();
+    let saved = crate::text::tests::export_model(&d).unwrap();
+    let content = crate::text::tests::content_of(&saved);
+    assert!(content.contains(r#"fo:language="zxx" fo:country="none""#), "{content}");
+    assert!(!content.contains(r#"fo:language="de""#), "{content}");
+    let back = import(&saved).unwrap();
+    let p = back.body[0].as_para().unwrap();
+    assert_eq!((p.props_of_char(0).no_proof, p.props_of_char(8).no_proof), (None, Some(true)));
+
+    // A document no text of which is checked says so in its default style.
+    let mut d = Document::from_text("unchecked");
+    std::sync::Arc::make_mut(&mut d.styles).default_chr.no_proof = Some(true);
+    let back = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+    assert_eq!(back.styles.default_chr.no_proof, Some(true));
+}
