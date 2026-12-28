@@ -1215,6 +1215,10 @@ fn flush_field_at_paragraph_mark(pb: &mut ParaBuild, field: &mut FieldBuild, wor
     match &field.target {
         Some(Some(target)) => {
             let buffered = std::mem::take(result);
+            // The emptied result stays open for the text of later paragraphs:
+            // restore the verdict the separator reached, or that text would
+            // rebuild the cached-offset index a hyperlink never consults.
+            result.skip_cached = buffered.skip_cached;
             emit_hyperlink_result(pb, buffered, target, work);
         }
         _ => flush_early_objects(pb, result),

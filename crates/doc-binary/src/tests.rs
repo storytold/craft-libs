@@ -3266,6 +3266,38 @@ fn a_long_hyperlink_over_a_long_result_is_one_linked_run() {
     assert_eq!(u64::MAX - work.left.get(), ("http://".len() + n) as u64, "one copy of the target");
 }
 
+/// A HYPERLINK result that crosses paragraph marks: the paragraph flush emits the
+/// buffered prefix and the result stays open. The emptied result must keep
+/// `skip_cached`: a hyperlink never consults the cached-offset index, so the text
+/// of the following paragraphs must not rebuild it, one `usize` per character.
+#[test]
+fn a_hyperlink_result_keeps_its_index_empty_across_paragraph_flushes() {
+    use craft_wordmodel::props::CharProps;
+    let mut result = super::FieldResult::default();
+    // The separator sets this for a HYPERLINK field with a target.
+    result.skip_cached = true;
+    result.push('a', CharProps::default());
+    let mut f = super::FieldBuild {
+        depth: 1,
+        instr: "HYPERLINK \"http://x\"".into(),
+        target: Some(Some("http://x".to_string())),
+        sep: Some(result),
+        anchor: CharProps::default(),
+    };
+    let work = super::Work::new(u64::MAX);
+    let mut pb = super::ParaBuild::default();
+    for _ in 0..3 {
+        super::flush_field_at_paragraph_mark(&mut pb, &mut f, &work);
+        let result = f.sep.as_mut().expect("the field stays open");
+        assert!(result.skip_cached, "the flush must not lose skip_cached");
+        for _ in 0..1000 {
+            result.push('y', CharProps::default());
+        }
+        assert!(result.cached.is_empty(), "a hyperlink result keeps no cached-offset index, got {} entries", result.cached.len());
+    }
+    assert_eq!(pb.text.len(), 1 + 2 * 1000, "each flush emitted the text buffered so far");
+}
+
 /// #3708: a result whose formatting changes every character pays for a target copy per run
 /// out of the work budget; past it the text stays, unlinked.
 #[test]
