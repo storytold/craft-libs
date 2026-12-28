@@ -7,9 +7,10 @@
 //! The picture frame is in points at 72 dpi; the header gives the device resolution and the frame
 //! in device units, the frame in points times the units a point, so a reader that maps one onto
 //! the other scales the drawing exactly. Polygons are painted in the foreground color with a solid
-//! pattern; pixel maps take 24-bit RGB and are written as `DirectBitsRect` records of 32 bits a
-//! pixel (three 8-bit components), packed by rows with PackBits. A pixel map narrower than two
-//! pixels has unpacked rows of `0RGB` pixels, with no byte count before each row.
+//! pattern, or invert what is below them; pixel maps take 24-bit RGB and are written as
+//! `DirectBitsRect` records of 32 bits a pixel (three 8-bit components), packed by rows with
+//! PackBits. A pixel map narrower than two pixels has unpacked rows of `0RGB` pixels, with no byte
+//! count before each row.
 
 /// The application data before the picture in a PICT file.
 const FILE_HEADER: usize = 512;
@@ -40,6 +41,20 @@ pub(super) fn poly_point_count(lens: impl Iterator<Item = usize>) -> Option<usiz
     count.checked_sub(1)
 }
 
+/// The points of one polygon that holds every figure of `figures` (see [`PictWriter::paint_poly`]).
+/// None when there are no figures, a figure has no points, or the polygon would hold more than
+/// [`PICT_MAX_POLY_POINTS`] points.
+fn joined(figures: &[&[[i16; 2]]]) -> Option<Vec<[i16; 2]>> {
+    let count = poly_point_count(figures.iter().map(|f| f.len()))?;
+    let mut pts: Vec<[i16; 2]> = Vec::with_capacity(count);
+    for f in figures {
+        pts.extend_from_slice(f);
+        pts.push(f[0]);
+    }
+    pts.extend(figures.iter().rev().skip(1).map(|f| f[0]));
+    Some(pts)
+}
+
 // Opcodes (*Imaging With QuickDraw*, table A-2).
 const CLIP: u16 = 0x0001;
 const PN_MODE: u16 = 0x0008;
@@ -47,6 +62,7 @@ const PN_PAT: u16 = 0x0009;
 const VERSION: u16 = 0x0011;
 const RGB_FG_COL: u16 = 0x001A;
 const PAINT_POLY: u16 = 0x0071;
+const INVERT_POLY: u16 = 0x0073;
 const DIRECT_BITS_RECT: u16 = 0x009A;
 const OP_END_PIC: u16 = 0x00FF;
 const HEADER_OP: u16 = 0x0C00;
@@ -101,31 +117,38 @@ impl PictWriter {
     /// changes nothing. False, with nothing written, when there are no figures, a figure has no
     /// points, or the polygon would hold more than [`PICT_MAX_POLY_POINTS`] points.
     pub fn paint_poly(&mut self, rgb: [u8; 3], figures: &[&[[i16; 2]]]) -> bool {
-        if figures.is_empty() {
-            return false;
-        }
-        let Some(count) = poly_point_count(figures.iter().map(|f| f.len())) else {
+        let Some(pts) = joined(figures) else {
             return false;
         };
-        let mut pts: Vec<[i16; 2]> = Vec::with_capacity(count);
-        for f in figures {
-            pts.extend_from_slice(f);
-            pts.push(f[0]);
-        }
-        pts.extend(figures.iter().rev().skip(1).map(|f| f[0]));
+        self.color(rgb);
+        self.poly(PAINT_POLY, &pts);
+        true
+    }
+
+    /// One `InvertPoly` holding every figure of `figures`, joined as [`PictWriter::paint_poly`]
+    /// joins them: each RGB channel `d` of what is below its interior becomes `255 - d`, and white
+    /// paper black. False, with nothing written, for the figures `paint_poly` refuses.
+    pub fn invert_poly(&mut self, figures: &[&[[i16; 2]]]) -> bool {
+        let Some(pts) = joined(figures) else {
+            return false;
+        };
+        self.poly(INVERT_POLY, &pts);
+        true
+    }
+
+    /// The polygon opcode `op` with the points `pts` and the box around them.
+    fn poly(&mut self, op: u16, pts: &[[i16; 2]]) {
         let (mut l, mut t, mut r, mut b) = (i16::MAX, i16::MAX, i16::MIN, i16::MIN);
-        for p in &pts {
+        for p in pts {
             (l, t, r, b) = (l.min(p[0]), t.min(p[1]), r.max(p[0]), b.max(p[1]));
         }
-        self.color(rgb);
-        self.u16(PAINT_POLY);
+        self.u16(op);
         self.u16((10 + 4 * pts.len()) as u16);
         self.rect([l, t, r, b]);
-        for p in &pts {
+        for p in pts {
             self.i16(p[1]);
             self.i16(p[0]);
         }
-        true
     }
 
     /// One `DirectBitsRect` of `pixels` (`width` × `height`, rows from the top) into `dst` (left,

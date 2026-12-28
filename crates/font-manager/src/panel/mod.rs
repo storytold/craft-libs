@@ -9,8 +9,11 @@ pub(crate) mod details;
 pub(crate) mod faces;
 #[cfg(feature = "screen-testing")]
 pub(crate) mod fixtures;
+pub(crate) mod installs;
 pub(crate) mod jobs;
 pub(crate) mod legal;
+mod lines;
+mod reply;
 pub(crate) mod samples;
 pub(crate) mod sources;
 pub(crate) mod specimen;

@@ -304,6 +304,16 @@ impl Grid {
     }
 }
 
+fn branch_end_at(ends: [Option<usize>; 2], index: usize, len: usize) -> Option<usize> {
+    if index == 0 {
+        ends[0]
+    } else if index + 1 == len {
+        ends[1]
+    } else {
+        None
+    }
+}
+
 /// The center lines of one line component (pixel indices of the `w`-wide image). `cut`, for a thin
 /// feature of a wider shape, marks (in `g`) its pixels that touch the shape's area: an end there is
 /// not an end of the ink, and goes to the cut, its cap reaching into the area.
@@ -336,18 +346,14 @@ fn trace_line(
     let coarse = width(&runs);
     let ink = Ink { img, color: ink, reach: (max_width / 2.0).ceil().clamp(1.0, 64.0) as i64 + 2 };
     let (mut widths, mut soft, mut read) = (vec![], 0usize, 0usize);
+    let mut old = Vec::new();
     for r in &mut runs {
         let n = r.pts.len();
-        let old = r.pts.clone();
+        old.clear();
+        old.extend_from_slice(&r.pts);
         for i in 0..n {
             // A junction stays where its pixels put it.
-            let end = if i == 0 {
-                r.ends[0]
-            } else if i + 1 == n {
-                r.ends[1]
-            } else {
-                None
-            };
+            let end = branch_end_at(r.ends, i, n);
             if end.is_some_and(|e| meet.get(e).is_some_and(|&n| n > 1)) {
                 continue;
             }
@@ -368,10 +374,12 @@ fn trace_line(
             soft += usize::from(across.soft);
         }
     }
+    drop(old);
     // The stroke is as wide as the ink at the line's middle point (where no ink could be read, as
     // wide as its pixels make it).
-    widths.sort_by(f64::total_cmp);
-    let width = widths.get(widths.len() / 2).copied().unwrap_or(coarse).clamp(0.25, max_width.max(1.0));
+    let mid = widths.len() / 2;
+    let width = if widths.is_empty() { coarse } else { *widths.select_nth_unstable_by(mid, f64::total_cmp).1 };
+    let width = width.clamp(0.25, max_width.max(1.0));
     // Each end goes where the ink ends, less the half width its cap adds. The cap is square when
     // the ends wide enough to tell are, taken together: the ink reaches as far a third of the width to either side
     // of the line's middle as along it, where a round end stops short by a seventh of the width.
@@ -509,7 +517,7 @@ impl Ink<'_> {
         }
         // The pixel's centre is at `p`'s own half-pixel; the middle is measured from `p`.
         let centre = if upright { y as f64 + 0.5 - p.y } else { x as f64 + 0.5 - p.x };
-        (sum > 0.0).then(|| Across { middle: centre + moment / sum, width: sum, soft })
+        (sum > 0.0).then_some(Across { middle: centre + moment / sum, width: sum, soft })
     }
     /// How much ink (pixels) lies beyond `tip`, going `dir` (a unit vector).
     fn beyond(&self, tip: Point, dir: kurbo::Vec2) -> f64 {

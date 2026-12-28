@@ -4,7 +4,7 @@ use super::words::PdfExportWords;
 use super::{PdfExportMode, PdfSection, PresetDraft};
 use crate::buttons::Button;
 use crate::choice::{Checkbox, Radio, RadioGroup};
-use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
+use crate::contract::{Bind, Entry, Politeness, Props as _, Show as _, ShowContainer as _, clicked};
 use crate::display::{Shade, Text};
 use crate::form::{Field, FieldGroup};
 use crate::layout_components::{Row, Stack};
@@ -56,7 +56,7 @@ pub struct PasswordSwitches {
 pub(super) struct SectionPresses {
     /// Custom… beside the flattener preset.
     pub custom: bool,
-    /// Save Summary… under the Summary.
+    /// Save Summary… at the top of the Summary.
     pub save_summary: bool,
 }
 
@@ -364,6 +364,13 @@ impl Sections<'_> {
             let name = Encryption::for_compatibility(compatibility).label();
             note_text(ui, words.encryption_note.fill(&[("name", name)]));
         });
+        // craft-pdf decides when the encryption is weak; the Summary lists the same warning. It is decided after
+        // the password fields above are edited, so it shows or clears in the same frame.
+        let weak = self.work.warnings(&()).into_iter().find(|warning| warning.id == "weakKey").map(|warning| words.warning_text(&warning));
+        // Beside the passwords, not only in the Summary: it appears as a password is typed, away from the focus.
+        if let Some(weak) = weak {
+            Notice::new(Tone::Warn, Label::from(weak)).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
+        }
     }
 
     fn summary(&mut self, ui: &mut Ui) {
@@ -372,6 +379,11 @@ impl Sections<'_> {
         let standard = words.choice("standard", work.standard.id(), work.standard.label());
         let compatibility = words.choice("compatibility", work.compatibility.id(), work.compatibility.label());
         let encryption = work.encryption().map_or_else(|| words.no_encryption.clone(), |e| Label::from(e.label()));
+        // Above the lists: the host can change its warnings while the button is held down, and their height and the
+        // scroll bar they bring must not move it.
+        if clicked(&Button::new(words.save_summary.clone()).id_salt("save-summary").show(ui)) {
+            self.pressed.save_summary = true;
+        }
         group(ui, "summary", &words.options, |ui| {
             value_row(ui, "standard", &words.standard, &standard);
             value_row(ui, "compatibility", &words.compatibility, &compatibility);
@@ -397,9 +409,6 @@ impl Sections<'_> {
                 }
             });
         });
-        if clicked(&Button::new(words.save_summary.clone()).id_salt("save-summary").show(ui)) {
-            self.pressed.save_summary = true;
-        }
     }
 }
 

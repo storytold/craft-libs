@@ -61,6 +61,34 @@ fn the_one_frame_token_auth_still_authenticates() {
     assert_eq!(repeat_auth_reply("not json"), None);
 }
 
+// An app may serve any printable token it accepts, not only the hex form this module makes: such a
+// token authenticates as given, in one frame or through the challenge, and a wrong token of its
+// length, or the token in another case, does not.
+#[trial]
+fn a_printable_token_authenticates_only_as_given() {
+    let token = "Tc-control_Token.20!";
+    assert!(!is_hex256(token));
+    assert!(one_frame(&auth_line(token), token).1, "the token as given authenticates");
+    let (lower, upper) = (token.to_ascii_lowercase(), token.to_ascii_uppercase());
+    for supplied in ["Tc-control_Token.21!", lower.as_str(), upper.as_str()] {
+        assert_eq!(supplied.len(), token.len());
+        assert!(!one_frame(&auth_line(supplied), token).1, "{supplied} is refused");
+    }
+    assert!(!token_matches("", ""), "an empty server token matches nothing");
+
+    let client_nonce = generate_nonce().unwrap();
+    let proved = |held: &str| {
+        let mut server = ServerHandshake::new();
+        let (reply, step) = server.reply(&challenge_line(&client_nonce), token);
+        assert_eq!(step, AuthStep::Challenged, "{reply}");
+        let server_nonce = reply["result"]["serverNonce"].as_str().unwrap().to_owned();
+        let proof = handshake_proof(held, ProofRole::Client, &client_nonce, &server_nonce).unwrap();
+        server.reply(&proof_line(&proof), token).1 == AuthStep::Authenticated
+    };
+    assert!(proved(token), "a proof keyed by the token authenticates");
+    assert!(!proved(&lower), "a proof keyed by the token in another case does not");
+}
+
 // A client proves it holds the token, and learns that the server does, without the token crossing
 // the wire.
 #[trial]

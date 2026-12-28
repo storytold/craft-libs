@@ -73,7 +73,7 @@ fn read(m: &Map) -> Adjacency {
         let segs: Vec<Seg> = cycle.iter().flat_map(|&h| half_segs(&m.edges, h)).collect();
         segs_to_subpath(&tidy_segments(segs, closed, &m.tidy), closed)
     };
-    let unsheared = |subpaths: Vec<SubPath>| unshear(PathData::new(subpaths), &m.anchors, m.snap);
+    let unsheared = |subpaths: Vec<SubPath>| unshear(PathData::new(subpaths), &m.anchors);
 
     // Connected pieces, by the vertices the edges join, numbered in the order they are first met.
     let vertices = m.edges.iter().flat_map(|e| e.ends).max().map_or(0, |v| v + 1);
@@ -106,16 +106,16 @@ fn read(m: &Map) -> Adjacency {
     let mut face_of: Vec<Option<usize>> = vec![None; 2 * m.edges.len()];
     let mut faces = Vec::with_capacity(m.faces.len());
     for (i, (cycle, _, area)) in m.faces.iter().enumerate() {
-        let holes: Vec<&(Vec<usize>, BezPath)> = m.face_holes.get(i).into_iter().flatten().filter_map(|&k| m.holes.get(k)).collect();
-        for &h in cycle.iter().chain(holes.iter().flat_map(|(c, _)| c)) {
+        let holes = || m.face_holes.get(i).into_iter().flatten().filter_map(|&k| m.holes.get(k));
+        for &h in cycle.iter().chain(holes().flat_map(|(c, _)| c)) {
             if let Some(f) = face_of.get_mut(h) {
                 *f = Some(i);
             }
         }
         let mut subpaths: Vec<SubPath> = path(cycle, true).into_iter().collect();
-        subpaths.extend(holes.iter().filter_map(|(c, _)| path(c, true)));
+        subpaths.extend(holes().filter_map(|(c, _)| path(c, true)));
         // A hole's outer boundary winds the other way: its area is negative.
-        let area = area + holes.iter().map(|(_, bp)| bp.area()).sum::<f64>();
+        let area = area + holes().map(|(_, bp)| bp.area()).sum::<f64>();
         faces.push(MapFace { path: unsheared(subpaths), area, piece: piece_of(cycle) });
     }
 

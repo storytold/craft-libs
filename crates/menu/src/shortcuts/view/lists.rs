@@ -10,13 +10,14 @@ use craft_ui::display::{Shade, Text};
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::list::{List, ListRow};
+use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::motion::Animate as _;
 use craft_ui::text::TextField;
 use egui::Ui;
 
 use super::Titles;
 use super::detail::{binding_text, label_of, new_shortcut};
-use super::table::stamp_of;
+use super::table::{areas_stamp, row_keys, stamp_of};
 use crate::shortcuts::rows::Line;
 use crate::shortcuts::state::{DialogState, Env};
 
@@ -66,7 +67,7 @@ fn categories(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
     Text::new(words.categories.clone()).show(ui);
     // lean: rows are counted at the control height; the cap follows the room, so a taller dialog shows more categories.
-    let row = craft_ui::style::StyleCx::with_root(ui.ctx(), |style| style.control().height);
+    let row = craft_ui::style::StyleCx::of_env(ui.ctx(), &craft_ui::runtime::env::Env::of(ui)).control().height;
     let rows = ((ui.available_height() * CATEGORY_SHARE / row.max(1.0)).floor() as u16).max(CATEGORY_ROWS);
     let labels: Vec<String> = state.areas.iter().map(|area| area.label.clone()).collect();
     let at = state.areas.iter().position(|area| area.id == state.area);
@@ -77,6 +78,7 @@ fn categories(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
         .max_rows(rows)
         .select(SelectMode::Single)
         .selection(Bind::bound(&mut selection))
+        .rows_stamp(areas_stamp(&state.areas))
         .show_items(ui, &Titles(&labels), &mut |key, _| ListRow::new(labels[*key].clone()));
     for event in out.events {
         if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
@@ -92,18 +94,22 @@ fn categories(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
 fn commands(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
     Text::new(words.commands.clone()).show(ui);
-    let (commands, labels): (Vec<CommandRef>, Vec<String>) = state
+    let (commands, rows): (Vec<CommandRef>, Vec<(String, Option<String>)>) = state
         .lines(env)
         .lines
         .iter()
         .filter_map(|line| match line {
-            Line::Row(row) => Some((row.command.clone(), row.label.clone())),
+            Line::Row(row) => Some((row.command.clone(), (row.label.clone(), row.icon.clone()))),
             _ => None,
         })
         .unzip();
+    let labels: Vec<String> = rows.iter().map(|(label, _)| label.clone()).collect();
     let at = state.selected.as_ref().and_then(|selected| commands.iter().position(|command| command == selected));
     let mut selection = Selection::new(at.into_iter().collect(), at, at);
-    let stamp = stamp_of(&state.area, &state.query, &format!("{:?}", state.filter));
+    // The list shows the rows only, without the table's headers: a row's position is its place among the rows.
+    let order = row_keys(&state.lines(env).lines).map(|(_, key, _)| key.to_owned()).collect::<Vec<_>>();
+    let stamp =
+        stamp_of(&state.area, &state.query, &format!("{:?}", state.filter), order.iter().enumerate().map(|(at, key)| (at, key.as_str(), None)));
     // A category of the app's own that holds no command says so; a search that found nothing says that instead.
     let empty = if state.lines(env).category_empty { words.no_commands_in_this_category_yet.clone() } else { words.no_matching_commands.clone() };
     let out = List::<usize>::new(words.commands.clone())
@@ -112,7 +118,15 @@ fn commands(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
         .selection(Bind::bound(&mut selection))
         .empty(empty)
         .rows_stamp(stamp)
-        .show_items(ui, &Titles(&labels), &mut |key, _| ListRow::new(labels[*key].clone()));
+        .show_items(ui, &Titles(&labels), &mut |key, _| {
+            // An area that shows icons (`Area::with_icons`) puts the command's icon before its label, as the table does.
+            let (label, icon) = &rows[*key];
+            let row = ListRow::new(label.clone());
+            match icon {
+                Some(icon) => row.icon(IconSpec::svg(craft_behavior::IconId::from(std::borrow::Cow::Owned(icon.clone())))),
+                None => row,
+            }
+        });
     for event in out.events {
         if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
             && let Some(command) = keys.last().and_then(|key| commands.get(*key))

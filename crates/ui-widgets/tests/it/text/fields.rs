@@ -1,13 +1,16 @@
 //! Typing runs, submit and escape, undo, completion, the number field and the caret blink.
 
 use super::kit::Rig;
+use craft_behavior::Intent;
 use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::primitives::{Completer, Completion};
-use craft_ui::testing::input::key_press;
+use craft_ui::testing::focus::intents_of;
+use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::text::{caret, painted};
 use craft_ui::testing::trial;
 use craft_ui::text::{NumberField, TextField};
 use egui::{Event, Key, Modifiers};
+use std::cell::Cell;
 use std::ops::Range;
 
 struct Prefixes;
@@ -115,6 +118,39 @@ fn enter_accepts_a_completion_only_where_the_field_completes_on_enter() {
     }
 }
 
+/// The Enter a field hands to its open list keeps its place among the pass's events, so the list tells the press from
+/// the auto-repeats of the held key.
+#[trial]
+fn a_held_enter_reaches_the_completion_list_as_one_press() {
+    for marked in [true, false] {
+        let mut rig = Rig::new("");
+        rig.focus();
+        let presses = Cell::new(0);
+        let frame = |rig: &mut Rig, events: Vec<Event>| {
+            let (text, seen) = (&mut rig.text, &mut rig.seen);
+            let list = seen.id.with("completions");
+            rig.frames.frame(events, |ui| {
+                let ctx = ui.ctx().clone();
+                let mut intents = intents_of(&ctx, Some(list), false);
+                while intents.take_press(&ctx, &Intent::Activate) {
+                    presses.set(presses.get() + 1);
+                }
+                let field = TextField::new("Name", Bind::bound(&mut *text)).complete(Prefixes).complete_on_enter().id_salt("name");
+                let out = field.show(ui);
+                seen.rect = out.response.rect;
+                seen.id = out.response.id;
+            });
+        };
+        frame(&mut rig, vec![Event::Text("al".into())]);
+        for _ in 0..4 {
+            frame(&mut rig, vec![]);
+        }
+        let repeat = if marked { key_repeat(Key::Enter, Modifiers::NONE) } else { key_press(Key::Enter, Modifiers::NONE) };
+        frame(&mut rig, vec![key_press(Key::Enter, Modifiers::NONE), repeat]);
+        assert_eq!(presses.get(), 1, "the list reads one press and no repeat, repeats marked: {marked}");
+    }
+}
+
 /// Completes "sum" and "sumif", each marked, with a description.
 struct Marked;
 
@@ -156,6 +192,56 @@ fn the_completion_list_describes_the_highlighted_candidate() {
     );
     let second = shown_after(&mut rig, vec![key_press(Key::ArrowDown, Modifiers::NONE)]);
     assert!(second.iter().any(|t| t == "Adds numbers that meet a condition."), "the description follows the highlight: {second:?}");
+}
+
+/// What a frame of a field built with `up_down_reports` (and `tab_reports` when `with_tab`) handed back: the passes
+/// that reported Up or Down, with the direction, and the passes that reported Tab.
+fn recall_frame(rig: &mut Rig, with_tab: bool, events: Vec<Event>) -> (Vec<bool>, Vec<bool>) {
+    let (text, seen) = (&mut rig.text, &mut rig.seen);
+    let (mut up_down, mut tab) = (Vec::new(), Vec::new());
+    rig.frames.frame(events, |ui| {
+        let field = TextField::new("Name", Bind::bound(&mut *text)).id_salt("name").up_down_reports();
+        let out = if with_tab { field.tab_reports() } else { field }.show(ui);
+        seen.rect = out.response.rect;
+        seen.id = out.response.id;
+        up_down.extend(out.up_down);
+        tab.extend(out.tab);
+    });
+    (up_down, tab)
+}
+
+/// A field that reports Up and Down keeps them: each comes back once, in the pass that received it, with its
+/// direction, the caret stays where it was and the text is unchanged. With `tab_reports` as well, the field keeps
+/// both: Up and Down still report, and Tab reports and leaves the focus in the field.
+#[trial]
+fn a_field_that_reports_up_and_down_keeps_them_and_hands_each_back() {
+    for with_tab in [false, true] {
+        let mut rig = Rig::new("loop 4");
+        rig.focus();
+        for key in [Key::Home, Key::ArrowRight, Key::ArrowRight] {
+            recall_frame(&mut rig, with_tab, vec![key_press(key, Modifiers::NONE)]);
+            recall_frame(&mut rig, with_tab, vec![]);
+        }
+        let widget = rig.widget();
+        let before = caret(&rig.frames.ctx, widget);
+        assert!(before.is_some_and(|at| at > 0), "with tab {with_tab}: the caret stands inside the text: {before:?}");
+        for (key, up) in [(Key::ArrowUp, true), (Key::ArrowDown, false)] {
+            let (reported, _) = recall_frame(&mut rig, with_tab, vec![key_press(key, Modifiers::NONE)]);
+            assert_eq!(reported, [up], "with tab {with_tab}: {key:?} is handed back once, with its direction");
+            let (later, _) = recall_frame(&mut rig, with_tab, vec![]);
+            assert!(later.is_empty(), "with tab {with_tab}: {key:?} was reported again in a frame without it");
+            assert_eq!(caret(&rig.frames.ctx, widget), before, "with tab {with_tab}: {key:?} moved the caret");
+        }
+        assert_eq!(rig.text, "loop 4", "with tab {with_tab}: Up and Down changed the text");
+        if with_tab {
+            let focus = craft_ui::testing::focus::egui_focused(&rig.frames.ctx);
+            let (up_down, tab) = recall_frame(&mut rig, with_tab, vec![key_press(Key::Tab, Modifiers::NONE)]);
+            recall_frame(&mut rig, with_tab, vec![]);
+            assert_eq!(tab, [true], "Tab is reported once beside Up and Down");
+            assert!(up_down.is_empty(), "Tab was reported as Up or Down");
+            assert_eq!(craft_ui::testing::focus::egui_focused(&rig.frames.ctx), focus, "Tab left a field that reports it");
+        }
+    }
 }
 
 /// With `RootEnv::escape_leaves_fields` Escape takes the focus from a field clicked into, with typing to revert or none;

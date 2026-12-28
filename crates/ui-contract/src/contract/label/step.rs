@@ -1,10 +1,11 @@
 //! Running the label step: for a container's row or a leaf child, with its label scope.
 
 use super::leaf::{LabelLeaf, colon, reset_cell, reset_slot};
-use super::place::{Placed, decide, hidden_control, label_gap};
+use super::place::{Placed, decide, hidden_control, label_gap, with_tolerance};
 use super::props::{FieldLayout, LabelKind, SideLabel};
 use crate::contract::Props;
 use crate::contract::Show;
+use crate::contract::Tooltip;
 use crate::contract::cx::Under;
 use crate::runtime::access::{
     self,
@@ -57,16 +58,21 @@ pub(crate) struct LabelIn<'a> {
     pub claims: bool,
     /// The container shows its control's validity message as its status line (`FooterRegion::status`).
     pub status: bool,
+    /// The container's tooltip, which the controls inside show and report as their hint (`scope::field_tooltip`).
+    pub tooltip: Option<&'a Tooltip>,
     /// The size of the content shown after the label's text, inside the label; zero without one.
     pub trailing: Vec2,
 }
 
-/// The label the scope records, with its link state and any detail and help text for the control's description.
+/// The label fact the scope records: the name's text, its link state, and the detail, the info mark's text and the help
+/// line (resolved) as the control's description. The mark takes no Tab stop, so this is how the keyboard reaches what it
+/// explains.
 fn field_label(env: &Env, input: &LabelIn<'_>, id: Id, rect: Rect) -> FieldLabel {
-    let mut label = FieldLabel::new(id, rect, input.text.as_str()).role(input.side.role).status(input.status);
+    let mut label = FieldLabel::new(id, rect, input.text.as_str()).role(input.side.role).status(input.status).tooltip(input.tooltip.cloned());
     label.is_link = input.side.press == super::props::LabelPress::Link;
-    let described: Vec<String> =
-        [input.side.detail.as_ref(), input.help].into_iter().flatten().map(|text| env.view().resolve(text).as_str().to_owned()).collect();
+    let resolved = |text| env.view().resolve(text).as_str().to_owned();
+    let info = input.side.info.as_ref().map(|info| crate::contract::tooltip::resolve_spec(&env.view(), info.spec(), input.enabled));
+    let described: Vec<String> = input.side.detail.as_ref().map(resolved).into_iter().chain(info).chain(input.help.map(resolved)).collect();
     if described.is_empty() { label } else { label.detail(described.join(". ")) }
 }
 
@@ -104,7 +110,7 @@ pub(crate) struct LeafLabel<'a> {
 /// child's own (a disabled field's label does not scrub), the size, and the inside label of `side`.
 pub(crate) fn leaf_under<C: Show>(env: &Env, side: &SideLabel, child: &C, (enabled, size): (bool, craft_theme::ControlSize)) -> Under {
     let enabled = enabled && child.common(crate::contract::Internal::new()).enabled.unwrap_or(true);
-    Under { enabled, size, inside: super::props::inside(env.view(), side, enabled) }
+    Under { inside: super::props::inside(env.view(), side, enabled), ..Under::new(enabled, size) }
 }
 
 /// A leaf child's label step that has run: the rect left for the child and the scope the caller closes.
@@ -185,6 +191,7 @@ fn leaf_input<'a>(env: &Env, at: &LeafLabel<'a>, row: Rect, facts: LeafFacts, tr
         in_column: facts.in_column,
         claims: facts.claims,
         status: false,
+        tooltip: None,
         trailing,
     }
 }
@@ -258,8 +265,15 @@ fn decide_step(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Decided {
     let content = input.trailing.x > 0.0;
     let facts = LeafFacts { control_min: input.control_min, in_column: input.in_column, claims: input.claims };
     if input.side.shows_no_leaf(content) {
-        let control = hidden_control(&ctx, env, input, flow, gap);
-        return Decided { placed: Placed { label: Rect::NOTHING, control, trailing: Rect::NOTHING, caption: 0.0 }, leaf: None, facts };
+        let (control, column) = hidden_control(&ctx, env, input, flow, gap);
+        let placed = Placed {
+            label: Rect::NOTHING,
+            control,
+            trailing: Rect::NOTHING,
+            caption: 0.0,
+            column: column.map(|column| (crate::layout::LABELS, column)),
+        };
+        return Decided { placed, leaf: None, facts };
     }
     let slot = reset_slot(env, input.side, reset.is_some());
     let mut leaf = LabelLeaf::new(input.side.kind.shown(input.text).clone(), slot);
@@ -468,6 +482,9 @@ fn flow_leaf_row<C: Show>(
     } else {
         decided_control.max.x.max(decided_label.max.x) - avail.min.x
     };
+    // A label or control the step let run past the room by a rounding still takes no more than the room: a wider slot
+    // would start a new line in a wrapping row.
+    let extent = if !egui_cell && extent <= with_tolerance(ui.ctx(), avail.width()) { extent.min(avail.width()) } else { extent };
     // The child's own height: a stacked label pushes the control down, and a label taller than the control reaches
     // below it.
     let height = (decided_control.bottom().max(decided_label.bottom()) - row.top()).max(ideal.y);
@@ -568,6 +585,7 @@ fn named_directly(env: &Env, container: Id) -> bool {
 /// the scope is part of the field's arrangement, as the accessibility tree has it (`ScopeNode::arranged`): the label
 /// names the group, and the control shows its own label. An inert control that is not the collection item the scope
 /// shows takes no space, so its label is not shown either. Every other leaf shows as it is.
+#[inline(never)]
 pub(crate) fn show_leaf_in_flow<C: Show>(mut child: C, ui: &mut Ui) -> C::Output {
     let env = Env::of(ui);
     let named_by_scope = env.arena.is_none() && scope::label_container(ui.ctx()).is_some_and(|container| named_directly(&env, container));

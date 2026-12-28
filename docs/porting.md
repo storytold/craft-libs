@@ -133,6 +133,8 @@ The old app is the visual reference, but not automatically right: judge each dif
 | Input methods | `synthetic::input_method`, or one by one `synthetic::Click` (a point, or a node of the access tree by `id` or `label` as its `target`), `Focus`, `KeyPress`, `Move::from_params`, `Drag`: the checked parameters of `ui.click`, `ui.focus`, `ui.key`, `ui.move`, `ui.drag` and the other input methods | Dispatches the method names to them and replies `Reply::AfterInput` |
 | Widget tree | `access::inspect` (`ui.inspect`'s widget list), `access::resolve` (the one node an `id` or `label` names), read from the tree `server::serve` has the window host keep | Adds its own fields to `ui.inspect`'s reply |
 | Dialog methods | `dialogs`: `ui.dialog.set`, `ui.dialog.confirm`, `ui.dialog.cancel` and the dialog list | Dispatches them; may add `ui.dialog.open` for its own dialog kinds |
+| Notice methods | `notices::notice_method`: `ui.notice {text, error?, sticky?}` posts one notice on the app's `NoticeCenter` | Dispatches it with the center it shows |
+| Preferences methods | `preferences::preferences_method`: `ui.preferences.page {page}` selects a page of the preferences window's `PreferencesState` | Dispatches it with the window's state and its own page ids |
 | Screenshots | `ScreenshotParams` (`ui.screenshot {path?, region?}`), `Captures` (the bounded queue), `screenshot_reply` (the crop to the region, PNG encoding) | Allocates a token for `ui.screenshot`, drives the queue each frame, supplies the file writer |
 | View and window state | nothing | Methods such as `ui.set` (tool, panels, theme), `ui.resize`, `engine.execute` |
 

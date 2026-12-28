@@ -10,16 +10,16 @@ use super::model::{Closed, PreferencesDraft, PreferencesOutput};
 use super::page::{PreferencesLayout, PreferencesPage, SuggestionMemory};
 use super::words::{PreferencesCaptionWords, PreferencesWords};
 use crate::buttons::Button;
-use crate::contract::{Bind, Props as _, SaveKey, Scroll, Show as _, ShowContainer as _, clicked, reset_scroll};
+use crate::contract::{Bind, EnterConfirms, Props as _, SaveKey, Scroll, Show as _, ShowContainer as _, clicked, reset_scroll};
 use crate::dialog::{ButtonPlace, Dialog, DialogOutput};
 use crate::display::{Shade, Text};
 use crate::layout_components::{Row, Stack};
 use crate::notices::{Notice, NoticeLayout};
 use crate::runtime::access::part_key;
-use crate::runtime::env::{Env, Label};
+use crate::runtime::env::{AppValues, Env, Label, with_values};
 use crate::runtime::frame::request_repaint;
 use crate::runtime::memory::{Remember as _, StageAccess};
-use crate::runtime::overlay::CloseReason;
+use crate::runtime::overlay::{Backdrop, CloseReason};
 use crate::runtime::words::CommonWords;
 use crate::sections::{DialogRole, FooterButton};
 use crate::style::TypeRole;
@@ -88,6 +88,10 @@ pub struct PreferencesState {
     /// The suggestion list under the field, keyed by the search text it last saw. Only
     /// [`PreferencesLayout::Classic`] has the list.
     pub(super) suggestions: SuggestionMemory,
+    /// The search text whose results panel is open.
+    pub(super) results: Option<String>,
+    /// The setting picked from the results, while its row is highlighted.
+    pub(super) located: Option<super::results::Located>,
 }
 
 impl PreferencesState {
@@ -96,6 +100,20 @@ impl PreferencesState {
     pub fn pick_page(&mut self, page: &str) {
         page.clone_into(&mut self.selected);
         self.suggestions.close_at(&self.search);
+    }
+
+    /// Shows the setting `key` of the page `page` as a pick from the search's results panel does: the panel closes, the
+    /// search clears, the page shows and the setting's row is highlighted for about two seconds. No value changes. A
+    /// host's automation picks a result ([`results`](fn@super::results)) through it. [`PreferencesLayout::Cards`]
+    /// brings the page's card into view, again when it was in view before, and highlights no row. A pick the host
+    /// queues here waits for the next pass that shows the page, also in a window shown later; a pick the results panel
+    /// made is dropped when the host stops showing the window before its page shows, and starts nothing on reopening.
+    pub fn pick_result(&mut self, page: &str, key: &str) {
+        page.clone_into(&mut self.selected);
+        self.scrolled_to.clear();
+        self.search.clear();
+        self.results = None;
+        self.located = Some(super::results::Located::new(page, key));
     }
 }
 
@@ -114,9 +132,12 @@ impl PreferencesState {
 ///   nothing is saved before OK or Apply. Reset Section resets the shown page's rows in the draft.
 /// - **Buttons.** OK applies and closes, Apply applies and stays (enabled while the draft differs), Cancel drops the
 ///   draft. A failed apply keeps the window open and shows its message in the footer. Enter activates OK and Escape
-///   cancels, once the search text, a field's own gesture and a popup have had them. With
-///   [`help`](PreferencesWindow::help) a Help button leads the footer: it opens its page and applies and closes
-///   nothing. The buttons are keyed `ok`, `cancel`, `apply` and `help` under the window's key.
+///   cancels, once the search text, a field's own gesture and a popup have had them. A click on a checkbox takes the
+///   focus from the search field, and a closed list leaves Enter to OK ([`EnterConfirms`]). While
+///   [`PreferencesDraft::ok_blocked`] gives a reason, OK, Enter and Apply are disabled and the footer shows the reason
+///   (a failed apply's message takes its place while it shows). With [`help`](PreferencesWindow::help) a Help button
+///   leads the footer: it opens its page and applies and closes nothing. The buttons are keyed `ok`, `cancel`, `apply`
+///   and `help` under the window's key.
 /// - **Layout.** [`layout`](PreferencesWindow::layout) passes a [`PreferencesLayout`] to the page:
 ///   [`PreferencesLayout::Cards`] shows one scrolling column of cards with the search's match count, and the window
 ///   opens narrower, as it needs no room for a page list. [`PreferencesLayout::ClassicFooter`] has no search field
@@ -151,6 +172,12 @@ pub struct PreferencesWindow<'a> {
     /// Draws the window as a dialog layer even where OS windows exist.
     #[prop(flag)]
     embedded: bool,
+    /// What the window draws behind it. The default is [`Backdrop::Scrim`], which dims the app; [`Backdrop::None`] leaves
+    /// it undimmed, for a host that judges its settings (theme, UI scale) against the page behind the window. Input
+    /// below the window stays blocked either way. It only shows where the window is a layer in the app's window
+    /// ([`embedded`](PreferencesWindow::embedded) or no OS windows), not in its own OS window.
+    #[prop]
+    backdrop: Option<Backdrop>,
     /// Keeps the window's place and size across runs under `key`.
     #[prop]
     remember: Option<SaveKey>,
@@ -181,6 +208,10 @@ pub struct PreferencesWindow<'a> {
     /// and Next.
     #[prop(flag)]
     page_steps: bool,
+    /// Leaves Apply out of a [`PreferencesMode::Staged`] window's footer: OK applies and closes, Cancel drops the draft
+    /// (an app whose settings dialog never had Apply).
+    #[prop(flag)]
+    hide_apply: bool,
     /// Shows the description ([`RowSpec::description`](super::RowSpec::description)) under the page and above the
     /// buttons. The line names the row with a visible focus ring or the row under the pointer, in that order. Text
     /// wraps and scrolls beyond three caption lines or one third of the page's available height, whichever is less.
@@ -294,6 +325,7 @@ impl<'a> PreferencesWindow<'a> {
             state,
             title: None,
             embedded: false,
+            backdrop: None,
             remember: None,
             mode: PreferencesMode::Staged,
             layout: PreferencesLayout::Paged,
@@ -302,6 +334,7 @@ impl<'a> PreferencesWindow<'a> {
             help: None,
             automation_key: None,
             page_steps: false,
+            hide_apply: false,
             descriptions: false,
         }
     }
@@ -312,6 +345,7 @@ impl<'a> PreferencesWindow<'a> {
             state,
             title,
             embedded,
+            backdrop,
             remember,
             mode,
             layout,
@@ -320,21 +354,24 @@ impl<'a> PreferencesWindow<'a> {
             help,
             automation_key,
             page_steps,
+            hide_apply,
             descriptions,
         } = self;
-        // Cards scroll from page to page, and a classic window has its own Prev and Next.
-        let page_steps = page_steps && !matches!(layout, PreferencesLayout::Cards | PreferencesLayout::Classic);
+        // Cards scroll from page to page, a classic window has its own Prev and Next, and tabs step through the strip.
+        let page_steps = page_steps && !matches!(layout, PreferencesLayout::Cards | PreferencesLayout::Classic | PreferencesLayout::Tabs);
         let env = Env::of(ui);
         let words = env.words::<PreferencesWords>();
         let common = env.words::<CommonWords>();
 
         let nested = host.nested_open();
-        let can_ok = host.can_ok() && !nested;
-        let differs = host.differs() && !nested;
+        // Read before the host moves into the session: the footer shows it, and OK, Enter and Apply follow it.
+        let blocked = host.ok_blocked();
+        let can_ok = blocked.is_none() && !nested;
+        let differs = host.differs() && blocked.is_none() && !nested;
         let title = title.unwrap_or_else(|| words.title.clone());
         let mut ok = FooterButton::new(common.ok.clone(), DialogRole::Accept).enabled(can_ok).key(OK_PART);
-        if !can_ok {
-            ok = ok.disabled_reason(words.cannot_ok.clone());
+        if let Some(reason) = blocked.clone().or_else(|| nested.then(|| words.cannot_ok.clone())) {
+            ok = ok.disabled_reason(reason);
         }
         let classic = layout == PreferencesLayout::Classic;
         // ClassicFooter leads its footer with Help and Reset… as the footer's own controls.
@@ -348,7 +385,7 @@ impl<'a> PreferencesWindow<'a> {
             .collect();
         buttons.push(ok);
         if mode != PreferencesMode::Live {
-            if mode == PreferencesMode::Staged && !classic && !foot_leads {
+            if mode == PreferencesMode::Staged && !hide_apply && !classic && !foot_leads {
                 buttons.push(FooterButton::new(words.apply.clone(), DialogRole::Other).enabled(differs).stays_open(true).key(APPLY_PART));
             }
             buttons.push(FooterButton::new(common.cancel.clone(), DialogRole::Cancel).enabled(!nested).key(CANCEL_PART));
@@ -361,7 +398,7 @@ impl<'a> PreferencesWindow<'a> {
         }
 
         let (size, least) = match layout {
-            PreferencesLayout::Paged => (DEFAULT_SIZE, MIN_SIZE),
+            PreferencesLayout::Paged | PreferencesLayout::Tabs => (DEFAULT_SIZE, MIN_SIZE),
             PreferencesLayout::Cards => (CARDS_SIZE, CARDS_MIN_SIZE),
             PreferencesLayout::Classic => (CLASSIC_SIZE, MIN_SIZE),
             PreferencesLayout::ClassicFooter => (CLASSIC_FOOTER_SIZE, MIN_SIZE),
@@ -406,6 +443,9 @@ impl<'a> PreferencesWindow<'a> {
         }
         if !embedded {
             dialog = dialog.viewport();
+        }
+        if let Some(backdrop) = backdrop {
+            dialog = dialog.backdrop(backdrop);
         }
         if let Some(key) = remember {
             dialog = dialog.remember(key);
@@ -467,6 +507,8 @@ impl<'a> PreferencesWindow<'a> {
                 let message = session.borrow().work.error.clone();
                 if let Some(message) = message {
                     Notice::new(Tone::Bad, Label::from(message)).layout(NoticeLayout::Inline).show(ui);
+                } else if let Some(reason) = &blocked {
+                    Notice::new(Tone::Bad, reason.clone()).layout(NoticeLayout::Inline).show(ui);
                 }
             })
             .opened(Bind::bound(&mut open))
@@ -495,7 +537,11 @@ impl<'a> PreferencesWindow<'a> {
                         Some(key) => shown_page.automation_key(key.clone()),
                         None => shown_page,
                     };
-                    let shown = shown_page.show(ui, &mut *session.host);
+                    // Enter after a click on a checkbox, or on a closed list, is the window's OK, also in rows the host draws.
+                    let confirms = |values: &mut AppValues| {
+                        values.set(EnterConfirms::new(true));
+                    };
+                    let shown = with_values(ui, confirms, |ui| shown_page.show(ui, &mut *session.host));
                     (color_request, page, pages) = (shown.pick_color, shown.page, shown.pages);
                     escaped = shown.escaped;
                     description = shown.description;
@@ -516,8 +562,9 @@ impl<'a> PreferencesWindow<'a> {
                     cx.request_close();
                 }
                 session.host.nested(ui);
-                // Each pass applies its own edits; a successful apply clears differs before any second pass.
-                if live && session.work.error.is_none() && session.host.differs() {
+                // Each pass applies its own edits; a successful apply clears differs before any second pass. The block
+                // is read again here, as this pass's edits can raise or clear it.
+                if live && session.work.error.is_none() && session.host.differs() && session.host.ok_blocked().is_none() {
                     session.apply(cx);
                 }
                 if page_steps {

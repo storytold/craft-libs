@@ -30,6 +30,8 @@ pub(crate) struct StopsIn<'a> {
     /// The roving group of the body this component is shown in, when it joined it in this pass (`Cx::join_roving`): its
     /// own stop and its focusable parts join it.
     pub group: Option<Id>,
+    /// The enclosing column for vertical arrows in a spatial group.
+    pub column: Option<Id>,
     /// The roving group of the innermost body this component is shown in, whether or not it joined it.
     pub body: Option<Id>,
     /// The arena root this component is shown in, whether or not it joined the arena.
@@ -94,7 +96,8 @@ pub(crate) fn register_stops(input: &StopsIn<'_>) -> Vec<Stop> {
         focus::register_group(ctx, if let Some(arrival) = arrival { group.selected(arrival) } else { group });
     }
     let own = || {
-        let stop = Stop::new(input.id, input.keys).root(input.holder).role(input.role).in_body(input.body).in_arena(input.arena);
+        let mut stop = Stop::new(input.id, input.keys).root(input.holder).role(input.role).in_body(input.body).in_arena(input.arena);
+        stop.column = input.column;
         let stop = if input.default_stop { stop.default_stop() } else { stop };
         let stop = if input.press_only { stop.press_only() } else { stop };
         if input.text { stop.text() } else { stop }
@@ -125,8 +128,13 @@ pub(crate) fn register_stops(input: &StopsIn<'_>) -> Vec<Stop> {
             // Inherited roles take Delete from their component unless DeleteRouting requires a part declaration.
             let role = extras.key_role.unwrap_or(input.role.deletes(!declared && input.role.deletes));
             let role = role.deletes(extras.deletes || role.deletes).nudge(extras.nudges || role.nudge);
-            let stop = own().part(PartRef { key: decl.key, index: decl.index }).role(role);
+            let mut stop = own().part(PartRef { key: decl.key, index: decl.index }).role(role);
+            if extras.button_keys {
+                stop.keys = focus::KeyUse::of(craft_behavior::Input::Pointer);
+                stop.text = false;
+            }
             let stop = if extras.default_stop { stop.default_stop() } else { stop };
+            let stop = if let Some(activate) = extras.activate { stop.activate(activate) } else { stop };
             // A part group that joined the body's roving group has its parts registered there, unless it nests in it.
             let joined = group.map(|_| parts_group(ctx, input.id, input.group.filter(|_| !nested)));
             let stop = if let Some(group) = row_parts.or(joined).or(input.row) { stop.in_group(group) } else { stop };

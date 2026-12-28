@@ -30,8 +30,22 @@ use std::io::Read;
 pub const EXTENSION: &str = "stencilcraft";
 /// The format name stored in the header.
 pub const FORMAT_NAME: &str = "stencilcraft";
-/// The document format version this crate reads and writes.
+/// The base document format version: the one written unless the content needs a newer one
+/// ([`File::to_json_pretty`]), and the oldest this crate reads.
 pub const FORMAT_VERSION: u64 = 2;
+/// The newest document format version this crate reads. A file in [`FORMAT_VERSION`] to this
+/// version, both included, is read; anything else is refused with [`Error::Version`]. A writer
+/// emits a version above [`FORMAT_VERSION`] only for content a base-version reader would lose
+/// ([`File::to_json_pretty_at`]), so a build that reads only the base version refuses that file
+/// by its version instead of silently dropping what it does not know.
+pub const NEWEST_FORMAT_VERSION: u64 = 3;
+/// The first version whose files may hold an image turned by `rotation_deg`.
+pub const TURNED_IMAGE_SINCE: u64 = 3;
+/// The first version whose operations may carry a strategy override, Fill settings or Raster
+/// settings.
+pub const STRATEGY_SINCE: u64 = 3;
+/// The first version whose operations may hold an image among their members.
+pub const IMAGE_MEMBER_SINCE: u64 = 3;
 /// The top-level member containing the format header.
 pub const HEADER_KEY: &str = "stencilcraft";
 
@@ -121,12 +135,27 @@ impl<T> File<T> {
         Self { document }
     }
 
-    /// Writes the current format header and flattened wire fields as indented JSON.
+    /// Writes the base format header ([`FORMAT_VERSION`]) and flattened wire fields as indented
+    /// JSON. Content that needs a newer version goes through [`File::to_json_pretty_at`].
     pub fn to_json_pretty(&self) -> Result<String, Error>
     where
         T: Serialize,
     {
-        let raw = RawFileRef { header: HeaderRef { name: FORMAT_NAME, version: FORMAT_VERSION }, document: &self.document };
+        self.to_json_pretty_at(FORMAT_VERSION)
+    }
+
+    /// Writes the flattened wire fields under the header for `version`, from [`FORMAT_VERSION`]
+    /// to [`NEWEST_FORMAT_VERSION`]. Any other version is refused with [`Error::Version`] and
+    /// nothing is written. Choosing the version is the caller's job: it knows which content a
+    /// reader of an older version could not hold.
+    pub fn to_json_pretty_at(&self, version: u64) -> Result<String, Error>
+    where
+        T: Serialize,
+    {
+        if !(FORMAT_VERSION..=NEWEST_FORMAT_VERSION).contains(&version) {
+            return Err(Error::Version { found: version, supported: NEWEST_FORMAT_VERSION });
+        }
+        let raw = RawFileRef { header: HeaderRef { name: FORMAT_NAME, version }, document: &self.document };
         let value = serde_json::to_value(raw).map_err(Error::Json)?;
         serde_json::to_string_pretty(&value).map_err(Error::Json)
     }
@@ -150,8 +179,8 @@ impl File<DocumentFields> {
 
     fn from_wire(wire: RawWire) -> Result<Self, Error> {
         let version = header_version(&wire.fields)?;
-        if version != FORMAT_VERSION {
-            return Err(Error::Version { found: version, supported: FORMAT_VERSION });
+        if !(FORMAT_VERSION..=NEWEST_FORMAT_VERSION).contains(&version) {
+            return Err(Error::Version { found: version, supported: NEWEST_FORMAT_VERSION });
         }
         let raw: RawFile<DocumentFields> = serde_json::from_value(Value::Object(wire.fields)).map_err(|source| Error::Document { source })?;
         Ok(Self { document: raw.document })
@@ -176,8 +205,8 @@ where
 
     fn from_typed_wire(wire: RawWire) -> Result<Self, Error> {
         let version = header_version(&wire.fields)?;
-        if version != FORMAT_VERSION {
-            return Err(Error::Version { found: version, supported: FORMAT_VERSION });
+        if !(FORMAT_VERSION..=NEWEST_FORMAT_VERSION).contains(&version) {
+            return Err(Error::Version { found: version, supported: NEWEST_FORMAT_VERSION });
         }
         let raw: RawFile<T> = serde_json::from_value(Value::Object(wire.fields)).map_err(|source| Error::Document { source })?;
         Ok(Self { document: raw.document })
@@ -362,8 +391,9 @@ pub enum Error {
     /// The input has no valid StencilCraft format header.
     #[error("not a stencilcraft file")]
     NotStencilCraft,
-    /// The input names a version this build does not read.
-    #[error("format version {found}, this build reads {supported}")]
+    /// The input names a version this build does not read. `supported` is the newest it reads;
+    /// the oldest is [`FORMAT_VERSION`].
+    #[error("format version {found}, this build reads versions {FORMAT_VERSION} to {supported}")]
     Version { found: u64, supported: u64 },
     /// The JSON envelope is valid, but a required or typed wire field is malformed.
     #[error("{source}")]
@@ -377,7 +407,7 @@ mod tests {
     use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
 
-    use super::{DocumentFields, Error, FORMAT_VERSION, File};
+    use super::{DocumentFields, Error, FORMAT_VERSION, File, NEWEST_FORMAT_VERSION};
 
     fn fields() -> DocumentFields {
         DocumentFields {
@@ -455,13 +485,51 @@ mod tests {
     }
 
     #[test]
-    fn strict_readers_accept_only_the_current_version() {
-        for version in [1, 3] {
+    fn readers_accept_the_base_version_up_to_the_newest_and_nothing_else() {
+        for version in [0, 1, NEWEST_FORMAT_VERSION + 1, 99] {
             let text = format!(r#"{{"stencilcraft":{{"name":"stencilcraft","version":{version}}}}}"#);
-            assert!(matches!(File::read(&text), Err(Error::Version { found, supported: FORMAT_VERSION }) if found == version));
-            assert!(matches!(File::read_from(Cursor::new(&text)), Err(Error::Version { found, supported: FORMAT_VERSION }) if found == version));
+            assert!(matches!(File::read(&text), Err(Error::Version { found, supported: NEWEST_FORMAT_VERSION }) if found == version));
+            assert!(
+                matches!(File::read_from(Cursor::new(&text)), Err(Error::Version { found, supported: NEWEST_FORMAT_VERSION }) if found == version)
+            );
         }
-        assert!(File::read(r#"{"stencilcraft":{"name":"stencilcraft","version":2},"board":{},"kerf":{},"layers":[]}"#).is_ok());
+        for version in FORMAT_VERSION..=NEWEST_FORMAT_VERSION {
+            let text = format!(r#"{{"stencilcraft":{{"name":"stencilcraft","version":{version}}},"board":{{}},"kerf":{{}},"layers":[]}}"#);
+            assert!(File::read(&text).is_ok(), "version {version}");
+            assert!(File::read_from(Cursor::new(&text)).is_ok(), "version {version}");
+        }
+    }
+
+    #[test]
+    fn a_version_error_names_the_range_the_build_reads() {
+        let text = format!(r#"{{"stencilcraft":{{"name":"stencilcraft","version":{}}}}}"#, NEWEST_FORMAT_VERSION + 1);
+        let message = File::read(&text).unwrap_err().to_string();
+        assert!(message.contains(&FORMAT_VERSION.to_string()) && message.contains(&NEWEST_FORMAT_VERSION.to_string()), "{message}");
+    }
+
+    #[test]
+    fn writing_at_a_version_stamps_it_and_refuses_one_the_crate_does_not_read() -> Result<(), Error> {
+        let file = File::new(fields());
+        // The default writer is the base version: the same bytes as asking for it.
+        assert_eq!(file.to_json_pretty()?, file.to_json_pretty_at(FORMAT_VERSION)?);
+        for version in FORMAT_VERSION..=NEWEST_FORMAT_VERSION {
+            let text = file.to_json_pretty_at(version)?;
+            let value: Value = serde_json::from_str(&text)?;
+            assert_eq!(value["stencilcraft"]["version"], version);
+            assert_eq!(File::read(&text)?, file, "version {version} reads back");
+        }
+        // Only the header differs between versions.
+        let base: Value = serde_json::from_str(&file.to_json_pretty_at(FORMAT_VERSION)?)?;
+        let newest: Value = serde_json::from_str(&file.to_json_pretty_at(NEWEST_FORMAT_VERSION)?)?;
+        let strip = |mut v: Value| {
+            v.as_object_mut().map(|o| o.remove("stencilcraft"));
+            v
+        };
+        assert_eq!(strip(base), strip(newest));
+        for version in [0, FORMAT_VERSION - 1, NEWEST_FORMAT_VERSION + 1, u64::MAX] {
+            assert!(matches!(file.to_json_pretty_at(version), Err(Error::Version { found, supported: NEWEST_FORMAT_VERSION }) if found == version));
+        }
+        Ok(())
     }
 
     #[test]
@@ -534,16 +602,19 @@ mod tests {
         assert!(matches!(File::<TypedFields>::read_typed(wrong_header), Err(Error::NotStencilCraft)));
         assert!(matches!(File::<TypedFields>::read_typed_from(Cursor::new(wrong_header)), Err(Error::NotStencilCraft)));
 
-        let future_version = r#"{"stencilcraft":{"name":"stencilcraft","version":3},"board":{}}"#;
-        assert!(matches!(File::<TypedFields>::read_typed(future_version), Err(Error::Version { found: 3, supported: FORMAT_VERSION })));
+        let future_version = r#"{"stencilcraft":{"name":"stencilcraft","version":4},"board":{}}"#;
+        assert!(matches!(File::<TypedFields>::read_typed(future_version), Err(Error::Version { found: 4, supported: NEWEST_FORMAT_VERSION })));
         assert!(matches!(
             File::<TypedFields>::read_typed_from(Cursor::new(future_version)),
-            Err(Error::Version { found: 3, supported: FORMAT_VERSION })
+            Err(Error::Version { found: 4, supported: NEWEST_FORMAT_VERSION })
         ));
 
         let obsolete = r#"{"stencilcraft":{"name":"stencilcraft","version":1}}"#;
-        assert!(matches!(File::<TypedFields>::read_typed(obsolete), Err(Error::Version { found: 1, supported: FORMAT_VERSION })));
-        assert!(matches!(File::<TypedFields>::read_typed_from(Cursor::new(obsolete)), Err(Error::Version { found: 1, supported: FORMAT_VERSION })));
+        assert!(matches!(File::<TypedFields>::read_typed(obsolete), Err(Error::Version { found: 1, supported: NEWEST_FORMAT_VERSION })));
+        assert!(matches!(
+            File::<TypedFields>::read_typed_from(Cursor::new(obsolete)),
+            Err(Error::Version { found: 1, supported: NEWEST_FORMAT_VERSION })
+        ));
         Ok(())
     }
 }

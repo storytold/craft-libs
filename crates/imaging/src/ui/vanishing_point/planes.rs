@@ -95,8 +95,8 @@ impl TornPlane {
     }
 }
 
-/// How believable a plane is: the grid and outline in `accent` (valid), `status.warn.fg`
-/// (questionable) or `status.bad.fg` (invalid; drawn as its outline only).
+/// How believable a plane is: the grid and outline in `accent` (valid), `status.warn.text`
+/// (questionable) or `status.bad.text` (invalid; drawn as its outline only).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PlaneCheck {

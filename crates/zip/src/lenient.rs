@@ -375,9 +375,7 @@ fn parse_directory(
         };
         if name_filter.is_none_or(|wanted| wanted == name) {
             entries.push(ZipEntry {
-                is_dir: name.ends_with('/')
-                    || unix_mode.is_some_and(|m| m & 0o170000 == 0o040000)
-                    || (matches!(host, 0 | 10 | 14) && attrs & 0x10 != 0),
+                is_dir: crate::entry::is_directory_record(name.as_bytes(), host, attrs),
                 name,
                 header_name,
                 method,

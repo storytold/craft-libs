@@ -21,6 +21,12 @@ pub(crate) mod thumb_row;
 
 pub(crate) mod slider_field;
 
+pub(crate) mod gestures;
+
+pub(crate) mod fill_origin;
+
+pub(crate) mod vertical;
+
 pub(crate) mod thumb_shapes;
 
 pub(crate) mod faced_axis;

@@ -54,16 +54,21 @@ On macOS and Windows the windowing library drops some of the pen's fields, and t
   there returns an error and leaves the first one working.
 - WinTab, behind the `wintab` feature (`craft/tablet-wintab` in the facade): for tablets whose driver has Windows Ink
   turned off, `wintab::install` opens a WinTab context on the app's window and `wintab::poll`, called once per frame on
-  the same thread, reports a `Sample` for each queued packet and `None` once the pen leaves. The WinTab proximity
-  messages reach it through the Windows Ink hooks, so the UI thread runs `windows_ink::Monitor` as well.
+  the same thread, reports a `Sample` for each queued packet of a pen and `None` once the pen leaves, or once
+  a tablet mouse or puck moves while the pen is not pressing. The WinTab proximity messages reach it through the
+  Windows Ink hooks, so the UI thread runs `windows_ink::Monitor` as well.
 - Browser, behind the `web` feature (`craft/tablet-web` in the facade): eframe's egui events carry no pen pressure, so
-  on wasm32 `web::install` listens to a canvas's pointer events and `web::take`, called once per frame, gives the latest
-  pressure of a pen's press. `web::PenPressure` is the pure mapping from pointer events (`pointer_type`, `Phase` and
+  on wasm32 `web::install` listens to a canvas's pointer events (and, for moves, releases and cancels, those of the
+  canvas's document, so a pen dragged off the canvas keeps reporting) and `web::take`, called once per frame, gives the
+  latest pressure of a pen's press. `web::PenPressure` is the pure mapping from pointer events (`pointer_type`, `Phase` and
   pressure) to that pressure; it builds and is tested on every platform.
 
 With the `egui` feature, `egui::Tablet` starts the reader that fits an egui app's main window and, from
 `raw_input_hook`, gives each frame the pen's pressure (`egui::pen_force`), on native Wayland (with the `wayland`
 feature as well) the pen's moves and presses as pointer input, and every sample to an optional callback.
+In a browser (wasm32), `egui::Tablet::start_web` listens to the page canvas's pointer events and, for moves, releases
+and cancels, to those of its document (`web`), whose `PointerEvent.pressure` eframe's egui events leave out, and gives
+each frame the pen's pressure while it touches the canvas, as on the other platforms.
 
 The macOS and WinTab readers report the same `Sample` type as the X11 reader, with tilt and rotation in radians
 (rotation −π..=π) and `wheel: None`.

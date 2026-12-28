@@ -24,14 +24,8 @@ pub fn suggest_in(d: &AffixDict, word: &str, max: usize) -> Vec<String> {
     let word = word.trim();
     let mut out: Vec<String> = Vec::new();
     let fixed = crate::vowel_letters::compose(word, crate::vowel_letters::GUJARATI);
-    if let Some(fixed) = fixed.as_deref().map(str::trim) {
-        let one_word = !fixed.is_empty() && fixed.chars().count() <= crate::affix_suggest::MAX_LETTERS && !fixed.contains(char::is_whitespace);
-        if one_word && d.check(fixed) && d.can_suggest(fixed) {
-            let shown = d.output(fixed).into_owned();
-            if shown != word {
-                out.push(shown);
-            }
-        }
+    if let Some(shown) = fixed.as_deref().and_then(|f| crate::vowel_letters::fixed_suggestion(d, word, f, None)) {
+        out.push(shown);
     }
     // The spelling corrected from here on: the shared search leaves out its own input, not the
     // word as typed, which OCONV can give back, so each search asks for one more.

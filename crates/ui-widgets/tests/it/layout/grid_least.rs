@@ -3,13 +3,15 @@
 //! under another. A picture takes the width it is given; a check box with its label after it takes the two's width.
 
 use craft_behavior::{ColumnWidth, Mixed};
+use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Grid, Stack};
 use craft_ui::pickers::ComboBox;
+use craft_ui::runtime::env::{Direction, with_env};
 use craft_ui::testing::{Frames, shrink_least_runs, trial};
-use craft_ui::text::TextField;
+use craft_ui::text::{NumberField, TextField};
 use craft_ui::value_drag::PointPicker;
 use egui::{Rect, Ui, Vec2};
 use std::cell::Cell;
@@ -63,6 +65,21 @@ fn a_column_that_takes_its_room_leaves_the_next_column_its_least() {
     }
 }
 
+/// A fill column that gives way takes less than its content asks for, so the grid stays on one row where the same grid
+/// with a plain fill column stacks its cells.
+#[trial]
+fn a_giving_way_column_does_not_stack_the_grid() {
+    const PLAIN: &[ColumnWidth] = &[ColumnWidth::fill(1.0), ColumnWidth::Content];
+    const GIVING: &[ColumnWidth] = &[ColumnWidth::fill(1.0).giving_way(), ColumnWidth::Content];
+    const UNBREAKABLE: &str = "Incomprehensibilities";
+    let room = word_width() * 1.5;
+    let (wide, word, _) = cells(PLAIN, room, UNBREAKABLE);
+    assert!(word.top() >= wide.bottom() - SNAP, "the two leasts do not fit the room: {wide:?} {word:?}");
+    let (wide, word, _) = cells(GIVING, room, UNBREAKABLE);
+    assert!(word.top() < wide.bottom() && word.left() > wide.left(), "the cells are on one row: {wide:?} {word:?}");
+    assert!(word.right() <= room + SNAP, "the other column keeps its place in the room: {word:?}");
+}
+
 #[trial]
 fn a_fill_column_with_a_least_keeps_it_where_its_share_is_less() {
     const SIDEBAR: f32 = 200.0;
@@ -88,6 +105,79 @@ fn a_grid_whose_columns_do_not_fit_at_their_least_stacks_them() {
     let (first, second, _) = cells(HALVES, room, WORD);
     assert!(second.top() >= first.bottom() - SNAP, "the second cell goes under the first");
     assert!(first.right() <= room + SNAP && second.right() <= room + SNAP, "no cell runs past the room");
+}
+
+/// Two fill columns with a declared least stand beside each other where both leasts and the gap fit the room, and stack
+/// where they do not, though the fields in them would take less: fields that fill their columns, which narrow when the
+/// grid asks for their least, and fields of their own width, which fit their shares. Regression: the grid counted the
+/// fields alone, kept both columns at their declared least and ran the second one past the room.
+#[trial]
+fn fill_columns_whose_declared_leasts_do_not_fit_stack() {
+    const LEAST: f32 = 170.0;
+    const PAIR: &[ColumnWidth] = &[ColumnWidth::fill_at_least(1.0, LEAST), ColumnWidth::fill_at_least(1.0, LEAST)];
+    let fields = |room: f32, fill_grid: bool, fill_fields: bool| {
+        let seen = Cell::new((Rect::NOTHING, Rect::NOTHING));
+        let _ = in_room(room, |ui| {
+            let grid = Grid::new(PAIR);
+            let grid = if fill_grid { grid.fill_width() } else { grid };
+            grid.show(ui, |ui, _| {
+                let field = |ui: &mut Ui, name: &'static str| {
+                    let field = NumberField::new(name, Bind::given(Some(10.0)));
+                    let field = if fill_fields { field.sizing(Sizing::FillWidth) } else { field };
+                    field.show(ui).response.rect
+                };
+                seen.set((field(ui, "Width"), field(ui, "Height")));
+            });
+        });
+        seen.get()
+    };
+    for (fill_grid, fill_fields) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("grid fills {fill_grid}, fields fill {fill_fields}");
+        // The two leasts alone fill this room but for a point, less than the gap between the columns.
+        let room = 2.0 * LEAST + 1.0;
+        let (first, second) = fields(room, fill_grid, fill_fields);
+        assert!(second.top() >= first.bottom() - SNAP, "{what}: the second field goes under the first: {first:?} {second:?}");
+        assert!(first.right() <= room + SNAP && second.right() <= room + SNAP, "{what}: no field runs past the room: {first:?} {second:?}");
+        let room = 2.5 * LEAST;
+        let (first, second) = fields(room, fill_grid, fill_fields);
+        assert!(second.top() < first.bottom() && second.left() >= first.right() - SNAP, "{what}: they share a line: {first:?} {second:?}");
+        assert!(second.right() <= room + SNAP, "{what}: both fit the wider room: {second:?}");
+    }
+}
+
+/// A content-sized grid reserves its last column's declared width, a least or a fixed width, past a content column that
+/// a later row widened, in both directions. Regression: it reserved what the last column's cell took, so that column
+/// ran past the grid.
+#[trial]
+fn a_content_sized_grid_is_as_wide_as_its_last_columns_declared_width() {
+    const WIDTH: f32 = 170.0;
+    const LEAST: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill_at_least(1.0, WIDTH)];
+    const FIXED: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::Fixed(WIDTH)];
+    for columns in [LEAST, FIXED] {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let seen = Cell::new((Rect::NOTHING, Rect::NOTHING));
+            let _ = in_room(800.0, |ui| {
+                with_env(
+                    ui,
+                    |o| o.direction = Some(direction),
+                    |ui| {
+                        let mut field = Rect::NOTHING;
+                        let grid = Grid::new(columns).show(ui, |ui, _| {
+                            Text::new("X").show(ui);
+                            // It stands at its column's start edge.
+                            field = NumberField::new("X", Bind::given(Some(10.0))).show(ui).response.rect;
+                            Text::new(WORD).show(ui);
+                        });
+                        seen.set((field, grid.output.rect));
+                    },
+                );
+            });
+            let (field, grid) = seen.get();
+            let room = if direction == Direction::Rtl { field.right() - grid.left() } else { grid.right() - field.left() };
+            assert!(grid.expand(SNAP).contains_rect(field), "{columns:?}, {direction:?}: the field is inside the grid: {field:?} {grid:?}");
+            assert!(room >= WIDTH - SNAP, "{columns:?}, {direction:?}: the last column ends inside the grid: {field:?} {grid:?}");
+        }
+    }
 }
 
 #[trial]
@@ -125,6 +215,91 @@ fn labelled_check_boxes_stand_two_to_a_line() {
     assert!(beside(underline, strike), "Strikethrough stands beside Underline: {underline:?} {strike:?}");
     assert!(underline.top() >= bold.bottom() - SNAP, "the second pair is on the next line");
     assert!((italic.left() - strike.left()).abs() <= SNAP, "the second column starts at one edge");
+}
+
+/// The room and the rect of a button that fills its width under a content-sized grid of `columns` holding `cells`.
+fn button_after(columns: &'static [ColumnWidth], width: f32, direction: Direction, cells: impl Fn(&mut Ui)) -> (Rect, Rect) {
+    let seen = Cell::new((Rect::NOTHING, Rect::NOTHING));
+    let mut frames = Frames::new();
+    frames.idle(4, |ui| {
+        let room = Rect::from_min_size(ui.available_rect_before_wrap().min, Vec2::new(width, 600.0));
+        with_env(
+            ui,
+            |o| o.direction = Some(direction),
+            |ui| {
+                Stack::new().fill().show_at(ui, room, |ui, _| {
+                    Grid::new(columns).show(ui, |ui, _| cells(ui));
+                    seen.set((room, Button::new("Apply").sizing(Sizing::FillWidth).show(ui).rect));
+                });
+            },
+        );
+    });
+    seen.get()
+}
+
+/// A content-sized grid with a fill column measures no wider than its room, so what fills its width after the grid ends
+/// at the room, in both directions. The grid holds label and field pairs that fit beside each other, or a wrapping
+/// label that asks the columns for their least. Regression: the button ran past the room by the label columns' widths.
+#[trial]
+fn what_follows_a_content_sized_grid_with_a_fill_column_keeps_to_the_room() {
+    const PAIRS: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill(1.0), ColumnWidth::Content, ColumnWidth::fill(1.0)];
+    let fields = |ui: &mut Ui| {
+        for label in ["X", "Y", "In", "Angle"] {
+            Text::new(label).show(ui);
+            NumberField::new(label, Bind::given(Some(10.0))).show(ui);
+        }
+    };
+    let wrapping = |ui: &mut Ui| {
+        Text::new(LONG).show(ui);
+        Text::new(WORD).show(ui);
+    };
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for width in [260.0, 500.0] {
+            for (what, (room, button)) in [
+                ("fields", button_after(PAIRS, width, direction, fields)),
+                ("wrapping label", button_after(SIDE_AND_MAIN, width, direction, wrapping)),
+            ] {
+                let ends = (button.left() - room.left()).abs() <= SNAP && (button.right() - room.right()).abs() <= SNAP;
+                assert!(ends, "{what} in {width}, {direction:?}: the button spans the room {room:?}: {button:?}");
+            }
+        }
+    }
+}
+
+/// A block in a content-sized grid that is wider than the room keeps its whole extent, so what fills its width after the
+/// grid ends where the block ends, in both directions. The block runs past the cell of a column that gives way, or takes
+/// no cell and ends past the cells or between the room's end and where the first sweep ends them. Regression: the grid
+/// measured narrower than the block by what its content column took off the fill column.
+#[trial]
+fn what_runs_past_the_cells_of_a_content_sized_grid_counts_whole() {
+    const GIVING: &[ColumnWidth] = &[ColumnWidth::fill(1.0).giving_way(), ColumnWidth::Content];
+    const ROOM: f32 = 500.0;
+    const IN_CELL: f32 = 600.0;
+    const OUTSIDE: f32 = 750.0;
+    // Past the room by less than `WORD` is wide, which is how far past it the first sweep places the field's end.
+    const WITHIN: f32 = 510.0;
+    let in_cell = |ui: &mut Ui| {
+        Stack::new().show(ui, |ui, _| {
+            ui.allocate_space(Vec2::new(IN_CELL, 10.0));
+        });
+        Text::new(LONG).show(ui);
+    };
+    let outside = |ui: &mut Ui, wide: f32| {
+        Text::new(WORD).show(ui);
+        NumberField::new(WORD, Bind::given(Some(10.0))).show(ui);
+        ui.allocate_space(Vec2::new(wide, 10.0));
+    };
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for (what, wide, (room, button)) in [
+            ("in a cell", IN_CELL, button_after(GIVING, ROOM, direction, in_cell)),
+            ("outside the cells", OUTSIDE, button_after(SIDE_AND_MAIN, ROOM, direction, |ui| outside(ui, OUTSIDE))),
+            ("outside, short of the swept cells", WITHIN, button_after(SIDE_AND_MAIN, ROOM, direction, |ui| outside(ui, WITHIN))),
+        ] {
+            assert!((button.width() - wide).abs() <= SNAP, "{what}, {direction:?}: the button is as wide as the block: {button:?}");
+            let start = if direction == Direction::Rtl { button.right() - room.right() } else { button.left() - room.left() };
+            assert!(start.abs() <= SNAP, "{what}, {direction:?}: the button starts at the start of the room {room:?}: {button:?}");
+        }
+    }
 }
 
 /// A combo box narrows below its widest option, as a text field narrows below its text: in a grid of two fill columns
