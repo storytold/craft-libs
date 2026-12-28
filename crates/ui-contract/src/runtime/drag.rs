@@ -491,9 +491,9 @@ struct ForeignRelease {
     /// Where the pointer was on the desktop; `None` where the source window reported no place on the desktop.
     point: Option<DesktopPoint>,
     mods: Mods,
-    /// The windows other than the source's that the release reached ([`foreign_point`]), each with the place in its own
-    /// points.
-    reached: Vec<(ViewportId, Pos2)>,
+    /// The windows other than the source's that the release reached ([`foreign_point`]), each with where it lay and the
+    /// place in its own points.
+    reached: Vec<(ViewportId, WindowPlace, Pos2)>,
 }
 
 impl ForeignRelease {
@@ -510,13 +510,20 @@ impl ForeignRelease {
             released.map(|released| released.pos).or(raw.pos).zip(origin).map(|(at, origin)| origin.to_desktop(at))
         };
         let others = pass::live_viewports(ctx).into_iter().filter(|window| *window != source);
-        let reached = point.map(|point| others.filter_map(|window| Some((window, foreign_point(ctx, window, point)?))).collect());
+        let host = WindowHost::of(ctx);
+        let reached = |point| others.filter_map(|window| Some((window, host.place(window)?, foreign_point(ctx, window, point)?))).collect();
+        let reached = point.map(reached);
         ForeignRelease { point, mods: released.map_or(raw.mods, |released| released.mods), reached: reached.unwrap_or_default() }
     }
 
     /// Where the release reached `viewport`'s window, in its points.
     fn at(&self, viewport: ViewportId) -> Option<Pos2> {
-        self.reached.iter().find(|(window, _)| *window == viewport).map(|(_, at)| *at)
+        self.reached.iter().find(|(window, ..)| *window == viewport).map(|(.., at)| *at)
+    }
+
+    /// Where `viewport`'s window lay, if the release reached it.
+    fn place_of(&self, viewport: ViewportId) -> Option<WindowPlace> {
+        self.reached.iter().find(|(window, ..)| *window == viewport).map(|(_, place, _)| *place)
     }
 }
 
@@ -909,8 +916,17 @@ pub(crate) fn crosses_windows(ctx: &Context) -> bool {
     board(ctx, |board| board.session.as_ref().is_some_and(|session| !session.os))
 }
 
+/// Whether the user still holds what the running session drags. Once its release was seen, or the OS handed over the files
+/// it drags, the drag is over for the user and only waits for the delivery of its drop: an Escape or a loss of the focus
+/// then takes nothing away ([`cancel`]). A host still ends the session, as its state no longer fits the drop.
+pub(crate) fn held(ctx: &Context) -> bool {
+    running(ctx)
+        && !delivering(ctx)
+        && board(ctx, |board| board.session.as_ref().is_some_and(|session| session.dropped.is_none() && !session.waiting_for_pointer))
+}
+
 /// Whether the running session's release has been seen and its drop only waits to be delivered: the drag is over for
-/// the user, so an Escape no longer cancels it and its ghost and mark no longer paint.
+/// the user, so its ghost and mark no longer paint.
 pub(crate) fn delivering(ctx: &Context) -> bool {
     board(ctx, |board| board.session.as_ref().is_some_and(|session| session.local_release.is_some() || session.released.is_some()))
 }
@@ -926,8 +942,12 @@ pub(crate) fn awaiting_delivery(ctx: &Context) -> bool {
 }
 
 /// Ends the session without a drop; the source's press ends with it, in the window the session started in, so nobody
-/// gets a drop. A pass of another window may call it.
+/// gets a drop. A pass of another window may call it. An Escape or a loss of the focus ends no session whose release was
+/// seen: its drop is on its way.
 pub fn cancel(ctx: &Context, reason: CancelReason) {
+    if matches!(reason, CancelReason::Escape | CancelReason::Blur) && !held(ctx) {
+        return;
+    }
     let Some(session) = board(ctx, |board| board.session.take()) else {
         return;
     };
@@ -949,11 +969,11 @@ pub fn cancel(ctx: &Context, reason: CancelReason) {
 /// captured press of the running pass's viewport as [`cancel`] does. A session another source started runs on, and no
 /// press ends then. Returns whether a session ended.
 pub fn cancel_from(ctx: &Context, source: Id, reason: CancelReason) -> bool {
-    if !board(ctx, |board| board.session.as_ref().is_some_and(|session| session.source == source)) {
+    if !sourced_by(ctx, source) {
         return false;
     }
     cancel(ctx, reason);
-    true
+    !running(ctx)
 }
 
 /// Ends the session `source` started as the session counted `started` by [`started`], without a drop, for a host whose
@@ -1268,6 +1288,22 @@ pub(crate) fn moving_layer(ctx: &Context) -> Option<Layer> {
 pub(crate) fn moves_viewport(ctx: &Context) -> bool {
     let viewport = pass::current_viewport(ctx);
     board(ctx, |board| board.session.as_ref().is_some_and(|session| session.moving.viewport == Some(viewport)))
+}
+
+/// The point `at` where the running window takes a drop, in its points of now: the window can have moved between the
+/// release, which `at` is the place of, and this pass, which delivers the drop. `at` itself while no drop is on its way.
+#[doc(hidden)]
+pub fn since_release(ctx: &Context, at: Pos2) -> Pos2 {
+    let viewport = pass::current_viewport(ctx);
+    let then = board(ctx, |board| {
+        let session = board.session.as_ref()?;
+        if session.viewport == viewport {
+            session.last_origin.filter(|_| session.local_release.is_some())
+        } else {
+            session.foreign_release.as_ref()?.place_of(viewport)
+        }
+    });
+    then.zip(WindowHost::of(ctx).place(viewport)).map_or(at, |(then, now)| now.local(then.to_desktop(at)))
 }
 
 /// Whether the running session's source is the window of `viewport`.

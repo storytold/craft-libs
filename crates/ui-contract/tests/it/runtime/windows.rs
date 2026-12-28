@@ -14095,23 +14095,33 @@ fn a_moved_window_that_changes_its_scale_keeps_the_pointer_where_it_is() {
     }
 }
 
-/// A palette that comes over the target in another window right after the button went up there, whether it was open
-/// elsewhere or opens then, leaves the drop to the window whose target took the pointer at the release, also in a drag for
-/// the front window only. That window has the pointer where the button went up as it takes the drop.
+/// Once the button went up over a target, the drag is over and nothing that happens before the drop is delivered takes it
+/// away: a palette that comes over the target or opens there, the drag's window losing the focus, an Escape, a move of the
+/// target's window or of the drag's, a second press. That holds for a target in another window and in the drag's own, also
+/// in a drag for the front window only, and the target takes the drop where the button went up.
 #[trial]
-fn a_palette_that_comes_over_the_target_after_the_release_does_not_take_the_drop() {
+fn nothing_that_happens_between_the_release_and_the_delivery_takes_a_drop_away() {
+    let events = [Then::Covers, Then::Opens, Then::LosesFocus, Then::Escapes, Then::TargetMoves, Then::SourceMoves, Then::PressesAgain];
+    let target = Rect::from_min_size(Pos2::new(300.0, 300.0), Vec2::splat(200.0));
     let mut wrong = Vec::new();
     for (os, system) in [(Os::Linux, false), (Os::Windows, true), (Os::Mac, true)] {
-        for (front_window, then) in [false, true].into_iter().flat_map(|front| [Covers::Moves, Covers::Opens].map(|then| (front, then))) {
-            let desks = Desks { os, system, pointer_px: Pos2::new(600.0, 600.0), front_window, then: Some(then), ..Desks::default() };
-            let ForeignDrag { over_main, dropped, delivered_at, .. } = ForeignDrag::run(&desks, Vec::new(), WindowLevel::Palette);
-            assert!(near(over_main, desks.pointer_px), "the drag is over the main window at the release: {over_main:?}, {desks:?}");
-            if dropped != [desks.pointer_px] || !near(delivered_at, desks.pointer_px) {
-                wrong.push(format!("{os:?}, front window only: {front_window}, {then:?}: dropped {dropped:?}, pointer {delivered_at:?}"));
+        for (front_window, within) in [(false, false), (false, true), (true, false), (true, true)] {
+            for then in events {
+                // The drag's own window lies at x 2000.
+                let pointer_px = target.center() + if within { Vec2::new(2000.0, 0.0) } else { Vec2::ZERO };
+                let desks = Desks { os, system, target, pointer_px, front_window, within, then: Some(then), ..Desks::default() };
+                let ForeignDrag { dropped, delivered_at, ended, .. } = ForeignDrag::run(&desks, Vec::new(), WindowLevel::Palette);
+                let pointer_there = within || near(delivered_at, target.center());
+                if dropped != [target.center()] || !pointer_there || !ended.is_some_and(|(took, _)| took) {
+                    let place = if within { "its own" } else { "another" };
+                    wrong.push(format!(
+                        "{os:?}, {then:?}, a target in {place} window, front window only: {front_window}: dropped {dropped:?}, ended {ended:?}, pointer {delivered_at:?}"
+                    ));
+                }
             }
         }
     }
-    assert!(wrong.is_empty(), "the main window takes the drop where the button went up:\n{}", wrong.join("\n"));
+    assert!(wrong.is_empty(), "the target takes the drop where the button went up:\n{}", wrong.join("\n"));
 }
 
 /// Whether `at` is `place`, but for the rounding between points and pixels.
@@ -14144,16 +14154,27 @@ struct Desks {
     system: bool,
     /// Whether the drag is for the front window only.
     front_window: bool,
-    /// How a palette comes over the place of the release before the drop is delivered.
-    then: Option<Covers>,
+    /// Whether the target is in the drag's own window instead of the main one.
+    within: bool,
+    /// What happens between the release and the delivery of the drop.
+    then: Option<Then>,
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Covers {
-    /// The tool window moves there.
-    Moves,
-    /// Another one opens there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Then {
+    /// The tool window moves over the place of the release.
+    Covers,
+    /// Another palette opens there.
     Opens,
+    /// The drag's own window loses the focus.
+    LosesFocus,
+    Escapes,
+    /// The window with the target moves.
+    TargetMoves,
+    /// The drag's own window moves.
+    SourceMoves,
+    /// The button goes down again in the drag's own window.
+    PressesAgain,
 }
 
 impl Default for Desks {
@@ -14173,6 +14194,7 @@ impl Default for Desks {
             reaches: None,
             system: false,
             front_window: false,
+            within: false,
             then: None,
         }
     }
@@ -14243,6 +14265,10 @@ impl ForeignDrag {
         let start = Cell::new(false);
         let ids = Cell::new((ViewportId::ROOT, ViewportId::ROOT));
         let (tool_px, opened) = (Cell::new(desks.tool_px), Cell::new(false));
+        let take_drop = |ui: &egui::Ui| {
+            let zone = craft_ui::contract::DropZone::new(ui.layer_id(), desks.target);
+            drag::zone_target(ui, egui::Id::unique("the target"), zone, &TakesNumber(desks.target))
+        };
         let frame = |action: Option<WindowAction>| {
             // The windows keep their places: an empty one would shrink to its content.
             let (tool, source) = ids.get();
@@ -14276,12 +14302,16 @@ impl ForeignDrag {
                     if let Some(end) = drag::ended_with::<u32>(ui.ctx(), ui.layer_id()) {
                         ended.set(Some((end.op.is_some(), end.at)));
                     }
+                    if desks.within {
+                        dropped.borrow_mut().extend(take_drop(ui));
+                    }
                 });
                 if start.take() {
                     drag_from(ui, window.id);
                 }
-                let zone = craft_ui::contract::DropZone::new(ui.layer_id(), desks.target);
-                dropped.borrow_mut().extend(drag::zone_target(ui, egui::Id::unique("main target"), zone, &TakesNumber(desks.target)));
+                if !desks.within {
+                    dropped.borrow_mut().extend(take_drop(ui));
+                }
                 let pointer = |window| drag::cross_window_pointer(ui.ctx(), window);
                 got.set((pointer(ViewportId::ROOT), pointer(ids.get().0).is_some()));
                 if opened.get() {
@@ -14341,14 +14371,21 @@ impl ForeignDrag {
         };
         windows.send(source, events);
         let over = Rect::from_center_size(release_px, Vec2::splat(200.0));
-        if matches!(desks.then, Some(Covers::Opens)) {
+        if desks.then == Some(Then::Opens) {
             // It reports its place first in the frame after the one it opens in.
             windows.child_info(info(over, desks.tool, false));
             opened.set(true);
         }
         frame(None);
-        if matches!(desks.then, Some(Covers::Moves)) {
-            tool_px.set(over);
+        let by = Vec2::new(60.0, 40.0);
+        match desks.then {
+            Some(Then::Covers) => tool_px.set(over),
+            Some(Then::LosesFocus) => windows.send(source, vec![Event::WindowFocused(false)]),
+            Some(Then::Escapes) => windows.send(source, vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)]),
+            Some(Then::TargetMoves) if !desks.within => windows.root_info(info(desks.main_px.translate(by), desks.main, true)),
+            Some(Then::TargetMoves | Then::SourceMoves) => own.set((own.get().0.translate(by), own.get().1)),
+            Some(Then::PressesAgain) => windows.send(source, vec![press(released)]),
+            Some(Then::Opens) | None => {}
         }
         frame(None);
         let delivered_at = got.get().0;
