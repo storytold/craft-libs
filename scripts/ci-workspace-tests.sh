@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The Workspace gate's test steps (.github/workflows/workspace.yml), one per argument:
 #
-#   run      one leg builds and runs every test: each macOS and Windows leg, and the Linux leg when
-#            the selection reaches no replay-audit crate
+#   run      one leg builds and runs every test: the Linux leg when the selection reaches no
+#            replay-audit crate
 #   archive  the Linux build job (gate.yml `archive-command`) builds once and writes one nextest
 #            archive per shard: shards 1 to $plain_legs the same archive of every selected test
 #            outside the replay audit's crates, then one of the audit crates, one of the
@@ -12,7 +12,13 @@
 #            with the audit on
 #   shards   prints how many Linux shard legs the selection needs (gate.yml `test-shards`): 0 when
 #            it reaches no replay-audit crate, as the Linux leg then runs `run`
-#   doctest  the doctests, in the build job after the archives (`after-archive-command`)
+#   doctest  the doctests, in the Linux build job after the archives (`after-archive-command`)
+#   platform-archive  the macOS and Windows build jobs build once and write one nextest archive of
+#            every selected test, which all of that system's shard legs run
+#   platform-rest     the same build job after its archive: the doctests, then the default-feature
+#            crates and craft-image-codecs without TIFF, whose builds are short
+#   platform-shard    a macOS or Windows shard leg runs its hash partition ($GATE_SHARD of
+#            $GATE_SHARDS) of the archive
 #   audit    prints whether the selection reaches a replay-audit crate (`true` or `false`)
 #   codecs   prints whether the selection reaches craft-image-codecs (`true` or `false`)
 #   full     the nightly run: every test, at the full sweep and proptest counts nightly.yml leaves set
@@ -89,23 +95,46 @@ doctests() {
   cargo test --workspace --doc --all-features --locked "${config[@]}"
 }
 
+# What needs the build directory after the all-features tests: the doctests, and the crates whose
+# tests check behavior with a feature off.
+rest() {
+  doctests
+  cargo nextest run "${default_features[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
+  if [[ "${CRAFT_IMAGE_CODECS:-}" != false ]]; then
+    cargo nextest run "${no_tiff[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
+  fi
+}
+
 case "${1:-}" in
   run)
     if [[ "${CRAFT_TESTS:-all}" = none ]]; then
       echo "No crate changed: no tests to run."
       exit 0
     fi
+    cargo nextest run "${all_features[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
+    cargo nextest run "${examples[@]}" --all-features --locked --profile ci "${config[@]}" -E "$filter" --no-tests=warn
+    rest
+    ;;
+  platform-archive)
+    # The examples' two packages join the one build here, so their tests are in the archive.
+    cargo nextest archive "${all_features[@]}" "${targets[@]}" --example stubicc --example h264_h264enc_bench \
+      -E "$filter" --archive-file "$NEXTEST_ARCHIVE_FILE"
+    ;;
+  platform-rest)
+    rest
+    ;;
+  platform-shard)
+    if ! [[ "${GATE_SHARD:-}" =~ ^[1-9][0-9]*$ && "${GATE_SHARDS:-}" =~ ^[1-9][0-9]*$ ]] || ((GATE_SHARD > GATE_SHARDS)); then
+      echo "unknown shard: '${GATE_SHARD:-}' of '${GATE_SHARDS:-}'" >&2
+      exit 2
+    fi
     if [[ "${RUNNER_OS:-}" = Windows ]]; then
+      # The printer tests can be in any partition.
       # shellcheck disable=SC2016 # $ErrorActionPreference is PowerShell's
       powershell.exe -NoProfile -Command '$ErrorActionPreference = "Stop"; Start-Service Spooler; Add-PrinterDriver -Name "Generic / Text Only"'
     fi
-    cargo nextest run "${all_features[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
-    cargo nextest run "${examples[@]}" --all-features --locked --profile ci "${config[@]}" -E "$filter" --no-tests=warn
-    doctests
-    cargo nextest run "${default_features[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
-    if [[ "${CRAFT_IMAGE_CODECS:-}" != false ]]; then
-      cargo nextest run "${no_tiff[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
-    fi
+    cargo nextest run --archive-file "$NEXTEST_ARCHIVE_FILE" --workspace-remap . --profile ci --no-tests=warn \
+      --partition "hash:$GATE_SHARD/$GATE_SHARDS"
     ;;
   archive)
     for shard in $(seq 1 "$default_shard"); do mkdir -p "$NEXTEST_ARCHIVE_DIR/$shard"; done
@@ -165,7 +194,7 @@ case "${1:-}" in
     cargo nextest run "${examples[@]}" --all-features --locked --profile ci "${config[@]}" --no-tests=warn
     ;;
   *)
-    echo "usage: $0 run|archive|shard|shards|doctest|audit|codecs|full" >&2
+    echo "usage: $0 run|archive|shard|shards|doctest|platform-archive|platform-rest|platform-shard|audit|codecs|full" >&2
     exit 2
     ;;
 esac
