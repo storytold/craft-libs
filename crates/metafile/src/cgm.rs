@@ -1622,8 +1622,9 @@ impl Player {
         let start = fig.segs.iter().rev().find(|s| matches!(s, Seg::Move(..))).and_then(end_point);
         let edge = self.outline.gap(fig.segs.last().and_then(end_point), start, near);
         let runs = usize::from(self.outline.last() != edge);
-        let growth = limits::growth(&fig.segs, 1).saturating_add(limits::growth(&self.outline.runs, runs));
-        if growth > 0 && !self.has_room_for_bytes(growth) {
+        let runs_growth = limits::growth(&self.outline.runs, runs);
+        let growth = limits::growth(&fig.segs, 1).saturating_add(runs_growth);
+        if (runs_growth > 0 && !self.outline_fits(runs_growth)) || (growth > 0 && !self.has_room_for_bytes(growth)) {
             self.segment_limit();
         }
         if let Some(fig) = &mut self.figure {
