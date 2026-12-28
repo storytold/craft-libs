@@ -329,4 +329,148 @@ pub fn places_lost_when_an_inner_loop_ends(listener: &TcpListener, connections: 
         }
         serve(stream);
     }
+    for stream in listener.incoming().flatten() {
+        for _ in tries() {
+            if let Ok(_) = connections.admit_tcp(&stream) {
+                println!("{:?}", stream);
+                break;
+            }
+        }
+        serve(stream);
+    }
+}
+
+pub fn places_lost_when_a_labeled_block_ends(listener: &TcpListener, connections: &Connections) {
+    for stream in listener.incoming().flatten() {
+        'served: {
+            if let Ok(_) = connections.admit_tcp(&stream) {
+                serve(&stream);
+                break 'served;
+            }
+        }
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        'served: {
+            if let Ok(_) = connections.admit_tcp(&stream) {
+                serve(&stream);
+                break 'served;
+            }
+        };
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            'served: {
+                serve(&stream);
+                break 'served;
+            }
+        }
+        serve(stream);
+    }
+    'accept: for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            serve(&stream);
+            'served: {
+                if ready() {
+                    break 'served;
+                }
+                continue 'accept;
+            }
+        }
+        serve(stream);
+    }
+}
+
+// The connection is given away with its place in code that may not run, and served without one otherwise.
+pub fn places_used_in_code_that_may_not_run(listener: &TcpListener, connections: &Connections) {
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            if local() {
+                serve(stream);
+                continue;
+            }
+        }
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            match mode() {
+                Mode::Local => {
+                    serve(stream);
+                    continue;
+                }
+                Mode::Remote => report_admitted(),
+            }
+        }
+        serve(stream);
+    }
+    'accept: for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            while waiting() {
+                serve(stream);
+                continue 'accept;
+            }
+        }
+        serve(stream);
+    }
+    'accept: for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            for _ in tries() {
+                serve(stream);
+                continue 'accept;
+            }
+        }
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            let Some(mode) = mode() else {
+                serve(stream);
+                continue;
+            };
+            report(mode);
+        }
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            let _ = local() && {
+                serve(stream);
+                continue;
+            };
+        }
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) && local() {
+            serve(stream);
+            continue;
+        }
+        serve(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Ok(_) if local() => {
+                serve(stream);
+                continue;
+            }
+            _ => report_unserved(),
+        }
+        serve(stream);
+    }
+    // The other branch leaves the inner loop only.
+    'accept: for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            loop {
+                if local() {
+                    serve(stream);
+                    continue 'accept;
+                } else {
+                    break;
+                }
+            }
+        }
+        serve(stream);
+    }
 }
