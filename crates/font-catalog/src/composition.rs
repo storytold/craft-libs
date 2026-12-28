@@ -1,0 +1,252 @@
+//! Which grapheme clusters a font draws with composed letters. A letter with combining marks (`e`
+//! and U+0301) is drawn with the glyph of the composed letter (`é`) in a font that has one, so the
+//! font needs no glyph for the mark.
+
+use std::collections::BTreeMap;
+
+use icu_normalizer::properties::{CanonicalCombiningClassMap, CanonicalComposition, CanonicalDecomposition, Decomposed};
+use icu_properties::CodePointMapData;
+use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
+
+/// The most marks after one letter that the shaper puts in canonical order.
+const MAX_ORDERED_MARKS: usize = 32;
+
+/// Is `c`, with `next` after it, a jamo vowel or trailing consonant that composes with the jamo or
+/// syllable before it? A syllable with an old trailing consonant stays in jamo.
+fn is_joining_jamo(c: char, next: Option<char>) -> bool {
+    let old_trailing = next.is_some_and(|next| matches!(next, '\u{11C3}'..='\u{11FF}' | '\u{D7CB}'..='\u{D7FB}'));
+    matches!(c, '\u{1161}'..='\u{1175}' if !old_trailing) || matches!(c, '\u{11A8}'..='\u{11C2}')
+}
+
+fn is_mark(c: char) -> bool {
+    GeneralCategoryGroup::Mark.contains(CodePointMapData::<GeneralCategory>::new().get(c))
+}
+
+fn combining_class(c: char) -> u8 {
+    CanonicalCombiningClassMap::new().get_u8(c)
+}
+
+/// Appends the parts of `c`'s canonical decomposition that the font can draw, splitting the first
+/// part further where the font has those parts too. Returns false and appends nothing when the font
+/// cannot draw `c` in parts, and for the Indic letters that the shaper does not split.
+fn decompose_in_font(c: char, has: &impl Fn(char) -> bool, parts: &mut Vec<char>) -> bool {
+    if matches!(c, '\u{0931}' | '\u{09DC}' | '\u{09DD}' | '\u{0B94}') {
+        return false;
+    }
+    let (first, last) = match CanonicalDecomposition::new().decompose(c) {
+        Decomposed::Default => return false,
+        Decomposed::Singleton(first) => (first, None),
+        Decomposed::Expansion(first, last) => (first, Some(last)),
+    };
+    if last.is_some_and(|last| !has(last)) {
+        return false;
+    }
+    if !decompose_in_font(first, has, parts) {
+        if !has(first) {
+            return false;
+        }
+        parts.push(first);
+    }
+    parts.extend(last);
+    true
+}
+
+/// The characters of `cluster`, each taken apart where a font with the characters `has` can draw the
+/// parts, with the marks in canonical order. A run of more than `MAX_ORDERED_MARKS` marks stays in
+/// typed order, and a single character stays whole.
+fn ordered_parts(cluster: &str, has: &impl Fn(char) -> bool) -> Vec<char> {
+    let characters: Vec<char> = cluster.chars().collect();
+    if characters.len() < 2 {
+        return characters;
+    }
+    let mut parts: Vec<char> = vec![];
+    // A letter and its marks. The shaper takes none of them apart when a variation selector is among them.
+    for letter in characters.chunk_by(|_, &next| is_mark(next)) {
+        let has_selector = letter.iter().any(|c| matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}'));
+        for &c in letter {
+            if has_selector || !decompose_in_font(c, has, &mut parts) {
+                parts.push(c);
+            }
+        }
+    }
+    for marks in parts.split_mut(|&c| combining_class(c) == 0) {
+        if marks.len() <= MAX_ORDERED_MARKS {
+            marks.sort_by_key(|&c| combining_class(c));
+        }
+    }
+    parts
+}
+
+/// The letters that some font could compose from a letter of `cluster` and any of its marks, each
+/// once. A font without `ẹ` leaves U+0323 out of `e`, U+0323 and U+0301, and can still compose `é`.
+/// Syllables composed from jamo are not among them, because every font composes those.
+pub(crate) fn compositions(cluster: &str) -> Vec<char> {
+    let mut found = vec![];
+    // The letters the next mark could compose with. Each has the class of the last mark left out
+    // after it, the lowest one where there are several ways to the letter.
+    let mut letters: BTreeMap<char, Option<u8>> = BTreeMap::new();
+    for c in ordered_parts(cluster, &|_| true) {
+        let class = combining_class(c);
+        let mut next: BTreeMap<char, Option<u8>> = BTreeMap::new();
+        let mut keep = |letter: char, left_out: Option<u8>| {
+            next.entry(letter).and_modify(|lowest| *lowest = left_out.min(*lowest)).or_insert(left_out);
+        };
+        for (letter, left_out) in letters {
+            // A mark left out before this one, of the same class or a higher one, keeps them apart.
+            if left_out < Some(class)
+                && is_mark(c)
+                && !is_mark(letter)
+                && let Some(whole) = CanonicalComposition::new().compose(letter, c)
+            {
+                keep(whole, left_out);
+                if !found.contains(&whole) {
+                    found.push(whole);
+                }
+            }
+            if class != 0 {
+                keep(letter, Some(class));
+            }
+        }
+        // The next marks belong to this character.
+        if class == 0 {
+            keep(c, None);
+        }
+        letters = next;
+    }
+    found
+}
+
+/// Return the characters a font with the characters `has` uses to draw the grapheme cluster `cluster`.
+/// Compose letters with their marks one mark at a time when the font has the composed letter.
+/// Process marks in canonical order. A run of more than `MAX_ORDERED_MARKS` marks stays in typed order.
+/// The result may contain characters the font lacks. A caller can check for missing characters to
+/// tell whether the font can draw the cluster. Return a single character unchanged.
+pub(crate) fn composed(cluster: &str, has: impl Fn(char) -> bool) -> Vec<char> {
+    let mut drawn: Vec<char> = vec![];
+    // The place in `drawn` of the character the next marks compose with.
+    let mut base = 0;
+    let mut parts = ordered_parts(cluster, &has).into_iter().peekable();
+    while let Some(c) = parts.next() {
+        let class = combining_class(c);
+        // A mark that stays between the two, of the same class or a higher one, keeps them apart.
+        let adjacent = drawn.len() == base + 1 || drawn.last().is_some_and(|&last| combining_class(last) < class);
+        if adjacent
+            && let Some(letter) = drawn.get_mut(base)
+            && let Some(whole) = CanonicalComposition::new().compose(*letter, c)
+            // Jamo compose into the whole syllable, also when the font lacks it.
+            && (is_joining_jamo(c, parts.peek().copied()) || (is_mark(c) && !is_mark(*letter) && has(whole)))
+        {
+            *letter = whole;
+            continue;
+        }
+        drawn.push(c);
+        if class == 0 {
+            base = drawn.len() - 1;
+        }
+    }
+    drawn
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use harfrust::{FontRef, ShapeOptions, ShaperData, UnicodeBuffer};
+
+    /// A font whose glyphs 1, 2 and so on are the characters `characters`.
+    fn font(characters: &str) -> Vec<u8> {
+        let mut characters: Vec<u32> = characters.chars().map(u32::from).collect();
+        characters.sort_unstable();
+        let count = characters.len() as u32;
+        let mut cmap = [0u16, 1, 3, 10, 0, 12, 12, 0].map(u16::to_be_bytes).concat();
+        cmap.extend([16 + 12 * count, 0, count].map(u32::to_be_bytes).concat());
+        for (c, glyph) in characters.into_iter().zip(1u32..) {
+            cmap.extend([c, c, glyph].map(u32::to_be_bytes).concat());
+        }
+        let glyphs = (count as u16 + 1).to_be_bytes();
+        let mut head = vec![0; 54];
+        head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+        let mut hhea = vec![0; 36];
+        hhea[35] = 1;
+        let mut hmtx = vec![0, 100, 0, 0];
+        hmtx.resize(4 + 2 * count as usize, 0);
+        let mut builder = write_fonts::FontBuilder::new();
+        for (tag, bytes) in [(b"cmap", cmap), (b"head", head), (b"hhea", hhea), (b"hmtx", hmtx), (b"maxp", vec![0, 0, 0x50, 0, glyphs[0], glyphs[1]])]
+        {
+            builder.add_raw(write_fonts::types::Tag::new(tag), bytes);
+        }
+        builder.build()
+    }
+
+    /// Does the shaper draw `cluster` in a font with the characters `characters` without a missing glyph?
+    fn shapes(characters: &str, cluster: &str) -> bool {
+        let bytes = font(characters);
+        let font = FontRef::from_index(&bytes, 0).unwrap();
+        let data = ShaperData::new(&font);
+        let mut buffer = UnicodeBuffer::new();
+        buffer.push_str(cluster);
+        buffer.guess_segment_properties();
+        let shaped = data.shaper(&font).build().shape(buffer, ShapeOptions::new());
+        assert!(!shaped.glyph_infos().is_empty());
+        shaped.glyph_infos().iter().all(|glyph| glyph.glyph_id != 0)
+    }
+
+    #[test]
+    fn marks_compose_as_in_the_shaper() {
+        let long = |accents: usize| format!("e{}\u{323}", "\u{301}".repeat(accents));
+        let (ordered, unordered) = (long(31), long(32));
+        for (characters, cluster, drawable) in [
+            ("eé", "e\u{301}", true),
+            ("e", "e\u{301}", false),
+            // The mark below comes first: ẹ, then ệ.
+            ("eẹệ", "e\u{302}\u{323}", true),
+            // The shaper never gets to ệ without ẹ.
+            ("eệ", "e\u{302}\u{323}", false),
+            ("eê\u{323}", "e\u{323}\u{302}", true),
+            ("eê\u{302}ế", "ê\u{301}", true),
+            ("ỚƠỢ\u{301}", "Ớ\u{323}", true),
+            // A mark of the same class before it keeps the second mark from the letter.
+            ("eē\u{301}", "e\u{301}\u{304}", false),
+            // Hangul jamo, with and without the syllable that lacks its last consonant.
+            ("한", "\u{1112}\u{1161}\u{11AB}", true),
+            ("하", "\u{1112}\u{1161}\u{11AB}", false),
+            ("하\u{11AB}", "\u{1112}\u{1161}\u{11AB}", false),
+            ("하\u{11C3}", "\u{1112}\u{1161}\u{11C3}", false),
+            // The angstrom sign is drawn as Å, which composes with the accent.
+            ("ÅǺ", "\u{212B}\u{301}", true),
+            // A Mongolian selector, unlike the others, lets the shaper take the letter apart.
+            ("eẹệ\u{302}\u{180B}", "ê\u{323}\u{180B}", true),
+            // The shaper keeps the letter rra whole.
+            ("र\u{93C}\u{93F}", "\u{931}\u{93F}", false),
+            // The shaper leaves a longer run of marks in the order it was typed.
+            ("eẹ\u{301}", &ordered, true),
+            ("eẹ\u{301}", &unordered, false),
+        ] {
+            let has = |c| characters.contains(c);
+            assert_eq!(shapes(characters, cluster), drawable, "the shaper, {cluster:?} in a font with {characters:?}");
+            assert_eq!(composed(cluster, has).into_iter().all(has), drawable, "{cluster:?} in a font with {characters:?}");
+        }
+    }
+
+    #[test]
+    fn compositions_leave_out_any_of_the_marks() {
+        let found = |cluster: &str| compositions(cluster).into_iter().collect::<String>();
+        assert_eq!(found("e\u{323}\u{301}"), "ẹé");
+        // é is missing: U+0302, which stays between the two, keeps U+0301 from the letter.
+        assert_eq!(found("e\u{323}\u{302}\u{301}"), "ẹêệế");
+        assert_eq!(found("ệ\u{301}"), "ẹêệế", "a composed letter is taken apart");
+        assert_eq!(found("e\u{301}\u{304}"), "é", "marks of the same class compose in order");
+        assert_eq!(found("e\u{301}\u{200D}a\u{323}"), "éạ", "each letter has its own marks");
+        assert_eq!(found("é"), "", "one character is drawn as itself");
+        assert_eq!(found("\u{1112}\u{1161}\u{11AB}"), "", "every font composes jamo");
+    }
+
+    #[test]
+    fn joiners_and_variation_selectors_stay_in_the_cluster() {
+        let drawn = |characters: &str, cluster: &str| composed(cluster, |c| characters.contains(c)).into_iter().collect::<String>();
+        assert_eq!(drawn("eé", "e\u{200D}\u{301}"), "e\u{200D}\u{301}", "a joiner keeps the letter and the mark apart");
+        assert_eq!(drawn("eé", "e\u{301}\u{200D}"), "é\u{200D}");
+        assert_eq!(drawn("eêẹệ\u{302}", "ê\u{323}\u{FE0F}"), "ê\u{323}\u{FE0F}", "a letter before a selector is not taken apart");
+        assert_eq!(drawn("eêẹ\u{302}", "ê\u{323}\u{200D}\u{FE0F}"), "ẹ\u{302}\u{200D}\u{FE0F}", "the selector follows a joiner");
+        assert_eq!(drawn("e\u{301}", "é"), "é", "one character is drawn as itself");
+    }
+}
