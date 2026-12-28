@@ -9,6 +9,7 @@ use std::collections::{HashMap, VecDeque};
 
 use glam::{DVec2, DVec3, Vec2, Vec3};
 
+use crate::exact::doubled_area;
 use crate::mesh::{check_uv_values, corner_cross};
 use crate::{GeomError, Mesh, Result};
 
@@ -22,22 +23,49 @@ const MAX_UNWRAP_TRIANGLES: usize = 4_000_000;
 /// Faces of a chart stay within this angle of the seed face normal (cos 60°).
 const CHART_COS: f32 = 0.5;
 
+/// The id of each occupied cell of a weld grid.
+type WeldCells = HashMap<[i64; 3], u32>;
+
 /// Welded vertex id per vertex: vertices at the same position (snapped to a grid of 1e-6 of
 /// the bounding diagonal) share an id. Ids are dense, in order of first appearance.
+///
+/// Memory that cannot be reserved is [`GeomError::OutOfMemory`].
+pub fn try_weld_ids(positions: &[Vec3]) -> Result<Vec<u32>> {
+    let (cells, ids) = weld_buffers(positions.len())?;
+    Ok(fill_weld_ids(positions, cells, ids))
+}
+
+/// [`try_weld_ids`], ending the process when memory cannot be allocated.
+#[deprecated(note = "use try_weld_ids")]
 pub fn weld_ids(positions: &[Vec3]) -> Vec<u32> {
+    weld_ids_or_abort(positions)
+}
+
+/// [`try_weld_ids`] for the callers that return no error.
+pub(crate) fn weld_ids_or_abort(positions: &[Vec3]) -> Vec<u32> {
+    fill_weld_ids(positions, HashMap::with_capacity(positions.len()), Vec::with_capacity(positions.len()))
+}
+
+/// The empty cells and ids for `count` vertices.
+fn weld_buffers(count: usize) -> Result<(WeldCells, Vec<u32>)> {
+    let (mut cells, mut ids) = (WeldCells::new(), Vec::new());
+    cells.try_reserve(count).map_err(|_| GeomError::OutOfMemory("weld cells"))?;
+    ids.try_reserve_exact(count).map_err(|_| GeomError::OutOfMemory("welded vertex ids"))?;
+    Ok((cells, ids))
+}
+
+/// Welds `positions` in `map` and appends the id of each to `ids`, both empty with room for all.
+fn fill_weld_ids(positions: &[Vec3], mut map: WeldCells, mut ids: Vec<u32>) -> Vec<u32> {
     let (lo, hi) =
         positions.iter().map(|p| p.as_dvec3()).fold((DVec3::splat(f64::MAX), DVec3::splat(f64::MIN)), |(lo, hi), p| (lo.min(p), hi.max(p)));
     let diagonal = (hi - lo).length();
     let cell = if diagonal > 0.0 && diagonal.is_finite() { diagonal * 1e-6 } else { 1.0 };
-    let mut map: HashMap<[i64; 3], u32> = HashMap::with_capacity(positions.len());
-    positions
-        .iter()
-        .map(|p| {
-            let q = ((p.as_dvec3() - lo) / cell).round();
-            let next = map.len() as u32;
-            *map.entry([q.x as i64, q.y as i64, q.z as i64]).or_insert(next)
-        })
-        .collect()
+    ids.extend(positions.iter().map(|p| {
+        let q = ((p.as_dvec3() - lo) / cell).round();
+        let next = map.len() as u32;
+        *map.entry([q.x as i64, q.y as i64, q.z as i64]).or_insert(next)
+    }));
+    ids
 }
 
 /// True when the mesh has triangles and every one of them has two corners at the same position.
@@ -55,26 +83,7 @@ fn face_has_area(positions: [Vec3; 3]) -> bool {
     (0..3).any(|axis| {
         let next = (axis + 1) % 3;
         let [a, b, c] = positions.map(|position| [f64::from(position[axis]), f64::from(position[next])]);
-        let products = [a[0] * b[1], b[0] * c[1], c[0] * a[1], -a[1] * b[0], -b[1] * c[0], -c[1] * a[0]];
-        let (mut expansion, mut len) = ([0.0; 6], 0);
-        for mut value in products {
-            let mut kept = 0;
-            for index in 0..len {
-                let part = expansion[index];
-                let sum = value + part;
-                let part_virtual = sum - value;
-                let value_virtual = sum - part_virtual;
-                let error = (value - value_virtual) + (part - part_virtual);
-                if error != 0.0 {
-                    expansion[kept] = error;
-                    kept += 1;
-                }
-                value = sum;
-            }
-            expansion[kept] = value;
-            len = kept + 1;
-        }
-        expansion[..len].iter().any(|part| *part != 0.0)
+        doubled_area([a, b, c]) != 0.0
     })
 }
 
@@ -206,7 +215,8 @@ fn face_materials(mesh: &Mesh) -> Result<Vec<usize>> {
 /// initial chart, including the searches in the pieces it is split into, share one budget of
 /// 64 × faces × (⌊log2(faces)⌋ + 2) tree-node visits and triangle-pair tests. Stacked
 /// faces whose projected interiors overlap are moved apart into separate charts, and
-/// when the budget runs out every remaining face of that chart becomes its own chart. A mesh
+/// when the budget runs out the parts of that chart that were already checked stay whole and every
+/// other face becomes its own chart. A mesh
 /// with many stacked faces, or one that exhausts the budget, can then fail to pack with "UV
 /// charts cannot fit", although a layout that kept the overlapping faces together would fit.
 /// A higher `resolution` or a lower `padding_texels` gives the charts more room.
@@ -229,7 +239,7 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
     let computed_normals = if mesh.normals.len() != mesh.positions.len() { Some(smooth_normals(mesh)) } else { None };
     let old_normals = computed_normals.as_deref().unwrap_or(&mesh.normals);
     let n = mesh.triangle_count();
-    let weld = weld_ids(&mesh.positions);
+    let weld = try_weld_ids(&mesh.positions)?;
     let pos = |v: usize| mesh.positions.get(v).copied().unwrap_or_default();
     let wid = |v: usize| weld.get(v).copied().unwrap_or(u32::MAX);
 
@@ -470,7 +480,8 @@ fn collapsed_chart(indices: &[u32], chart_of: &[u32], uvs: &[Vec2], area: &[bool
 /// welded edges `neighbors` gives) is cut in half along a breadth-first walk, and each half is
 /// checked again, until no piece overlaps itself. Every piece is one connected island, so the
 /// packer pads each island. A chart that winds over itself becomes a few charts, not one chart
-/// per face. If the chart's shared overlap budget is spent, each remaining face gets its own chart.
+/// per face. Once the chart's shared overlap budget is spent, the pieces already checked stay
+/// whole and each face still flagged gets its own chart.
 fn split_overlapping_charts(
     mesh: &Mesh,
     mut charts: Vec<Chart>,
@@ -505,28 +516,29 @@ fn split_overlapping_charts(
         if faces.len() < 2 {
             continue;
         }
+        let chart = charts[original_id].clone();
         let mut budget = projection::work_budget(faces.len());
-        let flagged = projection::overlapping_faces_with_budget(mesh, &charts[original_id], faces, &mut budget);
+        let mut flagged = projection::overlapping_faces_with_budget(mesh, &chart, faces, &mut budget);
         if flagged.is_empty() {
             continue;
         }
+        if let Some(fewer) = flagged_along_a_walk(mesh, &chart, faces, &flagged, &mut flagged_mark, &neighbors, &mut budget) {
+            flagged = fewer;
+        }
+        // The first piece keeps the chart, and each other piece gets a copy of it.
         let mut retained = false;
+        let mut place = |piece: &[usize]| {
+            let id = if retained { charts.len() } else { original_id };
+            if retained {
+                charts.push(chart.clone());
+            }
+            retained = true;
+            for &f in piece {
+                chart_of[f] = id as u32;
+            }
+        };
         let mut work = vec![(faces.to_vec(), flagged)];
         while let Some((faces, flagged)) = work.pop() {
-            if budget == 0 {
-                for f in faces {
-                    let id = if retained {
-                        let id = charts.len() as u32;
-                        charts.push(charts[original_id].clone());
-                        id
-                    } else {
-                        retained = true;
-                        original_id as u32
-                    };
-                    chart_of[f] = id;
-                }
-                continue;
-            }
             for &f in &flagged {
                 flagged_mark[f] = true;
             }
@@ -545,18 +557,15 @@ fn split_overlapping_charts(
                     }
                 }
             }
-            for island in islands.into_iter().filter(|island| !island.is_empty()) {
-                let id = if retained {
-                    let id = charts.len() as u32;
-                    charts.push(charts[original_id].clone());
-                    id
-                } else {
-                    retained = true;
-                    original_id as u32
-                };
-                for f in island {
-                    chart_of[f] = id;
+            for island in islands.iter().filter(|island| !island.is_empty()) {
+                place(island);
+            }
+            if budget == 0 {
+                for f in flagged {
+                    flagged_mark[f] = false;
+                    place(&[f]);
                 }
+                continue;
             }
             for &start in &flagged {
                 if flagged_mark[start] {
@@ -569,7 +578,7 @@ fn split_overlapping_charts(
                             if flagged_mark[f] {
                                 let island = flagged_group(f, &mut flagged_mark, &neighbors);
                                 let overlaps = if island.len() > 1 {
-                                    projection::overlapping_faces_with_budget(mesh, &charts[original_id], &island, &mut budget)
+                                    projection::overlapping_faces_with_budget(mesh, &chart, &island, &mut budget)
                                 } else {
                                     Vec::new()
                                 };
@@ -582,6 +591,108 @@ fn split_overlapping_charts(
         }
     }
     charts
+}
+
+/// The faces to move out of a chart when they are looked for along a walk over its surface instead
+/// of in the order of `faces`, if that is sure to end in fewer pieces than moving `flagged`: no
+/// piece of the first cut along the walk overlaps itself, and there are fewer of them.
+///
+/// Of two faces that overlap, the earlier one is flagged. When the faces of two layers are listed
+/// in turn, that cuts both layers into single faces. The walk goes on to a neighbor of the last
+/// face while there is one, so it mostly finishes one layer before the other.
+///
+/// The second search runs only when `flagged` leaves the rest of the chart in several pieces and
+/// finding it took at most a quarter of the work that `budget` still holds. It spends at most half
+/// of `budget`, and a search that this cuts short counts for nothing. `marks` holds no mark before
+/// and after.
+fn flagged_along_a_walk(
+    mesh: &Mesh,
+    chart: &Chart,
+    faces: &[usize],
+    flagged: &[usize],
+    marks: &mut [bool],
+    neighbors: &impl Fn(usize) -> [Option<usize>; 3],
+    budget: &mut usize,
+) -> Option<Vec<usize>> {
+    let spent = projection::work_budget(faces.len()).saturating_sub(*budget);
+    if spent > *budget / 4 {
+        return None;
+    }
+    let (kept, moved) = first_pieces(faces, flagged, marks, neighbors);
+    if kept.len() < 2 {
+        return None;
+    }
+    // Later cuts only add pieces.
+    let at_least = kept.len() + moved.len();
+    let walk = depth_first(faces, marks, neighbors);
+    let allowed = *budget / 2;
+    let mut left = allowed;
+    let other = projection::overlapping_faces_with_budget(mesh, chart, &walk, &mut left);
+    let (kept, moved) = first_pieces(faces, &other, marks, neighbors);
+    // A search whose budget is spent reports an overlap, so it also ends here.
+    let fewer = kept.len() + moved.len() < at_least
+        && moved.iter().all(|piece| projection::overlapping_faces_with_budget(mesh, chart, piece, &mut left).is_empty())
+        && left > 0;
+    *budget -= allowed - left;
+    fewer.then_some(other)
+}
+
+/// The connected pieces that the faces outside `flagged` form, and those that the flagged ones
+/// form once each connected group of them is cut in half.
+fn first_pieces(
+    faces: &[usize],
+    flagged: &[usize],
+    marks: &mut [bool],
+    neighbors: &impl Fn(usize) -> [Option<usize>; 3],
+) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+    for &f in flagged {
+        marks[f] = true;
+    }
+    let kept: Vec<usize> = faces.iter().copied().filter(|&f| !marks[f]).collect();
+    let mut moved = Vec::new();
+    for &start in flagged {
+        if marks[start] {
+            for half in halves(flagged_group(start, marks, neighbors)) {
+                moved.extend(connected_groups(&half, marks, neighbors));
+            }
+        }
+    }
+    (connected_groups(&kept, marks, neighbors), moved)
+}
+
+/// The connected groups that `faces` form. Their marks are set and cleared again.
+fn connected_groups(faces: &[usize], marks: &mut [bool], neighbors: &impl Fn(usize) -> [Option<usize>; 3]) -> Vec<Vec<usize>> {
+    for &f in faces {
+        marks[f] = true;
+    }
+    let mut groups = Vec::new();
+    for &f in faces {
+        if marks[f] {
+            groups.push(flagged_group(f, marks, neighbors));
+        }
+    }
+    groups
+}
+
+/// `faces` in the order of a depth-first walk over `neighbors`, started again at the first face
+/// not reached yet.
+fn depth_first(faces: &[usize], marks: &mut [bool], neighbors: &impl Fn(usize) -> [Option<usize>; 3]) -> Vec<usize> {
+    for &f in faces {
+        marks[f] = true;
+    }
+    let mut order = Vec::with_capacity(faces.len());
+    let mut stack = Vec::new();
+    for &start in faces {
+        stack.push(start);
+        while let Some(f) = stack.pop() {
+            if marks.get(f) == Some(&true) {
+                marks[f] = false;
+                order.push(f);
+                stack.extend(neighbors(f).into_iter().flatten());
+            }
+        }
+    }
+    order
 }
 
 /// The connected group of marked faces around `start`, in breadth-first order, with their marks
@@ -715,7 +826,7 @@ mod tests {
             *position *= 2.0_f32.powi(-42);
         }
         assert_eq!(auto_unwrap(&mut mesh, 4.0, 16).unwrap(), 1);
-        assert_eq!(weld_ids(&[Vec3::ONE; 4]), vec![0; 4]);
+        assert_eq!(try_weld_ids(&[Vec3::ONE; 4]).unwrap(), vec![0; 4]);
     }
 
     #[test]
@@ -930,7 +1041,22 @@ mod tests {
     #[test]
     fn weld_grid_keeps_distinct_extreme_positions() {
         let positions = [Vec3::splat(-f32::MAX), Vec3::ZERO, Vec3::splat(f32::MAX)];
-        assert_eq!(weld_ids(&positions), vec![0, 1, 2]);
+        assert_eq!(try_weld_ids(&positions).unwrap(), vec![0, 1, 2]);
+    }
+
+    #[test]
+    #[expect(deprecated, reason = "the deprecated function must keep its result")]
+    fn both_weld_functions_give_one_id_per_position() {
+        // The second and the last corner of this strip repeat earlier positions.
+        let positions = [Vec3::X, Vec3::X, Vec3::Y, Vec3::ZERO, Vec3::Y];
+        assert_eq!(try_weld_ids(&positions).unwrap(), [0, 0, 1, 2, 1]);
+        assert_eq!(weld_ids(&positions), [0, 0, 1, 2, 1]);
+        assert_eq!(try_weld_ids(&[]).unwrap(), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn weld_memory_that_cannot_be_reserved_is_an_error() {
+        assert_eq!(weld_buffers(usize::MAX).unwrap_err(), GeomError::OutOfMemory("weld cells"));
     }
 
     #[test]
@@ -1036,6 +1162,95 @@ mod tests {
         assert!(charts.len() > 1);
         assert!(work > 0);
         assert!(work <= limit, "overlap work {work} exceeds the chart budget {limit} for {count} faces");
+    }
+
+    /// Splits one chart that lies in the XY plane and holds the triangles `corners`, joined as
+    /// `neighbors` says, and returns the chart of each face and the number of charts.
+    fn split_flat_chart(corners: &[[Vec3; 3]], neighbors: impl Fn(usize) -> [Option<usize>; 3]) -> (Vec<u32>, usize) {
+        let indices = (0..corners.len() as u32 * 3).collect();
+        let mesh = Mesh::from_parts(corners.concat(), None, Vec::new(), indices, "m").unwrap();
+        let chart = Chart {
+            material: 0,
+            origin: DVec3::ZERO,
+            t: DVec3::X,
+            b: DVec3::Y,
+            rot: DVec2::X,
+            lo: DVec2::ZERO,
+            hi: DVec2::ZERO,
+            offset: DVec2::ZERO,
+        };
+        let mut chart_of = vec![0; corners.len()];
+        let charts = split_overlapping_charts(&mesh, vec![chart], &mut chart_of, neighbors);
+        (chart_of, charts.len())
+    }
+
+    /// Splits a strip whose face at step k lies at `places[k]`, where faces at one place overlap,
+    /// when its faces are listed in the order of the steps `listed`. Returns the chart of each step
+    /// and the number of charts.
+    fn split_strip(places: &[usize], listed: &[usize]) -> (Vec<u32>, usize) {
+        let mut face_at = vec![0; places.len()];
+        for (face, &step) in listed.iter().enumerate() {
+            face_at[step] = face;
+        }
+        let corners: Vec<[Vec3; 3]> =
+            listed.iter().map(|&step| [Vec3::ZERO, Vec3::X, Vec3::Y].map(|p| p + Vec3::X * (2 * places[step]) as f32)).collect();
+        let neighbors = |face: usize| [listed[face].checked_sub(1), Some(listed[face] + 1), None].map(|step| face_at.get(step?).copied());
+        let (chart_of, charts) = split_flat_chart(&corners, neighbors);
+        (face_at.iter().map(|&face| chart_of[face]).collect(), charts)
+    }
+
+    #[test]
+    fn layers_whose_faces_are_listed_in_turn_stay_whole() {
+        // The strip runs over 8 places twice, and the list names the first layer first at every
+        // other place.
+        let places: Vec<usize> = (0..8).chain(0..8).collect();
+        let listed: Vec<usize> = (0..8).flat_map(|place| if place % 2 == 0 { [place, place + 8] } else { [place + 8, place] }).collect();
+        let (chart_of, charts) = split_strip(&places, &listed);
+        // One layer stays whole, and the other is cut into halves.
+        assert_eq!(charts, 3);
+        let runs: Vec<usize> = chart_of.chunk_by(|a, b| a == b).map(<[u32]>::len).collect();
+        assert_eq!(runs, [4, 4, 8]);
+    }
+
+    #[test]
+    fn a_walk_that_ends_in_more_charts_is_not_taken() {
+        // In the listed order the steps 6 and 1 to 4 move, which cuts the strip into the six
+        // pieces 0, 1-2, 3-4, 5, 6 and 7-10. The walk moves 5 to 7 and 9 to 10. That leaves four
+        // connected groups instead of five, but the groups that move are cut in half, and the
+        // second half of 5 to 7 is 5 and 7, so it ends in the seven pieces 0-4, 5, 6, 7, 8, 9
+        // and 10.
+        let places = [0, 1, 2, 3, 4, 2, 0, 4, 5, 3, 1];
+        let (chart_of, charts) = split_strip(&places, &[6, 8, 0, 2, 4, 3, 1, 5, 7, 9, 10]);
+        assert_eq!(charts, 6);
+        let runs: Vec<usize> = chart_of.chunk_by(|a, b| a == b).map(<[u32]>::len).collect();
+        assert_eq!(runs, [1, 2, 2, 1, 1, 4]);
+        // Three faces at each of two places. The listed order moves the steps 4, 0, 2 and 3 and
+        // keeps 1 and 5, which ends in the pieces 0, 1, 2-3, 4 and 5. The walk moves 4, 3, 2 and 1
+        // and keeps 5 and 0: four pieces at first, but two of them hold two faces of one place.
+        let (chart_of, charts) = split_strip(&[3, 3, 3, 1, 1, 1], &[4, 0, 2, 3, 1, 5]);
+        assert_eq!(charts, 5);
+        assert_eq!(chart_of[2], chart_of[3]);
+    }
+
+    #[test]
+    fn a_spent_budget_keeps_the_islands_already_checked() {
+        // Faces 0..8 are a strip whose faces the last 8, another strip, cover. Between them, 4,352
+        // stacked faces use up the chart's work after the first strip's halves are checked.
+        let (strip, stacked) = (8, 4_352);
+        let count = strip + stacked + strip;
+        let strip_face = |i: usize| [Vec3::ZERO, Vec3::X, Vec3::Y].map(|p| p + Vec3::new(3.0 * i as f32, -10.0, 0.0));
+        let mut corners: Vec<[Vec3; 3]> = (0..strip).map(strip_face).collect();
+        corners.extend((0..stacked).map(|i| [Vec3::ZERO, Vec3::X * 2.0, Vec3::Y * 2.0].map(|p| p + Vec3::X * (i as f32 / 8192.0))));
+        corners.extend((0..strip).map(strip_face));
+        let part = |face: usize| (face >= strip) as usize + (face >= strip + stacked) as usize;
+        let neighbors =
+            |face: usize| [face.checked_sub(1), (face + 1 < count).then_some(face + 1), None].map(|n| n.filter(|&n| part(n) == part(face)));
+        projection::OVERLAP_WORK.with(|work| work.set(0));
+        let (chart_of, _) = split_flat_chart(&corners, neighbors);
+        assert_eq!(projection::OVERLAP_WORK.with(|work| work.get()), projection::work_budget(count), "the stacked faces use up the budget");
+        let runs = |faces: &[u32]| faces.chunk_by(|a, b| a == b).map(<[u32]>::len).collect::<Vec<_>>();
+        assert_eq!(runs(&chart_of[..strip]), [strip / 2, strip / 2]);
+        assert_eq!(runs(&chart_of[strip + stacked..]), [strip]);
     }
 
     #[test]

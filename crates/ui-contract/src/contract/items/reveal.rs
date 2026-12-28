@@ -6,6 +6,7 @@ use crate::contract::Collection;
 use crate::runtime::env::{Env, EnvView};
 use crate::runtime::lazy;
 use crate::runtime::memory::MemoryStage;
+use crate::runtime::moment::Moment;
 use craft_behavior::{ItemLayout, Proposal, ScrollPos};
 use egui::{Id, Rect, Ui, Vec2};
 use std::sync::Arc;
@@ -21,7 +22,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             self.lead.key = Some(key);
             self.lead.at = at;
+            let queued = self.page_reveal.take();
             self.reveal_with(layout, at);
+            // The app asks as it shows the collection, not with the pass's input. A row that is not shown leaves the
+            // reveal the input queued as it was.
+            self.page_reveal = self.page_reveal.map(|(at, _)| (at, Moment::now())).or(queued);
         }
     }
 
@@ -39,7 +44,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 self.revealing = Some(Revealing::Row(at));
             }
         } else {
-            self.page_reveal = Some(at);
+            self.page_reveal = Some((at, self.input_at));
         }
     }
 
@@ -76,9 +81,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     self.aim_reveal(layout, at, view.height(), center);
                     Some(at)
                 }
-                Revealing::Tail(top, bottom) => {
+                Revealing::Tail(span) => {
                     let start = self.tail_top(comp, &ctx, id, layout);
-                    self.aim_span(start + top, start + bottom, view.height());
+                    self.aim_span(start + span.top, start + span.bottom, view.height());
                     None
                 }
             };
