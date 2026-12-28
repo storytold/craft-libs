@@ -632,6 +632,149 @@ fn strong_mut(o: &mut Obj, p: u16) -> &mut Obj {
     }
 }
 
+/// The mob named `name` in the object tree of a file this crate wrote.
+fn mob_named<'a>(root: &'a mut Obj, name: &str) -> &'a mut Obj {
+    objs_mut(strong_mut(strong_mut(root, pid::ROOT_HEADER), pid::CONTENT), pid::MOBS)
+        .iter_mut()
+        .find(|m| m.string(pid::MOB_NAME).as_deref() == Some(name))
+        .unwrap()
+}
+
+/// The components of the first track with a source clip in a composition mob.
+fn clip_components(mob: &mut Obj) -> &mut Vec<Obj> {
+    let segment = objs_mut(mob, pid::SLOTS)
+        .iter_mut()
+        .map(|s| strong_mut(s, pid::SEGMENT))
+        .find(|s| s.class == cls::SEQUENCE && s.objs(pid::COMPONENTS).iter().any(|c| c.class == cls::SOURCE_CLIP))
+        .unwrap();
+    objs_mut(segment, pid::COMPONENTS)
+}
+
+/// "S" with one clip of the composition "Inner", which has one clip of `a.wav`.
+fn nested_sound() -> Document {
+    let rate = FrameRate::FPS_25;
+    let sound = |name, source, len| composition(name, rate, vec![track(CKind::Sound, "A1", 1, vec![clip(rate, source, 0, len, "c")])]);
+    let mut nest = source("seq:1", "Inner", CKind::Sound, rate, 16, None);
+    (nest.path, nest.nested) = (None, Some(0));
+    Document {
+        compositions: vec![sound("S", 1, 20)],
+        sources: vec![source("item:1", "/m/a.wav", CKind::Sound, rate, 16, None), nest],
+        nested: vec![sound("Inner", 0, 50)],
+    }
+}
+
+#[test]
+fn long_items_and_transitions_of_a_nested_composition_cancel_out() {
+    let mut root = store::read(&written(&nested_sound(), false)).unwrap();
+    let long = |class| Obj::new(class).data_prop(pid::LENGTH, i64::MAX.to_le_bytes().to_vec());
+    let components = clip_components(mob_named(&mut root, "Inner"));
+    components.splice(0..0, [vec![long(cls::FILLER); 129], vec![long(cls::TRANSITION); 129]].concat());
+    let doc = read_clean(&store::write(&root, craft_cfb::Version::V4).unwrap());
+    assert_eq!(doc.nested[0].tracks[0].items.len(), 259);
+    let nest = doc.sources.iter().find(|s| s.nested.is_some()).unwrap();
+    assert_eq!(nest.length, FrameRate::FPS_25.tick_of(50));
+}
+
+#[test]
+fn a_nested_composition_longer_than_the_time_limit_is_reported() {
+    let mut root = store::read(&written(&nested_sound(), false)).unwrap();
+    let long = Obj::new(cls::FILLER).data_prop(pid::LENGTH, i64::MAX.to_le_bytes().to_vec());
+    clip_components(mob_named(&mut root, "Inner")).push(long);
+    let mut report = Report::default();
+    let doc = read(&store::write(&root, craft_cfb::Version::V4).unwrap(), &mut report).unwrap();
+    let nest = doc.sources.iter().find(|s| s.nested.is_some()).unwrap();
+    assert_eq!(nest.length, crate::model::MAX_TIME);
+    assert!(report.mentions(read::NEST_WARNING), "{report}");
+}
+
+#[test]
+fn clips_named_by_one_mob_keep_its_long_name_while_it_fits() {
+    const CLIPS: usize = 600;
+    // a character of two bytes in the file takes one byte in the text, or three
+    for letter in ["n", "\u{4e00}"] {
+        let mut root = store::read(&written(&nested_sound(), false)).unwrap();
+        // without a name of its own, a clip takes the name of its mob
+        let name = letter.repeat(32_000);
+        mob_named(&mut root, "Inner").set(pid::MOB_NAME, Value::Data(store::utf16z(&name)));
+        let components = clip_components(mob_named(&mut root, "S"));
+        let mut unnamed = components[0].clone();
+        unnamed.props.retain(|(p, _)| *p != pid::COMPONENT_USER_COMMENTS);
+        *components = vec![unnamed; CLIPS];
+        let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+        let mut report = Report::default();
+        let doc = read(&bytes, &mut report).unwrap();
+        let items = &doc.compositions[0].tracks[0].items;
+        assert_eq!(items.len(), CLIPS);
+        let named = items.iter().take_while(|i| matches!(i, CItem::Clip(c) if c.name == name)).count();
+        assert!(items[named..].iter().all(|i| matches!(i, CItem::Clip(c) if c.name.is_empty())));
+        // the names may take 16 MiB more than the file stores, and the composition and its source have the name too
+        let room = 16 << 20;
+        assert!((room / name.len() - 2..=(room + bytes.len()) / name.len() - 2).contains(&named), "{named} clips are named");
+        assert!(report.mentions(crate::names::NAME_WARNING), "{report}");
+    }
+}
+
+#[test]
+fn the_sources_of_a_nested_composition_take_room_for_its_name() {
+    let rate = FrameRate::FPS_24;
+    let mut inner = document();
+    inner.compositions[0].name = "Inner".into();
+    let mut sources = inner.sources;
+    for kind in [CKind::Picture, CKind::Sound] {
+        let mut nest = source("seq:1", "Inner", kind, rate, 16, None);
+        (nest.path, nest.nested) = (None, Some(0));
+        sources.push(nest);
+    }
+    let tracks = vec![track(CKind::Picture, "V1", 1, vec![clip(rate, 2, 0, 40, "c")]), track(CKind::Sound, "A1", 1, vec![clip(rate, 3, 0, 40, "c")])];
+    let doc = Document { compositions: vec![composition("S", rate, tracks)], sources, nested: inner.compositions };
+    let mut root = store::read(&written(&doc, false)).unwrap();
+    let name = "n".repeat(32_000);
+    mob_named(&mut root, "Inner").set(pid::MOB_NAME, Value::Data(store::utf16z(&name)));
+    // the picture clips take all the room for names before the sound clip is read
+    let picture = clip_components(mob_named(&mut root, "S"));
+    let mut unnamed = picture[0].clone();
+    unnamed.props.retain(|(p, _)| *p != pid::COMPONENT_USER_COMMENTS);
+    *picture = vec![unnamed; 600];
+    let mut report = Report::default();
+    let doc = read(&store::write(&root, craft_cfb::Version::V4).unwrap(), &mut report).unwrap();
+    let nests: Vec<_> = doc.sources.iter().filter(|s| s.nested.is_some()).map(|s| (s.kind, s.name.len())).collect();
+    assert_eq!(nests, [(CKind::Picture, name.len()), (CKind::Sound, 0)]);
+    assert_eq!(doc.nested[0].name, name);
+    assert!(report.mentions(crate::names::NAME_WARNING), "{report}");
+}
+
+#[test]
+fn the_length_of_a_stored_text_is_the_length_it_is_read_with() {
+    for units in [&[][..], &[0x6e, 0xe9, 0x4e00], &[0xd83d, 0xde00], &[0x6e, 0xd83d], &[0xde00, 0x6e], &[0x6e, 0, 0x6e]] {
+        let stored: Vec<u8> = units.iter().flat_map(|u| u16::to_le_bytes(*u)).collect();
+        assert_eq!(store::utf16_len(&stored, usize::MAX), store::utf16_of(&stored).len(), "{units:x?}");
+    }
+    // the count ends with the first character that does not fit
+    assert_eq!(store::utf16_len(&store::utf16z("nnnnnn"), 2), 3);
+}
+
+#[test]
+fn clips_that_become_gaps_take_no_room_for_names() {
+    const GAPS: usize = 600;
+    let mut root = store::read(&written(&nested_sound(), false)).unwrap();
+    let name = "n".repeat(32_000);
+    let mobs = objs_mut(strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT), pid::MOBS);
+    mobs.iter_mut().find(|m| m.class == cls::MASTER_MOB).unwrap().set(pid::MOB_NAME, Value::Data(store::utf16z(&name)));
+    let components = clip_components(mob_named(&mut root, "Inner"));
+    components[0].props.retain(|(p, _)| *p != pid::COMPONENT_USER_COMMENTS);
+    // the master mob has no such slot
+    let mut missing = components[0].clone();
+    missing.set(pid::SOURCE_MOB_SLOT_ID, Value::Data(9999u32.to_le_bytes().to_vec()));
+    components.splice(0..0, vec![missing; GAPS]);
+    let mut report = Report::default();
+    let doc = read(&store::write(&root, craft_cfb::Version::V4).unwrap(), &mut report).unwrap();
+    let items = &doc.nested[0].tracks[0].items;
+    assert_eq!(items.len(), GAPS + 1);
+    assert_eq!(items.iter().filter(|i| matches!(i, CItem::Filler(_))).count(), GAPS);
+    assert!(matches!(&items[GAPS], CItem::Clip(c) if c.name == name));
+    assert!(!report.mentions(crate::names::NAME_WARNING), "{report}");
+}
+
 fn is_picture(o: &Obj) -> bool {
     o.weak_key(pid::DATA_DEFINITION) == Some(&ddef::PICTURE[..])
 }

@@ -17,6 +17,65 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - On Linux and the BSDs, when the compositor `WAYLAND_DISPLAY` names can't be reached or drops the connection,
   `ClipboardProbe` asks it again after 1 s, then after a wait that doubles up to a minute, as for X11. Before, each
   check opened one or two connections. A Copy or Paste still asks at once.
+### craft-memory, craft-dwg, craft-platform: mapped files count once in the memory a process can have on Linux
+
+- New `craft_memory::held_beyond_available()`: the part of the memory a process holds to add to `available()`. On Linux
+  it leaves out the pages of mapped files, the program itself among them, because `MemAvailable` counts them already.
+- On Linux, `craft_dwg::LimitOptions::for_saving` and the `available` figure of `craft_platform::usage::sample` use it.
+  Before, both were too high by the size of those pages. Where the limit of a cgroup gives less, `for_saving` still adds
+  all the memory the process holds, because the usage of a cgroup counts those pages too.
+
+### craft-mesh-ops: tiny UV triangles are covered, and tiny charts and far views are refused cleanly
+
+- `UvGBuffer` skipped a triangle of less than 5e-13 texels in area even where it held a texel center. It now skips only
+  triangles whose UVs lie exactly on one line, so such a triangle covers its texel and counts in `overlaps`.
+- `auto_unwrap` returns an error, with the mesh unchanged, when a chart is so small next to the others that its stored
+  UVs round to a short line. Before, only a chart that rounded to a point was refused.
+- `OrbitCamera::frame`, `frame_with_aspect`, `zoom` and the other camera moves no longer panic in an app that turns on
+  glam's assertions when the new view has no direction. They leave the camera unchanged, as they do without assertions.
+- A `Bvh` that keeps none of the triangles it was given releases the memory it reserved for them.
+
+### craft-raster3d: a render without supersampling keeps its buffers
+
+- `try_render_cpu` and `try_render_cpu_with_aux` return the renderer's own buffers when `Scene::ssaa` is 0 or 1. Before,
+  they allocated a second color and depth buffer, 320 MiB at `MAX_RENDER_PIXELS`, and a second set of auxiliary planes.
+  The returned values, the limits and the checks of a scene are the same as before. A render that ran out of memory only
+  for the second set of buffers now succeeds.
+
+### craft-pbr: `uv_of` stays below 1 at the seam of an environment
+
+- For a direction a tiny angle before the seam, such as `[1.0, 0.0, -1e-8]`, `uv_of` returned `u` = 1, which is outside
+  its documented range. It returns 0 now, the same column.
+- The documentation of `Limits::max_bytes` says that an image or slice passed by reference is not added to the bytes of
+  the call. The checks and the default limits are unchanged.
+
+### craft-prepress, craft-pdf: repeated images take the memory of one, and deep JPEG 2000 indices keep their colors
+
+- The transparency flattener holds the samples of an image once, however many times a page draws it. The soft mask,
+  the JPEG data and stencil masks read as images are shared in the same way.
+- A JPEG 2000 image in an Indexed color space whose indices have more than 8 bits takes the palette colors its indices
+  name. Before, they were rounded to 8 bits first. The image's `/BitsPerComponent` no longer changes the indices, and
+  such an image is always decoded at full size because the average of two indices is another color.
+
+### craft-aaf: lengths stay exact with very long items, and repeated names take limited memory
+
+- `aaf::read` gives a nested composition its true length when very long items and transitions cancel out. The sum used to
+  stop at the largest 64-bit number. The length is at most the time limit of other items, with a warning when it is cut.
+- An effect, a selector or a scope whose input is longer than itself is cut to its own length also when the cut goes past
+  a transition. It used to stay too long by the length of that transition. A gap that fills up a short input is never
+  longer than the time limit, and `aaf::read` reports a warning when it cuts the gap.
+- `aaf::read` and `omf::read` keep names and file paths up to the length of what the file stores plus 16 MiB. When many
+  clips or sources take one long name and there is no more room, the remaining names are left out with a warning.
+- `omf::read` reads up to 4,000,000 references to find the mobs that compositions use and the locators of media. When
+  there are more, it reports a warning, and a nested composition can be imported as one of its own, or audio without its
+  file path. When the file says which compositions are the primary ones, the others are not searched, and a reference in
+  them that leads nowhere is no longer reported.
+- `omf::read` reads a text only up to its first NUL, so a name is kept when the bytes after it are damaged. A name of more
+  than 16 MiB is still left out, now with a warning.
+- When two tracks of one master mob get to one source through different other mobs, the source keeps the name of the
+  mob nearest to the clip, and `omf::read` no longer reads that name again for every clip.
+- `omf::bento::Container` finds a property of an object by its id. It used to go through the object's properties one by
+  one for every lookup.
 
 ### vendor/simplecss, vendor/usvg: an app sets how many rules and declarations a drawing's styles may have
 
@@ -27,6 +86,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `usvg::Tree::styles_truncated` tells whether rules past that number are missing.
 - The copy of usvg takes simplecss from `vendor/simplecss`. An app that patches usvg and simplecss sets both entries to
   the same `rev`.
+
+### craft-dxf: a damaged file is read within the caller's group-code limit
+
+- New `parse_recovering_with_limit` is `parse_recovering` with a group-code limit from the caller, as `parse_with_limit`
+  is for `parse`. A file converted from a large DWG can have more groups than the default limit of 100 million.
 
 ### craft-pdf: an app sets the limits for the cross-reference data of a PDF
 
@@ -60,6 +124,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Page Up, Page Down, Home and End that a control does not use now reach the scrolling body around an inner one whose
   content fits its room. An inner body with content to scroll keeps the keys, also at its ends, and a layer's body never
   passes them on. A body that scrolls vertically counts its height, and one that scrolls only horizontally its width.
+
+### craft-design-lint: `test/wheel-focus` follows a click through another function or a closure
+
+- A function of the file that only finds a control or a place, such as `fn spot(h: &Rig, label: &str) -> Pos2`, no longer
+  counts as a reader of the field. A closure uses a label that its function takes as the function itself does, so one
+  that only clicks the field is no reader either. Two wheels over the wrong field passed before.
+- An offset from the place of a click counts as a read when another function computes it from the label.
 
 ### craft-psd: an app sets the decoded-byte, pixel and pattern limits
 
