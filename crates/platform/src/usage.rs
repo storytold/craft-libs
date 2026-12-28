@@ -10,41 +10,32 @@ pub struct MemorySample {
 }
 
 /// Samples memory use now; `None` where the platform gives no reading (the web) or the reading
-/// fails. Linux reads `/proc`; macOS and Windows ask `sysinfo`. Cheap enough to call once a
-/// second, not every frame.
-// new: PhotoCraft computes document sizes only (panels/status_bar.rs:69) and samples no process
-// memory. Linux reads `VmRSS` of `/proc/self/status` and `MemAvailable` of `/proc/meminfo`, both
-// in kibibytes, which needs no page size. `sysinfo` reads the available memory exactly.
+/// fails. `craft-memory` reads both figures. Cheap enough to call once a second, not every frame.
 pub fn sample() -> Option<MemorySample> {
-    #[cfg(target_os = "linux")]
-    {
-        let used = kibibytes(&std::fs::read_to_string("/proc/self/status").ok()?, "VmRSS:")?;
-        let free = kibibytes(&std::fs::read_to_string("/proc/meminfo").ok()?, "MemAvailable:")?;
-        Some(MemorySample { used, available: free.saturating_add(used) })
-    }
-    #[cfg(any(target_os = "macos", windows))]
-    {
-        use sysinfo::{MemoryRefreshKind, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
-        let pid = sysinfo::get_current_pid().ok()?;
-        let mut system = System::new_with_specifics(RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()));
-        system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing().with_memory());
-        let used = system.process(pid)?.memory();
-        Some(MemorySample { used, available: system.available_memory().saturating_add(used) })
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    {
-        None
-    }
+    sample_of(craft_memory::held(), craft_memory::available())
 }
 
-/// The bytes of the `key` line of a `/proc` file ("VmRSS:   1234 kB").
-#[cfg(target_os = "linux")]
-fn kibibytes(text: &str, key: &str) -> Option<u64> {
-    let rest = text.lines().find_map(|line| line.strip_prefix(key))?;
-    let mut parts = rest.split_whitespace();
-    let n: u64 = parts.next()?.parse().ok()?;
-    match parts.next() {
-        Some("kB") => n.checked_mul(1024),
-        _ => None,
+/// The sample of the `held` and the `free` memory, `None` without either reading.
+fn sample_of(held: Option<u64>, free: Option<u64>) -> Option<MemorySample> {
+    let used = held?;
+    Some(MemorySample { used, available: free?.saturating_add(used) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sample_counts_the_held_memory_as_available() {
+        assert_eq!(sample_of(Some(2), Some(5)), Some(MemorySample { used: 2, available: 7 }));
+        assert_eq!(sample_of(Some(2), Some(0)), Some(MemorySample { used: 2, available: 2 }));
+        assert_eq!(sample_of(None, Some(5)), None);
+        assert_eq!(sample_of(Some(2), None), None);
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn this_system_gives_a_sample() {
+        assert!(sample().is_some_and(|sample| sample.used > 0));
     }
 }
