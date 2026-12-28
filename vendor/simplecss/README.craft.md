@@ -19,13 +19,14 @@ of the package is left out.
 | File | Change |
 |---|---|
 | `src/lib.rs`, `src/stream.rs` | Long styles are read in time that grows with their length. Every value ends in a parse error, and an error works out its line and column by a walk from the start of the text. `StyleSheet::parse_more` and `DeclarationTokenizer`, which do not pass their errors on, now leave the position out. `Selector::parse` still logs it and `SelectorTokenizer` still returns it. Code comments label the change `Craft patch (errors without positions)`. |
-| `src/lib.rs` | A sheet keeps at most 4,000,000 rules and declarations over all the texts it parses, each declaration counted once for every selector of its rule. The first rule set that does not fit is left out whole and nothing after it is read. The new method `StyleSheet::truncated` then returns `true`, so a caller can tell that rules are missing. Code comments label the change `Craft patch (limit of a sheet)`. |
+| `src/lib.rs` | A sheet keeps at most 4,000,000 rules and declarations over all the texts it parses, each declaration counted once for every selector of its rule. The new method `StyleSheet::with_limit` makes a sheet that keeps another number. The first rule set that does not fit is left out whole and nothing after it is read. The new method `StyleSheet::truncated` then returns `true`, so a caller can tell that rules are missing. Code comments label the change `Craft patch (limit of a sheet)`. |
 | `src/lib.rs`, `src/selector.rs` | `StyleSheet::parse_more` sorts the new rules and the ones that belong after the first of them, where it sorted the whole sheet for every text. A selector works out its specificity once, when it is parsed. The order is the same. When the number of rules differs from what the last call left, it sorts the whole sheet. A caller that changes `rules` and leaves their number as it was has to keep them in order of specificity. Code comments label the change `Craft patch (order of a sheet)`. |
 | `src/selector.rs` | A run of comments in a selector is skipped in a loop, where each comment was one more nested call. Code comments label the change `Craft patch (runs of comments)`. |
 | `src/selector.rs` | `Selector::matches` follows the `>` and `+` steps of a selector in a loop, where each step was one more nested call, and stops looking for an ancestor once no farther one can match, where it tried the rest of the selector again from every ancestor. What matches is the same. Code comments label the change `Craft patch (steps of a selector)`. |
 
 `StyleSheet` has private fields for the second and third change, so code outside the crate makes one
-with `StyleSheet::new` or `StyleSheet::parse` and not with a struct expression.
+with `StyleSheet::new`, `StyleSheet::with_limit` or `StyleSheet::parse` and not with a struct
+expression.
 
 Every change here updates this table and `SOURCE.json` in the same commit.
 
@@ -40,8 +41,8 @@ Cargo ignores a dependency's patches, so a consuming workspace adds its own entr
 simplecss = { git = "https://github.com/storytold/craft-libs", rev = "<rev>" }
 ```
 
-`StyleSheet::truncated` is not in the crates.io package, so a crate that calls it builds only with
-the entry.
+`StyleSheet::truncated` and `StyleSheet::with_limit` are not in the crates.io package, so a crate that
+calls one of them builds only with the entry.
 
 ## Tests
 

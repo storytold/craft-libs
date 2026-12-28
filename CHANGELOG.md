@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### vendor/simplecss, vendor/usvg: an app sets how many rules and declarations a drawing's styles may have
+
+- The new `simplecss::StyleSheet::with_limit` makes a style sheet that keeps up to the given number of rules and
+  declarations. `StyleSheet::new` and `StyleSheet::parse` keep 4,000,000, as before.
+- The copy of usvg has a new option, `usvg::Options::max_style_parts`: the most rules and declarations the style sheets
+  of a drawing keep together. The default is 4,000,000, the number that was fixed before. The new
+  `usvg::Tree::styles_truncated` tells whether rules past that number are missing.
+- The copy of usvg takes simplecss from `vendor/simplecss`. An app that patches usvg and simplecss sets both entries to
+  the same `rev`.
+
 ### vendor/usvg: an app sets how many elements a drawing may have
 
 - The copy of usvg has a new option, `usvg::Options::max_elements`: the most elements a drawing may have, those that
