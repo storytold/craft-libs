@@ -1,9 +1,11 @@
 //! Stories of `PdfExportDialog`.
 
-use super::{HostedPdfExport, PdfArtboards, PdfExportDialog, PdfExportMode, PresetDraft};
+use super::{HostedPdfExport, PdfArtboards, PdfExportDialog, PdfExportHost, PdfExportMode, PdfHostDifference, PdfSection, PresetDraft};
 use crate::buttons::Button;
-use crate::contract::{Show as _, clicked};
+use crate::choice::Checkbox;
+use crate::contract::{Bind, Props as _, Show as _, clicked};
 use crate::dialog::stories::hosted_with;
+use crate::runtime::env::Label;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use craft_pdf::settings::{PdfSettings, builtin_preset};
 use egui::Ui;
@@ -49,6 +51,38 @@ fn pdf_export_preset_editor(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn pdf_export_custom_flattener(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let ((settings, open), at) = data.value_at("pdf-custom", (PdfSettings::default(), true));
     PdfExportDialog::new("Story", at.bind(settings)).opened(at.bind(open)).artboard_count(ARTBOARDS).custom_flattener(true).show(ui).into()
+}
+
+/// An app with a setting of its own in General, which writes no thumbnails.
+#[derive(Clone, Default, PartialEq)]
+struct StoryApp {
+    hyperlinks: bool,
+}
+
+impl PdfExportHost for StoryApp {
+    fn before(&mut self, ui: &mut Ui, section: PdfSection, _: &mut PdfSettings) {
+        if section != PdfSection::General {
+            return;
+        }
+        let shown = Checkbox::new(Bind::given(self.hyperlinks)).label("Include hyperlinks").id_salt("app-hyperlinks").show(ui);
+        if let Some(on) = shown.value().cloned() {
+            self.hyperlinks = on;
+        }
+    }
+
+    fn disabled(&self, path: &str, _: &PdfSettings) -> Option<Label> {
+        (path == "thumbnails").then(|| "This app writes no thumbnails.".into())
+    }
+
+    fn differences(&self, _: Option<&str>) -> Vec<PdfHostDifference> {
+        self.hyperlinks.then(|| PdfHostDifference::new(PdfSection::General, "Include hyperlinks", "On")).into_iter().collect()
+    }
+}
+
+#[story(PdfExportDialog<'static>, covers = [], drive = Drive::Never)]
+fn pdf_export_app_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let ((settings, open, app), at) = data.value_at("pdf-app-rows", (PdfSettings::default(), true, StoryApp::default()));
+    PdfExportDialog::new("Story", at.bind(settings)).opened(at.bind(open)).host(app).artboard_count(ARTBOARDS).show(ui).into()
 }
 
 #[story(PdfExportDialog<'static>, covers = [], drive = Drive::Never)]

@@ -110,8 +110,9 @@ pub use export::{
 pub(crate) mod pdf_export;
 
 pub use pdf_export::{
-    ArtboardChoice, HostedPdfExport, PasswordSwitches, PdfArtboards, PdfExportAnswer, PdfExportDialog, PdfExportMode, PdfExportOutput,
-    PdfExportResult, PdfExportWords, PdfPresetEvent, PdfSection, PresetDraft, RangeError, differences, summary_text,
+    ArtboardChoice, HostedPdfExport, PasswordSwitches, PdfArtboards, PdfExportAnswer, PdfExportDialog, PdfExportHost, PdfExportMode, PdfExportOutput,
+    PdfExportResult, PdfExportWords, PdfHostDifference, PdfHostSetting, PdfPresetEvent, PdfSection, PresetDraft, RangeError, differences,
+    summary_text,
 };
 
 pub(crate) mod save_for_web;
