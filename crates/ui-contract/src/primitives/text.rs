@@ -4,7 +4,7 @@ use crate::fonts::StackFacts;
 use crate::runtime::egui::memory::{self, FastMap};
 use crate::runtime::egui::text_layout;
 pub use crate::style::Span;
-use crate::style::text_measure::{paragraph_job, span_format};
+use crate::style::text_measure::{paragraph_direction, paragraph_job, span_format};
 use crate::style::{DataColor, LetterCase, StyleColor, TypeRole, UiTokens};
 use craft_behavior::layout_memory::measure_tolerance;
 use craft_i18n::Direction;
@@ -636,7 +636,7 @@ impl TextRun<'_> {
     }
 
     /// The one text layout behind `MeasureCx::layout`, `PartsCx::layout`, `TextParts::layout` and `Draw::text`: the
-    /// paragraph direction comes from the caller's env, so measure and paint agree. `max_width` is the room; a
+    /// paragraph direction comes from the run and the caller's env, so measure and paint agree. `max_width` is the room; a
     /// `Line` run ignores it.
     pub(crate) fn layout(&self, ctx: &Context, env: &TextEnv<'_>, max_width: f32) -> TextLayout {
         let key = self.layout_key(ctx, env, max_width);
@@ -655,14 +655,15 @@ impl TextRun<'_> {
 
     /// Builds a layout without consulting or writing the framework memo.
     fn layout_uncached(&self, ctx: &Context, env: &TextEnv<'_>, max_width: f32) -> TextLayout {
+        let layout_env = self.paragraph_env(env);
         // Only a custom cut needs the joined text: other jobs already own the full text.
         let full = self.wrap.cuts().then(|| self.full_text_cow());
         // Every cut goes through the one cut that `least` measures, so a run shown at its least keeps its
         // readable characters.
         let (galley, flags) = match &full {
-            Some(full) => self.layout_cut(ctx, env, full, max_width),
+            Some(full) => self.layout_cut(ctx, &layout_env, full, max_width),
             None => {
-                let (mut job, flags) = self.job(env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), max_width);
+                let (mut job, flags) = self.job(&layout_env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), max_width);
                 let mut galley = text_layout::layout(ctx, job.clone());
                 if let Wrap::Clamp(_) = self.wrap
                     && let Some(row) = word_cut_row(&galley)
@@ -716,8 +717,9 @@ impl TextRun<'_> {
         if ends.len() - 1 <= Self::READABLE_CHARACTERS + 1 {
             return whole;
         }
-        let rtl_text = !self.is_rtl(env) && craft_i18n::base_direction(&full) == Some(Direction::Rtl);
-        let width = |pieces: &[Piece]| text_layout::layout(ctx, self.job_cut(env, &full, pieces, rtl_text).0).size().x;
+        let layout_env = self.paragraph_env(env);
+        let rtl_text = layout_env.direction == Direction::Ltr && craft_i18n::base_direction(&full) == Some(Direction::Rtl);
+        let width = |pieces: &[Piece]| text_layout::layout(ctx, self.job_cut(&layout_env, &full, pieces, rtl_text).0).size().x;
         // The least is measured on the cut `layout_cut` shows at that width: for a path, its last name cut, or the
         // name whole after the ellipsis when the name is too short to cut.
         let least = if self.wrap == Wrap::ElidePath {
@@ -736,9 +738,15 @@ impl TextRun<'_> {
         least.min(whole)
     }
 
-    /// Whether the paragraph runs right to left: the env's direction, unless the run is fixed left to right.
+    /// Whether Start aligns at the right side, independently of the paragraph's reading order.
     fn is_rtl(&self, env: &TextEnv<'_>) -> bool {
         !self.ltr && env.direction == Direction::Rtl
+    }
+
+    /// Choose paragraph direction from the full run so its elisions keep the same reading order.
+    fn paragraph_env<'e>(&self, env: &TextEnv<'e>) -> TextEnv<'e> {
+        let direction = if self.ltr { Direction::Ltr } else { paragraph_direction(env.direction, self.spans.iter().map(|span| span.text.as_ref())) };
+        TextEnv { direction, ..*env }
     }
 
     fn job<'s>(
@@ -747,7 +755,7 @@ impl TextRun<'_> {
         parts: impl Iterator<Item = (&'s Span<'s>, &'s str, bool)>,
         max_width: f32,
     ) -> (LayoutJob, Vec<(Range<usize>, Tone)>) {
-        let mut job = paragraph_job(env.direction, self.ltr, line_wrapping(self.wrap, max_width));
+        let mut job = paragraph_job(env.direction, line_wrapping(self.wrap, max_width));
         let base = self.color.map_or(env.ink, StyleColor::egui);
         let text = &env.tokens.color.text;
         let to_color = |c: craft_theme::Rgba| Color32::from_rgba_unmultiplied(c.0[0], c.0[1], c.0[2], c.0[3]);
@@ -797,7 +805,7 @@ impl TextRun<'_> {
             return (whole, flags);
         }
         // Right-to-left text in a left-to-right paragraph keeps its ellipsis at its own end, the left.
-        let rtl_text = !self.is_rtl(env) && craft_i18n::base_direction(full) == Some(Direction::Rtl);
+        let rtl_text = env.direction == Direction::Ltr && craft_i18n::base_direction(full) == Some(Direction::Rtl);
         let layout = |pieces: &[Piece]| {
             let (job, flags) = self.job_cut(env, full, pieces, rtl_text);
             (text_layout::layout(ctx, job), flags)
@@ -1245,6 +1253,26 @@ pub(crate) mod memo_tests {
 
     fn entries(ctx: &Context) -> usize {
         with_memo(ctx, |memo| memo.len())
+    }
+
+    #[trial]
+    fn left_to_right_fallback_labels_keep_punctuation_in_a_right_to_left_ui() {
+        let tokens = tokens();
+        let env = TextEnv { direction: Direction::Rtl, ..env(&tokens) };
+        pass(&Context::default(), |ctx| {
+            for label in ["512 credits", "Sign Out...", "Show:", "10:42 AM"] {
+                let layout = TextRun::new(label).layout(ctx, &env, f32::INFINITY);
+                let mut glyphs: Vec<_> = layout.galley.rows[0].glyphs.iter().collect();
+                glyphs.sort_by(|left, right| left.pos.x.total_cmp(&right.pos.x));
+                assert_eq!(glyphs.iter().map(|glyph| glyph.chr).collect::<String>(), label);
+            }
+            let mixed = TextRun::new("PDF בעברית");
+            assert_eq!(mixed.paragraph_env(&env).direction, Direction::Rtl);
+            let marked_number = TextRun::new("\u{200e}12?");
+            assert_eq!(marked_number.paragraph_env(&env).direction, Direction::Rtl);
+            let isolated_name = TextRun::spans(vec![Span::new("Delete \u{2068}"), Span::new("שם\u{2069}?")]);
+            assert_eq!(isolated_name.paragraph_env(&env).direction, Direction::Ltr);
+        });
     }
 
     #[trial]
