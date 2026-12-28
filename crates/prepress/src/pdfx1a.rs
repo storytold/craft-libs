@@ -85,8 +85,8 @@ pub fn flatten_x1a(pdf: &[u8], dpi: f32, pages: &[PageGraphics]) -> Result<(Vec<
     Ok((bytes, warnings))
 }
 
-/// What the flattener's `t` (at `dpi`) tells the user: rasterized transparency, and spot inks past
-/// the ink set's capacity, whose tints the flattener drops.
+/// What the flattener's `t` (at `dpi`) tells the user: rasterized transparency, spot inks past
+/// the ink set's capacity, whose tints the flattener drops, and shadings it left out.
 pub fn flatten_warnings(t: &FlattenTotals, dpi: f32) -> Vec<String> {
     let mut out = Vec::new();
     if t.complex_regions > 0 || t.complex_groups > 0 {
@@ -97,6 +97,12 @@ pub fn flatten_warnings(t: &FlattenTotals, dpi: f32) -> Vec<String> {
         out.push(format!(
             "PDF/X-1a: the document has more spot inks than the flattener can separate: {} tint(s) in the inks past its limit were dropped and won't print",
             t.dropped_inks
+        ));
+    }
+    if t.dropped_shadings > 0 {
+        out.push(format!(
+            "PDF/X-1a: {} shading(s) were too large for the flattener to rasterize: they were left out and won't print",
+            t.dropped_shadings
         ));
     }
     out

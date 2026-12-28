@@ -118,6 +118,8 @@ pub struct FlattenTotals {
     pub images: usize,
     /// Images that failed to decode and were left out.
     pub unreadable_images: usize,
+    /// Function-based and mesh shadings left out (see `ReadReport::dropped_shadings`).
+    pub dropped_shadings: usize,
     /// Tiling pattern fills left out (see `ReadReport::dropped_tilings`).
     pub dropped_tilings: usize,
     /// Spot inks past the ink set's capacity whose tints were dropped.
@@ -351,6 +353,7 @@ fn totals(pages: &[(usize, FlattenPageReport)]) -> FlattenTotals {
         };
         t.images += r.read.images;
         t.unreadable_images += r.read.unreadable_images;
+        t.dropped_shadings += r.read.dropped_shadings;
         t.dropped_tilings += r.read.dropped_tilings;
         t.dropped_inks += r.read.dropped_inks;
         t.dropped_annotations += r.read.dropped_annotations;

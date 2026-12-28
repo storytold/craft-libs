@@ -9,6 +9,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A function-based or mesh shading in a color space with more than four components is sampled at a lower resolution when
   its image would otherwise hold more values than the largest CMYK one. A DeviceN color space can have 255 components,
   and a page-size shading in one took many gigabytes.
+- A shading whose image would still hold too many values (one over a very long, thin area) is left out and counted in the
+  new `ReadReport::dropped_shadings` and `FlattenTotals::dropped_shadings`, and `flatten_warnings` says so. Not a
+  breaking change: both structs are `#[non_exhaustive]`.
 
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 

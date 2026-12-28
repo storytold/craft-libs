@@ -12,7 +12,8 @@ use craft_plate_test::reference::{self, Context};
 use craft_plate_test::scene;
 use craft_prepress::flatten::kurbo::{BezPath, PathEl};
 use craft_prepress::flatten::pdf::{ReadOptions, ReadReport, read_page};
-use craft_prepress::flatten::{DisplayList, FillRule, GroupItem, Item, Paint};
+use craft_prepress::flatten::{DisplayList, FillRule, FlattenDocumentOptions, GroupItem, Item, Paint, flatten_document};
+use craft_prepress::pdfx1a::flatten_warnings;
 use craft_prepress::{CmsConversion, Options, plates, to_pdf_color};
 
 fn scene_pdf(id: &str) -> Vec<u8> {
@@ -93,4 +94,52 @@ fn opaque_items_separate_as_the_source() {
             assert!(differ * 100 < pa.len(), "{id}: plate {k} differs in {differ} of {} pixels", pa.len());
         }
     }
+}
+
+/// A page with a function-based shading in a DeviceN space of 32 inks, clipped to a sliver as wide
+/// as the page.
+fn sliver_shading_pdf() -> Vec<u8> {
+    let inks: String = (0..32).map(|i| format!("/Ink{i} ")).collect();
+    let function = |domain: usize, range: usize, code: String| {
+        let limits = |n: usize| "0 1 ".repeat(n);
+        format!("<< /FunctionType 4 /Domain [{}] /Range [{}] /Length {} >>\nstream\n{code}\nendstream", limits(domain), limits(range), code.len())
+    };
+    let content = "0 0 100 0.000001 re W n /S sh";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Shading << /S 5 0 R >> >> /Contents 4 0 R >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        format!("<< /ShadingType 1 /ColorSpace [/DeviceN [{inks}] /DeviceCMYK 6 0 R] /Domain [0 100 0 100] /Function 7 0 R >>"),
+        function(32, 4, format!("{{ {}0 0 0 0 }}", "pop ".repeat(32))),
+        function(2, 32, format!("{{ pop pop {}}}", "0.5 ".repeat(32))),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut xref = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for (i, body) in objects.iter().enumerate() {
+        xref += &format!("{:010} 00000 n \n", out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+    }
+    let at = out.len();
+    out.extend_from_slice(format!("{xref}trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n", objects.len() + 1).as_bytes());
+    out
+}
+
+#[test]
+fn a_shading_too_large_to_rasterize_is_reported_as_left_out() {
+    let pdf = sliver_shading_pdf();
+    let flattened = |dpi: f32| {
+        let read = ReadOptions { raster_dpi: dpi, ..ReadOptions::default() };
+        flatten_document(&pdf, &FlattenDocumentOptions { read, ..FlattenDocumentOptions::default() }).unwrap().1
+    };
+    let small = flattened(300.0);
+    assert_eq!((small.pages[0].1.read.rasterized_shadings, small.totals.dropped_shadings), (1, 0));
+    assert!(flatten_warnings(&small.totals, 300.0).is_empty());
+
+    // The sliver's height rounds up to a whole pixel, so its image holds more values than its area
+    // limits it to. It is declined before anything is allocated.
+    let large = flattened(3_600_000.0);
+    assert_eq!((large.pages[0].1.read.rasterized_shadings, large.pages[0].1.read.dropped_shadings), (0, 1));
+    assert_eq!(large.totals.dropped_shadings, 1);
+    assert_eq!(flatten_warnings(&large.totals, 300.0).len(), 1);
 }

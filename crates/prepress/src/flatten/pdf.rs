@@ -135,6 +135,9 @@ pub struct ReadReport {
     pub gradients: usize,
     /// Function-based and mesh shadings read as images.
     pub rasterized_shadings: usize,
+    /// Function-based and mesh shadings left out: their image would hold too many values, even at
+    /// the resolution lowered for it. A shading's `/Background` still paints.
+    pub dropped_shadings: usize,
     /// Tiling pattern cells expanded.
     pub tiling_cells: usize,
     /// Tiling pattern fills past [`MAX_TILING_CELLS`] cells or [`MAX_TILING_ITEMS`] items, read
@@ -213,6 +216,7 @@ pub(crate) fn read_page_in(
         stencils: 0,
         gradients: 0,
         rasterized_shadings: 0,
+        dropped_shadings: 0,
         tiling_cells: 0,
         rasterized_tilings: 0,
         dropped_tilings: 0,
@@ -693,10 +697,17 @@ impl<'s, 'a> Reader<'s, 'a> {
         let simulation = self.shared.simulation.clone();
         let cs = &sp.shading.color_space;
         let space = cs.ink_space(simulation.as_ref());
+        // Neither paints anything, so neither is a shading left out.
+        if matches!(sp.shading.shading_type.as_ref(), ShadingType::Dummy) || matches!(space, InkSpace::None) {
+            return None;
+        }
         let inks = if matches!(space, InkSpace::All) { self.shared.inks.len() } else { space.len() };
         let scale = shading_scale(self.shared.scale, area, cs.components().max(inks));
         // The background is its own fill, under the image.
-        let raster = shade::rasterize_shading(sp, area, scale, false, simulation.as_ref())?;
+        let Some(raster) = shade::rasterize_shading(sp, area, scale, false, simulation.as_ref()) else {
+            self.shared.report.dropped_shadings += 1;
+            return None;
+        };
         let (inks, channels) = self.space_inks(&space, cs)?;
         let samples: Vec<u8> = raster.values.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
         let samples = channels.apply(samples, space.len())?;

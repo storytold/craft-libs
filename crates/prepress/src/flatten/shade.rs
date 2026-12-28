@@ -76,7 +76,8 @@ pub(super) struct ShadeRaster {
 }
 
 /// The function-based or mesh shading `sp` over `area` (page space) at `scale` pixels per point,
-/// with `/Background` under it when `background`. `None` for other shading types.
+/// with `/Background` under it when `background`. `None` for other shading types, and past the
+/// values an image may hold.
 pub(super) fn rasterize_shading(
     sp: &ShadingPattern,
     area: Rect,
