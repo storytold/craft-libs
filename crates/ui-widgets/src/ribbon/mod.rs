@@ -378,6 +378,7 @@ impl<'a> RibbonGroup<'a> {
         if resp.hovered() {
             ui.painter().rect_filled(button, CornerRadius::same(4), s.hover);
         }
+        focus_ring(ui.painter(), s, &resp, button, 4);
         let name = pos2(button.center().x - CHEVRON * 0.5, button.center().y);
         ui.painter().text(name, Align2::CENTER_CENTER, self.caption, FontId::proportional(s.caption_font), s.icon);
         let c = pos2(name.x + text_w * 0.5 + CHEVRON * 0.5, button.center().y - 1.0);
@@ -445,6 +446,13 @@ impl<'a> RibbonGroup<'a> {
     }
 }
 
+/// The keyboard focus ring a ribbon control draws while it has focus, independent of hover.
+fn focus_ring(painter: &egui::Painter, style: &RibbonStyle, response: &Response, rect: Rect, radius: u8) {
+    if response.has_focus() {
+        painter.rect_stroke(rect, CornerRadius::same(radius), Stroke::new(1.5, style.selected_stroke), StrokeKind::Inside);
+    }
+}
+
 /// A group's caption centred in its label band, with the dialog launcher in the room reserved at
 /// the band's trailing edge. Returns whether the launcher was clicked.
 fn caption_row(ui: &mut Ui, s: &RibbonStyle, band: Rect, caption: &str, launcher: Option<&str>, id: egui::Id) -> bool {
@@ -457,6 +465,7 @@ fn caption_row(ui: &mut Ui, s: &RibbonStyle, band: Rect, caption: &str, launcher
     if resp.hovered() {
         ui.painter().rect_filled(lr, CornerRadius::same(2), s.hover);
     }
+    focus_ring(ui.painter(), s, &resp, lr, 2);
     let c = lr.center();
     let k = Stroke::new(1.0, s.caption);
     ui.painter().line_segment([pos2(c.x - 3.5, c.y - 3.5), pos2(c.x + 3.0, c.y + 3.0)], k);
@@ -482,6 +491,7 @@ pub fn toggle(ui: &mut Ui, style: &RibbonStyle, selected: bool, label: &str, pai
     } else if response.hovered() {
         painter.rect_filled(rect, CornerRadius::same(4), style.hover);
     }
+    focus_ring(painter, style, &response, rect, 4);
     paint(painter, rect.shrink(4.0), style.icon);
     let (label, enabled) = (label.to_string(), ui.is_enabled());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, selected, &label));
@@ -495,6 +505,7 @@ pub fn large_button(ui: &mut Ui, style: &RibbonStyle, label: &str, paint: impl F
     if response.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(4), style.hover);
     }
+    focus_ring(ui.painter(), style, &response, rect, 4);
     let icon = Rect::from_center_size(pos2(rect.center().x, rect.top() + 20.0), vec2(28.0, 28.0));
     paint(ui.painter(), icon, style.icon);
     ui.painter().text(pos2(rect.center().x, rect.bottom() - 10.0), Align2::CENTER_CENTER, label, FontId::proportional(12.0), style.icon);
@@ -510,6 +521,7 @@ pub fn small_button(ui: &mut Ui, style: &RibbonStyle, label: &str, paint: impl F
     if response.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(4), style.hover);
     }
+    focus_ring(ui.painter(), style, &response, rect, 4);
     paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 13.0, rect.center().y), vec2(16.0, 16.0)), style.icon);
     ui.painter().text(pos2(rect.left() + 26.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(12.0), style.icon);
     let (label, enabled) = (label.to_string(), ui.is_enabled());

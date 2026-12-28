@@ -29,6 +29,14 @@ fn grow_and_shrink_walk_the_preset_list_then_single_points() {
 }
 
 /// The next preset is the nearest one in the asked-for direction, not the first one listed.
+/// Custom presets closer than a hundredth of a point are still the next preset.
+#[test]
+fn grow_and_shrink_keep_nearby_custom_presets() {
+    let sizes = [10.31, 10.315];
+    assert_eq!(step(Some(10.31), &sizes, true), 10.315, "grow to the next preset even 0.005 above");
+    assert_eq!(step(Some(10.315), &sizes, false), 10.31, "shrink to the next preset even 0.005 below");
+}
+
 #[test]
 fn grow_and_shrink_pick_the_nearest_preset_whatever_the_order() {
     let sizes = [24.0, 18.0, 12.0];
@@ -294,6 +302,45 @@ fn keyboard_focus_rings_the_chevron_field_and_glyph_buttons() {
         }
     }
     assert!(grow_focused, "Tab reaches the grow button");
+}
+
+/// An accessible `SetValue` on an unfocused field is committed in that frame instead of being
+/// forgotten and restored to the old text on the next frame.
+#[test]
+fn an_unfocused_accessible_set_value_commits_the_size() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = FontBoxStyle::from_visuals(&egui::Visuals::light());
+    let families = vec!["Inter".to_string()];
+    let labels =
+        FontBoxLabels { font: "Font", size: "Font Size", grow: "Increase Font Size", shrink: "Decrease Font Size", clear: "Clear Formatting" };
+    let (mut family, mut size) = ("Inter".to_string(), Some(11.0));
+    let mut frame = |events: Vec<egui::Event>| {
+        let input =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(500.0, 400.0))), events, ..Default::default() };
+        let mut out = FontBoxResponse::default();
+        let mut full = ctx.run_ui(input, |ui| out = FontBox::new(&mut family, &mut size, &families, &style, labels).show(ui));
+        full.textures_delta.clear();
+        (out, full)
+    };
+    let (_, full) = frame(vec![]);
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let targets: Vec<_> = update.nodes.iter().filter(|(_, n)| n.value() == Some("11")).map(|(id, _)| *id).collect();
+    assert!(!targets.is_empty(), "the size field exposes its value");
+    let events = targets
+        .into_iter()
+        .map(|target_node| {
+            egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::SetValue,
+                target_node,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                data: Some(egui::accesskit::ActionData::Value("14".into())),
+            })
+        })
+        .collect();
+    let (response, _) = frame(events);
+    assert!(response.size_changed, "the accessible value replacement is a change");
+    assert_eq!(size, Some(14.0), "the accepted value reaches the caller");
 }
 
 #[test]

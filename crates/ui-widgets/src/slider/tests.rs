@@ -173,6 +173,7 @@ fn non_finite_values_and_empty_ranges_are_harmless() {
 #[test]
 fn the_percentage_button_shows_keyboard_focus() {
     let ctx = Context::default();
+    ctx.enable_accesskit();
     let style = ZoomBarStyle {
         slider: SliderStyle::from_visuals(&egui::Visuals::light()),
         icon: Color32::GRAY,
@@ -199,9 +200,32 @@ fn the_percentage_button_shows_keyboard_focus() {
     let b = r.response.rect;
     let at = pos2(b.right() - 8.0, b.center().y);
     frame(vec![Event::PointerMoved(at), pointer(at, true)]);
-    let (clicked, _) = frame(vec![pointer(at, false)]);
+    let (clicked, full) = frame(vec![pointer(at, false)]);
     assert!(clicked.percent_clicked, "the percentage button was clicked");
+    let target = full
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .and_then(|u| u.nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::Button && n.label() == Some("Zoom")).map(|(id, _)| *id))
+        .expect("the percentage button is a node");
+    let tab = Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    let mut focused = false;
+    for _ in 0..8 {
+        frame(vec![tab.clone()]);
+        let (_, full) = frame(vec![]);
+        if ctx.memory(|m| m.focused()).is_some_and(|id| id.accesskit_id() == target) {
+            focused = true;
+            break;
+        }
+        drop(full);
+    }
+    assert!(focused, "the percentage button takes keyboard focus");
+    frame(vec![Event::PointerMoved(pos2(590.0, 90.0))]);
     let (_, full) = frame(vec![]);
+    assert!(
+        ctx.memory(|m| m.focused()).is_some_and(|id| id.accesskit_id() == target),
+        "the percentage button keeps keyboard focus with the pointer away"
+    );
     let filled = full.shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Rect(r) if r.fill == style.hover));
     assert!(filled, "the focused percentage button shows its focus fill");
 }
@@ -328,6 +352,82 @@ fn a_fully_clipped_zoom_bar_reads_as_disabled() {
         let node = nodes.iter().find(|n| n.role() == egui::accesskit::Role::Button && n.label() == Some(name)).unwrap_or_else(|| panic!("{name}"));
         assert!(node.is_disabled(), "the clipped {name} button reads as disabled");
     }
+}
+
+/// A clipped track still leaves a visible editable field interactive, and a clipped field is
+/// disabled, so neither hidden part can change the value.
+#[test]
+fn a_clipped_track_keeps_a_visible_field_enabled_and_hides_a_clipped_one() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut value = 100.0;
+    let mut frame = |clip: Rect| {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            ui.set_clip_rect(clip);
+            Slider::new(&mut value, 10.0..=400.0, "Zoom", &style).width(200.0).step(1.0).editable(0, "").show(ui);
+        });
+        out.textures_delta.clear();
+        out
+    };
+    let nodes = |out: &FullOutput| {
+        let update = out.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+        let slider = update.nodes.iter().map(|(_, n)| n).find(|n| n.role() == egui::accesskit::Role::Slider).expect("a slider node");
+        let field = update.nodes.iter().map(|(_, n)| n).find(|n| n.role() == egui::accesskit::Role::SpinButton).expect("a spin button");
+        (slider.is_disabled(), field.is_disabled())
+    };
+    let (track, field) = nodes(&frame(Rect::from_min_size(egui::pos2(205.0, 0.0), vec2(200.0, 100.0))));
+    assert!(track, "the clipped track is disabled");
+    assert!(!field, "the visible field stays enabled");
+    let (track, field) = nodes(&frame(Rect::from_min_size(egui::pos2(300.0, 0.0), vec2(100.0, 100.0))));
+    assert!(track, "the clipped track is disabled");
+    assert!(field, "the clipped field is disabled");
+}
+
+/// A logarithmic range whose endpoints round to the same logarithm falls back to linear, so the
+/// track still maps positions to values.
+#[test]
+fn a_logarithmic_range_with_no_log_span_uses_linear() {
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut x = 0.0;
+    let tiny = Slider::new(&mut x, 1e10..=1e10 + 1e-5, "Tiny", &style).scale(Scale::Logarithmic);
+    assert!(!tiny.log(), "equal logarithms fall back to linear");
+    let normal = Slider::new(&mut x, 1.0..=100.0, "Normal", &style).scale(Scale::Logarithmic);
+    assert!(normal.log(), "a real log range keeps the logarithmic scale");
+}
+
+/// A SpinButton increment changes the slider and its accessibility value in the same frame, and
+/// follows the slider step rather than an inert zero speed.
+#[test]
+fn an_accessible_field_increment_updates_the_value_in_that_frame() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut value = 100.0;
+    let mut response = None;
+    let mut frame = |events: Vec<Event>| {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            response = Some(Slider::new(&mut value, 0.0..=400.0, "Zoom", &style).width(200.0).step(1.0).editable(0, "").show(ui));
+        });
+        out.textures_delta.clear();
+        (response.take().expect("the slider was shown"), out)
+    };
+    let (_, full) = frame(vec![]);
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let spin = update.nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::SpinButton).map(|(id, _)| *id).expect("the editable field");
+    let (response, full) = frame(vec![Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::Increment,
+        target_node: spin,
+        target_tree: egui::accesskit::TreeId::ROOT,
+        data: None,
+    })]);
+    assert!(response.changed(), "the field increment changes the slider");
+    assert_eq!(value, 101.0, "the increment follows the slider step");
+    let update = full.platform_output.accesskit_update.as_ref().expect("accesskit is on");
+    let slider = update.nodes.iter().map(|(_, n)| n).find(|n| n.role() == egui::accesskit::Role::Slider).expect("a slider node");
+    assert_eq!(slider.value(), Some("101"), "the node reports the accepted value in the same frame");
 }
 
 #[test]
@@ -552,6 +652,43 @@ fn a_drag_reports_where_it_ended_to_a_caller_that_applies_on_release() {
     assert!((model - 400.0).abs() < 1e-6, "the release applies the end of the range, got {model}");
 }
 
+/// A drag started while visible settles when its release frame is clipped away.
+#[test]
+fn a_drag_settles_on_a_clipped_release_frame() {
+    let ctx = Context::default();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut value = 0.0;
+    let mut applied = 0.0;
+    let mut frame = |events: Vec<Event>, clip: Option<Rect>| -> Rect {
+        let mut rect = Rect::NOTHING;
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            if let Some(clip) = clip {
+                ui.set_clip_rect(clip);
+            }
+            let r = Slider::new(&mut value, 0.0..=400.0, "Zoom", &style).width(200.0).step(1.0).show(ui);
+            rect = r.rect;
+            if r.changed() {
+                applied = value;
+            }
+        });
+        out.textures_delta.clear();
+        rect
+    };
+    let rect = frame(vec![], None);
+    let (x0, x1, y) = (rect.left() + THUMB_RADIUS, rect.right() - THUMB_RADIUS, rect.center().y);
+    let from = pos2(x0 + 2.0, y);
+    let to = pos2(x1, y);
+    frame(vec![Event::PointerMoved(from), pointer(from, true)], None);
+    for k in 1..=4 {
+        let p = from.lerp(to, k as f32 / 4.0);
+        frame(vec![Event::PointerMoved(p)], None);
+    }
+    let clip = Rect::from_min_size(egui::pos2(300.0, 0.0), vec2(100.0, 100.0));
+    frame(vec![pointer(to, false)], Some(clip));
+    assert!(applied > 300.0, "the drag settles on its clipped release frame: applied={applied}");
+}
+
 /// The slider advertises the accessibility actions it honours, and only those the value can still
 /// take: none of them is added by `widget_info`.
 #[test]
@@ -609,6 +746,8 @@ fn a_wrapping_parent_reserves_the_fields_minimum_width() {
     let mut row = Rect::NOTHING;
     let mut out = ctx.run_ui(RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(240.0, 200.0))), ..Default::default() }, |ui| {
         ui.horizontal_wrapped(|ui| {
+            // With a wider interactive minimum, the complete control needs more than the 160pt left.
+            ui.spacing_mut().interact_size.x = 80.0;
             row = ui.max_rect();
             // Leave a room that fits the text-based field estimate but not the field's minimum.
             let pad = (ui.available_width() - 160.0).max(0.0);
@@ -619,4 +758,5 @@ fn a_wrapping_parent_reserves_the_fields_minimum_width() {
     out.textures_delta.clear();
     let rect = rect.unwrap();
     assert!(rect.right() <= row.right() + 0.01, "inside the parent: {rect:?} in {row:?}");
+    assert!(rect.top() >= row.top() + HEIGHT / 2.0, "the whole slider moved to the next row: {rect:?}");
 }

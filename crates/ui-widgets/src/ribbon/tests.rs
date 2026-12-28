@@ -510,6 +510,27 @@ fn a_folded_popup_keeps_the_groups_content_ids() {
     assert!(pending_in_popup, "the popup's FontBox shows the pending size 114, not the bound 11");
 }
 
+/// A keyboard-focused ribbon control draws a focus ring, even over its selected outline.
+#[test]
+fn a_focused_ribbon_control_shows_its_focus_ring() {
+    let ctx = egui::Context::default();
+    let style = RibbonStyle::from_visuals(&egui::Visuals::light());
+    let mut run = || {
+        let mut id = None;
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+            id = Some(toggle(ui, &style, true, "Bold", |_, _, _| {}).id);
+        });
+        full.textures_delta.clear();
+        (full, id.expect("the toggle is laid out"))
+    };
+    let (_, target) = run();
+    ctx.memory_mut(|m| m.request_focus(target));
+    let (full, _) = run();
+    let ring =
+        full.shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Rect(r) if r.stroke.width == 1.5 && r.stroke.color == style.selected_stroke));
+    assert!(ring, "the focused toggle shows a focus ring");
+}
+
 #[test]
 fn a_ribbon_without_measurements_draws_every_group_in_its_rows() {
     let ctx = egui::Context::default();

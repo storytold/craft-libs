@@ -282,11 +282,7 @@ pub fn step(size: Option<f32>, sizes: &[f32], up: bool) -> f32 {
     let v = size.unwrap_or(11.0);
     // The nearest preset in the asked-for direction, whatever order the caller keeps the list in:
     // the smallest above the size when growing, the largest below it when shrinking.
-    let next = if up {
-        sizes.iter().copied().filter(|s| *s > v + 0.01).reduce(f32::min)
-    } else {
-        sizes.iter().copied().filter(|s| *s < v - 0.01).reduce(f32::max)
-    };
+    let next = if up { sizes.iter().copied().filter(|s| *s > v).reduce(f32::min) } else { sizes.iter().copied().filter(|s| *s < v).reduce(f32::max) };
     next.unwrap_or(if up { v.floor() + 1.0 } else { v.ceil() - 1.0 }).clamp(MIN_SIZE, MAX_SIZE)
 }
 
@@ -371,20 +367,29 @@ fn field(
     chev.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), label));
 
     let mut committed = None;
-    if edit.has_focus() && edit.changed() {
-        open = true;
-        ui.data_mut(|d| {
-            d.insert_temp(buf_id, buf.clone());
-            d.insert_temp(edited_id, true);
-            d.insert_temp(filter_id, buf.clone());
-        });
+    let sizing = ui.is_sizing_pass();
+    if edit.changed() {
+        if edit.has_focus() {
+            open = true;
+            ui.data_mut(|d| {
+                d.insert_temp(buf_id, buf.clone());
+                d.insert_temp(edited_id, true);
+                d.insert_temp(filter_id, buf.clone());
+            });
+        } else if !sizing && !edit.lost_focus() {
+            // An accessible `SetValue` on an unfocused field edits it without focus or a pending
+            // buffer: commit it in this frame instead of dropping it and restoring the old text.
+            committed = Some((buf.clone(), None));
+            open = false;
+            clear_pending(ui, buf_id, edited_id);
+        }
     }
     // A click inside last frame's list takes focus from the field (egui does it on the release)
     // before the row sees the click: that is a pick in progress, not leaving the field.
     let popup_rect = if open { ui.ctx().memory(|m| m.area_rect(popup_id)) } else { None };
     let (pointer_event, at) = ui.input(|i| (i.pointer.any_pressed() || i.pointer.any_released(), i.pointer.interact_pos()));
     let press_in_popup = pointer_event && at.zip(popup_rect).is_some_and(|(p, r)| r.contains(p));
-    if edit.lost_focus() && !press_in_popup {
+    if edit.lost_focus() && !press_in_popup && !sizing {
         if ui.input(|i| i.key_pressed(Key::Escape)) {
             open = false;
             // egui clears keyboard focus on Escape; the chevron that opened the list takes it back.

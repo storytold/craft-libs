@@ -159,7 +159,8 @@ impl<'a> Slider<'a> {
     }
 
     fn log(&self) -> bool {
-        self.scale == Scale::Logarithmic && *self.range.start() > 0.0 && *self.range.end() > 0.0
+        let (lo, hi) = (*self.range.start(), *self.range.end());
+        self.scale == Scale::Logarithmic && lo > 0.0 && hi > 0.0 && lo.ln() < hi.ln()
     }
 
     /// Track fraction (0–1) of `v`.
@@ -271,14 +272,20 @@ impl<'a> Slider<'a> {
         let size = vec2(self.width.max(2.0 * THUMB_RADIUS + 4.0), HEIGHT);
         let (id, rect) = ui.allocate_space(size);
         let visible = ui.clip_rect().intersect(rect).is_positive();
-        let mut response = ui.interact(rect, id, if visible { Sense::click_and_drag() } else { Sense::hover() });
+        let dragging = ui.ctx().is_being_dragged(id);
+        let mut response = ui.interact(rect, id, if visible || dragging { Sense::click_and_drag() } else { Sense::hover() });
+        if !visible {
+            ui.memory_mut(|m| m.ignore_focus(id));
+        }
         let enabled = ui.is_enabled() && visible;
+        let drag_active = ui.is_enabled() && (visible || dragging);
         let (x0, x1) = (rect.left() + THUMB_RADIUS, rect.right() - THUMB_RADIUS);
         let drag_id = response.id.with("drag-fraction");
         let mut thumb_fraction = self.fraction(*self.value);
 
-        if enabled {
-            if response.double_clicked()
+        if drag_active {
+            if enabled
+                && response.double_clicked()
                 && let Some(mark) = self.mark
             {
                 let v = self.snap(mark);
@@ -301,7 +308,8 @@ impl<'a> Slider<'a> {
             }
             // The release frame may report no pointer position of its own: report where the drag
             // ended, so a caller that applies on release (and re-seeds `value` from its model every
-            // frame) gets the dragged-to value, not the one it started from.
+            // frame) gets the dragged-to value, not the one it started from. This settles a drag
+            // that began while visible even if the track is clipped on its release frame.
             if response.drag_stopped()
                 && let Some(f) = ui.data(|d| d.get_temp::<f64>(drag_id))
             {
@@ -316,7 +324,8 @@ impl<'a> Slider<'a> {
             if response.drag_stopped() || !response.dragged() {
                 ui.data_mut(|d| d.remove::<f64>(drag_id));
             }
-
+        }
+        if enabled {
             let (mut down, mut up) = (0i32, 0i32);
             // Home and End go straight to an end of the range instead of counting steps.
             let mut jump = None;
@@ -360,6 +369,62 @@ impl<'a> Slider<'a> {
                 }
                 thumb_fraction = self.fraction(v);
             }
+        }
+
+        let mut field_response = None;
+        let mut field_applied = false;
+        if let Some((decimals, suffix)) = self.field {
+            // A fixed width (the wider end of the range), so the field never resizes.
+            let field_width = self.field_width(ui, decimals, suffix);
+            let suffix_owned = suffix.to_string();
+            let typed_suffix = suffix.trim().to_string();
+            let range = self.range.clone();
+            let mut v = *self.value;
+            let drag_speed = self.step.unwrap_or(1.0).abs().max(f64::EPSILON);
+            let field_rect = Rect::from_min_size(ui.cursor().min, vec2(field_width, HEIGHT));
+            let field_visible = ui.clip_rect().intersect(field_rect).is_positive();
+            let field_enabled = ui.is_enabled() && field_visible;
+            let mut field = ui
+                .add_enabled_ui(field_visible, |ui| {
+                    ui.add_sized(
+                        vec2(field_width, HEIGHT),
+                        egui::DragValue::new(&mut v)
+                            .range(range)
+                            // Typing a long number must not widen the fixed-size field: the text scrolls
+                            // inside it instead of moving the controls beside it.
+                            .clip_text(true)
+                            // A value outside the range is shown as it is until the user edits it: adding
+                            // the field must not clamp an untouched value.
+                            .clamp_existing_to_range(false)
+                            .speed(drag_speed)
+                            .custom_formatter(move |v, _| format!("{v:.decimals$}{suffix_owned}"))
+                            .custom_parser(move |t| parse_typed(t, &typed_suffix)),
+                    )
+                })
+                .inner
+                .accessible_name(self.label);
+            // A typed value that snaps back to the current one (100.4 with a step of 1) is no
+            // change: the field stays in the response (its rect and interaction) but its own
+            // changed flag is not passed on. A disabled or clipped field cannot change anything.
+            let mut applied = false;
+            if field.changed() {
+                if field_enabled {
+                    let v = self.snap(v);
+                    if v != *self.value {
+                        *self.value = v;
+                        response.mark_changed();
+                        applied = true;
+                        field_applied = true;
+                    }
+                }
+            }
+            if field.changed() && !applied {
+                field.flags.remove(egui::response::Flags::CHANGED);
+            }
+            field_response = Some(field);
+        }
+        if field_applied {
+            thumb_fraction = self.fraction(*self.value);
         }
 
         // Paint. While dragging, the thumb sits under the pointer even if the value snapped.
@@ -412,46 +477,7 @@ impl<'a> Slider<'a> {
             }
         });
         let mut response = response.on_hover_text(self.label);
-
-        if let Some((decimals, suffix)) = self.field {
-            // A fixed width (the wider end of the range), so the field never resizes.
-            let field_width = self.field_width(ui, decimals, suffix);
-            let suffix_owned = suffix.to_string();
-            let typed_suffix = suffix.trim().to_string();
-            let range = self.range.clone();
-            let mut v = *self.value;
-            let field = ui
-                .add_sized(
-                    vec2(field_width, HEIGHT),
-                    egui::DragValue::new(&mut v)
-                        .range(range)
-                        // Typing a long number must not widen the fixed-size field: the text scrolls
-                        // inside it instead of moving the controls beside it.
-                        .clip_text(true)
-                        // A value outside the range is shown as it is until the user edits it: adding
-                        // the field must not clamp an untouched value.
-                        .clamp_existing_to_range(false)
-                        .speed(0.0)
-                        .custom_formatter(move |v, _| format!("{v:.decimals$}{suffix_owned}"))
-                        .custom_parser(move |t| parse_typed(t, &typed_suffix)),
-                )
-                .accessible_name(self.label);
-            // A typed value that snaps back to the current one (100.4 with a step of 1) is no
-            // change: the field stays in the response (its rect and interaction) but its own
-            // changed flag is not passed on.
-            let mut field = field;
-            let mut applied = false;
-            if field.changed() {
-                let v = self.snap(v);
-                if v != *self.value {
-                    *self.value = v;
-                    response.mark_changed();
-                    applied = true;
-                }
-            }
-            if field.changed() && !applied {
-                field.flags.remove(egui::response::Flags::CHANGED);
-            }
+        if let Some(field) = field_response {
             response = response.union(field);
         }
         response
