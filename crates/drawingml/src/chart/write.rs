@@ -982,13 +982,19 @@ fn cx_level(w: &mut Writer, pts: &[String], format: Option<&str>) {
 /// categories: series stop once the caches pass the budget the classic chart writer uses. The first
 /// series is always written.
 fn chartex_series_kept(c: &Chart, budget: usize) -> usize {
-    // Only series with a category dimension repeat its levels. Account for long strings as
-    // additional points so a few large labels cannot grow without bound across series.
-    let shared = if c.categories.is_empty() {
-        0
+    // Count each point once. Separately cap the raw category text copied across series
+    // at 256 MiB, allowing 64 bytes per label at the point limit and longer labels in
+    // smaller charts. The first series is preserved even when either budget is too small.
+    const MAX_CATEGORY_BYTES: usize = 256 << 20;
+    let (shared, bytes) = if c.categories.is_empty() {
+        (0, 0)
     } else {
-        c.categories.iter().chain(c.category_levels.iter().flatten()).map(|label| label.len().div_ceil(32).max(1)).fold(0, usize::saturating_add)
+        c.categories
+            .iter()
+            .chain(c.category_levels.iter().flatten())
+            .fold((0usize, 0usize), |(points, bytes), label| (points.saturating_add(1), bytes.saturating_add(label.len())))
     };
+    let mut bytes_left = MAX_CATEGORY_BYTES;
     let mut left = budget;
     let mut kept = 0usize;
     for s in &c.series {
@@ -997,6 +1003,11 @@ fn chartex_series_kept(c: &Chart, budget: usize) -> usize {
             log::warn!("chartex: chart export stopped after {kept} series; the data caches passed {budget} points");
             break;
         }
+        if kept > 0 && bytes > bytes_left {
+            log::warn!("chartex: chart export stopped after {kept} series; repeated category text passed {MAX_CATEGORY_BYTES} bytes");
+            break;
+        }
+        bytes_left = bytes_left.saturating_sub(bytes);
         left = left.saturating_sub(cost);
         kept += 1;
     }
@@ -1200,7 +1211,10 @@ mod tests {
         levels.category_levels = vec![std::mem::take(&mut levels.categories)];
         assert_eq!(super::chartex_series_kept(&levels, 40), 10, "unused levels do not cost points");
         levels.categories.push("x".repeat(1_000));
-        assert_eq!(super::chartex_series_kept(&levels, 40), 1, "long labels spend the budget too");
+        assert_eq!(super::chartex_series_kept(&levels, 40), 3, "long labels still count as one point");
+        levels.series = series(1_000);
+        levels.categories = vec!["x".repeat(1 << 20)];
+        assert_eq!(super::chartex_series_kept(&levels, 4_000_000), 255, "repeated text has a separate byte limit");
     }
 
     /// A legend entry's own text (`c:legendEntry/c:txPr`: size, bold, colour) is read, and a
