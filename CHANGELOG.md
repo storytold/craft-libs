@@ -27,6 +27,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   text, HTML, a bitmap or copied files then gives `ClipboardError::Unavailable`, and `ClipboardProbe` waits before it
   asks again, as after a failed connection.
 
+### craft-gpu-wgpu: one rule for pending reads on a lost device
+
+- `WgpuContext::poll_reads` fails every pending read with `GpuFault::DeviceLost` when the device was already lost or
+  destroyed before the call. Before, a read whose map had succeeded could return its bytes while the device-lost
+  callback was still deferred.
+- When the device is lost during a `poll_reads` or `read_buffer` call, a read that another thread's poll maps before the
+  call fails it returns its bytes instead of the loss.
+- `read_buffer` takes the mapped reads of a lost device before it polls again. Before, that poll could free their
+  buffers, and the reads failed with the loss.
+
 ### craft-cdr: limits and losses of vector patterns are reported where they happen
 
 - When a limit stops the reader while it looks for a page after stray bytes, the drawing now has the limit warning
