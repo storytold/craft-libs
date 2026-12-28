@@ -657,6 +657,10 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
                 Proposal::Size(room) if room.x.is_finite() => Some(room.x - padding.start - padding.end),
                 _ => None,
             };
+            // In a wider room a field keeps its own width, and its text wraps there: measured at the room, it would come
+            // out too low for its text.
+            let kept = cx.kept_width().filter(|_| !self.compact).map(|width| width.max(size.x + reserve));
+            let offered = offered.map(|width| kept.map_or(width, |kept| width.min(kept)));
             let wrap_at = offered.map_or(f32::INFINITY, |width| (width - reserve).max(0.0));
             let tall = cx.layout_at(&self.run(shown).wrap(Wrap::Wrap), wrap_at).size().y;
             let rows = if line > 0.0 { (tall / line).round() as usize } else { 1 };

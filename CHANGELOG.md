@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: a multi-line field in a wide form is as tall as its text
+
+- A multi-line `TextField` that keeps its own width in a wider room (a form's row in a dialog) measures its height with
+  the text wrapped at that width. Before, it wrapped at the room's width and came out too low for its text: a pasted
+  paragraph left an empty band over the field and its first lines out of view.
+- craft-ui-contract: `MeasureCx::kept_width` gives a component's measure the width its content keeps in a wider room.
+
 ### craft-metafile: a CGM file that uses bundled attributes is noted
 
 - The new `CgmNotes::bundled_attributes` is set when the first picture or the metafile's defaults have ASPECT SOURCE
