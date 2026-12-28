@@ -996,7 +996,7 @@ mod tests {
         dialog.add_email("bob@example.com".into());
         dialog.queue_send_with(|| Ok(7));
         assert_eq!(dialog.take_send_request().expect("send").idempotency_key, "esign-doc-A-7");
-        dialog.queue_send_with(|| Ok(8));
+        dialog.queue_send_with(|| panic!("retry requested a new random number"));
         assert_eq!(dialog.take_send_request().expect("retry").idempotency_key, "esign-doc-A-7");
     }
 

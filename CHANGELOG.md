@@ -8,7 +8,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - The idempotency key of a request that the e-sign dialog sends holds a number from the system or, on the web, from
   Web Crypto. Before, a web app started from the same number on every page load, so a request could repeat the key of
-  an earlier one, and a provider that follows the contract then returns the earlier envelope.
+  an earlier one, and a provider that follows the contract then returns the earlier envelope. A retry of an unchanged
+  request keeps its key.
 - When there is no random number, the dialog sends nothing and shows a message. An app with translated labels sets its
   own text with the new `EsignDialog::no_random_number_label`.
 

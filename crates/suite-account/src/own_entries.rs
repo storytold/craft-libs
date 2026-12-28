@@ -65,8 +65,13 @@ pub(crate) struct OwnEntries {
 impl OwnEntries {
     /// A new random id for a folder, not on disk yet. The accounts on `list` are from earlier builds.
     pub(crate) fn new(list: &Accounts) -> Result<OwnEntries, Error> {
+        Self::new_with(list, getrandom::fill)
+    }
+
+    /// [`OwnEntries::new`] with the random bytes that `fill` writes.
+    pub(crate) fn new_with(list: &Accounts, fill: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>) -> Result<OwnEntries, Error> {
         let mut id = [0; ID_BYTES];
-        getrandom::fill(&mut id).map_err(|e| Error::Io(format!("the system gave no random numbers for the folder's id ({e})")))?;
+        fill(&mut id).map_err(|e| Error::Io(format!("the system gave no random numbers for the folder's id ({e})")))?;
         let id = id.iter().map(|b| format!("{b:02x}")).collect();
         let earlier = list.accounts.iter().map(|account| account.id.clone()).collect();
         Ok(OwnEntries { format: FORMAT, id, earlier, saved: false })

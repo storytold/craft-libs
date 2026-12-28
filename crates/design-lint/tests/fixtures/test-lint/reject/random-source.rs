@@ -111,3 +111,49 @@ fn local_result() {
     let draw = getrandom::u64();
     let seed = draw.unwrap_or_default();
 }
+
+fn assigned_draw() -> u64 {
+    let draw;
+    draw = getrandom::u64();
+    draw.unwrap_or_default()
+}
+
+fn conditional_arm(on: bool) -> u64 {
+    let mut stamp = u64::from(std::process::id());
+    match on || stamp == 0 {
+        #[cfg(windows)]
+        true => stamp = 1,
+        _ => stamp = 2,
+    }
+    let seed = stamp;
+    seed
+}
+
+fn recovered_draw() -> Result<u64, getrandom::Error> {
+    getrandom::u64().or_else(|_| Ok(0))
+}
+
+fn replaced_error() -> u64 {
+    let draw = getrandom::u64().or_else(|_| Err(getrandom::Error::UNSUPPORTED));
+    draw.unwrap_or_default()
+}
+
+mod scheduler {
+    pub fn exit() -> u64 {
+        0
+    }
+}
+
+fn fake_exit() -> u64 {
+    use self::scheduler as process;
+    getrandom::u64().unwrap_or_else(|_| process::exit())
+}
+
+fn hash_calls() {
+    use std::hash::{DefaultHasher, Hash};
+
+    let stamp = SystemTime::now();
+    let mut hasher = DefaultHasher::new();
+    std::hash::Hash::hash(&stamp, &mut hasher);
+    Hash::hash(&stamp, &mut hasher);
+}

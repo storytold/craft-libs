@@ -92,6 +92,10 @@ impl Names {
         self
     }
 
+    fn with_block(self, block: &Block) -> Self {
+        self.with(block.stmts.iter().filter_map(|stmt| if let Stmt::Item(item) = stmt { Some(item) } else { None }))
+    }
+
     /// The path with its first segment followed through imports.
     fn resolve(&self, path: &syn::Path) -> Vec<String> {
         let mut segments: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
@@ -123,6 +127,9 @@ impl Names {
             }
             Expr::MethodCall(call) if call.method == "try_fill_bytes" => Some("try_fill_bytes".to_owned()),
             Expr::MethodCall(call) if KEEPS.iter().any(|name| call.method == name) => self.asks(&call.receiver, locals),
+            Expr::MethodCall(call) if call.method == "or_else" && call.args.first().is_some_and(|f| closure_returns(f, "Err")) => {
+                self.asks(&call.receiver, locals)
+            }
             Expr::Path(p) => {
                 let name = p.path.get_ident()?.to_string();
                 locals.iter().rfind(|local| local.name == name)?.random_result.clone()
@@ -300,18 +307,21 @@ impl Values {
     }
 
     /// Starts a branch from the same locals as the other branches and merges its result.
-    fn branch(&mut self, start: &[Local], end: &mut [Local], walk: impl FnOnce(&mut Self)) {
+    fn branch(&mut self, start: &[Local], end: &mut Option<Vec<Local>>, walk: impl FnOnce(&mut Self)) {
         self.locals.clone_from_slice(start);
         self.nested(walk);
-        for (end, local) in end.iter_mut().zip(&self.locals) {
-            end.merge(local);
+        if let Some(end) = end {
+            for (end, local) in end.iter_mut().zip(&self.locals) {
+                end.merge(local);
+            }
+        } else {
+            *end = Some(self.locals.clone());
         }
     }
 
     /// Runs a walk of a block, whose imports end with it.
     fn block(&mut self, block: &Block, walk: impl FnOnce(&mut Self)) {
-        let items = block.stmts.iter().filter_map(|stmt| if let Stmt::Item(item) = stmt { Some(item) } else { None });
-        let inner = self.names.clone().with(items);
+        let inner = self.names.clone().with_block(block);
         let outer = std::mem::replace(&mut self.names, inner);
         self.nested(walk);
         self.names = outer;
@@ -413,11 +423,13 @@ impl Values {
         }
         if let Expr::Path(p) = peel(left)
             && p.path.get_ident().is_some()
-            && let Some(local) = self.locals.iter_mut().rfind(|local| local.name == name)
+            && let Some(index) = self.locals.iter().rposition(|local| local.name == name)
         {
+            let random_result = if replaces { self.names.asks(right, &self.locals) } else { None };
+            let local = &mut self.locals[index];
             // `n += 1` keeps what `n` had.
             local.clock = clock || !replaces && local.clock;
-            local.random_result = None;
+            local.random_result = random_result;
         }
     }
 
@@ -457,18 +469,47 @@ fn is_missing(value: &Expr) -> bool {
     }
 }
 
-/// Whether the function given to `unwrap_or_else` or `map_or_else` ends the program.
-fn never_returns(function: &Expr) -> bool {
+/// Whether a closure ends by returning the named result variant.
+fn closure_returns(function: &Expr, variant: &str) -> bool {
     let Expr::Closure(closure) = peel(function) else { return false };
-    let last = match &*closure.body {
-        Expr::Block(body) => match body.block.stmts.last() {
-            Some(Stmt::Expr(last, _)) => last,
-            Some(Stmt::Macro(_)) => return super::diverges(&body.block),
+    let mut value = &*closure.body;
+    loop {
+        match peel(value) {
+            Expr::Block(body) => match body.block.stmts.last() {
+                Some(Stmt::Expr(last, None) | Stmt::Expr(last @ Expr::Return(_), Some(_))) => value = last,
+                _ => return false,
+            },
+            Expr::Return(ret) => match &ret.expr {
+                Some(expr) => value = expr,
+                None => return false,
+            },
+            Expr::Call(call) => return target(&call.func).is_some_and(|name| name == variant),
             _ => return false,
-        },
-        body => body,
+        }
+    }
+}
+
+/// Whether the function given to `unwrap_or_else` or `map_or_else` ends the program.
+fn never_returns(function: &Expr, names: &Names) -> bool {
+    let Expr::Closure(closure) = peel(function) else { return false };
+    let inner;
+    let (last, names) = match peel(&closure.body) {
+        Expr::Block(body) => {
+            inner = names.clone().with_block(&body.block);
+            match body.block.stmts.last() {
+                Some(Stmt::Expr(last, _)) => (last, &inner),
+                Some(Stmt::Macro(_)) => return super::diverges(&body.block),
+                _ => return false,
+            }
+        }
+        body => (body, names),
     };
-    let ends = |call: &ExprCall| target(&call.func).is_some_and(|name| matches!(name.as_str(), "abort" | "exit"));
+    let ends = |call: &ExprCall| {
+        matches!(peel(&call.func), Expr::Path(p) if p.qself.is_none() && matches!(
+            names.resolve(&p.path).join("::").as_str(),
+            "std::process::abort" | "std::process::exit" | "process::abort" | "process::exit"
+        ))
+    };
     is_jump(last) && !matches!(last, Expr::Return(_)) || matches!(peel(last), Expr::Call(call) if ends(call))
 }
 
@@ -578,16 +619,19 @@ impl<'ast> Visit<'ast> for Values {
 
     // A name bound by `if let` reaches the rest of the condition and the then branch.
     fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
-        let start = self.locals.clone();
-        let mut end = start.clone();
-        self.branch(&start, &mut end, |values| {
-            values.visit_expr(&e.cond);
-            values.visit_block(&e.then_branch);
-        });
+        let before = self.locals.clone();
+        self.visit_expr(&e.cond);
+        let otherwise = self.locals[..before.len()].to_vec();
+        self.visit_block(&e.then_branch);
+        self.locals.truncate(before.len());
         if let Some((_, other)) = &e.else_branch {
-            self.branch(&start, &mut end, |values| values.visit_expr(other));
+            let then = std::mem::replace(&mut self.locals, otherwise);
+            self.nested(|values| values.visit_expr(other));
+            self.merge_locals(&then);
+        } else {
+            self.merge_locals(&otherwise);
+            self.merge_locals(&before);
         }
-        self.locals = end;
     }
 
     fn visit_expr_while(&mut self, e: &'ast syn::ExprWhile) {
@@ -611,14 +655,19 @@ impl<'ast> Visit<'ast> for Values {
         self.visit_expr(&e.expr);
         let clock = self.reads(&e.expr);
         let start = self.locals.clone();
-        let mut end = start.clone();
+        let mut end = None;
+        let mut may_skip_arm = false;
         for arm in e.arms.iter().filter(|arm| !for_tests(&arm.attrs)) {
+            may_skip_arm |= has_cfg(&arm.attrs);
             self.branch(&start, &mut end, |values| {
                 values.bind(&arm.pat, clock, false);
                 visit::visit_arm(values, arm);
             });
         }
-        self.locals = end;
+        self.locals = end.unwrap_or_else(|| start.clone());
+        if may_skip_arm {
+            self.merge_locals(&start);
+        }
     }
 
     fn visit_expr_closure(&mut self, e: &'ast syn::ExprClosure) {
@@ -704,6 +753,13 @@ impl<'ast> Visit<'ast> for Values {
                 others.into_iter().for_each(|arg| self.visit_expr(arg));
                 return;
             }
+            if name == "hash"
+                && let Expr::Path(path) = peel(&e.func)
+                && matches!(self.names.resolve(&path.path).join("::").as_str(), "Hash::hash" | "std::hash::Hash::hash" | "core::hash::Hash::hash")
+                && e.args.first().is_some_and(|arg| self.reads(arg))
+            {
+                self.clock("what the hash reads", e.span());
+            }
             self.arguments(&name, e.args.iter(), e.span());
         }
         visit::visit_expr_call(self, e);
@@ -713,8 +769,9 @@ impl<'ast> Visit<'ast> for Values {
         let name = e.method.to_string();
         let replaces = match name.as_str() {
             "unwrap_or_default" => true,
+            "or_else" => e.args.first().is_some_and(|other| closure_returns(other, "Ok")),
             "map_or" | "map_or_else" | "unwrap_or" | "unwrap_or_else" => {
-                !e.args.first().is_some_and(|other| is_missing(other) || never_returns(other))
+                !e.args.first().is_some_and(|other| is_missing(other) || never_returns(other, &self.names))
             }
             _ => false,
         };

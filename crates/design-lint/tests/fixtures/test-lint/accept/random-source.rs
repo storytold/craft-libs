@@ -133,3 +133,33 @@ fn simulated() {
     let state = crate::simulation::RandomState::new();
     let fallback = RandomState::default();
 }
+
+fn replaced_in_branches(first: bool, second: bool) -> Result<u64, getrandom::Error> {
+    let mut stamp = u64::from(std::process::id());
+    if first || stamp == 0 {
+        stamp = 1;
+    } else {
+        stamp = 2;
+    }
+    let seed = stamp;
+
+    let mut draw = getrandom::u64();
+    let _ = draw?;
+    match second {
+        true => draw = Ok(3),
+        false => draw = Ok(4),
+    }
+    Ok(seed + draw.unwrap_or_default())
+}
+
+fn keep_error() -> Result<u64, getrandom::Error> {
+    let draw = getrandom::u64().or_else(|_| Err(getrandom::Error::UNSUPPORTED))?;
+    Ok(draw)
+}
+
+fn abort_on_error() -> u64 {
+    getrandom::u64().unwrap_or_else(|_| {
+        use std::process::abort as stop;
+        stop()
+    })
+}

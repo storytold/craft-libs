@@ -426,7 +426,10 @@ fn a_random_value_that_can_repeat_is_checked() {
     let found = |dir: &str, path: &str| -> Vec<_> {
         analyze_tests(&fixture(dir, "random-source.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
     };
-    let lines = [8, 11, 15, 21, 27, 33, 35, 40, 41, 42, 43, 49, 50, 51, 56, 57, 58, 59, 60, 61, 62, 71, 73, 80, 88, 89, 105, 106, 107, 112];
+    let lines = [
+        8, 11, 15, 21, 27, 33, 35, 40, 41, 42, 43, 49, 50, 51, 56, 57, 58, 59, 60, 61, 62, 71, 73, 80, 88, 89, 105, 106, 107, 112, 118, 128, 133,
+        138, 149, 157, 158,
+    ];
     assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (RANDOM_SOURCE, line)));
     assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
     for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
@@ -463,6 +466,23 @@ fn a_file_of_test_support_may_start_threads() {
             ("crates/a/src/worker.rs".to_owned(), THREAD_SPAWN, 2),
         ]
     );
+}
+
+#[test]
+fn a_file_of_test_support_may_drop_a_random_error() {
+    let src = "pub fn draw() -> u64 {\n    getrandom::u64().unwrap_or_default()\n}\n";
+    let tree = Tree::new(
+        "random-test-support",
+        &[
+            ("crates/a/src/lib.rs", "#[cfg(test)]\nmod kit;\nmod worker;\n"),
+            ("crates/a/src/kit.rs", "mod helper;\n"),
+            ("crates/a/src/kit/helper.rs", src),
+            ("crates/a/src/worker.rs", src),
+        ],
+    );
+    let report = check_tests(&tree.0).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
+    assert_eq!(found, [("crates/a/src/worker.rs".to_owned(), RANDOM_SOURCE, 2)]);
 }
 
 /// The paths and lines of the `thread/spawn` findings in a tree. Each file holds nothing else to find.

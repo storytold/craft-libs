@@ -1590,3 +1590,9 @@ fn two_folders_get_different_ids() {
     let new = || OwnEntries::new(&Accounts::default()).unwrap();
     assert_ne!(new().user("handle"), new().user("handle"));
 }
+
+#[test]
+fn a_folder_id_without_random_bytes_returns_an_io_error() {
+    let result = OwnEntries::new_with(&Accounts::default(), |_| Err(getrandom::Error::UNSUPPORTED));
+    assert!(matches!(result, Err(Error::Io(_))));
+}

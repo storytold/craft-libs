@@ -100,10 +100,11 @@
 //!   argument of a function, or what a function returns) or in what a hash reads, also through the locals of the function;
 //!   the standard library's `RandomState::new()` and `::default()`, whose keys are the same on every page load in a
 //!   browser; and `getrandom::fill(..)`, `getrandom::u64()` and `try_fill_bytes(..)` under `let _ =`, `.ok();`,
-//!   `drop(..)` or `.unwrap_or_default()`, including when a local holds the result. A name with the word `pid`,
-//!   `process` or `thread` passes, and so does the hasher of `with_hasher(..)`. The rule does not follow the time into
-//!   another function or a field, does not read `Instant::now()` and macros whose arguments are not expressions, and
-//!   does not find an error that a `match` or an `if` drops. It reads the files that `thread/spawn` reads.
+//!   `drop(..)`, `.unwrap_or_default()` or `.or_else(|_| Ok(..))`, including when a local holds the result. A name with
+//!   the word `pid`, `process` or `thread` passes, and so does the hasher of `with_hasher(..)`. The rule does not follow
+//!   the time into another function or a field, does not read `Instant::now()` and macros whose arguments are not
+//!   expressions, and does not find an error that a `match` or an `if` drops. It reads the files that `thread/spawn`
+//!   reads.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
