@@ -365,8 +365,9 @@ fn load_existing_token(path: &Path) -> Result<Zeroizing<String>, TokenError> {
     validate_token_text(&text)
 }
 
-/// Create the token file `path`, which must not exist yet. On Unix it is at `path` only once it holds
-/// the token, so another process that starts at the same time reads the whole token.
+/// Create the token file `path`, which must not exist yet. On Unix, without hard links, an empty file
+/// can be at the path before the token is complete. If the volume also refuses the rename, the file
+/// can hold part of the token while it is copied.
 #[cfg(any(unix, windows))]
 fn create_private_token(path: &Path, generated: &str) -> io::Result<()> {
     let mut payload = Zeroizing::new(String::with_capacity(generated.len() + 1));
@@ -386,8 +387,10 @@ fn create_private_token(path: &Path, generated: &str) -> io::Result<()> {
 }
 
 /// Create a private (`0600` on Unix, without an inherited access control list on macOS, owner-only
-/// ACL on Windows) token file with 32 random hex-encoded bytes, or load and validate an existing
-/// private token file containing 32 to 512 printable ASCII characters.
+/// ACL on Windows) token file with 32 random hex-encoded bytes, or load an existing token file.
+/// On Unix, the reader requires a regular file with no group or other permission bits.
+/// On macOS, it neither checks nor changes the access control list.
+/// After trimming surrounding whitespace, the token must contain 32 to 512 ASCII graphic characters without spaces.
 pub fn load_or_create_token(path: &Path) -> Result<Zeroizing<String>, TokenError> {
     #[cfg(not(any(unix, windows)))]
     {

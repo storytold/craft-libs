@@ -480,6 +480,7 @@ impl WriteOptions {
     /// is an error of kind [`io::ErrorKind::AlreadyExists`] and stays. On a volume without hard links, the name is checked
     /// right before the rename over the empty file, as [`write_new`] does.
     pub fn write_new_no_follow(self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        refuse_unsaveable(path, path, cfg!(windows))?;
         create_at(&RealFs, path, path.to_path_buf(), self.new_file_permissions, |f| write_bytes(f, bytes), None)
     }
 
@@ -1924,7 +1925,7 @@ fn create_at(
     let (dir, target, identity) = checked_target(check, dir, target, path)?;
     let pin = pin_folder(check, &dir)?;
     run_check(check, &dir, &target, identity)?;
-    if target.exists() || target.is_symlink() {
+    if std::fs::symlink_metadata(&target).is_ok() {
         return Err(write_error(io::Error::from(io::ErrorKind::AlreadyExists), path, &dir, true));
     }
 

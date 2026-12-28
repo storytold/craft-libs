@@ -477,12 +477,20 @@ fn settle(dir: &Path, stem: &str, mut opened: impl FnMut()) -> Result<Option<Ins
     for _ in 0..SETTLE_TRIES {
         let found = craft_atomic::open_existing_lock_file(OpenOptions::new().read(true).write(true), &lock_path);
         opened();
+        #[cfg(target_os = "macos")]
+        let mut created = false;
         let lock = match found {
             Ok(lock) => lock,
             Err(err) if err.kind() != ErrorKind::NotFound && lock_path.is_file() => return Err(err.into()),
             Err(_) if !has_payload(dir, stem)? => return Ok(None),
             Err(_) => match open_lock(&lock_path) {
-                Ok(lock) => lock,
+                Ok(lock) => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        created = true;
+                    }
+                    lock
+                }
                 // Something that is no lock file has the name. No instance can take its lock while that is there, and
                 // nothing here removes it.
                 Err(err) if err.kind() == ErrorKind::InvalidInput => {
@@ -497,6 +505,11 @@ fn settle(dir: &Path, stem: &str, mut opened: impl FnMut()) -> Result<Option<Ins
             Err(TryLockError::WouldBlock) => return read_live(&dir.join(format!("{stem}.json"))),
             Err(TryLockError::Error(err)) => return Err(err.into()),
             Ok(()) if craft_atomic::is_named_by(&lock_path, &lock) => {
+                // The file stays when `reap_dead` fails.
+                #[cfg(target_os = "macos")]
+                if created {
+                    make_lock_private(&lock, &lock_path)?;
+                }
                 reap_dead(dir, stem, &lock)?;
                 return Ok(None);
             }
@@ -765,6 +778,12 @@ mod tests {
         std::fs::write(&shared, b"").unwrap();
         crate::discovery::enforce_mode(&shared, 0o644).unwrap();
         assert!(has_access_list(&shared).unwrap());
+
+        // A directory at the record path stops cleanup and leaves the scan's lock file in place.
+        std::fs::create_dir(dir.record_file("filmcraft", 5153)).unwrap();
+        assert!(Discovery::scan(&dir).is_err());
+        assert!(!has_access_list(&dir.lock_file("filmcraft", 5153)).unwrap());
+
         drop((held, listener));
         let _ = std::fs::remove_dir_all(&path);
     }

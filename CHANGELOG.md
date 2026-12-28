@@ -12,9 +12,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   run, and the account list. When a file or folder without a list can't be made, the call fails.
 - A folder that exists keeps its list. A token file that exists also keeps its list when `server_token` of
   `craft-automation` or `load_or_create_token` of `craft-http-server` reads it.
-- On macOS and Linux, a new token file of `server_token` and `load_or_create_token` appears at its path once it holds the
-  token. Before, another process that started at the same time could read an empty file and fail. A volume without hard
-  links still shows an empty file at the path just before that.
+- On macOS and Linux, `server_token` and `load_or_create_token` put the finished token file at its path in one step
+  on volumes with hard links. Before, another process that started at the same time could read an empty file and fail.
+  Without hard links, an empty file can be at the path before the token is complete.
+  If the volume also refuses the rename, the file can hold part of the token while it is copied.
+- `server_token` of `craft-automation` returns the error of a failed create, also when a file is at the path afterward. It
+  reads the file there only when another process created it first.
 - New `craft_atomic::WriteOptions::write_new_no_follow` is `write_new` for a name where a symbolic link counts as an
   existing file.
 - New `craft_owner_only::remove_access_list_of` on macOS removes the list of an open file or folder.

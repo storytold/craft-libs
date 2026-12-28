@@ -2719,6 +2719,21 @@ fn a_new_file_without_hard_links_is_never_partly_written_and_replaces_nothing() 
 
 #[cfg(unix)]
 #[test]
+fn a_dangling_link_takes_the_name_before_the_empty_file_is_created() {
+    use std::os::unix::fs::symlink;
+    let d = TempDir::new("new_unlinked_dangling_link");
+    let (link, missing) = (d.0.join("link"), d.0.join("missing"));
+    let mut fs = Hooked::new(Faulty { refuse_hard_links: true, ..Default::default() });
+    fs.linking = Box::new(|to| symlink(&missing, to).unwrap());
+    let e = create_at(&fs, &link, link.clone(), NewFilePermissions::Private, |f| f.write_all(b"new"), None).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
+    assert_eq!(std::fs::read_link(&link).unwrap(), missing);
+    assert!(!missing.exists());
+    assert_no_temp(&d.0);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_new_file_is_not_made_through_a_link_that_is_not_followed() {
     use std::os::unix::fs::symlink;
     let d = TempDir::new("new_no_follow");
@@ -3177,7 +3192,10 @@ fn a_checked_write_refuses_windows_device_names() {
     let d = TempDir::new("checked_device_names");
     let check = |_: &Path| Ok(());
     for name in ["NUL.txt", "con", "COM1.log", "LPT9", "nUl .txt", "CoM1  .log", "lpt9 .txt", "PRN", "AUX", "COM¹.txt", "LPT³"] {
-        let result = checked_target(Some(&check), d.0.clone(), d.0.join(name), &d.0.join(name));
+        let path = d.0.join(name);
+        let result = checked_target(Some(&check), d.0.clone(), path.clone(), &path);
+        assert!(result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::InvalidInput), "{name}: {result:?}");
+        let result = WriteOptions::default().write_new_no_follow(&path, b"new");
         assert!(result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::InvalidInput), "{name}: {result:?}");
     }
     for name in ["console.txt", "COM0.log", "COM10.log", "LPT0", "LPT10", "document.NUL"] {

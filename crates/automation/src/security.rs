@@ -376,6 +376,9 @@ fn read_token_file_classified(path: &Path) -> Result<String, TokenFileError> {
 
 /// Create the token file `path` holding `token` and a newline. An error keeps the kind of the one
 /// that caused it, with the path in its message.
+/// With the atomic writer, the finished token takes the name at once when the volume supports hard links.
+/// Without hard links, an empty file can be at the path first. If the volume also refuses the rename,
+/// the file can hold part of the token while it is copied.
 fn create_token_file(path: &Path, token: &str) -> std::io::Result<()> {
     let at = |p: &Path, e: std::io::Error| std::io::Error::new(e.kind(), format!("{}: {e}", p.display()));
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -391,8 +394,7 @@ fn create_token_file(path: &Path, token: &str) -> std::io::Result<()> {
     }
     #[cfg(not(windows))]
     {
-        // The file is at `path` only once it holds the token, so another process that starts at the same time reads the
-        // whole token. On macOS it does not get the access control list that its folder gives new files.
+        // On macOS the file does not keep the access control list that its folder gives new files.
         craft_atomic::WriteOptions::default()
             .with_new_file_permissions(craft_atomic::NewFilePermissions::Private)
             .write_new_no_follow(path, format!("{token}\n").as_bytes())
@@ -459,8 +461,8 @@ fn server_token_classified_with(
         Ok(existing) => Ok(existing.to_ascii_lowercase()),
         Err(TokenFileError { error: AutomationError::Io(_), .. }) if !path.exists() => match create(path, &token) {
             Ok(()) => Ok(token),
-            // Another process won the create-new race. A file left by a create that ran out of time is this one's.
-            Err(e) if e.kind() != std::io::ErrorKind::TimedOut && path.exists() => read_token_file_classified(path).map(|v| v.to_ascii_lowercase()),
+            // Another process created the file first.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read_token_file_classified(path).map(|v| v.to_ascii_lowercase()),
             Err(e) => {
                 let text = e.to_string();
                 Err(TokenFileError::io(e, text))
