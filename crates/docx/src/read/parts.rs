@@ -139,7 +139,7 @@ impl Reader<'_> {
             return self.media_for(rels, id);
         }
         self.note_missing_picture(rel.map_or(id, |r| &r.target), reason);
-        rel.filter(|r| r.external).and_then(|r| crate::linked::key(&r.target))
+        rel.filter(|r| r.external).and_then(|r| crate::linked::key(&r.target, |bytes| self.charge_link(bytes)))
     }
 
     /// Remember a picture the file does not hold, in the story being read.

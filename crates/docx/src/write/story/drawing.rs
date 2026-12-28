@@ -34,14 +34,14 @@ impl Writer<'_> {
     /// The file name of a picture: in `media/`, or of the file outside it links to. `None` when
     /// there is nothing to write.
     pub(super) fn picture_file(&self, media: &str) -> Option<String> {
-        crate::linked::target(media).map(crate::linked::file_name).or_else(|| self.media_files.get(media).cloned())
+        self.media_files.get(media).cloned().or_else(|| crate::linked::target(media).map(crate::linked::file_name))
     }
 
     /// A picture's `pic:pic` (the image in `media/{file}`, or the one it links to), at `off` in
     /// its group (or 0, 0).
     pub(super) fn pic(&mut self, w: &mut W, o: &InlineObject, file: &str, member: MemberInfo<'_>, rels: &mut PartRels) {
         let InlineObject::Image { media, w: iw, h: ih, alt, crop, float, fx, .. } = o else { return };
-        let (source, rid) = match crate::linked::target(media) {
+        let (source, rid) = match crate::linked::target(media).filter(|_| !self.media_files.contains_key(media)) {
             Some(target) => ("r:link", rels.add(rt::IMAGE, target, true)),
             None => {
                 self.used_media.insert(media.clone());

@@ -3,16 +3,20 @@
 //! The model names a picture by its `Document::media` key and has no place for a link. The key of
 //! a linked picture is therefore its target after [`PREFIX`], with no entry in `Document::media`:
 //! nothing is fetched, a missing picture is drawn, and saving writes the link back. A key made
-//! from a part's name never has a `:`, so the two can't be confused.
+//! from a part's name never has a `:`, and a key the document does have media for is that media's,
+//! whatever its name.
 
 const PREFIX: &str = "linked:";
 
 /// Longest target kept; a longer one is not a usable address.
 const MAX_TARGET: usize = 8192;
 
-/// The media key of a picture linked to `target`. `None` when it is empty or too long.
-pub(crate) fn key(target: &str) -> Option<String> {
-    (!target.trim().is_empty() && target.len() <= MAX_TARGET).then(|| format!("{PREFIX}{target}"))
+/// The media key of a picture linked to `target`. `None` when it is empty or too long, or when
+/// `charge` refuses the key's size: any number of pictures can link to one target, each with its
+/// own copy.
+pub(crate) fn key(target: &str, charge: impl FnOnce(usize) -> bool) -> Option<String> {
+    let fits = !target.trim().is_empty() && target.len() <= MAX_TARGET && charge(PREFIX.len() + target.len());
+    fits.then(|| format!("{PREFIX}{target}"))
 }
 
 /// Where a linked picture's file is. `None` for any other media key.

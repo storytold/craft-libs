@@ -187,3 +187,36 @@ fn pictures_outside_the_file_are_saved_with_their_link() {
         d = craft_docx::read(&saved).unwrap();
     }
 }
+
+/// Any number of pictures can link to one address, and each keeps a copy: together they take no
+/// more than 64 MiB.
+#[test]
+fn the_addresses_of_linked_pictures_are_bounded_together() {
+    let n = 9000;
+    let target = format!("https://example.invalid/{}", "a".repeat(8000));
+    let vml = r#"<w:r><w:pict><v:shape style="width:5pt;height:5pt"><v:imagedata r:href="rIdHref"/></v:shape></w:pict></w:r>"#;
+    let d = craft_docx::read(&package(&vml.repeat(n), &image_rel("rIdHref", &target, true), None, &[])).unwrap();
+    let kept = pictures(&d);
+    assert!(kept > 8000 && kept * target.len() <= 64 << 20, "{kept} pictures");
+}
+
+/// The bytes a document holds are saved, whatever the name an application gave them.
+#[test]
+fn a_picture_the_document_holds_is_embedded_whatever_its_key() {
+    let mut d =
+        craft_docx::read(&package(&blip(r#"r:embed="rIdOk""#), &image_rel("rIdOk", "media/ok.png", false), None, &[("word/media/ok.png", png())]))
+            .unwrap();
+    let bytes = d.media.values().next().unwrap().clone();
+    d.media.clear();
+    d.media.insert("linked:scan.png".into(), bytes);
+    let p = std::sync::Arc::make_mut(&mut d.body[0]);
+    let craft_wordmodel::Block::Para(p) = p else { panic!() };
+    for o in &mut p.objects {
+        if let InlineObject::Image { media, .. } = o {
+            *media = "linked:scan.png".into();
+        }
+    }
+    let back = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+    assert_eq!((pictures(&back), back.media.len()), (1, 1));
+    assert!(missing(&back).is_empty());
+}

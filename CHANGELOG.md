@@ -7,7 +7,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-docx: a picture that links to a file outside the document is kept
 
 - Opening a document left out every picture stored outside it (`r:link`, an external `r:embed` target or VML `r:href`), so
-  saving it deleted them. They now keep their place and are saved with their link. The link is still never followed, and
+  saving it deleted them. They now keep their place and are saved with their link, as `r:link`, unless its address is
+  longer than 8 KiB or the document's addresses together take more than 64 MiB. The link is still never followed, and
   the pictures are still listed in `Document::missing_pictures`.
 
 ### craft-pdf: an app sets the limits for the cross-reference data of a PDF
