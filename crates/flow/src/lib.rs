@@ -503,6 +503,14 @@ mod tests {
         assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Item(1, 18.0), Num(1, 18.0), Num(0, 36.0)]), [Some(0), Some(1)]);
         // That list can have no numbered item of its own, only one deeper still.
         assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Item(1, 18.0), Num(2, 18.0), Num(0, 36.0)]), [Some(0), Some(1)]);
+        let two = [Num(0, 72.0), Table, Item(0, 36.0), Item(1, 18.0), Num(2, 18.0), Item(1, 18.0), Num(0, 36.0)];
+        assert_eq!(members(&two), [Some(0), Some(1), Some(1)]);
+        // When a numbered item of its own comes after that one, the header is compared with it.
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Item(1, 18.0), Num(2, 18.0), Num(1, 72.0), Num(0, 36.0)]), [None, Some(1)]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Item(1, 18.0), Num(2, 18.0), Num(1, 18.0), Num(0, 36.0)]), [Some(0), Some(1)]);
+        // One of a list without any item is compared with the item that ends it.
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Item(2, 18.0), Num(1, 18.0), Num(0, 36.0)]), [Some(0), Some(2)]);
+        assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Item(2, 18.0), Num(1, 72.0), Num(0, 36.0)]), [None, Some(2)]);
         // A deeper item's own further paragraph stays in it, and one moved out of it ends the search.
         assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Num(1, 72.0), Item(1, 72.0), Num(0, 36.0)]), [Some(0), Some(1)]);
         assert_eq!(members(&[Num(0, 72.0), Table, Item(0, 36.0), Num(1, 72.0), Item(1, 0.0), Num(0, 36.0)]), [None, None]);

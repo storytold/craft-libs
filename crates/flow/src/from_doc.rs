@@ -1280,6 +1280,8 @@ fn next_list(doc: &Document, bl: &Blocks, i: usize, level: u8, opts: FlowOpts) -
     let (mut list, mut at) = (None, ItemText::default());
     // By level, the paragraphs before its first numbered one: their blocks and indents, points.
     let mut headers: [Vec<(usize, f32)>; 9] = Default::default();
+    // By level, whether an item of a list deeper still came since.
+    let mut nested = [false; 9];
     let last_out = |header: &[(usize, f32)], text: f32| header.iter().rfind(|(_, left)| *left < text - 0.5).map(|(k, _)| *k);
     let mut moved_out = None;
     let none = |end: usize| NextList { end, text: None, moved_out: None };
@@ -1305,17 +1307,22 @@ fn next_list(doc: &Document, bl: &Blocks, i: usize, level: u8, opts: FlowOpts) -
         if l < level || *list.get_or_insert(id) != id || flow_list(doc, kind, info, p, opts).is_none() {
             return none(k);
         }
-        if l == level {
-            let last = headers.iter().filter_map(|header| last_out(header, text)).max();
-            return NextList { end: k, text: Some(text), moved_out: moved_out.max(last) };
-        }
-        // A deeper list's header is compared with that list. One of a list between the two, which has only
-        // this deeper item, has no text to be compared with.
-        for (m, header) in headers.iter_mut().enumerate().take(usize::from(l) + 1).skip(usize::from(level) + 1) {
-            let header = std::mem::take(header);
-            if m == usize::from(l) {
+        // A list's header is compared with that list, which can come after an item deeper still. A
+        // deeper list ends here: its header is compared with this item, but when it had only
+        // items deeper still, there is no text to compare it with.
+        let own = usize::from(l);
+        for (m, (header, nested)) in headers.iter_mut().zip(&mut nested).enumerate() {
+            if m < own {
+                *nested = true;
+                continue;
+            }
+            let (header, nested) = (std::mem::take(header), std::mem::take(nested));
+            if m == own || !nested {
                 moved_out = moved_out.max(last_out(&header, text));
             }
+        }
+        if l == level {
+            return NextList { end: k, text: Some(text), moved_out };
         }
         at.numbered(l, text);
         // The text after a page break in a deeper item is body text ([`flow_paras_in`]).
