@@ -697,3 +697,29 @@ fn user_presets_wheel_over_focused_amount_keeps_the_preview() {
         assert_eq!(h.item(0).exposure, set.exposure);
     }
 }
+
+#[trial]
+fn user_presets_undo_supersedes_amount_motion_and_release_in_the_same_frame() {
+    for release in [false, true] {
+        let mut h = preset_harness(Default::default(), RawDevelopSettings { exposure: 1., ..Default::default() });
+        let start = slider(&h.fixture, "Amount").center();
+        h.fixture.drag_hold_at(start, Vec2::new(20., 0.));
+        let held = h.item(0).exposure;
+        assert!(held > 1.);
+        let end = start + Vec2::new(45., 0.);
+        let key = |pressed| Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed, repeat: false, modifiers: Modifiers::COMMAND };
+        let mut events = vec![key(true), pointer::moved(end)];
+        if release {
+            events.push(pointer::release(end));
+        }
+        h.fixture.hold(Modifiers::COMMAND).frame(events).frame(vec![key(false)]).hold(Modifiers::NONE);
+        if !release {
+            h.fixture.release_at(end);
+        }
+        h.fixture.idle(4);
+        assert_eq!(h.item(0).exposure, 0., "undo wins over the queued slider edit");
+        assert!(h.named(Role::SLIDER, "Amount").is_none());
+        h.set("redo", serde_json::json!(true)).unwrap();
+        assert_eq!(h.item(0).exposure, held, "the release left redo intact");
+    }
+}

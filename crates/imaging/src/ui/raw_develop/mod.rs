@@ -924,7 +924,9 @@ impl RawDevelopWorkspace {
                 self.diagnostic = None;
             }
             EditEvent::Cancel { id, reason, before, .. } => {
-                if let Some(Mixed::Same(before)) = before {
+                if !reason.document_moved()
+                    && let Some(Mixed::Same(before)) = before
+                {
                     self.settings = before.clone();
                 }
                 self.history.record(&EditEvent::cancel(*id, *reason, None));
@@ -939,11 +941,17 @@ impl RawDevelopWorkspace {
 
     /// Steps the history and reports the step as a change of the settings named `name`.
     /// The other raws a step's edit changed step with it.
-    fn step(&mut self, step: Step, name: Arc<str>) -> Vec<RawDevelopEvent> {
+    fn step(&mut self, ctx: &Context, step: Step, name: Arc<str>) -> Vec<RawDevelopEvent> {
         let before = self.settings.clone();
         let mut now = self.develop();
         if !self.history.step(&mut now, step) {
             return Vec::new();
+        }
+        craft_ui::runtime::edit::cancel_all(ctx, CancelReason::UndoDuringGesture);
+        if before != now.settings
+            && let Some(presets) = &mut self.presets
+        {
+            presets.clear();
         }
         self.diagnostic = None;
         self.settings = now.settings;
@@ -1634,11 +1642,17 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
 
         let output = shown.output;
         let mut events = std::mem::take(&mut self.queued);
+        let mut stepped = false;
         for step in actions.borrow().iter().filter_map(|action| if let Action::Step(step) = action { Some(*step) } else { None }) {
-            events.extend(self.step(step, Arc::from(words.name.as_str())));
+            let changes = self.step(&ctx, step, Arc::from(words.name.as_str()));
+            stepped |= !changes.is_empty();
+            events.extend(changes);
         }
         for action in actions.into_inner() {
             match action {
+                // Gesture cancellation takes effect next pass. These edits already
+                // used the pre-step settings and would overwrite undo or redo.
+                Action::Edit(_) | Action::PresetAmount(_) if stepped => continue,
                 Action::Edit(event) => events.extend(self.take_edit(*event, alt, &Arc::from(words.name.as_str()), true)),
                 Action::PresetAmount(event) => events.extend(self.take_edit(*event, alt, &Arc::from(words.preset_amount.as_str()), false)),
                 Action::Demosaic(demosaic) => events.extend(self.set_demosaic(demosaic)),
@@ -1771,7 +1785,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 if flag(field, &value)? {
                     let step = if field == "undo" { Step::Undo } else { Step::Redo };
                     self.end_gesture(ctx, CancelReason::UndoDuringGesture);
-                    let events = self.step(step, Arc::from(words.name.as_str()));
+                    let events = self.step(ctx, step, Arc::from(words.name.as_str()));
                     self.queued.extend(events);
                 }
                 Ok(())
