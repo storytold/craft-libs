@@ -16,6 +16,7 @@ use craft_behavior::{Buttons, CancelReason, CopyKeys, Cursor, CursorIcon, Cursor
 use craft_keymap::Mods;
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
 use std::any::{Any, TypeId};
+use std::collections::VecDeque;
 use std::marker::PhantomData;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -553,8 +554,8 @@ struct Ended {
     /// The session's window, whose space `at` lies in.
     viewport: ViewportId,
     /// Where `viewport`'s window lay on the desktop: at the release for a release no target took or a drop taken in the
-    /// source's own window, at the delivery for a drop taken in another window. Another window places `at` with it
-    /// even after the source moved.
+    /// source's own window or after the source's window closed, at the delivery for another drop taken in another window.
+    /// Another window places `at` with it even after the source moved.
     origin: Option<WindowPlace>,
     /// What the topmost target under a release no target took refused.
     refused: Option<Arc<dyn Any + Send + Sync>>,
@@ -565,9 +566,9 @@ struct Ended {
 #[derive(Default)]
 pub(crate) struct Board {
     session: Option<Session>,
-    /// A drag that started while the drop of `session` still waited for its target: it becomes the session once that one
-    /// ends.
-    queued: Option<Session>,
+    /// The drags that started while the drop of `session` still waited for its target, oldest first: each becomes the
+    /// session once the one before it ends. Only the last one can still be held.
+    queued: VecDeque<Session>,
     /// The ends still to be read or read in this frame, oldest first, no two with the same frame.
     ended: Vec<Ended>,
     /// The sessions started on this context. [`end_detached`] compares it, so a later session is not ended for an
@@ -576,14 +577,22 @@ pub(crate) struct Board {
 }
 
 impl Board {
-    /// The drag the user holds now: the one waiting for the last drop, else the session.
-    fn newest(&mut self) -> &mut Option<Session> {
-        if self.queued.is_some() { &mut self.queued } else { &mut self.session }
+    /// The drag the user holds now: the last one waiting for the drops before it, else the session.
+    fn newest(&mut self) -> Option<&mut Session> {
+        self.queued.back_mut().or(self.session.as_mut())
+    }
+
+    /// Takes out [`newest`](Self::newest).
+    fn take_newest(&mut self) -> Option<Session> {
+        self.queued.pop_back().or_else(|| self.session.take())
     }
 
     /// Takes out the newest drag that `source` started.
     fn take_of(&mut self, source: Id) -> Option<Session> {
-        [&mut self.queued, &mut self.session].into_iter().find(|drag| drag.as_ref().is_some_and(|drag| drag.source == source))?.take()
+        match self.queued.iter().rposition(|drag| drag.source == source) {
+            Some(at) => self.queued.remove(at),
+            None => self.session.take_if(|drag| drag.source == source),
+        }
     }
 
     /// Records how a session ended, to be read in the next frame. Two sessions can end in one frame (a drop is taken in
@@ -768,16 +777,19 @@ pub fn start(
     let viewport = WindowHost::of(ctx).viewport_of(source).unwrap_or_else(|| pass::current_viewport(ctx));
     let began = pass::root_frame_nr(ctx);
     board(ctx, |board| {
-        // A drop on its way to its target ends within the next frames; the new drag runs from then on.
-        let waits = board.session.as_ref().is_some_and(|session| !session.taken && !session.os && session.is_let_go());
-        if board.queued.is_none() && (waits || board.session.as_ref().is_none_or(|session| session.taken)) {
+        // A drop on its way to its target ends within the next frames; the new drag runs from then on, after the drags
+        // that wait already.
+        let waits = match board.queued.back() {
+            Some(last) => last.is_let_go(),
+            None => board.session.as_ref().is_some_and(|session| !session.taken && !session.os && session.is_let_go()),
+        };
+        if waits || (board.queued.is_empty() && board.session.as_ref().is_none_or(|session| session.taken)) {
             let buttons = pointer::buttons_of(ctx, viewport);
             let button = [PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle, PointerButton::Extra1, PointerButton::Extra2]
                 .into_iter()
                 .find(|button| buttons.contains(Buttons::of(*button)))
                 .unwrap_or(PointerButton::Primary);
-            let drag = if waits { &mut board.queued } else { &mut board.session };
-            *drag = Some(Session {
+            let drag = Session {
                 source,
                 moving: Moving { viewport: Some(viewports::viewport_id(source)) },
                 viewport,
@@ -804,7 +816,12 @@ pub fn start(
                 refused: None,
                 front_window: false,
                 released_over: None,
-            });
+            };
+            if waits {
+                board.queued.push_back(drag);
+            } else {
+                board.session = Some(drag);
+            }
             board.started += 1;
         }
     });
@@ -897,7 +914,7 @@ fn operation(ctx: &Context, mods: Mods, copy: CopyKeys) -> DropOperation {
 pub fn amend<P: Clone + Send + Sync + 'static>(ctx: &Context, change: impl FnOnce(&mut P)) -> bool {
     let frame = pass::root_frame_nr(ctx);
     board(ctx, |board| {
-        let Some(session) = board.newest().as_mut().filter(|session| session.began == frame) else { return false };
+        let Some(session) = board.newest().filter(|session| session.began == frame) else { return false };
         let slot = if session.payload.is::<P>() { Some(&mut session.payload) } else { session.also.iter_mut().find(|also| also.is::<P>()) };
         let Some(slot) = slot else { return false };
         let Some(mut payload) = slot.downcast_ref::<P>().cloned() else { return false };
@@ -1012,20 +1029,20 @@ pub(crate) fn delivering(ctx: &Context) -> bool {
 pub(crate) fn awaiting_delivery(ctx: &Context) -> bool {
     let release = pointer::frame_raw(ctx).release;
     board(ctx, |board| {
-        board.queued.as_ref().is_some_and(Session::is_let_go)
+        board.queued.iter().any(Session::is_let_go)
             || board.session.as_ref().is_some_and(|session| !session.os && !session.taken && (session.is_let_go() || release == Some(session.button)))
     })
 }
 
 /// Whether an Escape cancels a drag: the newest one, which runs or waits for the last drop, was not seen let go.
 pub(crate) fn cancellable(ctx: &Context) -> bool {
-    board(ctx, |board| board.newest().as_ref().is_some_and(|session| !session.is_let_go()))
+    board(ctx, |board| board.newest().is_some_and(|session| !session.is_let_go()))
 }
 
 /// Ends the session without a drop; the source's press ends with it, in the window the session started in, so nobody
 /// gets a drop. A pass of another window may call it.
 pub fn cancel(ctx: &Context, reason: CancelReason) {
-    if let Some(session) = board(ctx, |board| board.newest().take()) {
+    if let Some(session) = board(ctx, Board::take_newest) {
         end_press_of(ctx, &session, reason);
     }
 }
@@ -1061,8 +1078,8 @@ pub fn cancel_from(ctx: &Context, source: Id, reason: CancelReason) -> bool {
 pub fn end_detached(ctx: &Context, source: Id, started: u64) -> bool {
     // The session drops outside the board, so a payload's destructor may read the drag state.
     let ended = board(ctx, |board| {
-        let ends = board.started == started && board.newest().as_ref().is_some_and(|session| session.source == source);
-        if ends { board.newest().take() } else { None }
+        let ends = board.started == started && board.newest().is_some_and(|session| session.source == source);
+        if ends { board.take_newest() } else { None }
     });
     // The ghost and the drop mark leave at the next pass, also in a window with no input.
     if ended.is_some() {
@@ -1097,15 +1114,17 @@ pub(crate) fn end_closed(ctx: &Context, live: &[ViewportId]) {
             session.released = Some(frame);
             session.foreign_release = Some((up.desktop, up.mods));
         }
-        let held = |session: &mut Session| closed(session) && session.let_go.is_none();
-        [board.queued.take_if(held), board.session.take_if(held)]
+        let held = |session: &Session| closed(session) && session.let_go.is_none();
+        // A drag that waits behind another one was let go.
+        let queued = if board.queued.back().is_some_and(held) { board.queued.pop_back() } else { None };
+        [queued, board.session.take_if(|session| held(session))]
     });
     if ended.iter().any(Option::is_some) {
         windows::clear_source_pointer(ctx);
     }
 }
 
-/// The begin hook: retire drag results after their reporting frame, run the drag that waited for the last drop and cancel
+/// The begin hook: retire drag results after their reporting frame, run the next drag that waited for a drop and cancel
 /// sessions whose window lost focus.
 pub(crate) fn begin(ctx: &Context) {
     let frame = pass::root_frame_nr(ctx);
@@ -1113,16 +1132,16 @@ pub(crate) fn begin(ctx: &Context) {
         let read = board.ended.partition_point(|ended| frame > ended.frame.saturating_add(1));
         let expired: Vec<Ended> = board.ended.drain(..read).collect();
         if board.session.is_none() {
-            board.session = board.queued.take();
+            board.session = board.queued.pop_front();
             if let Some(up) = board.session.as_mut().and_then(|session| session.let_go.as_mut()) {
                 up.runs_from = frame;
             }
         }
         // A drop on its way needs the next frame also where its window closed and no longer asks for one.
         let on_its_way = board.session.as_ref().is_some_and(Session::is_let_go);
-        let waits = on_its_way || board.queued.is_some() || board.ended.last().is_some_and(|ended| ended.frame >= frame);
+        let waits = on_its_way || !board.queued.is_empty() || board.ended.last().is_some_and(|ended| ended.frame >= frame);
         // Once the button is seen up, a window that comes to the front no longer cancels the drop.
-        let held = board.newest().as_ref().filter(|session| !session.is_let_go());
+        let held = board.newest().filter(|session| !session.is_let_go());
         (held.map(|session| session.viewport), expired, waits)
     });
     // A payload destructor may read drag state again.
@@ -1363,7 +1382,7 @@ pub fn moves(ctx: &Context, viewport: ViewportId) -> bool {
 /// taken the drop.
 #[doc(hidden)]
 pub fn sourced_by(ctx: &Context, source: Id) -> bool {
-    board(ctx, |board| [&board.queued, &board.session].into_iter().flatten().any(|session| session.source == source))
+    board(ctx, |board| board.queued.iter().chain(&board.session).any(|session| session.source == source))
 }
 
 /// Starts a session whose source is the container `source`, as the title row of a dock window does, with no payload
@@ -1515,12 +1534,21 @@ pub(crate) fn take_drop(ctx: &Context, owner: Id, ordinal: u32, op: DropOperatio
     }
     let source = source_viewport(ctx);
     let host = WindowHost::of(ctx);
-    let origin = source.and_then(|source| host.place(source));
+    // A source window that closed since lay where it was at the release.
+    let placed = source.and_then(|source| host.place(source));
+    let origin = placed.or_else(|| board(ctx, |board| board.session.as_ref().and_then(|session| session.last_origin)));
     let local = board(ctx, |board| board.session.as_ref().is_some_and(|session| session.local_release.is_some() && session.viewport == viewport));
-    // A drop taken in another window lies in that window's space; the source reads it in its own.
-    let pointer = session_pointer(ctx).map(|pos| match source {
-        Some(source) if source != viewport => origin.zip(host.place(viewport)).map_or(pos, |(origin, here)| origin.local(here.to_desktop(pos))),
-        _ => pos,
+    // A drop taken in another window lies in that window's space; the source reads it in its own. A window-wide target
+    // also takes a release beside its window's content, which only the desktop places.
+    let released = board(ctx, |board| {
+        let session = board.session.as_ref().filter(|session| session.viewport != viewport)?;
+        session.foreign_release.map(|(desktop, _)| desktop).or(session.let_go.map(|up| up.desktop)).flatten()
+    });
+    let pointer = released.zip(origin).map(|(released, origin)| origin.local(released)).or_else(|| {
+        session_pointer(ctx).map(|pos| match source {
+            Some(source) if source != viewport => origin.zip(host.place(viewport)).map_or(pos, |(origin, here)| origin.local(here.to_desktop(pos))),
+            _ => pos,
+        })
     });
     board(ctx, |board| {
         let Some(session) = board.session.as_mut() else { return false };
@@ -1529,10 +1557,12 @@ pub(crate) fn take_drop(ctx: &Context, owner: Id, ordinal: u32, op: DropOperatio
         }
         session.taken = true;
         let values = std::iter::once(&session.payload).chain(&session.also).filter(|value| (***value).type_id() == payload).cloned().collect();
-        let at = session.dropped_at.or(pointer).unwrap_or_default();
+        let at = session.dropped_at.or(pointer);
         // A same-window release lies where the source window lay at the release; a drop from another window was placed
-        // in the source's space where it lies now.
-        let origin = if local { session.last_origin } else { origin };
+        // in the source's space where it lies now, or where it lay at the release when it closed since. No other window
+        // can place a release whose point is not known.
+        let origin = if local { session.last_origin } else { origin.filter(|_| at.is_some()) };
+        let at = at.unwrap_or_default();
         let ended = Ended { source: session.source, values, op: Some(op), at, viewport: session.viewport, origin, refused: None, frame };
         board.record_end(ended);
         true
@@ -1996,11 +2026,11 @@ pub(crate) fn end_pass(ctx: &Context) {
 
 /// Keeps the release of the drag that waits for the last drop when its button is up at the end of a pass of its window.
 fn note_queued_release(ctx: &Context, viewport: ViewportId, raw: &pointer::PointerFrame) {
-    let waiting = board(ctx, |board| board.queued.as_ref().filter(|drag| drag.viewport == viewport && drag.let_go.is_none()).map(|drag| drag.button));
+    let waiting = board(ctx, |board| board.queued.back().filter(|drag| drag.viewport == viewport && drag.let_go.is_none()).map(|drag| drag.button));
     if let Some(button) = waiting.filter(|button| !button_held(ctx, *button)) {
         let up = LetGo::of(ctx, raw, button, WindowHost::of(ctx).place(viewport));
         board(ctx, |board| {
-            if let Some(drag) = &mut board.queued {
+            if let Some(drag) = board.queued.back_mut() {
                 drag.let_go = Some(up);
             }
         });

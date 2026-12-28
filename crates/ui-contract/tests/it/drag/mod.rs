@@ -1719,11 +1719,13 @@ fn a_drop_that_waited_lands_on_a_target_shown_after_the_source() {
 
 /// A drag that was let go over the main window's slot while the last drop still waited lands there though its own window
 /// closes before the drag runs, or as it does: no pass of that window is left to resolve the release. The main window asks
-/// for the frames the drop needs.
+/// for the frames the drop needs, and reads both ends where the button went up.
 #[trial]
 fn a_drop_that_waited_lands_though_its_window_closes() {
     let (chip, slot_seen) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+    let ends = RefCell::new(Vec::new());
     for shown_for in 0..3 {
+        ends.borrow_mut().clear();
         *chip.borrow_mut() = Seen::default();
         *slot_seen.borrow_mut() = Seen::default();
         let windows = Windows::new();
@@ -1738,6 +1740,7 @@ fn a_drop_that_waited_lands_though_its_window_closes() {
                     });
                 }
                 Slot { common: Common::new(), seen: &slot_seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+                ends.borrow_mut().extend(drag::ended_with::<Payload>(ui.ctx(), ui.layer_id()).map(|end| (end.op, end.at)));
             })
         };
         let (from, over) = (CHIP.center(), SLOT.center() - Vec2::splat(100.0));
@@ -1758,6 +1761,113 @@ fn a_drop_that_waited_lands_though_its_window_closes() {
         }
         assert_eq!(slot_seen.borrow().dropped, vec![(7, DropOperation::Move); 2], "both drops land (shown for {shown_for} more frames)");
         assert!(drag::active::<Payload>(&windows.ctx).is_none(), "no drag is left (shown for {shown_for} more frames)");
+        let ends = ends.borrow();
+        let ops: Vec<_> = ends.iter().map(|(op, _)| *op).collect();
+        assert_eq!(ops, vec![Some(DropOperation::Move); 2], "the main window reads both ends (shown for {shown_for} more frames)");
+        // The release on the desktop, where the main window's corner lies at the origin.
+        let released = beside + Vec2::splat(100.0);
+        let off = ends.iter().map(|(_, at)| (*at - released).length()).fold(0.0, f32::max);
+        assert!(off < 0.5, "each end lies where the button went up (shown for {shown_for} more frames): {ends:?}");
+    }
+}
+
+/// A drop on a window-wide target of the main window, released beside that window's content, ends where the button went
+/// up, also when the drag's own window closed before the drop was taken.
+#[trial]
+fn a_window_wide_drop_beside_the_content_ends_where_the_button_went_up() {
+    for closes in [false, true] {
+        let (chip, caught) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+        let ends = RefCell::new(Vec::new());
+        let windows = Windows::new();
+        windows.root_info(window_at(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)), false));
+        let child = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
+        windows.child_info(window_at(child, true));
+        let open = Cell::new(true);
+        let frame = |events: Vec<egui::Event>| {
+            windows.frame(vec![], events, |ui| {
+                if open.get() {
+                    ui.ctx().show_viewport_immediate(ViewportId::from_hash_of("other"), ViewportBuilder::default(), |other_ui, _| {
+                        Chip { common: Common::new(), seen: &chip, preview: DragPreview::None }.id_salt("chip").show_at(other_ui, CHIP);
+                    });
+                }
+                Catch { common: Common::new(), seen: &caught }.id_salt("catch").show_at(ui, SLOT);
+                ends.borrow_mut().extend(drag::ended_with::<Payload>(ui.ctx(), ui.layer_id()).map(|end| (end.op, end.at)));
+            })
+        };
+        // On the desktop, right of both windows, and the same point in the child window.
+        let released = Pos2::new(850.0, 240.0);
+        let (from, to) = (CHIP.center(), released - child.min.to_vec2());
+        for events in [vec![], vec![], vec![moved(from)], vec![press(from)], vec![moved(from + Vec2::new(30.0, 0.0))], vec![moved(to)], vec![]] {
+            frame(events);
+        }
+        frame(vec![release(to)]);
+        // The second drag is let go while the first drop waits, so its end outlives the window.
+        frame(vec![moved(from), press(from)]);
+        frame(vec![moved(to), release(to)]);
+        open.set(!closes);
+        for _ in 0..7 {
+            frame(vec![]);
+        }
+        assert_eq!(caught.borrow().caught, 2, "the main window takes both drops (closes: {closes})");
+        let ends = ends.borrow();
+        let ops: Vec<_> = ends.iter().map(|(op, _)| op.is_some()).collect();
+        assert_eq!(ops, vec![true; 2], "the main window reads both ends (closes: {closes})");
+        let off = ends.iter().map(|(_, at)| (*at - released).length()).fold(0.0, f32::max);
+        assert!(off < 0.5, "each end lies where the button went up (closes: {closes}): {ends:?}");
+    }
+}
+
+/// A third drag that starts while the second one, let go already, still waits for the first drop waits behind it, and both
+/// land in turn. The first drop waits longest for a target that left. Escape cancels only the third drag.
+#[trial]
+fn a_drag_starts_while_another_one_waits_for_the_last_drop() {
+    for escapes in [false, true] {
+        let (seen, near_seen) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+        let windows = Windows::new();
+        windows.root_info(window_at(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)), false));
+        windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0)), true));
+        let slot_shows = Cell::new(true);
+        // Code outside a component starts the drag of `payload`.
+        let frame = |events: Vec<egui::Event>, payload: Option<u32>| {
+            windows.frame(events, vec![], |ui| {
+                if let Some(payload) = payload {
+                    let env = Env::of(ui);
+                    let source = egui::Id::unique(("outside", payload));
+                    drag::start(ui.ctx(), source, &env.view(), Arc::new(Payload(payload)), Vec::new(), DragPreview::None);
+                }
+                Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+                Slot { common: Common::new(), seen: &near_seen, mark: DropMark::Into(NEAR) }.id_salt("near").show_at(ui, NEAR);
+                ui.ctx().show_viewport_immediate(ViewportId::from_hash_of("other"), ViewportBuilder::default(), |other_ui, _| {
+                    if slot_shows.get() {
+                        Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(other_ui, SLOT);
+                    }
+                });
+            });
+        };
+        let (from, over) = (CHIP.center(), Pos2::new(100.0, 100.0) + SLOT.center().to_vec2());
+        let (outside, to) = (Pos2::new(20.0, 200.0), NEAR.center());
+        for events in [vec![], vec![], vec![moved(from)], vec![press(from)], vec![moved(from + Vec2::new(30.0, 0.0))], vec![moved(over)], vec![]] {
+            frame(events, None);
+        }
+        frame(vec![release(over)], None);
+        slot_shows.set(false);
+        frame(vec![moved(outside), press(outside)], Some(8));
+        frame(vec![moved(to), release(to)], None);
+        frame(vec![moved(outside), press(outside)], Some(9));
+        let running = drag::active::<Payload>(&windows.ctx).map(|payload| payload.0);
+        assert_ne!(running, Some(8), "the second drag still waited (escapes: {escapes})");
+        assert_eq!(drag::started(&windows.ctx), 3, "the third drag starts (escapes: {escapes})");
+        frame(vec![moved(to)], None);
+        let escape = craft_ui::testing::input::key_press(egui::Key::Escape, egui::Modifiers::NONE);
+        frame(if escapes { vec![escape] } else { vec![release(to)] }, None);
+        for _ in 0..9 {
+            frame(vec![], None);
+        }
+        assert_eq!(seen.borrow().dropped.len(), 0, "the first drop has no target left (escapes: {escapes})");
+        let mut next = vec![(8, DropOperation::Move), (9, DropOperation::Move)];
+        next.truncate(if escapes { 1 } else { 2 });
+        assert_eq!(near_seen.borrow().dropped, next, "the next ones land in the source window, in order (escapes: {escapes})");
+        assert!(drag::active::<Payload>(&windows.ctx).is_none(), "no drag is left (escapes: {escapes})");
     }
 }
 
