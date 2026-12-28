@@ -435,6 +435,20 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
         let along = |q: [f32; 2]| (q[0] - tip[0]) * dir[0] + (q[1] - tip[1]) * dir[1];
         let hysteresis = (0.01 * shaft).max(0.5);
         let allow = 1.5 * return_near;
+        // The closing point turns the path only when the first leg runs against the direction the
+        // path arrived in: a return leg that overshoots the tip arrives moving forward, so a leg
+        // that keeps moving forward is a straight continuation across the tip, while one that
+        // leaves backward turned at the closing point.
+        let arrived: i8 = paths[0].windows(2).last().map_or(0, |pair| {
+            let step = along(closing) - along(pair[0]);
+            if step.abs() <= hysteresis {
+                0
+            } else if step > 0.0 {
+                1
+            } else {
+                -1
+            }
+        });
         let mut run_start = along(closing);
         let mut extreme = run_start;
         let mut run_direction = 0i8;
@@ -452,7 +466,8 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
             } else {
                 let rewind = if run_direction > 0 { extreme - current } else { current - extreme };
                 if rewind > hysteresis {
-                    if saw_reversal && (extreme - run_start).abs() > allow {
+                    let closed_turn = !saw_reversal && arrived != 0 && run_direction == -arrived;
+                    if (saw_reversal || closed_turn) && (extreme - run_start).abs() > allow {
                         return None;
                     }
                     saw_reversal = true;
@@ -2161,6 +2176,17 @@ mod tests {
         let dense = [[0.0, 0.0], [100.0, 0.0], [80.0, -20.0], [94.0, 0.0], [106.0, 0.0], [102.0, 3.076923], [80.0, 20.0]];
         assert!(matches!(recognise(&sparse), Some(InkShape::Arrow { .. })), "{:?}", recognise(&sparse));
         assert!(matches!(recognise(&dense), Some(InkShape::Arrow { .. })), "{:?}", recognise(&dense));
+    }
+
+    #[test]
+    fn a_turn_at_the_closing_point_is_still_a_detour() {
+        // The barb's return leg overshoots the tip to [106,0], and the pen then turns back through
+        // the tip to [94,0] and returns to [100,0]: a 12-point reversal at the closing point. The
+        // same stroke with a sample on the incoming segment must behave the same way.
+        let turn = [[0.0, 0.0], [100.0, 0.0], [80.0, -20.0], [106.0, 0.0], [94.0, 0.0], [100.0, 0.0], [80.0, 20.0]];
+        let sampled = [[0.0, 0.0], [100.0, 0.0], [80.0, -20.0], [99.5, -5.0], [106.0, 0.0], [94.0, 0.0], [100.0, 0.0], [80.0, 20.0]];
+        assert!(!matches!(recognise(&turn), Some(InkShape::Arrow { .. })), "{:?}", recognise(&turn));
+        assert!(!matches!(recognise(&sampled), Some(InkShape::Arrow { .. })), "{:?}", recognise(&sampled));
     }
 
     #[test]
