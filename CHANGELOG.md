@@ -12,6 +12,52 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Drawing::left_out` counts the objects that a vector pattern lost only when a shape shows the pattern. Before, it
   counted them also when the place of the shape's linked group left the shape without the pattern's tiles.
 
+### craft-testkit: `bin_path!` does not return another binary's file, and `wait_until` counts its limit from the call
+
+- When a package has both `cli-tool` and `cli_tool` and only `NEXTEST_BIN_EXE_cli_tool` is set, `bin_path!("cli-tool")`
+  uses the `cli-tool` file beside the one the variable names, or reads the next variable. It returned `cli_tool` before.
+- The limit of `wait_until` includes the time taken to read its variable.
+
+### craft-svg: the style limit of the options holds for the checks, and the caller's own selectors count
+
+- `tree::parse`, `parse_text`, `Preflight::parse` and both image resolvers check a drawing's style sheets against
+  `usvg::Options::max_style_parts`. Before, they always checked against 4,000,000: with a lower option a tree came back
+  with styles missing instead of `Error::Stylesheet`, and a higher option had no effect. An app that builds with the
+  crates.io usvg has no such option and keeps the 4,000,000.
+- The selectors of the caller's own `Options::style_sheet` count against the 5,000,000 selector tests of a drawing, and
+  for each SVG embedded in it.
+- The check of how deep a drawing nests tries fewer style rules on each element: only those with a combinator, and those
+  that set a property which names an element somewhere in the drawing. What it finds and refuses stays the same.
+- A `<style>` element with a `type` other than `text/css` takes no selector tests. The geometry reader in `paths` no
+  longer applies such a sheet. It still reads an empty `type` and `text/css` in capitals.
+- An embedded SVG whose style sheet is cut at the limit uses up what the others may have, also when its rules are too
+  many to put in order.
+
+### craft-memory, craft-dwg, craft-platform: mapped files count once in the memory a process can have on Linux
+
+- New `craft_memory::held_beyond_available()`: the part of the memory a process holds to add to `available()`. On Linux
+  it leaves out the pages of mapped files, the program itself among them, because `MemAvailable` counts them already.
+- On Linux, `craft_dwg::LimitOptions::for_saving` and the `available` figure of `craft_platform::usage::sample` use it.
+  Before, both were too high by the size of those pages. Where the limit of a cgroup gives less, `for_saving` still adds
+  all the memory the process holds, because the usage of a cgroup counts those pages too.
+
+### craft-mesh-ops: tiny UV triangles are covered, and tiny charts and far views are refused cleanly
+
+- `UvGBuffer` skipped a triangle of less than 5e-13 texels in area even where it held a texel center. It now skips only
+  triangles whose UVs lie exactly on one line, so such a triangle covers its texel and counts in `overlaps`.
+- `auto_unwrap` returns an error, with the mesh unchanged, when a chart is so small next to the others that its stored
+  UVs round to a short line. Before, only a chart that rounded to a point was refused.
+- `OrbitCamera::frame`, `frame_with_aspect`, `zoom` and the other camera moves no longer panic in an app that turns on
+  glam's assertions when the new view has no direction. They leave the camera unchanged, as they do without assertions.
+- A `Bvh` that keeps none of the triangles it was given releases the memory it reserved for them.
+
+### craft-raster3d: a render without supersampling keeps its buffers
+
+- `try_render_cpu` and `try_render_cpu_with_aux` return the renderer's own buffers when `Scene::ssaa` is 0 or 1. Before,
+  they allocated a second color and depth buffer, 320 MiB at `MAX_RENDER_PIXELS`, and a second set of auxiliary planes.
+  The returned values, the limits and the checks of a scene are the same as before. A render that ran out of memory only
+  for the second set of buffers now succeeds.
+
 ### craft-pbr: `uv_of` stays below 1 at the seam of an environment
 
 - For a direction a tiny angle before the seam, such as `[1.0, 0.0, -1e-8]`, `uv_of` returned `u` = 1, which is outside
@@ -89,11 +135,34 @@ All crates share the workspace version. See [the versioning policy](docs/version
   comfortable density), the settings now go below the panes and the body scrolls as one. In a wider dialog they stay
   beside the panes.
 
+### craft-ui-contract: a web screen reader hears places in a set, orientation and sort order
+
+- In the web build, an item of a list, a menu, a tab list or a radio group says its place in its set, and how many
+  items the set has when that is known. A slider, a separator, a toolbar and the containers of such items say their
+  orientation, and the header of the sorted column says how it is sorted. The levels of headings and tree rows are not
+  written yet.
+- A read-only component no longer offers a Click on its own node when it would refuse it, as it already did with Expand
+  and Collapse. A row of a collection, a component with text and one with parts that take the focus keep it. Focus is
+  offered as before.
+
+### craft-theme-editor: a restore says when it cannot read the drafts
+
+- `Drafts::restore` leaves a note for `Drafts::take_note` when the browser's storage cannot be listed, or when the
+  record of a draft cannot be read. Before, those drafts were left out without a word. They stay for a later restore.
+  A record that another window removed in the meantime is no failure and leaves no note.
+
 ### craft-ui-contract: page keys pass through a scrolling body whose content fits
 
 - Page Up, Page Down, Home and End that a control does not use now reach the scrolling body around an inner one whose
   content fits its room. An inner body with content to scroll keeps the keys, also at its ends, and a layer's body never
   passes them on. A body that scrolls vertically counts its height, and one that scrolls only horizontally its width.
+
+### craft-design-lint: `test/wheel-focus` follows a click through another function or a closure
+
+- A function of the file that only finds a control or a place, such as `fn spot(h: &Rig, label: &str) -> Pos2`, no longer
+  counts as a reader of the field. A closure uses a label that its function takes as the function itself does, so one
+  that only clicks the field is no reader either. Two wheels over the wrong field passed before.
+- An offset from the place of a click counts as a read when another function computes it from the label.
 
 ### craft-psd: an app sets the decoded-byte, pixel and pattern limits
 
@@ -150,6 +219,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   as editable content. Text that a character limit cuts no longer has a second warning about invalid attribute ranges.
 - **Breaking:** code that names every field of `Limits` adds `..Limits::default()`.
 
+### craft-font-store: a WOFF2 font just under 128 MiB opens when its glyph offsets are short
+
+- `decode_woff2` opens a font whose rebuilt form is at most 128 MiB also when its glyph data has short offsets and is
+  larger than 128 KiB with each glyph at a four-byte boundary. Such a font is rebuilt with long offsets first, and was
+  refused when those took it past 128 MiB. The limit itself stays the same.
+
 ### craft-font-store, craft-metadata: Brotli's large-window extension is refused
 
 - `decode_woff2` and `decode_woff2_bounded` refuse a font whose table data uses Brotli's large-window extension, and
@@ -162,6 +237,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `use` elements copy included. The default is 1,000,000, the number that was fixed before. An app that opens larger
   drawings sets a higher number after it has checked the size of the drawing and the free memory.
 - Code that names every field of `usvg::Options` adds `..Default::default()`.
+
+### craft-pathops: a path of many copies of one shape is normalized in parts
+
+- `normalize`, `try_normalize` and the unions unite neighboring contours of a non-zero path first, and then those
+  unions with each other, when many segments overlap, no contour cancels another, and that saves at least half of the
+  overlapping pairs. Before, one sweep found every crossing of all the contours, and the time grew with the square of
+  the number of copies. The limit on overlapping segments (`TooComplex`) is the same.
 
 ### craft-design-lint: `root/unchecked` reports commands that run as root without a reason
 
@@ -906,6 +988,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The scan-line and tile writers compress large blocks on the workers that did start, or on the calling thread when none
   did, when the system can't start another thread. The write failed with a "block writer panicked" error, and a program
   built with `panic = "abort"` ended.
+
+### craft-plotter: a nearly level line at a band edge is cut where it lies
+
+- `clip_band` took a line for level when half its height rounded to zero, which happens for a height next to the smallest
+  number above zero. It then left out a line that rises from a band's lower edge, or kept one that only touches a band
+  without height. A line is now level only when both its ends have the same y, and the points where such a line crosses
+  a band edge are measured without that rounding. Other lines are cut as before.
 
 ### craft-plotter: a long HP-GL path is written as several short instructions
 

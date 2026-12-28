@@ -13,6 +13,7 @@ mod boolean;
 mod budget;
 mod edit;
 mod fit;
+mod halves;
 mod offset;
 mod pathfinder;
 mod planar;

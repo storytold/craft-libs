@@ -216,7 +216,9 @@ impl LimitOptions {
 
     /// The limits for converting a drawing this process already holds, as saving it as DWG does:
     /// [`Self::for_memory`] of the free memory plus the memory the process holds now
-    /// ([`craft_memory::held`]), without the cap of [`Limits::MAX_DXF_BYTES`], because the DXF
+    /// ([`craft_memory::held_beyond_available`]: on Linux without the files it has mapped, which
+    /// the host's free memory counts already, or [`craft_memory::held`] where the room its cgroup
+    /// leaves, which doesn't, gives less), without the cap of [`Limits::MAX_DXF_BYTES`], because the DXF
     /// is this process's own. A 32-bit build keeps the 1 GiB DXF limit of [`Limits::DEFAULT`].
     /// For opening a DWG, use [`Self::for_machine`]. The drawing being saved is part of what the
     /// process holds, and [`Limits::MEMORY_PER_DXF_BYTE`] counts the whole process (saving a 239 MB plan in process
@@ -229,7 +231,8 @@ impl LimitOptions {
     /// as it is, as on opening, and where the free memory isn't known the limit is
     /// [`Limits::DEFAULT`]'s.
     pub fn for_saving() -> LimitOptions {
-        Self::following(saving_memory(set_memory(), os_free_memory(), craft_memory::held()), Work::Save)
+        let (free, held) = os_saving_memory();
+        Self::following(saving_memory(set_memory(), free, held), Work::Save)
     }
 
     /// The limits for `work` with the free memory `memory` gives, or [`Limits::DEFAULT`]'s limits
@@ -357,6 +360,33 @@ fn os_free_memory() -> Option<u64> {
     craft_memory::available()
 }
 
+/// The free memory, and what this process holds that it doesn't count, for [`saving_memory`].
+#[cfg(target_os = "linux")]
+fn os_saving_memory() -> (Option<u64>, Option<u64>) {
+    match proc_memory::host_and_room() {
+        Some((available, room)) => tighter_sum(available, room, craft_memory::held(), craft_memory::held_beyond_available()),
+        None => (None, None),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn os_saving_memory() -> (Option<u64>, Option<u64>) {
+    (craft_memory::available(), craft_memory::held_beyond_available())
+}
+
+/// The free memory and the held memory whose sum bounds the process: the host's `available` memory
+/// with `beyond`, the part of the held memory it doesn't count, or, where that gives less, the
+/// `room` that the process's cgroup leaves with all that is `held`, because a group's usage counts
+/// the pages of mapped files too.
+#[cfg(any(target_os = "linux", test))]
+fn tighter_sum(available: u64, room: Option<u64>, held: Option<u64>, beyond: Option<u64>) -> (Option<u64>, Option<u64>) {
+    let sum = |free: u64, held: Option<u64>| free.saturating_add(held.unwrap_or(0));
+    match room {
+        Some(room) if sum(room, held) < sum(available, beyond) => (Some(room), held),
+        _ => (Some(available), beyond),
+    }
+}
+
 /// Free memory from Linux's `/proc` and cgroup files.
 #[cfg(target_os = "linux")]
 mod proc_memory {
@@ -377,17 +407,28 @@ mod proc_memory {
     /// there ([`io::ErrorKind::NotFound`]) from one that is but can't be read: only the first is
     /// evidence that a group has no `memory.max` (see [`cgroup_room`]).
     pub(super) fn free_in(read: impl Fn(&Path) -> io::Result<String>) -> Option<u64> {
+        host_and_room_in(read).map(|(available, room)| room.map_or(available, |room| room.min(available)))
+    }
+
+    /// The two figures [`free`] takes the smaller of: `MemAvailable`, and what this process's cgroup
+    /// leaves when a limit holds for it.
+    pub(super) fn host_and_room() -> Option<(u64, Option<u64>)> {
+        host_and_room_in(|p| std::fs::read_to_string(p))
+    }
+
+    /// [`host_and_room`] with the files read by `read`, as [`free_in`] says.
+    fn host_and_room_in(read: impl Fn(&Path) -> io::Result<String>) -> Option<(u64, Option<u64>)> {
         let available = kb_field(&read(Path::new("/proc/meminfo")).ok()?, "MemAvailable")?;
         // A membership that can't be read is not the absence of one.
         let proc_self_cgroup = read(Path::new("/proc/self/cgroup")).ok()?;
         // An unreadable mountinfo holds no mount, so a cgroup v2 membership stays unresolved.
         let mountinfo = read(Path::new("/proc/self/mountinfo")).unwrap_or_default();
         match locate(&proc_self_cgroup, &mountinfo) {
-            Location::NoV2 => Some(available),
+            Location::NoV2 => Some((available, None)),
             Location::Unresolved => None,
             Location::Mounted { dir, mount, whole } => match cgroup_room(&dir, &mount, whole, &read) {
-                Room::Unlimited => Some(available),
-                Room::Left(room) => Some(room.min(available)),
+                Room::Unlimited => Some((available, None)),
+                Room::Left(room) => Some((available, Some(room))),
                 Room::Unknown => None,
             },
         }
@@ -5271,6 +5312,21 @@ mod tests {
         assert_eq!(saving_memory(None, Some(24 << 30), None), Budget(24 << 30), "what the process holds unknown: the free memory");
         assert_eq!(saving_memory(None, None, Some(24 << 30)), NotRead, "free memory unknown: the default, as on opening");
         assert_eq!(saving_memory(None, Some(u64::MAX), Some(1 << 30)), Budget(u64::MAX), "no overflow");
+    }
+
+    /// Of 10 GB held, 4 are pages of mapped files, which the host's free memory counts and the room of
+    /// a cgroup does not.
+    #[test]
+    fn saving_counts_mapped_files_once() {
+        const GB: u64 = 1 << 30;
+        let budget = |room: Option<u64>| {
+            let (free, held) = tighter_sum(24 * GB, room, Some(10 * GB), Some(6 * GB));
+            saving_memory(None, free, held)
+        };
+        assert_eq!(budget(None), FreeMemory::Budget(30 * GB), "no group limit");
+        assert_eq!(budget(Some(8 * GB)), FreeMemory::Budget(18 * GB), "the group leaves less");
+        assert_eq!(budget(Some(22 * GB)), FreeMemory::Budget(30 * GB), "less room than the host has free, but not less in all");
+        assert_eq!(tighter_sum(24 * GB, None, Some(10 * GB), None), (Some(24 * GB), None), "the overlap is not known: only what is free");
     }
 
     /// A DXF to save may be as large as the memory holds, past the most a rendition may take.

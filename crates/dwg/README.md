@@ -35,7 +35,9 @@ those two byte limits and is fixed: the entry points that take a `Limits` treat 
 `_options` entry points take it. `LimitOptions::for_machine` (opening) and `LimitOptions::for_saving`
 (saving a drawing the process holds) budget 16 bytes of memory per byte of DXF, from 1 GiB of DXF
 up to 8 GiB for opening and from 1 GiB with no cap for saving (a 32-bit build keeps 1 GiB for both).
-Opening counts only free memory. Saving also counts the memory the process holds. The free memory is
+Opening counts only free memory. Saving also counts the memory the process holds, on Linux without the
+files it has mapped, because `MemAvailable` counts those already; the room its cgroup leaves does not
+count them, so they are added to that. The free memory is
 `MemAvailable` bounded by the process's cgroup v2 group on Linux, and the figure of
 [`craft-memory`](../memory/README.md) on macOS (the memory that Activity Monitor does not count as
 used) and Windows (the available physical memory, and no more than the process can commit). On other systems the limit stays at 1 GiB. The
