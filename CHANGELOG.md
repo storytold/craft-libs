@@ -19,11 +19,33 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An image with JPEG 2000 data, `/SMaskInData` and a color key `/Mask` keeps what is under the part its key leaves out
   when the data has no opacity.
 - A render that ends at `Options::max_coverage` no longer shows a hole where an element was to be drawn.
+- A path, a pending clip (`W`) and marked content that a form leaves open end with the form. The path and the clip no
+  longer change what the page draws next, and hidden content no longer hides the rest of the page. An `EMC` in a form no
+  longer ends marked content of the page.
+- For an app with its own `hayro_interpret::Device`: `end_marked_content` is also called for a sequence that its content
+  stream leaves open, and no longer for an `EMC` without a sequence in the same stream.
 - For an app with its own `hayro_interpret::Device`: `set_alpha_is_shape`, `push_knockout_over_backdrop` and
   `RasterImage::with_rgba_and_shape` are new. The methods for the clears and passes are gone: `knockout_shape`,
   `begin_knockout_erase`, `end_knockout_erase`, `begin_knockout_pass`, `end_knockout_pass`, `begin_nested_content` and
   `end_nested_content`. `knockout_erase_wanted` is still asked before each transparency group, and `true` now only gives
   the group a layer of its own.
+
+### craft-owner-only, craft-win32, craft-ipc: private files on Windows are handled through the handle that is held
+
+- `create_private_file`, `create_private_file_unsynced` and `create_private_file_for_current_user` name, check and, after
+  a failure, remove the new file through the handle that created it. Before, the file was closed first and then found
+  again by its name. Until the call has checked the file under its final name, other programs are refused when they open
+  it.
+- `open_new_private_file` and `open_new_private_file_where_kept` keep a new file that fails its check when another
+  program already holds its lock, and the error says so. Before, a lock file could be deleted while a program held it.
+- `restrict_to_owner_where_kept` changes only the file or folder that it opened and checked. When the name leads to
+  another one as the call looks at it a last time, it fails and leaves the other one as it is, also when the first one
+  was private already or its volume keeps no access lists.
+- `craft_ipc::discovery::Discovery::scan` goes on past lock, record and temporary files that are deleted while another
+  program still has them open. Before, one such name made the whole scan fail with "Access is denied", so no running app
+  was found. `Discovery::remove` accepts such names too.
+- New in `craft_win32::security`: `rename_open_file`, `delete_open_file`, `set_access_list_and_owner_of` and
+  `check_name_of`. A file from `create_file` has DELETE access.
 
 ### craft-automation, craft-control, craft-ipc, craft-agent: a closed connection ends while a child process runs
 
@@ -50,6 +72,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The new `CgmNotes::bundled_attributes` is set when the first picture or the metafile's defaults have ASPECT SOURCE
   FLAGS, a bundle index or a bundle's representation. WebCGM prohibits them and `parse_cgm` does not apply them. The
   picture is drawn in the individual attributes, as before.
+
+### Image readers: decode memory, damaged XMP, lone real masks and unsupported depths
+
+- `craft-raster-codecs`: the format modules' `decode` functions no longer copy the decoded samples, so one copy is held, as
+  `Limits::max_alloc` counts. A DDS image with more than 8 bits a channel is still copied once while it is decoded.
+- `craft-metadata`, `craft-jxl` and `craft-heif` prefer valid UTF-8 XMP. When no valid block fits, `craft-metadata` and
+  `craft-heif::items::read` use replacement characters, `craft-jxl` returns the first damaged box's bytes, and the HEIF
+  decoder leaves XMP absent. Before, the first block was taken even when a later one was valid.
+- `craft-metadata`: JPEG XL `brob` boxes share a 128 MiB decompression budget. Each read error counts an additional 16 MiB.
+  `craft-heif::items::read` has separate 64 MiB budgets for EXIF and XMP items, and the HEIF decoder stops looking for XMP
+  after 64 MiB. `craft-jxl` skips the remaining `brob` boxes after eight that could not be inflated.
+- `craft-psd`: `layer_f32` applies the real user mask (channel -3) when channel -2 is absent or has no data. If the real mask
+  fields are absent, it uses the mask record's rectangle, default color and flags. Truncated mask data returns an error.
+  A solid color fill layer without pixels is limited to the mask rectangle only when the mask is enabled and hides the outside.
+  `Layer::user_mask` uses channel -2 when channel -3 has no data.
+- `craft-psd`: `PlaneLayout::total_bytes`, plane, channel and filter-effect encoders and decoders, `predict`, `unpredict` and
+  `layer_f32` reject sample depths other than 1, 8, 16 and 32, even for empty planes.
 
 ### craft-metafile: CGM figures outline only their visible edges
 
@@ -159,6 +198,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - On Linux, `craft_dwg::LimitOptions::for_saving` and the `available` figure of `craft_platform::usage::sample` use it.
   Before, both were too high by the size of those pages. Where the limit of a cgroup gives less, `for_saving` still adds
   all the memory the process holds, because the usage of a cgroup counts those pages too.
+
+### craft-ui-contract: opt-in timing for control feedback, and drop marks a drag source paints itself
+
+- `RootEnv::control_motion` takes an optional `ControlMotion`: curves for gaining, losing and expanding a state
+  (`Transition`, a duration and the control points of a cubic Bézier) and a hover and press dwell. With it set and
+  motion at full, control feedback, switch thumbs, lamps, split-button halves, grouped buttons, popup fades and
+  disclosures follow those curves. Hover and press wait for their dwell only when starting from zero.
+  Reversing a fade starts immediately. Hover, press and focus change at once. Only the paint waits.
+  Pointer focus clears the keyboard ring immediately. Menu items and list box options stay immediate.
+  List items, tree items and table rows animate only when their scope sets `ListItemMotion::Control`.
+  Reduced or no motion skips the dwell and all profile transitions, including fades.
+  Without a profile nothing changes.
+- `ControlMotion::feedback` runs a part the app paints itself on the same clock.
+- With `CustomDropMark::for_payload::<P>()` in the env of the scope a drag starts in, the ghost layer leaves out its
+  outline and insertion lines for a primary payload of type `P` in the source window. Other windows keep the
+  standard outline. Region fills, tab tints and the payload preview remain visible.
+  `drag::mark`, hit testing, accessibility and the drop are unchanged.
 
 ### craft-mesh-ops: tiny UV triangles are covered, and tiny charts and far views are refused cleanly
 
@@ -322,7 +378,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `server_token` of `craft-automation` returns the error of a failed create, also when a file is at the path afterward. It
   reads the file there only when another process created it first.
 - An app's agent link does not remove a token file that another process made while its own create failed, also when that
-  file is still empty. The link then tries again a minute later.
+  file is still empty or can't be read yet. The link then tries again a minute later. A change of the settings ends that
+  wait, also one made while a start is under way: if that start fails, the next one follows at once.
 - New `craft_atomic::WriteOptions::write_new_no_follow` is `write_new` for a name where a symbolic link counts as an
   existing file.
 - New `craft_owner_only::remove_access_list_of` on macOS removes the list of an open file or folder.
@@ -352,7 +409,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   it was not offered again.
 - `adopt_legacy_recovery` removes an empty file at the name of such a copy, whichever program made it, so that the copy
   can move. A file that changed less than a minute ago stays, because another program can be about to write to it. The
-  copy then waits for a later launch.
+  copy then waits for a later launch. A copy that another program gives the name during the removal stays too.
+- When another program writes a newer copy at the old name while `adopt_legacy_recovery` moves a recovery copy, and the
+  move fails, the copy that was moving gets a free key, such as `<key>-1`, and both are offered. Before, it was offered
+  only after the newer one was saved or discarded.
+- The parts of a recovery copy that is still set aside stay in the earlier folder together, also when a copy with another
+  extension has the same key.
+- `adopt_legacy_recovery` leaves a recovery copy in the earlier folder while the new folder has a copy of the same key
+  with another extension, which would hide it. It moves no copies while it can't list one of the two folders.
+- A recovery copy that a cut-short move left aside in the new folder is put back by a later launch, also when the
+  earlier folder is gone by then. It gets a free key when a copy with another extension has its key.
 - `RecoveryStore::leftovers` does not list an empty file without a readable sidecar.
 - New in `craft_owner_only` on macOS: `has_access_list`, `remove_access_list`, `restrict_to_owner_where_kept`,
   `open_new_file_without_list`, `replace_if_listed`, `create_private_dir_where_kept` and
@@ -381,7 +447,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   an existing folder that other users can read. So are the copies made when an earlier recovery folder is moved to
   another volume.
 - On a volume that keeps no access lists (FAT32, exFAT) these files and folders are ordinary ones, as before. On any
-  other volume, a file or folder that does not get its list is removed and the call fails.
+  other volume, a file or folder that does not get its list is removed and the call fails. An empty file that another
+  program opened meanwhile without sharing deletion can't be removed; it stays, and the error says so.
 - `craft_platform::owner_only` is now the crate `craft-owner-only`; its path in `craft-platform` is unchanged. New
   `open_new_private_file_where_kept`, `create_private_dir_where_kept` and `create_private_dir_all_where_kept` also work
   on a volume that keeps no access lists. Write a credential with the other functions, which fail there.
@@ -434,6 +501,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   dialog's buttons. When the dialog's body is narrower than 3.75 medium fields (by default 720 points, 900 in the
   comfortable density), the settings now go below the panes and the body scrolls as one. In a wider dialog they stay
   beside the panes.
+
+### craft-font-store: a removal that was cut short is finished or undone
+
+- When a process ended during a font removal, the family could stay listed without its files, or the files could stay in
+  `.removing/` for good. The next call that locks the store now puts the files back while `manifest.json` still lists
+  them, and deletes them once it doesn't. It replaces no file, and leaves what a failed removal kept for recovery.
+- Removed files that can't be deleted yet stay in `.removing/`, not in `.staging/`, and the next call that locks the store
+  tries again. Until then `manifest.json` names their folder in a new list, `removed`, so they don't go back into a family
+  that was installed again.
+- `FontStore::withdraw` gives `Error::Io` when it can't keep an agent's removal that was cut short from listing the
+  family's references to system files again. The family's copies are gone then, and another call tries again. The error
+  names the copies that stayed because they changed.
 
 ### craft-ui-contract: a web screen reader hears places in a set, orientation and sort order
 
@@ -3047,11 +3126,18 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `DockAreaOutput::edit` reports a drag of the divider between two groups of a column, of a column's or flyout's edge, or
   between two accordion sections as one gesture: `Begin`, an `Update` per move and a `Commit`. It sent a `Set` in each
   pass of the drag, so a host that records an undo step per edit got many for one drag. The `Commit` holds the heights
-  the area saves at the release. A key that moves a divider is still one `Set`, or while a pointer button is held one
-  gesture that ends at the release.
+  the area saves at the release. A key that moves a divider is still one `Set`, also while a pointer button is held
+  elsewhere.
+- Escape during such a drag, or the window losing the focus, ends the gesture with a `Cancel` and gives the sizes back,
+  as for the divider of a split. It committed the size the drag had reached. `DockColumnOutput::canceled`,
+  `StackSectionsOutput::canceled` and `IconicColumnOutput::canceled` tell a host that shows these parts itself.
 - A host that takes only commits (`EditPolicy::OnCommit`) now takes such a drag at its release. When a dock action
   such as closing a panel runs during the drag, the gesture ends before that action, at the sizes the drag has reached,
-  while the button is still held.
+  while the button is still held. The drag of a split's divider and a resize of a floating window inside the main window
+  end before such an action too. The resize goes on as another gesture when the pointer moves again. A window that takes
+  the size of its content waits with a new size for the end of the gesture.
+- The divider of a split (`SplitArea`) follows the pointer when the host takes only the commit. It ran ahead of the
+  pointer, and the commit held a size past the release.
 - When a change of the host ends such a drag, these dividers set no size until the button is released.
 - The events of dividers and in-app window moves hold the values the binding's check gave, and a `Set` the check refuses
   is not reported. The check runs once on each of them. It ran again as the binding was written, and the events held the
