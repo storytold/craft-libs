@@ -77,6 +77,11 @@ impl Source {
         Arc::new(Source { after: Grey::new(0x80), before: Grey::new(0x40), develops: AtomicUsize::new(0), histogram: false })
     }
 
+    /// How often the before picture was read.
+    pub(crate) fn before_reads(&self) -> usize {
+        self.before.reads.load(Ordering::Relaxed)
+    }
+
     /// A source whose scope shows a flat histogram, so the plot and its tone zones show.
     fn with_histogram() -> Arc<Self> {
         Arc::new(Source { after: Grey::new(0x80), before: Grey::new(0x40), develops: AtomicUsize::new(0), histogram: true })
@@ -167,7 +172,7 @@ fn slider(fixture: &Fixture, name: &str) -> Target {
 }
 
 /// A click to the right of the named slider's middle: it sets a positive value.
-fn nudge(fixture: &mut Fixture, name: &str) {
+pub(crate) fn nudge(fixture: &mut Fixture, name: &str) {
     let slider = slider(fixture, name);
     fixture.click_at(slider.center() + Vec2::new(40.0, 0.0)).idle(4);
 }

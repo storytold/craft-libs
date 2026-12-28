@@ -22,6 +22,10 @@ craft_ui::words! {
         load_settings: "rawDevelop.loadSettings" = "Load Settings…";
         /// The Before view's name and its history step's name.
         before: "rawDevelop.before" = "Before";
+        /// The name of the picture after the settings, beside or under the one before them.
+        after: "rawDevelop.after" = "After";
+        /// The button and menu that pick how before and after show.
+        pick_before_after: "rawDevelop.pickBeforeAfter" = "Choose a before and after view";
         /// The accessible name of the side column.
         settings: "rawDevelop.settings" = "Settings";
         /// The history step of Auto and the Auto button.
