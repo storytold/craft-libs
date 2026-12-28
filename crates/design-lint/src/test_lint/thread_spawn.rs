@@ -30,7 +30,7 @@ pub(super) fn check(tree: &syn::File, crate_root: bool) -> Vec<Finding> {
 }
 
 /// Whether the attributes make code test code or test support.
-fn for_tests(attrs: &[Attribute]) -> bool {
+pub(super) fn for_tests(attrs: &[Attribute]) -> bool {
     is_test_fn(attrs) || attrs.iter().any(is_test_support_attr)
 }
 
