@@ -297,6 +297,7 @@ impl PdfExportWords {
         let version = warning.value("version").unwrap_or_default();
         match warning.id {
             "layersVersion" => self.warn_layers_version.as_str().to_owned(),
+            "tagsLeftOut" => self.warn_tags_left_out.as_str().to_owned(),
             "fontSubsetThreshold" => self.warn_font_subset.as_str().to_owned(),
             "permissionsNeedPassword" => self.warn_permissions_password.as_str().to_owned(),
             "plaintextMetadataVersion" => self.warn_plaintext_version.fill(&[("version", version)]),

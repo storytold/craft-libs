@@ -3,7 +3,7 @@
 use craft_pdf::settings::{Compatibility, PdfPreset, PdfSettings, Standard};
 use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, DialogId};
-use craft_ui::patterns::form_dialogs::{HostedPdfExport, PdfExportMode, PdfExportWords, PdfSection, summary_text};
+use craft_ui::patterns::form_dialogs::{HostedPdfExport, PdfExportAnswer, PdfExportMode, PdfExportWords, PdfSection, summary_text};
 use craft_ui::patterns::presets::PresetError;
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Fixture, trial};
@@ -536,6 +536,45 @@ fn summary_text_writes_lf_whatever_the_values_hold() {
     assert!(text.contains("first\nsecond\nthird"), "{text:?}");
 }
 
+/// The ids of what an answer says it left out.
+fn left_out(answer: &PdfExportAnswer) -> Vec<&'static str> {
+    answer.result.left_out.iter().map(|warning| warning.id).collect()
+}
+
+/// A headless caller confirms a dialog it never drew and whose Summary it never read: the answer itself says that the
+/// tags are left out, with words, and the saved preset keeps them. With nothing to leave out it says nothing.
+#[trial]
+fn a_direct_confirmation_says_what_it_leaves_out() {
+    let ctx = Context::default();
+    let mut tagged = mine();
+    tagged.settings.tagged = true;
+    for (asks, tagging, picks) in [(true, false, false), (true, false, true), (true, true, false), (true, true, true), (false, false, false)] {
+        let case = format!("asks {asks}, tagging {tagging}, picks the preset {picks}");
+        let opening = if asks && !picks { tagged.settings.clone() } else { mine().settings };
+        let mut host = DialogHost::new();
+        let id = host.open(HostedPdfExport::new("VectorCraft", opening).saved_presets(vec![tagged.clone()]).tagging(tagging));
+        if picks {
+            assert_eq!(write_field(&mut host, &ctx, id, "preset", json!("Mine")), Ok(()), "{case}");
+        }
+        host.confirm_by_id(&ctx, id);
+        let dialog = host.get_mut::<HostedPdfExport>().expect("OK waits for the app");
+        let answer = dialog.take_ok().expect("OK answers");
+        let drops = asks && !tagging;
+        assert_eq!(answer.result.options.tagged, asks && tagging, "{case}");
+        assert_eq!(left_out(&answer), if drops { vec!["tagsLeftOut"] } else { vec![] }, "{case}");
+        let words = PdfExportWords::default();
+        for warning in &answer.result.left_out {
+            assert_eq!(words.warning_text(warning), words.warn_tags_left_out.as_str(), "{case}");
+        }
+        assert_eq!(dialog.settings().tagged, asks, "{case}: the dialog keeps the choice");
+        if picks {
+            // The dialog's own list still has the tags: picking the preset again asks for them again.
+            assert_eq!(write_field(&mut host, &ctx, id, "preset", json!("Mine")), Ok(()), "{case}");
+            assert!(host.get_mut::<HostedPdfExport>().expect("open").settings().tagged, "{case}: the saved preset keeps them");
+        }
+    }
+}
+
 /// Where the settings that ask for tags come from.
 #[derive(Clone, Copy, Debug)]
 enum TagsFrom {
@@ -598,6 +637,7 @@ fn tags_an_app_cannot_write_are_left_out_with_a_warning() {
             host.borrow_mut().confirm_by_id(fixture.ctx(), id);
             let answer = host.borrow_mut().get_mut::<HostedPdfExport>().expect("OK waits for the app").take_ok().expect("OK answers");
             assert_eq!(answer.result.options.tagged, tagging, "{case}: what the writer gets");
+            assert_eq!(left_out(&answer).is_empty(), tagging, "{case}: the answer says so");
             assert!(answer.result.options.marks.trim, "{case}: the rest of the settings");
         }
     }
@@ -651,6 +691,7 @@ fn editing_a_tagged_preset_keeps_its_tags_in_the_stored_preset() {
         }
         host.borrow_mut().confirm_by_id(fixture.ctx(), id);
         let answer = host.borrow_mut().get_mut::<HostedPdfExport>().expect("OK waits for the app").take_ok().expect("OK answers");
+        assert!(left_out(&answer).is_empty(), "drawn {drawn}: the editor leaves nothing out");
         stored.settings = answer.result.options;
         assert!(!stored.settings.marks.trim, "drawn {drawn}: the edit is stored");
         assert!(stored.settings.tagged, "drawn {drawn}: the tags are kept");

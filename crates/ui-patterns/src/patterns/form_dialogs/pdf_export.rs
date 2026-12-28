@@ -34,7 +34,9 @@ use crate::runtime::overlay::CloseReason;
 use crate::style::TypeRole;
 use crate::text::TextField;
 use craft_behavior::{DisplayOrder, ItemSource, Value};
-use craft_pdf::settings::{ColorMode, Compatibility, PdfPreset, PdfSettings, ProfileCatalog, Standard, builtin_presets, default_preset_name};
+use craft_pdf::settings::{
+    ColorMode, Compatibility, PdfPreset, PdfSettings, ProfileCatalog, SettingsWarning, Standard, builtin_presets, default_preset_name,
+};
 use craft_theme::variant::Tone;
 use egui::{Response, Ui, Vec2};
 use std::borrow::Cow;
@@ -85,6 +87,10 @@ pub struct PdfExportResult {
     pub options: PdfSettings,
     /// Which artboards to include.
     pub artboards: PdfArtboards,
+    /// What `options` leaves out of the settings the dialog held, because the app can't write it: `tagsLeftOut` for the
+    /// tags in an app without `tagging`. An app that writes the file reports these, since OK may come from automation
+    /// that never drew the dialog; [`PdfExportWords::warning_text`] words them. Empty in the preset editor.
+    pub left_out: Vec<SettingsWarning>,
 }
 
 /// What the user did to the app's presets in this pass; the app carries it out and passes the presets back.
@@ -191,6 +197,16 @@ pub(crate) fn submitted(settings: &PdfSettings, mode: PdfExportMode, tagging: bo
     let mut options = settings.clone();
     options.tagged &= !leaves_out_tags(settings, mode, tagging);
     options
+}
+
+/// What OK answers with for `settings`: the options without what the app can't write, and the warnings that say so.
+pub(crate) fn submission(settings: &PdfSettings, mode: PdfExportMode, tagging: bool, artboards: PdfArtboards) -> PdfExportResult {
+    let left_out = leaves_out_tags(settings, mode, tagging).then(|| SettingsWarning {
+        id: "tagsLeftOut",
+        message: "this app doesn't write tagged PDFs: the file is saved without the tags these settings ask for".to_owned(),
+        values: Vec::new(),
+    });
+    PdfExportResult { options: submitted(settings, mode, tagging), artboards, left_out: left_out.into_iter().collect() }
 }
 
 /// The value `bind` holds, when it is bound and holds one.
@@ -750,7 +766,7 @@ impl<'a> PdfExportDialog<'a> {
                 if live.artboards.range_only && !range.is_empty() { PdfArtboards::Range(range.to_owned()) } else { PdfArtboards::All }
             };
             if hold_ok {
-                latest = Some(submitted(work, mode, tagging));
+                latest = Some(work.clone());
             }
             kept = Some(Kept { section: live.section, preset: live.preset.clone(), artboards: live.artboards.clone(), switches: live.switches });
             *cx.memory::<Live>() = live;
@@ -768,9 +784,9 @@ impl<'a> PdfExportDialog<'a> {
         keep_bound(&mut draft_bind, draft.clone());
         // The art's bounds come from the host: the section list never offers them.
         let answered = if art_bounds { PdfArtboards::ArtBounds } else { chosen };
-        let result = shown.accepted.map(|options| PdfExportResult { options: submitted(&options, mode, tagging), artboards: answered.clone() });
+        let result = shown.accepted.map(|options| submission(&options, mode, tagging, answered.clone()));
         let held = match (pick, latest) {
-            (Some(ResetPick::Accept), Some(options)) if hold_ok && result.is_none() => Some(PdfExportResult { options, artboards: answered }),
+            (Some(ResetPick::Accept), Some(options)) if hold_ok && result.is_none() => Some(submission(&options, mode, tagging, answered)),
             _ => None,
         };
         PdfExportOutput {

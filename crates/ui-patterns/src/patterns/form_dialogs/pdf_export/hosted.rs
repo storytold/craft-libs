@@ -3,7 +3,7 @@
 use super::sections::enabled;
 use super::{
     ArtboardChoice, PasswordSwitches, PdfArtboards, PdfExportDialog, PdfExportMode, PdfExportResult, PdfExportWords, PdfPresetEvent, PdfSection,
-    PresetDraft, apply_standard, apply_version, check_range, leaves_out_tags, submitted, summary_text, warning_lines,
+    PresetDraft, apply_standard, apply_version, check_range, leaves_out_tags, submission, submitted, summary_text, warning_lines,
 };
 use crate::contract::Bind;
 use crate::dialog::{
@@ -208,8 +208,9 @@ impl HostedPdfExport {
     }
 
     /// Whether the app writes tagged PDFs ([`PdfSettings::tagged`]): General then has a row that asks for one, and
-    /// automation lists and sets `tagged`. Without it, a save leaves out the tags that
-    /// a preset or the opening settings ask for, and the dialog and its Summary warn about it. The presets keep them.
+    /// automation lists and sets `tagged`. Without it, a save leaves out the tags that a preset
+    /// or the opening settings ask for; the dialog, its Summary and the answer ([`PdfExportResult::left_out`]) say so. The
+    /// presets keep them.
     #[must_use]
     pub fn tagging(mut self, on: bool) -> Self {
         self.tagging = on;
@@ -314,11 +315,8 @@ impl HostedPdfExport {
     }
 
     /// The answer OK files.
-    fn answer(&self, options: PdfSettings, artboards: PdfArtboards) -> PdfExportAnswer {
-        PdfExportAnswer {
-            result: PdfExportResult { options, artboards },
-            draft: (self.mode == PdfExportMode::PresetEditor).then(|| self.draft.clone()),
-        }
+    fn answer(&self, result: PdfExportResult) -> PdfExportAnswer {
+        PdfExportAnswer { result, draft: (self.mode == PdfExportMode::PresetEditor).then(|| self.draft.clone()) }
     }
 
     /// Whether a failing check, a bad artboard range or, in the preset editor, an empty or refused name keeps OK off,
@@ -419,11 +417,11 @@ impl StackDialog for HostedPdfExport {
             self.held.clear_refusal();
         }
         if let Some(result) = shown.held {
-            let answer = self.answer(result.options, result.artboards);
+            let answer = self.answer(result);
             self.held.file(answer);
         }
         match (shown.result, shown.closed) {
-            (Some(result), _) => Some(DialogResult::Ok(self.answer(result.options, result.artboards))),
+            (Some(result), _) => Some(DialogResult::Ok(self.answer(result))),
             (None, Some(CloseReason::Activated)) if finish => Some(self.held.finish().map_or(DialogResult::Cancel, DialogResult::Ok)),
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
@@ -441,7 +439,7 @@ impl StackDialog for HostedPdfExport {
         if self.held.is_waiting() || self.blocked() {
             return None;
         }
-        let answer = self.answer(self.submitted(), self.chosen_artboards());
+        let answer = self.answer(submission(&self.settings, self.mode, self.tagging, self.chosen_artboards()));
         self.held.file(answer);
         None
     }
