@@ -289,7 +289,7 @@ fn read_pattern_with(r: &mut Rd, budget: &mut PatternBudget, decode: bool, visit
             budget.padded_left =
                 budget.padded_left.checked_sub(plane_bytes).ok_or(PsdError::LimitExceeded("padded pattern channels exceed the padding limit"))?;
         }
-        let _ = layout.decoded_len()?;
+        let _ = layout.decoded_len_within(plane_bytes)?;
         let compression = if comp == 1 {
             Compression::Rle
         } else if comp == 0 {
@@ -620,7 +620,8 @@ pub fn parse_pat_file(data: &[u8]) -> Result<Vec<PsdPattern>> {
     parse_pat_file_with(data, &mut PatternBudget::default())
 }
 
-/// [`parse_pat_file`] charging `budget`. Patterns read before an error stay charged.
+/// [`parse_pat_file`] charging `budget`. A pattern failure leaves all charges in place,
+/// including charges for the failed pattern.
 pub fn parse_pat_file_with(data: &[u8], budget: &mut PatternBudget) -> Result<Vec<PsdPattern>> {
     let mut r = Rd { b: data, p: 0 };
     let sig = r.take(4)?;

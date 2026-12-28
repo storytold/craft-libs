@@ -2,8 +2,8 @@
 
 use craft_psd::filter_effects::{EffectsPlane, FilterEffectsItem};
 use craft_psd::{
-    ChannelData, Compression, FloatLimits, LayerMask, LayerRecord, LayerSpec, MaskData, PixelData, PsdBuilder, PsdError, PsdFile, ReadAt, Rect,
-    Source, Version,
+    ChannelData, ColorMode, Compression, FloatLimits, LayerMask, LayerRecord, LayerSpec, MaskData, MaskSpec, PixelData, PsdBuilder, PsdError,
+    PsdFile, ReadAt, Rect, Source, Version,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -111,9 +111,55 @@ fn a_lower_limit_holds_at_its_boundary() {
     assert!(plane.decode_within(4, 4, 8, PLANE).is_ok());
     assert!(over(plane.decode_within(4, 4, 8, PLANE - 1)));
     let rect = Rect::from_xywh(0, 0, 4, 4);
-    let item = FilterEffectsItem { id: "x".into(), version: 1, rect, depth: 8, max_channels: 0, slots: vec![], mask: Some((rect, plane)) };
-    assert_eq!(item.decoded_mask_within(PLANE), item.decoded_mask());
-    assert!(item.decoded_mask_within(PLANE - 1).is_none());
+    let mut item = FilterEffectsItem { id: "x".into(), version: 1, rect, depth: 8, max_channels: 0, slots: vec![], mask: None };
+    assert!(item.decoded_mask_within(PLANE).is_none());
+    item.mask = Some((rect, plane));
+    assert_eq!(item.decoded_mask_within(PLANE).unwrap().unwrap(), item.decoded_mask().unwrap());
+    assert!(over(item.decoded_mask_within(PLANE - 1).unwrap()));
+
+    item.depth = 1 << 16;
+    assert!(matches!(item.decoded_mask_within(PLANE), Some(Err(PsdError::Unsupported(_)))));
+    item.depth = 8;
+    item.mask.as_mut().unwrap().0.right = -1;
+    assert!(matches!(item.decoded_mask_within(PLANE), Some(Err(PsdError::Invalid(_)))));
+    let (mask_rect, plane) = item.mask.as_mut().unwrap();
+    *mask_rect = rect;
+    plane.data.clear();
+    assert!(item.decoded_mask_within(PLANE).unwrap().is_err());
+    assert!(item.decoded_mask().is_none());
+}
+
+#[test]
+fn plane_to_u8_limits_the_output_at_each_depth() {
+    use craft_psd::pixels::{f32_to_bytes, plane_to_u8_within};
+
+    for (depth, bytes) in [(1, vec![0b1000_0000]), (8, vec![0, 255]), (16, vec![0, 0, 255, 255]), (32, f32_to_bytes(&[0.0, 1.0]))] {
+        assert_eq!(plane_to_u8_within(&bytes, depth, 2, 1, 2).unwrap(), [0, 255], "depth {depth}");
+        assert!(over(plane_to_u8_within(&bytes, depth, 2, 1, 1)), "depth {depth}");
+    }
+}
+
+#[test]
+fn a_16_bit_composite_counts_the_larger_decoded_planes() {
+    let mut b = PsdBuilder::new(2, 1).depth(16);
+    b.composite(PixelData::Rgba16([u16::MAX, 0, u16::MAX, u16::MAX].repeat(2)));
+    let file = PsdFile::from_bytes(&b.to_bytes().unwrap()).unwrap();
+    let exact = 2 * 6;
+    assert_eq!(file.composite_rgba8_within(exact).unwrap().data, [255, 0, 255, 255].repeat(2));
+    assert!(over(file.composite_rgba8_within(exact - 1)));
+}
+
+#[test]
+fn a_user_mask_counts_the_decoded_channel_and_output_together() {
+    let mut b = PsdBuilder::new(2, 2).depth(16);
+    let mut layer = LayerSpec::new("l", 0, 0, 2, 2, PixelData::Rgba16(vec![u16::MAX; 16]));
+    layer.mask = Some(MaskSpec { rect: Rect::from_xywh(0, 1, 2, 1), data: vec![9, 250], default_color: 0, disabled: false });
+    b.push_layer(layer);
+    let file = PsdFile::from_bytes(&b.to_bytes().unwrap()).unwrap();
+    let layer = file.layer(0).unwrap();
+    let exact = 2 * (2 + 1);
+    assert_eq!(layer.user_mask_within(exact).unwrap().unwrap().data, [9, 250]);
+    assert!(over(layer.user_mask_within(exact - 1).unwrap()));
 }
 
 /// Rows are read a band at a time: the limit is on each band, and the plane may be larger.
@@ -145,21 +191,24 @@ impl ReadAt for Counted {
 /// A plane over the limit is refused before its bytes are read from the source.
 #[test]
 fn an_over_limit_plane_left_in_the_source_is_not_read() {
-    for c in [Compression::Rle, Compression::Zip] {
+    for c in [Compression::Raw, Compression::Rle, Compression::Zip] {
         let mut b = PsdBuilder::new(4, 4).compression(c);
         b.push_layer(LayerSpec::new("l", 0, 0, 4, 4, PixelData::Rgba8(vec![9; 64])));
         let counted = Arc::new(Counted { bytes: b.to_bytes().unwrap(), read: AtomicU64::new(0) });
         let file = PsdFile::from_source(Source::new(counted.clone())).unwrap();
         let ch = &file.layers()[0].channels[0];
         assert!(ch.stored.is_some() && file.image_data.stored.is_some(), "{c:?}");
+        let merged = PLANE * u64::from(file.header.channels);
         let before = counted.read.load(Ordering::Relaxed);
         assert!(over(ch.decode_within(4, 4, 8, file.header.version, PLANE - 1)));
-        assert!(over(file.decode_merged_within(PLANE - 1)));
+        assert!(over(file.decode_merged_within(merged - 1)));
         if c == Compression::Zip {
             assert!(over(ch.row_decoder_within(4, 4, 8, file.header.version, PLANE - 1)));
-            assert!(over(file.image_data.row_decoder_within(&file.header, PLANE - 1)));
+            assert!(over(file.image_data.row_decoder_within(&file.header, merged - 1)));
         }
         assert_eq!(counted.read.load(Ordering::Relaxed), before, "{c:?}");
+        assert_eq!(ch.decode_within(4, 4, 8, file.header.version, PLANE).unwrap(), [9; 16], "{c:?}");
+        assert_eq!(file.decode_merged_within(merged).unwrap(), [255; 48], "{c:?}");
     }
 }
 
@@ -172,6 +221,17 @@ fn every_float_limit_is_used_for_layers() {
     for less in [limits(15, memory, PLANE), limits(16, memory - 1, PLANE), limits(16, memory, PLANE - 1)] {
         assert!(over(file.layer_f32_with_limits(0, false, &less)), "{less:?}");
     }
+}
+
+#[test]
+fn a_cmyk_layer_counts_the_black_plane() {
+    let mut b = PsdBuilder::new(2, 1).color_mode(ColorMode::Cmyk);
+    b.push_layer(LayerSpec::new("l", 0, 0, 2, 1, PixelData::Cmyka8([0, 255, 0, 0, 255].repeat(2))));
+    let file = PsdFile::from_bytes(&b.to_bytes().unwrap()).unwrap();
+    // Per pixel: RGBA output, one decoded byte, one float sample, and the float black plane.
+    let exact = 2 * (16 + 1 + 4 + 4);
+    assert_eq!(file.layer_f32_within(0, false, exact).unwrap().data, [[1.0, 0.0, 1.0, 1.0]; 2]);
+    assert!(over(file.layer_f32_within(0, false, exact - 1)));
 }
 
 /// The limits count the channels that are decoded: transparency alone is, an extra channel isn't.

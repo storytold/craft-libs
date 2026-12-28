@@ -79,34 +79,39 @@ fn unpack_bits_with(bytes: &[u8], width: usize, height: usize, max_bytes: u64, m
 /// Converts one plane of samples at `depth` to 8-bit.
 ///
 /// At depth 1 this errors as [`unpack_bits`] does: [`PsdError::Invalid`] when `bytes` is shorter
-/// than the packed plane, [`PsdError::LimitExceeded`] when the expanded plane is over
-/// [`MAX_DECODED_BYTES`], and [`PsdError::OutOfMemory`]
-/// when it cannot be allocated. Other depths allocate the converted plane the same way and error
-/// with [`PsdError::OutOfMemory`] when they cannot, and an unsupported depth is
-/// [`PsdError::Unsupported`].
+/// than the packed plane, and [`PsdError::LimitExceeded`] when the expanded plane is over
+/// [`MAX_DECODED_BYTES`]. The other depths have no limit. A plane that cannot be allocated is
+/// [`PsdError::OutOfMemory`], and an unsupported depth is [`PsdError::Unsupported`].
 pub fn plane_to_u8(bytes: &[u8], depth: u16, width: usize, height: usize) -> Result<Vec<u8>> {
-    plane_to_u8_within(bytes, depth, width, height, MAX_DECODED_BYTES)
+    let max_bytes = if depth == 1 { MAX_DECODED_BYTES } else { u64::MAX };
+    plane_to_u8_within(bytes, depth, width, height, max_bytes)
 }
 
-/// [`plane_to_u8`] with the caller's limit on the plane that depth 1 expands to, in place of
-/// [`MAX_DECODED_BYTES`]. The other depths never grow the plane and have no limit.
+/// [`plane_to_u8`] with the caller's limit on the 8-bit output, at every depth. Output over
+/// `max_bytes` is [`PsdError::LimitExceeded`], returned before anything is allocated.
 pub fn plane_to_u8_within(bytes: &[u8], depth: u16, width: usize, height: usize, max_bytes: u64) -> Result<Vec<u8>> {
+    let output_buffer = |len: usize| {
+        if len as u64 > max_bytes {
+            return Err(PsdError::LimitExceeded("converted plane exceeds the decoded-byte limit"));
+        }
+        try_buffer(len)
+    };
     Ok(match depth {
         1 => unpack_bits_with(bytes, width, height, max_bytes, |b| if b == 1 { 0 } else { 255 })?,
         8 => {
-            let mut out = try_buffer(bytes.len())?;
+            let mut out = output_buffer(bytes.len())?;
             out.extend_from_slice(bytes);
             out
         }
         16 => {
             let chunks = bytes.as_chunks::<2>().0;
-            let mut out = try_buffer(chunks.len())?;
+            let mut out = output_buffer(chunks.len())?;
             out.extend(chunks.iter().map(|b| ((u32::from(u16::from_be_bytes(*b)) * 255 + 32767) / 65535) as u8));
             out
         }
         32 => {
             let chunks = bytes.as_chunks::<4>().0;
-            let mut out = try_buffer(chunks.len())?;
+            let mut out = output_buffer(chunks.len())?;
             out.extend(chunks.iter().map(|b| {
                 let v = f32::from_be_bytes(*b);
                 if v.is_nan() { 0 } else { (v.clamp(0.0, 1.0) * 255.0).round() as u8 }

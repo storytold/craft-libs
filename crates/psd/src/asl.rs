@@ -90,8 +90,8 @@ pub fn parse(data: &[u8]) -> Result<AslFile> {
     parse_with(data, &mut PatternBudget::default())
 }
 
-/// [`parse`] charging the embedded patterns to `budget`. A pattern section over the budget is
-/// reported in [`AslFile::pattern_error`], as one that doesn't decode is.
+/// [`parse`] charging embedded patterns to `budget`. Pattern errors are reported in
+/// [`AslFile::pattern_error`]. All charges stay in place, including those for a failed pattern.
 pub fn parse_with(data: &[u8], budget: &mut PatternBudget) -> Result<AslFile> {
     let mut r = Rd { b: data, p: 0 };
     let version = r.u16()?;

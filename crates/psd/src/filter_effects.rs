@@ -90,18 +90,21 @@ pub struct FilterEffectsItem {
 }
 
 impl FilterEffectsItem {
-    /// The decoded filter mask (8/16/32-bit big-endian samples) with its bounds.
+    /// Decodes the filter mask within [`MAX_DECODED_BYTES`] and returns it with its bounds.
+    /// Returns `None` if the mask is absent or decoding fails.
     pub fn decoded_mask(&self) -> Option<(Rect, Vec<u8>)> {
-        self.decoded_mask_within(MAX_DECODED_BYTES)
+        self.decoded_mask_within(MAX_DECODED_BYTES)?.ok()
     }
 
-    /// [`Self::decoded_mask`] with the caller's limit on the decoded bytes in place of
-    /// [`MAX_DECODED_BYTES`].
-    pub fn decoded_mask_within(&self, max_bytes: u64) -> Option<(Rect, Vec<u8>)> {
+    /// Decodes the filter mask within `max_bytes` and returns it with its bounds.
+    /// Returns `None` if absent and `Some(Err(_))` if decoding fails or exceeds the limit.
+    pub fn decoded_mask_within(&self, max_bytes: u64) -> Option<Result<(Rect, Vec<u8>)>> {
         let (r, p) = self.mask.as_ref()?;
-        let (w, h) = r.size().ok()?;
-        let depth = u16::try_from(self.depth).ok()?;
-        Some((*r, p.decode_within(w, h, depth, max_bytes).ok()?))
+        Some((|| {
+            let (w, h) = r.size()?;
+            let depth = u16::try_from(self.depth).map_err(|_| PsdError::Unsupported(format!("filter mask depth {}", self.depth)))?;
+            Ok((*r, p.decode_within(w, h, depth, max_bytes)?))
+        })())
     }
 }
 

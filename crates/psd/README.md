@@ -173,11 +173,14 @@ from the size of the file and the free memory. The functions without a limit in 
 
 | Default | Functions with the caller's limit |
 |---|---|
-| `compression::MAX_DECODED_BYTES`: 8 GiB, 2 GiB on 32-bit targets | `decode_planes_within`, `PlaneLayout::decoded_len_within`, `ChannelData::decode_within` / `row_decoder_within`, `LayerRecord::decode_channel_within`, `ImageData::decode_within` / `row_decoder_within`, `PsdFile::decode_merged_within` / `composite_rgba8_within`, `Layer::channel_bytes_within` / `rgba8_within` / `user_mask_within`, `EffectsPlane::decode_within`, `FilterEffectsItem::decoded_mask_within`, `pixels::unpack_bits_within` / `plane_to_u8_within` |
+| `compression::MAX_DECODED_BYTES`: 8 GiB, 2 GiB on 32-bit targets | `decode_planes_within`, `PlaneLayout::decoded_len_within`, `ChannelData::decode_within` / `row_decoder_within`, `LayerRecord::decode_channel_within`, `ImageData::decode_within` / `row_decoder_within`, `PsdFile::decode_merged_within` / `composite_rgba8_within`, `Layer::channel_bytes_within` / `rgba8_within` / `user_mask_within`, `EffectsPlane::decode_within`, `FilterEffectsItem::decoded_mask_within` (`None` if absent, `Some(Err(_))` on failure), `pixels::unpack_bits_within` / `plane_to_u8_within` (limit on the 8-bit output at every supported depth) |
 | `float::MAX_DECODE_PIXELS`: 2^28 pixels, and `float::DECODE_BUDGET`: 4 GiB, 1 GiB on 32-bit targets | `PsdFile::composite_f32_with_limits` / `layer_f32_with_limits`, with a `FloatLimits`. `composite_f32_within` / `layer_f32_within` set the memory only |
 | `patterns::MAX_PADDED_PATTERN_BYTES`: 512 MiB, and `MAX_DECODED_BYTES` for all patterns together | `parse_pattern_block_with`, `pattern_block_memory`, `parse_pat_file_with` and `asl::parse_with`, with a `PatternBudget::with_limits` |
 
 The encoders, `PsdBuilder`, the reduced preview and the sample budget of `.abr` files keep their fixed limits.
+The functions that parse and decode the merged image in one pass, including `PsdFile::from_bytes_and_merged`,
+`PsdFile::from_source_and_merged_recovering`, and their recovery, preflight and deferring variants, keep the
+fixed decode limit. To use a caller-supplied limit, parse the file first and then call `PsdFile::decode_merged_within`.
 
 ### Preserved raw, not yet typed (parsers planned for M8)
 
