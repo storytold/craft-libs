@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-testkit, craft-design-lint: servers keep places for connections that have not signed in
+
+- New `craft_testkit::waiting::fill_waiting_places` tests a local server whose clients sign in with a token. It fills
+  the places for new connections with silent ones and checks that a client with the token is still served.
+- `test-lint` has the new rule `server/waiting-places`. Outside test code it reports a `for` loop over
+  `listener.incoming()` that gives its connections no place of `craft_control_protocol::connections::Connections`.
+  A `// server/waiting-places: allow(<reason>)` marker exempts a loop.
+
 ### craft-ai, craft-publish, craft-update, craft-platform: access tokens stay out of a trace log
 
 - The HTTP client writes whole requests to the log at trace level. While the app's log records them,
