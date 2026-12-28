@@ -39,8 +39,8 @@ pub(crate) struct EmbedWriter<'d> {
     next: HashMap<String, u32>,
     /// Original part name → name written, for parts written by an object's first copy.
     first: HashMap<String, String>,
-    /// Names written of parts whose Strict namespaces became Transitional.
-    converted: HashSet<String>,
+    /// A part in `first` was Strict and has become Transitional.
+    converted: bool,
     /// Budget left for copies.
     copy_bytes: u64,
     /// Budget left for kept markup.
@@ -105,7 +105,7 @@ impl<'d> EmbedWriter<'d> {
             taken,
             next: HashMap::new(),
             first: HashMap::new(),
-            converted: HashSet::new(),
+            converted: false,
             copy_bytes: MAX_COPY_BYTES,
             markup_bytes: MAX_MARKUP_BYTES,
             parts: Vec::new(),
@@ -206,10 +206,18 @@ impl<'d> EmbedWriter<'d> {
         self.manifest.parts.contains_key(name) && self.passthrough.contains_key(name)
     }
 
+    /// The names to reuse for parts written as the file had them (custom XML, a kept glossary): what
+    /// is written so far, or nothing when a drawing's parts became Transitional. A part both use is
+    /// then written again, with all it reaches.
+    fn original_names(&mut self) -> HashMap<String, String> {
+        let first = std::mem::take(&mut self.first);
+        if std::mem::take(&mut self.converted) { HashMap::new() } else { first }
+    }
+
     /// Reattach implicit custom XML roots, sharing their kept parts across both owners.
     pub fn custom_xml_rels(&mut self, owner: &str, rels: &mut PartRels) {
         let Some(roots) = self.passthrough.get(CUSTOM_XML_ROOTS).cloned() else { return };
-        let mut memo = std::mem::take(&mut self.first);
+        let mut memo = self.original_names();
         let mut written = Vec::new();
         for line in String::from_utf8_lossy(&roots).lines().take(MAX_EMBEDDED_RELS * 2) {
             let fields: Vec<&str> = line.split('\t').collect();
@@ -229,10 +237,7 @@ impl<'d> EmbedWriter<'d> {
     /// package (`P`) or the main document (`D`).
     pub fn unmodelled_rels(&mut self, owner: &str, rels: &mut PartRels) {
         let Some(roots) = self.passthrough.get(crate::package::UNMODELLED_ROOTS).cloned() else { return };
-        let mut memo = std::mem::take(&mut self.first);
-        // These parts are written as the file had them, so one that a drawing of the document uses
-        // too, made Transitional there, is written again.
-        memo.retain(|_, name| !self.converted.contains(name));
+        let mut memo = self.original_names();
         let mut written = Vec::new();
         for line in String::from_utf8_lossy(&roots).lines().take(MAX_EMBEDDED_RELS * 2) {
             let fields: Vec<&str> = line.split('\t').collect();
@@ -423,12 +428,12 @@ impl super::Writer<'_> {
         // glossary or custom XML isn't written here: those stay as the file had them.
         let drawing = root.name != "w:object";
         for i in written {
-            let Some((name, bytes, ct, part_rels)) = self.embeds.parts.get_mut(i) else { continue };
+            let Some((_, bytes, ct, part_rels)) = self.embeds.parts.get_mut(i) else { continue };
             if drawing && ct.ends_with("xml") {
-                part_rels.make_transitional();
+                self.embeds.converted |= part_rels.make_transitional();
                 if let Some(t) = xml::transitional_xml(bytes) {
                     *bytes = t;
-                    self.embeds.converted.insert(name.clone());
+                    self.embeds.converted = true;
                 }
             }
             // A SmartArt data part names its drawing's relationship (of the story part) by id.

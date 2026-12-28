@@ -102,19 +102,22 @@ pub(crate) fn transitional(uri: &str) -> Option<String> {
 }
 
 /// `xml` with each attribute value that is a Strict URI made Transitional; `None` when there is
-/// none. Text, comments, CDATA and processing instructions are left as they are, and so is a
-/// UTF-16 part, whose bytes never match.
+/// none. Text, comments, CDATA and processing instructions are left as they are, and so is a part
+/// in UTF-16 or with a DOCTYPE, which a package's parts can't have.
 pub(crate) fn transitional_xml(xml: &[u8]) -> Option<Vec<u8>> {
     const STRICT_MARK: &[u8] = b"purl.oclc.org/ooxml";
-    xml.windows(STRICT_MARK.len()).find(|w| *w == STRICT_MARK)?;
+    if xml.starts_with(&[0xFF, 0xFE]) || xml.starts_with(&[0xFE, 0xFF]) || !xml.windows(STRICT_MARK.len()).any(|w| w == STRICT_MARK) {
+        return None;
+    }
     // The offset just past the next `end` at or after `from`.
     let past = |from: usize, end: &[u8]| {
         xml.get(from..).and_then(|rest| rest.windows(end.len()).position(|w| w == end)).map_or(xml.len(), |n| from + n + end.len())
     };
     let (mut out, mut copied, mut at, mut in_tag) = (Vec::with_capacity(xml.len()), 0, 0, false);
     while let Some(rest @ [b, ..]) = xml.get(at..) {
-        // A DOCTYPE can hold comments and instructions, so these are looked for in a tag as well.
-        if rest.starts_with(b"<!--") {
+        if rest.starts_with(b"<!DOCTYPE") {
+            return None;
+        } else if rest.starts_with(b"<!--") {
             at = past(at + 4, b"-->");
         } else if rest.starts_with(b"<?") {
             at = past(at + 2, b"?>");
@@ -706,7 +709,7 @@ mod tests {
 
     #[test]
     fn only_attribute_values_become_transitional() {
-        let xml = r#"<?xml version='1.0'?><?note don't?><!DOCTYPE c [<!-- don't -->]><c xmlns='URI' a="URI/x" b="see URI"><!-- "URI" --><![CDATA[<c d="URI">]]>"URI"<lc:x xmlns:lc="URI"/></c>"#;
+        let xml = r#"<?xml version='1.0'?><?note don't?><c xmlns='URI' a="URI/x" b="see URI"><!-- "URI" --><![CDATA[<c d="URI">]]>"URI"<lc:x xmlns:lc="URI"/></c>"#;
         let strict = "http://purl.oclc.org/ooxml/drawingml/chart";
         let want = xml
             .replacen("URI", "http://schemas.openxmlformats.org/drawingml/2006/chart", 1)
@@ -715,6 +718,11 @@ mod tests {
         assert_eq!(String::from_utf8(got).unwrap(), want.replace("URI", strict));
         // An apostrophe in an instruction opens no value.
         assert!(transitional_xml(format!("<?note don't?><c a=\"{strict}\"/>").as_bytes()).is_some());
+        // UTF-16 text can hold the same bytes, and a DOCTYPE quoted values that are no attribute's.
+        let tag = format!("<c a=\"{strict}\"/>");
+        for start in [&b"\xff\xfe"[..], b"\xfe\xff", b"<!DOCTYPE c SYSTEM \"x\">"] {
+            assert_eq!(transitional_xml(&[start, tag.as_bytes()].concat()), None);
+        }
         // Nothing to change, and markup that ends inside a value.
         for xml in [format!("<c>{strict}</c>"), format!("<c a=\"{strict}"), format!("<c a=\"{strict}/\"><!-- "), format!("{strict}<c a=\"")] {
             assert_eq!(transitional_xml(xml.as_bytes()), None, "{xml}");

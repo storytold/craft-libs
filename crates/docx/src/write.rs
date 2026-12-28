@@ -73,13 +73,10 @@ impl PartRels {
         self.list.is_empty()
     }
     /// Name each Strict relationship type as Transitional documents do. For a kept part's
-    /// relationships ([`PartRels::add_with_id`]).
-    fn make_transitional(&mut self) {
-        for (_, kind, ..) in &mut self.list {
-            if let Some(k) = crate::xml::transitional(kind) {
-                *kind = k;
-            }
-        }
+    /// relationships ([`PartRels::add_with_id`]). Whether there was one.
+    fn make_transitional(&mut self) -> bool {
+        let strict = self.list.iter_mut().filter_map(|(_, kind, ..)| Some((crate::xml::transitional(kind)?, kind)));
+        strict.map(|(transitional, kind)| *kind = transitional).count() > 0
     }
     pub(crate) fn xml(&self) -> Vec<u8> {
         let mut w = W::new();

@@ -261,7 +261,11 @@ fn objects_package(strict: bool) -> Vec<u8> {
         rel("rIdCustom", "customXml", "../customXml/item1.xml"),
         rel("rIdGlossary", "glossaryDocument", "glossary/document.xml"),
     ]);
-    let chart_rels = rels(&[rel("rIdBook", "package", "../embeddings/book.xlsx"), rel("rIdShapes", "chartUserShapes", "../drawings/drawing1.xml")]);
+    let chart_rels = rels(&[
+        rel("rIdBook", "package", "../embeddings/book.xlsx"),
+        rel("rIdShapes", "chartUserShapes", "../drawings/drawing1.xml"),
+        rel("rIdStore", "customXml", "../../customXml/item1.xml"),
+    ]);
     let mut entries: Vec<(&str, &[u8])> = vec![
         ("[Content_Types].xml", types.as_bytes()),
         ("_rels/.rels", n.rels.as_bytes()),
@@ -326,7 +330,10 @@ fn strict_charts_and_diagrams_are_saved_as_transitional() {
         assert!(rels.contains(&format!("schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}\"")), "{kind}: {rels}");
     }
     assert_eq!(files["word/embeddings/book.xlsx"], WORKBOOK);
-    assert_eq!(files["customXml/item1.xml"], CUSTOM_DATA);
+    // The chart has a relationship to the document's custom XML too: that one keeps its bytes.
+    let store = rels.split("<Relationship ").find(|r| r.contains("/customXml\"")).unwrap();
+    let store = store.split_once(r#"Target="../"#).unwrap().1.split('"').next().unwrap();
+    assert_eq!(files[store], CUSTOM_DATA, "{store}");
     // The glossary keeps its own namespaces, so it has the chart as the file had it.
     assert!(text("word/glossary/document.xml").contains("http://purl.oclc.org/ooxml/drawingml/chart"));
     let rels = text("word/glossary/_rels/document.xml.rels");
