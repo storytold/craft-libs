@@ -20,6 +20,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - When a child of a composite control sends a one-shot change during its gesture and then proposes on, the composite
   opens a new gesture for it. The proposals had the id of the gesture that the change ended.
 
+### craft-owner-only, craft-win32, craft-ipc: private files on Windows are handled through the handle that is held
+
+- `create_private_file`, `create_private_file_unsynced` and `create_private_file_for_current_user` name, check and, after
+  a failure, remove the new file through the handle that created it. Before, the file was closed first and then found
+  again by its name. Until the call has checked the file under its final name, other programs are refused when they open
+  it.
+- `open_new_private_file` and `open_new_private_file_where_kept` keep a new file that fails its check when another
+  program already holds its lock, and the error says so. Before, a lock file could be deleted while a program held it.
+- `restrict_to_owner_where_kept` changes only the file or folder that it opened and checked. When the name leads to
+  another one as the call looks at it a last time, it fails and leaves the other one as it is, also when the first one
+  was private already or its volume keeps no access lists.
+- `craft_ipc::discovery::Discovery::scan` goes on past lock, record and temporary files that are deleted while another
+  program still has them open. Before, one such name made the whole scan fail with "Access is denied", so no running app
+  was found. `Discovery::remove` accepts such names too.
+- New in `craft_win32::security`: `rename_open_file`, `delete_open_file`, `set_access_list_and_owner_of` and
+  `check_name_of`. A file from `create_file` has DELETE access.
+
 ### craft-automation, craft-control, craft-ipc, craft-agent: a closed connection ends while a child process runs
 
 - On Windows, a child process that an app started while a local connection was open got a copy of its socket and kept
@@ -45,6 +62,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The new `CgmNotes::bundled_attributes` is set when the first picture or the metafile's defaults have ASPECT SOURCE
   FLAGS, a bundle index or a bundle's representation. WebCGM prohibits them and `parse_cgm` does not apply them. The
   picture is drawn in the individual attributes, as before.
+
+### Image readers: decode memory, damaged XMP, lone real masks and unsupported depths
+
+- `craft-raster-codecs`: the format modules' `decode` functions no longer copy the decoded samples, so one copy is held, as
+  `Limits::max_alloc` counts. A DDS image with more than 8 bits a channel is still copied once while it is decoded.
+- `craft-metadata`, `craft-jxl` and `craft-heif` prefer valid UTF-8 XMP. When no valid block fits, `craft-metadata` and
+  `craft-heif::items::read` use replacement characters, `craft-jxl` returns the first damaged box's bytes, and the HEIF
+  decoder leaves XMP absent. Before, the first block was taken even when a later one was valid.
+- `craft-metadata`: JPEG XL `brob` boxes share a 128 MiB decompression budget. Each read error counts an additional 16 MiB.
+  `craft-heif::items::read` has separate 64 MiB budgets for EXIF and XMP items, and the HEIF decoder stops looking for XMP
+  after 64 MiB. `craft-jxl` skips the remaining `brob` boxes after eight that could not be inflated.
+- `craft-psd`: `layer_f32` applies the real user mask (channel -3) when channel -2 is absent or has no data. If the real mask
+  fields are absent, it uses the mask record's rectangle, default color and flags. Truncated mask data returns an error.
+  A solid color fill layer without pixels is limited to the mask rectangle only when the mask is enabled and hides the outside.
+  `Layer::user_mask` uses channel -2 when channel -3 has no data.
+- `craft-psd`: `PlaneLayout::total_bytes`, plane, channel and filter-effect encoders and decoders, `predict`, `unpredict` and
+  `layer_f32` reject sample depths other than 1, 8, 16 and 32, even for empty planes.
 
 ### craft-metafile: CGM figures outline only their visible edges
 
@@ -154,6 +188,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - On Linux, `craft_dwg::LimitOptions::for_saving` and the `available` figure of `craft_platform::usage::sample` use it.
   Before, both were too high by the size of those pages. Where the limit of a cgroup gives less, `for_saving` still adds
   all the memory the process holds, because the usage of a cgroup counts those pages too.
+
+### craft-ui-contract: opt-in timing for control feedback, and drop marks a drag source paints itself
+
+- `RootEnv::control_motion` takes an optional `ControlMotion`: curves for gaining, losing and expanding a state
+  (`Transition`, a duration and the control points of a cubic Bézier) and a hover and press dwell. With it set and
+  motion at full, control feedback, switch thumbs, lamps, split-button halves, grouped buttons, popup fades and
+  disclosures follow those curves. Hover and press wait for their dwell only when starting from zero.
+  Reversing a fade starts immediately. Hover, press and focus change at once. Only the paint waits.
+  Pointer focus clears the keyboard ring immediately. Menu items and list box options stay immediate.
+  List items, tree items and table rows animate only when their scope sets `ListItemMotion::Control`.
+  Reduced or no motion skips the dwell and all profile transitions, including fades.
+  Without a profile nothing changes.
+- `ControlMotion::feedback` runs a part the app paints itself on the same clock.
+- With `CustomDropMark::for_payload::<P>()` in the env of the scope a drag starts in, the ghost layer leaves out its
+  outline and insertion lines for a primary payload of type `P` in the source window. Other windows keep the
+  standard outline. Region fills, tab tints and the payload preview remain visible.
+  `drag::mark`, hit testing, accessibility and the drop are unchanged.
 
 ### craft-mesh-ops: tiny UV triangles are covered, and tiny charts and far views are refused cleanly
 
@@ -440,6 +491,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   dialog's buttons. When the dialog's body is narrower than 3.75 medium fields (by default 720 points, 900 in the
   comfortable density), the settings now go below the panes and the body scrolls as one. In a wider dialog they stay
   beside the panes.
+
+### craft-font-store: a removal that was cut short is finished or undone
+
+- When a process ended during a font removal, the family could stay listed without its files, or the files could stay in
+  `.removing/` for good. The next call that locks the store now puts the files back while `manifest.json` still lists
+  them, and deletes them once it doesn't. It replaces no file, and leaves what a failed removal kept for recovery.
+- Removed files that can't be deleted yet stay in `.removing/`, not in `.staging/`, and the next call that locks the store
+  tries again. Until then `manifest.json` names their folder in a new list, `removed`, so they don't go back into a family
+  that was installed again.
+- `FontStore::withdraw` gives `Error::Io` when it can't keep an agent's removal that was cut short from listing the
+  family's references to system files again. The family's copies are gone then, and another call tries again. The error
+  names the copies that stayed because they changed.
 
 ### craft-ui-contract: a web screen reader hears places in a set, orientation and sort order
 
