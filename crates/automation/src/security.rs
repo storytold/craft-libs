@@ -293,17 +293,25 @@ pub(crate) struct TokenFileError {
     /// Whether the file was missing and could not be made. A file at the path afterwards can be one that another process
     /// is still writing. When it made the file first and its contents are refused, `kind` is `AlreadyExists`.
     pub(crate) creating: bool,
+    /// Whether the create failed because the name was taken, whatever `kind` a read of the file there then gave.
+    pub(crate) lost_create: bool,
 }
 
 impl From<AutomationError> for TokenFileError {
     fn from(error: AutomationError) -> Self {
-        Self { error, kind: None, creating: false }
+        Self { error, kind: None, creating: false, lost_create: false }
     }
 }
 
 impl TokenFileError {
+    /// The error for callers outside this crate. Without the agent link nothing reads the other fields.
+    fn into_public(self) -> AutomationError {
+        let Self { error, kind: _kind, creating: _creating, lost_create: _lost_create } = self;
+        error
+    }
+
     fn io(error: std::io::Error, text: String) -> Self {
-        Self { error: AutomationError::Io(text), kind: Some(error.kind()), creating: false }
+        Self { error: AutomationError::Io(text), kind: Some(error.kind()), creating: false, lost_create: false }
     }
 }
 
@@ -313,7 +321,7 @@ impl TokenFileError {
 /// would block the open). On macOS the access control list of a file that holds a valid token is
 /// removed, and the token is refused when that fails.
 pub(crate) fn read_token_file(path: &Path) -> Result<String, AutomationError> {
-    read_token_file_classified(path).map_err(|TokenFileError { error, kind: _kind, creating: _creating }| error)
+    read_token_file_classified(path).map_err(TokenFileError::into_public)
 }
 
 fn read_token_file_classified(path: &Path) -> Result<String, TokenFileError> {
@@ -445,7 +453,7 @@ fn server_token_with(
     token_file: Option<&Path>,
     create: impl FnOnce(&Path, &str) -> std::io::Result<()>,
 ) -> Result<String, AutomationError> {
-    server_token_classified_with(supplied, token_file, create).map_err(|TokenFileError { error, kind: _kind, creating: _creating }| error)
+    server_token_classified_with(supplied, token_file, create).map_err(TokenFileError::into_public)
 }
 
 /// The server token with its original I/O failure kind, for the link's retry policy.
@@ -478,10 +486,11 @@ fn server_token_classified_with(
                 // Another process created the file first. It can still be empty.
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.exists() => read_token_file_classified(path)
                     .map(|v| v.to_ascii_lowercase())
-                    .map_err(|read| TokenFileError { creating: true, kind: read.kind.or(Some(e.kind())), error: read.error }),
+                    .map_err(|read| TokenFileError { creating: true, lost_create: true, kind: read.kind.or(Some(e.kind())), error: read.error }),
                 Err(e) => {
                     let text = e.to_string();
-                    Err(TokenFileError { creating: true, ..TokenFileError::io(e, text) })
+                    let lost_create = e.kind() == std::io::ErrorKind::AlreadyExists;
+                    Err(TokenFileError { creating: true, lost_create, ..TokenFileError::io(e, text) })
                 }
             }
         }
@@ -592,7 +601,7 @@ pub fn real_clock() -> DeadlineClock {
 /// passes without [`Self::authenticated`] being called, whatever the client sends meanwhile;
 /// after that only [`IO_TIMEOUT`] applies.
 pub struct AuthDeadlineStream {
-    inner: std::net::TcpStream,
+    inner: std::sync::Arc<std::net::TcpStream>,
     deadline: Option<std::time::Instant>,
     clock: DeadlineClock,
 }
@@ -604,16 +613,22 @@ impl std::fmt::Debug for AuthDeadlineStream {
 }
 
 impl AuthDeadlineStream {
-    /// Wraps `inner`; reads fail once `auth_deadline` has passed unauthenticated.
-    pub fn new(inner: std::net::TcpStream, auth_deadline: Duration) -> Self {
+    /// Wraps `inner`, a socket or an `Arc` of one; reads fail once `auth_deadline` has passed unauthenticated.
+    pub fn new(inner: impl Into<std::sync::Arc<std::net::TcpStream>>, auth_deadline: Duration) -> Self {
         Self::with_clock(inner, auth_deadline, real_clock())
     }
 
     /// [`Self::new`] with the deadline read against `clock` instead of the real clock.
-    pub fn with_clock(inner: std::net::TcpStream, auth_deadline: Duration, clock: DeadlineClock) -> Self {
+    pub fn with_clock(inner: impl Into<std::sync::Arc<std::net::TcpStream>>, auth_deadline: Duration, clock: DeadlineClock) -> Self {
         // A limit too large to represent expires at once rather than never.
         let now = clock();
-        Self { inner, deadline: Some(now.checked_add(auth_deadline).unwrap_or(now)), clock }
+        Self { inner: inner.into(), deadline: Some(now.checked_add(auth_deadline).unwrap_or(now)), clock }
+    }
+
+    /// The socket this reads, for writing replies through the same handle. A `try_clone` of it would be inheritable on
+    /// Windows (rust-lang/rust#70719), so child processes could hold the connection open.
+    pub fn get_ref(&self) -> &std::net::TcpStream {
+        &self.inner
     }
 
     /// The handshake succeeded: lift the deadline and restore the idle timeout.
@@ -633,7 +648,7 @@ impl std::io::Read for AuthDeadlineStream {
             // Wait no longer than what is left, so a silent client is dropped at the deadline too.
             self.inner.set_read_timeout(Some(left.min(IO_TIMEOUT)))?;
         }
-        self.inner.read(buf)
+        (&*self.inner).read(buf)
     }
 }
 
