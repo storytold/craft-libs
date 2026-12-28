@@ -149,7 +149,7 @@ impl Lazy {
             .then(|| lazy::last_extent(&ctx, id))
             .flatten()
             .map_or(Vec2::ZERO, |size| crate::layout::body::view_wrap_offset(ui, &env, size.x));
-        let content_room = available.translate(wrap_offset);
+        let content_room = room_moved(available, wrap_offset);
         // A memoized view's direct children take the height of the wrapping row's line it goes on, which its place
         // holds, so a line of another height runs it.
         let cell = memo.then(|| crate::layout::view_cell(ui, &env, id)).flatten();
@@ -804,7 +804,13 @@ fn in_grid_cell(ui: &Ui, env: &Env, id: egui::Id, room: Rect) -> Rect {
 fn down_by(ui: &Ui, room: Rect, above: f32) -> Rect {
     let pixels_per_point = ui.ctx().pixels_per_point();
     let above = (above * pixels_per_point).round() / pixels_per_point;
-    if above.is_finite() && above > 0.0 { room.translate(Vec2::new(0.0, above)) } else { room }
+    if above.is_finite() && above > 0.0 { room_moved(room, Vec2::new(0.0, above)) } else { room }
+}
+
+/// `room` moved by `offset`, edge by edge: `Rect::translate` adds the width to the left edge, which is NaN for the room
+/// of a right-to-left probe, open to the left (`GridCursor::region`).
+fn room_moved(room: Rect, offset: Vec2) -> Rect {
+    Rect::from_min_max(room.min + offset, room.max + offset)
 }
 
 /// Whether the direct children of the memoized view `id` shown under `env` take their own slots on the line of the row

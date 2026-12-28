@@ -4,15 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-contract: a grid stacks containers that do not fit its columns
-
-- A container asking for more than its column's room now makes the `Grid` measure the least width of each column. By
-  default, the cells stack when those widths do not fit. Before, the grid counted the width the container was cut to, so
-  two fill columns stayed beside each other and squeezed their containers. What a container scrolls horizontally does
-  not count, nor does a container in a fixed column or one that fills both axes of a grid given its height.
-- `craft_behavior::grid::GridCursor::asks` reports the full width a cell's content asked for. A memoized view keeps
-  that request with its measured extent and reports it when it takes the cell.
-
 ### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: content stays whole and in reach in a narrow window
 
 - A `Stack` or `Row` that fills its width passes on what the containers in it ask for past their room, so a `Grid`
@@ -40,6 +31,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - A `Row` shown where it is built, with two or more `Radio::new` in its body and no `.wrap(..)`, is a finding. The fix
   is `.wrap(true)`.
+
+### craft-design-lint: `server/waiting-places` and `test/wheel-focus` follow more code
+
+- `server/waiting-places` reports a loop that serves a connection after its place is gone in more cases: a `break` out
+  of a labeled block ended the code with the place, or that code gives the connection away only on one branch, on one arm,
+  in the body of a `while` or a `for`, or behind a further condition.
+- A `break` in the expression that an inner `for` loops over now leaves the accepting loop, so such a loop with a place is
+  no longer reported.
+- `test/wheel-focus` takes the control that a place function of the file finds, not the label that it gets. A wheel over
+  the focused field is no longer reported there, and a wheel over a field that the function names itself now is.
+- A label given to another function as `label.trim()`, `&label[..1]` or `format!("{}", label)` in the offset of a click
+  counts as a read, and `find` on the text of a control looks for no control. A function that gives its fixture to a local
+  of the same name still leaves its field focused.
 
 ### craft-testkit: `bin_path!` does not return another binary's file, and `wait_until` counts its limit from the call
 
@@ -121,6 +125,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   mob nearest to the clip, and `omf::read` no longer reads that name again for every clip.
 - `omf::bento::Container` finds a property of an object by its id. It used to go through the object's properties one by
   one for every lookup.
+
+### craft-ui-contract: a grid stacks containers that do not fit its columns
+
+- A container asking for more than its column's room now makes the `Grid` measure the least width of each column. By
+  default, the cells stack when those widths do not fit. Before, the grid counted the width the container was cut to, so
+  two fill columns stayed beside each other and squeezed their containers. What a container scrolls horizontally does
+  not count, nor does a container in a fixed column or one that fills both axes of a grid given its height.
+- `craft_behavior::grid::GridCursor::asks` reports the full width a cell's content asked for. A memoized view keeps
+  that request with its measured extent and reports it when it takes the cell.
+- A container with a band behind its header (`Panel::band`) no longer adds its side padding to the width of the band,
+  which spans the padding already. A content-sized container whose header is its widest region is narrower by that
+  padding.
+- `GridCursor::region` keeps the start edge of a cell in unbounded room finite in right-to-left layouts too, so a
+  memoized view in such a cell reports its least width and the grid stacks where it has to.
 
 ### vendor/simplecss, vendor/usvg: an app sets how many rules and declarations a drawing's styles may have
 
