@@ -184,6 +184,12 @@ pub struct CachedTexture {
 }
 
 impl CachedTexture {
+    /// An unpacked picture of `size` on texture `id`: its own page, at origin `[0, 0]` — the form
+    /// a whole-picture store hands out, and the one tests and stand-ins are built from.
+    pub fn unpacked(id: TextureId, size: PixelSize) -> Self {
+        CachedTexture { id, size, origin: [0, 0], page: size }
+    }
+
     /// The picture's part of its page texture, in uv coordinates, to paint with `id`: the full rect for an unpacked
     /// texture.
     pub fn uv(&self) -> Rect {
@@ -234,6 +240,14 @@ pub enum TextureState {
         /// Why; the painter words it with `LoadFailure::text` at run time.
         failure: LoadFailure,
     },
+}
+
+#[cfg(feature = "testing")]
+impl TextureState {
+    /// A loading state showing `stand_in`, for stories and tests.
+    pub fn loading(stand_in: Option<CachedTexture>) -> Self {
+        TextureState::Loading { stand_in, waited: None }
+    }
 }
 
 impl TextureState {
