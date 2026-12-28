@@ -231,7 +231,17 @@ fn enum_encoding_has_supported_curve(encoding: &EnumColourEncoding) -> bool {
         }
 }
 
-fn decode_error(error: impl std::fmt::Display) -> Error {
+/// A buffer that does not fit in the decoder's budget is a limit the caller set, at any depth of the
+/// decoder's error; every other error is a fault of the file.
+fn decode_error(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Error {
+    let error = error.into();
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&*error);
+    while let Some(inner) = cause {
+        if inner.is::<jxl_grid::OutOfMemory>() {
+            return Error::LimitExceeded(format!("the decoder's memory limit: {error}"));
+        }
+        cause = inner.source();
+    }
     Error::Malformed(error.to_string())
 }
 
