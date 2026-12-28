@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-platform: a Wayland compositor that never answers no longer blocks a Copy or Paste
+
+- On Linux and the BSDs, `SystemClipboard` waits up to 2 s for the compositor's answer about the data-control
+  clipboard. Before, a compositor that accepted the connection and never answered blocked the calling thread for good.
+- While that question has no answer, further ones fail at once, so repeated pastes add no threads or connections. A read
+  of text, HTML, a bitmap or copied files then gives `ClipboardError::Unavailable`, and `ClipboardProbe` waits before it
+  asks again, as after a failed connection.
+
 ### craft-platform: the paste check no longer opens a Wayland connection four times a second when none works
 
 - On Linux and the BSDs, when the compositor `WAYLAND_DISPLAY` names can't be reached or drops the connection,

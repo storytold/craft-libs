@@ -22,9 +22,9 @@ use wayland_server::{Client, DataInit, Dispatch, Display, DisplayHandle, GlobalD
 
 use super::x11_receipt::ReceiptTracker;
 use super::{ATTACHED_WAYLAND_CLIENT, DataControlRetry, State, WAYLAND_DISPLAY, WaylandClipboard, data_control, paste};
-use crate::clipboard::backend::SystemClipboard;
+use crate::clipboard::backend::{ClipboardBackend, SystemClipboard};
 use crate::clipboard::reopen::{Asker, FIRST_WAIT, MAX_WAIT};
-use crate::clipboard::types::{ClipboardError, GNOME_COPIED_FILES, SVG, TEXT, URI_LIST};
+use crate::clipboard::types::{BITMAP, ClipboardError, GNOME_COPIED_FILES, HTML, SVG, TEXT, URI_LIST};
 
 const CHILD: &str = "CRAFT_DATA_CONTROL_OFFER_CHILD";
 const SVG_BYTES: &[u8] = b"<svg/>";
@@ -165,6 +165,8 @@ enum Session {
     Closes,
     /// Every connection stays open without an answer until the client gives up and closes it.
     Silent,
+    /// [`Session::Both`] until the child makes the [`stop_file`], then [`Session::Silent`] for each new connection.
+    Stops,
     /// [`Session::Both`], where the process also inherited a `WAYLAND_SOCKET`.
     Inherited,
     /// [`Session::Both`] offering this format alone, where another copy replaces the selection during each transfer.
@@ -203,6 +205,11 @@ fn serve(mut stream: UnixStream, session: Session) {
     }
 }
 
+/// The file that ends the answers of a [`Session::Stops`] on `socket`.
+fn stop_file(socket: &std::ffi::OsStr) -> std::path::PathBuf {
+    std::path::Path::new(socket).with_extension("stop")
+}
+
 /// Runs the test named `name` again in a child process whose Wayland session is the in-process compositor. The child
 /// has a `DISPLAY` too, as under XWayland, but no X server answers on it.
 fn run_in_session(name: &str, session: Session) {
@@ -211,9 +218,12 @@ fn run_in_session(name: &str, session: Session) {
     let socket = std::env::temp_dir().join(format!("craft-offer-{}-{}", std::process::id(), SESSIONS.fetch_add(1, Ordering::Relaxed)));
     let listener = UnixListener::bind(&socket).unwrap();
     // It accepts until this process ends: the clipboard opens as many connections as it needs.
+    let stop = stop_file(socket.as_os_str());
+    let stopped = stop.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let stream = stream.unwrap();
+            let session = if session == Session::Stops && stopped.exists() { Session::Silent } else { session };
             std::thread::spawn(move || serve(stream, session));
         }
     });
@@ -230,6 +240,7 @@ fn run_in_session(name: &str, session: Session) {
     }
     let output = command.output();
     std::fs::remove_file(&socket).unwrap();
+    let _ = std::fs::remove_file(&stop);
     let output = output.unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
@@ -421,4 +432,62 @@ fn the_paste_probe_opens_no_connection_during_its_wait() {
     assert_eq!(state.data_control_retry.failed, waiting);
     assert_eq!(super::formats(&mut state), Vec::<String>::new());
     assert_ne!(state.data_control_retry.failed, waiting, "a paste asks at once");
+}
+
+#[test]
+fn a_question_that_gets_no_answer_ends_and_counts_as_failed() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_question_that_gets_no_answer_ends_and_counts_as_failed", Session::Silent);
+    }
+    let mut state = State::new();
+    state.set_compositor_wait(Duration::ZERO);
+    assert!(!super::probe_offered(&mut state).wayland);
+    assert_eq!(state.data_control_retry.failed.map(|(_, wait)| wait), Some(FIRST_WAIT));
+    // The first question still waits, so a paste gives up at once, however long it may wait for one of its own.
+    state.set_compositor_wait(Duration::MAX);
+    assert_eq!(super::formats(&mut state), Vec::<String>::new());
+    assert_eq!(state.data_control, None, "the compositor may still have data control");
+    assert!(super::compositor_silent(&state));
+    state.data_control = Some(false);
+    assert!(!super::compositor_silent(&state), "an open handle is X11's, which needs no answer from the compositor");
+}
+
+#[test]
+fn a_transfer_that_gets_no_answer_ends() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_transfer_that_gets_no_answer_ends", Session::Silent);
+    }
+    assert_eq!(super::data_control_pipe(TEXT, Duration::ZERO).err(), Some(ClipboardError::Unavailable));
+}
+
+/// The error of each read that needs the handle, and of clearing the clipboard.
+fn handle_errors(clipboard: &mut SystemClipboard) -> [Option<ClipboardError>; 5] {
+    let [text, html, bitmap, files] = [TEXT, HTML, BITMAP, URI_LIST].map(|mime| clipboard.read(&[mime], 1024).err());
+    [text, html, bitmap, files, clipboard.write(&[]).err()]
+}
+
+#[test]
+fn a_copy_or_paste_ends_when_the_compositor_gives_no_answer() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_copy_or_paste_ends_when_the_compositor_gives_no_answer", Session::Silent);
+    }
+    let mut clipboard = SystemClipboard::new();
+    clipboard.set_compositor_wait(Duration::ZERO);
+    assert_eq!(handle_errors(&mut clipboard), [const { Some(ClipboardError::Unavailable) }; 5]);
+    assert!(clipboard.unreadable());
+}
+
+#[test]
+fn an_open_clipboard_ends_a_copy_or_paste_when_the_compositor_stops_answering() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("an_open_clipboard_ends_a_copy_or_paste_when_the_compositor_stops_answering", Session::Stops);
+    }
+    let mut clipboard = SystemClipboard::new();
+    clipboard.set_compositor_wait(Duration::MAX);
+    // This opens the handle. The SVG is the first type on offer that arboard counts as text.
+    let text = clipboard.read(&[TEXT], 1024).unwrap().expect("a type that counts as text");
+    assert_eq!(text.data, SVG_BYTES);
+    std::fs::write(stop_file(&std::env::var_os("WAYLAND_DISPLAY").unwrap()), "").unwrap();
+    clipboard.set_compositor_wait(Duration::ZERO);
+    assert_eq!(handle_errors(&mut clipboard), [const { Some(ClipboardError::Unavailable) }; 5]);
 }
