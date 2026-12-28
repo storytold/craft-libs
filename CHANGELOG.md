@@ -21,6 +21,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New in `craft_win32::security`: `rename_open_file`, `delete_open_file`, `set_access_list_and_owner_of` and
   `check_name_of`. A file from `create_file` has DELETE access.
 
+### craft-automation, craft-control, craft-ipc, craft-agent: a closed connection ends while a child process runs
+
+- On Windows, a child process that an app started while a local connection was open got a copy of its socket and kept
+  the connection open until the child exited. The servers and clients now use one socket handle for each connection,
+  and the servers shut it down when the connection is over.
+- `craft_control_protocol::connections::Connections::admit_tcp` takes `&Arc<TcpStream>` in place of `&TcpStream`. Wrap
+  the accepted stream in an `Arc`, and read and write through it.
+- `craft_control_protocol::serve_tcp` and `craft_control::server::Hub::serve` shut the socket down once they have
+  served the connection, also when the caller holds another handle to it. A read or a write that waits on that handle
+  ends too.
+- `craft_automation::security::AuthDeadlineStream` accepts a `TcpStream` or an `Arc` of one, and the new `get_ref`
+  returns the socket for the replies.
+- Clippy reports `TcpStream::try_clone` in this workspace.
+
 ### craft-platform: a recovery copy that may not survive a power loss is reported
 
 - `RecoveryStore::write` logs a warning when a copy and its sidecar are written, but the folder that holds them could not
@@ -106,6 +120,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - When a package has both `cli-tool` and `cli_tool` and only `NEXTEST_BIN_EXE_cli_tool` is set, `bin_path!("cli-tool")`
   uses the `cli-tool` file beside the one the variable names, or reads the next variable. It returned `cli_tool` before.
 - The limit of `wait_until` includes the time taken to read its variable.
+
+### craft-svg, vendor/usvg, vendor/simplecss: an element is matched only with the style rules it can match
+
+- The copy of usvg, the check of how deep a drawing nests, the count of the caller's own selectors and the geometry
+  reader in `paths` look rules up by class, id, attribute value or element name. They tried every rule on every element
+  before. Rules that ask for the same thing are still tried together, and a rule that asks for none of these is tried on
+  every element. What matches, what is drawn and what is refused stays the same.
+- The copy of usvg matches an element once, however many copies `use` elements make of it. Of the rules with one
+  selector it applies only the declarations that the others do not override.
+- The copy of simplecss has `StyleSheet::index` and `RuleIndex::candidates` for this, and its selectors are `Eq` and
+  `Hash`. An app that patches usvg and simplecss sets both entries to the same revision.
+- The `usvg` command line fails when `--stylesheet` or `--resources-dir` has no value. It went on without it before.
 
 ### craft-svg: the style limit of the options holds for the checks, and the caller's own selectors count
 
@@ -673,6 +699,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   that ends the CLI's process tree then ends the app too. Under a Microsoft Store client the app runs in the client's
   container, where Windows keeps new files under `%APPDATA%` in the client's package.
 - `agents::launcher` itself is unchanged.
+
+### craft-cfb, craft-aaf: long embedded audio is copied in small parts without repeated work
+
+- `CompoundFile::copy_stream_range` followed the stream's sector chain from the start for every range, and
+  `aaf::preview::Preview::copy_pcm` uses it. A long recording copied in small parts took time that grew with the square
+  of its length. The followed part of each chain is now remembered.
+
+### craft-ui-contract: a disabled command leaves its key to an enabled command around it
+
+- A focused control that leaves a key to the commands around it, such as an arrow or Tab, asked only about the nearest
+  command. When that one was disabled, the control took the key, and an enabled command of a panel further out did not
+  run. `commands::binds_scoped` now passes over disabled commands, as the shortcuts themselves do.
+- In the first frame after the focus went into or out of a modeless dialog, a control leaves a key only to a command that
+  runs from there. Before, it went by the place the focus had before, and the press could do nothing.
 
 ### craft-aaf: OMF 2.0 files that other programs wrote open
 
