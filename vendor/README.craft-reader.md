@@ -109,10 +109,17 @@ opacity instead of the composited page. Changes that are not in #7292:
   drawn from three of its four components. Test:
   `filter::jpx::tests::components_that_match_the_color_space_are_not_opacity`.
 - The opacity of a file with a palette is kept when the `/ColorSpace` takes the palette indices,
-  from a component of its own or from a palette column. Tests:
+  from a component of its own or from a palette column. For indices of more than 8 bits the
+  decoder runs a second time, with a palette of the opacity alone, because it writes the indices
+  themselves in 8 bits. When that fails, as for an index past the 65535 rows a palette can have,
+  the image is refused. Tests:
   `filter::jpx::tests::palette_indices_are_drawn_without_the_other_components`,
-  `filter::jpx::tests::a_palette_column_gives_the_opacity_of_indices` and
+  `filter::jpx::tests::a_palette_column_gives_the_opacity_of_indices`,
+  `filter::jpx::tests::the_opacity_of_palette_indices_deeper_than_8_bits_is_read_at_their_depth` and
   `filter::jpx::tests::indices_that_pass_the_output_limit_with_their_opacity_are_refused`.
+- A color-key `/Mask` is matched against the samples before `/Decode` for the drawn image as for its
+  inks. An inverted `/Decode` array of an 8-bit image was applied first, for every image format.
+  Test: `jpx_opacity_tests::a_color_key_is_matched_before_the_decode_array`.
 
 #7665 was open in PdfCraft when it was ported. Its comments keep the label `PdfCraft patch (107)`.
 Its tests are adapted in `crates/pdf/tests/interpretation/vertical_forms.rs`, with the fonts-build

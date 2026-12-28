@@ -1333,7 +1333,8 @@ fn decode_raster(
     // The mask, once the matte was removed from the components with it.
     let mut matte_alpha = None;
 
-    let mut rgb_moved = false;
+    // Craft patch: the alpha from a colour key, once it was matched before the samples changed.
+    let mut key_alpha = None;
     let image_data = if ctx.bits_per_component == 1
         && ctx.color_space.is_device_gray()
         && obj.transfer_function.is_none()
@@ -1376,6 +1377,20 @@ fn decode_raster(
             &ctx.color_space,
         )?;
 
+        // Craft patch: a colour key holds sample values before `/Decode` (ISO 32000-2 §8.9.6.4), so
+        // it is matched before they are inverted or moved into the image, as in `decode_inks`.
+        if !opacity_in_data && obj.has_colour_key_mask() {
+            key_alpha = colour_key_alpha(
+                obj,
+                &ctx.decoded.data,
+                &ctx.color_space,
+                ctx.bits_per_component,
+                ctx.width,
+                &mut height,
+                ctx.scale_factors,
+            );
+        }
+
         if is_inverted_default_decode {
             for b in ctx.decoded.data.to_mut() {
                 *b = 255 - *b;
@@ -1394,7 +1409,6 @@ fn decode_raster(
         } else if ctx.color_space.is_device_rgb() {
             // Craft patch: `DeviceRGB` samples are taken as they are, without a second buffer
             // of the image's size (`fix_image_length` made them whole rows).
-            rgb_moved = true;
             Some(ImageData::Rgb(RgbData {
                 data: core::mem::take(&mut ctx.decoded.data).into_owned(),
                 width: ctx.width,
@@ -1537,7 +1551,7 @@ fn decode_raster(
 
     let mut image = image_data?;
 
-    let alpha = if let Some(alpha) = matte_alpha {
+    let alpha = if let Some(alpha) = matte_alpha.or(key_alpha) {
         Some(alpha)
     } else if !matte_in_source
         && !opacity_in_data
@@ -1556,8 +1570,6 @@ fn decode_raster(
         resolve_alpha(
             obj,
             &mut ctx.decoded,
-            Some(&image),
-            rgb_moved,
             &ctx.color_space,
             ctx.bits_per_component,
             ctx.width,
@@ -1661,8 +1673,6 @@ pub(crate) fn decode_inks(
     let alpha = resolve_alpha(
         obj,
         &mut ctx.decoded,
-        None,
-        false,
         &cs,
         bpc,
         ctx.width,
@@ -1792,14 +1802,12 @@ fn uses_opacity_in_data(obj: &ImageXObject<'_>, decoded: &FilterResult<'_>) -> b
     matches!(obj.stream.dict().get::<u8>(SMASK_IN_DATA), Some(1 | 2)) && decoded.image_data.as_ref().is_some_and(|image| image.alpha.is_some())
 }
 
-/// Craft patch: `rgb_moved` says that `image_data` holds the image's own 8-bit `DeviceRGB`
-/// samples, moved out of `decoded` (see `decode_raster`).
+/// Craft patch: a colour key is matched against the samples in `decoded`, before `/Decode`;
+/// `decode_raster` matches it itself when it changes or moves them.
 #[allow(clippy::too_many_arguments)]
 fn resolve_alpha(
     obj: &ImageXObject<'_>,
     decoded: &mut FilterResult<'_>,
-    image_data: Option<&ImageData>,
-    rgb_moved: bool,
     color_space: &ColorSpace,
     bits_per_component: u8,
     width: u32,
@@ -1835,45 +1843,51 @@ fn resolve_alpha(
 
         // PdfCraft patch (82): averaged down when far larger than where it is drawn, and cached.
         obj.decoded_soft_mask(target_dimension, (width, *height)).map(|decoded| decoded.luma)
-    } else if let Some(color_key_mask) = dict.get::<SmallVec<[u16; 4]>>(MASK) {
-        let mut mask_data = vec![];
-
-        // TODO: Make this less ugly.
-        let raw_data = match image_data {
-            Some(ImageData::Luma(d)) => &d.data,
-            Some(ImageData::Rgb(d)) if rgb_moved => &d.data,
-            _ => decoded.data.as_ref(),
-        };
-
-        let components = get_components(raw_data, width, *height, color_space, bits_per_component)?;
-
-        for pixel in components.chunks_exact(color_space.num_components() as usize) {
-            let mut mask_val = 0;
-
-            for (component, min_max) in pixel.iter().zip(color_key_mask.chunks_exact(2)) {
-                if *component > min_max[1] || *component < min_max[0] {
-                    mask_val = 255;
-                }
-            }
-
-            mask_data.push(mask_val);
-        }
-
-        fix_image_length(&mut mask_data, width, height, 0, &ColorSpace::device_gray())?;
-
-        Some(LumaData {
-            data: mask_data,
-            width,
-            height: *height,
-            interpolate: obj.interpolate,
-            one_bit: false,
-            scale_factors,
-        })
     } else {
-        None
+        colour_key_alpha(obj, &decoded.data, color_space, bits_per_component, width, height, scale_factors)
     };
 
     Some(alpha)
+}
+
+/// Craft patch: the alpha that the image's colour-key `/Mask` array, if it has one, gives `samples`,
+/// the image's own ones before `/Decode`. Split out of [`resolve_alpha`].
+fn colour_key_alpha(
+    obj: &ImageXObject<'_>,
+    samples: &[u8],
+    color_space: &ColorSpace,
+    bits_per_component: u8,
+    width: u32,
+    height: &mut u32,
+    scale_factors: (f32, f32),
+) -> Option<LumaData> {
+    let color_key_mask = obj.stream.dict().get::<SmallVec<[u16; 4]>>(MASK)?;
+    let mut mask_data = vec![];
+
+    let components = get_components(samples, width, *height, color_space, bits_per_component)?;
+
+    for pixel in components.chunks_exact(color_space.num_components() as usize) {
+        let mut mask_val = 0;
+
+        for (component, min_max) in pixel.iter().zip(color_key_mask.chunks_exact(2)) {
+            if *component > min_max[1] || *component < min_max[0] {
+                mask_val = 255;
+            }
+        }
+
+        mask_data.push(mask_val);
+    }
+
+    fix_image_length(&mut mask_data, width, height, 0, &ColorSpace::device_gray())?;
+
+    Some(LumaData {
+        data: mask_data,
+        width,
+        height: *height,
+        interpolate: obj.interpolate,
+        one_bit: false,
+        scale_factors,
+    })
 }
 
 fn resolve_matte(

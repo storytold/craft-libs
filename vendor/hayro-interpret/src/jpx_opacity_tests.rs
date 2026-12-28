@@ -243,6 +243,28 @@ fn data_without_opacity_leaves_the_other_masks() {
     }
 }
 
+/// A colour key holds sample values before `/Decode` (ISO 32000-2 §8.9.6.4), so it hides the sample
+/// 128 however `/Decode` maps it, and 127, what 128 is inverted to, hides nothing. The image and
+/// its inks have the same opacity.
+#[test]
+fn a_color_key_is_matched_before_the_decode_array() {
+    for (components, space) in [(1, "/DeviceGray"), (3, "/DeviceRGB"), (4, "/DeviceCMYK")] {
+        let repeated = |pair: &str| vec![pair; usize::from(components)].join(" ");
+        for range in ["0 1", "1 0", "0 0.5"] {
+            for (key, opacity) in [("128 128", 0), ("127 127", 255)] {
+                for value in 0..=2 {
+                    let keys = format!("/ColorSpace {space} /Decode [{}] /Mask [{}] /SMaskInData {value}", repeated(range), repeated(key));
+                    assert_eq!(decoded(components, &keys, None).1, Some(opacity), "{keys}");
+                    assert_eq!(inks(components, &keys, None).1, Some(opacity), "{keys}");
+                }
+            }
+        }
+    }
+    // The drawn sample itself is still inverted.
+    let keys = "/ColorSpace /DeviceGray /Decode [1 0] /Mask [128 128] /SMaskInData 1";
+    assert_eq!(decoded(1, keys, None), (127, Some(0)));
+}
+
 #[test]
 fn data_without_opacity_uses_an_external_soft_mask_and_its_matte() {
     for value in [1, 2] {
