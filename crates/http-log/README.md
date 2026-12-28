@@ -4,7 +4,7 @@ The HTTP client `ureq` writes two things to the `log` crate at trace level that 
 
 | Target | What it writes at trace level |
 |---|---|
-| `RAW_TARGET` (`ureq_proto::util`) | The bytes of requests and answers, with every header, and the body of plain answers |
+| `RAW_TARGET` (`ureq_proto::util`) | The bytes of requests and answers: every header, and the bodies of answers |
 | `ADDRESS_TARGET` (`ureq::util`) | Turns off the hiding of paths and queries: whole addresses then appear in the client's debug lines, a redirect's `Location` too |
 
 ## A crate that sends a credential

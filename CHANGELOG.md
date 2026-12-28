@@ -9,7 +9,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The HTTP client writes whole requests to the log at trace level. While the app's log records them,
   `OpenAiCompat` sends no request with a token or with a user name or password in the endpoint and returns
   `AiError::Http`, `Http::get_api` sends no request with the GitHub token and returns an error, and `UreqTransport`
-  sends nothing. An upload or a sign-in then ends at once with the new `PublishError::LogRecordsRequests`.
+  sends nothing. An upload, a token exchange or a token refresh then ends at once with the new
+  `PublishError::LogRecordsRequests`.
 - `craft_platform::logs::Filter` holds the targets `ureq_proto::util` and `ureq::util` at `debug` or lower. This also
   covers a filter that names them, such as `RUST_LOG=ureq=trace`. An app that installs `craft_platform::logs` needs no
   change.

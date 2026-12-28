@@ -11,8 +11,9 @@
 //! Levels: `info` for the app's own crates, `warn` for the rest (wgpu and naga are chatty).
 //! `RUST_LOG` replaces that with env_logger-style directives (`debug`, `warn,photocraft_gpu=trace`);
 //! a directive ending in `*` matches every target starting with it (`photocraft*=debug`). No
-//! directive raises `ureq_proto::util` and `ureq::util` above `debug`: at `trace` the HTTP client
-//! writes whole requests there, access tokens included.
+//! directive raises `ureq_proto::util` and `ureq::util` above `debug`. At `trace` the HTTP client
+//! writes request bytes under the first, access tokens included, and whole addresses in its other
+//! lines because of the second.
 //!
 //! Records logged before the directory is known are kept (up to [`MAX_PENDING`]) and written
 //! once the file is attached. Writing never panics: a file that can't be created or written
@@ -174,7 +175,7 @@ impl Filter {
 
     /// The level for `target`: the most specific matching directive (`a` matches `a` and `a::b`,
     /// not `ab`; `a*` matches every target starting with `a`), else the default. The HTTP client's
-    /// targets that can write a credential at trace level stay at debug, whatever a directive
+    /// targets that can write a credential at trace level get at most debug, whatever a directive
     /// says ([`craft_http_log::level_for`]).
     pub fn level_for(&self, target: &str) -> LevelFilter {
         // pc: apps/photocraft/src/logging.rs:70

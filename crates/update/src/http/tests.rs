@@ -204,7 +204,9 @@ fn the_github_token_is_not_sent_while_the_log_records_requests() {
     let refused = ask(&http, log::LevelFilter::Trace).unwrap_err();
     assert!(refused.contains("trace logging") && !refused.contains("needle"), "{refused}");
     assert!(ask(&http, log::LevelFilter::Debug).is_ok());
-    assert_eq!(*sent.lock().unwrap(), [false, true]);
+    let elsewhere = craft_testkit::log::records(log::LevelFilter::Trace, || http.get_api("https://example.invalid/releases", None)).unwrap().0;
+    assert!(elsewhere.is_ok(), "another host gets no token, so its request goes out");
+    assert_eq!(*sent.lock().unwrap(), [false, true, false]);
 }
 
 #[trial]

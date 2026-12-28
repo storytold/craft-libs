@@ -31,8 +31,9 @@ pub fn records_addresses() -> bool {
     log::log_enabled!(target: ADDRESS_TARGET, Level::Trace)
 }
 
-/// The most verbose level a logger may give `target` when its settings ask for `level`: debug for
-/// [`RAW_TARGET`], [`ADDRESS_TARGET`] and the modules in them, and `level` for every other target.
+/// The most verbose level a logger may give `target` when its settings ask for `level`: at most
+/// debug for [`RAW_TARGET`], [`ADDRESS_TARGET`] and the modules in them, and `level` for every other
+/// target.
 pub fn level_for(target: &str, level: LevelFilter) -> LevelFilter {
     let within = |name| target.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"));
     if [RAW_TARGET, ADDRESS_TARGET].into_iter().any(within) { level.min(LevelFilter::Debug) } else { level }

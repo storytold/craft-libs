@@ -201,15 +201,16 @@ impl Provider for OpenAiCompat {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests {
     use super::*;
     use craft_testkit::log::records;
     use log::LevelFilter;
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
-    /// Answers one request with a completion and gives back the request's head.
+    /// Answers one request with a model list and a completion and gives back the request's head.
     fn answer_one(listener: TcpListener) -> std::thread::JoinHandle<String> {
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
@@ -218,8 +219,10 @@ mod tests {
             while !head.ends_with("\r\n\r\n") {
                 assert!(reader.read_line(&mut head).unwrap() > 0, "the request ended early");
             }
+            let sent = head.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse().ok());
+            reader.read_exact(&mut vec![0; sent.unwrap_or(0)]).unwrap();
             let mut stream = stream;
-            let body = r#"{"data":[{"id":"m"}]}"#;
+            let body = r#"{"data":[{"id":"m"}],"choices":[{"message":{"content":"done"}}]}"#;
             write!(stream, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
             head
         })
@@ -245,11 +248,17 @@ mod tests {
         // Without a credential the request goes out, and with one it does below trace level.
         listener.set_nonblocking(false).unwrap();
         for (level, token) in [(LevelFilter::Trace, None), (LevelFilter::Debug, Some("needle".to_string()))] {
-            let server = answer_one(listener.try_clone().unwrap());
             let sends_token = token.is_some();
-            let (answer, lines) = records(level, || OpenAiCompat::new(plain.clone(), token, "m").test()).unwrap();
-            assert_eq!(answer.unwrap().models, ["m"]);
+            let mut provider = OpenAiCompat::new(plain.clone(), token, "m");
+            let server = answer_one(listener.try_clone().unwrap());
+            let (tested, mut lines) = records(level, || provider.test()).unwrap();
+            assert_eq!(tested.unwrap().models, ["m"]);
             assert_eq!(server.join().unwrap().contains("needle"), sends_token);
+            let server = answer_one(listener.try_clone().unwrap());
+            let (completed, more) = records(level, || provider.complete("hi", &GenOpts::default())).unwrap();
+            assert_eq!(completed.unwrap(), "done");
+            assert_eq!(server.join().unwrap().contains("needle"), sends_token);
+            lines.extend(more);
             assert!(!lines.is_empty(), "the client logged");
             assert!(lines.iter().all(|line| !line.message.contains("needle")), "{lines:?}");
         }
