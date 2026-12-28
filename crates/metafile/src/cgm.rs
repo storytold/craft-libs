@@ -1662,7 +1662,10 @@ impl Player {
     /// look the same are one item. The outline counts against the picture's limits beside the
     /// boundary, and past them the parse stops and the figure is dropped.
     fn end_outlined_figure(&mut self) {
-        let Some(end) = self.own_edge() else { return };
+        // Edges of polygon sets and connecting edges already have their strokes: one more takes room
+        // only when a segment is drawn with it.
+        let ends = self.figure.as_ref().is_some_and(|f| self.outline.ends(&f.segs));
+        let Some(end) = (if ends { self.own_edge() } else { Some(Edge::Hidden) }) else { return };
         let Some(fig) = self.figure.as_ref() else { return };
         let (mut last, mut items, mut count, mut dashes) = (None, 0usize, 0usize, 0usize);
         let hidden = self.outline.walk(&fig.segs, end, |stroke, _| {
@@ -1682,6 +1685,8 @@ impl Player {
                 interior => interior != 4,
             };
             // Each item has a clip rectangle, a copy of its dashes and, until it is kept, an entry in `edges`.
+            // The item that comes first is within `ITEM_RESERVE`. The dashes of a hollow boundary, at
+            // most `MAX_DASHES`, are within the rest of it and the lists of the outline, which end here.
             let item = std::mem::size_of::<Item>() + std::mem::size_of::<[f32; 4]>() + std::mem::size_of::<(usize, Vec<Seg>)>();
             let bytes = limits::bytes_of::<Seg>(count).saturating_add(items.saturating_mul(item)).saturating_add(dashes);
             let kept = self.pic.items.len().saturating_add(items).saturating_add(usize::from(first));
@@ -2021,7 +2026,8 @@ impl Player {
             self.area(segs, Some(edges));
             return Some(());
         }
-        let edge = if flagged { self.own_edge()? } else { Edge::Hidden };
+        // Without a visible edge the set needs no stroke.
+        let edge = if flags.iter().any(|f| f.1) { self.own_edge()? } else { Edge::Hidden };
         let len = segs.len();
         self.add_to_figure(segs, false);
         let at = self.figure.as_ref().map_or(0, |f| f.segs.len().saturating_sub(len));
@@ -3263,6 +3269,58 @@ mod tests {
         assert!(connect(&mut player));
         assert!(player.figure.is_none() && player.outline.strokes.is_empty());
         assert_eq!(player.notes.damaged_elements, 0);
+    }
+
+    #[test]
+    fn the_attributes_at_end_figure_take_room_only_when_an_edge_has_them() {
+        // The visible edges of the polygon set have the attributes in effect at it. A line after it has
+        // those at END FIGURE, whose dashes are past the room that is left.
+        for (line, kept) in [(false, (1, false)), (true, (0, true))] {
+            let mut player = figure_with_room(MAX_BYTES / 2);
+            player.st.interior = 1;
+            player.st.edge_visible = true;
+            player.primitive(8, &ints(&[0, 0, 1, 10, 0, 1, 10, 10, 3]), &[]);
+            if line {
+                player.primitive(1, &ints(&[0, 0, 10, 0, 10, 10]), &[]);
+                player.new_region();
+            }
+            player.st.edge_type = 2;
+            let held = player.figure.as_ref().map_or(0, |f| std::mem::size_of_val(f.segs.as_slice()));
+            player.kept = MAX_BYTES - ITEM_RESERVE - player.outline.bytes() - held;
+            player.end_figure();
+            assert_eq!((player.pic.items.len(), player.pic.truncated), kept, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_polygon_set_without_a_visible_edge_keeps_no_stroke() {
+        // Four segments, and the flag that hides them beside the list of runs made from it.
+        let runs = 4 * std::mem::size_of::<(usize, Edge)>();
+        let mut player = figure_with_room(4 * std::mem::size_of::<Seg>() + runs + std::mem::size_of::<(usize, bool)>());
+        player.st.edge_visible = true;
+        player.st.edge_type = 2;
+        player.primitive(8, &ints(&[0, 0, 0, 10, 0, 0, 10, 10, 2]), &[]);
+        assert_eq!((player.figure.as_ref().map(|f| f.segs.len()), player.pic.truncated), (Some(4), false));
+        assert_eq!((player.outline.strokes.len(), player.outline.last()), (0, Edge::Hidden));
+    }
+
+    #[test]
+    fn a_hollow_figure_with_a_long_dash_pattern_is_kept_whole_or_not_at_all() {
+        // Line type 1 has the longest pattern there is, which the hollow boundary takes. The figure gives
+        // that boundary and its edges, or nothing, however much room is left.
+        let mut seen = [false; 2];
+        for room in (0..4096).step_by(4) {
+            let mut player = figure_of_a_line();
+            player.st.interior = 0;
+            Arc::make_mut(&mut player.st.dashes).insert(1, Dashes { repeat: 64.0, spec: Spec::Scaled, parts: vec![1.0; MAX_DASHES] });
+            player.st.edge_type = 2;
+            player.kept = MAX_BYTES - room;
+            player.end_figure();
+            let whole = player.pic.items.len() == 2;
+            assert_eq!((player.pic.items.len(), player.pic.truncated), if whole { (2, false) } else { (0, true) }, "{room}");
+            seen[usize::from(whole)] = true;
+        }
+        assert_eq!(seen, [true; 2]);
     }
 
     #[test]
