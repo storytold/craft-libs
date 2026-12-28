@@ -4,22 +4,32 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-automation, craft-control, craft-agent, craft-ipc: a client with the token connects while others that never sign in stay open
+### craft-control: an app started by its CLI gets the environment variables the app names
 
-- The control servers, the agent's tool endpoint and the app link count signed-in clients and connections that have not
-  signed in yet apart. When every place for the latter is taken, a new connection closes the one that has waited
-  longest. It is refused only while as many closed connections have not ended yet. Before, connections that never sent
-  the token could take every place, and a client with the token was refused until they ran into the sign-in deadline.
-  The agent's endpoint had no such deadline and kept a silent connection for 15 minutes; a connection to it now has 10
-  seconds to start the request that shows the token.
-- `MAX_CONNECTIONS` in each crate now limits signed-in clients. Beside them, 16 connections may wait to sign in, or 4 in
-  craft-ipc (`Limits::max_unauthenticated`), where they were part of the 16 before.
-- craft-ipc's client returns `LinkError::Busy` when the server has no free slot for it. It returned `LinkError::Auth`, as
-  for a wrong token.
-- craft-automation releases held input when the last authenticated client leaves, also while a connection that never
-  authenticated is still open.
-- craft-control-protocol has the new module `connections` with `Connections`, `Seat`, `Refused` and `discard_received`,
-  for a server that accepts connections itself.
+- New `agents::launcher_with_env` is `agents::launcher` with a list of variable names. The started app gets the CLI's
+  value of each one that is set. An app whose settings folder can be moved by a variable passes that variable's name.
+  When the CLI runs with such a variable, it must pass the value to an app started through the host of a Flatpak or by
+  Explorer. If the CLI does not pass the value, the app uses the settings folder it would use without the variable
+  (the default or a portable folder). The CLI waits for a connection file in the folder the variable names until it
+  times out.
+- The value of a folder variable has to be an absolute path, and in a Flatpak a folder that the sandboxes of the CLI and
+  the app both see there.
+- In a Flatpak the values are command-line arguments, which other programs of the user can read, so do not name a
+  variable that holds a secret.
+- On Windows the CLI starts the app directly when a named variable is set, because Explorer does not pass it on. A client
+  that ends the CLI's process tree then ends the app too. Under a Microsoft Store client the app runs in the client's
+  container, where Windows keeps new files under `%APPDATA%` in the client's package.
+- `agents::launcher` itself is unchanged.
+
+### craft-aaf: an OMF file's reference lists are each read once
+
+- `omf::bento::Container::open` reads the reference list of every object, and `resolve` looks keys up in it. `resolve`
+  used to copy the object's whole list for every key, so the time to import an object grew with the square of its
+  references.
+- `Container::open` and `omf::read` refuse a file whose reference lists add up to more than the length of the file plus
+  16 MiB. A list outside the file is skipped and does not count. Only lists that repeat file bytes, within one list or
+  across lists, can exceed that limit.
+- A single reference list of more than 16 MiB is read when it fits that limit. Its keys used to be taken as object ids.
 
 ### craft-draw: the stroke editor's dash and gap fields have tooltips
 
@@ -83,6 +93,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
   reads it.
 - `test-lint` reports an `unwrap`, `expect` or `panic!` under a `cfg` such as `#[cfg(all(test, unix))]`, which clippy
   refuses on that system alone. Write `#[cfg(test)]` and `#[cfg(unix)]` as two attributes.
+
+### craft-automation, craft-control, craft-agent, craft-ipc: a client with the token connects while others that never sign in stay open
+
+- The control servers, the agent's tool endpoint and the app link count signed-in clients and connections that have not
+  signed in yet apart. When every place for the latter is taken, a new connection closes the one that has waited
+  longest. It is refused only while as many closed connections have not ended yet. Before, connections that never sent
+  the token could take every place, and a client with the token was refused until they ran into the sign-in deadline.
+  The agent's endpoint had no such deadline and kept a silent connection for 15 minutes; a connection to it now has 10
+  seconds to start the request that shows the token.
+- `MAX_CONNECTIONS` in each crate now limits signed-in clients. Beside them, 16 connections may wait to sign in, or 4 in
+  craft-ipc (`Limits::max_unauthenticated`), where they were part of the 16 before.
+- craft-ipc's client returns `LinkError::Busy` when the server has no free slot for it. It returned `LinkError::Auth`, as
+  for a wrong token.
+- craft-automation releases held input when the last authenticated client leaves, also while a connection that never
+  authenticated is still open.
+- craft-control-protocol has the new module `connections` with `Connections`, `Seat`, `Refused` and `discard_received`,
+  for a server that accepts connections itself.
 
 ### craft-control: an app's CLI starts the closed app from inside a Flatpak
 
