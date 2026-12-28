@@ -167,20 +167,22 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         let viewport = crate::runtime::egui::pass::current_viewport(ctx);
         commands::runs_now(ctx, viewport, chord) || commands::app_runs_now(ctx, viewport, chord)
     };
+    let hold_of =
+        |key, place| held_over.iter().find(|&&(held, _, end)| held == key && end.is_none_or(|end| place < end)).map(|&(_, across, _)| across);
     let held_at = |key, mods: Mods, place| {
-        held_over.iter().any(|&(held, across, end)| {
-            held == key
-                && end.is_none_or(|end| place < end)
-                && match across {
-                    HeldAcross::Modal => true,
-                    HeldAcross::Popup => {
-                        // Modified Enter can activate a row or submit a field, unless a command owns the chord.
-                        (mods.is_none() && !(key == Key::Space && space_types)) || (key == Key::Enter && !command_owns(&Chord::new(mods, key)))
-                    }
-                }
+        hold_of(key, place).is_some_and(|across| match across {
+            HeldAcross::Modal => true,
+            HeldAcross::Popup => {
+                // Modified Enter can activate a row or submit a field, unless a command owns the chord.
+                (mods.is_none() && !(key == Key::Space && space_types)) || (key == Key::Enter && !command_owns(&Chord::new(mods, key)))
+            }
         })
     };
     let held_press = |press: &Press| press.repeat && press.release.is_some_and(|key| held_at(key, press.mods, press.place));
+    // The repeat of a popup's Enter that a command owns is that command's alone: the control the focus went to does not
+    // take it, though it takes a fresh press of the chord.
+    let command_repeat =
+        |press: &Press| press.repeat && press.release == Some(Key::Enter) && hold_of(Key::Enter, press.place).is_some() && !held_press(press);
     let mut routed: HashMap<Option<Id>, Routed> = HashMap::new();
     let mut activated: IdMap<(Id, bool)> = IdMap::default();
     let mut consumed = vec![Taken::No; batch.presses.len()];
@@ -210,8 +212,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 Taken::Hover
             } else if held_press(press) {
                 Taken::Yes
-            } else if canvas_space(press) {
-                // Left to the shortcuts.
+            } else if canvas_space(press) || command_repeat(press) {
+                // Left to the shortcuts, and to the app for a command it runs itself.
                 Taken::No
             } else {
                 let route = press_route(ctx, os, rec, press, driven.or(field_list));
@@ -303,6 +305,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         push_edit(&mut routed, focused, command, from_hold);
     }
     let over: Vec<bool> = batch.presses.iter().map(held_press).collect();
+    let command_enter = batch.presses.iter().any(command_repeat)
+        && batch.presses.iter().zip(&over).filter(|(press, _)| press.key == Key::Enter).all(|(press, over)| *over || command_repeat(press));
     let (shortcuts, held) = owned_shortcuts(ctx, target.as_ref(), &batch, &consumed, &taken_texts, &over, &scalar_owned);
     // The app's own widget, focused or the window's canvas, reads its keys from egui.
     let host = target.as_ref().or(canvas.as_ref()).is_some_and(|rec| rec.stop.host);
@@ -415,6 +419,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         stage.routed = routed;
         stage.routed_text_field =
             target.as_ref().filter(|rec| rec.stop.keys.owner == OwnerClass::Text && !rec.stop.keys.is_document_editor()).map(|rec| rec.stop.id);
+        stage.command_enter = command_enter;
         stage.escape_places = batch.escapes.iter().filter(|escape| !escape.repeat).map(|escape| escape.place).collect();
         stage.events = batch.events;
         stage.key_plain = batch.presses.iter().map(|press| (press.place, !press.mods.alt && !press.mods.ctrl && !press.mods.cmd)).collect();

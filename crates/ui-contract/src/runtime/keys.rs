@@ -522,6 +522,9 @@ pub(crate) struct Stage {
     routed: HashMap<Option<Id>, Routed>,
     /// The text field whose focused stop the key router saw this pass.
     routed_text_field: Option<Id>,
+    /// Each Enter of this pass that stays in egui's input repeats a closed popup's Enter as a command's chord
+    /// ([`enter_is_commands`]).
+    command_enter: bool,
     /// Each claimed chord with its owner and its place among the frame's events; a fired command's claim has none.
     claimed: Vec<(Id, Chord, Option<usize>)>,
     claims: Vec<(Id, Chord)>,
@@ -639,6 +642,13 @@ fn current<R>(ctx: &Context, f: impl FnOnce(&mut Stage) -> R) -> R {
 
 pub(crate) fn routed_to_text_field(ctx: &Context, id: Id) -> bool {
     current(ctx, |stage| stage.routed_text_field == Some(id))
+}
+
+/// Whether the Enter in egui's input this pass is only a command's: the repeat of an Enter held since a popup opened or
+/// closed, with the modifiers of a chord an enabled command owns. It stays there for an app that runs the command itself,
+/// so a text widget neither submits nor breaks its line on it.
+pub(crate) fn enter_is_commands(ctx: &Context) -> bool {
+    current(ctx, |stage| stage.command_enter)
 }
 
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
