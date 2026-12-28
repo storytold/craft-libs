@@ -3403,6 +3403,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - Breaking, `craft-ui-contract`: `runtime::commands::HeldDown` gains the public field `viewport` (the window its key
   went down in), so a struct literal or an exhaustive pattern of it outside the crate no longer compiles.
 
+### craft-font-manager: the Glyphs panel's scale buttons step in points
+
+- `Scale down glyphs` and `Scale up glyphs` change the font size by 14 points at every zoom, from 10 to 250 points. Each is
+  unavailable at its end. A glyph larger than its cell is cut off at the cell's edge.
+- A zoom change in the panel brings the usual size back. A saved `GlyphsPanelSettings::glyph_scale` still loads.
+- Breaking: the constant `glyphs::GLYPH_SCALE` is gone, since the limits follow the zoom. No app uses it.
+
 ### craft-font-manager: a recently used glyph keeps its font
 
 - The Glyphs panel draws a recently used glyph in the font it was picked from. The same character from two fonts is two

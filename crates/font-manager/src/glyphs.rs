@@ -257,8 +257,9 @@ pub struct GlyphsPanelSettings {
     /// The cell size as a multiple of the medium thumbnail, within [`ZOOM`]; a missing or unusable value is the
     /// zoom's default.
     pub zoom: f32,
-    /// The size of a grid glyph inside its cell, as a multiple of its usual size, within [`GLYPH_SCALE`]; a missing or
-    /// unusable value is the scale's default.
+    /// The size of a grid glyph inside its cell, as a multiple of its usual size, within the sizes the scale buttons
+    /// reach at the panel's zoom; a missing or unusable value is the usual size. A zoom change in the panel sets it back
+    /// to 1.
     pub glyph_scale: f32,
     /// Most recent first, at most 25, each with the font it was picked from, if known.
     pub recent: Vec<RecentGlyph>,
@@ -406,10 +407,11 @@ pub fn glyph_painter<'s>(
     style: &str,
     cell: GlyphCell,
 ) -> impl Fn(&ContentPainterCx, Rect) + use<'s> {
-    scaled_glyph_painter(ctx, source, (family, style), cell, GLYPH_SCALE.default_value())
+    scaled_glyph_painter(ctx, source, (family, style), cell, 1.0)
 }
 
-/// [`glyph_painter`] with the glyph `scale` times its usual size, about the middle of the cell.
+/// [`glyph_painter`] with the glyph `scale` times its usual size, about the middle of the cell. A tile cuts a larger one
+/// off at the cell.
 fn scaled_glyph_painter<'s>(
     ctx: &Context,
     source: &'s dyn GlyphSource,
@@ -447,9 +449,10 @@ const RECENT_LIMIT: usize = 25;
 pub const ZOOM: TileZoom = TileZoom::bounded(1.0, 2.625, 0.125, 1.25);
 /// The room round a glyph in its cell, as a fraction of the cell.
 const GLYPH_INSET_RATIO: f32 = 0.1;
-/// The size of the grid's glyphs inside their cells, as a multiple of the usual size. At the largest a glyph takes the
-/// whole cell.
-pub const GLYPH_SCALE: TileZoom = TileZoom::bounded(0.5, 1.25, 0.125, 1.0);
+/// The smallest and largest font size the scale buttons reach, in points, whatever the zoom.
+const GLYPH_SIZES: (f64, f64) = (10.0, 250.0);
+/// What a press of a scale button adds to or takes from the font size, in points.
+const GLYPH_SIZE_STEP: f64 = 14.0;
 /// The most columns the alternates popup lays its cells in.
 const ALTERNATE_COLUMNS: usize = 8;
 /// The icon of the cell's corner action.
@@ -717,6 +720,13 @@ fn factor(saved: f32, zoom: TileZoom) -> f64 {
     if saved.is_finite() && saved > 0.0 { f64::from(saved).clamp(*range.start(), *range.end()) } else { zoom.default_value() }
 }
 
+/// The scales of the grid's glyphs, as multiples of their usual font size, which is `usual` points: [`GLYPH_SIZES`] in
+/// steps of [`GLYPH_SIZE_STEP`]. The usual size is always within them.
+fn glyph_scales(usual: f64) -> TileZoom {
+    let (min, max) = GLYPH_SIZES;
+    TileZoom::bounded((min / usual).min(1.0), (max / usual).max(1.0), GLYPH_SIZE_STEP / usual, 1.0)
+}
+
 /// The height of the panel's grid, whose rows are `row` high: what the controls leave of the panel's view, at least a row.
 /// So the grid scrolls its own rows and builds only the tiles in view: without a height of its own a scrolling body would
 /// show every row.
@@ -976,11 +986,11 @@ impl<'a> GlyphsPanel<'a> {
         let mut font_changed = false;
         let mut menu: Option<GlyphCellMenu> = None;
         let settings = RefCell::new(settings);
-        // The body hands the footer the pass's settings and its selection text: the footer is drawn after the body,
-        // in the room under the grid.
-        let pass: RefCell<Option<(GlyphsPanelSettings, String)>> = RefCell::new(None);
+        // The body hands the footer the pass's settings, its selection text and the glyph scales: the footer is drawn
+        // after the body, in the room under the grid.
+        let pass: RefCell<Option<(GlyphsPanelSettings, String, TileZoom)>> = RefCell::new(None);
         let footer = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
-            let Some((mut state, info)) = pass.borrow_mut().take() else {
+            let Some((mut state, info, scales)) = pass.borrow_mut().take() else {
                 return;
             };
             let mut zoom_value = f64::from(state.zoom);
@@ -996,17 +1006,22 @@ impl<'a> GlyphsPanel<'a> {
                     ("text_larger", &words.scale_up, ZoomStep::In, true),
                 ];
                 for (icon, word, step, usable) in steps {
-                    let next = GLYPH_SCALE.step(scale, step);
-                    let button = IconButton::new(IconId::new(icon)).label(word.clone()).tooltip(word.clone()).enabled(usable && next != scale);
+                    let next = scales.step(scale, step) as f32;
+                    let button =
+                        IconButton::new(IconId::new(icon)).label(word.clone()).tooltip(word.clone()).enabled(usable && next != state.glyph_scale);
                     if button.show(ui).clicks > 0 {
-                        state.glyph_scale = next as f32;
+                        state.glyph_scale = next;
                     }
                 }
             });
             if !can_insert {
                 Text::new(words.no_text.clone()).show(ui);
             }
-            state.zoom = zoom_value as f32;
+            let zoom = zoom_value as f32;
+            if zoom != state.zoom {
+                state.zoom = zoom;
+                state.glyph_scale = 1.0;
+            }
             let mut settings = settings.borrow_mut();
             if read_bind(&mut settings, cx).is_none_or(|held| held != state) {
                 write_bind(&mut settings, cx, state, "Glyphs panel");
@@ -1022,7 +1037,9 @@ impl<'a> GlyphsPanel<'a> {
                 state.category = CATEGORIES[0].to_owned();
             }
             let size = factor(state.zoom, ZOOM);
-            let scale = factor(state.glyph_scale, GLYPH_SCALE);
+            let usual = f64::from(env.tokens.size.thumb.md) * size * f64::from(1.0 - 2.0 * GLYPH_INSET_RATIO);
+            let scales = glyph_scales(usual);
+            let scale = factor(state.glyph_scale, scales);
             let (held_family, held_style) = (read_bind(&mut family, cx).unwrap_or_default(), read_bind(&mut style, cx).unwrap_or_default());
             let (mut face_family, mut face_style) = (held_family.clone(), held_style.clone());
 
@@ -1377,7 +1394,7 @@ impl<'a> GlyphsPanel<'a> {
                 }
             }
             *cx.memory::<Marked>() = marked;
-            *pass.borrow_mut() = Some((state, info));
+            *pass.borrow_mut() = Some((state, info, scales));
         });
         GlyphsPanelOutput { response: shown.output, activated: activated_out, alternate: picked, font, recent: recent_out, font_changed, menu }
     }
