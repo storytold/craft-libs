@@ -98,15 +98,22 @@ impl Connections {
         Ok(seat)
     }
 
-    /// [`Self::admit`] for a TCP connection: closing it shuts its socket down both ways, which ends a read or a write
-    /// that waits on another thread. It is refused with [`Refused::Waiting`] when the system has no handle left to
-    /// close it with.
+    /// [`Self::admit`] for a TCP connection: it is closed with [`close_tcp`], which ends a read or a write that waits on
+    /// another thread. It is refused with [`Refused::Waiting`] when the system has no handle left to close it with.
     pub fn admit_tcp(&self, stream: &TcpStream) -> Result<Seat, Refused> {
         let handle = stream.try_clone().map_err(|_| Refused::Waiting)?;
-        self.admit(move || {
-            let _ = handle.shutdown(Shutdown::Both);
-        })
+        self.admit(move || close_tcp(&handle))
     }
+}
+
+/// Close a TCP connection for every handle to it: shut its socket down both ways and end the reads and writes that wait
+/// on it on other threads. Windows ends those only when they are canceled too; a shutdown alone leaves them waiting up
+/// to their time limit.
+pub fn close_tcp(stream: &TcpStream) {
+    let _ = stream.shutdown(Shutdown::Both);
+    // After the shutdown, so that a read or a write that starts now fails instead of waiting.
+    #[cfg(windows)]
+    craft_win32::socket::cancel_io(stream);
 }
 
 /// One connection's place in [`Connections`]. Dropping it frees the place.
@@ -250,6 +257,46 @@ mod tests {
         let _newer_seat = connections.admit_tcp(&stream).ok().unwrap();
         let read = reads.join().unwrap();
         assert!(!matches!(&read, Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)), "{read:?}");
+    }
+
+    #[test]
+    fn closing_a_tcp_connection_ends_the_write_that_waits_on_it() {
+        use std::io::{ErrorKind, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let _never_reads = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut waits = listener.accept().unwrap().0;
+        // Only stops a hung test.
+        waits.set_write_timeout(Some(std::time::Duration::from_secs(60))).unwrap();
+        let handle = waits.try_clone().unwrap();
+        let chunk = [0; 64 * 1024];
+        // Fill the buffers, so that the next write waits.
+        waits.set_nonblocking(true).unwrap();
+        let full = loop {
+            if let Err(e) = waits.write(&chunk) {
+                break e;
+            }
+        };
+        assert_eq!(full.kind(), ErrorKind::WouldBlock);
+        waits.set_nonblocking(false).unwrap();
+        let (starts, started) = channel();
+        let writes = std::thread::spawn(move || {
+            starts.send(()).unwrap();
+            loop {
+                if let Err(e) = waits.write(&chunk) {
+                    break e;
+                }
+            }
+        });
+        started.recv().unwrap();
+        // Canceling finds the write once it waits, and leaves it waiting while the socket is open.
+        #[cfg(windows)]
+        while !craft_win32::socket::cancel_io(&handle) {
+            assert!(!writes.is_finished(), "the write waits for the peer");
+            std::thread::yield_now();
+        }
+        close_tcp(&handle);
+        let ended = writes.join().unwrap();
+        assert!(!matches!(ended.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock), "{ended:?}");
     }
 
     #[test]

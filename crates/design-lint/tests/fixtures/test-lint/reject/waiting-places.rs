@@ -193,4 +193,11 @@ pub fn places_lost_in_a_branch(listener: &TcpListener, connections: &Connections
             Err(_) => refuse(stream),
         }
     }
+    // The first condition ends before there is a place.
+    for stream in listener.incoming().flatten() {
+        if ready(&stream) && let Ok(_) = connections.admit_tcp(&stream) {
+            report_admitted();
+        }
+        serve(stream);
+    }
 }

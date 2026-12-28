@@ -16,6 +16,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and the names `pkexec`, `sudo`, `doas` and `run0`. A `// root/unchecked: allow(<reason>)` marker says why no file that
   the command takes can change after its checksum was checked.
 
+### craft-control-protocol, craft-control, craft-win32: closing a connection on Windows ends its waiting reads and writes
+
+- On Windows, a connection that a server closed for a newer one, or because it stopped, kept its thread until its read
+  or write reached its time limit. While enough of them waited, new connections were refused. They now end at once, as
+  on macOS and Linux.
+- New `craft_control_protocol::connections::close_tcp` closes a TCP connection that other threads read or write.
+  `Connections::admit_tcp` and the control server use it. New `craft_win32::socket::cancel_io` cancels the reads and
+  writes that wait on a socket.
+
 ### craft-design-lint: `http/logged-credential` reports credentials sent without a question about the log
 
 - `craft-design-lint test-lint` reports a header, form field or query parameter that holds a credential in a request of
