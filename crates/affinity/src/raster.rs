@@ -294,7 +294,7 @@ pub(crate) fn interleave(planes: &[Vec<u8>], channels: usize, bps: usize, n: usi
 /// The original image file: entry `c/N` is a stream whose root (`Blck`) holds it as `Data`.
 fn original(r: &mut Reader, name: &str) -> Result<Vec<u8>, Error> {
     let bytes = r.archive.read(name)?;
-    let s = stream::parse(&bytes)?;
+    let s = stream::parse_within(&bytes, r.archive.limits())?;
     let root = s.object(s.root).ok_or(Error::Malformed("embedded image"))?;
     match root.get(Tag::of(b"Data")) {
         Some(Value::Blob(b)) if !b.is_empty() => Ok(b.clone()),
@@ -661,6 +661,20 @@ mod tests {
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("pixel layers beyond the pixels one document may hold"), "{warnings:?}");
         assert_eq!(crate::read(&file, crate::Limits::default()).unwrap().spreads[0].nodes.len(), 5);
+    }
+
+    #[test]
+    fn the_stream_of_an_original_image_is_read_within_the_callers_limits() {
+        let bytes = fixture(&png(), 0);
+        let doc = crate::Archive::open(&bytes, crate::Limits::default()).unwrap().read("doc.dat").unwrap();
+        let s = stream::parse(&doc).unwrap();
+        // The stream of the image has one value.
+        let read = |max_values| {
+            let mut archive = crate::Archive::open(&bytes, crate::Limits { max_values, ..crate::Limits::default() }).unwrap();
+            original(&mut Reader::new(&s, &mut archive, Affine::IDENTITY, 0), "c/1")
+        };
+        assert_eq!(read(1), Ok(png()));
+        assert_eq!(read(0), Err(Error::Limit("too many values in the document stream")));
     }
 
     #[test]
