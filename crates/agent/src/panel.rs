@@ -274,10 +274,11 @@ impl AgentPanelState {
         self.usage = Usage::default();
         let mut connection = None;
         if let Some(path) = self.transcript_path()
-            && let Ok(bytes) = std::fs::read(&path)
+            && let Ok((saved, bytes)) = crate::open_and_read(&path)
         {
             match serde_json::from_slice::<TranscriptFile>(&bytes) {
                 Ok(file) if file.version == 1 => {
+                    crate::drop_access_list(&path, &saved);
                     self.entries = file.entries;
                     connection = Some(file.connection);
                 }
@@ -973,7 +974,11 @@ mod tests {
         s.connection = Connection::new(CliKind::Codex, "");
         s.save();
         let mut t = state();
+        #[cfg(target_os = "macos")]
+        crate::tests::share_file(&dir.join("transcript.json"));
         t.set_folder(Some(dir.clone()));
+        #[cfg(target_os = "macos")]
+        crate::tests::assert_private(&dir.join("transcript.json"));
         assert_eq!(t.entries(), s.entries());
         assert_eq!(t.connection().kind, CliKind::Codex);
         assert_ne!(t.models, state().models, "the models offered are the restored program's");

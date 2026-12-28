@@ -19,7 +19,8 @@
 //!
 //! On macOS a folder's access control list can hold entries that a new file or folder in it gets, whatever its mode is.
 //! `has_access_list` tells whether a file or folder has entries, and `remove_access_list` takes the whole list away.
-//! `remove_access_list_of` and `remove_access_list_opened_at` do that for an open file.
+//! `remove_access_list_of` and `remove_access_list_opened_at` do that for an open file, and `remove_access_list_if_private`
+//! for an open file whose mode lets only its owner use it.
 //! `open_new_file_without_list` creates a file with mode 0600 and no list, `replace_if_listed` replaces a new, empty file
 //! that got one, and `create_private_dir_where_kept` and `create_private_dir_all_where_kept` create folders with mode 0700
 //! and no list. On FAT32 and exFAT these succeed, and the volume keeps no permissions for the file or folder.
@@ -39,7 +40,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{
     create_private_dir_all_where_kept, create_private_dir_where_kept, has_access_list, open_new_file_without_list, remove_access_list,
-    remove_access_list_of, remove_access_list_opened_at, replace_if_listed,
+    remove_access_list_if_private, remove_access_list_of, remove_access_list_opened_at, replace_if_listed,
 };
 
 /// Why the file whose security descriptor is `sddl` (`O:` owner and `D:` access list, in SDDL or

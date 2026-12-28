@@ -53,8 +53,8 @@ mod open_tests;
 /// `read_with_sddl`, `sddl_of` and `sddl_of_file`.
 ///
 /// macOS provides `create_private_dir_where_kept`, `create_private_dir_all_where_kept`, `has_access_list`,
-/// `remove_access_list`, `remove_access_list_of`, `remove_access_list_opened_at`, `open_new_file_without_list` and
-/// `replace_if_listed`.
+/// `remove_access_list`, `remove_access_list_if_private`, `remove_access_list_of`, `remove_access_list_opened_at`,
+/// `open_new_file_without_list` and `replace_if_listed`.
 pub use craft_owner_only as owner_only;
 pub mod pacer;
 #[cfg(test)]

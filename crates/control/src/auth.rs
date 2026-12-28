@@ -125,16 +125,29 @@ impl App {
     }
 
     /// The token a client sends to the app on `port`: `explicit` (`--token`), else the app's
-    /// `CONTROL_TOKEN`, else the app's token file.
+    /// `CONTROL_TOKEN`, else the app's token file. `None` when there is none, or when
+    /// [`App::try_client_token`] refuses the token file.
     pub fn client_token(&self, port: u16, explicit: Option<&str>) -> Option<ClientToken> {
+        self.try_client_token(port, explicit).ok().flatten()
+    }
+
+    /// [`App::client_token`], with the reason when the app's token file is refused. On macOS the
+    /// access control list of a file that holds a token is removed, since it can let other accounts
+    /// read a file that its mode keeps from them. A file whose mode lets others use it keeps its
+    /// list.
+    ///
+    /// # Errors
+    /// On macOS, when that list can't be removed. The message names the file and never holds the
+    /// token.
+    pub fn try_client_token(&self, port: u16, explicit: Option<&str>) -> Result<Option<ClientToken>> {
         if let Some(t) = explicit.map(str::trim).filter(|t| !t.is_empty()) {
-            return Some(ClientToken { token: t.to_string(), file: None, app: *self });
+            return Ok(Some(ClientToken { token: t.to_string(), file: None, app: *self }));
         }
         if let Some(t) = self.env_token() {
-            return Some(ClientToken { token: t, file: None, app: *self });
+            return Ok(Some(ClientToken { token: t, file: None, app: *self }));
         }
         // Read directly, not through any agent's file scope: the app's own file.
-        read_token_file(&self.token_path(port)?, *self)
+        self.token_path(port).map_or(Ok(None), |path| read_token_file(&path, *self))
     }
 
     /// Write `token` to `path`, readable and writable only by the user: the folder is made `0700`
@@ -219,21 +232,30 @@ impl ClientToken {
 /// Files bigger than this are not token files.
 const MAX_TOKEN_FILE: u64 = 4096;
 
-fn read_token_file(path: &Path, app: App) -> Option<ClientToken> {
-    let f = std::fs::File::open(path).ok()?;
-    let modified = f.metadata().ok().and_then(|m| m.modified().ok());
-    let mut text = String::new();
-    f.take(MAX_TOKEN_FILE + 1).read_to_string(&mut text).ok()?;
-    if text.len() as u64 > MAX_TOKEN_FILE {
-        return None;
-    }
-    let token = text.trim();
-    if token.is_empty() {
-        return None;
-    }
+/// The token in the token file at `path`; `None` when no readable token file is there. On macOS the
+/// file loses its access control list, and an error says why that failed.
+fn read_token_file(path: &Path, app: App) -> Result<Option<ClientToken>> {
+    let Some((file, token)) = open_token(path) else { return Ok(None) };
+    // An earlier version could leave the file with the access control list of its folder.
+    #[cfg(target_os = "macos")]
+    craft_owner_only::remove_access_list_if_private(path, &file).map_err(|e| {
+        let text = format!("{}: its access control list can't be removed ({e}); remove it with chmod -N", path.display());
+        Error::new(e.kind(), text)
+    })?;
+    let modified = file.metadata().ok().and_then(|m| m.modified().ok());
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let writer = read_pid_file(&pid_path(&path));
-    Some(ClientToken { token: token.to_string(), file: Some(TokenSource { path, modified, writer }), app })
+    Ok(Some(ClientToken { token, file: Some(TokenSource { path, modified, writer }), app }))
+}
+
+/// The open token file at `path` and the token it holds, trimmed; `None` when there is no readable
+/// token file.
+fn open_token(path: &Path) -> Option<(std::fs::File, String)> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut text = String::new();
+    (&file).take(MAX_TOKEN_FILE + 1).read_to_string(&mut text).ok()?;
+    let token = text.trim();
+    (text.len() as u64 <= MAX_TOKEN_FILE && !token.is_empty()).then(|| (file, token.to_string()))
 }
 
 /// The process file beside the token file `path`: `7878.token` → `7878.pid`.
@@ -372,12 +394,10 @@ pub fn remove_token_file(path: &Path, token: &str) {
     }
 }
 
-/// The token a token file holds, trimmed; `None` when there is no readable token file.
+/// The token a token file holds, trimmed; `None` when there is no readable token file. Only compared
+/// with this launch's own token, so the file's access control list stays as it is.
 fn read_token(path: &Path) -> Option<String> {
-    let mut text = String::new();
-    std::fs::File::open(path).ok()?.take(MAX_TOKEN_FILE + 1).read_to_string(&mut text).ok()?;
-    let token = text.trim();
-    (text.len() as u64 <= MAX_TOKEN_FILE && !token.is_empty()).then(|| token.to_string())
+    open_token(path).map(|(_, token)| token)
 }
 
 /// Whether the token file at `path` holds a token other than `token`: another launch's.
@@ -809,15 +829,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("7879.token");
         std::fs::write(&path, "legacy-token\n").unwrap();
-        let client = read_token_file(&path, TEST).unwrap();
+        let client = read_token_file(&path, TEST).unwrap().unwrap();
         assert_eq!(client.token, "legacy-token");
         let src = client.file.as_ref().unwrap();
         assert_eq!(src.path, std::fs::canonicalize(&path).unwrap());
         assert!(src.modified.is_some() && src.writer.is_none());
         std::fs::write(pid_path(&path), "not a pid\n").unwrap();
-        assert!(read_token_file(&path, TEST).unwrap().file.unwrap().writer.is_none());
+        assert!(read_token_file(&path, TEST).unwrap().unwrap().file.unwrap().writer.is_none());
         std::fs::write(&path, "x".repeat(4097)).unwrap();
-        assert!(read_token_file(&path, TEST).is_none());
+        assert!(read_token_file(&path, TEST).unwrap().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -870,6 +890,34 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn a_client_removes_the_access_control_list_of_the_token_file_or_refuses_it() {
+        use craft_owner_only::has_access_list;
+        let dir = craft_testkit::temp::TempDir::new("control-client-token-list").unwrap();
+        craft_testkit::temp::share_new_entries(dir.path()).unwrap();
+        let [read, locked, empty] = ["read", "locked", "empty"].map(|name| dir.path().join(name));
+        for (path, text) in [(&read, "secret-token\n"), (&locked, "secret-token\n"), (&empty, "\n")] {
+            std::fs::write(path, text).unwrap();
+            std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+            assert!(has_access_list(path).unwrap());
+        }
+        assert_eq!(read_token_file(&read, TEST).unwrap().unwrap().token, "secret-token");
+        assert!(!has_access_list(&read).unwrap());
+
+        let flag = |flag: &str| std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&locked).status().unwrap().success();
+        assert!(flag("uchg"));
+        let refused = read_token_file(&locked, TEST).map(|token| token.is_some());
+        assert!(flag("nouchg"));
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("access control list can't be removed") && !refused.contains("secret-token"), "{refused}");
+
+        // A file that holds no token is left as it is.
+        assert!(read_token_file(&empty, TEST).unwrap().is_none());
+        assert!(has_access_list(&empty).unwrap());
+        assert!(read_token_file(&dir.path().join("missing"), TEST).unwrap().is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn the_token_file_and_its_new_folder_get_no_access_control_list() {
         use craft_owner_only::has_access_list;
         let root = craft_testkit::temp::TempDir::new("control-token-list").unwrap();
@@ -908,7 +956,7 @@ mod tests {
         assert_eq!(mode(&path), 0o600);
         assert_eq!(mode(path.parent().unwrap()), 0o700);
         assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "0123456789abcdef0123456789abcdef");
-        let writer = read_token_file(&path, TEST).unwrap().file.unwrap().writer;
+        let writer = read_token_file(&path, TEST).unwrap().unwrap().file.unwrap().writer;
         assert_eq!(writer.map(|(pid, _)| pid), Some(std::process::id()));
         drop(TokenFile(path.clone(), "0123456789abcdef0123456789abcdef".into()));
         assert!(!path.exists() && !pid_path(&path).exists());

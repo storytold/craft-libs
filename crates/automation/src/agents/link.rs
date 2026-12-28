@@ -38,8 +38,7 @@ const TOKEN_RETRY: Duration = Duration::from_secs(60);
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
 /// How long recovery keeps the refusal of an unchanged token file before checking it again. A
-/// change to the file's size, time, mode, attributes or contents is checked at once; a change to a
-/// Windows access list alone is seen at this later check.
+/// change to the file's size, time, mode, attributes, access list or contents is checked at once.
 const REFUSED_RECHECK: Duration = Duration::from_secs(60);
 
 /// Why agents cannot connect, or what the app could not apply. `Display` is the English sentence
@@ -527,15 +526,20 @@ fn retry_delay(problem: &LinkProblem, retry: Duration) -> Option<Duration> {
 }
 
 /// A token file's resolved path, size, modification time, permissions (the Unix mode, or the
-/// Windows file attributes) and contents, read without starting a process. A change to a Windows
-/// access list alone does not change it; a symbolic link pointed at another file does. Its `Debug`
-/// leaves the contents out: they are the token.
+/// Windows file attributes), access list and contents, read without starting a process. A symbolic
+/// link pointed at another file changes it. Its `Debug` leaves the contents out: they are the token.
 #[derive(Clone, PartialEq, Eq)]
 struct TokenStamp {
     target: Option<std::path::PathBuf>,
     len: u64,
     modified: Option<std::time::SystemTime>,
     permissions: u32,
+    /// Whether the file has an access control list, or one that can't be read.
+    #[cfg(target_os = "macos")]
+    listed: bool,
+    /// The file's owner and access list.
+    #[cfg(windows)]
+    access: String,
     bytes: Vec<u8>,
 }
 
@@ -568,6 +572,10 @@ fn token_stamp(path: &Path) -> Option<TokenStamp> {
     }
     let file = std::fs::File::open(path).ok()?;
     let meta = file.metadata().ok().filter(|meta| meta.is_file() && meta.len() <= TOKEN_STAMP_MAX_BYTES)?;
+    #[cfg(target_os = "macos")]
+    let listed = craft_platform::owner_only::has_access_list(target.as_deref().unwrap_or(path)).unwrap_or(true);
+    #[cfg(windows)]
+    let access = craft_platform::owner_only::sddl_of_file(&file).ok()?;
     let mut bytes = Vec::new();
     file.take(TOKEN_STAMP_MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
     if bytes.len() as u64 > TOKEN_STAMP_MAX_BYTES {
@@ -579,20 +587,33 @@ fn token_stamp(path: &Path) -> Option<TokenStamp> {
     let permissions = std::os::windows::fs::MetadataExt::file_attributes(&meta);
     #[cfg(not(any(unix, windows)))]
     let permissions = u32::from(meta.permissions().readonly());
-    Some(TokenStamp { target, len: meta.len(), modified: meta.modified().ok(), permissions, bytes })
+    Some(TokenStamp {
+        target,
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        permissions,
+        #[cfg(target_os = "macos")]
+        listed,
+        #[cfg(windows)]
+        access,
+        bytes,
+    })
 }
 
 /// Runs `check` on the token file at `path` and returns its result with the file's stamp. The
 /// stamp is `None` when the file changed while the check ran (a mode widened from `0600` to
-/// `0644`, new contents), and on Unix when the stamp's mode is open to group or others, so the
-/// next recovery checks the file again. A file that `check` itself created has no stamp before the
-/// check, and its stamp is the one read after it.
+/// `0644`, new contents, an access control list that the check removed on macOS), on Unix when the
+/// stamp's mode is open to group or others, and on macOS when the file has an access control list,
+/// so the next recovery checks the file again. A file that `check` itself created has no stamp
+/// before the check, and its stamp is the one read after it.
 fn stamped<T>(path: &Path, check: impl FnOnce() -> T) -> (T, Option<TokenStamp>) {
     let before = token_stamp(path);
     let result = check();
     let after = token_stamp(path).filter(|after| before.as_ref().is_none_or(|before| before == after));
     #[cfg(unix)]
     let after = after.filter(|after| after.permissions & 0o077 == 0);
+    #[cfg(target_os = "macos")]
+    let after = after.filter(|after| !after.listed);
     (result, after)
 }
 
@@ -716,6 +737,21 @@ pub(crate) mod tests {
         let (_dir, path) = token_file();
         let ((), stamp) = stamped(&path, || std::fs::write(&path, "second\n").expect("rewrite"));
         assert_eq!(stamp, None, "the state the check read is not the state stamped");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[trial]
+    fn a_file_with_an_access_control_list_has_no_stamp_after_the_check() {
+        let dir = tempfile::Builder::new().prefix("craft-agents-stamp-list-").tempdir().expect("a temp dir");
+        craft_testkit::temp::share_new_entries(dir.path()).expect("chmod");
+        let path = dir.path().join(TOKEN_FILE);
+        std::fs::write(&path, "first\n").expect("token file");
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).expect("owner only");
+        let listed = token_stamp(&path).expect("a stamp");
+        assert_eq!(stamped(&path, || ()).1, None, "a file with a list is never remembered as checked");
+        let ((), removed) = stamped(&path, || craft_platform::owner_only::remove_access_list(&path).expect("removed"));
+        assert_eq!(removed, None, "the check changed the file");
+        assert_ne!(stamped(&path, || ()).1.expect("a stamp"), listed);
     }
 
     #[cfg(unix)]

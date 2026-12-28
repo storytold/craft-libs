@@ -280,6 +280,27 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Err("can't write the file: no free temporary name".to_string())
 }
 
+/// The open file at `path` and its bytes, for [`drop_access_list`] once the bytes are known to be the
+/// person's chat.
+pub(crate) fn open_and_read(path: &Path) -> std::io::Result<(std::fs::File, Vec<u8>)> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok((file, bytes))
+}
+
+/// Remove the access control list that an earlier version could leave on the private `file`, opened at
+/// `path`, on macOS. When that fails, the log has a warning and the file stays in use.
+pub(crate) fn drop_access_list(path: &Path, file: &std::fs::File) {
+    #[cfg(target_os = "macos")]
+    if let Err(e) = craft_owner_only::remove_access_list_if_private(path, file) {
+        log::warn!("the access control list of the saved chat can't be removed ({})", e.kind());
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (path, file);
+}
+
 /// One run of the program: a tool call belongs to the run it arrived in, and acts only while that
 /// run is the current one and its turn was not stopped. A turn's request and its look at the result
 /// are two runs sharing one Stop flag.
@@ -601,6 +622,13 @@ mod tests {
         assert_private(&path);
         assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 1, "no temporary file is left");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Give the file `path` an access control list, as an earlier version could leave it.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn share_file(path: &Path) {
+        let done = std::process::Command::new("/bin/chmod").args(["+a", "everyone allow read"]).arg(path).status().expect("chmod");
+        assert!(done.success() && craft_owner_only::has_access_list(path).expect("access control list"));
     }
 
     #[test]

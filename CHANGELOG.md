@@ -18,6 +18,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `server_token` or `load_or_create_token` creates a new token on the next call for that file. Functions that only read
   a token file never generate one.
 - `craft_ipc::cache::read_private` refuses the same names as `write_private` on all platforms.
+- On macOS, these files also lose their access control list when they are read, if their mode lets only their owner use
+  them: the control token file that `craft_control::auth::App::client_token` reads, the record of a live instance that
+  `craft_ipc::Discovery::scan` lists, the saved conversations of `craft-agent`, and the account list and an earlier
+  session file of `craft-suite-account`. When the list can't be removed, `client_token` gives no token. The others are
+  still read.
+- New `craft_control::auth::App::try_client_token` is `client_token` with the reason when the token file is refused.
+  `craft_control::client::Connection` puts that reason in the error of a call that the app refuses.
+- An app that agents connect to checks its token file again when only the file's access list changed, on macOS and
+  Windows.
+- New `craft_owner_only::remove_access_list_if_private` on macOS removes the list of a file whose mode lets only its
+  owner use it.
 - New `craft_http_server::TokenError::AccessList` for a token file whose access control list can't be removed.
 - New `craft_owner_only::remove_access_list_opened_at` on macOS removes the list of a file by the path or link it was
   opened at.

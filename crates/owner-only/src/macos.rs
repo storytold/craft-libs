@@ -49,11 +49,23 @@ pub fn remove_access_list_of(file: &File) -> io::Result<()> {
 /// does. The list is changed by the path. The call fails when `path` leads to another file before or after the change; a
 /// file that takes the path between the check and the change can lose its list.
 pub fn remove_access_list_opened_at(path: &Path, file: &File) -> io::Result<()> {
-    let meta = file.metadata()?;
+    remove_opened_at(path, &file.metadata()?)
+}
+
+/// [`remove_access_list_opened_at`] for the file or folder that `meta` describes.
+fn remove_opened_at(path: &Path, meta: &Metadata) -> io::Result<()> {
     if std::fs::symlink_metadata(path)?.is_symlink() {
-        return remove_from(&std::fs::canonicalize(path)?, &meta);
+        return remove_from(&std::fs::canonicalize(path)?, meta);
     }
-    remove_from(path, &meta)
+    remove_from(path, meta)
+}
+
+/// [`remove_access_list_opened_at`] where the mode of `file` lets only its owner use it. Any other file keeps its list
+/// and the call succeeds: an entry can refuse an account what the mode allows, so removing the list could let more
+/// accounts use the file. The mode is the one at the start of the call.
+pub fn remove_access_list_if_private(path: &Path, file: &File) -> io::Result<()> {
+    let meta = file.metadata()?;
+    if meta.mode() & 0o077 != 0 { Ok(()) } else { remove_opened_at(path, &meta) }
 }
 
 /// The path that the open file or folder `file` has now.
@@ -304,6 +316,21 @@ mod tests {
         std::fs::write(&name, b"theirs").unwrap();
         assert!(remove_access_list_of(&gone).is_err());
         assert!(shared(&name));
+    }
+
+    #[test]
+    fn a_file_that_its_mode_opens_to_others_keeps_its_list() {
+        let root = shared_folder("access-list-by-mode");
+        let path = root.path().join("file");
+        let file = File::create(&path).unwrap();
+        for mode in [0o644, 0o640, 0o604] {
+            file.set_permissions(std::fs::Permissions::from_mode(mode)).unwrap();
+            remove_access_list_if_private(&path, &file).unwrap();
+            assert!(shared(&path), "{mode:o}");
+        }
+        file.set_permissions(std::fs::Permissions::from_mode(0o600)).unwrap();
+        remove_access_list_if_private(&path, &file).unwrap();
+        assert!(!shared(&path));
     }
 
     #[test]

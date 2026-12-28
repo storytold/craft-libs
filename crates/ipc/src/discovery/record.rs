@@ -280,6 +280,9 @@ impl Discovery {
 
     /// Live records in `dir`. A lock that `try_lock` acquires belongs to a dead
     /// process: this deletes its record, socket, and lock.
+    ///
+    /// On macOS a live record that has an access control list, as an earlier version could write it,
+    /// loses the list. A record whose list can't be removed is listed too.
     pub fn scan(dir: &RuntimeDir) -> Result<Vec<InstanceRecord>, LinkError> {
         let mut stems = BTreeSet::new();
         let entries = std::fs::read_dir(dir.path())?;
@@ -334,7 +337,8 @@ const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
 const TAKE_TRIES: u32 = 20;
 const TAKE_PAUSE: Duration = Duration::from_millis(10);
 
-/// How often [`settle`] opens a lock file that is replaced meanwhile. The next scan does the rest.
+/// How often [`settle`] opens a lock file, and `without_access_list` a record, that is replaced meanwhile. The next scan
+/// does the rest.
 const SETTLE_TRIES: u32 = 3;
 
 fn lock_options() -> OpenOptions {
@@ -529,9 +533,33 @@ fn has_payload(dir: &Path, stem: &str) -> Result<bool, LinkError> {
 /// The record at `json_path`, or `None` when no valid record is there. The instance may not have
 /// published yet, or the holder of the lock is another scan, which has deleted the record.
 /// A record that an earlier version wrote on Windows with the directory's access list is still listed.
+/// On macOS a record loses its access control list, and one whose list can't be removed is still listed.
 fn read_live(json_path: &Path) -> Result<Option<InstanceRecord>, LinkError> {
-    let bytes = match crate::fsopen::read_regular(json_path, MAX_RECORD_BYTES) {
-        Ok(bytes) => bytes,
+    let found = open_record(json_path)?;
+    #[cfg(target_os = "macos")]
+    let found = without_access_list(json_path, found)?;
+    Ok(found.map(|(_, record)| record))
+}
+
+/// Removes the access control list of the record that [`open_record`] `found` at `json_path`, which holds the
+/// instance's token. When the file was replaced or removed since, what is at the path now is read and used instead, a
+/// limited number of times. A list that can't be removed stays: an error would hide the other instances from the scan.
+#[cfg(target_os = "macos")]
+fn without_access_list(json_path: &Path, mut found: Option<(File, InstanceRecord)>) -> Result<Option<(File, InstanceRecord)>, LinkError> {
+    for _ in 0..SETTLE_TRIES {
+        let Some((file, _)) = &found else { return Ok(None) };
+        if craft_owner_only::remove_access_list_if_private(json_path, file).is_ok() || craft_atomic::is_named_by(json_path, file) {
+            break;
+        }
+        found = open_record(json_path)?;
+    }
+    Ok(found)
+}
+
+/// The valid record at `json_path` and its open file, or `None` when none is there.
+fn open_record(json_path: &Path) -> Result<Option<(File, InstanceRecord)>, LinkError> {
+    let (file, bytes) = match crate::fsopen::open_and_read_regular(json_path, MAX_RECORD_BYTES) {
+        Ok(read) => read,
         Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::InvalidInput | ErrorKind::FileTooLarge) => return Ok(None),
         // A socket on Unix and a directory on Windows fail at the open, before the type check.
         Err(_) if !json_path.is_file() => return Ok(None),
@@ -544,7 +572,7 @@ fn read_live(json_path: &Path) -> Result<Option<InstanceRecord>, LinkError> {
     if record.validate().is_err() {
         return Ok(None);
     }
-    Ok(Some(record))
+    Ok(Some((file, record)))
 }
 
 /// Delete the instance's files. The caller holds `lock`, and the file goes before the lock is released.
@@ -786,6 +814,56 @@ mod tests {
         assert!(!has_access_list(&dir.lock_file("filmcraft", 5153)).unwrap());
 
         drop((held, listener));
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    /// An instance of an earlier version can have written its record with the list of its directory.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_live_record_loses_its_access_control_list() {
+        use craft_owner_only::has_access_list;
+        let run = |program: &str, args: &[&str], file: &Path| {
+            let _no_lock = crate::SPAWN_GUARD.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(std::process::Command::new(program).args(args).arg(file).status().unwrap().success());
+        };
+        let share = |file: &Path| {
+            run("/bin/chmod", &["+a", "everyone allow read"], file);
+            assert!(has_access_list(file).unwrap());
+        };
+        let publish = |dir: &RuntimeDir| {
+            let _no_fork = crate::SPAWN_GUARD.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let record = InstanceRecord::new("filmcraft", "0.9.1", 5154, dir.unix_endpoint("filmcraft", 5154).unwrap()).unwrap();
+            Discovery::publish(dir, record).unwrap()
+        };
+        let (path, dir) = scratch("acl-live");
+        let held = publish(&dir);
+        let json = dir.record_file("filmcraft", 5154);
+
+        share(&json);
+        let live = Discovery::scan(&dir).unwrap();
+        assert_eq!(live.iter().map(|record| &record.token).collect::<Vec<_>>(), [&held.record().token]);
+        assert!(!has_access_list(&json).unwrap());
+
+        share(&json);
+        run("/usr/bin/chflags", &["uchg"], &json);
+        let locked = Discovery::scan(&dir);
+        run("/usr/bin/chflags", &["nouchg"], &json);
+        assert_eq!(locked.unwrap().len(), 1, "a record that keeps its list is listed");
+        assert!(has_access_list(&json).unwrap());
+
+        // A record that replaces the opened one is read instead, and one that is gone is no record.
+        let old = open_record(&json).unwrap();
+        let newer = InstanceRecord::new("filmcraft", "0.9.2", 5154, held.record().endpoint.clone()).unwrap();
+        write_atomic(dir.path(), "filmcraft-5154", &serde_json::to_vec(&newer).unwrap()).unwrap();
+        share(&json);
+        let (_, found) = without_access_list(&json, old).unwrap().unwrap();
+        assert_eq!(found.token, newer.token);
+        assert!(!has_access_list(&json).unwrap());
+        let old = open_record(&json).unwrap();
+        std::fs::remove_file(&json).unwrap();
+        assert!(without_access_list(&json, old).unwrap().is_none());
+
+        drop(held);
         let _ = std::fs::remove_dir_all(&path);
     }
 
