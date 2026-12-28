@@ -200,8 +200,23 @@ fn around(boxes: &[[f32; 4]], edges: &[(u32, bool)]) -> [f32; 4] {
 /// Traces `c`, the sRGB colour (each channel 0–1) of every pixel of `r`, row by row. A sample that
 /// is not finite counts as 0. An empty `r`, or a `c` of another length, traces to nothing.
 pub fn trace(c: &[[f32; 3]], r: Rect, s: &Settings) -> Traced {
+    trace_pixels(c, None, r, s)
+}
+
+/// [`trace`] for a picture with transparent pixels: those that are false in `covered`, row by row like
+/// `c`. The app gives them the colours the shapes run on over, such as those of the nearest pixels that
+/// are covered. They count neither for a shape's colour nor for its area, so a shape with none that are
+/// covered merges. Where no pixel is covered the shape is black. A `covered` of another length than `c`
+/// traces to nothing.
+pub fn trace_covered(c: &[[f32; 3]], covered: &[bool], r: Rect, s: &Settings) -> Traced {
+    trace_pixels(c, Some(covered), r, s)
+}
+
+/// [`trace`], or [`trace_covered`] with the pixels that are covered.
+fn trace_pixels(c: &[[f32; 3]], covered: Option<&[bool]>, r: Rect, s: &Settings) -> Traced {
     let empty = Traced { x0: r.x0, y0: r.y0, chains: Vec::new(), chain_boxes: Vec::new(), regions: Vec::new() };
-    let Some((w, h, _)) = r.size().filter(|(_, _, n)| *n == c.len()) else { return empty };
+    let fits = |n: usize| n == c.len() && covered.is_none_or(|v| v.len() == n);
+    let Some((w, h, _)) = r.size().filter(|(_, _, n)| fits(*n)) else { return empty };
     // A non-finite sample (32-bit documents can hold them) would make its region's mean colour,
     // and so its edges and fill, non-finite: count it as 0 from here on.
     let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
@@ -220,7 +235,7 @@ pub fn trace(c: &[[f32; 3]], r: Rect, s: &Settings) -> Traced {
         }
     });
     let (comp, n) = components(&labels, w, h);
-    let (reg, colours) = merge_regions(&comp, n, c, w, h, s);
+    let (reg, colours) = merge_regions(&comp, n, (c, covered), w, h, s);
     let (chains, sides) = follow_edges(&reg, &colours, c, w, h);
     let chains: Vec<Vec<Pt>> = par::map(chains.len(), |i| fit(&chains[i].0, chains[i].1, s));
     let chain_boxes: Vec<[f32; 4]> = chains.iter().map(|ch| bounds(ch)).collect();
@@ -477,6 +492,33 @@ mod tests {
             let sum: f32 = (0..n * n).map(|k| out[(y + k / n) * w * n + x + k % n][0]).sum();
             assert!((sum / (n * n) as f32 - p[0]).abs() < 1e-3, "pixel {i}");
         }
+    }
+
+    /// Two hues of one tone, each beside transparent pixels given its colour, and a light corner that is
+    /// mostly transparent.
+    #[test]
+    fn transparent_pixels_count_for_no_colour_or_area() {
+        let (w, h) = (20usize, 20usize);
+        let r = Rect::new(0, 0, w as i32, h as i32);
+        let (red, blue, light) = ([0.5, 0.1, 0.1], [0.1, 0.1, 0.5], [0.9; 3]);
+        let c: Vec<Px> = (0..w * h)
+            .map(|i| match (i % w, i / w) {
+                (x, y) if x >= 12 && y >= 12 => light,
+                (x, _) if x < 10 => red,
+                _ => blue,
+            })
+            .collect();
+        let covered: Vec<bool> = (0..w * h).map(|i| if i % w < 10 { i / w < 5 } else { i / w < 15 && (i / w < 13 || i % w < 16) }).collect();
+        let out = trace_covered(&c, &covered, r, &settings(4, 0.0, 2.0)).render(r);
+        // Too few light pixels are covered for a shape, so all make up one in the mean of those covered.
+        let count = |of: Px| c.iter().zip(&covered).filter(|(p, v)| **v && **p == of).count() as f32;
+        let all = [red, blue, light].map(count);
+        let mean = [0, 1, 2].map(|k| (red[k] * all[0] + blue[k] * all[1] + light[k] * all[2]) / all.iter().sum::<f32>());
+        assert!(out.iter().all(|p| dist2(*p, mean) < 1e-6), "{:?}, expected {mean:?}", out[0]);
+        // With every pixel covered the light corner is a shape.
+        assert_eq!(trace_covered(&c, &vec![true; w * h], r, &settings(4, 0.0, 2.0)).render(r), trace(&c, r, &settings(4, 0.0, 2.0)).render(r));
+        assert_eq!(trace(&c, r, &settings(4, 0.0, 2.0)).regions.len(), 2);
+        assert!(trace_covered(&c, &covered[1..], r, &settings(4, 0.0, 2.0)).regions.is_empty());
     }
 
     #[test]

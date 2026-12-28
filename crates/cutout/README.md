@@ -16,7 +16,8 @@ of its pixels.
 - Sizes are in pixels: the same settings merge areas of the same number of pixels at any resolution.
 - `Traced::scaled` gives the same shapes at another size, with sharp edges. An app that wants the same
   shapes at every resolution traces a copy of the picture at a fixed one and scales the result.
-- Colors have no alpha. The app chooses the color of a transparent pixel and keeps its coverage.
+- Colors have no alpha. The app chooses the color of a transparent pixel and keeps its coverage. With
+  `trace_covered` such a pixel counts for no shape's color or area.
 
 Tracing runs on a rayon thread pool, and on one thread in WebAssembly, with the same result.
 

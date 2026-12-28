@@ -45,12 +45,20 @@ pub(super) fn components(labels: &[u8], w: usize, h: usize) -> (Vec<u32>, usize)
 }
 
 /// Merges components smaller than the Edge Simplicity area into the neighbour they share the most
-/// border with. Returns each pixel's region and each region's mean colour.
-pub(super) fn merge_regions(comp: &[u32], n: usize, c: &[Px], w: usize, h: usize, s: &Settings) -> (Vec<u32>, Vec<Px>) {
+/// border with. Returns each pixel's region and each region's mean colour. Of the pixels `c`, only those
+/// true in `covered`, when there is one, count for areas and colours.
+pub(super) fn merge_regions(comp: &[u32], n: usize, (c, covered): (&[Px], Option<&[bool]>), w: usize, h: usize, s: &Settings) -> (Vec<u32>, Vec<Px>) {
     let mut area = vec![0u32; n];
+    // All its pixels, covered or not. Of components of equal area the smaller merges first, so that one
+    // with many neighbours and no covered pixel is not merged into them one after another.
+    let mut size = vec![0u32; n];
     let mut sum = vec![[0.0f64; 3]; n];
-    for (&k, p) in comp.iter().zip(c) {
+    for (i, (&k, p)) in comp.iter().zip(c).enumerate() {
         let k = k as usize;
+        size[k] += 1;
+        if covered.is_some_and(|v| !v[i]) {
+            continue;
+        }
         area[k] += 1;
         sum[k] = [sum[k][0] + f64::from(p[0]), sum[k][1] + f64::from(p[1]), sum[k][2] + f64::from(p[2])];
     }
@@ -80,10 +88,11 @@ pub(super) fn merge_regions(comp: &[u32], n: usize, c: &[Px], w: usize, h: usize
     let min_area = s.min_area();
     let mergeable = |a: u32| a < min_area;
     let mut parent: Vec<u32> = (0..n as u32).collect();
-    let mut heap: BinaryHeap<Reverse<(u32, u32)>> = (0..n).filter(|&i| mergeable(area[i])).map(|i| Reverse((area[i], i as u32))).collect();
-    while let Some(Reverse((a, id))) = heap.pop() {
+    let mut heap: BinaryHeap<Reverse<(u32, u32, u32)>> =
+        (0..n).filter(|&i| mergeable(area[i])).map(|i| Reverse((area[i], size[i], i as u32))).collect();
+    while let Some(Reverse((a, z, id))) = heap.pop() {
         let i = id as usize;
-        if find(&mut parent, id) != id || area[i] != a || !mergeable(a) {
+        if find(&mut parent, id) != id || (area[i], size[i]) != (a, z) || !mergeable(a) {
             continue;
         }
         // The neighbours as they are now, with their total shared border.
@@ -105,11 +114,12 @@ pub(super) fn merge_regions(comp: &[u32], n: usize, c: &[Px], w: usize, h: usize
         let ti = t as usize;
         parent[i] = t;
         area[ti] += area[i];
+        size[ti] += size[i];
         sum[ti] = [sum[ti][0] + sum[i][0], sum[ti][1] + sum[i][1], sum[ti][2] + sum[i][2]];
         // Appended as they are; resolved and summed when `t` itself merges.
         adj[ti].extend(nb.into_iter().filter(|&(k, _)| k != t));
         if mergeable(area[ti]) {
-            heap.push(Reverse((area[ti], t)));
+            heap.push(Reverse((area[ti], size[ti], t)));
         }
     }
     let mut index = vec![u32::MAX; n];
@@ -160,7 +170,7 @@ mod tests {
         let (l, w, h) = labels(rows);
         let c: Vec<Px> = l.iter().map(|&b| [f32::from(b - b'a') / 4.0; 3]).collect();
         let (comp, n) = components(&l, w, h);
-        merge_regions(&comp, n, &c, w, h, &settings(simplicity))
+        merge_regions(&comp, n, (&c, None), w, h, &settings(simplicity))
     }
 
     #[test]
@@ -177,5 +187,26 @@ mod tests {
         assert!((a - 1.5 / 50.0).abs() < 1e-6, "{a}");
         // At 4 a region needs 100 pixels, so the `b`s merge too.
         assert_eq!(merged(&rows, 4.0).1.len(), 1);
+    }
+
+    /// Regions with no covered pixel merge into one that has some, and into one black region when none has.
+    #[test]
+    fn uncovered_regions_merge() {
+        let (l, w, h) = labels(&["aaaaaaaaaaaa", "aaaaacccccca", "aaaaaccbccca", "aaaaacccccca"]);
+        let c = vec![[0.5; 3]; l.len()];
+        let (comp, n) = components(&l, w, h);
+        // Every pixel transparent but one of the `a`s: all is one region in its colour.
+        let covered: Vec<bool> = (0..l.len()).map(|i| i == 0).collect();
+        let (reg, colours) = merge_regions(&comp, n, (&c, Some(&covered)), w, h, &settings(0.0));
+        assert!(reg.iter().all(|r| *r == 0));
+        assert_eq!(colours, [[0.5; 3]]);
+        // Many islands in one background, none of it covered, end as one region without a scan of all of
+        // them for each.
+        let (w, h) = (1200, 1200);
+        let l: Vec<u8> = (0..w * h).map(|i| u8::from(i % w % 2 == 1 && i / w % 2 == 1)).collect();
+        let (comp, n) = components(&l, w, h);
+        assert_eq!(n, 360_001);
+        let c = vec![[0.5; 3]; l.len()];
+        assert_eq!(merge_regions(&comp, n, (&c, Some(&vec![false; l.len()])), w, h, &settings(0.0)).1, [[0.0; 3]]);
     }
 }
