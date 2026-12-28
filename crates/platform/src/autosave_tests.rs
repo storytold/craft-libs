@@ -155,12 +155,39 @@ fn only_the_user_can_use_the_recovery_folder_and_its_copies() {
             std::fs::remove_dir_all(&dir).unwrap();
         }
         store.write(1, &meta("a.psd", 1), b"work").unwrap();
-        for path in [scratch.0.join("App"), dir.clone(), dir.join(format!("{}.pcraft", store.key(1)))] {
-            let sddl = sddl_of(&path).unwrap();
-            // The owner of a file that an administrator creates can be the Administrators group.
-            let list = &sddl[sddl.find("D:").unwrap()..];
-            assert_eq!(foreign_access(&format!("O:{me}{list}"), &me), None, "{}: {sddl}", path.display());
+        let key = store.key(1);
+        for path in [scratch.0.join("App"), dir.clone(), dir.join(format!("{key}.pcraft")), dir.join(format!("{key}.json"))] {
+            assert_eq!(foreign_access(&sddl_of(&path).unwrap(), &me), None, "{}", path.display());
         }
+    }
+
+    let shared = scratch.0.join("Shared");
+    std::fs::create_dir(&shared).unwrap();
+    let icacls = std::process::Command::new("icacls").arg(&shared).args(["/grant", "*S-1-5-32-545:(OI)(CI)R"]).output().unwrap();
+    assert!(icacls.status.success(), "{}", String::from_utf8_lossy(&icacls.stderr));
+    let store = RecoveryStore::open(&shared).unwrap();
+    store.write(1, &meta("a.psd", 1), b"work").unwrap();
+    assert!(sddl_of(&shared).unwrap().contains(";S-1-5-32-545)"));
+    for extension in ["pcraft", "json"] {
+        let path = shared.join(format!("{}.{extension}", store.key(1)));
+        assert_eq!(foreign_access(&sddl_of(&path).unwrap(), &me), None, "{}", path.display());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn recovery_copies_and_sidecars_are_private_in_an_existing_folder() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let store = RecoveryStore::open(&dir).unwrap();
+    store.write(1, &meta("a.psd", 1), b"work").unwrap();
+    for extension in ["pcraft", "json"] {
+        let path = dir.join(format!("{}.{extension}", store.key(1)));
+        assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
     }
 }
 

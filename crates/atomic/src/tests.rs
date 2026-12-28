@@ -717,11 +717,7 @@ fn a_replaced_files_creation_date_is_kept() {
     assert!(std::fs::metadata(&fresh).unwrap().created().unwrap() > then, "a new file has a date of its own");
 }
 
-/// A hidden or system file stays hidden or system, and its stage already is while written; a
-/// plain file stays plain though the stage's name starts with a dot; a new file gets neither.
-/// Through a symbolic link the file it names is the replaced file and keeps its attributes.
-/// `Private` gives a new file and a replacement a list of the user and SYSTEM only, a hidden file included. A document
-/// saved without it keeps the readers its folder gives, also when the folder refuses the stage and the content is copied.
+/// Private saves and copies of old content are for the user and SYSTEM only. Ordinary documents can be shared.
 #[cfg(windows)]
 #[test]
 fn private_files_are_for_the_user_only_and_shared_documents_stay_shared() {
@@ -765,15 +761,25 @@ fn private_files_are_for_the_user_only_and_shared_documents_stay_shared() {
     copying().atomic_write_custom(&refusing, NO_RETRY, &copied, b"new").unwrap();
     assert!(users(&copied));
     // The recovery copy of an ordinary save uses the folder's access list.
-    let fs = Faulty { refuse_renames: true, refuse_hard_links: true, syncs_after_rename: Some(1), ..Default::default() };
+    let fs = Faulty { refuse_renames: true, refuse_hard_links: true, syncs_after_rename: Some(2), ..Default::default() };
     let e = copying().atomic_write_custom(&fs, NO_RETRY, &document, b"new").unwrap_err();
     let creations = fs.creations.borrow();
     let (new, permissions) = creations.iter().find(|(path, _)| path.extension().is_some_and(|ext| ext == "new")).unwrap();
     assert_eq!(*permissions, NewFilePermissions::PlatformDefault);
-    assert!(e.to_string().contains(&*new.to_string_lossy()), "{e}");
+    let old = old_path(new);
+    let message = e.to_string();
+    assert!(message.contains(&*new.to_string_lossy()) && message.contains(&*old.to_string_lossy()), "{e}");
     assert_eq!(std::fs::read(new).unwrap(), b"new");
+    assert_eq!(std::fs::read(&old).unwrap(), b"second");
+    assert_eq!(others(&old), None);
+    assert!(users(&document));
+    std::fs::remove_file(old).unwrap();
     // Private content is not copied into a file that others can read.
     let private_copy = copying().with_new_file_permissions(NewFilePermissions::Private);
+    let missing = d.0.join("private-copy.bin");
+    private_copy.atomic_write_custom(&refusing, NO_RETRY, &missing, b"private").unwrap();
+    assert_eq!(std::fs::read(&missing).unwrap(), b"private");
+    assert_eq!(others(&missing), None);
     for refusing in [refusing, Faulty { refuse_renames: true, ..Default::default() }] {
         assert!(private_copy.atomic_write_custom(&refusing, NO_RETRY, &copied, b"private").is_err());
         assert_eq!(std::fs::read(&copied).unwrap(), b"new");
@@ -795,6 +801,9 @@ fn private_files_are_for_the_user_only_and_shared_documents_stay_shared() {
     }
 }
 
+/// A hidden or system file stays hidden or system, and its stage already is while written; a
+/// plain file stays plain though the stage's name starts with a dot; a new file gets neither.
+/// Through a symbolic link the file it names is the replaced file and keeps its attributes.
 #[cfg(windows)]
 #[test]
 fn hidden_and_system_attributes_are_kept() {

@@ -1,5 +1,6 @@
 //! Files and folders that are made for the user alone on every system, and modes that others can use.
 
+use craft_owner_only::{self as private_files, create_private_dir_all_where_kept};
 use craft_platform::owner_only::{self, open_new_private_file as open_private};
 
 fn both_in_one_function(path: &Path) -> io::Result<()> {
@@ -139,8 +140,14 @@ fn a_folder_for_every_volume(dir: &Path) -> io::Result<()> {
     DirBuilder::new().mode(0o700).create(dir)
 }
 
-fn folders_by_the_name_of_the_crate(dir: &Path) -> io::Result<()> {
-    use craft_owner_only::{self as private_files, create_private_dir_all_where_kept};
+fn folders_by_the_module_alias(dir: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    return private_files::create_private_dir_all_where_kept(dir);
+    #[cfg(unix)]
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)
+}
+
+fn folders_by_direct_import(dir: &Path) -> io::Result<()> {
     #[cfg(windows)]
     return create_private_dir_all_where_kept(dir);
     #[cfg(unix)]

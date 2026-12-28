@@ -36,7 +36,7 @@ pub(super) fn adopt_waiting(legacy: &Path, dir: &Path, wait: Duration) -> PathBu
     let unmoved = || if dir.exists() || !legacy.is_dir() { dir.to_path_buf() } else { legacy.to_path_buf() };
     let Some(parent) = dir.parent() else { return unmoved() };
     let lock_path = parent.join(LOCK);
-    let lock = match std::fs::create_dir_all(parent).and_then(|()| craft_atomic::open_lock_file(&lock_path)) {
+    let lock = match super::recovery::create_private_dir(parent).and_then(|()| craft_atomic::open_lock_file(&lock_path)) {
         Ok(lock) => lock,
         // An earlier version locks the file that a link here names, so it can be moving: never write to the old folder.
         Err(_) if std::fs::symlink_metadata(&lock_path).is_ok_and(|m| m.file_type().is_symlink()) => return dir.to_path_buf(),
@@ -277,12 +277,12 @@ fn publish(staged: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Copies the folder `from` to the new folder `to`: plain files and folders only, at most
-/// [`MAX_COPY_DEPTH`] levels.
+/// [`MAX_COPY_DEPTH`] levels. The copies are readable by their owner only.
 fn copy_tree(from: &Path, to: &Path, depth: u32) -> std::io::Result<()> {
     if depth > MAX_COPY_DEPTH {
         return Err(std::io::Error::other(format!("{} is nested too deep", from.display())));
     }
-    std::fs::create_dir(to)?;
+    super::recovery::create_new_private_dir(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let target = to.join(entry.file_name());
@@ -301,7 +301,53 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
         return Err(std::io::Error::other(format!("{} is not a plain file", from.display())));
     }
     let mut src = std::fs::File::open(from)?;
-    let mut dst = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    #[cfg(windows)]
+    let mut dst = crate::owner_only::open_new_private_file_where_kept(to, 0)?;
+    #[cfg(not(windows))]
+    let mut dst = {
+        let mut options = std::fs::OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        options.write(true).create_new(true).open(to)?
+    };
     std::io::copy(&mut src, &mut dst)?;
     dst.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::copy_tree;
+
+    /// The folder and the file in it are the user's alone, whatever access the originals gave.
+    #[test]
+    fn a_copied_recovery_folder_is_private() {
+        let scratch = craft_testkit::temp::TempDir::new("recovery-copy").unwrap();
+        let (old, new) = (scratch.path().join("old"), scratch.path().join("new"));
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("a.pcraft"), b"work").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(old.join("a.pcraft"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        copy_tree(&old, &new, 0).unwrap();
+        assert_eq!(std::fs::read(new.join("a.pcraft")).unwrap(), b"work");
+        for path in [new.clone(), new.join("a.pcraft")] {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0, "{}", path.display());
+            }
+            #[cfg(windows)]
+            {
+                use crate::owner_only::{current_user_sid, foreign_access, sddl_of};
+                assert_eq!(foreign_access(&sddl_of(&path).unwrap(), &current_user_sid().unwrap()), None, "{}", path.display());
+            }
+        }
+        assert_eq!(copy_tree(&old, &new, 0).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+    }
 }

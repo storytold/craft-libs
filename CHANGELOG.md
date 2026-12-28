@@ -11,6 +11,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   private after the next save. Files written without `Private` have the list of their folder, as before.
 - The folders of the autosave recovery files, of the saved font list and of the ArtCraft generation records, and the
   missing folders above them, get such a list when they are created. A folder that exists keeps its list.
+- Autosave recovery copies and their JSON sidecars are created with private permissions on Windows and Unix, even in
+  an existing folder that other users can read. So are the copies made when an earlier recovery folder is moved to
+  another volume.
 - On a volume that keeps no access lists (FAT32, exFAT) these files and folders are ordinary ones, as before. On any
   other volume, a file or folder that does not get its list is removed and the call fails.
 - `craft_platform::owner_only` is now the crate `craft-owner-only`; its path in `craft-platform` is unchanged. New

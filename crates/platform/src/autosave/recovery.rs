@@ -1,5 +1,7 @@
 //! Where recovery copies go and the folder of copies: sidecars, orphans and removal.
 
+#[cfg(not(target_arch = "wasm32"))]
+use craft_atomic::{NewFilePermissions, WriteOptions, written_but_not_flushed};
 use serde::{Deserialize, Serialize};
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
@@ -160,11 +162,11 @@ impl RecoveryStore {
         let mut meta = meta.clone();
         meta.extension = sanitize_extension(&meta.extension);
         let copy = self.dir.join(format!("{key}.{}", meta.extension));
-        craft_atomic::atomic_write(&copy, bytes).or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
+        let private = WriteOptions::default().with_new_file_permissions(NewFilePermissions::Private);
+        private.atomic_write(&copy, bytes).or_else(|e| if written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
         let sidecar = Sidecar { meta, instance: Some(self.instance.clone()) };
         let json = serde_json::to_vec(&sidecar).map_err(std::io::Error::other)?;
-        craft_atomic::atomic_write(&self.dir.join(format!("{key}.json")), &json)
-            .or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })
+        private.atomic_write(&self.dir.join(format!("{key}.json")), &json).or_else(|e| if written_but_not_flushed(&e) { Ok(()) } else { Err(e) })
     }
 
     /// Removes document `id`'s copy (saved or closed). After an error the document keeps the copy it adopted, so
@@ -398,6 +400,23 @@ pub(super) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     {
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(dir)
+    }
+}
+
+/// Creates the folder `dir`, which must not exist yet, readable by its owner only, as [`create_private_dir`] does.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn create_new_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        crate::owner_only::create_private_dir_where_kept(dir)
+    }
+    #[cfg(not(windows))]
+    {
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(dir)

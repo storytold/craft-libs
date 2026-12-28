@@ -309,7 +309,7 @@ impl<'ast> Visit<'ast> for Names {
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
         for (parent, name, local) in imports(&item.tree, "") {
-            if MODULES.contains(&&*name) {
+            if MODULES.contains(&&*name) || (name == "self" && MODULES.contains(&&*parent)) {
                 self.modules.insert(local);
             } else if MODULES.contains(&&*parent) {
                 self.functions.insert(local, name);

@@ -21,9 +21,11 @@ use windows_sys::Win32::Security::{
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
-    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FileDispositionInfo, FileDispositionInfoEx, GetVolumeInformationByHandleW, MoveFileExW, READ_CONTROL, ReOpenFile, SetFileInformationByHandle,
+    CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_HIDDEN,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM, FILE_ATTRIBUTE_TEMPORARY,
+    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_SHARE_DELETE,
+    FILE_SHARE_MODE, FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo, FileDispositionInfoEx, GetVolumeInformationByHandleW,
+    MoveFileExW, READ_CONTROL, ReOpenFile, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -234,8 +236,20 @@ pub fn create_shared_file(path: &Path, descriptor: &SecurityDescriptor) -> io::R
     create_shared_file_with_attributes(path, descriptor, 0)
 }
 
-/// [`create_shared_file`] with the file attributes `attributes`, such as hidden (`0x2`), from the start; 0 gives it none.
+/// [`create_shared_file`] with the file attributes `attributes`, such as hidden (`0x2`), from the start. Zero gives it none.
+/// Bits outside the file attributes accepted by `CreateFileW` return [`io::ErrorKind::InvalidInput`].
 pub fn create_shared_file_with_attributes(path: &Path, descriptor: &SecurityDescriptor, attributes: u32) -> io::Result<File> {
+    const ALLOWED: u32 = FILE_ATTRIBUTE_READONLY
+        | FILE_ATTRIBUTE_HIDDEN
+        | FILE_ATTRIBUTE_SYSTEM
+        | FILE_ATTRIBUTE_ARCHIVE
+        | FILE_ATTRIBUTE_NORMAL
+        | FILE_ATTRIBUTE_TEMPORARY
+        | FILE_ATTRIBUTE_OFFLINE
+        | FILE_ATTRIBUTE_ENCRYPTED;
+    if attributes & !ALLOWED != 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "unsupported file attributes"));
+    }
     create_file_sharing(path, descriptor, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, attributes)
 }
 

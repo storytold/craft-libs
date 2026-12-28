@@ -153,6 +153,8 @@ const WHOAMI: &str = "whoami.exe";
 const POWERSHELL: &str = r"WindowsPowerShell\v1.0\powershell.exe";
 #[cfg(all(test, windows))]
 const ICACLS: &str = "icacls.exe";
+#[cfg(all(test, windows))]
+const DISKPART: &str = "diskpart.exe";
 
 #[cfg(all(test, windows))]
 thread_local! {
@@ -251,7 +253,7 @@ pub fn restrict_to_owner(path: &std::path::Path, me: &str) -> std::io::Result<()
 /// [`std::io::ErrorKind::NotFound`]; the folder is removed again when the check fails.
 #[cfg(windows)]
 pub fn create_private_dir(dir: &std::path::Path, me: &str) -> std::io::Result<()> {
-    create_dir_checked(dir, me, &owner_descriptor(me, true)?, |checked| checked)
+    create_dir_checked(dir, me, &owner_descriptor(me, true)?, |_, checked| checked)
 }
 
 /// Create a folder with `descriptor`, check that it is private to the user with SID `me`, and remove it again when
@@ -261,13 +263,16 @@ fn create_dir_checked(
     dir: &std::path::Path,
     me: &str,
     descriptor: &SecurityDescriptor,
-    accept: impl FnOnce(std::io::Result<()>) -> std::io::Result<()>,
+    accept: impl FnOnce(&std::fs::File, std::io::Result<()>) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     security::create_dir(dir, descriptor)?;
-    let checked = accept(sddl_of(dir).and_then(|sddl| match foreign_folder_access(&sddl, me) {
-        None => Ok(()),
-        Some(problem) => Err(std::io::Error::other(format!("the folder could not be restricted to its owner: {problem}"))),
-    }));
+    let checked = open_folder(dir).and_then(|folder| {
+        let checked = sddl_of_file(&folder).and_then(|sddl| match foreign_folder_access(&sddl, me) {
+            None => Ok(()),
+            Some(problem) => Err(std::io::Error::other(format!("the folder could not be restricted to its owner: {problem}"))),
+        });
+        accept(&folder, checked)
+    });
     if checked.is_err() {
         let _ = std::fs::remove_dir(dir);
     }
@@ -280,7 +285,7 @@ fn create_dir_checked(
 #[cfg(windows)]
 pub fn create_private_dir_where_kept(dir: &std::path::Path) -> std::io::Result<()> {
     let me = current_user_sid()?;
-    create_dir_where_kept(dir, &me, &owner_descriptor(&me, true)?, keeps_lists_at)
+    create_dir_where_kept(dir, &me, &owner_descriptor(&me, true)?, keeps_lists)
 }
 
 /// Create a folder with `descriptor`, and remove it again when it is not private to the user with SID `me`, unless
@@ -290,19 +295,25 @@ fn create_dir_where_kept(
     dir: &std::path::Path,
     me: &str,
     descriptor: &SecurityDescriptor,
-    keeps_lists: impl FnOnce(&std::path::Path) -> std::io::Result<bool>,
+    keeps_lists: impl FnOnce(&std::fs::File) -> std::io::Result<bool>,
 ) -> std::io::Result<()> {
-    create_dir_checked(dir, me, descriptor, |checked| private_or_unkept(checked, || keeps_lists(dir)))
+    create_dir_checked(dir, me, descriptor, |folder, checked| private_or_unkept(checked, || keeps_lists(folder)))
 }
 
 /// [`create_private_dir_where_kept`] for `dir` and each folder above it that does not exist yet, as
 /// [`std::fs::create_dir_all`] creates them. A folder that exists keeps the access list it has.
 #[cfg(windows)]
 pub fn create_private_dir_all_where_kept(dir: &std::path::Path) -> std::io::Result<()> {
+    create_dir_all_with(dir, create_private_dir_where_kept)
+}
+
+/// [`std::fs::create_dir_all`] with `create` for each folder that does not exist yet.
+#[cfg(any(test, windows))]
+fn create_dir_all_with(dir: &std::path::Path, mut create: impl FnMut(&std::path::Path) -> std::io::Result<()>) -> std::io::Result<()> {
     // A relative path ends in an empty one, the current folder.
     let missing: Vec<_> = dir.ancestors().take_while(|dir| !dir.as_os_str().is_empty() && !dir.is_dir()).collect();
     for dir in missing.into_iter().rev() {
-        match create_private_dir_where_kept(dir) {
+        match create(dir) {
             // Another program was faster.
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => {}
             created => created?,
@@ -318,15 +329,17 @@ fn keeps_lists(file: &std::fs::File) -> std::io::Result<bool> {
     security::volume_keeps_access_lists(file.as_handle())
 }
 
-/// [`keeps_lists`] for the folder `dir`.
+/// Opens a folder for descriptor and volume checks without following a link at its name.
 #[cfg(windows)]
-fn keeps_lists_at(dir: &std::path::Path) -> std::io::Result<bool> {
+fn open_folder(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt as _;
     /// `FILE_READ_ATTRIBUTES`.
     const READ_ATTRIBUTES: u32 = 0x80;
+    const READ_CONTROL: u32 = 0x0002_0000;
     /// `FILE_FLAG_BACKUP_SEMANTICS`, without which a folder can't be opened.
     const BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    keeps_lists(&std::fs::OpenOptions::new().access_mode(READ_ATTRIBUTES).custom_flags(BACKUP_SEMANTICS).open(dir)?)
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    std::fs::OpenOptions::new().access_mode(READ_ATTRIBUTES | READ_CONTROL).custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT).open(dir)
 }
 
 /// `checked`, the outcome of the check that a new file or folder is private, or `Ok` when the check failed on a volume
@@ -385,8 +398,9 @@ pub fn open_new_private_file(path: &std::path::Path) -> std::io::Result<std::fs:
 
 /// [`open_new_private_file`] for a file that has to work on every volume: on one that keeps no access lists (FAT32,
 /// exFAT) the file is an ordinary one. Any other file that did not get its list is removed again, and the call fails.
-/// The file has the Windows file attributes `attributes`, such as hidden (`0x2`), from the start; 0 gives it none. A file
-/// for a credential is created with [`open_new_private_file`].
+/// The file has the Windows file attributes `attributes`, such as hidden (`0x2`), from the start. Zero gives it none.
+/// Bits outside the attributes accepted by `CreateFileW` return [`std::io::ErrorKind::InvalidInput`].
+/// A file for a credential is created with [`open_new_private_file`].
 #[cfg(windows)]
 pub fn open_new_private_file_where_kept(path: &std::path::Path, attributes: u32) -> std::io::Result<std::fs::File> {
     let me = current_user_sid()?;
@@ -559,16 +573,17 @@ mod tests {
         current_user_sid().unwrap()
     }
 
-    /// A new private folder in the system's temporary folder, removed when dropped.
-    #[cfg(windows)]
+    /// A temporary folder, private on Windows and removed when dropped.
     struct TempDir(std::path::PathBuf);
 
-    #[cfg(windows)]
     impl TempDir {
         fn new(name: &str) -> std::io::Result<Self> {
             let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
+            #[cfg(windows)]
             create_private_dir(&dir, &user())?;
+            #[cfg(not(windows))]
+            std::fs::create_dir(&dir)?;
             Ok(Self(dir))
         }
 
@@ -577,7 +592,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     impl Drop for TempDir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
@@ -626,6 +640,18 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn file_attributes_reject_other_bits_before_creating_a_file() {
+        let dir = TempDir::new("craft-owner-only-invalid-attributes").unwrap();
+        let path = dir.path().join("settings.tmp");
+        for attributes in [0x10, 0x2 | 0x4000_0000] {
+            let err = open_new_private_file_where_kept(&path, attributes).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+            assert_eq!(std::fs::symlink_metadata(&path).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        }
+    }
+
     /// `ME` is not the user, so the check fails, as it does on FAT32 and exFAT.
     #[cfg(windows)]
     #[test]
@@ -658,7 +684,7 @@ mod tests {
         let before = sddl_of(dir.path()).unwrap();
         create_private_dir_all_where_kept(&recovery).unwrap();
         create_private_dir_all_where_kept(&recovery).unwrap();
-        assert!(keeps_lists_at(&recovery).unwrap());
+        assert!(keeps_lists(&open_folder(&recovery).unwrap()).unwrap());
         for made in [&app, &recovery] {
             let sddl = sddl_of(made).unwrap();
             assert_eq!(foreign_folder_access(&sddl, &user()), None, "{}: {sddl}", made.display());
@@ -669,6 +695,107 @@ mod tests {
         std::fs::write(&file, b"").unwrap();
         assert!(create_private_dir_all_where_kept(&file).is_err(), "a file has the name");
         assert!(create_private_dir_all_where_kept(&file.join("recovery")).is_err(), "a file is in the way");
+    }
+
+    #[test]
+    fn a_folder_created_during_creation_is_accepted_but_a_file_is_refused() {
+        let dir = TempDir::new("craft-owner-only-folder-race").unwrap();
+        let other_folder = dir.path().join("folder");
+        let child = other_folder.join("child");
+        create_dir_all_with(&child, |path| {
+            if path == other_folder {
+                std::fs::create_dir(path)?;
+            }
+            std::fs::create_dir(path)
+        })
+        .unwrap();
+        assert!(child.is_dir());
+
+        let other_file = dir.path().join("file");
+        let err = create_dir_all_with(&other_file, |path| {
+            std::fs::write(path, b"another's")?;
+            std::fs::create_dir(path)
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&other_file).unwrap(), b"another's");
+    }
+
+    /// A virtual disk in `dir`, detached when dropped.
+    #[cfg(windows)]
+    struct TestVhd {
+        dir: TempDir,
+        disk: std::path::PathBuf,
+    }
+
+    #[cfg(windows)]
+    impl TestVhd {
+        fn run_script(&self, script: &str) -> std::io::Result<()> {
+            let path = self.dir.path().join("diskpart.txt");
+            std::fs::write(&path, script)?;
+            let output = system_tool(DISKPART).arg("/s").arg(&path).output()?;
+            if output.status.success() {
+                Ok(())
+            } else {
+                Err(std::io::Error::other(format!(
+                    "{}\n{}\n{}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stdout).trim(),
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )))
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for TestVhd {
+        fn drop(&mut self) {
+            if !self.disk.exists() {
+                return;
+            }
+            if let Err(e) = self.run_script(&format!("select vdisk file=\"{}\"\r\ndetach vdisk\r\n", self.disk.display())) {
+                eprintln!("could not detach the test VHD: {e}");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_the_functions_for_every_volume_work_on_fat32() {
+        use std::io::Write as _;
+
+        let dir = TempDir::new("craft-owner-only-fat32").unwrap();
+        let disk = dir.path().join("test.vhd");
+        let mount = dir.path().join("mount");
+        std::fs::create_dir(&mount).unwrap();
+        let vhd = TestVhd { dir, disk };
+        let script = format!(
+            "create vdisk file=\"{}\" maximum=64 type=expandable\r\nattach vdisk\r\ncreate partition primary\r\nformat fs=fat32 quick\r\nassign mount=\"{}\"\r\n",
+            vhd.disk.display(),
+            mount.display()
+        );
+        if let Err(e) = vhd.run_script(&script) {
+            eprintln!("skipping FAT32 test: diskpart failed: {e}");
+            return;
+        }
+
+        let work = mount.join("work");
+        std::fs::create_dir(&work).unwrap();
+        assert!(!keeps_lists(&open_folder(&work).unwrap()).unwrap());
+        assert!(open_new_private_file(&work.join("private.tmp")).is_err());
+        assert!(create_private_dir(&work.join("private"), &user()).is_err());
+        assert!(create_private_file_for_current_user(&work.join("token"), b"secret").is_err());
+        assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
+
+        let copies = work.join("copies");
+        create_private_dir_where_kept(&copies).unwrap();
+        let nested = copies.join("app").join("recovery");
+        create_private_dir_all_where_kept(&nested).unwrap();
+        let path = nested.join("copy");
+        let mut file = open_new_private_file_where_kept(&path, 0).unwrap();
+        file.write_all(b"copy").unwrap();
+        drop(file);
+        assert_eq!(std::fs::read(&path).unwrap(), b"copy");
     }
 
     /// The SID in `whoami /user /fo csv /nh` output, `"DOMAIN\user","S-1-5-21-…"`: the last quoted
