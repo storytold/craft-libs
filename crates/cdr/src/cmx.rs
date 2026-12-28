@@ -223,7 +223,7 @@ fn read_drawing(bytes: &Cached, budget: &mut Budget, recover: bool, pattern: boo
         left_out.add(on_page);
     }
     let pages = pages.into_iter().map(|(_, (page, _))| page).collect();
-    Ok(Drawing { version: 0, page_size: None, pages, master: Vec::new(), guides: Vec::new(), warnings: warn, left_out })
+    Ok(Drawing { version: 0, page_size: None, open_curves_filled: None, pages, master: Vec::new(), guides: Vec::new(), warnings: warn, left_out })
 }
 
 /// What the lists past the depth limit hold of a pattern's drawing.

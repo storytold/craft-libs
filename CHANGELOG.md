@@ -9,6 +9,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `craft_testkit::peak_memory` (Linux only). `isolated` runs one test again in a process of its own, and `growth`
   returns how many bytes a call raises the peak resident memory of that process.
 
+### craft-pathops: large curves keep every piece of their outline in the planar map
+
+- When Live Paint, Shape Builder and the gap search test whether a point lies on a curve, the accuracy of the nearest point
+  now follows the curve's size and the distance tested. On curves of about 16,000 pt and longer the distance could be off by
+  more than the map allows. A closed curve could then lose a piece of its outline, and the areas it divides came out as one.
+
 ### craft-jxl, craft-raw, craft-image-codecs: more JPEG XL buffers count toward the memory limit
 
 - `vendor/jxl-color`, `vendor/jxl-frame`, `vendor/jxl-render` and `vendor/jxl-oxide` are copies of the crates of
@@ -22,6 +28,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   cause a panic. The renderer substitutes sRGB or gray sRGB for a malformed embedded profile.
 - To get these changes, a workspace that takes craft-libs from git adds the four `[patch.crates-io]` entries in
   `vendor/README.craft-jxl.md`.
+
+### craft-cdr: the setting for the fills of open curves is read
+
+- New `Drawing::open_curves_filled` says whether a `.cdr` drawing shows the fills of its open curves. It is `None` for a
+  file without the setting. An open curve keeps its fill in `Shape::fill`, so an app that draws every fill checks the
+  setting to show such a curve as its file does.
+- `write` writes the setting for a drawing that has it. A `.cmx` file does not hold it, so `write_cmx` sets
+  `Written::left_out` for a filled open curve of a drawing that does not show such fills.
+- Code that builds a `Drawing` field by field adds `open_curves_filled`, with `None` to write the same file as before.
 
 ### craft-ai, craft-publish, craft-update, craft-platform: access tokens stay out of a trace log
 
