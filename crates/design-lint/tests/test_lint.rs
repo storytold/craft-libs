@@ -428,7 +428,7 @@ fn a_random_value_that_can_repeat_is_checked() {
     };
     let lines = [
         8, 11, 15, 21, 27, 33, 35, 40, 41, 42, 43, 49, 50, 51, 56, 57, 58, 59, 60, 61, 62, 71, 73, 80, 88, 89, 105, 106, 107, 112, 118, 122, 127,
-        138, 146, 147, 151, 153,
+        138, 146, 147, 151, 153, 158, 159, 160, 169,
     ];
     assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (RANDOM_SOURCE, line)));
     assert_eq!(found("accept", "crates/x/src/lib.rs"), []);

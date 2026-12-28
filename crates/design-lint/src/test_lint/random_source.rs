@@ -164,6 +164,20 @@ fn quotes(mac: &Macro) -> bool {
     mac.path.segments.last().is_some_and(|s| ["quote", "quote_spanned", "stringify"].iter().any(|name| s.ident == name))
 }
 
+/// Which argument of a macro is the text whose names it fills in.
+fn format_text(mac: &Macro) -> Option<usize> {
+    match mac.path.segments.last()?.ident.to_string().as_str() {
+        "format" | "format_args" => Some(0),
+        "write" | "writeln" => Some(1),
+        _ => None,
+    }
+}
+
+/// Whether a macro argument is `name = value`.
+fn gives(arg: &Expr, name: &str) -> bool {
+    matches!(arg, Expr::Assign(named) if matches!(&*named.left, Expr::Path(p) if p.path.is_ident(name)))
+}
+
 /// Whether a name says that its value is random or stands for one thing.
 fn is_random(name: &str) -> bool {
     let has = |words: &[&str]| name.split('_').any(|word| words.iter().any(|w| word.eq_ignore_ascii_case(w)));
@@ -272,15 +286,22 @@ impl<'ast> Visit<'ast> for Reads<'_> {
         if quotes(mac) {
             return;
         }
-        for arg in mac.parse_body_with(leading_exprs).unwrap_or_default() {
-            // The names in the text of a `format!`.
-            if let Expr::Lit(syn::ExprLit { lit: Lit::Str(text), .. }) = &arg {
-                for part in text.value().replace("{{", "").split('{').skip(1) {
-                    let name = part.split(['}', ':']).next().unwrap_or_default();
+        let args = mac.parse_body_with(leading_exprs).unwrap_or_default();
+        let text = format_text(mac);
+        if let Some(Expr::Lit(syn::ExprLit { lit: Lit::Str(text), .. })) = text.and_then(|at| args.get(at)) {
+            for part in text.value().replace("{{", "").split('{').skip(1) {
+                let name = part.split(['}', ':']).next().unwrap_or_default();
+                // In `format!("{now}", now = 5)` the name stands for the argument.
+                if !args.iter().any(|arg| gives(arg, name)) {
                     self.local(name);
                 }
             }
-            self.visit_expr(&arg);
+        }
+        for arg in &args {
+            match arg {
+                Expr::Assign(named) if text.is_some() => self.visit_expr(&named.right),
+                _ => self.visit_expr(arg),
+            }
         }
     }
 }
@@ -695,7 +716,10 @@ impl<'ast> Visit<'ast> for Values {
     }
 
     fn visit_expr_async(&mut self, e: &'ast syn::ExprAsync) {
+        // A `return` in an `async` block is the block's, not the function's.
+        let outer = std::mem::replace(&mut self.returns_random, false);
         self.conditional(|values| visit::visit_expr_async(values, e));
+        self.returns_random = outer;
     }
 
     fn visit_expr_return(&mut self, e: &'ast syn::ExprReturn) {

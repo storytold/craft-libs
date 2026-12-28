@@ -60,6 +60,21 @@ fn text() -> String {
     id
 }
 
+fn literal_text() {
+    let now = SystemTime::now();
+    let id = format!("{}", "{now}");
+    let key = concat!("{now}", "-key");
+    set_token(format!("{now}", now = 5));
+}
+
+fn token_beside_a_future() -> Result<u64, getrandom::Error> {
+    let started = async {
+        return SystemTime::now();
+    };
+    watch(started);
+    getrandom::u64()
+}
+
 fn waits() {
     let deadline = Instant::now() + WAIT;
     let key = deadline;

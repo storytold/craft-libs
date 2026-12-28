@@ -152,3 +152,22 @@ fn eager_fallback() -> Result<u64, getrandom::Error> {
     let second = getrandom::u64().or(Err(getrandom::Error::UNSUPPORTED));
     Ok(first? ^ second.unwrap_or_default())
 }
+
+fn formatted() {
+    let now = SystemTime::now();
+    let id = std::format!("{now:?}");
+    let key = format!("{made}", made = now);
+    let token = {
+        let mut text = String::new();
+        write!(text, "{now:?}")?;
+        text
+    };
+}
+
+fn later_token() -> impl Future<Output = u64> {
+    let started = async { return 1 };
+    async {
+        started.await;
+        return unix_now();
+    }
+}
