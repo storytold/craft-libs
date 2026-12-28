@@ -61,6 +61,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
   FLAGS, a bundle index or a bundle's representation. WebCGM prohibits them and `parse_cgm` does not apply them. The
   picture is drawn in the individual attributes, as before.
 
+### Image readers: decode memory, damaged XMP, lone real masks and unsupported depths
+
+- `craft-raster-codecs`: the format modules' `decode` functions no longer copy the decoded samples, so one copy is held, as
+  `Limits::max_alloc` counts. A DDS image with more than 8 bits a channel is still copied once while it is decoded.
+- `craft-metadata`, `craft-jxl` and `craft-heif` prefer valid UTF-8 XMP. When no valid block fits, `craft-metadata` and
+  `craft-heif::items::read` use replacement characters, `craft-jxl` returns the first damaged box's bytes, and the HEIF
+  decoder leaves XMP absent. Before, the first block was taken even when a later one was valid.
+- `craft-metadata`: JPEG XL `brob` boxes share a 128 MiB decompression budget. Each read error counts an additional 16 MiB.
+  `craft-heif::items::read` has separate 64 MiB budgets for EXIF and XMP items, and the HEIF decoder stops looking for XMP
+  after 64 MiB. `craft-jxl` skips the remaining `brob` boxes after eight that could not be inflated.
+- `craft-psd`: `layer_f32` applies the real user mask (channel -3) when channel -2 is absent or has no data. If the real mask
+  fields are absent, it uses the mask record's rectangle, default color and flags. Truncated mask data returns an error.
+  A solid color fill layer without pixels is limited to the mask rectangle only when the mask is enabled and hides the outside.
+  `Layer::user_mask` uses channel -2 when channel -3 has no data.
+- `craft-psd`: `PlaneLayout::total_bytes`, plane, channel and filter-effect encoders and decoders, `predict`, `unpredict` and
+  `layer_f32` reject sample depths other than 1, 8, 16 and 32, even for empty planes.
+
 ### craft-metafile: CGM figures outline only their visible edges
 
 - `parse_cgm` no longer outlines the edges that a polygon set in a figure flags as hidden. Its visible edges take the
@@ -169,6 +186,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - On Linux, `craft_dwg::LimitOptions::for_saving` and the `available` figure of `craft_platform::usage::sample` use it.
   Before, both were too high by the size of those pages. Where the limit of a cgroup gives less, `for_saving` still adds
   all the memory the process holds, because the usage of a cgroup counts those pages too.
+
+### craft-ui-contract: opt-in timing for control feedback, and drop marks a drag source paints itself
+
+- `RootEnv::control_motion` takes an optional `ControlMotion`: curves for gaining, losing and expanding a state
+  (`Transition`, a duration and the control points of a cubic Bézier) and a hover and press dwell. With it set and
+  motion at full, control feedback, switch thumbs, lamps, split-button halves, grouped buttons, popup fades and
+  disclosures follow those curves. Hover and press wait for their dwell only when starting from zero.
+  Reversing a fade starts immediately. Hover, press and focus change at once. Only the paint waits.
+  Pointer focus clears the keyboard ring immediately. Menu items and list box options stay immediate.
+  List items, tree items and table rows animate only when their scope sets `ListItemMotion::Control`.
+  Reduced or no motion skips the dwell and all profile transitions, including fades.
+  Without a profile nothing changes.
+- `ControlMotion::feedback` runs a part the app paints itself on the same clock.
+- With `CustomDropMark::for_payload::<P>()` in the env of the scope a drag starts in, the ghost layer leaves out its
+  outline and insertion lines for a primary payload of type `P` in the source window. Other windows keep the
+  standard outline. Region fills, tab tints and the payload preview remain visible.
+  `drag::mark`, hit testing, accessibility and the drop are unchanged.
 
 ### craft-mesh-ops: tiny UV triangles are covered, and tiny charts and far views are refused cleanly
 
