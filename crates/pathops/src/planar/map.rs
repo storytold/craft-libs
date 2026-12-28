@@ -1,6 +1,6 @@
 use super::graph::{
-    Edge, Fill, InputAnchors, Outlines, cycle_bezpath, far_end, find, half_segs, leaving_angle, origin, pin_ends, there_and_back, twin, unshear,
-    without_spurs,
+    Edge, Fill, InputAnchors, Outlines, cycle_bezpath, far_end, find, half_segs, leaving_angle, nearest_for, origin, pin_ends, there_and_back, twin,
+    unshear, without_spurs,
 };
 use super::index::{Crossings, RectIndex, SHEAR, UNSHEAR, mid};
 use super::touch::join_within;
@@ -522,7 +522,7 @@ pub(super) fn follows(a: &[Seg], b: &[Seg], apart: f64) -> bool {
     let near = |p: Point| {
         b.iter().any(|s| {
             let hull = kurbo::Rect::from_points(s.c.p0, s.c.p1).union(kurbo::Rect::from_points(s.c.p2, s.c.p3));
-            hull.inflate(apart, apart).contains(p) && kurbo::ParamCurveNearest::nearest(&s.c, p, 1e-9).distance_sq <= apart * apart
+            hull.inflate(apart, apart).contains(p) && nearest_for(&PathSeg::Cubic(s.c), p, apart).distance_sq <= apart * apart
         })
     };
     a.iter().all(|s| {

@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: large curves keep every piece of their outline in the planar map
+
+- Live Paint, Shape Builder and the gap search find the inputs a point lies on to the sweep's tolerance on curves of any
+  size. On curves of about 16,000 pt and longer the distance could be off by more than that tolerance. A closed curve
+  could then lose a piece of its outline, and the areas it encloses came out as one with what is around them.
+
 ### craft-ai, craft-publish, craft-update, craft-platform: access tokens stay out of a trace log
 
 - The HTTP client writes whole requests to the log at trace level. While the app's log records them,

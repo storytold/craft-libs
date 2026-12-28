@@ -3065,6 +3065,81 @@ fn a_nearly_level_curve_that_runs_out_and_back_keeps_its_length() {
 }
 
 #[test]
+fn a_large_ellipse_over_a_rectangle_keeps_its_whole_outline() {
+    for (x1, y1, scale) in [(66.7, 30.0, 400.0), (56.9, 36.3, 1000.0)] {
+        let scaled = |x0, y0, x1, y1| Rect::new(x0 * scale, y0 * scale, x1 * scale, y1 * scale);
+        let s = [
+            Shape::new(shapes::rectangle(scaled(20.0, 15.0, 120.0, 130.0)), FillRule::NonZero, 0),
+            Shape::new(shapes::ellipse(scaled(5.0, 7.0, x1, y1)), FillRule::NonZero, 1),
+        ];
+        let mut sources: Vec<_> = live_paint(&s).0.into_iter().map(|f| f.sources).collect();
+        sources.sort();
+        assert_eq!(sources, [vec![0], vec![0, 1], vec![1]], "Live Paint at {scale}");
+        let mut sources: Vec<_> = shape_builder(&s, false).regions.into_iter().map(|r| r.sources).collect();
+        sources.sort();
+        assert_eq!(sources, [vec![0], vec![0, 1], vec![1]], "Shape Builder at {scale}");
+    }
+}
+
+/// An open curve about 200,000 long, and points on it with their parameters.
+fn long_curve() -> (CubicBez, Vec<(f64, Point)>) {
+    let c = CubicBez::new((0.0, 0.0), (80_000.0, 900.0), (150_000.0, 30_000.0), (180_000.0, 70_000.0));
+    let on = (1..100).map(|k| f64::from(k) / 100.0).map(|t| (t, c.eval(t))).collect();
+    (c, on)
+}
+
+#[test]
+fn a_point_on_a_long_curve_is_found_on_it() {
+    let (c, on) = long_curve();
+    for (t, p) in on {
+        for tol in [1e-6, 1.6e-5, 0.1] {
+            let near = graph::nearest_for(&PathSeg::Cubic(c), p, tol);
+            assert!(near.distance_sq.sqrt() <= tol / 16.0, "{} from the point at {t} for {tol}", near.distance_sq.sqrt());
+        }
+    }
+    // A curve of no length has its one point nearest.
+    let dot = PathSeg::Cubic(CubicBez::new((3.0, 4.0), (3.0, 4.0), (3.0, 4.0), (3.0, 4.0)));
+    assert_eq!(graph::nearest_for(&dot, Point::ZERO, 1e-6).distance_sq, 25.0);
+}
+
+#[test]
+fn a_part_of_a_long_curve_follows_it() {
+    let (c, on) = long_curve();
+    for (t, _) in on {
+        let part = Seg { c: c.subsegment(0.0..t), line: false };
+        assert!(map::follows(&[part], &[Seg { c, line: false }], 1.6e-5), "the part up to {t}");
+    }
+}
+
+#[test]
+fn a_part_of_a_long_curve_lies_along_it() {
+    let (c, on) = long_curve();
+    for (t, _) in on {
+        assert!(live_paint::lies_along(PathSeg::Cubic(c.subsegment(0.0..t)), PathSeg::Cubic(c), 1e-6), "the part up to {t}");
+    }
+}
+
+#[test]
+fn a_line_that_ends_on_a_long_curve_leaves_no_gap() {
+    let (c, on) = long_curve();
+    let long = curve([c.p0, c.p1, c.p2, c.p3].map(|p| (p.x, p.y)), 0);
+    for (t, p) in on {
+        let ends_on_it = line((p.x, p.y), (p.x + 500.0, p.y - 9000.0), 1);
+        assert_eq!(find_gaps(&[long.clone(), ends_on_it], 0.01), Vec::<[Point; 2]>::new(), "the line that ends at {t}");
+    }
+}
+
+#[test]
+fn a_long_curve_passes_its_own_points() {
+    let (c, on) = long_curve();
+    let long = curve([c.p0, c.p1, c.p2, c.p3].map(|p| (p.x, p.y)), 0);
+    for (t, p) in on {
+        let (places, _) = contact_work(std::slice::from_ref(&long), p, 0.01).expect("one curve");
+        assert!(places >= 1, "the curve passes its own point at {t}");
+    }
+}
+
+#[test]
 fn holes_touching_at_a_point_stay_holes() {
     // Two small circles inside a big one, touching each other at (30,85): the big circle's face
     // has both as holes, and every face and region is one of the three.
