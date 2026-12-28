@@ -807,8 +807,11 @@ fn split_at_column_breaks(blocks: Vec<FBlock>) -> Vec<FBlock> {
 }
 
 /// `p` cut before each column break inside its text. The last piece has what belongs to the end
-/// of the paragraph; the pieces after the first have no list label and no drop cap.
+/// of the paragraph; the pieces after the first stay in its list item and look as it does, with no
+/// label, heading number or drop cap of their own.
 fn columns_of(mut p: model::Para) -> Vec<model::Para> {
+    // Marks that show nothing stay with the break after them, not in a paragraph of their own.
+    let shows = |piece: &[Inline]| !piece.iter().all(super::writer::is_mark);
     let mut done = Vec::new();
     let mut piece = Vec::new();
     for inline in std::mem::take(&mut p.inlines) {
@@ -818,8 +821,9 @@ fn columns_of(mut p: model::Para) -> Vec<model::Para> {
                 for (n, part) in text.split(COLUMN_BREAK).enumerate() {
                     if n > 0 {
                         // The break itself stays, first in its piece.
-                        if !piece.is_empty() {
-                            done.push(std::mem::take(&mut piece));
+                        if shows(&piece) {
+                            // Rejecting an inserted break joins the pieces again.
+                            done.push((std::mem::take(&mut piece), fmt.ins.clone().map(Box::new)));
                         }
                         piece.push(Inline::Text(format!("{COLUMN_BREAK}{part}"), fmt.clone()));
                     } else if !part.is_empty() {
@@ -831,9 +835,12 @@ fn columns_of(mut p: model::Para) -> Vec<model::Para> {
         }
     }
     let mut out = Vec::with_capacity(done.len() + 1);
-    for inlines in done {
-        out.push(model::Para { inlines, section: None, mark_ins: None, mark_del: None, ..p.clone() });
-        p.list = None;
+    for (inlines, mark_ins) in done {
+        out.push(model::Para { inlines, section: None, mark_ins, mark_del: None, ..p.clone() });
+        p.item = p.list.take().map(|l| l.level).or(p.item);
+        if matches!(p.kind, model::Kind::Heading(_)) {
+            p.extra.get_or_insert_with(Default::default).numbering = Some(super::writer::NO_HEADING);
+        }
         p.page_break = false;
         p.fmt_change = None;
         if let Some(x) = &mut p.extra {

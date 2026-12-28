@@ -187,9 +187,22 @@ fn list_xml_id(xml: &str) -> Option<String> {
     head.get(at..at + len).map(str::to_string)
 }
 
+/// A mark in the text that shows nothing: where a bookmark starts or ends.
+pub(super) fn is_mark(i: &Inline) -> bool {
+    matches!(i, Inline::Anchor(_) | Inline::AnchorEnd(_))
+}
+
+/// The numbering in a heading's [`Para::extra`] that makes it look as the heading only: the text
+/// going on after a column break is no heading of its own, and the outline doesn't number it.
+pub(super) const NO_HEADING: craft_wordmodel::props::NumRef = craft_wordmodel::props::NumRef { num: 0, level: 0 };
+
+fn no_heading(p: &Para) -> bool {
+    p.extra.as_ref().and_then(|x| x.numbering) == Some(NO_HEADING)
+}
+
 /// Paragraph `p` begins with a column break (Word's), which ODF states on the paragraph.
 fn starts_column(p: &Para) -> bool {
-    matches!(p.inlines.first(), Some(Inline::Text(t, _)) if t.starts_with(craft_wordmodel::para::COLUMN_BREAK))
+    matches!(p.inlines.iter().find(|i| !is_mark(i)), Some(Inline::Text(t, _)) if t.starts_with(craft_wordmodel::para::COLUMN_BREAK))
 }
 
 pub(super) fn pt(v: f32) -> String {
@@ -391,7 +404,8 @@ impl Writer {
             (Kind::Normal, Some(n), None) => n.to_string(),
             _ => parent_style(p.kind).to_string(),
         };
-        let mut props = String::new();
+        // First, what goes on the style itself (see `automatic_styles`).
+        let mut props = String::from(if no_heading(p) { "\u{3}" } else { "" });
         match p.align {
             Some(Align::Center) => props.push_str(" fo:text-align=\"center\""),
             Some(Align::Right) => props.push_str(" fo:text-align=\"end\""),
@@ -782,7 +796,7 @@ impl Writer {
         let style = self.para_style_at(p, start.as_ref());
         self.cur_style = style.clone();
         let tag = match p.kind {
-            Kind::Heading(n) => {
+            Kind::Heading(n) if !no_heading(p) => {
                 // Its own outline level when it sets one apart from its style's.
                 let level = p.extra.as_ref().and_then(|x| x.outline_level).map_or(n.into(), |l| u32::from(l) + 1);
                 out.push_str(&format!("<text:h text:style-name=\"{style}\" text:outline-level=\"{}\">", level.clamp(1, 10)));
@@ -1139,11 +1153,12 @@ impl Writer {
         }
         for ((parent, props, master), n) in &self.para_styles {
             let master = if master.is_empty() { String::new() } else { format!(" style:master-page-name=\"{}\"", x(master)) };
-            let (props, text) =
-                props.split_once('\u{2}').map_or((props.as_str(), String::new()), |(p, t)| (p, format!("<style:text-properties{t}/>")));
+            let (props, detach) =
+                props.strip_prefix('\u{3}').map_or((props.as_str(), ""), |p| (p, " style:default-outline-level=\"\" style:list-style-name=\"\""));
+            let (props, text) = props.split_once('\u{2}').map_or((props, String::new()), |(p, t)| (p, format!("<style:text-properties{t}/>")));
             let (attrs, children) = props.split_once('\u{1}').unwrap_or((props, ""));
             s.push_str(&format!(
-                "<style:style style:name=\"{n}\" style:family=\"paragraph\" style:parent-style-name=\"{parent}\"{master}><style:paragraph-properties{attrs}>{children}</style:paragraph-properties>{text}</style:style>"
+                "<style:style style:name=\"{n}\" style:family=\"paragraph\" style:parent-style-name=\"{parent}\"{detach}{master}><style:paragraph-properties{attrs}>{children}</style:paragraph-properties>{text}</style:style>"
             ));
         }
         for (i, kinds) in self.list_styles.iter().enumerate() {

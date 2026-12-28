@@ -1518,6 +1518,46 @@ fn a_column_break_inside_a_paragraph_starts_a_column_there() {
     assert_eq!(paras.iter().map(|p| p.section.is_some()).collect::<Vec<_>>(), [false, false, true, false]);
 }
 
+/// The pieces of a paragraph cut at a column break are one list item, one heading and one tracked
+/// insertion still, and marks before a break make no paragraph of their own.
+#[test]
+fn a_column_break_inside_a_paragraph_adds_no_item_heading_or_empty_paragraph() {
+    use craft_wordmodel::{Paragraph, para::Run, para_block, props::NumRef};
+    let mut d = Document::new();
+    let num = std::sync::Arc::make_mut(&mut d.numbering).add_list(craft_wordmodel::numbering::ListKind::Numbered);
+    let mut item = Paragraph::with_text("Left\u{e}Right", Default::default());
+    item.props.numbering = Some(NumRef { num, level: 0 });
+    d.body = vec![para_block(item)];
+    let xml = content_of(&export(&d).unwrap());
+    assert_eq!(xml.matches("<text:list-item>").count(), 1, "{xml}");
+    assert!(xml.split_once("</text:list-item>").unwrap().0.contains("Right"), "{xml}");
+
+    let mut heading = Paragraph::with_text("Left\u{e}Right", Default::default());
+    heading.props.style = Some("Heading1".into());
+    d.body = vec![para_block(heading)];
+    let xml = content_of(&export(&d).unwrap());
+    assert_eq!(xml.matches("<text:h ").count(), 1, "{xml}");
+    assert!(xml.contains("style:list-style-name=\"\""), "{xml}");
+    let back = import(&export(&d).unwrap()).unwrap();
+    assert!(back.body.iter().all(|b| b.as_para().unwrap().props.style.as_deref() == Some("Heading1")), "both look as the heading");
+
+    let mut marked = Paragraph::with_text("\u{fffc}\u{e}Text\u{fffc}", Default::default());
+    marked.objects =
+        vec![craft_wordmodel::InlineObject::BookmarkStart { name: "bm".into() }, craft_wordmodel::InlineObject::BookmarkEnd { name: "bm".into() }];
+    d.body = vec![para_block(marked)];
+    let back = import(&export(&d).unwrap()).unwrap();
+    assert_eq!(back.body.iter().map(|b| b.as_para().unwrap().plain_text()).collect::<Vec<_>>(), ["\u{e}Text"]);
+
+    d.revisions = vec![craft_wordmodel::Revision { author: "A".into(), ..Default::default() }];
+    let mut tracked = Paragraph::with_text("Left\u{e}Right", Default::default());
+    let ins = craft_wordmodel::props::CharProps { ins: Some(0), ..Default::default() };
+    tracked.runs = vec![Run { len: 4, props: Default::default() }, Run { len: 1, props: ins }, Run { len: 5, props: Default::default() }];
+    d.body = vec![para_block(tracked)];
+    let xml = content_of(&export(&d).unwrap());
+    let (before, after) = xml.split_once("<text:change-start").unwrap();
+    assert!(before.ends_with("Left") && after.split_once("<text:change-end").unwrap().0.contains("</text:p>"), "{xml}");
+}
+
 #[test]
 fn meta_modified_date_keeps_a_negative_offset() {
     let meta = |date: &str| format!("<office:document-meta><office:meta><dc:date>{date}</dc:date></office:meta></office:document-meta>");
