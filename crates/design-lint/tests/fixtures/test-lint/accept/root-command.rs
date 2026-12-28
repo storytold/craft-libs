@@ -122,6 +122,20 @@ trait Tool {
     }
 }
 
+mod chained {
+    use self::elevated as start;
+    use crate::clock::now as elevated;
+    use self::second as first;
+    use self::first as second;
+
+    fn elsewhere() {
+        use self::elevated as begin;
+        start();
+        begin();
+        first();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     fn as_root(file: &OsStr) {

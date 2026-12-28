@@ -400,6 +400,7 @@ pub(crate) fn owner_token() -> &'static [u8; 16] {
     TOKEN.get_or_init(new_owner_token)
 }
 
+// random/source: allow(the system seeds the keys of `RandomState` on every target this function is built for)
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 fn new_owner_token() -> [u8; 16] {
     use std::hash::{BuildHasher, Hash, Hasher};

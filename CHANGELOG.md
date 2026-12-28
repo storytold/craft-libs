@@ -4,6 +4,48 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-design-lint: `root/unchecked` reports commands that run as root without a reason
+
+- Outside test code, `test-lint` reports each place that starts a command as root: `run_as_root`, a call of `pkexec()`
+  and the names `pkexec`, `sudo`, `doas` and `run0`. A `// root/unchecked: allow(<reason>)` marker says why no file that
+  the command takes can change after its checksum was checked.
+
+### craft-design-lint: `http/logged-credential` reports credentials sent without a question about the log
+
+- `craft-design-lint test-lint` reports a header, form field or query parameter that holds a credential in a request of
+  `ureq`, when the function that adds it does not call `craft_http_log::records_bytes()`. A credential in a query needs
+  `records_addresses()` too. A call in a helper in the same file counts if the helper adds no credentials. Calls in
+  every caller of a private function in the same file also count.
+
+### craft-cloud-ui: every signature request has its own random number
+
+- The idempotency key of a request that the e-sign dialog sends holds a number from the system or, on the web, from
+  Web Crypto. Before, a web app started from the same number on every page load, so a request could repeat the key of
+  an earlier one, and a provider that follows the contract then returns the earlier envelope. A retry of an unchanged
+  request keeps its key.
+- When there is no random number, the dialog sends nothing and shows a message. An app with translated labels sets its
+  own text with the new `EsignDialog::no_random_number_label`.
+
+### craft-suite-account, craft-web-host: ids and link tokens come from the system's random numbers
+
+- The id of a portable folder's keychain entries and the token of a second window's link are random numbers alone. When
+  there are none, the sign-in returns `Error::Io` and `PopupOpener::open` returns `LinkError::Failed`. Folders that
+  have an id keep it.
+
+### craft-design-lint: `random/source` reports random values that another run can have too
+
+- Outside test code, `test-lint` reports the time or the process id in a value named as a key, a salt, a token, a seed
+  or an id, `RandomState::new()` and `RandomState::default()`, and random numbers from `getrandom` whose error is
+  dropped. A `// random/source: allow(<reason>)` marker exempts a line or a whole function.
+
+### craft-testkit, craft-design-lint: servers keep places for connections that have not signed in
+
+- New `craft_testkit::waiting::fill_waiting_places` tests a local server whose clients sign in with a token. It fills
+  the places for new connections with silent ones and checks that a client with the token is still served.
+- `test-lint` has the new rule `server/waiting-places`. Outside test code it reports a `for` loop over
+  `listener.incoming()` that gives its connections no place of `craft_control_protocol::connections::Connections`.
+  A `// server/waiting-places: allow(<reason>)` marker exempts a loop.
+
 ### craft-ai, craft-publish, craft-update, craft-platform: access tokens stay out of a trace log
 
 - The HTTP client writes whole requests to the log at trace level. While the app's log records them,
@@ -161,6 +203,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   by default. It reports progress, and canceling it stops the worker. `decode` and its limits do not change.
 - The worker's messages have a new version. An app that starts another program as its worker needs both built from the
   same craft-dwg.
+
+### craft-affinity and craft-doc: files are read by ranges
+
+- `craft_affinity::read_from`, `preview_from` and `container::Archive::open_from` read an Affinity file from a
+  `craft_media::ByteSource`: the header, the tables and the entries the document uses, not the whole file.
+  `preview_from` returns the new `OwnedPreview`.
+- `craft_doc::PcraftBundle` opens a `.pcraft` bundle from a `ByteSource` once and reads its document, previews, layers
+  and color profile from it. Entries that are not asked for are not read, except bytes of them in about the last 64 KiB
+  of a file that ends with a ZIP comment, and near the entries' headers when the ZIP central directory is missing or
+  damaged.
+- A source that can't be read gives the new `craft_affinity::Error::Io` or `craft_doc::Error::Read`. **Breaking:**
+  `craft_affinity::Error` is not `#[non_exhaustive]`, so a `match` that lists its variants needs an arm for `Io`.
+- The functions that take bytes read as before. Compressed entries are decoded as they are read.
 
 ### craft-ui-panels: dialog buttons keep their size when the footer shows a message
 
@@ -396,6 +451,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the leftover piece counted as a second gap; the gap count for such an outline is now one, and open outlines chain
   before closed ones, so loop order changes where an outline is open. A chain that reaches a vertex where an open
   outline ends stops there, so a closed loop sharing that vertex stays a separate loop. Closed outlines are unchanged.
+
+### craft-jxl, craft-raw: JPEG XL container boxes and extra channels no longer take memory outside the decoder's limit
+
+- `craft_jxl::decode` and `decode_with_color` give the decoder only the container signature and codestream boxes.
+  The file type, level, JPEG reconstruction data, and other boxes are left out to avoid untracked allocations.
+- `Metadata` holds the first Exif and XMP boxes that fit, wherever they are in the file. Plain and inflated payloads
+  share a separate per-file budget equal to the tracked decoder allocation limit. A box that exceeds either applicable
+  budget is skipped. Inflated bytes from skipped boxes count toward the shared 8 MiB Brotli budget, and a later
+  compressed box is read only if some of that budget remains.
+- The rendered frame is read a row at a time and holds the color channels and the first alpha channel. A copy of every
+  extra channel used to be made next to the result.
+- craft-raw passes only the JPEG XL signature and codestream boxes to the decoder in `decode` and the header probes.
+  Only `decode` reads rendered rows.
+- `craft_jxl::pixel_boxes` streams the container signature and codestream boxes to a decoder that accepts
+  a container without `ftyp`, such as jxl-oxide. Do not save this stream as a JPEG XL file. The new
+  `container` feature provides this API without building a decoder.
 
 ### craft-image-codecs: a small JPEG 2000 file can no longer take memory past `max_alloc`
 

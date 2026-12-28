@@ -1,0 +1,117 @@
+//! Servers that give each connection a place, loops over something else, and servers of tests.
+
+use std::net::TcpListener;
+
+pub fn admits_tcp(listener: &TcpListener, connections: &Connections) {
+    for stream in listener.incoming().flatten() {
+        let Ok(seat) = connections.admit_tcp(&stream) else { continue };
+        serve((stream, seat));
+    }
+}
+
+pub fn admits(listener: &TcpListener, connections: &Connections) {
+    for stream in accepted(listener.incoming(), pause) {
+        match connections.admit(close(&stream)) {
+            Ok(seat) => serve((stream, seat)),
+            Err(why) => refuse(stream, why),
+        }
+    }
+}
+
+pub fn admits_or_ends(listener: &TcpListener, connections: &Connections) -> Result<(), Refused> {
+    for stream in listener.incoming().flatten() {
+        let seat = connections.admit_tcp(&stream)?;
+        serve((stream, seat));
+    }
+    for stream in listener.incoming().flatten() {
+        let seat = connections.admit_tcp(&stream);
+        if seat.is_err() {
+            continue;
+        }
+        serve((stream, seat));
+    }
+    Ok(())
+}
+
+pub fn admits_by_path(listener: &TcpListener, connections: &Connections) {
+    for stream in listener.incoming().flatten() {
+        let Ok(seat) = Connections::admit_tcp(connections, &stream) else { continue };
+        serve((stream, seat));
+    }
+    #[cfg(test)]
+    for stream in listener.incoming() {
+        serve(stream);
+    }
+    match mode() {
+        #[cfg(test)]
+        Mode::Plain => {
+            for stream in listener.incoming() {
+                serve(stream);
+            }
+        }
+        _ => {}
+    }
+    let mode = ModeSettings {
+        #[cfg(test)]
+        plain: {
+            for stream in listener.incoming() {
+                serve(stream);
+            }
+        },
+    };
+}
+
+impl Service {
+    #[cfg(test)]
+    const SERVE_TEST: fn(&TcpListener) = |listener| {
+        for stream in listener.incoming() {
+            serve(stream);
+        }
+    };
+
+    fn answer(&mut self) {
+        for (id, request) in self.incoming() {
+            self.send(id, request);
+        }
+    }
+}
+
+pub fn edges(graph: &Graph) {
+    for edge in graph.incoming(NODE) {
+        visit(edge);
+    }
+}
+
+pub fn one_browser(listener: &TcpListener) {
+    // server/waiting-places: allow(one connection is served at a time and none signs in)
+    for stream in listener.incoming() {
+        serve(stream);
+    }
+}
+
+pub fn one_browser_on_lines(listener: &TcpListener) {
+    // server/waiting-places: allow(one connection is served at a time and none signs in)
+    for stream in listener
+        .incoming()
+        .flatten()
+    {
+        serve(stream);
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+pub fn stand_in(listener: &TcpListener) {
+    for stream in listener.incoming() {
+        serve(stream);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {
+        for stream in listener().incoming() {
+            assert!(stream.is_ok());
+        }
+    }
+}

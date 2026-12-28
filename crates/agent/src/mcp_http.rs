@@ -1083,7 +1083,7 @@ Content-Length: 0
             s.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
             s
         };
-        let status = |s: &mut TcpStream, token: &str| {
+        let post = |s: &mut TcpStream, token: &str| {
             let head = format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Length: 2\r\n\r\n[]");
             s.write_all(head.as_bytes()).expect("send");
             let mut reader = BufReader::new(s);
@@ -1104,23 +1104,23 @@ Content-Length: 0
             reader.read_exact(&mut vec![0; length]).expect("the body");
             line.split_whitespace().nth(1).unwrap_or_default().to_string()
         };
-        // A read that ends in a time-out means that the connection is still open.
-        let closed = |mut s: &TcpStream| match s.read(&mut [0; 1]) {
-            Ok(n) => n == 0,
-            Err(e) => !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut),
+        // Every second connection sends a wrong token first, which leaves it among those that wait.
+        let mut wrong = false;
+        let waiting = || {
+            let mut s = connect();
+            wrong = !wrong;
+            if wrong {
+                assert_eq!(post(&mut s, "wrong"), "401");
+            }
+            s
         };
-        // A wrong token leaves a connection among those that wait.
-        let mut refused = connect();
-        assert_eq!(status(&mut refused, "wrong"), "401");
-        let silent: Vec<TcpStream> = (1..MAX_WAITING).map(|_| connect()).collect();
-        let mut program = connect();
-        assert_eq!(status(&mut program, &endpoint.token()), "200");
-        assert!(closed(&refused), "the connection that waited longest is still open");
-        // The program's connection is not one of those that make place.
-        let more: Vec<TcpStream> = (0..=MAX_WAITING).map(|_| connect()).collect();
-        assert!(closed(&silent[0]), "the next one is still open");
-        assert_eq!(status(&mut program, &endpoint.token()), "200");
-        drop((silent, more));
+        let served = |s: &mut TcpStream| assert_eq!(post(s, &endpoint.token()), "200");
+        let program = || {
+            let mut s = connect();
+            served(&mut s);
+            s
+        };
+        craft_testkit::waiting::fill_waiting_places(MAX_WAITING, waiting, program, served);
     }
 
     #[test]

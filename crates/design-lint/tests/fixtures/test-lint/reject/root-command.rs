@@ -77,3 +77,19 @@ mod apart {
         }
     }
 }
+
+mod chained {
+    use self::elevated as start;
+    use crate::install::run_as_root as elevated;
+    use start as again;
+
+    fn of_its_own_imports(file: &OsStr) {
+        start(&[file]);
+        again(&[file]);
+    }
+
+    fn in_a_block(file: &OsStr) {
+        use again as begin;
+        begin(&[file]);
+    }
+}

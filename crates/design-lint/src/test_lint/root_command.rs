@@ -38,6 +38,34 @@ pub(super) fn check(src: &str, tree: &syn::File, path: &Path) -> Vec<Finding> {
 /// Each imported name in the code, and the last name of the path it stands for.
 type Imports = Vec<(String, String)>;
 
+/// An import of the module or the block at hand.
+struct OwnImport {
+    local: String,
+    /// The last name of its path, or what that stands for in a module around this one.
+    original: String,
+    /// Whether the path names something in the same module or block, which can be an import too.
+    near: bool,
+}
+
+impl OwnImport {
+    /// The last name of the path that the import stands for, through the other imports of its scope and the `outer` ones.
+    fn follow(&self, own: &[Self], outer: &Imports) -> String {
+        let mut import = self;
+        // No more steps than imports: code that does not compile can go in a circle.
+        for _ in own {
+            if !import.near {
+                break;
+            }
+            let Some(next) = own.iter().find(|other| other.local == import.original) else {
+                let known = outer.iter().find(|(local, _)| *local == import.original);
+                return known.map_or(&import.original, |(_, original)| original).clone();
+            };
+            import = next;
+        }
+        import.original.clone()
+    }
+}
+
 struct Scan {
     /// Whether the file is one of `craft-update`, where a field `run` is that of `install::linux::Root`.
     updater: bool,
@@ -52,14 +80,15 @@ struct Scan {
 
 impl Scan {
     /// Runs a walk of a module or a block with the imports among its `items` and the `outer` ones, which they hide.
-    fn scope<'e>(&mut self, items: impl Iterator<Item = &'e Item>, mut outer: Imports, walk: impl FnOnce(&mut Self)) {
+    /// In a module (`of_module`), `self` names the imports among the `items`.
+    fn scope<'e>(&mut self, items: impl Iterator<Item = &'e Item>, mut outer: Imports, of_module: bool, walk: impl FnOnce(&mut Self)) {
         let mut paths = Vec::new();
         for item in items.filter(|item| !for_tests(item_attrs(item))) {
             if let Item::Use(item) = item {
                 flatten_use(&mut Vec::new(), &item.tree, &mut paths);
             }
         }
-        let mut inner = Imports::new();
+        let mut own = Vec::new();
         for (local, mut path) in paths {
             let Some(local) = local else {
                 // `use super::*`
@@ -70,8 +99,11 @@ impl Scan {
             // `use super::start` stands for what the outer module's `start` stands for.
             let import = self.imports_of(&path).and_then(|imports| imports.iter().find(|(name, _)| *name == last));
             let original = import.map(|(_, original)| original.clone()).unwrap_or(last);
-            inner.push((local, original));
+            // `use self::elevated as start` and `use elevated as start` stand for what another import here stands for.
+            let near = path.is_empty() || of_module && path == ["self"];
+            own.push(OwnImport { local, original, near });
         }
+        let mut inner: Imports = own.iter().map(|import| (import.local.clone(), import.follow(&own, &outer))).collect();
         let hidden: HashSet<_> = inner.iter().map(|(local, _)| local.clone()).collect();
         inner.extend(outer.into_iter().filter(|(local, _)| !hidden.contains(local)));
         let before = std::mem::replace(&mut self.imports, inner);
@@ -82,7 +114,7 @@ impl Scan {
     /// Runs a walk of a file or a module, which sees the imports around it only through a path or `use super::*`.
     fn module(&mut self, items: &[Item], walk: impl FnOnce(&mut Self)) {
         self.modules.push(Imports::new());
-        self.scope(items.iter(), Imports::new(), |scan| {
+        self.scope(items.iter(), Imports::new(), true, |scan| {
             if let Some(own) = scan.modules.last_mut() {
                 own.clone_from(&scan.imports);
             }
@@ -194,7 +226,7 @@ impl<'ast> Visit<'ast> for Scan {
 
     fn visit_block(&mut self, block: &'ast Block) {
         let items = block.stmts.iter().filter_map(|stmt| if let Stmt::Item(item) = stmt { Some(item) } else { None });
-        self.scope(items, self.imports.clone(), |scan| visit::visit_block(scan, block));
+        self.scope(items, self.imports.clone(), false, |scan| visit::visit_block(scan, block));
     }
 
     fn visit_expr_call(&mut self, e: &'ast syn::ExprCall) {
