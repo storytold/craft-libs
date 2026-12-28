@@ -4,10 +4,13 @@ use crate::canvas::Canvas;
 use crate::dib::Rgba;
 use crate::{Item, MAX_BYTES, Seg, is_metafile, parse};
 
+mod chunks;
 mod clips;
 mod limits;
 mod model;
+mod parts;
 mod played;
+mod regions;
 
 fn h16(v: i32) -> Vec<u8> {
     (v as i16).to_le_bytes().to_vec()

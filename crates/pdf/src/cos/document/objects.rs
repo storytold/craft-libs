@@ -60,9 +60,22 @@ impl Document {
     /// There is no cross-reference chain to append to: the index was rebuilt from object
     /// headers because the file's own was unusable (see [`Self::repair_log`]), or the document
     /// was built from scratch ([`Self::new_empty`]). A save writes such a document in full, even
-    /// when nothing was edited: for a repaired file that is what puts the repair on disk.
+    /// when nothing was edited: for a repaired file that is what puts the repair on disk. The
+    /// signatures in a signed file do not hold after such a save (ISO 32000-2 §12.8.1), so an app
+    /// warns before it. When [`Self::rebuilt_at_limit`] is true as well, higher limits can avoid it.
     pub fn reconstructed(&self) -> bool {
         self.revisions.is_empty()
+    }
+
+    /// Whether the index was rebuilt from object headers only because the file's cross-reference data
+    /// goes past [`OpenLimits::xref_sections`](super::OpenLimits::xref_sections) or
+    /// [`OpenLimits::xref_rows`](super::OpenLimits::xref_rows). The data after the limit was not
+    /// read, so it can be damaged as well. If it is not, a file opened with higher limits
+    /// ([`Self::open_with_limits`]) is not rebuilt, and
+    /// [`write_incremental`](crate::cos::write_incremental) appends to it, which keeps its signatures,
+    /// unless an edit needs a full save ([`Self::full_save_required`], [`Self::encryption_changed`]).
+    pub fn rebuilt_at_limit(&self) -> bool {
+        self.rebuilt_at_limit
     }
 
     /// Where each revision of the file ends (oldest first): the byte after the `%%EOF` (and its
@@ -753,9 +766,9 @@ impl Document {
         })
     }
 
-    /// Opened with a tighter stream limit than editing uses ([`Document::open_with_stream_limit`]).
+    /// Opened with a tighter stream limit than editing uses ([`OpenLimits::stream_bytes`](super::OpenLimits::stream_bytes)).
     pub(crate) fn stream_limited(&self) -> bool {
-        self.stream_limit < crate::cos::object::MAX_DECODED
+        self.limits.stream_bytes < crate::cos::object::MAX_DECODED
     }
 
     pub(crate) fn object_reader(&self) -> ObjectReader {
@@ -844,7 +857,7 @@ impl Document {
         let readable = crate::cos::security::following(Cow::Borrowed(s), || self.with_direct_parms(s));
         #[cfg(test)]
         super::tests::OBJSTM_DECODES.with(|decodes| decodes.set(decodes.get() + 1));
-        let data = readable.decoded_within(self.stream_limit)?;
+        let data = readable.decoded_within(self.limits.stream_bytes)?;
         let mut lx = Lexer::new(&data, 0);
         let mut index = Vec::with_capacity(n);
         for _ in 0..n {
@@ -1141,8 +1154,21 @@ impl Document {
 
     /// Rebase this document on bytes written by the writer (after a save): edits become part of
     /// the file and the overlay is cleared, so the next incremental save appends only new edits.
+    /// The limits this document was opened with hold for the new one as well, with room for the
+    /// cross-reference sections and rows written by a save. The returned document keeps the
+    /// raised limits.
     pub fn reopen_after_save(&self, bytes: Arc<Vec<u8>>) -> Result<Self, CosError> {
-        Document::open(bytes)
+        // A linearized save writes two sections.
+        let xref_sections = self.limits.xref_sections.max(self.revisions.len().saturating_add(1)).max(2);
+        // A row for each edit, and one each for the information dictionary a save dates, object 0
+        // and the cross-reference stream itself.
+        let added = self.overlay.len().saturating_add(3);
+        let append_rows = self.limits.xref_rows.saturating_add(added);
+        // A full save can add an information dictionary and one object stream per written object.
+        // Object 0 and the cross-reference stream each take one more row.
+        let full_save_rows = self.entries.row_count().saturating_add(self.overlay.len()).saturating_add(1).saturating_mul(2).saturating_add(2);
+        let xref_rows = append_rows.max(full_save_rows);
+        Document::open_with_limits(bytes, None, &super::OpenLimits { xref_sections, xref_rows, ..self.limits })
     }
 
     // ── cross-reference parsing ─────────────────────────────────────────────────────────────

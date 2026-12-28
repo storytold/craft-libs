@@ -267,8 +267,8 @@ fn nothing_more_dispatched(rx: &Receiver<ControlRequest>, server: server::Listen
     rx.recv_timeout(HANG).err() == Some(RecvTimeoutError::Disconnected)
 }
 
-/// With `MAX_CONNECTIONS` connections open, the next one is told `connection limit reached` and closed; once one of
-/// the open ones ends, its place serves a new connection.
+/// With `MAX_CONNECTIONS` clients authenticated, the next connection is told `connection limit reached` and closed; once
+/// one of them ends, its place serves a new connection.
 #[trial]
 fn connections_past_the_limit_are_refused_with_the_reason() {
     let (rx, server, ended) = serve_counting_ends();
@@ -278,8 +278,7 @@ fn connections_past_the_limit_are_refused_with_the_reason() {
         let reader = BufReader::new(stream.try_clone().expect("cloned"));
         (stream, reader)
     };
-    // Unauthenticated, so each holds its place until it closes or the authentication deadline passes.
-    let mut open: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| connect().0).collect();
+    let mut open: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| authenticated(server.addr).0).collect();
 
     let (mut extra, mut reader) = connect();
     let auth = json!({"id": 1, "method": "auth", "params": {"token": TOKEN}});
@@ -312,8 +311,7 @@ fn silent_refused_peers_do_not_delay_the_next_refusal() {
         stream.set_read_timeout(Some(HANG)).expect("timeout");
         stream
     };
-    // Unauthenticated, so each holds its place until it closes.
-    let open: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| connect()).collect();
+    let open: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| authenticated(server.addr).0).collect();
     // More silent peers than drains may run at once, so the later ones are refused past the cap.
     let silent: Vec<TcpStream> = (0..2 * MAX_CONNECTIONS).map(|_| connect()).collect();
     // Each reads its refusal, sending nothing, so it stays silent and its drain (if it got one) runs on.
@@ -826,35 +824,35 @@ fn a_complete_json_request_at_eof_can_reach_the_app() {
     assert!(nothing_more_dispatched(&rx, server, &ended, 1), "it ran exactly once");
 }
 
-/// Ported from WordCraft (#7317). Connections that never authenticate cannot fill the server: past the limit a new
-/// one is refused, and a slot freed by a closed connection is admitted again.
+/// Connections that never authenticate do not keep a client with the token out: when as many wait as the server lets
+/// wait, a new connection closes the one that has waited longest, and authenticated clients stay connected.
 #[trial]
-fn idle_unauthenticated_connections_are_limited() {
-    use craft_automation::security::MAX_CONNECTIONS;
-    // The server's clock stands still, so only the limit refuses.
+fn a_client_with_the_token_is_served_while_silent_connections_fill_every_waiting_place() {
+    // As many as may wait to authenticate.
+    const WAITING: usize = 16;
+    // The server's clock stands still, so no silent connection reaches the authentication deadline.
     let (rx, server, ended) = serve_counting_ends();
-    let idle: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| TcpStream::connect(server.addr).expect("connected")).collect();
-    // Admission is counted by the accept thread: it is done once the next connection is answered.
-    let refused = |addr| {
-        let stream = TcpStream::connect(addr).expect("connected");
+    let silent_peer = || {
+        let stream = TcpStream::connect(server.addr).expect("connected");
         stream.set_read_timeout(Some(HANG)).expect("timeout");
-        read_json(&mut BufReader::new(stream))
+        stream
     };
-    let reply = refused(server.addr).expect("a refusal");
-    assert_eq!(reply["ok"], false);
-    assert!(reply["error"].as_str().is_some_and(|e| e.contains("limit")), "{reply}");
-    drop(idle);
-    // The freed slots go back as the closed connections are noticed.
-    for _ in 0..MAX_CONNECTIONS {
-        ended.recv_timeout(HANG).expect("a closed connection ended");
-    }
-    let mut stream = TcpStream::connect(server.addr).expect("connected");
-    stream.set_read_timeout(Some(HANG)).expect("timeout");
-    let mut reader = BufReader::new(stream.try_clone().expect("cloned"));
-    writeln!(stream, "{}", json!({"id": "auth", "method": "auth", "params": {"token": TOKEN}})).expect("written");
-    assert_eq!(read_json(&mut reader).expect("a reply")["ok"], true, "a freed slot is admitted again");
-    drop((stream, reader));
-    assert!(nothing_more_dispatched(&rx, server, &ended, 1));
+    let mut connections = 0;
+    let silent = craft_testkit::waiting::fill_waiting_places(
+        WAITING,
+        || {
+            connections += 1;
+            silent_peer()
+        },
+        || authenticated(server.addr),
+        |(client, reader)| {
+            writeln!(client, "{}", json!({"id": 2, "method": "auth"})).expect("written");
+            assert_eq!(read_json(reader).expect("a reply")["id"], 2, "the authenticated client is still served");
+        },
+    );
+    drop(silent);
+    // The two clients ended too.
+    assert!(nothing_more_dispatched(&rx, server, &ended, connections + 2), "nothing was dispatched");
 }
 
 /// A request's reply is a plain `Sender<ControlResponse>`: an app may swap in its own channel (to read the answer

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use super::tables::{AppId, BlockRecord, DimStyle, Layer, Linetype, TextStyle, Ucs, View, Vport};
-use super::{Groups, Point, parse_handle};
+use super::{Groups, Point, outside_app, parse_handle, subclass_at};
 use crate::{SectionRef, Tag, Version, section_slices};
 
 /// One record: its type (the value of its `0` group, trimmed) and the groups up to the next one.
@@ -24,7 +24,7 @@ impl<'a> Record<'a> {
     }
     /// The record's owner: the first group 330 outside application-defined groups.
     pub fn owner(&self) -> Option<u64> {
-        super::outside_app(self.tags).find(|(_, t)| t.code == 330).and_then(|(_, t)| parse_handle(&t.str()))
+        self.groups().handle(330)
     }
 }
 
@@ -237,13 +237,12 @@ impl Layout {
     /// The typed form of a LAYOUT record. Its own groups follow the `AcDbLayout` marker (the
     /// plot settings before it reuse the codes); a record without the marker is read whole.
     pub fn read(r: &Record<'_>) -> Option<Layout> {
-        let start = r.tags.iter().position(|t| t.code == 100 && t.str_ref().is_some_and(|s| s.trim() == "AcDbLayout")).unwrap_or(0);
-        let own = Groups(r.tags.get(start..).unwrap_or(&[]));
+        let marker = subclass_at(r.tags, "AcDbLayout");
+        let own = Groups(r.tags.get(marker.unwrap_or(0)..).unwrap_or(&[]));
         let name = own.name(1)?;
         let corner = |x: i32, y: i32| Some([own.f(x)?, own.f(y)?]);
-        // A LAYOUT has two 330s, its dictionary and its block record: the block record is the
-        // one among its own groups, or the last where there is no marker.
-        let block_record = own.handle(330).or_else(|| r.tags.iter().rfind(|t| t.code == 330).and_then(|t| parse_handle(&t.str())));
+        // A LAYOUT has two 330s, its dictionary and its block record.
+        let block_record = own.own_330(marker.is_some());
         Some(Layout { handle: r.handle(), name, tab_order: own.i_or(71, 0), block_record, limits: corner(10, 20).zip(corner(11, 21)) })
     }
 }
@@ -259,7 +258,7 @@ impl Dictionary {
     pub fn read(r: &Record<'_>) -> Dictionary {
         let mut entries = Vec::new();
         let mut name: Option<String> = None;
-        for t in r.tags {
+        for (_, t) in outside_app(r.tags) {
             match t.code {
                 3 => name = Some(t.str()),
                 350 | 360 => {
@@ -374,7 +373,7 @@ impl<'a> Document<'a> {
             let (entities, strays) = entity_records(body);
             skipped = skipped.saturating_add(strays);
             let g = r.groups();
-            let name = [2, 3].iter().filter_map(|c| g.0.iter().find(|t| t.code == *c)?.str_ref()).map(str::trim).find(|n| !n.is_empty());
+            let name = [2, 3].iter().filter_map(|c| g.first(*c)?.str_ref()).map(str::trim).find(|n| !n.is_empty());
             self.blocks.push(Block { tags: r.tags, name: name.unwrap_or_default(), entities, end });
         }
         skipped
@@ -415,7 +414,7 @@ impl<'a> Document<'a> {
     /// Table record handle → name for the records of type `kind` (`LAYER`, `STYLE`, `LTYPE`...):
     /// what a handle group (a DIMSTYLE's 340, a VIEWPORT's 331) names.
     pub fn table_names(&self, kind: &str) -> HashMap<u64, &'a str> {
-        let name = |r: &Record<'a>| r.tags.iter().find(|t| t.code == 2).and_then(Tag::str_ref);
+        let name = |r: &Record<'a>| r.groups().first(2).and_then(Tag::str_ref);
         self.tables.iter().filter(|r| r.kind == kind).filter_map(|r| Some((r.handle()?, name(r)?))).collect()
     }
 
@@ -459,7 +458,7 @@ impl<'a> Document<'a> {
         let mut names = HashMap::new();
         for r in self.objects.iter().filter(|r| r.kind == "DICTIONARY" || r.kind == "ACDBDICTIONARYWDFLT") {
             let mut name = None;
-            for t in r.tags {
+            for (_, t) in outside_app(r.tags) {
                 match t.code {
                     3 => name = t.str_ref(),
                     350 | 360 => {

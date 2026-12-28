@@ -29,7 +29,9 @@ use crate::runtime::access::scope;
 use crate::runtime::access::{self, Politeness};
 use crate::runtime::commands;
 use crate::runtime::egui::{alloc, areas, child, pass, repaint, response, sizing, style};
-use crate::runtime::env::{AppValues, ArenaId, ColumnSweep, EnclosingPanel, Env, FooterSlotOf, Installed, Label, Message, RowLine, ThemeScope};
+use crate::runtime::env::{
+    AppValues, ArenaId, ColumnSweep, EnclosingPanel, Env, FooterSlotOf, Installed, Label, Message, RowLine, ScrollOwner, ThemeScope,
+};
 use crate::runtime::focus::FocusPolicy;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::{Driver, Presence, spec};
@@ -104,42 +106,51 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         crate::contract::steps::ShapeKind::Body
     }
 
+    #[inline(never)]
     fn regions(&self, id: Id) -> Vec<(Id, Vec2)> {
         self.region_records(id)
     }
 
+    #[inline(never)]
     fn in_flow(&self, comp: &C) -> bool {
         in_flow(comp.props(Internal::new()))
     }
 
+    #[inline(never)]
     fn host(&mut self, comp: &C, at: crate::contract::run::HostCx<'_>) -> Box<dyn crate::contract::run::Host> {
         self.host_in(comp.props(Internal::new()), at)
     }
 
     /// A container that is an instance of its command scope sees itself in its own context's chain, so a focused
     /// container (a canvas) is the instance its chords and the commands it takes reach.
+    #[inline(never)]
     fn instance_scope(&self, comp: &C) -> Option<commands::CommandScope> {
         comp.props(Internal::new()).command_scope
     }
 
+    #[inline(never)]
     fn theme_scope(&self, comp: &C) -> Option<ThemeScope> {
         comp.props(Internal::new()).theme.clone()
     }
 
+    #[inline(never)]
     fn fit_rank(&self, comp: &C) -> Option<u8> {
         comp.props(Internal::new()).fit_rank
     }
 
+    #[inline(never)]
     fn memory_owner(&self, comp: &C) -> Option<Id> {
         comp.props(Internal::new()).owner
     }
 
+    #[inline(never)]
     fn dismissed(&mut self, comp: &mut C, cx: &mut Cx<'_, C>, why: CloseReason) {
         self.dismissed_in(&mut PassOf { comp, cx }, why);
     }
 
     /// The scope of a layer, full-window or viewport mount is the host's (one scope per layer, from `Overlay.focus`;
     /// a full-window mount's overlay carries `props.focus`); `Inline` and `Pane` containers push `props.focus`.
+    #[inline(never)]
     fn focus(&self, comp: &C) -> Option<FocusPolicy> {
         let props = comp.props(Internal::new());
         if matches!(props.mount, Mount::Layer(_) | Mount::Viewport { .. }) {
@@ -155,18 +166,22 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         (props.focus != FocusPolicy::NONE).then_some(props.focus)
     }
 
+    #[inline(never)]
     fn arena(&self, comp: &C) -> bool {
         comp.props(Internal::new()).arena
     }
 
+    #[inline(never)]
     fn expanded(&self, comp: &C) -> Option<bool> {
         comp.props(Internal::new()).collapse.map(|_| self.open)
     }
 
+    #[inline(never)]
     fn roving(&self, comp: &C) -> Option<Roving> {
         comp.props(Internal::new()).roving.as_deref().copied()
     }
 
+    #[inline(never)]
     fn key_role(&self, comp: &C) -> KeyRole {
         let props = comp.props(Internal::new());
         KeyRole::new()
@@ -174,18 +189,22 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
             .document(props.scroll_owner)
     }
 
+    #[inline(never)]
     fn position(&self, comp: &C) -> Option<SetPosition> {
         comp.props(Internal::new()).position
     }
 
+    #[inline(never)]
     fn live(&self, comp: &C) -> Option<Politeness> {
         comp.props(Internal::new()).live
     }
 
+    #[inline(never)]
     fn scrolls(&self, comp: &C) -> (bool, bool) {
         scroll_of(comp.props(Internal::new())).map_or((false, false), |scroll| (scroll.vertical_on(), scroll.horizontal_on()))
     }
 
+    #[inline(never)]
     fn read(&mut self, comp: &mut C, stage: &mut MemoryStage, id: Id, env: &Env) {
         self.read_in(comp, stage, id, env);
     }
@@ -194,32 +213,44 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         self.overflow
     }
 
+    #[inline(never)]
     fn extent(&mut self, comp: &C, ui: &Ui, env: &Env, at: ShowAt, id: Id, scx: &StyleCx<'_>) -> Vec2 {
         self.extent_in(comp.props(Internal::new()), ui, env, at, id, scx)
     }
 
+    #[inline(never)]
     fn measured_extent(&mut self, comp: &mut C, at: &Measuring<'_, '_>, cx: &mut Cx<'_, C>) -> Vec2 {
         self.measured_extent_in(&mut PassOf { comp, cx }, at)
     }
 
+    #[inline(never)]
     fn pass_extent(&mut self, comp: &mut C, at: &Measuring<'_, '_>, style: &C::Style, shown: Option<Arc<ValueOf<C>>>) -> Vec2 {
         self.pass_extent_in(&mut MeasureOf { comp, style, shown }, at)
     }
 
+    #[inline(never)]
     fn sized(&self, comp: &C, ui: &Ui, place: &Env, id: Id, size: Vec2) -> Vec2 {
         self.sized_in(comp.props(Internal::new()), ui, place, id, size, layout::body::weight_of(comp.common(Internal::new())))
     }
 
+    #[inline(never)]
     fn fills_width(&self, comp: &C) -> bool {
         self.sizing(comp.props(Internal::new())).fills_width()
     }
 
+    #[inline(never)]
+    fn takes_given_width(&self, comp: &C, place: &Env) -> bool {
+        self.takes_given_width_in(comp.props(Internal::new()), place)
+    }
+
+    #[inline(never)]
     fn fills_width_only(&self, comp: &C) -> bool {
         self.sizing(comp.props(Internal::new())) == Sizing::FillWidth
     }
 
     /// The first line this pass's measuring run found: its header's first child's, else its body's
     /// (`layout::FirstLines`).
+    #[inline(never)]
     fn first_line(&self, _comp: &C, ctx: &Context, id: Id, _height: f32) -> Option<f32> {
         layout_memory::measured(ctx, sub(id, "first")).map(|found| found.took.y)
     }
@@ -227,6 +258,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     /// A container with no header whose body is an unwrapped row reports that row's line as its first line, and one
     /// labelled above its body the line of its body's first control: it sits on a row's line by that control, as a
     /// control labelled above does.
+    #[inline(never)]
     fn first_is_row_line(&self, comp: &C) -> bool {
         let props = comp.props(Internal::new());
         let above = props.label.as_deref().is_some_and(|side| {
@@ -235,19 +267,23 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         props.header.is_none() && (above || super::size::unwrapped_row(props))
     }
 
+    #[inline(never)]
     fn member(&self, comp: &C) -> bool {
         comp.props(Internal::new()).label.is_some()
     }
 
     /// The slots of the container's own parts this pass, for `PartsCx::header_slot` and `PartsCx::footer_band`.
+    #[inline(never)]
     fn geometry(&mut self, comp: &C, cx: &crate::contract::MeasureCx<'_, C>, rects: (Rect, Rect), _: bool) -> Option<std::rc::Rc<dyn Any>> {
         self.geometry_in((&|| comp.header_parts(cx), &|| comp.footer_parts(cx)), (cx.ui, cx.tokens, cx.id), rects)
     }
 
+    #[inline(never)]
     fn parts(&mut self, _comp: &mut C, rect: Rect, pcx: &mut PartsCx<'_, C>) {
         self.scroll_wheel = self.parts_in(rect, pcx);
     }
 
+    #[inline(never)]
     fn sensed(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
         if let Some((taker, reset_room)) = self.scroll_wheel.take() {
             wheel::register_scroll_body(&cx.core.ctx, taker, reset_room, self.scroll_reader, cx.core.clip);
@@ -255,20 +291,24 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         self.reorder_keys(comp.props(Internal::new()), cx.core);
     }
 
+    #[inline(never)]
     fn updated(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
         self.updated_in(&mut PassOf { comp, cx });
     }
 
     /// The body step. The children of the header, the body, the end region and the footer run inside their own step
     /// functions; between them this frame holds only the `BodyPlan` the regions share.
+    #[inline(never)]
     fn content(&mut self, comp: &mut C, ui: &mut Ui, env: &Env, cx: &mut Cx<'_, C>, values: &AppValues) {
         self.content_in(&mut PassOf { comp, cx }, ui, env, values);
     }
 
+    #[inline(never)]
     fn settle(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
         self.settle_in(&mut PassOf { comp, cx });
     }
 
+    #[inline(never)]
     fn record(&mut self, stage: &mut MemoryStage, ctx: &Context, id: Id) {
         self.record_in(stage, ctx, id);
     }
@@ -1106,6 +1146,32 @@ impl BodyHooks<'_> {
         }
     }
 
+    /// Apply the scroll moves queued for the body, which shows `view` of its content.
+    fn apply_moves(&mut self, ctx: &egui::Context, id: Id, env: &Env, quiet: bool, vertical: bool, view: Vec2) {
+        let moves = crate::contract::steps::scroll_moves(ctx, id, quiet);
+        let (visible, extent) = if vertical { (view.y, self.last_extent.1) } else { (view.x, self.last_extent.0) };
+        // A body in flow whose content fits its room leaves the moves to the scrolling body around it. A layer's body
+        // keeps them, so its keys never move what lies behind it.
+        if let Some(around) = env.view().page_keys().filter(|_| extent <= visible + 0.5 && overlay_of(&self.props).is_none()) {
+            if !quiet && !moves.is_empty() {
+                crate::contract::steps::scroll_owner::queue_moves(ctx, around, moves);
+            }
+            return;
+        }
+        for (mv, _) in moves {
+            let offset = if vertical { self.offset.y } else { self.offset.x };
+            let span = ScrollSpan::new(0.0..f64::from(extent).max(f64::from(visible)), offset..offset + f64::from(visible));
+            if let Some(range) = craft_behavior::scroll::jump(&span, mv) {
+                if vertical {
+                    self.offset.y = range.start;
+                } else {
+                    self.offset.x = range.start;
+                }
+                self.moved = true;
+            }
+        }
+    }
+
     /// The read step from the open state on, given the caller's bound scroll offset: the same for every container type.
     fn read_after_open(&mut self, stage: &mut MemoryStage, id: Id, env: &Env, quiet: bool, bound_scroll: Option<ScrollPos>) {
         let ctx = stage.ctx().clone();
@@ -1139,7 +1205,7 @@ impl BodyHooks<'_> {
                 // (`host_in`), so the container fills it, as one with `Overlay::size` does.
                 let placement = overlay_of(props).map_or_else(Placement::default, |overlay| {
                     let overlay = overlay.sized_by_body();
-                    let screen = crate::contract::overlay::screen_for(&ctx, env, &overlay);
+                    let screen = crate::contract::overlay::screen_for(&ctx, &env.view(), &overlay);
                     shown_placement(&ctx, id, save.as_ref(), &overlay, None, screen, &env.tokens)
                 });
                 // A layer the user sized takes that size, at its saved position or where its anchor places it. A
@@ -1207,22 +1273,7 @@ impl BodyHooks<'_> {
             self.offset.y -= f64::from(share.scroll.y);
             self.moved = true;
         }
-        for (mv, _) in crate::contract::steps::scroll_moves(&ctx, id, quiet) {
-            let (visible, extent, offset, vertical) = if scroll.vertical_on() {
-                (view.y, self.last_extent.1, self.offset.y, true)
-            } else {
-                (view.x, self.last_extent.0, self.offset.x, false)
-            };
-            let span = ScrollSpan::new(0.0..f64::from(extent).max(f64::from(visible)), offset..offset + f64::from(visible));
-            if let Some(range) = craft_behavior::scroll::jump(&span, mv) {
-                if vertical {
-                    self.offset.y = range.start;
-                } else {
-                    self.offset.x = range.start;
-                }
-                self.moved = true;
-            }
-        }
+        self.apply_moves(&ctx, id, env, quiet, scroll.vertical_on(), view);
         // A move of the area's own ends a glide; a child reveal starts one. A running glide moves the offset toward
         // its aim. What was stored is what the write-back compares with, so a glide a move ended is cleared there.
         let stored = state.glide;
@@ -2074,7 +2125,13 @@ impl BodyHooks<'_> {
         // places shows across its slot the same way, and so does a footer in its own band under a container that takes
         // its width from its content.
         if footer_in_end(props) || footer_in_body(props) || !self.wide() {
-            plan.footer_env = plan.region_env.derive_local(|scoped| scoped.content_column = true);
+            // A footer the body places scrolls with the body, so a control of it that takes the focus out of view is
+            // brought into view by the container, as one of the body is.
+            let owner = (footer_in_body(props) && plan.scroll.is_some()).then_some(ScrollOwner { id: plan.id, view: false });
+            plan.footer_env = plan.region_env.derive_local(|scoped| {
+                scoped.content_column = true;
+                scoped.scroll_owner = owner.or(scoped.scroll_owner);
+            });
         }
         // A container that passes its body on leaves the mark to the container it wraps.
         if plan.real && !props.passes_body {
@@ -2284,7 +2341,12 @@ impl BodyHooks<'_> {
         let footer_slot = footer_in_body(props)
             .then(|| FooterSlotOf { owner: id, size: if real { self.measured_footer } else { self.footer_size.unwrap_or(Vec2::ZERO) } });
         plan.body_env = Some(plan.line_env.derive_local(|scoped| {
-            self.scope_body(scoped, props, id, BodyScope { room, real, content_column, scroll, label_width, beside, layout: layout_id });
+            self.scope_body(
+                scoped,
+                props,
+                id,
+                BodyScope { room, real, content_column, scroll, label_width, caption: plan.caption, beside, layout: layout_id },
+            );
             // The body sees the panel around the container through the transform it is shown through.
             if let (Some(transform), Some(panel)) = (props.transform, scoped.panel) {
                 let body = areas::body_transform(plan.body_rect.min, transform.scale, transform.offset);
@@ -2531,6 +2593,7 @@ impl BodyHooks<'_> {
             owner: id,
             rect: seen.translate(shift),
             content: max,
+            down: if scroll.vertical_on() { y } else { 0.0 },
             layer: region_ui.layer_id(),
             axes: (scroll.horizontal_on(), scroll.vertical_on()),
             whole_rows,
@@ -2716,7 +2779,10 @@ impl BodyHooks<'_> {
         if !plan.is_open {
             return;
         }
-        let at = Rect::from_min_size(plan.regions.body.min, Vec2::INFINITY);
+        // Right to left the content starts at the right edge, which must be finite to give the content a width: the room
+        // is as wide as a scrolling region there, as the body's is (`regions`).
+        let width = if plan.rtl { crate::contract::MAX_EXTENT } else { f32::INFINITY };
+        let at = Rect::from_min_size(plan.regions.body.min, Vec2::new(width, f32::INFINITY));
         let mut footer_ui = plan.frame().region(ui, "footer", at);
         let share = plan.share(false);
         let (comp, core) = pass.split();
@@ -2835,7 +2901,8 @@ impl BodyHooks<'_> {
             let radius = CornerRadius { sw: 0, se: 0, ..style.radius };
             ui.painter().set(plan.band_slot, Shape::rect_filled(plan.regions.header, radius, fill));
         }
-        paint_rules(ui, env, &plan.regions);
+        let core = pass.core();
+        paint_rules(ui, env, &plan.regions, &self.rules, core.flow_gap, core.clip);
         paint_edge_rule(ui, props, env, plan.rect);
         super::window::paint_corner_marks(ui, props, env, pass.core());
     }
@@ -2859,7 +2926,9 @@ struct LabelRow<'r> {
 // Not inlined, as `body_ui`.
 #[inline(never)]
 fn measure_ui(ctx: &Context, id: Id, layer: areas::LayerKey, rect: Rect) -> Box<Ui> {
-    Box::new(Ui::new(ctx.clone(), sub(id, "measure"), UiBuilder::new().layer_id(layer).max_rect(rect).sizing_pass().invisible()))
+    // A dialog measured for its own window can then be shown on a layer in the same pass.
+    // Only the invisible sizing UIs need distinct ids. Their children keep the container's scope.
+    Box::new(Ui::new(ctx.clone(), sub(id, ("measure", layer)), UiBuilder::new().layer_id(layer).max_rect(rect).sizing_pass().invisible()))
 }
 
 /// What the room and reuse decision of a measuring run leaves for the run itself. It lives on the heap: the measuring
