@@ -51,7 +51,9 @@ fn jpeg_2000(components: u8, keys: &str) -> (String, Vec<u8>) {
 /// page over white that runs `before` and draws `image` over all of it: on the page, or inside a
 /// form with the keys `form`. `/Masked gs` sets a soft mask of 50 % on the left half and nothing on
 /// the right, `/Half gs` a fill opacity of 50 %, `/Shape gs` that alpha is shape, and `/Multiply gs`
-/// that blend mode. `/Red sh` paints a red shading, and `/In Do` draws `image` through `/Masked gs` in a transparency group of its own.
+/// that blend mode. `/Red sh` paints a red shading, `/Boxed sh` the same one inside a `/BBox` of the
+/// page's size, and `/Mesh sh` a red triangle over the bottom left half; `/Red` is also a pattern.
+/// `/In Do` draws `image` through `/Masked gs` in a transparency group of its own.
 fn draw(before: &str, image: &(String, Vec<u8>), form: Option<&str>) -> [[u8; 3]; 4] {
     draw_within(None, before, image, form).0
 }
@@ -72,7 +74,11 @@ fn page(before: &str, (keys, data): &(String, Vec<u8>), form: Option<&str>) -> V
     let states = format!("/ExtGState << {masked} /Half << /ca 0.5 >> /Shape << /AIS true >> /Multiply << /BM /Multiply >> >>");
     let red = "/FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [1 0 0] /N 1";
     let shading = format!("/Red << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 40 0] /Extend [true true] /Function << {red} >> >>");
-    let resources = format!("/Resources << {states} /Shading << {shading} >> /XObject << /Im 6 0 R /Fm 9 0 R /In 10 0 R >> >>");
+    let boxed = shading.replace("/Red <<", "/Boxed << /BBox [0 0 40 40]");
+    let pattern = shading.replace("/Red <<", "/Red << /PatternType 2 /Shading <<") + " >>";
+    let paints = format!("/Shading << {shading} {boxed} /Mesh 11 0 R >> /Pattern << {pattern} >>");
+    let resources = format!("/Resources << {states} {paints} /XObject << /Im 6 0 R /Fm 9 0 R /In 10 0 R >> >>");
+    let mesh = "/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 40 0 40 0 1 0 1 0 1]";
     Pdf::new()
         .obj("<< /Type /Catalog /Pages 2 0 R >>")
         .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
@@ -87,6 +93,7 @@ fn page(before: &str, (keys, data): &(String, Vec<u8>), form: Option<&str>) -> V
             &format!("/Type /XObject /Subtype /Form /BBox [0 0 40 40] {resources} /Group << /S /Transparency >>"),
             "/Masked gs 40 0 0 40 0 0 cm /Im Do",
         )
+        .stream(mesh, [[0, 0, 0, 255, 0, 0], [0, 255, 0, 255, 0, 0], [0, 0, 255, 255, 0, 0]].concat())
         .build()
 }
 
@@ -185,6 +192,68 @@ fn a_render_budget_leaves_out_the_clear_with_the_image_or_shading() {
             }
         }
         assert_eq!(seen, [[[0; 3]; 4], [WHITE; 4], [GREEN; 4], whole], "{}{before}", image.0);
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_render_budget_counts_whole_tiles_on_a_canvas_smaller_than_one() {
+    let image = two_rows("");
+    let pdf = open_slice(&page("0 1 0 rg 0 0 40 40 re f /Half gs", &image, KNOCKOUT), None).unwrap();
+    let pixel = |max_coverage| -> [u8; 4] {
+        let options = Options { scale: [1.0 / 40.0; 2], size: Some([1, 1]), background: [255; 4], max_coverage, ..Default::default() };
+        let page = raster::render(&pdf.pages()[0], &RenderCache::new(), &Default::default(), &options).unwrap();
+        page.bytes().try_into().unwrap()
+    };
+    let (white, green, whole) = ([255; 4], [0, 255, 0, 255], pixel(None));
+    assert!(whole != white && whole != green);
+    // The green is never cleared without the image that replaces it, which would show the white page.
+    let mut seen = vec![];
+    for max_coverage in 1..200 {
+        let pixel = pixel(Some(max_coverage));
+        if seen.last() != Some(&pixel) {
+            seen.push(pixel);
+        }
+    }
+    assert_eq!(seen, [[0; 4], white, green, whole]);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_render_budget_counts_a_stroke_whose_miter_alone_is_on_the_page() {
+    // The tip reaches from the corner at x = 49 to about x = 13. The clip leaves out the image.
+    let before = "0 1 0 rg 0 0 40 40 re f /Pattern CS /Red SCN 8 w 79 6.1 m 49 9.5 l 79 12.9 l S 50 50 1 1 re W n";
+    let mut seen = vec![];
+    for max_coverage in (3_000..8_000).step_by(20) {
+        let ([.., corner], _) = draw_within(Some(max_coverage), before, &two_rows(""), KNOCKOUT);
+        if seen.last() != Some(&corner) {
+            seen.push(corner);
+        }
+    }
+    assert_eq!(seen, [[0; 3], WHITE, GREEN, [255, 0, 0]]);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_shading_that_paints_nothing_does_not_end_a_render_budget() {
+    let image = two_rows("");
+    // The clip leaves out the image that is drawn last.
+    let clip = "50 50 1 1 re W n";
+    let on_page = ["/Mesh sh", "/Boxed sh", "/Pattern cs /Red scn 0 0 40 40 re f"];
+    for shading in on_page {
+        assert_eq!(draw(&format!("{shading} {clip}"), &image, KNOCKOUT)[2], [255, 0, 0], "{shading}");
+    }
+    let off_page = ["q 1 0 0 1 60 0 cm /Mesh sh Q", "q 1 0 0 1 60 0 cm /Boxed sh Q", "/Pattern cs /Red scn 60 0 10 10 re f"];
+    let green = format!("0 1 0 rg 0 0 40 40 re f {clip}");
+    for shading in off_page {
+        let before = format!("{shading} {green}");
+        let mut painted = 0;
+        for max_coverage in (3_000..8_000).step_by(20) {
+            let (corners, _) = draw_within(Some(max_coverage), &before, &image, KNOCKOUT);
+            assert_eq!(corners, draw_within(Some(max_coverage), &green, &image, KNOCKOUT).0, "{shading} {max_coverage}");
+            painted += usize::from(corners == [GREEN; 4]);
+        }
+        assert!((1..250).contains(&painted), "{shading}: the green fits some of the 250 budgets, not all");
     }
 }
 

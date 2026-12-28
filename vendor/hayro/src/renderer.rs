@@ -2501,12 +2501,23 @@ impl Renderer {
     /// caller paints nothing more.
     ///
     /// Craft patch (image masks and the soft mask): nothing is cleared when the scene's coverage has
-    /// no room for the paint after the clear.
+    /// no room for the paint after the clear. A shading with nothing on the canvas doesn't ask for
+    /// that room: a refusal ends the drawing of the scene.
     fn knockout_shading(&mut self, paint: &Paint<'_>, path: &BezPath, is_stroke: bool, paint_it: bool) {
-        if paint_it && !self.ctx.room_for_paths(2) {
+        // Once a path was refused nothing more is drawn, so the shading needn't be sampled.
+        if paint_it && self.ctx.coverage_full() {
             return;
         }
         let PaintSetup::Clip(clip) = self.paint_setup(&shape_of(paint), path, is_stroke) else { return };
+        if paint_it {
+            let mut area = self.painted_area(path, is_stroke);
+            if let Some(clip) = clip.as_ref() {
+                area = area.intersect(clip.bounding_box());
+            }
+            if !area.is_zero_area() && !self.ctx.room_for_paths(2) {
+                return;
+            }
+        }
         if let Some(clip) = clip.as_ref() {
             self.push_clip_path_inner(clip, FillRule::NonZero);
         }
@@ -2520,6 +2531,19 @@ impl Renderer {
             self.ctx.pop_clip_path();
         }
         self.ctx.set_blend_mode(knockout_blend_mode());
+    }
+
+    /// Craft patch (image masks and the soft mask): the part of the canvas that `path` can paint, the
+    /// miters of a stroke included, which `shading_bbox` leaves out.
+    fn painted_area(&self, path: &BezPath, is_stroke: bool) -> Rect {
+        let transform = *self.ctx.transform();
+        let reach = if is_stroke {
+            transform.spectral_norm() * stroke_reach(self.ctx.stroke())
+        } else {
+            0.0
+        };
+        let canvas = Rect::new(0.0, 0.0, f64::from(self.ctx.width()), f64::from(self.ctx.height()));
+        (transform * path.clone()).bounding_box().inflate(reach, reach).intersect(canvas)
     }
 
     fn draw_shape(&mut self, path: &BezPath, is_stroke: bool) {

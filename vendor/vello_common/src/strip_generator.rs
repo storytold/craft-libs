@@ -10,7 +10,7 @@ use crate::geometry::RectU16;
 use crate::kurbo::{Affine, PathEl, Rect, Stroke};
 use crate::peniko::Fill;
 use crate::strip::Strip;
-use crate::tile::Tiles;
+use crate::tile::{Tile, Tiles};
 use crate::{flatten, rect, strip};
 use alloc::vec::Vec;
 use peniko::kurbo::StrokeCtx;
@@ -84,7 +84,8 @@ impl StripStorage {
     }
 
     /// Craft patch (image masks and the soft mask):
-    /// [`room_for_path_within`](Self::room_for_path_within) for `paths` more paths.
+    /// [`room_for_path_within`](Self::room_for_path_within) for `paths` more paths. Coverage is
+    /// stored in whole tiles, so the surface is rounded up to them.
     pub fn room_for_paths_within(
         &self,
         width: u16,
@@ -92,7 +93,10 @@ impl StripStorage {
         paths: usize,
         max_alphas: usize,
     ) -> bool {
-        let surface = usize::from(width) * usize::from(height);
+        let columns = usize::from(width).next_multiple_of(usize::from(Tile::WIDTH));
+        let rows = usize::from(height).next_multiple_of(usize::from(Tile::HEIGHT));
+        // The largest surface rounds up to 2^32, which a 32-bit `usize` can't hold.
+        let surface = columns.saturating_mul(rows);
         let most = surface.saturating_mul(2).saturating_mul(paths);
         self.alphas.len().saturating_add(most) < max_alphas.min(MAX_ALPHAS)
     }
@@ -482,15 +486,20 @@ mod pdfcraft_tests {
     fn strips_have_room_until_a_surface_short_of_the_limit() {
         let mut storage = StripStorage::default();
         assert!(storage.room_for_path_within(10, 10, 1_000));
-        storage.alphas.resize(799, 0);
+        storage.alphas.resize(711, 0);
         assert!(
             storage.room_for_path_within(10, 10, 1_000),
-            "799 + 200 < 1000"
+            "a 10 x 10 surface takes 3 x 3 tiles: 711 + 2 * 144 < 1000"
         );
         storage.alphas.push(0);
         assert!(
             !storage.room_for_path_within(10, 10, 1_000),
-            "800 + 200 reaches the limit"
+            "712 + 288 reaches the limit"
+        );
+        assert!(
+            storage.room_for_paths_within(1, 1, 2, 777)
+                && !storage.room_for_paths_within(1, 1, 2, 776),
+            "two paths on one pixel take two tiles each: 712 + 4 * 16 = 776"
         );
         assert!(
             storage.room_for_path_within(8192, 8192, usize::MAX),
