@@ -1044,6 +1044,46 @@ fn the_font_style_and_category_pickers_fit_in_a_narrow_glyphs_panel() {
 }
 
 #[trial]
+fn the_font_and_style_lists_fill_the_panels_width() {
+    let families = ["Plain".to_owned(), "A particularly long font family name".to_owned()];
+    let styles = ["Regular".to_owned(), "Bold".to_owned()];
+    let (mut family, mut style, mut settings) = ("Plain".to_owned(), "Regular".to_owned(), GlyphsPanelSettings::default());
+    let mut fx = Fixture::new(move |ui| {
+        GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings))
+            .families(&families)
+            .styles(&styles)
+            .show(ui);
+    });
+    let mut lists_at = |width: f32| {
+        fx.room(egui::vec2(width, 520.0)).settle();
+        // The category list ends at the panel's end edge at every width, and its caption starts at the start edge.
+        ["Font", "Style", "Category", "Show:"].map(|label| fx.by_label(label).unwrap_or_else(|| panic!("missing {label}")).rect)
+    };
+    let near = |a: f32, b: f32| (a - b).abs() < 1.0;
+
+    let [font, style, category, caption] = lists_at(274.0);
+    assert!(font.bottom() <= style.top(), "no room for both: {font:?} {style:?}");
+    for list in [font, style] {
+        assert!(near(list.left(), caption.left()) && near(list.right(), category.right()), "{list:?} between {caption:?} and {category:?}");
+    }
+
+    let [font, style, category, caption] = lists_at(700.0);
+    assert!(font.right() < style.left() && near(font.top(), style.top()), "one line: {font:?} {style:?}");
+    assert!(near(font.left(), caption.left()) && near(style.right(), category.right()), "the whole width: {font:?} {style:?}");
+}
+
+#[trial]
+fn a_font_and_style_without_lists_follow_each_other_on_a_line() {
+    let (mut family, mut style, mut settings) = ("Plain".to_owned(), "Regular".to_owned(), GlyphsPanelSettings::default());
+    let mut fx = Fixture::new(move |ui| {
+        GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings)).show(ui);
+    });
+    fx.room(egui::vec2(274.0, 520.0)).settle();
+    let [font, style] = ["Plain", "Regular"].map(|name| fx.by_label(name).unwrap_or_else(|| panic!("missing {name}")).rect);
+    assert!(font.right() < style.left() && font.y_range().intersects(style.y_range()), "one line: {font:?} {style:?}");
+}
+
+#[trial]
 fn held_font_lists_are_greyed_and_the_rest_of_the_panel_stays_live() {
     let families = ["Plain".to_owned(), "Other".to_owned()];
     let styles = ["Regular".to_owned(), "Bold".to_owned()];

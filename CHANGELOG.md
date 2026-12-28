@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-manager: the Glyphs panel's font and style lists fill the panel
+
+- The two lists share the panel's width on one line where both have room. In a narrower panel each takes a line of its
+  own, as wide as the panel. They were at most as wide as a standard list before, with empty room beside them.
+
 ### craft-design-lint: `root/unchecked` reports commands that run as root without a reason
 
 - Outside test code, `test-lint` reports each place that starts a command as root: `run_as_root`, a call of `pkexec()`

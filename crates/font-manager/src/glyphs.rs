@@ -11,15 +11,16 @@ use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
-use craft_behavior::{EditEvent, IconId, Selection};
+use craft_behavior::{ColumnWidth, EditEvent, IconId, Selection};
 use craft_host::Section;
+use craft_theme::ControlSize;
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
     ActivateOn, Bind, BodyCx, CollectionEvent, CommandSet, Entry, LeastHeight, NoValue, Notch, Outcome, Pad, Pattern, Props, Remember as _, Scroll,
     SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
 use craft_ui::display::{Elide, Shade, Spinner, Text};
-use craft_ui::layout_components::{Row, Stack};
+use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::list::ThumbAspect;
 use craft_ui::list::ThumbSize;
 use craft_ui::pickers::Select;
@@ -450,6 +451,8 @@ const GLYPH_INSET_RATIO: f32 = 0.1;
 /// The size of the grid's glyphs inside their cells, as a multiple of the usual size. At the largest a glyph takes the
 /// whole cell.
 pub const GLYPH_SCALE: TileZoom = TileZoom::bounded(0.5, 1.25, 0.125, 1.0);
+/// The font list and the style list, which share a line where both have room and else stand one under the other.
+const FONT_COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
 /// The most columns the alternates popup lays its cells in.
 const ALTERNATE_COLUMNS: usize = 8;
 /// The icon of the cell's corner action.
@@ -866,7 +869,8 @@ fn cell_name(words: &GlyphsWords, cell: GlyphCell, info: &CellInfo) -> String {
 /// - The font and style lists come from the app ([`families`](GlyphsPanel::families),
 ///   [`styles`](GlyphsPanel::styles)); without a list the name is shown as text. With
 ///   [`family_types`](GlyphsPanel::family_types) the font list marks each family with its type.
-///   [`font_lists_enabled(false)`](GlyphsPanel::font_lists_enabled) greys both.
+///   [`font_lists_enabled(false)`](GlyphsPanel::font_lists_enabled) greys both. The lists fill the panel's width: they
+///   share a line where both have room, and else each takes a line.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern, Props)]
 pub struct GlyphsPanel<'a> {
@@ -1082,7 +1086,12 @@ impl<'a> GlyphsPanel<'a> {
             let used_in_row = activated.is_some();
             let mut from_recent = used_in_row;
 
-            let compact = ui.available_width() < env.tokens.size.length.field.md;
+            let fields = env.tokens.size.length.field;
+            let compact = ui.available_width() < fields.md;
+            // The lists share a line only where each has a field's width, so that a font's name stays readable.
+            let field = if env.size == ControlSize::Sm { fields.sm } else { fields.md };
+            let share = ui.available_width() >= 2.0 * field + env.tokens.space.gap.row;
+            let font_columns = if share { &FONT_COLUMNS } else { &FONT_COLUMNS[..1] };
             let picker_ids = ui.scope_id().with("glyph-pickers");
             let mut font_controls = |ui: &mut Ui| {
                 if families.is_empty() {
@@ -1112,8 +1121,8 @@ impl<'a> GlyphsPanel<'a> {
                         .tooltip(words.set_font.clone())
                         .described_by(type_name)
                         .enabled(font_lists_enabled)
-                        .searchable();
-                    let picker = if compact { picker.sizing(Sizing::FillWidth) } else { picker };
+                        .searchable()
+                        .sizing(Sizing::FillWidth);
                     picker.show(ui);
                 }
                 if styles.is_empty() {
@@ -1123,15 +1132,16 @@ impl<'a> GlyphsPanel<'a> {
                     let picker = Select::new(words.style.clone(), Bind::bound(&mut face_style), &entries)
                         .id(picker_ids.with("style"))
                         .tooltip(words.set_style.clone())
-                        .enabled(font_lists_enabled);
-                    let picker = if compact { picker.sizing(Sizing::FillWidth) } else { picker };
+                        .enabled(font_lists_enabled)
+                        .sizing(Sizing::FillWidth);
                     picker.show(ui);
                 }
             };
-            if compact {
-                Stack::new().id(picker_ids.with("font-controls")).fill_width().show(ui, |ui, _| font_controls(ui));
-            } else {
+            if families.is_empty() && styles.is_empty() {
+                // Two names with no list to pick from follow each other.
                 Row::new().id(picker_ids.with("font-controls")).fill_width().wrap(true).show(ui, |ui, _| font_controls(ui));
+            } else {
+                Grid::new(font_columns).id(picker_ids.with("font-controls")).fill_width().show(ui, |ui, _| font_controls(ui));
             }
             if face_family != held_family {
                 write_bind(&mut family, cx, face_family.clone(), "Glyphs font");
