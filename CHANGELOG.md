@@ -139,6 +139,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Before, both were too high by the size of those pages. Where the limit of a cgroup gives less, `for_saving` still adds
   all the memory the process holds, because the usage of a cgroup counts those pages too.
 
+### craft-ui-contract: opt-in timing for control feedback, and drop marks a drag source paints itself
+
+- `RootEnv::control_motion` takes an optional `ControlMotion`: curves for gaining, losing and expanding a state
+  (`Transition`, a duration and the control points of a cubic Bézier) and a hover and press dwell. With it set and
+  motion at full, control feedback, switch thumbs, lamps, split-button halves, grouped buttons, popup fades and
+  disclosures follow those curves. Hover and press wait for their dwell only when starting from zero.
+  Reversing a fade starts immediately. Hover, press and focus change at once. Only the paint waits.
+  Pointer focus clears the keyboard ring immediately. Menu items and list box options stay immediate.
+  List items, tree items and table rows animate only when their scope sets `ListItemMotion::Control`.
+  Reduced or no motion skips the dwell and all profile transitions, including fades.
+  Without a profile nothing changes.
+- `ControlMotion::feedback` runs a part the app paints itself on the same clock.
+- With `CustomDropMark::for_payload::<P>()` in the env of the scope a drag starts in, the ghost layer leaves out its
+  outline and insertion lines for a primary payload of type `P` in the source window. Other windows keep the
+  standard outline. Region fills, tab tints and the payload preview remain visible.
+  `drag::mark`, hit testing, accessibility and the drop are unchanged.
+
 ### craft-mesh-ops: tiny UV triangles are covered, and tiny charts and far views are refused cleanly
 
 - `UvGBuffer` skipped a triangle of less than 5e-13 texels in area even where it held a texel center. It now skips only
