@@ -148,11 +148,15 @@ pub(crate) fn span(index: usize, skip: usize, unit: usize) -> Option<(usize, usi
     Some((start, start.checked_add(unit)?))
 }
 
-/// The first value that occurs twice in `ids`.
-fn repeated(ids: &[u32]) -> Option<u32> {
-    let mut sorted = ids.to_vec();
-    sorted.sort_unstable();
-    sorted.windows(2).find(|w| w.first() == w.get(1)).and_then(|w| w.first().copied())
+/// The first value of `ids` that came before in it, with its position. More values after it do not change it.
+fn repeated(ids: &[u32]) -> Option<(usize, u32)> {
+    let mut seen = HashSet::with_capacity(ids.len());
+    ids.iter().copied().enumerate().find(|&(_, id)| !seen.insert(id))
+}
+
+/// The error of a sector chain that comes back to `sector`.
+fn visited_twice(sector: u32) -> Error {
+    invalid(format!("sector chain loops: sector {sector} is visited twice"))
 }
 
 fn invalid(s: impl Into<String>) -> Error {
@@ -300,7 +304,7 @@ impl<'a> CompoundFile<'a> {
         fat_sectors.truncate(n_fat);
         // Every FAT sector is a sector of the file, so none is listed twice. A file that names one
         // sector over and over would otherwise build a FAT many times its own size.
-        if let Some(dup) = repeated(&fat_sectors) {
+        if let Some((_, dup)) = repeated(&fat_sectors) {
             return Err(invalid(format!("FAT sector {dup} is listed twice")));
         }
         let mut fat = Vec::with_capacity(fat_sectors.len().saturating_mul(sector_size / 4));
@@ -377,7 +381,7 @@ impl<'a> CompoundFile<'a> {
         }
         // A loop shorter than the stream would otherwise read back as repeated data.
         if damage.is_none() {
-            damage = repeated(&ids).map(|dup| invalid(format!("sector chain loops: sector {dup} is visited twice")));
+            damage = repeated(&ids).map(|(_, dup)| visited_twice(dup));
         }
         (ids, damage)
     }
@@ -390,12 +394,14 @@ impl<'a> CompoundFile<'a> {
         let known = chains.by_start.get(&start);
         if known.is_none_or(|chain| chain.stop.is_none() && chain.ids.len() < to) {
             let want = known.map_or(0, |chain| chain.ids.len().saturating_mul(2)).min(most).max(to);
-            let (mut ids, damage) = self.follow_chain(start, Some(want));
-            if damage.is_some() {
-                // The sectors before the damage are sound.
-                let mut seen = HashSet::new();
-                let distinct = ids.iter().take_while(|&&id| seen.insert(id)).count();
-                ids.truncate(distinct);
+            let (mut ids, mut damage) = self.follow_chain(start, Some(want));
+            if damage.is_some()
+                && let Some((at, dup)) = repeated(&ids)
+            {
+                // The sectors before the damage are sound. How far the chain was followed depends on the parts read
+                // before, so the error names the loop also where the chain reached the most steps.
+                ids.truncate(at);
+                damage = Some(visited_twice(dup));
             }
             let stop = (damage.is_some() || ids.len() < want).then_some(damage);
             chains.keep(start, Chain { ids, stop }, self.max_sectors());

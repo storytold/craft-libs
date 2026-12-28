@@ -917,6 +917,20 @@ impl Board {
         self.modal_roots.values().any(|root| *root == id)
     }
 
+    /// The vantage of a key in `viewport` before `begin` has refreshed `here`: the focus is in the instances `chain`,
+    /// outermost first, and `external_modal` tells whether a system dialog is open now.
+    fn vantage_at(&self, viewport: ViewportId, chain: Vec<Id>, external_modal: bool) -> Vantage {
+        let mut from = Vantage { viewport: Some(viewport), external_modal, ..self.here.clone() };
+        // `here` holds the running pass's; `modal_open` stays, a modal layer in any window blocks them all.
+        from.dialog_keys = self.views.get(&viewport).is_some_and(|view| view.dialog_keys);
+        from.inside_modal = Board::inside_modal_of(&chain, |id| self.is_modal_root(id));
+        match from.focused.iter_mut().find(|(at, _)| *at == viewport) {
+            Some((_, focused)) => *focused = chain,
+            None => from.focused.push((viewport, chain)),
+        }
+        from
+    }
+
     /// Where `command` goes when a source with no component of its own fires it: `None` for an app-scope command,
     /// else the picked instance, which may not exist.
     fn target_of(&self, ctx: &Context, command: &CommandRef, from: &Vantage) -> (bool, Option<Id>) {
@@ -1664,17 +1678,7 @@ fn key_scopes_at_focus(ctx: &Context, viewport: ViewportId) -> Option<(KeyScopes
         } else {
             recorded.unwrap_or_else(|| board.here.focused.iter().find(|(at, _)| *at == viewport).map(|(_, chain)| chain.clone()).unwrap_or_default())
         };
-        let keys = board.key_scopes(&chain)?;
-        let mut from = Vantage { viewport: Some(viewport), ..board.here.clone() };
-        from.external_modal = external_modal;
-        // `here` holds the running pass's; `modal_open` stays, a modal layer in any window blocks them all.
-        from.dialog_keys = board.views.get(&viewport).is_some_and(|view| view.dialog_keys);
-        match from.focused.iter_mut().find(|(at, _)| *at == viewport) {
-            Some((_, focused)) => focused.clone_from(&chain),
-            None => from.focused.push((viewport, chain.clone())),
-        }
-        from.inside_modal = Board::inside_modal_of(&chain, |id| board.is_modal_root(id));
-        Some((keys, from))
+        Some((board.key_scopes(&chain)?, board.vantage_at(viewport, chain, external_modal)))
     })
 }
 
@@ -2725,12 +2729,13 @@ pub fn binds_scoped(ctx: &Context, chord: &Chord) -> bool {
     let viewport = pass::current_viewport(ctx);
     let focused = focus::record(ctx, viewport).focused;
     let layout = keys::layout_of(ctx);
+    let external_modal = frame::external_modal_open(ctx);
     let found = with(ctx, |board| {
         let chain = board.chains.get(&viewport).filter(|(id, _)| Some(*id) == focused).map(|(_, chain)| chain.clone())?;
         let ids: Vec<Id> = chain.ids().collect();
-        Some((board.key_scopes(&ids)?, chain))
+        Some((board.key_scopes(&ids)?, chain, board.vantage_at(viewport, ids, external_modal)))
     });
-    let Some((keys, chain)) = found else { return false };
+    let Some((keys, chain, from)) = found else { return false };
     let platform = keys.keymap.platform();
     // The lookup also ranks panels that share with the focused one and, with fallthrough, every other panel: only a
     // binding that holds in a scope around the focus counts. That is the command's own scope, or the scope the
@@ -2748,7 +2753,7 @@ pub fn binds_scoped(ctx: &Context, chord: &Chord) -> bool {
     // chain, so a focus that just entered a modal can reach its own commands without opening the modal to outsiders.
     let enabled = |command: &CommandRef| {
         let instance = with(ctx, |board| board.innermost(&chain, board.scope_of(command)));
-        resolve_once(ctx, command, instance, Reach::Chain(&chain), None).enabled
+        resolve_once(ctx, command, instance, Reach::Chain(&chain), Some(&from)).enabled
     };
     // Each turn passes over at least one more command, so the turns end with the bindings of the chord.
     let mut disabled: Vec<CommandRef> = Vec::new();
@@ -2756,7 +2761,10 @@ pub fn binds_scoped(ctx: &Context, chord: &Chord) -> bool {
         let accept = |command: &CommandRef| !disabled.contains(command);
         let press = keys.press(&layout, &chord_input(chord), false, Some((&mut Matcher::new(), pass::now(ctx), false, &accept)));
         let Some(hit) = press else { return false };
-        let trigger = hit.trigger.effective(platform);
+        // An Alt variant runs the command bound to the chord without Alt.
+        let variant = hit.trigger.chord().filter(|_| hit.alt_variant);
+        let bound = variant.map_or(hit.trigger, |chord| Trigger::single(Chord::new(craft_keymap::Mods { alt: false, ..chord.mods }, chord.key)));
+        let trigger = bound.effective(platform);
         let mut around: Vec<CommandRef> = std::iter::once(hit.command).chain(hit.cycle).filter(|command| bound_around(command, &trigger)).collect();
         if around.is_empty() {
             return false;
@@ -3281,7 +3289,7 @@ pub(crate) fn end(ctx: &Context) {
 pub(crate) mod raw_focus_tests {
     use super::{
         AppCatalog, Chord, CommandChain, CommandDef, CommandInput, CommandRef, CommandScope, CommandState, Context, Dispatch, FireSource, Instance,
-        Layout, ModalRule, Trigger, ViewportId, app_runs_now, chord_input, fire_from, focus, hold_runs_now, install, register_instance,
+        Layout, ModalRule, Trigger, ViewportId, app_runs_now, binds_scoped, chord_input, fire_from, focus, hold_runs_now, install, register_instance,
         resolve_global, runs_now, set_input, with,
     };
     use crate::testing::trial;
@@ -3425,6 +3433,8 @@ pub(crate) mod raw_focus_tests {
                 runs_now(&ctx, ViewportId::ROOT, &chord)
             };
             assert_eq!(actual, enabled, "eligibility follows the recorded instance, hold={hold}");
+            // The keymap gives a scoped key to a command only for a press, and not for one the app runs itself.
+            assert_eq!(binds_scoped(&ctx, &chord), enabled && !hold && !app, "a control yields its key by the recorded instance");
         }
         // The raw hook sees the new frame input before `begin` refreshes the board.
         for (stale, open) in [(true, false), (false, true), (false, false)] {
@@ -3441,6 +3451,7 @@ pub(crate) mod raw_focus_tests {
                 runs_now(&ctx, ViewportId::ROOT, &chord)
             };
             assert_eq!(actual, !open, "the current external modal controls eligibility, hold={hold}");
+            assert_eq!(binds_scoped(&ctx, &chord), !open && !hold && !app, "a control keeps its key under a system dialog");
         }
         focus::with_viewport(&ctx, ViewportId::ROOT, |state| state.record.keys = Some(focus::KeyUse::of(crate::contract::Input::Editor)));
         assert!(!hold_runs_now(&ctx, ViewportId::ROOT, &Layout::default(), &chord_input(&chord)), "typing keeps its digits");

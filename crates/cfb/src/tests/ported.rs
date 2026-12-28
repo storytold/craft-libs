@@ -732,6 +732,37 @@ fn paged_copies_do_not_follow_the_chain_again_for_every_page() {
     }
 }
 
+/// A page of a chain that loops gives the same error whichever pages were copied before it, also where the stream is longer
+/// than the FAT. There the whole stream fails at the most steps a chain can take.
+#[test]
+fn a_looping_chain_gives_one_error_after_any_pages() {
+    for (pages, whole) in [(16, None), (200, Some("more than 129 sectors"))] {
+        let data = pattern(pages * 512, 4);
+        let mut bytes = foreign_file(&[("audio", &data)]);
+        let at = dir_at(&bytes, 1) + 116;
+        let first = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        // The chain goes to the seventh sector, back to the third and round again.
+        for (sector, next) in [(0, 6), (6, 2), (2, 6)] {
+            put_u32(&mut bytes, 512 + (first as usize + sector) * 4, first + next);
+        }
+        // The header counts one FAT sector, which holds 128 entries.
+        put_u32(&mut bytes, 44, 1);
+        let twice = format!("sector {} is visited twice", first + 6);
+        let error = Error::Invalid(format!("sector chain loops: {twice}"));
+        for before in [&[][..], &[2], &[0, 1, 2], &[2, pages - 1]] {
+            let cf = CompoundFile::open(&bytes).unwrap();
+            let id = cf.find("audio").unwrap();
+            for &page in before {
+                assert_eq!(page_of(&cf, id, page).is_ok(), page < 3, "{page} of {before:?}");
+            }
+            for page in [3, pages - 1] {
+                assert_eq!(page_of(&cf, id, page), Err(error.clone()), "page {page} of {pages} after {before:?}");
+            }
+        }
+        invalid_containing(CompoundFile::open(&bytes).unwrap().read_path("audio"), whole.unwrap_or(&twice));
+    }
+}
+
 /// The pages before the damage of a chain are copied, those after it give the damage as an error, and neither follows the
 /// chain again.
 #[test]
