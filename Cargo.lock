@@ -2119,6 +2119,7 @@ dependencies = [
  "craft-jsonrpc",
  "craft-mcp",
  "craft-platform",
+ "craft-testkit",
  "craft-theme",
  "craft-ui",
  "egui",
@@ -2451,6 +2452,7 @@ dependencies = [
  "craft-esign",
  "egui",
  "egui_kittest",
+ "getrandom 0.4.3",
  "image",
  "serde_json",
 ]
@@ -2538,6 +2540,7 @@ name = "craft-control-protocol"
 version = "0.1.0"
 dependencies = [
  "craft-jsonrpc",
+ "craft-win32",
  "getrandom 0.3.4",
  "serde_json",
  "subtle",
@@ -3066,6 +3069,8 @@ dependencies = [
  "encoding_rs",
  "fontique",
  "harfrust 0.13.3",
+ "icu_normalizer",
+ "icu_properties",
  "kurbo",
  "notify",
  "rustix 1.1.6",
@@ -3645,6 +3650,7 @@ version = "0.1.0"
 dependencies = [
  "craft-atomic",
  "craft-control-protocol",
+ "craft-testkit",
  "getrandom 0.2.17",
  "interprocess",
  "jiff",
@@ -5054,6 +5060,7 @@ dependencies = [
  "craft-atomic",
  "craft-platform",
  "dirs",
+ "getrandom 0.4.3",
  "keyring",
  "keyring-core",
  "log",
@@ -5800,6 +5807,7 @@ version = "0.1.0"
 dependencies = [
  "craft-host",
  "craft-platform",
+ "getrandom 0.4.3",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
