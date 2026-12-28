@@ -1209,6 +1209,7 @@ fn index_headers(data: &[u8], mut scanned: impl FnMut(usize)) -> std::collection
     let mut before_gen = 0..0;
     let mut before_obj = 0..0;
     let mut generation = None;
+    let mut last = std::collections::HashMap::new();
     let mut skip = |mut pos: usize, through: &mut std::ops::Range<usize>| {
         while data.get(pos).is_some_and(|b| is_whitespace(*b)) {
             pos += 1;
@@ -1241,7 +1242,15 @@ fn index_headers(data: &[u8], mut scanned: impl FnMut(usize)) -> std::collection
                 Some((start, found)) if start == gen_start => found,
                 _ => {
                     let gen_end = gen_start + data[gen_start..].iter().take_while(|b| b.is_ascii_digit()).count();
-                    let found = gen_end > gen_start && data[skip(gen_end, &mut before_obj)..].starts_with(b"obj");
+                    let found = if gen_end > gen_start
+                        && data.get(gen_end).is_some_and(|b| *b == b'%' || is_whitespace(*b))
+                        && std::str::from_utf8(&data[gen_start..gen_end]).ok().and_then(|s| s.parse::<u64>().ok()).is_some()
+                    {
+                        let body = skip(gen_end, &mut before_obj);
+                        data[body..].starts_with(b"obj").then_some(body)
+                    } else {
+                        None
+                    };
                     // Only a comment can lead many candidates to the same generation. Keep its
                     // answer even when the line also contains unrelated digit pairs.
                     if pos == before_gen.end {
@@ -1250,11 +1259,22 @@ fn index_headers(data: &[u8], mut scanned: impl FnMut(usize)) -> std::collection
                     found
                 }
             };
-            if header && let Some(num) = std::str::from_utf8(run).ok().and_then(|s| s.parse::<u32>().ok()) {
-                out.entry(num).or_default().push(p);
+            if let Some(body) = header
+                && let Some(num) = std::str::from_utf8(run).ok().and_then(|s| s.parse::<u32>().ok())
+            {
+                // Headers inside a comment may all point to a single large body.
+                // Keep only its last valid candidate for this object, as scan_for does.
+                let positions = out.entry(num).or_default();
+                if let Some(previous) = last.insert((num, body), positions.len()) {
+                    positions[previous] = usize::MAX;
+                }
+                positions.push(p);
             }
         }
         p = end;
+    }
+    for positions in out.values_mut() {
+        positions.retain(|&p| p != usize::MAX);
     }
     out
 }
@@ -1270,4 +1290,7 @@ fn header_index_accepts_comments_and_a_signed_generation() {
     assert!(scanned <= 2 * data.len(), "the two gaps each walk a comment at most once");
     assert!(positions.contains_key(&3) && positions.contains_key(&4) && positions.contains_key(&5));
     assert!(!positions.contains_key(&1));
+    let mut repeated = b"3% ".repeat(5000);
+    repeated.extend_from_slice(b"\n0 obj\n(x)\nendobj\n3 0 obj\n(y)\nendobj");
+    assert_eq!(header_positions(&repeated).get(&3).map(Vec::len), Some(2), "one candidate per distinct body");
 }
