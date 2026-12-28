@@ -2,17 +2,19 @@
 //! compositor through the environment, so each check runs in a process of its own against an in-process compositor.
 
 use std::io::Write;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use wayland_protocols::ext::data_control::v1::server::{
-    ext_data_control_device_v1::ExtDataControlDeviceV1,
+    ext_data_control_device_v1::{self as device, ExtDataControlDeviceV1},
     ext_data_control_manager_v1::{self as manager, ExtDataControlManagerV1},
     ext_data_control_offer_v1::{self as offer, ExtDataControlOfferV1},
+    ext_data_control_source_v1::{self as source, ExtDataControlSourceV1},
 };
 use wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use wayland_server::protocol::wl_data_device::WlDataDevice;
@@ -21,10 +23,13 @@ use wayland_server::protocol::wl_seat::WlSeat;
 use wayland_server::{Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource};
 
 use super::x11_receipt::ReceiptTracker;
-use super::{ATTACHED_WAYLAND_CLIENT, DataControlRetry, State, WAYLAND_DISPLAY, WaylandClipboard, data_control, paste};
-use crate::clipboard::backend::{ClipboardBackend, SystemClipboard};
+use super::{
+    ATTACHED_WAYLAND_CLIENT, DataControlRetry, MAX_TYPES, NOT_PUBLISHED, OWNER_MIME, State, TEXT_ALIASES, WAYLAND_DISPLAY, WaylandClipboard,
+    data_control, paste,
+};
+use crate::clipboard::backend::{ClipboardBackend, ProcessWide, SystemClipboard, latest_write};
 use crate::clipboard::reopen::{Asker, FIRST_WAIT, MAX_WAIT};
-use crate::clipboard::types::{BITMAP, ClipboardError, GNOME_COPIED_FILES, HTML, SVG, TEXT, URI_LIST};
+use crate::clipboard::types::{BITMAP, ClipboardError, ClipboardImage, Flavor, GNOME_COPIED_FILES, HTML, PNG, SVG, TEXT, URI_LIST};
 
 const CHILD: &str = "CRAFT_DATA_CONTROL_OFFER_CHILD";
 const SVG_BYTES: &[u8] = b"<svg/>";
@@ -40,18 +45,38 @@ struct Compositor {
     /// Whether another copy replaces the selection during each transfer.
     replaces: bool,
     svg: &'static [u8],
+    /// The bytes of the PNG on offer; without any, nothing comes and the pipe stays open ([`HELD`]).
+    png: Option<Vec<u8>>,
     device: Option<ExtDataControlDeviceV1>,
+    /// The types of the copy the client makes, before it selects it.
+    offered: Vec<String>,
+    /// The file that gets the types of a copy the client selected ([`copied_file`]).
+    copied: PathBuf,
+}
+
+/// The pipes of [`Session::Holds`], which stay open after the client that asked for the data has disconnected.
+static HELD: Mutex<Vec<OwnedFd>> = Mutex::new(Vec::new());
+
+/// The bitmap of [`Session::Picture`].
+fn picture() -> ClipboardImage {
+    ClipboardImage { width: 2, height: 1, rgba: vec![10, 20, 30, 255, 40, 50, 60, 128] }
 }
 
 impl Compositor {
-    fn new(session: Session) -> Self {
+    fn new(session: Session, copied: PathBuf) -> Self {
         let (formats, replaces) = match session {
             Session::Replaced(format) => (vec![format], true),
             Session::EmptySvg => (vec![SVG, URI_LIST], false),
+            Session::Holds => (vec![PNG], false),
+            Session::Picture => {
+                let before = (0..MAX_TYPES).map(|n| &*format!("application/x-other-{n}").leak());
+                (before.chain([PNG]).collect(), false)
+            }
             _ => (vec![SVG, TEXT], false),
         };
         let svg: &'static [u8] = if session == Session::EmptySvg { b"" } else { SVG_BYTES };
-        Self { formats, replaces, svg, device: None }
+        let png = (session == Session::Picture).then(|| super::encode_png(&picture()).unwrap());
+        Self { formats, replaces, svg, png, device: None, offered: Vec::new(), copied }
     }
 
     /// Makes a new offer the selection.
@@ -85,7 +110,44 @@ macro_rules! ignore_requests {
 }
 
 bind_globals!(WlSeat, WlDataDeviceManager, ExtDataControlManagerV1);
-ignore_requests!(WlSeat, WlDataDevice, ExtDataControlDeviceV1);
+ignore_requests!(WlSeat, WlDataDevice);
+
+impl Dispatch<ExtDataControlDeviceV1, ()> for Compositor {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &ExtDataControlDeviceV1,
+        request: device::Request,
+        _: &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        if let device::Request::SetSelection { source } = request {
+            let mut types = if source.is_some() { std::mem::take(&mut state.offered) } else { Vec::new() };
+            types.sort();
+            // Moved into place, so a client that finds the file finds all of it.
+            let written = state.copied.with_extension("written");
+            std::fs::write(&written, types.join("\n")).unwrap();
+            std::fs::rename(&written, &state.copied).unwrap();
+        }
+    }
+}
+
+impl Dispatch<ExtDataControlSourceV1, ()> for Compositor {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &ExtDataControlSourceV1,
+        request: source::Request,
+        _: &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        if let source::Request::Offer { mime_type } = request {
+            state.offered.push(mime_type);
+        }
+    }
+}
 
 impl Dispatch<WlDataDeviceManager, ()> for Compositor {
     fn request(
@@ -113,9 +175,15 @@ impl Dispatch<ExtDataControlManagerV1, ()> for Compositor {
         display: &DisplayHandle,
         init: &mut DataInit<'_, Self>,
     ) {
-        if let manager::Request::GetDataDevice { id, .. } = request {
-            state.device = Some(init.init(id, ()));
-            state.select(client, display);
+        match request {
+            manager::Request::GetDataDevice { id, .. } => {
+                state.device = Some(init.init(id, ()));
+                state.select(client, display);
+            }
+            manager::Request::CreateDataSource { id } => {
+                init.init(id, ());
+            }
+            _ => {}
         }
     }
 }
@@ -135,6 +203,13 @@ impl Dispatch<ExtDataControlOfferV1, ()> for Compositor {
                 state.select(client, display);
             }
             let bytes = match mime_type.as_str() {
+                PNG => match &state.png {
+                    Some(png) => png,
+                    None => {
+                        HELD.lock().unwrap().push(fd);
+                        return;
+                    }
+                },
                 SVG => state.svg,
                 URI_LIST => URI_LIST_BYTES,
                 GNOME_COPIED_FILES => GNOME_LIST_BYTES,
@@ -173,10 +248,16 @@ enum Session {
     Replaced(&'static str),
     /// [`Session::Both`] offering an SVG without a byte in it beside a file list.
     EmptySvg,
+    /// [`Session::Both`] for this many connections, then [`Session::Silent`] for each later one.
+    Answers(usize),
+    /// [`Session::Both`] offering [`picture`] as a PNG after as many other types as are looked at.
+    Picture,
+    /// [`Session::Both`] offering a PNG whose pipe the owner neither writes to nor closes.
+    Holds,
 }
 
 /// Serves one client until it disconnects.
-fn serve(mut stream: UnixStream, session: Session) {
+fn serve(mut stream: UnixStream, session: Session, copied: PathBuf) {
     if session == Session::Closes {
         return;
     }
@@ -197,7 +278,7 @@ fn serve(mut stream: UnixStream, session: Session) {
     let data: Arc<dyn ClientData> = connected.clone();
     handle.insert_client(stream, data).unwrap();
     let requests = async_io::Async::new_nonblocking(display.as_fd().try_clone_to_owned().unwrap()).unwrap();
-    let mut compositor = Compositor::new(session);
+    let mut compositor = Compositor::new(session, copied);
     while connected.0.load(Ordering::SeqCst) {
         async_io::block_on(requests.readable()).unwrap();
         display.dispatch_clients(&mut compositor).unwrap();
@@ -206,8 +287,13 @@ fn serve(mut stream: UnixStream, session: Session) {
 }
 
 /// The file that ends the answers of a [`Session::Stops`] on `socket`.
-fn stop_file(socket: &std::ffi::OsStr) -> std::path::PathBuf {
-    std::path::Path::new(socket).with_extension("stop")
+fn stop_file(socket: &std::ffi::OsStr) -> PathBuf {
+    Path::new(socket).with_extension("stop")
+}
+
+/// The file with the types of the copy that is the selection on `socket`, sorted, each on a line; empty once cleared.
+fn copied_file(socket: &std::ffi::OsStr) -> PathBuf {
+    Path::new(socket).with_extension("copied")
 }
 
 /// Runs the test named `name` again in a child process whose Wayland session is the in-process compositor. The child
@@ -220,11 +306,18 @@ fn run_in_session(name: &str, session: Session) {
     // It accepts until this process ends: the clipboard opens as many connections as it needs.
     let stop = stop_file(socket.as_os_str());
     let stopped = stop.clone();
+    let copied = copied_file(socket.as_os_str());
+    let copies = copied.clone();
     std::thread::spawn(move || {
-        for stream in listener.incoming() {
+        for (served, stream) in listener.incoming().enumerate() {
             let stream = stream.unwrap();
-            let session = if session == Session::Stops && stopped.exists() { Session::Silent } else { session };
-            std::thread::spawn(move || serve(stream, session));
+            let session = match session {
+                Session::Stops if stopped.exists() => Session::Silent,
+                Session::Answers(answered) if served >= answered => Session::Silent,
+                session => session,
+            };
+            let copies = copies.clone();
+            std::thread::spawn(move || serve(stream, session, copies));
         }
     });
     let mut command = Command::new(std::env::current_exe().unwrap());
@@ -241,6 +334,7 @@ fn run_in_session(name: &str, session: Session) {
     let output = command.output();
     std::fs::remove_file(&socket).unwrap();
     let _ = std::fs::remove_file(&stop);
+    let _ = std::fs::remove_file(&copied);
     let output = output.unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
@@ -462,6 +556,95 @@ fn a_transfer_that_gets_no_answer_ends() {
         return run_in_session("a_transfer_that_gets_no_answer_ends", Session::Silent);
     }
     assert_eq!(super::data_control_pipe(TEXT, Duration::ZERO).err(), Some(ClipboardError::Unavailable));
+}
+
+#[test]
+fn a_copy_and_a_clear_reach_the_compositor() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_copy_and_a_clear_reach_the_compositor", Session::Both);
+    }
+    let copied = copied_file(&std::env::var_os("WAYLAND_DISPLAY").unwrap());
+    let mut clipboard = SystemClipboard::new();
+    clipboard.set_compositor_wait(Duration::MAX);
+    clipboard.set_publish_wait(Duration::MAX);
+    assert_eq!(clipboard.write(&[Flavor::text("copied")]), Ok(0));
+    let mut types = [TEXT_ALIASES.as_slice(), &[OWNER_MIME]].concat();
+    types.sort_unstable();
+    // The copy's own thread sends it, so it arrives some time after the write returns.
+    let arrives = copied.clone();
+    craft_testkit::with_deadline(Duration::from_secs(60), "the copy to reach the compositor", move || {
+        while !arrives.exists() {
+            std::thread::yield_now();
+        }
+    });
+    assert_eq!(std::fs::read_to_string(&copied).unwrap(), types.join("\n"));
+    assert_eq!(clipboard.write(&[]), Ok(0));
+    assert_eq!(std::fs::read_to_string(&copied).unwrap(), "");
+}
+
+#[test]
+fn a_copy_ends_when_the_compositor_stops_before_it_takes_the_copy() {
+    if std::env::var_os(CHILD).is_none() {
+        // The first connection asks for data control.
+        return run_in_session("a_copy_ends_when_the_compositor_stops_before_it_takes_the_copy", Session::Answers(1));
+    }
+    let mut clipboard = SystemClipboard::new();
+    clipboard.set_compositor_wait(Duration::MAX);
+    clipboard.set_publish_wait(Duration::ZERO);
+    let copy = [Flavor::text("copied")];
+    let given_up = Err(ClipboardError::Other(NOT_PUBLISHED.to_owned()));
+    assert_eq!(clipboard.write(&copy), given_up);
+    // The clipboard may come to hold that copy under the process's owner token, so no clipboard has the latest number.
+    assert_eq!((*latest_write(), clipboard.written_serial()), (1, 0));
+    // The first copy may still arrive, so no later write starts, on X11 or here, and none waits.
+    clipboard.set_publish_wait(Duration::MAX);
+    assert_eq!([clipboard.write(&copy), clipboard.write(&[])], [given_up.clone(), given_up]);
+}
+
+#[test]
+fn a_clear_ends_when_the_compositor_stops_before_it_takes_it() {
+    if std::env::var_os(CHILD).is_none() {
+        // One connection asks for data control and one opens the handle.
+        return run_in_session("a_clear_ends_when_the_compositor_stops_before_it_takes_it", Session::Answers(2));
+    }
+    let mut clipboard = SystemClipboard::new();
+    clipboard.set_compositor_wait(Duration::MAX);
+    clipboard.set_publish_wait(Duration::ZERO);
+    assert_eq!(clipboard.write(&[]), Err(ClipboardError::Other(NOT_PUBLISHED.to_owned())));
+}
+
+#[test]
+fn a_deferred_bitmap_read_ends_when_the_owner_holds_the_pipe_open() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_deferred_bitmap_read_ends_when_the_owner_holds_the_pipe_open", Session::Holds);
+    }
+    let mut clipboard = SystemClipboard::new();
+    clipboard.set_compositor_wait(Duration::MAX);
+    clipboard.defer_images(Duration::ZERO);
+    assert_eq!(clipboard.read_image(1024), Err(ClipboardError::TimedOut));
+}
+
+#[test]
+fn a_deferred_bitmap_read_gives_the_picture_on_offer() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_deferred_bitmap_read_gives_the_picture_on_offer", Session::Picture);
+    }
+    let mut clipboard = SystemClipboard::new();
+    clipboard.set_compositor_wait(Duration::MAX);
+    clipboard.defer_images(super::x11::PIECES_WAIT);
+    assert_eq!(clipboard.read_image(1024), Ok(Some(picture())));
+    assert_eq!(clipboard.read_image(7), Err(ClipboardError::TooLarge { limit: 7 }), "the picture has 8 bytes of pixels");
+}
+
+#[test]
+fn a_deferred_bitmap_read_of_an_offer_without_a_picture_gives_nothing() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_deferred_bitmap_read_of_an_offer_without_a_picture_gives_nothing", Session::Both);
+    }
+    let mut clipboard = SystemClipboard::new();
+    clipboard.set_compositor_wait(Duration::MAX);
+    clipboard.defer_images(super::x11::PIECES_WAIT);
+    assert_eq!(clipboard.read_image(1024), Ok(None));
 }
 
 /// The error of each read that needs the handle, and of clearing the clipboard.

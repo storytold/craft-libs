@@ -67,7 +67,9 @@ pub(super) use platform::sequence;
 
 use std::path::PathBuf;
 
-use super::backend::{Decode, system_error};
+use super::backend::Decode;
+#[cfg(any(windows, target_os = "macos"))]
+use super::backend::system_error;
 use super::facade::image_signature;
 #[cfg(any(target_os = "macos", test))]
 use super::pasteboard;
@@ -104,6 +106,20 @@ impl Offer {
     #[cfg(target_os = "linux")]
     pub(super) fn set_compositor_wait(&mut self, wait: std::time::Duration) {
         self.state.set_compositor_wait(wait);
+    }
+
+    /// Sets how long a copy or a clear waits until the display server has it.
+    #[cfg(test)]
+    #[cfg(target_os = "linux")]
+    pub(super) fn set_publish_wait(&mut self, wait: std::time::Duration) {
+        self.state.set_publish_wait(wait);
+    }
+
+    /// Sets how long a data-control owner may send nothing during a deferred bitmap read.
+    #[cfg(test)]
+    #[cfg(target_os = "linux")]
+    pub(super) fn set_deferred_image_stall(&mut self, stall: std::time::Duration) {
+        self.state.set_deferred_image_stall(stall);
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -242,7 +258,15 @@ pub(super) fn write(
     owner: &[u8],
 ) -> Result<WrittenOffer, ClipboardError> {
     if flavors.is_empty() {
-        handle.ok_or(ClipboardError::Unavailable)?.clear().map_err(system_error)?;
+        let handle = handle.ok_or(ClipboardError::Unavailable)?;
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            // The open handle would wait for the display server without a time limit.
+            let _ = handle;
+            offer.state.clear()?;
+        }
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        handle.clear().map_err(system_error)?;
         offer.state.forget();
         return Ok(WrittenOffer { index: 0, image_signature: None });
     }
@@ -283,6 +307,30 @@ pub(super) fn compositor_silent(offer: &Offer) -> bool {
     }
 }
 
+/// Whether a write through this offer was given up since the last call; it may still reach the clipboard. Only Linux and
+/// the BSDs give one up.
+pub(super) fn take_given_up(offer: &mut Offer) -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return offer.state.take_given_up();
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = offer;
+        false
+    }
+}
+
+/// Reads the bitmap of a deferred read from a Wayland data-control offer, with that read's time limit; `None` where
+/// arboard's own read ends by itself.
+pub(super) fn read_deferred_image(offer: &mut Offer, limit: u64) -> Option<Result<Option<ClipboardImage>, ClipboardError>> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::read_deferred_image(&mut offer.state, limit);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = (offer, limit);
+        None
+    }
+}
+
 /// Whether the regular Wayland `wl_data_device` backend is active on this offer.
 pub(super) fn uses_wayland_data_device(offer: &mut Offer) -> bool {
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -295,7 +343,8 @@ pub(super) fn uses_wayland_data_device(offer: &mut Offer) -> bool {
 }
 
 /// Writes `flavors` directly over Wayland (`data-control` or `wl_data_device`) when active,
-/// avoiding `arboard::Clipboard::new()` on Wayland sessions without `DISPLAY`.
+/// avoiding `arboard::Clipboard::new()` on Wayland sessions without `DISPLAY`. An error, on X11 too, while a write that
+/// was given up may still reach the clipboard and replace this one.
 pub(super) fn try_wayland_write(
     offer: &mut Offer,
     flavors: &[Flavor],
@@ -304,6 +353,9 @@ pub(super) fn try_wayland_write(
 ) -> Option<Result<WrittenOffer, ClipboardError>> {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
+        if let Err(error) = offer.state.check_unfinished() {
+            return Some(Err(error));
+        }
         if flavors.is_empty() {
             if let Some(result) = platform::clear_wayland_data_device(&mut offer.state) {
                 if result.is_ok() {

@@ -6,8 +6,6 @@
 //! with the owner marker in it, on X11 as a native offer with the file list's paths prepared once,
 //! whose content the native reader compares to tell whether the copy is still ours.
 
-#[cfg(not(target_os = "linux"))]
-use std::io::Read;
 use std::path::PathBuf;
 #[cfg(target_os = "linux")]
 use std::sync::Weak;
@@ -16,7 +14,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
-use craft_wayland::clipboard::{OfferRead, OfferReceipt, ReadError as WaylandReadError, WaylandClipboard, WriteError as WaylandWriteError};
+use craft_wayland::clipboard::{OfferRead, OfferReceipt, WaylandClipboard, WriteError as WaylandWriteError};
+use craft_wayland::pipe::{READ_STALL_TIMEOUT, ReadError as WaylandReadError, read_pipe};
 #[cfg(target_os = "linux")]
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use wl_clipboard_rs::copy::{self, MimeSource, Options, Source};
@@ -24,7 +23,7 @@ use wl_clipboard_rs::paste::{self, ClipboardType, Seat, get_contents, get_mime_t
 use wl_clipboard_rs::utils::is_text;
 
 use super::{Content, Plan};
-use crate::clipboard::backend::{SystemPaste, unix_copied_files};
+use crate::clipboard::backend::{SystemPaste, system_error, unix_copied_files};
 use crate::clipboard::convert::{FILE_LIST_BYTES, uri_list};
 use crate::clipboard::facade::hash_bytes;
 use crate::clipboard::reopen::{Asker, FIRST_WAIT, MAX_WAIT, Reopen};
@@ -54,8 +53,7 @@ const OWNER_MIME: &str = "application/x-craft-clipboard-owner";
 const RTF_MIMES: [&str; 3] = ["text/rtf", "application/rtf", "text/richtext"];
 /// Most formats looked at, so a hostile owner's list can't make the app allocate without end.
 const MAX_TYPES: usize = 128;
-/// Most encoded image bytes read before decoding on `wl_data_device` (128 MiB).
-#[cfg(target_os = "linux")]
+/// Most encoded image bytes read before decoding on Wayland (128 MiB), where this crate decodes them.
 const MAX_ENCODED_IMAGE_BYTES: u64 = 128 << 20;
 /// Most bytes in a Flatpak FileTransfer portal key.
 const MAX_PORTAL_KEY_BYTES: u64 = 1024;
@@ -210,7 +208,15 @@ pub(super) struct State {
     data_control_retry: DataControlRetry,
     /// How long a question to the compositor waits for its answer: [`questions::ANSWER_WAIT`], or what a test sets.
     compositor_wait: Duration,
+    /// How long a copy or a clear waits until the display server has it: as long as `compositor_wait`, or what a test
+    /// sets.
+    publish_wait: Duration,
+    /// A copy or a clear of this clipboard was given up since [`State::take_given_up`] was last asked.
+    given_up: bool,
     deferred: bool,
+    /// How long a data-control owner may send nothing during a deferred bitmap read: the whole read,
+    /// [`x11::PIECES_WAIT`], as an app can take a while to encode a large picture, or what a test sets.
+    deferred_image_stall: Duration,
     #[cfg(test)]
     fake: Option<FakeOffer>,
 }
@@ -249,6 +255,10 @@ impl std::fmt::Display for TypesError {
 
 /// What the log says when the compositor gives no answer in time.
 const NO_ANSWER: &str = "the Wayland compositor did not answer in time";
+
+/// The error of a copy or a clear that the display server did not take in time, and of each one after it while the
+/// server may still take it.
+const NOT_PUBLISHED: &str = "the display server did not take the copy in time";
 
 /// When the paste probe may ask the compositor for data control again. Each question opens a connection, and one whose
 /// error does not tell whether there is data control ([`has_data_control`]) comes back as often as it is asked: from a
@@ -322,7 +332,10 @@ impl State {
             data_control: None,
             data_control_retry: DataControlRetry::default(),
             compositor_wait: questions::ANSWER_WAIT,
+            publish_wait: questions::ANSWER_WAIT,
+            given_up: false,
             deferred: false,
+            deferred_image_stall: x11::PIECES_WAIT,
             #[cfg(test)]
             fake: None,
         }
@@ -337,6 +350,43 @@ impl State {
     #[cfg(target_os = "linux")]
     pub(super) fn set_compositor_wait(&mut self, wait: Duration) {
         self.compositor_wait = wait;
+    }
+
+    #[cfg(test)]
+    #[cfg(target_os = "linux")]
+    pub(super) fn set_publish_wait(&mut self, wait: Duration) {
+        self.publish_wait = wait;
+    }
+
+    #[cfg(test)]
+    #[cfg(target_os = "linux")]
+    pub(super) fn set_deferred_image_stall(&mut self, stall: Duration) {
+        self.deferred_image_stall = stall;
+    }
+
+    /// What `publish`, which puts a copy on the clipboard or clears it, gives on a worker within
+    /// [`State::publish_wait`]. Past that the write is given up: it may still reach the clipboard, so until its worker
+    /// ends no other write starts ([`State::check_unfinished`]).
+    fn publish<T: Send + 'static>(&mut self, publish: impl FnOnce() -> T + Send + 'static) -> Result<T, ClipboardError> {
+        questions::publish(self.publish_wait, publish).map_err(|missed| {
+            self.given_up |= missed == questions::Missed::GivenUp;
+            ClipboardError::Other(NOT_PUBLISHED.to_owned())
+        })
+    }
+
+    /// Fails while a write that was given up may still reach the clipboard, where it would replace a newer one.
+    pub(super) fn check_unfinished(&self) -> Result<(), ClipboardError> {
+        if questions::unfinished() { Err(ClipboardError::Other(NOT_PUBLISHED.to_owned())) } else { Ok(()) }
+    }
+
+    /// Whether a write was given up since the last call, so the clipboard may come to hold it.
+    pub(super) fn take_given_up(&mut self) -> bool {
+        std::mem::take(&mut self.given_up)
+    }
+
+    /// Clears the clipboard through arboard, on a handle of the worker's own ([`State::publish`]).
+    pub(super) fn clear(&mut self) -> Result<(), ClipboardError> {
+        self.publish(|| arboard::Clipboard::new().and_then(|mut clipboard| clipboard.clear()))?.map_err(system_error)
     }
 
     /// Opens arboard's clipboard. On Wayland arboard asks the compositor for data control first, so this waits for it as
@@ -1044,7 +1094,7 @@ pub(super) fn read_marked(state: &mut State, mime: &str, marker: &str, limit: u6
 
 /// The pipe that the owner of the data-control offer sends `mime` on; `Ok(None)` when it is not on offer, and
 /// [`ClipboardError::Unavailable`] when the compositor does not answer within `wait`.
-fn data_control_pipe(mime: &str, wait: Duration) -> Result<Option<impl std::io::Read + std::os::fd::AsFd + use<>>, ClipboardError> {
+fn data_control_pipe(mime: &str, wait: Duration) -> Result<Option<impl std::os::fd::AsFd + use<>>, ClipboardError> {
     let mime = mime.to_owned();
     let ask = move || get_contents(ClipboardType::Regular, Seat::Unspecified, paste::MimeType::Specific(&mime));
     match questions::ask(wait, ask) {
@@ -1059,8 +1109,7 @@ fn data_control_pipe(mime: &str, wait: Duration) -> Result<Option<impl std::io::
 }
 
 /// One Wayland MIME type's bytes, at most `limit` of them, read by [`State::read_deadline`]; `Ok(None)` once that has
-/// passed, as on X11. A question the compositor leaves without an answer ends after its own wait. On the BSDs a transfer
-/// that has started has no time limit.
+/// passed, as on X11. A question the compositor leaves without an answer ends after its own wait.
 fn wayland_read(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
     let end = state.read_deadline();
     if Instant::now() >= end {
@@ -1073,37 +1122,25 @@ fn wayland_read(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<
         return wl.read(mime, limit, end).map_err(|error| wayland_read_error(error, limit));
     }
     let Some(pipe) = data_control_pipe(mime, state.compositor_wait)? else { return Ok(None) };
-    #[cfg(target_os = "linux")]
-    return data_control_bytes(pipe, limit, end, craft_wayland::clipboard::READ_STALL_TIMEOUT);
-    #[cfg(not(target_os = "linux"))]
-    {
-        let mut out = Vec::new();
-        pipe.take(limit.saturating_add(1)).read_to_end(&mut out).map_err(|error| ClipboardError::Other(error.to_string()))?;
-        if out.len() as u64 > limit {
-            return Err(ClipboardError::TooLarge { limit });
-        }
-        Ok(Some(out))
-    }
+    data_control_bytes(pipe, limit, end, READ_STALL_TIMEOUT)
 }
 
 /// The bytes a data-control owner sends on `pipe`, at most `limit` of them, read with the `wl_data_device` reader's
 /// loop; `Ok(None)` when it stops sending for `stall` or has not closed the pipe by `end`, so an unfinished transfer
 /// reads as absent, as on X11.
-#[cfg(target_os = "linux")]
 pub(super) fn data_control_bytes(
     pipe: impl std::os::fd::AsFd,
     limit: u64,
     end: Instant,
     stall: std::time::Duration,
 ) -> Result<Option<Vec<u8>>, ClipboardError> {
-    let bytes = craft_wayland::clipboard::read_pipe(pipe, limit, end, stall).map_err(|error| wayland_read_error(error, limit))?;
+    let bytes = read_pipe(pipe, limit, end, stall).map_err(|error| wayland_read_error(error, limit))?;
     if bytes.is_none() {
         log::debug!("the Wayland data-control owner did not finish sending the clipboard's data");
     }
     Ok(bytes)
 }
 
-#[cfg(target_os = "linux")]
 fn wayland_read_error(error: WaylandReadError, limit: u64) -> ClipboardError {
     match error {
         WaylandReadError::TooLarge => ClipboardError::TooLarge { limit },
@@ -1243,8 +1280,11 @@ pub(super) fn try_wayland_write(state: &mut State, plan: &Plan<'_>, owner: &[u8]
                 .collect();
             let mut options = Options::new();
             options.omit_additional_text_mime_types(true);
-            if let Err(error) = options.copy_multi(sources) {
-                return Some(Err(ClipboardError::Other(error.to_string())));
+            // Its own connection asks the compositor again, without a time limit, before the copy is published.
+            match state.publish(move || options.copy_multi(sources)) {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => return Some(Err(ClipboardError::Other(error.to_string()))),
+                Err(error) => return Some(Err(error)),
             }
         }
         #[cfg(target_os = "linux")]
@@ -1375,7 +1415,33 @@ pub(super) fn read_wayland_image(state: &mut State, limit: u64) -> Option<Result
     None
 }
 
-#[cfg(any(test, target_os = "linux"))]
+/// The bitmap of a data-control offer in a deferred read, from its PNG; `None` outside Wayland and once the compositor
+/// is known to have no data control, where arboard reads it. arboard's data-control read has no time limit, and one on
+/// its worker would leave the worker and the pipe waiting. [`ClipboardError::TimedOut`] when the owner does not finish
+/// by [`State::read_deadline`].
+pub(super) fn read_deferred_image(state: &mut State, limit: u64) -> Option<Result<Option<ClipboardImage>, ClipboardError>> {
+    std::env::var_os("WAYLAND_DISPLAY")?;
+    if state.data_control.is_none() {
+        data_control_types(state, Asker::User);
+    }
+    if state.data_control == Some(false) {
+        return None;
+    }
+    Some(data_control_image(state, limit).transpose())
+}
+
+/// The PNG is asked for by name, as arboard does: [`limit_types`] can cut it from the offer's list.
+fn data_control_image(state: &State, limit: u64) -> Option<Result<ClipboardImage, ClipboardError>> {
+    let end = state.read_deadline();
+    let pipe = match data_control_pipe(PNG, state.compositor_wait) {
+        Ok(pipe) => pipe?,
+        Err(error) => return Some(Err(error)),
+    };
+    let bytes = data_control_bytes(pipe, MAX_ENCODED_IMAGE_BYTES, end, state.deferred_image_stall);
+    let png = bytes.and_then(|bytes| bytes.ok_or(ClipboardError::TimedOut));
+    Some(png.and_then(|png| decode_image_bytes(&png, image::ImageFormat::Png, limit)))
+}
+
 pub(super) fn decode_image_bytes(bytes: &[u8], format: image::ImageFormat, limit: u64) -> Result<ClipboardImage, ClipboardError> {
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
