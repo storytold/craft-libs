@@ -10,7 +10,7 @@ use egui::{Context, Id, IdSet, Rect, Vec2};
 use crate::runtime::egui::LayerId;
 
 /// What the component left untaken that a scroll region serves: page and end moves go to the innermost scroll
-/// owner around the component, and an AccessKit request to show the component, or one of its parts, reveals the
+/// owner around the component (a body in flow whose content fits its room passes them to the one around it), and an AccessKit request to show the component, or one of its parts, reveals the
 /// bounds of its strip row on axes where the row fits, and its own bounds elsewhere. The owner applies both
 /// kinds of request at step 4 of the next pass.
 pub(super) fn route_to_scroll_owner(core: &mut CxCore<'_>) {
@@ -288,6 +288,16 @@ pub(crate) fn scroll_moves(ctx: &Context, owner: Id, quiet: bool) -> Vec<(NavMov
         }
         mine
     })
+}
+
+/// Queues the page and end `moves` for `owner`, which applies them in its next pass; a body reset in this pass takes
+/// none.
+pub(crate) fn queue_moves(ctx: &Context, owner: Id, moves: Vec<(NavMove, MoveMods)>) {
+    if reset_in_pass(ctx, owner) {
+        return;
+    }
+    pass_state::with::<ScrollMoves, _>(ctx, |queue| queue.0.extend(moves.into_iter().map(|(mv, mods)| (owner, mv, mods, false))));
+    repaint::request(ctx);
 }
 
 /// Moves with their modifiers, in the order they came.
