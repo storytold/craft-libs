@@ -1,7 +1,7 @@
 //! A Threshold layer's Threshold Level field in Properties: a value typed out of range or with a fraction is held to
 //! the range, rounded and reported for the range alert, typed text keeps its leading number with a leading `+` as its
 //! sign, an emptied field commits 1, and Shift+Up/Down add ten to the value as it is (storytold/photocraft#26658). The
-//! dialog's row keeps its own rules.
+//! dialog's row keeps its own rules for text, an emptied field and steps.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -170,17 +170,17 @@ fn level_arrows_step_one_and_shift_arrows_ten_from_the_value_as_it_is() {
     assert_eq!(alerts + more, 0, "a step held at an end is no alert");
 }
 
-/// The dialog's row keeps its rules: no alert for a value typed out of range, an emptied field keeps the value, and
-/// Shift+Up goes to the next multiple of ten.
+/// The dialog's row keeps its rules: an emptied field keeps the value, with no alert, and Shift+Up goes to the next
+/// multiple of ten. Its alert for a value typed out of range is in `threshold_level_dialog`.
 #[trial]
 fn the_dialog_level_row_keeps_its_rules() {
     let (mut fixture, shown) = threshold(128.0, true);
-    type_and_enter(&mut fixture, "300");
-    assert_eq!(level(&shown), 255.0, "the dialog clamps a typed 300 to the range's end");
+    type_and_enter(&mut fixture, "200");
     let held = level(&shown);
+    assert_eq!(held, 200.0, "the dialog commits a typed level");
     empty_and_enter(&mut fixture);
     assert_eq!(level(&shown), held, "an emptied dialog field keeps the value");
-    assert!(shown.borrow().alerts.is_empty(), "the dialog reports no alert");
+    assert!(shown.borrow().alerts.is_empty(), "an emptied dialog field is no alert");
 
     let (snapped, _) = stepped(101.0, true, &[(Key::ArrowUp, Modifiers::SHIFT)]);
     assert_eq!(snapped, 110.0, "the dialog's Shift+Up goes to the next multiple of ten");
