@@ -216,21 +216,35 @@ end
         d
     }
 
-    /// A short tag naming this encoding, for a font resource name: the same differences give
-    /// the same tag, so items with the same letters share one font entry and different ones
-    /// never collide.
+    /// A tag naming this encoding, for a font resource name: its differences spelled out, so
+    /// the same differences give the same tag and different ones never share one. Three ASCII
+    /// letters or digits per extra letter, in code order: the code and the letter in base 36.
     pub fn tag(&self) -> String {
-        // FNV-1a over the differences: stable across builds and platforms.
-        let mut h: u32 = 0x811C_9DC5;
-        for (code, name) in self.differences() {
-            for b in std::iter::once(code).chain(name.bytes()).chain(std::iter::once(b' ')) {
-                h ^= u32::from(b);
-                h = h.wrapping_mul(0x0100_0193);
+        let mut letters: Vec<(u8, char)> = self.letters.iter().map(|&(c, code, _)| (code, c)).collect();
+        letters.sort_unstable();
+        let mut out = String::with_capacity(letters.len().saturating_mul(TAG_WIDTH));
+        for (code, c) in letters {
+            // Every letter of an encoding is an extra letter (`assign`), so it has an index.
+            let Ok(index) = EXTRA_LETTERS.binary_search_by_key(&c, |(l, ..)| *l) else { continue };
+            // Below 256 * EXTRA_LETTERS.len() (`TAG_WIDTH`), so one value per code and letter.
+            let mut value = usize::from(code).saturating_mul(EXTRA_LETTERS.len()).saturating_add(index);
+            let mut digits = [b'0'; TAG_WIDTH];
+            for digit in digits.iter_mut().rev() {
+                *digit = TAG_DIGITS.get(value % 36).copied().unwrap_or(b'0');
+                value /= 36;
             }
+            out.extend(digits.iter().map(|&b| char::from(b)));
         }
-        format!("{h:08x}")
+        out
     }
 }
+
+/// The digits of [`LatinEncoding::tag`].
+const TAG_DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+/// Base-36 digits per extra letter in [`LatinEncoding::tag`]: enough for every code with every
+/// letter, so the tag is the differences written out and never shared by other ones.
+const TAG_WIDTH: usize = 3;
+const _: () = assert!(256 * EXTRA_LETTERS.len() <= 36 * 36 * 36, "a tag's three digits hold every code with every letter");
 
 #[cfg(test)]
 mod tests {
@@ -280,6 +294,34 @@ mod tests {
         // The same codes for other letters: another tag, so the two never share a font entry.
         let tag = |t: &str| LatinEncoding::for_text(t).expect("an encoding").tag();
         assert_ne!(tag("čć"), tag("łő"));
+    }
+
+    /// Review on craft-libs#2702: these two texts get different `/Differences`, yet a 32-bit
+    /// hash of them gave both the tag `cc40dd41`. The tag spells the differences out, so
+    /// different ones always differ.
+    #[test]
+    fn encodings_with_other_differences_never_share_a_tag() {
+        let a = LatinEncoding::for_text("ŞčŘĎĘĐĹŲ").expect("an encoding");
+        let b = LatinEncoding::for_text("ĆīŐęāĹĀŲ").expect("an encoding");
+        assert_ne!(a.differences(), b.differences());
+        assert_ne!(a.tag(), b.tag());
+        // Every pair of one-letter encodings at the same code, and every letter at two codes.
+        let mut seen = std::collections::HashMap::new();
+        for (c, ..) in &EXTRA_LETTERS {
+            for text in [c.to_string(), format!("Ş{c}"), format!("{c}Ş")] {
+                if let Some(e) = LatinEncoding::for_text(&text) {
+                    let d = e.differences();
+                    if let Some(other) = seen.insert(e.tag(), d.clone()) {
+                        assert_eq!(other, d, "{text}: the same tag {} for other differences", e.tag());
+                    }
+                }
+            }
+        }
+        // Every letter at once: letters and digits, three per letter.
+        let letters: String = EXTRA_LETTERS.iter().map(|(c, ..)| *c).collect();
+        let tag = LatinEncoding::for_text(&letters).expect("an encoding").tag();
+        assert!(tag.bytes().all(|b| b.is_ascii_alphanumeric()), "{tag}");
+        assert_eq!(tag.len(), 3 * EXTRA_LETTERS.len());
     }
 
     #[test]
