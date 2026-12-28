@@ -5,20 +5,22 @@
 pub struct MemorySample {
     /// The process's resident memory.
     pub used: u64,
-    /// Physical memory the process may still use: the system's available memory plus `used`.
+    /// Physical memory the process may use in all: the system's available memory plus the part of
+    /// `used` that is not counted in it, and never less than `used`.
     pub available: u64,
 }
 
 /// Samples memory use now; `None` where the platform gives no reading (the web) or the reading
-/// fails. `craft-memory` reads both figures. Cheap enough to call once a second, not every frame.
+/// fails. `craft-memory` reads the figures. Cheap enough to call once a second, not every frame.
 pub fn sample() -> Option<MemorySample> {
-    sample_of(craft_memory::held(), craft_memory::available())
+    sample_of(craft_memory::held(), craft_memory::held_beyond_available(), craft_memory::available())
 }
 
-/// The sample of the `held` and the `free` memory, `None` without either reading.
-fn sample_of(held: Option<u64>, free: Option<u64>) -> Option<MemorySample> {
+/// The sample of the `held` and the `free` memory, `None` without either reading. `beyond` is the
+/// part of `held` that `free` does not count, nothing where that isn't known.
+fn sample_of(held: Option<u64>, beyond: Option<u64>, free: Option<u64>) -> Option<MemorySample> {
     let used = held?;
-    Some(MemorySample { used, available: free?.saturating_add(used) })
+    Some(MemorySample { used, available: free?.saturating_add(beyond.unwrap_or(0)).max(used) })
 }
 
 #[cfg(test)]
@@ -27,10 +29,17 @@ mod tests {
 
     #[test]
     fn a_sample_counts_the_held_memory_as_available() {
-        assert_eq!(sample_of(Some(2), Some(5)), Some(MemorySample { used: 2, available: 7 }));
-        assert_eq!(sample_of(Some(2), Some(0)), Some(MemorySample { used: 2, available: 2 }));
-        assert_eq!(sample_of(None, Some(5)), None);
-        assert_eq!(sample_of(Some(2), None), None);
+        assert_eq!(sample_of(Some(2), Some(2), Some(5)), Some(MemorySample { used: 2, available: 7 }));
+        assert_eq!(sample_of(Some(2), Some(2), Some(0)), Some(MemorySample { used: 2, available: 2 }));
+        assert_eq!(sample_of(None, None, Some(5)), None);
+        assert_eq!(sample_of(Some(2), Some(2), None), None);
+    }
+
+    #[test]
+    fn held_memory_that_the_free_memory_counts_is_added_once() {
+        assert_eq!(sample_of(Some(8), Some(5), Some(20)), Some(MemorySample { used: 8, available: 25 }));
+        assert_eq!(sample_of(Some(8), None, Some(20)), Some(MemorySample { used: 8, available: 20 }), "how much it counts is not known");
+        assert_eq!(sample_of(Some(8), Some(5), Some(1)), Some(MemorySample { used: 8, available: 8 }), "never less than is used");
     }
 
     #[test]
