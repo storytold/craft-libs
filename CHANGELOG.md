@@ -11,6 +11,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   drawings sets a higher number after it has checked the size of the drawing and the free memory.
 - Code that names every field of `usvg::Options` adds `..Default::default()`.
 
+### craft-design-lint: `root/unchecked` reports commands that run as root without a reason
+
+- Outside test code, `test-lint` reports each place that starts a command as root: `run_as_root`, a call of `pkexec()`
+  and the names `pkexec`, `sudo`, `doas` and `run0`. A `// root/unchecked: allow(<reason>)` marker says why no file that
+  the command takes can change after its checksum was checked.
+
 ### craft-control-protocol, craft-control, craft-win32: closing a connection on Windows ends its waiting reads and writes
 
 - On Windows, a connection that a server closed for a newer one, or because it stopped, kept its thread until its read
@@ -628,6 +634,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `authored_names::windows_language` gives the language tag of a numeric Windows ID in a naming table, and
   `authored_names::windows_language_id` gives the ID of a tag. Both use the list that `write_name_table` and
   `write_name_records` write with, so a name read by its ID goes back under the same ID.
+
+### craft-ui: a panel's dividers can be gray, in the accent, or glow
+
+- `contract::PanelRules` sets the look of the rules above section headers and of `Divider`s in the scope it is set for,
+  such as a panel's body: `Theme` (the default, `line.divider` as before), `Neutral` (a gray line that stands out from
+  the panel), `Accent` (a line toned with the accent) and `AccentGlow` (a line in the accent with a soft glow above and
+  below it). The colors come from the theme's panel, text and accent colors. A `Divider` that an app places with
+  `show_at` has the glowing line without the glow around it.
+- No look changes a panel's layout. Bars, menus and layers opened from the panel keep the theme's divider, and so does
+  every rule with high contrast.
+- `style::panel_rule_look`, `primitives::Rule::panel` and `Draw::panel_rule` give and paint the same look in a
+  component of an app.
 
 ### craft-dwg: a conversion reports an error when the worker's pipe threads can't start
 
