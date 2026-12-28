@@ -14,6 +14,7 @@ use craft_ui::contract::{
 };
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::style::StyleCx;
+use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::layout::{Block, in_region};
 use craft_ui::testing::{Frames, Target, input, pointer, trial};
