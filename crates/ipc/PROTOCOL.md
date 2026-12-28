@@ -20,10 +20,13 @@ protocol.
   `{"event":"events.overflow","seq":n,"data":{"since":<seq>}}` and drops events until the client
   catches up.
 - **Bulk connection** (new): a second connection to the same endpoint, used only for frames (section 6).
-- **Connection limit**: 16 concurrent connections per app (existing). Bulk connections count. At most
-  4 of the 16 may be unauthenticated at one time; the other 12 slots go only to peers that sent the
-  right token. A peer past either limit gets one line `{"ok":false,"error":"too many control
-  connections"}` or `"too many unauthenticated connections"` and a close.
+- **Connection limit**: 16 concurrent authenticated connections per app. Bulk connections count. A
+  peer past that limit gets one line `{"ok":false,"error":"too many control connections"}` and a
+  close. Up to 4 connections may wait to authenticate. When another connects, the one that has
+  waited longest gets one line `{"ok":false,"error":"too many unauthenticated connections"}` and
+  closes. The server notices that at the end of its current read, at most 250 ms later, and then has
+  2 s to write the line. While 4 connections wait and 4 others are still closing, a new connection
+  gets that line and a close instead.
 - **Time limits** (server defaults): a connection must send a valid `auth` line within 2 s of the
   accept; a request line that has started must end within 10 s; an authenticated control
   connection with no input for 1 h, no event subscription and no bulk role is closed with
