@@ -1922,3 +1922,36 @@ fn turnover_follows_a_single_composition_source_but_rejects_extra_recordings() {
     *seg = audio_group(def::TRACK_EFFECTS, n, vec![dry, insert(clip)]);
     assert!(read(&root).err().unwrap().to_string().contains("OperationGroup"));
 }
+
+/// The slot's origin cuts into the first clip. Its gain line keeps its place on the audio.
+#[test]
+fn a_gain_line_keeps_its_place_when_the_origin_cuts_its_clip() {
+    let rate = FrameRate::FPS_24;
+    let at = |frame: i64| rate.tick_of(frame);
+    let hump = vec![(at(0), 0.0), (at(24), 1.0), (at(48), 0.0)];
+    let late = vec![(at(24), 1.0), (at(48), 0.0)];
+    for (linear, points, want) in [
+        (true, hump.clone(), vec![(at(0), 0.5), (at(12), 1.0), (at(36), 0.0)]),
+        (false, hump, vec![(at(0), 0.0), (at(12), 1.0), (at(36), 0.0)]),
+        // the line only starts after the cut
+        (true, late, vec![(at(12), 1.0), (at(36), 0.0)]),
+        // or is over before it
+        (true, vec![(at(0), 0.25), (at(6), 0.75)], vec![(at(0), 0.75)]),
+    ] {
+        let mut doc = Document::default();
+        doc.sources.push(source("dialogue", "take.wav", CKind::Sound, rate, 48, None));
+        let CItem::Clip(mut c) = clip(rate, 0, 0, 48, "a") else { panic!("a clip") };
+        c.gain = Some(Gain::Varying { linear, points });
+        doc.compositions.push(composition("Cut", rate, vec![track(CKind::Sound, "A1", 1, vec![CItem::Clip(c)])]));
+        let mut root = store::read(&written(&doc, false)).unwrap();
+        let mobs = objs_mut(strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT), pid::MOBS);
+        let comp = mobs.iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+        let slot = objs_mut(comp, pid::SLOTS).iter_mut().find(|s| s.string(pid::SLOT_NAME).as_deref() == Some("A1")).unwrap();
+        let (n, d) = slot.rational(pid::EDIT_RATE).unwrap();
+        slot.set(pid::ORIGIN, Value::Data((n / d / 2).to_le_bytes().to_vec()));
+        let read = read_clean(&store::write(&root, craft_cfb::Version::V4).unwrap());
+        let Some(CItem::Clip(c)) = read.compositions[0].tracks[0].items.first() else { panic!("A1 starts with a clip") };
+        assert_eq!((c.start, c.len), (at(12), at(36)));
+        assert_eq!(c.gain, Some(Gain::Varying { linear, points: want }));
+    }
+}
