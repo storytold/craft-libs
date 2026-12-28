@@ -106,6 +106,15 @@ pub struct Options<'a> {
     ///
     /// Default: 1 000 000
     pub max_elements: usize,
+
+    // Craft patch (limit of a drawing)
+    /// The most rules and declarations the style sheets of a drawing keep together, the one in
+    /// `style_sheet` included, each declaration counted once for every selector of its rule. The
+    /// first rule set that does not fit is left out whole, and nothing after it is read.
+    /// [`Tree::styles_truncated`](crate::Tree::styles_truncated) then returns `true`.
+    ///
+    /// Default: 4 000 000
+    pub max_style_parts: usize,
 }
 
 impl Default for Options<'_> {
@@ -128,6 +137,7 @@ impl Default for Options<'_> {
             fontdb: Arc::new(fontdb::Database::new()),
             style_sheet: None,
             max_elements: 1_000_000,
+            max_style_parts: 4_000_000,
         }
     }
 }
