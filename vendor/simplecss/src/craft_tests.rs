@@ -296,6 +296,92 @@ fn a_selector_of_many_ancestors_looks_at_each_element_a_few_times() {
     assert!(!Selector::parse("b > a a > a a").unwrap().matches(&Nth(3)));
 }
 
+/// An element without a parent or siblings.
+struct Alone<'a> {
+    name: &'a str,
+    attributes: &'a [(&'a str, &'a str)],
+}
+
+impl Element for Alone<'_> {
+    fn parent_element(&self) -> Option<Self> {
+        None
+    }
+
+    fn prev_sibling_element(&self) -> Option<Self> {
+        None
+    }
+
+    fn has_local_name(&self, name: &str) -> bool {
+        name == self.name
+    }
+
+    fn attribute_matches(&self, name: &str, operator: AttributeOperator<'_>) -> bool {
+        let mut attributes = self.attributes.iter();
+        attributes.any(|(n, value)| *n == name && operator.matches(value))
+    }
+
+    fn pseudo_class_matches(&self, class: PseudoClass<'_>) -> bool {
+        class == PseudoClass::FirstChild
+    }
+}
+
+/// The index gives every rule that matches, in order, and leaves out those that ask for something
+/// else.
+#[test]
+fn an_index_gives_the_rules_that_an_element_may_match() {
+    let selectors = [
+        "a",
+        "*",
+        ".b",
+        ".b.c",
+        "#d",
+        "[e]",
+        "[e='f g']",
+        "[e~='g']",
+        "[e|='f']",
+        "a.b:first-child",
+        "a[e]",
+        "h .b",
+        "h",
+        "[class~='']",
+    ];
+    // Not parsed as one sheet, which would put them in order of specificity.
+    let rules = selectors.map(|selector| Rule {
+        selector: Selector::parse(selector).unwrap(),
+        declarations: Vec::new(),
+    });
+    let mut sheet = StyleSheet::new();
+    sheet.rules.extend(rules);
+    let index = sheet.index();
+    let elements: [(&str, &[(&str, &str)], &[usize]); 6] = [
+        ("a", &[], &[0, 1]),
+        ("a", &[("class", "b")], &[0, 1, 2, 9, 11]),
+        ("x", &[("class", "c b  b")], &[1, 2, 3, 9, 11, 13]),
+        ("h", &[("id", "d"), ("id", "d")], &[1, 4, 12]),
+        ("x", &[("e", "f g")], &[1, 5, 6, 7, 8, 10]),
+        ("x", &[("e", "f-g"), ("b", "c")], &[1, 5, 8, 10]),
+    ];
+    for (name, attributes, expected) in elements {
+        let found = index.candidates(name, attributes.iter().copied());
+        assert_eq!(found, expected, "{name} {attributes:?}");
+        let element = Alone { name, attributes };
+        for (position, rule) in sheet.rules.iter().enumerate() {
+            let matches = rule.selector.matches(&element);
+            assert!(!matches || found.contains(&position), "{}", rule.selector);
+        }
+    }
+}
+
+#[test]
+fn an_index_finds_one_rule_among_many() {
+    let text: String = (0..1000)
+        .map(|n| format!("a.b{n} {{ c:d }} a#b{n} {{ c:d }}"))
+        .collect();
+    let index = StyleSheet::parse(&text).index();
+    let found = index.candidates("a", [("class", "b7 b7"), ("id", "b8")]);
+    assert_eq!(found, [7, 1008]);
+}
+
 #[test]
 fn the_selector_tokenizer_still_gives_positions() {
     let error = crate::SelectorTokenizer::from("a\n&").find(Result::is_err);

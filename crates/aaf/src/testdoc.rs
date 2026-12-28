@@ -95,6 +95,24 @@ pub(crate) fn picture_and_sound(rate: FrameRate) -> Document {
     picture_and_sound_cut(rate, 50, 10, (10, 205))
 }
 
+/// "S" at 25 fps with `media` media items of `files` stereo files each. Every channel is a source, and all
+/// first channels come before the second ones. `A1` has one clip, of the first source.
+pub(crate) fn channels_of_files(media: usize, files: usize) -> Document {
+    let rate = FrameRate::FPS_25;
+    let mut sources = Vec::new();
+    for channel in 0..2 {
+        for m in 0..media {
+            for f in 0..files {
+                let mut s = source(&format!("item:{m}"), &format!("/m/{m}-{f}.wav"), CKind::Sound, rate, 16, Some(50));
+                (s.channel, s.channels) = (Some(channel), 1);
+                sources.push(s);
+            }
+        }
+    }
+    let tracks = vec![track(CKind::Sound, "A1", 1, vec![clip(rate, 0, 0, 2, "c")])];
+    Document { compositions: vec![composition("S", rate, tracks)], sources, nested: Vec::new() }
+}
+
 /// 16-bit PCM: `frames` frames of `channels` channels, every sample different from its neighbours.
 pub(crate) fn pcm_ramp(frames: usize, channels: usize, seed: i32) -> Vec<u8> {
     (0..frames * channels).flat_map(|i| ((i as i32 * 37 + seed * 1000) as i16).to_le_bytes()).collect()

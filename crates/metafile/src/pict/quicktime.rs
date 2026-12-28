@@ -154,11 +154,14 @@ impl Compressed<'_> {
         if gray {
             return Some((0..=last).map(|i| [(255 - i * 255 / last) as u8; 3]).collect());
         }
-        if self.field(84)? == 0 {
+        let table_id = self.field(84)?;
+        if table_id == 0 {
             return color_table(&mut Be::new(self.desc, DESCRIPTION));
         }
         match bits {
             1 => Some(vec![[255; 3], [0; 3]]),
+            2 if table_id == u16::MAX => Some(vec![[255; 3], [172; 3], [85; 3], [0; 3]]),
+            4 if table_id == u16::MAX => Some(SYSTEM_PALETTE_4_BIT.to_vec()),
             8 => Some(system_palette()),
             _ => None,
         }
@@ -204,6 +207,26 @@ impl Image<'_> {
         }
     }
 }
+
+/// The 16 entries of the Macintosh's 4-bit system palette, in pixel index order.
+const SYSTEM_PALETTE_4_BIT: [[u8; 3]; 16] = [
+    [0xff, 0xff, 0xff],
+    [0xfc, 0xf3, 0x05],
+    [0xff, 0x64, 0x02],
+    [0xdd, 0x08, 0x06],
+    [0xf2, 0x08, 0x84],
+    [0x46, 0x00, 0xa5],
+    [0x00, 0x00, 0xd4],
+    [0x02, 0xab, 0xea],
+    [0x1f, 0xb7, 0x14],
+    [0x00, 0x64, 0x11],
+    [0x56, 0x2c, 0x05],
+    [0x90, 0x71, 0x3a],
+    [0xc0, 0xc0, 0xc0],
+    [0x80, 0x80, 0x80],
+    [0x40, 0x40, 0x40],
+    [0x00, 0x00, 0x00],
+];
 
 /// The Macintosh's 8-bit system palette: a 6 × 6 × 6 cube from white down, without its black; ten
 /// steps each of red, green, blue and gray; and black.
@@ -473,4 +496,33 @@ fn four(a: u16, b: u16) -> [[u8; 3]; 4] {
 /// A block's pixels from its rows of 2-bit indexes.
 fn indexed(colors: [[u8; 3]; 4], rows: [u8; 4]) -> [[u8; 3]; 16] {
     std::array::from_fn(|i| colors[usize::from(rows[i / 4] >> (6 - i % 4 * 2) & 3)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indexed_quicktime_rows_display_the_default_colors() {
+        dib::set_decode_budget(dib::MAX_DECODE_PIXELS);
+        let cases = [(2u16, [0x1b, 0], [[255u8; 3], [172; 3], [85; 3], [0; 3]]), (4, [0x1a, 0xef], [[252, 243, 5], [86, 44, 5], [64; 3], [0; 3]])];
+        for (depth, data, expected) in cases {
+            let mut desc = [0; DESCRIPTION];
+            desc[32..34].copy_from_slice(&4u16.to_be_bytes());
+            desc[34..36].copy_from_slice(&1u16.to_be_bytes());
+            desc[82..84].copy_from_slice(&depth.to_be_bytes());
+            desc[84..86].copy_from_slice(&(-1i16).to_be_bytes());
+            let image =
+                Compressed { codec: *b"raw ", xf: Affine::IDENTITY, mode: 0, src: Rect::ZERO, matte: false, mask: None, desc: &desc, data: &data };
+            let row = image.image().unwrap().decode().unwrap();
+            let expected: Vec<_> = expected.iter().flat_map(|&[r, g, b]| [r, g, b, 255]).collect();
+            assert_eq!(row.px, expected, "{depth}-bit image");
+
+            // A reference to another table must not silently use the system colors.
+            let mut other_desc = desc;
+            other_desc[84..86].copy_from_slice(&12u16.to_be_bytes());
+            let other_table = Compressed { desc: &other_desc, ..image };
+            assert!(other_table.image().is_none());
+        }
+    }
 }
