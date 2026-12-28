@@ -22,6 +22,8 @@ dirs = "7"
 # The account handle is a digest of the service and the user, so the same account always lands on
 # the same keychain entry and a second sign-in replaces it instead of leaving one behind.
 sha2 = "0.10"
+# The random id in the names of a portable folder's keychain entries.
+getrandom = "0.4"
 # Overwrites a token's bytes when the value is dropped. Pure Rust, safe API, so the
 # workspace's `unsafe_code = "forbid"` still holds.
 zeroize = { version = "1", features = ["alloc"] }

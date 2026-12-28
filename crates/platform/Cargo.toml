@@ -25,7 +25,7 @@ js = ["craft-host/js"]
 # `SystemReader::report_contrast`, `report_reduced_motion` and `report_caret_blink`: preferences a test sets in place of an OS source.
 testing = ["appearance"]
 # `usage`: the process's memory use.
-usage = ["dep:sysinfo"]
+usage = ["dep:craft-memory"]
 # `diagnostics`: a system snapshot for an explicitly requested report.
 diagnostics = ["dep:sysinfo"]
 # Screen capture for the screen colour picker (`craft_platform::screen`).
@@ -55,8 +55,11 @@ log = "0.4"
 craft-atomic = { workspace = true }
 craft-docpath = { workspace = true }
 craft-host = { workspace = true }
+# `logs`: the level the HTTP client's log targets are held to.
+craft-http-log = { workspace = true }
 craft-i18n = { workspace = true }
-serde = { workspace = true }
+craft-memory = { workspace = true, optional = true }
+serde ={ workspace = true }
 serde_json = { workspace = true }
 # `watch`: the digest of each version a document came from.
 sha2 = { version = "0.10", default-features = false, features = ["std"] }
@@ -117,7 +120,7 @@ craft-appkit = { workspace = true, optional = true }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "libc", "CGColorSpace", "CGDataProvider", "CGDirectDisplay", "CGDisplayConfiguration", "CGImage", "CGWindow"], optional = true }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFData"], optional = true }
 
-# Diagnostics uses sysinfo (MIT) on the desktop. On macOS and Windows usage also reads the available memory through it.
+# Diagnostics uses sysinfo (MIT) on the desktop.
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 sysinfo = { version = "=0.39.6", default-features = false, features = ["system"], optional = true }
 

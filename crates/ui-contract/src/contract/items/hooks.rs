@@ -2068,7 +2068,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.header.measure(scx, comp.column_lead(scx));
         self.header.read_content(ui.ctx(), id);
         let bounded = room.x.is_finite();
-        let item = comp.measures_items().then(|| layout_memory::measured(ui.ctx(), sub(id, "largest")).map(|measured| measured.took)).flatten();
+        let item = comp.measures_items().then(|| self.largest(ui.ctx(), id)).flatten();
         // Under a body that does not give the width, the measuring run lays the rows out at the width the collection
         // asks for, so the height it reports is the one it has at that width (a grid's rows at its columns).
         let from_content = self.from_content.0 && !self.content_sized(comp);
@@ -2077,7 +2077,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             // Unwrapped rows are as wide as the widest row (`record_largest` measures it for them), so a long row runs
             // past the room and the collection scrolls sideways to it.
             (true, false) if comp.items().unwrapped_rows => {
-                let widest = layout_memory::measured(ui.ctx(), sub(id, "largest")).map_or(0.0, |measured| measured.took.x);
+                let widest = self.largest(ui.ctx(), id).map_or(0.0, |largest| largest.x);
                 asked.unwrap_or(room.x).max(widest)
             }
             (true, false) => asked.unwrap_or(room.x),
@@ -2096,11 +2096,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             // An unbounded room (a horizontally scrolling body) takes the widest row, as a content-sized collection does.
             (_, _) => {
                 let floor = env.get::<crate::contract::overlay::LayerFloor>().0;
-                let widest = layout_memory::measured(ui.ctx(), sub(id, "largest")).map_or(0.0, |measured| measured.took.x);
+                let widest = self.largest(ui.ctx(), id).map_or(0.0, |largest| largest.x);
                 // Columns side by side at their own widths: a `Content` column takes its widest cell, not the share of
                 // the widest row it would get.
                 let columns = if self.header.has_columns() { self.header.content_width() } else { 0.0 };
-                widest.max(columns).max(comp.ideal_width(item, Self::line(ui.ctx(), id), scx)).max(floor).min(room.x)
+                widest.max(columns).max(comp.ideal_width(item, self.line(ui.ctx(), id), scx)).max(floor).min(room.x)
             }
         };
         let previous = self

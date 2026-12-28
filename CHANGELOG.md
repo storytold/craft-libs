@@ -18,6 +18,281 @@ All crates share the workspace version. See [the versioning policy](docs/version
   outline of the target's mark while the primary payload is a `P`, so the source can paint its own. `drag::mark`, hit
   testing, accessibility and the drop are unchanged.
 
+### craft-memory, craft-dwg, craft-platform: mapped files count once in the memory a process can have on Linux
+
+- New `craft_memory::held_beyond_available()`: the part of the memory a process holds to add to `available()`. On Linux
+  it leaves out the pages of mapped files, the program itself among them, because `MemAvailable` counts them already.
+- On Linux, `craft_dwg::LimitOptions::for_saving` and the `available` figure of `craft_platform::usage::sample` use it.
+  Before, both were too high by the size of those pages. Where the limit of a cgroup gives less, `for_saving` still adds
+  all the memory the process holds, because the usage of a cgroup counts those pages too.
+
+### craft-mesh-ops: tiny UV triangles are covered, and tiny charts and far views are refused cleanly
+
+- `UvGBuffer` skipped a triangle of less than 5e-13 texels in area even where it held a texel center. It now skips only
+  triangles whose UVs lie exactly on one line, so such a triangle covers its texel and counts in `overlaps`.
+- `auto_unwrap` returns an error, with the mesh unchanged, when a chart is so small next to the others that its stored
+  UVs round to a short line. Before, only a chart that rounded to a point was refused.
+- `OrbitCamera::frame`, `frame_with_aspect`, `zoom` and the other camera moves no longer panic in an app that turns on
+  glam's assertions when the new view has no direction. They leave the camera unchanged, as they do without assertions.
+- A `Bvh` that keeps none of the triangles it was given releases the memory it reserved for them.
+
+### craft-raster3d: a render without supersampling keeps its buffers
+
+- `try_render_cpu` and `try_render_cpu_with_aux` return the renderer's own buffers when `Scene::ssaa` is 0 or 1. Before,
+  they allocated a second color and depth buffer, 320 MiB at `MAX_RENDER_PIXELS`, and a second set of auxiliary planes.
+  The returned values, the limits and the checks of a scene are the same as before. A render that ran out of memory only
+  for the second set of buffers now succeeds.
+
+### craft-pbr: `uv_of` stays below 1 at the seam of an environment
+
+- For a direction a tiny angle before the seam, such as `[1.0, 0.0, -1e-8]`, `uv_of` returned `u` = 1, which is outside
+  its documented range. It returns 0 now, the same column.
+- The documentation of `Limits::max_bytes` says that an image or slice passed by reference is not added to the bytes of
+  the call. The checks and the default limits are unchanged.
+
+### craft-prepress, craft-pdf: repeated images take the memory of one, and deep JPEG 2000 indices keep their colors
+
+- The transparency flattener holds the samples of an image once, however many times a page draws it. The soft mask,
+  the JPEG data and stencil masks read as images are shared in the same way.
+- A JPEG 2000 image in an Indexed color space whose indices have more than 8 bits takes the palette colors its indices
+  name. Before, they were rounded to 8 bits first. The image's `/BitsPerComponent` no longer changes the indices, and
+  such an image is always decoded at full size because the average of two indices is another color.
+
+### craft-aaf: lengths stay exact with very long items, and repeated names take limited memory
+
+- `aaf::read` gives a nested composition its true length when very long items and transitions cancel out. The sum used to
+  stop at the largest 64-bit number. The length is at most the time limit of other items, with a warning when it is cut.
+- An effect, a selector or a scope whose input is longer than itself is cut to its own length also when the cut goes past
+  a transition. It used to stay too long by the length of that transition. A gap that fills up a short input is never
+  longer than the time limit, and `aaf::read` reports a warning when it cuts the gap.
+- `aaf::read` and `omf::read` keep names and file paths up to the length of what the file stores plus 16 MiB. When many
+  clips or sources take one long name and there is no more room, the remaining names are left out with a warning.
+- `omf::read` reads up to 4,000,000 references to find the mobs that compositions use and the locators of media. When
+  there are more, it reports a warning, and a nested composition can be imported as one of its own, or audio without its
+  file path. When the file says which compositions are the primary ones, the others are not searched, and a reference in
+  them that leads nowhere is no longer reported.
+- `omf::read` reads a text only up to its first NUL, so a name is kept when the bytes after it are damaged. A name of more
+  than 16 MiB is still left out, now with a warning.
+- When two tracks of one master mob get to one source through different other mobs, the source keeps the name of the
+  mob nearest to the clip, and `omf::read` no longer reads that name again for every clip.
+- `omf::bento::Container` finds a property of an object by its id. It used to go through the object's properties one by
+  one for every lookup.
+
+### vendor/simplecss, vendor/usvg: an app sets how many rules and declarations a drawing's styles may have
+
+- The new `simplecss::StyleSheet::with_limit` makes a style sheet that keeps up to the given number of rules and
+  declarations. `StyleSheet::new` and `StyleSheet::parse` keep 4,000,000, as before.
+- The copy of usvg has a new option, `usvg::Options::max_style_parts`: the most rules and declarations the style sheets
+  of a drawing keep together. The default is 4,000,000, the number that was fixed before. The new
+  `usvg::Tree::styles_truncated` tells whether rules past that number are missing.
+- The copy of usvg takes simplecss from `vendor/simplecss`. An app that patches usvg and simplecss sets both entries to
+  the same `rev`.
+
+### craft-dxf: a damaged file is read within the caller's group-code limit
+
+- New `parse_recovering_with_limit` is `parse_recovering` with a group-code limit from the caller, as `parse_with_limit`
+  is for `parse`. A file converted from a large DWG can have more groups than the default limit of 100 million.
+
+### craft-pdf: an app sets the limits for the cross-reference data of a PDF
+
+- `cos::Document::open_with_limits` opens a file with the caller's `cos::OpenLimits`: the rows and the sections of its
+  cross-reference data, the rows that are looked up in place, the references followed in a rebuilt file, and the bytes
+  one object stream decodes to. The defaults are the numbers that were fixed before. An app that opens larger files
+  raises them after it has checked the size of the file and the free memory.
+- `open_with_same_credentials` uses the limits the document was opened with. `reopen_after_save` raises them to allow
+  for the rows and sections a save adds, and the returned document keeps the raised limits.
+- A file with more cross-reference sections than the limit (10,000 by default) is read from its object headers. Before,
+  the older sections were left out, and objects that only they located read as null.
+- A hybrid file whose cross-reference stream takes it past the row limit is read from its object headers as well,
+  instead of without the objects of that stream.
+- An encrypted file that is read from its object headers keeps the objects in its object streams. Before, they were
+  looked for without the key, and read as null.
+
+### craft-font-manager: the Glyphs panel's font and style lists fill the panel
+
+- The two lists share the panel's width on one line where both have room. In a narrower panel each takes a line of its
+  own, as wide as the panel. They were at most as wide as a standard list before, with empty room beside them.
+
+### craft-ui-patterns: Save for Web puts its settings below the previews in a small window
+
+- In a narrow window the settings column left the preview panes a strip too small to use, and the panes began below the
+  dialog's buttons. When the dialog's body is narrower than 3.75 medium fields (by default 720 points, 900 in the
+  comfortable density), the settings now go below the panes and the body scrolls as one. In a wider dialog they stay
+  beside the panes.
+
+### craft-ui-contract: page keys pass through a scrolling body whose content fits
+
+- Page Up, Page Down, Home and End that a control does not use now reach the scrolling body around an inner one whose
+  content fits its room. An inner body with content to scroll keeps the keys, also at its ends, and a layer's body never
+  passes them on. A body that scrolls vertically counts its height, and one that scrolls only horizontally its width.
+
+### craft-psd: an app sets the decoded-byte, pixel and pattern limits
+
+- The functions that decode a channel, the merged image, a layer, a mask or a filter-effects plane have a variant that
+  ends in `_within` and takes the most decoded bytes, in place of `MAX_DECODED_BYTES`. The limit can be higher than the
+  default, for example in proportion to the size of the file.
+- `PsdFile::composite_f32_with_limits` and `layer_f32_with_limits` take a new `FloatLimits`: the pixels, the memory and
+  the decoded bytes.
+- `PatternBudget::with_limits` sets the decoded bytes of all patterns together, and how many of them may be in planes
+  that are padded with zeros. New
+  `parse_pat_file_with` and `asl::parse_with` take a budget. `MAX_PADDED_PATTERN_BYTES` is public.
+- A plane over its limit is refused before its bytes are read from the source, and an uncompressed merged image left in
+  the source reads only the bytes of its planes.
+- `PsdFile::layer_f32_within` also counts a transparency channel without color channels and one row of the mask as
+  floats, and no longer counts channels that it does not decode. `FilterEffectsItem::decoded_mask` returns `None` for a
+  depth other than 1, 8, 16 and 32.
+- The defaults and the functions that existed before keep their limits. The texts of these `PsdError::LimitExceeded`
+  errors no longer name a constant.
+
+### craft-memory, craft-dwg, craft-platform: the free memory is read on macOS and Windows
+
+- New crate `craft-memory` (`craft` feature `memory`): `available()` is the physical memory that a program can still
+  take, and `held()` is the memory that this process holds, on Linux, macOS and Windows.
+- `craft_dwg::free_memory`, `LimitOptions::for_machine` and `LimitOptions::for_saving` read the free memory on macOS and
+  Windows too. There, the DXF of a DWG was held to 1 GiB unless `CADCRAFT_MEMORY_GB` was set. Now it follows the memory,
+  as on Linux: up to 8 GiB for opening, and without that cap for saving.
+- `craft_platform::usage::sample` reads through `craft-memory`. On macOS, its `available` figure no longer counts the
+  memory that other programs are using, so it is lower than before. On Windows, the free memory in it is no more than
+  the memory that the process can still commit.
+
+### craft-testkit: a test can measure the peak memory of a call
+
+- New `craft_testkit::peak_memory` (Linux only). `isolated` runs one test again in a process of its own, and `growth`
+  returns how many bytes a call raises the peak of the memory that process has allocated. The test binary installs
+  `peak_memory::PeakAlloc`, which counts the bytes.
+
+### craft-jxl: a compressed metadata box takes at most 25 MiB to read
+
+- `decode` and `decode_with_color` reserve the output of a compressed Exif or XMP box once. A box that inflates past
+  the 8 MiB budget used to take 40 MiB while its output grew, also when `max_tracked_bytes` was lower. It now takes
+  the 16 MiB of the largest Brotli window and the 8 MiB budget.
+
+### craft-affinity: an app sets every limit of a document
+
+- `craft_affinity::Limits` has eleven new fields for limits that were fixed: the records and names of an archive's
+  tables (`max_records`, `max_record_name_bytes`), the objects and values of a stream (`max_objects`, `max_values`), and
+  the layers, curve nodes, characters, table cells, pressure points, work and layer names of a document (`max_layers`,
+  `max_outline_nodes`, `max_chars`, `max_cells`, `max_pressure_points`, `max_work`, `max_layer_name_chars`). The defaults
+  are the numbers that were fixed before. An app that opens larger documents raises them with the size of the file and
+  the free memory.
+- New `craft_affinity::stream::parse_within` parses an object stream within the limits it is given.
+- The warning about a curve with too many nodes no longer names a number. A document whose layer names are cut by
+  `max_layer_name_chars` now has a warning, and so does one with an embedded document that a limit kept from being read
+  as editable content. Text that a character limit cuts no longer has a second warning about invalid attribute ranges.
+- **Breaking:** code that names every field of `Limits` adds `..Limits::default()`.
+
+### craft-font-store, craft-metadata: Brotli's large-window extension is refused
+
+- `decode_woff2` and `decode_woff2_bounded` refuse a font whose table data uses Brotli's large-window extension, and
+  `craft-metadata` leaves out a compressed metadata box of a JPEG XL file that uses it. This applies to every window
+  size the extension declares. Standard Brotli windows, which go up to 16 MiB, are read as before.
+
+### vendor/usvg: an app sets how many elements a drawing may have
+
+- The copy of usvg has a new option, `usvg::Options::max_elements`: the most elements a drawing may have, those that
+  `use` elements copy included. The default is 1,000,000, the number that was fixed before. An app that opens larger
+  drawings sets a higher number after it has checked the size of the drawing and the free memory.
+- Code that names every field of `usvg::Options` adds `..Default::default()`.
+
+### craft-design-lint: `root/unchecked` reports commands that run as root without a reason
+
+- Outside test code, `test-lint` reports each place that starts a command as root: `run_as_root`, a call of `pkexec()`
+  and the names `pkexec`, `sudo`, `doas` and `run0`. A `// root/unchecked: allow(<reason>)` marker says why no file that
+  the command takes can change after its checksum was checked.
+
+### craft-control-protocol, craft-control, craft-win32: closing a connection on Windows ends its waiting reads and writes
+
+- On Windows, a connection that a server closed for a newer one, or because it stopped, kept its thread until its read
+  or write reached its time limit. While enough of them waited, new connections were refused. They now end at once, as
+  on macOS and Linux.
+- New `craft_control_protocol::connections::close_tcp` closes a TCP connection that other threads read or write.
+  `Connections::admit_tcp` and the control server use it. New `craft_win32::socket::cancel_io` cancels the reads and
+  writes that wait on a socket.
+
+### craft-design-lint: `http/logged-credential` reports credentials sent without a question about the log
+
+- `craft-design-lint test-lint` reports a header, form field or query parameter that holds a credential in a request of
+  `ureq`, when the function that adds it does not call `craft_http_log::records_bytes()`. A credential in a query needs
+  `records_addresses()` too. A call in a helper in the same file counts if the helper adds no credentials. Calls in
+  every caller of a private function in the same file also count.
+
+### craft-cloud-ui: every signature request has its own random number
+
+- The idempotency key of a request that the e-sign dialog sends holds a number from the system or, on the web, from
+  Web Crypto. Before, a web app started from the same number on every page load, so a request could repeat the key of
+  an earlier one, and a provider that follows the contract then returns the earlier envelope. A retry of an unchanged
+  request keeps its key.
+- When there is no random number, the dialog sends nothing and shows a message. An app with translated labels sets its
+  own text with the new `EsignDialog::no_random_number_label`.
+
+### craft-suite-account, craft-web-host: ids and link tokens come from the system's random numbers
+
+- The id of a portable folder's keychain entries and the token of a second window's link are random numbers alone. When
+  there are none, the sign-in returns `Error::Io` and `PopupOpener::open` returns `LinkError::Failed`. Folders that
+  have an id keep it.
+
+### craft-design-lint: `random/source` reports random values that another run can have too
+
+- Outside test code, `test-lint` reports the time or the process id in a value named as a key, a salt, a token, a seed
+  or an id, `RandomState::new()` and `RandomState::default()`, and random numbers from `getrandom` whose error is
+  dropped. A `// random/source: allow(<reason>)` marker exempts a line or a whole function.
+
+### craft-testkit, craft-design-lint: servers keep places for connections that have not signed in
+
+- New `craft_testkit::waiting::fill_waiting_places` tests a local server whose clients sign in with a token. It fills
+  the places for new connections with silent ones and checks that a client with the token is still served.
+- `test-lint` has the new rule `server/waiting-places`. Outside test code it reports a `for` loop over
+  `listener.incoming()` that gives its connections no place of `craft_control_protocol::connections::Connections`.
+  A `// server/waiting-places: allow(<reason>)` marker exempts a loop.
+
+### craft-ui-contract: keys sent to a dimmed or read-only field no longer hide its tooltip
+
+- A key pressed in a focused field that takes no text opened a typing run, although the text stayed as it was. The run
+  hid the field's tooltip, which can say why the field is dimmed. Such a field now opens no typing run. Typing into a
+  field that takes text still hides its tooltip.
+
+### craft-pathops: large curves keep every piece of their outline in the planar map
+
+- When Live Paint, Shape Builder and the gap search test whether a point lies on a curve, the accuracy of the nearest point
+  now follows the curve's size and the distance tested. On curves of about 16,000 pt and longer the distance could be off by
+  more than the map allows. A closed curve could then lose a piece of its outline, and the areas it divides came out as one.
+
+### craft-jxl, craft-raw, craft-image-codecs: more JPEG XL buffers count toward the memory limit
+
+- `vendor/jxl-color`, `vendor/jxl-frame`, `vendor/jxl-render` and `vendor/jxl-oxide` are copies of the crates of
+  jxl-oxide 0.12.6. They count the ICC profile, the splines, the patches and the noise lists of a file toward the
+  allocation limit the caller sets. A file whose buffers do not fit returns an error.
+- In `craft-jxl`, a buffer that does not fit in `DecodeLimits::max_tracked_bytes` returns `Error::LimitExceeded`. It
+  returned `Error::Malformed`. This includes a buffer of a reference frame that several frames read.
+- Each spline control point coordinate must be less than 2^23 in magnitude. A curve allows at most
+  `floor(2 × length) + 16` samples.
+- An ICC tag count or tag range that does not fit in 32 bits marks the profile as malformed. It could previously
+  cause a panic. The renderer substitutes sRGB or gray sRGB for a malformed embedded profile.
+- To get these changes, a workspace that takes craft-libs from git adds the four `[patch.crates-io]` entries in
+  `vendor/README.craft-jxl.md`.
+
+### craft-cdr: the setting for the fills of open curves is read
+
+- New `Drawing::open_curves_filled` says whether a `.cdr` drawing shows the fills of its open curves. It is `None` for a
+  file without the setting. An open curve keeps its fill in `Shape::fill`, so an app that draws every fill checks the
+  setting to show such a curve as its file does.
+- `write` writes the setting for a drawing that has it. A `.cmx` file does not hold it, so `write_cmx` sets
+  `Written::left_out` for a filled open curve of a drawing that does not show such fills.
+- Code that builds a `Drawing` field by field adds `open_curves_filled`, with `None` to write the same file as before.
+
+### craft-ai, craft-publish, craft-update, craft-platform: access tokens stay out of a trace log
+
+- The HTTP client writes whole requests to the log at trace level. While the app's log records them,
+  `OpenAiCompat` sends no request with a token or with a user name or password in the endpoint and returns
+  `AiError::Http`, `Http::get_api` sends no request with the GitHub token and returns an error, and `UreqTransport`
+  sends nothing. An upload, a token exchange or a token refresh then ends at once with the new
+  `PublishError::LogRecordsRequests`.
+- `craft_platform::logs::Filter` holds the targets `ureq_proto::util` and `ureq::util` at `debug` or lower. This also
+  covers a filter that names them, such as `RUST_LOG=ureq=trace`. An app that installs `craft_platform::logs` needs no
+  change.
+- An app with a logger of its own caps the level of each target with `level_for` of the new crate `craft-http-log`
+  (feature `http-log` of `craft`), because a level raised during a request is not seen before the next one.
+
 ### craft-control: an app started by its CLI gets the environment variables the app names
 
 - New `agents::launcher_with_env` is `agents::launcher` with a list of variable names. The started app gets the CLI's
@@ -35,6 +310,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
   container, where Windows keeps new files under `%APPDATA%` in the client's package.
 - `agents::launcher` itself is unchanged.
 
+### craft-aaf: OMF 2.0 files that other programs wrote open
+
+- `omf::read` and `omf::bento::Container::open` read version 2 Bento containers, big-endian and little-endian. They used
+  to read only the layout that this crate writes, so an OMF 2.0 file from another program ended in an error.
+- A reference is looked up in the list that its value names with a ReferenceListID entry. The new
+  `Container::resolver` does this for one property of an object. `Container::resolve` still looks only in the list that
+  an object has for all its values, where `Writer` puts it. `omf::read` leaves out a reference that is not in the list
+  its value names, or whose object is not in the file, and reports a warning. In a sequence, the rest from that component on is a gap.
+- `omf::read` reports a warning when it skips embedded audio that is over 16 MiB or outside the file.
+- `omf::read` takes embedded audio from `OMFI:WAVE:AudioData` and `OMFI:AIFC:AudioData`, the names that other programs
+  use, as well as from the names that this crate writes. A name in the file ends at its first NUL.
+- `omf::read` reads up to 4,000,000 effect slots and gain points of a document and reports a warning when there are more.
+  A small file that names one long effect from many places could take very much time and memory.
+- The gap that stands for the rest of a sequence is never longer than the time limit of other items. `omf::read` reports a
+  warning when it cuts the gap to that limit.
+- The error for an unsupported container version, such as a little-endian OMF 1.0 file, shows the label's version bytes.
+- Files that this crate wrote read as before, and what it writes is unchanged.
+
 ### craft-aaf: an OMF file's reference lists are each read once
 
 - `omf::bento::Container::open` reads the reference list of every object, and `resolve` looks keys up in it. `resolve`
@@ -44,6 +337,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   16 MiB. A list outside the file is skipped and does not count. Only lists that repeat file bytes, within one list or
   across lists, can exceed that limit.
 - A single reference list of more than 16 MiB is read when it fits that limit. Its keys used to be taken as object ids.
+
+### craft-aaf: importing many clips of one source takes less time
+
+- `aaf::read` reads the markers of a master mob once for each source. It used to read them again for every clip of that
+  source, so the time to import a file grew with the number of clips times the number of markers.
+- `omf::read` keeps the slots of the mobs that clips refer to, up to 1,048,576 slots. It used to read a mob's slot list
+  again for every clip. It looks up the timecode of a tape once for all sources on that tape.
+- `omf::read` reads up to 4,000,000 slots for the clips of a document. When it would need more, it reports a warning, and
+  a clip can become a gap or lose its source timecode.
 
 ### craft-draw: the stroke editor's dash and gap fields have tooltips
 
@@ -61,6 +363,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   cannot press it. The texts of the plug-in's manifest show their hidden characters.
 - The `craft` facade has it as `craft::plugin_ui` with the feature `plugin-ui`.
 
+### craft-color-ui: the Color panel's default button shows the default fill over the default stroke
+
+- In the `FillStroke` layout of `ColorPanel`, the glyph of the default button is a white square over a black one. It was
+  black over white.
+- `ColorPanel::default_colors` sets the two colors, the fill first. `None` draws a No Color mark.
+
 ### craft-ui: a `Select` can say what its pick is for
 
 - `Select::edit_target` takes a key for the object the pick is for, as `ComboBox::edit_target` does. When the key
@@ -68,6 +376,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   field keeps its focus. Without a key nothing changes.
 - `Cx::drop_edit` does this for a component of an app's own: it cancels the running edit, blocks the rest of the wheel
   gesture and reads the binding again.
+
+### craft-ui: a mixed slider shows no thumb
+
+- A mixed `Slider`, `SliderField`, or `ThumbnailSlider` shows the track without a thumb. The track follows its
+  configured press policy.
+- A keyed mixed `Slider` has no `<key>.thumb` node. A script uses `<key>.track` until the `<key>.thumb` node appears.
+- `Slider` does not declare its `Slider::THUMB` part while the value is mixed. Read it with `Pointer::part_if_declared`.
+- The popup slider of a `NumberField` shows a bare track for a mixed value, a blank, a name, or a non-finite number.
+  The first arrow step, wheel step or fine drag counts from the middle of the range given to `popup_slider`,
+  clamped to the field's range.
+- With `popup_slider_escape_undoes_step`, Escape after the first step from a mixed value keeps that step. It wrote the
+  middle of the range before. Escape during a drag still puts the mixed value back. Escape after a step from a blank,
+  a name, or a non-finite number restores that value.
 
 ### craft-cutout: transparent pixels, and the traced shapes at another size
 
@@ -108,6 +429,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `test-lint` reports an `unwrap`, `expect` or `panic!` under a `cfg` such as `#[cfg(all(test, unix))]`, which clippy
   refuses on that system alone. Write `#[cfg(test)]` and `#[cfg(unix)]` as two attributes.
 
+### craft-automation, craft-control, craft-agent, craft-ipc: a client with the token connects while others that never sign in stay open
+
+- The control servers, the agent's tool endpoint and the app link count signed-in clients and connections that have not
+  signed in yet apart. When every place for the latter is taken, a new connection closes the one that has waited
+  longest. It is refused only while as many closed connections have not ended yet. Before, connections that never sent
+  the token could take every place, and a client with the token was refused until they ran into the sign-in deadline.
+  The agent's endpoint had no such deadline and kept a silent connection for 15 minutes; a connection to it now has 10
+  seconds to start the request that shows the token.
+- `MAX_CONNECTIONS` in each crate now limits signed-in clients. Beside them, 16 connections may wait to sign in, or 4 in
+  craft-ipc (`Limits::max_unauthenticated`), where they were part of the 16 before.
+- craft-ipc's client returns `LinkError::Busy` when the server has no free slot for it. It returned `LinkError::Auth`, as
+  for a wrong token.
+- craft-automation releases held input when the last authenticated client leaves, also while a connection that never
+  authenticated is still open.
+- craft-control-protocol has the new module `connections` with `Connections`, `Seat`, `Refused` and `discard_received`,
+  for a server that accepts connections itself.
+
 ### craft-control: an app's CLI starts the closed app from inside a Flatpak
 
 - `agents::launcher` starts the app through `flatpak-spawn --host flatpak run` when the app file is beside the CLI in a
@@ -122,6 +460,32 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A CLI on the host that inherited `FLATPAK_ID` from the program that started it now starts the app beside it.
   It used to start nothing.
 
+### craft-cdr: drawings are read from disk in ranges
+
+- `read_from`, `read_with_blends_from`, `read_with_effects_from` and `read_cmx_from` read a file through the new trait
+  `ReadAt`, which hands over the ranges it is asked for. They give the same drawing as `read`, `read_with_blends`,
+  `read_with_effects` and `read_cmx` give for the whole file in memory. The preview and other large parts that the drawing
+  does not need are left out, except the bytes of them within 16 KiB of a part that is needed or in the last 64 KiB of a
+  zipped drawing. A package member that the drawing needs is read whole. A `.cmx` page is read whole, including its images.
+  Version 1 and 2 files are read whole. Damaged RIFF or `.cmx` files with overlapping chunks may also be read whole.
+- `is_cdr_from` recognizes a drawing the same way. The directory of a zipped drawing is at the end of the file, so the first
+  bytes of one are not enough for `is_cdr`.
+- `ReadError` tells an error of the source from a file that is not a drawing the crate reads.
+
+### craft-dwg: the worker takes drawings of more than 8 GiB, and its time follows the size
+
+- A request to the worker is sent in parts of at most 8 GiB, as many as the input takes. Before, an input of more than
+  8 GiB was refused, whatever limits the caller set.
+- On 64-bit builds, `LimitOptions::for_saving` follows the memory budget past the old 8 GiB cap. On 32-bit builds,
+  it keeps the 1 GiB default. Opening keeps the 8 GiB cap.
+- The worker may run for 30 minutes for each 512 MiB of DWG it reads, or for each 8 GiB of DXF it writes as DWG. The
+  30 minutes were for a whole file before.
+- A written DWG still takes at most 2 GiB. The error of a larger one names that limit.
+- The error identifies an allocation failure when the worker reports one. If the system stops the worker with SIGKILL,
+  the error says memory may have run out.
+- The worker's messages have a new version. An app that starts another program as its worker needs both built from the
+  same craft-dwg.
+
 ### craft-dxf and craft-dwg: large drawings are read in parts
 
 - New `craft_dxf::parts::PartReader` reads a DXF file, ASCII or binary, from any source that can seek. It returns the
@@ -133,6 +497,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   by default. It reports progress, and canceling it stops the worker. `decode` and its limits do not change.
 - The worker's messages have a new version. An app that starts another program as its worker needs both built from the
   same craft-dwg.
+
+### craft-affinity and craft-doc: files are read by ranges
+
+- `craft_affinity::read_from`, `preview_from` and `container::Archive::open_from` read an Affinity file from a
+  `craft_media::ByteSource`: the header, the tables and the entries the document uses, not the whole file.
+  `preview_from` returns the new `OwnedPreview`.
+- `craft_doc::PcraftBundle` opens a `.pcraft` bundle from a `ByteSource` once and reads its document, previews, layers
+  and color profile from it. Entries that are not asked for are not read, except bytes of them in about the last 64 KiB
+  of a file that ends with a ZIP comment, and near the entries' headers when the ZIP central directory is missing or
+  damaged.
+- A source that can't be read gives the new `craft_affinity::Error::Io` or `craft_doc::Error::Read`. **Breaking:**
+  `craft_affinity::Error` is not `#[non_exhaustive]`, so a `match` that lists its variants needs an arm for `Io`.
+- The functions that take bytes read as before. Compressed entries are decoded as they are read.
 
 ### craft-ui-panels: dialog buttons keep their size when the footer shows a message
 
@@ -267,6 +644,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - New crate with the packages, graphs, nodes, connections, exposed inputs and typed parameters of a procedural material,
   moved from MaterialCraft with its tests. It reads no files and evaluates no graphs.
+- Graphs keep their per-axis pixel size and its inheritance mode. Older documents inherit the parent scale unchanged.
+  Code constructing or matching `GraphData` exhaustively needs the new `pixel_size` and `pixel_size_mode` fields.
+  `Graph::new` supplies both defaults. Graph and node scales share the limit `BaseParameters::MAX_PIXEL_SIZE`.
+  Saving a graph whose scale is beyond that limit or not finite fails, because reading it back would be refused.
 
 ### craft-sbs: read compiled packages
 
@@ -369,6 +750,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   before closed ones, so loop order changes where an outline is open. A chain that reaches a vertex where an open
   outline ends stops there, so a closed loop sharing that vertex stays a separate loop. Closed outlines are unchanged.
 
+### craft-jxl, craft-raw: JPEG XL container boxes and extra channels no longer take memory outside the decoder's limit
+
+- `craft_jxl::decode` and `decode_with_color` give the decoder only the container signature and codestream boxes.
+  The file type, level, JPEG reconstruction data, and other boxes are left out to avoid untracked allocations.
+- `Metadata` holds the first Exif and XMP boxes that fit, wherever they are in the file. Plain and inflated payloads
+  share a separate per-file budget equal to the tracked decoder allocation limit. A box that exceeds either applicable
+  budget is skipped. Inflated bytes from skipped boxes count toward the shared 8 MiB Brotli budget, and a later
+  compressed box is read only if some of that budget remains.
+- The rendered frame is read a row at a time and holds the color channels and the first alpha channel. A copy of every
+  extra channel used to be made next to the result.
+- craft-raw passes only the JPEG XL signature and codestream boxes to the decoder in `decode` and the header probes.
+  Only `decode` reads rendered rows.
+- `craft_jxl::pixel_boxes` streams the container signature and codestream boxes to a decoder that accepts
+  a container without `ftyp`, such as jxl-oxide. Do not save this stream as a JPEG XL file. The new
+  `container` feature provides this API without building a decoder.
+
 ### craft-image-codecs: a small JPEG 2000 file can no longer take memory past `max_alloc`
 
 - The memory for the tiles, precincts, code blocks, layers and step sizes that a JPEG 2000 header asks for counts
@@ -450,11 +847,30 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `authored_names::windows_language_id` gives the ID of a tag. Both use the list that `write_name_table` and
   `write_name_records` write with, so a name read by its ID goes back under the same ID.
 
+### craft-ui: a panel's dividers can be gray, in the accent, or glow
+
+- `contract::PanelRules` sets the look of the rules above section headers and of `Divider`s in the scope it is set for,
+  such as a panel's body: `Theme` (the default, `line.divider` as before), `Neutral` (a gray line that stands out from
+  the panel), `Accent` (a line toned with the accent) and `AccentGlow` (a line in the accent with a soft glow above and
+  below it). The colors come from the theme's panel, text and accent colors. A `Divider` that an app places with
+  `show_at` has the glowing line without the glow around it.
+- No look changes a panel's layout. Bars, menus and layers opened from the panel keep the theme's divider, and so does
+  every rule with high contrast.
+- `style::panel_rule_look`, `primitives::Rule::panel` and `Draw::panel_rule` give and paint the same look in a
+  component of an app.
+
 ### craft-dwg: a conversion reports an error when the worker's pipe threads can't start
 
 - `decode`, `encode_as` and the other calls that use the worker stop it and return the "could not start" error when the
   system can't start a thread to write its request or read its reply. They panicked, and a worker that was already being
   sent a large file could hold the call up until it ended.
+
+### craft-metafile: files are read in parts
+
+- New `PartReader` reads EMF, WMF, QuickDraw PICT and binary CGM files from any source that can seek. It takes one record
+  at a time, so the file is not held in memory whole. Its methods give what `parse`, `parse_pict`, `parse_pict_blended`,
+  `parse_cgm`, `unit_facts`, `ends_early` and `sniff` give for the same bytes. An error of the source ends the read and is
+  returned, so a caller can cancel a read. The functions that take a slice do not change.
 
 ### craft-ui: an item's `at` is its position in the app's source under a filter, groups or another order
 

@@ -753,9 +753,9 @@ impl Document {
         })
     }
 
-    /// Opened with a tighter stream limit than editing uses ([`Document::open_with_stream_limit`]).
+    /// Opened with a tighter stream limit than editing uses ([`OpenLimits::stream_bytes`](super::OpenLimits::stream_bytes)).
     pub(crate) fn stream_limited(&self) -> bool {
-        self.stream_limit < crate::cos::object::MAX_DECODED
+        self.limits.stream_bytes < crate::cos::object::MAX_DECODED
     }
 
     pub(crate) fn object_reader(&self) -> ObjectReader {
@@ -844,7 +844,7 @@ impl Document {
         let readable = crate::cos::security::following(Cow::Borrowed(s), || self.with_direct_parms(s));
         #[cfg(test)]
         super::tests::OBJSTM_DECODES.with(|decodes| decodes.set(decodes.get() + 1));
-        let data = readable.decoded_within(self.stream_limit)?;
+        let data = readable.decoded_within(self.limits.stream_bytes)?;
         let mut lx = Lexer::new(&data, 0);
         let mut index = Vec::with_capacity(n);
         for _ in 0..n {
@@ -1141,8 +1141,21 @@ impl Document {
 
     /// Rebase this document on bytes written by the writer (after a save): edits become part of
     /// the file and the overlay is cleared, so the next incremental save appends only new edits.
+    /// The limits this document was opened with hold for the new one as well, with room for the
+    /// cross-reference sections and rows written by a save. The returned document keeps the
+    /// raised limits.
     pub fn reopen_after_save(&self, bytes: Arc<Vec<u8>>) -> Result<Self, CosError> {
-        Document::open(bytes)
+        // A linearized save writes two sections.
+        let xref_sections = self.limits.xref_sections.max(self.revisions.len().saturating_add(1)).max(2);
+        // A row for each edit, and one each for the information dictionary a save dates, object 0
+        // and the cross-reference stream itself.
+        let added = self.overlay.len().saturating_add(3);
+        let append_rows = self.limits.xref_rows.saturating_add(added);
+        // A full save can add an information dictionary and one object stream per written object.
+        // Object 0 and the cross-reference stream each take one more row.
+        let full_save_rows = self.entries.row_count().saturating_add(self.overlay.len()).saturating_add(1).saturating_mul(2).saturating_add(2);
+        let xref_rows = append_rows.max(full_save_rows);
+        Document::open_with_limits(bytes, None, &super::OpenLimits { xref_sections, xref_rows, ..self.limits })
     }
 
     // ── cross-reference parsing ─────────────────────────────────────────────────────────────

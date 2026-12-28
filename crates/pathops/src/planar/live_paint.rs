@@ -1,3 +1,4 @@
+use super::graph::nearest_for;
 use super::index::segment_footprint;
 use super::map::build;
 use super::touch::{Turning, can_be_parallel, gap_contact};
@@ -537,7 +538,6 @@ fn gap_from(
     (max_gap, eps): (f64, f64),
     left: &mut usize,
 ) -> Result<Option<Point>, TooManyPieces> {
-    use kurbo::ParamCurveNearest;
     let Some(o) = tracks.get(own) else { return Ok(None) };
     let reach = GAP_DETOUR * max_gap;
     // Every way below is compared with at most `limit`; a longer one counts as infinite.
@@ -556,7 +556,7 @@ fn gap_from(
         if e.x < b.x0 - max_gap || e.x > b.x1 + max_gap || e.y < b.y0 - max_gap || e.y > b.y1 + max_gap {
             continue;
         }
-        let near = s.nearest(e, 1e-9);
+        let near = nearest_for(s, e, eps);
         let d = near.distance_sq.sqrt();
         if d > max_gap {
             continue;
@@ -1502,12 +1502,8 @@ fn halve_span((k, start, end): Span) -> [Span; 2] {
 }
 
 /// Checks whether both ends and the midpoint of `s` are within `eps` of `t`.
-fn lies_along(s: PathSeg, t: PathSeg, eps: f64) -> bool {
-    use kurbo::ParamCurveNearest;
-    let limit = eps * eps;
-    t.nearest(s.start(), 1e-9).distance_sq <= limit
-        && t.nearest(s.end(), 1e-9).distance_sq <= limit
-        && t.nearest(s.eval(0.5), 1e-9).distance_sq <= limit
+pub(super) fn lies_along(s: PathSeg, t: PathSeg, eps: f64) -> bool {
+    [s.start(), s.end(), s.eval(0.5)].into_iter().all(|p| nearest_for(&t, p, eps).distance_sq <= eps * eps)
 }
 
 /// Does the distance from closed contour `o` to the other contour stop falling at `p` (on segment
@@ -2094,7 +2090,7 @@ fn contacts(tracks: &[Track], grid: &SegGrid, p: Point, eps: f64, left: &mut usi
                 pending.push((t0, mid, depth + 1));
                 continue;
             }
-            let near = piece.nearest(p, 1e-9);
+            let near = nearest_for(&PathSeg::Cubic(piece), p, eps);
             if near.distance_sq <= eps * eps {
                 gap_work(left, 16)?;
                 out.push((j, Contact::new((k, t0 + near.t * (t1 - t0)))));

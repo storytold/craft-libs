@@ -25,6 +25,22 @@ fn area_direction(area: DVec3) -> Option<Vec3> {
 /// UVs a remap computed before changing the mesh: (vertex, UV) pairs, and one UV per corner
 type StagedUvs = (Vec<(usize, Vec2)>, Vec<Vec2>);
 
+/// The UV of a vertex's first corner in a remap, with its [`uv_key`].
+type FirstUv = ([u32; 2], Vec2);
+
+/// What a UV remap does besides writing the staged UVs.
+struct RemapNeeds {
+    /// The most vertices that corners with different UVs add.
+    splits: usize,
+    /// Whether the tangents are computed again.
+    tangents: bool,
+}
+
+/// UVs compare by these bits. Signed zeros compare equal.
+fn uv_key(uv: Vec2) -> [u32; 2] {
+    uv.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() })
+}
+
 /// The centroid of a triangle's three UVs, summed in f64: the centroid of finite UVs is finite
 /// even when their f32 sum would overflow. Where rounding to f32 carries a component up to the
 /// next integer and the f32 just below it is still in the f64 centroid's tile, that value is used,
@@ -48,6 +64,15 @@ pub struct SubMesh {
     /// First index (into [`Mesh::indices`]) and index count.
     pub start: u32,
     pub count: u32,
+}
+
+impl SubMesh {
+    /// The triangles this submesh lists, clamped to the first `n` triangles. The end can pass
+    /// `u32::MAX` indices.
+    pub(crate) fn triangle_range(&self, n: usize) -> Range<usize> {
+        let clamped = |index: u64| usize::try_from(index / 3).map_or(n, |t| t.min(n));
+        clamped(u64::from(self.start))..clamped(u64::from(self.start) + u64::from(self.count))
+    }
 }
 
 /// A material's base color (what a color-map bake transfers): `factor` (linear RGBA) times an
@@ -84,8 +109,55 @@ pub struct Mesh {
     pub diagonals: Vec<u8>,
 }
 
-/// Hard cap on mesh size accepted from files (triangles).
+/// The largest triangle count that [`Mesh::validate`], [`Mesh::append`], [`Mesh::append_all`],
+/// [`Mesh::from_parts`], [`Mesh::try_flat_normals`], [`crate::flat_normals`] and the UV remaps
+/// accept without a limit from the caller. The functions in [`crate::outline`] use it for the
+/// vertices and the triangles of a mesh they build.
 pub const MAX_TRIANGLES: usize = 20_000_000;
+
+/// The most triangles that `u32` triangle numbers can address. The largest `u32` is reserved for
+/// [`NO_TRI`](crate::NO_TRI).
+///
+/// [`Mesh::append_with_limit`], [`Mesh::append_all_with_limit`], [`Mesh::from_parts_with_limit`],
+/// [`Mesh::try_flat_normals_with_limit`], and [`crate::flat_normals_with_limit`] also require the
+/// index count to fit in `u32`. That limit allows one third as many triangles.
+pub const MAX_NUMBERED_TRIANGLES: usize = u32::MAX as usize;
+
+/// `Invalid` when `what` has more than `max` or more than [`MAX_NUMBERED_TRIANGLES`] triangles.
+fn check_triangle_count(what: &str, count: usize, max: usize) -> Result<()> {
+    let max = max.min(MAX_NUMBERED_TRIANGLES);
+    if count > max {
+        return Err(GeomError::Invalid(format!("{what} has more than {max} triangles")));
+    }
+    Ok(())
+}
+
+/// Whether every vertex index fits in `u32` after a UV remap. Each corner of the material adds at
+/// most one copy for a UV split and, when the tangents are computed again, one for a tangent split.
+fn remap_vertex_budget_fits(vertex_count: u64, triangle_count: u64, keep_tangents: bool) -> bool {
+    let copies_per_triangle = if keep_tangents { 3 } else { 6 };
+    vertex_count.saturating_add(triangle_count.saturating_mul(copies_per_triangle)) <= u64::from(u32::MAX) + 1
+}
+
+/// What [`Mesh::map_material_uvs_with_options`] does besides mapping the UVs. The default is
+/// what [`Mesh::map_material_uvs_with`] does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvMapOptions {
+    /// Keeps the stored tangents. A vertex is copied if its corners in the material map to
+    /// different UVs or if a triangle outside the material uses it. The tangents still match if
+    /// the map moves the UVs or scales them by one positive factor. They no longer match after
+    /// a map that mirrors, rotates, or shears the UVs.
+    pub keep_tangents: bool,
+    /// The most triangles the mesh may have.
+    pub max_triangles: usize,
+}
+
+impl Default for UvMapOptions {
+    /// Computes the tangents again and accepts [`MAX_TRIANGLES`] triangles.
+    fn default() -> UvMapOptions {
+        UvMapOptions { keep_tangents: false, max_triangles: MAX_TRIANGLES }
+    }
+}
 
 /// The largest magnitude of a UV coordinate that [`Mesh::validate`] accepts. Texel lookups turn
 /// UVs into integers, which a UV of 1e30 would overflow. UDIM layouts stay far below this.
@@ -120,16 +192,14 @@ fn only_marked_edge(mark: u8) -> Option<usize> {
 const QUAD: usize = 1 << (usize::BITS - 1);
 
 /// `Invalid` unless the index count is a multiple of 3, the triangles are at most
-/// [`MAX_TRIANGLES`], every index names one of `positions` and every position is finite. Reads
+/// `max_triangles`, every index names one of `positions` and every position is finite. Reads
 /// the slices only, so it runs before any copy is made.
-pub(crate) fn check_triangles(positions: &[Vec3], indices: &[u32]) -> Result<()> {
+pub(crate) fn check_triangles(positions: &[Vec3], indices: &[u32], max_triangles: usize) -> Result<()> {
     let n = positions.len();
     if !indices.len().is_multiple_of(3) {
         return Err(GeomError::Invalid("index count is not a multiple of 3".into()));
     }
-    if indices.len() / 3 > MAX_TRIANGLES {
-        return Err(GeomError::Invalid(format!("mesh has more than {MAX_TRIANGLES} triangles")));
-    }
+    check_triangle_count("mesh", indices.len() / 3, max_triangles)?;
     if let Some(bad) = indices.iter().find(|&&i| i as usize >= n) {
         return Err(GeomError::Invalid(format!("index {bad} out of range ({n} vertices)")));
     }
@@ -273,8 +343,8 @@ pub(crate) struct FlatCorners {
 /// One vertex per corner of the triangles `indices` lists, with its triangle's [`face_normal`].
 /// The triangles are checked with [`check_triangles`] on the borrowed slices before any memory
 /// is reserved.
-pub(crate) fn flat_corners(positions: &[Vec3], indices: &[u32]) -> Result<FlatCorners> {
-    check_triangles(positions, indices)?;
+pub(crate) fn flat_corners(positions: &[Vec3], indices: &[u32], max_triangles: usize) -> Result<FlatCorners> {
+    check_triangles(positions, indices, max_triangles)?;
     let count = u32::try_from(indices.len()).map_err(|_| GeomError::Invalid("index count does not fit in u32".into()))?;
     let mut out = FlatCorners {
         positions: corner_buffer(indices.len(), "positions")?,
@@ -320,6 +390,8 @@ fn oom(what: &'static str) -> GeomError {
 
 /// An empty array with room for `capacity` items, or an error naming `what`.
 fn try_with_capacity<T>(capacity: usize, what: &'static str) -> Result<Vec<T>> {
+    #[cfg(test)]
+    tests::note_reservation(what, capacity);
     let mut v = Vec::new();
     v.try_reserve_exact(capacity).map_err(|_| oom(what))?;
     Ok(v)
@@ -791,12 +863,7 @@ impl Mesh {
     /// material's submeshes list comes once per listing; [`Mesh::listed_triangles`] gives it once.
     pub fn triangles_of(&self, m: usize) -> impl Iterator<Item = usize> + '_ {
         let n = self.triangle_count();
-        self.submeshes.iter().filter(move |s| s.material == m).flat_map(move |s| self.listed_range(s, n))
-    }
-
-    /// The triangles submesh `s` lists, clamped to the first `n` triangles.
-    fn listed_range(&self, s: &SubMesh, n: usize) -> Range<usize> {
-        ((s.start / 3) as usize).min(n)..((s.start.saturating_add(s.count) / 3) as usize).min(n)
+        self.submeshes.iter().filter(move |s| s.material == m).flat_map(move |s| s.triangle_range(n))
     }
 
     /// Material `m`'s triangles in listing order, each once at its first listing, clamped to the
@@ -804,7 +871,7 @@ impl Mesh {
     /// triangles, not with how often the submeshes list a triangle.
     pub fn listed_triangles(&self, m: usize) -> impl Iterator<Item = usize> + '_ {
         let n = self.triangle_count();
-        Self::distinct_listed_triangles(self.submeshes.iter().filter(move |s| s.material == m).map(move |s| self.listed_range(s, n)))
+        Self::distinct_listed_triangles(self.submeshes.iter().filter(move |s| s.material == m).map(move |s| s.triangle_range(n)))
     }
 
     /// Groups the submesh ranges in one pass and lists each material's triangles in listing order.
@@ -813,7 +880,7 @@ impl Mesh {
         let mut ranges = vec![Vec::new(); self.materials.len().max(1)];
         for s in &self.submeshes {
             if let Some(material) = ranges.get_mut(s.material) {
-                material.push(self.listed_range(s, n));
+                material.push(s.triangle_range(n));
             }
         }
         ranges.into_iter().map(Self::distinct_listed_triangles)
@@ -851,14 +918,21 @@ impl Mesh {
     }
 
     /// Check that attribute arrays agree, every value is finite, no UV coordinate is beyond
-    /// [`MAX_UV`] and every index is in range. The additional UV layouts are checked like `uvs`.
+    /// [`MAX_UV`], every index is in range and the mesh has at most [`MAX_TRIANGLES`] triangles.
+    /// The additional UV layouts are checked like `uvs`.
     pub fn validate(&self) -> Result<()> {
-        self.validate_attributes(false)
+        self.validate_with_limit(MAX_TRIANGLES)
     }
 
-    /// [`Mesh::validate`], where `optional_normals_tangents` also accepts an empty normals or
-    /// tangents array.
-    fn validate_attributes(&self, optional_normals_tangents: bool) -> Result<()> {
+    /// [`Mesh::validate`] for at most `max_triangles` triangles in place of [`MAX_TRIANGLES`]. No
+    /// limit allows more than [`MAX_NUMBERED_TRIANGLES`].
+    pub fn validate_with_limit(&self, max_triangles: usize) -> Result<()> {
+        self.validate_attributes(false, max_triangles)
+    }
+
+    /// [`Mesh::validate_with_limit`], where `optional_normals_tangents` also accepts an empty
+    /// normals or tangents array.
+    fn validate_attributes(&self, optional_normals_tangents: bool, max_triangles: usize) -> Result<()> {
         let n = self.positions.len();
         let fits = |len: usize| len == n || (optional_normals_tangents && len == 0);
         if !fits(self.normals.len()) || self.uvs.len() != n || !fits(self.tangents.len()) {
@@ -877,9 +951,7 @@ impl Mesh {
         if !self.indices.len().is_multiple_of(3) {
             return Err(GeomError::Invalid("index count is not a multiple of 3".into()));
         }
-        if self.triangle_count() > MAX_TRIANGLES {
-            return Err(GeomError::Invalid(format!("mesh has more than {MAX_TRIANGLES} triangles")));
-        }
+        check_triangle_count("mesh", self.triangle_count(), max_triangles)?;
         if let Some(bad) = self.indices.iter().find(|i| **i as usize >= n) {
             return Err(GeomError::Invalid(format!("index {bad} out of range ({n} vertices)")));
         }
@@ -1006,6 +1078,12 @@ impl Mesh {
     /// buffers, and MikkTSpace's, the way [`Mesh::compute_tangents`] does, so a failed allocation
     /// there aborts as it does in [`Mesh::compute_tangents`].
     pub fn try_flat_normals(&mut self) -> Result<()> {
+        self.try_flat_normals_with_limit(MAX_TRIANGLES)
+    }
+
+    /// [`Mesh::try_flat_normals`] for at most `max_triangles` triangles in place of
+    /// [`MAX_TRIANGLES`]. More than `u32::MAX` indices are `Invalid` whatever the limit.
+    pub fn try_flat_normals_with_limit(&mut self, max_triangles: usize) -> Result<()> {
         let n = self.positions.len();
         for (what, len) in [("UVs", self.uvs.len()), ("vertex colors", self.colors.len()), ("tangents", self.tangents.len())] {
             if len != 0 && len != n {
@@ -1017,7 +1095,7 @@ impl Mesh {
         if self.colors.iter().any(|v| !v.is_finite()) {
             return Err(GeomError::Invalid("non-finite color".into()));
         }
-        let corners = flat_corners(&self.positions, &self.indices)?;
+        let corners = flat_corners(&self.positions, &self.indices, max_triangles)?;
         let uvs = gather(&self.uvs, &corners.source, "UVs")?;
         let mut extra_uvs = corner_buffer(self.extra_uvs.len(), "additional UVs")?;
         for set in &self.extra_uvs {
@@ -1336,8 +1414,12 @@ impl Mesh {
     /// material of the mesh, a submesh starts or ends inside a triangle, another material also
     /// lists one of the material's triangles, or `f` returns a UV that is not finite or beyond
     /// [`MAX_UV`]. The additional UV layouts are not mapped; their copies follow the vertices.
+    ///
+    /// A failed reservation for the triangle, corner or vertex staging buffers returns
+    /// [`GeomError::OutOfMemory`] and leaves the mesh unchanged. Appending the vertex copies
+    /// and computing the tangents allocate without reserving.
     pub fn map_material_uvs(&mut self, m: usize, f: impl Fn(Vec2) -> Vec2) -> Result<()> {
-        self.remap_material_uvs(m, false, |_, uv| f(uv))
+        self.remap_material_uvs(m, false, UvMapOptions::default(), |_, uv| f(uv))
     }
 
     /// [`Mesh::map_material_uvs`] where `f` also gets the UV centroid of the triangle each corner
@@ -1347,7 +1429,20 @@ impl Mesh {
     /// frames differ between a vertex's corners, so callers that keep per-vertex data beside the
     /// mesh must expect new vertices and re-indexed triangles of the material.
     pub fn map_material_uvs_with(&mut self, m: usize, f: impl Fn(Vec2, Vec2) -> Vec2) -> Result<()> {
-        self.remap_material_uvs(m, true, f)
+        self.map_material_uvs_with_options(m, UvMapOptions::default(), f)
+    }
+
+    /// This is [`Mesh::map_material_uvs_with`] with options for keeping tangents and setting the
+    /// triangle limit. The function calls `f` once per corner of each triangle in the material.
+    /// If `f` ignores the centroid, the mapped UVs match those from [`Mesh::map_material_uvs`].
+    ///
+    /// The errors are those of [`Mesh::map_material_uvs`], with `options.max_triangles` as the
+    /// triangle limit. With [`UvMapOptions::keep_tangents`], a map that gives every corner of a
+    /// vertex the same UV copies it only if a triangle outside the material uses it. Keeping
+    /// tangents limits the vertex budget to three possible copies per material triangle instead
+    /// of six.
+    pub fn map_material_uvs_with_options(&mut self, m: usize, options: UvMapOptions, f: impl Fn(Vec2, Vec2) -> Vec2) -> Result<()> {
+        self.remap_material_uvs(m, true, options, f)
     }
 
     /// Whether the mesh has one UV per vertex in every layout, and normals, tangents and colors
@@ -1363,13 +1458,13 @@ impl Mesh {
     }
 
     /// Calls `f` once per corner when `per_corner` is set, otherwise once per vertex.
-    fn remap_material_uvs(&mut self, m: usize, per_corner: bool, f: impl Fn(Vec2, Vec2) -> Vec2) -> Result<()> {
+    fn remap_material_uvs(&mut self, m: usize, per_corner: bool, options: UvMapOptions, f: impl Fn(Vec2, Vec2) -> Vec2) -> Result<()> {
         // A vertex appended by a split could take an out-of-range index and make its triangle
         // valid, and appended vertices would not line up with attributes of another length. So a mesh
         // whose UVs are not one per vertex, or whose normals, tangents or colors are present but
         // not one per vertex, is an error here, not a quiet no-op. Absent normals and tangents are
         // fine: copies leave them absent, and without tangents there is nothing to recompute.
-        self.validate_attributes(true)?;
+        self.validate_attributes(true, options.max_triangles)?;
         if m >= self.materials.len().max(1) {
             return Err(GeomError::Invalid(format!("material {m} is out of range")));
         }
@@ -1378,17 +1473,24 @@ impl Mesh {
         if self.submeshes.iter().any(|s| !s.start.is_multiple_of(3) || !s.count.is_multiple_of(3)) {
             return Err(GeomError::Invalid("UV remap needs submeshes that start and end on triangles".into()));
         }
-        let mut material_triangles: Vec<usize> = self.listed_triangles(m).collect();
+        let triangle_count = self.triangle_count();
+        let material_capacity = self
+            .submeshes
+            .iter()
+            .filter(|s| s.material == m)
+            .map(|s| s.triangle_range(triangle_count).len())
+            .fold(0usize, usize::saturating_add)
+            .min(triangle_count);
+        let mut material_triangles = try_with_capacity(material_capacity, "material triangles")?;
+        material_triangles.extend(self.listed_triangles(m));
         if per_corner {
             material_triangles.sort_unstable();
             material_triangles.dedup();
         }
-        // Each corner of the material adds at most one copy for a UV split and one for a tangent
-        // split; every vertex index has to fit in `u32`.
-        if self.positions.len() as u64 + 6 * material_triangles.len() as u64 > u64::from(u32::MAX) + 1 {
+        if !remap_vertex_budget_fits(self.positions.len() as u64, material_triangles.len() as u64, options.keep_tangents) {
             return Err(GeomError::Invalid("UV remap could add more vertices than a u32 index can reach".into()));
         }
-        let mut in_material = vec![false; self.triangle_count()];
+        let mut in_material = try_filled(triangle_count, false, "material triangle flags")?;
         for t in &material_triangles {
             if let Some(x) = in_material.get_mut(*t) {
                 *x = true;
@@ -1397,9 +1499,8 @@ impl Mesh {
         // A triangle another material also lists shares its index slots, so a remap would change
         // that material's UVs and tangents too.
         // The other listings are merged first, so each triangle is checked once.
-        let triangle_count = self.triangle_count();
         let mut others: Vec<std::ops::Range<usize>> =
-            self.submeshes.iter().filter(|s| s.material != m).map(|s| self.listed_range(s, triangle_count)).filter(|r| !r.is_empty()).collect();
+            self.submeshes.iter().filter(|s| s.material != m).map(|s| s.triangle_range(triangle_count)).filter(|r| !r.is_empty()).collect();
         others.sort_unstable_by_key(|r| r.start);
         let mut next = 0;
         for r in others {
@@ -1412,7 +1513,7 @@ impl Mesh {
             }
         }
 
-        let mut shared = vec![false; self.positions.len()];
+        let mut shared = try_filled(self.positions.len(), false, "shared vertex flags")?;
         for (_, tri) in self.indices.as_chunks::<3>().0.iter().enumerate().filter(|(t, _)| !in_material.get(*t).copied().unwrap_or(false)) {
             for v in tri {
                 if let Some(s) = shared.get_mut(*v as usize) {
@@ -1422,7 +1523,19 @@ impl Mesh {
         }
 
         // `f` runs here, before the mesh changes, and the results are applied below.
-        let (per_vertex, per_corner_uvs) = self.staged_uvs(m, &material_triangles, &shared, per_corner, &f)?;
+        let staged = self.staged_uvs(m, &material_triangles, &shared, per_corner, &f)?;
+        let mut first_uvs = Vec::new();
+        if per_corner {
+            let shared_count = shared.iter().filter(|&&is_shared| is_shared).count();
+            let capacity = self.positions.len().checked_add(shared_count).ok_or_else(|| oom("first UVs"))?;
+            first_uvs = try_with_capacity(capacity, "first UVs")?;
+        }
+        let needs = self.remap_needs(&material_triangles, &staged, options.keep_tangents, &mut first_uvs);
+        let (per_vertex, per_corner_uvs) = staged;
+        let mut new_uvs = try_with_capacity(needs.splits, "split UVs")?;
+        // One of the two lists is empty.
+        let vertex_capacity = if needs.tangents { per_vertex.len().max(per_corner_uvs.len()) } else { 0 };
+        let mut vertices = try_with_capacity(vertex_capacity, "remapped vertices")?;
 
         let mut duplicates = std::collections::HashMap::new();
         for k in material_triangles.iter().flat_map(|t| t * 3..t * 3 + 3) {
@@ -1437,24 +1550,20 @@ impl Mesh {
             }
         }
 
-        // UVs compare by their bits. Signed zeros compare equal.
-        let key = |uv: Vec2| uv.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() });
         if !per_corner {
             // Each vertex once; a map without the centroid gives each vertex one UV. The tangent
             // recompute below can still split a vertex.
-            let mut vertices = Vec::with_capacity(per_vertex.len());
-            let mut changed = false;
             for (v, new) in per_vertex {
                 let v = u32::try_from(v).ok().and_then(|v| duplicates.get(&v).copied()).map_or(v, |copy| copy as usize);
                 if let Some(uv) = self.uvs.get_mut(v) {
-                    changed |= key(new) != key(*uv);
                     *uv = new;
                 }
-                vertices.push(v);
+                if needs.tangents {
+                    vertices.push(v);
+                }
             }
-            vertices.sort_unstable();
-            // A map that leaves every UV as it was keeps the stored tangents.
-            if changed {
+            if needs.tangents {
+                vertices.sort_unstable();
                 self.recompute_tangents_of(&mut material_triangles, &vertices);
             }
             return Ok(());
@@ -1464,28 +1573,27 @@ impl Mesh {
         // end. A vertex whose corners map to different UVs (a tile border under a piecewise map)
         // gets one copy per distinct result.
         let mut per_corner_uvs = per_corner_uvs.into_iter();
-        let mut first_uvs = vec![None; self.positions.len()];
+        first_uvs.resize(self.positions.len(), None);
         let mut splits: std::collections::HashMap<(usize, [u32; 2]), u32> = std::collections::HashMap::new();
-        let mut new_uvs = Vec::new();
         for t in &material_triangles {
             let Some(tri) = self.tri(*t) else { continue };
             for (k, v) in (t * 3..t * 3 + 3).zip(tri) {
                 let Some(uv) = per_corner_uvs.next() else { break };
-                let uv_key = key(uv);
+                let key = uv_key(uv);
                 let target = match first_uvs.get(v).copied().flatten() {
-                    Some((first_key, _)) if first_key == uv_key => v as u32,
-                    Some(_) => match splits.get(&(v, uv_key)) {
+                    Some((first_key, _)) if first_key == key => v as u32,
+                    Some(_) => match splits.get(&(v, key)) {
                         Some(&i) => i,
                         None => {
                             let i = self.duplicate_vertex(v);
-                            splits.insert((v, uv_key), i);
+                            splits.insert((v, key), i);
                             new_uvs.push((i, uv));
                             i
                         }
                     },
                     None => {
                         if let Some(first) = first_uvs.get_mut(v) {
-                            *first = Some((uv_key, uv));
+                            *first = Some((key, uv));
                         }
                         v as u32
                     }
@@ -1495,23 +1603,53 @@ impl Mesh {
                 }
             }
         }
-        let mut changed = !new_uvs.is_empty();
         for (i, uv) in first_uvs.into_iter().enumerate().filter_map(|(v, first)| first.map(|(_, uv)| (v as u32, uv))).chain(new_uvs) {
             if let Some(x) = self.uvs.get_mut(i as usize) {
-                changed |= key(*x) != key(uv);
                 *x = uv;
             }
         }
-        // A map that leaves every UV as it was keeps the stored tangents.
-        if !changed {
+        if !needs.tangents {
             return Ok(());
         }
 
-        let mut vertices: Vec<usize> = material_triangles.iter().filter_map(|t| self.tri(*t)).flatten().collect();
+        vertices.extend(material_triangles.iter().filter_map(|t| self.tri(*t)).flatten());
         vertices.sort_unstable();
         vertices.dedup();
         self.recompute_tangents_of(&mut material_triangles, &vertices);
         Ok(())
+    }
+
+    /// Reads from the staged UVs what a remap of `triangles` needs, before it changes the mesh.
+    /// `first_uvs` is empty, with room for one entry per vertex when the UVs are staged per corner.
+    /// Every entry it has afterwards is `None`.
+    fn remap_needs(
+        &self,
+        triangles: &[usize],
+        (per_vertex, per_corner): &StagedUvs,
+        keep_tangents: bool,
+        first_uvs: &mut Vec<Option<FirstUv>>,
+    ) -> RemapNeeds {
+        let differs = |v: usize, uv: Vec2| self.uvs.get(v).is_some_and(|old| uv_key(*old) != uv_key(uv));
+        let corners = || triangles.iter().filter_map(|t| self.tri(*t)).flatten().zip(per_corner.iter().copied());
+        // A map that leaves every UV as it was splits no vertex and keeps the stored tangents.
+        let changed = per_vertex.iter().any(|&(v, uv)| differs(v, uv)) || corners().any(|(v, uv)| differs(v, uv));
+        let mut splits = 0;
+        if changed && !per_corner.is_empty() {
+            first_uvs.resize(self.positions.len(), None);
+            for (v, uv) in corners() {
+                let key = uv_key(uv);
+                if first_uvs.get_mut(v).is_some_and(|first| first.get_or_insert((key, uv)).0 != key) {
+                    splits += 1;
+                }
+            }
+            // Only the slots in use, so a small material of a large mesh fills the list once.
+            for (v, _) in corners() {
+                if let Some(first) = first_uvs.get_mut(v) {
+                    *first = None;
+                }
+            }
+        }
+        RemapNeeds { splits, tangents: changed && !keep_tangents && !self.tangents.is_empty() }
     }
 
     /// The UVs `f` gives material `m`'s triangles, before a remap changes the mesh. With
@@ -1537,8 +1675,9 @@ impl Mesh {
         };
         let uv_of = |v: usize| self.uvs.get(v).copied().unwrap_or_default();
         let triangles = || material_triangles.iter().filter_map(|t| self.tri(*t));
+        let corners = material_triangles.len() * 3;
         if per_corner {
-            let mut uvs = Vec::with_capacity(material_triangles.len() * 3);
+            let mut uvs = try_with_capacity(corners, "corner UVs")?;
             for tri in triangles() {
                 let centroid = uv_centroid(tri.map(uv_of));
                 for v in tri {
@@ -1547,8 +1686,10 @@ impl Mesh {
             }
             return Ok((Vec::new(), uvs));
         }
+        let capacity = corners.min(self.positions.len());
         let mut seen = std::collections::HashSet::new();
-        let mut order: Vec<(usize, usize)> = Vec::new();
+        seen.try_reserve(capacity).map_err(|_| oom("seen vertices"))?;
+        let mut order = try_with_capacity(capacity, "vertex order")?;
         for v in triangles().flatten() {
             if seen.insert(v) {
                 let rank = if shared.get(v).copied().unwrap_or(false) { self.positions.len() + order.len() } else { v };
@@ -1556,7 +1697,10 @@ impl Mesh {
             }
         }
         order.sort_unstable();
-        let per_vertex = order.into_iter().map(|(_, v)| Ok((v, in_range(f(Vec2::ZERO, uv_of(v)))?))).collect::<Result<Vec<_>>>()?;
+        let mut per_vertex = try_with_capacity(order.len(), "vertex UVs")?;
+        for (_, v) in order {
+            per_vertex.push((v, in_range(f(Vec2::ZERO, uv_of(v)))?));
+        }
         Ok((per_vertex, Vec::new()))
     }
 
@@ -1679,7 +1823,13 @@ impl Mesh {
     /// dropped. Each call checks every index and submesh of both meshes; to merge many parts in
     /// time proportional to their total size, use [`Mesh::append_all`].
     pub fn append(&mut self, other: &Mesh) -> Result<()> {
-        self.append_part(other, true)
+        self.append_with_limit(other, MAX_TRIANGLES)
+    }
+
+    /// [`Mesh::append`] where the result may have at most `max_triangles` triangles in place of
+    /// [`MAX_TRIANGLES`]. More than `u32::MAX` indices are an error whatever the limit.
+    pub fn append_with_limit(&mut self, other: &Mesh, max_triangles: usize) -> Result<()> {
+        self.append_part(other, true, max_triangles)
     }
 
     /// Append each of `parts` in order, as [`Mesh::append`] does. This mesh's indices and
@@ -1692,15 +1842,27 @@ impl Mesh {
         I: IntoIterator,
         I::Item: std::borrow::Borrow<Mesh>,
     {
+        self.append_all_with_limit(parts, MAX_TRIANGLES)
+    }
+
+    /// [`Mesh::append_all`] where the result may have at most `max_triangles` triangles in place
+    /// of [`MAX_TRIANGLES`]. More than `u32::MAX` indices are an error whatever the limit.
+    /// If `parts` is empty, nothing is checked and the mesh does not change.
+    pub fn append_all_with_limit<I>(&mut self, parts: I, max_triangles: usize) -> Result<()>
+    where
+        I: IntoIterator,
+        I::Item: std::borrow::Borrow<Mesh>,
+    {
         for (i, part) in parts.into_iter().enumerate() {
             // After a checked append, this mesh holds only checked indices and submeshes.
-            self.append_part(std::borrow::Borrow::borrow(&part), i == 0)?;
+            self.append_part(std::borrow::Borrow::borrow(&part), i == 0, max_triangles)?;
         }
         Ok(())
     }
 
-    /// [`Mesh::append`], checking this mesh's indices and submeshes only when `check_self` is set.
-    fn append_part(&mut self, other: &Mesh, check_self: bool) -> Result<()> {
+    /// [`Mesh::append_with_limit`], checking this mesh's indices and submeshes only when
+    /// `check_self` is set.
+    fn append_part(&mut self, other: &Mesh, check_self: bool, max_triangles: usize) -> Result<()> {
         let too_large = |what| GeomError::Invalid(format!("the appended {what} do not fit in u32"));
         let vertices = self.positions.len().checked_add(other.positions.len()).ok_or_else(|| too_large("vertices"))?;
         // The last vertex index is `vertices - 1`.
@@ -1711,13 +1873,10 @@ impl Mesh {
         if !self.indices.len().is_multiple_of(3) || !other.indices.len().is_multiple_of(3) {
             return Err(GeomError::Invalid("index count is not a multiple of 3".into()));
         }
-        #[cfg(test)]
-        let cap = tests::APPEND_TRIANGLE_CAP.with(|cap| cap.get()).unwrap_or(MAX_TRIANGLES);
-        #[cfg(not(test))]
-        let cap = MAX_TRIANGLES;
-        if self.triangle_count().saturating_add(other.triangle_count()) > cap {
-            return Err(GeomError::Invalid(format!("the appended mesh has more than {cap} triangles")));
-        }
+        check_triangle_count("the appended mesh", self.triangle_count().saturating_add(other.triangle_count()), max_triangles)?;
+        let index_count = self.indices.len().checked_add(other.indices.len()).ok_or_else(|| too_large("indices"))?;
+        u32::try_from(index_count).map_err(|_| too_large("indices"))?;
+        let ibase = self.indices.len() as u32;
         for (m, side, limit) in [(&*self, "this mesh", if check_self { usize::MAX } else { 0 }), (other, "the appended mesh", usize::MAX)] {
             // An index past its own vertices would point into the other side after the append.
             if let Some(bad) = m.indices.iter().take(limit).find(|&&i| {
@@ -1743,9 +1902,6 @@ impl Mesh {
             }
             m.check_extra_uv_counts()?;
         }
-        let ibase = u32::try_from(self.indices.len()).map_err(|_| too_large("indices"))?;
-        let index_count = self.indices.len().checked_add(other.indices.len()).ok_or_else(|| too_large("indices"))?;
-        u32::try_from(index_count).map_err(|_| too_large("indices"))?;
         // Submeshes of a mesh without a material list use material 0, which gets an unnamed entry
         // so that it stays apart from the other mesh's materials.
         // A side that is alone in using materials keeps its implicit material 0.
@@ -2102,14 +2258,27 @@ impl Mesh {
     /// A single-material mesh from raw attributes. It computes missing normals and tangents and
     /// uses zero UVs if the supplied array length differs from the vertex count. Supplied normals
     /// and UVs must be finite, and each UV coordinate must be at most [`MAX_UV`] in magnitude.
+    /// More than [`MAX_TRIANGLES`] triangles are an error.
     pub fn from_parts(positions: Vec<Vec3>, normals: Option<Vec<Vec3>>, uvs: Vec<Vec2>, indices: Vec<u32>, material: &str) -> Result<Mesh> {
+        Mesh::from_parts_with_limit(positions, normals, uvs, indices, material, MAX_TRIANGLES)
+    }
+
+    /// [`Mesh::from_parts`] for at most `max_triangles` triangles in place of [`MAX_TRIANGLES`].
+    /// More than `u32::MAX` indices are an error whatever the limit.
+    /// Computing missing normals and the tangents allocates without reserving.
+    pub fn from_parts_with_limit(
+        positions: Vec<Vec3>,
+        normals: Option<Vec<Vec3>>,
+        uvs: Vec<Vec2>,
+        indices: Vec<u32>,
+        material: &str,
+        max_triangles: usize,
+    ) -> Result<Mesh> {
         let count = u32::try_from(indices.len()).map_err(|_| GeomError::Invalid("the index count does not fit in u32".into()))?;
         if !indices.len().is_multiple_of(3) {
             return Err(GeomError::Invalid("index count is not a multiple of 3".into()));
         }
-        if indices.len() / 3 > MAX_TRIANGLES {
-            return Err(GeomError::Invalid(format!("mesh has more than {MAX_TRIANGLES} triangles")));
-        }
+        check_triangle_count("mesh", indices.len() / 3, max_triangles)?;
         if let Some(bad) = indices.iter().find(|&&i| i as usize >= positions.len()) {
             return Err(GeomError::Invalid(format!("index {bad} out of range ({} vertices)", positions.len())));
         }
@@ -2133,7 +2302,7 @@ impl Mesh {
             m.compute_normals();
         }
         m.compute_tangents();
-        m.validate()?;
+        m.validate_with_limit(max_triangles)?;
         Ok(m)
     }
 }
@@ -3675,6 +3844,25 @@ mod tests {
     }
 
     #[test]
+    fn mirrored_triangles_around_a_vertex_past_the_valence_limit_are_split() {
+        // Two triangles on the edge 0-1 whose UVs run in opposite directions, listed until the
+        // edge's vertices have too many triangles for MikkTSpace.
+        let mut mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::NEG_Y],
+            normals: vec![Vec3::Z; 4],
+            uvs: vec![Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::Y],
+            indices: [0, 1, 2, 1, 0, 3].repeat(MAX_MIKKTSPACE_VALENCE / 2 + 1),
+            ..Mesh::default()
+        };
+        assert_eq!(mesh.compute_tangents_split(), [1, 0]);
+        let signs = |t: usize| mesh.tri(t).unwrap().map(|v| mesh.tangents[v].w);
+        assert_eq!(signs(0)[0], -signs(1)[0]);
+        for t in 0..mesh.triangle_count() {
+            assert_eq!(signs(t), [signs(t % 2)[0]; 3], "triangle {t}");
+        }
+    }
+
+    #[test]
     fn same_handed_corner_frames_keep_distinct_directions() {
         let angle = 0.1f32;
         let x = Vec3::new(angle.cos(), angle.sin(), 0.0);
@@ -3699,8 +3887,8 @@ mod tests {
         /// Name copies that succeed before the next one fails as out of memory; `None` lets every
         /// copy succeed.
         static NAME_COPIES_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-        /// A smaller triangle cap for [`Mesh::append`] on this thread; `None` keeps [`MAX_TRIANGLES`].
-        pub(super) static APPEND_TRIANGLE_CAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+        /// The arrays [`try_with_capacity`] gave room for on this thread, while a test notes them.
+        static RESERVATIONS: std::cell::RefCell<Option<Vec<(&'static str, usize)>>> = const { std::cell::RefCell::new(None) };
         pub(super) static APPEND_INDICES_SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// Endpoint alias lookups [`Mesh::wire_edges`] made on this thread.
         pub(super) static WIRE_ALIAS_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -3850,6 +4038,22 @@ mod tests {
         mesh.corner_tangents();
         // The exact UV determinants would take one per face, and the gradients seven more.
         assert_eq!(EXACT_SUMS.with(|count| count.get()), 0);
+    }
+
+    /// Notes a reservation of [`try_with_capacity`] for [`reservations_of`].
+    pub(super) fn note_reservation(what: &'static str, capacity: usize) {
+        RESERVATIONS.with_borrow_mut(|noted| {
+            if let Some(noted) = noted {
+                noted.push((what, capacity));
+            }
+        });
+    }
+
+    /// The names and sizes of the arrays that `f` reserves with [`try_with_capacity`], in order.
+    pub(super) fn reservations_of(f: impl FnOnce()) -> Vec<(&'static str, usize)> {
+        RESERVATIONS.set(Some(Vec::new()));
+        f();
+        RESERVATIONS.take().unwrap()
     }
 
     /// Let `copies` name copies on this thread succeed and fail the next one, or none with `None`.
@@ -5292,17 +5496,92 @@ mod tests {
     }
 
     #[test]
-    fn append_rejects_a_result_past_the_triangle_cap() {
-        let mesh = |triangles: usize| Mesh { positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y], indices: [0, 1, 2].repeat(triangles), ..Mesh::default() };
-        APPEND_TRIANGLE_CAP.with(|cap| cap.set(Some(5)));
-        let mut m = mesh(2);
+    fn append_rejects_a_result_past_the_triangle_limit() {
+        let mut m = repeated_triangle(2);
         let before = m.clone();
-        let cap = GeomError::Invalid("the appended mesh has more than 5 triangles".into());
-        assert_eq!(m.append(&mesh(4)), Err(cap));
+        let limit = || Err(GeomError::Invalid("the appended mesh has more than 5 triangles".into()));
+        assert_eq!(m.append_with_limit(&repeated_triangle(4), 5), limit());
         assert_eq!(m, before);
-        m.append(&mesh(3)).unwrap();
+        m.append_with_limit(&repeated_triangle(3), 5).unwrap();
         assert_eq!(m.triangle_count(), 5);
-        APPEND_TRIANGLE_CAP.with(|cap| cap.set(None));
+
+        // The parts before the one past the limit stay.
+        let mut m = repeated_triangle(1);
+        assert_eq!(m.append_all_with_limit([repeated_triangle(2), repeated_triangle(3)], 5), limit());
+        assert_eq!(m.triangle_count(), 3);
+        m.append_all_with_limit([repeated_triangle(1), repeated_triangle(1)], 5).unwrap();
+        assert_eq!(m.triangle_count(), 5);
+        assert_eq!(m.append_all_with_limit(std::iter::empty::<Mesh>(), 4), Ok(()));
+        assert_eq!(m.triangle_count(), 5);
+    }
+
+    #[test]
+    fn a_submesh_that_ends_past_u32_max_keeps_its_triangles() {
+        let s = SubMesh { name: "m".into(), material: 0, start: u32::MAX - 3, count: 9 };
+        let first = (u32::MAX - 3) as usize / 3;
+        assert_eq!(s.triangle_range(MAX_NUMBERED_TRIANGLES), first..first + 3);
+        assert_eq!(s.triangle_range(first + 1), first..first + 1);
+        assert_eq!(s.triangle_range(2), 2..2);
+    }
+
+    #[test]
+    fn remap_vertex_budget_includes_the_last_u32_index() {
+        let vertex_count = 4;
+        let available = u64::from(u32::MAX) + 1 - vertex_count;
+        for (keep_tangents, copies_per_triangle) in [(true, 3), (false, 6)] {
+            let triangle_count = available / copies_per_triangle;
+            assert!(remap_vertex_budget_fits(vertex_count, triangle_count, keep_tangents));
+            assert!(!remap_vertex_budget_fits(vertex_count + 1, triangle_count, keep_tangents));
+        }
+    }
+
+    #[test]
+    fn a_limit_of_the_caller_applies_to_every_check_of_the_triangle_count() {
+        let mut m = repeated_triangle(3);
+        let (positions, normals, uvs, indices) = (m.positions.clone(), m.normals.clone(), m.uvs.clone(), m.indices.clone());
+        let options = |max_triangles| UvMapOptions { max_triangles, ..UvMapOptions::default() };
+        let mut check = |limit: usize| {
+            [
+                m.validate_with_limit(limit),
+                m.map_material_uvs_with_options(0, options(limit), |_, uv| uv),
+                m.clone().try_flat_normals_with_limit(limit),
+                crate::flat_normals_with_limit(&positions, &indices, limit).map(|_| ()),
+                Mesh::from_parts_with_limit(positions.clone(), Some(normals.clone()), uvs.clone(), indices.clone(), "m", limit).map(|_| ()),
+            ]
+        };
+        assert_eq!(check(3), [const { Ok(()) }; 5]);
+        assert_eq!(check(2), [(); 5].map(|()| Err(GeomError::Invalid("mesh has more than 2 triangles".into()))));
+        assert_eq!(check_triangle_count("mesh", MAX_NUMBERED_TRIANGLES, usize::MAX), Ok(()));
+        #[cfg(target_pointer_width = "64")]
+        assert!(check_triangle_count("mesh", MAX_NUMBERED_TRIANGLES + 1, usize::MAX).is_err());
+    }
+
+    #[test]
+    fn a_mesh_past_the_default_limit_needs_a_limit_of_the_caller() {
+        let mut m = repeated_triangle(MAX_TRIANGLES + 1);
+        assert!(m.validate().is_err());
+        m.validate_with_limit(MAX_NUMBERED_TRIANGLES).unwrap();
+        m.indices.reserve_exact(3);
+        let part = repeated_triangle(1);
+        assert!(m.append(&part).is_err());
+        assert_eq!(m.triangle_count(), MAX_TRIANGLES + 1);
+        m.append_with_limit(&part, MAX_NUMBERED_TRIANGLES).unwrap();
+        assert_eq!(m.triangle_count(), MAX_TRIANGLES + 2);
+        assert_eq!(m.submeshes[1].start as usize, 3 * (MAX_TRIANGLES + 1));
+    }
+
+    /// A valid mesh of three vertices whose only triangle is listed `count` times.
+    fn repeated_triangle(count: usize) -> Mesh {
+        Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            normals: vec![Vec3::Z; 3],
+            tangents: vec![Vec4::new(1.0, 0.0, 0.0, 1.0); 3],
+            uvs: vec![Vec2::ZERO, Vec2::X, Vec2::Y],
+            indices: [0, 1, 2].repeat(count),
+            submeshes: vec![SubMesh { name: "m".into(), material: 0, start: 0, count: count as u32 * 3 }],
+            materials: vec!["m".into()],
+            ..Mesh::default()
+        }
     }
 
     #[test]
@@ -5755,7 +6034,7 @@ mod tests {
             assert!(!m.uv_tiles(1).is_empty(), "the tiles are listed");
             m.map_material_uvs(1, |uv| uv + Vec2::new(0.25, 0.0)).unwrap();
             assert!(m.vertex_count() > before.vertex_count(), "the shared vertices are copied");
-            m.validate_attributes(true).unwrap();
+            m.validate_attributes(true, MAX_TRIANGLES).unwrap();
             let n = m.vertex_count();
             assert_eq!((m.normals.len(), m.tangents.len()), (if had_normals { n } else { 0 }, if had_tangents { n } else { 0 }));
             assert_eq!(m.indices[..3], before.indices[..3], "material a keeps its triangle");
@@ -5768,7 +6047,7 @@ mod tests {
         let mut m = Mesh::from_parts(positions, None, uvs, vec![0, 1, 2, 1, 3, 2], "m").unwrap();
         m.normals.clear();
         m.map_material_uvs_with(0, |c, uv| if c.x < 1.0 { uv } else { Vec2::new(2.0 - uv.x, uv.y) }).unwrap();
-        m.validate_attributes(true).unwrap();
+        m.validate_attributes(true, MAX_TRIANGLES).unwrap();
         assert!(m.vertex_count() > 4);
         assert_eq!((m.normals.len(), m.tangents.len(), m.uvs.len()), (0, m.vertex_count(), m.vertex_count()));
     }
