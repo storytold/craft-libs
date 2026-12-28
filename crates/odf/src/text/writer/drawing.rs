@@ -102,9 +102,17 @@ impl<'a> Place<'a> {
     }
 }
 
+/// What a picture's graphic style says of the picture itself: its crop, then its brightness,
+/// contrast and transparency (ODF 1.3 §20.142 `draw:luminance`, §20.112 `draw:contrast`, §20.140
+/// `draw:image-opacity`). An object's frame is no picture to correct (nor is one read so).
+fn clip_attr(img: &model::Img) -> String {
+    let fx = if img.object.is_none() { crate::text::frames::fx_attrs(img.fx) } else { String::new() };
+    format!("{}{fx}", crop_attr(img))
+}
+
 /// A cropped picture's `fo:clip` (§20.179: top, right, bottom, left, in lengths of its original
 /// size, its pixels at 96 per inch); empty for one not cropped or whose size can't be read.
-fn clip_attr(img: &model::Img) -> String {
+fn crop_attr(img: &model::Img) -> String {
     let [l, t, r, b] = img.crop.map(|c| if c.is_finite() { c.clamp(0.0, 0.99) } else { 0.0 });
     if l + t + r + b <= 0.0 {
         return String::new();
@@ -683,6 +691,7 @@ mod tests {
             float: None,
             object: None,
             crop: [0.0; 4],
+            fx: Default::default(),
         };
         let names: Vec<String> = (0..3).map(|_| w.picture(&img)).collect();
         assert_eq!(names, ["Pictures/wcimage2.png", "Pictures/wcimage3.png", "Pictures/wcimage4.png"]);

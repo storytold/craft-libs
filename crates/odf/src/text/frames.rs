@@ -52,6 +52,9 @@ pub(super) struct Graphic {
     fill_color: Option<Rgb>,
     /// `draw:opacity` (§20.130), percent.
     opacity: Option<f32>,
+    /// A picture's brightness (`draw:luminance`, ODF 1.3 §20.142), contrast (`draw:contrast`, §20.112)
+    /// and transparency (100 % less its `draw:image-opacity`, §20.140), thousandths of a percent.
+    fx: [Option<i32>; 3],
     background: Option<Option<Rgb>>,
     /// A drawing shape's line: its style (`draw:stroke`: none, solid, dash), colour and width.
     stroke: Option<String>,
@@ -134,6 +137,36 @@ pub(super) fn contour_xml(p: &craft_wordmodel::wrap::WrapPolygon, w: f32, h: f32
     )
 }
 
+/// A percentage (`12%`, `-0.5%`) in thousandths of a percent, as `PicFx` counts: one percent of
+/// the file is one percent of the picture's correction. `None` when it isn't one.
+fn milli_percent(v: &str) -> Option<i32> {
+    let p = v.trim().strip_suffix('%')?.trim().parse::<f64>().ok().filter(|p| p.is_finite())?;
+    let max = f64::from(craft_wordmodel::picfx::FX_MAX);
+    Some((p * 1000.0).round().clamp(-max, max) as i32)
+}
+
+/// A picture's corrections as its graphic style's `draw:luminance`, `draw:contrast` and
+/// `draw:image-opacity`, each a percentage of up to three decimals and left out when the
+/// picture has none of it: a picture shown as it is states nothing.
+pub(super) fn fx_attrs(fx: craft_wordmodel::picfx::PicFx) -> String {
+    let fx = fx.clamped();
+    let percent = |v: i32| {
+        let s = format!("{}{}.{:03}", if v < 0 { "-" } else { "" }, v.unsigned_abs() / 1000, v.unsigned_abs() % 1000);
+        format!("{}%", s.trim_end_matches('0').trim_end_matches('.'))
+    };
+    let mut out = String::new();
+    if fx.bright != 0 {
+        out.push_str(&format!(" draw:luminance=\"{}\"", percent(fx.bright)));
+    }
+    if fx.contrast != 0 {
+        out.push_str(&format!(" draw:contrast=\"{}\"", percent(fx.contrast)));
+    }
+    if fx.transparency != 0 {
+        out.push_str(&format!(" draw:image-opacity=\"{}\"", percent(craft_wordmodel::picfx::FX_MAX - fx.transparency)));
+    }
+    out
+}
+
 impl Graphic {
     /// A `style:graphic-properties` element.
     pub(super) fn read(a: &Attrs) -> Graphic {
@@ -156,6 +189,11 @@ impl Graphic {
             fill: s("draw:fill"),
             fill_color: get(a, "draw:fill-color").and_then(parse_color),
             opacity: get(a, "draw:opacity").and_then(|v| v.trim().strip_suffix('%')?.trim().parse::<f32>().ok()).filter(|v| v.is_finite()),
+            fx: [
+                get(a, "draw:luminance").and_then(milli_percent),
+                get(a, "draw:contrast").and_then(milli_percent),
+                get(a, "draw:image-opacity").and_then(milli_percent).map(|o| craft_wordmodel::picfx::FX_MAX - o),
+            ],
             background: get(a, "fo:background-color").map(|v| parse_color(v).filter(|_| !v.trim().eq_ignore_ascii_case("transparent"))),
             stroke: s("draw:stroke"),
             stroke_color: get(a, "svg:stroke-color").and_then(parse_color),
@@ -187,6 +225,12 @@ impl Graphic {
         (self.fill_color, self.opacity.is_some_and(|o| o < 100.0))
     }
 
+    /// The corrections this style gives a picture; none it doesn't state.
+    pub(super) fn pic_fx(&self) -> craft_wordmodel::picfx::PicFx {
+        let [bright, contrast, transparency] = self.fx.map(Option::unwrap_or_default);
+        craft_wordmodel::picfx::PicFx::new(bright, contrast, transparency)
+    }
+
     /// This placement with `parent`'s filling what it leaves unsaid.
     pub(super) fn or(mut self, parent: &Graphic) -> Graphic {
         let fill = |a: &mut Option<String>, b: &Option<String>| {
@@ -210,6 +254,9 @@ impl Graphic {
         fill(&mut self.fill, &parent.fill);
         self.fill_color = self.fill_color.or(parent.fill_color);
         self.opacity = self.opacity.or(parent.opacity);
+        for (v, p) in self.fx.iter_mut().zip(parent.fx) {
+            *v = v.or(p);
+        }
         self.background = self.background.or(parent.background);
         fill(&mut self.stroke, &parent.stroke);
         self.stroke_color = self.stroke_color.or(parent.stroke_color);

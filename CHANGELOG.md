@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-flow, craft-odf: a picture keeps its brightness, contrast and transparency in an ODT
+
+- **New public field:** `craft_flow::Img::fx` (`craft_wordmodel::picfx::PicFx`), the picture's brightness, contrast and
+  transparency. `Img` is built with a struct literal, so code that builds one outside this repository must add
+  `fx: Default::default()`, which is a picture shown as it is. `make_img` and `sized_img` set it.
+- `from_doc_with` carries a picture's `fx` into the flow when `FlowOpts::paras` is set, as it does the crop, and
+  `to_doc` carries it back. Before, both dropped it.
+- The ODT writer puts it in the picture's graphic style as `draw:luminance`, `draw:contrast` and `draw:image-opacity`,
+  and the reader reads them, also from a parent style. One percent in the file is 1000 of `PicFx`'s thousandths of a
+  percent, and the opacity is 100 % less the transparency. A picture with no correction is written as before.
+
 ### craft-platform: a Wayland compositor that never answers no longer blocks a Copy or Paste
 
 - On Linux and the BSDs, `SystemClipboard` waits up to 2 s for the compositor's answer about the data-control

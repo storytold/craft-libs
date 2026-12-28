@@ -647,3 +647,65 @@ fn retained_unknown_orders_participate_in_the_export_gap() {
         assert_eq!(orders, [u32::MAX - 1, u32::MAX]);
     }
 }
+
+#[test]
+fn a_picture_keeps_its_brightness_contrast_and_transparency() {
+    // storytold/wordcraft#7218. A picture's graphic style adjusts it (§20.142 `draw:luminance`,
+    // §20.112 `draw:contrast`, §20.140 `draw:image-opacity`): 12 % brighter, 10 % less contrast,
+    // half see-through. The second picture is as it is.
+    const FX: &str = r#" draw:luminance="12%" draw:contrast="-10%" draw:image-opacity="50%""#;
+    let png = {
+        let img = image::RgbaImage::from_fn(8, 4, |x, _| image::Rgba([if x < 4 { 200 } else { 20 }, 80, 160, 255]));
+        let mut b = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut b), image::ImageFormat::Png).unwrap();
+        b
+    };
+    let styles = format!(
+        r#"<style:style style:name="fr1" style:family="graphic"><style:graphic-properties{FX}/></style:style><style:style style:name="fr2" style:family="graphic"><style:graphic-properties style:vertical-pos="top"/></style:style>"#
+    );
+    let frame = |style: &str| {
+        format!(
+            r#"<draw:frame draw:style-name="{style}" text:anchor-type="as-char" svg:width="1in" svg:height="0.5in"><draw:image xlink:href="Pictures/q.png"/></draw:frame>"#
+        )
+    };
+    let content = format!(
+        r#"<office:document-content {NS_T} xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"><office:automatic-styles>{styles}</office:automatic-styles><office:body><office:text><text:p>{}{}</text:p></office:text></office:body></office:document-content>"#,
+        frame("fr1"),
+        frame("fr2"),
+    );
+    let doc = import(&zip_of(&[("content.xml", content.as_bytes()), ("Pictures/q.png", &png)])).unwrap();
+    let fx = |d: &Document| -> Vec<craft_wordmodel::picfx::PicFx> {
+        let p = d.body.iter().find_map(|b| b.as_para()).unwrap();
+        p.objects.iter().filter_map(|o| if let InlineObject::Image { fx, .. } = o { Some(*fx) } else { None }).collect()
+    };
+    let read = fx(&doc);
+    assert_eq!(read, [craft_wordmodel::picfx::PicFx::new(12_000, -10_000, 50_000), Default::default()]);
+    // Written from the model: the adjusted picture's style says so, the other's says nothing.
+    let saved = crate::text::tests::export_model(&doc).unwrap();
+    let c = crate::text::tests::content_of(&saved);
+    assert_eq!(c.matches(FX).count(), 1, "{c}");
+    assert_eq!(c.matches("draw:luminance").count() + c.matches("draw:contrast").count() + c.matches("draw:image-opacity").count(), 3, "{c}");
+    assert_eq!(fx(&import(&saved).unwrap()), read);
+    // The adjustments add their three attributes and change nothing else of what is written.
+    let mut plain = doc.clone();
+    for b in &mut plain.body {
+        if let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(b) {
+            for o in &mut p.objects {
+                if let InlineObject::Image { fx, .. } = o {
+                    *fx = Default::default();
+                }
+            }
+        }
+    }
+    let unadjusted = crate::text::tests::content_of(&crate::text::tests::export_model(&plain).unwrap());
+    assert!(!unadjusted.contains("draw:luminance") && c.len() > unadjusted.len(), "{unadjusted}");
+    // A paragraph nobody edited is written as it was read, adjustments and all.
+    let kept = crate::text::tests::content_of(&export(&doc).unwrap());
+    assert!(kept.contains(&frame("fr1")) && kept.contains(&styles), "{kept}");
+    // Thousandths of a percent the file's percentages can say exactly; the ranges bound them.
+    let odd = content.replace(FX, r#" draw:luminance="-0.5%" draw:contrast="33.125%" draw:image-opacity="250%""#);
+    let odd = import(&zip_of(&[("content.xml", odd.as_bytes()), ("Pictures/q.png", &png)])).unwrap();
+    assert_eq!(fx(&odd).first(), Some(&craft_wordmodel::picfx::PicFx::new(-500, 33_125, 0)));
+    let c = crate::text::tests::content_of(&crate::text::tests::export_model(&odd).unwrap());
+    assert!(c.contains(r#" draw:luminance="-0.5%" draw:contrast="33.125%""#) && !c.contains("draw:image-opacity"), "{c}");
+}

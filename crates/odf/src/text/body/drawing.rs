@@ -170,6 +170,7 @@ impl Body<'_> {
                     if let Some(clip) = self.frame_clip.take() {
                         img.crop = crop_fractions(clip, &img.data);
                     }
+                    img.fx = self.frame_fx;
                     Inline::Image(img)
                 }),
             };

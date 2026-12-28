@@ -578,7 +578,7 @@ fn drawing_inline(doc: &Document, o: &InlineObject, opts: FlowOpts, depth: usize
             let path = frame.or_else(|| freeform.clone()).filter(|_| kind == ShapeKind::Freeform);
             Some(Inline::Shape { kind, w: w * sx, h: h * sy, float: kept_float(float), blocks, look, path, link: None })
         }
-        InlineObject::Image { media, w, h, alt, float, ole, crop, .. } => {
+        InlineObject::Image { media, w, h, alt, float, ole, crop, fx, .. } => {
             let data = doc.media.get(media)?;
             let alt = if o.is_decorative() { "" } else { alt.as_str() };
             Some(Inline::Image(Img {
@@ -591,6 +591,7 @@ fn drawing_inline(doc: &Document, o: &InlineObject, opts: FlowOpts, depth: usize
                 float: kept_float(float),
                 object: ole.as_deref().filter(|_| opts.boxes).and_then(|e| super::odf_object::load(doc, e)),
                 crop: if opts.paras { *crop } else { [0.0; 4] },
+                fx: if opts.paras { *fx } else { Default::default() },
             }))
         }
         InlineObject::Group { w, h, float, ch_w, ch_h, children, .. } if depth <= MAX_GROUP_DEPTH => {
@@ -831,7 +832,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
                 continue;
             }
             match obj {
-                Some(o @ InlineObject::Image { media, w, h, alt, float, ole, crop, .. }) => {
+                Some(o @ InlineObject::Image { media, w, h, alt, float, ole, crop, fx, .. }) => {
                     if !buf.is_empty() {
                         out.push_text(&std::mem::take(&mut buf), &f);
                     }
@@ -849,6 +850,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
                             float: kept_float(float).filter(|_| opts.paras),
                             object: ole.as_deref().filter(|_| opts.boxes).and_then(|e| super::odf_object::load(doc, e)),
                             crop: if opts.paras { *crop } else { [0.0; 4] },
+                            fx: if opts.paras { *fx } else { Default::default() },
                         })),
                         None if !alt.is_empty() => buf.push_str(alt),
                         None => {}
@@ -1062,6 +1064,7 @@ fn graphic_group(
                     float: None,
                     object: None,
                     crop: [0.0; 4],
+                    fx: Default::default(),
                 };
                 Some(Member { link: None, x: rect[0] * sx, y: rect[1] * sy, inline: Inline::Image(img) })
             }
@@ -1454,6 +1457,7 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts, links:
                         float: None,
                         object: None,
                         crop: [0.0; 4],
+                        fx: Default::default(),
                     };
                     Some(Box::new(crate::CellPic { img, repeat: p.repeat, align: p.align }))
                 }),
