@@ -25,6 +25,8 @@
 #
 # CRAFT_TESTS (all, some, none) and CRAFT_TEST_FILTER are the platforms job's selection;
 # CRAFT_TEST_SKIP is its list of members whose tests do not run.
+# CRAFT_CACHE_UNITS, set only in a job that saves the dependency cache, is the file in which every
+# build records the units it used (see `recorded`).
 set -euo pipefail
 
 # Every build passes the same profile overrides, so the steps of one leg share their build and
@@ -89,19 +91,35 @@ reaches_codecs() {
   esac
 }
 
+# Runs a cargo command that builds. In a job that saves the dependency cache, Cargo's JSON messages,
+# one for each unit the build compiled or found fresh, are added to the file $CRAFT_CACHE_UNITS; the
+# gate's cache-trim then removes every other unit before the save. Without the record the builds of
+# older Cargo.lock files stay in the entry, which grew from 4 to 12 GB in a day. Diagnostics still go
+# to stderr, and every other line of the output passes through.
+recorded() {
+  if [[ -z "${CRAFT_CACHE_UNITS:-}" ]]; then
+    "$@"
+    return
+  fi
+  local format=--message-format
+  if [[ "$2" = nextest ]]; then format=--cargo-message-format; fi
+  "$@" "$format" json-render-diagnostics |
+    LC_ALL=C awk '/^[{]"reason":/ { print >> ENVIRON["CRAFT_CACHE_UNITS"]; next } { print; fflush() }'
+}
+
 doctests() {
   # Whole-workspace: `cargo test -p <selected>` would resolve features over the selected crates
   # only and rebuild the dependencies whose features differ.
-  cargo test --workspace --doc --all-features --locked "${config[@]}"
+  recorded cargo test --workspace --doc --all-features --locked "${config[@]}"
 }
 
 # What needs the build directory after the all-features tests: the doctests, and the crates whose
 # tests check behavior with a feature off.
 rest() {
   doctests
-  cargo nextest run "${default_features[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
+  recorded cargo nextest run "${default_features[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
   if [[ "${CRAFT_IMAGE_CODECS:-}" != false ]]; then
-    cargo nextest run "${no_tiff[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
+    recorded cargo nextest run "${no_tiff[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
   fi
 }
 
@@ -111,13 +129,13 @@ case "${1:-}" in
       echo "No crate changed: no tests to run."
       exit 0
     fi
-    cargo nextest run "${all_features[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
-    cargo nextest run "${examples[@]}" --all-features --locked --profile ci "${config[@]}" -E "$filter" --no-tests=warn
+    recorded cargo nextest run "${all_features[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
+    recorded cargo nextest run "${examples[@]}" --all-features --locked --profile ci "${config[@]}" -E "$filter" --no-tests=warn
     rest
     ;;
   platform-archive)
     # The examples' two packages join the one build here, so their tests are in the archive.
-    cargo nextest archive "${all_features[@]}" "${targets[@]}" --example stubicc --example h264_h264enc_bench \
+    recorded cargo nextest archive "${all_features[@]}" "${targets[@]}" --example stubicc --example h264_h264enc_bench \
       -E "$filter" --archive-file "$NEXTEST_ARCHIVE_FILE"
     ;;
   platform-rest)
@@ -139,20 +157,20 @@ case "${1:-}" in
   archive)
     for shard in $(seq 1 "$default_shard"); do mkdir -p "$NEXTEST_ARCHIVE_DIR/$shard"; done
     # The examples' two packages join the one build here, so their tests are in the plain archive.
-    cargo nextest archive "${all_features[@]}" "${targets[@]}" --example stubicc --example h264_h264enc_bench \
+    recorded cargo nextest archive "${all_features[@]}" "${targets[@]}" --example stubicc --example h264_h264enc_bench \
       -E "$plain_filter" --archive-file "$NEXTEST_ARCHIVE_DIR/1/$NEXTEST_ARCHIVE_NAME"
     # Every plain shard gets the same archive and runs its own partition of it.
     for shard in $(seq 2 "$plain_legs"); do
       ln "$NEXTEST_ARCHIVE_DIR/1/$NEXTEST_ARCHIVE_NAME" "$NEXTEST_ARCHIVE_DIR/$shard/$NEXTEST_ARCHIVE_NAME"
     done
     # The same build, so nothing compiles again; only the audit crates' binaries.
-    cargo nextest archive "${all_features[@]}" "${targets[@]}" --example stubicc --example h264_h264enc_bench \
+    recorded cargo nextest archive "${all_features[@]}" "${targets[@]}" --example stubicc --example h264_h264enc_bench \
       -E "$audit_filter" --archive-file "$NEXTEST_ARCHIVE_DIR/$audit_shard/$NEXTEST_ARCHIVE_NAME"
-    cargo nextest archive "${default_features[@]}" "${targets[@]}" \
+    recorded cargo nextest archive "${default_features[@]}" "${targets[@]}" \
       -E "$filter" --archive-file "$NEXTEST_ARCHIVE_DIR/$default_shard/$NEXTEST_ARCHIVE_NAME"
     if [[ "${CRAFT_IMAGE_CODECS:-}" != false ]]; then
       mkdir -p "$NEXTEST_ARCHIVE_DIR/$no_tiff_shard"
-      cargo nextest archive "${no_tiff[@]}" "${targets[@]}" \
+      recorded cargo nextest archive "${no_tiff[@]}" "${targets[@]}" \
         -E "$filter" --archive-file "$NEXTEST_ARCHIVE_DIR/$no_tiff_shard/$NEXTEST_ARCHIVE_NAME"
     fi
     ;;
@@ -190,8 +208,8 @@ case "${1:-}" in
     reaches_codecs
     ;;
   full)
-    cargo nextest run "${all_features[@]}" --no-tests=warn "${targets[@]}"
-    cargo nextest run "${examples[@]}" --all-features --locked --profile ci "${config[@]}" --no-tests=warn
+    recorded cargo nextest run "${all_features[@]}" --no-tests=warn "${targets[@]}"
+    recorded cargo nextest run "${examples[@]}" --all-features --locked --profile ci "${config[@]}" --no-tests=warn
     ;;
   *)
     echo "usage: $0 run|archive|shard|shards|doctest|platform-archive|platform-rest|platform-shard|audit|codecs|full" >&2

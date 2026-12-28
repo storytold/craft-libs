@@ -184,14 +184,13 @@ fn largest_slack(side: f64) -> f64 {
     1e-6 + 8.0 * f64::EPSILON * side
 }
 
-/// The signed area used for coverage. Use the exact sum when rounding can change the area
-/// cutoff, or when the triangle's smallest height can limit the slack.
+/// Twice the signed area of a triangle in texels, zero only for corners exactly on one line. Use
+/// the exact sum when the triangle's smallest height can limit the slack, which includes every
+/// area that rounding could turn to zero.
 fn coverage_area([a, b, c]: [DVec2; 3], longest_edge: f64, max_slack: f64) -> f64 {
     let (area, error) = edge_bounded(a, b, c);
-    let abs_area = area.abs();
-    let crosses_cutoff = (abs_area - 1e-12).abs() <= error;
-    let height_limits_slack = abs_area + error >= 1e-12 && 1e-3 * ((abs_area - error) / longest_edge) <= max_slack;
-    if error > 0.0 && (crosses_cutoff || height_limits_slack) { edge_exact(a, b, c) } else { area }
+    let height_limits_slack = 1e-3 * ((area.abs() - error) / longest_edge) <= max_slack;
+    if error > 0.0 && height_limits_slack { edge_exact(a, b, c) } else { area }
 }
 
 /// The three edge functions of a triangle over the texel centers of its box, stepped from the
@@ -1102,7 +1101,7 @@ impl UvGBuffer {
                     let lengths = edges.map(|(a, b)| (b - a).length());
                     let longest_edge = lengths.into_iter().fold(0.0, f64::max);
                     let area = coverage_area([qa, qb, qc], longest_edge, max_slack);
-                    if area.abs() < 1e-12 {
+                    if area == 0.0 {
                         continue;
                     }
                     // Each edge function is taken in full at the first texel center of the box and
@@ -1253,6 +1252,11 @@ impl UvGBuffer {
     }
 
     /// Surface attributes at texel index `i` (None when uncovered).
+    ///
+    /// The buffer holds triangle numbers and weights, and `mesh` supplies the values. Positions,
+    /// normals and tangents can change in between. Build the buffer again after the UVs, the
+    /// triangles of the material, or the order of triangles or of their corners change, as
+    /// [`auto_unwrap`](crate::unwrap::auto_unwrap) changes the UVs.
     pub fn surface(&self, mesh: &Mesh, i: usize) -> Option<Surface> {
         let t = *self.tri.get(i)?;
         if t == NO_TRI {
@@ -1772,6 +1776,23 @@ mod tests {
         let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, uv, vec![0, 1, 2, 0, 1, 2], "m").unwrap();
         let g = UvGBuffer::new(&m, 0, 3, 1).unwrap();
         assert_eq!((g.covered_count(), g.overlaps), (0, 0));
+    }
+
+    #[test]
+    fn a_triangle_far_smaller_than_a_texel_covers_the_center_it_holds() {
+        // Twice the area is 9·d² texels, about 1.3e-13 and 3.2e-14, and the center is the centroid.
+        for d in [2.0f32.powi(-23), 2.0f32.powi(-24)] {
+            let corners = [Vec2::splat(0.5 - d), Vec2::new(0.5 + 2.0 * d, 0.5 - d), Vec2::new(0.5 - d, 0.5 + 2.0 * d)];
+            for (indices, overlaps) in [(vec![0, 1, 2], 0), (vec![0, 2, 1], 0), (vec![0, 1, 2, 0, 1, 2], 1)] {
+                let g = UvGBuffer::new(&mesh_with_wide_uvs(corners.to_vec(), indices.clone()), 0, 1, 1).unwrap();
+                assert_eq!((g.covered_count(), g.overlaps), (1, overlaps), "{d:e} {indices:?}");
+                assert!(g.bary[0].iter().all(|w| (w - 1.0 / 3.0).abs() < 1e-6), "{d:e} {indices:?}: {:?}", g.bary[0]);
+            }
+            // Moved off the center, the same triangle covers nothing.
+            let moved = corners.map(|uv| uv + Vec2::X * 0.25);
+            let g = UvGBuffer::new(&mesh_with_wide_uvs(moved.to_vec(), vec![0, 1, 2]), 0, 1, 1).unwrap();
+            assert_eq!(g.covered_count(), 0, "{d:e}");
+        }
     }
 
     #[test]
