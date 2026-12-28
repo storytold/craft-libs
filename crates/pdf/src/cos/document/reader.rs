@@ -586,7 +586,7 @@ impl Document {
         if row == 0 {
             return Err(CosError::Syntax { offset: off, detail: "xref stream row width 0".into() });
         }
-        let listed = index.chunks_exact(2).fold(0usize, |rows, pair| rows.saturating_add(usize::try_from(pair[1]).unwrap_or(0)));
+        let listed = index.as_chunks::<2>().0.iter().fold(0usize, |rows, [_, count]| rows.saturating_add(usize::try_from(*count).unwrap_or(0)));
         // One row per object, and a document has at most 8,388,607 indirect objects (the classic
         // implementation limit): decoding more than that (about 200 MB at the widest rows) is a
         // decompression bomb, not cross-reference data, unless the caller allows more rows. The
