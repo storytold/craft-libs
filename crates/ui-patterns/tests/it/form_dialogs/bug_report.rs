@@ -1,14 +1,17 @@
 //! The report dialog files a single request and lets the reporter change consent after a failed attempt.
 
+use craft_ui::contract::ShowContainer as _;
 use craft_ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, HeldOk, StackDialog};
+use craft_ui::layout_components::Stack;
 use craft_ui::patterns::form_dialogs::{BugReportDialog, BugReportKind, BugReportWords, RuntimeDiagnostics};
+use craft_ui::runtime::commands::{CommandAccess as _, CommandScope};
 use craft_ui::runtime::env::{BodyMode, Env, Label, ShellCx, ShellEntry, ShellRegions, WindowKey, with_values};
-use craft_ui::runtime::toast;
+use craft_ui::runtime::{frame, toast};
 use craft_ui::testing::{Fixture, access, trial};
 use craft_ui_test_kit::windows::Windows;
 use egui::{Key, Modifiers, ViewportBuilder, ViewportId};
 use serde_json::json;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The message of the toast that says a report was sent.
@@ -101,18 +104,58 @@ fn messages_of_a_report_confirmed_between_passes(closes: bool) -> (Vec<Label>, V
         frame(false);
     }
     let ctx = windows.ctx.clone();
-    {
-        let mut host = host.borrow_mut();
-        let dialog = host.get_mut::<BugReportDialog>().expect("the dialog is open");
-        dialog.set_json_field(&ctx, "description", json!("Timeline stalls")).expect("a valid description");
-        assert_eq!(dialog.confirm(&ctx), None, "the report waits for delivery");
-        dialog.take_submission().expect("the report is filed");
-        dialog.answer_submission(&ctx, true);
-        assert!(host.confirm::<BugReportDialog>(&ctx), "the delivered report closes");
-    }
+    deliver_and_confirm(&mut host.borrow_mut(), &ctx);
     frame(!closes);
     let [main, second] = cards.into_inner();
     (main, second, sent(&ctx))
+}
+
+/// Files a report in the open dialog of `host`, delivers it and confirms the dialog, all between passes.
+fn deliver_and_confirm(host: &mut DialogHost, ctx: &egui::Context) {
+    let dialog = host.get_mut::<BugReportDialog>().expect("the dialog is open");
+    dialog.set_json_field(ctx, "description", json!("Timeline stalls")).expect("a valid description");
+    assert_eq!(dialog.confirm(ctx), None, "the report waits for delivery");
+    dialog.take_submission().expect("the report is filed");
+    dialog.answer_submission(ctx, true);
+    assert!(host.confirm::<BugReportDialog>(ctx), "the delivered report closes");
+}
+
+/// A shell embedded in the main window shares its viewport. Its own toasts tell that a report was sent while it shows; once
+/// it is gone, from the first pass without it, the main window's do.
+#[trial]
+fn a_report_confirmed_after_its_embedded_shell_went_away_says_so_in_the_main_window() {
+    const SHELL: CommandScope = CommandScope::new("Embedded shell");
+    for goes in [false, true] {
+        let key = WindowKey::new("embedded");
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        host.borrow_mut().open(BugReportDialog::new());
+        let shows = Rc::new(Cell::new(true));
+        let (shown_host, shown, window) = (Rc::clone(&host), Rc::clone(&shows), key.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            if !shown.get() {
+                return;
+            }
+            // What `AppShell::embedded` does for its body.
+            Stack::new().fill().command_scope(SHELL).show(ui, |ui, cx| {
+                let root = cx.command_chain().innermost(SHELL.name()).expect("the shell's root is an instance");
+                frame::note_shell(ui.ctx(), ui.ctx().viewport_id(), &window, root);
+                let shell = ShellCx::new(window.clone(), BodyMode::Normal, ShellRegions::new(ui.max_rect()));
+                let values = |values: &mut craft_ui::runtime::env::AppValues| {
+                    values.set(ShellEntry(Some(shell)));
+                };
+                with_values(ui, values, |ui| shown_host.borrow_mut().run(ui));
+            });
+        });
+        fixture.room(egui::Vec2::new(1400.0, 1000.0));
+        fixture.idle(4);
+        shows.set(!goes);
+        fixture.idle(1);
+        let ctx = fixture.ctx().clone();
+        deliver_and_confirm(&mut host.borrow_mut(), &ctx);
+        let posted: Vec<_> = toast::snapshot(&ctx).into_iter().map(|(window, card)| (window, card.toast.message)).collect();
+        let expected = if goes { WindowKey::main() } else { key };
+        assert_eq!(posted, [(expected, sent(&ctx))], "the window that shows says that the report was sent (shell goes: {goes})");
+    }
 }
 
 #[trial]

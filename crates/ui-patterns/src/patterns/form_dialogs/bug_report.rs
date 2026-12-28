@@ -11,6 +11,7 @@ use crate::layout_components::{Row, Stack};
 use crate::pickers::Select;
 use crate::runtime::access::announce;
 use crate::runtime::env::{Env, ShellEntry, WindowKey};
+use crate::runtime::frame;
 use crate::runtime::toast::{self, Toast};
 use crate::runtime::windows::WindowHost;
 use crate::runtime::words::CommonWords;
@@ -93,8 +94,33 @@ pub struct BugReportDialog {
     offer_system_details: bool,
     details_open: bool,
     held: HeldAnswer<BugReport>,
-    /// The viewport and the shell window the dialog last showed in, for an answer given outside a pass.
-    shown_in: Option<(ViewportId, WindowKey)>,
+    /// Where the dialog last showed, for an answer given outside a pass.
+    shown_in: Option<ShownIn>,
+}
+
+/// The window a dialog shows in, whose toasts tell how it ended.
+#[derive(Clone)]
+struct ShownIn {
+    viewport: ViewportId,
+    window: WindowKey,
+    /// Whether a shell ran for the window: the toasts then go with it.
+    in_shell: bool,
+}
+
+impl ShownIn {
+    /// The running viewport and the shell window `env` is in, or the main window outside a shell.
+    fn of(ctx: &Context, env: &Env) -> ShownIn {
+        let (viewport, shell) = (ctx.viewport_id(), env.get::<ShellEntry>().0);
+        let window = shell.map_or_else(WindowKey::main, |shell| shell.window().clone());
+        let in_shell = frame::shell_shows(ctx, viewport, &window);
+        ShownIn { viewport, window, in_shell }
+    }
+
+    /// Whether the window can show a toast still: its viewport is open, and its shell, which can be embedded in another
+    /// window, still shows.
+    fn shows(&self, ctx: &Context) -> bool {
+        WindowHost::of(ctx).is_open(self.viewport) && (!self.in_shell || frame::shell_shows(ctx, self.viewport, &self.window))
+    }
 }
 
 impl Default for BugReportDialog {
@@ -146,22 +172,16 @@ impl BugReportDialog {
         ctx.request_repaint();
     }
 
-    /// The running viewport and the shell window `env` is in, or the main window outside a shell.
-    fn window_of(ctx: &Context, env: &Env) -> (ViewportId, WindowKey) {
-        let shell = env.get::<ShellEntry>().0;
-        (ctx.viewport_id(), shell.map_or_else(WindowKey::main, |shell| shell.window().clone()))
+    /// Posts the sent toast, in the words of `env`, to the window `to`.
+    fn post_sent(ctx: &Context, env: &Env, to: &ShownIn) {
+        toast::post_to(ctx, to.viewport, &to.window, Toast::new(env.words::<BugReportWords>().sent.clone()).tone(Tone::Good));
     }
 
-    /// Posts the sent toast, in the words of `env`, to `window`.
-    fn post_sent(ctx: &Context, env: &Env, (viewport, window): &(ViewportId, WindowKey)) {
-        toast::post_to(ctx, *viewport, window, Toast::new(env.words::<BugReportWords>().sent.clone()).tone(Tone::Good));
-    }
-
-    /// [`StackDialog::confirm`] with the words of `env`: finishes an accepted report, whose toast goes to `window`, or
-    /// files the draft.
-    fn confirm_with_env(&mut self, ctx: &Context, env: &Env, window: &(ViewportId, WindowKey)) -> Option<()> {
+    /// [`StackDialog::confirm`] with the words of `env`: finishes an accepted report, whose toast goes to the window `to`,
+    /// or files the draft.
+    fn confirm_with_env(&mut self, ctx: &Context, env: &Env, to: &ShownIn) -> Option<()> {
         if self.held.finish().is_some() {
-            Self::post_sent(ctx, env, window);
+            Self::post_sent(ctx, env, to);
             return Some(());
         }
         if !self.held.is_waiting() && !self.draft.description.trim().is_empty() {
@@ -186,7 +206,7 @@ impl StackDialog for BugReportDialog {
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
         let env = Env::of(ui);
-        let window = Self::window_of(ui.ctx(), &env);
+        let window = ShownIn::of(ui.ctx(), &env);
         self.shown_in = Some(window.clone());
         let words = env.words::<BugReportWords>();
         let waiting = self.held.is_waiting();
@@ -251,15 +271,15 @@ impl StackDialog for BugReportDialog {
 
     fn confirm(&mut self, ctx: &Context) -> Option<()> {
         let env = Env::of_root(ctx);
-        // A window that closed while the report was under way shows no toast.
-        let shown_in = self.shown_in.clone().filter(|(viewport, _)| WindowHost::of(ctx).is_open(*viewport));
-        let window = shown_in.unwrap_or_else(|| Self::window_of(ctx, &env));
+        // A window that closed while the report was under way, or an embedded shell that went away, shows no toast.
+        let shown_in = self.shown_in.clone().filter(|shown_in| shown_in.shows(ctx));
+        let window = shown_in.unwrap_or_else(|| ShownIn::of(ctx, &env));
         self.confirm_with_env(ctx, &env, &window)
     }
 
     fn confirm_in(&mut self, ui: &Ui) -> Option<()> {
         let env = Env::of(ui);
-        let window = Self::window_of(ui.ctx(), &env);
+        let window = ShownIn::of(ui.ctx(), &env);
         self.confirm_with_env(ui.ctx(), &env, &window)
     }
 

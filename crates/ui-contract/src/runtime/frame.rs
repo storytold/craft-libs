@@ -829,6 +829,16 @@ pub fn shell_root(ctx: &Context, viewport: ViewportId) -> Option<Id> {
     })
 }
 
+/// Whether the shell of `window` that noted itself in `viewport` ([`note_shell`]) ran in the latest pass of `viewport`;
+/// during a pass of it, also when it ran in the pass before. An embedded shell can go while its viewport stays open.
+#[doc(hidden)]
+pub fn shell_shows(ctx: &Context, viewport: ViewportId, window: &WindowKey) -> bool {
+    let root = pass_state::with::<FrameState, _>(ctx, |state| {
+        state.shells.iter().find(|shell| shell.viewport == viewport && shell.window == *window).map(|shell| shell.root)
+    });
+    root.is_some_and(|root| commands::instance_shows(ctx, root))
+}
+
 /// Adds a chrome toggle of `viewport` to the next `FrameOutput` and aims it at the window of the viewport that holds
 /// focus, or at the first shell that asks when none does.
 pub fn request_chrome_toggle(ctx: &Context, viewport: ViewportId, toggle: ChromeToggle) {
