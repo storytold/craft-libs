@@ -38,6 +38,11 @@ fn publish(client_json: &[u8], path: &str, meta: &VideoMetadata, control: &mut d
     provider, as in `craft-update`, and the operating system's certificate verifier. The app
     passes its `User-Agent`; characters a header can't carry (anything but visible ASCII and
     spaces) are left out.
+  - ureq writes whole requests and addresses to the `log` crate at trace level. While the app's log
+    records them, `UreqTransport` sends nothing, and the step ends at once with
+    `PublishError::LogRecordsRequests`. An upload under way can be resumed later. The level can be
+    raised while an answer is on its way, so the app's logger must also keep ureq's targets below
+    trace; see [`craft-http-log`](../http-log/README.md). The log of `craft-platform` does.
   - A transport of the app's own builds its answers with `Response::new` and its errors with
     `TransportError::new`.
   - The feature is off by default and in wasm builds.
@@ -84,7 +89,9 @@ fn publish(client_json: &[u8], path: &str, meta: &VideoMetadata, control: &mut d
   - `Loopback::wait` waits for the browser's return, which it checks against the state. It
     answers other requests (`/favicon.ico`) with 404 and stops on cancel or timeout. The page the
     browser shows calls the app by the name it passed, and escapes that name and everything that
-    came from the request.
+    came from the request. Up to 16 connections stay open while their request heads are read side
+    by side. If more than 16 are still unfinished, the oldest is answered with what it has sent,
+    or closed if its request line hasn't arrived in full.
   - `SignIn::exchange` trades the code for tokens, and `refresh` gets a new access token.
     - A revoked or expired refresh token (`invalid_grant`) is `Unauthorized`: the user signs in
       again.
@@ -123,7 +130,8 @@ the session address, which authorizes the upload.
 - `tests/it/sign_in.rs` runs the whole sign-in on real sockets:
   - A fake browser follows the address to the loopback listener.
   - A fake token server checks the PKCE verifier against the challenge the browser carried.
-  - It also covers denial, an escaped hostile answer, cancel and timeout.
+  - It also covers denial, an escaped hostile answer, silent connections, an unfinished request
+    head, cancel and timeout.
 - `tests/it/fake_server.rs` runs the real `UreqTransport` against a local fake upload server. The
   server cuts the connection in the middle of a chunk, answers `503 Retry-After: 1`, and a new
   uploader resumes from a saved session. Progress rises while one large chunk goes out, and a

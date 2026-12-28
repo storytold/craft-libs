@@ -225,7 +225,8 @@ pub fn prepare_update_with_options(
     let mut job = Job { http, paths, stop, phase, install_locations: &Default::default(), replace: false };
     #[cfg(not(windows))]
     let recorded = keep_download(paths, &asset);
-    let file = install::download(release, &asset, &mut job)?;
+    let checked = install::download(release, &asset, &mut job)?;
+    let file = checked.file.clone();
     #[cfg(windows)]
     windows_check_download(app, install, &file)?;
     // The restart ends this process: nothing else may be under way.
@@ -266,7 +267,7 @@ pub fn prepare_update_with_options(
             }
             #[cfg(target_os = "linux")]
             Install::Package(kind, exe) => {
-                let result = install::linux::install_package(*kind, &file, None, stop, phase);
+                let result = install::linux::install_package(*kind, &checked, None, stop, phase);
                 after_install(paths, &file, recorded, &result);
                 result?;
                 Ok(relaunch_after_exit(app, pid, &[exe.as_os_str()]))
@@ -280,7 +281,7 @@ pub fn prepare_update_with_options(
                     // would install a second one beside it.
                     None => return Err(format!("this copy of {} can't update itself; download the new version instead", app.name)),
                 };
-                let result = install::linux::update_flatpak_bundle(&file, &app.bundle_id(), system, stop, phase);
+                let result = install::linux::update_flatpak_bundle(&checked, &app.bundle_id(), system, stop, phase);
                 after_install(paths, &file, recorded, &result);
                 result?;
                 relaunch_flatpak_after_exit(app)

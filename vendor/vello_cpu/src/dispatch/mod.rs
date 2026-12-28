@@ -75,6 +75,19 @@ pub(crate) trait Dispatcher: Debug + Send + Sync {
     fn coverage_full(&self) -> bool {
         false
     }
+    /// Craft patch (image masks and the soft mask): whether this scene has room to draw `path`, or its
+    /// `stroke`, twice inside the current clip. If it hasn't and the path covers something there,
+    /// every later path is left out (only the single-threaded dispatcher keeps count).
+    fn room_to_draw_twice(
+        &mut self,
+        _path: &BezPath,
+        _stroke: Option<&Stroke>,
+        _fill_rule: Fill,
+        _transform: Affine,
+        _aliasing_threshold: Option<u8>,
+    ) -> bool {
+        true
+    }
     /// PdfCraft patch (1): keep the scene to `max` coverage values (never more than a strip's
     /// index reaches); the single-threaded dispatcher leaves later paths out past it.
     fn set_max_coverage(&mut self, _max: usize) {}

@@ -85,6 +85,91 @@ pub(crate) fn rule_look(tokens: &UiTokens, kind: RuleKind) -> RuleLook {
     }
 }
 
+/// The look of the rules between the parts of a panel: the rule above a header
+/// ([`HeaderRegion::rule_above`](crate::contract::HeaderRegion::rule_above)) and a `Divider`. In bars and menus both keep
+/// `Theme`. An app sets it around a panel's body (`with_values`); a layer opened from there (a menu, a popover, a dialog)
+/// starts with `Theme`. The colors come from the theme's panel, text and accent colors. With the high contrast setting
+/// every look is `Theme`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum PanelRules {
+    /// The theme's divider color, `line.divider`.
+    #[default]
+    Theme,
+    /// A line that stands out from the panel without the accent: `text.normal` toned toward the panel, which is gray
+    /// unless the theme tints them.
+    Neutral,
+    /// A line in the accent, toned toward the panel.
+    Accent,
+    /// A line in the accent that is strongest in its middle, with a soft glow above and below it. The glow takes no room
+    /// of its own and stays within the gap the line stands in: a line with no gap beside it, such as the rule above a
+    /// header under `SectionRhythm::Tight` or a `Divider` shown at a rect (`show_at`), has no glow. An upright line looks
+    /// as with `Accent`.
+    AccentGlow,
+}
+
+/// How far the glow of [`PanelRules::AccentGlow`] reaches above and below its line, in points.
+pub const RULE_GLOW_REACH: f32 = 3.0;
+
+/// The least contrast of a `PanelRules` line against the panel.
+const PANEL_RULE_CONTRAST: f64 = 1.4;
+
+/// The least contrast of a glow's ink against the panel.
+const GLOW_INK_CONTRAST: f64 = 1.6;
+
+/// The share of the ink in the middle of a glowing line, before the line is moved to [`PANEL_RULE_CONTRAST`].
+const GLOW_LINE_SHARE: f32 = 0.8;
+
+/// The line between two parts of a panel, and its glow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct PanelRuleLook {
+    /// The plain line, used for every line that is not level even when a glow is set.
+    pub line: RuleLook,
+    /// The glow of a level line.
+    pub glow: Option<RuleGlow>,
+}
+
+/// The colors of a glowing line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RuleGlow {
+    /// The accent, which the glow shows at a share that falls outward and toward the line's ends.
+    pub ink: Color32,
+    /// The line at its middle: the ink toned toward the panel, with the least contrast of a panel's rule. It fades into
+    /// `panel` toward the line's ends.
+    pub line: Color32,
+    /// The panel under the line.
+    pub panel: Color32,
+}
+
+/// The look `rules` gives the line between two parts of a panel.
+pub fn panel_rule_look(tokens: &UiTokens, rules: PanelRules) -> PanelRuleLook {
+    let c = &tokens.color;
+    let theme = rule_look(tokens, RuleKind::Divider);
+    if tokens.contrast() == craft_theme::Contrast::High {
+        return PanelRuleLook { line: theme, glow: None };
+    }
+    let panel = c.surface.panel;
+    let dark = relative_luminance(panel) < relative_luminance(c.text.normal);
+    let toned = |ink: Rgba, share: f32| {
+        let mixed = over(ink.with_alpha((share * 255.0).round() as u8), panel);
+        RuleLook { color: color(ensure_contrast(mixed, panel, PANEL_RULE_CONTRAST)), ..theme }
+    };
+    let accent = || toned(c.accent.indicator, if dark { 0.36 } else { 0.55 });
+    match rules {
+        PanelRules::Theme => PanelRuleLook { line: theme, glow: None },
+        PanelRules::Neutral => PanelRuleLook { line: toned(c.text.normal, if dark { 0.16 } else { 0.29 }), glow: None },
+        PanelRules::Accent => PanelRuleLook { line: accent(), glow: None },
+        PanelRules::AccentGlow => {
+            let ink = ensure_contrast(c.accent.indicator, panel, GLOW_INK_CONTRAST);
+            let glow = RuleGlow { ink: color(ink), line: toned(ink, GLOW_LINE_SHARE).color, panel: color(panel) };
+            PanelRuleLook { line: accent(), glow: Some(glow) }
+        }
+    }
+}
+
 /// The line of a resize divider: a split handle between panes, a table column's edge.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]

@@ -79,8 +79,10 @@ impl Outcome for StrokeEditorOutput {
 ///   Solid); while dashed, a hint by [`StrokeStyle::dash_unit`], then Illustrator's six fields in two rows of
 ///   three, dash, gap, dash / gap, dash, gap (0–10000, `×`, or `pt` for document units), each with its word under
 ///   it. A field shows its entry of [`StrokeStyle::dashes`] or is blank; typing in the blank after the pattern adds
-///   an entry, the blanks after it are off, and clearing a field after the first ends the pattern there. A pattern
-///   longer than six continues in further rows of three. Then "Dash offset" (±1,000,000) and, with
+///   an entry, the blanks after it are off, and clearing a field after the first ends the pattern there. A field's
+///   tooltip says which dash or gap it sets and, while the pattern has an odd number of lengths, how it repeats
+///   without its last gap. A pattern longer than six continues in further rows of three, up to the blank gap after a
+///   last dash. Then "Dash offset" (±1,000,000) and, with
 ///   [`StrokeSections::DASH_ALIGN`], "Align dashes" (Exact, Corners).
 /// - While the style fails [`StrokeStyle::validate`], the invalid word shows at the end and nothing is reported.
 /// - [`mixed`](Self::mixed): a mixed field shows the mixed state and lights no button or preset; the first edit sets it
@@ -498,7 +500,8 @@ impl Body<'_> {
             DashUnit::Document => &words.dash_document,
         };
         Text::new(hint.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-        let count = style.dashes.len().max(DASH_SHOWN).div_ceil(DASH_FIELDS) * DASH_FIELDS;
+        // A pattern that ends with a dash also shows the blank gap after it.
+        let count = style.dashes.len().next_multiple_of(2).max(DASH_SHOWN).div_ceil(DASH_FIELDS) * DASH_FIELDS;
         for (line, first) in (0..count).step_by(DASH_FIELDS).enumerate() {
             Grid::new(DASH_COLUMNS).id_salt(("dashes", line)).show(ui, |ui, _| {
                 for index in first..first + DASH_FIELDS {
@@ -508,6 +511,7 @@ impl Body<'_> {
                         let shown = style.dashes.get(index).map(|length| f64::from(*length));
                         let field = NumberField::new(name.clone(), Bind::<Option<f64>>::given(shown))
                             .id_salt("field")
+                            .tooltip(dash_tip(words, index, style))
                             .range(wide(StrokeStyle::DASH_RANGE))
                             .unit_kind(self.dash_unit())
                             .enabled(index <= style.dashes.len() && index < StrokeStyle::MAX_DASHES)
@@ -532,6 +536,19 @@ impl Body<'_> {
             let event = choice(ui, &words.dash_align, "dash-align", held(self.mixed.dash_align, style.dash_align), &align, true, icons);
             found.push(StrokeField::DashAlign, event.map(|dash_align| StrokeStyle { dash_align, ..style.clone() }));
         }
+    }
+}
+
+/// The tooltip of dash field `index` of `style`: which dash or gap the field sets and, on a second line while a valid
+/// pattern has an odd number of lengths, how the pattern repeats without its last gap.
+fn dash_tip(words: &StrokeWords, index: usize, style: &StrokeStyle) -> String {
+    let place = if index.is_multiple_of(2) { &words.dash_tip } else { &words.gap_tip };
+    let place = place.fill(&[("n", &(index / 2 + 1).to_string())]);
+    match style.dashes.len() {
+        _ if style.validate().is_err() => place,
+        1 => format!("{place}\n{}", words.one_length_tip.as_str()),
+        set if set.is_multiple_of(2) => place,
+        set => format!("{place}\n{}", words.odd_lengths_tip.fill(&[("n", &(set / 2 + 1).to_string())])),
     }
 }
 

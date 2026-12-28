@@ -1,11 +1,11 @@
 //! Streams.
 
 use crate::crypto::DecryptionTarget;
-use crate::filter::Filter;
+use crate::filter::{Filter, JpxOpacity};
 use crate::object;
 use crate::object::Dict;
 use crate::object::Name;
-use crate::object::dict::keys::{DECODE_PARMS, DP, F, FILTER, LENGTH, NAME, TYPE};
+use crate::object::dict::keys::{DECODE_PARMS, DP, F, FILTER, LENGTH, NAME, SMASK_IN_DATA, TYPE};
 use crate::object::number::InternalNumber;
 use crate::object::{Array, ObjectIdentifier};
 use crate::object::{Number, Object, ObjectLike, ObjectRefLike};
@@ -238,6 +238,9 @@ impl<'a> Stream<'a> {
 
     /// Return the decoded data of the stream.
     ///
+    /// The colors of a JPEG 2000 image with `/SMaskInData 2` are returned divided by its opacity,
+    /// with an exception for Indexed images that requires passing image parameters to [`Self::decoded_image`].
+    ///
     /// Note that the result of this method will not be cached, so calling it multiple
     /// times is expensive.
     pub fn decoded(&self) -> Result<Cow<'a, [u8]>, DecodeFailure> {
@@ -247,6 +250,9 @@ impl<'a> Stream<'a> {
 
     /// Return the decoded data of the stream, and return image metadata
     /// if available.
+    ///
+    /// The colors of a JPEG 2000 image with `/SMaskInData 2` are returned divided by its opacity
+    /// unless the image parameters identify it as Indexed.
     pub fn decoded_image(
         &self,
         image_params: &ImageDecodeParams,
@@ -270,6 +276,9 @@ impl<'a> Stream<'a> {
     /// this PDF's ordinary stream limit in any case), and a JBIG2 page that would decode past it
     /// is refused. A stream without filters is returned as it is; ASCIIHex and ASCII85 barely
     /// expand, and the other image codecs stop at their own pixel limits.
+    ///
+    /// The colors of a JPEG 2000 image with `/SMaskInData 2` are returned divided by its opacity,
+    /// with an exception for Indexed images that requires passing image parameters to [`Self::decoded_image`].
     pub fn decoded_within(&self, max: usize) -> Result<Cow<'a, [u8]>, DecodeFailure> {
         self.decode_within(&ImageDecodeParams::default(), max, &mut DecodeCut::None)
             .map(|r| r.data)
@@ -314,6 +323,12 @@ impl<'a> Stream<'a> {
         // Craft patch: only an image of known size is read past the document's own image limits.
         let limits = if image_params.width > 0 && image_params.height > 0 { self.image_limits() } else { self.decode_limits() };
 
+        let jpx_opacity = match self.dict.get::<u8>(SMASK_IN_DATA) {
+            Some(1) => JpxOpacity::Use,
+            Some(2) => JpxOpacity::Premultiplied,
+            _ => JpxOpacity::Ignore,
+        };
+
         let mut current: Option<FilterResult<'a>> = None;
 
         for (i, (filter, params)) in filters_and_params
@@ -342,6 +357,7 @@ impl<'a> Stream<'a> {
                 limits.max_image_pixels(),
                 self.dict.ctx().control(),
                 rows,
+                jpx_opacity,
                 &mut stopped,
             );
             // Craft patch (cut images): a complete byte stream can clear a cut in its input.

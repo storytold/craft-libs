@@ -124,9 +124,11 @@ jobs:
       cold-build: ${{ github.event.schedule == '17 0 * * *' }}
       lint-cache: false
       # The vendored crates are on the workspace `exclude` list and craft-pdf's read-only contract is a
-      # workspace of its own (pdf.yml tests it), so unreached-rs has no module tree for them.
+      # workspace of its own (pdf.yml tests it), as is each crate's fuzz directory, whose Cargo.toml lists its
+      # targets. unreached-rs has no module tree for them.
       unreached-rs-allow: |
         **/fixtures/**
+        **/fuzz/fuzz_targets/**
         vendor/**
         crates/pdf/read-only-contract/**
       timeout-minutes: &timeout 120

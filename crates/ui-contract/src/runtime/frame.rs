@@ -233,6 +233,8 @@ pub(crate) struct FrameState {
     passes_open: u32,
     /// How many frames began that ran nested in no other viewport's pass ([`outermost_frames`]).
     outermost_frames: u64,
+    /// Whether the outermost open pass is a deferred viewport's ([`runs_outside_root`]).
+    outside_root: bool,
     /// How many root-viewport passes the begin hook has run for: egui counts a pass when it ends.
     root_passes_hooked: u64,
     sweeps: HashMap<TypeId, fn(&Context)>,
@@ -632,6 +634,11 @@ pub(crate) fn in_pass(ctx: &Context) -> bool {
 /// Whether the running pass is nested in none: every pass before it has put its commands out.
 pub(crate) fn in_outermost_pass(ctx: &Context) -> bool {
     pass_state::with::<FrameState, _>(ctx, |state| state.passes_open == 1)
+}
+
+/// Whether the running pass is a deferred viewport's or nested in one, and so ends in no root pass.
+pub(crate) fn runs_outside_root(ctx: &Context) -> bool {
+    pass_state::with::<FrameState, _>(ctx, |state| state.passes_open > 0 && state.outside_root)
 }
 
 /// The count of the frames that ran nested in no other viewport's pass: the root's and those of deferred viewports. A
@@ -1150,7 +1157,10 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     let first_of_frame = pass::first_of_frame(&ctx);
     let frame_input = pass_state::with::<FrameState, _>(&ctx, |state| {
         state.passes_open += 1;
-        state.outermost_frames += u64::from(first_of_frame && state.passes_open == 1);
+        if state.passes_open == 1 {
+            state.outermost_frames += u64::from(first_of_frame);
+            state.outside_root = root_pass.is_none();
+        }
         if let Some(nr) = root_pass {
             state.root_passes_hooked = nr + 1;
         }
