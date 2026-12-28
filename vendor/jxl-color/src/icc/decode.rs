@@ -597,7 +597,9 @@ mod tests {
         stream.extend([0; 128]);
         assert!(matches!(
             decode_icc(&stream),
-            Err(Error::InvalidIccStream(_))
+            Err(Error::InvalidIccStream(
+                "ICC command exceeds declared output size"
+            ))
         ));
 
         // 144 bytes are declared: one tag fits after the tag count, and tag code 2 writes three.
@@ -605,7 +607,9 @@ mod tests {
         stream.extend([0; 128]);
         assert!(matches!(
             decode_icc(&stream),
-            Err(Error::InvalidIccStream(_))
+            Err(Error::InvalidIccStream(
+                "ICC command exceeds declared output size"
+            ))
         ));
     }
 
