@@ -601,6 +601,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// However the private create fails, the token is in no file afterward, in the app's data folder
+    /// and in a folder that `CONTROL_DIR` names. The create fails after it wrote the token to its own
+    /// file, with an error of its own, by stopping its thread, or by taking longer than the limit.
+    #[test]
+    fn a_failed_private_create_leaves_no_file_in_any_folder() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+        const LONG: Duration = Duration::from_secs(600);
+        // The functions of an `App` hold nothing.
+        static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        fn folder(name: &str) -> PathBuf {
+            ROOT.get().unwrap().join(name)
+        }
+        let root = tempfile::tempdir().unwrap();
+        ROOT.set(root.path().to_owned()).unwrap();
+        let default = App { data_dir: || Some(folder("data")), ..TEST };
+        let named = App { env: |name| (name == "CONTROL_DIR").then(|| folder("named").into_os_string()), ..default };
+        for app in [default, named] {
+            let path = app.token_path(7881).unwrap();
+            let dir = path.parent().unwrap();
+            let assert_empty = |case: &str| {
+                let files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+                assert!(files.is_empty(), "{case} in {}: {files:?}", dir.display());
+            };
+            let kinds = [
+                ErrorKind::PermissionDenied,
+                ErrorKind::NotFound,
+                ErrorKind::AlreadyExists,
+                ErrorKind::StorageFull,
+                ErrorKind::Unsupported,
+                ErrorKind::Interrupted,
+                ErrorKind::WouldBlock,
+                ErrorKind::TimedOut,
+                ErrorKind::Other,
+            ];
+            for kind in kinds {
+                static STUCK: AtomicUsize = AtomicUsize::new(0);
+                let fails = move |p: &Path, contents: &[u8]| -> Result<()> {
+                    create_new_file(p, contents)?;
+                    Err(kind.into())
+                };
+                let made = write_token_file_with(&path, "secret-token", false, |p, c| create_within(p, c, false, LONG, &STUCK, fails).0);
+                assert_eq!(made.unwrap_err().kind(), kind);
+                assert_empty(&kind.to_string());
+            }
+
+            static STOPPED: AtomicUsize = AtomicUsize::new(0);
+            let (wrote, written) = channel();
+            let stops = {
+                let wrote = wrote.clone();
+                move |p: &Path, contents: &[u8]| -> Result<()> {
+                    create_new_file(p, contents)?;
+                    wrote.send(()).unwrap();
+                    panic!("the create stops")
+                }
+            };
+            write_token_file_with(&path, "secret-token", false, |p, c| create_within(p, c, false, LONG, &STOPPED, stops).0).unwrap_err();
+            written.try_recv().expect("the thread made its file before it stopped");
+            assert_empty("a stopped thread");
+
+            static LATE: AtomicUsize = AtomicUsize::new(0);
+            let (go, wait) = channel::<()>();
+            let mut thread = None;
+            let late = move |p: &Path, contents: &[u8]| -> Result<()> {
+                wait.recv().map_err(Error::other)?;
+                create_new_file(p, contents)?;
+                wrote.send(()).map_err(Error::other)
+            };
+            let made = write_token_file_with(&path, "secret-token", false, |p, c| {
+                let (made, handle) = create_within(p, c, false, Duration::ZERO, &LATE, late);
+                thread = handle;
+                made
+            });
+            assert_eq!(made.unwrap_err().kind(), ErrorKind::TimedOut);
+            assert_empty("a create that is still running");
+            go.send(()).unwrap();
+            thread.unwrap().join().unwrap();
+            written.try_recv().expect("the late create made its file");
+            assert_empty("a create that finished late");
+        }
+    }
+
     #[test]
     fn a_create_timeout_keeps_the_discovery_file_when_replacing_and_removes_the_old_token() {
         let dir = tempfile::tempdir().unwrap();

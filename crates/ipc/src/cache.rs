@@ -69,6 +69,7 @@ fn create_base(path: &Path) -> Result<(), LinkError> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
+            // file/private-mode: allow(`discovery::create_dir` below makes the folders for the user only on Windows)
             builder.mode(0o700);
         }
         builder.create(path)?;

@@ -343,6 +343,7 @@ fn lock_options() -> OpenOptions {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
+        // file/private-mode: allow(on Windows these options open a lock file that `discovery::create_file` made)
         opts.mode(0o600);
     }
     opts

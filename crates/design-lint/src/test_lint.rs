@@ -93,7 +93,19 @@
 //!   So does an item under a `cfg` that only tests or a feature for tests turn on (`any(test, feature = "testing")`, not
 //!   `any(test, windows)`) or in a file that only such items declare, and so do build scripts and examples with the files
 //!   that only they declare. A name is followed through imports, the modules written out in the file, and `self`, `super`
-//!   and `crate` within the file.
+//!   and `crate` within the file;
+//! - `file/private-mode`: `.mode(0o600)`, `.mode(0o700)` or another octal mode for the owner alone, outside test code, for a
+//!   file or folder that gets the access list of its folder on Windows, since its function gives it none there. The
+//!   functions `create_private_*`, `open_new_private_file` and `restrict_to_owner` of `craft_platform::owner_only` give
+//!   one. A `DirBuilder` needs one for a folder and `OpenOptions` one for a file; for a builder that the function does not
+//!   name, the owner's execute bit makes it a folder. They count in the code of the function that Windows compiles, and in
+//!   the functions of the file that this code calls. One counts for every file, or every folder, of its function, and a
+//!   `cfg` that also depends on a feature counts as one that holds. The function of the same name for Windows is read for
+//!   a function with `#[cfg(unix)]`, and one without a counterpart passes. So does a call with no `cfg` around it in its
+//!   file, which is a file for Unix. A mode can be a constant of the file, a choice, or octal numbers with `&`, `|`, `^`
+//!   and `!`. An import or a constant outside test code counts in the whole file. A mode set with `set_permissions(..)` is
+//!   not read, and neither is a function of another file or one named by a path that starts with `crate`. The rule reads
+//!   the files that `thread/spawn` reads.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
@@ -107,6 +119,7 @@
 //! that has no reason or covers nothing.
 
 mod held_folder;
+mod private_mode;
 mod random_seed;
 mod system_unwrap;
 mod thread_spawn;
@@ -173,13 +186,15 @@ pub const SYSTEM_UNWRAP: &str = "test/system-unwrap";
 pub const UNFLUSHED: &str = "atomic/unflushed";
 /// Rule id of a thread whose start panics when the system can start no more threads.
 pub const THREAD_SPAWN: &str = "thread/spawn";
+/// Rule id of a file or folder that is made for its user alone on Unix and not on Windows.
+pub const PRIVATE_MODE: &str = "file/private-mode";
 /// Rule id of a `// <rule>: allow(<reason>)` marker that has no reason, is malformed, or covers nothing.
 pub const TEST_MARKER: &str = "test/marker";
 
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 16] = [
+const FORMS: [MarkerForm; 17] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -196,9 +211,10 @@ const FORMS: [MarkerForm; 16] = [
     MarkerForm { prefix: "test/system-unwrap: allow", rule: TEST_MARKER, covers: "test/system-unwrap finding" },
     MarkerForm { prefix: "atomic/unflushed: allow", rule: TEST_MARKER, covers: "atomic/unflushed finding" },
     MarkerForm { prefix: "thread/spawn: allow", rule: TEST_MARKER, covers: "thread/spawn finding" },
+    MarkerForm { prefix: "file/private-mode: allow", rule: TEST_MARKER, covers: "file/private-mode finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 16] = [
+const RULES: [&str; 17] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -215,13 +231,14 @@ const RULES: [&str; 16] = [
     SYSTEM_UNWRAP,
     UNFLUSHED,
     THREAD_SPAWN,
+    PRIVATE_MODE,
 ];
 
 const USAGE: &str = "usage:
   craft-design-lint test-lint [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
       tests under <root>/crates that pass on one system or by luck of timing, or check nothing, atomic writes that
-      report a file in place as a failed save, threads whose start panics when the system can start no more, and font
-      store files used by path in a folder that is held open.
+      report a file in place as a failed save, threads whose start panics when the system can start no more, files made
+      for their user alone on Unix and not on Windows, and font store files used by path in a folder that is held open.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";
@@ -407,7 +424,7 @@ struct FileScan {
     /// The `test/no-assertion` finding of each test that asserts nothing itself, with the names it uses.
     silent: Vec<(Finding, HashSet<String>)>,
     /// The markers of each of [`FORMS`].
-    markers: [Vec<Marker>; 16],
+    markers: [Vec<Marker>; 17],
     functions: Vec<FunctionLines>,
     /// The functions outside test code that hold a `thread/spawn` finding, for the markers of that rule.
     spawn_functions: Vec<FunctionLines>,
@@ -436,6 +453,9 @@ impl FileScan {
         // A file that a product module and a test both declare ships too.
         if file.ships && !is_kit(path) && src.contains("spawn") {
             outside_tests.extend(thread_spawn::check(tree, file.crate_root));
+        }
+        if file.ships && !is_kit(path) && private_mode::applies(src) {
+            outside_tests.extend(private_mode::check(tree));
         }
         let cx = Cx { path, converts };
         let mut walk = Walk {

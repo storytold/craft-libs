@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, RANDOM_SEED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT,
+    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE, RANDOM_SEED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT,
     TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
@@ -402,6 +402,27 @@ fn an_atomic_write_whose_flush_is_not_considered_is_checked() {
     assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
     assert_eq!(found("reject", "crates/atomic/src/lib.rs"), []);
     assert_eq!(hits(&fixture("reject", "unflushed.rs"), &[]), []);
+}
+
+/// The rule reads code outside tests, except build scripts, examples and test kits.
+#[test]
+fn a_file_that_is_private_on_unix_alone_is_checked() {
+    let found =
+        |src: &str, path: &str| -> Vec<_> { analyze_tests(src, Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect() };
+    let reject = fixture("reject", "private-mode.rs");
+    let lines = [10, 17, 25, 26, 33, 43, 51, 67, 82, 96, 109, 116, 136, 141];
+    assert_eq!(found(&reject, "crates/x/src/lib.rs"), lines.map(|line| (PRIVATE_MODE, line)));
+    assert_eq!(found(&fixture("accept", "private-mode.rs"), "crates/x/src/lib.rs"), []);
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(found(&reject, path), [], "{path}");
+    }
+    assert_eq!(hits(&reject, &[]), []);
+    // A file that only a `cfg(unix)` elsewhere declares calls `mode` without a `cfg` of its own.
+    let unix = "fn f(p: &Path) {\n    OpenOptions::new().mode(0o600).open(p);\n}\n";
+    assert_eq!(found(unix, "crates/x/src/unix.rs"), []);
+    let marked = "fn f(p: &Path) {\n    #[cfg(unix)]\n    // file/private-mode: allow(the file is empty)\n    options.mode(0o600);\n}\n";
+    assert_eq!(found(marked, "crates/x/src/lib.rs"), []);
+    assert_eq!(found(&marked.replace("the file is empty", ""), "crates/x/src/lib.rs"), [(TEST_MARKER, 3), (PRIVATE_MODE, 4)]);
 }
 
 /// The rule reads code outside tests, except build scripts and examples.
