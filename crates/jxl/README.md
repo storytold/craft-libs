@@ -38,4 +38,10 @@ to 203 cd/m². Gray input is expanded to RGB, and opaque alpha is omitted. ICC d
 lossless output; Exif and XMP boxes are written when provided. Encoding is unavailable on
 `wasm32` targets.
 
+The workspace builds against patched copies of four `jxl-oxide` crates that count the ICC profile,
+splines, patches and noise lists of a file toward the budget
+([vendor/README.craft-jxl.md](../../vendor/README.craft-jxl.md)). Cargo ignores a dependency's
+patches, so a workspace that takes this crate from git adds the entries listed there. The crate also
+builds without them, and then those buffers are not counted.
+
 `jxl-oxide` is MIT OR Apache-2.0. `jixel` is BSD-3-Clause OR Apache-2.0.
