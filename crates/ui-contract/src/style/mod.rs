@@ -61,3 +61,19 @@ pub use paint::color as rgba_color;
 pub use paint::ink_color;
 pub(crate) use paint::{rule_look, scrim_color, state_layer_look};
 pub(crate) use surface::{band_color, ring_width, surface_style};
+
+#[cfg(all(feature = "testing", feature = "suite"))]
+#[crate::testing::trial]
+fn visible_focus_paint_fades_only_for_keyboard_focus() {
+    let look = Stateful::new(0.0_f32).when(Flags::FOCUSED | Flags::FOCUS_VISIBLE, 1.0);
+    let keyboard = StateSet::default().focus_paint(0.5, 0.5, (true, None));
+    assert!(keyboard.flags.is_empty());
+    assert!(keyboard.resolve(&look) > 0.0 && keyboard.resolve(&look) < 1.0);
+    assert_eq!(keyboard.ring_opacity(), keyboard.resolve(&look));
+    let pointer = StateSet::default().focus_paint(0.5, 0.0, (false, None));
+    assert_eq!(pointer.resolve(&look), 0.0);
+    assert_eq!(pointer.ring_opacity(), 0.0);
+    let held = StateSet::new(State::Rest, Flags::FOCUSED | Flags::FOCUS_VISIBLE, StateMix::REST).focus_paint(1.0, 0.3, (true, None));
+    assert_eq!(held.ring_opacity(), 0.3);
+    assert!(held.flags.contains(Flags::FOCUS_VISIBLE));
+}
