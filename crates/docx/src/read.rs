@@ -542,7 +542,9 @@ fn read_page_background(r: &mut Reader<'_>, root: &El, rels: &Rels) {
         extra.push_child(&child.name, &attrs);
     }
     if disabled {
-        r.doc.settings.page_color = page_color();
+        // A parent's `filled="f"` disables its own fillcolor too; only a separately authored
+        // `w:background/@w:color` stays an active page colour.
+        r.doc.settings.page_color = if off(vbg.attr("filled")) { bg_color } else { page_color() };
         return;
     }
     let kind = fill.attr("type").unwrap_or("").trim();

@@ -431,6 +431,17 @@ fn a_disabled_page_fill_is_not_an_active_fill() {
     let again = rt(&d);
     assert!(again.settings.page_gradient.is_none(), "the disabled fill stays disabled");
 
+    // A disabled parent's fillcolor is not promoted to an active page colour; a separately
+    // authored w:color still is.
+    let inactive = read_markup(
+        r##"<w:background><v:background filled="f" fillcolor="#336699"><v:fill type="gradient" color="FF0000" color2="0000FF"/></v:background></w:background>"##,
+    );
+    assert!(inactive.settings.page_color.is_none() && inactive.settings.page_gradient.is_none(), "the parent fillcolor stays inactive");
+    let colored = read_markup(
+        r##"<w:background w:color="FFFFFF"><v:background filled="f" fillcolor="#336699"><v:fill type="gradient" color="FF0000" color2="0000FF"/></v:background></w:background>"##,
+    );
+    assert_eq!(colored.settings.page_color, Some(Rgb::WHITE), "the separately authored w:color is preserved");
+
     d.settings.page_gradient = Some(gradient(
         vec![stop(0.0, Rgb(0xFF, 0x00, 0x00), 0.0), stop(100.0, Rgb(0x00, 0x00, 0xFF), 0.0)],
         GradientKind::Linear { angle: 90.0, scaled: false },
