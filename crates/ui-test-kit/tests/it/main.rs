@@ -1,10 +1,14 @@
 //! The kit's window driver gives focus, close requests and files to one child of several, gives each child its window
 //! facts and tells which window came to the front last.
 
+use craft_host::target::{Caps, Os, ShellInfo};
+use craft_ui_contract::runtime::InstallSpec;
+use craft_ui_contract::testing::windows::FakeSystem;
 use craft_ui_test_kit::windows::Windows;
 use egui::{Pos2, Rect, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo, WindowLevel};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// What each of three children saw in a frame: (close requested, focused).
 fn run(kit: &Windows) -> BTreeMap<&'static str, (bool, bool)> {
@@ -132,34 +136,40 @@ fn files_over_a_named_child_reach_only_it() {
     assert_eq!(seen.into_inner(), BTreeMap::from([("root", (0, 0)), ("a", (0, 0)), ("b", (1, 1)), ("c", (0, 0))]));
 }
 
-/// The window that came above the ordinary ones last is in front; one that leaves their level is behind, and windows
-/// raised by one pass's output have no order.
+/// The window that came above the ordinary ones last is in front, and one that leaves their level is behind. One that comes
+/// back to it is in front of the others, and windows raised by one pass's output have no order; on macOS each takes the
+/// place it had there, and the focus brings one in front.
 #[test]
 fn the_window_raised_last_is_in_front() {
-    let kit = Windows::new();
-    let top = || ViewportBuilder::default().with_always_on_top();
-    let (a, b) = (ViewportId::from_hash_of("a"), ViewportId::from_hash_of("b"));
-    let raise = |commands: &[(ViewportId, ViewportCommand)]| {
-        kit.frame(Vec::new(), Vec::new(), |ui| {
-            for (name, builder) in [("a", top()), ("b", top())] {
-                ui.ctx().show_viewport_immediate(ViewportId::from_hash_of(name), builder, |_, _| {});
-            }
-            for (window, command) in commands {
-                ui.ctx().send_viewport_cmd_to(*window, command.clone());
-            }
-        });
-        (kit.in_front(a, b), kit.in_front(b, a))
-    };
-    let set_level = |window, level| (window, ViewportCommand::WindowLevel(level));
-    let normal = |window| set_level(window, WindowLevel::Normal);
-    let topmost = |window| set_level(window, WindowLevel::AlwaysOnTop);
-    assert_eq!(raise(&[]), (false, true), "b opened last");
-    assert!(!kit.in_front(b, ViewportId::from_hash_of("absent")), "an absent window has no stack order");
-    assert_eq!(raise(&[topmost(a)]), (false, true), "repeating the current level keeps the order");
-    assert_eq!(raise(&[(a, ViewportCommand::Visible(true))]), (false, true), "repeating current visibility keeps the order");
-    assert_eq!(raise(&[normal(a), topmost(a)]), (true, false), "a left and rejoined the level");
-    assert_eq!(raise(&[normal(a)]), (false, true), "a left the level");
-    assert_eq!(raise(&[topmost(a), normal(b), topmost(b)]), (false, false), "one output raises both");
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let kit = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        let mac = os == Os::Mac;
+        let top = || ViewportBuilder::default().with_always_on_top();
+        let (a, b) = (ViewportId::from_hash_of("a"), ViewportId::from_hash_of("b"));
+        let raise = |commands: &[(ViewportId, ViewportCommand)]| {
+            kit.frame(Vec::new(), Vec::new(), |ui| {
+                for (name, builder) in [("a", top()), ("b", top())] {
+                    ui.ctx().show_viewport_immediate(ViewportId::from_hash_of(name), builder, |_, _| {});
+                }
+                for (window, command) in commands {
+                    ui.ctx().send_viewport_cmd_to(*window, command.clone());
+                }
+            });
+            (kit.in_front(a, b), kit.in_front(b, a))
+        };
+        let set_level = |window, level| (window, ViewportCommand::WindowLevel(level));
+        let normal = |window| set_level(window, WindowLevel::Normal);
+        let topmost = |window| set_level(window, WindowLevel::AlwaysOnTop);
+        assert_eq!(raise(&[]), (false, true), "{os:?}: b opened last");
+        assert!(!kit.in_front(b, ViewportId::from_hash_of("absent")), "{os:?}: an absent window has no stack order");
+        assert_eq!(raise(&[topmost(a)]), (false, true), "{os:?}: repeating the current level keeps the order");
+        assert_eq!(raise(&[(a, ViewportCommand::Visible(true))]), (false, true), "{os:?}: repeating current visibility keeps the order");
+        assert_eq!(raise(&[normal(a), topmost(a)]), (!mac, mac), "{os:?}: a left and rejoined the level");
+        assert_eq!(raise(&[normal(a)]), (false, true), "{os:?}: a left the level");
+        assert_eq!(raise(&[topmost(a), normal(b), topmost(b)]), (false, mac), "{os:?}: one output raises both");
+        kit.focus(a);
+        assert_eq!(raise(&[]), (true, false), "{os:?}: a has the focus");
+    }
 }
 
 #[test]
