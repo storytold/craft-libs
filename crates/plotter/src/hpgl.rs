@@ -3,8 +3,9 @@
 //! HP-GL mode.
 //!
 //! The stream is `IN;`, then per operation `SP<holder>;` and per path `PUx,y;` to its start and
-//! one `PDx,y,…;` through the rest, then `PU;` and `SP0;`. One command per line. The origin is
-//! bottom-left and y points up, so the design is flipped about its bottom edge.
+//! `PDx,y,…;` through the rest, as several instructions of at most 255 bytes when the path is long,
+//! then `PU;` and `SP0;`. One command per line. The origin is bottom-left and y points up, so the
+//! design is flipped about its bottom edge.
 //!
 //! After `SP`, an operation that sets them gets `VS<speed>;`, `FS<force>;` and `AS<acceleration>;`
 //! in the device's own steps. An unset value is not sent, so the machine keeps the value it is
@@ -17,7 +18,6 @@
 
 /// Byte-oriented HP-GL/2 lexer, including PCL/PJL framing and encoded polylines.
 pub mod lex;
-/// HP-GL import: VectorCraft's reader, without its document types.
 pub mod read;
 
 use crate::{Command, Error, Framing, Job, MAX_POINTS, Operation, Path, Prepared, Program, clip_band, units, y_up};
@@ -137,14 +137,7 @@ pub fn encode_with(setup: &Setup, job: &Job) -> Result<Program, Error> {
                 };
                 let (x, y) = p(first);
                 c.push(Command::Raw(format!("PU{x},{y};")));
-                let pts: Vec<String> = rest
-                    .iter()
-                    .map(|q| {
-                        let (x, y) = p(q);
-                        format!("{x},{y}")
-                    })
-                    .collect();
-                c.push(Command::Raw(format!("PD{};", pts.join(","))));
+                write::pen_down(rest.iter().map(&p), |instruction| c.push(Command::Raw(instruction)));
             }
         }
     }

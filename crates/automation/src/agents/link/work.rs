@@ -108,17 +108,16 @@ struct Files {
     /// The token the server of the last successful start answers to.
     serving: String,
     /// The token file as the last check that accepted it found it. Recovery ([`Work::check`])
-    /// checks the file's permissions again only when its size, time, mode or attributes, or
-    /// contents differ. On Windows a change to the file's access list alone is checked at the next
-    /// start.
+    /// checks the file's permissions again only when its size, time, mode or attributes, access
+    /// list, or contents differ.
     token_verified: Option<TokenStamp>,
     /// The token file as the last recovery check that refused it found it, the refusal, and when
     /// that check ran; recovery checks that unchanged file again after `Check::refused_recheck`. Kept apart
-    /// from [`Self::token_verified`], so a refused file is never published. The later check sees a
-    /// change to a Windows access list alone. On Unix a file open to group or others has no stamp
-    /// (see [`stamped`]), so recovery checks it at each retry; that check reads the file's mode
-    /// only. A check that failed for a passing reason (another program had the file open) holds the
-    /// refusal for at most that time as well.
+    /// from [`Self::token_verified`], so a refused file is never published. On Unix a file open to
+    /// group or others has no stamp, nor has one with an access control list on macOS (see
+    /// [`stamped`]), so recovery checks it at each retry; that check starts no process. A check that
+    /// failed for a passing reason (another program had the file open) holds the refusal for at most
+    /// that time as well.
     token_refused: Option<(TokenStamp, String, Instant)>,
     /// How many times recovery checked the token file's permissions, for tests.
     token_checks: u32,
@@ -419,20 +418,20 @@ fn names_port(dir: &Path, port: u16) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::net::TcpListener;
     use std::sync::TryLockError;
 
+    use craft_testkit::port::ReservedPort;
     use craft_ui::testing::trial;
 
     use super::*;
 
-    /// A first start in `dir` on any port.
-    fn start(work: &Work, dir: &Path) -> Start {
+    /// A first start in `dir` on `port` (0 is any).
+    fn start(work: &Work, dir: &Path, port: u16) -> Start {
         Start {
             generation: work.generation(),
             dir: dir.to_path_buf(),
-            port: 0,
-            port_pref: 0,
+            port,
+            port_pref: u32::from(port),
             app: "x".to_owned(),
             fresh: true,
             retry: Duration::ZERO,
@@ -448,7 +447,7 @@ pub(crate) mod tests {
         let work = Work::default();
         work.push(Job::Remove { id: 0, dir: dir.path().to_path_buf(), port: 0 });
         work.run();
-        work.push(Job::Start(start(&work, dir.path())));
+        work.push(Job::Start(start(&work, dir.path(), 0)));
         work.run();
         assert_eq!(work.take_frame(), None, "a removal needs no frame");
         assert_eq!(work.take_frame(), Some(NOW), "the server's frame was asked for too early");
@@ -459,14 +458,16 @@ pub(crate) mod tests {
     #[trial]
     fn a_start_canceled_during_its_write_frees_the_port() {
         let dir = tempfile::tempdir().expect("a folder");
+        let reserved = ReservedPort::new().expect("a port");
         let work = Work::default();
         let write = |dir: &Path, connection: &Connection| {
             let started = work.cancel().expect("the link can stop the server during the write");
             drop(started);
-            TcpListener::bind(("127.0.0.1", connection.port)).expect("the port is free during the write");
+            assert_eq!(connection.port, reserved.port());
+            reserved.listen().expect("the port is free during the write");
             write_connection(dir, connection)
         };
-        let result = work.start_with(&mut Files::default(), start(&work, dir.path()), server::listen, write, drop);
+        let result = work.start_with(&mut Files::default(), start(&work, dir.path(), reserved.port()), server::listen, write, drop);
         assert!(result.is_none());
         assert!(work.take_started().is_none());
     }
@@ -480,16 +481,18 @@ pub(crate) mod tests {
     #[trial]
     fn a_cancel_waits_for_a_server_that_starts_to_listen() {
         let dir = tempfile::tempdir().expect("a folder");
+        let reserved = ReservedPort::new().expect("a port");
         let work = Work::default();
         let listen = |port, token, host| {
             let listening = server::listen(port, token, host);
             assert!(cancel_waits(&work), "a cancel missed the server that listens");
             listening
         };
-        let result = work.start_with(&mut Files::default(), start(&work, dir.path()), listen, write_connection, drop);
+        let result = work.start_with(&mut Files::default(), start(&work, dir.path(), reserved.port()), listen, write_connection, drop);
         assert_eq!(result, Some(Ok(())));
         let port = work.cancel().expect("the cancel returns the server").server.addr.port();
-        TcpListener::bind(("127.0.0.1", port)).expect("the port is free after the cancel");
+        assert_eq!(port, reserved.port());
+        reserved.listen().expect("the port is free after the cancel");
     }
 
     /// Turning agents off while a start whose write failed stops its server waits until the port is free.
@@ -504,7 +507,7 @@ pub(crate) mod tests {
             stopped = true;
         };
         let write = |_: &Path, _: &Connection| Err(std::io::Error::other("the folder is full"));
-        let result = work.start_with(&mut Files::default(), start(&work, dir.path()), server::listen, write, stop);
+        let result = work.start_with(&mut Files::default(), start(&work, dir.path(), 0), server::listen, write, stop);
         assert_eq!(result, Some(Err(LinkProblem::Publish("the folder is full".to_owned()))));
         assert!(stopped, "the failed write left the server running");
         assert!(work.cancel().is_none());

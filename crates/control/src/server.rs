@@ -5,11 +5,12 @@
 
 use std::io::{BufRead, BufReader};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use craft_control_protocol::connections::{Connections, Refused, Seat as ConnectionSeat, close_tcp, discard_received};
 use craft_control_protocol::{ReadFailure, TOKEN_WAIT, send};
 use serde_json::{Value, json};
 
@@ -63,7 +64,7 @@ pub struct Hub {
     clock: Clock,
     watch: &'static DocumentWatch,
     running: Arc<Running>,
-    open: AtomicUsize,
+    connections: Connections,
 }
 
 /// The time a connection's token deadline is measured on: [`Instant::now`], or a clock a test
@@ -81,7 +82,7 @@ impl Hub {
             clock: Arc::new(Instant::now),
             watch: &DOCUMENT_WATCH,
             running: Arc::new(Running::new()),
-            open: AtomicUsize::new(0),
+            connections: Connections::new(MAX_CONNECTIONS, MAX_WAITING),
         }
     }
 
@@ -104,8 +105,9 @@ impl Hub {
     }
 
     /// Serve `listener` with `token` on threads of their own, at most [`MAX_CONNECTIONS`]
-    /// connections at once. `patient`: every request may wait as long as a batch (a person decides
-    /// on it). A listener that is not on a loopback address is refused: the channel never goes on
+    /// clients at once. Beside them at most 16 connections may wait to show the token; a new one
+    /// then closes the one that has waited longest. `patient`: every request may wait as long as a
+    /// batch (a person decides on it). A listener that is not on a loopback address is refused: the channel never goes on
     /// the network.
     pub fn listen(self: &Arc<Self>, listener: TcpListener, token: String, requests: Sender<ControlRequest>, patient: bool) -> std::io::Result<()> {
         self.listen_stoppable(listener, token, requests, patient).map(drop)
@@ -113,12 +115,27 @@ impl Hub {
 
     /// [`Hub::listen`], and a [`Stop`] that closes the listener and the connections it accepted
     /// (a channel turned off in the app's settings). Dropping the [`Stop`] leaves it serving.
+    /// When no thread can start to accept connections, the error is returned and the port is closed.
+    /// When none can start for one connection, that connection is refused with the reason.
     pub fn listen_stoppable(
         self: &Arc<Self>,
         listener: TcpListener,
         token: String,
         requests: Sender<ControlRequest>,
         patient: bool,
+    ) -> std::io::Result<Stop> {
+        let start: Start = Arc::new(|work| std::thread::Builder::new().name("craft-control".into()).spawn(work).map(drop));
+        self.listen_on(listener, token, requests, patient, start)
+    }
+
+    /// [`Hub::listen_stoppable`], with `start` for its threads.
+    fn listen_on(
+        self: &Arc<Self>,
+        listener: TcpListener,
+        token: String,
+        requests: Sender<ControlRequest>,
+        patient: bool,
+        start: Start,
     ) -> std::io::Result<Stop> {
         let addr = listener.local_addr()?;
         if !addr.ip().is_loopback() {
@@ -129,20 +146,42 @@ impl Hub {
         let shared = Arc::new(Accepted::default());
         let (closed_tx, closed) = channel::<()>();
         let stop = Stop { addr, shared: Arc::clone(&shared), closed };
-        std::thread::spawn(move || {
+        let start_connection = Arc::clone(&start);
+        start(Box::new(move || {
             // Dropped when this thread ends, with the listener: `Stop::stop` waits for that.
             let _closed = closed_tx;
+            let refuse = |mut stream: TcpStream, why: &str| {
+                let _ = send(&mut stream, &json!({"ok": false, "error": why}));
+                discard_received(&stream);
+            };
             for stream in listener.incoming().flatten() {
                 if shared.stopped.load(Ordering::SeqCst) {
                     break;
                 }
-                if hub.open.fetch_add(1, Ordering::Relaxed) >= MAX_CONNECTIONS {
-                    hub.open.fetch_sub(1, Ordering::Relaxed);
-                    let mut refused = stream;
-                    let _ = send(&mut refused, &json!({"ok": false, "error": "too many connections"}));
+                if hub.connections.refusal().is_some() {
+                    refuse(stream, TOO_MANY);
                     continue;
                 }
                 let id = shared.next.fetch_add(1, Ordering::Relaxed);
+                // The thread starts first and is then given the connection and its place, so when it
+                // can't start, the connection is still here to refuse and has closed no other one.
+                let (give, given) = channel::<(TcpStream, ConnectionSeat)>();
+                let serving = (Arc::clone(&hub), requests.clone(), Arc::clone(&token), Arc::clone(&shared));
+                let started = start_connection(Box::new(move || {
+                    let (hub, tx, token, shared) = serving;
+                    if let Ok((stream, mut seat)) = given.recv() {
+                        hub.serve_seated(stream, &token, tx, patient, Some(&mut seat));
+                    }
+                    shared.lock().retain(|(i, _)| *i != id);
+                }));
+                if started.is_err() {
+                    refuse(stream, "no thread can start for this connection");
+                    continue;
+                }
+                let Ok(seat) = hub.connections.admit_tcp(&stream) else {
+                    refuse(stream, TOO_MANY);
+                    continue;
+                };
                 if let Ok(copy) = stream.try_clone() {
                     shared.lock().push((id, copy));
                 }
@@ -150,20 +189,19 @@ impl Hub {
                 if shared.stopped.load(Ordering::SeqCst) {
                     shared.close_all();
                 }
-                let (hub, tx, token, shared) = (Arc::clone(&hub), requests.clone(), Arc::clone(&token), Arc::clone(&shared));
-                std::thread::spawn(move || {
-                    hub.serve(stream, &token, tx, patient);
-                    hub.open.fetch_sub(1, Ordering::Relaxed);
-                    shared.lock().retain(|(i, _)| *i != id);
-                });
+                let _ = give.send((stream, seat));
             }
             // A captured value drops after the body's locals, so without this `_closed` would tell
             // `Stop::stop` the port is free while the listener still holds it (#14752).
             drop(listener);
-        });
+        }))?;
         Ok(stop)
     }
 }
+
+/// Runs a job on a thread of its own, or gives the error when no thread can start; the job is then
+/// dropped without having run.
+type Start = Arc<dyn Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()> + Send + Sync>;
 
 /// The connections a stoppable listener accepted, so stopping it can close them too.
 #[derive(Default)]
@@ -180,7 +218,7 @@ impl Accepted {
 
     fn close_all(&self) {
         for (_, stream) in self.lock().drain(..) {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
+            close_tcp(&stream);
         }
     }
 }
@@ -214,8 +252,14 @@ impl Stop {
     }
 }
 
-/// Connections served at once, so a flood must not be able to spawn threads without end.
+/// Clients that have shown the token served at once, so a flood must not be able to spawn threads
+/// without end.
 pub const MAX_CONNECTIONS: usize = 16;
+/// Connections beside [`MAX_CONNECTIONS`] that may wait to show the token. When all wait, a new one
+/// closes the one that has waited longest.
+const MAX_WAITING: usize = 16;
+/// The error of a connection that gets no place.
+const TOO_MANY: &str = "too many connections";
 /// Lines that are not JSON before the connection is closed, so garbage cannot loop forever.
 const MAX_BAD_LINES: usize = 8;
 /// How long a subscribed connection waits after a `design.changed` line before the next: what
@@ -277,12 +321,12 @@ fn unauthorized(docs: &str) -> Value {
     json!({"ok": false, "error": format!("unauthorized: send the control token as \"token\" (see {docs})")})
 }
 
-/// Refuse the connection: the reply, then the end of what we send, then what the client had
+/// Refuse the connection: `reply`, then the end of what we send, then what the client had
 /// already sent read and dropped (a little, briefly). Closing a socket with unread input resets
 /// the connection, and a reset can reach the client before it has read the refusal.
-fn refuse(out: &mut TcpStream, reader: &mut BufReader<ClientInput>, docs: &str) {
+fn refuse(out: &mut TcpStream, reader: &mut BufReader<ClientInput>, reply: &Value) {
     use std::io::Read;
-    let _ = send(out, &unauthorized(docs));
+    let _ = send(out, reply);
     let _ = out.shutdown(std::net::Shutdown::Write);
     let input = reader.get_mut();
     input.deadline = Some((input.clock)() + Duration::from_millis(500));
@@ -629,7 +673,7 @@ impl Drop for Subscription {
         self.seat.release();
         // The socket closes now, not when the thread next looks; a line blocked on a client that
         // stopped reading ends too.
-        let _ = self.lines.socket.shutdown(std::net::Shutdown::Both);
+        close_tcp(&self.lines.socket);
     }
 }
 
@@ -663,6 +707,29 @@ impl Hub {
     /// Serve one connection until it closes: the token first, then one request per line, each
     /// sent to the window on `requests` and its reply written back.
     pub fn serve(&self, stream: TcpStream, token: &str, requests: Sender<ControlRequest>, patient: bool) {
+        self.serve_seated(stream, token, requests, patient, None);
+    }
+
+    /// Whether the client whose first request is `line` may go on: the request carries `token`, and
+    /// the connection's `seat`, if it has one, became a signed-in place. A client that may not has
+    /// been told why, except on a connection that was closed for a newer one.
+    fn let_in(&self, line: &str, token: &str, seat: Option<&mut ConnectionSeat>, out: &mut TcpStream, reader: &mut BufReader<ClientInput>) -> bool {
+        if !token_of(line).is_some_and(|t| tokens_match(&t, token)) {
+            refuse(out, reader, &unauthorized(self.protocol.docs()));
+            return false;
+        }
+        match seat.map_or(Ok(()), ConnectionSeat::sign_in) {
+            Ok(()) => reader.get_mut().admit().is_ok(),
+            Err(Refused::Closed) => false,
+            Err(_) => {
+                refuse(out, reader, &json!({"ok": false, "error": TOO_MANY}));
+                false
+            }
+        }
+    }
+
+    /// [`Hub::serve`] for a connection that holds `seat` among the hub's connections.
+    fn serve_seated(&self, stream: TcpStream, token: &str, requests: Sender<ControlRequest>, patient: bool, mut seat: Option<&mut ConnectionSeat>) {
         let (waits, running, documents, tx) = (self.waits, &self.running, self.watch, requests);
         let connection = running.connections.fetch_add(1, Ordering::Relaxed) + 1;
         let Ok(read) = stream.try_clone() else { return };
@@ -693,18 +760,10 @@ impl Hub {
             }
             // The first request must carry the token; later ones on the same connection may.
             if !authenticated {
-                match token_of(&line) {
-                    Some(t) if tokens_match(&t, token) => {
-                        if reader.get_mut().admit().is_err() {
-                            break;
-                        }
-                        authenticated = true;
-                    }
-                    _ => {
-                        refuse(&mut out, &mut reader, self.protocol.docs());
-                        break;
-                    }
+                if !self.let_in(&line, token, seat.as_deref_mut(), &mut out, &mut reader) {
+                    break;
                 }
+                authenticated = true;
             }
             let reply = match serde_json::from_str::<Value>(&line) {
                 Ok(msg) => {
@@ -1563,6 +1622,151 @@ mod tests {
         assert_eq!(serde_json::from_slice::<Value>(&out.bytes).unwrap(), reply);
     }
 
+    /// A listener whose accepting thread can't start gives the error and leaves its port free.
+    #[test]
+    fn a_listener_that_gets_no_thread_is_an_error_and_closes_its_port() {
+        let reserved = craft_testkit::port::ReservedPort::new().unwrap();
+        let (tx, _rx) = channel::<ControlRequest>();
+        let start: Start = Arc::new(|_| Err(std::io::Error::other("no thread left")));
+        let hub = hub(Waits::default(), &DOCUMENT_WATCH);
+        let e = hub.listen_on(reserved.listen().unwrap(), "0123456789abcdef0123456789abcdef".into(), tx, false, start).err().unwrap();
+        assert!(e.to_string().contains("no thread left"), "{e}");
+        let bound = reserved.listen();
+        assert!(bound.is_ok(), "the port is free again: {:?}", bound.err());
+    }
+
+    /// A connection whose thread can't start is told why and closed. It keeps no place, so after
+    /// more of them than the listener serves at once, the next connection is served.
+    #[test]
+    fn connections_that_get_no_thread_are_refused_and_the_next_one_is_served() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = channel::<ControlRequest>();
+        std::thread::spawn(move || {
+            for req in rx {
+                let _ = req.reply.send(json!({"ok": true, "result": req.method}));
+            }
+        });
+        let refused = MAX_CONNECTIONS + 1;
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        // The first thread accepts the connections; the next ones, one per connection, fail.
+        let start: Start = Arc::new(move |work| {
+            if (1..=refused).contains(&asked.fetch_add(1, Ordering::SeqCst)) {
+                return Err(std::io::Error::other("no thread left"));
+            }
+            std::thread::Builder::new().spawn(work).map(drop)
+        });
+        let stop = hub(Waits::default(), &DOCUMENT_WATCH).listen_on(listener, token.into(), tx, false, start).unwrap();
+        let connect = || {
+            let s = TcpStream::connect(addr).unwrap();
+            // Only stops a hung test.
+            s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            s
+        };
+        for at in 0..refused {
+            let mut lines = BufReader::new(connect());
+            let mut l = String::new();
+            lines.read_line(&mut l).unwrap();
+            let reply: Value = serde_json::from_str(&l).unwrap();
+            assert!(reply["ok"] == false && reply["error"].as_str().is_some_and(|e| e.contains("no thread")), "connection {at}: {reply}");
+            l.clear();
+            assert_eq!(lines.read_line(&mut l).unwrap(), 0, "connection {at} is closed: {l}");
+        }
+        let mut client = connect();
+        writeln!(client, "{}", json!({"id": 1, "method": "ui.view", "token": token})).unwrap();
+        let mut l = String::new();
+        BufReader::new(&client).read_line(&mut l).unwrap();
+        assert!(serde_json::from_str::<Value>(&l).is_ok_and(|r| r["ok"] == true), "{l}");
+        stop.stop();
+    }
+
+    /// A client with the token takes the oldest waiting place and gets served. Once the signed-in
+    /// places fill, the hub refuses the next connection.
+    #[test]
+    fn a_client_with_the_token_is_served_while_silent_connections_fill_every_waiting_place() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = channel::<ControlRequest>();
+        std::thread::spawn(move || {
+            for req in rx {
+                let _ = req.reply.send(json!({"ok": true, "result": req.method}));
+            }
+        });
+        // The token wait is far off, so it ends no silent connection.
+        let waits = Waits { token: Duration::from_secs(3600), ..Waits::default() };
+        let hub = hub(waits, &DOCUMENT_WATCH);
+        let stop = hub.listen_stoppable(listener, token.into(), tx, false).unwrap();
+        let connect = || {
+            let s = TcpStream::connect(addr).unwrap();
+            // Only stops a hung test.
+            s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            s
+        };
+        let line = |s: &TcpStream| {
+            let mut l = String::new();
+            BufReader::new(s).read_line(&mut l).unwrap();
+            serde_json::from_str::<Value>(&l).unwrap()
+        };
+        let ask = |client: &mut TcpStream| {
+            writeln!(client, "{}", json!({"id": 0, "method": "ui.view", "token": token})).unwrap();
+            let reply = line(client);
+            assert_eq!(reply["ok"], true, "{reply}");
+        };
+        let mut clients = Vec::new();
+        let sign_in = || {
+            let mut client = connect();
+            ask(&mut client);
+            clients.push(client.try_clone().unwrap());
+            client
+        };
+        craft_testkit::waiting::fill_waiting_places(MAX_WAITING, connect, sign_in, ask);
+
+        // The clients are still connected. Each seat frees its waiting place as soon as it signs in.
+        let mut seats = Vec::new();
+        for _ in clients.len()..MAX_CONNECTIONS {
+            let mut seat = hub.connections.admit(|| {}).unwrap();
+            seat.sign_in().unwrap();
+            seats.push(seat);
+        }
+        let reply = line(&connect());
+        assert_eq!(reply, json!({"ok": false, "error": TOO_MANY}));
+        stop.stop();
+    }
+
+    /// A client that shows the token when every place for one has been taken since it connected is
+    /// told so, and one that was closed for a newer connection is not let in.
+    #[test]
+    fn a_client_that_gets_no_signed_in_place_is_not_served() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let said = |connections: Connections, mut seat: ConnectionSeat| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            // Only stops a hung test.
+            client.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            writeln!(client, "{}", json!({"id": 1, "method": "ui.view", "token": token})).unwrap();
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+            let (stream, _) = listener.accept().unwrap();
+            let (tx, rx) = channel::<ControlRequest>();
+            hub(Waits::default(), &DOCUMENT_WATCH).serve_seated(stream, token, tx, false, Some(&mut seat));
+            assert!(rx.try_recv().is_err(), "the request reached the window");
+            drop(connections);
+            let mut said = String::new();
+            std::io::Read::read_to_string(&mut client, &mut said).unwrap();
+            said
+        };
+        let full = Connections::new(1, 2);
+        let late = full.admit(|| {}).ok().unwrap();
+        let mut signed_in = full.admit(|| {}).ok().unwrap();
+        signed_in.sign_in().unwrap();
+        assert_eq!(said(full, late), format!("{}\n", json!({"ok": false, "error": TOO_MANY})));
+        let one = Connections::new(1, 1);
+        let closed = one.admit(|| {}).ok().unwrap();
+        let _newer = one.admit(|| {}).ok().unwrap();
+        assert_eq!(said(one, closed), "");
+    }
+
     /// A stopped listener frees its port at once and ends the connections it had, so a channel
     /// turned off in the settings leaves nothing listening and can be turned on again on the
     /// same port.
@@ -1570,10 +1774,13 @@ mod tests {
     fn a_stopped_listener_closes_its_port_and_its_connections() {
         use std::io::Read;
         let token = "0123456789abcdef0123456789abcdef";
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let reserved = craft_testkit::port::ReservedPort::new().unwrap();
+        let listener = reserved.listen().unwrap();
+        let port = reserved.port();
         let (tx, rx) = channel::<ControlRequest>();
+        let (requests_open, requests_ended) = channel::<()>();
         std::thread::spawn(move || {
+            let _requests_open = requests_open;
             for req in rx {
                 let _ = req.reply.send(json!({"ok": true, "result": req.method}));
             }
@@ -1597,8 +1804,11 @@ mod tests {
                 assert!(!matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut), "the connection ends, not waits: {e}")
             }
         }
+        // The connection's thread held the last sender of requests while it waited for the next line.
+        let ended = requests_ended.recv_timeout(Duration::from_secs(60));
+        assert_eq!(ended, Err(std::sync::mpsc::RecvTimeoutError::Disconnected), "the connection's thread ends");
         // `stop` returns once the port is closed.
-        let bound = TcpListener::bind(("127.0.0.1", port));
+        let bound = reserved.listen();
         assert!(bound.is_ok(), "the port is free again: {:?}", bound.err());
     }
 }

@@ -93,14 +93,17 @@ impl SingleThreadedDispatcher {
     /// ([`StripStorage::room_for_path`]). Once it hasn't, the path and every later one are left
     /// out, and [`Dispatcher::coverage_full`] says so.
     fn room_for_path(&mut self) -> bool {
+        // Full stays full: a single path may still fit where two did not.
+        self.coverage_full = self.coverage_full || !self.fits(1);
+        !self.coverage_full
+    }
+
+    /// Craft patch (image masks and the soft mask): whether the coverage of `paths` more paths, each
+    /// over the whole surface, stays within the most that the scene keeps.
+    fn fits(&self, paths: usize) -> bool {
         let (width, height) = (self.strip_generator.width(), self.strip_generator.height());
-        let room = self
-            .strip_storage
-            .room_for_path_within(width, height, self.max_coverage);
-        if !room {
-            self.coverage_full = true;
-        }
-        room
+        self.strip_storage
+            .room_for_paths_within(width, height, paths, self.max_coverage)
     }
 
     /// Rasterizes the scene using f32 precision (high quality).
@@ -731,6 +734,46 @@ impl Dispatcher for SingleThreadedDispatcher {
 
     fn coverage_full(&self) -> bool {
         self.coverage_full
+    }
+
+    fn room_to_draw_twice(
+        &mut self,
+        path: &BezPath,
+        stroke: Option<&Stroke>,
+        fill_rule: Fill,
+        transform: Affine,
+        aliasing_threshold: Option<u8>,
+    ) -> bool {
+        if self.coverage_full || self.fits(2) {
+            return !self.coverage_full;
+        }
+        // A path that covers nothing inside the clip isn't missing when it is left out, so the paths
+        // after it are still drawn. Its strips tell, which bounding boxes can't for every clip. They
+        // cost what one of the two draws would, and are dropped here.
+        let mut covered = StripStorage::default();
+        let clip = self.clip_context.get();
+        if let Some(stroke) = stroke {
+            self.strip_generator.generate_stroked_path(
+                path,
+                stroke,
+                transform,
+                aliasing_threshold,
+                &mut covered,
+                clip,
+            );
+        } else {
+            self.strip_generator.generate_filled_path(
+                path,
+                fill_rule,
+                transform,
+                aliasing_threshold,
+                &mut covered,
+                clip,
+            );
+        }
+        self.coverage_full =
+            covered.covers_surface(self.strip_generator.width(), self.strip_generator.height());
+        false
     }
 
     fn set_max_coverage(&mut self, max: usize) {

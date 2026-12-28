@@ -81,7 +81,9 @@ point cloud (positions, no parts).
 `edge` elements or thinning.
 `ply::write_binary` flattens placed geometry into one object, preserving whole polygons, point
 clouds, normals, the first UV set and vertex colours where available. An optional `TextureFile`
-name attaches one base-colour map. PLY does not carry scene hierarchy or per-part materials.
+name attaches one base-colour map, to a point cloud too, and needs a UV for every vertex.
+`ply::read` gives the texture to faces only, so a point cloud reads back with its UVs and no
+material. PLY does not carry scene hierarchy or per-part materials.
 
 **glTF and GLB.** The default scene's node tree (matrix or TRS); `TRIANGLES`, `TRIANGLE_STRIP` and
 `TRIANGLE_FAN`, indexed or not; POSITION, NORMAL, every TEXCOORD_n (up to 8), COLOR_0, JOINTS_0,
