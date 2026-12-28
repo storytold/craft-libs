@@ -74,6 +74,9 @@ pub(super) struct Graphic {
     /// Which way a text box's text runs (§20.404 `style:writing-mode`; LibreOffice's upward
     /// `bt-lr` is its own `loext:writing-mode`).
     vert: Option<craft_wordmodel::props::TextVert>,
+    /// Where a shape's or text box's text sits between its top and bottom (§20.141
+    /// `draw:textarea-vertical-align`; `justify` has no WordCraft form and reads as unstated).
+    valign: Option<craft_wordmodel::props::VAlign>,
     /// The anchor and position a style gives frames that state none (§20.299 `text:anchor-type`,
     /// `svg:x`, `svg:y` in `style:graphic-properties`: LibreOffice's label and Graphics styles).
     anchor: Option<String>,
@@ -175,6 +178,15 @@ impl Graphic {
                     TextDirection::Horizontal => TextVert::Horz,
                 }
             }),
+            valign: get(a, "draw:textarea-vertical-align").and_then(|v| {
+                use craft_wordmodel::props::VAlign;
+                match v.trim() {
+                    "top" => Some(VAlign::Top),
+                    "middle" => Some(VAlign::Center),
+                    "bottom" => Some(VAlign::Bottom),
+                    _ => None,
+                }
+            }),
             contour_mode: s("style:wrap-contour-mode"),
             anchor: s("text:anchor-type"),
             x: s("svg:x"),
@@ -217,6 +229,7 @@ impl Graphic {
         self.clip = self.clip.or(parent.clip);
         self.wrap_contour = self.wrap_contour.or(parent.wrap_contour);
         self.vert = self.vert.or(parent.vert);
+        self.valign = self.valign.or(parent.valign);
         fill(&mut self.contour_mode, &parent.contour_mode);
         fill(&mut self.anchor, &parent.anchor);
         fill(&mut self.x, &parent.x);
@@ -283,6 +296,7 @@ impl Graphic {
             conn: None,
             chain: None,
             vert: Default::default(),
+            anchor: self.valign.unwrap_or_default(),
             geometry: None,
         }
     }
@@ -311,6 +325,7 @@ impl Graphic {
             conn: None,
             chain: None,
             vert: self.vert.unwrap_or_default(),
+            anchor: self.valign.unwrap_or_default(),
             geometry: None,
         }
     }
