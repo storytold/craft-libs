@@ -557,12 +557,35 @@ mod tests {
             let access = |_: &std::path::Path| if direct { Ok(()) } else { Err(std::io::ErrorKind::PermissionDenied.into()) };
             let rename_new = |from: &std::path::Path, to: &std::path::Path| craft_atomic::rename_new_custom(&NoHardLinks, from, to);
             move_path_with(&old, &new, access, rename_new).unwrap();
+            assert!(!old.exists(), "direct: {direct}");
             assert_eq!(std::fs::read(&new).unwrap(), b"work", "direct: {direct}");
             std::fs::write(&old, b"more").unwrap();
             assert_eq!(move_path_with(&old, &new, access, rename_new).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
             assert_eq!((std::fs::read(&old).unwrap(), std::fs::read(&new).unwrap()), (b"more".to_vec(), b"work".to_vec()), "direct: {direct}");
             assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 2, "direct: {direct}, no other file is left");
         }
+    }
+
+    #[test]
+    fn a_failed_move_puts_the_original_back() {
+        let scratch = craft_testkit::temp::TempDir::new("recovery-rename-refused").unwrap();
+        let (from, to) = (scratch.path().join("from"), scratch.path().join("to"));
+        for dir in [&from, &to] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let (old, new) = (from.join("old.pcraft"), to.join("new.pcraft"));
+        std::fs::write(&old, b"work").unwrap();
+        let attempts = std::cell::Cell::new(0);
+        let rename_new = |_: &std::path::Path, _: &std::path::Path| {
+            attempts.set(attempts.get() + 1);
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        };
+        let error = move_path_with(&old, &new, |_| Ok(()), rename_new).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(attempts.get(), 2);
+        assert_eq!(std::fs::read(&old).unwrap(), b"work");
+        assert_eq!(std::fs::read_dir(&from).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
     }
 
     /// The copy is the user's alone, and the original goes.

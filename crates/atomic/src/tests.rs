@@ -58,6 +58,8 @@ struct Faulty {
     /// A failed lookup of the portal's name, once the entry is asked for.
     portal_lookup_error: Option<io::ErrorKind>,
     fail_recovery_create: bool,
+    #[cfg(unix)]
+    remove_after_create: Option<PathBuf>,
     /// Simulate a share that refuses new staging files in this folder.
     refuse_stage_in: Option<PathBuf>,
     /// The kind of that refusal, `PermissionDenied` when unset.
@@ -272,6 +274,47 @@ mod folder_entries {
         }
     }
 
+    #[test]
+    fn recovery_copies_of_an_ordinary_save_do_not_get_them() {
+        let d = shared_folder("folder-entries-recovery");
+        let path = d.0.join("doc");
+        std::fs::write(&path, b"old").unwrap();
+        let fs = Faulty { refuse_renames: true, refuse_hard_links: true, syncs_after_rename: Some(2), ..Default::default() };
+        copying().atomic_write_custom(&fs, NO_RETRY, &path, b"new").unwrap_err();
+        let files = names(&d.0);
+        for (extension, content) in [(".old", b"old"), (".new", b"new")] {
+            let name = files.iter().find(|name| name.ends_with(extension)).unwrap();
+            let copy = d.0.join(name);
+            assert_eq!(std::fs::read(&copy).unwrap(), content);
+            assert!(!has_entries(&copy), "{}", copy.display());
+        }
+    }
+
+    #[test]
+    fn an_ordinary_save_can_copy_when_recovery_files_keep_folder_entries() {
+        let ordinary = copying();
+        let private = ordinary.with_new_file_permissions(NewFilePermissions::Private);
+        for (options, content) in [(ordinary, b"new"), (private, b"old")] {
+            let d = shared_folder("folder-entries-no-subdirectory");
+            let path = d.0.join("doc");
+            std::fs::write(&path, b"old").unwrap();
+            craft_owner_only::remove_access_list(&path).unwrap();
+            let fs = Faulty { refuse_renames: true, refuse_hard_links: true, ..Default::default() };
+            let saved = options.atomic_write_with_custom(&fs, NO_RETRY, &path, |f| {
+                let chmod = std::process::Command::new("/bin/chmod").args(["+a", "everyone deny add_subdirectory"]).arg(&d.0).output()?;
+                assert!(chmod.status.success(), "{}", String::from_utf8_lossy(&chmod.stderr));
+                f.write_all(b"new")
+            });
+            if options.new_file_permissions == NewFilePermissions::Private {
+                let e = saved.unwrap_err();
+                assert!(e.to_string().contains("cannot keep a recovery copy"), "{e}");
+            } else {
+                saved.unwrap();
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), content);
+        }
+    }
+
     /// The writes that create the destination itself, where a volume refuses links, renames or the stage.
     #[test]
     fn a_private_file_that_is_copied_into_place_does_not_get_them() {
@@ -309,6 +352,9 @@ impl AtomicFs for Faulty {
             use std::os::unix::fs::PermissionsExt;
             if let Some(mode) = self.fixed_mode {
                 file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            }
+            if self.remove_after_create.as_deref() == Some(path) {
+                std::fs::remove_file(path)?;
             }
         }
         Ok(file)
@@ -1964,6 +2010,21 @@ fn a_file_created_first_by_another_writer_keeps_the_new_content() {
     assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
     assert_eq!(std::fs::read(&p).unwrap(), b"someone else's");
     let left: Vec<_> = names(&d.0).into_iter().filter(|n| n != "doc.craft").collect();
+    let [new] = left.as_slice() else { panic!("the new content: {left:?}") };
+    assert!(new.ends_with(".new") && e.to_string().contains(new.as_str()), "{e}");
+    assert_eq!(std::fs::read(d.0.join(new)).unwrap(), b"new");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_created_destination_that_disappears_keeps_the_new_content() {
+    let d = TempDir::new("removed_after_create");
+    let p = std::fs::canonicalize(&d.0).unwrap().join("doc.craft");
+    let fs = Faulty { refuse_renames: true, remove_after_create: Some(p.clone()), ..Default::default() };
+    let options = copying().with_new_file_permissions(NewFilePermissions::Private);
+    let e = options.atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert!(e.get_ref().is_some_and(|inner| inner.is::<RecoveryError>()), "{e}");
+    let left = names(&d.0);
     let [new] = left.as_slice() else { panic!("the new content: {left:?}") };
     assert!(new.ends_with(".new") && e.to_string().contains(new.as_str()), "{e}");
     assert_eq!(std::fs::read(d.0.join(new)).unwrap(), b"new");

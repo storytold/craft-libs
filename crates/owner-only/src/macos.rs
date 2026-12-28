@@ -43,7 +43,8 @@ fn path_of(file: &File) -> io::Result<PathBuf> {
 }
 
 /// Create the file `path`, which must not exist yet, with mode `0600`, without an access control list, and open it for
-/// writing. On a volume that keeps no lists it is a file with that mode.
+/// writing. The returned file never had a list. An empty file with the folder's list can be at `path` briefly before
+/// it is replaced.
 pub fn open_new_file_without_list(path: &Path) -> io::Result<File> {
     let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
     replace_if_listed(rustix::fs::CWD, path, file)
@@ -64,9 +65,6 @@ pub fn replace_if_listed(dir: BorrowedFd<'_>, path: &Path, file: File) -> io::Re
         let holds_file = || std::fs::symlink_metadata(&now).is_ok_and(|meta| (meta.dev(), meta.ino()) == file_id);
         Ok(!holds_file() || has_access_list(&now)? || !holds_file())
     });
-    if !listed.unwrap_or(true) {
-        return Ok(file);
-    }
     let still_empty = || {
         let now = statat(dir, path, AtFlags::SYMLINK_NOFOLLOW)?;
         if (now.st_dev, now.st_ino, now.st_size) == (ours.st_dev, ours.st_ino, 0) {
@@ -75,6 +73,10 @@ pub fn replace_if_listed(dir: BorrowedFd<'_>, path: &Path, file: File) -> io::Re
             Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("another program wrote {} first", path.display())))
         }
     };
+    if !listed.unwrap_or(true) {
+        still_empty()?;
+        return Ok(file);
+    }
     let replaced = create_beside(dir, path, still_empty);
     if replaced.is_err() && still_empty().is_ok() {
         let _ = unlinkat(dir, path, AtFlags::empty());
@@ -185,12 +187,12 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"work");
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(early.read_to_end(&mut Vec::new()).unwrap(), 0);
-        // One without a list is given back.
-        let before = file.metadata().unwrap().ino();
-        assert_eq!(replace_if_listed(rustix::fs::CWD, &path, file).unwrap().metadata().unwrap().ino(), before);
-
         let made = root.path().join("made");
-        open_new_file_without_list(&made).unwrap().write_all(b"work").unwrap();
+        let empty = open_new_file_without_list(&made).unwrap();
+        let before = empty.metadata().unwrap().ino();
+        let mut file = replace_if_listed(rustix::fs::CWD, &made, empty).unwrap();
+        assert_eq!(file.metadata().unwrap().ino(), before);
+        file.write_all(b"work").unwrap();
         assert!(!shared(&made));
         assert_eq!(open_new_file_without_list(&made).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&made).unwrap(), b"work");
@@ -212,6 +214,32 @@ mod tests {
             assert_eq!(std::fs::read(path).unwrap(), b"theirs");
         }
         assert_eq!(names(root.path()), 3, "the private folder is gone");
+    }
+
+    #[test]
+    fn a_file_without_a_list_that_was_moved_away_is_refused() {
+        let root = shared_folder("access-list-moved");
+        let path = root.path().join("file");
+        let file = open_new_file_without_list(&path).unwrap();
+        std::fs::rename(&path, root.path().join("moved")).unwrap();
+        std::fs::write(&path, b"theirs").unwrap();
+        assert_eq!(replace_if_listed(rustix::fs::CWD, &path, file).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
+    }
+
+    #[test]
+    fn a_private_folder_cannot_be_made_in_a_read_only_folder() {
+        let root = shared_folder("access-list-read-only");
+        let path = root.path().join("file");
+        let file = File::create(&path).unwrap();
+        assert!(shared(&path));
+        let mode = std::fs::metadata(root.path()).unwrap().permissions();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let result = replace_if_listed(rustix::fs::CWD, &path, file);
+        std::fs::set_permissions(root.path(), mode).unwrap();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(names(root.path()), 1);
+        assert!(shared(&path));
     }
 
     #[test]

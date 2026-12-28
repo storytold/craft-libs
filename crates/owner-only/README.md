@@ -42,5 +42,5 @@ besides the mode bits. These functions are for macOS:
 | `has_access_list` | Whether a file or folder has entries |
 
 exFAT and FAT32 keep no lists, and these functions succeed there. `remove_access_list` does not change the mode bits,
-and a program that already has the file open can still read it. The two functions for a new file give it no list at any
-time.
+and a program that already has the file open can still read it. The file returned by `open_new_file_without_list`
+never had a list. An empty file with the folder's list can be at the path briefly before it is replaced.

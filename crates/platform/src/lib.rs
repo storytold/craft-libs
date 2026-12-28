@@ -46,8 +46,13 @@ pub mod open;
 mod open_tests;
 #[cfg(not(target_arch = "wasm32"))]
 /// Files and folders for the user only on Windows and macOS, from `craft-owner-only`.
-/// The functions that create, read or change files are available only on Windows. On macOS there are
-/// `create_private_dir_where_kept`, `create_private_dir_all_where_kept`, `has_access_list`,
+///
+/// Windows provides `create_private_file`, `create_private_file_for_current_user`, `create_private_file_unsynced`,
+/// `open_new_private_file`, `open_new_private_file_where_kept`, `create_private_dir`, `create_private_dir_where_kept`,
+/// `create_private_dir_all_where_kept`, `restrict_to_owner`, `restrict_to_owner_where_kept`, `check_private_where_kept`,
+/// `read_with_sddl`, `sddl_of` and `sddl_of_file`.
+///
+/// macOS provides `create_private_dir_where_kept`, `create_private_dir_all_where_kept`, `has_access_list`,
 /// `remove_access_list`, `open_new_file_without_list` and `replace_if_listed`.
 pub use craft_owner_only as owner_only;
 pub mod pacer;

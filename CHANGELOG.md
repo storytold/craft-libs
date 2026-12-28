@@ -7,10 +7,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-atomic, craft-platform, craft-owner-only: private files on macOS, and recovery copies on exFAT and FAT32
 
 - On macOS, a file written with `NewFilePermissions::Private` or `private_replacement` does not keep the entries that
-  the access control list of its folder gives new files. Its mode `0600` alone decides who can use it. Files written
-  without them keep the entries, as before. When a file without a list can't be made, the write fails. A `Private` save
-  with `copy_when_refused` does not copy into an existing file that has such a list: it fails and the file stays as it
-  was.
+  the access control list of its folder gives new files. New private files and `private_replacement` use mode `0600`
+  by default. A replacement with only `Private` keeps the existing Unix mode. Ordinary saves keep the folder entries.
+  When a file without a list can't be made, the write fails. A `Private` save with `copy_when_refused` fails if the
+  existing file has a list. The file stays as it was.
 - The new folders of the autosave recovery files, the saved font list, the ArtCraft generation records and
   `temp::TempDir` get no such entries on macOS either. A folder that exists keeps its list.
 - `adopt_legacy_recovery` removes the access control list of the copies, sidecars and folder that it moves on macOS.
