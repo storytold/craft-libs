@@ -6,12 +6,14 @@
 //! D50 to sRGB, and 32-bit documents, which are linear, are encoded to sRGB. A layer's raster
 //! mask is applied to its alpha, and a solid colour fill layer without pixels is filled.
 //!
-//! Sizes read from a file are untrusted. One image holds at most [`MAX_DECODE_PIXELS`], and a
+//! Sizes read from a file are untrusted. One image holds at most [`MAX_DECODE_PIXELS`] by default, and a
 //! decode works out everything it will hold at once (the result, the CMYK black plane, the
 //! decoded planes, the mask) and refuses with [`PsdError::LimitExceeded`] before allocating
 //! when that is over its budget ([`DECODE_BUDGET`], or the limit passed to the `_within`
-//! functions). Came from EffectCraft's `effectcraft-psd`.
+//! functions). The `_with_limits` functions take every limit from the caller, as
+//! [`FloatLimits`]. Came from EffectCraft's `effectcraft-psd`.
 
+use crate::compression::MAX_DECODED_BYTES;
 use crate::error::{PsdError, Result};
 use crate::file::PsdFile;
 use crate::header::{ColorMode, row_bytes};
@@ -24,6 +26,30 @@ pub const MAX_DECODE_PIXELS: u64 = 1 << 28;
 
 /// What one decode may hold in memory at once: 4 GiB, 1 GiB where pointers are 32 bits wide.
 pub const DECODE_BUDGET: u64 = if cfg!(target_pointer_width = "32") { 1 << 30 } else { 4 << 30 };
+
+/// What a float decode may use: [`PsdFile::composite_f32_with_limits`] and
+/// [`PsdFile::layer_f32_with_limits`]. A caller can raise each limit above its default, for
+/// example in proportion to the size of the file. Start from [`FloatLimits::default`] and set the
+/// fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FloatLimits {
+    /// The most pixels of the composite, a layer or a mask ([`MAX_DECODE_PIXELS`]).
+    pub pixels: u64,
+    /// The most bytes of pixels, planes and masks one decode holds at once ([`DECODE_BUDGET`]).
+    /// The encoded bytes and the decompressor's own buffers (tables of row lengths, and up to
+    /// 1 MiB for ZIP) are not counted.
+    pub memory: u64,
+    /// The most bytes of one decoded channel or mask of a layer, or of all channels of the merged image
+    /// ([`MAX_DECODED_BYTES`]).
+    pub decoded_bytes: u64,
+}
+
+impl Default for FloatLimits {
+    fn default() -> Self {
+        FloatLimits { pixels: MAX_DECODE_PIXELS, memory: DECODE_BUDGET, decoded_bytes: MAX_DECODED_BYTES }
+    }
+}
 
 /// The bake's rasterising budget, in bounding-box pixels visited over all mesh triangles, as a
 /// multiple of the output pixel count. A sane warp visits about 2× the output; a hostile mesh
@@ -43,12 +69,9 @@ pub struct FloatImage {
     pub data: Vec<[f32; 4]>,
 }
 
-/// `w × h` as a pixel count, or an error when it exceeds [`MAX_DECODE_PIXELS`].
-fn pixel_count(w: usize, h: usize) -> Result<usize> {
-    match (w as u64).checked_mul(h as u64) {
-        Some(n) if n <= MAX_DECODE_PIXELS => Ok(n as usize),
-        _ => Err(PsdError::LimitExceeded("image has more pixels than MAX_DECODE_PIXELS")),
-    }
+/// `w × h` as a pixel count, or an error when it exceeds `max`.
+fn pixel_count(w: usize, h: usize, max: u64) -> Result<usize> {
+    w.checked_mul(h).filter(|&n| n as u64 <= max).ok_or(PsdError::LimitExceeded("image has more pixels than the pixel limit"))
 }
 
 /// Refuses a decode whose buffers would together hold more than `limit` bytes.
@@ -162,6 +185,26 @@ fn span(s0: i32, n: usize, o0: i32, on: usize) -> (std::ops::Range<usize>, i64) 
     (lo as usize..hi as usize, off)
 }
 
+/// Where a layer channel's samples go. Other channels are not decoded.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChannelSlot {
+    /// A component of the result.
+    Rgba(usize),
+    /// The fourth CMYK channel: the black plate, not a component of the result.
+    Black,
+}
+
+impl ChannelSlot {
+    /// The slot of channel `id` in a mode with `color` color channels.
+    fn of(id: i16, color: usize, cmyk: bool) -> Option<Self> {
+        match id {
+            CHANNEL_TRANSPARENCY => Some(ChannelSlot::Rgba(3)),
+            3 if cmyk => Some(ChannelSlot::Black),
+            _ => usize::try_from(id).ok().filter(|&i| i < color.min(3)).map(ChannelSlot::Rgba),
+        }
+    }
+}
+
 /// The geometry of one layer decode: the output rectangle and the source rectangle inside it.
 struct Placement {
     ow: usize,
@@ -200,10 +243,15 @@ impl PsdFile {
     /// [`Self::composite_f32`] holding at most `limit` bytes at once: the result (16 bytes a
     /// pixel), the CMYK black plane and the decoded planes of every channel.
     pub fn composite_f32_within(&self, limit: u64) -> Result<FloatImage> {
+        self.composite_f32_with_limits(&FloatLimits { memory: limit, ..FloatLimits::default() })
+    }
+
+    /// [`Self::composite_f32_within`] with every limit from the caller.
+    pub fn composite_f32_with_limits(&self, limits: &FloatLimits) -> Result<FloatImage> {
         let h = &self.header;
         h.validate()?;
         let (w, hh) = (h.width as usize, h.height as usize);
-        let n = pixel_count(w, hh)?;
+        let n = pixel_count(w, hh, limits.pixels)?;
         let to_rgb = ToRgb::of(self);
         let cc = to_rgb.color_channels();
         let nch = usize::from(h.channels);
@@ -211,9 +259,10 @@ impl PsdFile {
         let want = (cc + usize::from(alpha)).min(nch);
         let plane = h.row_bytes().checked_mul(hh).ok_or(PsdError::LimitExceeded("plane size overflow"))?;
         let cmyk = h.color_mode == ColorMode::Cmyk && want > 3;
+        // At most 300 000 × 300 000 pixels, so these products fit.
         let black_bytes = if cmyk { 4 * n as u64 } else { 0 };
-        within(limit, (16 * n as u64).saturating_add(black_bytes).saturating_add((plane as u64).saturating_mul(nch as u64)))?;
-        let all = self.decode_merged()?;
+        within(limits.memory, (16 * n as u64).saturating_add(black_bytes).saturating_add((plane as u64).saturating_mul(nch as u64)))?;
+        let all = self.decode_merged_within(limits.decoded_bytes)?;
         // Opaque black until a channel says otherwise.
         let mut data = filled(n, [0.0f32, 0.0, 0.0, 1.0])?;
         let mut black = if cmyk { filled(n, 0.0f32)? } else { Vec::new() };
@@ -268,8 +317,13 @@ impl PsdFile {
 
     /// [`Self::layer_f32`] holding at most `limit` bytes at once: the result (16 bytes a pixel),
     /// then either the channel being decoded (its bytes and its samples as floats) with the CMYK
-    /// black plane, or the mask.
+    /// black plane, or the mask with one row of it as floats.
     pub fn layer_f32_within(&self, index: usize, canvas: bool, limit: u64) -> Result<FloatImage> {
+        self.layer_f32_with_limits(index, canvas, &FloatLimits { memory: limit, ..FloatLimits::default() })
+    }
+
+    /// [`Self::layer_f32_within`] with every limit from the caller.
+    pub fn layer_f32_with_limits(&self, index: usize, canvas: bool, limits: &FloatLimits) -> Result<FloatImage> {
         let l = self.layers().get(index).ok_or_else(|| PsdError::invalid(format!("no layer {index}")))?;
         let h = &self.header;
         let doc = Rect::from_xywh(0, 0, h.width, h.height);
@@ -286,24 +340,36 @@ impl PsdFile {
             src
         };
         let (ow, oh) = out_rect.size()?;
-        let n = pixel_count(ow, oh)?;
+        let n = pixel_count(ow, oh, limits.pixels)?;
         let (sw, sh) = size_of(src)?;
         let place = Placement { ow, oh, out_rect, src, sw, sh };
         let cmyk = h.color_mode == ColorMode::Cmyk;
         // The peak: the result, then either the CMYK black plane with the channel being decoded,
         // or the mask. Checked before anything is allocated.
         let plane = |w: usize, hh: usize| (row_bytes(w, h.depth) as u64).saturating_mul(hh as u64);
-        let pixels_peak = if has_pixels {
-            plane(sw, sh).saturating_add(4 * (sw as u64) * (sh as u64)).saturating_add(if cmyk { 4 * n as u64 } else { 0 })
+        let color = ToRgb::of(self).color_channels();
+        let slots = || l.channels.iter().filter_map(|c| ChannelSlot::of(c.id, color, cmyk));
+        let channel_bytes = if fill.is_none() && slots().next().is_some() { plane(sw, sh) } else { 0 };
+        let pixels_peak = if channel_bytes > 0 {
+            let black = if slots().any(|s| s == ChannelSlot::Black) { 4 * n as u64 } else { 0 };
+            channel_bytes.saturating_add(4 * (sw as u64) * (sh as u64)).saturating_add(black)
         } else {
             0
         };
-        let mask_peak = match mask {
-            Some(m) if l.channel(CHANNEL_USER_MASK).is_some() => size_of(m.rect).map(|(mw, mh)| plane(mw, mh))?,
-            _ => 0,
+        // The mask's plane, and one row of it as floats.
+        let (mask_bytes, mask_row) = match mask {
+            Some(m) if l.channel(CHANNEL_USER_MASK).is_some() => {
+                let (mw, mh) = size_of(m.rect)?;
+                pixel_count(mw, mh, limits.pixels)?;
+                (plane(mw, mh), 4 * mw as u64)
+            }
+            _ => (0, 0),
         };
-        within(limit, (16 * n as u64).saturating_add(pixels_peak.max(mask_peak)))?;
-        pixel_count(sw, sh)?;
+        within(limits.memory, (16 * n as u64).saturating_add(pixels_peak.max(mask_bytes.saturating_add(mask_row))))?;
+        pixel_count(sw, sh, limits.pixels)?;
+        if channel_bytes.max(mask_bytes) > limits.decoded_bytes {
+            return Err(PsdError::LimitExceeded("decoded channel data exceeds the decoded-byte limit"));
+        }
         let mut out = filled(n, [0.0f32; 4])?;
         match fill {
             Some(f) => place.for_each(|d, _| {
@@ -311,16 +377,16 @@ impl PsdFile {
                     *p = [f[0] as f32, f[1] as f32, f[2] as f32, 1.0];
                 }
             }),
-            None => self.layer_channels(l, &place, cmyk, &mut out)?,
+            None => self.layer_channels(l, &place, cmyk, &mut out, limits)?,
         }
         if let Some(m) = mask {
-            self.apply_layer_mask(l, m, out_rect, &mut out)?;
+            self.apply_layer_mask(l, m, out_rect, &mut out, limits)?;
         }
         Ok(FloatImage { width: ow as u32, height: oh as u32, data: out })
     }
 
     /// Decodes the layer's colour and transparency channels into `out` and converts to RGB.
-    fn layer_channels(&self, l: &LayerRecord, place: &Placement, cmyk: bool, out: &mut [[f32; 4]]) -> Result<()> {
+    fn layer_channels(&self, l: &LayerRecord, place: &Placement, cmyk: bool, out: &mut [[f32; 4]], limits: &FloatLimits) -> Result<()> {
         let h = &self.header;
         let to_rgb = ToRgb::of(self);
         let cc = to_rgb.color_channels();
@@ -333,15 +399,12 @@ impl PsdFile {
         let mut black: Vec<f32> = Vec::new();
         if place.sw > 0 && place.sh > 0 {
             for c in &l.channels {
-                // The fourth CMYK channel is the black plate, not a slot of the result.
-                let to_black = cmyk && c.id == 3;
-                let slot = match c.id {
-                    CHANNEL_TRANSPARENCY => 3,
-                    id if id >= 0 && (id as usize) < cc.min(3) => id as usize,
-                    _ if to_black => 0,
-                    _ => continue,
+                let (slot, to_black) = match ChannelSlot::of(c.id, cc, cmyk) {
+                    Some(ChannelSlot::Rgba(slot)) => (slot, false),
+                    Some(ChannelSlot::Black) => (0, true),
+                    None => continue,
                 };
-                let raw = c.decode(place.sw, place.sh, h.depth, h.version)?;
+                let raw = c.decode_within(place.sw, place.sh, h.depth, h.version, limits.decoded_bytes)?;
                 if to_black && black.is_empty() {
                     black = filled(out.len(), 0.0f32)?;
                 }
@@ -374,7 +437,7 @@ impl PsdFile {
     }
 
     /// Multiplies alpha by the raster mask, including its default outside the mask bounds.
-    fn apply_layer_mask(&self, l: &LayerRecord, m: &LayerMask, out_rect: Rect, out: &mut [[f32; 4]]) -> Result<()> {
+    fn apply_layer_mask(&self, l: &LayerRecord, m: &LayerMask, out_rect: Rect, out: &mut [[f32; 4]], limits: &FloatLimits) -> Result<()> {
         let h = &self.header;
         let (ow, oh) = out_rect.size()?;
         let (mw, mh) = size_of(m.rect)?;
@@ -390,10 +453,8 @@ impl PsdFile {
             }
         };
         let mask = match l.channel(CHANNEL_USER_MASK) {
-            Some(c) if mw > 0 && mh > 0 => {
-                pixel_count(mw, mh)?;
-                c.decode(mw, mh, h.depth, h.version)?
-            }
+            // The caller checked the mask's size.
+            Some(c) if mw > 0 && mh > 0 => c.decode_within(mw, mh, h.depth, h.version, limits.decoded_bytes)?,
             _ => {
                 scale(out, outside);
                 return Ok(());

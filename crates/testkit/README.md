@@ -608,6 +608,45 @@ test binary again as a child process with that variable set.
 
 The tests use channel handshakes and contain no sleeps or time limits.
 
+## peak_memory
+
+`peak_memory` is Linux only. It measures the peak of the memory that a call allocates, for a test that
+keeps a decoder within a memory limit.
+
+```rust
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static ALLOCATOR: craft_testkit::peak_memory::PeakAlloc = craft_testkit::peak_memory::PeakAlloc;
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_large_image_stays_within_the_limit() {
+    use craft_testkit::peak_memory;
+
+    peak_memory::isolated("a_large_image_stays_within_the_limit", || {
+        let (decoded, grown) = peak_memory::growth(|| decode(FILE, LIMIT));
+        assert!(decoded.is_ok());
+        assert!(grown < LIMIT, "decoding raised the peak by {grown} bytes");
+    });
+}
+```
+
+- `isolated(name, measure)` starts the test binary again with only the test `name` in it, and runs
+  `measure` there. The name includes the modules of the test, such as `tests::a_large_image`. The test
+  fails when the name is that of no test or of another test.
+- `measure` must be a closure written in the calling test. If two tests pass the same function,
+  `isolated` cannot tell them apart when one names the other.
+- `growth(run)` returns the result of `run` and how many bytes it raised the peak, memory that `run`
+  freed again included. It fails the test when the test binary does not install `PeakAlloc` as its
+  global allocator, because nothing is counted then. A binary has one global allocator, so install it
+  once.
+- `PeakAlloc` counts the bytes that the code asks for, on every thread. A reallocation counts as a new
+  buffer beside the old one. Resident memory is not used: how much of an allocation is resident depends
+  on the C library, and the kernel's figure can be wrong by several MiB on a machine with many
+  processors.
+- `run` must not call `growth` because that resets the peak.
+- The thread of the test harness can add a few hundred bytes.
+
 ## port
 
 `port` is native only. A test that needs a port number nothing listens on, or that closes a listener
@@ -666,6 +705,31 @@ proptest! {
     }
 }
 ```
+
+## waiting
+
+This module is available only on native targets.
+
+`waiting::fill_waiting_places` tests a local server whose clients sign in with a token. It fills every
+place for connections that have not signed in with silent ones, opens a new one for each that the
+server closes, and checks that a client with the token is served and that one that signed in before
+stays connected. The server needs places for two signed-in clients at once.
+
+```rust
+let silent = craft_testkit::waiting::fill_waiting_places(
+    MAX_WAITING,
+    || connect(address),               // sends nothing; has a read timeout
+    || signed_in(address, token),      // connects, shows the token and reads the answer
+    |client| client.ping(),            // one more request and its answer
+);
+```
+
+- For each new connection the server has to close the one that has waited longest, and no other.
+  `craft_control_protocol::connections::Connections` does this.
+- The server's time limit for signing in must not pass during the test. Set it far off, or stop the
+  server's clock. The read timeout only stops a hung test.
+- `silent.closed` holds what the server sent on each connection it closed, and `silent.waiting` the
+  connections it left open.
 
 ## Origin
 
@@ -769,6 +833,12 @@ PhotoCraft and DeckCraft. `holders_take_turns` waits on channels where the copie
 | Code | Repository | Path | SHA |
 |---|---|---|---|
 | The manifest rows and the digest check of `pinned` | storytold/craft-libs | `crates/affinity/tests/support/corpus.rs:18-35` | `75a654f4` |
+
+### peak_memory
+
+| Code | Repository | Path | Commit |
+|---|---|---|---|
+| `isolated`, `growth` | storytold/craft-libs | `crates/image-codecs/tests/it/common/peak_memory.rs` | `5aea2fa511` |
 
 ### skip
 
@@ -937,6 +1007,13 @@ Each adoption keeps the variable names the repository uses today. Its required v
 | PhotoCraft | `crates/io/tests/it/corpus.rs` and `xtask/*-corpus.sha256` (two-space lists, to be converted to tabs) | Pending |
 | CADCraft | `crates/io/src/roundtrip/tests.rs` scans `CADCRAFT_CORPUS_DIR` without a checksum list | Pending: needs a pinned list first |
 | VectorCraft | `crates/affinity/tests/support/corpus.rs` reads a two-space list, to be converted to tabs | Pending |
+
+### peak_memory
+
+| Consumer | Code it replaces | State |
+|---|---|---|
+| craft-libs `image-codecs` | `tests/it/common/peak_memory.rs` | Done |
+| craft-libs `raster-codecs` | `peak_rss_bytes` in `tests/it/pnm.rs`, in an ignored test | Pending |
 
 ### skip
 

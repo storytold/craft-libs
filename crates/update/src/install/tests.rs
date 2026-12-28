@@ -137,7 +137,7 @@ fn a_release_without_a_checksum_is_refused_before_anything_is_fetched() {
     assert!(!phases.contains(&JobPhase::Installing));
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn tarball(path: &Path, entries: &[&str]) {
     let f = std::fs::File::create(path).unwrap();
     let mut b = tar::Builder::new(flate2::write::GzEncoder::new(f, flate2::Compression::fast()));
@@ -174,7 +174,7 @@ fn a_tarball_binary_that_is_a_symlink_out_of_the_tree_is_refused() {
     // A working install the rejected update must leave untouched.
     let good = dir.path().join("wordcraft-0.3.0-linux-x86_64.tar.gz");
     tarball(&good, &["wordcraft-0.3.0-linux-x86_64/bin/wordcraft"]);
-    let bin = linux::install_tree(app, &good, &paths).unwrap();
+    let bin = linux::install_tree(app, &checked(good), &paths).unwrap();
     assert_eq!(std::fs::read_to_string(&bin).unwrap(), "hi");
 
     // A file outside the install tree that the archive tries to chmod through a symlink.
@@ -200,7 +200,7 @@ fn a_tarball_binary_that_is_a_symlink_out_of_the_tree_is_refused() {
     b.append_data(&mut reg, "wordcraft-0.3.0-linux-x86_64/share/applications/ai.storyteller.wordcraft.desktop", &b"hi"[..]).unwrap();
     b.into_inner().unwrap().finish().unwrap();
 
-    let result = linux::install_tree(app, &file, &paths);
+    let result = linux::install_tree(app, &checked(file), &paths);
     assert!(result.is_err(), "a symlink binary must be rejected: {result:?}");
     assert!(result.unwrap_err().contains("symlink"));
     // The external file keeps its original mode: the chmod never reached it.
@@ -216,10 +216,10 @@ const FLATPAK_ID: &str = "ai.storyteller.soundcraft";
 #[cfg(target_os = "linux")]
 const ALREADY_THERE: &str = "ai.storyteller.soundcraft already installed";
 #[cfg(target_os = "linux")]
-const INSTALL_CALL: &str = "install --user -y --noninteractive --reinstall --bundle /x.flatpak";
+const INSTALL_CALL: &str = "install --user -y --noninteractive --reinstall --bundle /proc/self/fd/0 checked";
 
-/// Runs `install` against a stand-in `flatpak` that logs its calls and fails its first `failures`
-/// installs with `why`. Returns the result and the calls.
+/// Runs `install` against a stand-in `flatpak` that logs its calls, an install with the text of its
+/// bundle, and fails its first `failures` installs with `why`. Returns the result and the calls.
 #[cfg(target_os = "linux")]
 fn with_fake_flatpak(
     flatpak_version: &str,
@@ -234,7 +234,9 @@ fn with_fake_flatpak(
     std::fs::write(
         &script,
         format!(
-            r#"echo "$*" >> "{log}"
+            r#"text=
+[ "$1" = install ] && text=" $(cat "$7")"
+echo "$*$text" >> "{log}"
 case "$1" in
 --version) echo "Flatpak {flatpak_version}" ;;
 uninstall) exit {uninstall_exit} ;;
@@ -254,31 +256,466 @@ esac
     };
     let queue = crate::queue::Queue::new();
     let root = linux::Root { queue: &queue, run: &|_| Ok(()), flatpak: &flatpak };
+    std::fs::write(&calls, "").unwrap();
     let result = install(&root);
     (result, std::fs::read_to_string(calls).unwrap().lines().map(str::to_string).collect())
 }
 
 #[cfg(target_os = "linux")]
-fn update_bundle(root: &linux::Root<'_>, system: bool) -> Result<(), String> {
-    linux::update_flatpak_bundle_via(root, Path::new("/x.flatpak"), FLATPAK_ID, system, &Stop::default(), &mut |_| {})
+fn update_bundle(root: &linux::Root<'_>) -> Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    let download = checked_download(dir.path().join("app.flatpak"), "checked");
+    linux::update_flatpak_bundle_via(root, &download, FLATPAK_ID, None, &Stop::default(), &mut |_| {})
+}
+
+/// `text` written to `file`, as a download that passed its checksum.
+#[cfg(any(target_os = "linux", target_os = "freebsd", windows))]
+fn checked_download(file: PathBuf, text: &str) -> Checked {
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, text).unwrap();
+    checked(file)
+}
+
+/// `file` as a download that passed its checksum.
+pub(crate) fn checked(file: PathBuf) -> Checked {
+    let sha256 = crate::http::sha256_file(&file).unwrap();
+    let size = std::fs::metadata(&file).unwrap().len();
+    Checked { file, sha256, size }
+}
+
+#[cfg(unix)]
+#[trial]
+fn a_copy_of_a_download_is_the_file_that_was_checked() {
+    use std::io::Read;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("app");
+    std::fs::write(&file, "checked").unwrap();
+    let mut download = checked(file.clone());
+    download.sha256.make_ascii_uppercase();
+    let mut copy = tempfile::tempfile().unwrap();
+    download.copy_into(&mut copy).unwrap();
+    std::fs::write(&file, "changed").unwrap();
+    let mut text = String::new();
+    copy.read_to_string(&mut text).unwrap();
+    assert_eq!(text, "checked");
+
+    let refused = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        let mut copy = tempfile::tempfile().unwrap();
+        assert_eq!(download.copy_into(&mut copy), Err(CHANGED_ERROR.into()), "{text:?}");
+        copy.metadata().unwrap().len()
+    };
+    refused("changed");
+    refused("");
+    assert_eq!(refused("checked, and then much more"), download.size + 1, "a longer file is not copied whole");
+    std::fs::write(&file, "checked").unwrap();
+    let error = download.copy_into(&mut std::fs::File::open(&file).unwrap()).unwrap_err();
+    assert!(error.starts_with("couldn't copy "), "{error}");
+    std::fs::remove_file(&file).unwrap();
+    let error = download.copy_into(&mut tempfile::tempfile().unwrap()).unwrap_err();
+    assert!(error.starts_with("couldn't read "), "{error}");
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_tarball_changed_after_its_check_is_not_unpacked() {
+    let app = App::by_id("wordcraft").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::under(dir.path());
+    let file = dir.path().join("wordcraft.tar.gz");
+    tarball(&file, &["top/bin/wordcraft"]);
+    let download = checked(file.clone());
+    let bin = linux::install_tree(app, &download, &paths).unwrap();
+    assert_eq!(std::fs::read_dir(&paths.cache).unwrap().count(), 0, "neither the copy nor the unpacked files stay");
+
+    // A complete release, but not the one that was checked.
+    tarball(&file, &["top/bin/wordcraft", "top/share/other"]);
+    assert_eq!(linux::install_tree(app, &download, &paths), Err(CHANGED_ERROR.into()));
+    assert_eq!(std::fs::read_to_string(&bin).unwrap(), "hi");
+    assert!(!paths.apps().join("wordcraft/share").exists());
+    assert_eq!(std::fs::read_dir(&paths.cache).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[trial]
+fn a_read_only_folder_left_by_an_earlier_unpack_is_removed_first() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let staging = dir.path().join("staging");
+    let left = staging.join("old/bin");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join("wordcraft"), "old").unwrap();
+    std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let file = dir.path().join("wordcraft.tar.gz");
+    tarball(&file, &["top/bin/wordcraft"]);
+    let tree = tree::unpack(App::by_id("wordcraft").unwrap(), &checked(file), &staging).unwrap();
+    assert_eq!(tree, staging.join("top"));
+    assert!(!left.exists());
+
+    // A file in place of the folder can't be emptied.
+    let file = dir.path().join("wordcraft.tar.gz");
+    let error = tree::unpack(App::by_id("wordcraft").unwrap(), &checked(file.clone()), &file).unwrap_err();
+    assert!(error.starts_with("couldn't empty "), "{error}");
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn an_appimage_changed_after_its_check_is_not_installed() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let apps = dir.path().join("apps");
+    std::fs::create_dir(&apps).unwrap();
+    let download = checked_download(dir.path().join("downloads/app"), "checked");
+    let install = || linux::install_appimage(&download, "app.AppImage", Some(&apps), None, true);
+    let (path, _) = install().unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "checked");
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o755);
+
+    std::fs::write(&download.file, "changed").unwrap();
+    assert_eq!(install(), Err(CHANGED_ERROR.into()));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "checked");
+    assert_eq!(std::fs::read_dir(&apps).unwrap().count(), 1, "the partial copy is removed");
+}
+
+/// Runs a root step's command line as this user.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn run_step(args: &[impl AsRef<std::ffi::OsStr>]) -> Result<(), String> {
+    root_outcome(std::process::Command::new(&args[0]).args(&args[1..]).status().unwrap().code())
+}
+
+/// A command that lists the paths it is given in `<out>` and their contents in `<out>.text`.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn listing(out: &Path) -> [&std::ffi::OsStr; 4] {
+    ["/bin/sh".as_ref(), "-c".as_ref(), r#"printf '%s\n' "$@" > "$0"; cat "$@" > "$0.text""#.as_ref(), out.as_os_str()]
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[trial]
+fn a_root_step_works_on_checked_copies_that_are_gone_afterwards() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let one = checked_download(dir.path().join("a b/app.deb"), "one ");
+    let mut two = checked_download(dir.path().join("c/app.deb"), "two");
+    two.sha256.make_ascii_uppercase();
+    let targets = [root_step::target(&one), root_step::target(&two)];
+    assert_eq!(run_step(&root_step::with_checked_copies(&listing(&out), &targets)), Ok(()));
+    assert_eq!(std::fs::read_to_string(dir.path().join("out.text")).unwrap(), "one two");
+    let paths = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(paths.lines().count(), 2);
+    for path in paths.lines() {
+        assert!(path.starts_with("/var/tmp/craft-update.") && path.ends_with("/app.deb"), "{path}");
+        assert!(!Path::new(path).exists(), "{path}");
+    }
+    // The command's own failure stays readable.
+    let failed = run_step(&root_step::with_checked_copies(&["/bin/sh", "-c", "exit 7"], &targets));
+    assert_eq!(failed, Err("the system installer stopped with error 7".into()));
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[trial]
+fn a_root_step_copies_a_relative_download_named_like_an_option() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let download = Checked { file: "-app.deb".into(), ..checked_download(dir.path().join("-app.deb"), "checked") };
+    let args = root_step::with_checked_copies(&listing(&out), &[root_step::target(&download)]);
+    let status = std::process::Command::new(&args[0]).args(&args[1..]).current_dir(dir.path()).status().unwrap();
+    assert_eq!(root_outcome(status.code()), Ok(()));
+    assert_eq!(std::fs::read_to_string(dir.path().join("out.text")).unwrap(), "checked");
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[trial]
+fn a_root_step_runs_nothing_when_one_download_changed_or_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let same = checked_download(dir.path().join("a.deb"), "a");
+    let other = checked_download(dir.path().join("b.deb"), "b");
+    let args = root_step::with_checked_copies(&listing(&out), &[root_step::target(&same), root_step::target(&other)]);
+    std::fs::write(&other.file, "c").unwrap();
+    assert_eq!(run_step(&args), root_outcome(Some(CHANGED)));
+    assert!(!out.exists());
+    // No more than the download's size is copied, so what was added after it stays out.
+    std::fs::write(&other.file, "b and more").unwrap();
+    assert_eq!(run_step(&args), Ok(()));
+    assert_eq!(std::fs::read_to_string(dir.path().join("out.text")).unwrap(), "ab");
+    std::fs::remove_file(&out).unwrap();
+    std::fs::remove_file(&other.file).unwrap();
+    assert_eq!(run_step(&args), root_outcome(Some(NOT_COPIED)));
+    assert!(!out.exists());
+    let result = crate::paths::tests::with_pipe(&other.file, "b", || run_step(&args));
+    assert_eq!(result, root_outcome(Some(NOT_COPIED)));
+    assert!(!out.exists());
+}
+
+/// A stand-in `timeout` puts a named pipe in the download's place after the root step has tested the
+/// file, then runs the real `timeout` with a shorter limit.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[trial]
+fn a_root_step_gives_up_on_a_download_replaced_by_a_pipe_after_its_test() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let download = checked_download(dir.path().join("app.deb"), "checked");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let real = find_in(&SYSTEM_BIN_DIRS, "timeout".as_ref()).unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+dir=${{0%/*}}
+shift
+rm "$dir/../app.deb" && mkfifo "$dir/../app.deb" || exit 1
+{} 1 "$@"
+code=$?
+echo "$code" > "$dir/code"
+exit "$code"
+"#,
+        real.display()
+    );
+    let stand_in = bin.join("timeout");
+    std::fs::write(&stand_in, script).unwrap();
+    std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let args = root_step::with_checked_copies(&listing(&out), &[root_step::target(&download)]);
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let status = std::process::Command::new(&args[0]).args(&args[1..]).env("PATH", path).status().unwrap();
+    // 124: the limit ended the wait for a writer.
+    assert_eq!(std::fs::read_to_string(bin.join("code")).unwrap(), "124\n");
+    assert_eq!(status.code(), Some(NOT_COPIED));
+    assert!(!out.exists());
+}
+
+/// What installs a package format for all users.
+#[cfg(target_os = "linux")]
+enum SystemWide {
+    /// The system's package tool.
+    PackageTool,
+    /// `flatpak install --system`.
+    Bundle,
+    /// The unpacking into `/usr/local` on FreeBSD.
+    Tree,
+    /// No root command of this crate.
+    NoRootCommand,
+}
+
+/// A new package format that root installs belongs in one of the arms that
+/// [`every_system_wide_install_refuses_a_download_changed_during_the_password_prompt`] tests.
+#[cfg(target_os = "linux")]
+fn system_wide(kind: PackageKind) -> SystemWide {
+    match kind {
+        PackageKind::Deb | PackageKind::Rpm | PackageKind::ArchPkg => SystemWide::PackageTool,
+        PackageKind::Flatpak => SystemWide::Bundle,
+        PackageKind::TarGz => SystemWide::Tree,
+        PackageKind::Msi | PackageKind::PortableZip | PackageKind::Dmg | PackageKind::AppImage => SystemWide::NoRootCommand,
+    }
+}
+
+/// Writes the shell script `text` as the program `file`. `install` copies it there, because a file
+/// that another thread's child process still has open for writing can't be run.
+#[cfg(target_os = "linux")]
+fn program(file: &Path, text: &str) {
+    let script = file.with_extension("script");
+    std::fs::write(&script, format!("#!/bin/sh\n{text}\n")).unwrap();
+    assert!(std::process::Command::new("install").args(["-m", "755"]).args([script.as_path(), file]).status().unwrap().success());
+}
+
+/// Installs a download of `kind` with a stand-in for its package tool, and returns the result and
+/// what the tool installed. The download becomes `prompt` while the password prompt is open.
+#[cfg(target_os = "linux")]
+fn install_with_stand_in_tool(kind: PackageKind, prompt: Option<&str>) -> (Result<(), String>, Option<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let tools = dir.path().join("tools");
+    std::fs::create_dir(&tools).unwrap();
+    let copy = r#"for package; do :; done; cat "$package" > "${0%/*}/installed""#;
+    program(&tools.join(linux::install_command(kind).unwrap()[0]), copy);
+    let download = checked_download(dir.path().join("app.package"), "checked");
+    let run = |args: &[&std::ffi::OsStr]| {
+        if let Some(text) = prompt {
+            std::fs::write(&download.file, text).unwrap();
+        }
+        run_step(args)
+    };
+    let queue = crate::queue::Queue::new();
+    let flatpak = || std::process::Command::new("false");
+    let root = linux::Root { queue: &queue, run: &run, flatpak: &flatpak };
+    let programs = [tools.to_str().unwrap()];
+    let result = linux::install_package_with(&programs, &root, kind, &download, None, &Stop::default(), &mut |_| {});
+    let installed = match std::fs::read_to_string(tools.join("installed")) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => panic!("couldn't read what the tool installed: {e}"),
+    };
+    (result, installed)
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_missing_package_tool_fails_before_running_as_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let tools = dir.path().join("tools");
+    std::fs::create_dir(&tools).unwrap();
+    let programs = [tools.to_str().unwrap()];
+    let download = checked_download(dir.path().join("app.package"), "checked");
+    let queue = crate::queue::Queue::new();
+    let root = linux::Root { queue: &queue, run: &|_| panic!("ran without a package tool"), flatpak: &|| std::process::Command::new("false") };
+    for kind in [PackageKind::Deb, PackageKind::Rpm, PackageKind::ArchPkg] {
+        let program = linux::install_command(kind).unwrap()[0];
+        let result = linux::install_package_with(&programs, &root, kind, &download, None, &Stop::default(), &mut |_| {});
+        assert_eq!(result, Err(format!("{program} isn't installed")), "{kind:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn every_system_wide_install_refuses_a_download_changed_during_the_password_prompt() {
+    let changed = root_outcome(Some(CHANGED));
+    let dir = tempfile::tempdir().unwrap();
+    for kind in PackageKind::ALL {
+        match system_wide(kind) {
+            SystemWide::PackageTool => {
+                assert_eq!(install_with_stand_in_tool(kind, None), (Ok(()), Some("checked".into())), "{kind:?}");
+                assert_eq!(install_with_stand_in_tool(kind, Some("changed")), (changed.clone(), None), "{kind:?}");
+            }
+            SystemWide::Bundle => {
+                let bundle = checked_download(dir.path().join("app.flatpak"), "checked");
+                let pkexec = dir.path().join("pkexec");
+                program(&pkexec, r#"printf changed > "${0%/*}/app.flatpak"; exec "$@""#);
+                let queue = crate::queue::Queue::new();
+                let root = linux::Root { queue: &queue, run: &|_| Ok(()), flatpak: &|| panic!("ran per-user Flatpak") };
+                let missing = || Err("pkexec lookup failed".into());
+                let result = linux::update_flatpak_bundle_via(&root, &bundle, FLATPAK_ID, Some(&missing), &Stop::default(), &mut |_| {});
+                assert_eq!(result, Err("pkexec lookup failed".into()), "{kind:?}");
+                let find_pkexec = || Ok(Some(pkexec.clone()));
+                let result = linux::update_flatpak_bundle_via(&root, &bundle, FLATPAK_ID, Some(&find_pkexec), &Stop::default(), &mut |_| {});
+                assert_eq!(result, changed, "{kind:?}");
+            }
+            SystemWide::Tree => {
+                let (file, other) = (dir.path().join("photocraft.tar.gz"), dir.path().join("other.tar.gz"));
+                tarball(&file, &["bin/photocraft"]);
+                tarball(&other, &["bin/photocraft", "bin/other"]);
+                let prefix = dir.path().join("local");
+                let download = checked(file);
+                let run = |args: &[&std::ffi::OsStr]| {
+                    std::fs::rename(&other, &download.file).unwrap();
+                    run_step(args)
+                };
+                assert_eq!(root_step::install_tree(&crate::suite::PHOTOCRAFT, &prefix, &download, &run), changed, "{kind:?}");
+                assert!(!prefix.exists(), "{kind:?}");
+            }
+            SystemWide::NoRootCommand => {
+                assert!(linux::install_command(kind).is_none(), "{kind:?}");
+                let download = checked_download(dir.path().join("app.package"), "checked");
+                let queue = crate::queue::Queue::new();
+                let root = linux::Root { queue: &queue, run: &|_| panic!("ran as root"), flatpak: &|| panic!("ran Flatpak") };
+                let result = linux::install_package_with(&[], &root, kind, &download, None, &Stop::default(), &mut |_| {});
+                assert_eq!(result, Err(format!("{} isn't a system package", kind.label())), "{kind:?}");
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_system_wide_bundle_is_checked_again_by_the_root_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = checked_download(dir.path().join("app.flatpak"), "checked");
+    let sandbox = linux::system_bundle_args(None, &bundle);
+    let host = linux::system_bundle_args(Some(Path::new("/usr/bin/pkexec")), &bundle);
+    assert_eq!(sandbox[..4], ["flatpak-spawn", "--host", "pkexec", "/bin/sh"]);
+    assert_eq!(host[..2], ["/usr/bin/pkexec", "/bin/sh"]);
+    let step = &host[1..];
+    assert_eq!(&sandbox[3..], step);
+    let flatpak = step.iter().position(|a| a == "/usr/bin/flatpak").unwrap();
+    assert_eq!(step[flatpak + 1..], ["install", "--system", "-y", "--noninteractive", "--reinstall", "--bundle"]);
+    let run = || std::process::Command::new(&step[0]).args(&step[1..]).output().unwrap();
+    std::fs::write(&bundle.file, "changed").unwrap();
+    let changed = run();
+    assert_eq!(changed.status.code(), Some(CHANGED));
+    assert_eq!(linux::flatpak_bundle_error(&changed), root_outcome(Some(CHANGED)));
+    std::fs::remove_file(&bundle.file).unwrap();
+    let missing = run();
+    assert_eq!(missing.status.code(), Some(NOT_COPIED));
+    assert_eq!(linux::flatpak_bundle_error(&missing), root_outcome(Some(NOT_COPIED)));
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[trial]
+fn a_root_step_unpacks_tarball_layouts_into_the_prefix() {
+    let app = &crate::suite::PHOTOCRAFT;
+    let desktop = format!("share/applications/{}.desktop", app.bundle_id());
+    let flat = ["top/photocraft".to_string(), format!("top/{}.desktop", app.bundle_id()), "top/README".into()];
+    let tree = ["top/bin/photocraft".to_string(), format!("top/{desktop}")];
+    let at_root = ["bin/photocraft".to_string(), desktop.clone()];
+    for entries in [&flat[..], &tree[..], &at_root[..]] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("photocraft.tar.gz");
+        tarball(&file, &entries.iter().map(String::as_str).collect::<Vec<_>>());
+        let download = checked(file);
+        let staged = tree::unpack(app, &download, &dir.path().join("staging")).unwrap();
+        let expected = tree::files(&staged).unwrap();
+        // The root step reads nothing from the staging folder.
+        std::fs::remove_dir_all(dir.path().join("staging")).unwrap();
+        let prefix = dir.path().join("local");
+        assert_eq!(root_step::install_tree(app, &prefix, &download, &|args| run_step(args)), Ok(()));
+        assert_eq!(tree::files(&prefix).unwrap(), expected);
+        assert_eq!(expected, [PathBuf::from("bin/photocraft"), PathBuf::from(&desktop)]);
+        // A folder where the binary goes stops the install instead of taking the binary in.
+        let taken = dir.path().join("taken");
+        std::fs::create_dir_all(taken.join("bin/photocraft")).unwrap();
+        assert!(root_step::install_tree(app, &taken, &download, &|args| run_step(args)).is_err());
+        assert!(!taken.join("bin/photocraft/photocraft").exists());
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("photocraft.tar.gz");
+    tarball(&file, &[&desktop]);
+    let prefix = dir.path().join("local");
+    assert!(root_step::install_tree(app, &prefix, &checked(file), &|args| run_step(args)).is_err());
+    assert!(!prefix.exists());
 }
 
 #[cfg(target_os = "linux")]
 #[trial]
 fn a_self_update_never_uninstalls_the_app_it_runs_from() {
     // The update landed earlier and never restarted, so only the restart is left.
-    let (result, calls) = with_fake_flatpak("1.14.6", 1, ALREADY_THERE, 0, |root| update_bundle(root, false));
+    let (result, calls) = with_fake_flatpak("1.14.6", 1, ALREADY_THERE, 0, update_bundle);
     assert_eq!((result, calls), (Ok(()), vec![INSTALL_CALL.to_string()]));
 
-    let (result, calls) = with_fake_flatpak("1.14.6", 0, ALREADY_THERE, 0, |root| update_bundle(root, false));
+    let (result, calls) = with_fake_flatpak("1.14.6", 0, ALREADY_THERE, 0, update_bundle);
     assert_eq!((result, calls), (Ok(()), vec![INSTALL_CALL.to_string()]));
 
     // Anything else is still a failure: a broken bundle, or one holding another app.
     for why in ["Invalid checksum", "ai.storyteller.photocraft already installed"] {
-        let (result, calls) = with_fake_flatpak("1.14.6", 1, why, 0, |root| update_bundle(root, false));
+        let (result, calls) = with_fake_flatpak("1.14.6", 1, why, 0, update_bundle);
         assert_eq!(result, Err(format!("Flatpak couldn't install the bundle: Failed to install bundle: {why}")));
         assert_eq!(calls, [INSTALL_CALL]);
     }
+}
+
+/// Both tries of a per-user install read the checked bundle when the download changes before each
+/// Flatpak command. A download that changed earlier stops the install before anything is uninstalled.
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_per_user_bundle_changed_after_its_check_is_not_installed() {
+    let install = |changed_before: bool| {
+        with_fake_flatpak("1.14.6", 1, ALREADY_THERE, 0, |root| {
+            let dir = tempfile::tempdir().unwrap();
+            let download = checked_download(dir.path().join("app.flatpak"), "checked");
+            let change = || std::fs::write(&download.file, "changed").unwrap();
+            if changed_before {
+                change();
+            }
+            let flatpak = || {
+                change();
+                (root.flatpak)()
+            };
+            let root = linux::Root { queue: root.queue, run: root.run, flatpak: &flatpak };
+            let result = linux::install_package_via(&root, PackageKind::Flatpak, &download, Some(FLATPAK_ID), &Stop::default(), &mut |_| {});
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "the copy has no name");
+            result
+        })
+    };
+    let uninstall = format!("uninstall --user -y --noninteractive {FLATPAK_ID}");
+    assert_eq!(install(false), (Ok(()), [INSTALL_CALL, "--version", &uninstall, INSTALL_CALL].map(str::to_string).into()));
+    assert_eq!(install(true), (Err(CHANGED_ERROR.into()), Vec::new()));
 }
 
 /// [`try_flatpak_migration`] with a `flatpak` that is there. Returns the result and the calls.
@@ -685,7 +1122,7 @@ fn an_oversized_pax_record_is_refused_before_tar_buffers_it() {
     gz.write_all(header.as_bytes()).unwrap();
     gz.write_all(&vec![b'a'; (1 << 20) + 512]).unwrap();
     gz.finish().unwrap();
-    let err = tree::unpack(App::by_id("wordcraft").unwrap(), &file, &dir.path().join("staging")).unwrap_err();
+    let err = tree::unpack(App::by_id("wordcraft").unwrap(), &checked(file), &dir.path().join("staging")).unwrap_err();
     assert!(err.contains("oversized metadata"), "{err}");
 }
 
@@ -1060,7 +1497,7 @@ pub(crate) mod macos_checks {
     /// [`macos::install_dmg`] for a job nobody cancels.
     fn install_dmg(
         app: &App,
-        dmg: &Path,
+        dmg: &Checked,
         existing: Option<&Installed>,
         destination: Option<&Path>,
         replace: bool,
@@ -1192,29 +1629,8 @@ pub(crate) mod macos_checks {
         }
     }
 
-    #[trial]
-    fn an_install_that_ended_partway_does_not_block_the_next() {
-        let dir = tempfile::tempdir().unwrap();
-        let apps = dir.path().join("Applications");
-        let current = bundle(&apps, "0.5.0");
-        let existing = Installed {
-            version: None,
-            source: InstallSource::MacApp,
-            location: current.display().to_string(),
-            package: None,
-            externally_managed: false,
-            origin: None,
-            installation: None,
-        };
-        let paths = Paths::under(dir.path());
-        let image = dmg(dir.path(), "0.6.0");
-
-        // What an install in a process that has ended left behind: its image still attached,
-        // and the copy it was making beside the app.
-        let mut ended = std::process::Command::new("/usr/bin/true").spawn().unwrap();
-        let pid = ended.id();
-        ended.wait().unwrap();
-        let mount = paths.cache.join(format!("mount-photocraft-{pid}-1"));
+    /// Attaches `image` at `mount` as an install does, until dropped.
+    fn attach(image: &Path, mount: PathBuf) -> Attached {
         std::fs::create_dir_all(&mount).unwrap();
         // One request at a time, as in `dmg`. A detach elsewhere can still keep the disk-image
         // helper busy, and it turns the attach away; the test's `hdiutil` helper then asks again.
@@ -1231,8 +1647,119 @@ pub(crate) mod macos_checks {
                 image.as_os_str(),
             ])
         };
-        let _attached = Attached(mount.clone());
+        let attached = Attached(mount);
         assert!(output.status.success(), "hdiutil attach failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+        attached
+    }
+
+    /// The names in `cache` of the mount points and the disk image copies of installs.
+    fn left_in(cache: &Path) -> Vec<String> {
+        let names = std::fs::read_dir(cache).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+        names.filter(|n| n.starts_with("mount-") || n.starts_with("image-")).collect()
+    }
+
+    /// The download is attached elsewhere, and `hdiutil` refuses to attach the same file twice, so
+    /// the install succeeds only from a copy.
+    #[trial]
+    fn a_disk_image_is_opened_from_a_checked_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let current = bundle(&dir.path().join("Applications"), "0.5.0");
+        let paths = Paths::under(dir.path());
+        let image = checked(dmg(dir.path(), "0.6.0"));
+        let _attached = attach(&image.file, dir.path().join("elsewhere"));
+        let expect = Expect { team: None, version: None, quit_first: false };
+        let install = |image: &Checked| install_dmg(photocraft(), image, Some(&found_at(&current)), None, false, &paths, &expect);
+
+        let other = Checked { sha256: "0".repeat(64), ..image.clone() };
+        assert_eq!(install(&other), Err(CHANGED_ERROR.into()));
+        assert_eq!(version_at(&current), "0.5.0");
+        assert_eq!(left_in(&paths.cache), [""; 0]);
+
+        assert_eq!(install(&image), Ok(current.clone()));
+        assert_eq!(version_at(&current), "0.6.0");
+        assert_eq!(left_in(&paths.cache), [""; 0]);
+    }
+
+    #[trial]
+    fn a_disk_image_copy_that_may_still_be_attached_stays_for_a_later_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let failed = |detached: Result<(), String>| {
+            let copy = tempfile::NamedTempFile::new_in(dir.path()).unwrap().into_temp_path();
+            let path = copy.to_path_buf();
+            (macos::not_attached("no mountable file systems", copy, |_| detached.clone()), path.exists())
+        };
+        assert_eq!(failed(Ok(())), ("couldn't open the disk image: no mountable file systems".into(), false));
+        let (reason, kept) = failed(Err("Resource busy".into()));
+        assert_eq!(reason, "couldn't open the disk image: no mountable file systems; the disk image may still be attached (Resource busy)");
+        assert!(kept);
+    }
+
+    #[trial]
+    fn only_disk_image_copies_of_installs_that_ended_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ended, running, ours) = (4_000_001, 4_000_002, std::process::id());
+        let file = |name: String| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "image").unwrap();
+            path
+        };
+        let left = file(format!("image-photocraft-{ended}-Ab12Cd.dmg"));
+        let kept = [
+            file(format!("image-photocraft-{running}-Ab12Cd.dmg")),
+            file(format!("image-photocraft-{ours}-Ab12Cd.dmg")),
+            file(format!("image-vectorcraft-{ended}-Ab12Cd.dmg")),
+            file(format!("image-photocraft-{ended}-Ab12Cd")),
+            file(format!("image-photocraft-{ended}-holiday.dmg")),
+        ];
+        let attached = file(format!("image-photocraft-{ended}-Zz99Zz.dmg"));
+        let asked = std::cell::RefCell::new(Vec::new());
+        macos::clear_images(
+            photocraft(),
+            dir.path(),
+            // This process counts as ended too; its copy stays all the same.
+            |pid| pid != running,
+            |image| {
+                assert!(image.exists(), "a copy is detached before it is removed");
+                asked.borrow_mut().push(image.to_path_buf());
+                if image == attached { Err("Permission denied".into()) } else { Ok(()) }
+            },
+        );
+        let mut asked = asked.into_inner();
+        asked.sort();
+        assert_eq!(asked, [left.clone(), attached.clone()]);
+        assert!(!left.exists());
+        for path in kept.iter().chain([&attached]) {
+            assert!(path.exists(), "{} was removed", path.display());
+        }
+    }
+
+    #[trial]
+    fn an_install_that_ended_partway_does_not_block_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = dir.path().join("Applications");
+        let current = bundle(&apps, "0.5.0");
+        let existing = Installed {
+            version: None,
+            source: InstallSource::MacApp,
+            location: current.display().to_string(),
+            package: None,
+            externally_managed: false,
+            origin: None,
+            installation: None,
+        };
+        let paths = Paths::under(dir.path());
+        let image = checked(dmg(dir.path(), "0.6.0"));
+
+        // What an install in a process that has ended left behind: its image still attached,
+        // the copy of the image, and the copy it was making beside the app.
+        let mut ended = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let pid = ended.id();
+        ended.wait().unwrap();
+        let mount = paths.cache.join(format!("mount-photocraft-{pid}-1"));
+        std::fs::create_dir_all(&paths.cache).unwrap();
+        let copy = paths.cache.join(format!("image-photocraft-{pid}-Ab12Cd.dmg"));
+        std::fs::copy(&image.file, &copy).unwrap();
+        let _attached = attach(&copy, mount.clone());
         let staging = apps.join(format!(".artcraft-launcher-staging-{pid}-Ab12Cd"));
         bundle(&staging, "0.6.0");
         std::fs::write(staging.join(".artcraft-launcher-staging"), "").unwrap();
@@ -1246,8 +1773,7 @@ pub(crate) mod macos_checks {
             std::fs::read_dir(&apps).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>(),
             [std::ffi::OsString::from("PhotoCraft.app")]
         );
-        let mounts = std::fs::read_dir(&paths.cache).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("mount-"));
-        assert_eq!(mounts.count(), 0);
+        assert_eq!(left_in(&paths.cache), [""; 0]);
     }
 
     #[trial]
@@ -1443,10 +1969,41 @@ pub(crate) mod macos_checks {
             image(&format!("/private{ours}"), &[("/dev/disk8", None)]),
         );
         let paths = [PathBuf::from(ours)];
-        assert_eq!(super::macos::unmounted_attachments(&info, &paths), ["/dev/disk5"]);
+        assert_eq!(super::macos::unmounted_attachments(&info, &paths).unwrap(), ["/dev/disk5"]);
         let both = [PathBuf::from(ours), PathBuf::from(format!("/private{ours}"))];
-        assert_eq!(super::macos::unmounted_attachments(&info, &both), ["/dev/disk5", "/dev/disk8"]);
-        assert!(super::macos::unmounted_attachments("hdiutil: info failed", &paths).is_empty());
+        assert_eq!(super::macos::unmounted_attachments(&info, &both).unwrap(), ["/dev/disk5", "/dev/disk8"]);
+        let error = super::macos::unmounted_attachments("hdiutil: info failed", &paths).unwrap_err();
+        assert!(error.starts_with("couldn't read the list of attached disk images ("), "{error}");
+        for images in ["", "<key>images</key><string>none</string>"] {
+            let info = format!("<plist version=\"1.0\"><dict>{images}</dict></plist>");
+            let error = super::macos::unmounted_attachments(&info, &paths).unwrap_err();
+            assert_eq!(error, "couldn't read the list of attached disk images (it has no images)");
+        }
+    }
+
+    #[trial]
+    fn a_disk_image_counts_as_detached_only_after_a_look_at_the_attachments() {
+        let image = Path::new("/nowhere/image.dmg");
+        let none = r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>images</key><array/></dict></plist>"#;
+        let detach = |running: Result<bool, String>, info: &str| {
+            let calls = std::cell::Cell::new(0);
+            let result = macos::detach_unmounted_with(
+                image,
+                |_| running,
+                |_, _, _| {
+                    calls.set(calls.get() + 1);
+                    Ok(info.to_string())
+                },
+            );
+            (result, calls.get())
+        };
+        assert_eq!(detach(Ok(false), none), (Ok(()), 1));
+        assert_eq!(detach(Ok(true), none), (Err("an attach of the image is still running".into()), 0));
+        assert_eq!(detach(Err("no answer".into()), none), (Err("couldn't check for a running attach of the image (no answer)".into()), 0));
+        let (unreadable, calls) = detach(Ok(false), "hdiutil: info failed");
+        assert_eq!(calls, 1);
+        assert_eq!(unreadable, macos::unmounted_attachments("hdiutil: info failed", &[]).map(|_| ()));
+        assert!(unreadable.is_err());
     }
 }
 
@@ -1457,4 +2014,62 @@ fn only_a_dismissed_password_prompt_counts_as_a_cancel() {
     let refused = root_outcome(Some(127)).unwrap_err();
     assert_ne!(refused, CANCELLED);
     assert!(refused.contains("polkit authentication agent"), "{refused}");
+    assert_eq!(root_outcome(Some(CHANGED)), Err("a download changed after it was checked, so nothing was installed".into()));
+    assert_eq!(root_outcome(Some(NOT_COPIED)), Err("a download couldn't be copied into /var/tmp to install it, so nothing was installed".into()));
+}
+
+/// The file Windows Installer opens is the one that was checked: it can't be changed, moved or
+/// removed while it is held, and its path doesn't go through a junction that could be changed.
+#[cfg(windows)]
+#[trial]
+fn a_checked_msi_stays_the_same_file_while_it_is_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("downloads");
+    let download = checked_download(folder.join("app.msi"), "package");
+    let link = dir.path().join("junction");
+    let made = std::process::Command::new("cmd.exe").args(["/C", "mklink", "/J"]).arg(&link).arg(&folder).status().unwrap();
+    assert!(made.success());
+    let msi = windows::HeldMsi::open(&link.join("app.msi"), &download.sha256).unwrap();
+    assert_eq!(msi.path(), msi_path(&download.file).unwrap());
+    assert_eq!(std::fs::read(&download.file).unwrap(), b"package");
+    assert!(std::fs::write(&download.file, "other").is_err());
+    assert!(std::fs::remove_file(&download.file).is_err());
+    assert!(std::fs::rename(&download.file, folder.join("old.msi")).is_err());
+    assert!(std::fs::rename(&folder, dir.path().join("moved")).is_err());
+    drop(msi);
+    std::fs::write(&download.file, "other").unwrap();
+    assert_eq!(windows::HeldMsi::open(&download.file, &download.sha256).unwrap_err(), CHANGED_ERROR);
+}
+
+#[cfg(windows)]
+#[trial]
+fn an_msi_changed_after_its_check_is_not_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let download = checked_download(dir.path().join("app.msi"), "package");
+    let run = || windows::run_msi(&download, None, &Stop::default(), &mut |_| {});
+    let writer = std::fs::File::options().write(true).open(&download.file).unwrap();
+    let error = run().unwrap_err();
+    assert!(error.contains("couldn't read"), "another program can still write the file: {error}");
+    drop(writer);
+    std::fs::write(&download.file, "other").unwrap();
+    assert_eq!(run(), Err(CHANGED_ERROR.into()));
+    assert!(!msi_log(&download.file).exists(), "the installer writes its log when it starts");
+}
+
+/// Windows Installer can open a package that is held. The file isn't a real package, which is error
+/// 1620; a package it can't open is another error.
+#[cfg(windows)]
+#[trial]
+fn windows_installer_opens_a_held_msi() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const NOT_A_PACKAGE: i32 = 1620;
+    let dir = tempfile::tempdir().unwrap();
+    let download = checked_download(dir.path().join("app.msi"), "package");
+    let msi = windows::HeldMsi::open(&download.file, &download.sha256).unwrap();
+    let error = windows::reinstall_with_ui(&msi, &[], None, true).unwrap_err();
+    assert!(error.contains(&format!("error {NOT_A_PACKAGE}")), "{error}");
+    drop(msi);
+    let _unshared = std::fs::File::options().read(true).share_mode(0).open(&download.file).unwrap();
+    let status = reinstall_command_ui(Path::new("msiexec.exe"), &download.file, &[], true).unwrap().status().unwrap();
+    assert_ne!(status.code(), Some(NOT_A_PACKAGE));
 }

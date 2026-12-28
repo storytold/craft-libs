@@ -408,9 +408,10 @@ pub struct Scoped {
     /// The width a body that sizes its width from its content was offered this pass, less its padding: the room its
     /// direct children share across a column or along a row, wider than the body's own band before it measured them.
     pub(crate) offered: Option<f32>,
-    /// The least width the content-sized body that encloses the scope is shown at: its container's least width, less
-    /// the regions beside the body and a side label's column. The body's column, measured narrower, is shown across it,
-    /// so it measures its held children at that width (`run_column`).
+    /// The least width the enclosing content-sized body shows at, inside the padding and less the regions beside the
+    /// body and a side label's column. A stack uses the container's least width to measure its held children
+    /// (`run_column`). When measuring a grid, the width also accounts for the region sizes already known
+    /// (`run_grid`). A region measured only after the body, such as a footer on the first sweep, is left out.
     pub(crate) shown_least: Option<f32>,
     /// The line length of paragraphs: the wrap width (`ContainerProps::wrap_width`) of the innermost container that
     /// declares one and takes its width from its content. A wrapping text in a wider room breaks its lines there, so
@@ -750,6 +751,7 @@ impl Scoped {
         self.inherited_mut().values.set(PressKeepsFocus(false));
         self.inherited_mut().values.set(EnterConfirms(false));
         self.inherited_mut().values.set(windows::OnMoveBand(false));
+        self.inherited_mut().values.set(crate::style::PanelRules::Theme);
     }
 
     /// Keep the outermost fitting row in this strip view as the reveal target, in the view's layer.

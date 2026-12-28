@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use craft_control_protocol::connections::{Connections, Refused, Seat as ConnectionSeat, discard_received};
+use craft_control_protocol::connections::{Connections, Refused, Seat as ConnectionSeat, close_tcp, discard_received};
 use craft_control_protocol::{ReadFailure, TOKEN_WAIT, send};
 use serde_json::{Value, json};
 
@@ -218,7 +218,7 @@ impl Accepted {
 
     fn close_all(&self) {
         for (_, stream) in self.lock().drain(..) {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
+            close_tcp(&stream);
         }
     }
 }
@@ -673,7 +673,7 @@ impl Drop for Subscription {
         self.seat.release();
         // The socket closes now, not when the thread next looks; a line blocked on a client that
         // stopped reading ends too.
-        let _ = self.lines.socket.shutdown(std::net::Shutdown::Both);
+        close_tcp(&self.lines.socket);
     }
 }
 
@@ -1685,7 +1685,6 @@ mod tests {
     /// places fill, the hub refuses the next connection.
     #[test]
     fn a_client_with_the_token_is_served_while_silent_connections_fill_every_waiting_place() {
-        use std::io::Read;
         let token = "0123456789abcdef0123456789abcdef";
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1710,20 +1709,23 @@ mod tests {
             BufReader::new(s).read_line(&mut l).unwrap();
             serde_json::from_str::<Value>(&l).unwrap()
         };
-        let mut silent: Vec<TcpStream> = (0..MAX_WAITING).map(|_| connect()).collect();
-        let mut client = connect();
-        writeln!(client, "{}", json!({"id": 0, "method": "ui.view", "token": token})).unwrap();
-        let reply = line(&client);
-        assert_eq!(reply["ok"], true, "{reply}");
-        let closed = match silent[0].read(&mut [0; 1]) {
-            Ok(n) => n == 0,
-            Err(e) => !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut),
+        let ask = |client: &mut TcpStream| {
+            writeln!(client, "{}", json!({"id": 0, "method": "ui.view", "token": token})).unwrap();
+            let reply = line(client);
+            assert_eq!(reply["ok"], true, "{reply}");
         };
-        assert!(closed, "the oldest silent connection is still open");
+        let mut clients = Vec::new();
+        let sign_in = || {
+            let mut client = connect();
+            ask(&mut client);
+            clients.push(client.try_clone().unwrap());
+            client
+        };
+        craft_testkit::waiting::fill_waiting_places(MAX_WAITING, connect, sign_in, ask);
 
-        // Each seat frees its waiting place as soon as it signs in.
+        // The clients are still connected. Each seat frees its waiting place as soon as it signs in.
         let mut seats = Vec::new();
-        for _ in 1..MAX_CONNECTIONS {
+        for _ in clients.len()..MAX_CONNECTIONS {
             let mut seat = hub.connections.admit(|| {}).unwrap();
             seat.sign_in().unwrap();
             seats.push(seat);
@@ -1776,7 +1778,9 @@ mod tests {
         let listener = reserved.listen().unwrap();
         let port = reserved.port();
         let (tx, rx) = channel::<ControlRequest>();
+        let (requests_open, requests_ended) = channel::<()>();
         std::thread::spawn(move || {
+            let _requests_open = requests_open;
             for req in rx {
                 let _ = req.reply.send(json!({"ok": true, "result": req.method}));
             }
@@ -1800,6 +1804,9 @@ mod tests {
                 assert!(!matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut), "the connection ends, not waits: {e}")
             }
         }
+        // The connection's thread held the last sender of requests while it waited for the next line.
+        let ended = requests_ended.recv_timeout(Duration::from_secs(60));
+        assert_eq!(ended, Err(std::sync::mpsc::RecvTimeoutError::Disconnected), "the connection's thread ends");
         // `stop` returns once the port is closed.
         let bound = reserved.listen();
         assert!(bound.is_ok(), "the port is free again: {:?}", bound.err());

@@ -4,6 +4,7 @@ use crate::canvas::Canvas;
 use crate::dib::Rgba;
 use crate::{Item, MAX_BYTES, Seg, is_metafile, parse};
 
+mod chunks;
 mod clips;
 mod limits;
 mod model;

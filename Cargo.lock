@@ -1950,6 +1950,7 @@ dependencies = [
  "craft-media",
  "craft-media-catalog",
  "craft-media-source",
+ "craft-memory",
  "craft-menu",
  "craft-mesh",
  "craft-mesh-ops",
@@ -2101,6 +2102,7 @@ version = "0.1.0"
 name = "craft-affinity"
 version = "0.1.0"
 dependencies = [
+ "craft-media",
  "craft-testkit",
  "crc32fast",
  "flate2",
@@ -2117,6 +2119,8 @@ dependencies = [
  "craft-control-protocol",
  "craft-jsonrpc",
  "craft-mcp",
+ "craft-platform",
+ "craft-testkit",
  "craft-theme",
  "craft-ui",
  "egui",
@@ -2449,6 +2453,7 @@ dependencies = [
  "craft-esign",
  "egui",
  "egui_kittest",
+ "getrandom 0.4.3",
  "image",
  "serde_json",
 ]
@@ -2536,6 +2541,7 @@ name = "craft-control-protocol"
 version = "0.1.0"
 dependencies = [
  "craft-jsonrpc",
+ "craft-win32",
  "getrandom 0.3.4",
  "serde_json",
  "subtle",
@@ -2716,6 +2722,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "craft-ecproj-format",
+ "craft-media",
  "craft-pcraft-format",
  "craft-testkit",
  "craft-vectorcraft-format",
@@ -2834,6 +2841,7 @@ version = "0.1.0"
 dependencies = [
  "acadrust",
  "craft-dxf",
+ "craft-memory",
  "log",
 ]
 
@@ -3063,6 +3071,8 @@ dependencies = [
  "encoding_rs",
  "fontique",
  "harfrust 0.13.3",
+ "icu_normalizer",
+ "icu_properties",
  "kurbo",
  "notify",
  "rustix 1.1.6",
@@ -3574,6 +3584,7 @@ dependencies = [
  "craft-jxl",
  "craft-media-testkit",
  "craft-metadata",
+ "craft-testkit",
  "craft-tiff",
  "craft-video",
  "crc32fast",
@@ -3642,6 +3653,7 @@ version = "0.1.0"
 dependencies = [
  "craft-atomic",
  "craft-control-protocol",
+ "craft-testkit",
  "getrandom 0.2.17",
  "interprocess",
  "jiff",
@@ -3712,7 +3724,9 @@ dependencies = [
  "brotli-decompressor 5.0.3",
  "craft-cms",
  "craft-color",
+ "craft-testkit",
  "jixel",
+ "jxl-grid",
  "jxl-oxide",
  "thiserror 2.0.21",
 ]
@@ -3972,6 +3986,14 @@ name = "craft-media-testkit"
 version = "0.1.0"
 dependencies = [
  "craft-testkit",
+]
+
+[[package]]
+name = "craft-memory"
+version = "0.1.0"
+dependencies = [
+ "sysinfo",
+ "winsafe",
 ]
 
 [[package]]
@@ -4431,6 +4453,7 @@ dependencies = [
  "craft-host",
  "craft-http-log",
  "craft-i18n",
+ "craft-memory",
  "craft-png",
  "craft-testkit",
  "craft-theme",
@@ -4758,6 +4781,7 @@ name = "craft-raw"
 version = "0.1.0"
 dependencies = [
  "craft-crw",
+ "craft-jxl",
  "craft-metadata",
  "craft-testkit",
  "craft-tiff",
@@ -5049,6 +5073,7 @@ dependencies = [
  "craft-atomic",
  "craft-platform",
  "dirs",
+ "getrandom 0.4.3",
  "keyring",
  "keyring-core",
  "log",
@@ -5149,6 +5174,7 @@ dependencies = [
  "kurbo",
  "libc",
  "log",
+ "peak_alloc",
  "png 0.18.1",
  "process-wrap",
  "proptest",
@@ -5647,6 +5673,7 @@ dependencies = [
  "verifysign",
  "winreg",
  "winsafe",
+ "winx",
  "zip",
 ]
 
@@ -5795,6 +5822,7 @@ version = "0.1.0"
 dependencies = [
  "craft-host",
  "craft-platform",
+ "getrandom 0.4.3",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
@@ -5848,7 +5876,7 @@ dependencies = [
 [[package]]
 name = "craft-winprint-gdi"
 version = "0.1.0"
-source = "git+https://github.com/storytold/winprint.rs?rev=bedb1ab87a049abb64f3dd1c2f904138f97d2183#bedb1ab87a049abb64f3dd1c2f904138f97d2183"
+source = "git+https://github.com/storytold/winprint.rs?rev=e157fbd3e89989cc3deb4db63dd3f527c76673bb#e157fbd3e89989cc3deb4db63dd3f527c76673bb"
 dependencies = [
  "windows-sys 0.61.2",
 ]
@@ -9097,8 +9125,6 @@ dependencies = [
 [[package]]
 name = "jxl-color"
 version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f316b1358c1711755b3ee8e8cb5c4a1dad12e796233088a7a513440782de80b2"
 dependencies = [
  "jxl-bitstream",
  "jxl-coding",
@@ -9112,8 +9138,6 @@ dependencies = [
 [[package]]
 name = "jxl-frame"
 version = "0.13.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d967c6fd669c7c01060b5022d8835fa82fd46b06ffc98b549f17600a097c2b3"
 dependencies = [
  "jxl-bitstream",
  "jxl-coding",
@@ -9182,8 +9206,6 @@ dependencies = [
 [[package]]
 name = "jxl-oxide"
 version = "0.12.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d36c662923f47586880211f3bc7c0d83fb3a9b410d278c7bde93450748abeef3"
 dependencies = [
  "brotli-decompressor 5.0.3",
  "jxl-bitstream",
@@ -9210,8 +9232,6 @@ dependencies = [
 [[package]]
 name = "jxl-render"
 version = "0.12.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d34386bfdb6a19b5a30cc9beb4d475d537422c31ae8c39bb69640fcce3fcaf19"
 dependencies = [
  "bytemuck",
  "jxl-bitstream",
@@ -11038,6 +11058,12 @@ dependencies = [
  "memchr",
  "ryu",
 ]
+
+[[package]]
+name = "peak_alloc"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ccc90935a8dd139fdf341762773687a1e361d3f54b396a55d9dd1f7001e484bb"
 
 [[package]]
 name = "pem-rfc7468"
@@ -15567,7 +15593,7 @@ dependencies = [
 [[package]]
 name = "winprint"
 version = "0.2.1"
-source = "git+https://github.com/storytold/winprint.rs?rev=bedb1ab87a049abb64f3dd1c2f904138f97d2183#bedb1ab87a049abb64f3dd1c2f904138f97d2183"
+source = "git+https://github.com/storytold/winprint.rs?rev=e157fbd3e89989cc3deb4db63dd3f527c76673bb#e157fbd3e89989cc3deb4db63dd3f527c76673bb"
 dependencies = [
  "fmt-derive",
  "scopeguard",

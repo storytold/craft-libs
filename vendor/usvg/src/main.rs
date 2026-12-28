@@ -432,6 +432,8 @@ fn process(args: Args) -> Result<(), String> {
         font_resolver: usvg::FontResolver::default(),
         fontdb: Arc::new(fontdb),
         style_sheet,
+        // Craft patch (limit of a drawing)
+        ..usvg::Options::default()
     };
 
     let input_svg = match in_svg {

@@ -73,8 +73,9 @@ pub enum FreeMemory {
     /// The limit doesn't follow the memory ([`LimitOptions::fixed`], which [`Limits::DEFAULT`] is):
     /// an exceeded limit says the file is probably damaged.
     Fixed,
-    /// The limit follows the memory, but this system's free memory isn't read (it is read only on
-    /// Linux) and [`MEMORY_ENV`] isn't set, so the limit is [`Limits::DEFAULT`]'s.
+    /// The limit follows the memory, but this system's free memory isn't read (it is read on Linux,
+    /// macOS and Windows, unless the reading fails) and [`MEMORY_ENV`] isn't set, so the limit is
+    /// [`Limits::DEFAULT`]'s.
     NotRead,
     /// Bytes of free memory read from the operating system (for saving, with what the process
     /// holds).
@@ -88,7 +89,7 @@ pub enum FreeMemory {
 
 /// Environment variable giving the free memory to assume, in gigabytes (a positive number), for
 /// [`LimitOptions::for_machine`] and [`LimitOptions::for_saving`]: for machines whose free memory this crate
-/// can't read (it reads it only on Linux), or to assume another figure than the one read. A figure
+/// can't read (it reads it on Linux, macOS and Windows), or to assume another figure than the one read. A figure
 /// under [`Limits::DEFAULT_MEMORY`] gives the default limit, as on a machine with less free.
 pub const MEMORY_ENV: &str = "CADCRAFT_MEMORY_GB";
 
@@ -102,11 +103,12 @@ impl Limits {
     /// The free memory [`Self::DEFAULT`] assumes: 16 GB, for its 1 GB of DXF.
     pub const DEFAULT_MEMORY: u64 = 16 << 30;
 
-    /// The most DXF a rendition may take however much memory is free: 8 GB, which assumes
-    /// 128 GB, over three times what the largest plan measured so far needs (2.4 GB). On a
-    /// machine with a great deal free (a shared server), a damaged or hostile file's rendition,
-    /// and so the DXF reader's work on it, stops there. The DWG reader's own drawing is built
-    /// before the rendition is written, so this doesn't bound what that takes.
+    /// The 8 GiB cap for opening limits that follow memory, the default DXF limit of
+    /// [`StreamLimits`], and the most one part of a worker request holds. A caller can set a
+    /// larger fixed [`Limits`] or [`StreamLimits`] value. A request can have any number of parts.
+    /// For opening, this cap assumes 128 GiB of memory, over three times what the largest plan
+    /// measured so far needs (2.4 GiB of DXF). It bounds the rendition and the DXF reader's work
+    /// on it. The DWG reader builds its own drawing before writing the rendition.
     pub const MAX_DXF_BYTES: u64 = 8 << 30;
 
     /// 512 MB of DWG, 1 GB of DXF (more than the DXF reader's group-code limit fills), assuming
@@ -203,21 +205,21 @@ impl LimitOptions {
 
     /// [`Self::for_memory`] in a build whose addresses have `pointer_bits` bits.
     fn for_memory_in(free: u64, pointer_bits: u32) -> LimitOptions {
-        let free = assumed_memory(free, pointer_bits);
-        let max_dxf_bytes = usize::try_from(free / Limits::MEMORY_PER_DXF_BYTE).unwrap_or(Limits::DEFAULT.max_dxf_bytes);
-        Self::new(Limits { max_dxf_bytes, ..Limits::DEFAULT }, FreeMemory::Fixed)
+        Self::new(limits_within(free, most_memory(Work::Open, pointer_bits)), FreeMemory::Fixed)
     }
 
     /// The limits for this machine, for opening a DWG: [`Self::for_memory`] of its free memory
     /// ([`free_memory`]), or [`Limits::DEFAULT`]'s where that isn't known.
     pub fn for_machine() -> LimitOptions {
-        Self::following(known_memory(set_memory(), os_free_memory()))
+        Self::following(known_memory(set_memory(), os_free_memory()), Work::Open)
     }
 
     /// The limits for converting a drawing this process already holds, as saving it as DWG does:
-    /// [`Self::for_memory`] of the free memory plus the memory the process holds now (Linux:
-    /// `VmRSS` in `/proc/self/status`). The drawing being saved is part of what the process holds,
-    /// and [`Limits::MEMORY_PER_DXF_BYTE`] counts the whole process (saving a 239 MB plan in process
+    /// [`Self::for_memory`] of the free memory plus the memory the process holds now
+    /// ([`craft_memory::held`]), without the cap of [`Limits::MAX_DXF_BYTES`], because the DXF
+    /// is this process's own. A 32-bit build keeps the 1 GiB DXF limit of [`Limits::DEFAULT`].
+    /// For opening a DWG, use [`Self::for_machine`]. The drawing being saved is part of what the
+    /// process holds, and [`Limits::MEMORY_PER_DXF_BYTE`] counts the whole process (saving a 239 MB plan in process
     /// peaked at 12.5 bytes per byte of DXF with the open drawing included), so a drawing gets at
     /// least the limit it opened under unless something else has taken memory since. With a
     /// worker the conversion runs in a child that needs memory of its own while this process
@@ -227,14 +229,14 @@ impl LimitOptions {
     /// as it is, as on opening, and where the free memory isn't known the limit is
     /// [`Limits::DEFAULT`]'s.
     pub fn for_saving() -> LimitOptions {
-        Self::following(saving_memory(set_memory(), os_free_memory(), held_memory()))
+        Self::following(saving_memory(set_memory(), os_free_memory(), craft_memory::held()), Work::Save)
     }
 
-    /// [`Self::for_memory`] of the free memory `memory` gives, or [`Limits::DEFAULT`]'s limits
+    /// The limits for `work` with the free memory `memory` gives, or [`Limits::DEFAULT`]'s limits
     /// without a figure, carrying what was known.
-    fn following(memory: FreeMemory) -> LimitOptions {
+    fn following(memory: FreeMemory, work: Work) -> LimitOptions {
         let limits = match memory {
-            FreeMemory::Read(free) | FreeMemory::Set(free) | FreeMemory::Budget(free) => Self::for_memory(free).limits(),
+            FreeMemory::Read(free) | FreeMemory::Set(free) | FreeMemory::Budget(free) => limits_within(free, most_memory(work, usize::BITS)),
             FreeMemory::Fixed | FreeMemory::NotRead => Limits::DEFAULT,
         };
         Self::new(limits, memory)
@@ -251,7 +253,8 @@ impl LimitOptions {
     /// (`craft_dxf::MAX_TAGS`) at or below the default DXF byte limit ([`Limits::DEFAULT`]), and
     /// grows in proportion to [`Self::max_dxf_bytes`] above that. The budget and the byte limit are
     /// independent ceilings: a rendition within one may be refused by the other. The default reader
-    /// budget is not raised for [`craft_dxf::parse`].
+    /// budget is not raised for [`craft_dxf::parse`]. A DXF with more group codes than this is not
+    /// converted to DWG.
     pub fn max_tags(&self) -> usize {
         self.max_tags
     }
@@ -272,16 +275,36 @@ impl LimitOptions {
     }
 }
 
-/// The most memory a DXF limit may assume in a build whose addresses have `pointer_bits` bits:
-/// what [`Limits::MAX_DXF_BYTES`] takes, or [`Limits::DEFAULT_MEMORY`] in a 32-bit build.
-const fn most_memory(pointer_bits: u32) -> u64 {
-    if pointer_bits < 64 { Limits::DEFAULT_MEMORY } else { Limits::MAX_DXF_BYTES * Limits::MEMORY_PER_DXF_BYTE }
+/// What a DXF limit is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Work {
+    /// Reading a DWG, whose rendition can be far larger than the file accounts for.
+    Open,
+    /// Writing a DWG from a DXF this process made.
+    Save,
+}
+
+/// The most memory a DXF limit for `work` may assume in a build whose addresses have
+/// `pointer_bits` bits: what [`Limits::MAX_DXF_BYTES`] takes for opening, any amount for saving, or
+/// [`Limits::DEFAULT_MEMORY`] in a 32-bit build.
+const fn most_memory(work: Work, pointer_bits: u32) -> u64 {
+    match work {
+        _ if pointer_bits < 64 => Limits::DEFAULT_MEMORY,
+        Work::Open => Limits::MAX_DXF_BYTES * Limits::MEMORY_PER_DXF_BYTE,
+        Work::Save => u64::MAX,
+    }
 }
 
 /// The memory a limit assumes for `free` bytes free: never less than [`Limits::DEFAULT_MEMORY`],
-/// never more than [`most_memory`].
-fn assumed_memory(free: u64, pointer_bits: u32) -> u64 {
-    free.clamp(Limits::DEFAULT_MEMORY, most_memory(pointer_bits))
+/// never more than `most` ([`most_memory`]).
+fn assumed_memory(free: u64, most: u64) -> u64 {
+    free.clamp(Limits::DEFAULT_MEMORY, most)
+}
+
+/// The limits for `free` bytes free, of which at most `most` count ([`assumed_memory`]).
+fn limits_within(free: u64, most: u64) -> Limits {
+    let max_dxf_bytes = usize::try_from(assumed_memory(free, most) / Limits::MEMORY_PER_DXF_BYTE).unwrap_or(Limits::DEFAULT.max_dxf_bytes);
+    Limits { max_dxf_bytes, ..Limits::DEFAULT }
 }
 
 /// What is known of the free memory: the figure `set` with [`MEMORY_ENV`], else the one `read`
@@ -290,11 +313,12 @@ fn known_memory(set: Option<u64>, read: Option<u64>) -> FreeMemory {
     set.map(FreeMemory::Set).or_else(|| read.map(FreeMemory::Read)).unwrap_or(FreeMemory::NotRead)
 }
 
-/// Free memory in bytes: [`MEMORY_ENV`] when set, else what the operating system reports where a
-/// file says it (Linux: `MemAvailable` in `/proc/meminfo`, the memory a program can take without
-/// swapping, and no more than this process's cgroup v2 group leaves, which is placed in the mounted
-/// hierarchy; in a cgroup v2 group that no mount holds, nothing), else nothing. So on Windows and
-/// macOS the limit stays at [`Limits::DEFAULT`]'s 1 GB of DXF unless the variable is set.
+/// Free memory in bytes: [`MEMORY_ENV`] when set, else what the operating system reports, else
+/// nothing. On macOS and Windows that is [`craft_memory::available`]. On Linux it is `MemAvailable`
+/// in `/proc/meminfo`, the memory a program can take without swapping, and no more than this
+/// process's cgroup v2 group leaves, which is placed in the mounted hierarchy; in a cgroup v2 group
+/// that no mount holds, nothing. On other systems, the web among them, the limit stays at
+/// [`Limits::DEFAULT`]'s 1 GB of DXF unless the variable is set.
 pub fn free_memory() -> Option<u64> {
     set_memory().or_else(os_free_memory)
 }
@@ -330,20 +354,10 @@ fn os_free_memory() -> Option<u64> {
 
 #[cfg(not(target_os = "linux"))]
 fn os_free_memory() -> Option<u64> {
-    None
+    craft_memory::available()
 }
 
-#[cfg(target_os = "linux")]
-fn held_memory() -> Option<u64> {
-    proc_memory::held()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn held_memory() -> Option<u64> {
-    None
-}
-
-/// Free and held memory from Linux's `/proc` and cgroup files.
+/// Free memory from Linux's `/proc` and cgroup files.
 #[cfg(target_os = "linux")]
 mod proc_memory {
     use std::io;
@@ -379,13 +393,8 @@ mod proc_memory {
         }
     }
 
-    /// The memory this process holds: its resident set (`VmRSS` in `/proc/self/status`).
-    pub(super) fn held() -> Option<u64> {
-        kb_field(&std::fs::read_to_string("/proc/self/status").ok()?, "VmRSS")
-    }
-
-    /// A field in kilobytes of a `/proc` text (`MemAvailable:   104857600 kB` in `/proc/meminfo`,
-    /// `VmRSS:     2048 kB` in `/proc/self/status`), in bytes.
+    /// A field in kilobytes of a `/proc` text (`MemAvailable:   104857600 kB` in `/proc/meminfo`), in
+    /// bytes.
     pub(super) fn kb_field(text: &str, field: &str) -> Option<u64> {
         let kb = text.lines().find_map(|l| l.strip_prefix(field)?.strip_prefix(':'))?.trim().trim_end_matches("kB").trim();
         kb.parse::<u64>().ok()?.checked_mul(1024)
@@ -588,7 +597,7 @@ mod native {
     use std::io::{Cursor, Write};
     use std::panic::AssertUnwindSafe;
 
-    use super::{FreeMemory, LimitOptions, Limits, MEMORY_ENV, assumed_memory, mb, most_memory};
+    use super::{FreeMemory, LimitOptions, Limits, MEMORY_ENV, Work, assumed_memory, mb, most_memory};
 
     /// A byte count in gigabytes for messages ("10.0 GB", "0.5 GB").
     #[expect(clippy::cast_precision_loss, reason = "gigabytes are rounded to a tenth for display")]
@@ -600,13 +609,22 @@ mod native {
     /// message, worded for what was known of the memory: read, set with [`MEMORY_ENV`], under the
     /// least any limit assumes, or not read at all. `None` for a fixed limit and at the cap, where
     /// the size, not the memory, is what's wrong.
-    fn memory_note(options: LimitOptions) -> Option<String> {
-        memory_note_in(options.memory(), usize::BITS)
+    pub(super) fn memory_note(options: LimitOptions, work: Work) -> Option<String> {
+        // A save within limits made for opening stops at their cap, however much more is free.
+        let more_free = match options.memory() {
+            FreeMemory::Read(free) | FreeMemory::Set(free) | FreeMemory::Budget(free) => free / Limits::MEMORY_PER_DXF_BYTE > Limits::MAX_DXF_BYTES,
+            FreeMemory::Fixed | FreeMemory::NotRead => false,
+        };
+        if more_free && options.max_dxf_bytes() as u64 == Limits::MAX_DXF_BYTES {
+            return None;
+        }
+        memory_note_in(options.memory(), work, usize::BITS)
     }
 
-    /// [`memory_note`] in a build whose addresses have `pointer_bits` bits.
-    pub(super) fn memory_note_in(memory: FreeMemory, pointer_bits: u32) -> Option<String> {
-        let most = most_memory(pointer_bits);
+    /// [`memory_note`] of limits made for `work`, in a build whose addresses have `pointer_bits`
+    /// bits.
+    pub(super) fn memory_note_in(memory: FreeMemory, work: Work, pointer_bits: u32) -> Option<String> {
+        let most = most_memory(work, pointer_bits);
         let (known, set, budget) = match memory {
             FreeMemory::Fixed => return None,
             FreeMemory::NotRead => (None, false, false),
@@ -614,19 +632,23 @@ mod native {
             FreeMemory::Set(free) => (Some(free), true, false),
             FreeMemory::Budget(bytes) => (Some(bytes), false, true),
         };
-        let assumed = assumed_memory(known.unwrap_or(0), pointer_bits);
+        let assumed = assumed_memory(known.unwrap_or(0), most);
         if assumed >= most {
             return None;
         }
-        let (least, per_byte, most) = (gb(Limits::DEFAULT_MEMORY), Limits::MEMORY_PER_DXF_BYTE, gb(most));
+        let (least, per_byte) = (gb(Limits::DEFAULT_MEMORY), Limits::MEMORY_PER_DXF_BYTE);
+        let up_to = match work {
+            Work::Open => format!(" (up to {})", gb(most)),
+            Work::Save => String::new(),
+        };
         Some(match known {
             None => format!(
                 "free memory isn't read on this system, so this limit assumes {least}; \
-                 set {MEMORY_ENV} to the gigabytes free to allow more (up to {most})"
+                 set {MEMORY_ENV} to the gigabytes free to allow more{up_to}"
             ),
             Some(free) if free < Limits::DEFAULT_MEMORY && set => {
                 format!(
-                    "{MEMORY_ENV} sets {}, less than the {least} even the smallest limit assumes; set it above that to allow more (up to {most})",
+                    "{MEMORY_ENV} sets {}, less than the {least} even the smallest limit assumes; set it above that to allow more{up_to}",
                     gb(free)
                 )
             }
@@ -645,17 +667,17 @@ mod native {
             }
             Some(free) if set => format!(
                 "that is as much as the {} set in {MEMORY_ENV} allows at {per_byte} bytes per byte of drawing data; \
-                 set it higher to allow more (up to {most})",
+                 set it higher to allow more{up_to}",
                 gb(free)
             ),
             Some(free) if budget => format!(
                 "that is as much as the {} a save may take (the free memory plus what this process holds) allows at {per_byte} bytes per byte \
-                 of drawing data; close other programs to free memory, or set {MEMORY_ENV} to the gigabytes to assume (up to {most})",
+                 of drawing data; close other programs to free memory, or set {MEMORY_ENV} to the gigabytes to assume{up_to}",
                 gb(free)
             ),
             Some(free) => format!(
                 "that is as much as the {} of free memory allows at {per_byte} bytes per byte of drawing data; \
-                 close other programs to free memory, or set {MEMORY_ENV} to the gigabytes to assume (up to {most})",
+                 close other programs to free memory, or set {MEMORY_ENV} to the gigabytes to assume{up_to}",
                 gb(free)
             ),
         })
@@ -709,7 +731,8 @@ mod native {
         let written = std::panic::catch_unwind(AssertUnwindSafe(|| {
             acadrust::DxfWriter::new(&doc).write_to_writer(&mut out)?;
             mtext_contents(&doc, &mut out)?;
-            table_style_xdata_to_dxf(&doc, &mut out)
+            table_style_xdata_to_dxf(&doc, &mut out)?;
+            add_header_vars(&mut out, &doc.header)
         }))
         .map_err(|_| "the DWG→DXF conversion failed on this file".to_string())?;
         if out.exceeded {
@@ -720,7 +743,8 @@ mod native {
             out = CappedWriter { buf: Vec::new(), limit: limits.max_dxf_bytes, exceeded: false };
             let written = std::panic::catch_unwind(AssertUnwindSafe(|| {
                 acadrust::DxfWriter::new_binary(&doc).write_to_writer(&mut out)?;
-                table_style_xdata_to_binary_dxf(&doc, &mut out)
+                table_style_xdata_to_binary_dxf(&doc, &mut out)?;
+                add_header_vars_binary(&mut out, &doc.header)
             }))
             .map_err(|_| "the DWG→DXF conversion failed on this file".to_string())?;
             if !out.exceeded {
@@ -730,13 +754,13 @@ mod native {
                     mb(out.buf.len() as u64),
                     mb(limits.max_dxf_bytes as u64)
                 ));
-                return Ok((add_header_vars_binary(out.buf, &doc.header), notes));
+                return Ok((out.buf, notes));
             }
         }
         // Only when the binary form passes the limit too does the conversion stop.
         if out.exceeded {
             let (size, limit) = (bytes.len() as u64, limits.max_dxf_bytes as u64);
-            return Err(match memory_note(options) {
+            return Err(match memory_note(options, Work::Open) {
                 Some(note) => {
                     format!("DWG: converting this {} file takes more than {} of drawing data, as binary DXF too; {note}", mb(size), mb(limit))
                 }
@@ -744,7 +768,7 @@ mod native {
             });
         }
         written.map_err(|e| format!("DWG→DXF: {e}"))?;
-        Ok((add_purge_preventers(add_header_vars(out.buf, &doc.header), &doc, limits.max_dxf_bytes), notes))
+        Ok((add_purge_preventers(out.buf, &doc, limits.max_dxf_bytes), notes))
     }
 
     /// Told how far the reading of a DWG is, in thousandths, from any thread of the reader.
@@ -2395,15 +2419,16 @@ mod native {
 
     /// Add the [`unwritten_header_vars`] to the HEADER section of acadrust's DXF text, before its
     /// ENDSEC; a variable the writer already wrote is left alone. Text of another layout than
-    /// acadrust's (`  0\r\nSECTION\r\n  2\r\nHEADER\r\n` … `  0\r\nENDSEC\r\n`) is returned unchanged.
-    fn add_header_vars(mut dxf: Vec<u8>, h: &acadrust::document::HeaderVariables) -> Vec<u8> {
+    /// acadrust's (`  0\r\nSECTION\r\n  2\r\nHEADER\r\n` … `  0\r\nENDSEC\r\n`) is left unchanged.
+    /// Fails when the variables would take the text past the limit of `out`.
+    fn add_header_vars(out: &mut CappedWriter, h: &acadrust::document::HeaderVariables) -> acadrust::Result<()> {
         const START: &[u8] = b"  0\r\nSECTION\r\n  2\r\nHEADER\r\n";
         const END: &[u8] = b"\r\n  0\r\nENDSEC\r\n";
-        if !dxf.starts_with(START) {
-            return dxf;
+        if !out.buf.starts_with(START) {
+            return Ok(());
         }
-        let Some(end) = dxf.windows(END.len()).position(|w| w == END).map(|p| p + 2) else { return dxf };
-        let section = dxf.get(..end).unwrap_or_default();
+        let Some(end) = out.buf.windows(END.len()).position(|w| w == END).map(|p| p + 2) else { return Ok(()) };
+        let section = out.buf.get(..end).unwrap_or_default();
         let mut add = String::new();
         for (name, code, value) in unwritten_header_vars(h) {
             let written = section.windows(name.len() + 2).any(|w| w.starts_with(name.as_bytes()) && w.ends_with(b"\r\n"));
@@ -2411,8 +2436,7 @@ mod native {
                 push_header_var(&mut add, name, code, &value);
             }
         }
-        dxf.splice(end..end, add.into_bytes());
-        dxf
+        Ok(out.insert(end, add.as_bytes())?)
     }
 
     /// Adds one header variable to `out` as DXF text, unless its value is not a finite number.
@@ -2585,15 +2609,16 @@ mod native {
     /// [`add_header_vars`] for acadrust's binary DXF: the same variables, added before the
     /// HEADER section's ENDSEC with two-byte group codes, values as 8-byte doubles (codes 40, 50)
     /// or 2-byte integers (code 70), little-endian; a variable already written is left alone.
-    /// Data of another layout (no sentinel, or a HEADER section not first) is returned unchanged.
-    fn add_header_vars_binary(mut dxf: Vec<u8>, h: &acadrust::document::HeaderVariables) -> Vec<u8> {
+    /// Data of another layout (no sentinel, or a HEADER section not first) is left unchanged.
+    /// Fails when the variables would take the data past the limit of `out`.
+    fn add_header_vars_binary(out: &mut CappedWriter, h: &acadrust::document::HeaderVariables) -> acadrust::Result<()> {
         const START: &[u8] = b"AutoCAD Binary DXF\r\n\x1a\0\0\0SECTION\0\x02\0HEADER\0";
         const END: &[u8] = b"\0\0ENDSEC\0";
-        if !dxf.starts_with(START) {
-            return dxf;
+        if !out.buf.starts_with(START) {
+            return Ok(());
         }
-        let Some(end) = dxf.windows(END.len()).position(|w| w == END) else { return dxf };
-        let section = dxf.get(..end).unwrap_or_default();
+        let Some(end) = out.buf.windows(END.len()).position(|w| w == END) else { return Ok(()) };
+        let section = out.buf.get(..end).unwrap_or_default();
         let mut add = Vec::new();
         for (name, code, value) in unwritten_header_vars(h) {
             let mut key = vec![9u8, 0];
@@ -2617,8 +2642,7 @@ mod native {
             add.extend_from_slice(&code.to_le_bytes());
             add.extend_from_slice(&bytes);
         }
-        dxf.splice(end..end, add);
-        dxf
+        Ok(out.insert(end, &add)?)
     }
 
     /// Collects the DXF text and fails the write once it would grow past `limit`.
@@ -2628,13 +2652,27 @@ mod native {
         exceeded: bool,
     }
 
-    impl Write for CappedWriter {
-        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            // Sticky: once over, every later write fails too.
-            if self.exceeded || self.buf.len().saturating_add(b.len()) > self.limit {
+    impl CappedWriter {
+        /// Fails when `more` bytes don't fit. Once over, every later call fails too.
+        fn check(&mut self, more: usize) -> std::io::Result<()> {
+            if self.exceeded || self.buf.len().saturating_add(more) > self.limit {
                 self.exceeded = true;
                 return Err(std::io::Error::other("DXF size limit reached"));
             }
+            Ok(())
+        }
+
+        /// Puts `b` into what is already written, before the byte at `at`.
+        fn insert(&mut self, at: usize, b: &[u8]) -> std::io::Result<()> {
+            self.check(b.len())?;
+            self.buf.splice(at..at, b.iter().copied());
+            Ok(())
+        }
+    }
+
+    impl Write for CappedWriter {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.check(b.len())?;
             self.buf.extend_from_slice(b);
             Ok(b.len())
         }
@@ -2679,7 +2717,8 @@ mod native {
     ///
     /// # Errors
     ///
-    /// Returns an error for an unsupported version, a DXF over `limits`, invalid DXF, or a DWG
+    /// Returns an error for an unsupported version, a DXF over `limits.max_dxf_bytes` or with more
+    /// group codes than [`LimitOptions::max_tags`] gives for these limits, invalid DXF, or a DWG
     /// write failure.
     pub fn dxf_to_dwg_noted_with(dxf: &[u8], version: &str, kept: Option<&str>, limits: Limits) -> Result<(Vec<u8>, super::Unwritten), String> {
         dxf_to_dwg_noted_options(dxf, version, kept, LimitOptions::fixed(limits))
@@ -2691,8 +2730,8 @@ mod native {
     ///
     /// # Errors
     ///
-    /// Returns an error for an unsupported version, a DXF over the DXF limit of `options`, invalid
-    /// DXF, or a DWG write failure.
+    /// Returns an error for an unsupported version, a DXF over the DXF limit of `options` or with
+    /// more group codes than [`LimitOptions::max_tags`], invalid DXF, or a DWG write failure.
     pub fn dxf_to_dwg_noted_options(
         dxf: &[u8],
         version: &str,
@@ -3384,7 +3423,7 @@ mod native {
                 mb(size as u64),
                 mb(limits.max_dxf_bytes as u64)
             );
-            match memory_note(options) {
+            match memory_note(options, Work::Save) {
                 Some(note) => format!("{refusal}; {note}"),
                 None => refusal,
             }
@@ -3404,6 +3443,8 @@ mod native {
             Some((k, d)) => (d, k >= acadrust::DxfVersion::AC1021),
             None => (dxf.to_vec(), false),
         };
+        // Before the scans below, which collect what they find.
+        refuse_exhausted_handles(&data, options.max_tags())?;
         // An older DXF read as 2007 or later: its escapes, decoded by the scans below, are text to
         // acadrust (0.6.9) in a UTF-8 DXF, so its reader gets them decoded.
         let escapes = legacy && older;
@@ -3413,8 +3454,16 @@ mod native {
             (dxf_class_names(&data), super::proxy_transport::source_classes(&data), legacy, numbers)
         }))
         .map_err(|_| "the DXF proxy class conversion failed".to_string())?;
-        let data = if escapes { std::str::from_utf8(&data).ok().and_then(decode_escapes).map_or(data, String::into_bytes) } else { data };
-        refuse_exhausted_handles(&data)?;
+        let decoded = if escapes { std::str::from_utf8(&data).ok().and_then(decode_escapes) } else { None };
+        let data = match decoded.map(String::into_bytes) {
+            Some(decoded) => {
+                // A group code spelled with an escape ends the check above early, and the reader
+                // gets it decoded, so what the reader gets is checked too.
+                refuse_exhausted_handles(&decoded, options.max_tags())?;
+                decoded
+            }
+            None => data,
+        };
         let mut doc = std::panic::catch_unwind(move || acadrust::DxfReader::from_reader(Cursor::new(data)).and_then(acadrust::DxfReader::read))
             .map_err(|_| "the DXF→DWG conversion failed".to_string())?
             .map_err(|e| format!("DXF: {e}"))?;
@@ -3499,14 +3548,15 @@ mod native {
     /// below `u64::MAX`. acadrust's reader sets its allocator one above the largest handle without
     /// checking: at the top of the range that wraps to zero in a release build and the DWG
     /// writer renumbers the records that clash, so the save would succeed with changed handles
-    /// (cadcraft#4018). A DXF the scan can't parse is left to the reader to report.
+    /// (cadcraft#4018). A DXF the scan can't parse is left to the reader to report, but one with
+    /// more than `max_tags` group codes is refused, because its handles are not all checked.
     ///
     /// The header's `$HANDSEED` counts toward the headroom like a record handle.
-    fn refuse_exhausted_handles(dxf: &[u8]) -> Result<(), String> {
+    fn refuse_exhausted_handles(dxf: &[u8], max_tags: usize) -> Result<(), String> {
         let mut highest = 0u64;
         let mut seed = 0u64;
         let mut in_seed = false;
-        let scanned = craft_dxf::visit_with_limit(dxf, craft_dxf::max_tags(), |tag| {
+        let scanned = craft_dxf::visit_with_limit(dxf, max_tags, |tag| {
             if tag.code == 9 {
                 in_seed = matches!(&tag.value, craft_dxf::Value::Str(name) if name.trim() == "$HANDSEED");
             } else if let (5 | 105, craft_dxf::Value::Str(hex)) = (tag.code, &tag.value)
@@ -3520,10 +3570,11 @@ mod native {
                 in_seed = false;
             }
         });
-        if scanned.is_ok() && highest.max(seed) > u64::MAX - HANDLE_HEADROOM {
-            return Err(HANDLES_EXHAUSTED.to_string());
+        match scanned {
+            Err(e @ craft_dxf::DxfError::TooLarge { .. }) => Err(format!("DXF: {e}")),
+            Ok(()) if highest.max(seed) > u64::MAX - HANDLE_HEADROOM => Err(HANDLES_EXHAUSTED.to_string()),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// The highest handle among the records acadrust keeps at document level, which is what its
@@ -3926,15 +3977,48 @@ mod native {
             let mut without = written.clone();
             without.drain(at..at + var.len());
             assert!(!without.windows(var.len()).any(|w| w == var.as_slice()));
-            let back = add_header_vars_binary(without, &doc.header);
+            let add = |dxf: Vec<u8>, limit: usize| {
+                let mut out = CappedWriter { buf: dxf, limit, exceeded: false };
+                add_header_vars_binary(&mut out, &doc.header).map(|()| out.buf).map_err(|_| out.exceeded)
+            };
+            assert_eq!(add(without.clone(), written.len() - 1), Err(true), "one byte over the limit");
+            let back = add(without, written.len()).expect("the limit itself fits");
             assert_eq!(back.windows(var.len()).filter(|w| *w == var.as_slice()).count(), 1, "added back once");
             let endsec = back.windows(9).position(|w| w == b"\0\0ENDSEC\0".as_slice()).unwrap();
             let added = back.windows(var.len()).position(|w| w == var.as_slice()).unwrap();
             assert!(added < endsec, "inside the HEADER section");
             assert_eq!(back.len(), written.len(), "the same bytes, the variable at the section's end");
             // Nothing is added again, to the writer's own output either.
-            assert_eq!(add_header_vars_binary(back.clone(), &doc.header), back);
-            assert_eq!(add_header_vars_binary(written.clone(), &doc.header), written);
+            assert_eq!(add(back.clone(), back.len()), Ok(back));
+            assert_eq!(add(written.clone(), written.len()), Ok(written));
+        }
+
+        /// A header variable missing from the text form is added back there, and counts toward the
+        /// limit on the text.
+        #[test]
+        fn text_dxf_gets_a_missing_header_variable_back_within_the_limit() {
+            let mut doc = acadrust::CadDocument::new();
+            doc.header.fillet_radius = 2.5;
+            let mut written = Vec::new();
+            acadrust::DxfWriter::new(&doc).write_to_writer(&mut written).unwrap();
+            let var = b"  9\r\n$FILLETRAD\r\n 40\r\n2.5\r\n";
+            let name = b"  9\r\n$FILLETRAD\r\n";
+            let at = written.windows(name.len()).position(|w| w == name).expect("the writer writes $FILLETRAD");
+            // The variable is four lines: its group code and name, then the value's.
+            let len = written[at..].split_inclusive(|b| *b == b'\n').take(4).map(<[u8]>::len).sum::<usize>();
+            let mut without = written;
+            without.drain(at..at + len);
+            let whole = without.len() + var.len();
+            let add = |limit: usize| {
+                let mut out = CappedWriter { buf: without.clone(), limit, exceeded: false };
+                add_header_vars(&mut out, &doc.header).map(|()| out.buf).map_err(|_| out.exceeded)
+            };
+            assert_eq!(add(whole - 1), Err(true), "one byte over the limit");
+            let back = add(whole).expect("the limit itself fits");
+            assert_eq!(back.len(), whole);
+            let added = back.windows(var.len()).position(|w| w == var).expect("added back");
+            let endsec = back.windows(8).position(|w| w == b"ENDSEC\r\n").unwrap();
+            assert!(added < endsec, "inside the HEADER section");
         }
 
         /// Overlapping whole-table ranges can't make the merge pass visit more than its budget (#1934).
@@ -4952,6 +5036,47 @@ mod tests {
         assert!(cfg!(debug_assertions) || err.contains("handles are too close"), "{err}");
     }
 
+    /// The handle check reads as many group codes as the options allow. A DXF with more is refused
+    /// by name and not converted unchecked.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn a_dxf_over_the_group_code_budget_is_not_converted_unchecked() {
+        let dxf = line_at(0x100);
+        let tags = craft_dxf::parse(dxf.as_bytes()).unwrap();
+        let budget = tags.len();
+        let convert = |dxf: &[u8], max_tags: usize| {
+            let options = LimitOptions { max_tags, ..LimitOptions::fixed(Limits::DEFAULT) };
+            dxf_to_dwg_noted_options(dxf, "AC1032", None, options)
+        };
+        assert!(convert(dxf.as_bytes(), budget).is_ok(), "the budget itself fits");
+        let err = convert(dxf.as_bytes(), budget - 1).unwrap_err();
+        assert!(err.contains("DXF group codes"), "{err}");
+        let err = convert(line_at(u64::MAX).as_bytes(), budget).unwrap_err();
+        assert!(err.contains("handles are too close"), "{err}");
+
+        let binary = craft_dxf::write_binary(&tags, true).unwrap();
+        assert!(convert(&binary, budget).is_ok(), "the binary DXF fits at the budget");
+        let err = convert(&binary, budget - 1).unwrap_err();
+        assert!(err.contains("DXF group codes"), "{err}");
+    }
+
+    /// The first handle check can't read past a group code spelled with an escape. The reader gets an
+    /// older DXF with its escapes decoded and can, so the handles are checked again after that.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn handles_are_checked_after_escaped_group_codes_are_decoded() {
+        let convert = |handle: u64| {
+            let dxf = line_at(handle).replacen("AC1032", "AC1015", 1).replacen("  8\n0\n", "\\U+0038\n0\n", 1);
+            assert!(craft_dxf::parse(dxf.as_bytes()).is_err(), "the escape is no group code before it is decoded");
+            dxf_to_dwg_kept_noted(dxf.as_bytes(), "AC1032", "AC1032")
+        };
+        let err = convert(u64::MAX).unwrap_err();
+        assert!(err.contains("handles are too close"), "{err}");
+        let (dwg, _) = convert(0xABC).unwrap();
+        let back = String::from_utf8(dwg_to_dxf(&dwg).unwrap()).unwrap();
+        assert!(back.lines().any(|l| l.trim() == "ABC"), "the reader takes the decoded group code");
+    }
+
     /// Below the headroom a large handle still saves and keeps its value.
     #[cfg(not(no_dwg_bridge))]
     #[test]
@@ -5107,8 +5232,10 @@ mod tests {
         assert_eq!(LimitOptions::for_memory_in(64 << 30, 32), default, "a 32-bit build keeps the default");
         assert!(LimitOptions::for_machine().memory() != FreeMemory::Fixed && LimitOptions::for_saving().memory() != FreeMemory::Fixed);
         assert!(default.memory() == FreeMemory::Fixed && more.memory() == FreeMemory::Fixed);
-        assert_eq!(LimitOptions::following(FreeMemory::Set(64 << 30)), LimitOptions { memory: FreeMemory::Set(64 << 30), ..more });
-        assert_eq!(LimitOptions::following(FreeMemory::NotRead), LimitOptions { memory: FreeMemory::NotRead, ..default }, "not read: the default");
+        let following = |memory| LimitOptions::following(memory, Work::Open);
+        assert_eq!(following(FreeMemory::Set(64 << 30)), LimitOptions { memory: FreeMemory::Set(64 << 30), ..more });
+        assert_eq!(following(FreeMemory::Set(1 << 40)).limits(), cap.limits(), "the cap holds for opening");
+        assert_eq!(following(FreeMemory::NotRead), LimitOptions { memory: FreeMemory::NotRead, ..default }, "not read: the default");
     }
 
     #[test]
@@ -5129,8 +5256,11 @@ mod tests {
         use FreeMemory::{Budget, NotRead, Set};
         let opened = LimitOptions::for_memory(48 << 30);
         assert_eq!(saving_memory(None, Some(24 << 30), Some(24 << 30)), Budget(48 << 30), "a save budget, not free memory");
-        assert_eq!(LimitOptions::following(Budget(48 << 30)).max_dxf_bytes(), opened.max_dxf_bytes());
-        assert_eq!(LimitOptions::following(Budget(48 << 30)).memory(), Budget(48 << 30));
+        let saving = |memory| LimitOptions::following(memory, Work::Save);
+        assert_eq!(saving(Budget(48 << 30)).max_dxf_bytes(), opened.max_dxf_bytes());
+        assert_eq!(saving(Budget(48 << 30)).memory(), Budget(48 << 30));
+        assert_eq!(saving(NotRead).limits(), Limits::DEFAULT);
+        assert_eq!(limits_within(1 << 40, most_memory(Work::Save, 32)), Limits::DEFAULT, "a 32-bit build keeps the default");
         let free_only = LimitOptions::for_memory(24 << 30).max_dxf_bytes();
         if cfg!(target_pointer_width = "64") {
             assert!(free_only < opened.max_dxf_bytes(), "the free memory alone gives less");
@@ -5141,6 +5271,18 @@ mod tests {
         assert_eq!(saving_memory(None, Some(24 << 30), None), Budget(24 << 30), "what the process holds unknown: the free memory");
         assert_eq!(saving_memory(None, None, Some(24 << 30)), NotRead, "free memory unknown: the default, as on opening");
         assert_eq!(saving_memory(None, Some(u64::MAX), Some(1 << 30)), Budget(u64::MAX), "no overflow");
+    }
+
+    /// A DXF to save may be as large as the memory holds, past the most a rendition may take.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn saving_has_no_cap_besides_the_memory() {
+        for memory in [FreeMemory::Budget(1 << 40), FreeMemory::Set(1 << 40)] {
+            let options = LimitOptions::following(memory, Work::Save);
+            assert_eq!(options.max_dxf_bytes() as u64, (1 << 40) / Limits::MEMORY_PER_DXF_BYTE);
+            assert!(options.max_dxf_bytes() as u64 > Limits::MAX_DXF_BYTES);
+            assert!(options.max_tags() > LimitOptions::for_memory(u64::MAX).max_tags() || configured_tags().is_some());
+        }
     }
 
     /// `MemAvailable` and `VmRSS` come from `/proc` texts, and a cgroup limit on this process's
@@ -5546,8 +5688,10 @@ mod tests {
     #[test]
     fn the_memory_note_says_what_was_known() {
         use FreeMemory::{Budget, Fixed, NotRead, Read, Set};
-        use native::memory_note_in;
-        let note = |memory| memory_note_in(memory, 64).unwrap_or_default();
+        use native::{memory_note, memory_note_in};
+        // Only a save has a budget.
+        let work = |memory| if matches!(memory, Budget(_)) { Work::Save } else { Work::Open };
+        let note = |memory| memory_note_in(memory, work(memory), 64).unwrap_or_default();
         assert!(note(Read(32 << 30)).starts_with("that is as much as the 32.0 GB of free memory allows"), "{}", note(Read(32 << 30)));
         assert!(note(Set(32 << 30)).starts_with(&format!("that is as much as the 32.0 GB set in {MEMORY_ENV} allows")), "{}", note(Set(32 << 30)));
         assert!(note(Read(4 << 30)).starts_with("only 4.0 GB of memory is free, less than the 16.0 GB"), "{}", note(Read(4 << 30)));
@@ -5560,11 +5704,39 @@ mod tests {
             note(Budget(4 << 30))
         );
         for none in [Fixed, Read(128 << 30), Set(u64::MAX), Budget(u64::MAX)] {
-            assert_eq!(memory_note_in(none, 64), None, "{none:?}");
+            assert_eq!(memory_note_in(none, work(none), 64), None, "{none:?}");
         }
         for memory in [NotRead, Read(4 << 30), Read(32 << 30), Set(32 << 30), Budget(32 << 30)] {
-            assert_eq!(memory_note_in(memory, 32), None, "32-bit: {memory:?}");
+            assert_eq!(memory_note_in(memory, work(memory), 32), None, "32-bit: {memory:?}");
         }
+        // Only opening names the figure past which more memory doesn't help.
+        for memory in [NotRead, Set(4 << 30), Set(32 << 30)] {
+            assert!(note(memory).ends_with(" (up to 128.0 GB)"), "{}", note(memory));
+            let saving = memory_note_in(memory, Work::Save, 64).unwrap_or_default();
+            assert!(!saving.is_empty() && !saving.contains("up to"), "{saving}");
+        }
+        if cfg!(target_pointer_width = "64") {
+            let saving = LimitOptions::following(Budget(1 << 40), Work::Save);
+            assert!(memory_note(saving, Work::Save).unwrap_or_default().starts_with("that is as much as the 1024.0 GB a save may take"));
+            let opening = LimitOptions::following(Read(1 << 40), Work::Open);
+            assert_eq!(memory_note(opening, Work::Save), None, "a save that stops at the cap of opening");
+            for memory in [Set(128 << 30), Budget((128 << 30) + 1)] {
+                let at_cap = LimitOptions::following(memory, Work::Save);
+                assert!(memory_note(at_cap, Work::Save).is_some(), "a save whose memory gives the same limit as the cap: {memory:?}");
+            }
+        }
+    }
+
+    /// On macOS and Windows the limits follow the memory that is read. On Linux a cgroup can leave it
+    /// unknown, and the tests of the synthetic `/proc` files cover the reading.
+    #[test]
+    #[cfg(any(target_os = "macos", windows))]
+    fn the_limits_follow_the_free_memory_of_this_system() {
+        if set_memory().is_some() {
+            return;
+        }
+        assert!(matches!(LimitOptions::for_machine().memory(), FreeMemory::Read(_)));
+        assert!(matches!(LimitOptions::for_saving().memory(), FreeMemory::Budget(budget) if budget > 0));
     }
 
     #[test]

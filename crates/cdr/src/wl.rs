@@ -131,7 +131,8 @@ pub(crate) fn drawing(b: &[u8], budget: &mut Budget) -> Result<Drawing, Error> {
     let version = if marker == b'e' { 100 } else { 200 };
     let layer = Layer { name: String::new(), kind: LayerKind::Drawing, flags: Flags::default(), objects, guides: Vec::new() };
     let pages = vec![Page { size: None, layers: vec![layer] }];
-    Ok(Drawing { version, page_size: page_box(b, settings, &p), pages, master: Vec::new(), guides: Vec::new(), warnings: warn, left_out })
+    let page_size = page_box(b, settings, &p);
+    Ok(Drawing { version, page_size, open_curves_filled: None, pages, master: Vec::new(), guides: Vec::new(), warnings: warn, left_out })
 }
 
 /// The page's size from its box (R41): left, top, right and bottom around the page's centre.

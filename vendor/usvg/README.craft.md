@@ -1,12 +1,14 @@
 # Local usvg 0.48.1 copy
 
-This is the crates.io usvg 0.48.1 package (Apache-2.0 OR MIT) with the local patch listed below.
+This is the crates.io usvg 0.48.1 package (Apache-2.0 OR MIT) with the local patches listed below.
 `.cargo_vcs_info.json` names the commit it was packaged from,
 `68b14c4c3bccdb60344c777406486b54c36ec1a4`, in
 [linebender/resvg](https://github.com/linebender/resvg/tree/68b14c4c3bccdb60344c777406486b54c36ec1a4/crates/usvg).
 
-The patched files are `src/lib.rs`, `src/parser/converter.rs` and `src/tree/mod.rs`.
-`src/tree/unique.rs` and `src/craft_tests.rs` are new. The second holds the tests of the patch.
+The patched files are `src/lib.rs`, `src/main.rs`, `src/parser/converter.rs`, `src/parser/mod.rs`,
+`src/parser/options.rs`, `src/parser/svgtree/mod.rs`, `src/parser/svgtree/parse.rs` and
+`src/tree/mod.rs`. `src/tree/unique.rs` and `src/craft_tests.rs` are new. The second holds the tests
+of the patches.
 
 Every file here except this one, `SOURCE.json`, the patched files and the new ones is byte for byte
 the file in the `.crate` archive. `SOURCE.json` records the hash of the `.crate` download
@@ -19,6 +21,11 @@ of the package is left out.
 | File | Change |
 |---|---|
 | `src/tree/mod.rs`, `src/tree/unique.rs`, `src/parser/converter.rs` | The lists behind `Tree::linear_gradients`, `radial_gradients`, `patterns`, `clip_paths`, `masks` and `filters` are built through a hash set of addresses, where each resource was compared with every one listed before it. The content of a pattern, clip path, mask or filter that many shapes share is read once for each list, where it was read again for every shape. The lists and their order are the same. Code comments label the change `Craft patch (lists of resources)`. |
+| `src/parser/options.rs`, `src/parser/mod.rs`, `src/parser/svgtree/mod.rs`, `src/parser/svgtree/parse.rs`, `src/main.rs` | The new field `Options::max_elements` sets the most elements a drawing may have, those that `use` elements copy included. Its default is the 1,000,000 that was fixed before. An SVG image in the drawing gets the same number. Code comments label the change `Craft patch (limit of a drawing)`. |
+
+`Options::max_elements` is not in the crates.io package, so a crate that sets it builds only with the
+entry below. Code that makes `Options` with a struct expression has to end it with
+`..Options::default()`.
 
 Every change here updates this table and `SOURCE.json` in the same commit.
 

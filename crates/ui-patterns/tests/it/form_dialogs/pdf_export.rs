@@ -1,8 +1,9 @@
 //! The hosted Save PDF dialog on a `DialogHost`: the fields automation lists and sets, Alt-Reset, and the Summary text.
 
 use craft_pdf::settings::{Compatibility, PdfPreset, PdfSettings, Standard};
+use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, DialogId};
-use craft_ui::patterns::form_dialogs::{HostedPdfExport, PdfExportMode, PdfExportWords, summary_text};
+use craft_ui::patterns::form_dialogs::{HostedPdfExport, PdfExportMode, PdfExportWords, PdfSection, summary_text};
 use craft_ui::patterns::presets::PresetError;
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Fixture, trial};
@@ -21,6 +22,30 @@ fn mine() -> PdfPreset {
 /// A dialog that opens on `Mine` with its settings, over four artboards.
 fn dialog() -> HostedPdfExport {
     HostedPdfExport::new("VectorCraft", mine().settings).saved_presets(vec![mine()]).preset("Mine").artboard_count(4)
+}
+
+#[trial]
+fn the_narrow_export_dialog_shows_its_sections_in_a_select() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.window(Vec2::new(420.0, 900.0));
+    host.borrow_mut().open(dialog());
+    fixture.settle();
+
+    let words = PdfExportWords::default();
+    let select = fixture.by_label(words.sections.as_str()).expect("the section picker shows");
+    assert_eq!(fixture.tree().role_of(select.node), Some(Role::COMBO_BOX));
+    for section in PdfSection::ALL.into_iter().filter(|section| *section != PdfSection::General) {
+        let title = section.title(&words).as_str();
+        assert!(fixture.by_label(title).is_none(), "{title} waits in the select's menu");
+    }
+    assert!(fixture.by_label(words.require_open_password.as_str()).is_none(), "the Security controls are hidden");
+
+    fixture.click(&select).settle();
+    let security = fixture.by_label(words.section_security.as_str()).expect("the menu shows Security");
+    fixture.click(&security).settle();
+    assert!(fixture.by_label(words.require_open_password.as_str()).is_some(), "the Security controls show after the pick");
 }
 
 /// The listed value of `field` of the open dialog.
