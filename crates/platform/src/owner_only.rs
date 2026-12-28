@@ -306,12 +306,23 @@ pub fn open_new_private_file(path: &std::path::Path) -> std::io::Result<std::fs:
 /// Create a file with `descriptor`, then check that it is private to the user with SID `me`.
 #[cfg(windows)]
 fn open_new_private_file_with(path: &std::path::Path, me: &str, descriptor: &SecurityDescriptor) -> std::io::Result<std::fs::File> {
+    open_new_file_checked(path, descriptor, |file| sddl_of_file(file).and_then(|sddl| still_foreign(&sddl, me)))
+}
+
+/// Create a file with `descriptor` and delete it again when `check` fails. It is deleted through its handle, because
+/// another process can rename it and put a file of its own at `path` meanwhile.
+#[cfg(windows)]
+fn open_new_file_checked(
+    path: &std::path::Path,
+    descriptor: &SecurityDescriptor,
+    check: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<std::fs::File> {
     let file = security::create_shared_file(path, descriptor)?;
-    let checked = sddl_of_file(&file).and_then(|sddl| still_foreign(&sddl, me));
-    if checked.is_err() {
-        let _ = std::fs::remove_file(path);
+    if let Err(err) = check(&file) {
+        let _ = security::delete_shared_file(&file);
+        return Err(err);
     }
-    checked.map(|()| file)
+    Ok(file)
 }
 
 /// Numbers the staged files of this process.
@@ -879,6 +890,24 @@ $n = [CraftProbe.Console]::GetConsoleProcessList($ids, 256)
         assert!(err.to_string().contains("owned by another account"), "{err}");
         assert_eq!(std::fs::symlink_metadata(&path).unwrap_err().kind(), std::io::ErrorKind::NotFound);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Another process renames the new file and puts its own at the name before the check fails.
+    #[cfg(windows)]
+    #[test]
+    fn a_new_file_that_fails_the_check_is_removed_under_its_new_name() {
+        let dir = crate::temp::TempDir::new("craft-owner-only-open-swapped").unwrap();
+        let (path, moved) = (dir.path().join("record.tmp"), dir.path().join("moved.tmp"));
+        let descriptor = owner_descriptor(&user(), false).unwrap();
+        let err = open_new_file_checked(&path, &descriptor, |_| {
+            std::fs::rename(&path, &moved).unwrap();
+            std::fs::write(&path, b"another's").unwrap();
+            Err(std::io::Error::other("refused"))
+        })
+        .unwrap_err();
+        assert_eq!(err.to_string(), "refused");
+        assert_eq!(std::fs::read(&path).unwrap(), b"another's");
+        assert_eq!(std::fs::symlink_metadata(&moved).unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }
 
     #[cfg(windows)]

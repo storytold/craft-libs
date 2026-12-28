@@ -330,7 +330,7 @@ impl InstanceLock {
 /// Largest record file. A publish refuses a larger record, and a scan does not list one.
 const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
 
-/// How often [`take_lock`] tries, and the pause after a try that found the lock held.
+/// How often [`take_lock`] tries, and the pause after a try that found the lock held or, on Windows, was refused.
 const TAKE_TRIES: u32 = 20;
 const TAKE_PAUSE: Duration = Duration::from_millis(10);
 
@@ -390,10 +390,30 @@ fn open_lock_with(path: &Path, mut occupied: impl FnMut()) -> std::io::Result<Fi
 /// the file then, so the lock counts only while the name still leads to the locked file. `opened` runs after each open,
 /// and `pause` follows a try that found the lock held. On Windows a lock file that others can use, which an earlier
 /// version or an ended instance left, is deleted under its lock and created again.
-fn take_lock(dir: &Path, stem: &str, pause: Duration, mut opened: impl FnMut()) -> Result<File, LinkError> {
+fn take_lock(dir: &Path, stem: &str, pause: Duration, opened: impl FnMut()) -> Result<File, LinkError> {
+    take_lock_with(dir, stem, pause, open_lock, opened)
+}
+
+/// [`take_lock`], with `open` opening the lock file.
+///
+/// On Windows the name of a deleted file can stay until every handle to the file is closed, and opening or creating it
+/// is refused until then. A scan can have such a handle, so a refused open there is tried again after `pause`.
+fn take_lock_with(
+    dir: &Path,
+    stem: &str,
+    pause: Duration,
+    mut open: impl FnMut(&Path) -> std::io::Result<File>,
+    mut opened: impl FnMut(),
+) -> Result<File, LinkError> {
     let lock_path = dir.join(format!("{stem}.lock"));
-    for _ in 0..TAKE_TRIES {
-        let lock = open_lock(&lock_path)?;
+    for tries_left in (0..TAKE_TRIES).rev() {
+        let lock = match open(&lock_path) {
+            Err(err) if cfg!(windows) && err.kind() == ErrorKind::PermissionDenied && tries_left > 0 => {
+                std::thread::sleep(pause);
+                continue;
+            }
+            found => found?,
+        };
         opened();
         match lock.try_lock() {
             Ok(()) if craft_atomic::is_named_by(&lock_path, &lock) => {
@@ -929,6 +949,73 @@ mod tests {
         assert!(lock.is_ok(), "{:?}", lock.err());
         drop(lock);
         let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn only_windows_tries_a_refused_lock_file_again_and_the_last_error_is_returned() {
+        let (path, dir) = scratch("refused");
+        let mut opens = 0;
+        let refused = take_lock_with(
+            dir.path(),
+            "effectcraft-4359",
+            Duration::ZERO,
+            |_| {
+                opens += 1;
+                Err(std::io::Error::new(ErrorKind::PermissionDenied, format!("refusal {opens}")))
+            },
+            || panic!("nothing was opened"),
+        );
+        let tries = if cfg!(windows) { TAKE_TRIES } else { 1 };
+        assert_eq!(opens, tries);
+        assert!(matches!(&refused, Err(LinkError::Io(text)) if *text == format!("refusal {tries}")), "{refused:?}");
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    /// A handle to a new file at `path` that is deleted already, whose name stays until the handle is closed.
+    /// `remove_file` would free the name at once on a volume with POSIX deletion.
+    #[cfg(windows)]
+    fn open_deleted_file(path: &Path) -> File {
+        use std::os::windows::fs::OpenOptionsExt;
+        // GENERIC_WRITE and DELETE, and FILE_FLAG_DELETE_ON_CLOSE.
+        let deleting = OpenOptions::new().write(true).create_new(true).access_mode(0x4001_0000).custom_flags(0x0400_0000).open(path).unwrap();
+        let held = File::open(path).unwrap();
+        drop(deleting);
+        held
+    }
+
+    // A scan that has the deleted lock file open keeps its name from being created again for a moment.
+    #[cfg(windows)]
+    #[test]
+    fn a_replaced_lock_file_whose_name_is_still_refused_is_created_again() {
+        let (path, dir) = scratch("pending-lock");
+        crate::discovery::create_shared_dir(&path);
+        let _no_fork = crate::SPAWN_GUARD.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lock_path = dir.lock_file("effectcraft", 4360);
+        std::fs::write(&lock_path, b"").unwrap();
+        assert!(crate::discovery::open_to_others(&lock_path).is_some());
+        let mut opens = 0;
+        let mut refusals = Vec::new();
+        let lock = take_lock_with(
+            dir.path(),
+            "effectcraft-4360",
+            Duration::ZERO,
+            |name| {
+                opens += 1;
+                let scanner = (opens == 2).then(|| open_deleted_file(name));
+                let opened = open_lock(name);
+                drop(scanner);
+                refusals.extend(opened.as_ref().err().map(std::io::Error::kind));
+                opened
+            },
+            || {},
+        )
+        .unwrap();
+        assert_eq!(opens, 3);
+        assert_eq!(refusals, [ErrorKind::PermissionDenied]);
+        assert!(craft_atomic::is_named_by(&lock_path, &lock));
+        assert_eq!(crate::discovery::open_to_others(&lock_path), None);
+        drop(lock);
+        std::fs::remove_dir_all(&path).unwrap();
     }
 
     // The server takes the lock, binds, and publishes; a scan in between leaves the socket.

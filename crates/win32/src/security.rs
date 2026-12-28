@@ -21,8 +21,9 @@ use windows_sys::Win32::Security::{
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_NONE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, MoveFileExW, READ_CONTROL,
+    CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FileDispositionInfo, FileDispositionInfoEx, MoveFileExW, READ_CONTROL, ReOpenFile, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -243,6 +244,43 @@ fn create_file_sharing(path: &Path, descriptor: &SecurityDescriptor, share: FILE
     }
     // SAFETY: the call succeeded, so `handle` is an open file handle that only this value owns and closes.
     Ok(File::from(unsafe { OwnedHandle::from_raw_handle(handle) }))
+}
+
+/// Deletes the open `file`, whatever name it has now, so a file that took its earlier name stays. `file` must share
+/// deletion, as one from [`create_shared_file`] does. On a volume without POSIX deletion the name goes once every handle
+/// to the file is closed.
+pub fn delete_shared_file(file: &File) -> io::Result<()> {
+    // `file` itself has no DELETE access: while it did, programs that don't share deletion could not open the file.
+    // SAFETY: `file` is open through the call.
+    let handle = unsafe { ReOpenFile(file.as_raw_handle(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0) };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so `handle` is an open file handle that only this value owns and closes.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let posix = FILE_DISPOSITION_INFO_EX { Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS };
+    // SAFETY: `handle` is open, and `posix` has the type of this class, the size given, and lives through the call.
+    let deleted = unsafe {
+        SetFileInformationByHandle(
+            handle.as_raw_handle(),
+            FileDispositionInfoEx,
+            (&raw const posix).cast(),
+            size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+        )
+    };
+    if deleted != 0 {
+        return Ok(());
+    }
+    // FAT volumes and older Windows versions have only the plain deletion.
+    let plain = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: as above, for `plain`.
+    let deleted = unsafe {
+        SetFileInformationByHandle(handle.as_raw_handle(), FileDispositionInfo, (&raw const plain).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32)
+    };
+    if deleted == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Creates the folder `path` with `descriptor`, in the one call that creates it. An existing `path` is an error of
