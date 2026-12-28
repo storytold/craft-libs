@@ -120,6 +120,9 @@ opacity instead of the composited page. Changes that are not in #7292:
 - A color-key `/Mask` is matched against the samples before `/Decode` for the drawn image as for its
   inks. An inverted `/Decode` array of an 8-bit image was applied first, for every image format.
   Test: `jpx_opacity_tests::a_color_key_is_matched_before_the_decode_array`.
+- An image whose JBIG2 mask a limit refuses has no inks, as it is not drawn. `with_inks` gave it
+  opaque inks, for every image format. Test:
+  `jpx_opacity_tests::a_mask_that_a_limit_refuses_takes_the_image_and_its_inks`.
 
 #7665 was open in PdfCraft when it was ported. Its comments keep the label `PdfCraft patch (107)`.
 Its tests are adapted in `crates/pdf/tests/interpretation/vertical_forms.rs`, with the fonts-build

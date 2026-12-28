@@ -46,31 +46,32 @@ fn midpoint_codestream(components: u16, side: u32) -> Vec<u8> {
 /// A page that draws a square midpoint image with `keys` in its dictionary and, when given,
 /// an external one-pixel `/SMask` at `external_opacity` with a zero `/Matte`.
 fn pdf(components: u16, keys: &str, external_opacity: Option<u8>, side: u32) -> Pdf {
+    let Some(opacity) = external_opacity else { return pdf_with_mask(components, keys, None, side) };
+    let mut mask =
+        b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Matte [0] /Length 1 >>\nstream\n"
+            .to_vec();
+    mask.push(opacity);
+    mask.extend_from_slice(b"\nendstream");
+    pdf_with_mask(components, &format!("{keys} /SMask 6 0 R"), Some(mask), side)
+}
+
+/// The same page with `mask` as object 6, for `keys` to name.
+fn pdf_with_mask(components: u16, keys: &str, mask: Option<Vec<u8>>, side: u32) -> Pdf {
     let content = "q 20 0 0 20 10 10 cm /Im1 Do Q";
     let codestream = midpoint_codestream(components, side);
-    let soft_mask = if external_opacity.is_some() { " /SMask 6 0 R" } else { "" };
     let mut bodies: Vec<Vec<u8>> = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R >> >> >>".to_vec(),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
     ];
-    let mut image = format!(
-        "<< /Type /XObject /Subtype /Image /Width {side} /Height {side} {keys}{soft_mask} /Filter /JPXDecode /Length {} >>\nstream\n",
-        codestream.len()
-    )
-    .into_bytes();
+    let mut image =
+        format!("<< /Type /XObject /Subtype /Image /Width {side} /Height {side} {keys} /Filter /JPXDecode /Length {} >>\nstream\n", codestream.len())
+            .into_bytes();
     image.extend_from_slice(&codestream);
     image.extend_from_slice(b"\nendstream");
     bodies.push(image);
-    if let Some(opacity) = external_opacity {
-        let mut mask =
-            b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Matte [0] /Length 1 >>\nstream\n"
-                .to_vec();
-        mask.push(opacity);
-        mask.extend_from_slice(b"\nendstream");
-        bodies.push(mask);
-    }
+    bodies.extend(mask);
 
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
@@ -272,6 +273,34 @@ fn data_without_opacity_uses_an_external_soft_mask_and_its_matte() {
             let keys = format!("/ColorSpace /DeviceGray /SMaskInData {value}{mask}");
             assert_eq!(decoded(1, &keys, Some(64)), (255, Some(64)), "{keys}");
         }
+    }
+}
+
+/// PdfCraft patch (73): a JBIG2 mask that a limit refuses, here for its size, takes the image with
+/// it, and its inks too: without the mask they would cover what it hides. Any other mask that does
+/// not decode leaves both as they are, and so does one that the opacity in the data replaces.
+#[test]
+fn a_mask_that_a_limit_refuses_takes_the_image_and_its_inks() {
+    let both = |components, keys: &str, filter: &str| {
+        let mask = format!(
+            "<< /Type /XObject /Subtype /Image /Width 100000 /Height 100000 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /{filter} /Length 1 >>\nstream\n0\nendstream"
+        );
+        let pdf = pdf_with_mask(components, keys, Some(mask.into_bytes()), 1);
+        let (mut drawn, mut inks) = (Decoded::default(), Inks::default());
+        draw(&pdf, &mut drawn);
+        draw(&pdf, &mut inks);
+        (drawn.pixel, inks.0)
+    };
+    for name in ["SMask", "Mask"] {
+        for value in 0..=2 {
+            let keys = format!("/ColorSpace /DeviceGray /SMaskInData {value} /{name} 6 0 R");
+            assert_eq!(both(1, &keys, "JBIG2Decode"), (None, None), "{keys}");
+            let opaque = Some((128, None));
+            assert_eq!(both(1, &keys, "FlateDecode"), (opaque, opaque), "{keys}");
+        }
+        let keys = format!("/ColorSpace /DeviceGray /SMaskInData 1 /{name} 6 0 R");
+        let embedded = Some((128, Some(128)));
+        assert_eq!(both(2, &keys, "JBIG2Decode"), (embedded, embedded), "{keys}");
     }
 }
 

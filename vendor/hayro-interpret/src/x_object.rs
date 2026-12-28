@@ -1299,20 +1299,7 @@ fn decode_raster(
 
     let one_bit = ctx.dict_bpc == Some(1) || ctx.bits_per_component == 1;
 
-    // PdfCraft patch (73): whether the mask, decoded below or kept failed by the decoded-image
-    // cache, was left out for the page's allowance or a decoder's limit: only those report
-    // `ContentTruncated` there (`decode_context`).
-    let left_out = Arc::new(AtomicBool::new(false));
-    let sink: WarningSinkFn = {
-        let (left_out, sink) = (left_out.clone(), obj.warning_sink.clone());
-        Arc::new(move |warning| {
-            if matches!(warning, InterpreterWarning::ContentTruncated) {
-                left_out.store(true, Ordering::Relaxed);
-            }
-            sink(warning);
-        })
-    };
-    let obj = &obj.reporting_to(&sink);
+    let (obj, left_out) = &noting_left_out(obj);
 
     // JPX opacity patch (pdfcraft #7292): the opacity in the data replaces an `/SMask`, so the
     // `/Matte` of that one isn't removed from the image.
@@ -1580,19 +1567,41 @@ fn decode_raster(
         .flatten()
     };
 
-    // PdfCraft patch (73): a bad mask leaves the image as it is, but one left out for the page's
-    // allowance, or refused by one of the decoder's limits, takes the image with it. Both are
-    // reported, and only there is the file not to blame for what the mask would have hidden being
-    // shown: a scan's colour layer drawn without its JBIG2 mask covers the page in noise (#6722).
-    // A size or count the file damaged can read as past a limit, and is taken for one: it can't
-    // be told from a hostile one, and leaving the image out is the safe side.
-    let dict = obj.stream.dict();
-    let mask = dict.get::<Stream<'_>>(SMASK).or_else(|| dict.get::<Stream<'_>>(MASK));
-    if alpha.is_none() && left_out.load(Ordering::Relaxed) && mask.is_some_and(|m| uses_jbig2(&m)) {
+    if mask_left_out(obj, alpha.as_ref(), left_out) {
         return None;
     }
 
     Some(DecodedRaster { image, alpha })
+}
+
+/// PdfCraft patch (73): `obj`, and whether its mask, decoded with it or kept failed by the
+/// decoded-image cache, was left out for the page's allowance or a decoder's limit: only those
+/// report `ContentTruncated` there (`decode_context`).
+fn noting_left_out<'a>(obj: &ImageXObject<'a>) -> (ImageXObject<'a>, Arc<AtomicBool>) {
+    let left_out = Arc::new(AtomicBool::new(false));
+    let sink: WarningSinkFn = {
+        let (left_out, sink) = (left_out.clone(), obj.warning_sink.clone());
+        Arc::new(move |warning| {
+            if matches!(warning, InterpreterWarning::ContentTruncated) {
+                left_out.store(true, Ordering::Relaxed);
+            }
+            sink(warning);
+        })
+    };
+    (obj.reporting_to(&sink), left_out)
+}
+
+/// PdfCraft patch (73): a bad mask leaves the image as it is, but one left out for the page's
+/// allowance, or refused by one of the decoder's limits, takes the image with it. Both are
+/// reported, and only there is the file not to blame for what the mask would have hidden being
+/// shown: a scan's colour layer drawn without its JBIG2 mask covers the page in noise (#6722).
+/// A size or count the file damaged can read as past a limit, and is taken for one: it can't
+/// be told from a hostile one, and leaving the image out is the safe side. `left_out` is the flag
+/// of [`noting_left_out`].
+fn mask_left_out(obj: &ImageXObject<'_>, alpha: Option<&LumaData>, left_out: &AtomicBool) -> bool {
+    let dict = obj.stream.dict();
+    let mask = dict.get::<Stream<'_>>(SMASK).or_else(|| dict.get::<Stream<'_>>(MASK));
+    alpha.is_none() && left_out.load(Ordering::Relaxed) && mask.is_some_and(|m| uses_jbig2(&m))
 }
 
 /// The complete one-bit rows, if present. Short sample streams still take the general decoder's
@@ -1670,6 +1679,7 @@ pub(crate) fn decode_inks(
         .filter(|m| m.len() == n && !cs.is_indexed() && !opacity_in_data);
 
     let mut alpha_height = height;
+    let (obj, left_out) = &noting_left_out(obj);
     let alpha = resolve_alpha(
         obj,
         &mut ctx.decoded,
@@ -1681,6 +1691,10 @@ pub(crate) fn decode_inks(
         None,
     )
     .flatten();
+    // As in `decode_raster`: without the mask, the inks would cover what it hides.
+    if mask_left_out(obj, alpha.as_ref(), left_out) {
+        return None;
+    }
     let matte_alpha = alpha
         .as_ref()
         .filter(|a| a.width == ctx.width && a.height == height && matte.is_some());
