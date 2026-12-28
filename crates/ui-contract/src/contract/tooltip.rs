@@ -9,7 +9,7 @@
 //! field while a value is typed. It stays hidden until neither the pointer nor the keyboard is on the control, or the
 //! pointer comes back to it once the typing has ended. A validity message still shows: it is about what is typed. So
 //! does the tooltip of a part the pointer rests on, such as a clear button, without lifting the hiding of the control's
-//! own.
+//! own. Keys sent to a dimmed or read-only field are no typing, so the tooltip that says why a field is dimmed stays.
 //! When the pointer goes from a part whose tooltip shows to another part of the component, that part's tooltip shows at
 //! once. A part that a scroll brings under a resting pointer waits for the whole delay. The tooltip of a part goes
 //! without a fade when the pointer leaves the part: the component then has only the text and the place of what the
