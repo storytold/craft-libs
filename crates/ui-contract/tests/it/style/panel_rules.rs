@@ -8,7 +8,7 @@ use craft_ui::contract::{
 };
 use craft_ui::primitives::Rule;
 use craft_ui::runtime::env::{Env, RootEnv};
-use craft_ui::style::{RULE_GLOW_REACH, RuleKind, StyleCx, UiTokens, panel_rule_look};
+use craft_ui::style::{RULE_GLOW_REACH, RuleKind, StyleCx, SurfaceKind, UiTokens, bar_rule_look, panel_rule_look};
 use craft_ui::testing::style::{themes_at, tokens, with_cx};
 use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::body::Slab;
@@ -35,6 +35,33 @@ fn panel_rules_stand_out_from_the_panel_in_every_theme() {
         let line = Rgba::from(panel_rule_look(&tokens, PanelRules::Neutral).line.color);
         let dark = relative_luminance(panel) < relative_luminance(tokens.color.text.normal);
         assert_eq!(relative_luminance(line) > relative_luminance(panel), dark, "{theme}: the line goes toward the text");
+    }
+}
+
+/// In every built-in theme the lines of a bar stand out from the surface the bar stands on, which can have another
+/// color than the panel, and a glow is a plain line there. On a scrim, whose ground is not known, and with high contrast
+/// they are the theme's.
+#[trial]
+fn bar_rules_stand_out_from_the_bars_own_surface_in_every_theme() {
+    let surfaces = [SurfaceKind::Chrome, SurfaceKind::Floating, SurfaceKind::Background];
+    for (theme, tokens) in themes_at(Contrast::Standard) {
+        for surface in surfaces {
+            let ground = tokens.color.get(surface.fill_token().expect("the surface has a fill"));
+            for rules in CHOICES {
+                let ratio = contrast_ratio(Rgba::from(bar_rule_look(&tokens, rules, surface).color), ground);
+                assert!(ratio >= 1.35, "{theme} {rules:?} on {surface:?}: {ratio:.2}:1");
+            }
+            let glowing = bar_rule_look(&tokens, PanelRules::AccentGlow, surface);
+            assert_eq!(glowing, bar_rule_look(&tokens, PanelRules::Accent, surface), "{theme} on {surface:?}");
+        }
+        let scrim = bar_rule_look(&tokens, PanelRules::Accent, SurfaceKind::Scrim);
+        assert_eq!(scrim, panel_rule_look(&tokens, PanelRules::Theme).line, "{theme} on a scrim");
+    }
+    for (theme, tokens) in themes_at(Contrast::High) {
+        let divider = panel_rule_look(&tokens, PanelRules::Theme).line;
+        for rules in CHOICES {
+            assert_eq!(bar_rule_look(&tokens, rules, SurfaceKind::Chrome), divider, "{theme} {rules:?} with high contrast");
+        }
     }
 }
 

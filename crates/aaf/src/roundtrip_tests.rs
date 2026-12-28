@@ -73,7 +73,7 @@ fn aaf_round_trips_the_edit_at_every_rate() {
             c.gain = Some(Gain::Varying { linear: true, points: vec![(Tick::ZERO, 1.0), (rate.tick_of(25), 0.5)] });
         }
         doc.sources[0].markers =
-            vec![CMarker { start: rate.tick_of(30), duration: Tick::ZERO, name: "In media".into(), comment: String::new(), color: None }];
+            [CMarker { start: rate.tick_of(30), duration: Tick::ZERO, name: "In media".into(), comment: String::new(), color: None }].into();
         for small in [false, true] {
             let back = read_clean(&aaf_bytes(&doc, small), true);
             let (want, got) = (&doc.compositions[0], &back.compositions[0]);
