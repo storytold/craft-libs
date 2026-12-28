@@ -346,12 +346,25 @@ impl AutoName {
 /// Decode only the optional archive separately. A damaged receipt cannot prevent
 /// playback or erase a valid sibling. Invalid JSON still fails the whole read.
 fn read_originals<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<std::collections::BTreeMap<SourceId, crate::OriginalAudio>, D::Error> {
-    use serde::Deserialize as _;
-    use serde_json::value::RawValue;
+    use serde::{Deserialize, de::IgnoredAny};
     use std::collections::BTreeMap;
 
-    let raw = Box::<RawValue>::deserialize(deserializer)?;
-    let Ok(records) = serde_json::from_str::<BTreeMap<String, &RawValue>>(raw.get()) else {
+    // Keep the fallback local. Enabling serde_json's raw_value feature here also
+    // changes how other workspace readers interpret arbitrary user object keys.
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Receipt {
+        Valid(crate::OriginalAudio),
+        Invalid(IgnoredAny),
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Archive {
+        Records(BTreeMap<String, Receipt>),
+        Invalid(IgnoredAny),
+    }
+
+    let Archive::Records(records) = Archive::deserialize(deserializer)? else {
         return Ok(BTreeMap::new());
     };
     Ok(records
@@ -361,7 +374,8 @@ fn read_originals<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<s
             if id.to_string() != key {
                 return None;
             }
-            Some((SourceId(id), serde_json::from_str(value.get()).ok()?))
+            let Receipt::Valid(record) = value else { return None };
+            Some((SourceId(id), record))
         })
         .collect())
 }
