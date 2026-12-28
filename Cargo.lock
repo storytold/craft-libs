@@ -2119,6 +2119,7 @@ dependencies = [
  "craft-jsonrpc",
  "craft-mcp",
  "craft-platform",
+ "craft-testkit",
  "craft-theme",
  "craft-ui",
  "egui",
@@ -2451,6 +2452,7 @@ dependencies = [
  "craft-esign",
  "egui",
  "egui_kittest",
+ "getrandom 0.4.3",
  "image",
  "serde_json",
 ]
@@ -3645,6 +3647,7 @@ version = "0.1.0"
 dependencies = [
  "craft-atomic",
  "craft-control-protocol",
+ "craft-testkit",
  "getrandom 0.2.17",
  "interprocess",
  "jiff",
@@ -5053,6 +5056,7 @@ dependencies = [
  "craft-atomic",
  "craft-platform",
  "dirs",
+ "getrandom 0.4.3",
  "keyring",
  "keyring-core",
  "log",
@@ -5799,6 +5803,7 @@ version = "0.1.0"
 dependencies = [
  "craft-host",
  "craft-platform",
+ "getrandom 0.4.3",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",

@@ -1685,7 +1685,6 @@ mod tests {
     /// places fill, the hub refuses the next connection.
     #[test]
     fn a_client_with_the_token_is_served_while_silent_connections_fill_every_waiting_place() {
-        use std::io::Read;
         let token = "0123456789abcdef0123456789abcdef";
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1710,20 +1709,23 @@ mod tests {
             BufReader::new(s).read_line(&mut l).unwrap();
             serde_json::from_str::<Value>(&l).unwrap()
         };
-        let mut silent: Vec<TcpStream> = (0..MAX_WAITING).map(|_| connect()).collect();
-        let mut client = connect();
-        writeln!(client, "{}", json!({"id": 0, "method": "ui.view", "token": token})).unwrap();
-        let reply = line(&client);
-        assert_eq!(reply["ok"], true, "{reply}");
-        let closed = match silent[0].read(&mut [0; 1]) {
-            Ok(n) => n == 0,
-            Err(e) => !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut),
+        let ask = |client: &mut TcpStream| {
+            writeln!(client, "{}", json!({"id": 0, "method": "ui.view", "token": token})).unwrap();
+            let reply = line(client);
+            assert_eq!(reply["ok"], true, "{reply}");
         };
-        assert!(closed, "the oldest silent connection is still open");
+        let mut clients = Vec::new();
+        let sign_in = || {
+            let mut client = connect();
+            ask(&mut client);
+            clients.push(client.try_clone().unwrap());
+            client
+        };
+        craft_testkit::waiting::fill_waiting_places(MAX_WAITING, connect, sign_in, ask);
 
-        // Each seat frees its waiting place as soon as it signs in.
+        // The clients are still connected. Each seat frees its waiting place as soon as it signs in.
         let mut seats = Vec::new();
-        for _ in 1..MAX_CONNECTIONS {
+        for _ in clients.len()..MAX_CONNECTIONS {
             let mut seat = hub.connections.admit(|| {}).unwrap();
             seat.sign_in().unwrap();
             seats.push(seat);
