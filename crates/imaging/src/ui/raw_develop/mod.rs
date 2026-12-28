@@ -38,7 +38,7 @@ use craft_behavior::{CancelReason, EditEvent, EditHistory, Mixed, PixelSize, Sel
 use craft_color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, SamplerCache, SamplerEvent};
 use craft_host::target::WindowChrome;
 use craft_theme::{ControlSize, TypeRole};
-use craft_ui::buttons::ToggleButton;
+use craft_ui::buttons::{ActiveLook, ToggleButton};
 use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ViewCommands, ZoomTool};
 use craft_ui::contract::{Bind, Pattern, Politeness, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, announce};
 use craft_ui::dialog::{
@@ -1465,7 +1465,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                     bar = bar.note(note);
                                 }
                                 bar.show(ui);
-                                ToggleButton::command(RawDevelopCommands::ShowBefore).size(ControlSize::Sm).show(ui);
+                                ToggleButton::command(RawDevelopCommands::ShowBefore).size(ControlSize::Sm).active_look(ActiveLook::Solid).show(ui);
                             });
                             if show_strip && browse.borrow().filter_bar {
                                 let mut held = browse.borrow_mut();
