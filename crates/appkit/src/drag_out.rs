@@ -58,7 +58,8 @@ pub enum DragError {
     NotMainThread,
     /// An earlier drag has not ended.
     Busy,
-    /// The press that asked for the drag has ended once the drag is ready to start.
+    /// The primary button is not held down, or the press that asked for the drag has ended once the drag is ready to
+    /// start.
     NoPress,
     /// The handle names no AppKit view in a window.
     NoWindow,
@@ -75,7 +76,7 @@ impl std::fmt::Display for DragError {
         f.write_str(match self {
             Self::NotMainThread => "a drag must start on the main thread",
             Self::Busy => "an earlier drag has not ended",
-            Self::NoPress => "the primary mouse button was released",
+            Self::NoPress => "the primary mouse button is not held down by the press that asked for the drag",
             Self::NoWindow => "the handle names no AppKit view in a window",
             Self::NoType => "the pasteboard takes none of the drag's types",
             Self::BadPicture => "AppKit can't read the drag's picture",

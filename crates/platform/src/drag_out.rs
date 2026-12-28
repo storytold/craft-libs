@@ -109,7 +109,7 @@ pub const DRAG_NOT_SUPPORTED: PlatformText = PlatformText { id: "dragOut.notSupp
 /// [`DragError::Busy`] as the `{error}` of [`DRAG_FAILED`].
 pub const DRAG_BUSY: PlatformText = PlatformText { id: "dragOut.busy", english: "another drag has not ended" };
 /// [`DragError::NoPress`] as the `{error}` of [`DRAG_FAILED`].
-pub const DRAG_NO_PRESS: PlatformText = PlatformText { id: "dragOut.noPress", english: "the mouse button was released" };
+pub const DRAG_NO_PRESS: PlatformText = PlatformText { id: "dragOut.noPress", english: "the mouse button is no longer held down" };
 /// [`DragError::NoWindow`] as the `{error}` of [`DRAG_FAILED`].
 pub const DRAG_NO_WINDOW: PlatformText = PlatformText { id: "dragOut.noWindow", english: "the window can't start a drag" };
 /// [`DragError::NoFormat`] as the `{error}` of [`DRAG_FAILED`].
