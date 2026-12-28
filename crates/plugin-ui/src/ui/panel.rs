@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, Politeness, Props as _, Scroll, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, Entry, Politeness, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::{Divider, Text};
 use craft_ui::form::{Field, SliderField, SliderFieldLayout};
 use craft_ui::layout_components::{Row, Stack};
@@ -78,7 +78,8 @@ impl<'a> PluginPanel<'a> {
         let PanelState { panel, values, groups, error } = state;
         let mut out = PanelOutput::default();
         Stack::new().id_salt((key, "items")).fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
-            let mut items = Items { key, target, files, values, groups, seen: FoldKeys::default(), out: &mut out, budget: MAX_ITEMS };
+            let mut items =
+                Items { key, target, files, values, groups, seen: FoldKeys::default(), out: &mut out, sizing: Sizing::FillWidth, budget: MAX_ITEMS };
             items.all(ui, children(panel), 0);
             if let Some(error) = error {
                 Notice::new(Tone::Bad, error.clone()).announce(Politeness::Assertive).show(ui);
@@ -98,6 +99,8 @@ struct Items<'a> {
     /// The groups so far, as [`PanelState::answer`] counts them.
     seen: FoldKeys,
     out: &'a mut PanelOutput,
+    /// The width of the fields: their content's in a row, so they stand side by side, else the panel's.
+    sizing: Sizing,
     /// How many more items the panel takes.
     budget: usize,
 }
@@ -135,7 +138,9 @@ impl Items<'_> {
                 Divider::horizontal().show(ui);
             }
             "row" if depth < MAX_DEPTH => {
+                let around = std::mem::replace(&mut self.sizing, Sizing::Content);
                 Row::new().wrap(true).show(ui, |ui, _| self.all(ui, children(item), depth + 1));
+                self.sizing = around;
             }
             _ if id.is_empty() => {}
             "button" => {
@@ -168,10 +173,12 @@ impl Items<'_> {
         let given = item.get("open").and_then(Value::as_bool).unwrap_or(true);
         let mut open = self.groups.get(&fold).copied().unwrap_or(given);
         let mut drawn = false;
+        let around = std::mem::replace(&mut self.sizing, Sizing::FillWidth);
         Section::new(label).id_salt((self.key, "group", &fold)).open(Bind::bound(&mut open)).show(ui, |ui, _| {
             drawn = true;
             self.all(ui, children(item), depth + 1);
         });
+        self.sizing = around;
         if !drawn {
             let seen = &mut self.seen;
             each_item(children(item), depth + 1, &mut self.budget, &mut |item| {
@@ -185,7 +192,7 @@ impl Items<'_> {
         let lines = if item.get("multiline").and_then(Value::as_bool).unwrap_or(false) { TEXT_LINES } else { 1 };
         let now = self.values.get(id).and_then(Value::as_str).unwrap_or_default().to_owned();
         let mut typed = None;
-        Field::new(label.clone()).id_salt((self.key, id)).show(ui, |ui, _| {
+        Field::new(label.clone()).id_salt((self.key, id)).sizing(self.sizing).show(ui, |ui, _| {
             let shown =
                 TextField::new(label.clone(), Bind::given(now.clone())).lines(lines).edit_target(self.target).id_salt((self.key, id)).show(ui);
             typed = shown.events.committed().cloned();
@@ -203,7 +210,7 @@ impl Items<'_> {
         // The state takes only answers whose sliders can be shown.
         let slider = numeric_slider(item).ok().flatten();
         let mut typed = None;
-        Field::new(label.clone()).id_salt((self.key, id)).show(ui, |ui, _| {
+        Field::new(label.clone()).id_salt((self.key, id)).sizing(self.sizing).show(ui, |ui, _| {
             if let Some(slider) = &slider {
                 let mut field = SliderField::new(label.clone(), Bind::given(now), slider.range.clone())
                     .layout(SliderFieldLayout::Inline)
@@ -249,7 +256,7 @@ impl Items<'_> {
         let entries: Vec<Entry<usize>> = options.iter().enumerate().map(|(at, option)| Entry::new(at, (*option).to_owned())).collect();
         let now = self.values.get(id).and_then(Value::as_str).and_then(|value| options.iter().position(|option| *option == value));
         let mut picked = None;
-        Field::new(label.clone()).id_salt((self.key, id)).show(ui, |ui, _| {
+        Field::new(label.clone()).id_salt((self.key, id)).sizing(self.sizing).show(ui, |ui, _| {
             // The place past the last names no entry: nothing is picked.
             let value = now.unwrap_or(entries.len());
             let shown = Select::new(label.clone(), Bind::given(value), &entries).id_salt((self.key, id)).show(ui);
