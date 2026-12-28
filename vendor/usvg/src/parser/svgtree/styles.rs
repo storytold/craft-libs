@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use simplecss::{Declaration, RuleIndex, StyleSheet};
+use svgtypes::FontShorthand;
 
 use super::parse::XmlNode;
 
@@ -127,8 +128,10 @@ fn takes_effect<'a>(
 ) -> bool {
     let Declaration { name, value, .. } = *declaration;
     // An `inherit` sets nothing where there is nothing to inherit, and else is as important as what
-    // it inherits. So it overrides none here, and none overrides it.
-    if value == "inherit" {
+    // it inherits. So it overrides none here, and none overrides it. A `font` may inherit its family.
+    let inherits = |font: FontShorthand| font.font_family == "inherit";
+    if value == "inherit" || (name == "font" && FontShorthand::from_str(value).is_ok_and(inherits))
+    {
         return true;
     }
     if seen.contains(&(name, None)) || seen.contains(&(name, Some(value))) {
@@ -142,6 +145,73 @@ fn takes_effect<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parser::svgtree::Document;
+
+    /// The attributes of a `rect` with the classes `a`, `b` and `c` in a `g` with the style `outer`,
+    /// in the order of their text.
+    fn attributes(outer: &str, css: &str) -> Vec<String> {
+        let text = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg'><style>{css}</style>\
+             <g style='{outer}'><rect class='a b c'/></g></svg>"
+        );
+        let xml = roxmltree::Document::parse(&text).unwrap();
+        let doc = Document::parse_tree(&xml, None, 100, 100).unwrap();
+        let rect = doc.descendants().last().unwrap();
+        let mut list: Vec<_> = rect.attributes().iter().map(|a| format!("{a:?}")).collect();
+        list.sort();
+        list
+    }
+
+    /// Three rules with one selector give an element what three with selectors of their own, which
+    /// are as specific, give it. Nothing is left out of those.
+    #[test]
+    fn rules_that_repeat_a_selector_give_the_same_styles() {
+        let fonts = [
+            "font:12px inherit",
+            "font:italic 12px A",
+            "font:unreadable",
+            "font:inherit",
+            "font-family:B",
+            "font-family:inherit",
+            "font-style:oblique",
+        ];
+        let markers = [
+            "marker:url(#a)",
+            "marker:inherit",
+            "marker-start:url(#b)",
+            "marker-start:inherit",
+        ];
+        let opacities = ["opacity:0.1", "opacity:0.2", "opacity:inherit"];
+        let outers = [
+            "",
+            "font-family:P;font-style:italic;marker-start:url(#p);opacity:0.5",
+            "font-family:P !important;font-style:italic !important;\
+             marker-start:url(#p) !important;opacity:0.5 !important",
+        ];
+        for group in [&fonts[..], &markers, &opacities] {
+            let important = group.iter().map(|d| format!("{d} !important"));
+            let all: Vec<_> = group
+                .iter()
+                .map(|d| d.to_string())
+                .chain(important)
+                .collect();
+            for (x, y, z) in all
+                .iter()
+                .flat_map(|x| all.iter().map(move |y| (x, y)))
+                .flat_map(|(x, y)| all.iter().map(move |z| (x, y, z)))
+            {
+                let repeated = format!(".a{{{x}}} .a{{{y}}} .a{{{z}}}");
+                let single = format!(".a{{{x}}} .b{{{y}}} .c{{{z}}}");
+                for outer in outers {
+                    assert_eq!(
+                        attributes(outer, &repeated),
+                        attributes(outer, &single),
+                        "{repeated} in {outer:?}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn only_what_a_rule_with_the_same_selector_overrides_is_left_out() {
@@ -167,6 +237,11 @@ mod tests {
             (
                 "a{font:1} a{font:2} a{font:1}",
                 "a { font:2; }\na { font:1; }",
+            ),
+            // One that inherits the family is kept like an `inherit`.
+            (
+                "a{font:9px b} a{font:9px inherit} a{font:9px b} a{font:9px inherit}",
+                "a { font:9px inherit; }\na { font:9px b; }\na { font:9px inherit; }",
             ),
             // Not repeated, so not looked at.
             ("a{b:1;b:2}", "a { b:1;b:2; }"),

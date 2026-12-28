@@ -9,7 +9,7 @@ The patched files are `src/lib.rs`, `src/main.rs`, `src/parser/converter.rs`, `s
 `src/parser/options.rs`, `src/parser/svgtree/mod.rs`, `src/parser/svgtree/parse.rs`,
 `src/parser/svgtree/text.rs`, `src/tree/mod.rs`, `Cargo.toml` and `Cargo.lock`. `src/tree/unique.rs`,
 `src/parser/svgtree/styles.rs` and `src/craft_tests.rs` are new. The last holds the tests of the
-patches, and `styles.rs` one of its own.
+patches, and `styles.rs` two of its own.
 
 Every file here except this one, `SOURCE.json`, the patched files and the new ones is byte for byte
 the file in the `.crate` archive. `SOURCE.json` records the hash of the `.crate` download
