@@ -1,6 +1,7 @@
 //! `LayersPanel` over an app with rules of its own: what it is asked, what it keeps of a pick, and what its rows say.
 
 use craft_behavior::SelectionChange;
+use craft_layers::testing;
 use craft_layers::ui::filter::{FilterBy, LayerFilter};
 use craft_layers::ui::mock::{FakeLayers, effects};
 use craft_layers::ui::options::{LayersOptions, LayersSettings};
@@ -331,6 +332,48 @@ fn alt_copies_only_where_the_app_lets_a_drag_copy() {
         fixture.frame_held(vec![pointer::release(to)]).idle(2);
         let reported = if copies { vec![true] } else { vec![] };
         assert_eq!(moves(&events).into_iter().map(|mv| mv.copy).collect::<Vec<_>>(), reported);
+    }
+}
+
+/// Alt on a mask's thumbnail and on the `fx` badge follows the same choice as Alt on the rows. A mask that may not be
+/// copied reports its release, as over any row that takes no mask.
+#[trial]
+fn alt_copies_a_mask_and_the_effects_only_where_the_app_lets_a_drag_copy() {
+    for copies in [true, false] {
+        let mut tree = FakeLayers::default();
+        let masked = {
+            let mut info = LayerInfo::new("Masked", LayerKind::Pixel);
+            info.masks.push(MaskInfo::new(LayerPart::LayerMask, true, true));
+            info.has_effects = true;
+            info
+        };
+        let id = tree.add(None, masked.clone(), false);
+        tree.layer_mut(id).effects = Some(effects(&["Glow"]));
+        tree.add(None, LayerInfo::new("Plain", LayerKind::Pixel), false);
+        let (mut fixture, events) = rig(tree, move |panel| panel.drag_copies(copies));
+        let row = |name: &str| fixture.by_label(name).expect("the row has a node");
+        let (from, to) = (row("Masked").node.into(), row("Plain").center());
+        let mask = testing::thumb_rect(fixture.ctx(), from, &masked, LayerPart::LayerMask).expect("the mask's thumbnail").center();
+        let badge = testing::fx_badge_rect(fixture.ctx(), from).expect("the fx badge").center();
+        for (from, held, drops) in [(mask, Modifiers::ALT, copies), (badge, Modifiers::ALT, copies), (mask, Modifiers::NONE, true)] {
+            fixture.hold(held).drag_hold_at(from, to - from).release_at(to).idle(2);
+            fixture.hold(Modifiers::NONE).idle(1);
+            let events = std::mem::take(&mut *events.borrow_mut());
+            let released = events.iter().any(|event| matches!(event, LayersEvent::MaskReleased { .. }));
+            assert_eq!(released, !drops && from == mask, "copies {copies}, from {from:?} with {held:?}");
+            let dropped: Vec<bool> = events
+                .into_iter()
+                .filter_map(|event| match event {
+                    LayersEvent::Drop(edit) => match edit.value() {
+                        Some(LayerDrop::Mask(mv)) => Some(mv.copy),
+                        Some(LayerDrop::Transfer(transfer)) => Some(transfer.copy),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(dropped, if drops { vec![held == Modifiers::ALT] } else { vec![] }, "copies {copies}, from {from:?} with {held:?}");
+        }
     }
 }
 

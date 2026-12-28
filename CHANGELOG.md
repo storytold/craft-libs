@@ -20,7 +20,7 @@ Each is off, or as before, unless the app sets it.
 - `drag_scope`: a drag carries the selection, the grabbed row, or with the new `DragScope::Siblings` the selected rows of
   the grabbed row's group, which the stacking keys then move too. `List::drag_scope` takes the value as well; a list that
   shows rows without their groups says which rows share one with `List::siblings`.
-- `drag_copies(false)`: Alt copies nothing.
+- `drag_copies(false)`: Alt copies nothing, neither rows nor a mask by its thumbnail nor the effects by the `fx` badge.
 - `RenameOn::SlowClick`: a slow second click on the selected layer's name, or the free space after it, renames it, and a
   double click activates it. In every list and grid that renames this way, `TileGrid` included, a press or key focus
   that goes elsewhere in the double-click interval now ends the wait; the rename used to open and take the focus back.

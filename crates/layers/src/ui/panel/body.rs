@@ -9,7 +9,8 @@ pub(in crate::ui::panel) use map::{commit_typed_rename, start_rename};
 pub(in crate::ui::panel) use rows::{LayerRows, ToggleSweeps, reveal_plan, thumb_click_replaces_select};
 use rows::{RevealPlan, list_selection};
 
-use craft_behavior::{ColumnWidth, CopyKeys, IconId};
+use craft_behavior::keys::drop_operation;
+use craft_behavior::{ColumnWidth, CopyKeys, DropOperation, IconId};
 use craft_keymap::Mods;
 use craft_ui::contract::{
     Bind, CollectionEvent, ColumnSpec, DropAt, DropKind, DropPlace, ListDrag, PendingDrop, Politeness, Props as _, ReorderRule, RowAlign, Show as _,
@@ -74,7 +75,7 @@ pub(super) fn show_body<T: LayerTree>(
     columns.push(ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0)));
     let parent_of = |id: &T::Id| tree.parent(id);
     let ctx = ui.ctx().clone();
-    let list_id = cx.list;
+    let (list_id, drag_copies) = (cx.list, cx.drag_copies);
     let host_place = |at: &DropAt<LayerRowKey<T::Id>>| host_drop_place(order, &parent_of, filtered, at);
 
     // The space below the rows is the bottom of the top level, except in a flattened view, whose drops land beside the
@@ -114,9 +115,14 @@ pub(super) fn show_body<T: LayerTree>(
             let document = cx.document;
             move |drag: &ListDrag<LayerRowKey<T::Id>>| Some(LayersDrag::of_rows(drag, document))
         })
-        .takes_drop(DropKind::new(DropPlace::Onto, move |drag: &LayersDrag<T::Id>, at: &DropAt<LayerRowKey<T::Id>>| {
-            accepts_part_drop(tree, list_id, drag, at)
-        }))
+        .takes_drop({
+            let (ctx, os) = (ctx.clone(), Env::of(ui).os);
+            // The operation the list reports the drop with.
+            let copies = move || drop_operation(os, craft_ui::runtime::drag::drop_modifiers(&ctx), CopyKeys::Alt) == DropOperation::Copy;
+            DropKind::new(DropPlace::Onto, move |drag: &LayersDrag<T::Id>, at: &DropAt<LayerRowKey<T::Id>>| {
+                (drag_copies || !copies()) && accepts_part_drop(tree, list_id, drag, at)
+            })
+        })
         .edge_press(Mods::ALT, |above: &LayerRowKey<T::Id>, below: &LayerRowKey<T::Id>| clip_cursor(tree, above, below));
     list = match cx.rename_on {
         RenameOn::Name => list.rename_column(NAME).rename_on_name_only(true),

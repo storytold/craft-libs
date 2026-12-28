@@ -692,8 +692,9 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
-    /// Whether Alt copies the dragged rows (default on). An app whose layers can't be copied by a drag turns it off:
-    /// a drop with Alt held then does nothing.
+    /// Whether Alt copies what is dragged: rows, a mask by its thumbnail and all effects by the `fx` badge (default on). An
+    /// app whose layers can't be copied by a drag turns it off: a drop that would copy then moves and copies nothing. A mask
+    /// released so on another layer's row reports [`LayersEvent::MaskReleased`], as over any row that takes no mask.
     pub fn drag_copies(mut self, on: bool) -> Self {
         self.drag_copies = on;
         self

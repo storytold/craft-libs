@@ -156,7 +156,7 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) rename_on: RenameOn,
     /// Which of the selected rows a drag carries.
     pub(super) drag_scope: DragScope,
-    /// Alt copies the dragged rows.
+    /// Alt copies the dragged rows, mask or effects.
     pub(super) drag_copies: bool,
     /// Only a primary press selects; a right-click leaves the selection.
     pub(super) primary_picks: bool,
