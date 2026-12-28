@@ -288,7 +288,7 @@ fn the_sections_layout_shows_a_select_in_a_narrow_window() {
     let (mut fixture, _) = hosted_dialog(HostedPrint::new(State::default(), DialogFields::default(), sections).layout(PrintLayout::Sections));
     assert!(fixture.by_label("Printing Marks").is_some(), "the list shows in a wide window");
     let room = Vec2::new(340.0, 900.0);
-    fixture.room(room).settle();
+    fixture.window(room).settle();
     assert!(fixture.by_label("Printing Marks").is_none(), "the other section waits in the select's menu");
     let tree = fixture.tree();
     let select = tree

@@ -23,7 +23,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `List::lead_to` moves the keyboard lead to a row without scrolling. A `SectionList` in a scrolling body uses it, so the
   arrow keys start from the section the app shows.
 - The print dialog with sections and the preferences window show their list as a select above the page where the list
-  would leave the page less than a dock column.
+  would leave the page less than a dock column. A dialog as wide as its content is at least as wide as the list and a dock
+  column beside each other, where the window has that room.
 - The `Content`, `Even` and `Fill` columns of a table count at the width of their cells when a grid or a row asks what
   the table needs.
 - The radio buttons of New Guide, Color Range, Selective Color, Color Balance, the layer styles and Page Setup wrap
