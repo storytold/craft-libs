@@ -354,6 +354,70 @@ fn the_decoders_xmp_search_is_bounded() {
     assert_eq!(crate::read_metadata(&file).unwrap().1.as_deref(), Some("<good/>"));
 }
 
+/// The decoder's XMP packet of `file` when the search stops after `bytes` bytes.
+#[cfg(feature = "decode")]
+fn xmp_within(file: &[u8], bytes: usize) -> Option<String> {
+    crate::xmp_packet(&heic_rs::context::Context::open(file).unwrap(), &mut 0, bytes)
+}
+
+/// Where `bytes` is in `file`, which has it once.
+#[cfg(feature = "decode")]
+fn only_place(file: &[u8], bytes: &[u8]) -> usize {
+    let places: Vec<usize> = (0..file.len()).filter(|&at| file[at..].starts_with(bytes)).collect();
+    assert_eq!(places.len(), 1, "{bytes:?} at {places:?}");
+    places[0]
+}
+
+/// An XMP item whose first extent is read before a later one fails counts against the limit of the
+/// decoder's search, and an extent that is outside the file costs nothing.
+#[cfg(feature = "decode")]
+#[test]
+fn an_xmp_item_that_fails_after_some_bytes_counts_them() {
+    let mime = ("application/rdf+xml", "");
+    let mut heif = Heif::new().xmp(10, mime, b"abcdEFGH".to_vec()).xmp(11, mime, b"<good/>".to_vec()).cdsc(10, &[1]).cdsc(11, &[1]);
+    heif.items[1].extents = 2;
+    let mut file = heif.build();
+    // An extent: its offset and its length, 4 bytes each.
+    let extent = |data: usize| [(data as u32).to_be_bytes(), 4_u32.to_be_bytes()].concat();
+    let data = only_place(&file, b"abcdEFGH");
+    let (first, second) = (only_place(&file, &extent(data)), only_place(&file, &extent(data + 4)));
+    file[second + 4..second + 8].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert_eq!(xmp_within(&file, 5).as_deref(), Some("<good/>"));
+    assert_eq!(xmp_within(&file, 4), None, "the 4 bytes of the first extent use up the limit");
+
+    // The second extent is the whole file, which makes the item larger than that.
+    file[second..second + 8].fill(0);
+    assert_eq!(xmp_within(&file, 5).as_deref(), Some("<good/>"), "an extent that is too much is not read");
+    assert_eq!(xmp_within(&file, 4), None);
+
+    file[first + 4..first + 8].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert_eq!(xmp_within(&file, 1).as_deref(), Some("<good/>"), "nothing was read before the failure");
+}
+
+/// An XMP item built from another item counts the bytes of both.
+#[cfg(feature = "decode")]
+#[test]
+fn an_xmp_item_built_from_another_item_counts_both() {
+    let mime = ("application/rdf+xml", "");
+    let source = b"<bad\xff/>";
+    let mut heif = Heif::new()
+        .item(10, b"hvc1", source.to_vec(), Store::File, 1)
+        .xmp(11, mime, b"unused".to_vec())
+        .xmp(12, mime, b"<good/>".to_vec())
+        .cdsc(11, &[1])
+        .cdsc(12, &[1]);
+    heif.iloc = (1, [4, 4, 0, 4]);
+    let mut file = heif.build();
+    // Item 11 in `iloc`: id, construction method, data reference and extent count of 2 bytes each,
+    // then the extent's index, offset and length.
+    let at = only_place(&file, &[0, 11, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+    file[at + 3] = 2;
+    file[at + 11] = 10;
+    file[at + 12..at + 20].fill(0);
+    assert_eq!(xmp_within(&file, 2 * source.len() + 1).as_deref(), Some("<good/>"));
+    assert_eq!(xmp_within(&file, 2 * source.len()), None);
+}
+
 // -- A builder with a primary image, references and every `iloc` layout ----------------------------
 
 #[derive(Clone, Copy, PartialEq)]
