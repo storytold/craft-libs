@@ -1031,7 +1031,7 @@ mod tests {
         let max_standard = stored_brotli_with_window(payload, 0b1111, 4);
         assert_eq!(decode_brotli(&normal, payload.len()).as_deref(), Ok(payload.as_slice()));
         assert_eq!(decode_brotli(&max_standard, payload.len()).as_deref(), Ok(payload.as_slice()));
-        for window in [24, 25] {
+        for window in [24_usize, 25] {
             // The extension marker takes one byte, followed by the six-bit window value.
             let extended = stored_brotli_with_window(payload, 0x11 | (window << 8), 14);
             assert_eq!(decode_brotli(&extended, payload.len()), Err(Woff2DecodeError), "a window of {window} bits");
