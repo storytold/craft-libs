@@ -51,8 +51,8 @@ fn decompose_in_font(c: char, has: &impl Fn(char) -> bool, parts: &mut Vec<char>
 
 /// The characters that a font with the characters `has` draws the grapheme cluster `cluster` with:
 /// its letters composed with their marks where the font has the composed letter, one mark at a time
-/// and in canonical order, as the shaper does. The result may hold characters the font lacks. A
-/// single character is returned as it is.
+/// and in canonical order. The result may hold characters the font lacks, which is how a caller
+/// finds that the font cannot draw the cluster. A single character is returned as it is.
 pub(crate) fn composed(cluster: &str, has: impl Fn(char) -> bool) -> Vec<char> {
     let characters: Vec<char> = cluster.chars().collect();
     if characters.len() < 2 {
@@ -61,8 +61,7 @@ pub(crate) fn composed(cluster: &str, has: impl Fn(char) -> bool) -> Vec<char> {
     let mut parts: Vec<char> = vec![];
     // A letter and its marks. The shaper takes none of them apart when a variation selector is among them.
     for letter in characters.chunk_by(|_, &next| is_mark(next)) {
-        let has_selector =
-            letter.iter().any(|c| matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}' | '\u{180B}'..='\u{180D}' | '\u{180F}'));
+        let has_selector = letter.iter().any(|c| matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}'));
         for &c in letter {
             if has_selector || !decompose_in_font(c, &has, &mut parts) {
                 parts.push(c);
@@ -165,6 +164,8 @@ mod tests {
             ("하\u{11C3}", "\u{1112}\u{1161}\u{11C3}", false),
             // The angstrom sign is drawn as Å, which composes with the accent.
             ("ÅǺ", "\u{212B}\u{301}", true),
+            // A Mongolian selector, unlike the others, lets the shaper take the letter apart.
+            ("eẹệ\u{302}\u{180B}", "ê\u{323}\u{180B}", true),
             // The shaper keeps the letter rra whole.
             ("र\u{93C}\u{93F}", "\u{931}\u{93F}", false),
             // The shaper leaves a longer run of marks in the order it was typed.
