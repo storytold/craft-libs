@@ -258,25 +258,30 @@ impl Traced {
     /// picture with sharp edges, and its sizes are those of the copy. A pixel partly outside the traced
     /// area takes the full colour of the shapes in it, unless they cover less than a millionth of it.
     /// `None` when `scale` is not above zero, when an outline or the origin of the traced area would leave
-    /// the range of an `i32`, or when the result would be more than 1,048,576 pixels wide or high.
+    /// the range of an `i32`, or when the result would be more than 1,048,576 whole pixels wide or high.
     pub fn scaled(&self, scale: f64, offset: [f64; 2]) -> Option<Traced> {
         if !(scale > 0.0 && scale.is_finite()) {
             return None;
         }
         let range = f64::from(i32::MIN)..=f64::from(i32::MAX);
         let from = [f64::from(self.x0) * scale + offset[0], f64::from(self.y0) * scale + offset[1]];
-        // Outlines stay relative to a whole pixel beside them, so they keep their precision far out.
-        let origin = from.map(f64::floor);
-        if !origin.iter().all(|v| range.contains(v)) {
+        // The box around all outlines, or the origin where there are none.
+        let all = self.chain_boxes.iter().copied().reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+        let [x0, y0, x1, y1] = all.unwrap_or([0.0; 4]).map(f64::from);
+        // Whole pixels: rounding to an `f32` can store the widest picture a part of a pixel wider.
+        if ((x1 - x0).max(y1 - y0) * scale).floor() > WIDEST {
             return None;
         }
-        let place = |v: f32, axis: usize| {
-            let v = f64::from(v) * scale + from[axis];
-            let near = v - origin[axis];
-            (range.contains(&v) && near.abs() <= WIDEST).then_some(near as f32)
-        };
-        let point = |p: &Pt| Some([place(p[0], 0)?, place(p[1], 1)?]);
-        let chains = self.chains.iter().map(|chain| chain.iter().map(point).collect()).collect::<Option<Vec<Vec<Pt>>>>()?;
+        let place = |v: f64, axis: usize| v * scale + from[axis];
+        let low = [place(x0, 0), place(y0, 1)];
+        if ![low[0], low[1], place(x1, 0), place(y1, 1)].iter().all(|v| range.contains(v)) {
+            return None;
+        }
+        // Outlines stay relative to the whole pixel at the start of their box, so they keep their
+        // precision far out, and however often they are scaled.
+        let origin = low.map(f64::floor);
+        let point = |p: &Pt| [0, 1].map(|axis| (place(f64::from(p[axis]), axis) - origin[axis]) as f32);
+        let chains: Vec<Vec<Pt>> = self.chains.iter().map(|chain| chain.iter().map(point).collect()).collect();
         let chain_boxes: Vec<[f32; 4]> = chains.iter().map(|chain| bounds(chain)).collect();
         let regions =
             self.regions.iter().map(|g| Region { colour: g.colour, bbox: around(&chain_boxes, &g.edges), edges: g.edges.clone() }).collect();
@@ -558,6 +563,33 @@ mod tests {
         }
         let empty = trace(&[], Rect::new(0, 0, 0, 0), &Settings::default());
         assert_eq!(empty.scaled(2.0, [0.0; 2]).unwrap().render(Rect::new(0, 0, 1, 1)), [[0.0; 3]]);
+    }
+
+    /// Shapes far from the origin of a first scaling are as wide as they are, not as far as they lie.
+    #[test]
+    fn scaling_twice_draws_what_scaling_once_does() {
+        let t = trace(&[[0.5; 3]; 4], Rect::new(0, 0, 2, 2), &Settings::default());
+        let once = t.scaled(262_144.0, [1_572_864.0; 2]).unwrap();
+        let twice = t.scaled(0.125, [0.75; 2]).unwrap().scaled(2_097_152.0, [0.0; 2]).unwrap();
+        // Two pixels on either side of the first and the last corner.
+        for (at, inside) in [(1_572_864, 3), (2_097_152, 0)] {
+            let r = Rect::new(at - 1, at - 1, at + 1, at + 1);
+            let out = twice.render(r);
+            assert_eq!(out, once.render(r), "{at}");
+            let filled: Vec<bool> = out.iter().map(|p| p[0] > 0.0).collect();
+            assert_eq!(filled, [0, 1, 2, 3].map(|i| i == inside), "{at}");
+        }
+    }
+
+    #[test]
+    fn the_widest_picture_is_drawn_from_any_part_of_a_pixel() {
+        let t = trace(&[[0.5; 3]; 4], Rect::new(0, 0, 2, 2), &Settings::default());
+        // The far edge of the last one is rounded up when it is stored, and it can still be scaled again.
+        for offset in [0.0, 0.5, -0.25, 0.09375] {
+            let widest = t.scaled(WIDEST / 2.0, [offset; 2]).unwrap();
+            assert!(widest.scaled(1.0, [0.0; 2]).is_some(), "{offset}");
+            assert!(t.scaled(WIDEST / 2.0 + 1.0, [offset; 2]).is_none(), "{offset}");
+        }
     }
 
     #[test]
