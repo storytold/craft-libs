@@ -199,7 +199,8 @@ fn token_errors_say_what_to_do() {
         ),
         (reply(503, &[], "<html>busy</html>"), |e| matches!(e, PublishError::Network(_))),
         (reply(418, &[], ""), |e| matches!(e, PublishError::SignIn(m) if m.contains("418"))),
-        (Err(crate::http::TransportError("dns".into())), |e| matches!(e, PublishError::Network(_))),
+        (Err(crate::http::TransportError::new("dns")), |e| matches!(e, PublishError::Network(_))),
+        (Err(crate::http::TransportError::log_records_requests()), |e| matches!(e, PublishError::LogRecordsRequests)),
     ];
     for (answer, expected) in cases {
         let e = refresh(&Script::new(vec![answer]), &client(), "1//refresh").unwrap_err();

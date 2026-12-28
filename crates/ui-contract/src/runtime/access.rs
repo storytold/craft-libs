@@ -669,6 +669,11 @@ pub struct SubNode {
     pub(crate) steps: bool,
     /// The node declares `Click` though its part senses none.
     pub(crate) click: bool,
+    /// Expand and Collapse on the node of a part with no focus stop are a click on the part.
+    pub(crate) expands_by_click: bool,
+    /// The component is read-only and refuses the activation or click that Expand and Collapse on this node become,
+    /// so the node offers neither. The report step fills it.
+    pub(crate) refuses_expand: bool,
     pub(crate) bounds: Option<egui::Rect>,
     pub(crate) run: Option<RunFacts>,
     /// The part name `automation_key` recorded, composed with the owner's key at report time.
@@ -717,6 +722,8 @@ impl SubNode {
             custom_actions: Vec::new(),
             steps: false,
             click: false,
+            expands_by_click: false,
+            refuses_expand: false,
             bounds: None,
             run: None,
             key_part: None,
@@ -828,6 +835,17 @@ impl SubNode {
     /// Whether the sub-node's popup or region is open.
     pub fn expanded(&mut self, on: bool) -> &mut Self {
         self.expanded = Some(on);
+        self
+    }
+
+    /// Makes Expand and Collapse on the node of a part with no focus stop a click on the part, for a part whose click
+    /// opens and closes what [`expanded`](Self::expanded) reports: a later row of a link that wraps. The component
+    /// reads it as it reads AccessKit's Click on the part, and a read-only component offers neither action there.
+    /// Where the app opens and closes it, `Component::part_expanded` says which it is when the request arrives.
+    /// Without this the part gets the request itself (`Intents::take_access_where`). A part with a focus stop takes
+    /// both as its activation, with or without this.
+    pub fn expands_by_click(&mut self) -> &mut Self {
+        self.expands_by_click = true;
         self
     }
 

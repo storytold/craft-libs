@@ -119,6 +119,9 @@ fn an_error_changes_nothing_and_the_pause_after_it_grows() {
     studio.always(JOB, || busy("90"));
     let error = studio.advance(&id).unwrap_err();
     assert_eq!(studio.generator.pause_after(&id, &error), seconds(90), "ArtCraft asked for it");
+    studio.always(JOB, || busy("18446744073709551615"));
+    let error = studio.advance(&id).unwrap_err();
+    assert_eq!(studio.generator.pause_after(&id, &error), seconds(3600), "no answer stops the work for longer");
     assert_eq!(studio.generator.pause_after(&id, &Error::new(ErrorKind::Auth, "")), None);
 }
 
@@ -216,6 +219,21 @@ fn a_job_of_a_closed_question_is_not_followed() {
     assert!(studio.records.jobs().unwrap().jobs.is_empty());
     assert_eq!(studio.advance(&id).unwrap().next, None);
     assert_eq!(studio.server.count(), 0);
+}
+
+#[test]
+fn a_removed_picture_that_was_not_downloaded_is_found_without_a_session() {
+    let studio = Studio::new();
+    let id = studio.write(json!({ "stage": "finished", "job": "needle_job", "media": "needle_media", "private": "failed" }));
+    studio.records.remove(&id).unwrap();
+    let next_start = studio.records_of(&mira());
+    assert!(next_start.jobs().unwrap().jobs.is_empty(), "no row shows it");
+    assert_eq!(next_start.unfinished().unwrap(), std::slice::from_ref(&id));
+    assert_eq!(studio.server.count(), 0);
+
+    studio.follow(&id);
+    assert_eq!(studio.pictures().len(), 1);
+    assert!(next_start.unfinished().unwrap().is_empty(), "nothing is left to do");
 }
 
 #[test]

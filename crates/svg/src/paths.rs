@@ -468,7 +468,7 @@ const MAX_SVG_CLIP_PIECES: usize = 100_000;
 /// Path segments kept across the whole document: `<use>` can repeat one large path many times.
 const MAX_SVG_SEGMENTS: usize = 4_000_000;
 /// Selector tests across the whole document: rules × elements styled, plus each parent, ancestor or
-/// sibling a combinator walks.
+/// sibling a combinator walks. `tree` counts those walks alone against it.
 pub(crate) const MAX_CSS_SELECTOR_CHECKS: usize = 5_000_000;
 
 /// Reads the drawable geometry of an SVG document, in document order.
@@ -520,7 +520,11 @@ pub fn import<K: Kind>(svg: &str, name: &str) -> Result<Imported<K>, Error> {
         }
     }
     let mut warnings = Vec::new();
-    let css_rules = parse_stylesheets(root, K::PROPERTIES, path_name, &mut warnings)?;
+    // CSS by its `type`, as HTML reads that attribute for a `<style>` element
+    // (https://html.spec.whatwg.org/multipage/semantics.html#update-a-style-block).
+    let css = |node: &roxmltree::Node<'_, '_>| node.attribute("type").is_none_or(|kind| kind.is_empty() || kind.eq_ignore_ascii_case("text/css"));
+    let sheets = root.descendants().filter(|node| node.is_element() && node.tag_name().name() == "style").filter(css);
+    let css_rules = parse_stylesheets(sheets.filter(is_for_screen).filter_map(|node| node.text()), K::PROPERTIES, path_name, &mut warnings)?;
     let mut context = ImportContext {
         visited: 0,
         path_name,
@@ -1330,6 +1334,19 @@ pub(crate) struct CssRule {
     order: usize,
 }
 
+#[cfg(feature = "tree-core")]
+impl CssRule {
+    /// Whether matching one of its selectors can walk to a parent, ancestor or sibling.
+    pub(crate) fn has_combinator(&self) -> bool {
+        self.selectors.iter().any(|selector| !selector.combinators.is_empty())
+    }
+
+    /// The properties it sets, with their values.
+    pub(crate) fn declarations(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.declarations.iter().map(|(property, value)| (property.as_str(), value.as_str()))
+    }
+}
+
 #[derive(Clone)]
 struct SimpleSelector {
     compounds: Vec<CompoundSelector>,
@@ -1411,13 +1428,14 @@ impl CompoundSelector {
 
 impl SimpleSelector {
     /// Whether `node` matches. Each compound tested on a parent, ancestor or sibling during the walk
-    /// adds one to `checks`; past `MAX_CSS_SELECTOR_CHECKS` the walk stops (the caller then refuses the
-    /// document), so a flat run of siblings under `a ~ b` cannot cost one walk per element unbounded.
-    fn matches(&self, node: roxmltree::Node<'_, '_>, checks: &mut usize) -> bool {
+    /// adds one to `checks`; past `MAX_CSS_SELECTOR_CHECKS` the walk stops and later calls make none (the
+    /// caller then refuses the document), so a flat run of siblings under `a ~ b` cannot cost one walk per
+    /// element or selector unbounded.
+    fn matches<'a, 'input>(&self, node: roxmltree::Node<'a, 'input>, checks: &mut usize) -> bool {
         let Some(last) = self.compounds.last() else {
             return false;
         };
-        if !last.matches(node) {
+        if *checks > MAX_CSS_SELECTOR_CHECKS || !last.matches(node) {
             return false;
         }
         let mut current = node;
@@ -1427,30 +1445,25 @@ impl SimpleSelector {
             };
             // shortcut: descendant and later-sibling steps take the nearest match without
             // backtracking, which misses a few long selector chains; fine for SVG styling.
-            let mut step = |n: &roxmltree::Node<'_, '_>| {
+            let next = |n: roxmltree::Node<'a, 'input>| if matches!(combinator, '>' | ' ') { n.parent_element() } else { n.prev_sibling_element() };
+            let mut candidate = next(current);
+            loop {
+                let Some(n) = candidate else {
+                    return false;
+                };
                 *checks = checks.saturating_add(1);
-                *checks <= MAX_CSS_SELECTOR_CHECKS && previous.matches(*n)
-            };
-            let found = match combinator {
-                '>' => current.parent_element().filter(&mut step),
-                '+' => current.prev_sibling_element().filter(&mut step),
-                ' ' => current.ancestors().skip(1).find(|n| n.is_element() && step(n)),
-                '~' => {
-                    let mut sibling = current.prev_sibling_element();
-                    while let Some(candidate) = sibling {
-                        if step(&candidate) {
-                            break;
-                        }
-                        sibling = candidate.prev_sibling_element();
-                    }
-                    sibling
+                if *checks > MAX_CSS_SELECTOR_CHECKS {
+                    return false;
                 }
-                _ => None,
-            };
-            let Some(next) = found else {
-                return false;
-            };
-            current = next;
+                if previous.matches(n) {
+                    current = n;
+                    break;
+                }
+                if matches!(combinator, '>' | '+') {
+                    return false;
+                }
+                candidate = next(n);
+            }
         }
         true
     }
@@ -1459,8 +1472,14 @@ impl SimpleSelector {
 /// CSS block at-rules whose content never styles geometry; skipped without a warning.
 const QUIET_AT_RULES: &[&str] = &["font-face", "keyframes", "-webkit-keyframes", "page", "counter-style", "charset", "namespace"];
 
-pub(crate) fn parse_stylesheets(
-    root: roxmltree::Node<'_, '_>,
+/// Whether the `media` of a `<style>` element lets it apply to a drawing on a screen.
+pub(crate) fn is_for_screen(style: &roxmltree::Node<'_, '_>) -> bool {
+    style.attribute("media").is_none_or(|media| matches!(media.trim(), "" | "all" | "screen"))
+}
+
+/// The rules of the style sheets with these texts, one after another.
+pub(crate) fn parse_stylesheets<'a>(
+    sheets: impl Iterator<Item = &'a str>,
     extra: &[&str],
     path_name: &str,
     warnings: &mut Vec<String>,
@@ -1468,13 +1487,7 @@ pub(crate) fn parse_stylesheets(
     let mut rules = Vec::new();
     let mut dropped = 0usize;
     let mut warn = |message: String| push_warning(warnings, &mut dropped, message);
-    for node in root.descendants().filter(|node| node.is_element() && node.tag_name().name() == "style") {
-        if let Some(media) = node.attribute("media")
-            && !matches!(media.trim(), "" | "all" | "screen")
-        {
-            continue;
-        }
-        let stylesheet = node.text().unwrap_or("");
+    for stylesheet in sheets {
         if stylesheet.len() > MAX_CSS_BYTES {
             return Err(svg_error(path_name, "CSS stylesheet exceeds the 1 MiB limit"));
         }
@@ -1489,21 +1502,21 @@ pub(crate) fn parse_stylesheets(
                 let name: String =
                     at_rule.chars().take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '-').take(64).collect::<String>().to_ascii_lowercase();
                 let quiet = QUIET_AT_RULES.contains(&name.as_str());
-                match (rest.find('{'), rest.find(';')) {
-                    (Some(open), semi) if semi.is_none_or(|semi| open < semi) => {
+                match at_rule_head(rest.bytes()) {
+                    Some((open, b'{')) => {
                         let close = matching_brace(rest, open).ok_or_else(|| svg_error(path_name, "malformed CSS at-rule"))?;
                         if !quiet {
                             warn(format!("CSS @{name} block ignored; its rules are not applied"));
                         }
                         rest = rest.get(close + 1..).unwrap_or("");
                     }
-                    (_, Some(semi)) => {
+                    Some((semi, _)) => {
                         if !quiet {
                             warn(format!("CSS @{name} ignored (external stylesheets are not loaded)"));
                         }
                         rest = rest.get(semi + 1..).unwrap_or("");
                     }
-                    _ => return Err(svg_error(path_name, "malformed CSS at-rule")),
+                    None => return Err(svg_error(path_name, "malformed CSS at-rule")),
                 }
                 continue;
             }
@@ -1536,6 +1549,12 @@ pub(crate) fn parse_stylesheets(
         warnings.push(format!("…and {dropped} more CSS warnings"));
     }
     Ok(rules)
+}
+
+/// Byte index of the `{` or `;` that ends the head of the at-rule `css` starts with, and which of
+/// the two it is. Reads no further, so a sheet of many at-rules is read once.
+fn at_rule_head(css: impl Iterator<Item = u8>) -> Option<(usize, u8)> {
+    css.enumerate().find(|(_, byte)| matches!(byte, b'{' | b';'))
 }
 
 /// Byte index of the `}` closing the `{` at `open`, counting nested blocks.
@@ -2550,6 +2569,23 @@ mod tests {
     }
 
     #[test]
+    fn the_head_of_an_at_rule_is_read_no_further_than_its_end() {
+        for (css, head) in [("@a;@b;@c {}", Some((2, b';'))), ("@a {} @b; @c {}", Some((3, b'{'))), ("@a", None)] {
+            let mut read = 0;
+            assert_eq!(at_rule_head(css.bytes().inspect(|_| read += 1)), head, "{css}");
+            assert_eq!(read, head.map_or(css.len(), |(end, _)| end + 1), "{css}");
+        }
+        let got = read(
+            r#"<svg xmlns="http://www.w3.org/2000/svg">
+              <style>@import "a.css"; @media print { rect { stroke: blue; } } rect { stroke: red; }</style>
+              <rect width="1" height="1"/></svg>"#,
+        );
+        assert_eq!(got.shapes[0].stroke.as_deref(), Some("red"));
+        assert_eq!(got.warnings.len(), 2, "{:?}", got.warnings);
+        fails("<svg xmlns='http://www.w3.org/2000/svg'><style>@import 'a.css'</style></svg>", "malformed CSS at-rule");
+    }
+
+    #[test]
     fn nonfinite_geometry_and_malformed_number_lists_are_errors() {
         fails(r#"<svg viewBox="0 0 NaN 100"/>"#, "");
         fails(r#"<svg><polygon points="0,0,,1,1"/></svg>"#, "");
@@ -2829,6 +2865,42 @@ mod tests {
         // A short run of siblings still matches.
         let got = read(r#"<svg><style>a ~ path{data-kind:engrave}</style><a/><path d="M0 0L1 1"/></svg>"#);
         assert_eq!(got.shapes[0].kind, Tag::Engrave);
+    }
+
+    /// A `<style>` element of another type styles nothing, and its selectors take nothing from the budget.
+    #[test]
+    fn a_style_element_is_read_only_when_its_type_is_css() {
+        let kind = |attribute: &str| {
+            let got = read(&format!("<svg><style{attribute}>path{{data-kind:engrave}}</style><path d='M0 0L1 1'/></svg>"));
+            got.shapes[0].kind
+        };
+        for attribute in ["", " type=''", " type='text/css'", " type='TEXT/CSS'"] {
+            assert_eq!(kind(attribute), Tag::Engrave, "{attribute}");
+        }
+        for attribute in [" type='text/plain'", " type='text/less'"] {
+            assert_eq!(kind(attribute), Tag::Cut, "{attribute}");
+        }
+        let paths = r#"<path d="M0 0L1 1"/>"#.repeat(4000);
+        assert_eq!(read(&format!("<svg><style type='text/plain'>a ~ path{{fill:red}}</style>{paths}</svg>")).shapes.len(), 4000);
+    }
+
+    /// The walk past the budget makes the one test that crosses it, and the selectors after it none. The caller
+    /// refuses the document only once the element's style is worked out.
+    #[test]
+    fn a_walk_past_the_selector_budget_ends_there_for_every_selector_of_the_element() {
+        // The path has twenty siblings before it and twenty ancestors, none of them a `q`.
+        let text = format!("{}{}<path/>{}", "<g>".repeat(20), "<a/>".repeat(20), "</g>".repeat(20));
+        let xml = roxmltree::Document::parse(&text).unwrap();
+        let path = xml.descendants().find(|n| n.has_tag_name("path")).unwrap();
+        for css in ["q ~ path, q ~ path{fill:red}", "q path, q path{fill:red}", "q ~ path{fill:red} q path{fill:red}"] {
+            let rules = parse_stylesheets(std::iter::once(css), &[], "", &mut Vec::new()).unwrap();
+            let most = MAX_CSS_SELECTOR_CHECKS;
+            for (before, after) in [(0, 40), (most - 40, most), (most - 5, most + 1)] {
+                let mut checks = before;
+                computed_style(path, &StyleMap::new(), &rules, &[], &mut checks);
+                assert_eq!(checks, after, "{css} from {before}");
+            }
+        }
     }
 
     #[test]

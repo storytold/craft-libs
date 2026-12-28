@@ -35,10 +35,14 @@ pub(super) fn adopt_waiting(legacy: &Path, dir: &Path, wait: Duration) -> PathBu
     }
     let unmoved = || if dir.exists() || !legacy.is_dir() { dir.to_path_buf() } else { legacy.to_path_buf() };
     let Some(parent) = dir.parent() else { return unmoved() };
-    let lock =
-        std::fs::create_dir_all(parent).and_then(|()| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(parent.join(LOCK)));
-    // No lock file means no other process can be moving: the old folder is safe to use.
-    let Ok(lock) = lock else { return unmoved() };
+    let lock_path = parent.join(LOCK);
+    let lock = match std::fs::create_dir_all(parent).and_then(|()| craft_atomic::open_lock_file(&lock_path)) {
+        Ok(lock) => lock,
+        // An earlier version locks the file that a link here names, so it can be moving: never write to the old folder.
+        Err(_) if std::fs::symlink_metadata(&lock_path).is_ok_and(|m| m.file_type().is_symlink()) => return dir.to_path_buf(),
+        // No lock file means no other process can be moving: the old folder is safe to use.
+        Err(_) => return unmoved(),
+    };
     let deadline = Instant::now() + wait;
     loop {
         match lock.try_lock() {

@@ -7,6 +7,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use wayland_protocols::ext::data_control::v1::server::{
     ext_data_control_device_v1::ExtDataControlDeviceV1,
@@ -19,8 +20,10 @@ use wayland_server::protocol::wl_data_device_manager::{self as device_manager, W
 use wayland_server::protocol::wl_seat::WlSeat;
 use wayland_server::{Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource};
 
-use super::State;
+use super::x11_receipt::ReceiptTracker;
+use super::{ATTACHED_WAYLAND_CLIENT, DataControlRetry, State, WAYLAND_DISPLAY, WaylandClipboard, data_control, paste};
 use crate::clipboard::backend::SystemClipboard;
+use crate::clipboard::reopen::{Asker, FIRST_WAIT, MAX_WAIT};
 use crate::clipboard::types::{ClipboardError, GNOME_COPIED_FILES, SVG, TEXT, URI_LIST};
 
 const CHILD: &str = "CRAFT_DATA_CONTROL_OFFER_CHILD";
@@ -36,6 +39,7 @@ struct Compositor {
     formats: Vec<&'static str>,
     /// Whether another copy replaces the selection during each transfer.
     replaces: bool,
+    svg: &'static [u8],
     device: Option<ExtDataControlDeviceV1>,
 }
 
@@ -43,9 +47,11 @@ impl Compositor {
     fn new(session: Session) -> Self {
         let (formats, replaces) = match session {
             Session::Replaced(format) => (vec![format], true),
+            Session::EmptySvg => (vec![SVG, URI_LIST], false),
             _ => (vec![SVG, TEXT], false),
         };
-        Self { formats, replaces, device: None }
+        let svg: &'static [u8] = if session == Session::EmptySvg { b"" } else { SVG_BYTES };
+        Self { formats, replaces, svg, device: None }
     }
 
     /// Makes a new offer the selection.
@@ -129,7 +135,7 @@ impl Dispatch<ExtDataControlOfferV1, ()> for Compositor {
                 state.select(client, display);
             }
             let bytes = match mime_type.as_str() {
-                SVG => SVG_BYTES,
+                SVG => state.svg,
                 URI_LIST => URI_LIST_BYTES,
                 GNOME_COPIED_FILES => GNOME_LIST_BYTES,
                 _ => TEXT_BYTES,
@@ -153,6 +159,8 @@ enum Session {
     Both,
     /// Data control alone.
     DataControl,
+    /// The core `wl_data_device_manager` without data control.
+    Core,
     /// Every connection closes before an answer.
     Closes,
     /// Every connection stays open without an answer until the client gives up and closes it.
@@ -161,6 +169,8 @@ enum Session {
     Inherited,
     /// [`Session::Both`] offering this format alone, where another copy replaces the selection during each transfer.
     Replaced(&'static str),
+    /// [`Session::Both`] offering an SVG without a byte in it beside a file list.
+    EmptySvg,
 }
 
 /// Serves one client until it disconnects.
@@ -175,7 +185,9 @@ fn serve(mut stream: UnixStream, session: Session) {
     let mut display = Display::<Compositor>::new().unwrap();
     let mut handle = display.handle();
     handle.create_global::<Compositor, WlSeat, ()>(5, ());
-    handle.create_global::<Compositor, ExtDataControlManagerV1, ()>(1, ());
+    if session != Session::Core {
+        handle.create_global::<Compositor, ExtDataControlManagerV1, ()>(1, ());
+    }
     if session != Session::DataControl {
         handle.create_global::<Compositor, WlDataDeviceManager, ()>(3, ());
     }
@@ -224,6 +236,41 @@ fn run_in_session(name: &str, session: Session) {
     assert!(stdout.contains("1 passed"), "the child ran no test: {stdout}");
 }
 
+/// What a clipboard that made no read finds in this process's session: whether the compositor has data control, and
+/// whether reads use the X11 selection.
+fn probed() -> (Option<bool>, bool) {
+    let state = State::new();
+    assert!(!state.reads_x11(), "nothing asked the compositor yet");
+    state.probe_data_control();
+    data_control::wait();
+    assert_eq!(state.data_control, None, "no read has asked");
+    (state.found_data_control(), state.reads_x11())
+}
+
+#[test]
+fn a_probe_finds_a_compositor_without_data_control() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_probe_finds_a_compositor_without_data_control", Session::Core);
+    }
+    assert_eq!(probed(), (Some(false), true));
+}
+
+#[test]
+fn a_probe_finds_a_compositor_with_data_control() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_probe_finds_a_compositor_with_data_control", Session::Both);
+    }
+    assert_eq!(probed(), (Some(true), false), "the X11 selection can hold another copy");
+}
+
+#[test]
+fn a_probe_that_gets_no_answer_finds_nothing() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_probe_that_gets_no_answer_finds_nothing", Session::Closes);
+    }
+    assert_eq!(probed(), (None, false), "the compositor may still have data control");
+}
+
 #[test]
 fn an_unattached_clipboard_captures_the_data_control_offer() {
     if std::env::var_os(CHILD).is_none() {
@@ -238,6 +285,41 @@ fn an_unattached_clipboard_captures_the_data_control_offer() {
     let paste = clipboard.read_paste_from(&offer, 1024, 1).unwrap();
     assert_eq!(paste.svg.as_deref(), Some(SVG_BYTES));
     assert_eq!(paste.text.as_deref().map(str::as_bytes), Some(TEXT_BYTES));
+}
+
+#[test]
+fn a_paste_with_an_empty_svg_reads_the_files() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_paste_with_an_empty_svg_reads_the_files", Session::EmptySvg);
+    }
+    let mut clipboard = SystemClipboard::new();
+    clipboard.track_offers();
+    let offer = clipboard.capture_offer().expect("the data-control offer");
+    let paste = clipboard.read_paste_from(&offer, 1024, 1).unwrap();
+    assert_eq!(paste.svg, None);
+    assert_eq!(paste.files, Some(vec!["/".into()]));
+}
+
+#[test]
+fn x11_offers_are_not_used_once_reads_go_to_an_attached_display() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("x11_offers_are_not_used_once_reads_go_to_an_attached_display", Session::Both);
+    }
+    let mut state = State::new();
+    state.receipt_tracker = Some(Arc::new(ReceiptTracker::stopped_after_one()));
+    let offer = {
+        let slot = WAYLAND_DISPLAY.lock().unwrap();
+        assert!(slot.is_none());
+        state.capture_x11_offer().expect("the display lock does not hide the X11 offer")
+    };
+    // Simulate another clipboard attaching the app's display.
+    let client = Arc::new(WaylandClipboard::start_data_control("craft-attached-display").unwrap().unwrap());
+    *WAYLAND_DISPLAY.lock().unwrap() = Some(Arc::downgrade(&client));
+    *ATTACHED_WAYLAND_CLIENT.lock().unwrap() = Some(Arc::downgrade(&client));
+    assert!(state.capture_x11_offer().is_none(), "the X11 selection can hold another copy");
+    assert_eq!(super::read_x11_files(&mut state, &offer, 1), Err(ClipboardError::Changed));
+    assert!(state.wayland_clipboard().is_some(), "an ordinary read takes up the attached display");
+    assert!(state.receipt_tracker.is_none(), "X11 is no longer observed");
 }
 
 /// Runs the test named `name` in one [`Session::Replaced`] for each of `formats`. `true` in the child process, which
@@ -297,4 +379,50 @@ fn x11_offers_are_not_tracked_when_the_compositor_gives_no_answer() {
     state.track_offers();
     assert!(state.offer_client.is_none(), "no client can observe this compositor's offers");
     assert!(state.receipt_tracker.is_none(), "the X11 selection can hold another copy");
+}
+
+#[test]
+fn the_paste_probe_asks_for_data_control_again_after_a_growing_wait() {
+    let start = Instant::now();
+    let at = |second| move || start + Duration::from_secs(second);
+    let unclear = || Err(paste::Error::SeatNotFound);
+    let mut retry = DataControlRetry::default();
+    let asked: Vec<u64> = (0..200).filter(|&second| retry.ask(Asker::Probe, at(second), unclear).is_some()).collect();
+    assert_eq!(asked, [0, 1, 3, 7, 15, 31, 63, 123, 183]);
+    // A paste asks during the wait, and the probe's next question comes when it would have come without it.
+    let mut retry = DataControlRetry::default();
+    for second in [0, 0, 1] {
+        assert!(retry.ask(Asker::User, at(second), unclear).is_some());
+        assert_eq!(retry.failed, Some((start, FIRST_WAIT)));
+    }
+    assert!(retry.ask(Asker::Probe, at(1), unclear).is_some());
+    // An answer ends the wait, also when nothing is copied or there is no data control.
+    let missing = paste::Error::MissingProtocol { name: "data control", version: 1 };
+    for answer in [Ok(Vec::new()), Err(paste::Error::ClipboardEmpty), Err(missing)] {
+        retry.failed = Some((start, MAX_WAIT));
+        assert!(retry.ask(Asker::User, at(1), || answer).is_some());
+        assert_eq!(retry.failed, None);
+    }
+}
+
+#[test]
+fn the_paste_probe_opens_no_connection_during_its_wait() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("the_paste_probe_opens_no_connection_during_its_wait", Session::Closes);
+    }
+    let wait = |state: &State| state.data_control_retry.failed.map(|(_, wait)| wait);
+    let mut state = State::new();
+    assert!(!super::probe_offered(&mut state).wayland);
+    assert_eq!(wait(&state), Some(FIRST_WAIT), "the compositor gave no answer");
+    // The last question is an hour ahead, so the wait can't end meanwhile.
+    let waiting = Some((Instant::now() + Duration::from_secs(3600), MAX_WAIT));
+    state.data_control_retry.failed = waiting;
+    let asked = state.data_control_retry.asked;
+    assert!(asked > 0, "the first probe asked");
+    assert!(!super::probe_offered(&mut state).wayland);
+    assert_eq!(super::probe_holds_encoded(&mut state, URI_LIST), Some(false));
+    assert_eq!(state.data_control_retry.asked, asked, "the probe asks nothing during its wait");
+    assert_eq!(super::formats(&mut state), Vec::<String>::new());
+    assert!(state.data_control_retry.asked > asked, "a paste asks at once");
+    assert_eq!(state.data_control_retry.failed, waiting, "a paste leaves the probe's wait as it is");
 }

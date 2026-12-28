@@ -14,7 +14,7 @@ pull in heavier dependencies.
 | always | `clock::Clock`: monotonic seconds (in a browser, enable `js` or `browser`) for animation, autosave and deadlines, with a manual mode tests set and advance; `monotonic_ms`, `unix_ms`. |
 | `js` | On `wasm32-unknown-unknown`, use the page clock for timers and logs, and the browser locale and time zone through `craft-host/js`. The `browser` feature enables this automatically. Without `js`, these services add no JavaScript bindings. Other features such as `appearance` can still require JavaScript. The real `Clock`, `monotonic_ms` and `unix_ms` stay at zero, so a `WorkSlice` with a positive time budget never expires, so bound the work separately. A manual clock can still advance. |
 | always | `pacing`: `FrameCap` (desktop frame-rate cap without vsync), `WindowVisibility` (shown or hidden), `WorkBudget`/`WorkSlice` (background work per call, paused or sliced while hidden). No egui. |
-| always | The app log: `log` records to standard error and `<dir>/<app>.log` with `RUST_LOG`-style filters, rotation to `.1`/`.2`, per-instance logs while another instance runs, a size cap; `logs::crash`: the panic hook, crash log (redacted message, written to standard error only when no logger takes errors), last panic for the error window, and `catch`. |
+| always | The app log: `log` records to standard error and `<dir>/<app>.log` with `RUST_LOG`-style filters (no filter raises the HTTP client's `ureq_proto::util` and `ureq::util` above debug, where it writes access tokens), rotation to `.1`/`.2`, per-instance logs while another instance runs, a size cap; `logs::crash`: the panic hook, crash log (redacted message, written to standard error only when no logger takes errors), last panic for the error window, and `catch`. |
 | always | `session::Session` and `SessionKeeper`: the documents open at the last quit and where the user was in each, stored in the app's settings (serde) for a "Reopen Last Session" preference; `to_reopen` skips what is already open; a stored list longer than 64 documents is cut. No egui. |
 | `usage` | `usage::sample`: the process's resident memory and the memory it may still use (`MemorySample`, `None` when unknown), for the status readout's Scratch and Efficiency items. Linux reads `/proc`; other platforms return `None`. |
 | `diagnostics` | `diagnostics::collect`: a one-time snapshot of the OS, processor, and RAM for an opt-in report on Linux, macOS, and Windows, with optional active renderer details supplied by the caller. |
@@ -89,6 +89,11 @@ scheme, contrast, reduced motion) are read beside each other, so `wait_first` re
 and a change runs the same wake callback. `None` means no answer yet or no such key; where the
 portal has none, the desktop's settings files are read (`appearance/files.rs`); the `gsettings`
 fallback doesn't read them.
+On Cinnamon and GNOME the desktop's own schemas answer contrast where the portal says no preference or
+nothing, and reduced motion beside the portal. `gsettings` reads them, and the text size the portal has no
+value for, off the UI thread: at the start, on each `set_active(true)`, and after the portal changed one
+of them. A read that fails keeps the last answer, unless the portal's contrast changed since: then
+the portal's answer counts, and the contrast is `None` when the portal has none.
 On macOS and Windows a worker polls the system's contrast and reduced-motion settings once a second
 (`NSWorkspace`; `AccessibilitySettings` and `UISettings`) and runs the wake callback when it changes. On the web, `browser_contrast()` and `browser_reduced_motion()` evaluate the
 `prefers-contrast: more` and `prefers-reduced-motion: reduce` media queries on each call, with
@@ -104,6 +109,7 @@ hides, or a steady caret where the user turned blinking off.
   `NSTextInsertionPointBlinkPeriodOn` and `NSTextInsertionPointBlinkPeriodOff`, once a second.
 - GNOME: `org.gnome.desktop.interface` `cursor-blink` and `cursor-blink-time`, through the portal with its change
   signal. For a key the portal has no value for, `gsettings`, at the start and on each `set_active(true)`.
+- Cinnamon: the same two keys of `org.cinnamon.desktop.interface`, read and followed the same way.
 - Other Linux desktops and the BSDs: `gtk-cursor-blink` and `gtk-cursor-blink-time` in the user's
   `gtk-4.0/settings.ini` and `gtk-3.0/settings.ini`, at the start and on each `set_active(true)`. A file that
   can't be read keeps the values it last had; a removed file or key clears them.

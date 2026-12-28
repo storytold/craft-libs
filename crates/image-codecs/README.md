@@ -342,8 +342,13 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   * Every directory is reachable: `tiff_info` lists the main IFD chain and its SubIFDs (tag 330)
     with each page's size, kind (page, reduced-resolution copy, mask), storage, InkSet and
     ExtraSamples, walked with a seen-set, a depth limit and a 10 000-directory cap;
-    `decode_tiff_page` opens any of them.
+    `decode_tiff_page` opens any of them. The ExtraSamples listed for all pages together are
+    limited to the file's length in bytes plus 4 194 304; a page whose values do not fit in what is
+    left is listed without them and `complete` is `false`.
     `decode` opens the first full-resolution page, like Photoshop (thumbnails are skipped).
+    `tiff_default_page` gives that page's index and directory offset without reading the
+    directories after it, or the first directory's when `tiff_info` lists no full-resolution page
+    with a size. `tiff_directory_resolution` reads the resolution of the directory at an offset.
   * Banded decoding: the image is allocated once at its final size and each strip or row of
     tiles is decoded straight into it, in parallel on native targets, with at most one
     strip/tile-sized scratch buffer per worker (30 MP RGB8: Deflate 345 → 32 ms, LZW 428 → 43

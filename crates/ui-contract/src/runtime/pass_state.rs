@@ -399,8 +399,16 @@ fn with_state<R>(ctx: &Context, f: impl FnOnce(&PassState) -> R) -> R {
             out = Some(f(state));
         }
     });
-    #[expect(clippy::expect_used, reason = "with_state_dyn calls its callback once on the bound, held and parked paths")]
-    out.expect("the pass state was visited")
+    out.unwrap_or_else(|| unvisited())
+}
+
+/// The panic of a `with_state` whose callback did not run. Every service call holds this path, so it is a call to one
+/// function.
+#[cold]
+#[inline(never)]
+#[expect(clippy::panic, reason = "with_state_dyn calls its callback once on the bound, held and parked paths")]
+fn unvisited() -> ! {
+    panic!("the pass state was not visited")
 }
 
 /// The body of `with_state` over a callback that is not generic, so it compiles once: calls `f` once on the context's
