@@ -81,19 +81,26 @@ impl Pins {
     /// Reads `path`. A missing or damaged file, anything but a regular file and a file of more than
     /// 1 MiB read as empty: every app follows stable releases.
     pub fn load(path: &Path) -> Self {
+        Self::load_if_readable(path).unwrap_or_default()
+    }
+
+    /// Reads `path`, with empty pins for a missing file and `None` for an unreadable file.
+    pub(crate) fn load_if_readable(path: &Path) -> Option<Self> {
+        use std::io::ErrorKind::NotFound;
+
         let text = match crate::paths::read_regular_text(path, LIMIT) {
             Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(e) if e.kind() == NotFound && std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == NotFound) => return Some(Self::default()),
             Err(e) => {
-                log::warn!("couldn't read {} ({e}); every app follows stable releases", path.display());
-                return Self::default();
+                log::warn!("couldn't read {} ({e})", path.display());
+                return None;
             }
         };
         match serde_json::from_str::<File>(&text) {
-            Ok(file) => Self { apps: file.apps },
+            Ok(file) => Some(Self { apps: file.apps }),
             Err(e) => {
-                log::warn!("{} is damaged ({e}); every app follows stable releases", path.display());
-                Self::default()
+                log::warn!("{} is damaged ({e})", path.display());
+                None
             }
         }
     }

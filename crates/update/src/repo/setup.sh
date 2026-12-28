@@ -222,7 +222,12 @@ esac
 "$@"
 status=$?
 if [ "$status" -ne 0 ]; then
-    for package in $released; do "artcraft_hold_$artcraft_format" "$package" || true; done
+    for package in $released; do
+        if ! "artcraft_hold_$artcraft_format" "$package"; then
+            rm -f "$artcraft_held-$package"
+            echo "Couldn't restore the hold on $package." >&2
+        fi
+    done
     artcraft_forget_rpm_key
     exit "$status"
 fi
@@ -230,12 +235,13 @@ for package in $released; do rm -f "$artcraft_held-$package"; done
 if [ "$artcraft_want" = hold ]; then
     for package in $packages; do
         if "artcraft_hold_$artcraft_format" "$package"; then
-            mkdir -p "$artcraft_state/held" && : > "$artcraft_held-$package"
-        elif [ "$?" -ne 2 ]; then
-            # The system's updates would replace the picked version, so they don't get the repository.
-            artcraft_move=stay
-            echo "Couldn't keep $package at this version, so the ArtCraft package repository isn't added." >&2
+            mkdir -p "$artcraft_state/held" && ( : > "$artcraft_held-$package" ) && continue
+            "artcraft_free_$artcraft_format" "$package"
+        elif [ "$?" -eq 2 ]; then
+            continue
         fi
+        artcraft_move=stay
+        echo "Couldn't keep $package at this version, so the ArtCraft package repository isn't added." >&2
     done
 fi
 if [ "$artcraft_move" = move ]; then

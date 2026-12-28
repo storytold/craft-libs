@@ -321,8 +321,14 @@ impl From<&str> for MoveError {
 /// downloaded bundle goes in as before; that is also the answer for a Flatpak older than 1.17.1 or
 /// one whose version can't be read. A system-wide install needs root to add the remote and goes
 /// through [`update_system_flatpak`] instead.
-pub fn migrate_bundle_to_oci(app: &App, installed: &Installed, expected: &Version, stop: &Stop) -> Result<bool, MoveError> {
-    migrate_bundle_to_oci_via(installed, crate::repo::allowed("flatpak"), |id| migrate_user_bundle_via(&watched_flatpak, app, id, expected, stop))
+pub fn migrate_bundle_to_oci(
+    app: &App,
+    installed: &Installed,
+    expected: &Version,
+    stop: &Stop,
+    phase: &mut dyn FnMut(JobPhase),
+) -> Result<bool, MoveError> {
+    migrate_bundle_to_oci_via(installed, crate::repo::allowed("flatpak"), |id| migrate_user_bundle_in_turn(app, id, expected, stop, phase))
 }
 
 pub(super) fn migrate_bundle_to_oci_via(
@@ -345,11 +351,17 @@ pub(super) fn migrate_bundle_to_oci_via(
 }
 
 /// [`migrate_bundle_to_oci`] for the per-user install of `id`, known to come from a bundle.
-pub fn migrate_user_bundle(app: &App, id: &str, expected: &Version, stop: &Stop) -> Result<bool, MoveError> {
+pub fn migrate_user_bundle(app: &App, id: &str, expected: &Version, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<bool, MoveError> {
     if !crate::repo::allowed("flatpak") {
         return Ok(false);
     }
-    migrate_user_bundle_via(&watched_flatpak, app, id, expected, stop)
+    migrate_user_bundle_in_turn(app, id, expected, stop, phase)
+}
+
+fn migrate_user_bundle_in_turn(app: &App, id: &str, expected: &Version, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<bool, MoveError> {
+    phase(JobPhase::Installing);
+    let migrate = || migrate_user_bundle_via(&watched_flatpak, app, id, expected, stop);
+    SYSTEM.queue.alone(&cancelled(stop), &mut turn(phase, JobPhase::Installing), migrate).unwrap_or_else(|| Err(CANCELLED.into()))
 }
 
 /// [`migrate_user_bundle`] with the commands `flatpak_command` makes, whatever the catalog allows.
@@ -527,7 +539,7 @@ pub(crate) fn update_user_flatpak(
     phase: &mut dyn FnMut(JobPhase),
 ) -> Result<(), String> {
     let never = Stop::default();
-    let stop = match after_move(id, migrate_user_bundle(app, id, version, stop), stop)? {
+    let stop = match after_move(id, migrate_user_bundle(app, id, version, stop, phase), stop)? {
         AfterMove::Moved => return Ok(()),
         AfterMove::Install => stop,
         AfterMove::Repair => &never,
@@ -563,8 +575,10 @@ pub(super) fn flatpak_uninstall_scopes(installation: Option<&str>) -> Vec<String
 /// (`--installation=…`) installation of `id`, and moves the app onto the ArtCraft remote when
 /// that has `version` ([`crate::repo::SYSTEM_FLATPAK_SCRIPT`]). Flatpak's system helper won't add
 /// the remote, so the whole step runs as root through `pkexec`: one password prompt, whichever
-/// way it goes. Without a `version` the bundle goes in. `Ok(true)`: the app now updates from the
-/// remote; `Ok(false)`: the bundle went in.
+/// way it goes. The bundle goes in if no version is given, moves are off, the app isn't on a
+/// stable ref or isn't from a bundle, Flatpak is older than 1.17.1, or the remote lacks the
+/// version. `Ok(true)` means the app now updates from the remote. `Ok(false)` means the bundle
+/// went in.
 pub fn update_system_flatpak(
     installation: &str,
     id: &str,
@@ -573,7 +587,15 @@ pub fn update_system_flatpak(
     stop: &Stop,
     phase: &mut dyn FnMut(JobPhase),
 ) -> Result<bool, String> {
-    let reference = process::capture_flatpak(&["info", installation, "--show-ref", id], Duration::from_secs(10)).unwrap_or_default();
+    let version = version.filter(|_| crate::repo::allowed("flatpak"));
+    let reference = version
+        .map(|_| {
+            process::capture_flatpak(&["info", installation, "--show-ref", id], Duration::from_secs(10)).unwrap_or_else(|| {
+                log::warn!("{id}: couldn't read its Flatpak ref in {installation}");
+                String::new()
+            })
+        })
+        .unwrap_or_default();
     let (pkexec, flatpak) = if process::in_sandbox() {
         (None, "/usr/bin/flatpak".into())
     } else {
@@ -583,7 +605,7 @@ pub fn update_system_flatpak(
         )
     };
     // An empty version makes the script install the bundle without trying the remote.
-    let version = version.filter(|_| crate::repo::allowed("flatpak")).map(Version::to_string).unwrap_or_default();
+    let version = version.map(Version::to_string).unwrap_or_default();
     let args = system_flatpak_args(pkexec.as_deref(), &flatpak, [installation, reference.trim(), &version, id], bundle);
     let run = || {
         log::info!("{id}: moving the {installation} install onto the ArtCraft remote, or else installing {}", bundle.file.display());
@@ -631,12 +653,11 @@ fn root_prefix(pkexec: Option<&Path>) -> Vec<OsString> {
 /// (<https://github.com/flatpak/flatpak/releases/tag/1.17.1>). Older versions ignore the key and
 /// install the app without a signature check. A version that can't be read counts as an older one.
 pub(crate) fn checks_oci_signatures(flatpak_version: &str) -> bool {
-    flatpak_version
-        .trim()
-        .strip_prefix("Flatpak ")
-        .filter(|version| !version.contains(char::is_whitespace))
-        .and_then(version::parse)
-        .is_some_and(|v| v >= Version::new(1, 17, 1))
+    let Some(version) = flatpak_version.trim_end_matches('\n').strip_prefix("Flatpak ") else { return false };
+    let mut parts = version
+        .splitn(3, '.')
+        .map(|part| (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())).then(|| part.parse::<u64>().unwrap_or(u64::MAX)));
+    matches!((parts.next(), parts.next(), parts.next()), (Some(Some(major)), Some(Some(minor)), Some(Some(patch))) if (major, minor, patch) >= (1, 17, 1))
 }
 
 /// A `flatpak` command, on the host when sandboxed. `--watch-bus` also terminates the host

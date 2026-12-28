@@ -2,8 +2,9 @@
 //!
 //! An app installed from a downloaded `.deb`, `.rpm`, Arch package or `.flatpak` bundle gets no
 //! updates from the system's own package tools. When Craft installs or updates such a file, it
-//! also points the package manager at the matching repository, so `apt`, `dnf`, `zypper`,
-//! `pacman`, `flatpak update` and software centres keep the app current from then on. The
+//! points the package manager at the matching repository only when a current catalog allows it,
+//! so `apt`, `dnf`, `zypper`, `pacman`, `flatpak update` and software centers can keep the app
+//! current from then on. An install can succeed without adding the repository. The
 //! files follow <https://getartcraft.com/linux> except that RPM uses the embedded key on disk.
 //! Existing repositories are left alone. A package repository someone removed stays out.
 //! The Flatpak remote is added again when another bundle install moves.

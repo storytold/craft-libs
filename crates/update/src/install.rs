@@ -89,8 +89,8 @@ pub(crate) fn flatpak_remote_version<'a>(
 }
 
 #[cfg(target_os = "linux")]
-fn counts_as_pinned(choice: Choice) -> bool {
-    matches!(choice, Choice::Managed(VersionTrack::Pinned(_)) | Choice::Unknown)
+fn counts_as_pinned(path: &Path, app: &str) -> bool {
+    Pins::load_if_readable(path).is_none_or(|pins| matches!(pins.choice(app), Choice::Managed(VersionTrack::Pinned(_)) | Choice::Unknown))
 }
 
 /// [`install`], with `commit` called once a portable ZIP's new files are in place and its version
@@ -140,14 +140,15 @@ pub fn install_at(
     #[cfg(target_os = "linux")]
     let (never, mut stop) = (Stop::default(), job.stop);
     #[cfg(target_os = "linux")]
-    let pinned = counts_as_pinned(Pins::load_default().choice(app.id));
+    let pinned = Pins::default_path().is_some_and(|path| counts_as_pinned(&path, app.id));
     #[cfg(target_os = "linux")]
     let expected = flatpak_remote_version(app, kind, job.replace, release.prerelease, pinned, release.version.as_ref());
     // After the download, because a move that fails can leave the app uninstalled.
     #[cfg(target_os = "linux")]
     if let (Some(installed), Some(expected)) = (existing, expected) {
         // If the remote cannot take over, install from the local bundle.
-        match linux::after_move(app.name, linux::migrate_bundle_to_oci(app, installed, expected, job.stop), job.stop)? {
+        let moved = linux::migrate_bundle_to_oci(app, installed, expected, job.stop, &mut *job.phase);
+        match linux::after_move(app.name, moved, job.stop)? {
             linux::AfterMove::Moved => {
                 let _ = std::fs::remove_file(file);
                 return Ok(None);

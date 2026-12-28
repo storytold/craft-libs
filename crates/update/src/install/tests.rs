@@ -585,10 +585,16 @@ fn only_a_first_party_stable_flatpak_update_without_a_pin_or_replace_can_move() 
 #[cfg(target_os = "linux")]
 #[trial]
 fn an_unreadable_version_choice_counts_as_pinned() {
-    assert!(counts_as_pinned(Choice::Unknown));
-    assert!(counts_as_pinned(Choice::Managed(VersionTrack::Pinned("1.2.3".into()))));
-    assert!(!counts_as_pinned(Choice::Stable));
-    assert!(!counts_as_pinned(Choice::Managed(VersionTrack::Nightly)));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("versions.json");
+    assert!(!counts_as_pinned(&path, "photocraft"));
+    std::fs::write(&path, "{").unwrap();
+    assert!(counts_as_pinned(&path, "photocraft"));
+    std::fs::write(&path, r#"{"apps":{"photocraft":{"Pinned":"1.2.3"},"pdfcraft":"Nightly","wordcraft":"Future"}}"#).unwrap();
+    assert!(counts_as_pinned(&path, "photocraft"));
+    assert!(counts_as_pinned(&path, "wordcraft"));
+    assert!(!counts_as_pinned(&path, "pdfcraft"));
+    assert!(!counts_as_pinned(&path, "soundcraft"));
 }
 
 #[cfg(target_os = "linux")]
@@ -618,6 +624,7 @@ fn a_bundle_moves_to_the_repository_only_when_flatpak_checks_its_signatures() {
     for reply in [
         "echo Flatpak 1.16.6",
         "echo Flatpak 1.17.0",
+        "echo Flatpak 1.18",
         "echo unknown",
         "echo other text 1.18.6",
         "echo Flatpak 1.18.6 extra",
@@ -652,6 +659,8 @@ fn a_failed_move_puts_the_bundle_back_only_when_the_app_changed() {
     assert_eq!(next(r#"echo 0123456789abcdef > "$dir/commit"; exit 1"#), Ok(linux::AfterMove::Repair), "the commit changed");
     let switched_origin = r#"echo other > "$dir/origin"; echo 0123456789abcdef > "$dir/commit""#;
     assert_eq!(next(switched_origin), Ok(linux::AfterMove::Repair), "another build is in place");
+    let wrong_commit = r#"echo artcraft-oci > "$dir/origin"; echo abcdef0123456789 > "$dir/commit""#;
+    assert_eq!(next(wrong_commit), Ok(linux::AfterMove::Repair), "the remote installed a different commit");
 
     // A remote another program added in the meantime is used, and isn't taken back.
     for (install, moves) in [(SWITCHES, true), ("exit 1", false)] {
@@ -1864,7 +1873,8 @@ impl Machine {
             r#"touch "$root/holds"
 case "$1" in
 showhold) cat "$root/holds" ;;
-hold) echo "$2" >> "$root/holds" ;;
+hold) [ ! -e "$root/fail-hold" ] || exit 1
+    echo "$2" >> "$root/holds" ;;
 unhold) [ ! -e "$root/fail-unhold" ] || exit 1
     grep -vxF -- "$2" "$root/holds" > "$root/left"; mv "$root/left" "$root/holds" ;;
 esac"#,
@@ -1910,10 +1920,14 @@ esac"#,
 
     /// Runs the script, and returns its exit code.
     fn run(&self, args: &[&str]) -> i32 {
+        self.command(args).status().unwrap().code().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> std::process::Command {
         let path = format!("{}:{}", self.path("bin").display(), std::env::var("PATH").unwrap());
         let mut command = std::process::Command::new("/bin/sh");
         command.args(["-c", &self.script, "sh"]).args(args).env("PATH", path).env("TMPDIR", self.path("tmp"));
-        command.status().unwrap().code().unwrap()
+        command
     }
 
     /// Every file under `etc` with its bytes.
@@ -2030,6 +2044,66 @@ fn a_picked_version_that_cannot_be_held_gets_no_repository() {
 
 #[cfg(target_os = "linux")]
 #[trial]
+fn a_hold_without_a_marker_is_released_and_no_repository_is_added() {
+    let machine = Machine::new(FEDORA);
+    std::fs::create_dir(machine.path("var/lib/artcraft")).unwrap();
+    std::fs::write(machine.path("var/lib/artcraft/held"), "").unwrap();
+    let before = machine.etc();
+    let output = machine.command(&["deb", "move", "hold", "true", "/x/one_1.deb"]).output().unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Couldn't keep one at this version"));
+    assert_eq!(machine.read("holds"), "");
+    assert_eq!(machine.etc(), before);
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_hold_that_cannot_be_restored_loses_its_marker() {
+    let machine = Machine::new(FEDORA);
+    assert_eq!(machine.run(&["deb", "stay", "hold", "true", "/x/one_1.deb"]), 0);
+    let marker = machine.path("var/lib/artcraft/held/deb-one");
+    assert!(marker.exists());
+    std::fs::write(machine.path("fail-hold"), "").unwrap();
+    let output = machine.command(&["deb", "stay", "free", "/bin/sh", "-c", "exit 7", "sh", "/x/one_1.deb"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Couldn't restore the hold on one"));
+    assert_eq!(machine.read("holds"), "");
+    assert!(!marker.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn rpm_holds_match_the_package_name_and_keep_locks_made_by_hand() {
+    for listing in ["texturecraft-0:0.7.4-1.fc42.x86_64\n", "Package name: texturecraft\n  - evr = 0:0.7.4-1.fc42\n"] {
+        let machine = Machine::new(FEDORA);
+        machine.tool("rpm", "echo texturecraft");
+        machine.tool(
+            "dnf",
+            r#"case "$3" in
+list) cat "$root/locks" ;;
+add|delete) echo "$3 $4" >> "$root/lock-changes" ;;
+*) exit 1 ;;
+esac"#,
+        );
+        let install = |want| machine.run(&["rpm", "stay", want, "true", "/x/texturecraft.rpm"]);
+        let marker = machine.path("var/lib/artcraft/held/rpm-texturecraft");
+        std::fs::write(machine.path("locks"), listing).unwrap();
+        assert_eq!(install("hold"), 0);
+        assert!(!marker.exists(), "{listing}");
+        assert_eq!(install("free"), 0);
+        assert!(!machine.path("lock-changes").exists(), "{listing}");
+        assert_eq!(machine.read("locks"), listing);
+
+        let similar = listing.replace("texturecraft", "texturecraft-tools");
+        std::fs::write(machine.path("locks"), &similar).unwrap();
+        assert_eq!(install("hold"), 0);
+        assert!(marker.exists(), "{similar}");
+        assert_eq!(machine.read("lock-changes"), "add texturecraft\n");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
 fn only_a_hold_craft_made_is_released() {
     let machine = Machine::new(FEDORA);
     std::fs::write(machine.path("holds"), "by-hand\n").unwrap();
@@ -2122,6 +2196,8 @@ fn a_system_bundle_accepts_only_the_target_apps_already_installed_error() {
 #[cfg(target_os = "linux")]
 struct SystemFlatpak<'a> {
     version: &'a str,
+    reference: &'a str,
+    origin: &'a str,
     remotes: &'a str,
     added: &'a str,
     remote_add_fails: bool,
@@ -2134,6 +2210,8 @@ impl Default for SystemFlatpak<'_> {
     fn default() -> Self {
         Self {
             version: "Flatpak 1.17.1",
+            reference: "app/ai.storyteller.texturecraft/x86_64/stable",
+            origin: "texturecraft-origin\n",
             remotes: "",
             added: "artcraft-oci\\toci+https://getartcraft.com\\n",
             remote_add_fails: false,
@@ -2147,7 +2225,7 @@ impl Default for SystemFlatpak<'_> {
 impl SystemFlatpak<'_> {
     fn write(&self, dir: &Path) -> PathBuf {
         let script = dir.join("flatpak");
-        let Self { version, remotes, added, remote_add_fails, listing, remote_install_fails } = self;
+        let Self { version, remotes, added, remote_add_fails, listing, remote_install_fails, .. } = self;
         write_program(
             &script,
             &format!(
@@ -2170,7 +2248,7 @@ esac"#,
                 add_exit = i32::from(*remote_add_fails),
             ),
         );
-        std::fs::write(dir.join("origin"), "texturecraft-origin\n").unwrap();
+        std::fs::write(dir.join("origin"), self.origin).unwrap();
         std::fs::write(dir.join("added"), "").unwrap();
         script
     }
@@ -2180,8 +2258,7 @@ esac"#,
         let dir = tempfile::tempdir().unwrap();
         let flatpak = self.write(dir.path());
         let script = crate::repo::SYSTEM_FLATPAK_SCRIPT;
-        let reference = "app/ai.storyteller.texturecraft/x86_64/stable";
-        let args = [script, flatpak.to_str().unwrap(), "--system", reference, version, "ai.storyteller.texturecraft", "/x.flatpak"];
+        let args = [script, flatpak.to_str().unwrap(), "--system", self.reference, version, "ai.storyteller.texturecraft", "/x.flatpak"];
         let (code, out) = run_repo_script(script, &args);
         let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
         assert_eq!(code, Some(0), "{calls}");
@@ -2233,6 +2310,22 @@ fn a_system_bundle_moves_onto_the_remote_only_when_it_has_the_version() {
     assert_eq!(raced().update("0.7.4").0, "ARTCRAFT-MIGRATED");
     let (out, calls) = SystemFlatpak { remote_install_fails: true, ..raced() }.update("0.7.4");
     assert_eq!((out.as_str(), calls.last().unwrap().as_str()), ("ARTCRAFT-BUNDLE", BUNDLE_CALL));
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn only_a_stable_system_bundle_for_the_target_app_can_move() {
+    let stable = SystemFlatpak::default();
+    for (reference, origin) in [
+        ("app/ai.storyteller.texturecraft/x86_64/beta", stable.origin),
+        ("app/ai.storyteller.photocraft/x86_64/stable", stable.origin),
+        (stable.reference, "flathub\n"),
+    ] {
+        let listing = format!("{reference}\\t0.7.4\\t0123456789abcdef\\n");
+        let (out, calls) = SystemFlatpak { reference, origin, listing: &listing, ..SystemFlatpak::default() }.update("0.7.4");
+        assert_eq!(out, "ARTCRAFT-BUNDLE", "{calls:?}");
+        assert!(calls.iter().filter(|call| call.starts_with("--system install ")).map(String::as_str).eq([BUNDLE_CALL]), "{calls:?}");
+    }
 }
 
 #[cfg(target_os = "linux")]

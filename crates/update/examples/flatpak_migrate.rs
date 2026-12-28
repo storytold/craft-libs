@@ -23,7 +23,7 @@ fn main() {
         println!("error: {e}");
         std::process::exit(1);
     }
-    match craft_update::install::linux::migrate_user_bundle(app, &app.bundle_id(), &version, &craft_update::Stop::default()) {
+    match craft_update::install::linux::migrate_user_bundle(app, &app.bundle_id(), &version, &craft_update::Stop::default(), &mut |_| ()) {
         Ok(true) => println!("migrated"),
         Ok(false) => println!("not migrated"),
         Err(e) => {
