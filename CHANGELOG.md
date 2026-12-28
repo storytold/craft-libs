@@ -4,19 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui: screen readers get the right level and the size of a set
+### craft-platform: a Wayland compositor that never answers no longer blocks a Copy or Paste
 
-- Headings, tree rows and list rows are no longer one level too deep in UI Automation. AccessKit counts levels from zero
-  and its Windows adapter adds one, while the rows and section rows of a collection, `ListRow::caption_head`, a centered
-  `Notice`, the group headers of `TileGrid`, `TitleRow`, `Section`, `GroupBox` and the dialog titles wrote them from one.
-- The size of a set is on the node that holds the set, where AccessKit's Windows and AT-SPI adapters read it, so
-  a screen reader can say "2 of 5". It was on each item, where neither adapter looks.
-- The web build's accessibility elements say `aria-level` on headings, list items and tree items, and `aria-setsize`
-  follows the set when it grows while the item stays the same.
-- **Breaking:** `Access::level`, `SubNode::level`, `SetPosition::level` and `TitleRow::level` take an `OutlineLevel`.
-  Replace `level(2)` for a level 2 heading with `level(OutlineLevel::from_one(2))`, and give a depth that counts from
-  zero to `OutlineLevel::from_zero`. A test that compares `AccessTree::level_of` with a number counts from zero.
-- `AccessTree::set_size_of` reads the size of the set a node holds, and `position` and `position_of` take it from there.
+- On Linux and the BSDs, `SystemClipboard` waits up to 2 s for the compositor's answer about the data-control
+  clipboard. Before, a compositor that accepted the connection and never answered blocked the calling thread for good.
+- Questions from several threads are asked one after the other, and the 2 s count from the call. After a question got no
+  answer in time, further ones fail at once until it ends, so repeated pastes add no threads or connections. A read of
+  text, HTML, a bitmap or copied files then gives `ClipboardError::Unavailable`, and `ClipboardProbe` waits before it
+  asks again, as after a failed connection.
 
 ### craft-gpu-wgpu: one rule for pending reads on a lost device
 
@@ -54,6 +49,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A label given to another function as `label.trim()`, `&label[..1]` or `format!("{}", label)` in the offset of a click
   counts as a read, and `find` on the text of a control looks for no control. A function that gives its fixture to a local
   of the same name still leaves its field focused.
+
+### craft-ui: screen readers get the right level and the size of a set
+
+- Headings, tree rows and list rows are no longer one level too deep in UI Automation. AccessKit counts levels from zero
+  and its Windows adapter adds one, while the rows and section rows of a collection, `ListRow::caption_head`, a centered
+  `Notice`, the group headers of `TileGrid`, `TitleRow`, `Section`, `GroupBox` and the dialog titles wrote them from one.
+- The size of a set is on the node that holds the set, where AccessKit's Windows and AT-SPI adapters read it, so
+  a screen reader can say "2 of 5". It was on each item, where neither adapter looks.
+- The web build's accessibility elements say `aria-level` on headings, list items and tree items, and `aria-setsize`
+  follows the set when it grows while the item stays the same.
+- **Breaking:** `Access::level`, `SubNode::level`, `SetPosition::level` and `TitleRow::level` take an `OutlineLevel`.
+  Replace `level(2)` for a level 2 heading with `level(OutlineLevel::from_one(2))`, and give a depth that counts from
+  zero to `OutlineLevel::from_zero`. A test that compares `AccessTree::level_of` with a number counts from zero.
+- `AccessTree::set_size_of` reads the size of the set a node holds, and `position` and `position_of` take it from there.
 
 ### craft-testkit: `bin_path!` does not return another binary's file, and `wait_until` counts its limit from the call
 
@@ -131,6 +140,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   16 MiB of embedded audio, so only audio that overlaps in part can be left out, with a warning. When the event slots of
   an AAF master mob have no edit rate, the markers are read again for each edit rate of its other slots. These further
   lists may take 16 MiB, and sources past that have no markers, with a warning.
+
+### craft-aaf: long edits of files with many slots or shared markers take less work
+
+- `aaf::read`, `aaf::preview` and `aaf::turnover` look up the slots of a mob once. They used to go through its slot
+  list again for every clip or source, so a file with many clips and many slots took very long. The other properties of
+  a mob that `aaf::read` needs are also read once.
+- `aaf::write` goes through a marker list that several sources share once, and no longer copies it.
+- `aaf::write` writes a marker that several sources of a media item have only once, also when another marker with the same
+  place and name comes between. Such markers used to be written once for each source.
 
 ### craft-aaf: lengths stay exact with very long items, and repeated names take limited memory
 
