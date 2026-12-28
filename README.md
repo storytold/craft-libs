@@ -630,7 +630,9 @@ architecture: [docs/craft-framework.md](docs/craft-framework.md).
 - [`craft-theme`](crates/theme/README.md) and [`craft-theme-store`](crates/theme-store/README.md): the token model,
   the built-in themes and the suite's theme selection ([docs/suite-themes.md](docs/suite-themes.md)).
 - [`craft-host`](crates/host/README.md): the services an app installs once and every feature reads.
-- `craft-win32`: the window-procedure, window-handle, picture-window, display colour-profile, file security and socket Win32 calls that need `unsafe`, behind a safe API.
+- [`craft-owner-only`](crates/owner-only/README.md): files and folders that only their user can use, through access lists
+  on Windows and macOS. `craft-platform` exposes it as `owner_only`.
+- `craft-win32`: the window-procedure, window-handle, display colour-profile, file security and socket Win32 calls that need `unsafe`, behind a safe API.
 - Tools, not shipped in apps: `craft-ui-gallery` (the story viewer), `story-render` (one component's stories to
   PNG files), [`craft-design-lint`](crates/design-lint/README.md), `craft-ui-bench`, `craft-ui-test-kit`.
 

@@ -102,6 +102,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   name. Before, they were rounded to 8 bits first. The image's `/BitsPerComponent` no longer changes the indices, and
   such an image is always decoded at full size because the average of two indices is another color.
 
+### craft-aaf: sources share embedded audio and markers (breaking)
+
+- `aaf::read` and `omf::read` keep the audio that several sources take from the same embedded data once. Each source
+  used to have a copy. `omf::read` also reads audio that several media objects name at the same place in the file once,
+  and no longer copies the audio of media that no composition uses.
+- `aaf::read` keeps the markers of a master mob once for all its sources.
+- When embedded audio has fewer channels than its descriptor says, `Source::channel` is one that the audio has.
+- **Changed types:** `model::Source::embedded` is an `Option<Arc<[u8]>>` (it was an `Option<Vec<u8>>`), and
+  `model::Source::markers` is an `Arc<[CMarker]>` (it was a `Vec<CMarker>`). Code that reads them through a slice or
+  `iter()` stays the same. Code that sets them needs `.into()` on a `Vec`, and `Arc::default()` for no markers.
+  `Arc::make_mut` gives a marker list to change, and `to_vec()` a copy of the audio.
+- Two new limits apply only to unusual files, which still open. `omf::read` reads up to the length of the file plus
+  16 MiB of embedded audio, so only audio that overlaps in part can be left out, with a warning. When the event slots of
+  an AAF master mob have no edit rate, the markers are read again for each edit rate of its other slots. These further
+  lists may take 16 MiB, and sources past that have no markers, with a warning.
+
 ### craft-aaf: lengths stay exact with very long items, and repeated names take limited memory
 
 - `aaf::read` gives a nested composition its true length when very long items and transitions cancel out. The sum used to
@@ -156,6 +172,130 @@ All crates share the workspace version. See [the versioning policy](docs/version
   instead of without the objects of that stream.
 - An encrypted file that is read from its object headers keeps the objects in its object streams. Before, they were
   looked for without the key, and read as null.
+
+### craft-ipc, craft-control, craft-automation, craft-http-server, craft-agent, craft-suite-account: private files on macOS
+
+- On macOS, the files that these crates make with mode `0600` and the folders that they make with mode `0700` do not
+  keep the entries that the access control list of the folder above gives new files and folders: instance records,
+  lock files, sockets and cached files, control and server token files, saved conversations and the files of an agent's
+  run, and the account list. When a file or folder without a list can't be made, the call fails.
+- On macOS, the runtime and cache folders of `craft-ipc` and the folder of the control token file lose an access control
+  list that allows an account something or can't be read, also when the folder exists. That includes a folder that
+  `CONTROL_DIR` or `CRAFT_LINK_CACHE_DIR` names. A list whose entries only refuse stays. When the list can't be removed,
+  `craft-ipc` refuses the folder and `write_token_file` and `write_current_port` fail. Other folders that exist keep their list.
+- On macOS and Linux, `write_token_file` and `write_current_port` make the folder private before they remove the existing
+  file, so the file stays when that fails.
+- New `craft_owner_only::remove_access_list_that_allows` on macOS removes the list of a file or folder when an entry
+  allows an account something or the list can't be read. On a volume that keeps no lists, the file or folder stays as it is.
+- On macOS, a token or cache file that exists loses its access control list when it is read: by the token functions of
+  `craft-automation`, `load_or_create_token` of `craft-http-server`, `craft_control::agents::find_window` and
+  `craft_ipc::cache::read_private`. When the list can't be removed, the call fails and the error gives the reason.
+  The token stays the same, and an account that the list let read the file can still have it. After the file is deleted,
+  `server_token` or `load_or_create_token` creates a new token on the next call for that file. Functions that only read
+  a token file never generate one.
+- `craft_ipc::cache::read_private` refuses the same names as `write_private` on all platforms.
+- On macOS, these files also lose their access control list when they are read, if their mode lets only their owner use
+  them: the control token file that `craft_control::auth::App::client_token` reads, the record of a live instance that
+  `craft_ipc::Discovery::scan` lists, the saved conversations of `craft-agent`, and the account list, the list of keychain
+  entries and an earlier session file of `craft-suite-account`. When the list can't be removed, `client_token` gives no
+  token. The others are still read.
+- New `craft_control::auth::App::try_client_token` is `client_token` with the reason when the token file is refused.
+  `craft_control::client::Connection` puts that reason in the error of a call that the app refuses.
+- On macOS and Windows, the recovery check for an agent connection detects changes to the token file's access list
+  before republishing a missing or unreadable connection record, even if only the access list changed.
+- New `craft_owner_only::remove_access_list_if_private` on macOS removes the list of a file whose mode lets only its
+  owner use it.
+- New `craft_http_server::TokenError::AccessList` for a token file whose access control list can't be removed.
+- New `craft_owner_only::remove_access_list_opened_at` on macOS removes the list of a file by the path or link it was
+  opened at.
+- On macOS and Linux, `server_token` and `load_or_create_token` put the finished token file at its path in one step
+  on volumes with hard links. Before, another process that started at the same time could read an empty file and fail.
+  Without hard links, an empty file can be at the path before the token is complete.
+  If the volume also refuses the rename, the file can hold part of the token while it is copied.
+- `server_token` of `craft-automation` returns the error of a failed create, also when a file is at the path afterward. It
+  reads the file there only when another process created it first.
+- An app's agent link does not remove a token file that another process made while its own create failed, also when that
+  file is still empty. The link then tries again a minute later.
+- New `craft_atomic::WriteOptions::write_new_no_follow` is `write_new` for a name where a symbolic link counts as an
+  existing file.
+- New `craft_owner_only::remove_access_list_of` on macOS removes the list of an open file or folder.
+- New `craft_testkit::temp::share_new_entries` on macOS gives a test folder entries that new files in it get.
+
+### craft-atomic, craft-platform, craft-owner-only: private files on macOS, and recovery copies on exFAT and FAT32
+
+- On macOS, a file written with `NewFilePermissions::Private` or `private_replacement` does not keep the entries that
+  the access control list of its folder gives new files. New private files and `private_replacement` use mode `0600`
+  by default. A replacement with only `Private` keeps the existing Unix mode. Ordinary saves keep the folder entries.
+  When a file without a list can't be made, the write fails. A `Private` save with `copy_when_refused` that would
+  have to copy into the existing file fails when that file has a list. The file stays as it was.
+- The new folders of the autosave recovery files, the saved font list, the ArtCraft generation records and
+  `temp::TempDir` get no such entries on macOS either. A folder that exists keeps its list.
+- `adopt_legacy_recovery` removes the access control list of the copies, sidecars and folder that it moves on macOS.
+- `adopt_legacy_recovery` moves recovery copies into an existing folder on a volume without hard links (exFAT, FAT32,
+  some network shares). Before, they stayed in the earlier folder and were not offered.
+- New `craft_atomic::rename_new` and `rename_new_custom` rename a file and fail when the new name exists, also on a
+  volume without hard links. exFAT and FAT32 on macOS have no single call for that: an empty file is created at the new
+  name and checked right before the rename over it. What another program puts there between the check and the rename is
+  lost.
+- `adopt_legacy_recovery` keeps the recovery copy it chose when another program makes a file or folder of the same name
+  during the move. That file or folder stays, within the limits of `craft_atomic::rename_new`. No files move through a
+  symbolic link that was set aside.
+- `adopt_legacy_recovery` leaves a recovery copy that an unfinished move set aside in the earlier folder when it can't
+  be put back yet, and moves the other copies one by one. Before, the whole folder could move with that copy in it, and
+  it was not offered again.
+- `adopt_legacy_recovery` removes an empty file at the name of such a copy, whichever program made it, so that the copy
+  can move. A file that changed less than a minute ago stays, because another program can be about to write to it. The
+  copy then waits for a later launch.
+- `RecoveryStore::leftovers` does not list an empty file without a readable sidecar.
+- New in `craft_owner_only` on macOS: `has_access_list`, `remove_access_list`, `restrict_to_owner_where_kept`,
+  `open_new_file_without_list`, `replace_if_listed`, `create_private_dir_where_kept` and
+  `create_private_dir_all_where_kept`. The crate depends on `exacl` there.
+- New `craft_atomic::AtomicFs::rename_exclusive`, with a default that reports `Unsupported`.
+
+### craft-platform, craft-atomic, craft-owner-only: recovery copies from an earlier folder become private
+
+- `adopt_legacy_recovery` takes the access of other users away from the copies and sidecars it moves, and from the
+  folder when it moves as a whole. Before, a move on the same volume kept the access they had. When the access can't be
+  changed, they are moved as private copies. On a Windows volume that keeps no access lists they stay ordinary files.
+- `RecoveryStore::write` makes the copy and the sidecar private on Unix when they replace files that others could read.
+- New `craft_atomic::WriteOptions::private_replacement` and `with_private_replacement`: a file that replaces an existing
+  one does not get its mode, group or access ACL. Off by default.
+- New `craft_owner_only::restrict_to_owner_where_kept` for an existing file or folder on Windows. It leaves one on a
+  volume that keeps no access lists as it is.
+
+### craft-atomic, craft-platform, craft-font-catalog, craft-artcraft-account: private files are private on Windows too
+
+- `NewFilePermissions::Private` creates a file with an access list of the user and SYSTEM only on Windows. A replacement
+  gets that list too, so settings, window placements and theme files that were readable through their folder's list are
+  private after the next save. Files written without `Private` have the list of their folder, as before.
+- The folders of the autosave recovery files, of the saved font list and of the ArtCraft generation records, and the
+  missing folders above them, get such a list when they are created. A folder that exists keeps its list.
+- Autosave recovery copies and their JSON sidecars are created with private permissions on Windows and Unix, even in
+  an existing folder that other users can read. So are the copies made when an earlier recovery folder is moved to
+  another volume.
+- On a volume that keeps no access lists (FAT32, exFAT) these files and folders are ordinary ones, as before. On any
+  other volume, a file or folder that does not get its list is removed and the call fails.
+- `craft_platform::owner_only` is now the crate `craft-owner-only`; its path in `craft-platform` is unchanged. New
+  `open_new_private_file_where_kept`, `create_private_dir_where_kept` and `create_private_dir_all_where_kept` also work
+  on a volume that keeps no access lists. Write a credential with the other functions, which fail there.
+- On Windows, `WriteOptions::copy_when_refused` does not copy `Private` content into a file that exists: when its folder
+  refuses the staging file or the rename, the save fails and the file stays as it was.
+- New `craft_win32::security::create_shared_file_with_attributes` and `volume_keeps_access_lists`.
+
+### craft-platform, craft-ipc, craft-win32: temporary, record, lock and cache files are private on Windows
+
+- `temp::TempDir` and `TempFiles`, and the runtime folder, instance records, lock files and cache files of `craft-ipc`,
+  are created with an access list of the user and SYSTEM only. A folder that exists is used as it is. On a volume that
+  keeps no access lists (FAT32, exFAT), creating them fails.
+- `craft_ipc::cache::read_private` refuses a file that other accounts can use on Windows, as it does on Unix.
+- New `craft_platform::owner_only::open_new_private_file` and `sddl_of_file`, and
+  `craft_win32::security::create_shared_file` and `delete_shared_file`.
+
+### craft-design-lint: `file/private-mode` reports files that are private on Unix only
+
+- `test-lint` reports `.mode(..)` with a mode for the owner alone, outside test code, when the function has no code for
+  Windows that uses `owner_only`. `// file/private-mode: allow(<reason>)` accepts one finding, or every finding of a
+  function when it stands above it.
 
 ### craft-pdf: a damaged encrypted PDF opens when its catalog is in an object stream
 
