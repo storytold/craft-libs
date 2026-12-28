@@ -231,6 +231,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   container, where Windows keeps new files under `%APPDATA%` in the client's package.
 - `agents::launcher` itself is unchanged.
 
+### craft-cfb, craft-aaf: long embedded audio is copied in small parts without repeated work
+
+- `CompoundFile::copy_stream_range` followed the stream's sector chain from the start for every range, and
+  `aaf::preview::Preview::copy_pcm` uses it. A long recording copied in small parts took time that grew with the square
+  of its length. The followed part of each chain is now remembered.
+
+### craft-ui-contract: a disabled command leaves its key to an enabled command around it
+
+- A focused control that leaves a key to the commands around it, such as an arrow or Tab, asked only about the nearest
+  command. When that one was disabled, the control took the key, and an enabled command of a panel further out did not
+  run. `commands::binds_scoped` now passes over disabled commands, as the shortcuts themselves do.
+
 ### craft-aaf: OMF 2.0 files that other programs wrote open
 
 - `omf::read` and `omf::bento::Container::open` read version 2 Bento containers, big-endian and little-endian. They used
