@@ -199,6 +199,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   content fits its room. An inner body with content to scroll keeps the keys, also at its ends, and a layer's body never
   passes them on. A body that scrolls vertically counts its height, and one that scrolls only horizontally its width.
 
+### craft-ui-contract: a long list in a dock's flyout fills the dock on an 8K screen
+
+- Where nothing bounds its height, a list or grid that scrolls its own rows takes at most 4,096 points. In a taller
+  window it now takes up to the window's height, at most 4,369 points. The flyout of a dock 4,320 points tall stopped
+  short of the dock's height before.
+
 ### craft-design-lint: `test/wheel-focus` follows a click through another function or a closure
 
 - A function of the file that only finds a control or a place, such as `fn spot(h: &Rig, label: &str) -> Pos2`, no longer
