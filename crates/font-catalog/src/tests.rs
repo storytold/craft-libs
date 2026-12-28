@@ -2025,3 +2025,15 @@ fn a_collection_repeating_one_offset_gives_its_font_once() {
     write(&file, ttc);
     assert_eq!(read_faces(&file, Source::Document).len(), 1);
 }
+
+#[test]
+fn readable_family_names_are_not_limited_to_a_kibibyte() {
+    let family = "x".repeat(513);
+    let record = NameRecord::new(3, 1, 0x409, NameId::new(1), family.clone().into());
+    let mut builder = FontBuilder::new();
+    builder.add_table(&Name::new(vec![record])).unwrap();
+    builder.add_raw(Tag::new(b"glyf"), vec![0u8; 4]);
+    let faces = crate::scan::data_faces(&builder.build(), 1, None, Source::User);
+    assert_eq!(faces.len(), 1);
+    assert_eq!(faces[0].info.family, family);
+}

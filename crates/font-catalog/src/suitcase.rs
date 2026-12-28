@@ -59,6 +59,11 @@ fn collect<'a>(fork: &'a [u8], fonts: &mut Vec<&'a [u8]>) -> Option<()> {
     Some(())
 }
 
+/// Keep a single backing buffer while scanning. Resource slices can overlap.
+pub(super) fn scan_fork(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    read_fork(path, limit.min(MAX_FORK))
+}
+
 /// The fonts of the suitcase font at `path` ([`check_suitcase`]), read from its resource fork; none off macOS,
 /// the only place such a fork is a part of a file.
 /// A fork past the cap gives the fonts of its first [`MAX_FORK`] bytes, as it always has.
