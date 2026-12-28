@@ -1,0 +1,229 @@
+#![cfg(all(feature = "raster", feature = "test-support"))]
+#![allow(clippy::unwrap_used)]
+
+//! Shape and opacity are kept apart in a knockout group (ISO 32000-2 §11.4.6). An element of shape `f`
+//! and opacity `q` leaves `(1 - f)` of what the group holds at a pixel and adds `f` times the element
+//! drawn at opacity `q` over the group's initial backdrop. `AIS` (§11.6.4.3) says whether the constant
+//! alpha and the soft mask belong to `f` or to `q`.
+//!
+//! The expected colors are computed by hand from that formula. Half coverage, `ca 0.5` and the soft mask
+//! are 128 of 255, so a half is 0.502 and the rest of it 0.498.
+
+use craft_pdf::{
+    open_slice,
+    raster::{self, Options, RenderCache},
+    testing::Pdf,
+};
+
+const ISOLATED: &str = "/K true /I true";
+const NON_ISOLATED: &str = "/K true";
+const RED: [u8; 3] = [255, 0, 0];
+const WHITE: [u8; 3] = [255; 3];
+/// A path over the whole page, and one whose left edge is in the middle of the sampled pixel.
+const FULL: &str = "0 0 20 20 re f";
+const EDGE: &str = "10.5 0 9.5 20 re f";
+
+/// A 20 × 20 pt page that runs `page` and then draws `/G`, a transparency group with the attributes
+/// `group` and the content `content`. Both have:
+///
+/// - the states `/Half` (`ca 0.5`), `/Shape` (alpha is shape), `/Masked` (a soft mask of a half), and
+///   `/Difference` and `/Normal` for these blend modes;
+/// - the groups `/Edge` (blue over [`EDGE`]), `/Faded` (blue at half opacity over the page), `/Inner`
+///   (a knockout group: green, then blue over [`EDGE`]), and `/Cmyk` and `/CmykEdge` (isolated, in
+///   DeviceCMYK: cyan at half opacity over the page and over [`EDGE`]);
+/// - the images `/Keyed` (blue columns between columns that its color key leaves out, two to a pixel),
+///   `/Soft` (blue, with an `/SMask` of a half) and `/Stencil` (paints everywhere), and the shading
+///   pattern `/Blue`.
+fn file(page: &str, group: &str, content: &str) -> Vec<u8> {
+    let states = "/ExtGState << /Half << /ca 0.5 >> /Shape << /AIS true >> /Masked << /SMask << /S /Luminosity /G 6 0 R >> >> \
+                  /Difference << /BM /Difference >> /Normal << /BM /Normal >> >>";
+    let function = "/FunctionType 2 /Domain [0 1] /C0 [0 0 1] /C1 [0 0 1] /N 1";
+    let blue = format!("/ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 20 0] /Extend [true true] /Function << {function} >>");
+    let resources = format!(
+        "/Resources << {states} /Pattern << /Blue << /PatternType 2 /Shading << {blue} >> >> >> /XObject << /G 5 0 R /Edge 7 0 R \
+         /Faded 8 0 R /Inner 9 0 R /Cmyk 10 0 R /Keyed 11 0 R /Soft 12 0 R /Stencil 14 0 R /CmykEdge 15 0 R >> >>"
+    );
+    let form = |attributes: &str| format!("/Type /XObject /Subtype /Form /BBox [0 0 20 20] {resources} /Group << /S /Transparency {attributes} >>");
+    let image = "/Type /XObject /Subtype /Image /BitsPerComponent 8";
+    let columns = [[0, 0, 255], [255, 0, 0]].concat().repeat(20 * 40);
+    Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Contents 4 0 R {resources} >>"))
+        .stream("", format!("q {page} Q /G Do"))
+        .stream(&form(group), content)
+        .stream("/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Group << /S /Transparency /CS /DeviceGray >>", format!(".5 g {FULL}"))
+        .stream(&form(""), format!("0 0 1 rg {EDGE}"))
+        .stream(&form(""), format!("/Half gs 0 0 1 rg {FULL}"))
+        .stream(&form(ISOLATED), format!("0 1 0 rg {EDGE} 0 0 1 rg {EDGE}"))
+        .stream(&form("/I true /CS /DeviceCMYK"), format!("/Half gs 1 0 0 0 k {FULL}"))
+        .stream(&format!("{image} /Width 40 /Height 40 /ColorSpace /DeviceRGB /Mask [255 255 0 0 0 0]"), columns)
+        .stream(&format!("{image} /Width 1 /Height 1 /ColorSpace /DeviceRGB /SMask 13 0 R"), [0, 0, 255])
+        .stream(&format!("{image} /Width 1 /Height 1 /ColorSpace /DeviceGray"), [128])
+        .stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ImageMask true /BitsPerComponent 1", [0])
+        .stream(&form("/I true /CS /DeviceCMYK"), format!("/Half gs 1 0 0 0 k {EDGE}"))
+        .build()
+}
+
+/// The color of the pixel that [`EDGE`] covers by half, over a white page.
+fn pixel(page: &str, group: &str, content: &str) -> [u8; 3] {
+    pixel_within(None, page, group, content)
+}
+
+/// [`pixel`] with the render budget `max_coverage`.
+fn pixel_within(max_coverage: Option<usize>, page: &str, group: &str, content: &str) -> [u8; 3] {
+    let pdf = open_slice(&file(page, group, content), None).unwrap();
+    let options = Options { background: [255; 4], max_coverage, ..Default::default() };
+    let raster = raster::render(&pdf.pages()[0], &RenderCache::new(), &Default::default(), &options).unwrap();
+    raster.bytes()[(10 * 20 + 10) * 4..][..3].try_into().unwrap()
+}
+
+/// Checks each `(content, expected)` in an isolated and in a non-isolated knockout group. Every channel
+/// may be off by two, for the rounding of each step to 8 bits.
+fn check(page: &str, groups: &[&str], cases: &[(String, [u8; 3])]) {
+    let mut wrong = vec![];
+    for group in groups {
+        for (content, expected) in cases {
+            let got = pixel(page, group, content);
+            if got.iter().zip(expected).any(|(a, b)| a.abs_diff(*b) > 2) {
+                wrong.push(format!("{group}: {content}: {got:?}, expected {expected:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Draws an image or stencil over the whole page.
+fn image(name: &str) -> String {
+    format!("20 0 0 20 0 0 cm /{name} Do")
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn partial_coverage_applies_once() {
+    let red = format!("1 0 0 rg {FULL}");
+    check(
+        "",
+        &[ISOLATED, NON_ISOLATED],
+        &[
+            // 0.498 red + 0.502 blue: a path, and a group whose content is that path.
+            (format!("{red} 0 0 1 rg {EDGE}"), [127, 0, 128]),
+            (format!("{red} /Edge Do"), [127, 0, 128]),
+            // 0.498 of 0.498 red + 0.502 green, and 0.502 blue.
+            (format!("{red} /Inner Do"), [63, 64, 128]),
+            // 0.498 red + 0.502 x (0.502 blue over the white page).
+            (format!("{red} /Half gs {}", image("Keyed")), [191, 64, 128]),
+            (format!("{red} /Half gs /Pattern cs /Blue scn {EDGE}"), [191, 64, 128]),
+            (format!("{red} /Half gs /Edge Do"), [191, 64, 128]),
+        ],
+    );
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn alpha_that_is_opacity_does_not_hold_back_the_knockout() {
+    let red = format!("1 0 0 rg {FULL}");
+    // Shape 1 and opacity 0.502: none of the red, 0.502 blue over the white page.
+    let expected = [127, 127, 255];
+    let cases = [
+        format!("/Half gs 0 0 1 rg {FULL}"),
+        format!("/Masked gs 0 0 1 rg {FULL}"),
+        format!("/Masked gs /Pattern cs /Blue scn {FULL}"),
+        format!("/Half gs 0 0 1 rg {}", image("Stencil")),
+        format!("/Masked gs 0 0 1 rg {}", image("Stencil")),
+        format!("/Half gs /Pattern cs /Blue scn {}", image("Stencil")),
+        image("Soft"),
+        "/Faded Do".to_owned(),
+    ];
+    check("", &[ISOLATED, NON_ISOLATED], &cases.map(|element| (format!("{red} {element}"), expected)));
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn alpha_that_is_shape_keeps_what_it_does_not_replace() {
+    let red = format!("1 0 0 rg {FULL} /Shape gs");
+    // Shape 0.502 and opacity 1: 0.498 red + 0.502 blue.
+    let expected = [127, 0, 128];
+    let mut cases = [
+        format!("/Half gs 0 0 1 rg {FULL}"),
+        format!("/Masked gs 0 0 1 rg {FULL}"),
+        format!("/Half gs /Pattern cs /Blue scn {FULL}"),
+        format!("/Half gs 0 0 1 rg {}", image("Stencil")),
+        format!("/Masked gs 0 0 1 rg {}", image("Stencil")),
+        image("Soft"),
+        "/Half gs q 20 0 0 20 0 0 cm /Soft Do Q".to_owned(),
+        "/Faded Do".to_owned(),
+    ]
+    .map(|element| (format!("{red} {element}"), expected))
+    .to_vec();
+    // The opacity of the image and its mask: shape 0.252. The same for a group at half opacity whose
+    // content sets a half again: 0.748 red + 0.252 blue.
+    cases[6].1 = [191, 0, 64];
+    cases.push((format!("{red} /Half gs /Faded Do"), [191, 0, 64]));
+    check("", &[ISOLATED, NON_ISOLATED], &cases);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn elements_of_several_blend_modes_blend_with_the_backdrop_alone() {
+    let magenta = format!("1 0 1 rg {FULL}");
+    check(
+        &magenta,
+        &[NON_ISOLATED],
+        &[
+            // White in Difference mode over magenta is green: 0.498 green + 0.502 blue.
+            (format!("/Difference gs 1 g {FULL} /Normal gs 0 0 1 rg {EDGE}"), [0, 127, 128]),
+            // 0.498 blue + 0.502 green.
+            (format!("0 0 1 rg {FULL} /Difference gs 1 g {EDGE}"), [0, 128, 127]),
+            // 0.498 green + 0.502 x (0.498 magenta + 0.502 blue).
+            (format!("/Difference gs 1 g {FULL} /Normal gs /Half gs 0 0 1 rg {EDGE}"), [64, 127, 128]),
+            // Blue in Difference mode over magenta is red: 0.498 green + 0.502 red.
+            (format!("0 1 0 rg {FULL} /Difference gs /Edge Do"), [128, 127, 0]),
+            // With alpha as shape: 0.498 blue + 0.502 green.
+            (format!("0 0 1 rg {FULL} /Difference gs /Shape gs /Half gs 1 g {FULL}"), [0, 128, 127]),
+        ],
+    );
+}
+
+/// The colors that [`pixel_within`] gives as the budget grows, without repeats.
+fn steps(page: &str, group: &str, content: &str) -> Vec<[u8; 3]> {
+    let mut seen = vec![];
+    for max_coverage in (200..4_000).step_by(20) {
+        let color = pixel_within(Some(max_coverage), page, group, content);
+        if seen.last() != Some(&color) {
+            seen.push(color);
+        }
+    }
+    seen
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_render_budget_never_leaves_a_group_cleared_and_not_drawn() {
+    // First the white page fits, then the red and then the group that replaces it.
+    let red = format!("1 0 0 rg {FULL}");
+    assert_eq!(steps("", ISOLATED, &format!("{red} /Faded Do")), [[0; 3], WHITE, RED, [127, 127, 255]]);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_render_budget_never_leaves_an_element_with_a_blend_mode_cleared_and_not_drawn() {
+    // The white page, the magenta one, blue, and white in Difference mode over the magenta.
+    let (magenta, blue) = (format!("1 0 1 rg {FULL}"), format!("0 0 1 rg {FULL}"));
+    let expected = [[0; 3], WHITE, [255, 0, 255], [0, 0, 255], [0, 255, 0]];
+    assert_eq!(steps(&magenta, NON_ISOLATED, &format!("{blue} /Difference gs 1 g {FULL}")), expected);
+}
+
+/// The group blends in CMYK on canvases of its own, and its shape is still that of its content.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_cmyk_group_replaces_what_is_under_its_shape() {
+    let alone = pixel("", ISOLATED, "/Cmyk Do");
+    assert!(alone[0] < 200 && alone[2] > 200, "cyan at half opacity: {alone:?}");
+    let red = format!("1 0 0 rg {FULL}");
+    // Where the content covers half of the pixel: 0.498 red and 0.502 of the group alone.
+    let half = |red: u8, group: u8| (f64::from(red) * 0.498 + f64::from(group) * 0.502).round() as u8;
+    let edge = [half(255, alone[0]), half(0, alone[1]), half(0, alone[2])];
+    let cases = [(format!("{red} /Cmyk Do"), alone), (format!("{red} /CmykEdge Do"), edge)];
+    check("", &[ISOLATED, NON_ISOLATED], &cases);
+}
