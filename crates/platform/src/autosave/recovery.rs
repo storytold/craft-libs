@@ -67,7 +67,10 @@ pub fn recovery_dir(
 /// moves as a whole, the folder. On macOS they also lose their access control list. On a Windows
 /// volume that keeps no access lists, it stays ordinary.
 /// On the same volume a symbolic link moves as a link, and the file it leads to keeps its access.
-/// A file or folder that another program makes at a new or old name during the move is not replaced.
+/// A file or folder that another program makes at a new or old name during the move stays. On a volume
+/// without hard links, [`craft_atomic::rename_new`] first makes an empty file at the name, and its
+/// documentation says what another program can lose there. An empty file at the name of a copy that a
+/// move left unfinished is taken for that one and removed.
 // pc: apps/photocraft/src/app_dirs.rs:133 adopt_legacy_recovery, :138 adopt_legacy_recovery_waiting (MIGRATION_LOCK :115, MIGRATION_WAIT :118)
 #[cfg(not(target_arch = "wasm32"))]
 pub fn adopt_legacy_recovery(legacy: &Path, dir: &Path) -> PathBuf {
