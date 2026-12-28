@@ -636,6 +636,8 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
             self.run(sample.as_ref())
         };
         let mut size = cx.field_text(&run);
+        // The content's least width in a field at `size.length.short`.
+        let short = cx.tokens.size.length.short - cx.style.metrics.padding.start - cx.style.metrics.padding.end;
         let clear = (self.search && self.clear_button).then(|| Self::clear_name(&cx.words::<words::TextWords>()));
         self.leading = self.leading_in_role().into_iter().map(|a| a.measured(cx)).collect();
         let reserve = adorn::reserve(cx.style, &self.leading, &self.trailing(clear, cx.env.get()));
@@ -659,7 +661,7 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
             };
             // In a wider room a field keeps its own width, and its text wraps there: measured at the room, it would come
             // out too low for its text.
-            let kept = cx.kept_width().filter(|_| !self.compact).map(|width| width.max(size.x + reserve));
+            let kept = cx.kept_width().filter(|_| !self.compact).map(|width| width.max(size.x + reserve).max(short));
             let offered = offered.map(|width| kept.map_or(width, |kept| width.min(kept)));
             let wrap_at = offered.map_or(f32::INFINITY, |width| (width - reserve).max(0.0));
             let tall = cx.layout_at(&self.run(shown).wrap(Wrap::Wrap), wrap_at).size().y;
@@ -693,8 +695,7 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
         // takes its text and adornments only, as a content-sized number field does.
         // A compact field has no such floor: its width is its own, as narrow as `width_chars` asks.
         if cx.proposal != Proposal::Min && cx.resolved.sizing() != Some(Sizing::Content) && !self.compact {
-            let padding = cx.style.metrics.padding;
-            size.x = size.x.max(cx.tokens.size.length.short - padding.start - padding.end);
+            size.x = size.x.max(short);
         }
         // A filling multi-line field takes the room it is offered, whatever its text and `max_lines`; its text scrolls
         // inside it.
