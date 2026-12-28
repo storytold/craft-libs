@@ -99,7 +99,7 @@ impl<'a> Fader<'a> {
     }
 
     /// Names the fader for automation: the key names the slider, which takes focus, and `<key>.thumb` its cap, the part
-    /// a press grabs and drags, as a keyed slider names them.
+    /// a press grabs and drags, as a keyed slider names them. A mixed fader has no cap; `<key>.track` names its track.
     pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
         self.key = Some(key.into());
         self

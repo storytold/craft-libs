@@ -468,7 +468,8 @@ impl<'a> Slider<'a> {
             .any(|phase| matches!(phase, PressPhase::Release { start, .. } if start.button == craft_behavior::PointerButton::Primary))
     }
 
-    /// The press phases of the thumb and the track this pass; the thumb a mixed slider does not have reads idle.
+    /// The press phases of the thumb and the track this pass. On a mixed slider the thumb reads idle, unless a press that
+    /// began on it is still open.
     fn phases(cx: &Cx<'_, Self>) -> [PressPhase; 2] {
         [Self::THUMB, TRACK].map(|key| cx.part_if_declared(key).map_or(PressPhase::Idle, |part| part.press.phase))
     }
