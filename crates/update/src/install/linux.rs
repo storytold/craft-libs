@@ -265,9 +265,25 @@ fn install_flatpak_bundle_via(
     root.queue.alone(&cancelled(stop), &mut turn(phase, JobPhase::Installing), install).unwrap_or(Err(CANCELLED.into()))
 }
 
-/// Opt-in OCI migration; only an absent ref permits bundle fallback.
+/// Moves a Flatpak bundle install to the ArtCraft OCI remote (opt-in).
+///
+/// `Ok(true)`: the app now comes from the remote. `Ok(false)`: the app wasn't moved and the caller
+/// installs the downloaded bundle, as with a Flatpak older than 1.17.1, one whose version can't be
+/// read, or a remote without the ref. `Err`: a step failed or the job was stopped.
 #[cfg(feature = "oci_migration")]
 pub fn migrate_bundle_to_oci(app: &App, installed: &Installed, expected: &super::version::Version, stop: &Stop) -> Result<bool, String> {
+    migrate_bundle_to_oci_via(&watched_flatpak, app, installed, expected, stop)
+}
+
+/// [`migrate_bundle_to_oci`] with the commands `flatpak_command` makes.
+#[cfg(feature = "oci_migration")]
+pub(crate) fn migrate_bundle_to_oci_via(
+    flatpak_command: &dyn Fn() -> std::process::Command,
+    app: &App,
+    installed: &Installed,
+    expected: &super::version::Version,
+    stop: &Stop,
+) -> Result<bool, String> {
     if installed.source != InstallSource::Flatpak || installed.externally_managed || !app.repo.starts_with("storytold/") {
         return Ok(false);
     }
@@ -282,16 +298,25 @@ pub fn migrate_bundle_to_oci(app: &App, installed: &Installed, expected: &super:
         Some(name) => format!("--installation={name}"),
         None => return Err("Flatpak installation scope is unknown".into()),
     };
+    stop.check()?;
+    let mut version = flatpak_command();
+    version.arg("--version");
+    let (cancel, started) = (kill_on_cancel(stop), std::time::Instant::now());
+    let in_time = || if started.elapsed() < Duration::from_secs(10) { Ok(()) } else { Err("flatpak --version took too long".to_string()) };
+    let version = match process::cancellable_output(version, || cancel().and_then(|()| in_time())) {
+        Ok(output) if output.status.success() => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
+        Ok(output) => Err(format!("flatpak --version ended with {}", output.status)),
+        Err(e) if e == CANCELLED => return Err(e),
+        Err(e) => Err(e),
+    };
+    if !version.as_deref().is_ok_and(checks_oci_signatures) {
+        log::info!("{id} stays a bundle: the move needs Flatpak 1.17.1 or newer, and the version check gave {version:?}");
+        return Ok(false);
+    }
     // `cancellable` is false for steps that must not stop part-way: killing flatpak-spawn
     // doesn't wait for the host transaction, and `--reinstall` removes the old ref first.
     let flatpak = |args: &[&str], cancellable: bool| -> Result<String, String> {
-        let mut cmd = if process::in_sandbox() {
-            let mut cmd = process::command("flatpak-spawn");
-            cmd.args(["--host", "--watch-bus", "flatpak"]);
-            cmd
-        } else {
-            process::command("flatpak")
-        };
+        let mut cmd = flatpak_command();
         cmd.arg(&scope).args(args);
         if cancellable {
             stop.check()?; // paused or cancelled: start no further command
@@ -351,6 +376,32 @@ pub fn migrate_bundle_to_oci(app: &App, installed: &Installed, expected: &super:
     Ok(true)
 }
 
+/// Whether `flatpak --version` names a Flatpak that checks an app from an OCI remote against the
+/// remote's `SignatureLookaside`, which it does since 1.17.1
+/// (<https://github.com/flatpak/flatpak/releases/tag/1.17.1>). Older versions ignore the key and
+/// install the app without a signature check. A version that can't be read counts as an older one.
+#[cfg(feature = "oci_migration")]
+pub(crate) fn checks_oci_signatures(flatpak_version: &str) -> bool {
+    flatpak_version
+        .trim()
+        .strip_prefix("Flatpak ")
+        .filter(|version| !version.contains(char::is_whitespace))
+        .and_then(version::parse)
+        .is_some_and(|v| v >= Version::new(1, 17, 1))
+}
+
+/// A `flatpak` command, on the host when sandboxed. `--watch-bus` also terminates the host
+/// command if the sandbox proxy exits.
+fn watched_flatpak() -> std::process::Command {
+    if process::in_sandbox() {
+        let mut command = process::command("flatpak-spawn");
+        command.args(["--host", "--watch-bus", "flatpak"]);
+        command
+    } else {
+        process::command("flatpak")
+    }
+}
+
 /// Updates an installed Flatpak from its remote repository (such as FlatPark).
 pub fn update_flatpak_app(app: &App, id: &str, installation: Option<&str>, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<(), String> {
     phase(JobPhase::Installing);
@@ -361,14 +412,7 @@ pub fn update_flatpak_app(app: &App, id: &str, installation: Option<&str>, stop:
         Some(named) => format!("--installation={named}"),
     };
     // Let Flatpak's system helper authorize system updates through polkit.
-    // watch-bus also terminates the host command if the sandbox proxy exits.
-    let mut cmd = if process::in_sandbox() {
-        let mut command = process::command("flatpak-spawn");
-        command.args(["--host", "--watch-bus", "flatpak"]);
-        command
-    } else {
-        process::command("flatpak")
-    };
+    let mut cmd = watched_flatpak();
     cmd.args(["update", &scope_arg, "-y", "--noninteractive", id]);
     let output = process::cancellable_output(cmd, kill_on_cancel(stop))?;
     if output.status.success() {

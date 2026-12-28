@@ -77,7 +77,7 @@ const BEFORE_3: &str = "RIFF files of versions before 3";
 
 /// A fill record, and what it is to a transparency once one has named it.
 struct FillChunk<'b> {
-    data: &'b [u8],
+    chunk: &'b Chunk,
     kind: Option<records::FillKind>,
 }
 
@@ -89,17 +89,15 @@ struct Ctx<'a, 'b> {
     warn: &'b mut Vec<Warning>,
     /// Fill and outline records by id, decoded on first use.
     fill_chunks: HashMap<u32, FillChunk<'b>>,
-    outline_chunks: HashMap<u32, &'b [u8]>,
+    outline_chunks: HashMap<u32, &'b Chunk>,
     fills: HashMap<u32, Fill>,
     outlines: HashMap<u32, Option<Rc<Outline>>>,
     heads: Heads<'b>,
-    /// The `bmp ` chunks in file order, the first whose id is not yet in `bitmap_chunks`, and
-    /// those already looked at by image id (R78). The chunks are looked at in file order only as
-    /// far as the bitmap an object names: none when no object names a bitmap, and none after the
-    /// last one named. Only the bitmaps objects name are decoded.
+    /// The `bmp ` chunks in file order, the next chunk to check, and the first chunk seen for
+    /// each image ID (R78). The scan stops at the bitmap an object names.
     bitmap_list: Vec<&'b Chunk>,
     bitmap_next: usize,
-    bitmap_chunks: HashMap<u32, &'b [u8]>,
+    bitmap_chunks: HashMap<u32, &'b Chunk>,
     /// Bitmaps by image id, decoded on first use.
     bitmaps: HashMap<u32, Result<Arc<Raster>, Fault>>,
     /// What [`bitmap::mono_shown`] says of the 1-bit bitmaps of `bitmaps`, by raster, each looked
@@ -109,7 +107,7 @@ struct Ctx<'a, 'b> {
     /// pictures decoded (R90). As with `bmp ` chunks, none is looked at past the last one a fill
     /// names.
     pattern_list: std::vec::IntoIter<&'b Chunk>,
-    pattern_chunks: HashMap<u32, &'b [u8]>,
+    pattern_chunks: HashMap<u32, &'b Chunk>,
     patterns: HashMap<u32, Result<Arc<Raster>, Fault>>,
     vectors: Vectors<'b>,
     links: LinkTable<'b>,
@@ -222,7 +220,7 @@ struct Vectors<'b> {
     /// The `vpat` chunks not yet looked at, in file order, and those looked at by pattern id. As
     /// with `bmp ` chunks, none is looked at past the last one a fill names.
     list: std::vec::IntoIter<&'b Chunk>,
-    chunks: HashMap<u32, &'b [u8]>,
+    chunks: HashMap<u32, &'b Chunk>,
     /// The drawings read, by pattern id.
     read: HashMap<u32, VectorDrawing>,
     /// The ids of those whose losses count in [`Ctx::left_out`], in the order they were counted.
@@ -464,14 +462,14 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>, 
             e.insert(g);
         }
     }
-    for c in &found.fills {
-        if let Some(id) = Rd::new(ix.data(c)).u32() {
-            cx.fill_chunks.entry(id).or_insert(FillChunk { data: ix.data(c), kind: None });
+    for c in found.fills {
+        if let Some(id) = ix.record_id(c) {
+            cx.fill_chunks.entry(id).or_insert(FillChunk { chunk: c, kind: None });
         }
     }
-    for c in &found.outlines {
-        if let Some(id) = Rd::new(ix.data(c)).u32() {
-            cx.outline_chunks.entry(id).or_insert(ix.data(c));
+    for c in found.outlines {
+        if let Some(id) = ix.record_id(c) {
+            cx.outline_chunks.entry(id).or_insert(c);
         }
     }
     let mut guides = found.guid.map(|c| guid_chunk(ix.data(c), &cx.p, cx.budget, cx.warn)).unwrap_or_default();
@@ -558,13 +556,12 @@ struct Found<'i> {
 
 /// The id in the `spnd` chunk of an object or group list (R46).
 fn spnd(ix: &Index, p: &Profile, list: &Chunk, reads: Reads) -> Option<u32> {
-    spnd_id(ix.data_for(reads, ix.children(list).iter().find(|c| &c.id == b"spnd")?), p)
+    spnd_id(ix, ix.children(list).iter().find(|c| &c.id == b"spnd")?, p, reads)
 }
 
 /// The id a `spnd` chunk holds: a u16 in files of 16-bit fields (R46).
-fn spnd_id(b: &[u8], p: &Profile) -> Option<u32> {
-    let mut r = Rd::new(b);
-    if p.short { r.u16().map(u32::from) } else { r.u32() }
+fn spnd_id(ix: &Index, c: &Chunk, p: &Profile, reads: Reads) -> Option<u32> {
+    if p.short { ix.prefix(reads, c).map(u16::from_le_bytes).map(u32::from) } else { ix.prefix(reads, c).map(u32::from_le_bytes) }
 }
 
 /// Every fill, outline, arrowhead, bitmap, `bmpf` and `vpat` pattern, `font` record, `LIST clpt`
@@ -1337,7 +1334,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
             return Some(number);
         }
         let number = match self.blend_chunk(list, &[b"spnd"], false)? {
-            Some(c) => Some(spnd_id(self.ix.data_for(Reads::Blends, c), &self.p)?),
+            Some(c) => Some(spnd_id(self.ix, c, &self.p, Reads::Blends)?),
             None => None,
         };
         self.blends.numbers.insert(key, number);
@@ -1815,12 +1812,12 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// The first `vpat` chunk of pattern `id` (R107).
     fn vector_chunk(&mut self, id: u32) -> Option<&'b [u8]> {
         while !self.vectors.chunks.contains_key(&id) {
-            let b = self.ix.data(self.vectors.list.next()?);
-            if let Some(k) = Rd::new(b).u32() {
-                self.vectors.chunks.entry(k).or_insert(b);
+            let c = self.vectors.list.next()?;
+            if let Some(k) = self.ix.record_id(c) {
+                self.vectors.chunks.entry(k).or_insert(c);
             }
         }
-        self.vectors.chunks.get(&id).copied()
+        self.vectors.chunks.get(&id).map(|c| self.ix.data(c))
     }
 
     /// The objects of the drawing in `vpat` chunk `b` of pattern `id`: a `.cmx` file after the id
@@ -1884,14 +1881,13 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         while !self.pattern_chunks.contains_key(&id) {
             let Some(c) = self.pattern_list.next() else { break };
-            let b = self.ix.data(c);
-            if let Some(k) = bitmap::id(b) {
-                self.pattern_chunks.entry(k).or_insert(b);
+            if let Some(k) = self.ix.record_id(c) {
+                self.pattern_chunks.entry(k).or_insert(c);
             }
         }
         let read = match self.pattern_chunks.get(&id) {
             None => Err(Fault::Damaged),
-            Some(b) => bitmap::read_pattern(b, |bytes| self.budget.take_tile(bytes)).map(Arc::new),
+            Some(c) => bitmap::read_pattern(self.ix.data(c), |bytes| self.budget.take_tile(bytes)).map(Arc::new),
         };
         if let Err(fault) = read {
             self.fault(fault, Warning::UnsupportedFills);
@@ -2007,7 +2003,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// record that is missing.
     fn fill_kind(&mut self, id: u32) -> Option<records::FillKind> {
         let f = self.fill_chunks.get_mut(&id)?;
-        Some(*f.kind.get_or_insert_with(|| records::fill_kind(f.data, &self.p)))
+        Some(*f.kind.get_or_insert_with(|| records::fill_kind(self.ix.data(f.chunk), &self.p)))
     }
 
     /// The transform an object keeps in its `trfd` (R8). One that is there but can't be read is
@@ -2136,16 +2132,15 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// The first `bmp ` chunk of image `id`: one already looked at, or the next in file order
     /// whose id it is, the ids of those passed on the way kept.
     fn bitmap_chunk(&mut self, id: u32) -> Option<&'b [u8]> {
-        if let Some(b) = self.bitmap_chunks.get(&id) {
-            return Some(b);
+        if let Some(c) = self.bitmap_chunks.get(&id) {
+            return Some(self.ix.data(c));
         }
         while let Some(&c) = self.bitmap_list.get(self.bitmap_next) {
             self.bitmap_next += 1;
-            let b = self.ix.data(c);
-            if let Some(k) = bitmap::id(b) {
-                let first = *self.bitmap_chunks.entry(k).or_insert(b);
+            if let Some(k) = self.ix.record_id(c) {
+                let first = *self.bitmap_chunks.entry(k).or_insert(c);
                 if k == id {
-                    return Some(first);
+                    return Some(self.ix.data(first));
                 }
             }
         }
@@ -2941,7 +2936,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// elsewhere they are no fill, with the unsupported-fills warning.
     fn fill(&mut self, id: u32) -> Option<Color> {
         // Its stops are not decoded: they would take from the limit of the shapes after it.
-        if self.fill_chunks.get(&id).is_some_and(|f| records::is_fountain(f.data, &self.p)) {
+        if self.fill_chunks.get(&id).is_some_and(|f| records::is_fountain(self.ix.data(f.chunk), &self.p)) {
             push(self.warn, Warning::UnsupportedFills);
             return None;
         }
@@ -2966,7 +2961,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
             push(self.warn, Warning::Damaged);
         }
         let read = self.fill_chunks.get(&id).map_or(Fill::None, |chunk| {
-            records::fill(chunk.data, &self.p, self.budget, self.warn).map_or_else(
+            records::fill(self.ix.data(chunk.chunk), &self.p, self.budget, self.warn).map_or_else(
                 || {
                     push(self.warn, Warning::Damaged);
                     Fill::None
@@ -3021,11 +3016,12 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         while !self.heads.chunks.contains_key(&id) {
             let Some(c) = self.heads.list.next() else { break };
-            if let Some((k, head)) = HeadChunk::new(&c.id, self.ix.data(c), &self.p) {
-                self.heads.chunks.entry(k).or_insert(head);
+            if let Some(k) = self.ix.record_id(c) {
+                self.heads.chunks.entry(k & self.p.head_ids).or_insert(c);
             }
         }
-        let read = match self.heads.chunks.get(&id).map(|c| c.read(self.budget)) {
+        let head = self.heads.chunks.get(&id).and_then(|c| HeadChunk::new(&c.id, self.ix.data(c), &self.p));
+        let read = match head.map(|(_, head)| head.read(self.budget)) {
             None => {
                 push(self.warn, Warning::Arrowheads);
                 None
@@ -3048,8 +3044,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
             if id != 0 && !self.outline_chunks.contains_key(&id) {
                 push(self.warn, Warning::Damaged);
             }
-            let read = self.outline_chunks.get(&id).and_then(|b| {
-                let read = records::outline(b, &self.p, self.warn);
+            let read = self.outline_chunks.get(&id).and_then(|c| {
+                let read = records::outline(self.ix.data(c), &self.p, self.warn);
                 if read.is_none() {
                     push(self.warn, Warning::Damaged);
                 }
@@ -4164,10 +4160,11 @@ mod tests {
         let v = crate::synth::V(1100);
         let pen = crate::synth::Pen { line_type: 4, width: 1.0, cap: 0, join: 0 };
         let record = v.outline(1, pen, &crate::synth::color(5, [0, 0, 0, 255]), &[3, 1, 3]);
-        let file = crate::synth::riff(1100, &[]);
+        let file = crate::synth::riff(1100, &[crate::synth::chunk(b"outl", record)]);
         let mut budget = Budget::new(crate::Limits { dashes: 4, ..crate::Limits::default() });
         let mut warn = Vec::new();
         let ix = crate::riff::Index::build(&file, None, &mut budget, &mut warn).unwrap();
+        let outline = &ix.children(ix.root().unwrap())[0];
         let mut cx = Ctx {
             ix: &ix,
             p: layout::for_version(1100).unwrap(),
@@ -4175,7 +4172,7 @@ mod tests {
             budget: &mut budget,
             warn: &mut warn,
             fill_chunks: HashMap::new(),
-            outline_chunks: HashMap::from([(1, record.as_slice())]),
+            outline_chunks: HashMap::from([(1, outline)]),
             fills: HashMap::new(),
             outlines: HashMap::new(),
             heads: Heads::default(),

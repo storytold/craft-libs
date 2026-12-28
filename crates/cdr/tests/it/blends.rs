@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use craft_cdr::model::{BlendColors, BlendLayer, BlendSteps, Blended, Drawing, Flags, Geometry, LeftOut, Object};
 use craft_cdr::synth::{self, BlendSettings, Node, V, chunk, list};
-use craft_cdr::{Limits, Warning, read, read_with_blends};
+use craft_cdr::{Limits, Warning, read, read_with_blends, read_with_blends_from};
+
+use crate::ranges::ranged;
 
 /// A file whose link table holds `links`, whose `LIST clpt` holds `clips` and whose page holds
 /// `objects`.
@@ -22,7 +24,10 @@ fn file_with_link_table(version: u16, links: Option<Node>, clips: Vec<(u32, Vec<
 }
 
 fn read_file(version: u16, links: &[[u32; 5]], objects: Vec<Node>) -> Blended {
-    read_with_blends(&file(version, links, Vec::new(), objects), Limits::default()).unwrap()
+    let file = file(version, links, Vec::new(), objects);
+    let blended = read_with_blends(&file, Limits::default()).unwrap();
+    assert_eq!(ranged(&file, Limits::default(), read_with_blends_from).unwrap(), blended);
+    blended
 }
 
 /// A filled square of `w` points numbered `number`, at (`w`, 0).

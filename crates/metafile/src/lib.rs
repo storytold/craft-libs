@@ -13,7 +13,8 @@
 //! Text stays font-agnostic: a [`Text`] item names the font the file asks for and carries the
 //! string, its advances and alignment; the caller resolves the font and draws the glyphs.
 //!
-//! The reader is pure Rust over byte slices (no file system), so it builds for wasm. Every read is
+//! The reader is pure Rust over byte slices (no file system), so it builds for wasm. [`PartReader`]
+//! reads the same files from a source that can seek, without holding them whole. Every read is
 //! bounds-checked and every count is capped; hostile input yields a shorter picture or an [`Error`],
 //! never a panic. Records follow MS-WMF, MS-EMF and MS-EMFPLUS, and CGM elements ISO/IEC 8632-3;
 //! the README lists the records read and the limits. Records of a type the reader does not know
@@ -35,6 +36,7 @@ mod emfplus;
 mod eof;
 mod frame;
 mod geom;
+mod parts;
 pub mod pict;
 mod place;
 mod plusclip;
@@ -58,6 +60,8 @@ use canvas::Raw;
 pub use cgm::{Cgm, CgmError, CgmNotes, is_cgm, parse as parse_cgm};
 pub use eof::ends_early;
 use geom::{Op, P};
+use parts::Input;
+pub use parts::PartReader;
 pub use pict::{Blend, Blended, TruncationReason, is_pict, parse as parse_pict, parse_blended as parse_pict_blended};
 pub use place::{MAX_BITMAP_SIDE, PlacedClip, PlacedItem, bez_path, crop_window, pull_in_boxes};
 pub use size::size;
@@ -280,24 +284,33 @@ pub(crate) struct Frame {
 
 /// Parses a WMF (placeable or plain) or EMF file.
 pub fn parse(bytes: &[u8]) -> Result<Picture, Error> {
+    parse_input(Input::memory(bytes))
+}
+
+/// [`parse`] for a file in memory or read in parts.
+pub(crate) fn parse_input(input: Input<'_>) -> Result<Picture, Error> {
     dib::set_decode_budget(dib::MAX_DECODE_PIXELS);
     budget::start(budget::MAX_WORK);
-    parse_nested(bytes, 0)
+    play(input, 0)
 }
 
 /// [`parse`] for a metafile inside the one being parsed: it draws on the same budgets.
 pub(crate) fn parse_nested(bytes: &[u8], depth: u8) -> Result<Picture, Error> {
+    play(Input::memory(bytes), depth)
+}
+
+fn play(input: Input<'_>, depth: u8) -> Result<Picture, Error> {
     if depth > MAX_NESTED_DEPTH {
         return Err(Error::NoRecords);
     }
-    let b = Bytes(bytes);
+    let b = Bytes(input.head);
     let (cv, frame) = if emf::is_emf(b) {
-        emf::parse(b, depth)?
+        emf::parse(input, depth)?
     } else if wmf::is_wmf(b) {
         // A WMF converted from an EMF can carry the original in MFCOMMENT escapes; Office draws
         // the WMF's own records (its dx rounding shows), so the copy is used only when the outer
         // WMF produces no drawing items of its own.
-        let mut parsed = wmf::parse(b)?;
+        let mut parsed = wmf::parse(input)?;
         if parsed.cv.items.is_empty() {
             if parsed.embedded_emf_capped {
                 parsed.cv.truncated_inside = true;
@@ -317,8 +330,8 @@ pub(crate) fn parse_nested(bytes: &[u8], depth: u8) -> Result<Picture, Error> {
             }
         }
         (parsed.cv, parsed.frame)
-    } else if pict::is_pict(bytes) {
-        return pict::parse_nested(bytes);
+    } else if pict::is_pict(input.head) {
+        return pict::parse_nested(input);
     } else {
         return Err(Error::NotMetafile);
     };
