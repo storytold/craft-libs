@@ -21,8 +21,10 @@ use crate::weld::Welds;
 thread_local! {
     /// The contour passes made over an arrangement on this thread, each of which walks all of it.
     pub(crate) static CONTOUR_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// The sweeps [`normalize_bez`] made on this thread.
+    /// The paths [`normalize_bez`] was given on this thread.
     pub(crate) static NORMALIZE_SWEEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The most segments [`sweep_path`] was given at once on this thread.
+    pub(crate) static MOST_SWEPT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The input curves [`exact_merge`] tested on this thread.
     static EXACT_MERGE_CURVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -969,12 +971,22 @@ fn normalize_bez_budgeted(bp: &BezPath, rule: FillRule, cap: usize) -> Result<Co
     let mut bp = bp.clone();
     snap_horizontals(&mut [&mut bp], eps);
     // Counted on the snapped geometry, which is what the sweep sees: snapping can bring boxes into contact.
-    if !crate::budget::sweep_fits_within([&bp], cap) {
-        return Err(PathOpsError::TooComplex);
+    let pairs = crate::budget::pairs_within([&bp], cap).ok_or(PathOpsError::TooComplex)?;
+    // Under the other rule the overlaps of two contours are open, so their union is not the area.
+    if rule == FillRule::NonZero
+        && let Some(united) = crate::halves::unite_in_halves(&bp, eps, pairs)
+    {
+        return Ok(united);
     }
-    // As in `Sweep::new`, a panic in the sweep on near-degenerate input becomes an error.
-    let swept =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Topology::<i32>::from_path(&bp, eps).map(|top| top.contours(|w| inside(rule, *w)))));
+    sweep_path(&bp, eps, |top| top.contours(|w| inside(rule, *w)))
+}
+
+/// What `read` takes from the sweep of `bp`, which [`snap_horizontals`] has snapped, with tolerance
+/// `eps`. As in `Arrangement::sweep`, a panic in the sweep on near-degenerate input becomes an error.
+pub(crate) fn sweep_path<T>(bp: &BezPath, eps: f64, read: impl FnOnce(&Topology<i32>) -> T) -> Result<T, PathOpsError> {
+    #[cfg(test)]
+    MOST_SWEPT.with(|n| n.set(n.get().max(bp.segments().count())));
+    let swept = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Topology::<i32>::from_path(bp, eps).map(|top| read(&top))));
     swept.map_err(|_| PathOpsError::Degenerate)?.map_err(|_| PathOpsError::OpenPath)
 }
 
@@ -1050,13 +1062,8 @@ fn arrangement_adds_up(arr: &Arrangement, inputs: [&BezPath; 2], strict: bool) -
     inputs.iter().enumerate().all(|(tag, p)| windings_add_up(&arr.top, |w: &Multi| w.get(tag), p).unwrap_or(!strict))
 }
 
-/// Does the winding `winding` that the sweep `top` gave its faces add up to the signed area of the
-/// path `input` it was made from? By Green's theorem the integral of a path's winding number over
-/// the plane is the path's signed area, and that integral is Σₖ |{w ≥ k}| − Σₖ |{w ≤ −k}| (k ≥ 1),
-/// each area read from the contours of that region. A face given a wrong winding (#5478) puts it
-/// off by the face's area. None when it can't tell: windings past [`MAX_CHECKED_WINDING`], or a
-/// contour pass that fails.
-fn windings_add_up<W: WindingNumber>(top: &Topology<W>, winding: impl Fn(&W) -> i32, input: &BezPath) -> Option<bool> {
+/// The lowest and the highest `winding` of the faces of `top`, with the 0 of the outside.
+pub(crate) fn winding_range<W: WindingNumber>(top: &Topology<W>, winding: impl Fn(&W) -> i32) -> (i32, i32) {
     let (mut lo, mut hi) = (0, 0);
     for s in top.segment_indices() {
         let h = s.first_half();
@@ -1065,6 +1072,17 @@ fn windings_add_up<W: WindingNumber>(top: &Topology<W>, winding: impl Fn(&W) -> 
             (lo, hi) = (lo.min(k), hi.max(k));
         }
     }
+    (lo, hi)
+}
+
+/// Does the winding `winding` that the sweep `top` gave its faces add up to the signed area of the
+/// path `input` it was made from? By Green's theorem the integral of a path's winding number over
+/// the plane is the path's signed area, and that integral is Σₖ |{w ≥ k}| − Σₖ |{w ≤ −k}| (k ≥ 1),
+/// each area read from the contours of that region. A face given a wrong winding (#5478) puts it
+/// off by the face's area. None when it can't tell: windings past [`MAX_CHECKED_WINDING`], or a
+/// contour pass that fails.
+fn windings_add_up<W: WindingNumber>(top: &Topology<W>, winding: impl Fn(&W) -> i32, input: &BezPath) -> Option<bool> {
+    let (lo, hi) = winding_range(top, &winding);
     if hi > MAX_CHECKED_WINDING || lo < -MAX_CHECKED_WINDING {
         return None;
     }
